@@ -27,6 +27,11 @@ describe('forbidden wire env (the node’s own check)', () => {
     'ANTHROPIC_MODEL',
     'PATH',
     'SOMAWORK_HOME',
+    'GITHUB_PERSONAL_ACCESS_TOKEN',
+    'NPM_TOKEN',
+    'AWS_SECRET_ACCESS_KEY',
+    'DB_PASSWORD',
+    'OPENAI_API_KEY',
   ])('forbids %s', (key) => {
     expect(isForbiddenWireEnvKey(key)).toBe(true);
   });

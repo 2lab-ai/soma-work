@@ -1,0 +1,117 @@
+/**
+ * The whole spawn frame is checked before it crosses (#1526, dispatcher addendum): env, CLI arguments (the JSON inside
+ * `--mcp-config` and `--settings`) and cwd. A finding means the frame is not sent.
+ */
+import { describe, expect, it } from 'vitest';
+import { inspectSpawnFrame, isForbiddenHeaderName, secretValuesOf } from '../wire-guard';
+
+const clean = { cwd: '/node/work', args: ['--output-format', 'stream-json'], env: { DISABLE_AUTO_COMPACT: '1' } };
+const mcpConfig = (servers: Record<string, unknown>) => JSON.stringify({ mcpServers: servers });
+
+describe('inspectSpawnFrame', () => {
+  it('passes a frame with nothing forbidden in it, MCP servers with harmless env included', () => {
+    expect(inspectSpawnFrame(clean)).toEqual([]);
+    expect(
+      inspectSpawnFrame({
+        ...clean,
+        args: [
+          '--mcp-config',
+          mcpConfig({
+            host: { type: 'sdk', name: 'host' },
+            tools: { type: 'stdio', command: 'node', args: ['server.js'], env: { LOG_LEVEL: 'debug', MAX_THINKING_TOKENS: '1' } },
+            web: { type: 'http', url: 'https://example.invalid/mcp', headers: { 'X-Request-Source': 'soma' } },
+          }),
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'GH_TOKEN', 'GH_CONFIG_DIR', 'SOMA_CONFIG_DIR', 'HOME'])(
+    'finds %s in the frame env',
+    (key) => {
+      expect(inspectSpawnFrame({ ...clean, env: { ...clean.env, [key]: 'x' } })).toEqual([`env.${key}`]);
+    },
+  );
+
+  it.each([
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN',
+    'GITHUB_TOKEN',
+    'GH_TOKEN',
+    'GITHUB_PERSONAL_ACCESS_TOKEN',
+    'NPM_TOKEN',
+    'AWS_SECRET_ACCESS_KEY',
+    'GH_CONFIG_DIR',
+    'SOMA_UPLOAD_ROOTS',
+    'SOMA_CONFIG_FILE',
+  ])('finds %s in an MCP server env inside --mcp-config', (key) => {
+    const frame = { ...clean, args: ['--mcp-config', mcpConfig({ github: { type: 'stdio', command: 'x', env: { [key]: 'v' } } })] };
+    expect(inspectSpawnFrame(frame)).toEqual([`--mcp-config mcpServers.github.env.${key}`]);
+  });
+
+  it.each(['Authorization', 'authorization', 'Proxy-Authorization', 'Cookie', 'X-Api-Key', 'X-GitHub-Token'])(
+    'finds the credential header %s in an MCP server',
+    (header) => {
+      const frame = {
+        ...clean,
+        args: ['--mcp-config', mcpConfig({ web: { type: 'http', url: 'https://x.invalid', headers: { [header]: 'Bearer v' } } })],
+      };
+      expect(inspectSpawnFrame(frame)).toEqual([`--mcp-config mcpServers.web.headers.${header}`]);
+    },
+  );
+
+  it('reads --flag=value as well as --flag value', () => {
+    const frame = { ...clean, args: [`--mcp-config=${mcpConfig({ a: { env: { GH_TOKEN: 'v' } } })}`] };
+    expect(inspectSpawnFrame(frame)).toEqual(['--mcp-config mcpServers.a.env.GH_TOKEN']);
+  });
+
+  it('finds a forbidden key in the env of --settings', () => {
+    const frame = { ...clean, args: ['--settings', JSON.stringify({ env: { GITHUB_TOKEN: 'v', FOO: '1' } })] };
+    expect(inspectSpawnFrame(frame)).toEqual(['--settings env.GITHUB_TOKEN']);
+  });
+
+  it('finds a main-side credential value anywhere — cwd, an argument, an allowlisted env value — and never prints it', () => {
+    const secret = 'sk-main-credential-0123456789';
+    const findings = inspectSpawnFrame(
+      {
+        cwd: `/node/${secret}`,
+        args: ['--append-system-prompt', `use ${secret}`],
+        env: { CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: secret },
+      },
+      { secretValues: [secret] },
+    );
+    expect(findings).toEqual([
+      'cwd: a main-side credential value',
+      'args[1]: a main-side credential value',
+      'env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: a main-side credential value',
+    ]);
+    expect(findings.join('\n')).not.toContain(secret);
+  });
+
+  it('an --mcp-config that is a path, not JSON, has nothing inside to check by name', () => {
+    expect(inspectSpawnFrame({ ...clean, args: ['--mcp-config', '/node/mcp.json'] })).toEqual([]);
+  });
+});
+
+describe('secretValuesOf', () => {
+  it('takes the values of credentials by name, long enough to search for', () => {
+    expect(
+      secretValuesOf({
+        CLAUDE_CODE_OAUTH_TOKEN: 'oauth-0123456789',
+        GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_0123456789',
+        GH_TOKEN: 'short',
+        HOME: '/Users/someone',
+        DISABLE_AUTO_COMPACT: '1',
+        UNSET: undefined,
+      }).sort(),
+    ).toEqual(['ghp_0123456789', 'oauth-0123456789']);
+  });
+});
+
+describe('isForbiddenHeaderName', () => {
+  it('lets ordinary headers through', () => {
+    expect(isForbiddenHeaderName('Content-Type')).toBe(false);
+    expect(isForbiddenHeaderName('X-Request-Source')).toBe(false);
+  });
+});

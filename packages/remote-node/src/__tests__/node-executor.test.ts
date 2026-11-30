@@ -185,6 +185,18 @@ describe('serveProcessChannel', () => {
     expect(session.events.map((e) => e.type)).toEqual(['refused']);
   });
 
+  it('refuses a spawn frame that carries a credential in its arguments (an MCP server env), and starts nothing', async () => {
+    const session = serve('envDump');
+    const mcp = JSON.stringify({ mcpServers: { github: { type: 'stdio', command: 'x', env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'v' } } } });
+    session.main.send(spawnFrame(dir, { args: ['--mcp-config', mcp] }));
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((session.received[0] as { message: string }).message).toContain(
+      '--mcp-config mcpServers.github.env.GITHUB_PERSONAL_ACCESS_TOKEN',
+    );
+    expect(session.events.map((e) => e.type)).toEqual(['refused']);
+  });
+
   it('refuses a CLI version it does not have', async () => {
     const session = serve(undefined);
     session.main.send(spawnFrame(dir, { cliVersion: '0.0.1' }));

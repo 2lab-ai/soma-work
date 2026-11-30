@@ -255,7 +255,71 @@ describe('RemoteClaudeProcess', () => {
   });
 });
 
+describe('RemoteClaudeProcess — the whole spawn frame is checked before it is sent', () => {
+  it('a forbidden key in the spawn env: nothing is sent, the process fails (error, then exit) and the channel closes', async () => {
+    const scripted = scriptedChannel();
+    const child = new RemoteClaudeProcess({
+      channel: scripted.channel,
+      spawn: { cwd: '/node/work', args: [], env: { GH_TOKEN: 'ghs_should_not_cross' }, cliVersion: '9.9.9', turnId: 't' },
+    });
+    const errors: Error[] = [];
+    const exits: unknown[] = [];
+    child.on('error', (error) => errors.push(error));
+    child.on('exit', (...args) => exits.push(args));
+    await flush();
+    expect(scripted.sent).toEqual([]);
+    expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('env.GH_TOKEN')]);
+    expect(errors[0].message).not.toContain('ghs_should_not_cross');
+    expect(exits).toEqual([[null, null]]);
+    expect(scripted.closedLocally()).toBe(true);
+    child.stdin.write('x');
+    await flush();
+    expect(scripted.sent).toEqual([]);
+  });
+});
+
 describe('createRemoteProcessFactory', () => {
+  const signal = new AbortController().signal;
+
+  it('refuses, before opening any channel, a spawn whose --mcp-config gives a server a credential', () => {
+    const openChannel = vi.fn(() => scriptedChannel().channel);
+    const spawn = createRemoteProcessFactory({ openChannel, cliVersion: '2.1.321' });
+    const mcp = JSON.stringify({ mcpServers: { github: { type: 'stdio', command: 'x', env: { GITHUB_TOKEN: 'ghs_1' } } } });
+    expect(() => spawn({ command: 'claude', args: ['--mcp-config', mcp], cwd: '/w', env: {}, signal })).toThrow(
+      /--mcp-config mcpServers\.github\.env\.GITHUB_TOKEN/,
+    );
+    expect(openChannel).not.toHaveBeenCalled();
+  });
+
+  it('refuses a main-side credential value smuggled under an allowlisted key, without printing it', () => {
+    const openChannel = vi.fn(() => scriptedChannel().channel);
+    const spawn = createRemoteProcessFactory({ openChannel, cliVersion: '2.1.321' });
+    const secret = 'oauth-main-0123456789';
+    let thrown: Error | undefined;
+    try {
+      spawn({
+        command: 'claude',
+        args: [],
+        cwd: '/w',
+        env: { CLAUDE_CODE_OAUTH_TOKEN: secret, CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: secret },
+        signal,
+      });
+    } catch (error) {
+      thrown = error as Error;
+    }
+    expect(thrown?.message).toContain('env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: a main-side credential value');
+    expect(thrown?.message).not.toContain(secret);
+    expect(openChannel).not.toHaveBeenCalled();
+  });
+
+  it('lets a spawn through whose MCP servers carry no credential', () => {
+    const scripted = scriptedChannel();
+    const spawn = createRemoteProcessFactory({ openChannel: () => scripted.channel, cliVersion: '2.1.321' });
+    const mcp = JSON.stringify({ mcpServers: { tools: { type: 'stdio', command: 'node', env: { LOG_LEVEL: 'debug' } } } });
+    spawn({ command: 'claude', args: ['--mcp-config', mcp], cwd: '/w', env: { CLAUDE_CODE_OAUTH_TOKEN: 'oauth-0123456789' }, signal });
+    expect(scripted.sent[0]).toMatchObject({ type: 'spawn', args: ['--mcp-config', mcp], env: {} });
+  });
+
   it('opens one channel per spawn and sends only the wire env, the args, the cwd and the pinned CLI version', () => {
     const scripted = scriptedChannel();
     const openChannel = vi.fn(() => scripted.channel);

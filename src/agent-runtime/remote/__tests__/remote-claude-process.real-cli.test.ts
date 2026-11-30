@@ -96,6 +96,8 @@ const MAIN_SESSION_SETTINGS: Record<string, string> = {
   CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE: '977000',
   CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: '310000',
 };
+/** Credentials a turn's options try to slip past the env allowlist (inside the CLI arguments). */
+const SMUGGLED = { mcpEnv: 'ghp_main_SECRET_14_0123456789', header: 'Bearer main-SECRET-15-0123456789' } as const;
 /** A path to the CLI that exists only on the main side: the node must not use what the main sends as a command. */
 const MAIN_ONLY_CLI_PATH = '/main-only/bin/claude-SECRET-13';
 
@@ -707,6 +709,69 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(run.children[0].exits).toEqual([[0, null]]);
   }, 120_000);
 
+  // The whole spawn frame is checked before it crosses (dispatcher addendum): a credential the env allowlist kept home
+  // must not ride along in the CLI arguments (an MCP server's env or headers inside --mcp-config) or under another name.
+  it.each([
+    [
+      'an MCP server env in --mcp-config',
+      {
+        mcpServers: {
+          github: {
+            type: 'stdio' as const,
+            command: 'node',
+            args: ['-e', '0'],
+            env: { GITHUB_PERSONAL_ACCESS_TOKEN: SMUGGLED.mcpEnv },
+          },
+        },
+      },
+      /--mcp-config mcpServers\.github\.env\.GITHUB_PERSONAL_ACCESS_TOKEN/,
+    ],
+    [
+      'an MCP server header in --mcp-config',
+      { mcpServers: { web: { type: 'http' as const, url: 'http://127.0.0.1:9/mcp', headers: { Authorization: SMUGGLED.header } } } },
+      /--mcp-config mcpServers\.web\.headers\.Authorization/,
+    ],
+    [
+      'a main credential value under an allowlisted env key',
+      { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...MAIN_SECRETS, CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: MAIN_SECRETS.CLAUDE_CODE_OAUTH_TOKEN } },
+      /env\.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: a main-side credential value/,
+    ],
+  ] as const)('a credential in %s: no frame is sent and the turn fails', async (_where, extra, finding) => {
+    const cwd = freshNodeFolder();
+    mock.setScript(() => text('must not be asked'));
+    const nodeFramesBefore = node.frames.length;
+    const nodeEventsBefore = node.events.length;
+    const requestsBefore = mock.requests.length;
+    const run = await runTurn({ prompt: 'hello', options: { cwd, ...extra } as Partial<Options> });
+
+    expect(run.error?.message).toMatch(finding);
+    expect(run.children).toEqual([]);
+    expect(run.mainFrames).toEqual([]);
+    expect(node.frames.length).toBe(nodeFramesBefore);
+    expect(node.events.length).toBe(nodeEventsBefore);
+    expect(mock.requests.length).toBe(requestsBefore);
+    for (const value of Object.values(SMUGGLED)) expect(run.error?.message).not.toContain(value);
+  }, 60_000);
+
+  it('an MCP server without a credential in --mcp-config crosses, and the turn runs', async () => {
+    const cwd = freshNodeFolder();
+    mock.setScript(({ body }) => (body.messages.length === 1 ? text('ran') : undefined));
+    const run = await runTurn({
+      prompt: 'hello',
+      options: {
+        cwd,
+        mcpServers: { tools: { type: 'stdio', command: 'node', args: ['-e', '0'], env: { LOG_LEVEL: 'debug' } } },
+      },
+    });
+
+    expect(run.error).toBeUndefined();
+    expect(resultOf(run)?.subtype).toBe('success');
+    const spawn = run.nodeFrames.find((r) => r.dir === 'in' && r.frame.type === 'spawn')?.frame as { args: string[] };
+    const config = spawn.args[spawn.args.indexOf('--mcp-config') + 1];
+    expect(JSON.parse(config).mcpServers.tools.env).toEqual({ LOG_LEVEL: 'debug' });
+    expect(run.children[0].exits).toEqual([[0, null]]);
+  }, 60_000);
+
   it('a working folder missing on the node fails the turn with an error, and nothing creates it', async () => {
     const missing = path.join(nodeRoot, `no-such-folder-${randomUUID()}`);
     const before = mock.requests.length;
@@ -836,7 +901,7 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
   it('no frame of any turn carried a main secret, the main CLI path, or a forbidden env key; the node used its own key', () => {
     const everyFrame = [...node.frames, ...mainFramesAll];
     expect(everyFrame.length).toBeGreaterThan(0);
-    for (const value of [...Object.values(MAIN_SECRETS), MAIN_ONLY_CLI_PATH, mainConfigDir]) {
+    for (const value of [...Object.values(MAIN_SECRETS), ...Object.values(SMUGGLED), MAIN_ONLY_CLI_PATH, mainConfigDir]) {
       expect(everyFrame.filter((r) => r.raw.includes(value)).map((r) => r.frame.type)).toEqual([]);
     }
     const spawnFrames = node.frames.filter((r) => r.dir === 'in' && r.frame.type === 'spawn');
