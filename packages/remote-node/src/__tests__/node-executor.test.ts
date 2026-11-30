@@ -1104,6 +1104,55 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.aliveAt.get('exit')).toBe(false);
   }, 40_000);
 
+  it('a process seen once and then hidden from every lookup is still ended before cleared', async () => {
+    const { spawn } = await import('node:child_process');
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    started.add(stubborn.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let calls = 0;
+    const session = serve('echo', {
+      killGraceMs: 300,
+      findMarked: async () => {
+        calls += 1;
+        return calls === 1 ? [stubborn.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(stubborn.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  }, 30_000);
+
+  it('a target that is another program by the time of its signal (start time changed) is not signalled', async () => {
+    const { spawn } = await import('node:child_process');
+    const bystander = spawn('sleep', ['77'], { detached: true, stdio: 'ignore' });
+    started.add(bystander.pid as number);
+    let phase = 0;
+    const session = serve('echo', {
+      watchMs: 60_000,
+      // First read: the bystander as the turn's process; every read after the marker scan: a later start time.
+      listProcesses: async () => {
+        const started = phase >= 1 ? 'Mon Nov 30 23:59:59 2026' : 'Mon Nov 30 00:00:01 2026';
+        const rows = await processTableAsync();
+        return rows.map((r) => (r.pid === bystander.pid ? { ...r, started } : r));
+      },
+      findMarked: async () => {
+        phase += 1;
+        return phase === 1 ? [bystander.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(isProcessAlive(bystander.pid as number)).toBe(true);
+  });
+
   it('a turn that keeps producing new processes past the cleanup deadline exits cleared:false, in time', async () => {
     const { spawn } = await import('node:child_process');
     const respawned: number[] = [];
