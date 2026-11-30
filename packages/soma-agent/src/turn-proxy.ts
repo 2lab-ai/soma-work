@@ -446,11 +446,11 @@ export async function startTurnProxy(options: {
     if (frame.method !== 'file-read') return fail(`${frame.method} is not a call this node answers`);
     if (frame.token !== turn.token) return fail('this turn token does not open this turn');
     if (!turn.folder) return fail('this turn has no folder');
-    try {
-      turn.link.send({ ch: 'rpc', type: 'result', id: frame.id, result: readTurnFile(turn.folder, frame.params) });
-    } catch (error) {
-      fail((error as Error).message);
-    }
+    // Asynchronous: telling where the opened file lies may start a helper (macOS) — the agent's loop goes on meanwhile.
+    void readTurnFile(turn.folder, frame.params).then(
+      (result) => turn.link.send({ ch: 'rpc', type: 'result', id: frame.id, result }),
+      (error: Error) => fail(error.message),
+    );
   };
 
   return {

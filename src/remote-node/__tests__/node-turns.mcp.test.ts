@@ -220,7 +220,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
     expect(opened).toHaveLength(0);
   });
 
-  it('every header value and every env value the main side fills is a secret of the whole frame (review round 1, P1)', () => {
+  it('every header value and every credential-named env value of a relayed server is a secret of the whole frame (review rounds 1–2, P1)', () => {
     const bareKey = SERVER_SECRETS.bearer.slice('Bearer '.length);
     // A server the node runs as it is, holding what one of the relayed servers carries — in its args, in the CLI's env.
     const leaks: Array<[string, (servers: Record<string, unknown>, env: Record<string, string>) => void]> = [
@@ -237,9 +237,9 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
         },
       ],
       [
-        'a context env value (no secret-shaped name) in another server’s args',
+        'a credential-named env value (the github token) in another server’s args',
         (s) => {
-          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', SERVER_SECRETS.context] };
+          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', SERVER_SECRETS.github] };
         },
       ],
       [
