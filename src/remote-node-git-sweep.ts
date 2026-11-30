@@ -32,12 +32,13 @@ export interface NodeGitSweepOptions {
 
 /**
  * Revoke what the ledger in `dataDir` still holds usable from before this start: what GitHub revoked and what it refused
- * (those stay pending and are tried again on a timer). Undefined when there is no ledger — nothing was loaded.
+ * (those stay pending and are tried again on a timer), and `unrecoverable` when neither ledger copy can be read.
+ * Undefined when there is no ledger — nothing was loaded.
  */
 export async function sweepNodeGitTokensAtStart(
   dataDir: string,
   options: NodeGitSweepOptions = {},
-): Promise<{ revoked: number; pending: number } | undefined> {
+): Promise<{ revoked: number; pending: number; unrecoverable?: string } | undefined> {
   const startedAt = options.startedAt ?? Date.now();
   const file = path.join(dataDir, NODE_GIT_TOKEN_LEDGER_FILE);
   if (!fs.existsSync(file) && !fs.existsSync(`${file}.bak`)) return undefined;
