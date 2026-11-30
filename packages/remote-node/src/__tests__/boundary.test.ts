@@ -18,7 +18,27 @@ function sources(dir: string): string[] {
   });
 }
 
+/** Every module specifier a source loads: `from '…'`, a bare side-effect `import '…'`, `import('…')`, `require('…')`. */
+function specifiers(text: string): string[] {
+  return [...text.matchAll(/(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|\brequire\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]);
+}
+
 describe('@soma/remote-node boundary', () => {
+  it('the scanner sees every form of load, the bare side-effect import included', () => {
+    expect(
+      specifiers(
+        [
+          "import '@soma/common/env-paths';",
+          "import { x } from './frames';",
+          "import type { Y } from 'ws';",
+          "export * from '../../src/x';",
+          "const z = require('dotenv');",
+          "void import('node:fs');",
+        ].join('\n'),
+      ),
+    ).toEqual(['@soma/common/env-paths', './frames', 'ws', '../../src/x', 'dotenv', 'node:fs']);
+  });
+
   it('has sources', () => {
     expect(sources(SRC).length).toBeGreaterThan(0);
   });
@@ -27,8 +47,7 @@ describe('@soma/remote-node boundary', () => {
     const offenders: string[] = [];
     for (const file of sources(SRC)) {
       const text = fs.readFileSync(file, 'utf8');
-      for (const match of text.matchAll(/(?:from\s+|import\(\s*|require\(\s*)['"]([^'"]+)['"]/g)) {
-        const specifier = match[1];
+      for (const specifier of specifiers(text)) {
         if (specifier.startsWith('node:')) continue;
         if (specifier.startsWith('./') && !specifier.includes('..')) continue;
         offenders.push(`${path.relative(SRC, file)} → ${specifier}`);

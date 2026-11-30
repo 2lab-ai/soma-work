@@ -3,7 +3,7 @@
  * `--mcp-config` and `--settings`) and cwd. A finding means the frame is not sent.
  */
 import { describe, expect, it } from 'vitest';
-import { inspectSpawnFrame, isForbiddenHeaderName, secretValuesOf } from '../wire-guard';
+import { inspectSpawnFrame, isForbiddenHeaderName, mainPathsOf, secretValuesOf } from '../wire-guard';
 
 const clean = { cwd: '/node/work', args: ['--output-format', 'stream-json'], env: { DISABLE_AUTO_COMPACT: '1' } };
 const mcpConfig = (servers: Record<string, unknown>) => JSON.stringify({ mcpServers: servers });
@@ -134,6 +134,69 @@ describe('inspectSpawnFrame', () => {
 
   it('an --mcp-config that is a path, not JSON, has nothing inside to check by name', () => {
     expect(inspectSpawnFrame({ ...clean, args: ['--mcp-config', '/node/mcp.json'] })).toEqual([]);
+  });
+});
+
+describe('main-side paths', () => {
+  const mainPaths = mainPathsOf({
+    HOME: '/main/home',
+    DATA_DIR: '/main/data',
+    SOMA_CONFIG_DIR: '/main/config',
+    CLAUDE_CONFIG_DIR: '/main/claude',
+    GH_CONFIG_DIR: '/main/gh',
+    ANTHROPIC_BASE_URL: 'http://llm.main.invalid:9000',
+    PATH: '/usr/bin:/bin',
+  });
+
+  it('takes the main side’s home, data, config and LLM endpoint values (not PATH)', () => {
+    expect([...mainPaths].sort()).toEqual([
+      '/main/claude',
+      '/main/config',
+      '/main/data',
+      '/main/gh',
+      '/main/home',
+      'http://llm.main.invalid:9000',
+    ]);
+  });
+
+  it.each([
+    ['cwd', { cwd: '/main/data/session', args: [], env: {} }, 'cwd: a main-side path'],
+    ['--add-dir', { cwd: '/node/w', args: ['--add-dir', '/main/home/work'] }, 'args[1]: a main-side path'],
+    [
+      '--mcp-config',
+      {
+        cwd: '/node/w',
+        args: ['--mcp-config', JSON.stringify({ mcpServers: { s: { args: ['/main/config/x.js'] } } })],
+      },
+      'args[1]: a main-side path',
+    ],
+    [
+      'an env value',
+      { cwd: '/node/w', args: [], env: { CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: '/main/claude' } },
+      'env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: a main-side path',
+    ],
+    [
+      'the LLM endpoint',
+      { cwd: '/node/w', args: ['--settings', '{"u":"http://llm.main.invalid:9000/v1"}'] },
+      'args[1]: a main-side path',
+    ],
+  ])('finds one in %s', (_where, frame, finding) => {
+    expect(inspectSpawnFrame({ env: {}, ...frame }, { mainPaths })).toEqual([finding]);
+  });
+
+  it('a path that only shares letters with a main path is not one (/main/homework is not under /main/home)', () => {
+    expect(
+      inspectSpawnFrame({ cwd: '/main/homework/x', args: ['--add-dir', '/main/data2'], env: {} }, { mainPaths }),
+    ).toEqual([]);
+  });
+
+  it('nor is a path that merely ends in one (/srv/main/home is not /main/home)', () => {
+    expect(
+      inspectSpawnFrame({ cwd: '/srv/main/home/x', args: ['--add-dir', 'x/main/data'], env: {} }, { mainPaths }),
+    ).toEqual([]);
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--add-dir=/main/home/w'], env: {} }, { mainPaths })).toEqual([
+      'args[0]: a main-side path',
+    ]);
   });
 });
 

@@ -23,4 +23,6 @@ export interface FrameChannel {
   onClose(listener: (info: ChannelClose) => void): void;
   close(reason?: string): void;
   readonly isClosed: boolean;
+  /** Bytes this end has queued to send and not yet put on the network, where the transport can tell. */
+  readonly bufferedAmount?: number;
 }

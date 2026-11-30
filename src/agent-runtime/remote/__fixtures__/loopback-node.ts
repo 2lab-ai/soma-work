@@ -4,6 +4,8 @@
  * machine. Every frame in either direction is recorded with its time, so a test can check the wire itself: what env
  * crossed it, in which order stdin EOF and the kill came, how long a hook took to come back.
  */
+import { randomBytes } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { type FrameChannel, serveProcessChannel, webSocketFrameChannel } from '@soma/remote-node';
 import type { Frame } from '@soma/remote-node/frames';
@@ -51,6 +53,8 @@ export interface LoopbackNodeOptions extends Omit<NodeExecutorConfig, 'onEvent'>
 
 export interface LoopbackNode {
   readonly url: string;
+  /** The bearer token a connection must carry (`authorization: Bearer <token>`); anything else is refused (401). */
+  readonly token: string;
   /** Every frame the node saw, in order: `in` = from the main side, `out` = to it. */
   readonly frames: RecordedFrame[];
   readonly events: NodeExecutorEvent[];
@@ -68,7 +72,14 @@ export async function startLoopbackNode(options: LoopbackNodeOptions): Promise<L
   const frames: RecordedFrame[] = [];
   const events: NodeExecutorEvent[] = [];
   let frozen = false;
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, autoPong: options.autoPong ?? true });
+  // Loopback only, and only for whoever holds this run's token: no other local program can drive the executor.
+  const token = randomBytes(24).toString('hex');
+  const server = new WebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    autoPong: options.autoPong ?? true,
+    verifyClient: (info: { req: IncomingMessage }) => info.req.headers.authorization === `Bearer ${token}`,
+  });
   server.on('connection', (socket) => {
     const channel = tapChannel(webSocketFrameChannel(socket, { deadAfterMs: options.deadAfterMs }), frames);
     const node: FrameChannel = {
@@ -84,6 +95,7 @@ export async function startLoopbackNode(options: LoopbackNodeOptions): Promise<L
   const { port } = server.address() as AddressInfo;
   return {
     url: `ws://127.0.0.1:${port}`,
+    token,
     frames,
     events,
     dropConnections() {
@@ -91,6 +103,8 @@ export async function startLoopbackNode(options: LoopbackNodeOptions): Promise<L
     },
     freeze() {
       frozen = true;
+      // A hung node sends nothing at all — not even the heartbeat its own channel would.
+      for (const client of server.clients) client.ping = () => {};
     },
     close: () =>
       new Promise<void>((resolve) => {
