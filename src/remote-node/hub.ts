@@ -670,7 +670,8 @@ export class RemoteNodeHub {
   }
 
   /**
-   * C6 — the node ended a turn without being sure its `exit` reached the main side (or confirmed it gone later). Only a
+   * C6 — the node's final result for a turn (sent for every turn, kept and re-sent by the node until acked), or a later
+   * confirmation that its CLI session is gone. Only a
    * turn this node was given and has not confirmed ended counts, and only `cleared` releases the main side's hold on
    * that session (`onTurnCleared` → the child registry's `confirmRemoteExit`); `cleared: false` keeps it. A report for
    * a turn already confirmed (its data `exit`, an earlier `turn-ended`) is a repeat: nothing changes. The caller acks
@@ -681,7 +682,10 @@ export class RemoteNodeHub {
     const key = turnKey(frame.sessionKey, frame.turnId);
     const turn = state.turns.get(key);
     if (!turn) {
-      logger.info('A node reported the end of a turn it holds no place for (a repeat, or not its turn); ignored', {
+      // Routine since every turn's final result comes as `turn-ended` too (RN-2a round 3): a repeat of an end already
+      // confirmed (its data `exit`, an earlier report, a re-send after a reconnect), or a turn that is not its. Acked,
+      // nothing else.
+      logger.debug('A node reported the end of a turn it holds no place for (a repeat, or not its turn); acked', {
         nodeId,
       });
       return;

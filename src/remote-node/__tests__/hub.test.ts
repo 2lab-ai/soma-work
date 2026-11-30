@@ -1258,6 +1258,30 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     expect(cleared).toEqual([[SESSION, 'clean']]);
   });
 
+  it('late and repeated reports after the release — any cleared, after a reconnect too — are acked and change nothing (RN-2a round 3)', () => {
+    const node = addNode();
+    const first = drive(node);
+    const t = turn(node, first.socket, 'done');
+    t.exit(true);
+    t.drop();
+    first.say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'done', cleared: true });
+    first.say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'done', cleared: false });
+    // The node kept the report on disk and sends it again after its next accepted auth.
+    const second = drive(node);
+    second.say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'done', cleared: true });
+    const acks = (sent: () => ControlFrame[]) => sent().filter((f) => f.type === 'turn-ended-ack');
+    expect(acks(first.sent)).toEqual([
+      { type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'done', cleared: true },
+      { type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'done', cleared: false },
+    ]);
+    expect(acks(second.sent)).toEqual([{ type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'done', cleared: true }]);
+    expect(cleared).toEqual([[SESSION, 'done']]);
+    expect(main.services.hub.liveTurnsOf(node.id)).toEqual([]);
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+    // The repeats hold no place: a new turn still opens.
+    turn(node, second.socket, 'next');
+  });
+
   it('the caps are .prd/42 §3’s numbers', () => {
     const doc = fs.readFileSync(
       path.join(__dirname, '..', '..', '..', '.prd', '42-remote-node-architecture.md'),
