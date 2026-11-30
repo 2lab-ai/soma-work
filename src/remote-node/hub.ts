@@ -186,6 +186,20 @@ interface DataConnection {
   readonly socket: WebSocket;
 }
 
+/** A turn given to a node, until its end is confirmed and its data connection gone. */
+interface GivenTurn {
+  readonly sessionKey: string;
+  readonly turnId: string;
+  /** The node's last `hello` (or a `cleared: false`) listed it among the turns whose CLI session it has not confirmed gone. */
+  liveOnNode: boolean;
+  /** Channels asked for it that have not turned out never to open (a pending, claimed or attached one each). */
+  attempts: number;
+  /** Its data connections attached now. */
+  attached: number;
+  /** The node confirmed its end (`cleared: true`): released once; it leaves when its data connection is gone. */
+  confirmed: boolean;
+}
+
 interface NodeState {
   generation: number;
   control?: Control;
@@ -198,10 +212,9 @@ interface NodeState {
   /**
    * `sessionKey\0turnId` of the turns this node was given a channel for and has not confirmed ended — the only turns
    * its `turn-ended` may speak for. A turn leaves when its end is confirmed (`cleared: true` on its data `exit` or in
-   * `turn-ended`) or when its channel never opened; never to make room. `liveOnNode`: the node's last `hello` (or a
-   * `cleared: false`) listed it among the turns whose CLI session it has not confirmed gone.
+   * `turn-ended`) and its data connection is gone, or when no channel of it ever opened; never to make room.
    */
-  readonly turns: Map<string, { sessionKey: string; turnId: string; liveOnNode: boolean }>;
+  readonly turns: Map<string, GivenTurn>;
 }
 
 const logger = new Logger('RemoteNodeHub');
@@ -650,7 +663,16 @@ export class RemoteNodeHub {
       channel,
       socket,
     });
-    channel.onClose(() => state.data.delete(claim.channelId));
+    const turn = this.rememberTurn(state, claim.sessionKey, claim.turnId, { attempt: false });
+    turn.attached += 1;
+    channel.onClose(() => {
+      state.data.delete(claim.channelId);
+      turn.attached -= 1;
+      // A confirmed turn leaves only now: the confirmation is not forgotten while its data connection is still there.
+      if (turn.confirmed && turn.attached <= 0 && state.turns.get(turnKey(turn.sessionKey, turn.turnId)) === turn) {
+        state.turns.delete(turnKey(turn.sessionKey, turn.turnId));
+      }
+    });
     // The turn's `exit` with `cleared: true` confirms its end (a later `turn-ended` for it is a repeat). Any other end
     // keeps it until the node's `turn-ended {cleared: true}`.
     channel.onFrame((frame) => {
@@ -681,7 +703,7 @@ export class RemoteNodeHub {
     const state = this.stateOf(nodeId);
     const key = turnKey(frame.sessionKey, frame.turnId);
     const turn = state.turns.get(key);
-    if (!turn) {
+    if (!turn || turn.confirmed) {
       // Routine since every turn's final result comes as `turn-ended` too (RN-2a round 3): a repeat of an end already
       // confirmed (its data `exit`, an earlier report, a re-send after a reconnect), or a turn that is not its. Acked,
       // nothing else.
@@ -703,10 +725,17 @@ export class RemoteNodeHub {
 
   /**
    * The node confirmed the turn's CLI session gone (`cleared: true` — on its data `exit` or in `turn-ended`, whichever
-   * comes first): it holds no place any more, and the session's hold is released, once. The second is a no-op.
+   * comes first): the session's hold is released, once (the second is a no-op), and the turn leaves when its data
+   * connection is gone — at once when it has none. A confirmation that overtakes the data connection's end is kept by
+   * the child registry, so the unconfirmed exit that may follow holds nothing.
    */
   private confirmTurn(state: NodeState, nodeId: string, sessionKey: string, turnId: string): void {
-    if (!state.turns.delete(turnKey(sessionKey, turnId))) return;
+    const key = turnKey(sessionKey, turnId);
+    const turn = state.turns.get(key);
+    if (!turn || turn.confirmed) return;
+    turn.confirmed = true;
+    turn.liveOnNode = false;
+    if (turn.attached <= 0) state.turns.delete(key);
     try {
       this.onTurnCleared?.(sessionKey, turnId);
     } catch (error) {
@@ -722,7 +751,7 @@ export class RemoteNodeHub {
   private reconcileLiveTurns(nodeId: string, liveTurns: readonly TurnRef[]): void {
     const state = this.stateOf(nodeId);
     const live = new Set(liveTurns.map((t) => turnKey(t.sessionKey, t.turnId)));
-    for (const [key, turn] of state.turns) turn.liveOnNode = live.has(key);
+    for (const [key, turn] of state.turns) turn.liveOnNode = !turn.confirmed && live.has(key);
     const unknown = [...live].filter((key) => !state.turns.has(key)).length;
     if (unknown > 0) logger.warn('A node reports live turns this main host did not give it', { nodeId, unknown });
   }
@@ -732,19 +761,40 @@ export class RemoteNodeHub {
     const state = this.nodes.get(nodeId);
     if (!state) return [];
     return [...state.turns.values()]
-      .filter((t) => t.liveOnNode)
+      .filter((t) => t.liveOnNode && !t.confirmed)
       .map((t) => ({ sessionKey: t.sessionKey, turnId: t.turnId }));
   }
 
-  /** A turn given to the node: it holds a place until its end is confirmed (never dropped to make room). */
-  private rememberTurn(state: NodeState, sessionKey: string, turnId: string): void {
+  /**
+   * A turn given to the node (one more channel asked for it, unless `attempt: false`): it holds a place until its end
+   * is confirmed and its data connection is gone — never dropped to make room.
+   */
+  private rememberTurn(
+    state: NodeState,
+    sessionKey: string,
+    turnId: string,
+    options: { readonly attempt: boolean } = { attempt: true },
+  ): GivenTurn {
     const key = turnKey(sessionKey, turnId);
-    if (!state.turns.has(key)) state.turns.set(key, { sessionKey, turnId, liveOnNode: false });
+    let turn = state.turns.get(key);
+    if (!turn) {
+      turn = { sessionKey, turnId, liveOnNode: false, attempts: 0, attached: 0, confirmed: false };
+      state.turns.set(key, turn);
+    }
+    if (options.attempt) turn.attempts += 1;
+    return turn;
   }
 
-  /** The turn's end is confirmed, or nothing of it ever reached the node. */
+  /**
+   * One channel asked for the turn never opened (unused, refused, its upgrade failed): no spawn reached the node by it.
+   * The turn leaves when that was its only one — never while another channel of it is asked for or ran.
+   */
   private forgetTurn(state: NodeState, sessionKey: string, turnId: string): void {
-    state.turns.delete(turnKey(sessionKey, turnId));
+    const key = turnKey(sessionKey, turnId);
+    const turn = state.turns.get(key);
+    if (!turn) return;
+    turn.attempts -= 1;
+    if (turn.attempts <= 0 && turn.attached <= 0) state.turns.delete(key);
   }
 
   // ── delete ─────────────────────────────────────────────────────────────────────────────────────────────────────

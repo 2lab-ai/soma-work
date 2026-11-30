@@ -62,6 +62,14 @@ export interface DrainOptions {
  * `process.exit()`, so soma keeps a host-visible registry and drains it before
  * exiting. Children remove themselves on exit or spawn error.
  */
+/**
+ * How many node confirmations one session keeps for turns whose exit has not come yet (`confirmRemoteExit` before the
+ * exit — the control report can overtake the data connection's end). The oldest goes first.
+ */
+export const EARLY_CONFIRMATIONS_PER_SESSION = 16;
+/** How many sessions keep such confirmations at once. The session confirmed longest ago goes first. */
+const EARLY_CONFIRMATION_SESSIONS = 1024;
+
 export class ClaudeChildProcessRegistry {
   private readonly children = new Set<TrackedClaudeProcess>();
   private readonly owners = new WeakMap<TrackedClaudeProcess, ClaudeProcessOwner>();
@@ -80,6 +88,11 @@ export class ClaudeChildProcessRegistry {
    * `killOwned` and `drain` pass them by.
    */
   private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly turnId?: string }>();
+  /**
+   * Node confirmations that came before the exit they confirm (sessionKey → turn ids, oldest first): the exit, when
+   * it comes unconfirmed, finds its confirmation here and holds nothing. Order-independent release, bounded.
+   */
+  private readonly earlyConfirmations = new Map<string, string[]>();
 
   get size(): number {
     return this.children.size;
@@ -98,9 +111,14 @@ export class ClaudeChildProcessRegistry {
       this.notifyChange();
     };
     const onExit = () => {
-      // An exit the node did not confirm (its CLI may still run there) holds the session until it does.
-      if (isRemote(child) && child.exitConfirmed === false) {
-        this.held.set(child, { sessionKey: this.owners.get(child)?.sessionKey, turnId: child.turnId });
+      // An exit the node did not confirm (its CLI may still run there) holds the session until it does — unless the
+      // node's confirmation of that turn came first.
+      if (isRemote(child)) {
+        const sessionKey = this.owners.get(child)?.sessionKey;
+        const confirmedEarly = this.takeEarlyConfirmation(sessionKey, child.turnId);
+        if (child.exitConfirmed === false && !confirmedEarly) {
+          this.held.set(child, { sessionKey, turnId: child.turnId });
+        }
       }
       remove();
     };
@@ -245,7 +263,32 @@ export class ClaudeChildProcessRegistry {
         return true;
       }
     }
+    // No hold (yet): the exit has not come — the report overtook the data connection's end — or came confirmed. Kept,
+    // so an unconfirmed exit of that turn that comes later holds nothing.
+    this.keepEarlyConfirmation(sessionKey, turnId);
     return false;
+  }
+
+  private keepEarlyConfirmation(sessionKey: string, turnId: string): void {
+    const turns = this.earlyConfirmations.get(sessionKey) ?? [];
+    this.earlyConfirmations.delete(sessionKey); // re-inserted: the newest session last
+    if (!turns.includes(turnId)) turns.push(turnId);
+    while (turns.length > EARLY_CONFIRMATIONS_PER_SESSION) turns.shift();
+    this.earlyConfirmations.set(sessionKey, turns);
+    while (this.earlyConfirmations.size > EARLY_CONFIRMATION_SESSIONS) {
+      this.earlyConfirmations.delete(this.earlyConfirmations.keys().next().value as string);
+    }
+  }
+
+  /** Whether the node confirmed `sessionKey`'s turn `turnId` before its exit came; the confirmation is used up. */
+  private takeEarlyConfirmation(sessionKey: string | undefined, turnId: string | undefined): boolean {
+    if (sessionKey === undefined || turnId === undefined) return false;
+    const turns = this.earlyConfirmations.get(sessionKey);
+    const at = turns?.indexOf(turnId) ?? -1;
+    if (!turns || at < 0) return false;
+    turns.splice(at, 1);
+    if (turns.length === 0) this.earlyConfirmations.delete(sessionKey);
+    return true;
   }
 
   /**
@@ -308,6 +351,7 @@ export class ClaudeChildProcessRegistry {
   resetForTests(): void {
     this.children.clear();
     this.held.clear();
+    this.earlyConfirmations.clear();
     this.shutdownSignal = null;
     this.drainPromise = null;
     this.killFailures.clear();

@@ -377,12 +377,12 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
       reply.status(403).send({ error: '자기 노드만 지울 수 있습니다 — 다른 사람의 노드는 관리자 모드에서 지웁니다' });
       return;
     }
-    // The key goes in one registry write. Whatever that write does, every connection of the node ends and its unused
-    // tokens die right after — synchronously, so nothing logs in between. A node already deleted (a retry) gets the
-    // same ending: whatever of it is still connected goes.
+    // The key goes in one registry write (and no `.bak` older than it stays). Whatever that does, every connection of
+    // the node ends and its unused tokens die right after — synchronously, so nothing logs in between. A node already
+    // deleted (a retry) gets the same: its `.bak` made safe, and whatever of it is still connected ended.
     let written = true;
     try {
-      if (node.revokedAt === undefined) services.registry.revoke(id);
+      services.registry.revoke(id);
     } catch (error) {
       written = false;
       logger.error('Deleting a node failed', { error: (error as Error)?.name });

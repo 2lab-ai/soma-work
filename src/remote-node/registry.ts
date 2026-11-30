@@ -10,6 +10,7 @@
  * the node keeps secret. A file that cannot be read (and no usable `.bak`) throws: never "no nodes".
  */
 import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
 import { Logger } from '../logger';
@@ -147,17 +148,23 @@ export class RemoteNodeRegistry {
   }
 
   /**
-   * Delete: drop the key, stamp the time. The row as it is now, or undefined when there was no live node `id`.
-   * One write decides it (throws when that fails: nothing changed). The `.bak` is refreshed after it, so a damaged live
-   * file does not bring the key back from the copy before the delete — and when only that refresh fails, the delete
-   * stands (logged).
+   * Delete: drop the key, stamp the time. The row as it is now, or undefined when there is no node `id`. One write
+   * decides it (throws when that fails: nothing changed). Then no `.bak` older than the delete may stay — a damaged
+   * live file would bring the key back from it: the `.bak` is refreshed, or removed when that fails; when it can be
+   * neither, this throws (the delete itself stands in the live file). A node already deleted gets that last step again
+   * (a retried delete) and its row back unchanged.
    */
   revoke(id: string): RemoteNodeRecord | undefined {
-    return this.update(
-      id,
-      (node) => (node.revokedAt !== undefined ? undefined : { ...node, publicKey: '', revokedAt: this.isoNow() }),
-      { durable: true },
-    );
+    const state = this.load();
+    const index = state.nodes.findIndex((n) => n.id === id);
+    if (index < 0) return undefined;
+    const node = state.nodes[index];
+    if (node.revokedAt === undefined) {
+      state.nodes[index] = { ...node, publicKey: '', revokedAt: this.isoNow() };
+      this.save(state);
+    }
+    this.refreshBackup(state);
+    return state.nodes[index];
   }
 
   /** The node was heard from now. */
@@ -186,7 +193,6 @@ export class RemoteNodeRegistry {
   private update(
     id: string,
     change: (node: RemoteNodeRecord) => RemoteNodeRecord | undefined,
-    options: { durable?: boolean } = {},
   ): RemoteNodeRecord | undefined {
     const state = this.load();
     const index = state.nodes.findIndex((n) => n.id === id);
@@ -195,22 +201,24 @@ export class RemoteNodeRegistry {
     if (!next) return undefined;
     state.nodes[index] = next;
     this.save(state);
-    if (options.durable) this.refreshBackup(state);
     return next;
   }
 
   /**
-   * After a write that must not be undone by a `.bak` fallback: write again, which promotes the new live file to `.bak`
-   * (both copies hold the change). The change itself was the write before; when this one fails, it still stands.
+   * After a write that a `.bak` fallback must not undo: write again, which promotes the new live file to `.bak` (both
+   * copies hold the change). When that fails, the `.bak` from before the change is removed instead — no `.bak` beats a
+   * stale one. When that fails too, throw: the change is in the live file, but it is not safe.
    */
   private refreshBackup(state: RegistryFile): void {
     try {
       this.save(state);
+      return;
     } catch (error) {
-      logger.warn('The registry change is saved, but its .bak copy could not be refreshed', {
+      logger.warn('The registry change is saved, but its .bak could not be refreshed; removing the old .bak', {
         error: (error as Error)?.message,
       });
     }
+    fs.rmSync(`${this.file}.bak`, { force: true });
   }
 
   private load(): RegistryFile {

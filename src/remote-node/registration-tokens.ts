@@ -11,6 +11,7 @@
  * A user gets {@link REGISTRATION_TOKENS_PER_HOUR} an hour; the count is in the file, so a restart does not reset it.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
 import { Logger } from '../logger';
@@ -124,12 +125,16 @@ export class RegistrationTokens {
     entry.usedAt = now;
     // One write spends it (throws when that fails: the token stays good).
     this.save(state);
-    // Again, so the `.bak` holds the use too: a damaged live file must not make a spent token good again. When only
-    // this refresh fails, the token is spent all the same — its owner is returned.
+    // No `.bak` older than the use may stay — a damaged live file must not make a spent token good again: write again
+    // (both copies hold the use), or remove the old `.bak` when that fails; when neither works, throw — the token is
+    // spent in the live file, but that is not safe.
     try {
       this.save(state);
     } catch (error) {
-      logger.warn('The token is spent, but the .bak copy could not be refreshed', { error: (error as Error)?.message });
+      logger.warn('The token is spent, but its .bak could not be refreshed; removing the old .bak', {
+        error: (error as Error)?.message,
+      });
+      fs.rmSync(`${this.file}.bak`, { force: true });
     }
     return { ok: true, owner: entry.owner };
   }

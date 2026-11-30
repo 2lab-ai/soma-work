@@ -19,8 +19,10 @@
  *   7. `soma-agent install-service` (a launchd user agent in the user's own domain).
  *
  * No step needs administrator rights. A failed run removes only what it made and puts back what it set aside: the
- * agent home if it did not exist before (else the files it put there, with the earlier ones back as they were), and —
- * after a successful register — the registration on this machine (`soma-agent uninstall`). The node's row at the main
+ * agent home if it did not exist before (else every entry that was not in it when the run began, with the earlier
+ * agent file and `node/` back as they were), the work root if it made it and it is still empty, and — once
+ * `install-service` ran — the service it may have loaded (booted out) and its plist (an earlier one put back). It never
+ * runs `soma-agent uninstall`, which removes the agent's files whoever put them there. The node's row at the main
  * host stays (offline); its owner deletes it from the list.
  *
  * Written for the bash macOS ships (3.2): no arrays, no `${var,,}`; shellcheck-clean. The two values baked in are
@@ -84,54 +86,75 @@ agent_home="$\{SOMA_AGENT_HOME:-$HOME/.soma-agent}"
 lock="$\{agent_home}.install-lock"
 agent_js="$agent_home/bin/soma-agent.mjs"
 umask 077
+SERVICE_LABEL='ai.2lab.soma-agent'
+plist="$HOME/Library/LaunchAgents/$\{SERVICE_LABEL}.plist"
+work_root="$HOME/soma-work"   # the agent's default work root (register makes it when it is missing)
 work=''
 locked=''
 made_home=''    # the agent home did not exist before this run: a failed run removes it whole
-made_bin=''     # this run made the home's bin/
+made_root=''    # the work root did not exist before this run
 staged=''       # this run's copy beside its place, before the rename
 kept_agent=''   # the agent file that was there before this run, set aside until the run ends
 placed_agent='' # this run put an agent file in place
 kept_node=''    # the node/ that was there before this run, set aside until the run ends
 placed_node=''  # this run put a node/ in place
 fresh_node=''   # Node.js was downloaded by this run (in the temporary folder)
-registered=''
+service_tried='' # install-service ran: it may have written the plist and loaded the service
 finished=''
 node_bin=''     # the Node.js that runs the agent now
 agent_run=''    # the agent file run now: the checked download, then the one in place
 
 put_back() { mv -f "$1" "$2" || printf 'soma-agent install: could not put %s back; it is at %s\n' "$2" "$1" >&2; }
 
-cleanup() {
-  if [ -z "$finished" ] && [ -n "$registered" ]; then
-    "$node_bin" "$agent_run" uninstall >/dev/null 2>&1 || true
-  fi
-  if [ -n "$work" ]; then
-    rm -rf "$work"
-  fi
-  if [ -z "$finished" ]; then
-    if [ -n "$made_home" ]; then
-      rm -rf "$agent_home"
+# A failed run takes back only what it made — never 'soma-agent uninstall', which removes the agent's files whoever
+# put them there (an existing home's config.json, its CLI cache).
+roll_back() {
+  if [ -n "$service_tried" ]; then
+    launchctl bootout "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+    if [ -f "$work/plist-before" ]; then
+      cp -p "$work/plist-before" "$plist" || printf 'soma-agent install: could not put %s back\n' "$plist" >&2
     else
-      # What this run put in goes; what was there before comes back as it was.
-      if [ -n "$staged" ]; then
-        rm -rf "$staged"
-      fi
-      if [ -n "$placed_agent" ]; then
-        rm -f "$agent_js"
-      fi
-      if [ -n "$kept_agent" ]; then
-        put_back "$kept_agent" "$agent_js"
-      fi
-      if [ -n "$made_bin" ]; then
-        rmdir "$agent_home/bin" 2>/dev/null || true
-      fi
-      if [ -n "$placed_node" ]; then
-        rm -rf "$agent_home/node"
-      fi
-      if [ -n "$kept_node" ]; then
-        put_back "$kept_node" "$agent_home/node"
-      fi
+      rm -f "$plist"
     fi
+  fi
+  if [ -n "$made_home" ]; then
+    rm -rf "$agent_home"
+  else
+    # What this run put in goes; what was there before comes back as it was.
+    if [ -n "$staged" ]; then
+      rm -rf "$staged"
+    fi
+    if [ -n "$placed_agent" ]; then
+      rm -f "$agent_js"
+    fi
+    if [ -n "$kept_agent" ]; then
+      put_back "$kept_agent" "$agent_js"
+    fi
+    if [ -n "$placed_node" ]; then
+      rm -rf "$agent_home/node"
+    fi
+    if [ -n "$kept_node" ]; then
+      put_back "$kept_node" "$agent_home/node"
+    fi
+    # Anything in the home that was not there when the run began (credentials, the marker, logs, bin/) goes.
+    if [ -f "$work/home-before" ]; then
+      for entry in "$agent_home"/* "$agent_home"/.[!.]* "$agent_home"/..?*; do
+        if [ -e "$entry" ] || [ -L "$entry" ]; then
+          if ! grep -qxF -- "$\{entry##*/}" "$work/home-before"; then
+            rm -rf "$entry"
+          fi
+        fi
+      done
+    fi
+  fi
+  if [ -n "$made_root" ]; then
+    rmdir "$work_root" 2>/dev/null || true
+  fi
+}
+
+cleanup() {
+  if [ -z "$finished" ]; then
+    roll_back
   else
     if [ -n "$kept_agent" ]; then
       rm -f "$kept_agent"
@@ -139,6 +162,9 @@ cleanup() {
     if [ -n "$kept_node" ]; then
       rm -rf "$kept_node"
     fi
+  fi
+  if [ -n "$work" ]; then
+    rm -rf "$work"
   fi
   if [ -n "$locked" ]; then
     rm -rf "$lock"
@@ -166,7 +192,14 @@ fi
 if [ ! -e "$agent_home" ] && [ ! -L "$agent_home" ]; then
   made_home='yes'
 fi
+if [ ! -e "$work_root" ] && [ ! -L "$work_root" ]; then
+  made_root='yes'
+fi
 work="$(mktemp -d "$\{TMPDIR:-/tmp}/soma-agent-install.XXXXXX")"
+# What the home held when this run began: a failed run removes only what is not on this list.
+if [ -z "$made_home" ]; then
+  ls -A "$agent_home" > "$work/home-before"
+fi
 
 # 3. The agent, checked against the hash this script was served with.
 curl -fsSL "$MAIN_URL/agent/bundle/$AGENT_SHA256.mjs" -o "$work/soma-agent.mjs" || die "cannot download the agent from $\{MAIN_URL}"
@@ -206,7 +239,6 @@ if [ -n "$name" ]; then
 else
   "$node_bin" "$agent_run" register --url "$MAIN_URL" --token "$token" || die 'registration failed'
 fi
-registered='yes'
 
 # 6. Into place: a copy beside its place, then one rename. What was there is set aside until the run ends.
 if [ ! -d "$agent_home" ]; then
@@ -229,7 +261,6 @@ if [ -n "$fresh_node" ]; then
 fi
 if [ ! -d "$agent_home/bin" ]; then
   mkdir -p "$agent_home/bin"
-  made_bin='yes'
 fi
 staged="$agent_home/bin/.soma-agent.mjs.new-$$"
 cp "$work/soma-agent.mjs" "$staged"
@@ -243,6 +274,10 @@ staged=''
 agent_run="$agent_js"
 
 # 7. Start the agent under launchd.
+if [ -f "$plist" ]; then
+  cp -p "$plist" "$work/plist-before"
+fi
+service_tried='yes'
 "$node_bin" "$agent_run" install-service || die 'could not start the agent service'
 finished='yes'
 say "done: this Mac is a soma-work node; it shows as online in the dashboard settings (노드) in a few seconds"
