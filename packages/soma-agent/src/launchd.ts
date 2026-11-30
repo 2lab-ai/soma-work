@@ -34,7 +34,7 @@ import {
   requireAgentHome,
 } from './ownership';
 import { type AgentPaths, launchAgentPlistPath, SERVICE_LABEL } from './paths';
-import { createTurnReportStore } from './turn-reports';
+import { createTurnReportStore, unacknowledgedResults } from './turn-reports';
 
 export type RunCommand = (
   command: string,
@@ -202,6 +202,8 @@ export interface UninstallOptions {
   readonly onLocked?: () => void;
   /** Called once everything of the agent's in its home is removed but the lock, which uninstall still holds. */
   readonly onRemoved?: () => void;
+  /** Called once the turns an agent left are ended, before anything is removed (tests change the home from it). */
+  readonly onRecovered?: () => void;
   /** How the turns an agent left are seen and ended (tests replace it; the default reads the OS). */
   readonly processes?: ProcessHooks;
 }
@@ -214,24 +216,29 @@ function requireOwnedPathsForUninstall(paths: AgentPaths): void {
 
 /**
  * End the turns an agent left, as the agent does at startup (the executor's own judgment, `cli-processes.ts`): the lock
- * means no agent runs here, not that no CLI does. A turn confirmed ended has its result kept for the main side (a next
- * agent sends it); one that cannot be confirmed makes uninstall refuse, with its record and everything else kept.
+ * means no agent runs here, not that no CLI does. A turn confirmed ended has its result kept for the main side — and
+ * uninstall then refuses until an agent, started once, has sent it and the main side acknowledged it; one that cannot
+ * be confirmed (or a record that cannot be read) makes uninstall refuse too, with its record and everything else kept.
+ * `stillRun` throws when the run folder is no longer the one uninstall locked.
  */
-async function endLeftTurns(options: UninstallOptions): Promise<void> {
+async function endLeftTurns(options: UninstallOptions, stillRun: () => void): Promise<void> {
   const reports = createTurnReportStore(options.paths.run);
   const problems: string[] = [];
   const result = await sweepOrphanClis(options.paths.run, {
     graceMs: SWEEP_KILL_GRACE_MS,
     hooks: options.processes,
     onError: (message) => problems.push(message),
-    onCleared: (record) =>
+    onCleared: (record) => {
+      stillRun();
       reports.save({
         sessionKey: record.sessionKey,
         turnId: record.turnId,
         cleared: true,
         ...(record.state === 'spawned' ? { marker: record.marker, turnStartedAt: record.turnStartedAt } : {}),
-      }),
+      });
+    },
   });
+  stillRun();
   if (result.kept.length > 0) {
     throw new ServiceError(
       `${result.kept.length} turn(s) a soma-agent started could not be confirmed ended (${problems.join('; ') || 'not confirmed'}): nothing was removed — their records, the credentials and the rest stay for \`soma-agent run\` (or install-service) to end them; then uninstall again`,
@@ -242,6 +249,52 @@ async function endLeftTurns(options: UninstallOptions): Promise<void> {
 /** What an agent home holds of the agent's — `run`, which holds the lock, and the marker, `owned.json`, go last. */
 const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'logs'];
 const LOCK_FILE = 'agent.lock';
+
+/** A real folder's identity (device and inode) as it is now — undefined for a link, a file, or nothing. */
+function folderIdentity(dir: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(dir, { bigint: true });
+    return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Remove what the folder `dir` holds (but `keep`), never through a link: before each step `dir` must still be the very
+ * folder `id` names (not a link put in its place); a link or file is unlinked itself, and only a real folder is entered
+ * (pinned the same way).
+ */
+function removeInside(dir: string, id: string, keep?: string): void {
+  const same = () => {
+    if (folderIdentity(dir) !== id) {
+      throw new ServiceError(
+        `${dir} changed while uninstall removed it (not the folder it checked): nothing more was removed`,
+      );
+    }
+  };
+  same();
+  for (const name of fs.readdirSync(dir)) {
+    if (name === keep) continue;
+    same();
+    removeOne(path.join(dir, name));
+  }
+}
+
+/** Remove one path, never following a link: a real folder is emptied (pinned to its identity) and removed. */
+function removeOne(full: string): void {
+  const sub = folderIdentity(full);
+  try {
+    if (sub === undefined) {
+      fs.unlinkSync(full);
+      return;
+    }
+    removeInside(full, sub);
+    fs.rmdirSync(full);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
 
 /** A folder's identity on disk — the same folder under any spelling (case, links, `..`). */
 function identity(dir: string): string {
@@ -376,12 +429,34 @@ export async function uninstallService(
     }
   }
   const removed: string[] = [];
+  let stillRun: () => void = () => undefined;
+  let lockedRun: string | undefined;
   try {
     options.onLocked?.();
     if (home.kind === 'agent') {
       // Again, now that it holds the lock, and before anything is ended or removed.
       requireOwnedPathsForUninstall(options.paths);
-      await endLeftTurns(options);
+      // The run folder it checked and locked: whatever is removed from it later is removed from this very folder.
+      const runId = folderIdentity(options.paths.run);
+      lockedRun = runId;
+      stillRun = () => {
+        if (runId === undefined || folderIdentity(options.paths.run) !== runId) {
+          throw new ServiceError(
+            `${options.paths.run} is no longer the folder uninstall checked and locked (replaced by a link?): nothing more was removed`,
+          );
+        }
+      };
+      await endLeftTurns(options, stillRun);
+      options.onRecovered?.();
+      stillRun();
+      // A result the main side has not acknowledged would be lost with the folder: the agent, started once, sends it.
+      // (Without credentials — a revoked node — nothing could ever send it, and the main side forgot the node.)
+      const unacked = unacknowledgedResults(options.paths.run);
+      if (unacked.length > 0 && fs.existsSync(options.paths.credentials)) {
+        throw new ServiceError(
+          `${unacked.length} turn result(s) in ${options.paths.run} not acknowledged by the main side yet: nothing was removed — start the agent once (\`soma-agent run\`, or \`soma-agent install-service\`) so it sends them and the main side acknowledges them, then uninstall again`,
+        );
+      }
     }
     const plistPath = launchAgentPlistPath(options.userHome);
     if (fs.existsSync(plistPath)) {
@@ -391,15 +466,14 @@ export async function uninstallService(
     if (home.kind === 'agent') {
       for (const entry of AGENT_FILES) {
         const full = path.join(options.paths.home, entry);
-        if (fs.existsSync(full)) {
-          fs.rmSync(full, { recursive: true, force: true });
+        if (fs.lstatSync(full, { throwIfNoEntry: false })) {
+          removeOne(full);
           removed.push(full);
         }
       }
-      // The run folder but its lock, which is uninstall's until the end.
-      for (const entry of fs.existsSync(options.paths.run) ? fs.readdirSync(options.paths.run) : []) {
-        if (entry !== LOCK_FILE) fs.rmSync(path.join(options.paths.run, entry), { recursive: true, force: true });
-      }
+      // The run folder but its lock, which is uninstall's until the end — the very folder it checked and locked.
+      stillRun();
+      if (lockedRun !== undefined) removeInside(options.paths.run, lockedRun, LOCK_FILE);
       // The marker goes only while it still reads as it did when uninstall looked.
       const marker = path.join(options.paths.home, OWNED_FILE);
       try {
