@@ -18,8 +18,8 @@ soma-work (Slack multi-tenant AI Assistant) 아키텍처 문서. 2026-06-10 기�
 | McpManager | MCP 서버 프로비저닝 (stdio) | `src/mcp-manager.ts`, `src/mcp/` |
 | PluginManager | 플러그인/마켓플레이스 라이프사이클 | `src/plugin/` |
 | AgentManager | 멀티 에이전트 인스턴스 기동 | `src/agent-manager.ts`, `src/agent-instance.ts` |
-| Claude Child Registry | Agent SDK 자식 프로세스 소유, 종료 시 bounded TERM→KILL 회수. 원격 자식(노드에서 도는 CLI)은 pid 없이 `remote: true`로 세션·턴에 묶여 같은 정리를 받는다 | `src/agent-runtime/claude-child-process-registry.ts` |
-| Remote CLI (RN-1, 아직 배선 없음) | 노드에서 도는 Claude Code CLI를 SDK `SpawnedProcess`로 — 프레임 채널(WebSocket) 위 stdio·kill·exit, env 허용 목록, spawn 프레임 전체 검사(자격증명이면 안 보냄). 노드 쪽 실행기는 자기 CLI·자기 env·이미 있는 cwd만 쓴다 | `src/agent-runtime/remote/`, `packages/remote-node/` |
+| Claude Child Registry | Agent SDK 자식 프로세스 소유, 종료 시 bounded TERM→KILL 회수. 원격 자식(노드에서 도는 CLI)은 pid 없이 `remote: true`로 세션·턴에 묶여 같은 정리를 받고, 노드가 종료를 확인하지 않은 원격 자식은 보류 시간 동안 그 세션을 붙잡는다 | `src/agent-runtime/claude-child-process-registry.ts` |
+| Remote CLI (RN-1, 아직 배선 없음) | 노드에서 도는 Claude Code CLI를 SDK `SpawnedProcess`로 — 프레임 채널(WebSocket) 위 stdio·kill·exit, env 허용 목록, spawn 프레임 전체 검사(자격증명이면 안 보냄). 노드 쪽 실행기는 자기 CLI·자기 env를 쓰고, 없는 cwd는 자기 작업 루트 안에서만 만든다(메인은 만들지 않는다) | `src/agent-runtime/remote/`, `packages/remote-node/` |
 | A2T Service | 음성→텍스트 (Python worker — faster-whisper, Apple Silicon에서는 mlx-whisper). 음성 메모용 1개 + 받아쓰기(서버 위스퍼)용 1개 | `services/a2t/worker.py`, `src/a2t/` |
 | 브라우저 위스퍼 | 브라우저 Web Worker에서 transformers.js Whisper(WebGPU/WebAssembly) + 같은 `DictationStream` 소스(`dictationStreamSource()`) | `src/conversation/dictation-browser-client.ts` |
 | 받아쓰기 스트림 | 브라우저 마이크(16 kHz) → `/ws/dictation` → `DictationStream`(0.5초마다 재전사, 연속 두 가설이 일치하는 앞부분 확정, 쉬면 구간 확정) → 글자 | `src/conversation/dictation-routes.ts`, `src/a2t/dictation-stream.ts`, `src/conversation/dictation-server-client.ts` |
