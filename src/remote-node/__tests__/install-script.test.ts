@@ -149,11 +149,15 @@ function fakeAgentBundle(): Buffer {
       '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
       '  const plist = path.join(process.env.HOME, "Library", "LaunchAgents", "ai.2lab.soma-agent.plist");',
       '  if (process.argv[2] === "register") {',
-      '    if (process.env.FAKE_FOREIGN_FILE) { fs.mkdirSync(path.dirname(process.env.FAKE_FOREIGN_FILE), { recursive: true }); fs.writeFileSync(process.env.FAKE_FOREIGN_FILE, "theirs\\n"); }',
+      // Another process, while register waits for the main host (paths separated by |).
+      '    for (const f of (process.env.FAKE_FOREIGN_FILE || "").split("|").filter(Boolean)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, "theirs\\n"); }',
+      // As the real agent: a failed register leaves nothing of its own; credentials that appeared are never overwritten.
+      '    if (process.env.FAKE_AGENT_FAIL === "register") process.exit(9);',
+      '    if (fs.existsSync(path.join(home, "credentials.json"))) { process.stderr.write("credentials appeared while registering; nothing was written\\n"); process.exit(9); }',
       '    fs.mkdirSync(home, { recursive: true });',
       '    fs.mkdirSync(path.join(process.env.HOME, "soma-work"), { recursive: true });',
       '    if (!fs.existsSync(path.join(home, "owned.json"))) fs.writeFileSync(path.join(home, "owned.json"), "{}\\n");',
-      '    if (process.argv[2] !== process.env.FAKE_AGENT_FAIL) fs.writeFileSync(path.join(home, "credentials.json"), "{}\\n");',
+      '    fs.writeFileSync(path.join(home, "credentials.json"), "{}\\n");',
       '  }',
       '  if (process.argv[2] === "install-service") {',
       '    fs.mkdirSync(path.join(home, "logs"), { recursive: true });',
@@ -525,7 +529,13 @@ describe('running it', { timeout: 60_000 }, () => {
         const result = await run(fail);
         expect(result.status).not.toBe(0);
         expect(agentCalls().map((c) => c.argv[0])).not.toContain('uninstall');
-        expect(tree(agentHome)).toEqual(before);
+        const after = tree(agentHome);
+        // The failed install-service call contributes nothing to the ledger: the empty logs/ it made stays (#1548).
+        if (fail === 'install-service') {
+          expect(after['logs/']).toBeDefined();
+          delete after['logs/'];
+        }
+        expect(after).toEqual(before);
         expect(fs.existsSync(plist())).toBe(false);
         expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
       });
@@ -547,10 +557,12 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(fs.readFileSync(plist(), 'utf8')).toBe('<plist>an earlier one</plist>\n');
     });
 
-    it('a home this run made is removed whole, the plist and the work root it made with it', async () => {
+    it('a home register made loses everything register made; only the empty logs/ of the failed install-service stays (#1548); plist and work root go', async () => {
       const result = await run('install-service');
       expect(result.status).not.toBe(0);
-      expect(homeEntries().filter((e) => e !== 'Library')).toEqual([]);
+      expect(homeEntries().filter((e) => e !== 'Library')).toEqual(['.soma-agent']);
+      expect(fs.readdirSync(path.join(home, '.soma-agent'))).toEqual(['logs']);
+      expect(fs.readdirSync(path.join(home, '.soma-agent', 'logs'))).toEqual([]);
       expect(fs.existsSync(plist())).toBe(false);
     });
 
@@ -614,7 +626,7 @@ describe('running it', { timeout: 60_000 }, () => {
       const result = await failingRun({ FAKE_FOREIGN_FILE: foreign, FAKE_AGENT_FAIL: 'install-service' });
       expect(result.status).not.toBe(0);
       expect(fs.readFileSync(foreign, 'utf8')).toBe('theirs\n');
-      expect(fs.readdirSync(agentHome)).toEqual(['notes.txt']);
+      expect(fs.readdirSync(agentHome)).toEqual(['logs', 'notes.txt']);
     });
 
     it('…and in a home register made: the home stays for that file, everything of the run is gone', async () => {
@@ -623,8 +635,39 @@ describe('running it', { timeout: 60_000 }, () => {
       const result = await failingRun({ FAKE_FOREIGN_FILE: foreign, FAKE_AGENT_FAIL: 'install-service' });
       expect(result.status).not.toBe(0);
       expect(fs.readFileSync(foreign, 'utf8')).toBe('theirs\n');
-      expect(fs.readdirSync(agentHome)).toEqual(['notes.txt']);
+      expect(fs.readdirSync(agentHome)).toEqual(['logs', 'notes.txt']);
       expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
+    });
+
+    it('review round 4: credentials.json and other agent-named files another process saves while register waits — the agent refuses, they keep their exact bytes', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(agentHome, { mode: 0o700 });
+      const theirs = ['credentials.json', 'owned.json', 'state.json', 'notes.txt'].map((f) => path.join(agentHome, f));
+      const result = await failingRun({ FAKE_FOREIGN_FILE: theirs.join('|') });
+      expect(result.status).not.toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register']);
+      for (const file of theirs) expect(fs.readFileSync(file, 'utf8')).toBe('theirs\n');
+    });
+
+    it('…and in a home that did not exist (the other process made it): its files and the folder stay', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      const theirs = ['credentials.json', 'owned.json'].map((f) => path.join(agentHome, f));
+      const result = await failingRun({ FAKE_FOREIGN_FILE: theirs.join('|') });
+      expect(result.status).not.toBe(0);
+      for (const file of theirs) expect(fs.readFileSync(file, 'utf8')).toBe('theirs\n');
+    });
+
+    it('a successful register followed by a failed step still takes back what register made', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(agentHome, { mode: 0o700 });
+      fs.writeFileSync(path.join(agentHome, 'config.json'), '{"mine":true}\n');
+      const result = await failingRun({ FAKE_AGENT_FAIL: 'install-service' });
+      expect(result.status).not.toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
+      expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(false);
+      expect(fs.existsSync(path.join(agentHome, 'owned.json'))).toBe(false);
+      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
+      expect(fs.readFileSync(path.join(agentHome, 'config.json'), 'utf8')).toBe('{"mine":true}\n');
     });
   });
 
