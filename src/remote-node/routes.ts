@@ -10,6 +10,8 @@
  *   GET    /agent/channel/<channelId>   WebSocket: one turn's data connection; `Authorization: Bearer <one-time token>`
  *   GET    /api/remote-nodes            the signed-in person's nodes; an admin in admin mode: everyone's
  *   DELETE /api/remote-nodes/:id        the owner, or an admin in admin mode; CSRF — key gone, connections ended now
+ *                                       (ended even when the registry write fails; a retry on a deleted node ends
+ *                                       them again and answers 200)
  *
  * The four node-facing paths take no dashboard sign-in: the registration token, the node's key and the channel token
  * are their credentials. The two `/api/remote-nodes` paths are the dashboard's (its sign-in, admin mode and CSRF).
@@ -184,7 +186,10 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
     perMessageDeflate: false,
     clientTracking: false,
   });
-  server.addHook('onClose', async () => {
+  // `preClose`, not `onClose`: Fastify runs `onClose` only after the HTTP server has closed, and the HTTP server waits
+  // for every connection — the node sockets are upgraded ones it never closes itself. So one node online would keep
+  // the daemon from stopping. The hub lets go of them first.
+  server.addHook('preClose', async () => {
     services.hub.close();
     controlServer.close();
     dataServer.close();
@@ -364,7 +369,7 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
       reply.status(500).send({ error: '노드 목록을 읽지 못했습니다' });
       return;
     }
-    if (!node || node.revokedAt !== undefined) {
+    if (!node) {
       reply.status(404).send({ error: '그런 노드가 없습니다' });
       return;
     }
@@ -372,18 +377,22 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
       reply.status(403).send({ error: '자기 노드만 지울 수 있습니다 — 다른 사람의 노드는 관리자 모드에서 지웁니다' });
       return;
     }
+    // The key goes in one registry write. Whatever that write does, every connection of the node ends and its unused
+    // tokens die right after — synchronously, so nothing logs in between. A node already deleted (a retry) gets the
+    // same ending: whatever of it is still connected goes.
+    let written = true;
     try {
-      if (!services.registry.revoke(id)) {
-        reply.status(404).send({ error: '그런 노드가 없습니다' });
-        return;
-      }
+      if (node.revokedAt === undefined) services.registry.revoke(id);
     } catch (error) {
+      written = false;
       logger.error('Deleting a node failed', { error: (error as Error)?.name });
-      reply.status(500).send({ error: '노드를 지우지 못했습니다' });
+    } finally {
+      services.hub.revoke(id);
+    }
+    if (!written) {
+      reply.status(500).send({ error: '노드를 지우지 못했습니다 — 연결은 끊었습니다. 다시 지워 주세요' });
       return;
     }
-    // The key is gone first, so nothing can log in again; then every live connection of it ends.
-    services.hub.revoke(id);
     logger.info('Remote node deleted', { nodeId: id, owner: node.owner, actor: person.userId });
     if (
       !services.audit({ action: 'node.revoke', actor: person.userId, nodeId: id, owner: node.owner, name: node.name })

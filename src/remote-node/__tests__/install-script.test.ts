@@ -216,7 +216,8 @@ describe('the rendered script', () => {
   });
 });
 
-describe('running it', () => {
+// Each test runs the real script (bash, tar, node); on a loaded machine that takes longer than vitest's 5 s default.
+describe('running it', { timeout: 60_000 }, () => {
   it('on anything but macOS: stops before touching the machine or the network', async () => {
     const script = renderInstallScript({ publicUrl: 'http://127.0.0.1:9', bundleSha256: SHA });
     const run = await runInstaller(script, ['--token', 'swreg_x'], { FAKE_UNAME_S: 'Linux' });

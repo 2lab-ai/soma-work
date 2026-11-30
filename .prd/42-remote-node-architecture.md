@@ -203,7 +203,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 폐기(`revoked`) | 유예 없음 — 모든 CLI 세션 즉시 종료, 자격 삭제, 종료 코드 3 | control과 그 노드의 모든 data 연결을 즉시 닫고 미사용 토큰 무효 |
 
 상한 (C8, 숫자 — 넘으면 새 연결 · `open-channel`을 명시적으로 거절하고 도는 턴은 그대로): 노드당 활성 data 연결 32 · 대기 handshake
-8 · 미소비 토큰 8 (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
+8 · 미소비 토큰 8 · 끝이 확인 안 된 턴 256(`hello.liveTurns` 최대와 같음, 밀어내지 않음) (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
 8 MiB, 60 s 넘게 이어지면 그 턴 실패(노드 실행기 `DEFAULT_BACKLOG_HIGH_BYTES` · `DEFAULT_BACKLOG_TIMEOUT_MS`) · CLI를 받는 동안 기다리는
 프레임 16 MiB(받은 메시지 바이트) · 1024개. D5(개인 노드 무제한)는 정책 한도가 없다는 뜻이지 자원 상한이 없다는 뜻이 아니다.
 

@@ -11,8 +11,9 @@
  *            one-time token in `Authorization: Bearer`; carries one turn's RN-1 frames (stdio only for now).
  *
  * Who gets what:
- * - `revoked` goes only to a node whose registry row is deleted. An unknown node, another key, a stale clock, frames
- *   out of order — `bye` and a policy close, never `revoked`: a lost or damaged row must not make a node delete its key.
+ * - `revoked` goes only to a node whose registry row is deleted, or that its owner is deleting (a delete ends the
+ *   connections even when the registry write fails). An unknown node, another key, a stale clock, frames out of order —
+ *   `bye` and a policy close, never `revoked`: a lost or damaged row must not make a node delete its key.
  * - A channel token is made only for a node whose control connection is authenticated and has said hello; it is bound
  *   to (node, control generation, sessionKey, turnId, channelId), kept as a SHA-256, good once and for
  *   {@link CHANNEL_TOKEN_TTL_MS}. Using it is one synchronous check-and-delete, so two upgrades racing with one token
@@ -21,8 +22,14 @@
  *   moves on: its unused tokens die and its data connections — its turns — are ended at once (well inside the grace
  *   the node gives them; a reconnect revives nothing).
  * - Deleting a node ends its control connection (after `revoked`) and every data connection of it, at once.
- * - Numeric caps: handshakes waiting for auth, unused tokens and data connections per node. Over a cap the new thing
- *   is refused outright; what already runs is left alone.
+ * - Numeric caps (.prd/42 §3): handshakes waiting for auth, unused tokens, data connections and turns not yet
+ *   confirmed ended, per node. Over a cap the new thing is refused outright; what already runs is left alone.
+ * - Every `turn-ended` is answered with `turn-ended-ack` (its own fields): the node keeps re-sending until then. A turn's
+ *   end may arrive more than once — its data `exit`, `turn-ended`, a re-send after a reconnect — and only the first
+ *   `cleared: true` releases the session.
+ * - A socket is closed with one of {@link ControlCloseReason}'s short ASCII codes, never a message: `ws` throws on a
+ *   close reason over 123 bytes, and a throw in a socket's listener ends the daemon. The detail goes to the log, the
+ *   `bye` frame and (for a protocol error) the audit ledger.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { type FrameChannel, webSocketFrameChannel } from '@soma/remote-node';
@@ -31,6 +38,7 @@ import {
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
+  MAX_LIVE_TURNS,
   type TurnEndedFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
@@ -42,22 +50,58 @@ import type { RemoteNodeRegistry } from './registry';
 
 /** How long a channel token is good for (ms): the node dials its data connection as soon as it is asked. */
 export const CHANNEL_TOKEN_TTL_MS = 30_000;
-/** Data connections (running turns) one node may hold at once. */
-export const MAX_DATA_CHANNELS_PER_NODE = 16;
-/** Channel tokens one node may hold unused at once. */
-export const MAX_PENDING_CHANNELS_PER_NODE = 16;
-/** Control connections that have not authenticated yet, across all nodes. */
-export const MAX_PENDING_HANDSHAKES = 32;
-/** A control connection must authenticate and say hello within this (ms). */
-export const AUTH_TIMEOUT_MS = 10_000;
+/** Data connections (running turns) one node may hold at once (.prd/42 §3). */
+export const MAX_DATA_CHANNELS_PER_NODE = 32;
+/** Channel tokens one node may hold unused at once (.prd/42 §3). */
+export const MAX_PENDING_CHANNELS_PER_NODE = 8;
+/** Control connections that have not authenticated yet (.prd/42 §3 — before auth no node is known: across all). */
+export const MAX_PENDING_HANDSHAKES = 8;
+/** A control connection must authenticate and say hello within this (ms, .prd/42 §3). */
+export const AUTH_TIMEOUT_MS = 15_000;
+/**
+ * Turns one node was given whose end it has not confirmed (`cleared: true`), at most — as many as one `hello` can list
+ * back. They are never dropped to make room: at the cap a new `open-channel` is refused.
+ */
+export const MAX_UNCONFIRMED_TURNS_PER_NODE = MAX_LIVE_TURNS;
 /** The main side pings an idle control connection this often (ms)… */
 export const PING_INTERVAL_MS = 20_000;
 /** …and ends one it heard nothing from for this long (ms). The node pings every 15 s. */
 export const DEAD_AFTER_MS = 60_000;
 /** `lastSeen` is written to the registry at most this often per node while it is connected (ms). */
 const LAST_SEEN_EVERY_MS = 60_000;
-/** Turns remembered per node for `turn-ended` (newest kept). */
-const MAX_TURNS_PER_NODE = 256;
+/** The longest `bye` reason sent (the node's decoder takes up to 512 characters). */
+const MAX_BYE_REASON = 200;
+/** When the main host stops: how long a node gets to answer the close before its sockets are cut (ms). */
+const STOP_GRACE_MS = 1_000;
+
+/**
+ * What the main side closes a control connection with — a fixed, short ASCII code (`ws` throws on a close reason over
+ * 123 bytes). The words for a person travel in the `bye` before it.
+ */
+export type ControlCloseReason =
+  | 'busy'
+  | 'auth-timeout'
+  | 'auth-refused'
+  | 'protocol'
+  | 'registry-unavailable'
+  | 'revoked'
+  | 'replaced'
+  | 'silent'
+  | 'bye'
+  | 'stopping';
+
+/** Close `socket` with `code` and a fixed `reason`; a socket that cannot take a close is cut. Never throws. */
+function closeSocket(socket: WebSocket, code: number, reason: ControlCloseReason): void {
+  try {
+    socket.close(code, reason);
+  } catch {
+    try {
+      socket.terminate();
+    } catch {
+      // Already gone.
+    }
+  }
+}
 
 export interface HubTiming {
   readonly authTimeoutMs: number;
@@ -71,6 +115,7 @@ export interface HubLimits {
   readonly maxDataChannelsPerNode: number;
   readonly maxPendingChannelsPerNode: number;
   readonly maxPendingHandshakes: number;
+  readonly maxUnconfirmedTurnsPerNode: number;
 }
 
 export interface HubOptions {
@@ -138,6 +183,7 @@ interface DataConnection {
   readonly sessionKey: string;
   readonly turnId: string;
   readonly channel: FrameChannel;
+  readonly socket: WebSocket;
 }
 
 interface NodeState {
@@ -150,9 +196,10 @@ interface NodeState {
   readonly claimed: Map<string, ChannelClaim>;
   readonly data: Map<string, DataConnection>;
   /**
-   * `sessionKey\0turnId` of the turns this node was given a channel for, oldest first — the only turns its
-   * `turn-ended` may speak for. `liveOnNode`: the node's last `hello` listed it among the turns whose CLI session it
-   * has not confirmed gone.
+   * `sessionKey\0turnId` of the turns this node was given a channel for and has not confirmed ended — the only turns
+   * its `turn-ended` may speak for. A turn leaves when its end is confirmed (`cleared: true` on its data `exit` or in
+   * `turn-ended`) or when its channel never opened; never to make room. `liveOnNode`: the node's last `hello` (or a
+   * `cleared: false`) listed it among the turns whose CLI session it has not confirmed gone.
    */
   readonly turns: Map<string, { sessionKey: string; turnId: string; liveOnNode: boolean }>;
 }
@@ -200,6 +247,7 @@ export class RemoteNodeHub {
       maxDataChannelsPerNode: MAX_DATA_CHANNELS_PER_NODE,
       maxPendingChannelsPerNode: MAX_PENDING_CHANNELS_PER_NODE,
       maxPendingHandshakes: MAX_PENDING_HANDSHAKES,
+      maxUnconfirmedTurnsPerNode: MAX_UNCONFIRMED_TURNS_PER_NODE,
       ...options.limits,
     };
     this.now = options.now ?? Date.now;
@@ -237,7 +285,7 @@ export class RemoteNodeHub {
       // The close that follows does the bookkeeping.
     });
     if (!this.acceptsHandshake()) {
-      socket.close(1013, 'too many connections waiting to authenticate');
+      closeSocket(socket, 1013, 'busy');
       return;
     }
     this.handshakes.add(socket);
@@ -247,19 +295,29 @@ export class RemoteNodeHub {
     const send = (frame: ControlFrame) => {
       if (socket.readyState === socket.OPEN) socket.send(encodeControlFrame(frame));
     };
-    const refuse = (reason: string, code = 1008) => {
+    /** Turn the connection away: `bye` with `detail`, then a close with the fixed `close` code. */
+    const refuse = (close: ControlCloseReason, detail: string, code = 1008) => {
       phase = 'done';
+      if (close === 'protocol') {
+        logger.warn('A node control connection broke the protocol; closed', { nodeId: control?.nodeId, detail });
+        this.audit({
+          action: 'control.refused',
+          ...(control ? { nodeId: control.nodeId } : {}),
+          reason: detail,
+          remote,
+        });
+      }
       // An authenticated connection's generation ends now — not when the peer finishes the close handshake.
       const state = control ? this.nodes.get(control.nodeId) : undefined;
       if (state && control && state.control === control) {
-        this.endControl(state, reason, { code });
+        this.endControl(state, detail, { code, close });
         return;
       }
-      send({ type: 'bye', reason });
-      socket.close(code, reason.slice(0, 120));
+      send({ type: 'bye', reason: detail.slice(0, MAX_BYE_REASON) });
+      closeSocket(socket, code, close);
     };
     const authTimer = setTimeout(() => {
-      if (phase === 'challenged' || phase === 'authed') refuse('authentication timed out');
+      if (phase === 'challenged' || phase === 'authed') refuse('auth-timeout', 'authentication timed out');
     }, this.timing.authTimeoutMs);
     authTimer.unref?.();
     let pingTimer: ReturnType<typeof setInterval> | undefined;
@@ -270,19 +328,19 @@ export class RemoteNodeHub {
         node = this.registry.get(frame.nodeId);
       } catch (error) {
         logger.error('Node registry unreadable; refusing a node login', { error: (error as Error)?.name });
-        refuse('the main host cannot read its node registry right now', 1011);
+        refuse('registry-unavailable', 'the main host cannot read its node registry right now', 1011);
         return;
       }
       if (node?.revokedAt !== undefined) {
         this.audit({ action: 'auth.refused', nodeId: frame.nodeId, reason: 'revoked', remote });
         phase = 'done';
         send({ type: 'revoked' });
-        socket.close(1008, 'node revoked');
+        closeSocket(socket, 1008, 'revoked');
         return;
       }
       if (!node) {
         this.audit({ action: 'auth.refused', nodeId: frame.nodeId, reason: 'unknown-node', remote });
-        refuse('authentication refused');
+        refuse('auth-refused', 'authentication refused');
         return;
       }
       const verdict = verifyNodeAuth(frame, {
@@ -293,12 +351,12 @@ export class RemoteNodeHub {
       });
       if (!verdict.ok) {
         this.audit({ action: 'auth.refused', nodeId: frame.nodeId, reason: verdict.reason, remote });
-        refuse('authentication refused');
+        refuse('auth-refused', 'authentication refused');
         return;
       }
       const state = this.stateOf(node.id);
       // A node's second connection ends the first (its generation ends with it).
-      if (state.control) this.endControl(state, 'replaced by a newer connection');
+      if (state.control) this.endControl(state, 'replaced by a newer connection', { close: 'replaced' });
       state.generation += 1;
       control = { socket, nodeId: node.id, generation: state.generation, since: this.now() };
       state.control = control;
@@ -314,7 +372,7 @@ export class RemoteNodeHub {
       try {
         frame = decodeControlFrame(textOf(raw), 'node');
       } catch (error) {
-        refuse(`protocol: ${(error as Error).message}`.slice(0, 200));
+        refuse('protocol', `protocol: ${(error as Error).message}`);
         return;
       }
       if (control) {
@@ -325,10 +383,10 @@ export class RemoteNodeHub {
       }
       switch (frame.type) {
         case 'auth':
-          if (phase !== 'challenged') return refuse('protocol: auth twice');
+          if (phase !== 'challenged') return refuse('protocol', 'protocol: auth twice');
           return authenticate(frame);
         case 'hello':
-          if (phase !== 'authed' || !control) return refuse('protocol: hello before auth');
+          if (phase !== 'authed' || !control) return refuse('protocol', 'protocol: hello before auth');
           control.hello = frame;
           phase = 'online';
           clearTimeout(authTimer);
@@ -339,26 +397,31 @@ export class RemoteNodeHub {
           logger.info('Remote node online', { nodeId: control.nodeId, agentVersion: frame.agentVersion });
           return;
         case 'ping':
-          if (phase !== 'online') return refuse('protocol: ping before hello');
+          if (phase !== 'online') return refuse('protocol', 'protocol: ping before hello');
           send({ type: 'pong' });
           return;
         case 'pong':
-          if (phase !== 'online') return refuse('protocol: pong before hello');
+          if (phase !== 'online') return refuse('protocol', 'protocol: pong before hello');
           return;
         case 'turn-ended':
-          if (phase !== 'online' || !control) return refuse('protocol: turn-ended before hello');
+          if (phase !== 'online' || !control) return refuse('protocol', 'protocol: turn-ended before hello');
           this.turnEnded(control.nodeId, frame);
+          // Every report is answered — a repeat too — so the node stops re-sending it.
+          send({ type: 'turn-ended-ack', sessionKey: frame.sessionKey, turnId: frame.turnId, cleared: frame.cleared });
           return;
         case 'bye': {
           phase = 'done';
           // The node is leaving: its generation ends now, not when the close handshake finishes.
           const state = control ? this.nodes.get(control.nodeId) : undefined;
-          if (state && control && state.control === control) this.endControl(state, frame.reason, { code: 1000 });
-          else socket.close(1000);
+          if (state && control && state.control === control) {
+            this.endControl(state, frame.reason, { code: 1000, close: 'bye' });
+          } else {
+            closeSocket(socket, 1000, 'bye');
+          }
           return;
         }
         default:
-          refuse(`protocol: a node does not send ${frame.type}`);
+          refuse('protocol', `protocol: a node does not send ${frame.type}`);
       }
     });
 
@@ -369,7 +432,7 @@ export class RemoteNodeHub {
       this.handshakes.delete(socket);
       if (!control) return;
       const state = this.stateOf(control.nodeId);
-      if (state.control === control) this.endControl(state, 'control connection lost');
+      if (state.control === control) this.endControl(state, 'control connection lost', { close: 'bye' });
     });
     send({ type: 'challenge', nonce });
   }
@@ -380,30 +443,44 @@ export class RemoteNodeHub {
     if (state.control !== control) return;
     if (this.now() - (state.lastHeard ?? 0) > this.timing.deadAfterMs) {
       logger.warn('Remote node went silent; ending its control connection', { nodeId: control.nodeId });
-      this.endControl(state, 'no answer from the node');
+      this.endControl(state, 'no answer from the node', { close: 'silent' });
       return;
     }
     if (control.socket.readyState === control.socket.OPEN) control.socket.send(encodeControlFrame({ type: 'ping' }));
   }
 
   /**
-   * The end of a control generation: the socket closes (when it has not), the generation moves on, its unused
-   * channel tokens die and its data connections — its turns — end now.
+   * The end of a control generation: the socket closes (when it has not) with the fixed `close` code, the generation
+   * moves on, its unused channel tokens die and its data connections — its turns — end now. `reason` is for people:
+   * the log, and the `bye` the node gets.
    */
-  private endControl(state: NodeState, reason: string, opts: { revoked?: boolean; code?: number } = {}): void {
+  private endControl(
+    state: NodeState,
+    reason: string,
+    opts: { readonly close: ControlCloseReason; readonly revoked?: boolean; readonly code?: number },
+  ): void {
     const control = state.control;
     state.control = undefined;
     state.generation += 1;
     if (control) {
-      try {
-        if (control.socket.readyState === control.socket.OPEN) {
-          control.socket.send(encodeControlFrame(opts.revoked ? { type: 'revoked' } : { type: 'bye', reason }));
-          control.socket.close(opts.code ?? (opts.revoked ? 1008 : 1000), reason.slice(0, 120));
-        } else {
-          control.socket.terminate();
+      const socket = control.socket;
+      if (socket.readyState === socket.OPEN) {
+        try {
+          socket.send(
+            encodeControlFrame(
+              opts.revoked ? { type: 'revoked' } : { type: 'bye', reason: reason.slice(0, MAX_BYE_REASON) },
+            ),
+          );
+        } catch {
+          // The close below still ends it.
         }
-      } catch {
-        control.socket.terminate();
+        closeSocket(socket, opts.code ?? (opts.revoked ? 1008 : 1000), opts.close);
+      } else {
+        try {
+          socket.terminate();
+        } catch {
+          // Already gone.
+        }
       }
       this.writeLastSeen(state, control.nodeId, true);
       logger.info('Remote node control connection ended', { nodeId: control.nodeId, reason });
@@ -442,8 +519,8 @@ export class RemoteNodeHub {
 
   /**
    * Ask `nodeId` to open a data connection for one turn; resolves with the main side's end once the node dialed in
-   * with the token. Refused (rejects) when the node is not online or is at a cap; rejects when the token expires
-   * unused, the control generation ends, or the node is deleted.
+   * with the token. Refused (rejects) when the node is not online or is at a cap — the turns it has not confirmed
+   * ended included; rejects when the token expires unused, the control generation ends, or the node is deleted.
    */
   openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel> {
     const state = this.nodes.get(nodeId);
@@ -457,6 +534,12 @@ export class RemoteNodeHub {
     // Upgrades that spent their token but have not attached yet hold a place too.
     if (state.data.size + state.claimed.size >= this.limits.maxDataChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} runs too many turns at once`));
+    }
+    // A held turn is never dropped to make room (its `turn-ended` must still find it): at the cap, no new one.
+    if (state.turns.size >= this.limits.maxUnconfirmedTurnsPerNode) {
+      return Promise.reject(
+        new HubRefusedError(`node ${nodeId} holds too many turns it has not confirmed ended — it takes no new one`),
+      );
     }
     const channelId = `ch_${randomBytes(12).toString('hex')}`;
     const token = randomBytes(32).toString('base64url');
@@ -519,6 +602,7 @@ export class RemoteNodeHub {
     } else if (!control?.hello || control.socket.readyState !== control.socket.OPEN) refusal = 'node-offline';
     else if (state.data.size + state.claimed.size >= this.limits.maxDataChannelsPerNode) refusal = 'too-many';
     if (refusal) {
+      this.forgetTurn(state, pending.sessionKey, pending.turnId);
       pending.reject(new HubRefusedError(`data connection for ${channelId} refused: ${refusal}`));
       return { refused: refusal };
     }
@@ -540,6 +624,8 @@ export class RemoteNodeHub {
     const state = this.nodes.get(claim.nodeId);
     if (state?.claimed.get(claim.channelId) !== claim) return;
     state.claimed.delete(claim.channelId);
+    // No data connection, so no spawn reached the node: nothing of the turn ran there.
+    this.forgetTurn(state, claim.sessionKey, claim.turnId);
     claim.reject(new HubRefusedError(`data connection for ${claim.channelId} not attached: ${reason}`));
   }
 
@@ -550,8 +636,9 @@ export class RemoteNodeHub {
     const stillClaimed = state.claimed.get(claim.channelId) === claim;
     state.claimed.delete(claim.channelId);
     if (!stillClaimed || state.generation !== claim.generation || !state.control) {
-      // The generation ended between the claim and the upgrade: the turn is over.
+      // The generation ended between the claim and the upgrade: the turn is over before anything of it ran.
       channel.close('the control connection that asked for this channel is gone');
+      if (stillClaimed) this.forgetTurn(state, claim.sessionKey, claim.turnId);
       claim.reject(new HubRefusedError(`data connection for ${claim.channelId} refused: stale-generation`));
       return;
     }
@@ -561,29 +648,42 @@ export class RemoteNodeHub {
       sessionKey: claim.sessionKey,
       turnId: claim.turnId,
       channel,
+      socket,
     });
     channel.onClose(() => state.data.delete(claim.channelId));
+    // The turn's `exit` with `cleared: true` confirms its end (a later `turn-ended` for it is a repeat). Any other end
+    // keeps it until the node's `turn-ended {cleared: true}`.
+    channel.onFrame((frame) => {
+      if (frame.type === 'exit' && frame.cleared === true) {
+        this.confirmTurn(state, claim.nodeId, claim.sessionKey, claim.turnId);
+      }
+    });
     claim.resolve(channel);
   }
 
   private dropPending(state: NodeState, pending: PendingChannel, reason: string): void {
     state.pending.delete(pending.channelId);
     clearTimeout(pending.timer);
+    // The token was never used: the node never had this turn's data connection, so nothing of it ran there.
+    this.forgetTurn(state, pending.sessionKey, pending.turnId);
     pending.reject(new HubRefusedError(`channel ${pending.channelId} not opened: ${reason}`));
   }
 
   /**
-   * C6 — the node ended a turn without its `exit` reaching the main side (or confirmed it gone later). Only a turn this
-   * node was given counts, and only `cleared` releases the main side's hold on that session (`onTurnCleared` →
-   * the child registry's `confirmRemoteExit`); `cleared: false` keeps it — the node sends `cleared: true` once it
-   * knows, after a reconnect if need be.
+   * C6 — the node ended a turn without being sure its `exit` reached the main side (or confirmed it gone later). Only a
+   * turn this node was given and has not confirmed ended counts, and only `cleared` releases the main side's hold on
+   * that session (`onTurnCleared` → the child registry's `confirmRemoteExit`); `cleared: false` keeps it. A report for
+   * a turn already confirmed (its data `exit`, an earlier `turn-ended`) is a repeat: nothing changes. The caller acks
+   * every report.
    */
   private turnEnded(nodeId: string, frame: TurnEndedFrame): void {
     const state = this.stateOf(nodeId);
     const key = turnKey(frame.sessionKey, frame.turnId);
     const turn = state.turns.get(key);
     if (!turn) {
-      logger.warn('A node reported the end of a turn it was not given; ignored', { nodeId });
+      logger.info('A node reported the end of a turn it holds no place for (a repeat, or not its turn); ignored', {
+        nodeId,
+      });
       return;
     }
     if (!frame.cleared) {
@@ -594,9 +694,17 @@ export class RemoteNodeHub {
       });
       return;
     }
-    state.turns.delete(key);
+    this.confirmTurn(state, nodeId, frame.sessionKey, frame.turnId);
+  }
+
+  /**
+   * The node confirmed the turn's CLI session gone (`cleared: true` — on its data `exit` or in `turn-ended`, whichever
+   * comes first): it holds no place any more, and the session's hold is released, once. The second is a no-op.
+   */
+  private confirmTurn(state: NodeState, nodeId: string, sessionKey: string, turnId: string): void {
+    if (!state.turns.delete(turnKey(sessionKey, turnId))) return;
     try {
-      this.onTurnCleared?.(frame.sessionKey, frame.turnId);
+      this.onTurnCleared?.(sessionKey, turnId);
     } catch (error) {
       logger.error('Releasing a cleared remote turn failed', { nodeId, error: (error as Error)?.name });
     }
@@ -624,29 +732,58 @@ export class RemoteNodeHub {
       .map((t) => ({ sessionKey: t.sessionKey, turnId: t.turnId }));
   }
 
+  /** A turn given to the node: it holds a place until its end is confirmed (never dropped to make room). */
   private rememberTurn(state: NodeState, sessionKey: string, turnId: string): void {
     const key = turnKey(sessionKey, turnId);
-    state.turns.delete(key);
-    state.turns.set(key, { sessionKey, turnId, liveOnNode: false });
-    while (state.turns.size > MAX_TURNS_PER_NODE) state.turns.delete(state.turns.keys().next().value as string);
+    if (!state.turns.has(key)) state.turns.set(key, { sessionKey, turnId, liveOnNode: false });
+  }
+
+  /** The turn's end is confirmed, or nothing of it ever reached the node. */
+  private forgetTurn(state: NodeState, sessionKey: string, turnId: string): void {
+    state.turns.delete(turnKey(sessionKey, turnId));
   }
 
   // ── delete ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** The node is deleted: `revoked` to its control connection, then that and every data connection end — now. */
+  /**
+   * The node is deleted: `revoked` to its control connection, then that and every data connection end and its unused
+   * tokens die — now. Safe to call again (a retried delete): it ends whatever came back.
+   */
   revoke(nodeId: string): void {
     const state = this.nodes.get(nodeId);
     if (!state) return;
-    this.endControl(state, 'node revoked', { revoked: true });
+    this.endControl(state, 'node revoked', { revoked: true, close: 'revoked' });
     for (const data of [...state.data.values()]) data.channel.close('node revoked');
   }
 
-  /** Close everything (the web server is stopping). */
+  /**
+   * Close everything, and take nothing new (the web server is stopping). Called before the HTTP server closes: the
+   * node sockets are upgraded connections it would otherwise wait for.
+   */
   close(): void {
     this.closed = true;
-    for (const state of this.nodes.values()) this.endControl(state, 'main host stopping');
-    for (const socket of this.handshakes) socket.terminate();
+    const sockets: WebSocket[] = [];
+    for (const state of this.nodes.values()) {
+      if (state.control) sockets.push(state.control.socket);
+      for (const data of state.data.values()) sockets.push(data.socket);
+      this.endControl(state, 'main host stopping', { close: 'stopping', code: 1001 });
+    }
+    const cut = (socket: WebSocket) => {
+      try {
+        socket.terminate();
+      } catch {
+        // Already gone.
+      }
+    };
+    for (const socket of this.handshakes) cut(socket);
     this.handshakes.clear();
+    // A node that does not answer the close (`ws` would wait 30 s for it) must not hold the stop: cut what is left.
+    if (sockets.length > 0) {
+      const timer = setTimeout(() => {
+        for (const socket of sockets) if (socket.readyState !== socket.CLOSED) cut(socket);
+      }, STOP_GRACE_MS);
+      timer.unref?.();
+    }
   }
 
   private stateOf(nodeId: string): NodeState {

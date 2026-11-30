@@ -86,8 +86,8 @@ export async function startRoutesServer(options: RoutesServerOptions): Promise<R
     url,
     server,
     services,
+    // As the product stops: Fastify's close alone (the routes' `preClose` lets go of the node sockets).
     close: async () => {
-      services.hub.close();
       await server.close();
     },
   };

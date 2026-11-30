@@ -148,7 +148,9 @@ export class RemoteNodeRegistry {
 
   /**
    * Delete: drop the key, stamp the time. The row as it is now, or undefined when there was no live node `id`.
-   * Written into the `.bak` too: a damaged live file must not bring the key back from the copy before the delete.
+   * One write decides it (throws when that fails: nothing changed). The `.bak` is refreshed after it, so a damaged live
+   * file does not bring the key back from the copy before the delete — and when only that refresh fails, the delete
+   * stands (logged).
    */
   revoke(id: string): RemoteNodeRecord | undefined {
     return this.update(
@@ -193,9 +195,22 @@ export class RemoteNodeRegistry {
     if (!next) return undefined;
     state.nodes[index] = next;
     this.save(state);
-    // The second write promotes the first to `.bak`: both copies hold the change.
-    if (options.durable) this.save(state);
+    if (options.durable) this.refreshBackup(state);
     return next;
+  }
+
+  /**
+   * After a write that must not be undone by a `.bak` fallback: write again, which promotes the new live file to `.bak`
+   * (both copies hold the change). The change itself was the write before; when this one fails, it still stands.
+   */
+  private refreshBackup(state: RegistryFile): void {
+    try {
+      this.save(state);
+    } catch (error) {
+      logger.warn('The registry change is saved, but its .bak copy could not be refreshed', {
+        error: (error as Error)?.message,
+      });
+    }
   }
 
   private load(): RegistryFile {

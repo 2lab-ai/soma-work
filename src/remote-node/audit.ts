@@ -1,7 +1,7 @@
 /**
  * The remote-node audit ledger (#1529): one JSON line per registration token handed out, node registered, node
- * deleted, and refusal (a registration or a node login the main host turned away). `DATA_DIR/remote-node-audit.jsonl`,
- * 0600, opened with O_APPEND and O_NOFOLLOW, synced. No model writes it (`approvalRecordPaths`).
+ * deleted, and refusal (a registration, a node login, or a control connection that broke the protocol).
+ * `DATA_DIR/remote-node-audit.jsonl`, 0600, opened with O_APPEND and O_NOFOLLOW, synced. No model writes it (`approvalRecordPaths`).
  *
  * Never a value: no token, no key, no signature. The record type has no field for one, and the writer copies only
  * the fields it knows, so a caller's mistake cannot put one on disk.
@@ -21,7 +21,9 @@ export type RemoteNodeAuditAction =
   /** A node deleted from the list by `actor`: its key gone, its connections ended. */
   | 'node.revoke'
   /** A control login refused: `reason` (unknown-node · revoked · bad-signature · stale · …). */
-  | 'auth.refused';
+  | 'auth.refused'
+  /** A control connection closed for breaking the protocol: `reason` is the decoder's words (field names, never values). */
+  | 'control.refused';
 
 export interface RemoteNodeAuditRecord {
   action: RemoteNodeAuditAction;

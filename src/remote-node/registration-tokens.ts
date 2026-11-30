@@ -122,9 +122,15 @@ export class RegistrationTokens {
     if (entry.usedAt !== undefined) return { ok: false, reason: 'used' };
     if (now >= entry.expiresAt) return { ok: false, reason: 'expired' };
     entry.usedAt = now;
+    // One write spends it (throws when that fails: the token stays good).
     this.save(state);
-    // Again, so the `.bak` holds the use too: a damaged live file must not make a spent token good again.
-    this.save(state);
+    // Again, so the `.bak` holds the use too: a damaged live file must not make a spent token good again. When only
+    // this refresh fails, the token is spent all the same — its owner is returned.
+    try {
+      this.save(state);
+    } catch (error) {
+      logger.warn('The token is spent, but the .bak copy could not be refreshed', { error: (error as Error)?.message });
+    }
     return { ok: true, owner: entry.owner };
   }
 

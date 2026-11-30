@@ -173,4 +173,31 @@ describe('install → online → delete → revoked, with the real routes and th
     await closed;
     expect(frames).toEqual(['challenge', 'revoked']);
   }, 60_000);
+  it('a custom SOMA_AGENT_HOME that does not exist yet: the pasted line registers and installs there (review round 1, #1547)', async () => {
+    const issued = main.services.tokens.issue('U_OWNER');
+    if (!issued.ok) throw new Error('rate limited');
+    const custom = path.join(root, 'custom-agent-home');
+    const run = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
+      const child = spawn(
+        '/bin/bash',
+        ['-c', `curl -fsSL '${main.url}/agent/install.sh' | bash -s -- --token '${issued.token}' --name e2e-custom`],
+        { env: { ...env(), SOMA_AGENT_HOME: custom }, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let stderr = '';
+      child.stderr.on('data', (d) => {
+        stderr += d;
+      });
+      child.stdout.resume();
+      const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+      child.on('close', (status) => {
+        clearTimeout(timer);
+        resolve({ status, stderr });
+      });
+    });
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    expect(fs.existsSync(path.join(custom, 'credentials.json'))).toBe(true);
+    expect(fs.existsSync(path.join(custom, 'bin', 'soma-agent.mjs'))).toBe(true);
+    expect(main.services.registry.active().map((n) => n.name)).toEqual(['e2e-custom']);
+  }, 180_000);
 });

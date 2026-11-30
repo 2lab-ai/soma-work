@@ -686,10 +686,25 @@ describe('turn-ended and live turns (C6)', () => {
     });
   });
 
-  /** The node was given (SESSION, turnId) and the main side holds that session: its exit was never confirmed. */
+  /**
+   * The node was given (SESSION, turnId), ran it on its data connection, and that connection was lost before the exit:
+   * the main side holds that session — its exit was never confirmed. (A channel the node never dialed holds nothing:
+   * no spawn reached it.)
+   */
   async function heldTurn(peer: Peer, node: Node, turnId: string): Promise<void> {
-    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId }).catch(() => undefined);
-    await peer.next('open-channel');
+    const asked = main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId });
+    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
+      headers: { authorization: `Bearer ${frame.token}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      data.once('open', () => resolve());
+      data.once('error', reject);
+    });
+    const channel = await asked;
+    const lost = new Promise<void>((resolve) => channel.onClose(() => resolve()));
+    data.terminate();
+    await lost;
     const child = unconfirmedRemoteChild(turnId);
     registry.track(child, { sessionKey: SESSION });
     child.finish(null, null);
@@ -1089,6 +1104,29 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     expect(closes.map((c) => c[1])).toEqual(['replaced', 'revoked', 'stopping']);
   });
 
+  it('stopping while a node does not answer the close: its sockets are cut, and the server still stops at once', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const asked = main.services.hub.openChannel(node.id, TURN);
+    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
+      headers: { authorization: `Bearer ${frame.token}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      data.once('open', () => resolve());
+      data.once('error', reject);
+    });
+    await asked;
+    // The node reads nothing from here on: it never answers a close (`ws` would wait 30 s for that).
+    for (const socket of [peer.socket, data]) (socket as unknown as { _socket: { pause(): void } })._socket.pause();
+    const started = Date.now();
+    await main.close();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    peer.socket.terminate();
+    data.terminate();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 60_000 } });
+  });
+
   it('a held turn is never pushed out by newer ones: 256 turns later its turn-ended still releases it (C6)', () => {
     const node = addNode();
     const { socket, say } = drive(node);
@@ -1098,8 +1136,11 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
       t.exit(true);
       t.drop();
     }
+    expect(cleared.filter(([, turnId]) => turnId === 'held')).toEqual([]);
     say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'held', cleared: true });
-    expect(cleared).toEqual([[SESSION, 'held']]);
+    // Each of the 256 was released by its own exit; the held one by its turn-ended, once.
+    expect(cleared).toHaveLength(257);
+    expect(cleared[cleared.length - 1]).toEqual([SESSION, 'held']);
     expect(main.services.hub.liveTurnsOf(node.id)).toEqual([]);
   });
 
@@ -1115,7 +1156,7 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'h0', cleared: true });
     expect(cleared).toEqual([[SESSION, 'h0']]);
     turn(node, socket, 'after');
-    expect(sent().at(-1)).toMatchObject({ type: 'open-channel', turnId: 'after' });
+    expect(sent()[sent().length - 1]).toMatchObject({ type: 'open-channel', turnId: 'after' });
   });
 
   it('a turn whose exit came back cleared, or whose channel never opened, holds no place', async () => {
@@ -1168,15 +1209,16 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     expect(main.services.hub.isOnline(node.id)).toBe(true);
   });
 
-  it('a turn whose exit came back cleared on its data connection: the later turn-ended for it is acked and changes nothing', () => {
+  it('a turn whose exit came back cleared on its data connection is released then; the later turn-ended is acked and changes nothing', () => {
     const node = addNode();
     const { socket, say, sent } = drive(node);
     const t = turn(node, socket, 'clean');
     t.exit(true);
     t.drop();
+    expect(cleared).toEqual([[SESSION, 'clean']]);
     say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'clean', cleared: true });
     expect(sent().filter((f) => f.type === 'turn-ended-ack')).toHaveLength(1);
-    expect(cleared).toEqual([]);
+    expect(cleared).toEqual([[SESSION, 'clean']]);
   });
 
   it('the caps are .prd/42 §3’s numbers', () => {
