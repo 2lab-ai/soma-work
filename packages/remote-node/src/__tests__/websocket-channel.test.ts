@@ -97,6 +97,21 @@ describe('webSocketFrameChannel', () => {
     expect(closes[0].initiatedLocally).toBe(true);
   });
 
+  it('a peer that keeps pinging stays up past the bound even when its pongs are slow (its heartbeat is progress)', async () => {
+    const { url, sockets } = await server({ autoPong: false });
+    const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 300 });
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    const pinger = setInterval(() => sockets[0].ping(), 50);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      expect(main.isClosed).toBe(false);
+    } finally {
+      clearInterval(pinger);
+      main.close();
+    }
+  });
+
   it('a peer that answers pings stays up past the bound', async () => {
     const { url, sockets } = await server({ autoPong: true });
     const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 300 });
