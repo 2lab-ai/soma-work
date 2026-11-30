@@ -62,13 +62,17 @@ function stringValues(value: unknown): Record<string, string> {
 const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*\s+(\S.*)$/;
 
 /**
- * #1532 — what a relayed server's config carries that must never reach the node: every value of its `env` and its
- * `headers` (the wire guard skips the ones too short to search for), and a header's credential after its scheme.
+ * #1532 — the credentials a relayed server's config carries, which must never reach the node: every value of its
+ * `headers` (a header on an MCP server is how it is authenticated) and a header's credential after its scheme, and the
+ * values of its `env` whose NAME is a credential's by the wire guard's own name rules (`secretValuesOf`). Not every env
+ * value: the builder puts identifiers and paths there too (server-tools' `SOMA_REQUESTER` is the speaker's Slack id,
+ * which is also in the filesystem server's `/tmp/<id>`) — searched for as secrets, they refused every Slack turn.
+ * The builder's env names that are not a credential's are listed in `node-turns.mcp-builder.test.ts`.
  */
 export function relayedValues(config: Readonly<Record<string, unknown>>): string[] {
   const headers = Object.values(stringValues(config.headers));
   const credentials = headers.flatMap((value) => AUTH_SCHEME.exec(value)?.[1] ?? []);
-  return [...new Set([...Object.values(stringValues(config.env)), ...headers, ...credentials])];
+  return [...new Set([...secretValuesOf(stringValues(config.env)), ...headers, ...credentials])];
 }
 
 const logger = new Logger('RemoteNodeTurns');
@@ -143,9 +147,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             ...(request.permissionPromptToolName ? { permissionPromptTool: request.permissionPromptToolName } : {}),
           })
         : {};
-      // What the relayed servers carry stays here: the wire guard refuses a spawn frame — env, args, `--mcp-config` —
-      // with any of it. Every value, whatever its name: a header's (`Authorization`, `Cookie` …) and, of one that names
-      // an auth scheme, its credential alone; every env value the main side fills (a context, a key under any name).
+      // The relayed servers' credentials stay here: the wire guard refuses a spawn frame — env, args, `--mcp-config` —
+      // with any of them (`relayedValues`: header values, credential-named env values).
       const relayedSecrets = mcpSplit.relays.flatMap((relay) => relayedValues(relay.config));
       const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
       const turnTokens = new Map<string, string>();

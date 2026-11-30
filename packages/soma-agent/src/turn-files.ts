@@ -6,12 +6,14 @@
  *
  * "Inside the turn's folder" is fixed when the turn starts ({@link pinTurnFolder}): the folder's real path and its
  * identity (device, inode). A path asked for later is resolved on this disk (links followed) and must lead below that
- * real path; every step from the folder down is then looked at without following links — the folder must still be
- * the same one, each step a real folder, the last a regular file — before the file is opened (a FIFO, a device, a
- * socket is never opened: opening one can wait forever, and this runs on the agent's one thread), and again after:
- * the file opened must be the very one at that place now. A folder swapped for a link (or for another folder) during
- * the turn, or a step that became a link, is refused.
+ * real path. Before the open, the path is looked at without following its last link: only a regular file is opened
+ * (a FIFO, a device, a socket never is — opening one can wait forever, and this runs on the agent's one thread), and
+ * then not blocking, not following a link. After the open, the OS says where the opened file lies
+ * ({@link openFilePath} — of the open descriptor, not of a path looked at again step by step, which a parent swapped
+ * between two steps can fool): that place must be below the pinned folder, hold the very file opened, and the folder
+ * must still be the one the turn started in. Anything else — or not being able to tell — is a refusal.
  */
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { MAX_FRAME_DATA_BYTES, toWireData } from '@soma/remote-node/frames';
@@ -32,10 +34,44 @@ export interface TurnFolder {
 
 /** Fix the turn's folder now (the turn's start): its real path and its identity. Throws when it is not a folder. */
 export function pinTurnFolder(workDir: string): TurnFolder {
-  const real = fs.realpathSync(workDir);
+  const real = fs.realpathSync.native(workDir);
   const stat = fs.lstatSync(real);
   if (!stat.isDirectory()) throw new TurnFileRefusedError('the task folder is not a folder');
   return { path: real, dev: stat.dev, ino: stat.ino };
+}
+
+/** Apple's perl: macOS gives Node no `fcntl`, and `F_GETPATH` (50) is how it tells an open descriptor's path. */
+const DARWIN_PERL = '/usr/bin/perl';
+const F_GETPATH_SCRIPT =
+  'open(my $fh, "<&=3") or exit 2; my $buf = "\\0" x 1024; fcntl($fh, 50, $buf) or exit 3; $buf =~ s/\\0.*\\z//s; print $buf;';
+/** How long telling an open file's path may take before the read is refused. */
+export const OPEN_FILE_PATH_TIMEOUT_MS = 10_000;
+
+/**
+ * Where the OS says the open file `fd` lies now: Linux `/proc/self/fd/<fd>`, macOS `fcntl(F_GETPATH)` (through Apple's
+ * perl, the descriptor handed to it as its fd 3). Rejects on any other system, and on any failure.
+ */
+export function openFilePath(fd: number): Promise<string> {
+  if (process.platform === 'linux') return Promise.resolve(fs.readlinkSync(`/proc/self/fd/${fd}`));
+  if (process.platform !== 'darwin')
+    return Promise.reject(new Error(`no way to tell an open file's path on ${process.platform}`));
+  return new Promise((resolve, reject) => {
+    const child = spawn(DARWIN_PERL, ['-e', F_GETPATH_SCRIPT], { stdio: ['ignore', 'pipe', 'ignore', fd] });
+    const chunks: Buffer[] = [];
+    const timer = setTimeout(() => child.kill('SIGKILL'), OPEN_FILE_PATH_TIMEOUT_MS);
+    timer.unref?.();
+    child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk));
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const where = Buffer.concat(chunks).toString('utf8');
+      if (code === 0 && path.isAbsolute(where)) resolve(where);
+      else reject(new Error(`F_GETPATH failed (${code})`));
+    });
+  });
 }
 
 function count(value: string | undefined, what: string, max: number): number {
@@ -46,56 +82,52 @@ function count(value: string | undefined, what: string, max: number): number {
   return n;
 }
 
-function lstatOrRefuse(file: string): fs.Stats {
-  try {
-    return fs.lstatSync(file);
-  } catch {
-    throw new TurnFileRefusedError('no such file in the task folder');
-  }
+/** `candidate` is below `root` (both real paths). */
+function below(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
 /**
- * The steps from the pinned folder to `parts`, looked at without following a link: the folder is still the one the
- * turn started in, each step but the last a real folder, the last a regular file. Its stat, or a refusal.
+ * The open file `fd` (`stat` its `fstat`) lies below the pinned folder by the OS's own account, is the file at that
+ * place, and the folder is the one the turn started in — or a refusal.
  */
-function walk(folder: TurnFolder, parts: readonly string[]): fs.Stats {
-  const top = lstatOrRefuse(folder.path);
-  if (top.dev !== folder.dev || top.ino !== folder.ino) {
-    throw new TurnFileRefusedError('the task folder is not the one this turn started in');
+async function assertOpenedInside(folder: TurnFolder, fd: number, stat: fs.Stats): Promise<void> {
+  let where: string;
+  let there: fs.Stats;
+  let top: fs.Stats;
+  try {
+    where = fs.realpathSync.native(await openFilePath(fd));
+    there = fs.statSync(where);
+    top = fs.lstatSync(folder.path);
+  } catch {
+    throw new TurnFileRefusedError('where the opened file lies could not be told');
   }
-  let at = folder.path;
-  let stat = top;
-  parts.forEach((part, index) => {
-    at = path.join(at, part);
-    stat = lstatOrRefuse(at);
-    const last = index === parts.length - 1;
-    if (last && !stat.isFile()) throw new TurnFileRefusedError('not a regular file');
-    if (!last && !stat.isDirectory()) throw new TurnFileRefusedError('the path leaves the task folder');
-  });
-  return stat;
+  if (!below(folder.path, where)) throw new TurnFileRefusedError('the opened file is not inside the task folder');
+  if (there.dev !== stat.dev || there.ino !== stat.ino || top.dev !== folder.dev || top.ino !== folder.ino) {
+    throw new TurnFileRefusedError('the file changed while it was opened');
+  }
 }
 
 /** One piece of the file `params.path` names inside `folder`: its size, the piece (base64), and whether it is the last. */
-export function readTurnFile(
+export async function readTurnFile(
   folder: TurnFolder,
   params: Readonly<Record<string, string>>,
-): { size: string; data: string; eof: string } {
+): Promise<{ size: string; data: string; eof: string }> {
   const asked = params.path;
   if (typeof asked !== 'string' || !path.isAbsolute(asked)) throw new TurnFileRefusedError('the path must be absolute');
   const offset = count(params.offset, 'offset', Number.MAX_SAFE_INTEGER);
   const length = count(params.length, 'length', MAX_FRAME_DATA_BYTES);
   let real: string;
+  let before: fs.Stats;
   try {
-    real = fs.realpathSync(asked);
+    real = fs.realpathSync.native(asked);
+    before = fs.lstatSync(real);
   } catch {
     throw new TurnFileRefusedError('no such file in the task folder');
   }
-  const relative = path.relative(folder.path, real);
-  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new TurnFileRefusedError('the file is not inside the task folder');
-  }
-  const parts = relative.split(path.sep);
-  walk(folder, parts);
+  if (!below(folder.path, real)) throw new TurnFileRefusedError('the file is not inside the task folder');
+  if (!before.isFile()) throw new TurnFileRefusedError('not a regular file');
   // Not blocking, not following a link: what is there now may have changed since the look above.
   let fd: number;
   try {
@@ -104,13 +136,9 @@ export function readTurnFile(
     throw new TurnFileRefusedError('the file could not be opened');
   }
   try {
-    // The file opened is the regular file at that place below the turn's folder now (the walk again, and the same
-    // identity) — not one reached through a swap, not a FIFO put there since.
     const stat = fs.fstatSync(fd);
-    const there = walk(folder, parts);
-    if (there.dev !== stat.dev || there.ino !== stat.ino) {
-      throw new TurnFileRefusedError('the file changed while it was opened');
-    }
+    if (!stat.isFile()) throw new TurnFileRefusedError('not a regular file');
+    await assertOpenedInside(folder, fd, stat);
     const piece = Buffer.alloc(Math.max(0, Math.min(length, stat.size - offset)));
     const read = piece.length > 0 ? fs.readSync(fd, piece, 0, piece.length, offset) : 0;
     return {
