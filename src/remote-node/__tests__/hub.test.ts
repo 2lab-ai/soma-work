@@ -1186,6 +1186,43 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     );
   });
 
+  it('a turn whose spent token never became a channel holds no place: an abandoned upgrade, a token used too late', async () => {
+    await main.close();
+    let clock = Date.now();
+    main = await startRoutesServer({
+      dataDir,
+      now: () => clock,
+      hub: { pingIntervalMs: 60_000 },
+      limits: { maxUnconfirmedTurnsPerNode: 1 },
+    });
+    const node = addNode();
+    const { socket } = drive(node);
+    const lastOpen = () => JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
+    main.services.hub
+      .openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'abandoned' })
+      .catch(() => undefined);
+    const first = lastOpen();
+    const claim = main.services.hub.claimChannel(first.channelId, `Bearer ${first.token}`);
+    if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
+    main.services.hub.abandonClaim(claim, 'the connection closed during the upgrade');
+    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'late' }).catch(() => undefined);
+    const second = lastOpen();
+    expect(second.turnId).toBe('late');
+    clock += 60_000;
+    expect(main.services.hub.claimChannel(second.channelId, `Bearer ${second.token}`)).toEqual({ refused: 'expired' });
+    turn(node, socket, 'next').drop();
+  });
+
+  it('turn-ended cleared before the data exit: the session is released once; the exit after it changes nothing', () => {
+    const node = addNode();
+    const { socket, say } = drive(node);
+    const t = turn(node, socket, 'early');
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'early', cleared: true });
+    t.exit(true);
+    t.drop();
+    expect(cleared).toEqual([[SESSION, 'early']]);
+  });
+
   it('every turn-ended is answered with turn-ended-ack carrying its fields; a repeat is harmless (C6)', () => {
     const node = addNode();
     const { socket, say, sent } = drive(node);

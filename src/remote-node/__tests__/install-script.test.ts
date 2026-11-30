@@ -427,6 +427,21 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(fs.existsSync(custom)).toBe(false);
     });
 
+    it('a custom SOMA_AGENT_HOME that existed (empty): a successful run keeps the folder’s own mode', async () => {
+      const custom = path.join(root, 'my-empty-folder');
+      fs.mkdirSync(custom);
+      fs.chmodSync(custom, 0o755);
+      const { script } = await goodHost();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        SOMA_AGENT_HOME: custom,
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(fs.statSync(custom).mode & 0o777).toBe(0o755);
+      expect(fs.readdirSync(custom)).toEqual(['bin']);
+    });
+
     it('a successful run in an existing home replaces the agent file, and leaves nothing of its own beside it', async () => {
       const agentHome = path.join(home, '.soma-agent');
       fs.mkdirSync(path.join(agentHome, 'bin'), { recursive: true, mode: 0o700 });
@@ -529,6 +544,33 @@ describe('running it', { timeout: 60_000 }, () => {
       );
       expect(run.status).not.toBe(0);
       expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([['register', true]]);
+      expect(tree(agentHome)).toEqual(before);
+    });
+
+    it('a failed service install after the agent and Node.js went in: both earlier ones are put back as they were', async () => {
+      standInNodejsOrg('none');
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(path.join(agentHome, 'node', 'bin'), { recursive: true, mode: 0o700 });
+      fs.chmodSync(agentHome, 0o700);
+      writeExecutable('node', '#!/bin/sh\nexit 1\n', path.join(agentHome, 'node', 'bin')); // too old to use
+      fs.writeFileSync(path.join(agentHome, 'node', 'VERSION'), 'v18.0.0\n');
+      fs.mkdirSync(path.join(agentHome, 'bin'));
+      fs.writeFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs'), OLD_AGENT);
+      const before = tree(agentHome);
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      const run = await runInstaller(
+        renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
+        ['--token', 'swreg_x'],
+        {
+          FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+          FAKE_AGENT_FAIL: 'install-service',
+          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+        },
+      );
+      expect(run.status).not.toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'uninstall']);
       expect(tree(agentHome)).toEqual(before);
     });
 
