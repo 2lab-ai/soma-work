@@ -2,30 +2,33 @@
  * `soma-agent register --url <main origin> --token <registration token> [--name] [--work-root]` (#1528, .prd/42 §6):
  *
  *   1. make an Ed25519 key pair here;
- *   2. make the agent home (0700) and the work root (0700) when they are missing — the home must be the agent's own:
- *      missing, empty, already the agent's, or the default `~/.soma-agent` (`ownership.ts`); a folder of someone
- *      else's is refused before anything is made or written;
+ *   2. make the agent home (0700) and the work root (0700) when they are missing — the home must be one the agent may
+ *      claim: missing, empty, or the default `~/.soma-agent` (`ownership.ts`); a folder of someone else's, or one a
+ *      marker already claims, is refused before anything is made or written — and claim it: its marker created
+ *      exclusively, with a fresh nonce;
  *   3. `POST <url>/api/agent/register {token, publicKey, name, os, arch, cores, memBytes, workRoot}` → `{nodeId}`;
- *   4. keep the node id, the origin and the key pair in `credentials.json` (0600).
+ *   4. check the home is still as claimed (the marker exactly its own, nothing else appeared), then keep the node id,
+ *      the origin and the key pair in `credentials.json` (0600), created exclusively too.
  *
- * Only the public key leaves the machine. A registration that fails at any step removes the home marker it wrote and the
- * folders it made that are still empty (a file someone put there meanwhile keeps its folder), and writes no
- * credentials. The token is never
+ * Only the public key leaves the machine. A registration that fails at any step removes its own marker (only while it
+ * is still its own) and the folders it made that are still empty (a file someone put there meanwhile keeps its folder),
+ * and writes no credentials — it never overwrites or deletes a file it did not make. The token is never
  * written to disk or into an error.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { generateNodeKeyPair } from '@soma/remote-node/node-auth';
-import { type NodeCredentials, readCredentials, writeCredentials } from './credentials';
+import { createCredentials, type NodeCredentials, readCredentials } from './credentials';
 import { makeDir } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import {
+  AgentHomeError,
   canClaimAgentHome,
+  claimAgentHome,
+  type HomeClaim,
   homeProblem,
   inspectAgentHome,
   isDedicatedHome,
-  markAgentHome,
-  OWNED_FILE,
 } from './ownership';
 import { type AgentPaths, DEFAULT_WORK_ROOT, expandHome } from './paths';
 
@@ -77,16 +80,16 @@ export interface RegisterOptions {
 export async function registerNode(options: RegisterOptions): Promise<NodeCredentials> {
   const origin = mainOrigin(options.url);
   if (!options.token) throw new RegistrationError('--token is empty');
-  // Before anything is read or made there: the home must be one the agent may make its own.
+  // Before anything is read or made there: the home must be one the agent may claim.
   const home = inspectAgentHome(options.paths);
-  if (!canClaimAgentHome(home, isDedicatedHome(options.paths, options.userHome))) {
-    throw new RegistrationError(homeProblem(options.paths, home));
-  }
-  const existing = readCredentials(options.paths);
+  const existing = home.kind === 'agent' ? readCredentials(options.paths) : undefined;
   if (existing) {
     throw new RegistrationError(
       `this machine is already registered as ${existing.nodeId} with ${existing.url}; run \`soma-agent uninstall\` first`,
     );
+  }
+  if (!canClaimAgentHome(home, isDedicatedHome(options.paths, options.userHome))) {
+    throw new RegistrationError(homeProblem(options.paths, home));
   }
   const machine = options.machine ?? machineInfo();
   const workRoot = expandHome(options.workRoot ?? DEFAULT_WORK_ROOT, options.userHome);
@@ -106,10 +109,19 @@ export async function registerNode(options: RegisterOptions): Promise<NodeCreden
     }
     return true;
   };
-  let markedHome = false;
+  let claim: HomeClaim | undefined;
   try {
     const madeHome = makeTracked(options.paths.home);
     makeTracked(workRoot);
+    // The home is claimed before the main host is asked: exclusively, so a second registration (or someone else's
+    // file of that name) stops here; and what the home holds now is what it may hold when the answer comes.
+    try {
+      claim = claimAgentHome(options.paths, madeHome);
+    } catch (error) {
+      if (error instanceof AgentHomeError) throw new RegistrationError(error.message);
+      throw error;
+    }
+    const claimed = new Set(fs.readdirSync(options.paths.home));
 
     const doFetch = options.fetch ?? fetch;
     let response: Response;
@@ -156,11 +168,24 @@ export async function registerNode(options: RegisterOptions): Promise<NodeCreden
       privateKey: keys.privateKey,
       registeredAt: (options.now ?? (() => new Date()))().toISOString(),
     };
-    markedHome = markAgentHome(options.paths, madeHome);
-    writeCredentials(options.paths, credentials);
+    // Still as claimed? The marker exactly this registration's, and nothing else put into the home meanwhile.
+    if (!claim.isOurs()) {
+      throw new RegistrationError(
+        `${options.paths.home}/owned.json changed while registering — it is not the agent's any more; nothing was written`,
+      );
+    }
+    const appeared = fs.readdirSync(options.paths.home).filter((entry) => !claimed.has(entry));
+    if (appeared.length > 0) {
+      throw new RegistrationError(
+        `${options.paths.home} changed while registering (${appeared.join(', ')} appeared) — it is not the agent's alone; nothing was written`,
+      );
+    }
+    if (!createCredentials(options.paths, credentials)) {
+      throw new RegistrationError(`${options.paths.credentials} appeared while registering; nothing was written`);
+    }
     return credentials;
   } catch (error) {
-    if (markedHome) fs.rmSync(path.join(options.paths.home, OWNED_FILE), { force: true });
+    claim?.release();
     for (const dir of [...made].sort((a, b) => b.length - a.length)) {
       try {
         fs.rmdirSync(dir);

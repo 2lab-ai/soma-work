@@ -5,7 +5,7 @@
  * turn marker — read again before each signal and for the confirmation.
  */
 import { describe, expect, it } from 'vitest';
-import type { ProcessRow } from '../process-tree';
+import { IncompleteScanError, type ProcessRow } from '../process-tree';
 import { endTurnProcesses, type TurnLookups, turnProcesses } from '../turn-end';
 
 const row = (pid: number, started: string, state = 'S'): ProcessRow => ({ pid, ppid: 1, state, started, command: 'x' });
@@ -54,15 +54,16 @@ describe('the turn’s processes', () => {
       [301, 'T1'], // reused: another start time
       [302, 'T2'], // a zombie: gone
     ]);
-    const found = await turnProcesses({ sid: 100, marker: 'm1', since: 5, noted }, lookups(world, calls));
+    const { found, failures } = await turnProcesses({ sid: 100, marker: 'm1', since: 5, noted }, lookups(world, calls));
     expect(found.sort()).toEqual([100, 101, 200, 300]);
+    expect(failures).toEqual([]);
     expect(calls).toEqual(['session 100', 'marked SOMA_NODE_TURN=m1 since 5']);
   });
 
   it('without a session id (the CLI’s pid is another process now) the session is not read', async () => {
     const world: World = { session: [999], marked: [200], rows: [], signals: [] };
     const calls: string[] = [];
-    expect(await turnProcesses({ marker: 'm1', since: 0 }, lookups(world, calls))).toEqual([200]);
+    expect((await turnProcesses({ marker: 'm1', since: 0 }, lookups(world, calls))).found).toEqual([200]);
     expect(calls.some((call) => call.startsWith('session'))).toBe(false);
   });
 });
@@ -117,17 +118,56 @@ describe('ending a turn', () => {
     ]);
   });
 
-  it('throws when a lookup fails (the caller reports it as not confirmed) — after SIGKILL to what the others found', async () => {
+  it('a lookup that fails makes the turn blind — never confirmed — and what the others found, and the group, still get SIGTERM, the whole grace, then SIGKILL', async () => {
     const world: World = { session: [10], marked: [], rows: [], signals: [] };
+    const blindReasons: string[] = [];
+    const groupSignals: string[] = [];
+    const slept: number[] = [];
     const failing: TurnLookups = {
       ...lookups(world),
       findMarked: async () => {
         throw new Error('scan incomplete');
       },
+      signalGroup: (signal) => groupSignals.push(signal),
+      sleep: async (ms) => {
+        slept.push(ms);
+      },
     };
-    await expect(endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, failing, { killGraceMs: 50 })).rejects.toThrow(
-      /scan incomplete/,
-    );
-    expect(world.signals).toEqual([[10, 'SIGKILL']]);
+    const end = await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, failing, {
+      killGraceMs: 50,
+      killWaitMs: 50,
+      onBlind: (reason) => blindReasons.push(reason),
+    });
+    expect(end).toBe('blind');
+    expect(blindReasons).toEqual(['scan incomplete']);
+    expect(world.signals).toEqual([
+      [10, 'SIGTERM'],
+      [10, 'SIGKILL'],
+    ]);
+    expect(groupSignals).toEqual(['SIGTERM', 'SIGKILL']);
+  });
+
+  it('an incomplete marker scan still names what it found marked: those are ended too, and the turn is not confirmed', async () => {
+    const world: World = { session: [], marked: [], rows: [], signals: [] };
+    const incomplete: TurnLookups = {
+      ...lookups(world),
+      findMarked: async () => {
+        throw new IncompleteScanError('an unreadable orphan', [30]);
+      },
+    };
+    const end = await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, incomplete, { killGraceMs: 0 });
+    expect(end).toBe('blind');
+    expect(world.signals).toEqual([[30, 'SIGKILL']]);
+  });
+
+  it('blind with nothing found still waits the grace and is not confirmed (nothing seen is not nothing there)', async () => {
+    const world: World = { session: [], marked: [], rows: [], signals: [] };
+    const failing: TurnLookups = {
+      ...lookups(world),
+      listSession: async () => {
+        throw new Error('cannot read session ids');
+      },
+    };
+    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, failing, { killGraceMs: 0 })).toBe('blind');
   });
 });

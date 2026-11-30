@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs';
 import { makeDir, readJsonFile, writeFileAtomic } from './fs-util';
+import { createFileExclusive } from './ownership';
 import type { AgentPaths } from './paths';
 
 export interface NodeCredentials {
@@ -55,6 +56,12 @@ export function readCredentials(paths: AgentPaths): NodeCredentials | undefined 
 export function writeCredentials(paths: AgentPaths, credentials: NodeCredentials): void {
   makeDir(paths.home, 0o700);
   writeFileAtomic(paths.credentials, `${JSON.stringify(credentials, null, 2)}\n`, 0o600);
+}
+
+/** Write the credentials only when there are none (never over a file that is there): whether it did. */
+export function createCredentials(paths: AgentPaths, credentials: NodeCredentials): boolean {
+  makeDir(paths.home, 0o700);
+  return createFileExclusive(paths.credentials, `${JSON.stringify(credentials, null, 2)}\n`, 0o600);
 }
 
 /** Delete the credentials; true when there were some. */

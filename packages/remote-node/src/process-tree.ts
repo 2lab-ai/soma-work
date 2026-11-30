@@ -5,6 +5,8 @@
  */
 import { execFile, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import { posix } from 'node:path';
 
 export interface ProcessRow {
   readonly pid: number;
@@ -21,6 +23,17 @@ export class ProcessListError extends Error {
   constructor(cause: string) {
     super(`cannot list processes with ps: ${cause}`);
     this.name = 'ProcessListError';
+  }
+}
+
+/** A marker scan that could not judge every process: the pids it did find marked (`found`) are still the turn's. */
+export class IncompleteScanError extends ProcessListError {
+  constructor(
+    cause: string,
+    readonly found: readonly number[],
+  ) {
+    super(cause);
+    this.name = 'IncompleteScanError';
   }
 }
 
@@ -246,17 +259,68 @@ export function parseProcArgs(buf: Buffer): { exec: string; env: string[] } {
   return { exec, env };
 }
 
+/**
+ * What a KERN_PROCARGS2 buffer says about the marker `needle` (`NAME=value`): `HAS` when the exact string is anywhere
+ * after the executable path — an argument or the environment, as its own NUL-delimited string — whatever argc says (an
+ * empty argv[0] cannot be told from the padding, so a walk by argc can take the marker for an argument); otherwise
+ * `NOENV` when the kernel withheld the environment, `NO` when it did not.
+ */
+export function procArgsVerdict(buf: Buffer, needle: string): { exec: string; verdict: 'HAS' | 'NO' | 'NOENV' } {
+  const { exec, env } = parseProcArgs(buf);
+  const afterExec = buf.length < 4 ? -1 : buf.indexOf(0, 4);
+  if (afterExec !== -1) {
+    const rest = Buffer.concat([buf.subarray(afterExec), Buffer.from([0])]);
+    if (rest.indexOf(Buffer.from(`\0${needle}\0`)) !== -1) return { exec, verdict: 'HAS' };
+  }
+  return { exec, verdict: env.length === 0 ? 'NOENV' : 'NO' };
+}
+
 /** One scan line (`HAS`, `NO`, `NOENV <exec>`, `ERR <errno>`) from the Perl helper's `OK <hex>` / `ERR` line. */
 function darwinScanLine(line: string, needle: string): string {
   const match = line.match(/^(\d+) OK ([0-9a-f]*)$/);
   if (!match) return line;
-  const { exec, env } = parseProcArgs(Buffer.from(match[2], 'hex'));
-  if (env.length === 0) return `${match[1]} NOENV ${exec}`;
-  return `${match[1]} ${env.includes(needle) ? 'HAS' : 'NO'}`;
+  const { exec, verdict } = procArgsVerdict(Buffer.from(match[2], 'hex'), needle);
+  return verdict === 'NOENV' ? `${match[1]} NOENV ${exec}` : `${match[1]} ${verdict}`;
 }
 
-/** Where Apple's own programs live (SIP-protected): the kernel withholds their environment. */
-const SYSTEM_PROGRAM = /^\/(bin|sbin|usr\/bin|usr\/sbin|usr\/libexec|System)\//;
+/**
+ * Where Apple's own programs live (SIP-protected, sealed): the kernel withholds their environment. Not
+ * `/System/Volumes/Data` — the writable volume behind `/Users`, `/Applications` and the rest.
+ */
+const SYSTEM_PROGRAM = /^\/(?:(?:bin|sbin|usr\/bin|usr\/sbin|usr\/libexec)\/|System\/(?!Volumes\/Data\/))/;
+
+/**
+ * The app bundle an executable is the program of — `<bundle>.app/Contents/MacOS/<name>`, the innermost such bundle —
+ * when that bundle lies under `/Applications`, `/System/Applications` or `~/Applications` (`home`); else undefined.
+ * The path is normalised first (`/Applications/../tmp/X.app` is not under `/Applications`).
+ */
+export function appBundleOf(executable: string, home: string): string | undefined {
+  const bundle = posix.normalize(executable).match(/^(.*\.app)\/Contents\/MacOS\/[^/]+$/)?.[1];
+  if (!bundle) return undefined;
+  const roots = ['/Applications/', '/System/Applications/', `${home.replace(/\/+$/, '')}/Applications/`];
+  return roots.some((root) => bundle.startsWith(root)) ? bundle : undefined;
+}
+
+/** How long one bundle's signature check may take (ms): a big app's sealed resources take a while to hash. */
+const APP_VERIFY_TIMEOUT_MS = 60_000;
+
+/**
+ * Whether an app bundle's signature holds now: `codesign --verify --strict` on the bundle (its seal over every resource
+ * and program) against `requirement` — by default a certificate chain to Apple's CA (`anchor apple generic`: an Apple,
+ * App Store or Developer ID app). A signed binary copied into a made-up `X.app` fails the seal; that bundle re-signed
+ * ad hoc fails the anchor. Run each time it is asked (the exception is rare): no verdict is kept, so a bundle changed
+ * after a check is judged as it is.
+ */
+export function isTrustedAppBundle(bundle: string, requirement = 'anchor apple generic'): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    execFile(
+      '/usr/bin/codesign',
+      ['--verify', '--strict', `-R=${requirement}`, bundle],
+      { timeout: APP_VERIFY_TIMEOUT_MS },
+      (error) => resolve(!error),
+    );
+  });
+}
 
 export interface ScanRow {
   readonly pid: number;
@@ -271,38 +335,94 @@ export interface ScanRow {
 /**
  * Which pids hold the marker, from the macOS scan's lines. Skipped: a pid gone since the listing (ESRCH or no row),
  * another user's, a zombie. A process whose environment could not be read is skipped only when it cannot be the turn's:
- * an Apple program (SIP path), one started before the turn (`since`, ms), or one with a live parent other than launchd
- * (it was not orphaned by the turn's CLI). Any other unreadable one — a same-user orphan started during the turn —
- * makes the scan incomplete: throws {@link ProcessListError}.
+ * one started before the turn (`since`, ms), one with a live parent other than launchd (it was not orphaned by the
+ * turn's CLI), an Apple program (SIP path), or the program of an app bundle in an Applications folder whose signature
+ * `trustedApp` verified (the user launched it — macOS only). Any other unreadable one — a same-user orphan started
+ * during the turn — makes the scan incomplete, and so does a malformed record: throws {@link IncompleteScanError},
+ * which carries the pids found marked. A path with a control character (a newline) excuses nothing.
  */
 export function classifyEnvironmentScan(
   lines: readonly string[],
   rows: readonly ScanRow[],
-  options: { readonly uid: number | undefined; readonly since: number; readonly platform?: 'darwin' | 'linux' },
+  options: {
+    readonly uid: number | undefined;
+    readonly since: number;
+    readonly platform?: 'darwin' | 'linux';
+    /** The user's home, for `~/Applications` (default `os.homedir()`). */
+    readonly home?: string;
+    /** Whether an app bundle's signature was verified (see {@link isTrustedAppBundle}); none is without it. */
+    readonly trustedApp?: (bundle: string) => boolean;
+  },
 ): number[] {
   const marked: number[] = [];
+  let incomplete: string | undefined;
   for (const line of lines) {
-    const match = line.match(/^(\d+) (HAS|NO|NOENV|ERR)(?: (.*))?$/);
-    if (!match) continue;
+    if (line === '') continue;
+    // A record is read whole: a NOENV path may carry a newline (it is not trusted for any exception then).
+    const match = line.match(/^(\d+) (?:(HAS|NO)|NOENV(?: ([\s\S]*))?|ERR (\d+))$/);
+    if (!match) {
+      incomplete ??= `scan incomplete: malformed scan record ${JSON.stringify(line.slice(0, 80))}`;
+      continue;
+    }
     const pid = Number(match[1]);
     const row = rows.find((r) => r.pid === pid);
     if (!row || row.uid !== options.uid || row.state.startsWith('Z')) continue;
     if (match[2] === 'HAS') marked.push(pid);
-    if (match[2] === 'HAS' || match[2] === 'NO') continue;
-    if (match[2] === 'ERR' && match[3] === '3') continue; // ESRCH: gone.
-    // Apple's programs are a macOS exception only: on Linux an unreadable /usr/bin program is not excused.
-    if (
-      (options.platform ?? 'darwin') === 'darwin' &&
-      SYSTEM_PROGRAM.test((match[2] === 'NOENV' && match[3]) || row.path || '')
-    ) {
-      continue;
-    }
+    if (match[2] !== undefined) continue;
+    if (match[4] === '3') continue; // ESRCH: gone.
     if (Date.parse(row.started) < options.since - 1_000 || row.ppid !== 1) continue;
-    throw new ProcessListError(
-      `scan incomplete: the environment of pid ${pid} (same user, orphaned during the turn) is unreadable`,
-    );
+    // Apple's programs and apps the user launched are macOS exceptions only: on Linux neither is excused.
+    if ((options.platform ?? 'darwin') === 'darwin') {
+      const raw = (match[4] === undefined ? match[3] : row.path) ?? '';
+      // A path with a control character (a newline) could be made to look like anything: it excuses nothing.
+      const control = [...raw].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f);
+      const executable = raw === '' || control ? '' : posix.normalize(raw);
+      if (SYSTEM_PROGRAM.test(executable)) continue;
+      // An orphan (parent launchd) that is the program of a signed app in an Applications folder: the user launched it.
+      const bundle = appBundleOf(executable, options.home ?? os.homedir());
+      if (bundle && options.trustedApp?.(bundle)) continue;
+    }
+    incomplete ??= `scan incomplete: the environment of pid ${pid} (same user, orphaned during the turn) is unreadable`;
   }
+  if (incomplete) throw new IncompleteScanError(incomplete, marked);
   return marked;
+}
+
+/**
+ * The app bundles, among the unreadable same-user orphans started during the turn, whose signature verifies (see
+ * {@link isTrustedAppBundle}) before `deadline` — a check still running then counts as not verified for this scan.
+ */
+export async function verifiedAppBundles(
+  lines: readonly string[],
+  rows: readonly ScanRow[],
+  options: {
+    readonly uid: number | undefined;
+    readonly since: number;
+    readonly home: string;
+    readonly deadline: number;
+  },
+): Promise<Set<string>> {
+  const bundles = new Set<string>();
+  for (const line of lines) {
+    const match = line.match(/^(\d+) (NOENV|ERR)(?: (.*))?$/);
+    if (!match || (match[2] === 'ERR' && match[3] === '3')) continue;
+    const row = rows.find((r) => r.pid === Number(match[1]));
+    if (!row || row.uid !== options.uid || row.ppid !== 1 || Date.parse(row.started) < options.since - 1_000) continue;
+    const bundle = appBundleOf((match[2] === 'NOENV' && match[3]) || row.path || '', options.home);
+    if (bundle) bundles.add(bundle);
+  }
+  const trusted = new Set<string>();
+  await Promise.all(
+    [...bundles].map(async (bundle) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<boolean>((resolve) => {
+        timer = setTimeout(resolve, Math.max(options.deadline - Date.now(), 1), false);
+      });
+      if (await Promise.race([isTrustedAppBundle(bundle), late])) trusted.add(bundle);
+      clearTimeout(timer);
+    }),
+  );
+  return trusted;
 }
 
 /**
@@ -386,8 +506,17 @@ export async function markedProcesses(
       Math.max(deadline - Date.now(), 1),
     );
     const lines = out.split('\n').map((line) => darwinScanLine(line, needle));
+    const since = options.since ?? 0;
+    const home = os.homedir();
+    const trusted = await verifiedAppBundles(lines, rows, { uid, since, home, deadline });
     try {
-      return classifyEnvironmentScan(lines, rows, { uid, since: options.since ?? 0, platform: 'darwin' });
+      return classifyEnvironmentScan(lines, rows, {
+        uid,
+        since,
+        platform: 'darwin',
+        home,
+        trustedApp: (bundle) => trusted.has(bundle),
+      });
     } catch (error) {
       if (attempt >= 3 || Date.now() > deadline) throw error;
       await new Promise((resolve) => setTimeout(resolve, 200));

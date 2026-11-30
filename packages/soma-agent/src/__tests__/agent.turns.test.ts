@@ -241,10 +241,12 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     h.main.dropChannel(a.channel.channelId);
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread', 10_000);
     expect(ended).toMatchObject({ turnId: 'u1', cleared: true });
-    await h.main.waitFor('released', (e) => e.sessionKey === 'sess-unread');
+    await waitFor(() => a.turn.closed(), 5_000, 'the data connection to be gone');
+    // Whichever came first — the result over control or the dropped connection — the session is free.
+    expect(h.main.isHeld('sess-unread')).toBe(false);
   });
 
-  it('a turn whose exit arrived and whose data connection closed cleanly is not reported again over control', async () => {
+  it('every final result goes over control too — a turn whose exit arrived is reported once more, and the main side ignores the repeat', async () => {
     h.start();
     await h.main.waitFor('hello');
     const a = await h.turn({ sessionKey: 'sess-clean', turnId: 'k0' });
@@ -252,9 +254,60 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     a.channel.send({ type: 'stdin', data: toWireData(Buffer.from('clean')) });
     a.channel.send({ type: 'stdin-end' });
     await waitFor(() => a.turn.exit() && a.turn.closed(), 15_000, 'the turn to end');
-    await new Promise((r) => setTimeout(r, 500));
-    expect(h.main.events.filter((e) => e.type === 'turn-ended')).toEqual([]);
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-clean', 10_000);
+    expect(ended).toMatchObject({ turnId: 'k0', cleared: true });
     expect(h.main.isHeld('sess-clean')).toBe(false);
+    // Acknowledged: no report is left on disk.
+    await waitFor(() => !fs.readdirSync(h.paths.run).some((n) => n.startsWith('ended-')), 5_000, 'the report to go');
+  });
+
+  it('the main side began a clean close just as the node queued the exit (its channel took no more frames): turn-ended still releases the session', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const a = await h.turn({ sessionKey: 'sess-raced', turnId: 'q1' });
+    await spawnOn(a.channel, a.turn, 'echo');
+    a.channel.send({ type: 'stdin', data: toWireData(Buffer.from('raced')) });
+    a.channel.send({ type: 'stdin-end' });
+    h.main.ignoreThenClose(a.channel.channelId, 1_500);
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-raced' && e.cleared, 15_000);
+    expect(ended.turnId).toBe('q1');
+    await waitFor(() => a.turn.closed(), 10_000, 'the clean close to complete');
+    // The main side never took the exit on the data connection; the result over control is what frees the session.
+    expect(h.main.isHeld('sess-raced')).toBe(false);
+    const other = await h.turn({ sessionKey: 'sess-raced', turnId: 'q2' });
+    expect(other.channel.turnId).toBe('q2');
+  });
+
+  it('a turn-end result outlives the agent: control down, the CLI cleanup finishes, the agent restarts before it could re-auth — after auth the main side gets turn-ended and releases the session', async () => {
+    // What is tested is the result's life on disk, not RN-1's marker scan (which a busy machine can leave incomplete,
+    // and then the cleanup rightly never confirms): the scan here finds nothing.
+    const processes = { findMarked: async () => [] };
+    const first = h.start({ processes });
+    await h.main.waitFor('hello');
+    const a = await h.turn({ sessionKey: 'sess-restart', turnId: 'r1' });
+    const { pid, child } = await spawnOn(a.channel, a.turn, 'tree');
+    h.main.refuseAuth(true);
+    h.main.dropControl(h.credentials.nodeId);
+    h.main.dropChannel(a.channel.channelId);
+    await waitFor(() => !isProcessAlive(pid) && !isProcessAlive(child), 15_000, 'the CLI tree to end');
+    await waitFor(
+      () => !fs.readdirSync(h.paths.run).some((n) => /^cli-\d+\.json$/.test(n)),
+      15_000,
+      'the CLI cleanup to finish (its record gone)',
+    );
+    await first.stop();
+    expect(h.main.count('turn-ended')).toBe(0);
+
+    h.main.refuseAuth(false);
+    const accepted = Date.now();
+    h.start({ processes });
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-restart', 15_000);
+    expect(ended).toMatchObject({ turnId: 'r1', cleared: true });
+    const auth = h.main.events.find((e) => e.type === 'auth' && e.verdict === 'ok' && e.at >= accepted);
+    expect(auth && ended.at >= auth.at).toBe(true);
+    await h.main.waitFor('released', (e) => e.sessionKey === 'sess-restart', 5_000);
+    // Acknowledged: no report is left on disk.
+    await waitFor(() => !fs.readdirSync(h.paths.run).some((n) => n.startsWith('ended-')), 5_000, 'the report to go');
   });
 
   it('turn-ended stays queued until the main side acknowledges it: control lost before the ack, it is sent again', async () => {
@@ -285,16 +338,16 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
   });
 
   it('C7: revoked ends every CLI at once — no grace, even one that ignores SIGTERM', async () => {
-    const agent = h.start({ timing: { ...FAST, killGraceMs: 5_000, controlLossGraceMs: 5_000 } });
+    // A grace of 10 s that revoke must not wait for: the CLI (which ignores SIGTERM) and its child die well before.
+    const agent = h.start({ timing: { ...FAST, killGraceMs: 10_000, controlLossGraceMs: 10_000 } });
     await h.main.waitFor('hello');
     const a = await h.turn();
     const { pid, child } = await spawnOn(a.channel, a.turn, 'stubborn');
     const revoked = Date.now();
     h.main.revoke(h.credentials.nodeId);
+    await waitFor(() => !isProcessAlive(pid) && !isProcessAlive(child), 5_000, 'the CLI tree to die without a grace');
+    expect(Date.now() - revoked).toBeLessThan(5_000);
     expect(await agent.done).toBe(EXIT_REVOKED);
-    expect(Date.now() - revoked).toBeLessThan(3_000);
-    expect(isProcessAlive(pid)).toBe(false);
-    expect(isProcessAlive(child)).toBe(false);
   });
 
   it('C9: one turn whose stdout the main side does not read holds back only its own connection', async () => {

@@ -14,7 +14,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ChannelClose, FrameChannel } from '../channel';
 import { type Frame, fromWireData, toWireData } from '../frames';
 import { MIN_CONFIRMATION_SCANS, type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
-import { isProcessAlive, markedProcesses, type ProcessRow, processTableAsync } from '../process-tree';
+import {
+  IncompleteScanError,
+  isProcessAlive,
+  markedProcesses,
+  type ProcessRow,
+  processTableAsync,
+} from '../process-tree';
 
 let dir: string;
 const CLIS = {
@@ -95,6 +101,30 @@ const CLIS = {
     // leaves at once, so no watch sees it under the CLI.
     const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 70000)'], { detached: true, stdio: 'ignore' });
     process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n', () => process.exit(0));`,
+  termChild: `
+    // A child in a session of its own that ends gracefully on SIGTERM (it notes that it got one); the CLI leaves at
+    // stdin EOF. argv: <flag file>.
+    const { spawn } = require('node:child_process');
+    const flag = process.argv[2];
+    const body = 'const fs = require("node:fs"); const flag = process.argv[1];'
+      + ' process.on("SIGTERM", () => { fs.writeFileSync(flag, "TERM"); process.exit(0); });'
+      + ' fs.writeFileSync(flag + ".ready", "1"); setInterval(() => {}, 1000);';
+    const child = spawn(process.execPath, ['-e', body, flag], { detached: true, stdio: 'ignore' });
+    process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
+    process.stdin.resume();
+    process.stdin.on('end', () => process.exit(0));`,
+  groupTermChild: `
+    // A child in the CLI's own process group that takes 1.5 s to end after SIGTERM (it notes that it got one); the
+    // CLI leaves at stdin EOF. argv: <flag file>.
+    const { spawn } = require('node:child_process');
+    const flag = process.argv[2];
+    const body = 'const fs = require("node:fs"); const flag = process.argv[1];'
+      + ' process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(flag, "TERM"); process.exit(0); }, 1500));'
+      + ' fs.writeFileSync(flag + ".ready", "1"); setInterval(() => {}, 1000);';
+    const child = spawn(process.execPath, ['-e', body, flag], { stdio: 'ignore' });
+    process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
+    process.stdin.resume();
+    process.stdin.on('end', () => process.exit(0));`,
   stderrFlood: `
     const chunk = 'e'.repeat(64 * 1024);
     const write = () => { while (process.stderr.write(chunk)) {} process.stderr.once('drain', write); };
@@ -234,8 +264,18 @@ function serve(
   const aliveAt = new Map<string, boolean>();
   let watched: number | undefined;
   let closed = false;
+  let stdoutTail = '';
   main.onFrame((frame) => {
     received.push(frame);
+    if (frame.type === 'stdout') {
+      // Every pid a CLI reports is registered as it arrives (a record may span frames), so it is ended after the test
+      // even when the test never reads stdout.
+      const text = stdoutTail + fromWireData(frame.data).toString();
+      for (const match of text.matchAll(/"pids":\[([\d,]+)\]/g)) {
+        for (const pid of match[1].split(',')) started.add(Number(pid));
+      }
+      stdoutTail = text.slice(-256);
+    }
     if (watched !== undefined && !aliveAt.has(frame.type)) aliveAt.set(frame.type, isProcessAlive(watched));
   });
   main.onClose(() => {
@@ -273,8 +313,6 @@ function serve(
       const text = Buffer.concat(
         received.filter((f) => f.type === 'stdout').map((f) => fromWireData((f as { data: string }).data)),
       ).toString();
-      for (const match of text.matchAll(/"pids":\[([\d,]+)\]/g))
-        for (const pid of match[1].split(',')) started.add(Number(pid));
       return text;
     },
     stderrBytes: () =>
@@ -685,7 +723,6 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       await markedProcesses('SOMA_NODE_TURN', 'visibility-probe', { since: Date.now() - 60_000 }).catch(() => [])
     ).includes(probe.pid as number);
     probe.kill('SIGKILL');
-    console.log(`[rn1-diag] node runtime environment visible to the marker scan: ${visible}`);
     const session = serve('setsidDaemon', { watchMs: 60_000 });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
@@ -824,6 +861,203 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => normal.exit(), 15_000, 'exit');
     expect(normal.exit()).toMatchObject({ cleared: true });
     expect(isProcessAlive(unrelated.pid as number)).toBe(true);
+  });
+
+  it('a marker scan that fails still ends what the other scans know — a noted setsid grandchild — and says cleared:false', async () => {
+    const session = serve('setsidSleep', {
+      watchMs: 100,
+      findMarked: async () => {
+        throw new Error('environment of pid 4242 unreadable: scan incomplete');
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: false });
+    expect(session.aliveAt.get('exit')).toBe(false);
+    expect(session.events.some((e) => e.type === 'cleanup-blind')).toBe(true);
+  });
+
+  it('with the session unreadable, the CLI’s process group still gets SIGTERM and the whole grace before SIGKILL', async () => {
+    const flag = path.join(dir, `group-term-${Date.now()}`);
+    const session = serve('groupTermChild', {
+      killGraceMs: 4_000,
+      listSession: async () => {
+        throw new Error('cannot read session ids');
+      },
+      // Neither the noted descendants nor the marker scan see the child: only its process group reaches it.
+      listProcesses: async () => (await processTableAsync()).filter((r) => !r.command.includes(flag)),
+      findMarked: async () => [],
+    });
+    session.main.send(spawnFrame(dir, { args: [flag] }));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    await until(() => fs.existsSync(`${flag}.ready`), 10_000, 'the child to be ready');
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: false });
+    expect(session.aliveAt.get('exit')).toBe(false);
+    expect(fs.readFileSync(flag, 'utf8')).toBe('TERM');
+  });
+
+  it('a descendant a slow snapshot finds only after the CLI exited gets the same SIGTERM and grace, and is waited for', async () => {
+    const flag = path.join(dir, `term-${Date.now()}`);
+    let armed = false;
+    let blocked = false;
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const session = serve('termChild', {
+      watchMs: 50,
+      killGraceMs: 2_000,
+      // Only the noted descendants can find the child (its own session; no marker scan): what a snapshot sees is all.
+      findMarked: async () => [],
+      listProcesses: async () => {
+        const rows = await processTableAsync();
+        // The child's own row (its command line carries the flag and its `.ready` file; the CLI's carries the flag only).
+        const isChild = (r: ProcessRow) => r.command.includes(flag) && r.command.includes('.ready');
+        if (!armed) return rows.filter((r) => !isChild(r));
+        if (!blocked && rows.some(isChild)) {
+          // Taken while the CLI runs, answered only after it exited.
+          blocked = true;
+          await gate;
+        }
+        return rows;
+      },
+    });
+    session.main.send(spawnFrame(dir, { args: [flag] }));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    await until(() => fs.existsSync(`${flag}.ready`), 10_000, 'the child to be ready');
+    armed = true;
+    await until(() => blocked, 10_000, 'a snapshot in flight');
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    session.main.send({ type: 'stdin-end' });
+    await until(() => !isProcessAlive(cli), 10_000, 'the CLI to exit');
+    // Longer than the confirmation scans take: only waiting for the snapshot can find the child.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    open();
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+    expect(fs.readFileSync(flag, 'utf8')).toBe('TERM');
+  });
+
+  it('one empty scan is not a confirmation: a process the first scan missed is still found and ended before cleared', async () => {
+    const { spawn } = await import('node:child_process');
+    const missed = spawn('sleep', ['73'], { detached: true, stdio: 'ignore' });
+    started.add(missed.pid as number);
+    let scans = 0;
+    const session = serve('echo', {
+      // The first read misses it (a handoff between enumeration and inspection); later reads see it while it runs.
+      findMarked: async () => {
+        scans += 1;
+        return scans >= 2 && isProcessAlive(missed.pid as number) ? [missed.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(missed.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it('after a signal too: an empty read between two that find a survivor is not a confirmation', async () => {
+    const { spawn } = await import('node:child_process');
+    // Ignores SIGTERM: only the SIGKILL after the grace ends it.
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    started.add(stubborn.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let scans = 0;
+    const session = serve('echo', {
+      killGraceMs: 500,
+      findMarked: async () => {
+        scans += 1;
+        // The read right after SIGTERM misses it once.
+        return scans !== 2 && isProcessAlive(stubborn.pid as number) ? [stubborn.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(stubborn.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it('cleared:true takes MIN_CONFIRMATION_SCANS complete empty scans in a row', async () => {
+    let scans = 0;
+    const session = serve('echo', {
+      findMarked: async () => {
+        scans += 1;
+        return [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(scans).toBeGreaterThanOrEqual(MIN_CONFIRMATION_SCANS);
+  });
+
+  it('once the cleanup after a lost channel is confirmed, the pending session kill is cancelled (a reused pid is never signalled)', async () => {
+    const sessionReads: number[] = [];
+    let exitedAt = 0;
+    const session = serve('termGraceful', {
+      killGraceMs: 3_000,
+      listSession: async (sid) => {
+        sessionReads.push(Date.now());
+        const { sessionMembers } = await import('../process-tree');
+        return sessionMembers(sid);
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('ready'), 10_000, 'ready');
+    session.main.close('network gone');
+    await until(() => session.events.some((e) => e.type === 'exited'), 10_000, 'the CLI to exit');
+    exitedAt = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+    expect(sessionReads.filter((at) => at > exitedAt)).toEqual([]);
+  });
+
+  it('a marker scan that is incomplete still hands over what it found: those processes are ended, cleared:false', async () => {
+    const { spawn } = await import('node:child_process');
+    const daemon = spawn('sleep', ['74'], { detached: true, stdio: 'ignore' });
+    started.add(daemon.pid as number);
+    const session = serve('echo', {
+      findMarked: async () => {
+        throw new IncompleteScanError('scan incomplete: the environment of pid 4242 is unreadable', [
+          daemon.pid as number,
+        ]);
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(daemon.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: false });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it('a protocol violation after the CLI started fails the channel and ends the CLI tree, detached children included', async () => {
+    const session = serve('tree', { killGraceMs: 300 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    session.main.send({ type: 'stdout', data: '' });
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.some((f) => f.type === 'error' && /protocol/.test(f.message))).toBe(true);
+    await until(() => [cli, ...pids].every((p) => !isProcessAlive(p)), 10_000, 'the CLI tree to end');
   });
 
   it('a peer that stops reading: the queue never grows past the hard cap, and the turn fails', async () => {

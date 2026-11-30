@@ -82,6 +82,7 @@ describe('register', { timeout: 30_000 }, () => {
       version: 1,
       kind: 'soma-agent-home',
       made: true,
+      nonce: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
     expect(mode(path.join(paths.home, 'owned.json'))).toBe(0o600);
 

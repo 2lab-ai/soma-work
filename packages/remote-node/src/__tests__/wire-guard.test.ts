@@ -256,6 +256,98 @@ describe('main-side paths', () => {
       'args[0]: a main-side path',
     ]);
   });
+
+  it.each([
+    'User profile: engineer',
+    'myfile:1',
+    'Dockerfile: build it',
+    'Edit this file: README.md',
+    'ends with file:',
+    'file: and FILE:',
+  ])('text that is not a file: scheme followed by a path is not a file URI — %s', (text) => {
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--append-system-prompt', text], env: {} }, { mainPaths })).toEqual(
+      [],
+    );
+    expect(inspectSpawnFrame({ cwd: '/node', args: [], env: { DISABLE_AUTO_COMPACT: text } })).toEqual([]);
+  });
+
+  it.each([
+    ['at the start', 'file:///node/x'],
+    ['after a space, upper case', 'see FILE://host/node/x'],
+    ['in quotes', 'open "file:/node/x"'],
+    ['one slash', 'file:/x'],
+    ['upper case, three slashes', 'FILE:///x'],
+    ['localhost', 'file://localhost/x'],
+    ['percent-encoded slashes', 'file:%2F%2Flocalhost%2Fx'],
+  ])('a file: scheme at a token boundary followed by a path is still refused — %s', (_label, text) => {
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--append-system-prompt', text], env: {} })).toEqual([
+      'args[1]: a file URI',
+    ]);
+  });
+});
+
+describe('main-side paths with spaces', () => {
+  const paths = mainPathsOf({ HOME: '/Library/Application Support/soma' });
+
+  it.each([
+    ['a dot segment', '/Library/./Application Support/soma/private'],
+    ['a parent segment', '/Library/x/../Application Support/soma'],
+    ['a doubled slash', '/Library//Application Support/soma/a b/c'],
+  ])('a whole path value is normalised before it is compared — %s', (_label, value) => {
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--add-dir', value], env: {} }, { mainPaths: paths })).toEqual([
+      'args[1]: a main-side path',
+    ]);
+    expect(inspectSpawnFrame({ cwd: '/node', args: [`--add-dir=${value}`], env: {} }, { mainPaths: paths })).toEqual([
+      'args[0]: a main-side path',
+    ]);
+    expect(inspectSpawnFrame({ cwd: value, args: [], env: {} }, { mainPaths: paths })).toEqual([
+      'cwd: a main-side path',
+    ]);
+  });
+
+  it('a sibling that only shares the leading words is not one', () => {
+    expect(
+      inspectSpawnFrame(
+        { cwd: '/node', args: ['--add-dir', '/Library/./Application Support/somaX'], env: {} },
+        {
+          mainPaths: paths,
+        },
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('percent-encoded main-side credentials', () => {
+  const secret = 'abc+def/ghi=jkl';
+  const encoded = encodeURIComponent(secret);
+
+  it('a credential value percent-encoded in an MCP URL argument is found', () => {
+    expect(encoded).not.toContain(secret);
+    const findings = inspectSpawnFrame(
+      { cwd: '/node', args: ['--x', `https://mcp.invalid/sse?key=${encoded}`], env: {} },
+      { secretValues: [secret] },
+    );
+    expect(findings).toEqual(['args[1]: a main-side credential value']);
+    expect(findings.join('\n')).not.toContain(secret);
+    expect(findings.join('\n')).not.toContain(encoded);
+  });
+
+  it('and inside a JSON argument (an MCP server URL in --mcp-config)', () => {
+    const frame = {
+      ...clean,
+      args: ['--mcp-config', mcpConfig({ s: { type: 'http', url: `https://mcp.invalid/mcp?token=${encoded}` } })],
+    };
+    expect(inspectSpawnFrame(frame, { secretValues: [secret] })).toEqual(['args[1]: a main-side credential value']);
+  });
+
+  it('a malformed escape does not hide it either (lenient decoding)', () => {
+    expect(
+      inspectSpawnFrame(
+        { cwd: '/node', args: [`%zz${encoded.replace('%2B', '%2b')}`], env: {} },
+        { secretValues: [secret] },
+      ),
+    ).toEqual(['args[0]: a main-side credential value']);
+  });
 });
 
 describe('secretValuesOf', () => {

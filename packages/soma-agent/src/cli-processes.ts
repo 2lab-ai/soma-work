@@ -28,6 +28,7 @@ import {
   type ProcessRow,
   processTableAsync,
   sessionMembers,
+  signalGroup,
   signalPids,
 } from '@soma/remote-node/process-tree';
 import { endTurnProcesses, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
@@ -142,6 +143,8 @@ export interface ProcessHooks {
   /** Same-user processes holding `name=value`, started since `since` (default `markedProcesses`). */
   readonly findMarked?: (name: string, value: string, since: number) => Promise<number[]>;
   readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Signal a process group (default `kill(-pgid)`) — used only for a session that is still the CLI's. */
+  readonly signalGroup?: (pgid: number, signal: NodeJS.Signals) => void;
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
@@ -158,29 +161,43 @@ export async function sweepCliSession(
 ): Promise<SessionSweep> {
   const hooks = options.hooks ?? {};
   const signal = hooks.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
-  const lookups: TurnLookups = {
-    listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
-    listProcesses: hooks.table ?? processTableAsync,
-    findMarked: hooks.findMarked ?? ((name, value, since) => markedProcesses(name, value, { since })),
-    signal: (pids, sig) => {
-      for (const pid of pids) signal(pid, sig);
-    },
-    sleep: hooks.sleep,
-  };
+  const listProcesses = hooks.table ?? processTableAsync;
   try {
-    const rows = await lookups.listProcesses();
-    const leader = rows.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
-    // The pid names the CLI's session only while it is not another process (a pid is not reused while it names one).
-    const sessionIsOurs = !leader || leader.started === record.startedAt;
+    // The pid names the CLI's session (and its process group) only while it is not another process — a pid is not
+    // reused while it names one. Without a process list that cannot be told: the session and group are left out, and
+    // the turn's judgment (whose own list fails too) makes it blind.
+    let rows: ProcessRow[] | undefined;
+    try {
+      rows = await listProcesses();
+    } catch {
+      rows = undefined;
+    }
+    const leader = rows?.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
+    const sessionIsOurs = rows !== undefined && (!leader || leader.started === record.startedAt);
     const turn: TurnIdentity = {
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
       since: record.turnStartedAt,
     };
-    const end = await endTurnProcesses(turn, lookups, { killGraceMs: options.graceMs });
+    const lookups: TurnLookups = {
+      listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
+      listProcesses,
+      findMarked: hooks.findMarked ?? ((name, value, since) => markedProcesses(name, value, { since })),
+      signal: (pids, sig) => {
+        for (const pid of pids) signal(pid, sig);
+      },
+      signalGroup: sessionIsOurs
+        ? (sig) => (hooks.signalGroup ?? ((pgid: number, s: NodeJS.Signals) => signalGroup(pgid, s)))(record.pid, sig)
+        : undefined,
+      sleep: hooks.sleep,
+    };
+    const end = await endTurnProcesses(turn, lookups, {
+      killGraceMs: options.graceMs,
+      onBlind: (reason) => options.onError?.(reason),
+    });
     if (end === 'none') return sessionIsOurs ? 'cleared' : 'reused';
     if (end === 'ended') return 'ended';
-    options.onError?.(`a process of CLI pid ${record.pid}'s turn outlived SIGKILL`);
+    if (end === 'left') options.onError?.(`a process of CLI pid ${record.pid}'s turn outlived SIGKILL`);
     return 'blind';
   } catch (error) {
     options.onError?.((error as Error).message);
@@ -208,6 +225,11 @@ export async function sweepOrphanClis(
     readonly hooks?: ProcessHooks;
     /** Why a turn could not be confirmed gone (a process list that failed, a process that outlived SIGKILL). */
     readonly onError?: (message: string) => void;
+    /**
+     * Called with a record whose turn is confirmed gone, before the record is removed — to keep the turn's result
+     * (`turn-reports.ts`). A throw keeps the record for the next try.
+     */
+    readonly onCleared?: (record: CliProcessRecord) => void;
   },
 ): Promise<SweepResult> {
   const result: SweepResult = { ended: [], reused: [], kept: [], cleared: [] };
@@ -235,6 +257,13 @@ export async function sweepOrphanClis(
     }
     if (outcome === 'reused') result.reused.push(record.pid);
     if (outcome === 'ended') result.ended.push(record.pid);
+    try {
+      options.onCleared?.(record);
+    } catch (error) {
+      options.onError?.((error as Error).message);
+      result.kept.push(record.pid);
+      continue;
+    }
     fs.rmSync(full, { force: true });
     result.cleared.push(record);
   }
@@ -352,6 +381,18 @@ function readLockFile(file: string): LockFile | undefined {
     owner: { pid: value.pid, startedAt: value.startedAt },
     key: createHash('sha256').update(text).digest('hex').slice(0, 32),
   };
+}
+
+/**
+ * Who holds the one-agent lock in `runDir`, and whether it still runs — undefined when there is no lock. Throws
+ * {@link AgentLockError} when the lock names no owner that can be checked.
+ */
+export function agentLockHolder(
+  runDir: string,
+  ownerState: (owner: LockIdentity) => OwnerState = lockOwnerState,
+): { readonly owner: LockIdentity; readonly state: OwnerState } | undefined {
+  const lock = readLockFile(path.join(runDir, LOCK));
+  return lock ? { owner: lock.owner, state: ownerState(lock.owner) } : undefined;
 }
 
 /** Make a hard link `to` → `from`'s file; false when `to` exists (never overwrites). */

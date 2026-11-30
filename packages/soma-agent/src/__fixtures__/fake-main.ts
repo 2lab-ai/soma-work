@@ -7,8 +7,9 @@
  *   WS   /agent/channel/<channelId>   the data connection one turn runs on; accepted once, with the channel's token in
  *                                     the `Authorization` header (never in the URL)
  *
- * It answers every `turn-ended` with `turn-ended-ack` (unless told not to: an ack lost on the way), and ignores
- * repeats of one turn's end, as the main side does. It also models RN-1's hold on the main side: a session with a turn running takes no second turn, and a turn whose
+ * It answers every `turn-ended` with `turn-ended-ack` (unless told not to: an ack lost on the way), ignores repeats of
+ * one turn's end, and takes a turn's result in either order — `turn-ended{cleared:true}` before or after its data
+ * connection ends — as the main side does. It also models RN-1's hold on the main side: a session with a turn running takes no second turn, and a turn whose
  * data connection ends without an `exit` the node marked `cleared` (or with `cleared: false`) holds its session — a
  * new turn for that session is refused — until the node reports `turn-ended {cleared: true}` for that turn.
  *
@@ -118,6 +119,11 @@ export interface FakeMain {
   ackTurnEnded(on: boolean): void;
   /** Send any control frame to the node now (a late or out-of-order answer). */
   sendControl(nodeId: string, frame: ControlFrame): void;
+  /**
+   * The main side's end of one data connection stops taking frames now (as a channel it closed does) and its close
+   * (1000, completed handshake) reaches the node only after `ms` — a clean close that raced the node's `exit`.
+   */
+  ignoreThenClose(channelId: string, ms: number): void;
   close(): Promise<void>;
 }
 
@@ -145,6 +151,8 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   const pongWaiters = new Map<WebSocket, Array<() => void>>();
   const held = new Map<string, string>(); // sessionKey → turnId
   const busy = new Set<string>(); // sessions with a turn's data connection open (or being opened)
+  const ignoring = new Set<string>(); // data connections whose frames the main side no longer takes
+  const confirmed = new Set<string>(); // `sessionKey turnId` the node reported cleared over control
   const issuedTokens: string[] = [];
   let refusing = false;
   let acking = true;
@@ -221,6 +229,8 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
               cleared: frame.cleared,
             });
           }
+          // A turn's result may come before its data connection ends, or after: either order counts.
+          if (frame.cleared) confirmed.add(`${frame.sessionKey} ${frame.turnId}`);
           if (frame.cleared && held.get(frame.sessionKey) === frame.turnId) {
             held.delete(frame.sessionKey);
             record({ type: 'released', sessionKey: frame.sessionKey, turnId: frame.turnId, at: Date.now() });
@@ -301,12 +311,13 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
       // RN-1's hold: the session stays held unless the node confirms the CLI's whole session is gone.
       let cleared = false;
       channel.onFrame((frame) => {
+        if (ignoring.has(channelId)) return;
         if (frame.type === 'exit') cleared = frame.cleared === true;
       });
       channel.onClose(() => {
         dataSockets.delete(channelId);
         busy.delete(entry.sessionKey);
-        if (!cleared) hold(entry.sessionKey, entry.turnId);
+        if (!cleared && !confirmed.has(`${entry.sessionKey} ${entry.turnId}`)) hold(entry.sessionKey, entry.turnId);
       });
       entry.resolve(Object.assign(channel, { channelId, sessionKey: entry.sessionKey, turnId: entry.turnId }));
     });
@@ -418,6 +429,10 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     },
     sendControl(nodeId, frame) {
       controls.get(nodeId)?.send(encodeControlFrame(frame));
+    },
+    ignoreThenClose(channelId, ms) {
+      ignoring.add(channelId);
+      setTimeout(() => dataSockets.get(channelId)?.close(1000, 'main side done'), ms);
     },
     close: () =>
       new Promise<void>((resolve) => {

@@ -10,7 +10,7 @@
  *   a credential header (`Authorization`, `Cookie`, `X-Api-Key`, any name shaped like a token) in an MCP server's
  *   `headers`;
  * - by value (main side only, which knows them): the value of any credential in the main side's env appearing anywhere
- *   in the frame — cwd, arguments, env values — whatever name it travels under.
+ *   in the frame — cwd, arguments, env values, as written or percent-decoded — whatever name it travels under.
  *
  * Findings name where, never the value.
  */
@@ -69,11 +69,13 @@ function holdsPath(text: string, path: string): boolean {
 }
 
 /**
- * The absolute paths a text names, normalised (`/./`, `/a/../`, `//` collapsed): every `file:` URI's path (no host
+ * The absolute paths a text names, normalised (`/./`, `/a/../`, `//` collapsed): the whole text (or what follows a
+ * flag's `=`) when it is a path — spaces kept, `/Library/./Application Support/x` — every `file:` URI's path (no host
  * or `localhost`, any case) and every path that starts after a character no path name would contain.
  */
 function pathTokens(text: string): string[] {
   const out: string[] = [];
+  for (const whole of [text, text.slice(text.indexOf('=') + 1)]) if (whole.startsWith('/')) out.push(whole);
   // A URL's authority ends where its path begins: `https://host/main/home` names `/main/home`.
   for (const match of text.matchAll(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\s"'`,;]*(\/[^\s"'`,;]*)/g)) out.push(match[1]);
   for (const match of text.matchAll(/file:\/\/(?:localhost)?(\/[^\s"'`,;]*)/gi)) out.push(match[1]);
@@ -101,9 +103,21 @@ function namesMainPath(text: string, path: string): boolean {
   });
 }
 
+/**
+ * A `file:` URI: the scheme at the start or after a character no URI scheme could contain (so `profile:` or
+ * `Dockerfile:` is not one), then a path (`file:/x`, `file:///x`, `file://host/x`) — "this file: README.md" is prose.
+ * Any case; also once percent-decoded.
+ */
+const FILE_SCHEME = /(?:^|[^A-Za-z0-9+.-])file:\//i;
+
 /** A `file:` URI, in any case and with any host — also once percent-decoded. */
 function holdsFileUri(text: string): boolean {
-  return /file:/i.test(text) || /file:/i.test(percentDecoded(text));
+  return FILE_SCHEME.test(text) || FILE_SCHEME.test(percentDecoded(text));
+}
+
+/** `text` holds one of the credential `needles` — as written or percent-decoded (a token in a URL's query). */
+function holdsSecret(text: string, needles: readonly string[]): boolean {
+  return [text, percentDecoded(text)].some((form) => needles.some((needle) => form.includes(needle)));
 }
 
 /** A secret value shorter than this is not searched for (too likely to occur by chance). */
@@ -212,7 +226,8 @@ export function inspectSpawnFrame(
   const mainPaths = options.mainPaths ?? [];
   {
     // A value is searched for as written and as JSON escapes it (a multi-line key inside a JSON argument has its
-    // newlines escaped), and the strings of every JSON argument are searched decoded as well.
+    // newlines escaped), in each text as written and percent-decoded, and the strings of every JSON argument are
+    // searched decoded as well.
     const needles = [...new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]))];
     const decoded = new Map<number, string[]>();
     for (const { index, document } of documents) {
@@ -229,7 +244,7 @@ export function inspectSpawnFrame(
         findings.push(`${where}: a file URI`);
         continue;
       }
-      if (texts.some((text) => needles.some((needle) => text.includes(needle)))) {
+      if (texts.some((text) => holdsSecret(text, needles))) {
         findings.push(`${where}: a main-side credential value`);
       }
       if (texts.some((text) => mainPaths.some((path) => namesMainPath(text, path)))) {

@@ -173,13 +173,14 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
   끝났지만 확인 못 한 턴. 재접속 뒤 메인이 붙들고 있는 턴과 대조한다.
 - `open-channel`: 그 턴의 `sessionKey` · `turnId`, 노드가 쓸 SDK · CLI 버전, 1회용 채널 토큰.
-- `turn-ended {sessionKey, turnId, cleared}`: 노드가 턴의 `exit`를 메인이 읽었다고 확신할 수 없을 때 — `exit`를 쌓은 뒤 그 data
-  연결이 1000 close 핸드셰이크(상대의 close 응답까지)로 닫히지 않았을 때, 또는 `exit` 전에 연결이 끊겼을 때 — 그리고 CLI 세션이
-  나중에야 비었다고 확인됐을 때 보낸다. `cleared`는 노드가 그 턴에 한 번 정한 답이고, data의 `exit` · 노드의 기록 · `turn-ended`가 같은
-  값을 싣는다. 노드는 메인의 `turn-ended-ack`(같은 `sessionKey` · `turnId` · `cleared`)를 받을 때까지 간직하고, 수락된 auth마다 다시
-  보낸다.
+- `turn-ended {sessionKey, turnId, cleared}`: 노드는 **모든 턴의 최종 결과**를 control로 보낸다(멱등) — data 연결이 어떻게 닫혔는지는
+  증거가 아니다(메인이 먼저 깨끗한 close를 시작하면 그 채널은 뒤에 온 `exit`를 받지 않는다). CLI 세션이 나중에야 비었다고 확인되면
+  그것도 보낸다. `cleared`는 노드가 그 턴에 한 번 정한 답이고, data의 `exit` · 노드의 기록 · `turn-ended`가 같은 값을 싣는다. 노드는
+  결과를 CLI 기록을 지우기 **전에** 디스크(`run/ended-*.json`)에 남기고, 메인의 `turn-ended-ack`(같은 `sessionKey` · `turnId` ·
+  `cleared`)를 받을 때만 지운다 — 수락된 auth마다(에이전트가 다시 떠도) 다시 보낸다.
 - 메인은 한 턴의 끝을 여러 번 받을 수 있다(data의 `exit`과 control의 `turn-ended`, 재접속 뒤 재전송) — 중복은 무시하고(멱등), 보류
-  해제는 `cleared: true`를 처음 본 때 한 번이다. 받은 `turn-ended`마다 `turn-ended-ack`로 답한다.
+  해제는 `cleared: true`를 처음 본 때 한 번이다. 순서도 무관하다: `turn-ended{cleared:true}`가 그 턴의 data 연결이 끝나기 전에 와도
+  반영한다(그 턴은 보류하지 않음). 받은 `turn-ended`마다 `turn-ended-ack`로 답한다.
 - `revoked`: 노드가 메인에서 지워졌다(또는 모르는 노드). `bye`: 의도한 종료(인증 거절 · 종료).
 
 채널 토큰 (C2 · C3 · C4):
@@ -398,13 +399,13 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | V1.1 | 노드 배치 턴의 PreToolUse 훅이 메인에서 allow/deny를 정한다. RN-1 하네스의 호스트 훅이 Write · Edit · NotebookEdit 세 도구를 모두 거절하고, 각각 대상 파일에 효과가 없다(만들 파일 없음 · 고칠 파일과 노트북 그대로) — 터널이 R15의 거절을 집행할 수 있다는 증명(정책의 결정은 V4a.6) | CI 실CLI + 로컬 리시트 | A1 | D1, R3, R11, R15 | RN-1 |
 | V1.2 | canUseTool 왕복 — 허락이면 도구가 돌고 거절이면 안 돈다 | CI 실CLI + 로컬 리시트 | A2 | D1, R11 | RN-1 |
 | V1.3 | type `'sdk'` MCP 도구 호출이 메인 핸들러까지 왕복한다 | CI 실CLI + 로컬 리시트 | A3 | D1, R5, R11 | RN-1 |
-| V1.4 | 중단: stdin EOF → 약 2초 유예 → abort 순서, 정상 · 강제 종료 모두 exit code/signal 한 번, 노드 고아 0 — 고아 0 = CLI 세션 전원 + 관측된 자손(pid · 시작 시각) + 턴 표식(`SOMA_NODE_TURN`)을 가진 모든 프로세스가 사라졌음을 확인한 뒤에만 exit `cleared`. 표식을 지우고 세션을 바꾼 프로세스는 한계(macOS에는 cgroup이 없음). macOS가 환경을 숨기는 프로세스는 Apple 프로그램(`/bin` · `/sbin` · `/usr/bin` · `/usr/sbin` · `/usr/libexec` · `/System`), 턴 전에 시작한 것, launchd 아닌 살아 있는 부모가 있는 것만 건너뛰고, 턴 중에 고아가 된 같은 사용자 프로세스의 환경을 끝내 못 읽으면 `cleared:false`(좀비는 이미 없는 것으로 봄) — 에픽 3 Linux 노드는 cgroup으로 닫는다. macOS 노드는 Apple `/usr/bin/perl`(syscall 지원) 필수 — 세션 ID(getsid) · 환경(sysctl `KERN_PROCARGS2`)을 이 절대 경로로 읽고, PATH 앞의 다른 perl(Homebrew 등, syscall 없이 빌드될 수 있음)은 쓰지 않는다. 노드는 일을 받기 전 두 읽기를 자기 자신에게 실제로 돌려 보고, 통과하기 전까지는 어느 읽기가 왜 실패했는지 실어 스폰을 거절한다. 턴의 백그라운드 프로세스(개발 서버 등)는 노드에서 턴을 넘겨 살아남지 않는다 | CI 실CLI + 로컬 리시트 | A4 | R11, R12 | RN-1 |
+| V1.4 | 중단: stdin EOF → 약 2초 유예 → abort 순서, 정상 · 강제 종료 모두 exit code/signal 한 번, 노드 고아 0 — 고아 0 = CLI 세션 전원 + 관측된 자손(pid · 시작 시각) + 턴 표식(`SOMA_NODE_TURN`)을 가진 모든 프로세스가 사라졌음을 확인한 뒤에만 exit `cleared`. 표식을 지우고 세션을 바꾼 프로세스는 한계(macOS에는 cgroup이 없음). macOS가 환경을 숨기는 프로세스는 Apple 프로그램(`/bin` · `/sbin` · `/usr/bin` · `/usr/sbin` · `/usr/libexec` · `/System` — 단 쓰기 가능한 `/System/Volumes/Data`는 아님, 경로 정규화 뒤), 턴 전에 시작한 것, launchd 아닌 살아 있는 부모가 있는 것, 서명이 검증된 앱 번들의 프로그램(사용자가 Dock · Finder에서 띄운 앱)만 건너뛴다 — 부모가 launchd이고 실행 파일이 `<번들>.app/Contents/MacOS/<이름>`(경로 정규화 뒤, 가장 안쪽 `.app`)이며, 그 번들이 `/Applications` · `/System/Applications` · `~/Applications` 아래에 있고 `codesign --verify --strict -R='anchor apple generic'`(번들 봉인 + Apple CA 체인: Apple · App Store · Developer ID)을 통과할 때. 검증은 예외를 적용할 때마다 다시 돌리고 판정을 기억하지 않는다(검증 뒤 번들이 바뀌어도 그때 상태로 판단). 검증 실패 · 그 스캔의 기한 안에 끝나지 않음은 건너뛰지 않는다(`cleared:false`). 서명된 바이너리를 복사해 넣은 가짜 `X.app`은 봉인에서, 통째로 임시 서명한 번들은 앵커에서 떨어진다. 그 밖에 턴 중에 고아가 된 같은 사용자 프로세스의 환경을 끝내 못 읽으면 `cleared:false`(좀비는 이미 없는 것으로 봄). 받아들인 잔여: 서명이 검증된 앱 번들의 프로그램이 턴의 프로세스로 launchd에 빠져나가 환경을 숨기는 경우(찾지 못함). 스캔 기록은 통째로 읽는다: 형식이 어긋난 기록은 스캔 실패, 제어 문자(줄바꿈 등)가 든 경로는 어떤 예외도 받지 못한다. 스캔이 불완전해도 그때까지 표식을 찾은 프로세스는 정리 대상에 그대로 넣는다(exit는 `cleared:false`). 표식은 실행 파일 경로 뒤의 NUL 구분 문자열 어디서든(인자든 환경이든) 정확히 `SOMA_NODE_TURN=<값>`이면 턴의 것으로 본다(빈 argv[0]은 패딩과 구별되지 않아 argc로 걷지 않음). `cleared:true`는 신호 전이든 뒤든 세 조회(세션 · 관측 자손 · 표식)가 모두 비어 있는 완전한 스캔이 `MIN_CONFIRMATION_SCANS`(3)번 연달아 나올 때만 — 스캔 한 번은 원자적이지 않다. 채널 단절이 예약한 지연 SIGKILL은 정리가 확인되면 취소한다(그 세션 ID가 다른 프로그램에 다시 쓰였을 수 있음). 조회 하나가 실패해도 나머지 조회가 찾은 것(관측 자손은 pid · 시작 시각 확인 뒤)과 CLI 프로세스 그룹은 SIGTERM → 유예 → SIGKILL을 그대로 받고, exit는 `cleared:false` — 에픽 3 Linux 노드는 cgroup으로 닫는다. macOS 노드는 Apple `/usr/bin/perl`(syscall 지원) 필수 — 세션 ID(getsid) · 환경(sysctl `KERN_PROCARGS2`)을 이 절대 경로로 읽고, PATH 앞의 다른 perl(Homebrew 등, syscall 없이 빌드될 수 있음)은 쓰지 않는다. 노드는 일을 받기 전 두 읽기를 자기 자신에게 실제로 돌려 보고, 통과하기 전까지는 어느 읽기가 왜 실패했는지 실어 스폰을 거절한다. 턴의 백그라운드 프로세스(개발 서버 등)는 노드에서 턴을 넘겨 살아남지 않는다 | CI 실CLI + 로컬 리시트 | A4 | R11, R12 | RN-1 |
 | V1.5 | 두 번째 턴 `resume`이 같은 노드 · 폴더 · 대화를 잇는다 | CI 실CLI + 로컬 리시트 | A5 | D1, R11 | RN-1 |
 | V1.6 | stderr를 항상 비움, 수 MB 도구 결과의 순서 · 역압, 훅 왕복 지연 측정값 기록 | CI 실CLI | A6 | R11 | RN-1 |
 | V1.7 | `options.cwd`가 노드에 없으면 노드가 만들고, 못 만들면 spawn 실패. 메인 디스크에는 그 폴더가 생기지 않는다 | 단위 + CI 실CLI | A7 | R13 | RN-1 |
 | V1.8 | 원격 자식이 세션 키 · `turnId`로 레지스트리에 잡힌다. 이전 원격 CLI 종료가 확인되지 않으면 다음 턴이 시작되지 않는다 | 단위 | A8 | R12 | RN-1 |
 | V1.9 | WS를 끊으면 정해진 시간 안에 턴이 실패하고 노드 CLI 트리가 죽는다 | CI 실CLI | A9 | R12 | RN-1 |
-| V1.10 | 전선 금지 검사 — spawn 프레임 전체(env · args · cwd). `file:` URI는 대소문자 · 호스트 · 인코딩과 무관하게 어디에 있든 거절(메인이 노드에 file URI를 보낼 일은 없다). 다른 문자열은 원형과 퍼센트 디코딩 형태 둘 다, URL 권한부(`scheme://host`)를 경로 경계로 보고 검사: 금지 목록의 키를 전부 호스트 env에 심고 메인 경로를 섞은 입력으로도 금지 키 이름 · 메인 비밀 값 · 메인 경로(`HOME` · `DATA_DIR` · 설정 디렉터리)가 0. 이 통로를 처음 여는 PR의 필수 시험 | 단위 (RN-1 필수) | A10 | R3, R10 | RN-1 |
+| V1.10 | 전선 금지 검사 — spawn 프레임 전체(env · args · cwd). `file:` URI는 대소문자 · 호스트 · 인코딩과 무관하게 어디에 있든 거절(메인이 노드에 file URI를 보낼 일은 없다) — file URI = 스킴 경계(문자열 시작, 또는 스킴에 쓸 수 없는 문자 뒤) + `file:` + `/`(`file:/x` · `file:///x` · `file://host/x`, 퍼센트 디코딩 뒤에도). `profile:` · `Dockerfile:` · "this file: README.md"는 file URI가 아님. 경로 비교는 값 전체(또는 플래그 `=` 뒤)가 `/`로 시작하면 공백째 정규화한 것도 본다(`/Library/./Application Support/x`). 다른 문자열은 원형과 퍼센트 디코딩 형태 둘 다(메인 비밀 값도 — URL 쿼리에 인코딩된 토큰), URL 권한부(`scheme://host`)를 경로 경계로 보고 검사: 금지 목록의 키를 전부 호스트 env에 심고 메인 경로를 섞은 입력으로도 금지 키 이름 · 메인 비밀 값 · 메인 경로(`HOME` · `DATA_DIR` · 설정 디렉터리)가 0. 이 통로를 처음 여는 PR의 필수 시험 | 단위 (RN-1 필수) | A10 | R3, R10 | RN-1 |
 | V1.11 | 골든: 배치가 없으면 옵션 · 스포너가 변경 전 스냅샷과 같다(로컬 spawn, 같은 인자, stderr drain). 스위치가 꺼져 있으면 원격 모듈이 로드되지 않는다 | 단위 (매 PR 필수) | A11 | R2, R14 | RN-1 이후 매 PR |
 | V1.12 | PR에 실제 CLI 리시트가 붙어 있다. fake CLI 시험은 회귀 방지 전용 | 리뷰 게이트 | A12 | R11 | RN-1 |
 | V2.1 | 깨끗한 맥에서 sudo 없이 설치 → 온라인 → 재부팅 뒤 같은 노드로 재연결 | 실측 | A13 | R18 | RN-2a · 2b |

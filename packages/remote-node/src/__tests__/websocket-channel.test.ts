@@ -124,6 +124,36 @@ describe('webSocketFrameChannel', () => {
     }
   });
 
+  it('a send backlog that keeps shrinking is progress (pongs queue behind bulk data); one that stops is not', async () => {
+    // No frame, ping or pong ever arrives: only this end's own backlog moves.
+    const socket = {
+      readyState: 1,
+      bufferedAmount: 50_000_000,
+      send() {},
+      close() {},
+      terminate() {},
+      ping() {},
+      on() {},
+    };
+    const main = webSocketFrameChannel(socket, { deadAfterMs: 300 });
+    const closes: Array<ChannelClose & { at: number }> = [];
+    main.onClose((info) => closes.push({ ...info, at: Date.now() }));
+    const drain = setInterval(() => {
+      socket.bufferedAmount -= 10_000;
+    }, 30);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      expect(main.isClosed).toBe(false);
+    } finally {
+      clearInterval(drain);
+    }
+    const stalled = Date.now();
+    await until(() => closes.length === 1, 3_000);
+    expect(closes[0].at - stalled).toBeLessThan(1_500);
+    expect(closes[0].reason).toMatch(/liveness|no answer/i);
+    expect(closes[0].initiatedLocally).toBe(true);
+  });
+
   it('a peer that answers pings stays up past the bound', async () => {
     const { url, sockets } = await server({ autoPong: true });
     const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 300 });

@@ -59,11 +59,11 @@ switches, both off by default, gate the feature; with them off the remote code i
    and `rpc` (path facts, git credentials, file bridge, process control, reads). No channel gets a connection of its
    own. Control lost: after a fixed grace G (10 s) the node ends every turn whose CLI was running, and closes at once
    a turn whose CLI had not started (it takes no spawn); the main host fails them; a reconnect does not save them.
-   A turn whose `exit` the node cannot be sure the main host read (its data connection did not close with a completed
-   1000 handshake after it) — a lost data connection included — is reported as `turn-ended {cleared}` over control,
-   kept and re-sent after each accepted auth until the main host answers `turn-ended-ack`; repeats are ignored. The
-   node decides `cleared` once per turn, and the `exit`, its own record and `turn-ended` all carry it; the main host
-   starts no new turn in that session before `cleared: true`.
+   Every turn's final result is reported as `turn-ended {cleared}` over control — how the data connection closed proves
+   nothing (a channel the main host closed takes no later `exit`) — kept on the node's disk before the CLI's record goes
+   and re-sent after each accepted auth (an agent restart included) until the main host answers `turn-ended-ack`;
+   repeats are ignored. The node decides `cleared` once per turn, and the `exit`, its own record and `turn-ended` all
+   carry it; the main host starts no new turn in that session before `cleared: true`.
    Revocation ends everything without grace. Resuming a dropped turn waits for RN-10.
 3. **The node is untrusted. Enforce at the main host's end (R3–R9).** The node's native tools act only on the owner's
    machine. Every path into the main host is checked where it lands:
@@ -174,9 +174,27 @@ switches, both off by default, gate the feature; with them off the remote code i
   A process that drops the marker and changes session escapes this — macOS has no cgroups, and it withholds the
   environment of Apple's own programs (and of hardened apps), so a marked system binary that left the session is not
   found either. An unreadable environment is skipped only for an Apple program (`/bin`, `/sbin`, `/usr/bin`,
-  `/usr/sbin`, `/usr/libexec`, `/System`), a process older than the turn, or one with a live parent other than launchd;
-  a same-user orphan from during the turn that stays unreadable makes the exit `cleared: false`. Zombies count as gone. Linux
-  nodes (epic 3) close this with cgroups.
+  `/usr/sbin`, `/usr/libexec`, `/System` — not the writable `/System/Volumes/Data`; paths normalised first), a process older than the turn, one with a live parent other than launchd,
+  or the program of a signed app the user launched from the Dock or Finder: parent launchd, executable
+  `<bundle>.app/Contents/MacOS/<name>` (normalised, innermost `.app`), the bundle under `/Applications`,
+  `/System/Applications` or `~/Applications`, and `codesign --verify --strict -R='anchor apple generic'` passing on the
+  bundle (its seal, and a chain to Apple's CA: Apple, App Store or Developer ID). The check runs each time the
+  exception would apply and no verdict is kept, so a bundle changed after a check is judged as it is; a failed check,
+  or one not done within the scan's deadline, does not excuse it. A signed binary copied into a made-up `X.app` fails
+  the seal; that bundle re-signed ad hoc fails the anchor. Any other same-user orphan from during the turn that stays
+  unreadable makes the exit `cleared: false`. The accepted residual: a turn process that is the program of a verified
+  app bundle, escaped to launchd and hides its environment, is not found. Scan records are read whole: a malformed
+  one fails the scan, and a path carrying a control character (a newline) excuses nothing. An incomplete scan still
+  hands over the processes it found marked; they are ended like the rest, and the exit says `cleared: false`. The
+  marker counts wherever the exact string
+  `SOMA_NODE_TURN=<value>` is a NUL-delimited string after the executable path (argument or environment): an empty
+  argv[0] cannot be told from the padding, so the buffer is not walked by argc. `cleared: true` takes
+  `MIN_CONFIRMATION_SCANS` (3) complete scans in a row with all three lookups empty, before any signal as after one —
+  one scan is not atomic. A lost channel's delayed SIGKILL is cancelled once the cleanup is confirmed (its session id
+  may belong to another program by then). Zombies count as gone. A lookup that fails does
+  not spare what the others found: it (noted descendants after their pid and start time are checked) and the CLI's
+  process group still get SIGTERM, the grace and SIGKILL, and the exit says `cleared: false`. Linux nodes (epic 3)
+  close this with cgroups.
 - A turn's background processes (a dev server, a watcher) do not outlive the turn on a node: they are ended with it.
 - A macOS node requires Apple's `/usr/bin/perl` (built with `syscall`). The node reads session ids (getsid) and
   environments (sysctl `KERN_PROCARGS2`) through it, by that absolute path; a Perl first on PATH (Homebrew's, say) may
