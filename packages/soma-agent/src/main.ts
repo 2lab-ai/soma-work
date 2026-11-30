@@ -10,6 +10,7 @@ import { CliCacheError, createCliCache, DEFAULT_REGISTRY } from './cli-cache';
 import { CredentialsError, readCredentials } from './credentials';
 import { EXIT_FAILURE, EXIT_NOT_REGISTERED, EXIT_OK, EXIT_USAGE } from './exit-codes';
 import { installService, type RunCommand, ServiceError, uninstallService } from './launchd';
+import { runMcpRelay } from './mcp-relay';
 import { NodeConfigError, nodeCliEnv, readNodeConfig } from './node-env';
 import { AgentHomeError } from './ownership';
 import { agentPaths, defaultAgentHome } from './paths';
@@ -29,6 +30,8 @@ export interface CliIo {
   readonly run: RunCommand;
   /** Called with the running agent, so the caller can stop it on a signal. */
   readonly onAgent?: (agent: RunningAgent) => void;
+  /** The process's stdin (`mcp-relay` reads the CLI's messages from it). */
+  readonly stdin?: NodeJS.ReadableStream;
 }
 
 const KNOWN_ERRORS = [
@@ -78,6 +81,8 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         cliCache: createCliCache({ dir: paths.cliCache, registry: config.registry ?? DEFAULT_REGISTRY }),
         cliEnv: nodeCliEnv(io.env, config),
         log: (line) => io.stdout(`${new Date().toISOString()} ${line}\n`),
+        // A turn's CLI starts `soma-agent mcp-relay <id>`: this very program (#1532).
+        selfCommand: [io.execPath, io.scriptPath],
       });
       io.onAgent?.(agent);
       return agent.done;
@@ -110,6 +115,12 @@ async function execute(command: Command, io: CliIo): Promise<number> {
       if (result.workRootKept) io.stdout(`kept the work root ${result.workRootKept} (--remove-work-root deletes it)\n`);
       return EXIT_OK;
     }
+    case 'mcp-relay':
+      if (!io.stdin) {
+        io.stderr('soma-agent mcp-relay: no stdin\n');
+        return EXIT_FAILURE;
+      }
+      return runMcpRelay(command.relayId, { env: io.env, stdin: io.stdin, write: io.stdout, stderr: io.stderr });
     case 'status': {
       const report = collectStatus({ paths, userHome: io.userHome, uid: io.uid, run: io.run });
       io.stdout(command.json ? `${JSON.stringify(report, null, 2)}\n` : formatStatus(report));

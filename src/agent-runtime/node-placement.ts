@@ -12,6 +12,7 @@
 import * as path from 'node:path';
 import type { NodePlacement } from '../types';
 import type { RemoteClaudeProcessFactory } from './claude-child-process-registry';
+import type { NodeTurnStage, ToolPolicyResult } from './policy/tool-policy';
 
 export type { NodePlacement };
 
@@ -23,6 +24,36 @@ export interface NodeTurnRequest {
   readonly mainEnv: Readonly<Record<string, string | undefined>>;
   /** The turn's model: on the LLM proxy's list for this turn. */
   readonly model?: string;
+  /**
+   * #1532 — the MCP servers the ordinary assembly gave the turn. The port relays the main side's (soma's own, and
+   * every server the main side fills an env or a header of) and gates the in-process ones; only what carries nothing
+   * of the main side reaches the node as it is. Without {@link policy} no server reaches the node.
+   */
+  readonly mcpServers?: Readonly<Record<string, unknown>>;
+  /** #1532 — the permission prompt tool of the turn (`mcp__permission-prompt__permission_prompt`), if any. */
+  readonly permissionPromptToolName?: string;
+  /**
+   * #1532 — the turn's policy at a node stage: `evaluateToolPolicy` with the turn's own context (the speaker, the
+   * mode, the grants) and `nodeTurn.stage` set. The node endpoints decide nothing themselves; they ask this.
+   */
+  readonly policy?: NodeTurnPolicy;
+}
+
+/** #1532 — `evaluateToolPolicy` for one call of a node turn, at a node stage. */
+export type NodeTurnPolicy = (
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+  stage: NodeTurnStage,
+) => ToolPolicyResult;
+
+/**
+ * #1532 (R4) — the turn's clearance records, as its PreToolUse hook writes them (`src/remote-node/call-clearance.ts`):
+ * a call the policy allowed (or the guardian did) is cleared — `mcp__` calls only, nothing else reaches a main-side
+ * endpoint — and a call the person is asked about is pending (the permission prompt asks about nothing else).
+ */
+export interface NodeTurnClearances {
+  clear(toolName: string, toolInput: Record<string, unknown> | undefined): void;
+  pend(toolName: string, toolInput: Record<string, unknown> | undefined): void;
 }
 
 export interface PreparedNodeTurn {
@@ -30,6 +61,13 @@ export interface PreparedNodeTurn {
   readonly env: Record<string, string>;
   /** The spawn hook's remote factory: one channel to the node, one turn token, per spawn. */
   readonly factory: RemoteClaudeProcessFactory;
+  /**
+   * #1532 — the node CLI's MCP servers: relays (`soma-agent mcp-relay <relayId>`) for the main side's, the in-process
+   * servers gated, external servers that carry nothing of the main side as they are.
+   */
+  readonly mcpServers: Record<string, unknown>;
+  /** #1532 — where the turn's policy hook records its clearances. */
+  readonly clearances: NodeTurnClearances;
 }
 
 /** The main side's node-turn services, as the options builder sees them (`src/remote-node/node-turns.ts`). */

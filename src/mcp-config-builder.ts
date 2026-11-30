@@ -26,6 +26,9 @@ import { NATIVE_BYPASS_TOOLS } from './hooks/bypass-permission-guard';
 import {
   type InternalMcpServerCommand,
   type InternalMcpServerName,
+  isInternalMcpServerName,
+  NODE_MCP_RELAY_COMMAND,
+  NODE_MCP_RELAY_SUBCOMMAND,
   resolveInternalMcpServerCommand,
 } from './internal-mcp-server-resolver';
 import { Logger } from './logger';
@@ -53,6 +56,57 @@ const NATIVE_INTERACTIVE_TOOLS = ['AskUserQuestion'];
  * Trace: docs/archive/features/cron-scheduler/trace.md, Scenario 1
  */
 const NATIVE_CRON_TOOLS = ['CronCreate', 'CronDelete', 'CronList'];
+
+/** #1532 — one MCP server of a node card that runs on the main side, reached through a relay. */
+export interface NodeMcpRelay {
+  /** The id the node CLI's config names it by (`soma-agent mcp-relay <relayId>`). */
+  readonly relayId: string;
+  /** The server's name in the turn's MCP config: its tools are `mcp__<server>__<tool>`. */
+  readonly server: string;
+  /** The server's real config — its command, URL, env and headers. Never sent to the node. */
+  readonly config: Readonly<Record<string, unknown>>;
+}
+
+/** #1532 — a node card's MCP servers, split by where they run. */
+export interface NodeMcpServers {
+  /** What the node CLI's config gets: in-process (SDK) servers, the relays, and servers that carry nothing of ours. */
+  readonly servers: Record<string, unknown>;
+  readonly relays: NodeMcpRelay[];
+}
+
+function hasEntries(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && Object.keys(value).length > 0;
+}
+
+/**
+ * #1532 (R6, .prd/42 §2) — a node card's MCP config. soma-work's own stdio servers and every server whose `env` or
+ * `headers` the main side fills (a token, a context) stay on the main side: the node CLI gets
+ * `soma-agent mcp-relay <relayId>` in their place, so nothing of theirs crosses the wire. In-process (SDK) servers stay
+ * — their calls come back to the main side as control messages, and the node-turn port gates them. A server with
+ * neither (an external server the node can start itself) goes to the node as it is.
+ */
+export function splitNodeMcpServers(
+  servers: Readonly<Record<string, unknown>>,
+  newRelayId: () => string,
+): NodeMcpServers {
+  const out: Record<string, unknown> = {};
+  const relays: NodeMcpRelay[] = [];
+  for (const [name, config] of Object.entries(servers)) {
+    const fields = (typeof config === 'object' && config !== null ? config : {}) as Record<string, unknown>;
+    if (fields.type === 'sdk') {
+      out[name] = config;
+      continue;
+    }
+    if (isInternalMcpServerName(name) || hasEntries(fields.env) || hasEntries(fields.headers)) {
+      const relayId = newRelayId();
+      relays.push({ relayId, server: name, config: fields });
+      out[name] = { type: 'stdio', command: NODE_MCP_RELAY_COMMAND, args: [NODE_MCP_RELAY_SUBCOMMAND, relayId] };
+      continue;
+    }
+    out[name] = config;
+  }
+  return { servers: out, relays };
+}
 
 /** True when the bot was mentioned inside an existing thread (not at the root). */
 export function isMidThreadMention(ctx?: { mentionTs?: string; threadTs?: string } | null): boolean {

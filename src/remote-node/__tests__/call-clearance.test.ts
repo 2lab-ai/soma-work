@@ -22,11 +22,18 @@ describe('the call digest', () => {
 });
 
 describe('CallClearance', () => {
-  it('records only calls that can reach an endpoint (mcp__)', () => {
+  it('clears only calls that can reach an endpoint (mcp__); a pending record is kept for any tool the prompt asks about', () => {
     const c = new CallClearance();
     c.clear('Bash', { command: 'ls' });
-    c.pend('Read', { file_path: '/a' });
     expect(c.size).toBe(0);
+    c.pend('Bash', { command: 'rm -rf build' });
+    expect(c.size).toBe(1);
+    const pending = c.takePending('Bash', { command: 'rm -rf build' });
+    expect(pending).toEqual({ tool: 'Bash' });
+    // Approved: the person let the node run it — nothing at a main-side endpoint, so no clearance.
+    c.approve(pending as { tool: string }, { command: 'rm -rf build' });
+    expect(c.size).toBe(0);
+    expect(c.find('Bash', { command: 'rm -rf build' })).toBeNull();
     c.clear(TOOL, { file_path: '/a' });
     expect(c.size).toBe(1);
   });

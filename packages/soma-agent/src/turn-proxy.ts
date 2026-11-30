@@ -11,6 +11,11 @@
  *         connection, and the main side's answer — a GitHub token for the session's repository — goes back to git on
  *         the helper's stdout. `proxy-bin/gh` gets the same token the same way and runs the real gh with it in its
  *         environment. The token is never written to this node's disk or log.
+ *   MCP   (#1532) a relayed MCP server is `soma-agent mcp-relay <relayId>` (the `soma-agent` in `proxy-bin`, this
+ *         agent's own program): it posts each JSON-RPC message to `/mcp-relay/<relayId>` with the turn token, which
+ *         becomes an `mcp` frame on the turn's connection; the main side's answer is the response body.
+ *   files (#1532) the main side's `rpc` `file-read` calls on the turn's connection are answered from the turn's
+ *         folder only (`turn-files.ts`).
  *
  * Bound to 127.0.0.1 only: no other machine reaches it. Another program of the node's owner could — the node is the
  * owner's machine (ADR 0004 R3); what keeps the main side safe is the main side's own checks.
@@ -25,10 +30,16 @@ import {
   fromWireData,
   MAX_API_HEADERS,
   MAX_FRAME_DATA_BYTES,
+  MAX_MCP_MESSAGE,
+  type McpResponseFrame,
+  RELAY_ID,
+  type RpcCallFrame,
   type RpcFrame,
   type TurnChannelFrame,
   toWireData,
 } from '@soma/remote-node/frames';
+import { MCP_RELAY_ROUTE } from './mcp-relay';
+import { readTurnFile } from './turn-files';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
 /**
@@ -57,6 +68,8 @@ const HOP_HEADERS = new Set([
   'expect',
 ]);
 const GIT_FIELDS = ['protocol', 'host', 'path'] as const;
+/** The program a turn's CLI starts for a relayed MCP server (`soma-agent mcp-relay <relayId>`, #1532). */
+export const RELAY_PROGRAM = 'soma-agent';
 
 const GIT_HELPER = `#!/bin/sh
 # soma-agent git credential helper (#1531): git asks it for a credential; it asks the agent's loopback turn proxy, which
@@ -98,6 +111,15 @@ export interface TurnLink {
   readonly isClosed: boolean;
 }
 
+/** The `soma-agent` a turn's CLI finds first on its PATH: this agent's own program (#1532). */
+function selfWrapper(command: readonly string[]): string {
+  return `#!/bin/sh
+# soma-agent (#1532): a turn's CLI starts \`soma-agent mcp-relay <relayId>\` for an MCP server the main host keeps; this
+# runs the node agent's own program for it.
+exec ${command.map(shellQuote).join(' ')} "$@"
+`;
+}
+
 /** One turn served by the proxy. */
 export interface TurnHandle {
   /** A frame the main side sent on the turn's connection (an answer to an `api` exchange or an `rpc` call). */
@@ -113,7 +135,8 @@ export interface TurnProxy {
   readonly port: number;
   /** The address the server is bound to (always {@link TURN_PROXY_HOST}). */
   readonly address: string;
-  addTurn(token: string, link: TurnLink): TurnHandle;
+  /** Serve a turn: its token, its connection, and (#1532) its folder — the only one the file bridge reads from. */
+  addTurn(token: string, link: TurnLink, scope?: { readonly workDir: string }): TurnHandle;
   close(): Promise<void>;
 }
 
@@ -129,9 +152,12 @@ interface PendingCall {
 interface Turn {
   readonly token: string;
   readonly link: TurnLink;
+  readonly workDir?: string;
   nextId: number;
   readonly exchanges: Map<number, Exchange>;
   readonly calls: Map<number, PendingCall>;
+  /** Relayed MCP messages waiting for the main side's answer (#1532); undefined: the turn ended first. */
+  readonly relayed: Map<number, (frame: McpResponseFrame | undefined) => void>;
   ended: boolean;
 }
 
@@ -177,6 +203,8 @@ function apiError(res: http.ServerResponse, status: number, message: string): vo
 export async function startTurnProxy(options: {
   readonly runDir: string;
   readonly log?: (line: string) => void;
+  /** #1532 — this agent's own program (`[node, script]`), run by `proxy-bin/soma-agent` for a relayed MCP server. */
+  readonly selfCommand?: readonly string[];
 }): Promise<TurnProxy> {
   const log = options.log ?? (() => undefined);
   const binDir = path.join(options.runDir, TURN_BIN_DIR);
@@ -184,6 +212,11 @@ export async function startTurnProxy(options: {
   const helperPath = path.join(binDir, GIT_HELPER_NAME);
   writeExecutable(helperPath, GIT_HELPER);
   writeExecutable(path.join(binDir, 'gh'), GH_WRAPPER);
+  if (options.selfCommand && options.selfCommand.length > 0) {
+    writeExecutable(path.join(binDir, RELAY_PROGRAM), selfWrapper(options.selfCommand));
+  } else {
+    fs.rmSync(path.join(binDir, RELAY_PROGRAM), { force: true });
+  }
 
   const turns = new Map<string, Turn>();
   const liveTurn = (tokens: readonly string[]): Turn | undefined => {
@@ -304,10 +337,55 @@ export async function startTurnProxy(options: {
     });
   };
 
+  /** #1532 — one JSON-RPC message of a relayed MCP server, to the main side and its answer back. */
+  const relayMcp = (relayId: string, turn: Turn, req: http.IncomingMessage, res: http.ServerResponse) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let tooLarge = false;
+    req.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > MAX_MCP_MESSAGE) tooLarge = true;
+      else chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (tooLarge) return plain(res, 413, 'message too large');
+      const message = Buffer.concat(chunks).toString('utf8');
+      if (message.length === 0) return plain(res, 400, 'empty message');
+      const id = ++turn.nextId;
+      const answered = new Promise<McpResponseFrame | undefined>((resolve) => turn.relayed.set(id, resolve));
+      if (!turn.link.send({ ch: 'mcp', type: 'request', id, relayId, token: turn.token, message })) {
+        turn.relayed.delete(id);
+        return plain(res, 502, 'the turn’s connection to the main host is closed');
+      }
+      res.on('close', () => turn.relayed.delete(id));
+      void answered.then((frame) => {
+        if (!frame) return plain(res, 502, 'the turn ended');
+        if (frame.message === undefined) {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(frame.message);
+      });
+    });
+  };
+
   const server = http.createServer((req, res) => {
     const tokens = presentedTokens(req);
     if (req.method === 'POST' && (req.url === '/git-credential' || req.url?.startsWith('/git-credential?'))) {
       gitCredential(tokens, req, res);
+      return;
+    }
+    if (req.method === 'POST' && req.url?.startsWith(MCP_RELAY_ROUTE)) {
+      const relayId = decodeURIComponent(req.url.slice(MCP_RELAY_ROUTE.length));
+      const turn = liveTurn(tokens);
+      if (!turn || !RELAY_ID.test(relayId)) {
+        req.resume();
+        plain(res, turn ? 404 : 401, turn ? 'no such relay' : 'no live turn for this token');
+        return;
+      }
+      relayMcp(relayId, turn, req, res);
       return;
     }
     const turn = liveTurn(tokens);
@@ -341,23 +419,58 @@ export async function startTurnProxy(options: {
       call.resolve({ ch: 'rpc', type: 'fail', id: 0, message: 'the turn ended' });
     }
     turn.calls.clear();
+    for (const resolve of turn.relayed.values()) resolve(undefined);
+    turn.relayed.clear();
+  };
+
+  /** #1532 — the main side's own `rpc` call on a turn's connection: a piece of a file of the turn's folder. */
+  const answerCall = (turn: Turn, frame: RpcCallFrame) => {
+    const fail = (message: string) => turn.link.send({ ch: 'rpc', type: 'fail', id: frame.id, message });
+    if (frame.method !== 'file-read') return fail(`${frame.method} is not a call this node answers`);
+    if (frame.token !== turn.token) return fail('this turn token does not open this turn');
+    if (!turn.workDir) return fail('this turn has no folder');
+    try {
+      turn.link.send({ ch: 'rpc', type: 'result', id: frame.id, result: readTurnFile(turn.workDir, frame.params) });
+    } catch (error) {
+      fail((error as Error).message);
+    }
   };
 
   return {
     url,
     port: address.port,
     address: address.address,
-    addTurn(token, link) {
+    addTurn(token, link, scope) {
       const previous = turns.get(token);
       if (previous) endTurn(previous);
-      const turn: Turn = { token, link, nextId: 0, exchanges: new Map(), calls: new Map(), ended: false };
+      const turn: Turn = {
+        token,
+        link,
+        ...(scope ? { workDir: scope.workDir } : {}),
+        nextId: 0,
+        exchanges: new Map(),
+        calls: new Map(),
+        relayed: new Map(),
+        ended: false,
+      };
       turns.set(token, turn);
       return {
         deliver(frame) {
           if (turn.ended) return;
+          if (frame.ch === 'mcp') {
+            if (frame.type !== 'response') return;
+            const resolve = turn.relayed.get(frame.id);
+            turn.relayed.delete(frame.id);
+            resolve?.(frame);
+            return;
+          }
           if (frame.ch === 'rpc') {
+            if (frame.type === 'call') {
+              answerCall(turn, frame);
+              return;
+            }
             const call = turn.calls.get(frame.id);
-            if (!call || frame.type === 'call') return;
+            if (!call) return;
             clearTimeout(call.timer);
             turn.calls.delete(frame.id);
             call.resolve(frame);

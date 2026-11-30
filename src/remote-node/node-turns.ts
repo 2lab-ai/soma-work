@@ -7,30 +7,54 @@
  *   2. a turn token is issued for (node, session, turn) and put on the spawn frame (`spawn.turnToken`);
  *   3. the hub asks the placed node for the turn's data connection (`open-channel`, RN-2b); frames wait until it is in;
  *   4. on that one connection (C11) the CLI's stdio goes to the remote process, `api` frames to the LLM proxy
- *      (`llm-proxy.ts`, the turn's upstream fixed now: the card owner's tenant) and `rpc` calls to the git credentials
- *      (`git-credentials.ts`, the placement's repository);
+ *      (`llm-proxy.ts`, the turn's upstream fixed now: the card owner's tenant), `rpc` calls to the git credentials
+ *      (`git-credentials.ts`, the placement's repository) and `mcp` frames to the turn's relays (`mcp-relay.ts`, #1532);
+ *      the main side's own `rpc` calls (`file-read`, the file bridge) go the other way;
  *   5. when the connection closes — the CLI's exit, a lost or refused connection, the node's deletion, the control
- *      connection's end — the turn token dies and the turn's git tokens are revoked through GitHub.
+ *      connection's end — the turn token dies, the turn's clearance records go, its relayed servers close, and its git
+ *      tokens are revoked through GitHub.
+ *
+ * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own and those it
+ * fills an env or a header of are relayed (the node gets `soma-agent mcp-relay <relayId>`), in-process servers are
+ * gated (`sdk-mcp-gate.ts`), the rest go as they are — and every call that reaches the main side is judged by the
+ * turn's policy at the endpoint stage, against the turn's clearance records (`call-clearance.ts`), which its hook writes.
  *
  * Loaded only by the services (behind the registration switch) and the test harness; nothing in production hands the
  * port to the options builder before RN-5 (`node-placement.no-dispatch.test.ts`).
  */
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import type { RpcCallFrame, RpcFrame } from '@soma/remote-node/frames';
+import type { RpcCallFrame, RpcFrame, RpcMethod } from '@soma/remote-node/frames';
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { mainPathsOf, secretValuesOf } from '@soma/remote-node/wire-guard';
 import type { NodeTurnRequest, NodeTurnsPort, PreparedNodeTurn } from '../agent-runtime/node-placement';
 import { createRemoteProcessFactory } from '../agent-runtime/remote/remote-claude-process';
 import { buildRemoteQueryEnv } from '../auth/query-env-builder';
 import { Logger } from '../logger';
+import { type NodeMcpServers, splitNodeMcpServers } from '../mcp-config-builder';
 import { modelCatalog } from '../model-catalog';
+import { CallClearance } from './call-clearance';
+import { FileBridge, withUploadRoot } from './file-bridge';
 import { GitCredentialRefusedError, type GitCredentials } from './git-credentials';
 import type { ChannelRequest } from './hub';
 import { createApiEndpoint } from './llm-proxy';
+import { type ConnectRelayedServer, connectRelayedServer, createMcpRelayEndpoint } from './mcp-relay';
+import { gateSdkMcpServers } from './sdk-mcp-gate';
 import { deferredChannel, splitTurnChannel } from './turn-channel';
 import type { TurnBinding, TurnTokens } from './turn-tokens';
+
+/** How long the main side waits for the node's answer to one of its own `rpc` calls (a file piece). */
+export const NODE_RPC_TIMEOUT_MS = 60_000;
+
+function stringValues(value: unknown): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(typeof value === 'object' && value !== null ? value : {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  );
+}
 
 const logger = new Logger('RemoteNodeTurns');
 
@@ -45,6 +69,8 @@ export interface NodeTurnsOptions {
   /** The models a node turn may call besides its own (default: the model catalog). */
   readonly models?: () => readonly string[];
   readonly fetch?: typeof fetch;
+  /** #1532 — how a relay starts its real server, given the turn's main env (default: the MCP SDK's client). */
+  readonly connectRelay?: (mainEnv: Readonly<Record<string, string | undefined>>) => ConnectRelayedServer;
 }
 
 let pinned: { sdkVersion: string; cliVersion: string } | undefined;
@@ -78,12 +104,37 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
       const { sdkVersion, cliVersion } = versions();
       const bindingOf = (turnId: string): TurnBinding => ({ nodeId: placement.nodeId, sessionKey, turnId });
 
+      // #1532 — the turn's MCP. Without the turn's policy no server reaches the node: nothing could judge its calls.
+      const clearance = new CallClearance();
+      const policy = request.policy;
+      const mcpSplit: NodeMcpServers = policy
+        ? splitNodeMcpServers(request.mcpServers ?? {}, () => randomBytes(12).toString('base64url'))
+        : { servers: {}, relays: [] };
+      const mcpServers = policy
+        ? gateSdkMcpServers(mcpSplit.servers, {
+            binding: { nodeId: placement.nodeId, sessionKey },
+            clearance,
+            policy,
+            ...(request.permissionPromptToolName ? { permissionPromptTool: request.permissionPromptToolName } : {}),
+          })
+        : {};
+      // What the relayed servers carry stays here: the wire guard refuses a spawn frame with any of it.
+      const relayedSecrets = mcpSplit.relays.flatMap((relay) =>
+        secretValuesOf({ ...stringValues(relay.config.env), ...stringValues(relay.config.headers) }),
+      );
+      const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
+      const turnTokens = new Map<string, string>();
+
       const factory = createRemoteProcessFactory({
         cliVersion,
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
-        secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers)],
+        secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers), ...relayedSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
-        turnToken: (turnId) => options.tokens.issue(bindingOf(turnId)),
+        turnToken: (turnId) => {
+          const token = options.tokens.issue(bindingOf(turnId));
+          turnTokens.set(turnId, token);
+          return token;
+        },
         openChannel: (turnId) => {
           const binding = bindingOf(turnId);
           const channel = deferredChannel(
@@ -132,13 +183,76 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
               });
             }
           };
+          // The main side's own calls to the node (the file bridge): one answer each, or a failure.
+          let nextCallId = 0;
+          const calls = new Map<
+            number,
+            {
+              resolve: (r: Readonly<Record<string, string>>) => void;
+              reject: (e: Error) => void;
+              timer: NodeJS.Timeout;
+            }
+          >();
+          const callNode = (method: RpcMethod, params: Record<string, string>) =>
+            new Promise<Readonly<Record<string, string>>>((resolve, reject) => {
+              const id = ++nextCallId;
+              const timer = setTimeout(() => {
+                calls.delete(id);
+                reject(new Error('the node did not answer in time'));
+              }, NODE_RPC_TIMEOUT_MS);
+              timer.unref?.();
+              calls.set(id, { resolve, reject, timer });
+              const token = turnTokens.get(turnId) ?? '';
+              if (!split.sendTurnFrame({ ch: 'rpc', type: 'call', id, method, token, params })) {
+                clearTimeout(timer);
+                calls.delete(id);
+                reject(new Error('the turn’s connection is closed'));
+              }
+            });
+          const settle = (frame: RpcFrame) => {
+            const call = calls.get(frame.id);
+            if (!call || frame.type === 'call') return;
+            calls.delete(frame.id);
+            clearTimeout(call.timer);
+            if (frame.type === 'result') call.resolve(frame.result);
+            else call.reject(new Error(frame.message));
+          };
+          const files = new FileBridge({
+            workDir: placement.workDir,
+            alive: () => clearance.alive && !channel.isClosed,
+            read: ({ path: file, offset, length }) =>
+              callNode('file-read', { path: file, offset: String(offset), length: String(length) }),
+          });
+          const mcp = policy
+            ? createMcpRelayEndpoint({
+                binding,
+                relays: new Map(mcpSplit.relays.map((relay) => [relay.relayId, relay])),
+                clearance,
+                policy,
+                tokens: options.tokens,
+                send: (frame) => split.sendTurnFrame(frame),
+                connect: (relay) => connect(withUploadRoot(relay, () => files.stagingDir())),
+                files,
+              })
+            : undefined;
           split.onTurnFrame((frame) => {
             if (frame.ch === 'api') api.onFrame(frame);
-            else if (frame.type === 'call') void serveRpc(frame);
+            else if (frame.ch === 'mcp') {
+              if (frame.type === 'request') mcp?.onRequest(frame);
+            } else if (frame.type === 'call') void serveRpc(frame);
+            else settle(frame);
           });
           // However the connection ends — the CLI's exit, a loss, a refusal, the node's deletion — the turn is over.
           channel.onClose(() => {
             options.tokens.revokeTurn(binding);
+            clearance.end();
+            mcp?.close();
+            files.dispose();
+            for (const call of calls.values()) {
+              clearTimeout(call.timer);
+              call.reject(new Error('the turn ended'));
+            }
+            calls.clear();
             api.close();
             void options.git
               .revokeTurn(binding)
@@ -149,7 +263,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
           return split.stdio;
         },
       });
-      return { env, factory };
+      return { env, factory, mcpServers, clearances: clearance };
     },
   };
 }

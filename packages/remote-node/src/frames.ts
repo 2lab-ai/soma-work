@@ -10,8 +10,10 @@
  * on a frame it cannot decode rather than guess.
  *
  * The same connection carries the turn's other channels (#1531, .prd/42 §3, C11): a frame with a `ch` field belongs
- * to one of them — `api` (the node's loopback LLM proxy: one HTTP exchange per `id`) and `rpc` (a call and its one
- * answer: `git-credential`). A frame without `ch` is the CLI's stdio. No channel ever gets a connection of its own.
+ * to one of them — `api` (the node's loopback LLM proxy: one HTTP exchange per `id`), `rpc` (a call and its one
+ * answer: `git-credential` from the node, `file-read` from the main side — the file bridge, #1532) and `mcp` (#1532:
+ * one JSON-RPC message of a relayed MCP server and the main side's answer). A frame without `ch` is the CLI's stdio.
+ * No channel ever gets a connection of its own.
  */
 
 /** The signals a `kill` frame may carry: the ones the SDK and the registry send. */
@@ -102,12 +104,24 @@ export const MAX_API_HEADERS = 100;
 export const MAX_API_HEADER_NAME = 256;
 export const MAX_API_HEADER_VALUE = 16 * 1024;
 export const MAX_API_PATH = 8 * 1024;
-/** The calls an `rpc` frame may name (RN-4a: the git credential helper's). */
-export const RPC_METHODS = ['git-credential'] as const;
+/**
+ * The calls an `rpc` frame may name: `git-credential` (node → main, RN-4a: the git credential helper's) and
+ * `file-read` (main → node, #1532: the file bridge — one piece of a file in the turn's folder).
+ */
+export const RPC_METHODS = ['git-credential', 'file-read'] as const;
 export type RpcMethod = (typeof RPC_METHODS)[number];
 /** The most entries an `rpc` call's params or answer carries, and the longest value. */
 export const MAX_RPC_ENTRIES = 32;
 export const MAX_RPC_VALUE = 16 * 1024;
+/**
+ * An answer's `data` entry (a `file-read` piece, #1532): base64 of at most {@link MAX_FRAME_DATA_BYTES} — the one value
+ * that may be longer than {@link MAX_RPC_VALUE}.
+ */
+const MAX_RPC_DATA_TEXT = Math.ceil(MAX_FRAME_DATA_BYTES / 3) * 4;
+/** The longest JSON-RPC message one `mcp` frame carries (#1532). */
+export const MAX_MCP_MESSAGE = 4 * 1024 * 1024;
+/** A relay's id, as the main side names it in the node CLI's MCP config (`soma-agent mcp-relay <relayId>`). */
+export const RELAY_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 /** node → main: an HTTP request the node's loopback proxy took (its body follows as `body` frames, then `end`). */
 export interface ApiRequestFrame {
@@ -174,8 +188,31 @@ export interface RpcFailFrame {
 }
 export type RpcFrame = RpcCallFrame | RpcResultFrame | RpcFailFrame;
 
-/** A frame of the turn's `api` or `rpc` channel. */
-export type TurnChannelFrame = ApiFrame | RpcFrame;
+/**
+ * node → main (#1532): one JSON-RPC message the node CLI sent a relayed MCP server (`soma-agent mcp-relay`), with the
+ * turn token its relay presented. Answered by exactly one `response` with the same `id`.
+ */
+export interface McpRequestFrame {
+  readonly ch: 'mcp';
+  readonly type: 'request';
+  readonly id: number;
+  /** Which of the turn's relays (one per relayed server). */
+  readonly relayId: string;
+  readonly token: string;
+  /** The JSON-RPC message, as text (at most {@link MAX_MCP_MESSAGE}). */
+  readonly message: string;
+}
+/** main → node: the answer to a `request` — a JSON-RPC message, or none (the request was a notification). */
+export interface McpResponseFrame {
+  readonly ch: 'mcp';
+  readonly type: 'response';
+  readonly id: number;
+  readonly message?: string;
+}
+export type McpFrame = McpRequestFrame | McpResponseFrame;
+
+/** A frame of the turn's `api`, `rpc` or `mcp` channel. */
+export type TurnChannelFrame = ApiFrame | RpcFrame | McpFrame;
 
 export type Frame = StdioFrame | TurnChannelFrame;
 
@@ -255,7 +292,11 @@ function exchangeId(value: Fields): number {
   return v;
 }
 
-function stringMap(value: Fields, key: string, limits: { entries: number; name: number; value: number }) {
+function stringMap(
+  value: Fields,
+  key: string,
+  limits: { entries: number; name: number; value: number; data?: number },
+) {
   const v = value[key];
   const where = `${String(value.ch)}.${String(value.type)}.${key}`;
   if (typeof v !== 'object' || v === null || Array.isArray(v))
@@ -265,8 +306,12 @@ function stringMap(value: Fields, key: string, limits: { entries: number; name: 
   const out: Record<string, string> = {};
   for (const [name, item] of entries) {
     if (typeof item !== 'string') throw new FrameProtocolError(`${where}.${name} must be a string`);
-    if (name.length === 0 || name.length > limits.name || item.length > limits.value)
+    // A `data` entry, where allowed, is base64 of one frame's worth of bytes; every other value is short.
+    const longest = name === 'data' && limits.data !== undefined ? limits.data : limits.value;
+    if (name.length === 0 || name.length > limits.name || item.length > longest)
       throw new FrameProtocolError(`${where}.${name} is too long`);
+    if (name === 'data' && limits.data !== undefined && (item.length % 4 !== 0 || !BASE64.test(item)))
+      throw new FrameProtocolError(`${where}.data must be base64`);
     out[name] = item;
   }
   return out;
@@ -274,6 +319,7 @@ function stringMap(value: Fields, key: string, limits: { entries: number; name: 
 
 const HEADER_LIMITS = { entries: MAX_API_HEADERS, name: MAX_API_HEADER_NAME, value: MAX_API_HEADER_VALUE };
 const RPC_LIMITS = { entries: MAX_RPC_ENTRIES, name: 64, value: MAX_RPC_VALUE };
+const RPC_RESULT_LIMITS = { ...RPC_LIMITS, data: MAX_RPC_DATA_TEXT };
 /** A header name as HTTP allows it (a token). */
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -346,12 +392,49 @@ function decodeRpcFrame(value: Fields): RpcFrame {
     }
     case 'result':
       only(value, ['ch', 'type', 'id', 'result']);
-      return { ch: 'rpc', type: 'result', id: exchangeId(value), result: stringMap(value, 'result', RPC_LIMITS) };
+      return {
+        ch: 'rpc',
+        type: 'result',
+        id: exchangeId(value),
+        result: stringMap(value, 'result', RPC_RESULT_LIMITS),
+      };
     case 'fail':
       only(value, ['ch', 'type', 'id', 'message']);
       return { ch: 'rpc', type: 'fail', id: exchangeId(value), message: str(value, 'message') };
     default:
       throw new FrameProtocolError(`unknown rpc type ${JSON.stringify(value.type)}`);
+  }
+}
+
+function mcpMessage(value: Fields): string {
+  const message = str(value, 'message');
+  if (message.length === 0 || message.length > MAX_MCP_MESSAGE)
+    throw new FrameProtocolError(`mcp.${String(value.type)}.message must hold 1 to ${MAX_MCP_MESSAGE} characters`);
+  return message;
+}
+
+function decodeMcpFrame(value: Fields): McpFrame {
+  switch (value.type) {
+    case 'request': {
+      only(value, ['ch', 'type', 'id', 'relayId', 'token', 'message']);
+      const relayId = str(value, 'relayId');
+      if (!RELAY_ID.test(relayId)) throw new FrameProtocolError('mcp.request.relayId is not a relay id');
+      return {
+        ch: 'mcp',
+        type: 'request',
+        id: exchangeId(value),
+        relayId,
+        token: str(value, 'token'),
+        message: mcpMessage(value),
+      };
+    }
+    case 'response':
+      only(value, ['ch', 'type', 'id', 'message']);
+      return value.message === undefined
+        ? { ch: 'mcp', type: 'response', id: exchangeId(value) }
+        : { ch: 'mcp', type: 'response', id: exchangeId(value), message: mcpMessage(value) };
+    default:
+      throw new FrameProtocolError(`unknown mcp type ${JSON.stringify(value.type)}`);
   }
 }
 
@@ -369,6 +452,7 @@ export function decodeFrame(text: string): Frame {
   if (value.ch !== undefined) {
     if (value.ch === 'api') return decodeApiFrame(value);
     if (value.ch === 'rpc') return decodeRpcFrame(value);
+    if (value.ch === 'mcp') return decodeMcpFrame(value);
     throw new FrameProtocolError(`unknown channel ${JSON.stringify(value.ch)}`);
   }
   switch (value.type) {
