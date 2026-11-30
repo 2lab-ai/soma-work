@@ -40,7 +40,8 @@ src/agent-runtime/remote/
   wire-env.ts                전선 env 허용 목록 · 금지 목록 검사 (spawn 프레임 전체)                              RN-1   R10
   loopback-agent.ts          시험 전용 — 같은 기계 루프백 에이전트(실제 CLI를 띄운다)                            RN-1   R11
 src/agent-runtime/claude-child-process-registry.ts   원격 자식(pid 없음, 세션 키 · turnId) 추적 · RPC 종료       RN-1   R12
-src/agent-runtime/claude-code/build-stream-options.ts  배치 입력 → 노드 cwd · plugins · mcpServers(중계) · sandbox ·
+src/agent-runtime/claude-code/build-stream-options.ts  배치 입력 → 노드 cwd(작업 루트 기준 상대) · plugins(포트에 경로,
+                                                       노드는 해시로) · mcpServers(중계) · sandbox(노드 프로필) ·
                                                        env · 스포너 분기 (배치 없음 = 지금 그대로, 골든)          RN-4a · 4c   R13 R14
 src/auth/query-env-builder.ts      원격 모드: 메인 자격 제거, 로컬 프록시 URL                                    RN-4a  R7 R10
 src/claude-handler.ts              다음 턴 전 정리(killSession · waitForSessionExit)가 원격 자식에도              RN-4a  R12
@@ -157,8 +158,11 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   `body` · `end` · `abort`, 교환마다 노드가 정한 `id`)와 `rpc`(`call` · `result` · `fail`, 메서드 `git-credential`)를 더했다
   (`packages/remote-node/src/frames.ts`, 엄격 디코딩: 경로는 `/`로 시작하는 경로만 · 헤더 100개 · 줄바꿈 없음). RN-4b(#1532)가 `mcp`
   (`request {id, relayId, token, message}` · `response {id, message?}`, JSON-RPC 메시지 하나 4 MiB까지)와 메인 → 노드 `rpc` `file-read`
-  (`{path, offset, length}` → `{size, data(base64, 조각 64 KiB), eof}`)를 더했다. `seq`는 RN-10의 재접속 이어 붙이기가 쓴다
-  (그 전까지 단절 = 턴 실패).
+  (`{path, offset, length}` → `{size, data(base64, 조각 64 KiB), eof}`)를 더했다. RN-4c(#1533)가 `spawn`의 `cwd`를 **노드 작업
+  루트 기준 상대 경로**로 바꾸고(노드가 루트에 붙이고 실제 경로가 루트 아래인 폴더만 받는다 — 메인과 노드의 HOME 문자열이 같아도
+  메인 경로 검사가 거절하지 않게, #1545 a · b) `spawn.profile {plugins: [번들 해시], uploads: [{id, path, size}]}`과 노드 → 메인
+  `rpc` `profile-read`(`{kind: plugin | upload, id, offset, length}` → `{size, data, eof}`, 그 턴이 받은 것만)를 더했다.
+  `seq`는 RN-10의 재접속 이어 붙이기가 쓴다 (그 전까지 단절 = 턴 실패).
 
 control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 표이고, 시험(`control-frames.doc.test.ts`)이 이 표를 글자
 단위로 맞춘다(C1):
@@ -394,7 +398,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | RN-2b | `registration` | 등록 토큰 · `install.sh` · 등록 · 연결 · 노드 탭 · `agent install` | 어드민이 호스트 `config.json`에서 | 0 — 등록 ≠ 실행 | V2.x |
 | RN-4a | — | 배치 기록(시험 하네스 전용) · 스포너 분기 · 원격 정리 · LLM 프록시 · git helper · 발급 원장 · **노드 턴 Write · Edit · NotebookEdit 거절**(필수, R15) — 구현 #1531(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI: 실제 허브 · 라우트 · RN-2a 에이전트 · 고정 CLI) | 0 | V4a.x (V4a.6 필수) — `src/remote-node/__tests__/node-turn.real-cli.test.ts` 외 |
 | RN-4b | — | 중계 · `evaluateToolPolicy` 노드 카드 케이스 · 통과 기록 · SDK MCP 게이트 · 파일 다리 — 구현 #1532(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI) | 0 | V4b.x — `src/remote-node/__tests__/node-mcp.real-cli.test.ts` 외 |
-| RN-4c | — | 노드 프로필 · 폴더 · 업로드 · 미지원 표시 | 시험 | 0 | V4c.x |
+| RN-4c | — | 노드 프로필(플러그인 묶음 내용 해시 동기화 · 프로젝트 설정 루트 · 샌드박스 D3, 주인 스위치는 등록부 `sandboxOff` — 화면 · 명령은 RN-3) · 폴더(작업 루트 기준 상대 cwd, 실제 경로가 루트 안 — #1545 a · b) · 업로드 · 미지원 표시(`NODE_CARD_UNSUPPORTED`) — 구현 #1533(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI) | 0 | V4c.x — `src/remote-node/__tests__/node-profile.real-cli.test.ts` 외 |
 | RN-5 | `dispatch` | 경로 사실 RPC · 노드 쓰기 판정 · **실노드로 턴을 보내는 경로(처음)** · 함께 필수: 스폰 시점 소유자 검사 · 관리자 턴 기본 샌드박스(sandbox-off 미상속) · 돌기 전 소유자 알림 · 지시자 · 노드 기록 | 어드민(두 스위치를 켠 호스트) | 0 — 어드민 배치만 | V5.x (V5.5 · V5.6 필수) |
 | RN-3 | — | Slack `node` · `내 맥에서 실행` · 기본 실행 위치 · D5 면제 · D4(추가 차단 없음) | 사용자(두 스위치를 켠 호스트) | 사용자가 고를 때만 | V3.x |
 | M1 | dev 호스트에서 둘 다 켬 | 오너의 맥 등록 · 실측 | 오너 | — | VM.x |
@@ -463,7 +467,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | V4b.3 | 메인이 env · headers를 채우는 서버는 중계된다. spawn 프레임 전체(env + `--mcp-config`)에 금지 키 · 메인 비밀 값 0 | 단위 | A26 | R6, R10 | RN-4b |
 | V4b.4 | 파일 다리: 세션 폴더 밖 · 상한 초과 · 턴 종료 뒤 거절 | 단위 | A27 | R9 | RN-4b |
 | V4b.5 | `evaluateToolPolicy` 노드 카드 케이스: 훅 시점 `pass` → `ask`(legacy · auto · bypass 모두), 종단 시점 맞는 통과 기록이 있으면 정책이 `allow`여도 그 기록을 가리킨 `allow`, 없으면 정책 `allow`만 `allow`이고 나머지는 `deny`. 정책 밖에서 `allow`가 나지 않는다(`rules/permission.md` 검증 1) | 단위 | A24 | R4 | RN-4b |
-| V4c.1 | 노드 프로필의 경로가 노드 경로, 샌드박스 쓰기 = 작업 루트(기본 `~/soma-work/<세션>`), 소유자 끄기 스위치 동작 | 단위 + CI 실CLI | A28 | D3, D6 | RN-4c |
+| V4c.1 | 노드 프로필의 경로가 노드 경로, 샌드박스 쓰기 = 작업 루트(기본 `~/soma-work/<세션>`), 소유자 끄기 스위치 동작(주인 자신의 턴만 — 관리자 턴은 기본 프로필) | 단위 + CI 실CLI | A28 | D3, D6 | RN-4c |
 | V4c.2 | Slack 업로드가 노드 세션 폴더로 가고 프롬프트에 노드 경로 | 단위 | A29 | D6 | RN-4c |
 | V4c.3 | 미지원 기능이 노드 카드에서 "아직 지원 안 함"으로 보인다 | 단위 | A30 | R21 | RN-4c |
 | V5.1 | 작업 루트 안 쓰기 성공, 루트 밖 · 심볼릭 링크 경유 거절 — 실제 파일 결과로 | CI 실CLI | A32 | D7 | RN-5 |
