@@ -129,6 +129,7 @@ import { createAssistantContainer } from './slack/assistant-container';
 import { buildAutoskillFire } from './slack/autoskill-fire';
 import { requestBotDelete } from './slack/bot-delete-decision';
 import { CommandParser } from './slack/command-parser';
+import { isAgentInstallCommand } from './slack/commands/agent-install-handler';
 import type { GoalOpeningAdmission } from './slack/commands/types';
 import { CompletionMessageTracker } from './slack/completion-message-tracker';
 import { createForkExecutor } from './slack/create-fork-executor';
@@ -2463,7 +2464,8 @@ export class SlackHandler {
       // reactions into the DM thread.
       if (!isAdminUser(event.user)) {
         const gatedText = (event.text ?? '').trim();
-        if (!isDmAllowedForNonAdmin(gatedText)) {
+        // `agent install` (#1529) is a command only while node registration is on; then a non-admin may send it.
+        if (!isDmAllowedForNonAdmin(gatedText) && !isAgentInstallCommand(gatedText)) {
           await this.sendDmNonAdminRejection(event, 'disallowed-input');
           return { result: 'blocked', reason: 'dm input not allowed for non-admin' };
         }

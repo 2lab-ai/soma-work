@@ -32,6 +32,7 @@
  * | `package.json`                        | workspace/bin manifest            |
  * | `services/a2t/worker.py`              | a2t worker runtime payload        |
  * | `services/a2t/requirements.txt`       | a2t worker dependency input       |
+ * | `dist/agent/soma-agent.mjs`           | node agent bundle (#1529)         |
  *
  * These strings are duplicated from `src/cli/production-seams.ts` on purpose.
  * A smoke that imported the constants it is checking would pass on any layout
@@ -100,6 +101,13 @@ const A2T_REQUIREMENTS = 'services/a2t/requirements.txt';
 const HARNESS_PLUGIN_MANIFEST = 'dist/local-harness/.claude-plugin/plugin.json';
 const HARNESS_TURN_END_CONTRACT = 'dist/local-harness/skills/auto-es/reference/turn-end.md';
 
+/**
+ * #1529 — the node agent the daemon hands out (`GET /agent/bundle/<sha256>.mjs`): one esbuild file of
+ * `packages/soma-agent`, made by `npm run build:agent`. A runtime without it serves an install script whose download
+ * 404s, so a host with node registration on cannot add a node.
+ */
+const AGENT_BUNDLE = 'dist/agent/soma-agent.mjs';
+
 /** Files whose absence makes the staged tree unusable as a somawork runtime. */
 const REQUIRED_FILES = [
   'package.json',
@@ -113,6 +121,7 @@ const REQUIRED_FILES = [
   A2T_REQUIREMENTS,
   HARNESS_PLUGIN_MANIFEST,
   HARNESS_TURN_END_CONTRACT,
+  AGENT_BUNDLE,
 ];
 
 /** The three assets `somawork setup` re-reads on every run. */
@@ -1365,7 +1374,7 @@ function checkMutations(harness) {
   const fixtures = path.join(harness.root, 'mutants');
   fs.mkdirSync(fixtures, { recursive: true });
 
-  const removals = [...SETUP_ASSETS, ...RUNTIME_ENTRIES, 'package.json', A2T_WORKER, A2T_REQUIREMENTS];
+  const removals = [...SETUP_ASSETS, ...RUNTIME_ENTRIES, 'package.json', A2T_WORKER, A2T_REQUIREMENTS, AGENT_BUNDLE];
   for (const rel of removals) {
     const fixture = path.join(fixtures, `remove-${rel.replace(/[^A-Za-z0-9]/g, '_')}`);
     cloneTree(bundleRoot, fixture);

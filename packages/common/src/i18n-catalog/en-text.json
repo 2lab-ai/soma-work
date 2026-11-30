@@ -2478,5 +2478,13 @@
   "한 사람이 한 번에 진행할 수 있는 작업은 *{0}개*입니다. 지금 진행 중인 작업:\n{1}{2}\n": "One person may run *{0}* task(s) at once. Running now:\n{1}{2}\n",
   "🚫 *대기에서 뺐습니다* — 이 스레드의 세션이 종료돼 이 요청은 실행되지 않습니다. 다시 하려면 메시지를 보내세요.": "🚫 *Taken out of the line* — this thread’s session was closed, so this request will not run. Send a message to try again.",
   "🚫 대기에서 뺐습니다 — 이 스레드의 세션이 종료돼 이 요청은 실행되지 않습니다.": "🚫 Taken out of the line — this thread’s session was closed, so this request will not run.",
-  "외 {0}개 키도 이미 진행 중이거나 대기 중입니다.": "{0} more key(s) also already run or wait."
+  "외 {0}개 키도 이미 진행 중이거나 대기 중입니다.": "{0} more key(s) also already run or wait.",
+  "노드는 Slack 계정으로 로그인한 사람만 보고 지웁니다": "Only a person signed in with Slack sees and deletes nodes",
+  "노드 목록을 읽지 못했습니다": "Could not read the node list",
+  "그런 노드가 없습니다": "No such node",
+  "자기 노드만 지울 수 있습니다 — 다른 사람의 노드는 관리자 모드에서 지웁니다": "You can delete only your own nodes — an admin deletes other people's in admin mode",
+  "노드를 지우지 못했습니다": "Could not delete the node",
+  "노드는 지웠지만 감사 기록을 남기지 못했습니다 — 호스트의 데이터 디렉터리를 확인하세요": "The node was deleted but the audit record could not be written — check the host's data directory",
+  "❌ 등록 토큰을 만들지 못했습니다. 잠시 뒤 다시 해 보세요.": "❌ Could not make a registration token. Try again in a moment.",
+  "등록 토큰은 한 시간에 몇 번까지만 만들 수 있습니다. {0}분 뒤에 다시 해 보세요.": "Only a few registration tokens can be made per hour. Try again in {0} min."
 }

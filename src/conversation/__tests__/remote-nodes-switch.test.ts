@@ -42,7 +42,9 @@ let web: WebServer;
 async function start(registration: boolean): Promise<void> {
   vi.resetModules();
   const { setRemoteNodesConfig } = await import('../../remote-nodes-config');
-  setRemoteNodesConfig(registration ? { registration: true, publicUrl: 'https://soma.example.com' } : { registration: false });
+  setRemoteNodesConfig(
+    registration ? { registration: true, publicUrl: 'https://soma.example.com' } : { registration: false },
+  );
   web = await import('../web-server');
   await web.startWebServer({ listen: false });
 }
@@ -131,7 +133,11 @@ describe('registration on', () => {
       workRoot: '/Users/alice/soma-work',
       publicKey: (await import('@soma/remote-node/node-auth')).generateNodeKeyPair().publicKey,
     });
-    const noCsrf = await web.injectWebServer({ method: 'DELETE', url: `/api/remote-nodes/${node.id}`, headers: { cookie } });
+    const noCsrf = await web.injectWebServer({
+      method: 'DELETE',
+      url: `/api/remote-nodes/${node.id}`,
+      headers: { cookie },
+    });
     expect(noCsrf.statusCode).toBe(403);
     expect(getRemoteNodeServices().registry.get(node.id)?.revokedAt).toBeUndefined();
     const ok = await web.injectWebServer({

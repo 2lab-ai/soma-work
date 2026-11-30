@@ -23,9 +23,8 @@ describe('remoteNodes config', () => {
 
   it('is on with registration true and an https origin (trailing slash dropped)', () => {
     const warnings: string[] = [];
-    const parsed = parseRemoteNodesConfig(
-      { registration: true, publicUrl: 'https://soma.example.com/' },
-      (m) => warnings.push(m),
+    const parsed = parseRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example.com/' }, (m) =>
+      warnings.push(m),
     );
     expect(parsed).toEqual({ registration: true, publicUrl: 'https://soma.example.com' });
     expect(warnings).toEqual([]);
@@ -84,9 +83,8 @@ describe('remoteNodes config', () => {
   it('dispatch (RN-5) does not exist yet: a true value is reported and changes nothing', () => {
     const warnings: string[] = [];
     expect(
-      parseRemoteNodesConfig(
-        { registration: true, publicUrl: 'https://soma.example.com', dispatch: true },
-        (m) => warnings.push(m),
+      parseRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example.com', dispatch: true }, (m) =>
+        warnings.push(m),
       ),
     ).toEqual({ registration: true, publicUrl: 'https://soma.example.com' });
     expect(warnings.join('\n')).toContain('remoteNodes.dispatch');

@@ -178,6 +178,11 @@ export interface Config {
    * `parseMailboxConfig` owns validation. Absent key = no mailbox poller.
    */
   mailbox?: unknown;
+  /**
+   * Remote execution nodes (#1529, `src/remote-nodes-config.ts`): `{ registration, publicUrl }`. Kept OPAQUE here
+   * like `mailbox`; `parseRemoteNodesConfig` owns validation. Absent key = registration off.
+   */
+  remoteNodes?: unknown;
 }
 
 /**
@@ -623,6 +628,11 @@ export function loadConfig(configFile: string, opts: LoadConfigOptions = {}): Co
       const rawMailbox = (rawParsed as Record<string, unknown>).mailbox;
       if (rawMailbox !== undefined) {
         result.mailbox = rawMailbox;
+      }
+
+      const rawRemoteNodes = (rawParsed as Record<string, unknown>).remoteNodes;
+      if (rawRemoteNodes !== undefined) {
+        result.remoteNodes = rawRemoteNodes;
       }
 
       const rawUi = (rawParsed as Record<string, unknown>).ui;

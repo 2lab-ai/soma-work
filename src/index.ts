@@ -192,6 +192,12 @@ import { setActiveCpuLimits, UserCpuLimits } from './process-monitor/cpu-limits'
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
+import {
+  getRemoteNodesConfig,
+  isNodeRegistrationOn,
+  parseRemoteNodesConfig,
+  setRemoteNodesConfig,
+} from './remote-nodes-config';
 import { clearDaemonReady, clearStaleDaemonReady, publishDaemonReadiness } from './service-readiness';
 import { applyAgentEvent } from './session/agent-registry';
 import { backfillAgentSpend, createAgentSpendReader } from './session/agent-spend';
@@ -692,6 +698,11 @@ async function start() {
     // Load config from config.json (mcpServers + plugin + agents + claude.env + a2t)
     const appConfig = loadConfig(CONFIG_FILE);
     timing('Config loaded');
+
+    // Remote execution nodes (#1529): the registration switch. Off (the default), the node routes and `agent install`
+    // do not exist and no remote-node code is loaded. Read once; a change needs a restart.
+    setRemoteNodesConfig(parseRemoteNodesConfig(appConfig.remoteNodes, (message) => logger.warn(message)));
+    if (isNodeRegistrationOn()) timing(`Remote node registration on (nodes dial ${getRemoteNodesConfig().publicUrl})`);
 
     // Install UI surface composition overrides (config.json#ui) — single
     // injection point for @soma/slack/surface-config (thread header /

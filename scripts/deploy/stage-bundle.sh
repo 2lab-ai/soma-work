@@ -13,6 +13,7 @@
 # more. It must also carry, at fixed paths relative to the runtime root:
 #
 #   dist/cli/index.js                    executable controller entry
+#   dist/agent/soma-agent.mjs            node agent bundle (served to nodes, #1529)
 #   dist/run-with-rotating-logs.js       immutable service supervisor
 #   dist/index.js                        daemon entry
 #   config.default.json                  canonical materializer input
@@ -176,6 +177,10 @@ if [[ -f dist/version.json ]]; then
   # Written next to it by the same script: the host-side release notes read their range out of it.
   require_staged_file dist/release-history.json
 fi
+# The node agent the daemon hands out (`GET /agent/bundle/<sha256>.mjs`, #1529):
+# `npm run build:agent` writes it into dist/, which is staged above. Without it
+# a host with node registration on serves an installer that cannot install.
+require_staged_file dist/agent/soma-agent.mjs
 require_staged_file config.default.json
 require_staged_file .system.prompt.example
 require_staged_file infra/slack/slack-app-manifest.json

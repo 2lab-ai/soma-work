@@ -42,11 +42,9 @@ beforeAll(async () => {
   });
   expect(build.stderr).toBe('');
   expect(build.status).toBe(0);
-  fs.writeFileSync(
-    path.join(fakeBin, 'uname'),
-    '#!/bin/sh\ncase "$1" in -m) echo arm64 ;; *) echo Darwin ;; esac\n',
-    { mode: 0o755 },
-  );
+  fs.writeFileSync(path.join(fakeBin, 'uname'), '#!/bin/sh\ncase "$1" in -m) echo arm64 ;; *) echo Darwin ;; esac\n', {
+    mode: 0o755,
+  });
   fs.writeFileSync(
     path.join(fakeBin, 'launchctl'),
     `#!/bin/sh\necho "$*" >> "${root}/launchctl.log"\ncase "$1" in print) exit 113 ;; *) exit 0 ;; esac\n`,
@@ -83,14 +81,24 @@ describe('install → online → delete → revoked, with the real routes and th
   it('the pasted line installs, registers under the token owner and installs the service', async () => {
     const issued = main.services.tokens.issue('U_OWNER');
     if (!issued.ok) throw new Error('rate limited');
-    const run = spawnSync(
-      '/bin/bash',
-      [
-        '-c',
-        `curl -fsSL '${main.url}/agent/install.sh' | bash -s -- --token '${issued.token}' --name e2e-mac`,
-      ],
-      { encoding: 'utf8', env: env(), timeout: 120_000 },
-    );
+    // Asynchronous: the main host answering curl and the agent's registration runs in this process.
+    const run = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
+      const child = spawn(
+        '/bin/bash',
+        ['-c', `curl -fsSL '${main.url}/agent/install.sh' | bash -s -- --token '${issued.token}' --name e2e-mac`],
+        { env: env(), stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let stderr = '';
+      child.stderr.on('data', (d) => {
+        stderr += d;
+      });
+      child.stdout.resume();
+      const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+      child.on('close', (status) => {
+        clearTimeout(timer);
+        resolve({ status, stderr });
+      });
+    });
     expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
 
@@ -127,7 +135,7 @@ describe('install → online → delete → revoked, with the real routes and th
     });
     await waitFor(() => main.services.hub.isOnline(nodeId), 30_000, `the node online (agent said: ${output})`);
     const res = await fetch(`${main.url}/api/remote-nodes`, { headers: { 'x-test-user': 'U_OWNER' } });
-    const body = await res.json();
+    const body = (await res.json()) as { nodes: Array<{ lastSeen: unknown }> };
     expect(body.nodes).toEqual([expect.objectContaining({ id: nodeId, online: true, name: 'e2e-mac' })]);
     expect(body.nodes[0].lastSeen).toEqual(expect.any(String));
     const state = JSON.parse(fs.readFileSync(path.join(agentHome(), 'state.json'), 'utf8'));
@@ -158,9 +166,7 @@ describe('install → online → delete → revoked, with the real routes and th
       frames.push(frame.type);
       if (frame.type === 'challenge') {
         socket.send(
-          encodeControlFrame(
-            createNodeAuthFrame({ privateKey: credentials.privateKey, nodeId, nonce: frame.nonce }),
-          ),
+          encodeControlFrame(createNodeAuthFrame({ privateKey: credentials.privateKey, nodeId, nonce: frame.nonce })),
         );
       }
     });

@@ -43,6 +43,9 @@ afterEach(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+// biome-ignore lint/suspicious/noExplicitAny: response bodies, read structurally by the assertions.
+type Json = any;
+
 function machine(overrides: Record<string, unknown> = {}) {
   return {
     publicKey: generateNodeKeyPair().publicKey,
@@ -56,7 +59,7 @@ function machine(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function register(body: unknown): Promise<{ status: number; body: any }> {
+async function register(body: unknown): Promise<{ status: number; body: Json }> {
   const res = await fetch(`${main.url}/api/agent/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -75,7 +78,7 @@ async function api(
   method: string,
   url: string,
   as: { user?: string; admin?: boolean; mode?: boolean; csrf?: boolean; bearer?: boolean } = {},
-): Promise<{ status: number; body: any }> {
+): Promise<{ status: number; body: Json }> {
   const headers: Record<string, string> = {};
   if (as.user) headers['x-test-user'] = as.user;
   if (as.admin) headers['x-test-admin'] = 'yes';
@@ -224,7 +227,7 @@ describe('the node list and delete', () => {
     const b = await nodeOf('U_BOB', 'bob-mini');
     const alice = await api('GET', '/api/remote-nodes', { user: 'U_ALICE' });
     expect(alice.status).toBe(200);
-    expect(alice.body.nodes.map((n: any) => n.id)).toEqual([a]);
+    expect(alice.body.nodes.map((n: Json) => n.id)).toEqual([a]);
     expect(alice.body.nodes[0]).toMatchObject({
       id: a,
       owner: 'U_ALICE',
@@ -244,9 +247,11 @@ describe('the node list and delete', () => {
     expect(adminNoMode.body.nodes).toEqual([]);
     const adminMode = await api('GET', '/api/remote-nodes', { user: 'U_ADMIN', admin: true, mode: true });
     expect(adminMode.body.all).toBe(true);
-    expect(adminMode.body.nodes.map((n: any) => n.id).sort()).toEqual([a, b].sort());
+    expect(adminMode.body.nodes.map((n: Json) => n.id).sort()).toEqual([a, b].sort());
     // A non-admin asking for admin mode gets their own list.
-    expect((await api('GET', '/api/remote-nodes', { user: 'U_BOB', mode: true })).body.nodes.map((n: any) => n.id)).toEqual([b]);
+    expect(
+      (await api('GET', '/api/remote-nodes', { user: 'U_BOB', mode: true })).body.nodes.map((n: Json) => n.id),
+    ).toEqual([b]);
   });
 
   it('needs a person signed in: no sign-in 401, the viewer token 403', async () => {
@@ -258,7 +263,9 @@ describe('the node list and delete', () => {
     const a = await nodeOf('U_ALICE', 'alice-mbp');
     expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_ALICE' })).status).toBe(403);
     expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_BOB', csrf: true })).status).toBe(403);
-    expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_ADMIN', admin: true, csrf: true })).status).toBe(403);
+    expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_ADMIN', admin: true, csrf: true })).status).toBe(
+      403,
+    );
     expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_BOB', mode: true, csrf: true })).status).toBe(403);
     expect((await api('DELETE', `/api/remote-nodes/${a}`, { bearer: true, csrf: true })).status).toBe(403);
     expect(main.services.registry.get(a)?.revokedAt).toBeUndefined();
@@ -284,6 +291,8 @@ describe('the node list and delete', () => {
   });
 
   it('an unknown node id is 404', async () => {
-    expect((await api('DELETE', '/api/remote-nodes/node_0000000000000000', { user: 'U_ALICE', csrf: true })).status).toBe(404);
+    expect(
+      (await api('DELETE', '/api/remote-nodes/node_0000000000000000', { user: 'U_ALICE', csrf: true })).status,
+    ).toBe(404);
   });
 });

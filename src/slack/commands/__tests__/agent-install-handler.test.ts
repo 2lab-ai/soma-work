@@ -40,7 +40,8 @@ function ctx(overrides: Partial<CommandContext> = {}): CommandContext {
   };
 }
 
-const LINE = /^`curl -fsSL https:\/\/soma\.example\.com\/agent\/install\.sh \| bash -s -- --token (swreg_[A-Za-z0-9_-]+)`$/;
+const LINE =
+  /^`curl -fsSL https:\/\/soma\.example\.com\/agent\/install\.sh \| bash -s -- --token (swreg_[A-Za-z0-9_-]+)`$/;
 
 describe('agent install', () => {
   it('is a command only while registration is on, in exactly its own words', () => {

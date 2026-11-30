@@ -1,0 +1,393 @@
+/**
+ * The main side's remote-node routes (#1529). Registered only while `remoteNodes.registration` is on
+ * (`web-server.ts` loads this module then, and only then): off, every path here is a plain 404.
+ *
+ *   GET    /agent/install.sh            the installer: this host's public URL and the agent bundle's sha256 baked in
+ *   GET    /agent/bundle/<sha256>.mjs   the agent bundle (`dist/agent/soma-agent.mjs`), only under its own hash
+ *   POST   /api/agent/register          {token, publicKey, name, os, arch, cores, memBytes, workRoot} → {nodeId};
+ *                                       the node belongs to the token's owner; per-address rate limit
+ *   GET    /agent/connect               WebSocket: the node's control connection (`hub.ts`)
+ *   GET    /agent/channel/<channelId>   WebSocket: one turn's data connection; `Authorization: Bearer <one-time token>`
+ *   GET    /api/remote-nodes            the signed-in person's nodes; an admin in admin mode: everyone's
+ *   DELETE /api/remote-nodes/:id        the owner, or an admin in admin mode; CSRF — key gone, connections ended now
+ *
+ * The four node-facing paths take no dashboard sign-in: the registration token, the node's key and the channel token
+ * are their credentials. The two `/api/remote-nodes` paths are the dashboard's (its sign-in, admin mode and CSRF).
+ *
+ * The WebSocket paths are upgraded here, with this module's own `ws` servers — small payload limits, no compression —
+ * rather than by `@fastify/websocket` (whose server takes the dashboard's 100 MiB default and deflate): the upgrade
+ * still arrives through Fastify's routing (the plugin routes every upgrade), and the route's `onRequest` hook takes the
+ * socket over before any handler runs.
+ */
+import type { Duplex } from 'node:stream';
+import { MAX_CONTROL_FRAME_BYTES } from '@soma/remote-node/control-frames';
+import { isNodePublicKey } from '@soma/remote-node/node-auth';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { WebSocketServer } from 'ws';
+import { isEnvironmentId } from '../env-users';
+import { Logger } from '../logger';
+import type { RemoteNodesConfig } from '../remote-nodes-config';
+import { userSettingsStore } from '../user-settings-store';
+import { defaultAgentBundlePath, readAgentBundle } from './agent-bundle';
+import { renderInstallScript } from './install-script';
+import type { RemoteNodeRecord } from './registry';
+import type { RemoteNodeServices } from './services';
+
+const logger = new Logger('RemoteNodeRoutes');
+
+type Middleware = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+
+export interface RemoteNodeRouteDeps {
+  readonly config: RemoteNodesConfig;
+  readonly services: RemoteNodeServices;
+  readonly authMiddleware: Middleware;
+  readonly csrfMiddleware?: Middleware;
+  /** The agent bundle to serve (the runtime root's `dist/agent/soma-agent.mjs`). */
+  readonly bundlePath?: string;
+  /** Registration attempts per peer address per window. */
+  readonly registerRateLimit?: { readonly max: number; readonly windowMs: number };
+}
+
+/** The longest data frame the main side takes from a node (an RN-1 frame carries at most 64 KiB of data). */
+const DATA_MAX_PAYLOAD = 1024 * 1024;
+const REGISTER_BODY_LIMIT = 16 * 1024;
+const DEFAULT_REGISTER_LIMIT = { max: 10, windowMs: 10 * 60 * 1000 };
+const MAX_NAME = 64;
+const MAX_PATH = 4096;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const PLATFORM_WORD = /^[a-z0-9_]{1,32}$/;
+const CHANNEL_ID = /^ch_[0-9a-f]{24}$/;
+const NODE_ID = /^node_[0-9a-f]{16}$/;
+
+const REGISTER_REFUSED =
+  'the registration token is unknown, already used or expired — ask for a new one with `agent install`';
+
+interface Registration {
+  readonly token: string;
+  readonly node: {
+    readonly publicKey: string;
+    readonly name: string;
+    readonly os: string;
+    readonly arch: string;
+    readonly cores: number;
+    readonly memBytes: number;
+    readonly workRoot: string;
+  };
+}
+
+/** The register body, or what is wrong with it. Checked whole before the token is spent. */
+function parseRegistration(body: unknown): Registration | { error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'the body must be a JSON object' };
+  const b = body as Record<string, unknown>;
+  if (typeof b.token !== 'string' || b.token === '') return { error: 'token is missing' };
+  if (!isNodePublicKey(b.publicKey)) return { error: 'publicKey must be an Ed25519 public key (base64 DER SPKI)' };
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!name || [...name].length > MAX_NAME || CONTROL_CHARS.test(name)) {
+    return { error: `name must be 1 to ${MAX_NAME} characters, no control characters` };
+  }
+  if (typeof b.os !== 'string' || !PLATFORM_WORD.test(b.os)) return { error: 'os must be a platform name' };
+  if (typeof b.arch !== 'string' || !PLATFORM_WORD.test(b.arch)) return { error: 'arch must be an architecture name' };
+  if (typeof b.cores !== 'number' || !Number.isSafeInteger(b.cores) || b.cores < 1 || b.cores > 65_536) {
+    return { error: 'cores must be a whole number from 1' };
+  }
+  if (typeof b.memBytes !== 'number' || !Number.isSafeInteger(b.memBytes) || b.memBytes < 0) {
+    return { error: 'memBytes must be a whole number' };
+  }
+  const workRoot = b.workRoot;
+  if (
+    typeof workRoot !== 'string' ||
+    !workRoot.startsWith('/') ||
+    workRoot.length > MAX_PATH ||
+    CONTROL_CHARS.test(workRoot)
+  ) {
+    return { error: 'workRoot must be an absolute path' };
+  }
+  return {
+    token: b.token,
+    node: {
+      publicKey: b.publicKey as string,
+      name,
+      os: b.os,
+      arch: b.arch,
+      cores: b.cores,
+      memBytes: b.memBytes,
+      workRoot,
+    },
+  };
+}
+
+/** The socket and first bytes of a WebSocket upgrade routed here, or undefined for a plain request. */
+function upgradeOf(request: FastifyRequest): { socket: Duplex; head: Buffer } | undefined {
+  if (String(request.headers.upgrade ?? '').toLowerCase() !== 'websocket') return undefined;
+  // `@fastify/websocket` keeps the upgrade's socket and head on the raw request under two symbols of its own.
+  const raw = request.raw as unknown as Record<symbol, unknown>;
+  let socket: Duplex | undefined;
+  let head: Buffer | undefined;
+  for (const key of Object.getOwnPropertySymbols(raw)) {
+    if (key.description === 'ws-socket') socket = raw[key] as Duplex;
+    if (key.description === 'ws-head') head = raw[key] as Buffer;
+  }
+  socket ??= request.raw.socket;
+  return socket ? { socket, head: head ?? Buffer.alloc(0) } : undefined;
+}
+
+/** The signed-in person behind a dashboard request (a Slack sign-in, not the viewer token), or null after a 403. */
+function personOf(request: FastifyRequest, reply: FastifyReply): { userId: string; isAdmin: boolean } | null {
+  const auth = (request as { authContext?: { mode?: string; userId?: string; isAdmin?: boolean } }).authContext;
+  const userId = auth?.mode === 'oauth_jwt' ? auth.userId : undefined;
+  if (!userId || isEnvironmentId(userId)) {
+    reply.status(403).send({ error: '노드는 Slack 계정으로 로그인한 사람만 보고 지웁니다' });
+    return null;
+  }
+  return { userId, isAdmin: auth?.isAdmin === true };
+}
+
+function adminModeOn(request: FastifyRequest): boolean {
+  const v = request.headers['x-admin-mode'];
+  return (Array.isArray(v) ? v[0] : v) === 'on';
+}
+
+function displayName(userId: string): string {
+  try {
+    const row = userSettingsStore.getUserSettings(userId);
+    return row?.slackDisplayName || row?.slackName || userId;
+  } catch {
+    return userId;
+  }
+}
+
+export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNodeRouteDeps): void {
+  const { services, config } = deps;
+  const publicUrl = config.publicUrl;
+  if (!config.registration || !publicUrl) throw new Error('remote node routes need the registration switch on');
+  const bundlePath = deps.bundlePath ?? defaultAgentBundlePath();
+  const limit = deps.registerRateLimit ?? DEFAULT_REGISTER_LIMIT;
+  const attempts = new Map<string, number[]>();
+  const read = { preHandler: [deps.authMiddleware] };
+  const write = { preHandler: [deps.authMiddleware, ...(deps.csrfMiddleware ? [deps.csrfMiddleware] : [])] };
+
+  if (typeof (server as unknown as { injectWS?: unknown }).injectWS !== 'function') {
+    logger.warn(
+      'WebSocket support is not registered: nodes cannot connect (the dashboard registers @fastify/websocket)',
+    );
+  }
+  const controlServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_CONTROL_FRAME_BYTES * 2,
+    perMessageDeflate: false,
+    clientTracking: false,
+  });
+  const dataServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: DATA_MAX_PAYLOAD,
+    perMessageDeflate: false,
+    clientTracking: false,
+  });
+  server.addHook('onClose', async () => {
+    services.hub.close();
+    controlServer.close();
+    dataServer.close();
+  });
+
+  // ── installer ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  server.get('/agent/install.sh', async (_request, reply) => {
+    const bundle = readAgentBundle(bundlePath);
+    if (!bundle) {
+      logger.error('The agent bundle is missing; install.sh cannot be served', { path: bundlePath });
+      reply
+        .status(503)
+        .type('text/plain; charset=utf-8')
+        .send('soma-agent: this host has no agent bundle to install\n');
+      return;
+    }
+    reply
+      .header('Cache-Control', 'no-store')
+      .type('text/x-shellscript; charset=utf-8')
+      .send(renderInstallScript({ publicUrl, bundleSha256: bundle.sha256 }));
+  });
+
+  server.get<{ Params: { file: string } }>('/agent/bundle/:file', async (request, reply) => {
+    const bundle = readAgentBundle(bundlePath);
+    const match = /^([0-9a-f]{64})\.mjs$/.exec(request.params.file);
+    if (!bundle || !match || match[1] !== bundle.sha256) {
+      reply.status(404).send({ error: 'Not found' });
+      return;
+    }
+    reply
+      .header('Cache-Control', 'public, max-age=31536000, immutable')
+      .type('text/javascript; charset=utf-8')
+      .send(bundle.bytes);
+  });
+
+  // ── registration ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  server.post('/api/agent/register', { bodyLimit: REGISTER_BODY_LIMIT }, async (request, reply) => {
+    const remote = request.ip;
+    const now = Date.now();
+    const recent = (attempts.get(remote) ?? []).filter((at) => at > now - limit.windowMs);
+    recent.push(now);
+    attempts.set(remote, recent);
+    if (attempts.size > 10_000) attempts.clear();
+    if (recent.length > limit.max) {
+      services.audit({ action: 'register.refused', reason: 'rate-limited', remote });
+      reply.status(429).send({ error: 'too many registration attempts from this address — try again later' });
+      return;
+    }
+    const parsed = parseRegistration(request.body);
+    if ('error' in parsed) {
+      reply.status(400).send({ error: parsed.error });
+      return;
+    }
+    let node: RemoteNodeRecord;
+    try {
+      const spent = services.tokens.consume(parsed.token);
+      if (!spent.ok) {
+        services.audit({ action: 'register.refused', reason: spent.reason, remote });
+        reply.status(401).send({ error: REGISTER_REFUSED });
+        return;
+      }
+      node = services.registry.add({ owner: spent.owner, ...parsed.node });
+    } catch (error) {
+      logger.error('Registering a node failed', { error: (error as Error)?.name });
+      reply.status(500).send({ error: 'the main host could not register the node — try again' });
+      return;
+    }
+    services.audit({ action: 'node.register', actor: node.owner, nodeId: node.id, name: node.name, remote });
+    logger.info('Remote node registered', { nodeId: node.id, owner: node.owner });
+    reply.send({ nodeId: node.id });
+  });
+
+  // ── connections ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  server.get(
+    '/agent/connect',
+    {
+      onRequest: async (request, reply) => {
+        const upgrade = upgradeOf(request);
+        if (!upgrade) {
+          reply.status(426).header('Upgrade', 'websocket').send({ error: 'a node connects with a WebSocket' });
+          return;
+        }
+        reply.hijack();
+        controlServer.handleUpgrade(request.raw, upgrade.socket, upgrade.head, (socket) =>
+          services.hub.acceptControl(socket, request.ip),
+        );
+      },
+    },
+    async (_request, reply) => reply.status(426).send({ error: 'a node connects with a WebSocket' }),
+  );
+
+  server.get<{ Params: { channelId: string } }>(
+    '/agent/channel/:channelId',
+    {
+      onRequest: async (request, reply) => {
+        const upgrade = upgradeOf(request);
+        if (!upgrade) {
+          reply.status(426).header('Upgrade', 'websocket').send({ error: 'a node connects with a WebSocket' });
+          return;
+        }
+        const { channelId } = request.params as { channelId: string };
+        // The token is read from the header only — never from the URL — and never logged.
+        const claim = CHANNEL_ID.test(channelId)
+          ? services.hub.claimChannel(channelId, request.headers.authorization)
+          : ({ refused: 'unknown' } as const);
+        if ('refused' in claim) {
+          reply.status(claim.refused === 'too-many' ? 503 : 401).send({ error: 'data connection refused' });
+          return;
+        }
+        reply.hijack();
+        let attached = false;
+        upgrade.socket.once('close', () => {
+          if (!attached) claim.reject(new Error(`data connection for ${channelId} closed during the upgrade`));
+        });
+        dataServer.handleUpgrade(request.raw, upgrade.socket, upgrade.head, (socket) => {
+          attached = true;
+          services.hub.attachChannel(claim, socket);
+        });
+      },
+    },
+    async (_request, reply) => reply.status(426).send({ error: 'a node connects with a WebSocket' }),
+  );
+
+  // ── the node list (settings 노드 tab) ─────────────────────────────────────────────────────────────────────────
+
+  const view = (node: RemoteNodeRecord) => {
+    const heard = services.hub.lastHeard(node.id);
+    return {
+      id: node.id,
+      owner: node.owner,
+      ownerName: displayName(node.owner),
+      name: node.name,
+      os: node.os,
+      arch: node.arch,
+      cores: node.cores,
+      memBytes: node.memBytes,
+      workRoot: node.workRoot,
+      online: services.hub.isOnline(node.id),
+      lastSeen: heard !== undefined ? new Date(heard).toISOString() : node.lastSeen,
+      createdAt: node.createdAt,
+    };
+  };
+
+  server.get('/api/remote-nodes', read, async (request, reply) => {
+    const person = personOf(request, reply);
+    if (!person) return;
+    const all = person.isAdmin && adminModeOn(request);
+    try {
+      const nodes = services.registry
+        .active()
+        .filter((n) => all || n.owner === person.userId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      reply.header('Cache-Control', 'no-store').send({ nodes: nodes.map(view), all });
+    } catch (error) {
+      logger.error('Listing nodes failed', { error: (error as Error)?.name });
+      reply.status(500).send({ error: '노드 목록을 읽지 못했습니다' });
+    }
+  });
+
+  server.delete<{ Params: { id: string } }>('/api/remote-nodes/:id', write, async (request, reply) => {
+    const person = personOf(request, reply);
+    if (!person) return;
+    const { id } = request.params;
+    let node: RemoteNodeRecord | undefined;
+    try {
+      node = NODE_ID.test(id) ? services.registry.get(id) : undefined;
+    } catch (error) {
+      logger.error('Reading the node registry failed', { error: (error as Error)?.name });
+      reply.status(500).send({ error: '노드 목록을 읽지 못했습니다' });
+      return;
+    }
+    if (!node || node.revokedAt !== undefined) {
+      reply.status(404).send({ error: '그런 노드가 없습니다' });
+      return;
+    }
+    if (node.owner !== person.userId && !(person.isAdmin && adminModeOn(request))) {
+      reply.status(403).send({ error: '자기 노드만 지울 수 있습니다 — 다른 사람의 노드는 관리자 모드에서 지웁니다' });
+      return;
+    }
+    try {
+      if (!services.registry.revoke(id)) {
+        reply.status(404).send({ error: '그런 노드가 없습니다' });
+        return;
+      }
+    } catch (error) {
+      logger.error('Deleting a node failed', { error: (error as Error)?.name });
+      reply.status(500).send({ error: '노드를 지우지 못했습니다' });
+      return;
+    }
+    // The key is gone first, so nothing can log in again; then every live connection of it ends.
+    services.hub.revoke(id);
+    logger.info('Remote node deleted', { nodeId: id, owner: node.owner, actor: person.userId });
+    if (
+      !services.audit({ action: 'node.revoke', actor: person.userId, nodeId: id, owner: node.owner, name: node.name })
+    ) {
+      reply
+        .status(500)
+        .send({ error: '노드는 지웠지만 감사 기록을 남기지 못했습니다 — 호스트의 데이터 디렉터리를 확인하세요' });
+      return;
+    }
+    reply.send({ ok: true });
+  });
+}

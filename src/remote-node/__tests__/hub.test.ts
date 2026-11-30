@@ -12,6 +12,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { inspect } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node';
 import {
   type ControlFrame,
@@ -114,6 +115,8 @@ async function open(): Promise<Peer> {
   };
 }
 
+const TURN = { sessionKey: 'work:C1:1.1', turnId: 'turn-1', sdkVersion: '0.3.321', cliVersion: '2.1.321' };
+
 const HELLO: ControlFrame = {
   type: 'hello',
   agentVersion: '0.1.0',
@@ -188,7 +191,10 @@ describe('control connection: who gets in', () => {
     await peer.closed;
     expect(peer.frames.some((f) => f.type === 'revoked')).toBe(false);
     expect(main.services.hub.isOnline(node.id)).toBe(false);
-    expect(audit().find((l) => l.action === 'auth.refused')).toMatchObject({ nodeId: node.id, reason: 'bad-signature' });
+    expect(audit().find((l) => l.action === 'auth.refused')).toMatchObject({
+      nodeId: node.id,
+      reason: 'bad-signature',
+    });
   });
 
   it('a timestamp more than 60 s off: refused (stale), never revoked', async () => {
@@ -281,10 +287,13 @@ describe('data channels', () => {
     return socket;
   }
 
-  async function openChannel(node: Node, peer: Peer): Promise<{ frame: OpenChannelFrame; main: Promise<FrameChannel> }> {
-    const mainEnd = main.services.hub.openChannel(node.id, { sdkVersion: '0.3.321', cliVersion: '2.1.321' });
+  async function openChannel(
+    node: Node,
+    peer: Peer,
+  ): Promise<{ frame: OpenChannelFrame; main: Promise<FrameChannel> }> {
+    const mainEnd = main.services.hub.openChannel(node.id, TURN);
     const frame = (await peer.next('open-channel')) as OpenChannelFrame;
-    expect(frame).toMatchObject({ sdkVersion: '0.3.321', cliVersion: '2.1.321' });
+    expect(frame).toMatchObject({ sdkVersion: TURN.sdkVersion, cliVersion: TURN.cliVersion });
     return { frame, main: mainEnd };
   }
 
@@ -304,9 +313,173 @@ describe('data channels', () => {
 
   it('a node that is not connected cannot be asked for a channel', async () => {
     const node = addNode();
-    await expect(
-      main.services.hub.openChannel(node.id, { sdkVersion: '0.3.321', cliVersion: '2.1.321' }),
-    ).rejects.toThrow();
+    await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toThrow();
+  });
+});
+
+/** Dial a data connection; the HTTP status of a refusal, or 101 once it is open (then closed again). */
+function dialStatus(channelId: string, headers: Record<string, string>, query = ''): Promise<number> {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(wsUrl(`/agent/channel/${channelId}${query}`), { headers });
+    socket.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+    socket.once('open', () => {
+      resolve(101);
+      socket.close();
+    });
+    socket.once('error', () => resolve(-1));
+  });
+}
+
+describe('channel tokens (C2 · C3)', () => {
+  async function asked(peer: Peer, node: Node, turn = TURN) {
+    const promise = main.services.hub.openChannel(node.id, turn);
+    promise.catch(() => undefined);
+    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+    return { promise, frame };
+  }
+
+  it('is read from the Authorization header only — never the URL', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const { frame } = await asked(peer, node);
+    expect(await dialStatus(frame.channelId, {}, `?token=${frame.token}`)).toBe(401);
+    expect(await dialStatus(frame.channelId, { authorization: frame.token })).toBe(401);
+    expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(101);
+  });
+
+  it('is bound to its channel: another channel’s token is refused there', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const a = await asked(peer, node, { ...TURN, turnId: 'turn-a' });
+    const b = await asked(peer, node, { ...TURN, turnId: 'turn-b' });
+    expect(await dialStatus(b.frame.channelId, { authorization: `Bearer ${a.frame.token}` })).toBe(401);
+    expect(await dialStatus(b.frame.channelId, { authorization: `Bearer ${b.frame.token}` })).toBe(101);
+    expect(await dialStatus(a.frame.channelId, { authorization: `Bearer ${a.frame.token}` })).toBe(101);
+  });
+
+  it('two upgrades racing with one token: exactly one gets in', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const { frame } = await asked(peer, node);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })),
+    );
+    expect(results.filter((r) => r === 101)).toHaveLength(1);
+    expect(results.filter((r) => r === 401)).toHaveLength(4);
+  });
+
+  it('expires unused after its TTL: the dial is refused and the turn learns it', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { channelTokenTtlMs: 300, pingIntervalMs: 60_000 } });
+    const node = addNode();
+    const peer = await accepted(node);
+    const { promise, frame } = await asked(peer, node);
+    await expect(promise).rejects.toThrow(/expired/);
+    expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
+  });
+
+  it('dies with its control generation: after a reconnect the old token is refused (C3)', async () => {
+    const node = addNode();
+    const first = await accepted(node);
+    const { promise, frame } = await asked(first, node);
+    first.socket.terminate();
+    await expect(promise).rejects.toThrow();
+    const second = await accepted(node);
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+    expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
+    second.socket.close();
+  });
+
+  it('the store keeps a hash, not the token', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const { frame } = await asked(peer, node);
+    const seen = inspect(main.services.hub, { depth: 8, maxArrayLength: null, maxStringLength: null });
+    expect(seen).toContain(frame.channelId);
+    expect(seen).not.toContain(frame.token);
+  });
+});
+
+describe('a control connection drops (C5)', () => {
+  it('its node’s running turns end at once, unused tokens die, and a reconnect revives nothing', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const running = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'running' });
+    const runFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const data = new WebSocket(wsUrl(`/agent/channel/${runFrame.channelId}`), {
+      headers: { authorization: `Bearer ${runFrame.token}` },
+    });
+    const dataClosed = new Promise<void>((resolve) => data.on('close', () => resolve()));
+    const channel = await running;
+    const mainEndClosed = new Promise<void>((resolve) => channel.onClose(() => resolve()));
+    const unused = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'unused' });
+    unused.catch(() => undefined);
+    await peer.next('open-channel');
+
+    const started = Date.now();
+    peer.socket.terminate();
+    await Promise.all([mainEndClosed, dataClosed]);
+    await expect(unused).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(main.services.hub.dataChannelCount(node.id)).toBe(0);
+
+    await accepted(node);
+    expect(channel.isClosed).toBe(true);
+    expect(main.services.hub.dataChannelCount(node.id)).toBe(0);
+  });
+});
+
+describe('numeric caps (C8)', () => {
+  beforeEach(async () => {
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { authTimeoutMs: 5_000, pingIntervalMs: 60_000 },
+      limits: { maxDataChannelsPerNode: 1, maxPendingChannelsPerNode: 2, maxPendingHandshakes: 2 },
+    });
+  });
+
+  it('unused tokens per node: over the cap openChannel is refused and nothing is sent', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    for (const turnId of ['t1', 't2']) {
+      main.services.hub.openChannel(node.id, { ...TURN, turnId }).catch(() => undefined);
+      await peer.next('open-channel');
+    }
+    await expect(main.services.hub.openChannel(node.id, { ...TURN, turnId: 't3' })).rejects.toThrow(/too many/);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(peer.frames.filter((f) => f.type === 'open-channel')).toHaveLength(2);
+  });
+
+  it('data connections per node: over the cap the new one is refused and the running one is left alone', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const one = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'one' });
+    const oneFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const two = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'two' });
+    two.catch(() => undefined);
+    const twoFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const lasting = new WebSocket(wsUrl(`/agent/channel/${oneFrame.channelId}`), {
+      headers: { authorization: `Bearer ${oneFrame.token}` },
+    });
+    const running = await one;
+    expect(await dialStatus(twoFrame.channelId, { authorization: `Bearer ${twoFrame.token}` })).toBe(503);
+    await expect(two).rejects.toThrow(/too-many/);
+    await expect(main.services.hub.openChannel(node.id, { ...TURN, turnId: 'three' })).rejects.toThrow(/too many/);
+    expect(running.isClosed).toBe(false);
+    expect(lasting.readyState).toBe(WebSocket.OPEN);
+    lasting.close();
+  });
+
+  it('handshakes waiting to authenticate: over the cap a new connection is closed (1013), the waiting ones stay', async () => {
+    const a = await open();
+    await a.next('challenge');
+    const b = await open();
+    await b.next('challenge');
+    const c = await open();
+    expect((await c.closed).code).toBe(1013);
+    expect(a.socket.readyState).toBe(WebSocket.OPEN);
+    expect(b.socket.readyState).toBe(WebSocket.OPEN);
   });
 });
 
@@ -314,7 +487,7 @@ describe('delete (revoke) while the node is connected', () => {
   it('the live control and data connections end at once, the control gets revoked, and it cannot come back', async () => {
     const node = addNode();
     const peer = await accepted(node);
-    const asked = main.services.hub.openChannel(node.id, { sdkVersion: '0.3.321', cliVersion: '2.1.321' });
+    const asked = main.services.hub.openChannel(node.id, TURN);
     const frame = (await peer.next('open-channel')) as OpenChannelFrame;
     const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
       headers: { authorization: `Bearer ${frame.token}` },
@@ -345,7 +518,7 @@ describe('delete (revoke) while the node is connected', () => {
   it('a channel asked for but not yet dialed is refused after the delete', async () => {
     const node = addNode();
     const peer = await accepted(node);
-    const asked = main.services.hub.openChannel(node.id, { sdkVersion: '0.3.321', cliVersion: '2.1.321' });
+    const asked = main.services.hub.openChannel(node.id, TURN);
     asked.catch(() => undefined);
     const frame = (await peer.next('open-channel')) as OpenChannelFrame;
     main.services.registry.revoke(node.id);

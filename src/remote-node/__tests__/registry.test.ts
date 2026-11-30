@@ -53,7 +53,12 @@ describe('remote node registry', () => {
     const node = registry.add(NODE);
     now += 5_000;
     const revoked = registry.revoke(node.id);
-    expect(revoked).toMatchObject({ id: node.id, owner: 'U_ALICE', publicKey: '', revokedAt: new Date(now).toISOString() });
+    expect(revoked).toMatchObject({
+      id: node.id,
+      owner: 'U_ALICE',
+      publicKey: '',
+      revokedAt: new Date(now).toISOString(),
+    });
     const fresh = new RemoteNodeRegistry({ dataDir, now: () => now });
     expect(fresh.get(node.id)?.publicKey).toBe('');
     expect(fs.readFileSync(path.join(dataDir, REMOTE_NODES_FILE), 'utf8')).not.toContain(KEY);
