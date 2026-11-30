@@ -304,6 +304,32 @@ describe('serveProcessChannel', () => {
     expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
   });
 
+  it('a spawn the OS call itself rejects (a NUL in an argument) fails that channel only — the executor keeps serving', async () => {
+    const bad = serve('envDump');
+    bad.main.send(spawnFrame(dir, { args: ['--append-system-prompt', 'a\u0000b'] }));
+    await until(bad.closed, 5_000, 'close');
+    expect(bad.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((bad.received[0] as { message: string }).message).toMatch(/could not start the CLI/);
+    expect(bad.events.map((e) => e.type)).toEqual(['refused']);
+    const good = serve('echo');
+    good.main.send(spawnFrame(dir));
+    good.main.send({ type: 'stdin', data: toWireData(Buffer.from('still here\n')) });
+    good.main.send({ type: 'stdin-end' });
+    await until(() => good.exit(), 10_000, 'exit');
+    expect(good.stdout()).toBe('still here\n');
+  });
+
+  it('a forwarded SIGTERM ends the CLI, and nothing it started outlives it — not even a child in its own session', async () => {
+    const session = serve('tree');
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.main.send({ type: 'kill', signal: 'SIGTERM' });
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(session.exit()).toEqual({ type: 'exit', code: null, signal: 'SIGTERM' });
+    await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the children to end');
+  });
+
   it('SIGKILL ends the whole CLI tree, children in other process groups included', async () => {
     const session = serve('tree');
     session.main.send(spawnFrame(dir));

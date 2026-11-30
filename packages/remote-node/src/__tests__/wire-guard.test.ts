@@ -108,6 +108,30 @@ describe('inspectSpawnFrame', () => {
     expect(findings.join('\n')).not.toContain(secret);
   });
 
+  it('finds a credential value inside a JSON argument even where JSON escaping changed its text (a multi-line key)', () => {
+    const pem = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\n';
+    const frame = {
+      ...clean,
+      args: ['--mcp-config', mcpConfig({ x: { type: 'stdio', command: 'x', env: { CONFIG: pem } } })],
+    };
+    const findings = inspectSpawnFrame(frame, { secretValues: secretValuesOf({ GITHUB_PRIVATE_KEY: pem }) });
+    expect(findings).toEqual(['args[1]: a main-side credential value']);
+    expect(findings.join('\n')).not.toContain('MIIEvQ');
+  });
+
+  it('checks every document of the variadic --mcp-config, not only the first', () => {
+    const frame = {
+      ...clean,
+      args: [
+        '--mcp-config',
+        mcpConfig({ tools: { type: 'stdio', command: 'node' } }),
+        mcpConfig({ github: { type: 'stdio', command: 'x', env: { GITHUB_TOKEN: 'v' } } }),
+        '--verbose',
+      ],
+    };
+    expect(inspectSpawnFrame(frame)).toEqual(['--mcp-config mcpServers.github.env.GITHUB_TOKEN']);
+  });
+
   it('an --mcp-config that is a path, not JSON, has nothing inside to check by name', () => {
     expect(inspectSpawnFrame({ ...clean, args: ['--mcp-config', '/node/mcp.json'] })).toEqual([]);
   });

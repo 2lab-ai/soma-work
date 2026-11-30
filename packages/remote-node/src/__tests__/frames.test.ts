@@ -27,8 +27,15 @@ describe('frames', () => {
     expect(fromWireData(toWireData(bytes))).toEqual(bytes);
   });
 
-  it('bounds a data frame', () => {
-    expect(MAX_FRAME_DATA_BYTES).toBe(64 * 1024);
+  it.each([
+    'stdin',
+    'stdout',
+    'stderr',
+  ] as const)('accepts a %s frame of exactly the size limit and refuses one byte more', (type) => {
+    const at = toWireData(Buffer.alloc(MAX_FRAME_DATA_BYTES, 7));
+    expect(decodeFrame(JSON.stringify({ type, data: at }))).toEqual({ type, data: at });
+    const over = toWireData(Buffer.alloc(MAX_FRAME_DATA_BYTES + 1, 7));
+    expect(() => decodeFrame(JSON.stringify({ type, data: over }))).toThrow(/frame/i);
   });
 
   it.each([

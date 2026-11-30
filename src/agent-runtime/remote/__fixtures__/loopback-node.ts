@@ -16,14 +16,21 @@ export interface RecordedFrame {
   /** The frame as it crossed the wire (JSON text), to search for values that must never cross. */
   readonly raw: string;
   readonly at: number;
+  /** Which channel (one per CLI process) it crossed, to put each byte stream back together. */
+  readonly channel: number;
 }
+
+let nextChannelId = 0;
 
 /** Wrap a channel so every frame sent and received is recorded (the channel's behaviour is unchanged). */
 export function tapChannel(channel: FrameChannel, log: RecordedFrame[]): FrameChannel {
-  channel.onFrame((frame) => log.push({ dir: 'in', frame, raw: JSON.stringify(frame), at: performance.now() }));
+  const id = ++nextChannelId;
+  channel.onFrame((frame) =>
+    log.push({ dir: 'in', frame, raw: JSON.stringify(frame), at: performance.now(), channel: id }),
+  );
   return {
     send(frame) {
-      log.push({ dir: 'out', frame, raw: JSON.stringify(frame), at: performance.now() });
+      log.push({ dir: 'out', frame, raw: JSON.stringify(frame), at: performance.now(), channel: id });
       return channel.send(frame);
     },
     onFrame: (listener) => channel.onFrame(listener),
@@ -137,4 +144,21 @@ export function controlRoundTrips(frames: readonly RecordedFrame[]): Array<{ sub
     }
   }
   return out;
+}
+
+/**
+ * Every byte stream the frames carried, decoded and put back together per channel, direction and stream — what a scan
+ * for leaked values must read (the frames themselves only hold base64, and a value can straddle two frames).
+ */
+export function decodedStreams(frames: readonly RecordedFrame[]): Array<{ key: string; text: string }> {
+  const parts = new Map<string, Buffer[]>();
+  for (const record of frames) {
+    const frame = record.frame;
+    if (frame.type !== 'stdin' && frame.type !== 'stdout' && frame.type !== 'stderr') continue;
+    const key = `channel ${record.channel} ${record.dir} ${frame.type}`;
+    const list = parts.get(key) ?? [];
+    list.push(Buffer.from(frame.data, 'base64'));
+    parts.set(key, list);
+  }
+  return [...parts].map(([key, list]) => ({ key, text: Buffer.concat(list).toString('utf8') }));
 }

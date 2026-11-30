@@ -42,6 +42,7 @@ import { z } from 'zod';
 import { createTrackedClaudeProcessSpawner, getClaudeChildProcessRegistry } from '../../claude-child-process-registry';
 import {
   controlRoundTrips,
+  decodedStreams,
   type LoopbackNode,
   type RecordedFrame,
   startLoopbackNode,
@@ -755,12 +756,15 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(createHash('sha256').update(answered).digest('hex')).toBe(createHash('sha256').update(answer).digest('hex'));
     // The CLI got the whole 5 MB result (it reports its size and saves it on the node).
     expect(toolResultText).toMatch(/5,000,000 characters/);
+    // Byte for byte: the CLI saved what it received on the node; that file must be the host's 5 MB exactly.
     const saved = toolResultText.match(/saved to (\S+?)[.,]?(?:\s|$)/)?.[1];
-    if (saved && fs.existsSync(saved)) {
-      expect(createHash('sha256').update(fs.readFileSync(saved, 'utf8')).digest('hex')).toBe(
-        createHash('sha256').update(toolOutput).digest('hex'),
-      );
-    }
+    expect(saved, 'the CLI reports where it saved the large result').toBeTruthy();
+    expect(fs.existsSync(saved as string)).toBe(true);
+    expect(
+      createHash('sha256')
+        .update(fs.readFileSync(saved as string, 'utf8'))
+        .digest('hex'),
+    ).toBe(createHash('sha256').update(toolOutput).digest('hex'));
     const stdinBytes = framesOfType(run.nodeFrames, 'stdin').reduce(
       (sum, r) => sum + Buffer.from((r.frame as { data: string }).data, 'base64').length,
       0,
@@ -999,6 +1003,20 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     }
   }, 90_000);
 
+  it('the stream scan finds a value split across two data frames (the scan below can see what it looks for)', () => {
+    const secret = MAIN_SECRETS.CLAUDE_CODE_OAUTH_TOKEN;
+    const half = Math.floor(secret.length / 2);
+    const frames: RecordedFrame[] = [secret.slice(0, half), secret.slice(half)].map((piece, index) => ({
+      dir: 'out',
+      frame: { type: 'stdout', data: Buffer.from(index === 0 ? `{"x":"${piece}` : `${piece}"}\n`).toString('base64') },
+      raw: '',
+      at: index,
+      channel: -1,
+    }));
+    expect(frames.some((r) => JSON.stringify(r.frame).includes(secret))).toBe(false);
+    expect(decodedStreams(frames).filter((stream) => stream.text.includes(secret))).toHaveLength(1);
+  });
+
   it('no frame of any turn carried a main secret, the main CLI path, or a forbidden env key; the node used its own key', () => {
     const everyFrame = [...node.frames, ...mainFramesAll];
     expect(everyFrame.length).toBeGreaterThan(0);
@@ -1009,6 +1027,12 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
       mainConfigDir,
     ]) {
       expect(everyFrame.filter((r) => r.raw.includes(value)).map((r) => r.frame.type)).toEqual([]);
+      // And inside the byte streams (stdin, stdout, stderr), decoded and joined across frames.
+      expect(
+        decodedStreams(everyFrame)
+          .filter((stream) => stream.text.includes(value))
+          .map((s) => s.key),
+      ).toEqual([]);
     }
     const spawnFrames = node.frames.filter((r) => r.dir === 'in' && r.frame.type === 'spawn');
     expect(spawnFrames.length).toBeGreaterThan(0);

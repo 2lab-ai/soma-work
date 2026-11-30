@@ -3,6 +3,7 @@
  * exactly one 'exit', at most one 'error', stderr always consumed, stdout flow control, kill and abort as frames, and
  * a channel that goes away ending the process instead of leaving the turn waiting.
  */
+import { getEventListeners } from 'node:events';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { ChannelClose, FrameChannel } from '@soma/remote-node/channel';
 import type { Frame } from '@soma/remote-node/frames';
@@ -202,6 +203,16 @@ describe('RemoteClaudeProcess', () => {
     const { sent } = newProcess({ signal: controller.signal });
     controller.abort();
     expect(sent[sent.length - 1]).toEqual({ type: 'kill', signal: 'SIGTERM' });
+  });
+
+  it('lets go of the abort signal when it exits (a signal shared by many spawns keeps no listener per finished process)', () => {
+    const controller = new AbortController();
+    for (let i = 0; i < 20; i += 1) {
+      const { process, deliver } = newProcess({ signal: controller.signal });
+      process.stdout.resume();
+      deliver({ type: 'exit', code: 0, signal: null });
+    }
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
   });
 
   it('an abort after the exit sends nothing', () => {
