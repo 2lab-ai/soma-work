@@ -118,11 +118,29 @@ describe('ending a turn', () => {
     world.onSignal = (pid) => {
       if (pid === 10) world.session = [];
     };
+    // Real (short) pauses: the loop ends by its deadline, not by a test timeout.
+    const timed: TurnLookups = { ...lookups(world), sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))) };
     expect(
-      await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50, deadlineMs: 300 }),
+      await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, timed, { killGraceMs: 50, deadlineMs: 300 }),
     ).toBe('left');
     // It was still there at the deadline: SIGKILL again then.
     expect(world.signals.filter(([p, s]) => p === 20 && s === 'SIGKILL').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a target no scan finds any more but the process list still shows as the same process is not gone: it gets SIGKILL before any confirmation', async () => {
+    // 20 holds the marker, ignores SIGTERM and then hides from the marker scan — still running.
+    const world: World = { session: [], marked: [20], rows: [row(20, 'T20')], signals: [] };
+    world.onSignal = (pid, signal) => {
+      if (signal === 'SIGTERM') world.marked = [];
+      if (signal === 'SIGKILL') world.rows = world.rows.filter((r) => r.pid !== pid);
+    };
+    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 30 })).toBe(
+      'ended',
+    );
+    expect(world.signals).toEqual([
+      [20, 'SIGTERM'],
+      [20, 'SIGKILL'],
+    ]);
   });
 
   it('no grace (0): SIGKILL at once, no SIGTERM', async () => {
