@@ -49,13 +49,27 @@ export interface TurnLookups {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/** Everything of the turn that still runs (never this process). Throws when any lookup fails. */
-export async function turnProcesses(turn: TurnIdentity, lookups: TurnLookups): Promise<number[]> {
-  const [members, rows, marked] = await Promise.all([
+/**
+ * Everything of the turn that still runs (never this process). Throws when any lookup fails — unless `readable`: then
+ * what the lookups that worked found (to end what can be ended when the turn cannot be confirmed).
+ */
+export async function turnProcesses(
+  turn: TurnIdentity,
+  lookups: TurnLookups,
+  options: { readonly readable?: boolean } = {},
+): Promise<number[]> {
+  const reads = [
     turn.sid === undefined ? Promise.resolve([]) : lookups.listSession(turn.sid),
     lookups.listProcesses(),
     turn.marker ? lookups.findMarked(TURN_MARKER_ENV, turn.marker, turn.since) : Promise.resolve([]),
-  ]);
+  ] as const;
+  const [members, rows, marked] = options.readable
+    ? ((await Promise.allSettled(reads)).map((read) => (read.status === 'fulfilled' ? read.value : [])) as [
+        number[],
+        ProcessRow[],
+        number[],
+      ])
+    : await Promise.all(reads);
   const all = new Set<number>([...members, ...marked]);
   for (const [pid, started] of turn.noted ?? []) {
     if (rows.some((row) => row.pid === pid && row.started === started && !row.state.startsWith('Z'))) all.add(pid);
@@ -70,7 +84,10 @@ export async function turnProcesses(turn: TurnIdentity, lookups: TurnLookups): P
  */
 export type TurnEnd = 'none' | 'ended' | 'left';
 
-/** End everything of the turn and confirm nothing of it is left. Throws when a lookup fails (not confirmed either). */
+/**
+ * End everything of the turn and confirm nothing of it is left. When a lookup fails the turn is not confirmed (this
+ * throws), but what the other lookups found still gets SIGKILL first.
+ */
 export async function endTurnProcesses(
   turn: TurnIdentity,
   lookups: TurnLookups,
@@ -99,14 +116,20 @@ export async function endTurnProcesses(
     }
     return left;
   };
-  let left = await scan();
-  if (left.length === 0) return 'none';
-  if (options.killGraceMs > 0) {
-    lookups.signal(left, 'SIGTERM');
-    // The set as read again at the end of the grace (settle's last read) is what gets SIGKILL.
-    left = await settle(options.killGraceMs);
-    if (left.length === 0) return 'ended';
+  try {
+    let left = await scan();
+    if (left.length === 0) return 'none';
+    if (options.killGraceMs > 0) {
+      lookups.signal(left, 'SIGTERM');
+      // The set as read again at the end of the grace (settle's last read) is what gets SIGKILL.
+      left = await settle(options.killGraceMs);
+      if (left.length === 0) return 'ended';
+    }
+    lookups.signal(left, 'SIGKILL');
+    return (await settle(options.killWaitMs ?? DEFAULT_KILL_WAIT_MS)).length === 0 ? 'ended' : 'left';
+  } catch (error) {
+    // Not confirmed — but what can still be seen of the turn is ended now, not left for a later try.
+    lookups.signal(await turnProcesses(turn, lookups, { readable: true }), 'SIGKILL');
+    throw error;
   }
-  lookups.signal(left, 'SIGKILL');
-  return (await settle(options.killWaitMs ?? DEFAULT_KILL_WAIT_MS)).length === 0 ? 'ended' : 'left';
 }

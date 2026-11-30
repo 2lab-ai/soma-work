@@ -117,7 +117,7 @@ describe('ending a turn', () => {
     ]);
   });
 
-  it('throws when a lookup fails (the caller reports it as not confirmed)', async () => {
+  it('throws when a lookup fails (the caller reports it as not confirmed) — after SIGKILL to what the others found', async () => {
     const world: World = { session: [10], marked: [], rows: [], signals: [] };
     const failing: TurnLookups = {
       ...lookups(world),
@@ -128,5 +128,6 @@ describe('ending a turn', () => {
     await expect(endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, failing, { killGraceMs: 50 })).rejects.toThrow(
       /scan incomplete/,
     );
+    expect(world.signals).toEqual([[10, 'SIGKILL']]);
   });
 });
