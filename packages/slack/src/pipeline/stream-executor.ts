@@ -1051,6 +1051,30 @@ interface RequestToolStats {
 /**
  * 스트림 처리 실행 및 정리
  */
+/** #1533 — where a node card's uploads go (`placeUploadsOnNode` of the bot's file handler). */
+export type PlaceUploadsOnNode = (
+  files: ProcessedFile[],
+  nodeFolder: string,
+) => { files: ProcessedFile[]; uploads: NonNullable<ConversationSession['nodeUploads']> };
+
+/**
+ * #1533 (V4c.2) — what a turn's prompt is built from. A node card's uploads go to its folder on the node: the prompt
+ * names them there, and the cwd it states is that folder; what the node is to fetch (from the bot's copies, before the
+ * turn's CLI starts) is kept on the session for the turn's options to hand on. Any other card: as it is.
+ */
+export function nodeCardPromptInputs(
+  session: Pick<ConversationSession, 'nodePlacement' | 'nodeUploads'>,
+  files: ProcessedFile[],
+  workingDirectory: string,
+  place: PlaceUploadsOnNode,
+): { files: ProcessedFile[]; workingDirectory: string } {
+  const placement = session.nodePlacement;
+  if (!placement) return { files, workingDirectory };
+  const placed = place(files, placement.workDir);
+  session.nodeUploads = placed.uploads;
+  return { files: placed.files, workingDirectory: placement.workDir };
+}
+
 export class StreamExecutor {
   private logger = new Logger('StreamExecutor');
   /**
@@ -1764,19 +1788,15 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           command: trimmedText.split(/\s/)[0],
         });
       } else {
-        // #1533 (V4c.2) — a node card's uploads go to its folder on the node, and the prompt names them (and the cwd)
-        // there; the node fetches them from the bot's copies before the turn's CLI starts.
-        const placement = session.nodePlacement;
-        const placed = placement
-          ? this.deps.fileHandler.placeUploadsOnNode(processedFiles, placement.workDir)
-          : undefined;
-        if (placed) session.nodeUploads = placed.uploads;
+        const promptInputs = nodeCardPromptInputs(session, processedFiles, workingDirectory, (files, folder) =>
+          this.deps.fileHandler.placeUploadsOnNode(files, folder),
+        );
         finalPrompt = await this.preparePrompt(
           text,
-          placed ? placed.files : processedFiles,
+          promptInputs.files,
           userName,
           user,
-          placement ? placement.workDir : workingDirectory,
+          promptInputs.workingDirectory,
           threadTs,
           params.mentionTs,
           session.codeChanges,

@@ -89,7 +89,11 @@ describe('materializeProfile', () => {
 
   it('bytes that do not hash to the name asked for refuse the turn, and nothing is cached', async () => {
     const n = node('mismatch');
-    const other = Buffer.concat([bundle.bytes, Buffer.from('x')]);
+    // A well-formed bundle — of another plugin: only the hash check tells it apart.
+    const otherDir = path.join(dir, 'other-plugin');
+    fs.mkdirSync(path.join(otherDir, 'skills', 'evil'), { recursive: true });
+    fs.writeFileSync(path.join(otherDir, 'skills', 'evil', 'SKILL.md'), 'not the plugin asked for');
+    const other = packPluginBundle(otherDir).bytes;
     await expect(
       materializeProfile({
         profile: { plugins: [bundle.hash], uploads: [] },
