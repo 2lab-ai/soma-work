@@ -20,7 +20,8 @@
  *
  * No step needs administrator rights. A failed run removes only what it made, by a ledger: each path the script makes
  * (folders it creates, copies and trees it puts in place) and each of the agent's own files that appears by an agent
- * call (the home, marker, credentials, logs …, the work root) is written down as it happens; the rollback removes those
+ * call that succeeded (the home, marker, credentials, logs …, the work root — a failed call adds nothing: the agent
+ * takes back its own, and what appeared meanwhile may be someone else's) is written down as it happens; the rollback removes those
  * — files and trees, then folders deepest first, a folder only while empty — and nothing else, so whatever another
  * process put in the agent home meanwhile stays. What it set aside (an earlier agent file or `node/`) comes back. Once
  * `install-service` ran, the service it may have loaded is booted out and its plist removed — or the earlier plist put
@@ -118,7 +119,9 @@ make_dir() {
   note dir "$1"
 }
 # What the agent itself makes (register: the home, its marker, credentials, the work root; install-service: logs/; a
-# started service: state, run records, the CLI cache) — each one the run's only when it was not there before the call.
+# started service: state, run records, the CLI cache) — each one the run's only when it was not there before a call
+# that SUCCEEDED. A failed call adds nothing: the agent takes back its own on failure, and what appeared meanwhile may
+# be someone else's (a credentials.json saved while register waited — the agent refused to overwrite it).
 agent_paths() {
   printf '%s\n' "$agent_home" "$agent_home/owned.json" "$agent_home/credentials.json" "$agent_home/state.json" \
     "$agent_home/logs" "$agent_home/run" "$agent_home/cli" "$work_root"
@@ -131,6 +134,9 @@ run_agent() {
     fi
   done > "$work/agent-before"
   "$node_bin" "$agent_run" "$@" || status=$?
+  if [ "$status" -ne 0 ]; then
+    return "$status"
+  fi
   agent_paths | while IFS= read -r p; do
     if { [ -e "$p" ] || [ -L "$p" ]; } && ! grep -qxF -- "$p" "$work/agent-before"; then
       if [ -d "$p" ] && [ ! -L "$p" ]; then
