@@ -19,12 +19,14 @@ import {
   sweepOrphanClis,
 } from '../cli-processes';
 
-/**
- * When the recorded turns' CLIs started, for the tests that read no real process list (a process older than that is
- * not the turn's). The tests that sweep real processes record "now": the marker scan's rule makes an unreadable orphan
- * started since then an incomplete scan, and a busy machine starts such orphans every few seconds.
- */
+/** When the recorded turns' CLIs started (a process older than that is not the turn's). */
 const T0_MS = Date.now() - 1_000;
+/**
+ * The marker scan, finding nothing: these tests are about the CLI's session on real processes. (The scan's own rule —
+ * an unreadable same-user orphan started during the turn makes it incomplete — is RN-1's, tested there; on a busy
+ * machine such orphans appear every few seconds.)
+ */
+const noMarked = async (): Promise<number[]> => [];
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
 afterEach(() => {
@@ -168,7 +170,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       turnStartedAt: Date.now(),
     });
 
-    const result = await sweepOrphanClis(dir, { graceMs: 500 });
+    const result = await sweepOrphanClis(dir, { graceMs: 500, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([leader]);
     expect(await waitFor(() => members.every((pid) => !isProcessAlive(pid)), 3_000)).toBe(true);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
@@ -187,7 +189,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       marker: 'm-c',
       turnStartedAt: Date.now(),
     });
-    const result = await sweepOrphanClis(dir, { graceMs: 200 });
+    const result = await sweepOrphanClis(dir, { graceMs: 200, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([]);
     expect(result.reused).toEqual([leader]);
     await new Promise((r) => setTimeout(r, 300));
@@ -227,7 +229,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       turnStartedAt: Date.now(),
     });
 
-    const result = await sweepOrphanClis(dir, { graceMs: 300 });
+    const result = await sweepOrphanClis(dir, { graceMs: 300, hooks: { findMarked: noMarked } });
     expect(await waitFor(() => !isProcessAlive(child), 5_000)).toBe(true);
     expect(result.cleared.map((r) => r.pid)).toEqual([leaderPid]);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
@@ -360,7 +362,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       turnStartedAt: Date.now(),
     });
     fs.writeFileSync(path.join(dir, 'cli-99.json'), '{ nope');
-    const result = await sweepOrphanClis(dir, { graceMs: 100 });
+    const result = await sweepOrphanClis(dir, { graceMs: 100, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([]);
     expect(fs.readdirSync(dir).filter((name) => name.startsWith('cli-'))).toEqual([]);
   });
