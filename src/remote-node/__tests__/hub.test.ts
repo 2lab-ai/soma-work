@@ -410,7 +410,7 @@ describe('channel tokens (C2 · C3)', () => {
       terminate: () => ended.push('terminate'),
     });
     main.services.hub.attachChannel(claim, socket as unknown as WebSocket);
-    await expect(promise).rejects.toThrow(/stale-generation/);
+    await expect(promise).rejects.toThrow(/not attached|stale-generation/);
     expect(ended.length).toBeGreaterThan(0);
     expect(main.services.hub.dataChannelCount(node.id)).toBe(0);
   });

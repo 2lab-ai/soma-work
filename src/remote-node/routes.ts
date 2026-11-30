@@ -270,6 +270,11 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
           reply.status(426).header('Upgrade', 'websocket').send({ error: 'a node connects with a WebSocket' });
           return;
         }
+        // Over the cap of connections waiting to authenticate: refused before any WebSocket exists.
+        if (!services.hub.acceptsHandshake()) {
+          reply.status(503).send({ error: 'too many connections waiting to authenticate — try again shortly' });
+          return;
+        }
         reply.hijack();
         controlServer.handleUpgrade(request.raw, upgrade.socket, upgrade.head, (socket) =>
           services.hub.acceptControl(socket, request.ip),
@@ -300,7 +305,7 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
         reply.hijack();
         let attached = false;
         upgrade.socket.once('close', () => {
-          if (!attached) claim.reject(new Error(`data connection for ${channelId} closed during the upgrade`));
+          if (!attached) services.hub.abandonClaim(claim, 'the connection closed during the upgrade');
         });
         dataServer.handleUpgrade(request.raw, upgrade.socket, upgrade.head, (socket) => {
           attached = true;

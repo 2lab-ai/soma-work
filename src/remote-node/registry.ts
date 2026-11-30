@@ -146,10 +146,15 @@ export class RemoteNodeRegistry {
     return node;
   }
 
-  /** Delete: drop the key, stamp the time. The row as it is now, or undefined when there was no live node `id`. */
+  /**
+   * Delete: drop the key, stamp the time. The row as it is now, or undefined when there was no live node `id`.
+   * Written into the `.bak` too: a damaged live file must not bring the key back from the copy before the delete.
+   */
   revoke(id: string): RemoteNodeRecord | undefined {
-    return this.update(id, (node) =>
-      node.revokedAt !== undefined ? undefined : { ...node, publicKey: '', revokedAt: this.isoNow() },
+    return this.update(
+      id,
+      (node) => (node.revokedAt !== undefined ? undefined : { ...node, publicKey: '', revokedAt: this.isoNow() }),
+      { durable: true },
     );
   }
 
@@ -179,6 +184,7 @@ export class RemoteNodeRegistry {
   private update(
     id: string,
     change: (node: RemoteNodeRecord) => RemoteNodeRecord | undefined,
+    options: { durable?: boolean } = {},
   ): RemoteNodeRecord | undefined {
     const state = this.load();
     const index = state.nodes.findIndex((n) => n.id === id);
@@ -187,6 +193,8 @@ export class RemoteNodeRegistry {
     if (!next) return undefined;
     state.nodes[index] = next;
     this.save(state);
+    // The second write promotes the first to `.bak`: both copies hold the change.
+    if (options.durable) this.save(state);
     return next;
   }
 

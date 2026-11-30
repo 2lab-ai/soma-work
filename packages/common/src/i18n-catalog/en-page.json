@@ -2170,6 +2170,6 @@
   " 노드를 지울까요?": " — delete this node?",
   "그 맥의 키가 폐기되고 연결이 바로 끊깁니다. 다시 쓰려면 agent install로 새로 등록해야 합니다.": "That Mac's key is revoked and its connections end at once. To use it again, register it anew with agent install.",
   "노드 삭제": "Delete node",
-  " 노드를 지우지 못했습니다 — ": ": could not delete the node — ",
-  " 노드를 지웠습니다": ": node deleted"
+  " 노드를 지우지 못했습니다 — ": " — could not delete the node — ",
+  " 노드를 지웠습니다": " — node deleted"
 }

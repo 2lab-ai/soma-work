@@ -123,6 +123,8 @@ export class RegistrationTokens {
     if (now >= entry.expiresAt) return { ok: false, reason: 'expired' };
     entry.usedAt = now;
     this.save(state);
+    // Again, so the `.bak` holds the use too: a damaged live file must not make a spent token good again.
+    this.save(state);
     return { ok: true, owner: entry.owner };
   }
 

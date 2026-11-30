@@ -144,6 +144,8 @@ interface NodeState {
   lastHeard?: number;
   lastSeenWritten?: number;
   readonly pending: Map<string, PendingChannel>;
+  /** Tokens spent by an upgrade whose WebSocket handshake has not finished: settled by attach, abandon or a control end. */
+  readonly claimed: Map<string, ChannelClaim>;
   readonly data: Map<string, DataConnection>;
   /** `sessionKey\0turnId` of the turns this node was given a channel for, oldest first. */
   readonly turns: Map<string, { sessionKey: string; turnId: string }>;
@@ -212,9 +214,19 @@ export class RemoteNodeHub {
 
   // ── control ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+  /** Whether one more control connection may wait for its authentication now (the routes ask before upgrading). */
+  acceptsHandshake(): boolean {
+    return !this.closed && this.handshakes.size < this.limits.maxPendingHandshakes;
+  }
+
   /** Serve one control connection the routes upgraded. */
   acceptControl(socket: WebSocket, remote = ''): void {
-    if (this.closed || this.handshakes.size >= this.limits.maxPendingHandshakes) {
+    // First, on every path: `ws` reports a malformed frame as an 'error' event even while closing, and an 'error'
+    // nobody listens to would throw and end the host.
+    socket.on('error', () => {
+      // The close that follows does the bookkeeping.
+    });
+    if (!this.acceptsHandshake()) {
       socket.close(1013, 'too many connections waiting to authenticate');
       return;
     }
@@ -227,6 +239,12 @@ export class RemoteNodeHub {
     };
     const refuse = (reason: string, code = 1008) => {
       phase = 'done';
+      // An authenticated connection's generation ends now — not when the peer finishes the close handshake.
+      const state = control ? this.nodes.get(control.nodeId) : undefined;
+      if (state && control && state.control === control) {
+        this.endControl(state, reason, { code });
+        return;
+      }
       send({ type: 'bye', reason });
       socket.close(code, reason.slice(0, 120));
     };
@@ -334,10 +352,6 @@ export class RemoteNodeHub {
       const state = this.stateOf(control.nodeId);
       if (state.control === control) this.endControl(state, 'control connection lost');
     });
-    socket.on('error', () => {
-      // The close that follows does the bookkeeping.
-    });
-
     send({ type: 'challenge', nonce });
   }
 
@@ -357,7 +371,7 @@ export class RemoteNodeHub {
    * The end of a control generation: the socket closes (when it has not), the generation moves on, its unused
    * channel tokens die and its data connections — its turns — end now.
    */
-  private endControl(state: NodeState, reason: string, opts: { revoked?: boolean } = {}): void {
+  private endControl(state: NodeState, reason: string, opts: { revoked?: boolean; code?: number } = {}): void {
     const control = state.control;
     state.control = undefined;
     state.generation += 1;
@@ -365,7 +379,7 @@ export class RemoteNodeHub {
       try {
         if (control.socket.readyState === control.socket.OPEN) {
           control.socket.send(encodeControlFrame(opts.revoked ? { type: 'revoked' } : { type: 'bye', reason }));
-          control.socket.close(opts.revoked ? 1008 : 1000, reason.slice(0, 120));
+          control.socket.close(opts.code ?? (opts.revoked ? 1008 : 1000), reason.slice(0, 120));
         } else {
           control.socket.terminate();
         }
@@ -376,6 +390,7 @@ export class RemoteNodeHub {
       logger.info('Remote node control connection ended', { nodeId: control.nodeId, reason });
     }
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason);
+    for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason);
     for (const data of [...state.data.values()]) data.channel.close(reason);
   }
 
@@ -485,7 +500,7 @@ export class RemoteNodeHub {
       pending.reject(new HubRefusedError(`data connection for ${channelId} refused: ${refusal}`));
       return { refused: refusal };
     }
-    return {
+    const claim: ChannelClaim = {
       channelId,
       nodeId: pending.nodeId,
       generation: pending.generation,
@@ -494,13 +509,25 @@ export class RemoteNodeHub {
       resolve: pending.resolve,
       reject: pending.reject,
     };
+    state.claimed.set(channelId, claim);
+    return claim;
+  }
+
+  /** The upgrade of a claimed channel failed, or its generation ended first: the turn learns now. */
+  abandonClaim(claim: ChannelClaim, reason: string): void {
+    const state = this.nodes.get(claim.nodeId);
+    if (state?.claimed.get(claim.channelId) !== claim) return;
+    state.claimed.delete(claim.channelId);
+    claim.reject(new HubRefusedError(`data connection for ${claim.channelId} not attached: ${reason}`));
   }
 
   /** The upgraded data connection a claim admitted: becomes the turn's channel. */
   attachChannel(claim: ChannelClaim, socket: WebSocket): void {
     const state = this.stateOf(claim.nodeId);
     const channel = webSocketFrameChannel(socket);
-    if (state.generation !== claim.generation || !state.control) {
+    const stillClaimed = state.claimed.get(claim.channelId) === claim;
+    state.claimed.delete(claim.channelId);
+    if (!stillClaimed || state.generation !== claim.generation || !state.control) {
       // The generation ended between the claim and the upgrade: the turn is over.
       channel.close('the control connection that asked for this channel is gone');
       claim.reject(new HubRefusedError(`data connection for ${claim.channelId} refused: stale-generation`));
@@ -551,7 +578,7 @@ export class RemoteNodeHub {
   private stateOf(nodeId: string): NodeState {
     let state = this.nodes.get(nodeId);
     if (!state) {
-      state = { generation: 0, pending: new Map(), data: new Map(), turns: new Map() };
+      state = { generation: 0, pending: new Map(), claimed: new Map(), data: new Map(), turns: new Map() };
       this.nodes.set(nodeId, state);
     }
     return state;

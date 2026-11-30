@@ -5,7 +5,8 @@
  *
  * What it does, in this order, stopping at the first failure:
  *   1. macOS only (anything else: a message and exit 1, before touching the machine or the network);
- *   2. refuse a machine that is already registered (its credentials stay as they are);
+ *   2. one installer at a time (a lock beside the agent home, taken over when its installer is gone); refuse a
+ *      machine that is already registered (its credentials stay as they are);
  *   3. download the agent from this host and check it against the sha256 baked in below — a mismatch stops here;
  *   4. Node.js: the one on PATH when it is 20 or newer, else the current Node 22 release from nodejs.org, checked
  *      against that release's SHASUMS256.txt, unpacked into `~/.soma-agent/node`;
@@ -74,41 +75,61 @@ case "$machine" in
 esac
 
 agent_home="$\{SOMA_AGENT_HOME:-$HOME/.soma-agent}"
-if [ -e "$agent_home/credentials.json" ]; then
-  die "this Mac is already registered ($\{agent_home}/credentials.json); remove it first: node $\{agent_home}/bin/soma-agent.mjs uninstall"
-fi
-
+lock="$\{agent_home}.install-lock"
+agent_js="$agent_home/bin/soma-agent.mjs"
 umask 077
-work="$(mktemp -d "$\{TMPDIR:-/tmp}/soma-agent-install.XXXXXX")"
+work=''
+locked=''
 made_home=''
 made_node=''
 made_agent=''
 registered=''
 finished=''
 node_bin=''
-agent_js="$agent_home/bin/soma-agent.mjs"
 
 cleanup() {
-  rm -rf "$work"
-  if [ -n "$finished" ]; then
-    return 0
+  if [ -n "$work" ]; then
+    rm -rf "$work"
   fi
-  if [ -n "$registered" ]; then
-    "$node_bin" "$agent_js" uninstall >/dev/null 2>&1 || true
+  if [ -z "$finished" ]; then
+    if [ -n "$registered" ]; then
+      "$node_bin" "$agent_js" uninstall >/dev/null 2>&1 || true
+    fi
+    if [ -n "$made_home" ]; then
+      rm -rf "$agent_home"
+    else
+      if [ -n "$made_agent" ]; then
+        rm -f "$agent_js"
+      fi
+      if [ -n "$made_node" ]; then
+        rm -rf "$agent_home/node"
+      fi
+    fi
   fi
-  if [ -n "$made_home" ]; then
-    rm -rf "$agent_home"
-    return 0
-  fi
-  if [ -n "$made_agent" ]; then
-    rm -f "$agent_js"
-  fi
-  if [ -n "$made_node" ]; then
-    rm -rf "$agent_home/node"
+  if [ -n "$locked" ]; then
+    rm -rf "$lock"
   fi
   return 0
 }
 trap cleanup EXIT
+
+# One installer at a time per agent home: a second one's cleanup must never undo the first. A lock whose
+# installer is gone (its pid no longer runs) is taken over.
+take_lock() { mkdir "$lock" 2>/dev/null && printf '%s\n' "$$" > "$lock/pid"; }
+if ! take_lock; then
+  holder="$(cat "$lock/pid" 2>/dev/null || true)"
+  if [ -z "$holder" ] || kill -0 "$holder" 2>/dev/null; then
+    die "another installation is running here ($\{lock}); wait for it to finish, or remove that folder if none is"
+  fi
+  rm -rf "$lock"
+  take_lock || die 'another installation is starting here; try again'
+fi
+locked='yes'
+
+if [ -e "$agent_home/credentials.json" ]; then
+  die "this Mac is already registered ($\{agent_home}/credentials.json); remove it first: node $\{agent_home}/bin/soma-agent.mjs uninstall"
+fi
+work="$(mktemp -d "$\{TMPDIR:-/tmp}/soma-agent-install.XXXXXX")"
 
 # 3. The agent, checked against the hash this script was served with.
 curl -fsSL "$MAIN_URL/agent/bundle/$AGENT_SHA256.mjs" -o "$work/soma-agent.mjs" || die "cannot download the agent from $\{MAIN_URL}"
