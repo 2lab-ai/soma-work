@@ -499,7 +499,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(createCliProcessLedger(dir).list()).toMatchObject([{ state: 'preparing', runId: run(7) }]);
   });
 
-  it('a record that names another run than its own file is not one: not listed, and the sweep removes it', async () => {
+  it('a record that names another run than its own file is not one: not listed, never acted on — kept, unconfirmed', async () => {
     const dir = runDir();
     const ledger = createCliProcessLedger(dir);
     ledger.prepare({ runId: run(8), sessionKey: 's', turnId: 't', channelId: 'c' });
@@ -507,12 +507,13 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     fs.copyFileSync(path.join(dir, `turn-${run(8)}.json`), path.join(dir, `turn-${run(9)}.json`));
     expect(ledger.list().map((r) => r.runId)).toEqual([run(8)]);
     const cleared: string[] = [];
-    await sweepOrphanClis(dir, { graceMs: 50, onCleared: (record) => cleared.push(record.runId) });
+    const result = await sweepOrphanClis(dir, { graceMs: 50, onCleared: (record) => cleared.push(record.runId) });
     expect(cleared).toEqual([run(8)]);
-    expect(fs.readdirSync(dir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+    expect(result.kept).toEqual([run(9)]);
+    expect(fs.readdirSync(dir).filter((name) => name.startsWith('turn-'))).toEqual([`turn-${run(9)}.json`]);
   });
 
-  it('forgets a record whose process is gone, and an unreadable record', async () => {
+  it('forgets a record whose process is gone; one that cannot be parsed or read is kept and counted unconfirmed, byte for byte', async () => {
     const dir = runDir();
     const ledger = createCliProcessLedger(dir);
     ledger.record({
@@ -526,9 +527,32 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       turnStartedAt: Date.now(),
     });
     fs.writeFileSync(path.join(dir, `turn-${run(99)}.json`), '{ nope');
-    const result = await sweepOrphanClis(dir, { graceMs: 100, hooks: { findMarked: noMarked } });
-    expect(result.ended).toEqual([]);
-    expect(fs.readdirSync(dir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+    // Unreadable: no permission to read it.
+    fs.writeFileSync(path.join(dir, `turn-${run(98)}.json`), '{"locked":"away"}');
+    fs.chmodSync(path.join(dir, `turn-${run(98)}.json`), 0o000);
+    const errors: string[] = [];
+    try {
+      const result = await sweepOrphanClis(dir, {
+        graceMs: 100,
+        hooks: { findMarked: noMarked },
+        onError: (message) => errors.push(message),
+      });
+      expect(result.ended).toEqual([]);
+      expect(result.cleared.map((r) => r.runId)).toEqual([run(5)]);
+      expect(result.kept.sort()).toEqual([run(98), run(99)]);
+      expect(
+        fs
+          .readdirSync(dir)
+          .filter((name) => name.startsWith('turn-'))
+          .sort(),
+      ).toEqual([`turn-${run(98)}.json`, `turn-${run(99)}.json`]);
+      expect(errors.join('\n')).toMatch(new RegExp(`turn-${run(99)}\\.json`));
+    } finally {
+      if (fs.existsSync(path.join(dir, `turn-${run(98)}.json`)))
+        fs.chmodSync(path.join(dir, `turn-${run(98)}.json`), 0o600);
+    }
+    expect(fs.readFileSync(path.join(dir, `turn-${run(99)}.json`), 'utf8')).toBe('{ nope');
+    expect(fs.readFileSync(path.join(dir, `turn-${run(98)}.json`), 'utf8')).toBe('{"locked":"away"}');
   });
 });
 
