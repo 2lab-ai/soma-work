@@ -10,6 +10,7 @@
  *   mark <file> <runDir> — writes `<file>` at start (proof the binary ran), noting whether the agent had recorded
  *               this process (`<runDir>/cli-<pid>.json`) by then; then copies stdin to stdout
  *   flood <MB> — writes that many MiB to stdout, then exits
+ *   marker    — prints `{pid, marker}` (its `SOMA_NODE_TURN`), then runs until its stdin ends
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -38,6 +39,10 @@ if (mode === 'echo') {
   const recorded = fs.existsSync(require('node:path').join(process.argv[4], 'cli-' + process.pid + '.json'));
   fs.writeFileSync(process.argv[3], recorded ? 'recorded' : 'not recorded');
   process.stdin.pipe(process.stdout);
+} else if (mode === 'marker') {
+  process.stdout.write(JSON.stringify({ pid: process.pid, marker: process.env.SOMA_NODE_TURN || null }) + '\\n');
+  process.stdin.on('end', () => process.exit(0));
+  process.stdin.resume();
 } else if (mode === 'flood') {
   const chunk = Buffer.alloc(1024 * 1024, 'x');
   let left = Number(process.argv[3]);

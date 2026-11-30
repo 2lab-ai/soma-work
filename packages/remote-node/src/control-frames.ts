@@ -18,10 +18,14 @@
  *                                               <token>` (one use, short-lived), then get the CLI that SDK version
  *                                               pins and run it there for that session's turn
  *   node → main   turn-ended {sessionKey, turnId, cleared}
- *                                               a turn ended without its `exit` reaching the main side on its data
- *                                               connection (that connection or control was lost), or its CLI session
- *                                               was confirmed gone later: `cleared` = nothing of it runs any more.
- *                                               Sent when control is up; kept and sent after the next accepted auth
+ *                                               a turn ended and the node could not confirm that its `exit` reached the
+ *                                               main side (its data connection did not close with a completed 1000
+ *                                               handshake after the exit), or its CLI session was confirmed gone later:
+ *                                               `cleared` = nothing of it runs any more. Kept until the main side
+ *                                               acknowledges it; sent again after every accepted auth until then. The
+ *                                               main side may see one turn's end more than once — it ignores repeats
+ *   main → node   turn-ended-ack {sessionKey, turnId, cleared}
+ *                                               the main side has that report: the node stops sending it
  *   main → node   revoked {}                    the node is gone from the main host (deleted, or unknown): end every
  *                                               CLI at once, delete the credentials, exit — and do not come back
  *   either        bye {reason}                  closing on purpose (a refused auth, a shutdown)
@@ -89,6 +93,13 @@ export interface TurnEndedFrame {
   /** The node confirmed the turn's whole CLI session is gone. False: not confirmed (the main side keeps its hold). */
   readonly cleared: boolean;
 }
+/** The main side has the node's `turn-ended` for this turn (with this `cleared`): the node stops sending it. */
+export interface TurnEndedAckFrame {
+  readonly type: 'turn-ended-ack';
+  readonly sessionKey: string;
+  readonly turnId: string;
+  readonly cleared: boolean;
+}
 export interface RevokedFrame {
   readonly type: 'revoked';
 }
@@ -106,7 +117,8 @@ export type ControlFrame =
   | OpenChannelFrame
   | RevokedFrame
   | ByeFrame
-  | TurnEndedFrame;
+  | TurnEndedFrame
+  | TurnEndedAckFrame;
 
 export type ControlSide = 'main' | 'node';
 
@@ -121,6 +133,7 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   revoked: 'main',
   bye: 'either',
   'turn-ended': 'node',
+  'turn-ended-ack': 'main',
 };
 
 /** Each frame's fields besides `type`, in order — what the decoder accepts, and the table `.prd/42` §3 shows. */
@@ -134,6 +147,7 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
   revoked: [],
   bye: ['reason'],
   'turn-ended': ['sessionKey', 'turnId', 'cleared'],
+  'turn-ended-ack': ['sessionKey', 'turnId', 'cleared'],
 };
 
 const SENDER_LABEL: Readonly<Record<ControlSide | 'either', string>> = {
@@ -312,11 +326,13 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         sessionKey: matching(value, 'sessionKey', SESSION_KEY, 'a session key'),
         turnId: matching(value, 'turnId', TURN_ID, 'a turn id'),
       };
-    case 'turn-ended': {
-      only(value, ['type', ...CONTROL_FRAME_FIELDS['turn-ended']]);
-      if (typeof value.cleared !== 'boolean') fail('turn-ended.cleared must be a boolean');
+    case 'turn-ended':
+    case 'turn-ended-ack': {
+      const kind = type as 'turn-ended' | 'turn-ended-ack';
+      only(value, ['type', ...CONTROL_FRAME_FIELDS[kind]]);
+      if (typeof value.cleared !== 'boolean') fail(`${kind}.cleared must be a boolean`);
       return {
-        type: 'turn-ended',
+        type: kind,
         sessionKey: matching(value, 'sessionKey', SESSION_KEY, 'a session key'),
         turnId: matching(value, 'turnId', TURN_ID, 'a turn id'),
         cleared: value.cleared,

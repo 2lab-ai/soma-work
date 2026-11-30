@@ -141,14 +141,19 @@ describe('CLI cache', { timeout: 30_000 }, () => {
     expect(registry.tarballRequests()).toBe(before + 2);
   });
 
-  it('fetches again when the manifest is missing', async () => {
+  it('an entry without the agent’s manifest is not the agent’s: the lookup is refused and the folder left as it is', async () => {
     const { dir, cache: c } = cache();
     await c.resolve('9.9.1', '2.9.1');
     fs.rmSync(path.join(dir, '9.9.1', 'manifest.json'));
+    const binary = fs.readFileSync(path.join(dir, '9.9.1', 'claude'));
     const before = registry.tarballRequests();
-    await createCliCache({ dir, registry: registry.url, platform: 'darwin', arch: 'arm64' }).resolve('9.9.1', '2.9.1');
-    expect(registry.tarballRequests()).toBe(before + 1);
-    expect(fs.existsSync(path.join(dir, '9.9.1', 'manifest.json'))).toBe(true);
+    const error = await createCliCache({ dir, registry: registry.url, platform: 'darwin', arch: 'arm64' })
+      .resolve('9.9.1', '2.9.1')
+      .catch((e: Error) => e);
+    expect(error).toBeInstanceOf(CliCacheError);
+    expect((error as Error).message).toMatch(/not the agent's/);
+    expect(registry.tarballRequests()).toBe(before);
+    expect(fs.readFileSync(path.join(dir, '9.9.1', 'claude'))).toEqual(binary);
   });
 
   it('adopts a local binary (an install bundle, a test) through the same manifest', async () => {

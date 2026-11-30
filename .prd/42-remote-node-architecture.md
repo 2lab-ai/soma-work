@@ -117,7 +117,7 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
           ├ env        = 전선 허용 목록만 (R10); ANTHROPIC_BASE_URL = 노드 루프백은 에이전트가 붙임
           └ spawnClaudeCodeProcess = RemoteClaudeProcess
        └ query() — SDK는 원격인 줄 모른다
-          └ control: spawn {turnId, sessionKey, cliVersion, args, cwd, env, turnToken}
+          └ control: open-channel → data: spawn {turnId, cliVersion, args, cwd, env} (턴 토큰은 RN-4a)
              └ 노드: CLI 버전 확인(없으면 받고 체크섬) → 폴더 준비 → CLI 실행, stdio를 채널에
                 ├ stdout(stream-json) → 메인 SDK → 지금의 스트림 처리 · Slack · 대시보드 (변경 없음)
                 ├ 도구 호출 → hook_callback → 메인 policyHook → evaluateToolPolicy(노드 카드: pass → ask) · allow면 통과 기록 (R4)
@@ -126,7 +126,7 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
                 ├ 중계 shim → mcp 채널 → 메인 종단(evaluateToolPolicy 판정을 집행 · 기록 1회 소비) → 실제 MCP 서버(메인) (R4 · R6)
                 ├ git push → credential helper → rpc → 메인이 세션 저장소 토큰 발급 · 원장 (R8)
                 └ Write · Edit → (RN-4a부터 RN-5 전) 훅 거절 / (RN-5 뒤) 경로 사실 rpc → 메인 쓰기 경계 (R15 · D7)
- 중단 → SDK abort → RemoteClaudeProcess.kill → control: kill → 노드가 CLI 트리 종료 → exit 한 번
+ 중단 → SDK abort → RemoteClaudeProcess.kill → data: kill → 노드가 CLI 트리 종료 → exit 한 번
  턴 종료 → 턴 토큰 폐기 · 기록 버림 · git 토큰 폐기
 ```
 
@@ -167,13 +167,19 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `revoked` | 메인 → 노드 | — |
 | `bye` | 양쪽 | `reason` |
 | `turn-ended` | 노드 → 메인 | `sessionKey` · `turnId` · `cleared` |
+| `turn-ended-ack` | 메인 → 노드 | `sessionKey` · `turnId` · `cleared` |
 <!-- control-frames:end -->
 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
   끝났지만 확인 못 한 턴. 재접속 뒤 메인이 붙들고 있는 턴과 대조한다.
 - `open-channel`: 그 턴의 `sessionKey` · `turnId`, 노드가 쓸 SDK · CLI 버전, 1회용 채널 토큰.
-- `turn-ended {sessionKey, turnId, cleared}`: 턴의 `exit`가 그 data 연결로 메인에 닿지 못했을 때(data나 control이 끊김), 또는 CLI
-  세션이 나중에야 비었다고 확인됐을 때 노드가 보낸다. control이 끊겨 있으면 간직했다가 다음 수락된 auth 뒤 보낸다.
+- `turn-ended {sessionKey, turnId, cleared}`: 노드가 턴의 `exit`를 메인이 읽었다고 확신할 수 없을 때 — `exit`를 쌓은 뒤 그 data
+  연결이 1000 close 핸드셰이크(상대의 close 응답까지)로 닫히지 않았을 때, 또는 `exit` 전에 연결이 끊겼을 때 — 그리고 CLI 세션이
+  나중에야 비었다고 확인됐을 때 보낸다. `cleared`는 노드가 그 턴에 한 번 정한 답이고, data의 `exit` · 노드의 기록 · `turn-ended`가 같은
+  값을 싣는다. 노드는 메인의 `turn-ended-ack`(같은 `sessionKey` · `turnId` · `cleared`)를 받을 때까지 간직하고, 수락된 auth마다 다시
+  보낸다.
+- 메인은 한 턴의 끝을 여러 번 받을 수 있다(data의 `exit`과 control의 `turn-ended`, 재접속 뒤 재전송) — 중복은 무시하고(멱등), 보류
+  해제는 `cleared: true`를 처음 본 때 한 번이다. 받은 `turn-ended`마다 `turn-ended-ack`로 답한다.
 - `revoked`: 노드가 메인에서 지워졌다(또는 모르는 노드). `bye`: 의도한 종료(인증 거절 · 종료).
 
 채널 토큰 (C2 · C3 · C4):
@@ -185,21 +191,21 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 수명(TTL) | 30 s | RN-2b |
 | 전달 | data 연결 업그레이드의 `Authorization: Bearer <token>` 헤더로만 — URL · 로그 · 파일에 값 없음. 메인은 해시만 보관 | 노드(RN-2a, 시험 C2) · RN-2b |
 | 수락 | 그 순간 발급한 노드의 같은 세대 control이 살아 있을 때만(C3) | RN-2b |
-| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그동안 메인이 보낸 프레임은 순서대로 기다린다(최대 16 MiB) — C4, 노드 시험 C4 | 노드(RN-2a) |
+| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다 — C4, 노드 시험 C4 · `agent.waiting.test.ts` | 노드(RN-2a) |
 | 다른 검사 | 턴 토큰(R7) · git 토큰(R8) 검사를 대신하지 않는다 | — |
 
 끊김과 폐기 (C5 · C6 · C7):
 
 | 상황 | 노드 | 메인 |
 |---|---|---|
-| control 단절 | 유예 G = 10 s(`CONTROL_LOSS_GRACE_MS`) 뒤 그때 돌던 턴 전부 종료. 재접속은 턴을 살리지 않는다(RN-10은 새 토큰으로 연결 단위 재설계). 재접속 `hello.liveTurns`로 남은 턴을 알린다 | G 안에 그 노드의 턴을 실패 처리. 이전 세대의 미사용 토큰 · 진행 중 권한 즉시 무효. 기존 data 연결은 새 작업을 받지 않는다 |
-| data만 단절 | 그 턴만 끝난다: CLI 트리 종료 뒤 control로 `turn-ended {cleared}` | `cleared: true` 확인 전 같은 세션의 새 턴 금지. 확인 유실은 재접속 hello의 `liveTurns` + 미전송 `turn-ended` 재전송으로 대조 |
+| control 단절 | CLI가 돌던 턴은 유예 G = 10 s(`CONTROL_LOSS_GRACE_MS`) 뒤 전부 종료, CLI를 아직 시작하지 않은 턴은 그 data 연결을 바로 닫고 spawn을 받지 않는다. 재접속은 턴을 살리지 않는다(RN-10은 새 토큰으로 연결 단위 재설계). 재접속 `hello.liveTurns`로 남은 턴을 알린다 | G 안에 그 노드의 턴을 실패 처리. 이전 세대의 미사용 토큰 · 진행 중 권한 즉시 무효. 기존 data 연결은 새 작업을 받지 않는다 |
+| data만 단절 | 그 턴만 끝난다: CLI 트리 종료 뒤 control로 `turn-ended {cleared}`, `turn-ended-ack`까지 재전송 | `cleared: true` 확인 전 같은 세션의 새 턴 금지. 확인 유실은 재접속 hello의 `liveTurns` + 미전송 `turn-ended` 재전송으로 대조 |
 | 폐기(`revoked`) | 유예 없음 — 모든 CLI 세션 즉시 종료, 자격 삭제, 종료 코드 3 | control과 그 노드의 모든 data 연결을 즉시 닫고 미사용 토큰 무효 |
 
 상한 (C8, 숫자 — 넘으면 새 연결 · `open-channel`을 명시적으로 거절하고 도는 턴은 그대로): 노드당 활성 data 연결 32 · 대기 handshake
 8 · 미소비 토큰 8 (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
 8 MiB, 60 s 넘게 이어지면 그 턴 실패(노드 실행기 `DEFAULT_BACKLOG_HIGH_BYTES` · `DEFAULT_BACKLOG_TIMEOUT_MS`) · CLI를 받는 동안 기다리는
-프레임 16 MiB. D5(개인 노드 무제한)는 정책 한도가 없다는 뜻이지 자원 상한이 없다는 뜻이 아니다.
+프레임 16 MiB(받은 메시지 바이트) · 1024개. D5(개인 노드 무제한)는 정책 한도가 없다는 뜻이지 자원 상한이 없다는 뜻이 아니다.
 
 역압 (C9): 연결별 역압이다 — 처음의 "채널별 크레딧 창"은 폐기. 한 턴의 stdout이 막히면 그 턴의 연결만 멈춘다. 노드 시험(`agent.turns
 .test.ts` C9): 메인이 턴 A의 24 MiB stdout을 읽지 않는 동안 control ping < 1 s, 다른 턴 B < 5 s (owner-mac 측정 ping 0.2 ms · 턴 B
@@ -392,7 +398,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | V1.1 | 노드 배치 턴의 PreToolUse 훅이 메인에서 allow/deny를 정한다. RN-1 하네스의 호스트 훅이 Write · Edit · NotebookEdit 세 도구를 모두 거절하고, 각각 대상 파일에 효과가 없다(만들 파일 없음 · 고칠 파일과 노트북 그대로) — 터널이 R15의 거절을 집행할 수 있다는 증명(정책의 결정은 V4a.6) | CI 실CLI + 로컬 리시트 | A1 | D1, R3, R11, R15 | RN-1 |
 | V1.2 | canUseTool 왕복 — 허락이면 도구가 돌고 거절이면 안 돈다 | CI 실CLI + 로컬 리시트 | A2 | D1, R11 | RN-1 |
 | V1.3 | type `'sdk'` MCP 도구 호출이 메인 핸들러까지 왕복한다 | CI 실CLI + 로컬 리시트 | A3 | D1, R5, R11 | RN-1 |
-| V1.4 | 중단: stdin EOF → 약 2초 유예 → abort 순서, 정상 · 강제 종료 모두 exit code/signal 한 번, 노드 고아 0 — 고아 0 = CLI 세션 전원 + 관측된 자손(pid · 시작 시각) + 턴 표식(`SOMA_NODE_TURN`)을 가진 모든 프로세스가 사라졌음을 확인한 뒤에만 exit `cleared`. 표식을 지우고 세션을 바꾼 프로세스는 한계(macOS에는 cgroup이 없음). macOS가 환경을 숨기는 프로세스는 Apple 프로그램(`/bin` · `/sbin` · `/usr/bin` · `/usr/sbin` · `/usr/libexec` · `/System`), 턴 전에 시작한 것, launchd 아닌 살아 있는 부모가 있는 것만 건너뛰고, 턴 중에 고아가 된 같은 사용자 프로세스의 환경을 끝내 못 읽으면 `cleared:false`(좀비는 이미 없는 것으로 봄) — 에픽 3 Linux 노드는 cgroup으로 닫는다. 턴의 백그라운드 프로세스(개발 서버 등)는 노드에서 턴을 넘겨 살아남지 않는다 | CI 실CLI + 로컬 리시트 | A4 | R11, R12 | RN-1 |
+| V1.4 | 중단: stdin EOF → 약 2초 유예 → abort 순서, 정상 · 강제 종료 모두 exit code/signal 한 번, 노드 고아 0 — 고아 0 = CLI 세션 전원 + 관측된 자손(pid · 시작 시각) + 턴 표식(`SOMA_NODE_TURN`)을 가진 모든 프로세스가 사라졌음을 확인한 뒤에만 exit `cleared`. 표식을 지우고 세션을 바꾼 프로세스는 한계(macOS에는 cgroup이 없음). macOS가 환경을 숨기는 프로세스는 Apple 프로그램(`/bin` · `/sbin` · `/usr/bin` · `/usr/sbin` · `/usr/libexec` · `/System`), 턴 전에 시작한 것, launchd 아닌 살아 있는 부모가 있는 것만 건너뛰고, 턴 중에 고아가 된 같은 사용자 프로세스의 환경을 끝내 못 읽으면 `cleared:false`(좀비는 이미 없는 것으로 봄) — 에픽 3 Linux 노드는 cgroup으로 닫는다. macOS 노드는 Apple `/usr/bin/perl`(syscall 지원) 필수 — 세션 ID(getsid) · 환경(sysctl `KERN_PROCARGS2`)을 이 절대 경로로 읽고, PATH 앞의 다른 perl(Homebrew 등, syscall 없이 빌드될 수 있음)은 쓰지 않는다. 노드는 일을 받기 전 두 읽기를 자기 자신에게 실제로 돌려 보고, 통과하기 전까지는 어느 읽기가 왜 실패했는지 실어 스폰을 거절한다. 턴의 백그라운드 프로세스(개발 서버 등)는 노드에서 턴을 넘겨 살아남지 않는다 | CI 실CLI + 로컬 리시트 | A4 | R11, R12 | RN-1 |
 | V1.5 | 두 번째 턴 `resume`이 같은 노드 · 폴더 · 대화를 잇는다 | CI 실CLI + 로컬 리시트 | A5 | D1, R11 | RN-1 |
 | V1.6 | stderr를 항상 비움, 수 MB 도구 결과의 순서 · 역압, 훅 왕복 지연 측정값 기록 | CI 실CLI | A6 | R11 | RN-1 |
 | V1.7 | `options.cwd`가 노드에 없으면 노드가 만들고, 못 만들면 spawn 실패. 메인 디스크에는 그 폴더가 생기지 않는다 | 단위 + CI 실CLI | A7 | R13 | RN-1 |

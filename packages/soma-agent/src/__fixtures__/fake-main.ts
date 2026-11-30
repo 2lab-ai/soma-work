@@ -7,7 +7,8 @@
  *   WS   /agent/channel/<channelId>   the data connection one turn runs on; accepted once, with the channel's token in
  *                                     the `Authorization` header (never in the URL)
  *
- * It also models RN-1's hold on the main side: a session with a turn running takes no second turn, and a turn whose
+ * It answers every `turn-ended` with `turn-ended-ack` (unless told not to: an ack lost on the way), and ignores
+ * repeats of one turn's end, as the main side does. It also models RN-1's hold on the main side: a session with a turn running takes no second turn, and a turn whose
  * data connection ends without an `exit` the node marked `cleared` (or with `cleared: false`) holds its session — a
  * new turn for that session is refused — until the node reports `turn-ended {cleared: true}` for that turn.
  *
@@ -113,6 +114,10 @@ export interface FakeMain {
   silenceControl(nodeId: string): void;
   /** Refuse every authentication from now on (`bye`), as a main that does not accept the node would. */
   refuseAuth(on: boolean): void;
+  /** Answer each `turn-ended` with `turn-ended-ack` (on) or leave it unanswered (off — an ack lost on the way). */
+  ackTurnEnded(on: boolean): void;
+  /** Send any control frame to the node now (a late or out-of-order answer). */
+  sendControl(nodeId: string, frame: ControlFrame): void;
   close(): Promise<void>;
 }
 
@@ -142,6 +147,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   const busy = new Set<string>(); // sessions with a turn's data connection open (or being opened)
   const issuedTokens: string[] = [];
   let refusing = false;
+  let acking = true;
   const listeners = new Set<() => void>();
   const record = (event: FakeMainEvent) => {
     events.push(event);
@@ -207,6 +213,14 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
         case 'turn-ended':
           if (!nodeId) return refuse('protocol: turn-ended before auth');
           record({ ...frame, nodeId, at: Date.now() });
+          if (acking) {
+            send({
+              type: 'turn-ended-ack',
+              sessionKey: frame.sessionKey,
+              turnId: frame.turnId,
+              cleared: frame.cleared,
+            });
+          }
           if (frame.cleared && held.get(frame.sessionKey) === frame.turnId) {
             held.delete(frame.sessionKey);
             record({ type: 'released', sessionKey: frame.sessionKey, turnId: frame.turnId, at: Date.now() });
@@ -398,6 +412,12 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     },
     refuseAuth(on) {
       refusing = on;
+    },
+    ackTurnEnded(on) {
+      acking = on;
+    },
+    sendControl(nodeId, frame) {
+      controls.get(nodeId)?.send(encodeControlFrame(frame));
     },
     close: () =>
       new Promise<void>((resolve) => {

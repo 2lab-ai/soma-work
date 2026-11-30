@@ -1,33 +1,36 @@
 /**
  * The CLI processes this agent started, on disk (#1528): what lets a later agent end what an earlier one left. The
  * executor of `@soma/remote-node` starts each CLI as the leader of a session of its own (its pid is the session id),
- * and ends that session when its turn ends; if the agent itself dies (a crash, `kill -9`, killed between SIGTERM and
- * SIGKILL), nothing else would.
+ * and ends the turn's processes when its turn ends; if the agent itself dies (a crash, `kill -9`, killed between
+ * SIGTERM and SIGKILL), nothing else would.
  *
- * - A record (`run/cli-<pid>.json`: pid, start time, session key, turn id) is written before the CLI's binary runs —
- *   the agent's launch gate holds the exec until it exists — and writing it can fail the spawn: `record` throws, and
- *   a start time it could not read is never recorded.
- * - A record goes only when the CLI's whole session is confirmed gone: the executor's `exit` said `cleared`, or a
- *   sweep listed the session as empty.
- * - The sweep (at startup, at stop, and later for records kept) ends a recorded session by its members — so the
- *   children a dead leader left, even in process groups of their own, are still found: SIGTERM, the grace, then
- *   SIGKILL only to the members that are still the same process (pid and start time read again after the grace).
- *   A recorded pid now held by another process means the session is gone (a pid is not reused while it names a
- *   session): the record goes and nothing is signalled. A process list that fails keeps the record for next time.
+ * - A record (`run/cli-<pid>.json`: pid, start time, session key, turn id, the turn marker and when the turn's CLI
+ *   started) is written before the CLI's binary runs — the agent's launch gate holds the exec until it exists — and
+ *   writing it can fail the spawn: `record` throws, and a start time it could not read is never recorded.
+ * - A record goes only when the turn's processes are confirmed gone: the executor's `exit` said `cleared`, or a sweep
+ *   confirmed it.
+ * - The sweep (at startup, at stop, and later for records kept) judges a recorded turn exactly as the executor judges
+ *   a turn's end — the one judgment in `@soma/remote-node/turn-end`: the CLI's session members, and every same-user
+ *   process holding the turn marker wherever it went (a child that called setsid included); SIGTERM, the grace,
+ *   SIGKILL to the set read again, and a confirmation that reads the whole set again. A recorded pid now held by
+ *   another process means the CLI's session is gone (a pid is not reused while it names a session): the session is
+ *   not read, the marker still is. A lookup that fails keeps the record for next time.
  *
  * The same folder holds the one-agent lock (`agent.lock`): two agents on one agent home would sweep each other's CLIs.
  */
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   isProcessAlive,
+  markedProcesses,
   type ProcessRow,
   processTableAsync,
   sessionMembers,
   signalPids,
 } from '@soma/remote-node/process-tree';
+import { endTurnProcesses, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
 import { makeDir, readJsonFile, writeFileAtomic } from './fs-util';
 
 export interface CliProcessRecord {
@@ -37,6 +40,10 @@ export interface CliProcessRecord {
   readonly sessionKey: string;
   readonly turnId: string;
   readonly channelId: string;
+  /** The turn marker the executor gave this CLI (`SOMA_NODE_TURN`): what finds its processes wherever they went. */
+  readonly marker: string;
+  /** When the turn's CLI was started (ms since the epoch): a process older than that is not the turn's. */
+  readonly turnStartedAt: number;
 }
 
 /** The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs. */
@@ -73,11 +80,23 @@ function parseRecord(value: unknown): CliProcessRecord | undefined {
     r.startedAt === '' ||
     typeof r.sessionKey !== 'string' ||
     typeof r.turnId !== 'string' ||
-    typeof r.channelId !== 'string'
+    typeof r.channelId !== 'string' ||
+    typeof r.marker !== 'string' ||
+    r.marker === '' ||
+    typeof r.turnStartedAt !== 'number' ||
+    !Number.isFinite(r.turnStartedAt)
   ) {
     return undefined;
   }
-  return { pid: r.pid, startedAt: r.startedAt, sessionKey: r.sessionKey, turnId: r.turnId, channelId: r.channelId };
+  return {
+    pid: r.pid,
+    startedAt: r.startedAt,
+    sessionKey: r.sessionKey,
+    turnId: r.turnId,
+    channelId: r.channelId,
+    marker: r.marker,
+    turnStartedAt: r.turnStartedAt,
+  };
 }
 
 export interface CliProcessLedger {
@@ -92,6 +111,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
   return {
     record(record) {
       if (!record.startedAt) throw new Error(`no start time for pid ${record.pid}: not recorded`);
+      if (!record.marker) throw new Error(`no turn marker for pid ${record.pid}: not recorded`);
       makeDir(runDir, 0o700);
       writeFileAtomic(file(record.pid), JSON.stringify(record), 0o600);
     },
@@ -119,66 +139,48 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
 export interface ProcessHooks {
   readonly table?: () => Promise<ProcessRow[]>;
   readonly listSession?: (sid: number) => Promise<number[]>;
+  /** Same-user processes holding `name=value`, started since `since` (default `markedProcesses`). */
+  readonly findMarked?: (name: string, value: string, since: number) => Promise<number[]>;
   readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/** How long a session's processes get between SIGKILL and the check that none is left (ms). */
-const SESSION_KILL_WAIT_MS = 2_000;
-const POLL_MS = 100;
-
 export type SessionSweep = 'ended' | 'cleared' | 'reused' | 'blind';
 
 /**
- * End the whole session a record names. `ended`: it still had members, and none is left now; `cleared`: nothing of it
- * ran any more; `reused`: the recorded pid is another process now, so the session is already gone; `blind`: the
- * processes could not be listed, or a member outlived SIGKILL — not confirmed.
+ * End everything of the turn a record names, by the executor's own judgment (`turn-end`). `ended`: something of it
+ * still ran, and nothing does now; `cleared`: nothing of it ran any more; `reused`: the recorded pid is another process
+ * now, and nothing of the turn ran; `blind`: a lookup failed, or something outlived SIGKILL — not confirmed.
  */
 export async function sweepCliSession(
   record: CliProcessRecord,
   options: { readonly graceMs: number; readonly hooks?: ProcessHooks; readonly onError?: (message: string) => void },
 ): Promise<SessionSweep> {
-  const read = options.hooks?.table ?? processTableAsync;
-  // A zombie is already gone: only its parent's wait is left.
-  const table = async () => (await read()).filter((row) => !row.state?.startsWith('Z'));
-  const listSession = options.hooks?.listSession ?? ((sid: number) => sessionMembers(sid));
-  const signal = options.hooks?.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
-  const sleep = options.hooks?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const sid = record.pid;
+  const hooks = options.hooks ?? {};
+  const signal = hooks.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
+  const lookups: TurnLookups = {
+    listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
+    listProcesses: hooks.table ?? processTableAsync,
+    findMarked: hooks.findMarked ?? ((name, value, since) => markedProcesses(name, value, { since })),
+    signal: (pids, sig) => {
+      for (const pid of pids) signal(pid, sig);
+    },
+    sleep: hooks.sleep,
+  };
   try {
-    const rows = await table();
-    const leader = rows.find((row) => row.pid === sid);
-    if (leader && leader.started !== record.startedAt) return 'reused';
-    const identity = (members: readonly number[], from: readonly ProcessRow[]) =>
-      members.flatMap((pid) => {
-        const row = from.find((r) => r.pid === pid);
-        return row ? [{ pid, started: row.started }] : [];
-      });
-    const targets = identity(await listSession(sid), rows);
-    if (targets.length === 0) return 'cleared';
-    for (const target of targets) signal(target.pid, 'SIGTERM');
-    for (let waited = 0; waited < options.graceMs; waited += POLL_MS) {
-      const members = await listSession(sid);
-      if (!targets.some((t) => members.includes(t.pid))) break;
-      await sleep(POLL_MS);
-    }
-    // After the grace: SIGKILL only what is still the same process (read again — a pid may have been reused).
-    const after = await table();
-    const leaderNow = after.find((row) => row.pid === sid);
-    const sessionStillOurs = !leaderNow || leaderNow.started === record.startedAt;
-    const same = targets.filter((t) => after.some((row) => row.pid === t.pid && row.started === t.started));
-    // Members that joined during the grace, when the session id still names our session.
-    const joined = sessionStillOurs
-      ? identity(await listSession(sid), after).filter((m) => !targets.some((t) => t.pid === m.pid))
-      : [];
-    const kill = [...same, ...joined];
-    for (const target of kill) signal(target.pid, 'SIGKILL');
-    for (let waited = 0; waited <= SESSION_KILL_WAIT_MS; waited += POLL_MS) {
-      const now = await table();
-      if (!kill.some((t) => now.some((row) => row.pid === t.pid && row.started === t.started))) return 'ended';
-      await sleep(POLL_MS);
-    }
-    options.onError?.(`a member of CLI pid ${sid}'s session outlived SIGKILL`);
+    const rows = await lookups.listProcesses();
+    const leader = rows.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
+    // The pid names the CLI's session only while it is not another process (a pid is not reused while it names one).
+    const sessionIsOurs = !leader || leader.started === record.startedAt;
+    const turn: TurnIdentity = {
+      sid: sessionIsOurs ? record.pid : undefined,
+      marker: record.marker,
+      since: record.turnStartedAt,
+    };
+    const end = await endTurnProcesses(turn, lookups, { killGraceMs: options.graceMs });
+    if (end === 'none') return sessionIsOurs ? 'cleared' : 'reused';
+    if (end === 'ended') return 'ended';
+    options.onError?.(`a process of CLI pid ${record.pid}'s turn outlived SIGKILL`);
     return 'blind';
   } catch (error) {
     options.onError?.((error as Error).message);
@@ -187,13 +189,13 @@ export async function sweepCliSession(
 }
 
 export interface SweepResult {
-  /** Records whose session still had members, now ended. */
+  /** Records whose turn still had processes, now ended. */
   readonly ended: number[];
   /** Records whose pid another process holds now (left alone). */
   readonly reused: number[];
-  /** Records kept: the session could not be confirmed gone. */
+  /** Records kept: the turn's processes could not be confirmed gone. */
   readonly kept: number[];
-  /** Every record removed (session confirmed gone) — the turns the main side can be told about. */
+  /** Every record removed (turn confirmed gone) — the turns the main side can be told about. */
   readonly cleared: CliProcessRecord[];
 }
 
@@ -204,7 +206,7 @@ export async function sweepOrphanClis(
     readonly graceMs: number;
     readonly exclude?: ReadonlySet<number>;
     readonly hooks?: ProcessHooks;
-    /** Why a session could not be confirmed gone (a process list that failed, a member that outlived SIGKILL). */
+    /** Why a turn could not be confirmed gone (a process list that failed, a process that outlived SIGKILL). */
     readonly onError?: (message: string) => void;
   },
 ): Promise<SweepResult> {
@@ -222,7 +224,7 @@ export async function sweepOrphanClis(
       record = undefined;
     }
     if (!record) {
-      // Not a record anyone can act on (and the agent never writes one without a pid and a start time).
+      // Not a record anyone can act on (and the agent never writes one without a pid, a start time and a marker).
       fs.rmSync(full, { force: true });
       continue;
     }
@@ -240,38 +242,60 @@ export async function sweepOrphanClis(
 }
 
 export class AgentLockError extends Error {
-  constructor(readonly holder: number) {
+  constructor(
+    readonly holder: number,
+    detail?: string,
+  ) {
     super(
-      holder > 0
-        ? `another soma-agent (pid ${holder}) already runs for this agent home`
-        : 'another soma-agent is taking this agent home over right now',
+      detail ??
+        (holder > 0
+          ? `another soma-agent (pid ${holder}) already runs for this agent home`
+          : 'another soma-agent is taking this agent home over right now'),
     );
     this.name = 'AgentLockError';
   }
 }
 
-interface LockOwner {
+/** Who holds (or claims) the lock: a process, named by its pid and its start time. */
+export interface LockIdentity {
   readonly pid: number;
   readonly startedAt: string;
-  readonly token: string;
 }
 
-function readLock(file: string): { text: string; owner?: LockOwner } | undefined {
-  let text: string;
+/** Whether a recorded owner still runs: `unknown` when it cannot be told (then nothing of it is taken over). */
+export type OwnerState = 'alive' | 'dead' | 'unknown';
+
+/** `alive` / `dead` from the OS: no process with that pid, a zombie, or one with another start time is `dead`. */
+export function lockOwnerState(owner: LockIdentity): OwnerState {
   try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch {
-    return undefined;
+    process.kill(owner.pid, 0);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return 'dead';
+    if (code !== 'EPERM') return 'unknown';
   }
+  let out: string;
   try {
-    const value = JSON.parse(text) as Partial<LockOwner>;
-    if (typeof value.pid === 'number' && typeof value.startedAt === 'string') {
-      return { text, owner: { pid: value.pid, startedAt: value.startedAt, token: String(value.token ?? '') } };
+    out = execFileSync('ps', ['-o', 'stat=,lstart=', '-p', String(owner.pid)], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    out = '';
+  }
+  if (!out) {
+    // ps found nothing: gone between the two looks — or ps failed. Only a second "no such process" says which.
+    try {
+      process.kill(owner.pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return 'dead';
     }
-  } catch {
-    // Unreadable content: treated as a lock nobody holds.
+    return 'unknown';
   }
-  return { text };
+  const [stat, ...started] = out.split(/\s+/);
+  if (stat.startsWith('Z')) return 'dead';
+  return started.join(' ') === owner.startedAt ? 'alive' : 'dead';
 }
 
 export interface AgentLock {
@@ -280,80 +304,170 @@ export interface AgentLock {
   release(): void;
 }
 
-/**
- * Take the one-agent lock in `runDir`, or throw {@link AgentLockError}. Acquisition is an exclusive create (`wx`) of
- * `agent.lock`. A lock whose owner no longer runs (pid and start time) is taken over by renaming that very file aside
- * to a unique name and creating again — the renamed file is checked to be the one judged stale; when it is not (another
- * agent had just made it), it is put back (`link`, which never overwrites) and this agent refuses. A lock is never
- * unlinked unverified.
- */
-export function acquireAgentLock(runDir: string): AgentLock {
-  makeDir(runDir, 0o700);
-  const lock = path.join(runDir, 'agent.lock');
-  const me: LockOwner = {
-    pid: process.pid,
-    startedAt: processStartTime(process.pid) ?? '',
-    token: randomBytes(12).toString('hex'),
-  };
-  const mine = JSON.stringify(me);
-  const take = (): boolean => {
-    try {
-      fs.writeFileSync(lock, mine, { flag: 'wx', mode: 0o600 });
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      return false;
-    }
-  };
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    if (take()) {
-      return {
-        held: () => readLock(lock)?.text === mine,
-        release: () => {
-          if (readLock(lock)?.text !== mine) return;
-          // Moved aside first, so a lock someone else made after this check is never the one removed.
-          const aside = `${lock}.released-${randomBytes(6).toString('hex')}`;
-          try {
-            fs.renameSync(lock, aside);
-          } catch {
-            return;
-          }
-          if (fs.readFileSync(aside, 'utf8') === mine) {
-            fs.rmSync(aside, { force: true });
-            return;
-          }
-          try {
-            fs.linkSync(aside, lock);
-            fs.rmSync(aside, { force: true });
-          } catch {
-            // Another lock is in place: the moved one stays aside (never deleted unverified).
-          }
-        },
-      };
-    }
-    const seen = readLock(lock);
-    if (!seen) continue; // Gone meanwhile: create again.
-    if (seen.owner?.startedAt && isSameProcess(seen.owner.pid, seen.owner.startedAt)) {
-      throw new AgentLockError(seen.owner.pid);
-    }
-    // Stale: move exactly that file aside, then create again.
-    const aside = `${lock}.stale-${randomBytes(6).toString('hex')}`;
-    try {
-      fs.renameSync(lock, aside);
-    } catch {
-      continue; // Someone else moved it first.
-    }
-    if (fs.readFileSync(aside, 'utf8') !== seen.text) {
-      // Not the file judged stale: another agent made it after the check. Put it back and leave it to that agent.
-      try {
-        fs.linkSync(aside, lock);
-        fs.rmSync(aside, { force: true });
-      } catch {
-        // A third lock is there now: the moved one stays aside (never deleted unverified).
-      }
-      throw new AgentLockError(-1);
-    }
-    fs.rmSync(aside, { force: true });
+export interface AgentLockOptions {
+  /** This process (default: its pid and `ps` start time). Without a start time no lock is taken. */
+  readonly self?: LockIdentity;
+  /** Whether a recorded owner still runs (default {@link lockOwnerState}). */
+  readonly ownerState?: (owner: LockIdentity) => OwnerState;
+  /** Called between the steps of a takeover — `judged` (the owner is dead), `claimed` (the succession is ours). */
+  readonly onStep?: (step: 'judged' | 'claimed') => void;
+}
+
+const LOCK = 'agent.lock';
+/** How many dead claimants a takeover follows before it gives up (each one is a takeover that died half-way). */
+const MAX_SUCCESSION_DEPTH = 8;
+
+interface LockFile {
+  readonly owner: LockIdentity;
+  /** A digest of the file's text: names this one lock (or claim), never another made later. */
+  readonly key: string;
+}
+
+/** The lock (or claim) file at `file`: undefined when there is none; throws {@link AgentLockError} when its owner cannot be told. */
+function readLockFile(file: string): LockFile | undefined {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new AgentLockError(-1, `cannot read ${file}: ${(error as Error).message}`);
   }
-  throw new AgentLockError(-1);
+  let value: Partial<LockIdentity> | undefined;
+  try {
+    value = JSON.parse(text) as Partial<LockIdentity>;
+  } catch {
+    value = undefined;
+  }
+  if (
+    !value ||
+    typeof value.pid !== 'number' ||
+    !Number.isSafeInteger(value.pid) ||
+    value.pid <= 0 ||
+    typeof value.startedAt !== 'string' ||
+    value.startedAt === ''
+  ) {
+    throw new AgentLockError(-1, `${file} does not name its owner (pid and start time): it is not taken over`);
+  }
+  return {
+    owner: { pid: value.pid, startedAt: value.startedAt },
+    key: createHash('sha256').update(text).digest('hex').slice(0, 32),
+  };
+}
+
+/** Make a hard link `to` → `from`'s file; false when `to` exists (never overwrites). */
+function linkNew(from: string, to: string): boolean {
+  try {
+    fs.linkSync(from, to);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
+/**
+ * Take the one-agent lock in `runDir`, or throw {@link AgentLockError}.
+ *
+ * The lock is `agent.lock`, naming its owner (pid, start time, a random token), made complete in one step: a hard link
+ * of a fully written file (never overwrites). A lock is taken over only when its owner is confirmed dead; an owner that
+ * cannot be identified, or whose state cannot be read, is never taken over. A takeover is a succession, claimed and
+ * then completed:
+ *
+ *   1. claim: link a copy of this agent's lock as `agent.lock.succ-<key>`, `key` naming the dead lock's very file
+ *      (a digest of its text). Only one contender can hold that claim; a claim already there whose claimant is
+ *      alive means another agent is taking over (refused), and one whose claimant is dead (it died half-way) is
+ *      claimed in turn — `succ-<claimant's key>` — up to {@link MAX_SUCCESSION_DEPTH};
+ *   2. check: `agent.lock` is still that dead lock, and every dead claim on the way is still there unchanged — only
+ *      the holder of the last claim could change any of them, and that is this agent;
+ *   3. complete: rename the claim onto `agent.lock` (atomic), then remove the dead claims.
+ *
+ * A contender that judged a lock dead after another had already replaced it finds at step 2 that it is no longer
+ * that lock, gives its claim up, and looks again — so whatever order contenders act in, at most one holds the lock.
+ * A lock is released by its owner only (removed while it still names that owner).
+ */
+export function acquireAgentLock(runDir: string, options: AgentLockOptions = {}): AgentLock {
+  const self: LockIdentity = options.self ?? { pid: process.pid, startedAt: processStartTime(process.pid) ?? '' };
+  if (!self.startedAt) {
+    throw new Error(
+      `cannot read this process's start time (pid ${self.pid}): no lock is taken that another agent could not check`,
+    );
+  }
+  const ownerState = options.ownerState ?? lockOwnerState;
+  makeDir(runDir, 0o700);
+  const lock = path.join(runDir, LOCK);
+  const succession = (key: string) => path.join(runDir, `${LOCK}.succ-${key}`);
+  const mine = JSON.stringify({ ...self, token: randomBytes(12).toString('hex') });
+  const staged = path.join(runDir, `.${LOCK}.${randomBytes(6).toString('hex')}.tmp`);
+  writeFileAtomic(staged, mine, 0o600);
+  const handle: AgentLock = {
+    held: () => {
+      try {
+        return fs.readFileSync(lock, 'utf8') === mine;
+      } catch {
+        return false;
+      }
+    },
+    release: () => {
+      // Only this agent's successor could replace its lock, and that needs this agent dead: it is still ours.
+      if (handle.held()) fs.rmSync(lock, { force: true });
+    },
+  };
+  const refuseUnlessDead = (owner: LockIdentity) => {
+    const state = ownerState(owner);
+    if (state === 'alive') throw new AgentLockError(owner.pid);
+    if (state === 'unknown') {
+      throw new AgentLockError(
+        owner.pid,
+        `cannot tell whether soma-agent pid ${owner.pid} still holds this agent home: it is not taken over`,
+      );
+    }
+  };
+  try {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (linkNew(staged, lock)) return handle;
+      const current = readLockFile(lock);
+      if (!current) continue; // Released meanwhile: try again.
+      refuseUnlessDead(current.owner);
+      options.onStep?.('judged');
+
+      // 1. Claim the succession of that very lock — or of the dead claimant that holds it.
+      const chain: Array<{ file: string; key: string }> = [];
+      let claim: string | undefined;
+      let target = current.key;
+      for (let depth = 0; depth < MAX_SUCCESSION_DEPTH; depth += 1) {
+        const file = succession(target);
+        if (linkNew(staged, file)) {
+          claim = file;
+          break;
+        }
+        const claimant = readLockFile(file);
+        if (!claimant) break; // Gone meanwhile: look again from the start.
+        refuseUnlessDead(claimant.owner);
+        chain.push({ file, key: claimant.key });
+        target = claimant.key;
+      }
+      if (!claim) {
+        if (chain.length >= MAX_SUCCESSION_DEPTH) {
+          throw new AgentLockError(-1, `too many interrupted takeovers of ${lock}: remove the ${LOCK}.succ-* files`);
+        }
+        continue;
+      }
+      options.onStep?.('claimed');
+
+      // 2. Is everything still as judged? Only the holder of the last claim — this agent — could have changed it.
+      const unchanged =
+        readLockFile(lock)?.key === current.key && chain.every((link) => readLockFile(link.file)?.key === link.key);
+      if (!unchanged) {
+        fs.rmSync(claim, { force: true }); // Ours: no one else writes a claim that exists.
+        continue;
+      }
+      // 3. Complete: the claim becomes the lock in one step; the dead claims on the way go.
+      fs.renameSync(claim, lock);
+      for (const link of chain) fs.rmSync(link.file, { force: true });
+      return handle;
+    }
+    throw new AgentLockError(-1);
+  } finally {
+    fs.rmSync(staged, { force: true });
+  }
 }

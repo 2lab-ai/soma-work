@@ -1,5 +1,14 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { classifyEnvironmentScan, markedProcesses, parseProcArgs } from '../process-tree';
+import {
+  classifyEnvironmentScan,
+  markedProcesses,
+  parseProcArgs,
+  processInspectionProblem,
+  sessionMembers,
+} from '../process-tree';
 
 const me = 501;
 const turnStart = Date.parse('Mon Nov 30 18:00:00 2026');
@@ -95,4 +104,82 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('m
       child.kill('SIGKILL');
     }
   }, 30_000);
+});
+
+/** A Perl on PATH that cannot run `syscall` (as a Homebrew build can be): `answer` is the shell body of its `perl`. */
+function fakePerl(answer: string): { dir: string; perl: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn1-fake-perl-'));
+  const perl = path.join(dir, 'perl');
+  fs.writeFileSync(perl, `#!/bin/sh\n${answer}\n`, { mode: 0o755 });
+  return { dir, perl };
+}
+const NO_SYSCALL = 'echo "The syscall function is unimplemented at -e line 1." >&2; exit 255';
+
+describe.runIf(process.platform === 'darwin')("the Perl a macOS node runs is Apple's /usr/bin/perl", () => {
+  it('with a Perl that has no syscall first on PATH, session ids, the marker scan and the capability check still work', async () => {
+    const { spawn, execFileSync } = await import('node:child_process');
+    const which = execFileSync(
+      '/bin/sh',
+      ['-c', 'for p in $(which -a perl); do echo "$p $("$p" -V:d_syscall 2>&1)"; done; true'],
+      { encoding: 'utf8' },
+    ).trim();
+    console.log(`[rn1-diag] which -a perl, with d_syscall: ${which.replace(/\n/g, ' | ')}`);
+    const fake = fakePerl(NO_SYSCALL);
+    const saved = process.env.PATH;
+    process.env.PATH = `${fake.dir}${path.delimiter}${saved ?? ''}`;
+    const since = Date.now();
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, SOMA_NODE_TURN: 'path-perl-marker' },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(processInspectionProblem(), `which -a perl: ${which}`).toBeUndefined();
+      expect(await sessionMembers(child.pid as number)).toEqual([child.pid]);
+      expect(await markedProcesses('SOMA_NODE_TURN', 'path-perl-marker', { since })).toContain(child.pid);
+    } finally {
+      child.kill('SIGKILL');
+      process.env.PATH = saved;
+      fs.rmSync(fake.dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.each([
+    ['has no syscall', NO_SYSCALL, /getsid .*The syscall function is unimplemented/],
+    ['answers nothing', 'exit 0', /getsid .*no session id/],
+    [
+      'answers getsid but not the sysctl',
+      'case "$2" in *310*) echo "$3 1" ;; *) echo "sysctl: no" >&2; exit 255 ;; esac',
+      /KERN_PROCARGS2 .*sysctl: no/,
+    ],
+    [
+      'answers the sysctl with an errno',
+      'case "$2" in *310*) echo "$3 1" ;; *) echo "$3 ERR 1" ;; esac',
+      /KERN_PROCARGS2 .*errno 1/,
+    ],
+    [
+      'answers the sysctl with an empty buffer',
+      'case "$2" in *310*) echo "$3 1" ;; *) echo "$3 OK 0000000000" ;; esac',
+      /KERN_PROCARGS2 .*no executable path/,
+    ],
+    [
+      'answers the sysctl with garbage',
+      'case "$2" in *310*) echo "$3 1" ;; *) echo "$3 OK zz" ;; esac',
+      /KERN_PROCARGS2 .*did not parse/,
+    ],
+  ])('a Perl that %s fails the capability check, and the reason names it and what failed', (_label, answer, reason) => {
+    const fake = fakePerl(answer);
+    try {
+      const problem = processInspectionProblem(fake.perl);
+      expect(problem).toMatch(reason);
+      expect(problem).toContain(fake.perl);
+    } finally {
+      fs.rmSync(fake.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a missing Perl fails it too', () => {
+    expect(processInspectionProblem('/nonexistent/perl')).toMatch(/\/nonexistent\/perl.*ENOENT/);
+  });
 });

@@ -76,13 +76,14 @@ describe('register', { timeout: 30_000 }, () => {
       workRoot: path.join(userHome, 'soma-work'),
     });
     expect(mode(path.join(userHome, 'soma-work'))).toBe(0o700);
-    // Only the credentials file was written in the agent home, and the record of what the agent owns there.
+    // Only the credentials file was written in the agent home, and the marker that makes the home the agent's.
     expect(fs.readdirSync(paths.home).sort()).toEqual(['credentials.json', 'owned.json']);
     expect(JSON.parse(fs.readFileSync(path.join(paths.home, 'owned.json'), 'utf8'))).toEqual({
       version: 1,
-      home: true,
-      entries: ['credentials.json'],
+      kind: 'soma-agent-home',
+      made: true,
     });
+    expect(mode(path.join(paths.home, 'owned.json'))).toBe(0o600);
 
     // The stored private key answers a challenge the main side accepts with the key it was sent.
     const nonce = newChallengeNonce();

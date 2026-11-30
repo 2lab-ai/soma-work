@@ -10,8 +10,23 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { isProcessAlive, ProcessListError } from '@soma/remote-node/process-tree';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createCliProcessLedger, processStartTime, sweepOrphanClis } from '../cli-processes';
+import {
+  AgentLockError,
+  acquireAgentLock,
+  createCliProcessLedger,
+  lockOwnerState,
+  processStartTime,
+  sweepOrphanClis,
+} from '../cli-processes';
 
+/** When the recorded turns' CLIs started (a process older than that is not the turn's). */
+const T0_MS = Date.now() - 1_000;
+/**
+ * The marker scan, finding nothing: these tests are about the CLI's session on real processes. (The scan's own rule —
+ * an unreadable same-user orphan started during the turn makes it incomplete — is RN-1's, tested there; on a busy
+ * machine such orphans appear every few seconds.)
+ */
+const noMarked = async (): Promise<number[]> => [];
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
 afterEach(() => {
@@ -74,9 +89,19 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       sessionKey: 's1',
       turnId: 't1',
       channelId: 'c1',
+      marker: 'm-c1',
+      turnStartedAt: T0_MS,
     });
     expect(ledger.list()).toEqual([
-      { pid: 4242, startedAt: 'Mon Nov 30 10:00:00 2026', sessionKey: 's1', turnId: 't1', channelId: 'c1' },
+      {
+        pid: 4242,
+        startedAt: 'Mon Nov 30 10:00:00 2026',
+        sessionKey: 's1',
+        turnId: 't1',
+        channelId: 'c1',
+        marker: 'm-c1',
+        turnStartedAt: T0_MS,
+      },
     ]);
     const file = fs.readdirSync(dir).find((name) => name.includes('4242')) as string;
     expect(fs.statSync(path.join(dir, file)).mode & 0o777).toBe(0o600);
@@ -87,9 +112,29 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
   it('throws when it cannot record (the caller must not start the CLI), and never records an unknown start time', () => {
     const dir = runDir();
     const ledger = createCliProcessLedger(dir);
-    expect(() => ledger.record({ pid: 4243, startedAt: '', sessionKey: 's', turnId: 't', channelId: 'c' })).toThrow(
-      /start time/,
-    );
+    expect(() =>
+      ledger.record({
+        pid: 4243,
+        startedAt: '',
+        sessionKey: 's',
+        turnId: 't',
+        channelId: 'c',
+        marker: 'm-c',
+        turnStartedAt: T0_MS,
+      }),
+    ).toThrow(/start time/);
+    // Nor one without its turn marker: recovery could not find what left the CLI's session.
+    expect(() =>
+      ledger.record({
+        pid: 4243,
+        startedAt: 'T0',
+        sessionKey: 's',
+        turnId: 't',
+        channelId: 'c',
+        marker: '',
+        turnStartedAt: T0_MS,
+      }),
+    ).toThrow(/marker/);
     fs.chmodSync(dir, 0o500);
     try {
       expect(() =>
@@ -99,6 +144,8 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
           sessionKey: 's',
           turnId: 't',
           channelId: 'c',
+          marker: 'm-c',
+          turnStartedAt: T0_MS,
         }),
       ).toThrow();
     } finally {
@@ -119,9 +166,11 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       sessionKey: 's',
       turnId: 't',
       channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: Date.now(),
     });
 
-    const result = await sweepOrphanClis(dir, { graceMs: 500 });
+    const result = await sweepOrphanClis(dir, { graceMs: 500, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([leader]);
     expect(await waitFor(() => members.every((pid) => !isProcessAlive(pid)), 3_000)).toBe(true);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
@@ -137,8 +186,10 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       sessionKey: 's',
       turnId: 't',
       channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: Date.now(),
     });
-    const result = await sweepOrphanClis(dir, { graceMs: 200 });
+    const result = await sweepOrphanClis(dir, { graceMs: 200, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([]);
     expect(result.reused).toEqual([leader]);
     await new Promise((r) => setTimeout(r, 300));
@@ -168,27 +219,47 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     await waitFor(() => !isProcessAlive(leaderPid) && out !== '', 5_000);
     const child = Number(out);
     expect(isProcessAlive(child)).toBe(true);
-    createCliProcessLedger(dir).record({ pid: leaderPid, startedAt, sessionKey: 's', turnId: 't', channelId: 'c' });
+    createCliProcessLedger(dir).record({
+      pid: leaderPid,
+      startedAt,
+      sessionKey: 's',
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: Date.now(),
+    });
 
-    const result = await sweepOrphanClis(dir, { graceMs: 300 });
+    const result = await sweepOrphanClis(dir, { graceMs: 300, hooks: { findMarked: noMarked } });
     expect(await waitFor(() => !isProcessAlive(child), 5_000)).toBe(true);
     expect(result.cleared.map((r) => r.pid)).toEqual([leaderPid]);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
   });
 
-  it('after the grace, SIGKILLs only what is still the same process (a pid reused meanwhile is not signalled)', async () => {
+  it('signals the turn’s set read again each time — a pid that left the session meanwhile is not SIGKILLed', async () => {
     const dir = runDir();
-    createCliProcessLedger(dir).record({ pid: 4244, startedAt: 'T0', sessionKey: 's', turnId: 't', channelId: 'c' });
+    createCliProcessLedger(dir).record({
+      pid: 4244,
+      startedAt: 'T0',
+      sessionKey: 's',
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: T0_MS,
+    });
     const signals: Array<[number, string]> = [];
-    let reads = 0;
+    let termed = false;
     const row = (pid: number, started: string) => ({ pid, ppid: 1, state: 'S', started, command: 'x' });
     const result = await sweepOrphanClis(dir, {
       graceMs: 50,
       hooks: {
-        // Before the grace pid 4244 is the recorded CLI; after it, the OS has given 4244 to another process.
-        table: async () => (reads++ === 0 ? [row(4244, 'T0'), row(4245, 'T9')] : [row(4244, 'T1'), row(4245, 'T9')]),
-        listSession: async () => [4244, 4245],
-        signal: (pid, signal) => signals.push([pid, signal]),
+        table: async () => [row(4244, 'T0'), row(4245, 'T9')],
+        // After the SIGTERM, 4244 has gone (its pid is not in the session any more); 4245 stays.
+        listSession: async () => (termed ? [4245] : [4244, 4245]),
+        findMarked: async () => [],
+        signal: (pid, signal) => {
+          signals.push([pid, signal]);
+          if (signal === 'SIGTERM') termed = true;
+        },
         sleep: async () => undefined,
       },
     });
@@ -197,9 +268,51 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(result.kept).toEqual([4244]);
   });
 
+  it('finds by the turn marker what left the CLI’s session, and keeps the record while it outlives SIGKILL', async () => {
+    const dir = runDir();
+    createCliProcessLedger(dir).record({
+      pid: 4248,
+      startedAt: 'T0',
+      sessionKey: 's',
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm-escaped',
+      turnStartedAt: T0_MS,
+    });
+    const asked: string[] = [];
+    const signals: Array<[number, string]> = [];
+    const result = await sweepOrphanClis(dir, {
+      graceMs: 50,
+      hooks: {
+        table: async () => [],
+        listSession: async () => [],
+        findMarked: async (name, value, since) => {
+          asked.push(`${name}=${value} since ${since}`);
+          return [5001];
+        },
+        signal: (pid, signal) => signals.push([pid, signal]),
+        sleep: async () => undefined,
+      },
+    });
+    expect(asked[0]).toBe(`SOMA_NODE_TURN=m-escaped since ${T0_MS}`);
+    expect(signals).toEqual([
+      [5001, 'SIGTERM'],
+      [5001, 'SIGKILL'],
+    ]);
+    expect(result.kept).toEqual([4248]);
+  });
+
   it('keeps the record when the processes cannot be listed — and does not throw', async () => {
     const dir = runDir();
-    createCliProcessLedger(dir).record({ pid: 4246, startedAt: 'T0', sessionKey: 's', turnId: 't', channelId: 'c' });
+    createCliProcessLedger(dir).record({
+      pid: 4246,
+      startedAt: 'T0',
+      sessionKey: 's',
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: T0_MS,
+    });
     const fail = async (): Promise<never> => {
       throw new ProcessListError('injected');
     };
@@ -214,7 +327,15 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
 
   it('leaves out the records it is told to (the turns still running)', async () => {
     const dir = runDir();
-    createCliProcessLedger(dir).record({ pid: 4247, startedAt: 'T0', sessionKey: 's', turnId: 't', channelId: 'c' });
+    createCliProcessLedger(dir).record({
+      pid: 4247,
+      startedAt: 'T0',
+      sessionKey: 's',
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: T0_MS,
+    });
     const result = await sweepOrphanClis(dir, {
       graceMs: 50,
       exclude: new Set([4247]),
@@ -231,10 +352,142 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
   it('forgets a record whose process is gone, and an unreadable record', async () => {
     const dir = runDir();
     const ledger = createCliProcessLedger(dir);
-    ledger.record({ pid: 2 ** 22 + 777, startedAt: 'x', sessionKey: 's', turnId: 't', channelId: 'c' });
+    ledger.record({
+      pid: 2 ** 22 + 777,
+      startedAt: 'x',
+      sessionKey: 's',
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: Date.now(),
+    });
     fs.writeFileSync(path.join(dir, 'cli-99.json'), '{ nope');
-    const result = await sweepOrphanClis(dir, { graceMs: 100 });
+    const result = await sweepOrphanClis(dir, { graceMs: 100, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([]);
     expect(fs.readdirSync(dir).filter((name) => name.startsWith('cli-'))).toEqual([]);
+  });
+});
+
+describe('the one-agent lock', () => {
+  const STALE = { pid: 2 ** 22 + 11, startedAt: 'Thu Jan  1 09:00:00 1970' };
+  const A = { pid: 2 ** 22 + 21, startedAt: 'Mon Nov 30 10:00:01 2026' };
+  const B = { pid: 2 ** 22 + 22, startedAt: 'Mon Nov 30 10:00:02 2026' };
+  const C = { pid: 2 ** 22 + 23, startedAt: 'Mon Nov 30 10:00:03 2026' };
+  /** Which owners run: the contenders do, the stale owner does not. */
+  const ownerState = (owner: { pid: number; startedAt: string }) =>
+    owner.pid === STALE.pid ? ('dead' as const) : ('alive' as const);
+  const lockOwner = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, 'agent.lock'), 'utf8')).pid as number;
+  const attempt = (dir: string, self: typeof A, onStep?: (step: string) => void) => {
+    try {
+      return acquireAgentLock(dir, { self, ownerState, onStep });
+    } catch (error) {
+      expect(error).toBeInstanceOf(AgentLockError);
+      return undefined;
+    }
+  };
+
+  function staleLock(): string {
+    const dir = runDir();
+    fs.writeFileSync(path.join(dir, 'agent.lock'), JSON.stringify({ ...STALE, token: 'stale' }));
+    return dir;
+  }
+
+  it('a stale lock and three contenders, B judging it stale just before A takes it over and C trying while B acts: exactly one holds', () => {
+    const dir = staleLock();
+    const held: Array<{ who: string; lock: ReturnType<typeof acquireAgentLock> | undefined }> = [];
+    let first = true;
+    const b = attempt(dir, B, (step) => {
+      if (!first) return;
+      first = false;
+      // B has judged the stale lock dead. A, quicker, takes it over now …
+      held.push({ who: 'A', lock: attempt(dir, A) });
+      // … and C comes while B is still acting on what it saw.
+      held.push({ who: 'C', lock: attempt(dir, C) });
+      expect(step).toBeTruthy();
+    });
+    held.push({ who: 'B', lock: b });
+    const holders = held.filter((entry) => entry.lock?.held());
+    expect(holders.map((entry) => entry.who)).toEqual(['A']);
+    expect(lockOwner(dir)).toBe(A.pid);
+  });
+
+  it('every interleaving of three contenders at every takeover step leaves exactly one holder', () => {
+    for (const interleaveAt of ['judged', 'claimed']) {
+      for (const order of [
+        [A, B, C],
+        [B, C, A],
+        [C, A, B],
+      ]) {
+        const dir = staleLock();
+        const [first, second, third] = order;
+        const locks: Array<ReturnType<typeof acquireAgentLock> | undefined> = [];
+        let fired = false;
+        locks.push(
+          attempt(dir, first, (step) => {
+            if (step !== interleaveAt || fired) return;
+            fired = true;
+            locks.push(attempt(dir, second));
+            locks.push(attempt(dir, third));
+          }),
+        );
+        expect(locks.filter((lock) => lock?.held()).length, `${interleaveAt} ${order.map((o) => o.pid)}`).toBe(1);
+      }
+    }
+  });
+
+  it('refuses to take over a lock whose owner it cannot identify', () => {
+    const dir = runDir();
+    // No start time: whether that pid is still the owner cannot be told.
+    fs.writeFileSync(path.join(dir, 'agent.lock'), JSON.stringify({ pid: STALE.pid }));
+    expect(() => acquireAgentLock(dir, { self: A, ownerState })).toThrow(AgentLockError);
+    // An owner whose state cannot be read (ps failed): not taken over either.
+    fs.writeFileSync(path.join(dir, 'agent.lock'), JSON.stringify({ ...STALE, token: 't' }));
+    expect(() => acquireAgentLock(dir, { self: A, ownerState: () => 'unknown' })).toThrow(AgentLockError);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'agent.lock'), 'utf8'))).toEqual({ ...STALE, token: 't' });
+  });
+
+  it('tells a running owner from a dead one by pid and start time — a reused pid is a dead owner', () => {
+    const started = processStartTime(process.pid) as string;
+    expect(lockOwnerState({ pid: process.pid, startedAt: started })).toBe('alive');
+    expect(lockOwnerState({ pid: process.pid, startedAt: 'Thu Jan  1 09:00:00 1970' })).toBe('dead');
+    expect(lockOwnerState({ pid: 2 ** 22 + 13, startedAt: started })).toBe('dead');
+  });
+
+  it('refuses to take the lock when its own start time is unknown (no one could check it later)', () => {
+    const dir = runDir();
+    expect(() => acquireAgentLock(dir, { self: { pid: A.pid, startedAt: '' }, ownerState })).toThrow();
+    expect(fs.existsSync(path.join(dir, 'agent.lock'))).toBe(false);
+  });
+
+  it('finishes a takeover whose taker died half-way (its claim left behind)', () => {
+    const dir = staleLock();
+    // A dead contender D claimed the stale lock's succession and died before it finished.
+    const D = { pid: 2 ** 22 + 31, startedAt: 'Mon Nov 30 09:59:59 2026' };
+    const left = new Map<string, Buffer>();
+    try {
+      acquireAgentLock(dir, {
+        self: D,
+        ownerState,
+        onStep: (step) => {
+          if (step !== 'claimed') return;
+          // What is on disk at the moment D dies (a kill -9 runs no cleanup) …
+          for (const name of fs.readdirSync(dir)) left.set(name, fs.readFileSync(path.join(dir, name)));
+          throw new Error('D dies here');
+        },
+      });
+    } catch {
+      // … is put back as it was.
+    }
+    for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name), { force: true });
+    for (const [name, bytes] of left) fs.writeFileSync(path.join(dir, name), bytes);
+    expect([...left.keys()].some((name) => name.startsWith('agent.lock.succ-'))).toBe(true);
+    const deadToo = (owner: { pid: number; startedAt: string }) =>
+      owner.pid === STALE.pid || owner.pid === D.pid ? ('dead' as const) : ('alive' as const);
+    const a = acquireAgentLock(dir, { self: A, ownerState: deadToo });
+    expect(a.held()).toBe(true);
+    expect(lockOwner(dir)).toBe(A.pid);
+    expect(() => acquireAgentLock(dir, { self: B, ownerState: deadToo })).toThrow(AgentLockError);
+    a.release();
+    expect(fs.existsSync(path.join(dir, 'agent.lock'))).toBe(false);
   });
 });

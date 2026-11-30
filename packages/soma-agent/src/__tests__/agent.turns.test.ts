@@ -217,6 +217,73 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     expect(auth && ended.at >= auth.at).toBe(true);
   });
 
+  it('an exit the main side never read — its data socket destroyed before the close completed — is reported over control', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const a = await h.turn({ sessionKey: 'sess-unread', turnId: 'u1' });
+    // The main side stops reading; the CLI writes less than the node's hold bound and exits: its exit is queued on
+    // the data connection behind the output, and the close that follows cannot complete.
+    h.main.pauseChannel(a.channel.channelId);
+    a.channel.send({
+      type: 'spawn',
+      cwd: folder('unread'),
+      args: ['flood', '4'],
+      env: {},
+      cliVersion: CLI,
+      turnId: a.channel.turnId,
+    });
+    await waitFor(
+      () => h.logs.some((line) => line.includes(a.channel.channelId) && /CLI pid \d+ exited/.test(line)),
+      20_000,
+      'the CLI to exit',
+    );
+    expect(a.turn.exit()).toBeUndefined();
+    h.main.dropChannel(a.channel.channelId);
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread', 10_000);
+    expect(ended).toMatchObject({ turnId: 'u1', cleared: true });
+    await h.main.waitFor('released', (e) => e.sessionKey === 'sess-unread');
+  });
+
+  it('a turn whose exit arrived and whose data connection closed cleanly is not reported again over control', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const a = await h.turn({ sessionKey: 'sess-clean', turnId: 'k0' });
+    await spawnOn(a.channel, a.turn, 'echo');
+    a.channel.send({ type: 'stdin', data: toWireData(Buffer.from('clean')) });
+    a.channel.send({ type: 'stdin-end' });
+    await waitFor(() => a.turn.exit() && a.turn.closed(), 15_000, 'the turn to end');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(h.main.events.filter((e) => e.type === 'turn-ended')).toEqual([]);
+    expect(h.main.isHeld('sess-clean')).toBe(false);
+  });
+
+  it('turn-ended stays queued until the main side acknowledges it: control lost before the ack, it is sent again', async () => {
+    h.main.ackTurnEnded(false);
+    h.start();
+    await h.main.waitFor('hello');
+    const a = await h.turn({ sessionKey: 'sess-ack', turnId: 'k1' });
+    await spawnOn(a.channel, a.turn, 'tree');
+    h.main.dropChannel(a.channel.channelId);
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-ack', 15_000);
+    const sent = () => h.main.events.filter((e) => e.type === 'turn-ended' && e.sessionKey === 'sess-ack').length;
+    expect(sent()).toBe(1);
+
+    // The ack never came; the main side answers from now on.
+    h.main.ackTurnEnded(true);
+    const dropped = Date.now();
+    h.main.dropControl(h.credentials.nodeId);
+    const again = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-ack' && e.at > dropped, 15_000);
+    expect(again).toMatchObject({ turnId: 'k1', cleared: true });
+    expect(sent()).toBe(2);
+
+    // Acknowledged: the next reconnect does not send it again.
+    const droppedAgain = Date.now();
+    h.main.dropControl(h.credentials.nodeId);
+    await h.main.waitFor('hello', (e) => e.at > droppedAgain, 15_000);
+    await new Promise((r) => setTimeout(r, 700));
+    expect(sent()).toBe(2);
+  });
+
   it('C7: revoked ends every CLI at once — no grace, even one that ignores SIGTERM', async () => {
     const agent = h.start({ timing: { ...FAST, killGraceMs: 5_000, controlLossGraceMs: 5_000 } });
     await h.main.waitFor('hello');

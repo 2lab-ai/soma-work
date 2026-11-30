@@ -222,15 +222,21 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
 
     const authsBefore = main.count('auth');
     const second = agentProcess();
-    const ended = await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-survivor', 30_000);
-    expect(ended).toMatchObject({ turnId: 'survivor-1', cleared: true });
+    const report = await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-survivor', 30_000);
+    expect(report.turnId).toBe('survivor-1');
     expect(main.count('auth')).toBeGreaterThan(authsBefore);
+    // Ended at startup either way: what the next agent can see of the turn gets SIGKILL even when it cannot confirm.
     expect(isProcessAlive(pid)).toBe(false);
     expect(isProcessAlive(child)).toBe(false);
+    if (!report.cleared) {
+      // The turn-end judgment could not confirm it (RN-1's marker scan saw an unreadable orphan on this machine): the
+      // record stays, and a later sweep confirms it.
+      await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-survivor' && e.cleared, 75_000);
+    }
     expect(fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('cli-'))).toEqual([]);
     second.kill('SIGTERM');
     await second.exited;
-  });
+  }, 150_000);
 
   it('a stale lock and two agents started at once on one home: exactly one runs', async () => {
     await registerThroughCli();

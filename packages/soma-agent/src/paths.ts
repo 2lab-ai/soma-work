@@ -6,10 +6,11 @@
  *   config.json        the node's own settings (CLI env, the LLM slot RN-4a fills, npm registry) — optional
  *   state.json         what the running agent reports: connection, since, channels
  *   cli/<sdkVersion>/claude   the Claude Code CLI cache
- *   run/               the CLI processes the agent started (pid + start time) and the one-agent lock
+ *   run/               the CLI processes the agent started (pid + start time + turn marker) and the one-agent lock
  *   logs/              launchd's stdout/stderr
+ *   owned.json         the marker that makes the folder the agent's own (`ownership.ts`) — written by register
  *
- * The folder itself is 0700. The work root (where session folders go) is separate: `~/soma-work` by default.
+ * The folder itself is 0700, and the agent's alone: a folder that already holds someone else's files is refused. The work root (where session folders go) is separate: `~/soma-work` by default.
  */
 import * as path from 'node:path';
 

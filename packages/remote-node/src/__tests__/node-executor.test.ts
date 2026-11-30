@@ -105,6 +105,7 @@ const CLIS = {
     setInterval(() => {}, 1000);`,
 } as const;
 type CliName = keyof typeof CLIS;
+const NO_SYSCALL_BIN = 'no-syscall-bin';
 const wrappers = {} as Record<CliName, string>;
 
 beforeAll(() => {
@@ -116,6 +117,13 @@ beforeAll(() => {
     fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
     wrappers[name as CliName] = wrapper;
   }
+  // A Perl that cannot run `syscall` (as a Homebrew build can be), to put first on PATH or hand to the probe.
+  fs.mkdirSync(path.join(dir, NO_SYSCALL_BIN));
+  fs.writeFileSync(
+    path.join(dir, NO_SYSCALL_BIN, 'perl'),
+    '#!/bin/sh\necho "The syscall function is unimplemented at -e line 1." >&2\nexit 255\n',
+    { mode: 0o755 },
+  );
 });
 
 /** Every process a test's CLI reported or spawned — ended after each test even when one failed half way. */
@@ -214,6 +222,7 @@ function serve(
     listSession?: (sid: number) => Promise<number[]>;
     listProcesses?: () => Promise<ProcessRow[]>;
     findMarked?: (name: string, value: string) => Promise<number[]>;
+    perl?: string;
     backlogHighBytes?: number;
     backlogTimeoutMs?: number;
     backlogHardBytes?: number;
@@ -242,6 +251,7 @@ function serve(
     listSession: overrides.listSession,
     listProcesses: overrides.listProcesses,
     findMarked: overrides.findMarked,
+    perl: overrides.perl,
     backlogHighBytes: overrides.backlogHighBytes,
     backlogTimeoutMs: overrides.backlogTimeoutMs,
     backlogHardBytes: overrides.backlogHardBytes,
@@ -552,11 +562,50 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       session.main.send(spawnFrame(dir));
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
-      expect((session.received[0] as { message: string }).message).toMatch(/cannot list its processes/);
+      expect((session.received[0] as { message: string }).message).toMatch(
+        /cannot list its processes.*: ps is not on PATH/,
+      );
     } finally {
       process.env.PATH = saved;
     }
   });
+
+  it.runIf(process.platform === 'darwin')(
+    'refuses work when its Perl cannot run syscall, and the refusal says why',
+    async () => {
+      const perl = path.join(dir, NO_SYSCALL_BIN, 'perl');
+      const session = serve('echo', { perl });
+      session.main.send(spawnFrame(dir));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      const { message } = session.received[0] as { message: string };
+      expect(message).toMatch(/cannot list its processes/);
+      expect(message).toContain(perl);
+      expect(message).toMatch(/The syscall function is unimplemented/);
+      expect(session.events.map((e) => e.type)).toEqual(['refused']);
+    },
+  );
+
+  it.runIf(process.platform === 'darwin')(
+    "uses Apple's Perl when one without syscall comes first on PATH: the session is still ended and cleared",
+    async () => {
+      const saved = process.env.PATH;
+      process.env.PATH = `${path.join(dir, NO_SYSCALL_BIN)}${path.delimiter}${saved ?? ''}`;
+      try {
+        const session = serve('sessionLeaver', { watchMs: 60_000, baseEnv: { PATH: saved ?? '/usr/bin:/bin' } });
+        session.main.send(spawnFrame(dir));
+        await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+        const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+        session.watchAlive(pids[0]);
+        await until(() => session.exit(), 15_000, 'exit');
+        expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null, cleared: true });
+        expect(session.aliveAt.get('exit')).toBe(false);
+        expect(session.events.map((e) => e.type)).not.toContain('cleanup-blind');
+      } finally {
+        process.env.PATH = saved;
+      }
+    },
+  );
 
   it('a CLI that closes its stdin while it keeps running: the channel fails instead of hanging', async () => {
     const session = serve('closesStdin');

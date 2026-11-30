@@ -4,8 +4,7 @@
  * this file except to sign a challenge. A file that is there but cannot be read is an error, never "not registered".
  */
 import * as fs from 'node:fs';
-import { makeDir, readJsonFile } from './fs-util';
-import { writeOwnedFile } from './ownership';
+import { makeDir, readJsonFile, writeFileAtomic } from './fs-util';
 import type { AgentPaths } from './paths';
 
 export interface NodeCredentials {
@@ -55,7 +54,7 @@ export function readCredentials(paths: AgentPaths): NodeCredentials | undefined 
 
 export function writeCredentials(paths: AgentPaths, credentials: NodeCredentials): void {
   makeDir(paths.home, 0o700);
-  writeOwnedFile(paths, 'credentials.json', `${JSON.stringify(credentials, null, 2)}\n`, 0o600);
+  writeFileAtomic(paths.credentials, `${JSON.stringify(credentials, null, 2)}\n`, 0o600);
 }
 
 /** Delete the credentials; true when there were some. */
