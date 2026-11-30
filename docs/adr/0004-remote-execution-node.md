@@ -148,6 +148,14 @@ switches, both off by default, gate the feature; with them off the remote code i
 - New state on the main host: the node registry and the git token ledger, both in `DATA_DIR`, which a deploy keeps. The
   ledger is closed to sandboxed reads and to the model's file tools.
 - A second consumer of the process sampler (the agent) moves its core into a package in RN-6 (`rules/packaging.md`).
+- **"No orphans" on a node is bounded (RN-1).** When a turn's CLI ends, the node ends and checks this set: every
+  process of the CLI's session (the CLI leads its own), every descendant it saw while the CLI ran (pid and start
+  time), and every same-user process carrying the turn's marker env (`SOMA_NODE_TURN`). Only when the whole set is
+  read as empty does the exit say `cleared`; otherwise the main host keeps the session held until the node confirms.
+  A process that drops the marker and changes session escapes this — macOS has no cgroups, and it withholds the
+  environment of Apple's own programs, so a marked system binary that left the session is not found either. Linux
+  nodes (epic 3) close this with cgroups.
+- A turn's background processes (a dev server, a watcher) do not outlive the turn on a node: they are ended with it.
 - Linux nodes, shared nodes, automatic placement and moving sessions between nodes are not decided here.
 
 ## Evidence

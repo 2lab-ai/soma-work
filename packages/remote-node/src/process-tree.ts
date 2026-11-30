@@ -188,3 +188,77 @@ export async function sessionMembers(sid: number, timeoutMs = SESSION_LIST_TIMEO
     .filter(([pid, session]) => Number.isInteger(pid) && session === sid)
     .map(([pid]) => pid as number);
 }
+
+/** Reads each pid's environment through sysctl KERN_PROCARGS2 (macOS) and prints those that hold `name=value`. */
+const DARWIN_MARKED = [
+  'my $needle = shift;',
+  'for my $p (@ARGV) {',
+  '  my $mib = pack("i3", 1, 49, $p + 0); my $len = 1 << 20; my $size = pack("Q", $len); my $buf = "\\0" x $len;',
+  '  next if syscall(202, $mib, 3, $buf, $size, 0, 0) != 0;',
+  '  print "$p\n" if index(substr($buf, 0, unpack("Q", $size)), $needle) >= 0;',
+  '}',
+].join('\n');
+
+/**
+ * Same-user processes whose environment holds `name=value` (the turn marker a node gives its CLI): found wherever they
+ * went — another session, another group. Linux reads `/proc/<pid>/environ`; macOS reads the environment through
+ * sysctl, which the kernel withholds for Apple's own system programs (a marked `/bin/sleep` is not found there).
+ * Throws {@link ProcessListError} when it cannot look, or past `timeoutMs`.
+ */
+export async function markedProcesses(
+  name: string,
+  value: string,
+  timeoutMs = SESSION_LIST_TIMEOUT_MS,
+): Promise<number[]> {
+  const needle = `${name}=${value}`;
+  if (process.platform === 'linux') {
+    const out: number[] = [];
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+      let environ: string;
+      try {
+        environ = fs.readFileSync(`/proc/${entry}/environ`, 'latin1');
+      } catch {
+        continue; // Another user's, or gone.
+      }
+      if (`\0${environ}`.includes(`\0${needle}\0`)) out.push(Number(entry));
+    }
+    return out;
+  }
+  if (process.platform !== 'darwin') throw new ProcessListError(`environments are not readable on ${process.platform}`);
+  const deadline = Date.now() + timeoutMs;
+  const uid = process.getuid?.();
+  const pids = (await run('ps', ['-A', '-o', 'pid=,uid='], timeoutMs))
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).map(Number))
+    .filter(([pid, owner]) => Number.isInteger(pid) && owner === uid && pid !== process.pid)
+    .map(([pid]) => String(pid));
+  const out = await run('perl', ['-e', DARWIN_MARKED, needle, ...pids], Math.max(deadline - Date.now(), 1));
+  return out
+    .split('\n')
+    .filter((line) => /^\d+$/.test(line))
+    .map(Number);
+}
+
+let environmentsReadable = false;
+
+/** Whether this node can read its own processes' environments (checked on itself once, then remembered). */
+export function canReadEnvironments(): boolean {
+  if (environmentsReadable) return true;
+  try {
+    if (process.platform === 'linux') {
+      environmentsReadable = fs.readFileSync('/proc/self/environ', 'latin1').length > 0;
+    } else if (process.platform === 'darwin') {
+      const probe = `REMOTE_NODE_ENV_PROBE_${process.pid}`;
+      const out = execFileSync('perl', ['-e', DARWIN_MARKED, 'PATH=', String(process.pid)], {
+        encoding: 'utf8',
+        timeout: SESSION_LIST_TIMEOUT_MS,
+        env: { ...process.env, [probe]: '1' },
+      });
+      environmentsReadable = out.trim() === String(process.pid);
+    }
+  } catch {
+    environmentsReadable = false;
+  }
+  return environmentsReadable;
+}

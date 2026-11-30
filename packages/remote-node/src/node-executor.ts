@@ -22,12 +22,15 @@
  * - a spawn frame the executor cannot start (the OS call itself rejects it) fails that channel only.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from './channel';
 import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from './frames';
 import {
+  canReadEnvironments,
   descendantPids,
+  markedProcesses,
   type ProcessRow,
   processTable,
   processTableAsync,
@@ -48,6 +51,12 @@ const STDIN_FAILURE_GRACE_MS = 500;
 export const DEFAULT_BACKLOG_HIGH_BYTES = 8 * 1024 * 1024;
 /** Default time the backlog may stay above the bound before the turn fails (ms). */
 export const DEFAULT_BACKLOG_TIMEOUT_MS = 60_000;
+/**
+ * The env var a node puts on every CLI it starts, with a fresh random value per turn: whatever keeps it — however far
+ * it went (another session, another group) — is found and ended with the turn. Set by the node, never from the wire
+ * (`SOMA_*` is dropped there).
+ */
+export const TURN_MARKER_ENV = 'SOMA_NODE_TURN';
 /** How long a session's processes get between SIGKILL and the check that none is left (ms). */
 const SESSION_KILL_WAIT_MS = 2_000;
 /** How long after the CLI's exit its pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
@@ -70,6 +79,10 @@ export interface NodeExecutorConfig {
   readonly workRoot?: string;
   /** The live members of a session (default: the OS's own session ids — see `sessionMembers`). Tests replace it. */
   readonly listSession?: (sid: number) => Promise<number[]>;
+  /** The process list with start times (default `processTableAsync`). Tests replace it. */
+  readonly listProcesses?: () => Promise<ProcessRow[]>;
+  /** Same-user processes holding the turn marker (default `markedProcesses`). Tests replace it. */
+  readonly findMarked?: (name: string, value: string) => Promise<number[]>;
   /** Hold the CLI's stdout while the channel's send backlog is above this (bytes). */
   readonly backlogHighBytes?: number;
   /** Fail the turn when the backlog stays above the bound this long (ms). */
@@ -165,6 +178,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   let exited = false;
   let exitSent = false;
   let pausedByMain = false;
+  /** This turn's marker value (see {@link TURN_MARKER_ENV}). */
+  let marker: string | undefined;
   let heldByBacklog = false;
 
   const emit = (event: NodeExecutorEvent) => {
@@ -222,7 +237,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   const noteDescendantsSoon = () => {
     if (pid === undefined || exited || noting) return;
     noting = true;
-    processTableAsync()
+    listProcesses()
       .then((rows) => {
         // The list was taken while the CLI ran. If it has exited since, end at once what the list found under it.
         noteFrom(rows);
@@ -269,6 +284,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   };
 
   const listSession = config.listSession ?? ((sid: number) => sessionMembers(sid));
+  const listProcesses = config.listProcesses ?? processTableAsync;
+  const findMarked = config.findMarked ?? ((name: string, value: string) => markedProcesses(name, value));
 
   /** Signal every process of the CLI's session (it leads one: its pid is the session id). False when unreadable. */
   const signalSession = async (signal: NodeJS.Signals): Promise<boolean> => {
@@ -283,29 +300,48 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   };
 
   /**
-   * After the CLI exits: end its whole session — SIGTERM, the grace, SIGKILL — and confirm that nothing of it is
-   * left. A child that put itself into a group of its own is still in the session. True only when the session was
-   * read as empty; a listing that fails or a member that outlives SIGKILL means "not confirmed".
+   * Everything that belongs to the turn and still runs: the CLI's session members, every noted descendant that is
+   * still the same process (pid and start time), and every same-user process holding the turn marker. Throws when any
+   * of the three cannot be read.
+   */
+  const turnProcesses = async (sid: number): Promise<number[]> => {
+    const [members, rows, marked] = await Promise.all([
+      listSession(sid),
+      listProcesses(),
+      marker ? findMarked(TURN_MARKER_ENV, marker) : Promise.resolve([]),
+    ]);
+    const all = new Set<number>([...members, ...marked]);
+    for (const [p, started] of noted) {
+      if (rows.some((row) => row.pid === p && row.started === started)) all.add(p);
+    }
+    all.delete(process.pid);
+    return [...all];
+  };
+
+  /**
+   * After the CLI exits: end everything of the turn — SIGTERM, the grace, SIGKILL — re-reading the set before each
+   * signal, and confirm that nothing of it is left. True only when the whole set was read as empty; a lookup that fails
+   * or times out, or a process that outlives SIGKILL, means "not confirmed".
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
     const sid = pid;
     const settle = async (waitMs: number): Promise<number[]> => {
       const deadline = Date.now() + waitMs;
-      let members = await listSession(sid);
-      while (members.length > 0 && Date.now() < deadline) {
+      let left = await turnProcesses(sid);
+      while (left.length > 0 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        members = await listSession(sid);
+        left = await turnProcesses(sid);
       }
-      return members;
+      return left;
     };
     try {
-      let members = await listSession(sid);
-      if (members.length === 0) return true;
-      signalPids(members, 'SIGTERM');
-      members = await settle(killGraceMs);
-      if (members.length === 0) return true;
-      signalPids(members, 'SIGKILL');
+      let left = await turnProcesses(sid);
+      if (left.length === 0) return true;
+      signalPids(left, 'SIGTERM');
+      left = await settle(killGraceMs);
+      if (left.length === 0) return true;
+      signalPids(await turnProcesses(sid), 'SIGKILL');
       return (await settle(SESSION_KILL_WAIT_MS)).length === 0;
     } catch (error) {
       emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });
@@ -324,9 +360,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   const start = (frame: SpawnFrame) => {
     // Without a process list, what a CLI starts outside its group could not be ended: take no work rather than leak it.
-    if (!canListProcesses()) {
+    if (!canListProcesses() || !canReadEnvironments()) {
       return refuse(
-        'this node cannot list its processes and their sessions (ps, perl or /proc missing), so it could not clean up after the CLI',
+        'this node cannot list its processes, their sessions and environments (ps, perl or /proc), so it could not clean up after the CLI',
         frame.turnId,
       );
     }
@@ -339,7 +375,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (folder.problem) return refuse(folder.problem, frame.turnId);
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: frame.cwd });
 
-    const env = { ...config.baseEnv, ...dropForbiddenEnv(frame.env) };
+    marker = randomBytes(16).toString('hex');
+    const env = { ...config.baseEnv, ...dropForbiddenEnv(frame.env), [TURN_MARKER_ENV]: marker };
     let proc: ChildProcess;
     try {
       proc = spawn(executable, [...frame.args], {
@@ -393,7 +430,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         noteDescendantsSoon();
       }
     });
-    proc.stderr?.on('data', (chunk: Buffer) => sendData('stderr', chunk));
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      sendData('stderr', chunk);
+      // stderr is never held (a CLI must not block on it), but it fills the same backlog: it starts the same deadline.
+      holdForBacklog();
+    });
 
     // Node-side flow control: the CLI's stdout is held while the main side asked for a pause, or while this end's own
     // send backlog is over the bound (a slow link); a backlog that stays over it too long fails the turn.
@@ -437,14 +478,6 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       exitStatus = { code, signal };
       // Whatever the CLI left in its session is an orphan now: end it all and confirm, then report the exit.
       const cleared = endSession();
-      // A child that started a session of its own was noted while the CLI ran: end it too.
-      if (noted.size > 0) {
-        processTableAsync()
-          .then((rows) => signalSurvivorsIn(rows, 'SIGKILL'))
-          .catch((error: Error) => {
-            if (pid !== undefined) emit({ type: 'cleanup-blind', pid, reason: error.message });
-          });
-      }
       // The CLI is gone, so what is still in the pipe is bounded: let it out even if a pause is in force.
       proc.stdout?.resume();
       const closeWait = setTimeout(() => {
