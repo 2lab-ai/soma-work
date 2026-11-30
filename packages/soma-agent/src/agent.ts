@@ -71,6 +71,8 @@ export const DEFAULT_AGENT_TIMING: AgentTiming = {
 /** The largest frame a data channel takes from the main side (a spawn frame carries the CLI's whole argument list). */
 const DATA_MAX_PAYLOAD = 16 * 1024 * 1024;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+/** On stop, how long past the kill grace the agent waits for its CLIs' exits before ending what is left by pid. */
+const STOP_BACKSTOP_MS = 5_000;
 
 export type ConnectionState = 'starting' | 'connecting' | 'online' | 'offline' | 'stopped' | 'revoked';
 
@@ -401,9 +403,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
         }
       }
       // The executors end their trees (SIGTERM, then SIGKILL after the grace) and their 'exited' clears the ledger.
-      const deadline = Date.now() + timing.killGraceMs + 2_000;
+      // What is still recorded well after that (a stuck executor) is ended by pid, as at startup.
+      const deadline = Date.now() + timing.killGraceMs + STOP_BACKSTOP_MS;
       while (Date.now() < deadline && ledger.list().length > 0) await new Promise((r) => setTimeout(r, 25));
-      if (ledger.list().length > 0) await sweepOrphanClis(paths.run, { graceMs: 0 });
+      const left = ledger.list();
+      if (left.length > 0) {
+        log(`stop: ${left.length} CLI(s) still recorded after the grace; ending them by pid`);
+        await sweepOrphanClis(paths.run, { graceMs: 0 });
+      }
       if (how.revoked) deleteCredentials(paths);
       setState(how.revoked ? 'revoked' : 'stopped');
       releaseLock?.();

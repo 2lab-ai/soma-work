@@ -293,21 +293,22 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     expect(logs.join('\n')).toMatch(/no answer from the main host for 1000 ms/);
   });
 
-  it('backs off further each time the main side turns it away, up to the cap', async () => {
+  it('backs off further each time the main side turns it away, up to the cap, and starts over once accepted', async () => {
     main.refuseAuth(true);
-    start();
-    await waitFor(() => main.count('auth') >= 6, 10_000, 'six refused attempts');
+    start({ ...FAST, reconnectInitialMs: 80, reconnectMaxMs: 1_280 });
+    await waitFor(() => main.count('auth') >= 7, 15_000, 'seven refused attempts');
     const attempts = main.events.filter((e) => e.type === 'connect').map((e) => e.at);
-    const gaps = attempts.slice(1, 6).map((at, i) => at - attempts[i]);
-    // 80, 160, 320, 640, 640 ms (jitter at its top), plus the time a connection takes.
-    const expected = [80, 160, 320, 640, 640];
+    const gaps = attempts.slice(1, 7).map((at, i) => at - attempts[i]);
+    // 80, 160, 320, 640, 1280, 1280 ms (jitter at its top), plus the time a connection takes on a busy machine.
+    const expected = [80, 160, 320, 640, 1_280, 1_280];
     gaps.forEach((gap, i) => {
       expect(gap).toBeGreaterThanOrEqual(expected[i] - 5);
-      expect(gap).toBeLessThan(expected[i] + 400);
+      expect(gap).toBeLessThan(expected[i] + 500);
     });
     expect(logs.join('\n')).toMatch(/auth refused: refused/);
 
-    // Once the main side accepts it, the back-off starts over: the next loss waits the first step again, not the cap.
+    // Once the main side accepts it, the back-off starts over: the next loss waits the first step (80 ms) again, not
+    // the step it had reached (1280 ms).
     main.refuseAuth(false);
     await main.waitFor('auth', (e) => e.verdict === 'ok', 5_000);
     await main.waitFor('hello');
@@ -315,7 +316,20 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     const dropped = Date.now();
     main.dropControl(credentials.nodeId);
     const back = await main.waitFor('connect', (e) => e.at > dropped, 5_000);
-    expect(back.at - dropped).toBeLessThan(400);
+    expect(back.at - dropped).toBeLessThan(900);
+  });
+
+  it('on stop ends every CLI through its channel at once, not by the leftover sweep', async () => {
+    const agent = start({ ...FAST, killGraceMs: 1_000 });
+    await main.waitFor('hello');
+    const { pid, child, turn } = await startTree();
+    expect(await agent.stop()).toBe(EXIT_OK);
+    // The channel's executor ended the tree; the leftover sweep (which runs well after the grace) had nothing to do.
+    expect(logs.join('\n')).not.toMatch(/still recorded after the grace/);
+    expect(isProcessAlive(pid)).toBe(false);
+    expect(isProcessAlive(child)).toBe(false);
+    await waitFor(() => turn.closed(), 3_000, 'the main side to see the channel close');
+    expect(createCliProcessLedger(paths.run).list()).toEqual([]);
   });
 
   it('does not open a channel asked for on a control connection that was lost meanwhile', async () => {

@@ -36,6 +36,8 @@ inductive Layer where
   | testUtils
   /-- `packages/remote-node/`: the remote execution node's wire, loaded by the daemon and by the node agent. -/
   | remoteNode
+  /-- `packages/soma-agent/`: the node agent, run on a user's machine; nothing of the daemon loads it. -/
+  | somaAgent
   /-- `packages/mcp-servers/` -/
   | mcpServers
   /-- `scripts/` -/
