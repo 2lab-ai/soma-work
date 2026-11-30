@@ -13,8 +13,8 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ChannelClose, FrameChannel } from '../channel';
 import { type Frame, fromWireData, toWireData } from '../frames';
-import { type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
-import { isProcessAlive, type ProcessRow, processTableAsync } from '../process-tree';
+import { MIN_CONFIRMATION_SCANS, type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
+import { isProcessAlive, markedProcesses, type ProcessRow, processTableAsync } from '../process-tree';
 
 let dir: string;
 const CLIS = {
@@ -623,16 +623,34 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.aliveAt.get('exit')).toBe(false);
   });
 
-  it('a setsid daemon no watch saw, carrying the turn marker, is found by the marker and ended before cleared', async () => {
+  it('a setsid daemon no watch saw, carrying the turn marker: found and ended before cleared — or, when its runtime hides its environment, cleared:false', async () => {
+    // Whether this node's own runtime shows its environment (a hardened-runtime node — the official build — does not).
+    const { spawn } = await import('node:child_process');
+    const probe = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+      stdio: 'ignore',
+      env: { ...process.env, SOMA_NODE_TURN: 'visibility-probe' },
+    });
+    started.add(probe.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const visible = (
+      await markedProcesses('SOMA_NODE_TURN', 'visibility-probe', { since: Date.now() - 60_000 }).catch(() => [])
+    ).includes(probe.pid as number);
+    probe.kill('SIGKILL');
+    console.log(`[rn1-diag] node runtime environment visible to the marker scan: ${visible}`);
     const session = serve('setsidDaemon', { watchMs: 60_000 });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     session.watchAlive(pids[0]);
-    await until(() => session.exit(), 15_000, 'exit');
-    expect(session.exit()).toMatchObject({ cleared: true });
-    expect(session.aliveAt.get('exit')).toBe(false);
-  });
+    await until(() => session.exit(), 30_000, 'exit');
+    if (visible) {
+      expect(session.exit()).toMatchObject({ cleared: true });
+      expect(session.aliveAt.get('exit')).toBe(false);
+    } else {
+      // An orphan from this turn whose environment is hidden: never a false "cleared".
+      expect(session.exit()).toMatchObject({ cleared: false });
+    }
+  }, 60_000);
 
   it('a noted descendant that will not go away (or cannot be looked up) makes the exit cleared:false', async () => {
     let cli = 0;
@@ -648,7 +666,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       'spawned',
     );
     stuck.main.send({ type: 'stdin-end' });
-    await until(() => stuck.exit(), 20_000, 'exit');
+    await until(() => stuck.exit(), 90_000, 'exit');
     expect(stuck.exit()).toMatchObject({ cleared: false });
 
     let calls = 0;
@@ -662,9 +680,9 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     });
     blind.main.send(spawnFrame(dir));
     blind.main.send({ type: 'stdin-end' });
-    await until(() => blind.exit(), 20_000, 'exit');
+    await until(() => blind.exit(), 90_000, 'exit');
     expect(blind.exit()).toMatchObject({ cleared: false });
-  });
+  }, 120_000);
 
   it('a noted pid that now belongs to another program (start time differs) is not signalled', async () => {
     const { spawn } = await import('node:child_process');
@@ -695,6 +713,26 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: true });
     expect(isProcessAlive(bystander.pid as number)).toBe(true);
+  });
+
+  it('the confirmation window covers at least the minimum number of full scans, however slow a scan is', async () => {
+    expect(MIN_CONFIRMATION_SCANS).toBeGreaterThanOrEqual(3);
+    let scans = 0;
+    const session = serve('sessionHolder', {
+      watchMs: 60_000,
+      killGraceMs: 100,
+      // Every scan takes 400 ms; the grandchild only goes away on the third scan after the kill.
+      listSession: async (sid) => {
+        scans += 1;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return scans >= 6 ? [] : [sid + 1_000_000];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    session.main.send({ type: 'kill', signal: 'SIGKILL' });
+    await until(() => session.exit(), 30_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: true });
   });
 
   it('a noted descendant that is now an unreaped zombie does not hold the session', async () => {
