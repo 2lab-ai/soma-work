@@ -207,6 +207,28 @@ describe('main-side paths', () => {
       'args[1]: a main-side path',
     ],
     ['a doubled slash', { cwd: '/node', args: ['x//main/home/y'], env: {} }, 'args[0]: a main-side path'],
+    [
+      'file://localhost',
+      { cwd: '/node', args: ['file://localhost/main/home/config'], env: {} },
+      'args[0]: a main-side path',
+    ],
+    [
+      'FILE://LOCALHOST as the cwd',
+      { cwd: 'FILE://LOCALHOST/main/home/c', args: [], env: {} },
+      'cwd: a main-side path',
+    ],
+    [
+      'file://localhost in a JSON string',
+      {
+        cwd: '/node',
+        args: ['--mcp-config', JSON.stringify({ mcpServers: { s: { args: ['file://localhost/main/home/x'] } } })],
+        env: {},
+      },
+      'args[1]: a main-side path',
+    ],
+    ['/./ in the path', { cwd: '/node', args: ['--add-dir', '/./main/home/x'], env: {} }, 'args[1]: a main-side path'],
+    ['/a/../ in the path', { cwd: '/a/../main/home', args: [], env: {} }, 'cwd: a main-side path'],
+    ['a leading //', { cwd: '/node', args: ['//main/home'], env: {} }, 'args[0]: a main-side path'],
   ])('a file:// URL or a // run does not shield a main path — in %s', (_where, frame, finding) => {
     expect(inspectSpawnFrame(frame, { mainPaths })).toEqual([finding]);
   });

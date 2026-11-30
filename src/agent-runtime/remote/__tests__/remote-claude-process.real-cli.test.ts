@@ -1084,6 +1084,24 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     }
   }, 90_000);
 
+  it('the frame tap passes the channel’s send backlog through (bufferedAmount stays live)', () => {
+    let queued = 5;
+    const inner = {
+      send: () => true,
+      onFrame: () => undefined,
+      onClose: () => undefined,
+      close: () => undefined,
+      isClosed: false,
+      get bufferedAmount() {
+        return queued;
+      },
+    };
+    const tapped = tapChannel(inner, []);
+    expect(tapped.bufferedAmount).toBe(5);
+    queued = 7;
+    expect(tapped.bufferedAmount).toBe(7);
+  });
+
   it('the stream scan finds a value split across two data frames (the scan below can see what it looks for)', () => {
     const secret = MAIN_SECRETS.CLAUDE_CODE_OAUTH_TOKEN;
     const half = Math.floor(secret.length / 2);
