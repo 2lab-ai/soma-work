@@ -333,7 +333,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(paths.run).list()).toEqual([]);
   });
 
-  it('ends after the grace a turn whose CLI was still being fetched when control was lost, and reports it', async () => {
+  it('ends at once — starting no CLI — a turn whose CLI was still being fetched when control was lost, and reports it', async () => {
     // A slow download, so the control connection is lost while the node is still getting the CLI.
     const slow = await startFakeRegistry({ tarballDelayMs: 1_500 });
     slow.publish(PKG, SDK, packCli(work, writeFakeClaude(path.join(root, 'slow-cli'), CLI), PKG, SDK));
@@ -348,12 +348,13 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       });
       const turn = watch(channel);
       channel.send({ type: 'spawn', cwd: sessionFolder('f'), args: ['tree'], env: {}, cliVersion: CLI, turnId: 'f1' });
-      const dropped = Date.now();
       main.dropControl(credentials.nodeId);
+      // The grace is for CLIs that run: this turn's connection closes now, and its spawn never starts one.
+      await waitFor(() => turn.closed(), 5_000, 'the turn to close');
       const ended = await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-fetching', 15_000);
       expect(ended).toMatchObject({ turnId: 'f1', cleared: true });
-      expect(ended.at - dropped).toBeGreaterThanOrEqual(FAST.controlLossGraceMs as number);
-      await waitFor(() => turn.closed(), 5_000, 'the turn to close');
+      await new Promise((r) => setTimeout(r, 2_000));
+      expect(logs.filter((line) => /started \(pid/.test(line))).toEqual([]);
       expect(createCliProcessLedger(paths.run).list()).toEqual([]);
     } finally {
       await slow.close();
@@ -393,7 +394,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       turnId: 'old',
       channelId: 'old',
       marker: 'marker-old',
-      turnStartedAt: Date.now() - 1_000,
+      turnStartedAt: Date.now(),
     });
     start();
     await main.waitFor('hello');

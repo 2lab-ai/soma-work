@@ -11,6 +11,7 @@ import { CredentialsError, readCredentials } from './credentials';
 import { EXIT_FAILURE, EXIT_NOT_REGISTERED, EXIT_OK, EXIT_USAGE } from './exit-codes';
 import { installService, type RunCommand, ServiceError, uninstallService } from './launchd';
 import { NodeConfigError, nodeCliEnv, readNodeConfig } from './node-env';
+import { AgentHomeError } from './ownership';
 import { agentPaths, defaultAgentHome } from './paths';
 import { RegistrationError, registerNode } from './register';
 import { collectStatus, formatStatus } from './status';
@@ -30,7 +31,15 @@ export interface CliIo {
   readonly onAgent?: (agent: RunningAgent) => void;
 }
 
-const KNOWN_ERRORS = [UsageError, RegistrationError, CliCacheError, CredentialsError, NodeConfigError, ServiceError];
+const KNOWN_ERRORS = [
+  UsageError,
+  RegistrationError,
+  CliCacheError,
+  CredentialsError,
+  NodeConfigError,
+  ServiceError,
+  AgentHomeError,
+];
 
 async function execute(command: Command, io: CliIo): Promise<number> {
   const paths = agentPaths(defaultAgentHome(io.env, io.userHome));

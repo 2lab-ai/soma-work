@@ -7,7 +7,8 @@
  *   WS   /agent/channel/<channelId>   the data connection one turn runs on; accepted once, with the channel's token in
  *                                     the `Authorization` header (never in the URL)
  *
- * It also models RN-1's hold on the main side: a session with a turn running takes no second turn, and a turn whose
+ * It answers every `turn-ended` with `turn-ended-ack` (unless told not to: an ack lost on the way), and ignores
+ * repeats of one turn's end, as the main side does. It also models RN-1's hold on the main side: a session with a turn running takes no second turn, and a turn whose
  * data connection ends without an `exit` the node marked `cleared` (or with `cleared: false`) holds its session — a
  * new turn for that session is refused — until the node reports `turn-ended {cleared: true}` for that turn.
  *
@@ -144,7 +145,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   const busy = new Set<string>(); // sessions with a turn's data connection open (or being opened)
   const issuedTokens: string[] = [];
   let refusing = false;
-  let acking = false;
+  let acking = true;
   const listeners = new Set<() => void>();
   const record = (event: FakeMainEvent) => {
     events.push(event);
@@ -211,14 +212,12 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
           if (!nodeId) return refuse('protocol: turn-ended before auth');
           record({ ...frame, nodeId, at: Date.now() });
           if (acking) {
-            socket.send(
-              JSON.stringify({
-                type: 'turn-ended-ack',
-                sessionKey: frame.sessionKey,
-                turnId: frame.turnId,
-                cleared: frame.cleared,
-              }),
-            );
+            send({
+              type: 'turn-ended-ack',
+              sessionKey: frame.sessionKey,
+              turnId: frame.turnId,
+              cleared: frame.cleared,
+            });
           }
           if (frame.cleared && held.get(frame.sessionKey) === frame.turnId) {
             held.delete(frame.sessionKey);

@@ -2,12 +2,15 @@
  * `soma-agent register --url <main origin> --token <registration token> [--name] [--work-root]` (#1528, .prd/42 §6):
  *
  *   1. make an Ed25519 key pair here;
- *   2. make the agent home (0700) and the work root (0700) when they are missing;
+ *   2. make the agent home (0700) and the work root (0700) when they are missing — the home must be the agent's own:
+ *      missing, empty, already the agent's, or the default `~/.soma-agent` (`ownership.ts`); a folder of someone
+ *      else's is refused before anything is made or written;
  *   3. `POST <url>/api/agent/register {token, publicKey, name, os, arch, cores, memBytes, workRoot}` → `{nodeId}`;
  *   4. keep the node id, the origin and the key pair in `credentials.json` (0600).
  *
- * Only the public key leaves the machine. A registration that fails at any step removes the folders it made that are
- * still empty (a file someone put there meanwhile keeps its folder), and writes no credentials. The token is never
+ * Only the public key leaves the machine. A registration that fails at any step removes the home marker it wrote and the
+ * folders it made that are still empty (a file someone put there meanwhile keeps its folder), and writes no
+ * credentials. The token is never
  * written to disk or into an error.
  */
 import * as fs from 'node:fs';
@@ -16,7 +19,14 @@ import { generateNodeKeyPair } from '@soma/remote-node/node-auth';
 import { type NodeCredentials, readCredentials, writeCredentials } from './credentials';
 import { makeDir } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
-import { noteOwnedHome } from './ownership';
+import {
+  canClaimAgentHome,
+  homeProblem,
+  inspectAgentHome,
+  isDedicatedHome,
+  markAgentHome,
+  OWNED_FILE,
+} from './ownership';
 import { type AgentPaths, DEFAULT_WORK_ROOT, expandHome } from './paths';
 
 export class RegistrationError extends Error {
@@ -67,6 +77,11 @@ export interface RegisterOptions {
 export async function registerNode(options: RegisterOptions): Promise<NodeCredentials> {
   const origin = mainOrigin(options.url);
   if (!options.token) throw new RegistrationError('--token is empty');
+  // Before anything is read or made there: the home must be one the agent may make its own.
+  const home = inspectAgentHome(options.paths);
+  if (!canClaimAgentHome(home, isDedicatedHome(options.paths, options.userHome))) {
+    throw new RegistrationError(homeProblem(options.paths, home));
+  }
   const existing = readCredentials(options.paths);
   if (existing) {
     throw new RegistrationError(
@@ -91,6 +106,7 @@ export async function registerNode(options: RegisterOptions): Promise<NodeCreden
     }
     return true;
   };
+  let markedHome = false;
   try {
     const madeHome = makeTracked(options.paths.home);
     makeTracked(workRoot);
@@ -140,10 +156,11 @@ export async function registerNode(options: RegisterOptions): Promise<NodeCreden
       privateKey: keys.privateKey,
       registeredAt: (options.now ?? (() => new Date()))().toISOString(),
     };
+    markedHome = markAgentHome(options.paths, madeHome);
     writeCredentials(options.paths, credentials);
-    if (madeHome) noteOwnedHome(options.paths);
     return credentials;
   } catch (error) {
+    if (markedHome) fs.rmSync(path.join(options.paths.home, OWNED_FILE), { force: true });
     for (const dir of [...made].sort((a, b) => b.length - a.length)) {
       try {
         fs.rmdirSync(dir);

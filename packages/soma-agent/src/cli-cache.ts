@@ -17,10 +17,12 @@
  *      a half-written binary.
  *
  * A cached binary is never run — not even for `--version` — before its sha256 is checked against its manifest (kept
- * per process while the file's identity and change time stay the same). A digest that differs, a manifest that is
- * missing, or a cached CLI of another version than asked: the entry is deleted and fetched again. Concurrent asks for
- * one SDK version are served one after the other, so one download serves them all. `installLocalCli` adopts a binary
- * from disk (an install bundle, a test) through the same manifest. Versions are checked to a release format before
+ * per process while the file's identity and change time stay the same). A digest that differs, or a cached CLI of
+ * another version than asked: the entry is deleted and fetched again. Only an entry the agent made (it has the agent's
+ * manifest) is ever replaced or deleted: a `<cache>/<sdkVersion>` folder without one is someone else's, and the lookup
+ * is refused with it left as it is. Concurrent asks for one SDK version are served one after the other, so one
+ * download serves them all. `installLocalCli` adopts a binary from disk (an install bundle, a test) through the same
+ * manifest. Versions are checked to a release format before
  * anything else: they become a URL and a folder name.
  */
 import { execFile } from 'node:child_process';
@@ -159,6 +161,15 @@ function readManifest(dir: string, sdkVersion: string): CliManifest | undefined 
   return undefined;
 }
 
+/** Throw unless the cache entry for `sdkVersion` is the agent's own (it carries the agent's manifest). */
+function refuseForeign(dir: string, sdkVersion: string): void {
+  if (readManifest(dir, sdkVersion)) return;
+  throw new CliCacheError(
+    'io',
+    `${path.join(dir, sdkVersion)} is not the agent's (it has no manifest the agent wrote): it is left as it is — remove it to let the agent fetch the CLI`,
+  );
+}
+
 /**
  * Put a staged `package/claude` into the cache: take its sha256, ask its version (it is not in the cache yet, and
  * comes from a checked tarball or a file the caller named), write the manifest beside it, rename it into place —
@@ -189,6 +200,7 @@ async function placeStaged(
   fs.writeFileSync(path.join(staged.folder, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
   const target = path.join(dir, staged.sdkVersion);
   if (fs.existsSync(target)) {
+    refuseForeign(dir, staged.sdkVersion);
     const aside = `${target}.old-${randomBytes(6).toString('hex')}`;
     fs.renameSync(target, aside);
     fs.rmSync(aside, { recursive: true, force: true });
@@ -262,8 +274,11 @@ export function createCliCache(options: CliCacheOptions): CliCache {
     return known.sha256 === manifest.sha256 ? manifest : undefined;
   };
 
+  /** Delete an entry the agent made (never one without its manifest). */
   const drop = (sdkVersion: string) => {
     digests.delete(binaryPath(sdkVersion));
+    if (!fs.existsSync(path.join(options.dir, sdkVersion))) return;
+    refuseForeign(options.dir, sdkVersion);
     fs.rmSync(path.join(options.dir, sdkVersion), { recursive: true, force: true });
   };
 
@@ -369,7 +384,7 @@ export function createCliCache(options: CliCacheOptions): CliCache {
   const resolveOnce = async (sdkVersion: string, cliVersion: string): Promise<string> => {
     const manifest = await verified(sdkVersion);
     if (manifest?.cliVersion === cliVersion) return binaryPath(sdkVersion);
-    // Not the binary it verified, no manifest, or another CLI version than asked: fetch it again.
+    // Not the binary it verified, or another CLI version than asked: fetch it again — over an entry the agent made only.
     drop(sdkVersion);
     await download(sdkVersion, cliVersion);
     const fresh = await verified(sdkVersion);

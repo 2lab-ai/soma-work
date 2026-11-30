@@ -38,8 +38,11 @@ import {
   signalGroup,
   signalPids,
 } from './process-tree';
+import { endTurnProcesses, TURN_MARKER_ENV } from './turn-end';
 import { dropForbiddenEnv } from './wire-env';
 import { inspectSpawnFrame } from './wire-guard';
+
+export { MIN_CONFIRMATION_SCANS, TURN_MARKER_ENV } from './turn-end';
 
 /** Default time a CLI tree gets between SIGTERM and SIGKILL when its channel is lost (ms). */
 export const DEFAULT_KILL_GRACE_MS = 3_000;
@@ -53,19 +56,6 @@ export const DEFAULT_BACKLOG_HIGH_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_BACKLOG_HARD_FACTOR = 2;
 /** Default time the backlog may stay above the bound before the turn fails (ms). */
 export const DEFAULT_BACKLOG_TIMEOUT_MS = 60_000;
-/**
- * The env var a node puts on every CLI it starts, with a fresh random value per turn: whatever keeps it — however far
- * it went (another session, another group) — is found and ended with the turn. Set by the node, never from the wire
- * (`SOMA_*` is dropped there).
- */
-export const TURN_MARKER_ENV = 'SOMA_NODE_TURN';
-/**
- * The fewest full scans each confirmation wait covers (after SIGTERM, after SIGKILL), however slow a scan is on a
- * loaded node: a wait is max(its base time, this many times the slowest scan so far).
- */
-export const MIN_CONFIRMATION_SCANS = 3;
-/** How long a session's processes get between SIGKILL and the check that none is left (ms). */
-const SESSION_KILL_WAIT_MS = 2_000;
 /** How long after the CLI's exit its pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
 const PIPE_CLOSE_WAIT_MS = 2_000;
 
@@ -88,8 +78,8 @@ export interface NodeExecutorConfig {
   readonly listSession?: (sid: number) => Promise<number[]>;
   /** The process list with start times (default `processTableAsync`). Tests replace it. */
   readonly listProcesses?: () => Promise<ProcessRow[]>;
-  /** Same-user processes holding the turn marker (default `markedProcesses`). Tests replace it. */
-  readonly findMarked?: (name: string, value: string) => Promise<number[]>;
+  /** Same-user processes holding the turn marker, started since `since` (default `markedProcesses`). Tests replace it. */
+  readonly findMarked?: (name: string, value: string, since: number) => Promise<number[]>;
   /** Hold the CLI's stdout while the channel's send backlog is above this (bytes). */
   readonly backlogHighBytes?: number;
   /** Fail the turn when the backlog stays above the bound this long (ms). */
@@ -101,7 +91,18 @@ export interface NodeExecutorConfig {
 
 export type NodeExecutorEvent =
   | { readonly type: 'created-cwd'; readonly turnId: string; readonly cwd: string }
-  | { readonly type: 'spawned'; readonly pid: number; readonly turnId: string; readonly cwd: string }
+  /**
+   * The CLI process exists (its binary may not run yet). `marker` and `since` name the turn the way the turn-end
+   * judgment does (`turn-end.ts`): whoever records the process can end the turn later by the same rule.
+   */
+  | {
+      readonly type: 'spawned';
+      readonly pid: number;
+      readonly turnId: string;
+      readonly cwd: string;
+      readonly marker: string;
+      readonly since: number;
+    }
   | { readonly type: 'refused'; readonly turnId?: string; readonly reason: string }
   | { readonly type: 'exited'; readonly pid: number; readonly code: number | null; readonly signal: string | null }
   | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string }
@@ -308,7 +309,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   const listSession = config.listSession ?? ((sid: number) => sessionMembers(sid));
   const listProcesses = config.listProcesses ?? processTableAsync;
   const findMarked =
-    config.findMarked ?? ((name: string, value: string) => markedProcesses(name, value, { since: cliStartedAt }));
+    config.findMarked ?? ((name: string, value: string, since: number) => markedProcesses(name, value, { since }));
 
   /** Signal every process of the CLI's session (it leads one: its pid is the session id). False when unreadable. */
   const signalSession = async (signal: NodeJS.Signals): Promise<boolean> => {
@@ -323,63 +324,20 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   };
 
   /**
-   * Everything that belongs to the turn and still runs: the CLI's session members, every noted descendant that is
-   * still the same process (pid and start time), and every same-user process holding the turn marker. Throws when any
-   * of the three cannot be read.
-   */
-  const turnProcesses = async (sid: number): Promise<number[]> => {
-    const [members, rows, marked] = await Promise.all([
-      listSession(sid),
-      listProcesses(),
-      marker ? findMarked(TURN_MARKER_ENV, marker) : Promise.resolve([]),
-    ]);
-    const all = new Set<number>([...members, ...marked]);
-    for (const [p, started] of noted) {
-      if (rows.some((row) => row.pid === p && row.started === started && !row.state.startsWith('Z'))) all.add(p);
-    }
-    all.delete(process.pid);
-    return [...all];
-  };
-
-  /**
-   * After the CLI exits: end everything of the turn — SIGTERM, the grace, SIGKILL — re-reading the set before each
-   * signal, and confirm that nothing of it is left. True only when the whole set was read as empty; a lookup that fails
-   * or times out, or a process that outlives SIGKILL, means "not confirmed".
+   * After the CLI exits: end everything of the turn and confirm nothing of it is left — the judgment the node agent's
+   * recovery uses too (`turn-end.ts`). A lookup that fails or times out, or a process that outlives SIGKILL, means "not
+   * confirmed".
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
     const sid = pid;
-    let slowestScanMs = 0;
-    const scan = async (): Promise<number[]> => {
-      const started = Date.now();
-      const found = await turnProcesses(sid);
-      slowestScanMs = Math.max(slowestScanMs, Date.now() - started);
-      return found;
-    };
-    // Waits long enough for MIN_CONFIRMATION_SCANS scans at the speed measured; only an empty read confirms.
-    const settle = async (baseMs: number): Promise<number[]> => {
-      const begun = Date.now();
-      let left = await scan();
-      let scans = 1;
-      while (
-        left.length > 0 &&
-        (Date.now() - begun < Math.max(baseMs, MIN_CONFIRMATION_SCANS * slowestScanMs) ||
-          scans < MIN_CONFIRMATION_SCANS)
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        left = await scan();
-        scans += 1;
-      }
-      return left;
-    };
     try {
-      let left = await scan();
-      if (left.length === 0) return true;
-      signalPids(left, 'SIGTERM');
-      left = await settle(killGraceMs);
-      if (left.length === 0) return true;
-      signalPids(await scan(), 'SIGKILL');
-      return (await settle(SESSION_KILL_WAIT_MS)).length === 0;
+      const end = await endTurnProcesses(
+        { sid, marker, since: cliStartedAt, noted },
+        { listSession, listProcesses, findMarked, signal: signalPids },
+        { killGraceMs },
+      );
+      return end !== 'left';
     } catch (error) {
       emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });
       signalGroup(sid, 'SIGKILL');
@@ -440,7 +398,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       }
     });
     if (pid === undefined) return;
-    emit({ type: 'spawned', pid, turnId: frame.turnId, cwd: frame.cwd });
+    emit({ type: 'spawned', pid, turnId: frame.turnId, cwd: frame.cwd, marker, since: cliStartedAt });
 
     // A CLI that broke its own stdin while still running would leave every later control answer undelivered: unless it
     // exits right away (EPIPE on the way out is ordinary), the channel fails and the CLI tree is ended.

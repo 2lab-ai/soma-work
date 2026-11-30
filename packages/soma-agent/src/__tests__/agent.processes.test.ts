@@ -236,7 +236,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       turnId: 'old-1',
       channelId: 'old',
       marker: 'marker-old',
-      turnStartedAt: Date.now() - 1_000,
+      turnStartedAt: Date.now(),
     });
     h.start({ processes: { table: failingList, listSession: failingList } });
     await h.main.waitFor('hello');
@@ -266,7 +266,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       turnId: 'left-1',
       channelId: 'ch_left',
       marker: 'marker-left',
-      turnStartedAt: Date.now() - 60_000,
+      turnStartedAt: Date.now(),
     });
     h.start();
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-left', 15_000);

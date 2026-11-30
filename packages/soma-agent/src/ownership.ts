@@ -1,77 +1,110 @@
 /**
- * What the agent made in its home (#1528), so `uninstall` removes that and nothing else. `owned.json` lists the entries
- * (relative paths) the agent created — a file or folder that was already there when the agent would have made it is
- * not listed — and whether the agent made the home itself. The default home (`~/.soma-agent`) is the agent's own
- * folder; a custom one (`SOMA_AGENT_HOME`) may hold the user's files, which uninstall leaves alone.
+ * The agent home is the agent's alone (#1528, review round 2). Everything the agent keeps — credentials, settings,
+ * state, the CLI cache, its run records, its logs — lives in that one folder, and the agent writes or removes there only
+ * once the folder is known to be its own: it carries the agent's marker, `owned.json` (`{version: 1, kind:
+ * "soma-agent-home", made}`), written by `register`.
+ *
+ * `register` takes a home that is missing (it makes it: `made: true`), empty, already the agent's, or the default
+ * `~/.soma-agent` (named for the agent). Any other folder — one that already holds files of someone else's — is
+ * refused before anything in it is touched, and so is a home whose `owned.json` is not the agent's marker or cannot be
+ * read: the agent never overwrites or deletes there. `run`, `install-service` and `uninstall` act only in a home that
+ * carries the marker (`uninstall` also passes a home that is missing or empty, which holds nothing to remove).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { makeDir, readJsonFile, writeFileAtomic } from './fs-util';
+import { writeFileAtomic } from './fs-util';
 import type { AgentPaths } from './paths';
 
 export const OWNED_FILE = 'owned.json';
+const KIND = 'soma-agent-home';
 
-export interface Owned {
+export interface HomeMarker {
   readonly version: 1;
-  /** The agent made the home folder itself. */
-  readonly home: boolean;
-  readonly entries: readonly string[];
+  readonly kind: typeof KIND;
+  /** The agent made the home folder itself (uninstall then removes the folder too, once it is empty). */
+  readonly made: boolean;
 }
 
-export function readOwned(paths: AgentPaths): Owned {
-  try {
-    const value = readJsonFile(path.join(paths.home, OWNED_FILE)) as Partial<Owned> | undefined;
-    if (value && value.version === 1 && Array.isArray(value.entries)) {
-      return {
-        version: 1,
-        home: value.home === true,
-        entries: value.entries.filter((e): e is string => typeof e === 'string' && isOwnedName(e)),
-      };
-    }
-  } catch {
-    // Unreadable: nothing is known to be the agent's.
+export class AgentHomeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AgentHomeError';
   }
-  return { version: 1, home: false, entries: [] };
 }
 
-/** A relative path inside the home, never `..` or absolute. */
-function isOwnedName(name: string): boolean {
-  return name !== '' && !path.isAbsolute(name) && !name.split(/[\\/]/).includes('..');
+export type HomeState =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'agent'; readonly marker: HomeMarker }
+  /** `owned.json` is there but is not the agent's marker, or cannot be read. */
+  | { readonly kind: 'damaged'; readonly reason: string }
+  /** Files, and no marker: someone else's folder. */
+  | { readonly kind: 'foreign' };
+
+/** What the agent home is, read without changing anything. */
+export function inspectAgentHome(paths: AgentPaths): HomeState {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(paths.home);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { kind: 'missing' };
+    if (code === 'ENOTDIR') return { kind: 'foreign' };
+    throw new AgentHomeError(`cannot read the agent home ${paths.home}: ${(error as Error).message}`);
+  }
+  if (entries.length === 0) return { kind: 'empty' };
+  if (!entries.includes(OWNED_FILE)) return { kind: 'foreign' };
+  const file = path.join(paths.home, OWNED_FILE);
+  let value: Partial<HomeMarker> | undefined;
+  try {
+    value = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<HomeMarker> | undefined;
+  } catch (error) {
+    return { kind: 'damaged', reason: `${file} cannot be read: ${(error as Error).message}` };
+  }
+  if (value && value.version === 1 && value.kind === KIND && typeof value.made === 'boolean') {
+    return { kind: 'agent', marker: { version: 1, kind: KIND, made: value.made } };
+  }
+  return { kind: 'damaged', reason: `${file} is not the agent's marker` };
 }
 
-function write(paths: AgentPaths, owned: Owned): void {
-  writeFileAtomic(path.join(paths.home, OWNED_FILE), `${JSON.stringify(owned, null, 2)}\n`, 0o600);
+/** Why `state` cannot be acted on — for a message that says what to do. */
+export function homeProblem(paths: AgentPaths, state: HomeState): string {
+  switch (state.kind) {
+    case 'damaged':
+      return `${state.reason}; nothing in ${paths.home} was changed — it is not the agent's to change until that file is the agent's again (or removed by hand)`;
+    case 'foreign':
+      return `${paths.home} holds files that are not the agent's (someone else's folder): nothing in it was changed — give the agent a missing or empty folder of its own (SOMA_AGENT_HOME)`;
+    case 'missing':
+    case 'empty':
+      return `${paths.home} is not an agent home yet: run \`soma-agent register\` first`;
+    case 'agent':
+      return '';
+  }
 }
 
-/** Note that the agent made `name` (relative to the home). */
-export function noteOwned(paths: AgentPaths, name: string): void {
-  const owned = readOwned(paths);
-  if (owned.entries.includes(name)) return;
-  write(paths, { ...owned, entries: [...owned.entries, name] });
+/** The marker of a home the agent may act in, or throw {@link AgentHomeError} before anything is touched. */
+export function requireAgentHome(paths: AgentPaths): HomeMarker {
+  const state = inspectAgentHome(paths);
+  if (state.kind !== 'agent') throw new AgentHomeError(homeProblem(paths, state));
+  return state.marker;
 }
 
-/** Note that the agent made the home folder. */
-export function noteOwnedHome(paths: AgentPaths): void {
-  const owned = readOwned(paths);
-  if (owned.home) return;
-  write(paths, { ...owned, home: true });
+/** Whether `register` may make this home the agent's: missing, empty, already the agent's, or the default home. */
+export function canClaimAgentHome(state: HomeState, isDefaultHome: boolean): boolean {
+  return (
+    state.kind === 'missing' ||
+    state.kind === 'empty' ||
+    state.kind === 'agent' ||
+    (state.kind === 'foreign' && isDefaultHome)
+  );
 }
 
-/** Make the folder `name` in the home if it is missing — and note it as the agent's only then. */
-export function makeOwnedDir(paths: AgentPaths, name: string, mode: number): string {
-  const full = path.join(paths.home, name);
-  if (fs.existsSync(full)) return full;
-  makeDir(full, mode);
-  noteOwned(paths, name);
-  return full;
-}
-
-/** Write the file `name` in the home; when it was not there before, note it as the agent's. */
-export function writeOwnedFile(paths: AgentPaths, name: string, data: string, mode: number): void {
-  const full = path.join(paths.home, name);
-  const existed = fs.existsSync(full);
-  writeFileAtomic(full, data, mode);
-  if (!existed) noteOwned(paths, name);
+/** Mark the home as the agent's (the folder must exist). Returns whether this call wrote the marker. */
+export function markAgentHome(paths: AgentPaths, made: boolean): boolean {
+  if (inspectAgentHome(paths).kind === 'agent') return false;
+  const marker: HomeMarker = { version: 1, kind: KIND, made };
+  writeFileAtomic(path.join(paths.home, OWNED_FILE), `${JSON.stringify(marker, null, 2)}\n`, 0o600);
+  return true;
 }
 
 /** Whether `home` is the default, dedicated agent home (`~/.soma-agent`). */

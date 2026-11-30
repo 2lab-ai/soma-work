@@ -70,7 +70,7 @@ describe('the turn’s processes', () => {
 describe('ending a turn', () => {
   it('confirms at once when nothing runs', async () => {
     const world: World = { session: [], marked: [], rows: [], signals: [] };
-    expect(await endTurnProcesses({ sid: 1, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50 })).toBe(true);
+    expect(await endTurnProcesses({ sid: 1, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50 })).toBe('none');
     expect(world.signals).toEqual([]);
   });
 
@@ -82,7 +82,9 @@ describe('ending a turn', () => {
       if (signal === 'SIGTERM' && pid === 20) world.marked = [];
       if (signal === 'SIGKILL') world.session = world.session.filter((p) => p !== pid);
     };
-    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50 })).toBe(true);
+    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50 })).toBe(
+      'ended',
+    );
     expect(world.signals.filter(([, s]) => s === 'SIGTERM').map(([p]) => p)).toEqual([10, 20]);
     expect(world.signals.filter(([, s]) => s === 'SIGKILL').map(([p]) => p)).toEqual([10, 11]);
   });
@@ -95,7 +97,24 @@ describe('ending a turn', () => {
     };
     expect(
       await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50, killWaitMs: 50 }),
-    ).toBe(false);
+    ).toBe('left');
+  });
+
+  it('no grace (0): SIGKILL at once, no SIGTERM', async () => {
+    const world: World = { session: [10], marked: [20], rows: [], signals: [] };
+    world.onSignal = (pid, signal) => {
+      if (signal === 'SIGKILL') {
+        world.session = world.session.filter((p) => p !== pid);
+        world.marked = world.marked.filter((p) => p !== pid);
+      }
+    };
+    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 0 })).toBe(
+      'ended',
+    );
+    expect(world.signals).toEqual([
+      [10, 'SIGKILL'],
+      [20, 'SIGKILL'],
+    ]);
   });
 
   it('throws when a lookup fails (the caller reports it as not confirmed)', async () => {
