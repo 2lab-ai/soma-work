@@ -406,6 +406,91 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(trips.length).toBeGreaterThanOrEqual(2);
   }, 90_000);
 
+  // Dispatcher addendum 2: the tunnel can enforce a host refusal of every native file-writing tool. The production
+  // policy for node turns is RN-4a's; this proves the hook decision reaches the node and nothing is written there.
+  it('(a) the host hook refuses Write, Edit and NotebookEdit on the node: none of them changes a file', async () => {
+    const cwd = freshNodeFolder();
+    const created = path.join(cwd, 'written-by-write.txt');
+    const target = path.join(cwd, 'target.txt');
+    const notebook = path.join(cwd, 'notes.ipynb');
+    const targetText = 'original line\n';
+    const notebookText = `${JSON.stringify(
+      {
+        cells: [
+          { cell_type: 'code', id: 'c1', metadata: {}, source: ['print(1)'], outputs: [], execution_count: null },
+        ],
+        metadata: {},
+        nbformat: 4,
+        nbformat_minor: 5,
+      },
+      null,
+      1,
+    )}\n`;
+    fs.writeFileSync(target, targetText);
+    fs.writeFileSync(notebook, notebookText);
+    const steps: Array<[string, string, unknown]> = [
+      ['toolu_read_target', 'Read', { file_path: target }],
+      ['toolu_write', 'Write', { file_path: created, content: 'must not exist\n' }],
+      ['toolu_edit', 'Edit', { file_path: target, old_string: 'original line', new_string: 'edited line' }],
+      ['toolu_read_notebook', 'Read', { file_path: notebook }],
+      ['toolu_notebook', 'NotebookEdit', { notebook_path: notebook, cell_id: 'c1', new_source: 'print(2)' }],
+    ];
+    const results = new Map<string, { isError: boolean; text: string }>();
+    mock.setScript(({ body }) => {
+      const last = lastToolResults(body)[0];
+      if (body.messages.length === 1) return toolUse(...steps[0]);
+      if (!last) return undefined;
+      results.set(last.toolUseId, { isError: last.isError, text: last.text });
+      const index = steps.findIndex(([id]) => id === last.toolUseId);
+      if (index === -1) return undefined;
+      return index + 1 < steps.length ? toolUse(...steps[index + 1]) : text('done');
+    });
+    const refused: string[] = [];
+    const run = await runTurn({
+      prompt: 'change the files',
+      options: {
+        cwd,
+        // Everything is allowed but for the host's hook: the refusal is the only thing between the CLI and the files.
+        permissionMode: 'bypassPermissions',
+        allowDangerouslySkipPermissions: true,
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Write|Edit|NotebookEdit',
+              hooks: [
+                async (input) => {
+                  refused.push(String((input as { tool_name?: unknown }).tool_name));
+                  return {
+                    hookSpecificOutput: {
+                      hookEventName: 'PreToolUse',
+                      permissionDecision: 'deny',
+                      permissionDecisionReason: 'node turns may not write files (rn1)',
+                    },
+                  };
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    expect(run.error).toBeUndefined();
+    expect(resultOf(run)?.subtype).toBe('success');
+    expect(refused).toEqual(['Write', 'Edit', 'NotebookEdit']);
+    for (const id of ['toolu_write', 'toolu_edit', 'toolu_notebook']) {
+      expect(results.get(id)?.text, id).toContain('node turns may not write files (rn1)');
+    }
+    // The reads went through (the tunnel is not just refusing everything).
+    expect(results.get('toolu_read_target')?.text).toContain('original line');
+    expect(fs.existsSync(created)).toBe(false);
+    expect(fs.readFileSync(target, 'utf8')).toBe(targetText);
+    expect(fs.readFileSync(notebook, 'utf8')).toBe(notebookText);
+    expect(run.children[0].exits).toEqual([[0, null]]);
+    const trips = logRoundTrips('(a) write tools', run.nodeFrames).filter((t) => t.subtype === 'hook_callback');
+    expect(trips).toHaveLength(3);
+  }, 90_000);
+
   it('(b) canUseTool is asked on the host and its allow runs the tool, its deny does not', async () => {
     const cwd = freshNodeFolder();
     const allowedFile = path.join(cwd, 'can-use-allowed.txt');
