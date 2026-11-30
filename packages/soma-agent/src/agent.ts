@@ -27,16 +27,22 @@
  *   not yet confirmed gone;
  * - `revoked`: no grace — every CLI session is ended at once, the credentials deleted, the agent stops with
  *   {@link EXIT_REVOKED} and does not come back (launchd keeps it alive only while the credentials exist);
- * - every CLI is recorded (pid + start time, its turn marker and start) before its binary runs — a launch gate holds
- *   the exec until the record exists, and a CLI that cannot be recorded never runs; a record goes only once the turn's
- *   processes are confirmed gone. At startup the turns a previous agent left are ended first, judged as the executor
- *   judges a turn's end (`cli-processes.ts`); one it cannot confirm is reported `cleared: false` and kept. Only one
- *   agent runs per agent home, and only in a home that is the agent's own (`ownership.ts`);
+ * - every turn is on disk (`preparing`: session key, turn id) before its data connection opens — a turn the agent
+ *   cannot write down gets no data connection — and every CLI is recorded (pid + start time, its turn marker and
+ *   start) under that turn's own run id before its binary runs: a launch gate holds the exec until its own run's
+ *   record names its own pid, and a CLI that cannot be recorded never runs. A record goes only once the turn's result
+ *   is kept and, for a CLI that ran, its processes are confirmed gone. At startup the turns a previous agent left are
+ *   ended first: one still `preparing` never ran a CLI and is reported `cleared: true` (an agent killed while it
+ *   fetched the CLI); the others are judged as the executor judges a turn's end (`cli-processes.ts`), and one it cannot
+ *   confirm is reported `cleared: false` and kept. Only one agent runs per agent home, and only in a home that is the
+ *   agent's own (`ownership.ts`) — checked again once the lock is held, since `uninstall` removes under that lock;
  * - on stop (SIGTERM from launchd), every CLI is ended before the agent exits;
  * - a turn whose spawn carries a turn token (#1531) gets its LLM and git through the agent's loopback turn proxy
  *   (`turn-proxy.ts`, 127.0.0.1 only): its CLI's env points there, and the proxy's requests and the main side's answers
  *   ride the turn's data connection as `api` and `rpc` frames. The token opens nothing once the connection is gone.
  */
+
+import * as fs from 'node:fs';
 import { type FrameChannel, serveProcessChannel, webSocketFrameChannel } from '@soma/remote-node';
 import {
   type ControlFrame,
@@ -59,6 +65,7 @@ import {
   AgentLockError,
   acquireAgentLock,
   createCliProcessLedger,
+  newRunId,
   processStartTime,
   sweepOrphanClis,
 } from './cli-processes';
@@ -66,7 +73,7 @@ import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED } from './exit-codes';
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
-import { requireAgentHome } from './ownership';
+import { AgentHomeError, requireAgentHome } from './ownership';
 import type { AgentPaths } from './paths';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
@@ -112,12 +119,27 @@ const STOP_BACKSTOP_MS = 5_000;
 /** The launch gate, in the run folder: holds a CLI's exec until the agent has recorded the process. */
 const GATE_NAME = 'launch-gate.sh';
 const GATE_SCRIPT = `#!/bin/sh
-# soma-agent launch gate (#1528): the CLI runs only once the agent has recorded this process (pid + start time).
-rec="$SOMA_AGENT_RUN_DIR/cli-$$.json"
+# soma-agent launch gate (#1528): the CLI runs only once the agent has recorded this process (pid + start time) in
+# this turn's own record — never on another record, an earlier turn's naming the same pid included.
+rec="$SOMA_AGENT_RUN_DIR/turn-$SOMA_AGENT_RUN_ID.json"
+run="$SOMA_AGENT_RUN_ID"
 cli="$SOMA_AGENT_CLI"
-unset SOMA_AGENT_RUN_DIR SOMA_AGENT_CLI
+unset SOMA_AGENT_RUN_DIR SOMA_AGENT_RUN_ID SOMA_AGENT_CLI
+case "$run" in
+  ''|*[!0-9a-f]*)
+    echo "soma-agent: no run id for this CLI process; not starting it" >&2
+    exit 70
+    ;;
+esac
 n=0
-while [ ! -f "$rec" ]; do
+while :; do
+  line=
+  if [ -f "$rec" ]; then
+    IFS= read -r line < "$rec" || :
+  fi
+  case "$line" in
+    *'"pid":'$$,*) exec "$cli" "$@" ;;
+  esac
   n=$((n + 1))
   if [ "$n" -gt 3000 ]; then
     echo "soma-agent: this CLI process was never recorded; not starting it" >&2
@@ -125,7 +147,6 @@ while [ ! -f "$rec" ]; do
   fi
   sleep 0.01
 done
-exec "$cli" "$@"
 `;
 
 export type ConnectionState = 'starting' | 'connecting' | 'online' | 'offline' | 'stopped' | 'revoked';
@@ -201,6 +222,8 @@ function wireBytes(raw: WebSocket.RawData): number {
 /** One turn on this node: its data connection and what is known of its CLI. */
 interface TurnState {
   readonly ref: TurnRef;
+  /** This turn on this node: what names its record on disk (`cli-processes.ts`). */
+  readonly runId: string;
   readonly channelId: string;
   readonly channel: FrameChannel;
   pid?: number;
@@ -360,14 +383,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   /** Sweep the records — of finished turns only, unless `includeRunning` (revoked, stop: everything goes). */
   const sweep = async (graceMs: number, why: string, includeRunning = false) => {
-    // The turns the executors still run (their end not decided) are theirs to end.
+    // The turns still going here (their end not decided — a CLI running, or one still being prepared) are theirs.
     const running = includeRunning
-      ? new Set<number>()
-      : new Set(
-          [...turns.values()].flatMap((turn) =>
-            turn.pid === undefined || turn.cleared !== undefined ? [] : [turn.pid],
-          ),
-        );
+      ? new Set<string>()
+      : new Set([...turns.values()].flatMap((turn) => (turn.cleared !== undefined ? [] : [turn.runId])));
     const result = await sweepOrphanClis(paths.run, {
       graceMs,
       exclude: running,
@@ -375,10 +394,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       onError: (message) => log(`${why}: ${message}`),
       // Kept on disk before the record goes: a result is never only in memory.
       onCleared: (record) => {
-        const kept = reportTurnEnded({ sessionKey: record.sessionKey, turnId: record.turnId }, true, {
-          marker: record.marker,
-          turnStartedAt: record.turnStartedAt,
-        });
+        const kept = reportTurnEnded(
+          { sessionKey: record.sessionKey, turnId: record.turnId },
+          true,
+          record.state === 'spawned' ? { marker: record.marker, turnStartedAt: record.turnStartedAt } : {},
+        );
         if (!kept) throw new Error(`the result of turn ${record.turnId} could not be kept; its record stays`);
       },
     });
@@ -388,11 +408,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (why === 'startup') {
         // A previous agent's turn, over but not confirmed: the main side hears it once (cleared:true follows later).
         for (const record of ledger.list()) {
-          if (!result.kept.includes(record.pid) || pendingEnds.has(turnKey(record))) continue;
-          reportTurnEnded({ sessionKey: record.sessionKey, turnId: record.turnId }, false, {
-            marker: record.marker,
-            turnStartedAt: record.turnStartedAt,
-          });
+          if (!result.kept.includes(record.runId) || pendingEnds.has(turnKey(record))) continue;
+          reportTurnEnded(
+            { sessionKey: record.sessionKey, turnId: record.turnId },
+            false,
+            record.state === 'spawned' ? { marker: record.marker, turnStartedAt: record.turnStartedAt } : {},
+          );
         }
       }
       scheduleRetrySweep();
@@ -419,10 +440,33 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const endTurn = (turn: TurnState, cleared: boolean): boolean => {
     turn.cleared = cleared;
     turns.delete(turn.channelId);
-    return reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
+    const kept = reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
+    // No CLI of it ever started, so nothing of it runs: its record goes once its result is kept.
+    if (turn.pid === undefined && kept) forget(turn);
+    return kept;
+  };
+
+  /** Remove a turn's record (a failure leaves it to a later sweep). */
+  const forget = (turn: TurnState) => {
+    try {
+      ledger.remove(turn.runId);
+    } catch (error) {
+      log(`turn ${turn.ref.turnId}: cannot remove its record: ${(error as Error).message}`);
+      scheduleRetrySweep();
+    }
   };
 
   const openChannel = async (frame: OpenChannelFrame) => {
+    const runId = newRunId();
+    // On disk before its data connection opens: an agent that dies from here on — while it fetches the CLI, say —
+    // leaves the next one this turn to report. A turn that cannot be written down gets no data connection (its
+    // one-time token is never used, and the main side forgets a turn whose token was not used).
+    try {
+      ledger.prepare({ runId, sessionKey: frame.sessionKey, turnId: frame.turnId, channelId: frame.channelId });
+    } catch (error) {
+      log(`channel ${frame.channelId}: cannot keep the turn on disk (${(error as Error).message}); not opening it`);
+      return;
+    }
     // C4: the data connection first — the one-time token is used now, the CLI is fetched after.
     const socket = new WebSocket(`${wsOrigin}/agent/channel/${encodeURIComponent(frame.channelId)}`, {
       headers: { authorization: `Bearer ${frame.token}` },
@@ -437,6 +481,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const inner = webSocketFrameChannel(socket);
     const turn: TurnState = {
       ref: { sessionKey: frame.sessionKey, turnId: frame.turnId },
+      runId,
       channelId: frame.channelId,
       channel: inner,
       blind: false,
@@ -513,7 +558,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
         const cleared = out.cleared === true && !turn.blind;
         const kept = endTurn(turn, cleared);
         if (turn.pid !== undefined) {
-          if (cleared && kept) ledger.remove(turn.pid);
+          if (cleared && kept) forget(turn);
           else {
             log(`channel ${frame.channelId}: CLI pid ${turn.pid}'s turn is not confirmed ended; its record is kept`);
             scheduleRetrySweep();
@@ -568,6 +613,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           try {
             if (!startedAt) throw new Error('its start time could not be read');
             ledger.record({
+              runId,
               pid: event.pid,
               startedAt,
               sessionKey: turn.ref.sessionKey,
@@ -612,7 +658,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
     serveProcessChannel(executorChannel, {
       baseEnv: executable
-        ? { ...options.cliEnv, SOMA_AGENT_RUN_DIR: paths.run, SOMA_AGENT_CLI: executable }
+        ? { ...options.cliEnv, SOMA_AGENT_RUN_DIR: paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: executable }
         : options.cliEnv,
       resolveCli: (version) => (executable && version === frame.cliVersion ? gatePath : undefined),
       // The turn token makes the proxy serve this turn, on this connection; the CLI's env points at it.
@@ -867,6 +913,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
       requireAgentHome(paths);
       makeDir(paths.run, 0o700);
       lock = acquireAgentLock(paths.run);
+      // Again, now that no one else can act here: `uninstall` removes the agent's files under this same lock, so a home
+      // it emptied between the look above and the lock is not run in.
+      requireAgentHome(paths);
+      if (!fs.existsSync(paths.credentials)) {
+        throw new AgentHomeError(`${paths.credentials} is gone (uninstalled meanwhile?): not running`);
+      }
       // The results an earlier agent kept and the main side never acknowledged: sent after the next accepted auth.
       for (const report of reports.list()) {
         pendingEnds.set(turnKey(report), {
@@ -877,6 +929,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     } catch (error) {
       log((error as Error).message);
       finishing = true;
+      lock?.release();
+      lock = undefined;
       resolveDone(error instanceof AgentLockError ? EXIT_ALREADY_RUNNING : EXIT_FAILURE);
       return;
     }

@@ -8,7 +8,8 @@
  *   stubborn  — ignores SIGTERM; starts a `sleep` child that ignores it too, in a process group of its own (same
  *               session), prints `{pid, child}` and runs until killed (what only a session-wide SIGKILL ends)
  *   mark <file> <runDir> — writes `<file>` at start (proof the binary ran), noting whether the agent had recorded
- *               this process (`<runDir>/cli-<pid>.json`) by then; then copies stdin to stdout
+ *               this process (a `<runDir>/turn-<runId>.json` naming its pid as spawned) by then; then copies stdin to
+ *               stdout
  *   flood <MB> — writes that many MiB to stdout, then exits
  *   marker    — prints `{pid, marker}` (its `SOMA_NODE_TURN`), then runs until its stdin ends
  */
@@ -36,7 +37,16 @@ if (mode === 'echo') {
   setInterval(() => {}, 1000);
 } else if (mode === 'mark') {
   const fs = require('node:fs');
-  const recorded = fs.existsSync(require('node:path').join(process.argv[4], 'cli-' + process.pid + '.json'));
+  const dir = process.argv[4];
+  const recorded = fs.readdirSync(dir).some((name) => {
+    if (!/^turn-[0-9a-f]{32}\\.json$/.test(name)) return false;
+    try {
+      const record = JSON.parse(fs.readFileSync(require('node:path').join(dir, name), 'utf8'));
+      return record.state === 'spawned' && record.pid === process.pid;
+    } catch {
+      return false;
+    }
+  });
   fs.writeFileSync(process.argv[3], recorded ? 'recorded' : 'not recorded');
   process.stdin.pipe(process.stdout);
 } else if (mode === 'marker') {

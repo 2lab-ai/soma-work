@@ -2,7 +2,8 @@
  * One judgment of "nothing of this turn runs any more" (#1528, review round 2), used by the executor when a turn's CLI
  * exits and by the node agent when it recovers the turns a killed agent left: the turn's processes are the CLI's
  * session members, its noted descendants that are still the same process, and every same-user process holding the
- * turn marker — read again before each signal and for the confirmation.
+ * turn marker — read again each round; each signal goes only to a target the process list still shows as the same
+ * process (RN-1's loop, review-of-legends round at 1d104d72).
  */
 import { describe, expect, it } from 'vitest';
 import { IncompleteScanError, type ProcessRow } from '../process-tree';
@@ -25,7 +26,13 @@ function lookups(world: World, calls: string[] = []): TurnLookups {
       calls.push(`session ${sid}`);
       return [...world.session];
     },
-    listProcesses: async () => [...world.rows],
+    // The process list shows every live process: the listed rows, and the session members and marked processes.
+    listProcesses: async () => [
+      ...world.rows,
+      ...[...world.session, ...world.marked]
+        .filter((pid) => !world.rows.some((r) => r.pid === pid))
+        .map((pid) => row(pid, `T${pid}`)),
+    ],
     findMarked: async (name, value, since) => {
       calls.push(`marked ${name}=${value} since ${since}`);
       return [...world.marked];
@@ -75,10 +82,10 @@ describe('ending a turn', () => {
     expect(world.signals).toEqual([]);
   });
 
-  it('SIGTERM to the set, then SIGKILL to the set read again — a process that joined meanwhile included', async () => {
+  it('SIGTERM to what is found, SIGKILL after the grace to what is still there — a process that joined meanwhile gets the same', async () => {
     const world: World = { session: [10], marked: [20], rows: [], signals: [] };
     world.onSignal = (pid, signal) => {
-      // 10 ignores SIGTERM and lets a new member in; SIGKILL ends whatever it hits.
+      // 10 ignores SIGTERM and lets a new member in (which ignores it too); SIGKILL ends whatever it hits.
       if (signal === 'SIGTERM' && pid === 10) world.session = [10, 11];
       if (signal === 'SIGTERM' && pid === 20) world.marked = [];
       if (signal === 'SIGKILL') world.session = world.session.filter((p) => p !== pid);
@@ -86,8 +93,23 @@ describe('ending a turn', () => {
     expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50 })).toBe(
       'ended',
     );
-    expect(world.signals.filter(([, s]) => s === 'SIGTERM').map(([p]) => p)).toEqual([10, 20]);
+    expect(world.signals.filter(([, s]) => s === 'SIGTERM').map(([p]) => p)).toEqual([10, 20, 11]);
     expect(world.signals.filter(([, s]) => s === 'SIGKILL').map(([p]) => p)).toEqual([10, 11]);
+  });
+
+  it('signals only a target the process list still shows as the same process (pid and start time)', async () => {
+    const world: World = { session: [10], marked: [], rows: [row(10, 'T-first')], signals: [] };
+    world.onSignal = (pid, signal) => {
+      // On SIGTERM, 10 exits and the OS gives its pid to another program at once (another start time).
+      if (signal === 'SIGTERM' && pid === 10) {
+        world.session = [];
+        world.rows = [row(10, 'T-other')];
+      }
+    };
+    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 30 })).toBe(
+      'ended',
+    );
+    expect(world.signals).toEqual([[10, 'SIGTERM']]);
   });
 
   it('not confirmed while anything of the turn is still read after SIGKILL — the confirmation reads the whole set', async () => {
@@ -96,9 +118,29 @@ describe('ending a turn', () => {
     world.onSignal = (pid) => {
       if (pid === 10) world.session = [];
     };
+    // Real (short) pauses: the loop ends by its deadline, not by a test timeout.
+    const timed: TurnLookups = { ...lookups(world), sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))) };
     expect(
-      await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50, killWaitMs: 50 }),
+      await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, timed, { killGraceMs: 50, deadlineMs: 300 }),
     ).toBe('left');
+    // It was still there at the deadline: SIGKILL again then.
+    expect(world.signals.filter(([p, s]) => p === 20 && s === 'SIGKILL').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a target no scan finds any more but the process list still shows as the same process is not gone: it gets SIGKILL before any confirmation', async () => {
+    // 20 holds the marker, ignores SIGTERM and then hides from the marker scan — still running.
+    const world: World = { session: [], marked: [20], rows: [row(20, 'T20')], signals: [] };
+    world.onSignal = (pid, signal) => {
+      if (signal === 'SIGTERM') world.marked = [];
+      if (signal === 'SIGKILL') world.rows = world.rows.filter((r) => r.pid !== pid);
+    };
+    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 30 })).toBe(
+      'ended',
+    );
+    expect(world.signals).toEqual([
+      [20, 'SIGTERM'],
+      [20, 'SIGKILL'],
+    ]);
   });
 
   it('no grace (0): SIGKILL at once, no SIGTERM', async () => {
@@ -135,7 +177,6 @@ describe('ending a turn', () => {
     };
     const end = await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, failing, {
       killGraceMs: 50,
-      killWaitMs: 50,
       onBlind: (reason) => blindReasons.push(reason),
     });
     expect(end).toBe('blind');
@@ -148,7 +189,10 @@ describe('ending a turn', () => {
   });
 
   it('an incomplete marker scan still names what it found marked: those are ended too, and the turn is not confirmed', async () => {
-    const world: World = { session: [], marked: [], rows: [], signals: [] };
+    const world: World = { session: [], marked: [], rows: [row(30, 'T30')], signals: [] };
+    world.onSignal = (pid, signal) => {
+      if (signal === 'SIGKILL') world.rows = world.rows.filter((r) => r.pid !== pid);
+    };
     const incomplete: TurnLookups = {
       ...lookups(world),
       findMarked: async () => {

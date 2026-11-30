@@ -9,7 +9,7 @@
  * - a CLI's turn the agent confirms ended at startup is reported to the main side (`turn-ended`) after auth;
  * - the first turn into a session folder that does not exist yet runs: the executor makes it inside the work root.
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -26,7 +26,7 @@ import {
   waitFor,
 } from '../__fixtures__/agent-harness';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
-import { createCliProcessLedger, processStartTime } from '../cli-processes';
+import { createCliProcessLedger, newRunId, processStartTime } from '../cli-processes';
 import { readCredentials } from '../credentials';
 import { EXIT_REVOKED } from '../exit-codes';
 import { type RunCommand, ServiceError, uninstallService } from '../launchd';
@@ -78,6 +78,7 @@ let leftPid = 2 ** 22 + 4400;
 function leftTurn(marker: string, sessionKey: string, turnId: string): void {
   leftPid += 1;
   createCliProcessLedger(h.paths.run).record({
+    runId: newRunId(),
     pid: leftPid,
     startedAt: 'Mon Nov 30 10:00:00 2026',
     sessionKey,
@@ -86,6 +87,23 @@ function leftTurn(marker: string, sessionKey: string, turnId: string): void {
     marker,
     turnStartedAt: Date.now() - 5_000,
   });
+}
+
+/**
+ * Wait until the launch gate `pid` has gone round its waiting loop `rounds` more times — each round ends in a `sleep`
+ * child, so the gate has read its record meanwhile — or until `opened()` (it exec'd the CLI instead).
+ */
+async function gateRounds(pid: number, rounds: number, opened: () => boolean): Promise<void> {
+  const seen = new Set<number>();
+  const deadline = Date.now() + 20_000;
+  while (seen.size < rounds && !opened()) {
+    if (Date.now() > deadline) throw new Error(`the launch gate ${pid} did not go round its loop ${rounds} times`);
+    for (const line of execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).split('\n')) {
+      const [child, parent, ...command] = line.trim().split(/\s+/);
+      if (Number(parent) === pid && command.join(' ').endsWith('sleep')) seen.add(Number(child));
+    }
+    await new Promise((r) => setTimeout(r, 5));
+  }
 }
 
 /** The turn-marker scan, seeing only `pid` (while it runs) for `marker` — the real scan's answer, without its cost. */
@@ -231,7 +249,9 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const leftover = spawn('sleep', ['83'], { detached: true, stdio: 'ignore' });
     const pid = leftover.pid as number;
     strays.push(pid);
+    const oldRun = newRunId();
     createCliProcessLedger(h.paths.run).record({
+      runId: oldRun,
       pid,
       startedAt: processStartTime(pid) as string,
       sessionKey: 'old',
@@ -246,8 +266,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(
       createCliProcessLedger(h.paths.run)
         .list()
-        .map((r) => r.pid),
-    ).toEqual([pid]);
+        .map((r) => r.runId),
+    ).toEqual([oldRun]);
     expect(isProcessAlive(pid)).toBe(true);
   });
 
@@ -262,6 +282,7 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
   it('reports to the main side, after auth, a turn whose CLI session it confirmed gone at startup', async () => {
     // A record left by an earlier agent whose CLI is long gone (no process holds that pid as a session id).
     createCliProcessLedger(h.paths.run).record({
+      runId: newRunId(),
       pid: 2 ** 22 + 4321,
       startedAt: 'Mon Nov 30 10:00:00 2026',
       sessionKey: 'sess-left',
@@ -349,7 +370,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const { pid, marker } = JSON.parse(line) as { pid: number; marker: string };
     expect(marker).toMatch(/^[0-9a-f]{32}$/);
     const [record] = createCliProcessLedger(h.paths.run).list();
-    expect(record).toMatchObject({ pid, marker, sessionKey: 'sess-marked', turnId: 'marked-1' });
+    expect(record).toMatchObject({ state: 'spawned', pid, marker, sessionKey: 'sess-marked', turnId: 'marked-1' });
+    if (record.state !== 'spawned') throw new Error('not recorded as spawned');
     expect(record.turnStartedAt).toBeGreaterThanOrEqual(before);
     expect(record.turnStartedAt).toBeLessThanOrEqual(Date.now());
     channel.send({ type: 'stdin-end' });
@@ -424,7 +446,57 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
   });
 
-  it('the launch gate execs the CLI only once its record exists', async () => {
+  it('the launch gate opens only on its own run’s record — never on an earlier turn’s record that names the same pid', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const gate = path.join(h.paths.run, 'launch-gate.sh');
+    const ran = path.join(h.root, 'gate-ran-own');
+    const cli = path.join(h.root, 'gate-cli-own.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\necho ran > "${ran}"\n`, { mode: 0o755 });
+    const ownRun = 'c'.repeat(32);
+    const child = spawn(gate, [], {
+      env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_RUN_ID: ownRun, SOMA_AGENT_CLI: cli },
+      stdio: 'ignore',
+    });
+    strays.push(child.pid as number);
+    const pid = child.pid as number;
+    const ledger = createCliProcessLedger(h.paths.run);
+    // An earlier turn's record, kept (not confirmed ended), names the pid the OS has just given this CLI.
+    ledger.record({
+      runId: 'd'.repeat(32),
+      pid,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-earlier',
+      turnId: 'earlier-1',
+      channelId: 'ch_earlier',
+      marker: 'marker-earlier',
+      turnStartedAt: Date.now() - 60_000,
+    });
+    // The gate has read its own record (none yet) more than once since: it has not opened.
+    await gateRounds(pid, 2, () => fs.existsSync(ran));
+    expect(fs.existsSync(ran)).toBe(false);
+    // Its own run's record: now it execs.
+    ledger.record({
+      runId: ownRun,
+      pid,
+      startedAt: processStartTime(pid) as string,
+      sessionKey: 'sess-own',
+      turnId: 'own-1',
+      channelId: 'ch_own',
+      marker: 'marker-own',
+      turnStartedAt: Date.now(),
+    });
+    await waitFor(() => fs.existsSync(ran), 5_000, 'the gate to exec the CLI');
+    // Both records stay, each its own.
+    expect(
+      ledger
+        .list()
+        .map((r) => r.sessionKey)
+        .sort(),
+    ).toEqual(['sess-earlier', 'sess-own']);
+  });
+
+  it('the launch gate execs the CLI only once its record exists — not while the turn is only preparing', async () => {
     h.start();
     await h.main.waitFor('hello');
     const gate = path.join(h.paths.run, 'launch-gate.sh');
@@ -432,16 +504,50 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const ran = path.join(h.root, 'gate-ran');
     const cli = path.join(h.root, 'gate-cli.sh');
     fs.writeFileSync(cli, `#!/bin/sh\necho "$@" > "${ran}"\n`, { mode: 0o755 });
+    const runId = newRunId();
+    const ledger = createCliProcessLedger(h.paths.run);
+    ledger.prepare({ runId, sessionKey: 'sess-gate', turnId: 'gate-1', channelId: 'ch_gate' });
     const child = spawn(gate, ['a', 'b'], {
-      env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_CLI: cli },
+      env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: cli },
       stdio: 'ignore',
     });
     strays.push(child.pid as number);
-    await new Promise((r) => setTimeout(r, 500));
+    // The gate has read its record (still preparing) more than once: it has not opened.
+    await gateRounds(child.pid as number, 2, () => fs.existsSync(ran));
     expect(fs.existsSync(ran)).toBe(false);
-    fs.writeFileSync(path.join(h.paths.run, `cli-${child.pid}.json`), '{}');
+    ledger.record({
+      runId,
+      pid: child.pid as number,
+      startedAt: processStartTime(child.pid as number) as string,
+      sessionKey: 'sess-gate',
+      turnId: 'gate-1',
+      channelId: 'ch_gate',
+      marker: 'marker-gate',
+      turnStartedAt: Date.now(),
+    });
     await waitFor(() => fs.existsSync(ran), 5_000, 'the gate to exec the CLI');
     expect(fs.readFileSync(ran, 'utf8')).toBe('a b\n');
-    fs.rmSync(path.join(h.paths.run, `cli-${child.pid}.json`));
+    ledger.remove(runId);
+  });
+
+  it('the launch gate starts nothing without a run id', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const ran = path.join(h.root, 'gate-ran-none');
+    const cli = path.join(h.root, 'gate-cli-none.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\necho ran > "${ran}"\n`, { mode: 0o755 });
+    for (const runId of ['', '../x']) {
+      const child = spawn(path.join(h.paths.run, 'launch-gate.sh'), [], {
+        env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: cli },
+        stdio: 'ignore',
+      });
+      strays.push(child.pid as number);
+      const began = Date.now();
+      const code = await new Promise<number | null>((resolve) => child.once('exit', (c) => resolve(c)));
+      expect(code, runId).toBe(70);
+      // At once — it does not wait for a record that could never be its own.
+      expect(Date.now() - began, runId).toBeLessThan(10_000);
+    }
+    expect(fs.existsSync(ran)).toBe(false);
   });
 });

@@ -13,7 +13,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { AgentLockError, agentLockHolder } from './cli-processes';
+import { type AgentLock, AgentLockError, acquireAgentLock, agentLockHolder } from './cli-processes';
 import { readCredentials } from './credentials';
 import { makeDir, writeFileAtomic } from './fs-util';
 import {
@@ -188,20 +188,79 @@ export interface UninstallOptions {
   /** Also delete the work root (the session folders). */
   readonly removeWorkRoot?: boolean;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Called once uninstall holds the agent home's lock, before it removes anything (tests watch the removal from it). */
+  readonly onLocked?: () => void;
+  /** Called once everything of the agent's in its home is removed but the lock, which uninstall still holds. */
+  readonly onRemoved?: () => void;
 }
 
-/** What an agent home holds of the agent's (the marker, `owned.json`, goes last). */
-const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'run', 'logs'];
+/** What an agent home holds of the agent's — `run`, which holds the lock, and the marker, `owned.json`, go last. */
+const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'logs'];
+const LOCK_FILE = 'agent.lock';
+
+/** A folder's identity on disk — the same folder under any spelling (case, links, `..`). */
+function identity(dir: string): string {
+  const stat = fs.statSync(dir, { bigint: true });
+  return `${stat.dev}:${stat.ino}`;
+}
+
+/** `dir` and every folder above it, by identity (from its nearest folder that exists). */
+function selfAndAbove(dir: string): Set<string> {
+  const out = new Set<string>();
+  let at = path.resolve(dir);
+  for (;;) {
+    try {
+      at = fs.realpathSync.native(at);
+      break;
+    } catch {
+      const up = path.dirname(at);
+      if (up === at) return out;
+      at = up;
+    }
+  }
+  for (;;) {
+    out.add(identity(at));
+    const up = path.dirname(at);
+    if (up === at) return out;
+    at = up;
+  }
+}
+
+/**
+ * The work root as it is on disk (its real path), when it may be deleted — undefined when it does not exist. Throws
+ * {@link ServiceError} when it is the user home, the agent home, or a folder above either, under any name: compared
+ * by identity (device and inode) after links are resolved, so another case on a case-insensitive volume or a link is
+ * the same folder.
+ */
+function workRootToRemove(workRoot: string, userHome: string, agentHome: string): string | undefined {
+  let real: string;
+  try {
+    real = fs.realpathSync.native(path.resolve(workRoot));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new ServiceError(`cannot tell what the work root ${workRoot} is (${(error as Error).message}): not deleted`);
+  }
+  const kept = new Set([...selfAndAbove(userHome), ...selfAndAbove(agentHome)]);
+  if (kept.has(identity(real))) {
+    throw new ServiceError(
+      `refusing to delete the work root ${workRoot}: it is ${real}, the user home, the agent home or a folder above them`,
+    );
+  }
+  return real;
+}
 
 /**
  * Boot the agent out and remove the plist and the agent's files in its home (credentials, settings, state, CLI cache,
- * run records, logs, then the marker) — only in a home that carries the agent's marker (`ownership.ts`). A home that
- * holds someone else's files, or whose `owned.json` cannot be read as the marker, is refused before anything — the
- * service, the plist, any file — is touched; so is a home an agent runs in outside launchd (a foreground `soma-agent
- * run`, whose lock, records and credentials these are): stop it first. The agent launchd runs is booted out, and its
- * lock waited for, before anything is removed. The marker goes only while it still reads as it did. The home folder
- * goes when it is left empty and the agent made it (or it is the default `~/.soma-agent`). The work root stays unless
- * `removeWorkRoot`.
+ * logs, run records, then the marker) — only in a home that carries the agent's marker (`ownership.ts`), and only while
+ * uninstall itself holds the home's one-agent lock, the lock `run` takes: nothing is removed before it holds the lock,
+ * and it holds it until everything of the agent's in the home is gone (the marker included, so an agent that takes the
+ * lock after it finds no home of its own). A home that holds someone else's files, or whose `owned.json` cannot be
+ * read as the marker, is refused before anything — the service, the plist, any file — is touched; so is a home an
+ * agent runs in outside launchd (a foreground `soma-agent run`): stop it first. The agent launchd runs is booted out,
+ * and its lock waited for; when another agent takes the lock first, uninstall refuses and removes nothing. The marker
+ * goes only while it still reads as it did. The home folder goes when it is left empty and the agent made it (or it is
+ * the default `~/.soma-agent`). The work root stays unless `removeWorkRoot` — and is never the user home, the agent
+ * home or a folder above them, under any name.
  */
 export async function uninstallService(
   options: UninstallOptions,
@@ -231,13 +290,8 @@ export async function uninstallService(
   }
   const credentials = home.kind === 'agent' ? readCredentials(options.paths) : undefined;
   const workRoot = credentials?.workRoot;
-  if (options.removeWorkRoot && workRoot) {
-    const resolved = path.resolve(workRoot);
-    const forbidden = [path.parse(resolved).root, path.resolve(options.userHome), path.resolve(options.paths.home)];
-    if (forbidden.includes(resolved) || path.resolve(options.paths.home).startsWith(`${resolved}${path.sep}`)) {
-      throw new ServiceError(`refusing to delete the work root ${resolved}: it is not a folder of its own`);
-    }
-  }
+  // Refused before anything is touched (and checked again right before the deletion).
+  if (options.removeWorkRoot && workRoot) workRootToRemove(workRoot, options.userHome, options.paths.home);
   const sleep = options.sleep ?? defaultSleep;
   await bootOut(options.uid, options.run, sleep);
   if (holder?.state === 'alive') {
@@ -254,26 +308,59 @@ export async function uninstallService(
       await sleep(200);
     }
   }
-  const removed: string[] = [];
-  const plistPath = launchAgentPlistPath(options.userHome);
-  if (fs.existsSync(plistPath)) {
-    fs.rmSync(plistPath, { force: true });
-    removed.push(plistPath);
-  }
+  // The home's lock, as `run` takes it: no agent runs here while uninstall removes, and none that took it first is
+  // removed from under.
+  let lock: AgentLock | undefined;
   if (home.kind === 'agent') {
-    for (const entry of AGENT_FILES) {
-      const full = path.join(options.paths.home, entry);
-      if (fs.existsSync(full)) {
-        fs.rmSync(full, { recursive: true, force: true });
-        removed.push(full);
+    try {
+      lock = acquireAgentLock(options.paths.run);
+    } catch (error) {
+      if (error instanceof AgentLockError) {
+        throw new ServiceError(
+          `${error.message} — another soma-agent took ${options.paths.home} before uninstall could; nothing was removed`,
+        );
+      }
+      throw error;
+    }
+  }
+  const removed: string[] = [];
+  try {
+    options.onLocked?.();
+    const plistPath = launchAgentPlistPath(options.userHome);
+    if (fs.existsSync(plistPath)) {
+      fs.rmSync(plistPath, { force: true });
+      removed.push(plistPath);
+    }
+    if (home.kind === 'agent') {
+      for (const entry of AGENT_FILES) {
+        const full = path.join(options.paths.home, entry);
+        if (fs.existsSync(full)) {
+          fs.rmSync(full, { recursive: true, force: true });
+          removed.push(full);
+        }
+      }
+      // The run folder but its lock, which is uninstall's until the end.
+      for (const entry of fs.existsSync(options.paths.run) ? fs.readdirSync(options.paths.run) : []) {
+        if (entry !== LOCK_FILE) fs.rmSync(path.join(options.paths.run, entry), { recursive: true, force: true });
+      }
+      // The marker goes only while it still reads as it did when uninstall looked.
+      const marker = path.join(options.paths.home, OWNED_FILE);
+      try {
+        if (fs.readFileSync(marker, 'utf8') === home.text) fs.rmSync(marker, { force: true });
+      } catch {
+        // Gone already.
       }
     }
-    // The marker goes only while it still reads as it did when uninstall looked.
-    const marker = path.join(options.paths.home, OWNED_FILE);
+    options.onRemoved?.();
+  } finally {
+    lock?.release();
+  }
+  if (home.kind === 'agent') {
     try {
-      if (fs.readFileSync(marker, 'utf8') === home.text) fs.rmSync(marker, { force: true });
+      fs.rmdirSync(options.paths.run);
+      removed.push(options.paths.run);
     } catch {
-      // Gone already.
+      // Gone already — or an agent made a lock in it since: it stays that agent's.
     }
   }
   if (
@@ -285,9 +372,11 @@ export async function uninstallService(
     fs.rmdirSync(options.paths.home);
     removed.push(options.paths.home);
   }
-  if (options.removeWorkRoot && workRoot && fs.existsSync(workRoot)) {
-    fs.rmSync(workRoot, { recursive: true, force: true });
-    removed.push(workRoot);
+  const target =
+    options.removeWorkRoot && workRoot ? workRootToRemove(workRoot, options.userHome, options.paths.home) : undefined;
+  if (target) {
+    fs.rmSync(target, { recursive: true, force: true });
+    removed.push(workRoot as string);
     return { removed };
   }
   return { removed, workRootKept: workRoot };

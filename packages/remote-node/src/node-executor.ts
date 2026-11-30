@@ -40,11 +40,11 @@ import {
   signalGroup,
   signalPids,
 } from './process-tree';
-import { endTurnProcesses, TURN_MARKER_ENV } from './turn-end';
+import { DEFAULT_CLEANUP_DEADLINE_MS, endTurnProcesses, TURN_MARKER_ENV } from './turn-end';
 import { dropForbiddenEnv } from './wire-env';
 import { inspectSpawnFrame } from './wire-guard';
 
-export { MIN_CONFIRMATION_SCANS, TURN_MARKER_ENV } from './turn-end';
+export { DEFAULT_CLEANUP_DEADLINE_MS, MIN_CONFIRMATION_SCANS, TURN_MARKER_ENV } from './turn-end';
 
 /** Default time a CLI tree gets between SIGTERM and SIGKILL when its channel is lost (ms). */
 export const DEFAULT_KILL_GRACE_MS = 3_000;
@@ -58,7 +58,7 @@ export const DEFAULT_BACKLOG_HIGH_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_BACKLOG_HARD_FACTOR = 2;
 /** Default time the backlog may stay above the bound before the turn fails (ms). */
 export const DEFAULT_BACKLOG_TIMEOUT_MS = 60_000;
-/** How long after the CLI's exit its pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
+/** How long after the cleanup the CLI's pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
 const PIPE_CLOSE_WAIT_MS = 2_000;
 
 export interface NodeExecutorConfig {
@@ -75,6 +75,8 @@ export interface NodeExecutorConfig {
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
   readonly killGraceMs?: number;
+  /** The longest the cleanup after the CLI's exit may take (ms). Default {@link DEFAULT_CLEANUP_DEADLINE_MS}. */
+  readonly cleanupDeadlineMs?: number;
   /** How often a running CLI's descendants are noted (ms). Default {@link DEFAULT_WATCH_MS}. */
   readonly watchMs?: number;
   /**
@@ -195,6 +197,7 @@ function prepareWorkingDirectory(cwd: string, workRoot: string | undefined): { p
 /** Serve one CLI process over `channel`. The channel's first frame must be `spawn`. */
 export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorConfig): void {
   const killGraceMs = config.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+  const cleanupDeadlineMs = config.cleanupDeadlineMs ?? DEFAULT_CLEANUP_DEADLINE_MS;
   let started = false;
   let child: ChildProcess | undefined;
   let pid: number | undefined;
@@ -340,16 +343,19 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   };
 
   /**
-   * After the CLI exits: end everything of the turn and confirm nothing of it is left — the judgment the node agent's
-   * recovery uses too (`turn-end.ts`): confirmed only when MIN_CONFIRMATION_SCANS complete reads in a row find the whole
-   * set empty, before any signal as after one. A lookup that fails or times out, or a process that outlives SIGKILL,
-   * means "not confirmed"; a lookup that fails does not stop the rest: what the other lookups found still gets SIGTERM,
-   * the grace and SIGKILL, and so does the CLI's process group (its members cannot be watched then, so the grace is
-   * waited out in full; the exit goes out right after the SIGKILL).
+   * After the CLI exits: end everything of the turn and confirm that nothing of it is left — the judgment the node
+   * agent's recovery uses too (`turn-end.ts`, RN-1's rule): a loop of scans, each reading the whole set again;
+   * whatever a scan finds — first or late, a replacement included — becomes a target (pid and start time) that gets
+   * SIGTERM, then SIGKILL after the grace (at least `killGraceMs`, and at least MIN_CONFIRMATION_SCANS scans at the
+   * speed measured), each signal only to a target that is still the same process. True once MIN_CONFIRMATION_SCANS
+   * complete scans in a row find nothing and no target is left. False at the cleanup deadline (what is still found then
+   * gets SIGKILL) or when a lookup fails: what the other lookups found and the CLI's process group still get SIGTERM,
+   * the grace and SIGKILL first.
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
     const sid = pid;
+    const deadline = Date.now() + cleanupDeadlineMs;
     // A descendant list taken while the CLI ran may still be on its way: what it finds is part of the set.
     await noting;
     try {
@@ -362,7 +368,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
           signal: signalPids,
           signalGroup: (signal) => signalGroup(sid, signal),
         },
-        { killGraceMs, onBlind: (reason) => emit({ type: 'cleanup-blind', pid: sid, reason }) },
+        {
+          killGraceMs,
+          deadlineMs: Math.max(0, deadline - Date.now()),
+          onBlind: (reason) => emit({ type: 'cleanup-blind', pid: sid, reason }),
+        },
       );
       return end === 'none' || end === 'ended';
     } catch (error) {
@@ -511,12 +521,15 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       const cleared = endSession();
       // The CLI is gone, so what is still in the pipe is bounded: let it out even if a pause is in force.
       proc.stdout?.resume();
-      const closeWait = setTimeout(() => {
-        proc.stdout?.destroy();
-        proc.stderr?.destroy();
-        pipesClosed();
-      }, PIPE_CLOSE_WAIT_MS);
-      void Promise.all([pipesDone, cleared]).then(([, confirmed]) => {
+      // What the turn's processes write while they are being ended (their grace) is read and sent; the pipes are
+      // given up only a little after the cleanup is over (bounded by its deadline), and the exit goes out last.
+      void cleared.then(async (confirmed) => {
+        const closeWait = setTimeout(() => {
+          proc.stdout?.destroy();
+          proc.stderr?.destroy();
+          pipesClosed();
+        }, PIPE_CLOSE_WAIT_MS);
+        await pipesDone;
         clearTimeout(closeWait);
         // Nothing of the turn is left: a lost channel's pending SIGKILL would only find the old session id, which
         // the OS may have given to another program by then.

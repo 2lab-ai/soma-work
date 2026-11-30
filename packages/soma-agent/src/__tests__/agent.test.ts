@@ -23,7 +23,7 @@ import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type FakeRegistry, packCli, startFakeRegistry } from '../__fixtures__/fake-registry';
 import { type AgentTiming, type RunningAgent, startAgent } from '../agent';
 import { createCliCache } from '../cli-cache';
-import { createCliProcessLedger, processStartTime } from '../cli-processes';
+import { createCliProcessLedger, newRunId, processStartTime } from '../cli-processes';
 import { type NodeCredentials, readCredentials } from '../credentials';
 import { EXIT_OK, EXIT_REVOKED } from '../exit-codes';
 import { nodeCliEnv } from '../node-env';
@@ -246,7 +246,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     expect(
       createCliProcessLedger(paths.run)
         .list()
-        .map((r) => r.pid),
+        .map((r) => (r.state === 'spawned' ? r.pid : r.state)),
     ).toEqual([pid]);
 
     const dropped = Date.now();
@@ -388,6 +388,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     const leftover = spawn('sleep', ['81'], { detached: true, stdio: 'ignore' });
     const pid = leftover.pid as number;
     createCliProcessLedger(paths.run).record({
+      runId: newRunId(),
       pid,
       startedAt: processStartTime(pid) as string,
       sessionKey: 'old',
