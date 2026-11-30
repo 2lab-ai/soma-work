@@ -28,12 +28,14 @@ import * as path from 'node:path';
 import type { FrameChannel } from './channel';
 import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from './frames';
 import {
-  canReadEnvironments,
+  DARWIN_PERL,
   descendantPids,
   markedProcesses,
   type ProcessRow,
+  processInspectionProblem,
   processTable,
   processTableAsync,
+  SESSION_LIST_TIMEOUT_MS,
   sessionMembers,
   signalGroup,
   signalPids,
@@ -90,6 +92,11 @@ export interface NodeExecutorConfig {
   readonly listProcesses?: () => Promise<ProcessRow[]>;
   /** Same-user processes holding the turn marker (default `markedProcesses`). Tests replace it. */
   readonly findMarked?: (name: string, value: string) => Promise<number[]>;
+  /**
+   * The Perl that reads session ids and environments on macOS (default Apple's `DARWIN_PERL`, never the one on PATH):
+   * checked for real before a spawn, then used by the default session and marker reads. Tests replace it.
+   */
+  readonly perl?: string;
   /** Hold the CLI's stdout while the channel's send backlog is above this (bytes). */
   readonly backlogHighBytes?: number;
   /** Fail the turn when the backlog stays above the bound this long (ms). */
@@ -122,14 +129,13 @@ function onPath(program: string): boolean {
 }
 
 /**
- * Whether this node can see its processes and their sessions (cheap: no process is started): `ps` everywhere, Perl
- * on macOS (it reads session ids there), `/proc` on Linux.
+ * Why this node cannot see its processes, their sessions and environments, or undefined when it can: `ps` on PATH,
+ * then the reads themselves run on this process (Apple's `/usr/bin/perl` on macOS, `/proc` on Linux — see
+ * `processInspectionProblem`).
  */
-function canListProcesses(): boolean {
-  if (!onPath('ps')) return false;
-  if (process.platform === 'darwin') return onPath('perl');
-  if (process.platform === 'linux') return fs.existsSync('/proc/self/stat');
-  return false;
+function processAccessProblem(perl: string): string | undefined {
+  if (!onPath('ps')) return 'ps is not on PATH';
+  return processInspectionProblem(perl);
 }
 
 function isWithin(root: string, target: string): boolean {
@@ -305,10 +311,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     signalNotedSurvivors(signal);
   };
 
-  const listSession = config.listSession ?? ((sid: number) => sessionMembers(sid));
+  const perl = config.perl ?? DARWIN_PERL;
+  const listSession = config.listSession ?? ((sid: number) => sessionMembers(sid, SESSION_LIST_TIMEOUT_MS, perl));
   const listProcesses = config.listProcesses ?? processTableAsync;
   const findMarked =
-    config.findMarked ?? ((name: string, value: string) => markedProcesses(name, value, { since: cliStartedAt }));
+    config.findMarked ?? ((name: string, value: string) => markedProcesses(name, value, { since: cliStartedAt, perl }));
 
   /** Signal every process of the CLI's session (it leads one: its pid is the session id). False when unreadable. */
   const signalSession = async (signal: NodeJS.Signals): Promise<boolean> => {
@@ -397,9 +404,10 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   const start = (frame: SpawnFrame) => {
     // Without a process list, what a CLI starts outside its group could not be ended: take no work rather than leak it.
-    if (!canListProcesses() || !canReadEnvironments()) {
+    const blind = processAccessProblem(perl);
+    if (blind) {
       return refuse(
-        'this node cannot list its processes, their sessions and environments (ps, perl or /proc), so it could not clean up after the CLI',
+        `this node cannot list its processes, their sessions and environments (ps, perl or /proc), so it could not clean up after the CLI: ${blind}`,
         frame.turnId,
       );
     }

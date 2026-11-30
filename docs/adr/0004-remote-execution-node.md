@@ -159,6 +159,10 @@ switches, both off by default, gate the feature; with them off the remote code i
   a same-user orphan from during the turn that stays unreadable makes the exit `cleared: false`. Zombies count as gone. Linux
   nodes (epic 3) close this with cgroups.
 - A turn's background processes (a dev server, a watcher) do not outlive the turn on a node: they are ended with it.
+- A macOS node requires Apple's `/usr/bin/perl` (built with `syscall`). The node reads session ids (getsid) and
+  environments (sysctl `KERN_PROCARGS2`) through it, by that absolute path; a Perl first on PATH (Homebrew's, say) may
+  be built without `syscall` and is not used. Before it takes work the node runs both reads on itself; until they pass,
+  it refuses every spawn and the refusal says which read failed and why.
 - Linux nodes, shared nodes, automatic placement and moving sessions between nodes are not decided here.
 
 ## Evidence
