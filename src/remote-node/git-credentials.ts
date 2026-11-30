@@ -11,8 +11,9 @@
  *
  * Every token is written to the ledger (`DATA_DIR/remote-node-git-tokens.json`, atomic, 0600 — the model's file tools
  * may not touch it: `approvalRecordPaths`) before it is handed out, in both copies: the write is made twice, so the
- * `.bak` knows it too (no `.bak` older than a token may stay — a damaged live file would hide it from the start's
- * sweep); a token the ledger cannot keep is revoked at once and never leaves. An entry: a hash id, node, session, turn,
+ * `.bak` knows it too; a token the ledger cannot keep in both is revoked at once and never leaves. The ledger never
+ * loses the ability to revoke a token it handed out: the `.bak` is never removed (the last good copy), and a usable
+ * entry without its value makes that copy damaged (the other is read; neither readable is an explicit error). An entry: a hash id, node, session, turn,
  * repo, issued and expiry times, state. Its value stays only while it can still be used — the revoke call needs it —
  * and goes when it is revoked or expired. When the turn ends or its node is deleted, its tokens are revoked through
  * GitHub (`DELETE /installation/token`), so they answer 401 at once rather than living out their hour; at the daemon's
@@ -25,7 +26,6 @@
  * the helper's output (D2's cost, ADR 0004).
  */
 import { createHash } from 'node:crypto';
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
 import { Logger } from '../logger';
@@ -128,6 +128,11 @@ function parseEntry(raw: unknown): StoredEntry {
     throw new Error('a git token entry has an unknown state');
   }
   if (r.secret !== undefined && typeof r.secret !== 'string') throw new Error('a git token entry has a bad secret');
+  // A token that can still be used must carry the value its revoke needs: a copy that lost it is damaged — read the
+  // other copy — never a token to give up on as expired (review round 3 of #1549).
+  if ((state === 'live' || state === 'revoke_pending') && typeof r.secret !== 'string') {
+    throw new Error('a usable git token entry has lost the value its revoke needs');
+  }
   return {
     id: str('id'),
     nodeId: str('nodeId'),
@@ -305,12 +310,14 @@ export class GitCredentials {
       let revoked = 0;
       let pending = 0;
       for (const candidate of candidates) {
-        if (candidate.expiresAt <= this.now() || !candidate.secret) {
+        if (candidate.expiresAt <= this.now()) {
           this.update(candidate.id, { state: 'expired' });
           continue;
         }
+        // The parser refuses a usable entry without its value, so this cannot be missing here.
+        const secret = candidate.secret as string;
         try {
-          await this.authority.revoke(candidate.secret);
+          await this.authority.revoke(secret);
           this.update(candidate.id, { state: 'revoked', revokedAt: this.now() });
           revoked += 1;
           logger.info('Git token of a node turn revoked', { id: candidate.id, nodeId: candidate.nodeId });
@@ -366,11 +373,11 @@ export class GitCredentials {
   }
 
   /**
-   * Write the ledger, then write it again — which makes the `.bak` this generation too. No `.bak` older than a change
-   * may stay: an older one would hide a token issued since (from the start's sweep) when the live file is damaged, or
-   * keep a revoked token's value. When the second write fails the old `.bak` is removed; with `bothCopies` (a token
-   * about to be handed out) this then throws — the token must not leave on one copy (review round 2 of #1549). When the
-   * removal fails too, it throws either way (the change is in the live file, but it is not safe).
+   * Write the ledger, then write it again — which makes the `.bak` this generation too. The `.bak` is never removed:
+   * it is the last good copy (review round 3 of #1549). When the second write fails, the `.bak` stays the generation
+   * before — it holds every token handed out, since a token leaves only once both copies hold it: with `bothCopies` (a
+   * token about to be handed out) this throws, and the token never leaves (round 2). An older `.bak` can only hold an
+   * older state of a token (live where the live file says revoked): read from, it revokes once more, which is harmless.
    */
   private save(ledger: LedgerFile, options: { readonly bothCopies?: boolean } = {}): void {
     const write = () =>
@@ -385,31 +392,46 @@ export class GitCredentials {
     try {
       write();
     } catch (error) {
-      logger.warn('The git token ledger is saved, but its .bak could not be refreshed; removing the old .bak', {
+      logger.warn('The git token ledger is saved, but its .bak could not be refreshed; the .bak before stays', {
         error: (error as Error)?.message,
       });
-      fs.rmSync(`${this.file}.bak`, { force: true });
       if (options.bothCopies) throw error;
     }
   }
 }
 
+/** The start's sweep: what it revoked and left pending — and, when neither ledger copy can be read, why. */
+export interface SweepOutcome extends RevokeOutcome {
+  /** Neither copy of the ledger is usable: the tokens it holds cannot be revoked from it (logged as an error). */
+  readonly unrecoverable?: string;
+}
+
 /**
  * The start's sweep of the ledger in `dataDir`, whatever the registration switch says (`remote-node-git-sweep.ts`):
  * every token issued at or before `startedAt` that is still usable is revoked; one GitHub refuses stays pending and is
- * tried again on this ledger's timer.
+ * tried again on this ledger's timer. A ledger neither copy of which can be read is reported (`unrecoverable`), never
+ * taken for an empty one — and nothing in it is marked expired.
  */
-export function sweepGitTokenLedger(
+export async function sweepGitTokenLedger(
   dataDir: string,
   options: { readonly authority?: GitTokenAuthority; readonly startedAt?: number } = {},
-): Promise<RevokeOutcome> {
+): Promise<SweepOutcome> {
   const credentials = new GitCredentials({
     dataDir,
     authority: options.authority ?? githubAppTokenAuthority(),
     // No turn runs at a start: none of this sweep's tokens is issued for a live one.
     isTurnLive: () => false,
   });
-  return credentials.revokeLiveAtStartup(options.startedAt);
+  try {
+    return await credentials.revokeLiveAtStartup(options.startedAt);
+  } catch (error) {
+    const reason = (error as Error)?.message ?? String(error);
+    logger.error('The git token ledger cannot be read: the tokens it holds cannot be revoked from it', {
+      code: (error as { code?: string })?.code,
+      error: reason,
+    });
+    return { revoked: 0, pending: 0, unrecoverable: reason };
+  }
 }
 
 /**

@@ -708,8 +708,11 @@ async function start() {
     // outlives a restart. Only the ledger is read — with none on disk nothing of the remote code is loaded.
     void sweepNodeGitTokensAtStart(DATA_DIR).then(
       (swept) => {
-        if (swept && swept.revoked + swept.pending > 0)
+        if (swept?.unrecoverable) {
+          logger.error('The node git-token ledger is unreadable — its tokens could not be revoked at start', swept);
+        } else if (swept && swept.revoked + swept.pending > 0) {
           logger.info('Node turns’ git tokens of the previous run revoked', swept);
+        }
       },
       (error: Error) => logger.error('The node git-token ledger could not be swept at start', { error: error?.name }),
     );
