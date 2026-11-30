@@ -62,12 +62,17 @@ switches, both off by default, gate the feature; with them off the remote code i
      is created in two cases only: (a) the decision pipeline ended in `allow` (a static allow, or the classifier's
      allow), or (b) a person approved the call in the permission prompt. `evaluateToolPolicy` makes the decision
      through a node-card case. At the hook it turns `pass` into `ask`, whatever the mode, so a person is asked. At an
-     endpoint it answers `deny` for a call with no clearance. The endpoints are the MCP relay and in-process SDK MCP
+     endpoint it looks for a matching clearance first. A call the policy explicitly allows is accepted even without
+     one, but a matching clearance is consumed at that first enforcement, so it cannot admit the same call again later
+     in the turn after the policy has changed to `pass`. Any other call with no clearance gets `deny`. The endpoints are the MCP relay and in-process SDK MCP
      calls, which arrive as control messages the node could forge. They only enforce: they consume the clearance the
      decision names, atomically, and refuse when it is already gone. A replayed call therefore finds nothing and is
      refused. A permission prompt with no awaiting-approval record is answered `deny` without asking anyone.
      Clearances die with the turn. The fixed counts are zero calls before approval, zero after a refusal, and exactly
-     one after approval, on both the relay and the SDK MCP path.
+     one after approval, on both the relay and the SDK MCP path. After one call enforced as `allow`, a re-evaluation
+     in the same turn under a policy that now says `pass` runs it zero more times. RN-4b decides, as part of its
+     acceptance, which MCP tools get an explicit allow in `evaluateToolPolicy`. Today only incident sessions do
+     (`tool-policy.ts:277`).
    - **MCP relay (R6).** soma-work's internal stdio servers keep running on the main host, unchanged. The node's CLI
      gets only `soma-agent mcp-relay`. Servers whose env or headers the main host fills with a value (the GitHub MCP
      server receives an installation token, `src/mcp/server-factory.ts:18–29`) are relayed too. Only external servers
@@ -88,8 +93,11 @@ switches, both off by default, gate the feature; with them off the remote code i
    config, and none of the main host's `HOME`, `DATA_DIR`, `SOMA_CONFIG_DIR` or `CLAUDE_CONFIG_DIR`, as names, values or paths.
 5. **The node answers facts. The main host's policy decides writes (D7).** From RN-5, Write and Edit checks on a
    node card take the real path, link status and git root from the node over `rpc`, and the existing write boundary
-   and secret-path guard decide. A slow or incomplete answer is a refusal. From RN-4a, the first PR that puts placement
-   in code, until RN-5, a node turn's Write, Edit and NotebookEdit are refused outright (R15).
+   and secret-path guard decide. A slow or incomplete answer is a refusal. Until RN-5, a node turn's Write, Edit and
+   NotebookEdit are refused outright (R15). The proof comes in two parts. RN-1 shows the tunnel can enforce the
+   refusal: the harness's host hook refuses all three tools, and none of them changes its target file. RN-4a, the
+   first PR that puts placement in code, shows the production policy (the node-card case of `evaluateToolPolicy`)
+   decides it.
 6. **Node defaults (D3, D6, R16).** The sandbox is on and writes are limited to the work root (default
    `~/soma-work/<session>`). The owner may switch the sandbox off; that does not lift the main host's policy. A turn
    an admin directs in admin mode is allowed as on a main card (D4), but it runs with the default sandbox profile, not
@@ -131,7 +139,7 @@ switches, both off by default, gate the feature; with them off the remote code i
 - Until epic 2 lands, a node card shows "not supported on node cards yet" for code changes, PR auto-linking, file view,
   artifact snapshots, rewind, dashboard restore, summary fork and the process tab (R21). It does not quietly break.
   Restart redelivery, which reads the transcript, is off for node cards, so a restart never resends a node turn.
-- On a node card, an MCP tool that the policy does not explicitly allow asks a person, even in auto mode. To reduce that,
+- On a node card, an MCP tool that the policy does not explicitly allow asks a person, even in auto and bypass mode. To reduce that,
   add explicit allow cases to `evaluateToolPolicy`, never to an endpoint.
 - Each Write and Edit on a node card costs one round trip for path facts from RN-5 on. Each relayed MCP call costs one
   hop plus a policy evaluation. Each hook call costs one round trip, measured and recorded by RN-1.
