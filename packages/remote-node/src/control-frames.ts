@@ -123,6 +123,37 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   'turn-ended': 'node',
 };
 
+/** Each frame's fields besides `type`, in order — what the decoder accepts, and the table `.prd/42` §3 shows. */
+export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonly string[]>> = {
+  challenge: ['nonce'],
+  auth: ['nodeId', 'nonce', 'ts', 'sig'],
+  hello: ['agentVersion', 'os', 'arch', 'cores', 'memBytes', 'workRoot', 'cliVersions', 'liveTurns'],
+  ping: [],
+  pong: [],
+  'open-channel': ['channelId', 'token', 'sdkVersion', 'cliVersion', 'sessionKey', 'turnId'],
+  revoked: [],
+  bye: ['reason'],
+  'turn-ended': ['sessionKey', 'turnId', 'cleared'],
+};
+
+const SENDER_LABEL: Readonly<Record<ControlSide | 'either', string>> = {
+  main: '메인 → 노드',
+  node: '노드 → 메인',
+  either: '양쪽',
+};
+
+/**
+ * The control frames as the markdown table in `.prd/42` §3 — generated from {@link CONTROL_FRAME_SENDER} and
+ * {@link CONTROL_FRAME_FIELDS}, and a test holds the document to it character for character.
+ */
+export function controlFrameTable(): string {
+  const rows = (Object.keys(CONTROL_FRAME_FIELDS) as Array<ControlFrame['type']>).map((type) => {
+    const fields = CONTROL_FRAME_FIELDS[type];
+    return `| \`${type}\` | ${SENDER_LABEL[CONTROL_FRAME_SENDER[type]]} | ${fields.length === 0 ? '—' : fields.map((f) => `\`${f}\``).join(' · ')} |`;
+  });
+  return ['| 프레임 | 보내는 쪽 | 필드 (`type` 말고) |', '|---|---|---|', ...rows].join('\n');
+}
+
 /** The longest control frame either end accepts (JSON text). */
 export const MAX_CONTROL_FRAME_BYTES = 256 * 1024;
 /** The most turns one `hello` lists. */
@@ -229,10 +260,10 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
 
   switch (type as ControlFrame['type']) {
     case 'challenge':
-      only(value, ['type', 'nonce']);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS.challenge]);
       return { type: 'challenge', nonce: matching(value, 'nonce', NONCE, 'a base64url nonce') };
     case 'auth':
-      only(value, ['type', 'nodeId', 'nonce', 'ts', 'sig']);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS.auth]);
       return {
         type: 'auth',
         nodeId: matching(value, 'nodeId', ID, 'an id'),
@@ -241,7 +272,7 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         sig: matching(value, 'sig', BASE64, 'base64'),
       };
     case 'hello': {
-      only(value, ['type', 'agentVersion', 'os', 'arch', 'cores', 'memBytes', 'workRoot', 'cliVersions', 'liveTurns']);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS.hello]);
       const list = value.cliVersions;
       if (!Array.isArray(list) || list.length > MAX_CLI_VERSIONS) fail('hello.cliVersions must be a short list');
       const cliVersions = list.map((entry) => {
@@ -268,10 +299,10 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
     case 'ping':
     case 'pong':
     case 'revoked':
-      only(value, ['type']);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS[type as 'ping' | 'pong' | 'revoked']]);
       return { type: type as 'ping' | 'pong' | 'revoked' };
     case 'open-channel':
-      only(value, ['type', 'channelId', 'token', 'sdkVersion', 'cliVersion', 'sessionKey', 'turnId']);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['open-channel']]);
       return {
         type: 'open-channel',
         channelId: matching(value, 'channelId', ID, 'an id'),
@@ -282,7 +313,7 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         turnId: matching(value, 'turnId', TURN_ID, 'a turn id'),
       };
     case 'turn-ended': {
-      only(value, ['type', 'sessionKey', 'turnId', 'cleared']);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['turn-ended']]);
       if (typeof value.cleared !== 'boolean') fail('turn-ended.cleared must be a boolean');
       return {
         type: 'turn-ended',
@@ -292,7 +323,7 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
       };
     }
     case 'bye':
-      only(value, ['type', 'reason']);
+      only(value, ['type', ...CONTROL_FRAME_FIELDS.bye]);
       return { type: 'bye', reason: bounded(value, 'reason', MAX_REASON) };
   }
 }
