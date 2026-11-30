@@ -113,6 +113,11 @@ export interface GitCredentialAnswer {
   readonly expiresAt: number;
 }
 
+/** A token's name in the ledger and in logs: the first 16 hex digits of its SHA-256. */
+function tokenId(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 16);
+}
+
 function parseEntry(raw: unknown): StoredEntry {
   const r = raw as Record<string, unknown>;
   const str = (key: string) => {
@@ -128,10 +133,15 @@ function parseEntry(raw: unknown): StoredEntry {
     throw new Error('a git token entry has an unknown state');
   }
   if (r.secret !== undefined && typeof r.secret !== 'string') throw new Error('a git token entry has a bad secret');
-  // A token that can still be used must carry the value its revoke needs: a copy that lost it is damaged — read the
-  // other copy — never a token to give up on as expired (review round 3 of #1549).
-  if ((state === 'live' || state === 'revoke_pending') && typeof r.secret !== 'string') {
-    throw new Error('a usable git token entry has lost the value its revoke needs');
+  // A token that can still be used must carry the value its revoke needs — the token itself, which its id names (the
+  // hash recorded at issue): a copy whose value is missing, empty or altered is damaged — read the other copy — never
+  // a token to give up on as expired (round 3), nor one to "revoke" with a wrong value GitHub answers 401 (round 4).
+  if (state === 'live' || state === 'revoke_pending') {
+    if (typeof r.secret !== 'string' || r.secret === '' || tokenId(r.secret) !== r.id) {
+      throw new Error(
+        'a usable git token entry has lost the value its revoke needs (missing, or not the token its id names)',
+      );
+    }
   }
   return {
     id: str('id'),
@@ -231,7 +241,7 @@ export class GitCredentials {
     const [owner, name] = repo.split('/');
     const minted = await this.authority.mint({ owner, name }, GIT_TOKEN_PERMISSIONS);
     const entry: StoredEntry = {
-      id: createHash('sha256').update(minted.token).digest('hex').slice(0, 16),
+      id: tokenId(minted.token),
       nodeId: turn.nodeId,
       sessionKey: turn.sessionKey,
       turnId: turn.turnId,

@@ -4,6 +4,7 @@
  * run left live — it reads the ledger only, apart from the lazily loaded remote services. With no ledger on disk (a
  * host that never ran a node turn) nothing of the remote code is loaded.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -35,8 +36,10 @@ function writeLedger(entries: Array<Record<string, unknown>>): void {
 }
 
 function entry(n: number, issuedAt: number): Record<string, unknown> {
+  const secret = `ghs_left_live_by_a_previous_run_${n}`;
   return {
-    id: `000000000000000${n}`,
+    // As the ledger names a token: the first 16 hex digits of its SHA-256 (a usable entry is checked against it).
+    id: createHash('sha256').update(secret).digest('hex').slice(0, 16),
     nodeId: 'node_a',
     sessionKey: 'work:C1:1.1',
     turnId: `turn-${n}`,
@@ -44,7 +47,7 @@ function entry(n: number, issuedAt: number): Record<string, unknown> {
     issuedAt,
     expiresAt: Date.now() + 3_600_000,
     state: 'live',
-    secret: `ghs_left_live_by_a_previous_run_${n}`,
+    secret,
   };
 }
 

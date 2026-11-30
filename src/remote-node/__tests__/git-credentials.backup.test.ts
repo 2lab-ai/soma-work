@@ -140,3 +140,53 @@ describe('the ledger never loses a token it handed out (P1, review round 3 of #1
     }
   });
 });
+
+/**
+ * Review round 4 of #1549: a usable entry's value is the token itself only when its SHA-256 prefix is the `id` recorded
+ * at issue. A value that does not match (empty, one character changed) makes that copy damaged: revoking with it would
+ * get GitHub's 401 — read as "already dead" — while the real token lives on, and the good copy would be overwritten.
+ */
+describe('a usable entry whose value does not match its id is a damaged copy (P1, review round 4 of #1549)', () => {
+  const ORIGINAL = 'ghs_backup_test_token_1_abcdefghij';
+  const corrupt = (value: string) => `${value.slice(0, 10)}X${value.slice(11)}`;
+
+  it.each([
+    ['emptied', () => ''],
+    ['one character changed', () => corrupt(ORIGINAL)],
+  ])('primary value %s + a good backup: revoked with the right value from the backup', async (_label, damaged) => {
+    await credentials().issue(TURN, REQUEST);
+    const primary = JSON.parse(fs.readFileSync(LIVE(), 'utf8'));
+    primary.entries[0].secret = damaged();
+    fs.writeFileSync(LIVE(), JSON.stringify(primary));
+    const backupBefore = fs.readFileSync(BAK(), 'utf8');
+    authority.revoke.mockClear();
+    let backupAtRevoke = '';
+    authority.revoke.mockImplementation(async () => {
+      backupAtRevoke = fs.readFileSync(BAK(), 'utf8');
+    });
+
+    const swept = await sweepGitTokenLedger(dataDir, { authority });
+    expect(authority.revoke.mock.calls.map(([t]) => t)).toEqual([ORIGINAL]);
+    expect(swept).toMatchObject({ revoked: 1, pending: 0 });
+    expect(swept.unrecoverable).toBeUndefined();
+    // The good copy was untouched until the revoke succeeded.
+    expect(backupAtRevoke).toBe(backupBefore);
+  });
+
+  it('both copies’ values do not match: unrecoverable, no GitHub call, neither file rewritten', async () => {
+    await credentials().issue(TURN, REQUEST);
+    for (const file of [LIVE(), BAK()]) {
+      const copy = JSON.parse(fs.readFileSync(file, 'utf8'));
+      copy.entries[0].secret = corrupt(ORIGINAL);
+      fs.writeFileSync(file, JSON.stringify(copy));
+    }
+    const before = [fs.readFileSync(LIVE(), 'utf8'), fs.readFileSync(BAK(), 'utf8')];
+    authority.revoke.mockClear();
+
+    const swept = await sweepGitTokenLedger(dataDir, { authority });
+    expect(swept).toMatchObject({ revoked: 0, pending: 0 });
+    expect(swept.unrecoverable).toBeDefined();
+    expect(authority.revoke).not.toHaveBeenCalled();
+    expect([fs.readFileSync(LIVE(), 'utf8'), fs.readFileSync(BAK(), 'utf8')]).toEqual(before);
+  });
+});
