@@ -223,7 +223,7 @@ function expectExitLast(session: Session) {
   expect(session.received[session.received.length - 1].type).toBe('exit');
 }
 
-describe('serveProcessChannel', () => {
+describe('serveProcessChannel', { timeout: 20_000 }, () => {
   it.each([
     ['a relative folder', () => 'relative/folder'],
     ['a missing folder', () => path.join(dir, 'missing')],

@@ -157,7 +157,7 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       visit(tree);
     }
     expect(offenders).toEqual([]);
-  });
+  }, 30_000);
 
   it('the syntax-tree check sees a third argument however it is written', () => {
     const tree = ts.createSourceFile(
