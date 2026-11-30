@@ -7,7 +7,8 @@ Status: 설계 — Proposed (RN-1 실측 뒤 확정) · 작성 2026-11-30 · 기
 > 요약: 바뀌는 곳은 SDK의 spawn 훅 하나다. 배치가 노드면 `RemoteClaudeProcess`(SDK가 아는 `SpawnedProcess` 모양)가 노드
 > 에이전트에게 CLI를 띄우게 하고, 그 입출력을 노드가 바깥으로 건 WebSocket 하나(채널 다섯: control · stdio · api · mcp · rpc)로
 > 나른다. 권한 훅 · 권한 프롬프트 · 메인 안 MCP는 지금처럼 메인 안에서 돌고, 메인에 닿는 통로는 메인 끝에서 정책을 다시 건다 —
-> 훅이 이 턴에 본 호출을 (도구, 입력 다이제스트)로 기록하고, 종단은 그 기록을 한 번만 소비한다. 노드가 받는 자격은 턴 토큰과
+> 정책이 allow했거나 사람이 승인한 호출만 (도구, 입력 다이제스트)로 기록하고, 기록 없는 `pass`는 허용이 아니다. 판정은
+> `evaluateToolPolicy`의 노드 카드 케이스가 내리고 종단은 기록을 한 번만 소비하는 집행만 한다. 노드가 받는 자격은 턴 토큰과
 > 세션 저장소로 좁힌 git 토큰뿐이고, git 토큰 발급 원장은 메인 재시작을 넘겨 남는다. 스위치 둘(등록 · 실행)이 단계별로 열리고,
 > 사용자 배치는 맨 끝(RN-3)이다.
 
@@ -18,7 +19,7 @@ Status: 설계 — Proposed (RN-1 실측 뒤 확정) · 작성 2026-11-30 · 기
 ├─ 1. 모듈 배치
 ├─ 2. 한 턴의 흐름 — 오늘 vs 원격
 ├─ 3. 전선 — 연결 하나, 채널 다섯
-├─ 4. 신뢰 경계와 종단 강제 — 상관 검사 · 1회 소비 · pass 규칙
+├─ 4. 신뢰 경계와 종단 강제 — 통과 기록 · 1회 소비 · pass는 허용이 아님
 ├─ 5. env 허용 목록
 ├─ 6. 토큰과 키의 수명 — 턴 토큰 · git 토큰 · 발급 원장
 ├─ 7. 스위치 두 개와 단계별로 켜지는 것
@@ -27,7 +28,7 @@ Status: 설계 — Proposed (RN-1 실측 뒤 확정) · 작성 2026-11-30 · 기
 └─ 10. 자기 재시작 배포와 사람용 되돌리기
 ```
 
-결정 번호(D1–D7, R1–R21)와 인수 시나리오(A1–A52)는 [41](41-remote-node-spec.md)의 것이다. 파일 이름 중 이슈 본문에 없는 것은
+결정 번호(D1–D7, R1–R21)와 인수 시나리오(A1–A53)는 [41](41-remote-node-spec.md)의 것이다. 파일 이름 중 이슈 본문에 없는 것은
 "(가칭)"으로 표시했다 — 구현 PR에서 정한다.
 
 ## 1. 모듈 배치
@@ -48,14 +49,15 @@ src/remote-node/
   hub.ts (가칭)              /agent/connect — 서명 챌린지 · 하트비트 · 채널 다중화 · 노드 삭제 시 즉시 끊기      RN-2b  R18
   llm-proxy.ts               api 채널 종단 — 턴 토큰 · Messages만 · 모델 목록 · 메인 자격 부착                    RN-4a  R7
   git-credentials.ts         세션 저장소 토큰 발급 · 발급 원장 · 폐기                                            RN-4a  D2 R8
-  call-clearance.ts (가칭)   훅 판정 기록 (도구, 입력 다이제스트) · 1회 소비 · 턴 종료 시 버림                    RN-4b  R4 R5
+  call-clearance.ts (가칭)   통과 기록(정책 allow · 사람 승인) · 승인 대기 기록 · 원자적 1회 소비 · 턴 종료 시 버림  RN-4b  R4 R5
   mcp-relay.ts               mcp 채널 종단 — evaluateToolPolicy + call-clearance                                  RN-4b  R6
   file-bridge.ts (가칭)      slack-mcp 파일 다리                                                                 RN-4b  R9
   workspace-host.ts          경로 사실 RPC (WorkspaceHost의 원격 구현)                                           RN-5   D7
+src/agent-runtime/policy/tool-policy.ts   evaluateToolPolicy의 노드 카드 케이스 — 훅: pass → ask, 종단: 기록 없으면 deny     RN-4b  R4 R5
 src/mcp-config-builder.ts · src/internal-mcp-server-resolver.ts   노드 카드면 중계 명령                           RN-4b  R6
 src/working-directory-manager.ts · src/file-handler.ts           노드 폴더 · 업로드 전달                          RN-4c  D6
 src/agent-runtime/policy/native-write-boundary.ts · devops-secret-guard.ts   노드 사실로 판정                     RN-5   D7
-src/session-registry.ts            placement {nodeId, workDir} 영속 (RN-4a는 시험 하네스만)                       RN-4a · RN-3  R17
+src/session-registry.ts            placement {nodeId, workDir} 영속 (RN-4a는 시험 하네스만, 소유자 검사는 RN-5)   RN-4a · RN-5 · RN-3  R17
 packages/slack/src/pipeline/session-initializer.ts   첫 턴 전 배치 결정                                           RN-3   R17
 src/user-task-queue/* · src/process-monitor/cpu-limits.ts        개인 노드 카드 한도 면제                         RN-3   D5
 src/conversation/*-routes.ts       /agent/install.sh · POST /api/agent/register · /agent/connect · 노드 목록 · 삭제  RN-2b
@@ -77,6 +79,8 @@ src/config.ts                      remoteNodes.registration (RN-2b) · remoteNod
 - 원격 모듈(`src/agent-runtime/remote/*`, `src/remote-node/*`)은 스위치가 켜졌을 때만 지연 import한다(R2). 정적 import 그래프에
   들어가지 않으므로 CI Lean Verify의 import 그래프 증명(레이어링 · CLI 로드 순수성)과 부딪히지 않는다. 새 워크스페이스
   `packages/soma-agent`가 ImportGraph의 계층 목록에 등록돼야 하는지는 RN-2a에서 확인한다.
+- 이름 메모: `placement`는 에픽 자식 폴더의 `placedDir` · `placedDirOf`(`packages/slack/src/pipeline/session-initializer.ts:500–511`)와 겹친다.
+  구현 PR에서 이름을 갈라 둔다(예: `nodePlacement`).
 - 노드 에이전트는 메인 코드를 import하지 않는다. 둘이 함께 쓰는 것(전선 프레임 모양, env 허용 목록, 경로 사실의 모양)은 처음부터
   한 패키지에 둔다(rules/packaging.md — 복사 금지).
 
@@ -116,12 +120,12 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
           └ control: spawn {turnId, sessionKey, cliVersion, args, cwd, env, turnToken}
              └ 노드: CLI 버전 확인(없으면 받고 체크섬) → 폴더 준비 → CLI 실행, stdio를 채널에
                 ├ stdout(stream-json) → 메인 SDK → 지금의 스트림 처리 · Slack · 대시보드 (변경 없음)
-                ├ 도구 호출 → hook_callback → 메인 policyHook → 판정 + 기록(call-clearance) (R4)
-                ├ ask · pass → permission-prompt(mcp_message) → 기록 있을 때만 Slack UI (R5)
+                ├ 도구 호출 → hook_callback → 메인 policyHook → evaluateToolPolicy(노드 카드: pass → ask) · allow면 통과 기록 (R4)
+                ├ ask → permission-prompt(mcp_message) → 승인 대기 기록 있을 때만 Slack UI → 승인 = 통과 기록 (R5)
                 ├ LLM 호출 → 루프백 프록시 → api 채널 → 메인이 턴 토큰 확인 후 자격 붙여 전달 (R7)
-                ├ 중계 shim → mcp 채널 → 메인 종단(evaluateToolPolicy + 기록 소비) → 실제 MCP 서버(메인) (R4 · R6)
+                ├ 중계 shim → mcp 채널 → 메인 종단(evaluateToolPolicy 판정을 집행 · 기록 1회 소비) → 실제 MCP 서버(메인) (R4 · R6)
                 ├ git push → credential helper → rpc → 메인이 세션 저장소 토큰 발급 · 원장 (R8)
-                └ Write · Edit → (RN-5 전) 훅 거절 / (RN-5 뒤) 경로 사실 rpc → 메인 쓰기 경계 (R15 · D7)
+                └ Write · Edit → (RN-4a부터 RN-5 전) 훅 거절 / (RN-5 뒤) 경로 사실 rpc → 메인 쓰기 경계 (R15 · D7)
  중단 → SDK abort → RemoteClaudeProcess.kill → control: kill → 노드가 CLI 트리 종료 → exit 한 번
  턴 종료 → 턴 토큰 폐기 · 기록 버림 · git 토큰 폐기
 ```
@@ -154,44 +158,58 @@ RN-10의 재접속 이어 붙이기가 쓴다(그 전까지는 단절 = 턴 실�
 | 통로 | 노드가 할 수 있는 위조 | 메인 끝의 강제 | 결정 |
 |---|---|---|---|
 | 네이티브 도구(Bash · Write · Edit · Read) | 무엇이든 — 소유자 기계 안에서 | 메인에 효과가 없으므로 강제 대상이 아니다. 협조하는 CLI에는 훅이 걸린다(RN-5 전 쓰기 거절, RN-5 뒤 경로 사실로 판단) | R3 · R15 · D7 |
-| 훅 콜백(`hook_callback`) | 훅을 건너뛰거나 다른 입력으로 부르기 | 훅 결과는 기록을 만들 뿐이다. 훅을 건너뛴 호출은 기록이 없어 종단에서 거절된다 | R4 |
-| MCP 중계(`mcp`) | 아무 `tools/call`, 같은 호출 재생 | `evaluateToolPolicy` 재실행 + 기록 소비(§4.1) · 세션 · 사용자 귀속 · 턴이 살아 있을 때만 | R4 · R6 |
-| 메인 안 SDK MCP(`mcp_message`) | 위조한 제어 메시지, 아무 도구에 대한 권한 프롬프트 | 같은 §4.1. `permission-prompt`는 기록이 있을 때만 사람에게 묻는다 | R5 |
+| 훅 콜백(`hook_callback`) | 훅을 건너뛰거나 다른 입력으로 부르기 | 통과 기록은 정책 allow와 사람의 승인만 만든다. 훅을 건너뛴 호출은 기록이 없어 종단 판정이 deny | R4 |
+| MCP 중계(`mcp`) | 아무 `tools/call`, 같은 호출 재생 | `evaluateToolPolicy`의 노드 카드 판정을 집행 · 기록 1회 소비(§4.1) · 세션 · 사용자 귀속 · 세션별 `tools/list` · 턴이 살아 있을 때만 | R4 · R6 |
+| 메인 안 SDK MCP(`mcp_message`) | 위조한 제어 메시지, 아무 도구에 대한 권한 프롬프트 | 같은 §4.1. `permission-prompt`는 승인 대기 기록이 있을 때만 사람에게 묻는다 | R5 |
 | LLM 프록시(`api`) | 다른 경로 · 모델, 끝난 턴의 토큰 | 턴 토큰 · Messages만 · 모델 목록 · 테넌트 고정 | R7 |
 | git 자격(`rpc`) | 다른 저장소, 턴 밖 요청 | 메인이 아는 세션 저장소만 · 턴이 살아 있을 때만 · 원장 · 폐기 | R8 |
 | 파일 다리(`rpc`) | 루트 밖 · 큰 파일 | 세션 폴더 안(경로 사실로 판단) · 1 GB 상한 · 턴이 살아 있을 때만 | R9 |
 | 기록 스트림(`stdout`) | 꾸민 메시지 · 도구 결과 | 강제할 수 없다 — 한계(R20). 권한 결정 · 종단 판정 · 토큰 발급은 메인이 직접 만든 기록이라 믿을 수 있다 | R20 |
 
-### 4.1 상관 검사 — 1회 소비와 pass 규칙
+### 4.1 통과 기록 — pass는 허용이 아니다, 판정은 한 함수, 종단은 집행만
+
+훅의 `pass`는 "정책은 의견 없음 — SDK · 사람에게 맡김"이다(`build-stream-options.ts:663–667`). legacy 모드에서는 SDK가 사람에게 묻고,
+auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그래서 노드 카드에서 `pass`를 통과로 기록하지 않는다. 통과 기록은 (a)
+결정 파이프라인이 `allow`로 끝났을 때와 (b) 사람이 승인했을 때만 생긴다. 허용 · 거부 판정은 모두 `evaluateToolPolicy`(노드 카드 케이스
+포함)가 내리고, 훅 · 권한 프롬프트 · 종단은 집행만 한다(`rules/permission.md`).
 
 ```
-훅 (노드 카드, 턴 t, 도구 호출 (tool, input))
-  r = evaluateToolPolicy(tool, input, ctx)            ← 지금과 같은 함수 · 같은 판정 (rules/permission.md)
+훅 (노드 카드, 턴 t, 호출 (tool, input))
   d = sha256(canonicalJson(input))                     ← 키 정렬 · 공백 없음
-  allow, pass                 → clearance[t] += (tool, d, 통과)
-  classify → 분류기 allow     → clearance[t] += (tool, d, 통과)
-  classify → 분류기 ask       → clearance[t] += (tool, d, 승인 대기)
-  deny                        → 기록 없음
+  r = evaluateToolPolicy(tool, input, ctx{ node: { stage: 'hook' } })
+  deny                         → 기록 없음, 훅 deny
+  allow                        → 통과(tool, d), 훅 allow                      ← (a) 정적 allow
+  classify → 분류기 allow      → 통과(tool, d), 훅 allow                      ← (a) 파이프라인 ③의 allow
+  classify → 분류기 ask        → 승인 대기(tool, d), 훅 ask
+  pass                         → 노드 카드 케이스가 ask로 → 승인 대기(tool, d), 훅 ask    ← legacy · auto · bypass 모두
 
-권한 프롬프트 (permission-prompt 또는 canUseTool) 요청 (tool, input)
-  (tool, d)의 통과 · 승인 대기 기록이 없으면 → 사람에게 묻지 않고 deny로 답
-  사람 허락 → 그 기록 = 통과        사람 거절 → 그 기록 삭제
+권한 프롬프트 (permission-prompt · canUseTool) 요청 (tool, input)
+  승인 대기(tool, d) 없음      → 사람에게 묻지 않고 deny
+  사람 승인                    → 그 기록 = 통과(tool, d)                       ← (b)
+  사람 거절                    → 그 기록 삭제
 
-종단 (mcp 중계 tools/call, 메인 안 SDK MCP tools/call)
-  턴 t가 살아 있지 않음        → 거절
-  r = evaluateToolPolicy(tool, input, ctx)
-  deny                         → 거절
-  allow                        → 받음 (맞는 통과 기록이 있으면 하나 소비)
-  pass, classify               → 맞는 통과 기록을 하나 소비하고 받음 · 없으면 거절
+종단 (중계 tools/call · 메인 안 SDK MCP tools/call)           ← 집행만
+  r = evaluateToolPolicy(tool, input, ctx{ node: { stage: 'endpoint', turnAlive, cleared: 통과 기록 조회 } })
+     턴이 끝남                         → deny (node-card: turn ended)
+     정적 deny                         → deny
+     allow                             → allow
+     통과(tool, d) 있음                → allow, 그 기록을 가리킴 (node-card: cleared)
+     그 밖 (pass · ask · classify)     → deny (node-card: no clearance)
+  집행: allow가 기록을 가리키면 원자적으로 소비 — 이미 소비됐으면(동시 재생) 거절. 그 밖에는 r을 그대로 따른다.
 
-턴 종료 → clearance[t] 전부 버림
+턴 종료 → 기록 전부 버림
 ```
 
-- 기록은 여러 벌이 쌓일 수 있다(같은 호출을 두 번 하면 훅도 두 번 지나므로 기록도 둘). 소비는 하나씩 — 재생은 남은 기록이 없어
-  거절된다.
-- CLI가 훅에 준 입력과 실제 호출 입력의 모양이 다르면 다이제스트가 어긋나 거절된다(fail-closed). RN-4b의 실제 CLI 시험(V4b.1)이
-  둘이 같다는 것을 고정한다.
-- 배치 없는 카드에는 이 장치가 없다 — 지금 경로 그대로(R14, 골든).
+- `evaluateToolPolicy`는 순수 함수 그대로다 — 기록 조회는 `ctx`로 들어오고, 소비(상태 변경)는 집행자가 판정이 가리킨 기록에 대해서만
+  한다. 종단 모듈은 정책 밖에서 `allow`를 만들지 않는다(`rules/permission.md` 검증 1이 잡는다, V4b.5).
+- 기록은 여러 벌이 쌓일 수 있다(같은 호출을 두 번 하면 훅도 두 번 지나므로 기록도 둘). 소비는 하나씩 — 재생은 남은 기록이 없어 거절된다.
+  기록은 종단에 닿을 수 있는 호출(`mcp__*`)에만 남긴다.
+- 횟수로 고정한다(V4b.1 · V4b.2): 중계 서버와 SDK MCP 핸들러 모두 승인 전 0회 · 거절 후 0회 · 승인 후 정확히 1회, 재생은 거절.
+- CLI가 훅에 준 입력과 실제 호출 입력의 모양이 다르면 다이제스트가 어긋나 거절된다(fail-closed). 실제 CLI 시험이 둘이 같다는 것을
+  고정한다(V4b.1).
+- 대가: 노드 카드에서는 정책이 명시적으로 allow하지 않은 MCP 도구가 auto 모드에서도 사람에게 묻는다. 줄여야 하면 `evaluateToolPolicy`에
+  명시적 allow 케이스를 더한다 — 종단에 더하지 않는다.
+- 배치 없는 카드에는 이 케이스가 없다 — 지금 경로 그대로(R14, 골든).
 
 ## 5. env 허용 목록
 
@@ -210,8 +228,9 @@ RN-10의 재접속 이어 붙이기가 쓴다(그 전까지는 단절 = 턴 실�
 | `config.json#claude.env`(운영자 추가 env) | 보내지 않음 | — | 허용 목록에 없으므로. 노드에 필요하면 노드 설정에서 |
 | `HOOKS_PROXY_ENABLED` | 보내지 않음 | — | 노드 CLI의 플러그인 훅은 자체 추적 모드(`src/local/hooks/hook-proxy.sh` 기본) |
 
-검사(V1.10 · V4b.3)는 env만이 아니라 `spawn` 프레임 전체 — 인자의 `--mcp-config`에 든 서버 env · headers까지 — 에서 금지 키 이름과
-메인 비밀 값(lease 토큰 · llmux 키 · 설치 토큰)이 0인지 본다. M1에서는 노드 `ps eww`로 실측한다(VM.4).
+검사는 **RN-1부터** env만이 아니라 `spawn` 프레임 전체 — env · args · cwd, 인자의 `--mcp-config`에 든 서버 env · headers까지 — 에서 금지
+키 이름 · 메인 비밀 값(lease 토큰 · llmux 키 · 설치 토큰) · 메인 경로(메인의 `HOME` · `DATA_DIR` · 설정 디렉터리)가 0인지 본다(V1.10,
+중계 서버 설정은 V4b.3). 이 통로를 처음 여는 PR의 필수 시험이다. M1에서는 노드 `ps eww`로 실측한다(VM.4).
 
 ## 6. 토큰과 키의 수명
 
@@ -249,7 +268,8 @@ interface GitTokenEntry {
 
 `config.json` `remoteNodes: { registration: false, dispatch: false }`. 둘 다 꺼져 있으면 원격 모듈을 읽지 않는다. `dispatch`는
 `registration`이 켜져 있을 때만 의미가 있다(아니면 기동 로그에 경고 한 줄, 꺼진 것으로 본다). 골든 시험(V1.11)은 RN-1부터 모든
-PR에서 돈다.
+PR에서 돈다. 보호 장치는 그 경로를 처음 여는 PR의 필수 시험이다: 전선 금지 검사는 RN-1, 노드 턴 쓰기 거절은 배치가 처음 코드에
+들어오는 RN-4a, 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 실노드 실행이 처음 열리는 RN-5.
 
 | PR | 생기는 스위치 | 새로 생기는 것 | 켤 수 있는 사람 · 곳 | 일반 카드의 원격 스폰 | 증명 |
 |---|---|---|---|---|---|
@@ -257,11 +277,11 @@ PR에서 돈다.
 | RN-1 | — | 원격 프로세스 대역 · 루프백 에이전트(시험 전용) · 원격 자식 추적 · 전선 env | 시험에서만 로드 | 0 | V1.x |
 | RN-2a | — | `packages/soma-agent`(노드에 깔리는 것 — 메인은 로드하지 않음) | — | 0 | V2.1 · V2.3 · V2.5 |
 | RN-2b | `registration` | 등록 토큰 · `install.sh` · 등록 · 연결 · 노드 탭 · `agent install` | 어드민이 호스트 `config.json`에서 | 0 — 등록 ≠ 실행 | V2.x |
-| RN-4a | — | 배치 기록(시험 하네스 전용) · 스포너 분기 · 원격 정리 · LLM 프록시 · git helper · 발급 원장 | 시험 노드 · 시험 카드(CI 루프백 + 로컬 하네스) | 0 | V4a.x |
-| RN-4b | — | 중계 · 상관 검사 · 파일 다리 | 시험 | 0 | V4b.x |
-| RN-4c | — | 노드 프로필 · 폴더 · 업로드 · 미지원 표시 · 노드 턴 쓰기 거절 | 시험 | 0 | V4c.x |
-| RN-5 | `dispatch` | 경로 사실 RPC · 노드 쓰기 판정 · **실노드로 턴을 보내는 경로(처음)** | 어드민(두 스위치를 켠 호스트) | 0 — 어드민 배치만 | V5.x |
-| RN-3 | — | Slack `node` · `내 맥에서 실행` · 기본 실행 위치 · D5 면제 · D4 대가(R16) | 사용자(두 스위치를 켠 호스트) | 사용자가 고를 때만 | V3.x |
+| RN-4a | — | 배치 기록(시험 하네스 전용) · 스포너 분기 · 원격 정리 · LLM 프록시 · git helper · 발급 원장 · **노드 턴 Write · Edit · NotebookEdit 거절**(필수, R15) | 시험 노드 · 시험 카드(CI 루프백 + 로컬 하네스) | 0 | V4a.x (V4a.6 필수) |
+| RN-4b | — | 중계 · `evaluateToolPolicy` 노드 카드 케이스 · 통과 기록 · 파일 다리 | 시험 | 0 | V4b.x |
+| RN-4c | — | 노드 프로필 · 폴더 · 업로드 · 미지원 표시 | 시험 | 0 | V4c.x |
+| RN-5 | `dispatch` | 경로 사실 RPC · 노드 쓰기 판정 · **실노드로 턴을 보내는 경로(처음)** · 함께 필수: 스폰 시점 소유자 검사 · 관리자 턴 기본 샌드박스(sandbox-off 미상속) · 돌기 전 소유자 알림 · 지시자 · 노드 기록 | 어드민(두 스위치를 켠 호스트) | 0 — 어드민 배치만 | V5.x (V5.5 · V5.6 필수) |
+| RN-3 | — | Slack `node` · `내 맥에서 실행` · 기본 실행 위치 · D5 면제 · D4(추가 차단 없음) | 사용자(두 스위치를 켠 호스트) | 사용자가 고를 때만 | V3.x |
 | M1 | dev 호스트에서 둘 다 켬 | 오너의 맥 등록 · 실측 | 오너 | — | VM.x |
 | 에픽 2 | — | RN-6 – RN-10 (서로 독립) | — | — | V6.1 – V10.1 |
 
@@ -279,7 +299,7 @@ PR에서 돈다.
 | CLI 버전을 받지 못함 · 체크섬 불일치 | spawn error → 턴 실패 | 기존 캐시 유지 | "노드 CLI 준비 실패" | R18 |
 | `options.cwd`를 노드가 만들지 못함 | spawn error → 턴 실패 | — | 턴 오류 | R13 |
 | 경로 사실 RPC 시간 초과 · 불완전 | 그 쓰기만 거절, 턴은 계속 | — | 도구 거절 메시지 | D7 |
-| 중계 · SDK MCP 호출에 기록 없음 | 그 호출만 거절, 턴은 계속 | — | 도구 오류 | R4 · R5 |
+| 중계 · SDK MCP 호출에 통과 기록 없음(정책 allow도 사람 승인도 없음) | `evaluateToolPolicy`가 deny, 종단이 집행 — 그 호출만 거절, 턴은 계속 | — | 도구 오류 | R4 · R5 |
 | RN-5 전 Write · Edit · NotebookEdit | 훅 deny, 턴은 계속 | — | 도구 거절 | R15 |
 | 스폰 때 노드 소유자 ≠ 세션 소유자 | 스폰 거절 | — | 시작 거절 안내 | R17 |
 | 노드 카드에서 아직 안 되는 기능 | 하지 않음 | — | "노드 카드에서 아직 지원 안 함" | R21 |
@@ -288,8 +308,9 @@ PR에서 돈다.
 
 층: **CI 실CLI** = 실제 SDK `query()` + 고정 버전 실제 CLI + 로컬 mock Messages API(SSE) + 루프백 에이전트 · **로컬 리시트** = 같은
 항목을 개발 기계의 실제 CLI로 돌린 기록(PR에 첨부) · **실측** = 실제 맥 · dev 호스트 · **단위** = vitest · **문서** = 이 PR의 게이트.
-시험 파일은 `rules/pattern.test.md`를 따른다 — 메인은 `src/agent-runtime/__tests__/remote-*.test.ts` · `src/remote-node/__tests__/`, 노드는
-`packages/soma-agent` 안. 각 이슈의 RED는 이 표의 해당 행이 수정 전 코드에서 실패하는 것이다.
+시험 파일은 `rules/pattern.test.md`를 따른다 — 원격 프로세스는 `src/agent-runtime/remote/__tests__/`, 메인 종단은 `src/remote-node/__tests__/`,
+노드 카드 정책 케이스는 `src/agent-runtime/policy/__tests__/`, 노드는 `packages/soma-agent` 안. (#1526 본문의 `src/agent-runtime/__tests__/remote-*`는
+이 규칙에 맞춰 옮긴다.) 각 이슈의 RED는 이 표의 해당 행이 수정 전 코드에서 실패하는 것이다.
 
 | 시험 | 판정 | 층 | 시나리오 | 결정 | PR |
 |---|---|---|---|---|---|
@@ -303,7 +324,7 @@ PR에서 돈다.
 | V1.7 | `options.cwd`가 노드에 없으면 노드가 만들고, 못 만들면 spawn 실패. 메인 디스크에는 그 폴더가 생기지 않는다 | 단위 + CI 실CLI | A7 | R13 | RN-1 |
 | V1.8 | 원격 자식이 세션 키 · `turnId`로 레지스트리에 잡힌다. 이전 원격 CLI 종료가 확인되지 않으면 다음 턴이 시작되지 않는다 | 단위 | A8 | R12 | RN-1 |
 | V1.9 | WS를 끊으면 정해진 시간 안에 턴이 실패하고 노드 CLI 트리가 죽는다 | CI 실CLI | A9 | R12 | RN-1 |
-| V1.10 | 금지 목록의 키를 전부 호스트 env에 심어도 전선 env에 0개 | 단위 | A10 | R10 | RN-1 |
+| V1.10 | 전선 금지 검사 — spawn 프레임 전체(env · args · cwd): 금지 목록의 키를 전부 호스트 env에 심고 메인 경로를 섞은 입력으로도 금지 키 이름 · 메인 비밀 값 · 메인 경로(`HOME` · `DATA_DIR` · 설정 디렉터리)가 0. 이 통로를 처음 여는 PR의 필수 시험 | 단위 (RN-1 필수) | A10 | R3, R10 | RN-1 |
 | V1.11 | 골든: 배치가 없으면 옵션 · 스포너가 변경 전 스냅샷과 같다(로컬 spawn, 같은 인자, stderr drain). 스위치가 꺼져 있으면 원격 모듈이 로드되지 않는다 | 단위 (매 PR 필수) | A11 | R2, R14 | RN-1 이후 매 PR |
 | V1.12 | PR에 실제 CLI 리시트가 붙어 있다. fake CLI 시험은 회귀 방지 전용 | 리뷰 게이트 | A12 | R11 | RN-1 |
 | V2.1 | 깨끗한 맥에서 sudo 없이 설치 → 온라인 → 재부팅 뒤 같은 노드로 재연결 | 실측 | A13 | R18 | RN-2a · 2b |
@@ -313,34 +334,36 @@ PR에서 돈다.
 | V2.5 | 메인 재시작 → 연결 단절 → 노드가 CLI 트리를 죽여 고아 CLI 0 | 통합 | A17 | R12, R18 | RN-2a |
 | V2.6 | 등록만으로 원격 스폰 0. `registration` 꺼짐 = 등록 · 연결 · 설치 스크립트 라우트 404, Slack 명령은 꺼짐 안내 | 단위 | A18 | R2, R18 | RN-2b |
 | V4a.1 | 시험 노드의 CLI 프로세스 env와 노드 디스크에 메인의 장기 자격증명 0 | CI 실CLI | A19 | R3, R10 | RN-4a |
-| V4a.2 | 턴 토큰: 턴 종료 뒤 거절, Messages 밖 경로 거절, 다른 (노드 · 세션 · 턴) 거절, 목록 밖 모델 거절 | 단위 | A20 | R7 | RN-4a |
-| V4a.3 | git 토큰: 세션 저장소 밖 거절, 턴 종료 · 노드 삭제 뒤 그 토큰으로 접근 401, 메인 재시작 뒤 원장 유지 · 재시작 전 `live` 폐기 | 단위 + 실측(401) | A21 | D2, R8 | RN-4a |
+| V4a.2 | 턴 토큰: 턴 종료 뒤 거절, 단절 · 노드 삭제 즉시 폐기, Messages 밖 경로 거절, 다른 (노드 · 세션 · 턴) 거절, 목록 밖 모델 거절. 프록시는 127.0.0.1에만 바인딩, 업스트림은 메인이 고정(요청이 바꿀 수 없음), 사용량은 카드 주인의 테넌트로 계량 | 단위 + CI 실CLI | A20 | R7 | RN-4a |
+| V4a.3 | git 토큰: 발급 권한이 contents · pull_requests뿐, 세션 저장소 밖 거절, 노드 디스크 · 로그에 토큰 값 0(helper 출력 밖), 턴 종료 · 노드 삭제 뒤 그 토큰으로 접근 401, 메인 재시작 뒤 원장 유지 · 재시작 전 `live` 폐기 | 단위 + 실측(401) | A21 | D2, R8 | RN-4a |
 | V4a.4 | 시험 카드의 두 번째 턴이 같은 노드 · 폴더 · 대화를 잇는다 | CI 실CLI | A22 | D1, R17 | RN-4a |
 | V4a.5 | 일반 카드는 어떤 입력(Slack · 대시보드 · 크론 · 대기열 재생)에도 원격 스폰 0 | 단위 | A23 | R1, R2 | RN-4a |
-| V4b.1 | 중계 종단: 훅 미허용 거절, 재생 거절, 기록 없는 ask · pass 거절, `allow`는 기록 없이 통과. 실제 CLI에서 훅 입력과 중계 입력의 다이제스트가 같다 | 단위 + CI 실CLI | A24 | R4, R6 | RN-4b |
-| V4b.2 | 위조한 SDK MCP 제어 메시지 거절, 기록 없는 `permission-prompt` 요청은 사람에게 가지 않는다 | 단위 | A25 | R4, R5 | RN-4b |
+| V4a.6 | 노드 턴의 Write · Edit · NotebookEdit 거절, 대상 파일 없음 — 배치가 처음 코드에 들어오는 PR의 필수 시험 | CI 실CLI (RN-4a 필수) | A31 | R15 | RN-4a |
+| V4b.1 | 중계 종단: 서버 호출 횟수가 승인 전 0 · 거절 후 0 · 승인 후 정확히 1, 재생 거절. 기록 없는 pass · ask · classify 거절, 정책 `allow`는 기록 없이 통과. `tools/list`는 그 세션이 쓸 수 있는 도구만, 호출은 그 세션 · 사용자에 귀속. 실제 CLI에서 훅 입력과 중계 입력의 다이제스트가 같다 | 단위 + CI 실CLI | A24 | R4, R6 | RN-4b |
+| V4b.2 | 메인 안 SDK MCP: 핸들러 호출 횟수가 승인 전 0 · 거절 후 0 · 승인 후 정확히 1, 재생 거절. 위조한 제어 메시지 거절, 승인 대기 기록 없는 `permission-prompt` 요청은 사람에게 가지 않는다 | 단위 + CI 실CLI | A25 | R4, R5 | RN-4b |
 | V4b.3 | 메인이 env · headers를 채우는 서버는 중계된다. spawn 프레임 전체(env + `--mcp-config`)에 금지 키 · 메인 비밀 값 0 | 단위 | A26 | R6, R10 | RN-4b |
 | V4b.4 | 파일 다리: 세션 폴더 밖 · 상한 초과 · 턴 종료 뒤 거절 | 단위 | A27 | R9 | RN-4b |
+| V4b.5 | `evaluateToolPolicy` 노드 카드 케이스: 훅 시점 `pass` → `ask`(legacy · auto · bypass 모두), 종단 시점 통과 기록 없으면 `deny` · 있으면 그 기록을 가리킨 `allow`. 정책 밖에서 `allow`가 나지 않는다(`rules/permission.md` 검증 1) | 단위 | A24 | R4 | RN-4b |
 | V4c.1 | 노드 프로필의 경로가 노드 경로, 샌드박스 쓰기 = 작업 루트(기본 `~/soma-work/<세션>`), 소유자 끄기 스위치 동작 | 단위 + CI 실CLI | A28 | D3, D6 | RN-4c |
 | V4c.2 | Slack 업로드가 노드 세션 폴더로 가고 프롬프트에 노드 경로 | 단위 | A29 | D6 | RN-4c |
 | V4c.3 | 미지원 기능이 노드 카드에서 "아직 지원 안 함"으로 보인다 | 단위 | A30 | R21 | RN-4c |
-| V4c.4 | RN-5 전 노드 턴의 Write · Edit · NotebookEdit 거절, 대상 파일 없음 | CI 실CLI | A31 | R15 | RN-4c |
 | V5.1 | 작업 루트 안 쓰기 성공, 루트 밖 · 심볼릭 링크 경유 거절 — 실제 파일 결과로 | CI 실CLI | A32 | D7 | RN-5 |
 | V5.2 | 경로 사실 RPC 시간 초과 · 불완전 응답 = 거절 | 단위 | A33 | D7 | RN-5 |
 | V5.3 | 노드 샌드박스를 꺼도 메인 쓰기 경계 · 비밀 경로 거절이 그대로 | CI 실CLI | A34 | D3, D7 | RN-5 |
 | V5.4 | `dispatch` 꺼짐 = 실노드 스폰 0, 켜짐 = 어드민 배치만 | 단위 | A35 | R2 | RN-5 |
+| V5.5 | 스폰 시점 배치 노드 소유자 ≠ 세션 소유자 → 스폰 거절 — 실노드 실행을 처음 여는 PR의 필수 시험 | 단위 (RN-5 필수) | A39 | R17 | RN-5 |
+| V5.6 | 관리자 모드로 시킨 노드 카드의 턴: 소유자의 sandbox-off를 물려받지 않고 기본 샌드박스, 돌기 전 소유자 알림, 지시자 · 노드 기록 — RN-5 필수 | 단위 + CI 실CLI (RN-5 필수) | A53 | D3, R16 | RN-5 |
 | V3.1 | `내 맥에서 실행` → 큐에서 빠지고 노드에서 한 번만 시작(큐 소비와 클릭 경합 포함) | 단위 | A36 | R17 | RN-3 |
 | V3.2 | 기본 실행 위치 = 내 맥 → 새 카드가 첫 턴부터 노드 | 단위 | A37 | R17 | RN-3 |
 | V3.3 | 개인 노드 카드는 작업 큐 한도 · CPU 한도 밖, 메인 카드의 한도는 그대로 | 단위 | A38 | D5 | RN-3 |
-| V3.4 | 배치 노드 소유자 ≠ 세션 소유자 → 스폰 거절 | 단위 | A39 | R17 | RN-3 |
-| V3.5 | 첫 턴 전 오프라인 → 메인 + 알림 + 메인 한도. 고정 카드는 단절돼도 메인에서 다시 띄우지 않음 | 단위 | A40 | R17 | RN-3 |
-| V3.6 | 관리자 모드 지시 추가 차단 없음, 관리자 턴은 기본 샌드박스, 소유자 사전 알림, 지시자 · 노드 기록, 남의 카드를 개인 노드에 새로 배치 불가 | 단위 | A41 | D3, D4, R16 | RN-3 |
+| V3.4 | 첫 턴 전 오프라인 → 메인 + 알림 + 메인 한도. 고정 카드는 단절돼도 메인에서 다시 띄우지 않음 | 단위 | A40 | R17 | RN-3 |
+| V3.5 | 관리자 모드 지시가 노드 카드에서 추가로 막히지 않음, 사용자 배치 화면에서도 어드민이 남의 카드를 남의 개인 노드에 새로 배치 불가 | 단위 | A41 | D4, R16 | RN-3 |
 | VM.1 | 메인과 다른 실제 맥(오너의 맥)에서 카드 한 장이 커밋 · PR까지 | 실측 | A42 | D1, D2, R1 | M1 |
 | VM.2 | 양쪽 프로세스 트리: CLI · 빌드 자식은 맥에, 메인에는 없음(내부 MCP 서버는 메인) | 실측 | A43 | D1 | M1 |
 | VM.3 | 맥을 끈 뒤 메시지 · 도구 결과 · 권한 결정 · 종료 상태를 메인 대시보드에서 조회 | 실측 | A44 | R20 | M1 |
 | VM.4 | 노드 `ps eww`에 금지 키 0 | 실측 | A45 | R3, R10 | M1 |
-| VD.1 | 배포 판정 (a) 카드 대조 · 중복 0 (b) 배치 없는 새 세션 2개 이상의 시작 · 결과 줄 (c) Verify 성공 | 실측 (매 배포) | A46 | R19 | 매 PR |
-| VD.2 | §10 절차의 명령을 `deploy.yml` · `sync-bundle.sh` · `version-bump.sh` · `service.sh`와 대조 | 문서 (RN-0 리뷰) | A47 | R19 | RN-0 |
+| VD.1 | 배포 판정 (a) 배포 전 카드들의 대조 · 중복 0 (b) 배포 뒤 새로 생긴 서로 다른 두 카드 각각을 `sessionKey`로 로컬 배치 · 턴 시작 · 그 `sessionKey`의 결과 줄과 카드 종료 상태까지 대조 (c) Verify 성공 | 실측 (매 배포) | A46 | R19 | 매 PR |
+| VD.2 | §10.2 절차: SHA 하나 · 대상 하나를 확정하는 단계가 있고, 길마다 실행 생성과 Verify 성공까지 확인한다. 대상 해석 규칙(`deploy.yml:12–23, 66–75`)과 명령을 `deploy.yml` · `sync-bundle.sh` · `version-bump.sh` · `service.sh`와 대조 | 문서 (RN-0 리뷰) | A47 | R19 | RN-0 |
 | V6.1 | 두 카드 중 고른 카드의 트리만 멈춤 · 재개, (pid, 시작 시각) 확인을 노드에서 | CI + 실측 | A48 | R21 | RN-6 |
 | V7.1 | 알려진 diff · PR · 파일 내용 일치, 남의 것 · 루트 밖 거절 | 단위 + 실측 | A49 | R9, R21 | RN-7 |
 | V8.1 | 재시작 뒤 복원 · 되감기 · 요약 fork, 미러가 불완전하면 성공으로 표시하지 않음 | 단위 + 실측 | A50 | R20, R21 | RN-8 |
@@ -353,15 +376,15 @@ PR에서 돈다.
 |---|---|---|
 | D1 | 자르는 위치 = CLI 프로세스 | V1.1 · V1.2 · V1.3 · V1.5 · V4a.4 · VM.1 · VM.2 |
 | D2 | git = 봇 토큰 helper | V4a.3 · VM.1 |
-| D3 | 노드 샌드박스 기본 켬 | V4c.1 · V5.3 · V3.6 |
-| D4 | 관리자 모드 지시 = 메인과 같음 | V3.6 |
+| D3 | 노드 샌드박스 기본 켬 | V4c.1 · V5.3 · V5.6 |
+| D4 | 관리자 모드 지시 = 메인과 같음 | V3.5 |
 | D5 | 개인 노드 한도 없음 | V3.3 |
 | D6 | 작업 폴더 | V4c.1 · V4c.2 · V9.1 |
 | D7 | 쓰기 경계 = 노드 사실 + 메인 판단 | V5.1 · V5.2 · V5.3 |
 | R1 | 순서 · 사용자 스위치 맨 끝 | V0.1 · V4a.5 · VM.1 |
 | R2 | 스위치 둘 | V1.11 · V2.6 · V4a.5 · V5.4 |
-| R3 | 노드는 비신뢰 | V1.1 · V4a.1 · VM.4 |
-| R4 | 상관 검사 · 1회 소비 · pass 규칙 | V4b.1 · V4b.2 |
+| R3 | 노드는 비신뢰 | V1.1 · V1.10 · V4a.1 · VM.4 |
+| R4 | 통과 기록 · 1회 소비 · pass는 허용 아님 | V4b.1 · V4b.2 · V4b.5 |
 | R5 | 메인 안 SDK MCP | V1.3 · V4b.2 |
 | R6 | MCP 중계 종단 | V4b.1 · V4b.3 |
 | R7 | LLM 프록시 · 턴 토큰 | V4a.2 |
@@ -372,9 +395,9 @@ PR에서 돈다.
 | R12 | 원격 자식 · 중복 금지 · 단절 | V1.4 · V1.8 · V1.9 · V2.5 · V10.1 |
 | R13 | cwd는 노드에 실재 | V1.7 |
 | R14 | 골든 시험 | V1.11 |
-| R15 | RN-5 전 쓰기 거절 | V4c.4 |
-| R16 | 관리자 턴 | V3.6 |
-| R17 | 배치 규칙 | V4a.4 · V3.1 · V3.2 · V3.4 · V3.5 |
+| R15 | RN-5 전 쓰기 거절 | V4a.6 |
+| R16 | 관리자 턴 | V5.6 · V3.5 |
+| R17 | 배치 규칙 | V4a.4 · V5.5 · V3.1 · V3.2 · V3.4 |
 | R18 | 등록 · 노드 수명 | V2.1 · V2.2 · V2.3 · V2.4 · V2.5 · V2.6 |
 | R19 | 배포 판정 · 되돌리기 | VD.1 · VD.2 |
 | R20 | 기록 무결성 한계 | V0.1 · VM.3 · V8.1 |
@@ -397,15 +420,31 @@ PR에서 돈다.
    `scripts/service.sh dev verify-restart --since <배포 시작 시각> --version <이 번들 버전> --timeout 180`(살아 있는 프로세스가 이 배포
    뒤에 시작했고 이 버전의 기동 줄 `bot is running! [v<버전> (<sha>)]`을 남겼다) → cleanup-bundle(draft release 삭제). Verify는 세션
    밖의 러너에서 도는 1차 외부 확인이다.
-5. 재기동 뒤 판정(A46 · VD.1): (a) 원장의 카드들이 완료 · 재개 · 중단 표시 중 하나이고 중복 실행 0 (b) 배치 없는 새 세션 2개 이상 —
-   로그에서 서로 다른 세션의 `STARTING QUERY`(`build-stream-options.ts:1021`) 줄과 그 턴의 `A turn result reached the renderer`
-   (`claude-handler.ts:1616`) 줄 (c) Verify 성공.
+5. 재기동 뒤 판정(A46 · VD.1). 로그 줄 개수를 세지 않는다 — 카드 하나를 같은 식별자로 끝까지 따라간다:
+   - (a) 2에서 적어 둔 카드들이 완료 · 재개 · 중단 표시 중 하나이고, 같은 카드의 턴이 두 번 돌지 않았다.
+   - (b) 배포 뒤 새로 생긴 서로 다른 두 카드(배치 없음)를 고르고, 각각 `sessionKey` 하나로 다음을 대조한다: 로컬 배치(배치 기록 없음 ·
+     카드의 노드 배지 = 메인 노드) → 턴 시작(카드가 작업 중이 됨) → 턴 종료(같은 `sessionKey`의 `A turn result reached the renderer` 줄 —
+     `claude-handler.ts:1605–1616`, 필드 `sessionKey` — 과 카드의 종료 상태). `STARTING QUERY` 줄(`build-stream-options.ts:1019–1027`)은
+     대조 키로 쓰지 않는다: 그 줄의 `sessionId`는 새 세션에서 비어 있을 수 있다(SDK 세션 id는 첫 init 메시지에서야 붙는다 —
+     `claude-handler.ts:2416–2418`).
+   - (c) 그 배포 실행의 Verify가 성공했다.
 6. 디스패처가 돌아오지 않으면 그 자체가 실패 신호다 → 10.2.
 
 ### 10.2 사람용 되돌리기 (봇 없이)
 
 언제: 배포 뒤 봇이 응답하지 않는다 · Verify가 실패했다 · 새 세션이 시작되지 않는다 · 원격 기능이 메인 경로를 깨뜨렸다. 필요한 것:
-저장소 쓰기 권한, (A의 `gh workflow run`은) actions 쓰기 권한, (0 · B는) dev 호스트의 셸.
+저장소 쓰기 권한, dev 호스트의 셸(0 · B-1), repo Actions 변수를 읽을 권한(1 · B-2), (A의 `gh workflow run`은) actions 쓰기 권한.
+
+대상 해석 규칙(`.github/workflows/deploy.yml`, 사실대로):
+
+| 길 | 배포되는 커밋 | 대상 | 빈 대상이면 | 근거 |
+|---|---|---|---|---|
+| `repository_dispatch` `deploy-dev` | 그 순간의 기본 브랜치(main) HEAD, preview 채널만 | `client_payload.targets`(쉼표로 구분한 러너 라벨) | 실행 실패 — dev 호스트 전부로 번지지 않는다 | `deploy.yml:17–23`, 검사 `:48–56` |
+| `workflow_dispatch` (`gh workflow run deploy --ref main`) | `--ref`의 HEAD, preview 채널(`deploy/prod`가 아니면) | 입력 `targets` | 채널의 대상 **전부** | `deploy.yml:12–16` |
+| `deploy/dev` push | push한 커밋, preview 채널 | repo 변수 `PREVIEW_PUSH_TARGETS` | 변수가 없거나 비면 preview 대상 **전부**(일괄 배포 호스트 포함) | `deploy.yml:71–75` |
+
+어느 길이든 목록(`PREVIEW_DEPLOY_TARGETS`)에 없는 라벨이 하나라도 있으면 실행이 실패한다. 실행은 ref마다 하나만 돈다
+(`concurrency: deploy-<ref>`, `cancel-in-progress: true` — 같은 ref로 두 번 보내면 먼저 것이 취소된다).
 
 **0. 원격 코드만 의심되면 스위치를 끈다 (가장 빠름, RN-2b 이후).** dev 호스트 배포 디렉터리(`/opt/soma-work/dev`)의 `config.json`에서
 `remoteNodes.registration` · `remoteNodes.dispatch`를 `false`로 바꾸고 재시작한다:
@@ -417,45 +456,79 @@ PR에서 돈다.
 ```
 
 꺼진 스위치는 원격 모듈을 로드하지 않으므로(R2) 원격 코드의 문제는 여기서 멈춘다. 배치 없는 경로(스포너 · 옵션) 자체가 깨졌으면
-효과가 없다 → A.
+효과가 없다 → 1.
 
-**A. 머지 커밋을 되돌리고 main → dev 배포 (권장).**
+**1. 확정한다 — 되돌릴 SHA 하나, 대상 호스트 하나.** 나머지 단계는 이 두 값만 쓴다.
 
 ```bash
-git fetch origin main
-git log --oneline -20 origin/main            # 제목 끝의 (#<PR>)로 문제 커밋을 찾는다
+gh variable get PREVIEW_DEPLOY_TARGETS --repo 2lab-ai/soma-work   # 줄마다 {러너 라벨}:{배포 디렉터리}
+TARGET_LABEL=<dev 호스트 줄의 러너 라벨 하나>                       # 쉼표 없이 하나
+```
+
+- A안(권장 — main에서 되돌림): `BAD_SHA` = 문제 PR이 main에 남긴 커밋(`git log --oneline origin/main`, 제목 끝 `(#<PR>)`). 배포할
+  `DEPLOY_SHA`는 revert가 main에 들어간 뒤의 `origin/main` HEAD다(A-3에서 확정).
+- B안(main은 그대로 두고 직전 버전으로): `DEPLOY_SHA` = dev 호스트의 `dist/previous-version.json`의 `commitHash`(B-1).
+
+**A안 — revert PR 머지 → 로컬 main 갱신 → deploy-dev 디스패치(대상 하나) → 실행 · Verify 확인.**
+
+```bash
+# A-1. revert 브랜치
+git fetch origin
 git switch -c revert/<PR> origin/main
-git revert <sha>                             # 스쿼시 머지는 보통 커밋. 진짜 머지 커밋이면: git revert -m 1 <sha>
-git push -u origin revert/<PR>               # revert PR을 열어 main에 머지한다 (PR 화면의 Revert 버튼도 같은 결과)
+git revert <BAD_SHA>                          # 스쿼시 머지는 보통 커밋. 진짜 머지 커밋이면: git revert -m 1 <BAD_SHA>
+git push -u origin revert/<PR>
+# A-2. revert PR을 열어 main에 머지한다 (PR 화면의 Revert 버튼으로 만든 PR도 같다)
+# A-3. 로컬 main 갱신과 DEPLOY_SHA 확정
+git fetch origin
+git checkout -B main origin/main
+git log -1 --format='%H %s' main              # 제목이 Revert "…(#<PR>)"인지 본다
+DEPLOY_SHA=$(git rev-parse main)
+# A-4. 디스패치 — 대상 하나
+gh api repos/2lab-ai/soma-work/dispatches -f event_type=deploy-dev -f "client_payload[targets]=$TARGET_LABEL"
+#      actions 쓰기 권한이 있으면 같은 효과(이때 targets를 비우면 dev 호스트 전부다):
+#      gh workflow run deploy --repo 2lab-ai/soma-work --ref main -f confirm=deploy -f targets="$TARGET_LABEL"
+# A-5. 실행이 생겼는지 — 그 실행의 headSha가 DEPLOY_SHA인지
+gh run list --repo 2lab-ai/soma-work --workflow deploy --limit 5 \
+  --json databaseId,event,headSha,status,createdAt
+# A-6. 끝까지 보고 Verify를 확인
+gh run watch <run-id> --repo 2lab-ai/soma-work --exit-status
+gh run view <run-id> --repo 2lab-ai/soma-work --json jobs \
+  --jq '.jobs[] | {name, verify: [.steps[] | select(.name == "Verify") | .conclusion]}'
 ```
 
-main에 들어간 뒤 dev 배포 — 셋 중 하나:
+- A-5에서 event가 `repository_dispatch`(또는 `workflow_dispatch`)이고 `headSha`가 `DEPLOY_SHA`인 실행이 없으면 — 디스패치가 거절됐거나 그
+  사이에 다른 커밋이 main에 들어갔다 — 1부터 다시 확정한다.
+- A-6에서 `Deploy t<n>` 잡의 Verify가 `success`여야 한다. 그다음 10.1의 5 (b)로 새 카드 두 장을 대조한다.
+- 세 번째 길 `git push origin main:deploy/dev`는 B-2(변수가 대상 하나인지)와 B-3(ref가 바뀌는지)을 먼저 한다. deploy/dev가 main보다 앞서 있거나
+  갈라져 있으면(예: B를 쓴 뒤) fast-forward가 아니어서 거절되고 `--force`가 필요하다 — B-4의 경고가 그대로 적용된다.
 
-```bash
-gh workflow run deploy --ref main -f confirm=deploy -f targets=<dev 호스트 러너 라벨>   # actions 쓰기 권한이 있는 사람
-gh api repos/2lab-ai/soma-work/dispatches -f event_type=deploy-dev -f 'client_payload[targets]=<dev 호스트 러너 라벨>'
-git push origin main:deploy/dev               # 대상 = repo 변수 PREVIEW_PUSH_TARGETS(비어 있으면 dev 호스트 전부 — 일괄 배포 호스트 포함)
-```
-
-확인: 그 실행의 Verify 단계가 초록이고, 10.1의 5 (b)처럼 새 세션 2개가 시작 · 종료된다.
-
-**B. 이전 번들로 복원 (main은 그대로, 직전 버전으로).** 먼저 사실: 이전 번들 파일은 남아 있지 않다. `sync-bundle.sh`는
+**B안 — 직전 버전 커밋을 deploy/dev push로 (main은 그대로).** 먼저 사실: 이전 번들 파일은 남아 있지 않다. `sync-bundle.sh`는
 `deploy/protected-paths.txt`(`.env` · `config.json` · `data/` · `logs/` · `plugins/` · `secrets/` …) 밖의 최상위 항목을 지운 뒤 새 번들을
 복사하고, 번들을 실은 draft release(`deploy-bundle-<run>-<attempt>`)는 실행 끝의 cleanup-bundle이 지운다. 남는 것은
 `dist/previous-version.json` — 바뀌기 전 버전의 `version.json` 사본(`version` · `tag` · `commitHash`, 원래는 릴리스 노트용)이다. 같은 번들을
-다시 돌린 실행이면 첫 실행이 쓴 것을 이어 둔다. 그래서 "복원" = 그 커밋을 다시 빌드해 배포하는 것이다:
+다시 돌린 실행이면 첫 실행이 쓴 것을 이어 둔다. 그래서 "복원" = 그 커밋을 다시 빌드해 배포하는 것이다.
 
 ```bash
-# dev 호스트, 배포 디렉터리에서
+# B-1. dev 호스트, 배포 디렉터리에서 DEPLOY_SHA 확정
 node -p "const v = require('./dist/previous-version.json'); v.commitHash + ' ' + v.tag"
-# 저장소에서 (deploy/dev에 force push 권한이 있는 사람)
+DEPLOY_SHA=<위 commitHash>
+# B-2. push 경로의 대상이 하나인지 — 비어 있지 않고, 라벨 하나이고, TARGET_LABEL과 같아야 한다
+gh variable get PREVIEW_PUSH_TARGETS --repo 2lab-ai/soma-work
+# B-3. ref가 실제로 바뀌는지 — 이미 DEPLOY_SHA면 push는 아무것도 바꾸지 않아 실행이 시작되지 않는다
+git ls-remote origin refs/heads/deploy/dev
+# B-4. push
 git fetch origin
-git push --force origin <commitHash>:deploy/dev    # deploy/dev push → 그 커밋을 빌드 · 배포 · Verify
+git push --force origin "$DEPLOY_SHA:refs/heads/deploy/dev"
+# B-5. 실행 생성(event push, headSha = DEPLOY_SHA)과 Verify — A-5 · A-6과 같은 명령
 ```
 
-`version-bump.sh`는 HEAD가 직전 태그의 조상이면 `isRollback: true`와 "⏪ <직전 태그>에서 <대상 태그>(으)로 롤백" 릴리스 노트를 쓴다.
-대상 호스트는 `PREVIEW_PUSH_TARGETS`로 정해진다. main에는 문제 커밋이 그대로 있어 다음 배포가 다시 가져오므로 B 뒤에는 A를 한다.
-그 뒤의 `git push origin main:deploy/dev`는 deploy/dev가 main보다 뒤로 갔으므로 `--force`가 필요할 수 있다.
+- B-2가 비어 있거나(= preview 대상 전부, 일괄 배포 호스트 포함) 라벨이 둘 이상이거나 `TARGET_LABEL`과 다르면 B를 쓰지 않는다 — A로 간다
+  (변수를 고칠 권한이 있으면 고친 뒤 B-2부터).
+- B-3에서 deploy/dev가 이미 `DEPLOY_SHA`면 B로는 배포가 일어나지 않는다 — A로 간다.
+- **`--force` 경고**: deploy/dev를 과거 커밋으로 되돌려 쓴다. 그 뒤 누구의 `git push origin main:deploy/dev`도 fast-forward가 아니라 거절되고,
+  다시 `--force`로 밀면 main(문제 커밋 포함)이 그대로 배포된다. deploy/dev에 force push가 막혀 있으면 B는 불가 — A로 간다.
+- `version-bump.sh`는 HEAD가 직전 태그의 조상이면 `isRollback: true`와 "⏪ <직전 태그>에서 <대상 태그>(으)로 롤백" 릴리스 노트를 쓴다.
+- main에는 문제 커밋이 그대로 있어 다음 배포가 다시 가져온다 — B 뒤에는 A를 한다.
 
 노드 쪽: 되돌린 메인에 원격 코드가 없으면 노드 에이전트는 연결에 실패하고 백오프로 다시 시도할 뿐이다 — 노드에서 할 일은 없다. 노드의
 CLI는 연결이 끊긴 순간 이미 죽었다(R12).

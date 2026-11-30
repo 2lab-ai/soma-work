@@ -55,13 +55,19 @@ switches, both off by default, gate the feature; with them off the remote code i
    dropped turn waits for RN-10.
 3. **The node is untrusted. Enforce at the main host's end (R3–R9).** The node's native tools act only on the owner's
    machine. Every path into the main host is checked where it lands:
-   - **Call correlation, used once (R4, R5).** For a node card, the main host records each call the PreToolUse hook
-     saw as (tool name, SHA-256 of the canonical input JSON). `allow` and `pass` record *cleared*. A classifier `ask`
-     records *awaiting approval*, which becomes *cleared* once a person approves it in the permission prompt. The
-     endpoints are the MCP relay and in-process SDK MCP calls, which arrive as control messages the node could forge.
-     For each call they re-run `evaluateToolPolicy`: `deny` refuses, `allow` accepts, and `pass` or `classify`
-     accepts only by consuming a matching *cleared* record. A replayed call finds no record and is refused. A
-     permission prompt with no record is answered `deny` without asking anyone. Records die with the turn.
+   - **Clearance, used once; `pass` is not an allow (R4, R5).** A hook's `pass` means "no policy opinion, leave it to
+     the SDK or a person" (`build-stream-options.ts:663–667`). In legacy mode the SDK then asks a person, and only in
+     auto and bypass mode does it run the call at once (`tool-policy.ts:415–448`). So a node card never records a
+     `pass` as cleared. A clearance, keyed by (tool name, SHA-256 of the canonical input JSON) and bound to the turn,
+     is created in two cases only: (a) the decision pipeline ended in `allow` (a static allow, or the classifier's
+     allow), or (b) a person approved the call in the permission prompt. `evaluateToolPolicy` makes the decision
+     through a node-card case. At the hook it turns `pass` into `ask`, whatever the mode, so a person is asked. At an
+     endpoint it answers `deny` for a call with no clearance. The endpoints are the MCP relay and in-process SDK MCP
+     calls, which arrive as control messages the node could forge. They only enforce: they consume the clearance the
+     decision names, atomically, and refuse when it is already gone. A replayed call therefore finds nothing and is
+     refused. A permission prompt with no awaiting-approval record is answered `deny` without asking anyone.
+     Clearances die with the turn. The fixed counts are zero calls before approval, zero after a refusal, and exactly
+     one after approval, on both the relay and the SDK MCP path.
    - **MCP relay (R6).** soma-work's internal stdio servers keep running on the main host, unchanged. The node's CLI
      gets only `soma-agent mcp-relay`. Servers whose env or headers the main host fills with a value (the GitHub MCP
      server receives an installation token, `src/mcp/server-factory.ts:18–29`) are relayed too. Only external servers
@@ -77,20 +83,21 @@ switches, both off by default, gate the feature; with them off the remote code i
      Tokens still live at turn end, node deletion or a main restart are revoked through GitHub's revoke API.
    - **File bridge (R9).** Transfers must stay inside the session folder, under 1 GB, while the turn is alive.
 4. **A wire env allow-list (R10).** The remote spawner does not forward the host environment. Only non-secret session
-   keys cross the wire, and the node merges them over its own environment. The check covers the whole spawn frame,
-   including MCP server env and headers in the arguments: no OAuth token, API key, auth header, GitHub token or gh
-   config, and none of the main host's `HOME`, `DATA_DIR`, `SOMA_CONFIG_DIR` or `CLAUDE_CONFIG_DIR`.
+   keys cross the wire, and the node merges them over its own environment. From RN-1, the check covers the whole spawn frame
+   (env, args, cwd), including MCP server env and headers in the arguments: no OAuth token, API key, auth header, GitHub token or gh
+   config, and none of the main host's `HOME`, `DATA_DIR`, `SOMA_CONFIG_DIR` or `CLAUDE_CONFIG_DIR`, as names, values or paths.
 5. **The node answers facts. The main host's policy decides writes (D7).** From RN-5, Write and Edit checks on a
    node card take the real path, link status and git root from the node over `rpc`, and the existing write boundary
-   and secret-path guard decide. A slow or incomplete answer is a refusal. Until RN-5, a node turn's Write, Edit and
-   NotebookEdit are refused outright (R15).
+   and secret-path guard decide. A slow or incomplete answer is a refusal. From RN-4a, the first PR that puts placement
+   in code, until RN-5, a node turn's Write, Edit and NotebookEdit are refused outright (R15).
 6. **Node defaults (D3, D6, R16).** The sandbox is on and writes are limited to the work root (default
    `~/soma-work/<session>`). The owner may switch the sandbox off; that does not lift the main host's policy. A turn
    an admin directs in admin mode is allowed as on a main card (D4), but it runs with the default sandbox profile, not
-   the owner's sandbox-off. The owner is told before the turn runs, and the director and the node are recorded.
+   the owner's sandbox-off. The owner is told before the turn runs, and the director and the node are recorded. These are required tests of RN-5,
+   the first PR that runs turns on real nodes.
 7. **Placement (D5, R17).** A session's placement is fixed before its first turn and persisted. After one node turn
    the session is pinned to that node, because its transcript and folder are there. Every spawn checks that the
-   node's owner is the session's owner. A node that is offline before the first turn sends the card back to the main
+   node's owner is the session's owner, a required test of RN-5. A node that is offline before the first turn sends the card back to the main
    host with a notice and the main host's limits. A pinned card is never restarted on the main host. Personal-node
    cards sit outside the task-queue and CPU limits.
 8. **Remote children and no double run (R12, R13).** Remote children are tracked by session key and `turnId`; they have
@@ -108,9 +115,10 @@ switches, both off by default, gate the feature; with them off the remote code i
     round-trip latency.
 11. **Deploying a self-restarting bot (R19).** The bot runs on the dev host, so a dev deploy restarts it. The deploy is
     the turn's last action, after the in-flight cards are written down. After the restart three things must hold: the
-    cards were resolved with no double run, at least two new unplaced sessions started and finished a turn, and the
-    workflow's Verify step passed. If the dispatcher does not come back, a person rolls back without the bot, following
-    [.prd/42](../../.prd/42-remote-node-architecture.md) §10. The agent is never installed on the daemon's host.
+    cards were resolved with no double run, two new unplaced cards were each traced by their `sessionKey` from local
+    placement through turn start to turn end (not by counting log lines), and the workflow's Verify step passed. If
+    the dispatcher does not come back, a person rolls back without the bot. They first fix one SHA and one target host,
+    then follow [.prd/42](../../.prd/42-remote-node-architecture.md) §10.2 up to a created run whose Verify passed. The agent is never installed on the daemon's host.
 
 ## Consequences
 
@@ -123,6 +131,8 @@ switches, both off by default, gate the feature; with them off the remote code i
 - Until epic 2 lands, a node card shows "not supported on node cards yet" for code changes, PR auto-linking, file view,
   artifact snapshots, rewind, dashboard restore, summary fork and the process tab (R21). It does not quietly break.
   Restart redelivery, which reads the transcript, is off for node cards, so a restart never resends a node turn.
+- On a node card, an MCP tool that the policy does not explicitly allow asks a person, even in auto mode. To reduce that,
+  add explicit allow cases to `evaluateToolPolicy`, never to an endpoint.
 - Each Write and Edit on a node card costs one round trip for path facts from RN-5 on. Each relayed MCP call costs one
   hop plus a policy evaluation. Each hook call costs one round trip, measured and recorded by RN-1.
 - Operator-added CLI env (`config.json#claude.env`) and the plugin hook proxy (`HOOKS_PROXY_ENABLED`) do not reach a
@@ -135,7 +145,7 @@ switches, both off by default, gate the feature; with them off the remote code i
 ## Evidence
 
 - Spec and design: [.prd/41-remote-node-spec.md](../../.prd/41-remote-node-spec.md) (current turn path with code
-  locations, the six seams, D1–D7, R1–R21, acceptance A1–A52) and
+  locations, the six seams, D1–D7, R1–R21, acceptance A1–A53) and
   [.prd/42-remote-node-architecture.md](../../.prd/42-remote-node-architecture.md) (module layout, wire, enforcement,
   env allow-list, token lifetimes, switch stages, failure states, the decision-to-test table, deploy and rollback).
   Owner instructions verbatim: [.prd/remote-node/ssot.md](../../.prd/remote-node/ssot.md).

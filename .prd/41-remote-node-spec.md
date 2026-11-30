@@ -24,7 +24,7 @@ Status: 설계 — Proposed (RN-1 실측 뒤 확정) · 작성 2026-11-30 · 기
 ├─ 5. 결정
 │   ├─ 5.1 오너 결정 D1–D7
 │   └─ 5.2 설계 결정 R1–R21            ─ 범위 자문(3엔진 3라운드 만장일치) + R3 스펙 메모
-├─ 6. 인수 시나리오 A1–A52             ─ 이슈별 (RN-1 … RN-10, 배포, M1)
+├─ 6. 인수 시나리오 A1–A53             ─ 이슈별 (RN-1 … RN-10, 배포, M1)
 └─ 7. 범위 밖
 ```
 
@@ -52,7 +52,7 @@ Status: 설계 — Proposed (RN-1 실측 뒤 확정) · 작성 2026-11-30 · 기
 |---|---|---|
 | 1 | 입력이 작업 큐 게이트를 지나 디스패치된다 | `SlackHandler.handleMessage` → `dispatcher.runInitial` — `src/slack-handler.ts:2238` |
 | 2 | 세션 폴더를 **메인 디스크에** 만들고 등록한다 | `SessionInitializer.initialize` — `packages/slack/src/pipeline/session-initializer.ts:370`, 폴더 `508–614` |
-| 3 | 스트림 실행 → SDK 루프 | `stream-executor.ts:2960` → `ClaudeHandler.streamAgentEvents`(`src/claude-handler.ts:3181`) → `streamSdkQuery`(`:1661`) |
+| 3 | 스트림 실행 → SDK 루프 | `packages/slack/src/pipeline/stream-executor.ts:2960` → `ClaudeHandler.streamAgentEvents`(`src/claude-handler.ts:3181`) → `streamQuery`(`:1545`, 부르는 곳 `:3190`) → `streamOrdinaryTurn`(`:1641`, 부르는 곳 `:1579`) → `streamSdkQuery`(`:1661`) |
 | 4 | 이 턴의 CLI를 세션에 묶는 열쇠 | `processOwner = { sessionKey }` — `src/claude-handler.ts:1786` |
 | 5 | 옵션: 작업 폴더 · `resume` · MCP 시작 디렉터리 · 정책 훅 · env | `buildStreamOptions`(`claude-handler.ts:1833`) — `build-stream-options.ts:1044`(cwd) · `:1058`(resume) · `:1090–1091`(MCP `cd /`) · `:456–678`(PreToolUse `policyHook` → `evaluateToolPolicy` `:515`) · env `src/auth/query-env-builder.ts:337–402` |
 | 6 | **절단면**: CLI를 띄우는 훅 | `options.spawnClaudeCodeProcess = createTrackedClaudeProcessSpawner(stderr, processOwner)` — `build-stream-options.ts:1296` → `src/agent-runtime/claude-child-process-registry.ts:330–363`(로컬 `spawn`, 레지스트리 추적) |
@@ -73,7 +73,7 @@ transport"로 이 미래를 남겨 두었다.
 
 | 이음새 | 오늘 가정하는 곳 (대표, 코드 근거) | 원격에서 | 맡는 이슈 |
 |---|---|---|---|
-| **S1 작업 폴더** | 폴더 생성 · 확인 · 정리 `src/working-directory-manager.ts:26–28, 62–64, 133–140` · `session-initializer.ts:508–526, 597–614` · `build-stream-options.ts:1035–1045, 1154–1167, 1185–1206` · 업로드 `src/file-handler.ts:52`(`DATA_DIR/{uid}/uploads`, 경로를 프롬프트에) · 쓰기 경계 `src/agent-runtime/policy/native-write-boundary.ts:131`(git rev-parse) `:209–293`(realpath · lstat) · renew의 `context.md` `stream-executor.ts:7730–7790` · git 읽기 `src/code-changes/git-runner.ts:91` | `WorkspaceHost`(mkdir · exists · realpath · read · write · git) — 로컬은 지금 코드, 원격은 rpc | RN-4c(폴더 · 업로드) · RN-5(경로 사실) · RN-7(git · 파일 · 아티팩트) |
+| **S1 작업 폴더** | 폴더 생성 · 확인 · 정리 `src/working-directory-manager.ts:26–28, 62–64, 133–140` · `packages/slack/src/pipeline/session-initializer.ts:508–526, 597–614` · `build-stream-options.ts:1035–1045, 1154–1167, 1185–1206` · 업로드 `src/file-handler.ts:52`(`DATA_DIR/{uid}/uploads`, 경로를 프롬프트에) · 쓰기 경계 `src/agent-runtime/policy/native-write-boundary.ts:131`(git rev-parse) `:209–293`(realpath · lstat) · renew의 `context.md` `packages/slack/src/pipeline/stream-executor.ts:7730–7790` · git 읽기 `src/code-changes/git-runner.ts:91` | `WorkspaceHost`(mkdir · exists · realpath · read · write · git) — 로컬은 지금 코드, 원격은 rpc | RN-4c(폴더 · 업로드) · RN-5(경로 사실) · RN-7(git · 파일 · 아티팩트) |
 | **S2 프로세스** | `claude-child-process-registry.ts:335`(spawn) `:297`(kill) `:313–319`(SIGCONT) `:84–91`(pid로 roots) · `claude-handler.ts:1697, 1740–1751` · 종료 drain · `src/process-monitor/*`(ps · 신호 · 스로틀) | 원격 프로세스 대역(`SpawnedProcess`) + 원격 `ProcessHost`, 샘플러는 노드에서 | RN-1 · RN-4a · RN-6 |
 | **S3 MCP 서버** | 내부 stdio 서버 명령이 데몬 절대 경로 `src/internal-mcp-server-resolver.ts:88, 103–146` · cron · model-command · mcp-tool-permission · work-queue · server-tools가 `DATA_DIR` · `config.json` · `secrets/`를 직접 읽고 씀 · github MCP는 env에 설치 토큰 `src/mcp/server-factory.ts:18–29, 86–91` | **중계(relay)**: 노드 CLI에는 중계 명령만, 실제 서버는 메인에서 지금처럼(서버 코드 무변경) | RN-4b |
 | **S4 설정 · 플러그인** | `plugins` = 데몬 경로 · `wrapPluginLaunchers`가 `PLUGINS_DIR` 안 파일을 고침(`build-stream-options.ts:1093`) · `projectConfigRoot` = `DATA_DIR/session-project-config` · 샌드박스 목록이 데몬 경로 · 강제 스킬의 "Base directory: <데몬 경로>" | 메인은 의도(플러그인 묶음 · 정책)만 보내고 노드가 경로로 구체화 — 내용 해시 번들, 노드 프로필 | RN-4c |
@@ -164,8 +164,8 @@ transport"로 이 미래를 남겨 두었다.
   그대로 탄다. 대가는 R16. RN-3.
 - **D5. 개인 노드 동시 실행 한도 없음 — 자기 노드** (추천은 기본 2였음). 메인의 유저당 동시 1카드 한도는 메인에 놓인 카드에만
   걸린다. CPU 한도도 걸지 않는다. RN-3.
-- **D6. 작업 폴더 기본 `~/soma-work/<세션>`, 나중에 등록 때 허용한 루트 아래 기존 체크아웃을 카드별로 선택.** 기본은 RN-4c, 선택은
-  RN-9.
+- **D6. 작업 폴더 기본 `~/soma-work/<세션>`, 나중에 허용한 루트 아래 기존 체크아웃을 카드별로 선택.** 기본은 RN-4c, 선택은 RN-9.
+  루트를 언제 · 어디서 허용하는지는 RN-9에서 정한다.
 - **D7. 노드 카드의 쓰기 경계 = 노드가 경로 사실(실제 경로 · 링크 여부 · git 루트)을 답하고 메인 정책이 판단.** 허용 · 거부 결정은
   한 파이프라인(`rules/permission.md`, `evaluateToolPolicy`)에 남는다. 답이 늦거나 불완전하면 거절. RN-5.
 
@@ -186,16 +186,22 @@ transport"로 이 미래를 남겨 두었다.
   보면 노드 CLI의 PreToolUse 훅 · 권한 프롬프트는 협조하는 CLI에만 통하는 권고다. 그래서 메인에 닿는 모든 통로(MCP 중계, 메인 안 SDK
   MCP, LLM 프록시, git 자격, 파일 다리)는 메인 끝에서 강제한다(R4–R9). 문구도 바꾼다: "노드는 비밀을 받지 않는다" → "노드는 메인의 장기
   자격증명을 받지 않는다. 받는 것은 턴 토큰과 세션 저장소 git 토큰(단기 · 범위 제한)과 자기 노드 키뿐". (§B)
-- **R4. 종단 상관 검사와 1회 소비 — 노드 카드의 `pass` 규칙.** 노드 카드의 턴마다 메인은 PreToolUse 훅이 본 호출을 (도구 이름, 입력
-  다이제스트 = 정규화한 입력 JSON의 SHA-256)로 기록한다: 정책 `allow` · `pass` → `통과`, 분류기가 사람에게 넘긴 `ask` → `승인 대기`.
-  권한 프롬프트(`permission-prompt` 또는 canUseTool)가 사람의 허락을 받으면 그 기록이 `통과`가 되고, 거절이면 지운다. 메인 종단은
-  호출마다 `evaluateToolPolicy`를 다시 돌린다: `deny` → 거절. `allow` → 받는다(맞는 기록이 있으면 같이 소비). `pass` · `classify` → 맞는
-  `통과` 기록이 있을 때만 받고 그 기록을 소비한다, 없으면 거절. 기록은 1회용이라 같은 호출의 재생은 거절되고, 턴이 끝나면 모두 버린다.
-  배치 없는 카드에는 이 검사가 없다(R14). 왜: `pass`는 "정책은 의견 없음 — SDK에 맡김"(`build-stream-options.ts:665–667`)이라 종단이
-  다시 판단할 근거가 없다. 그 호출을 훅이 이 턴에 실제로 보았고 사람이 막지 않았다는 기록만이 근거다. (v3.1-6, R3 메모 1)
-- **R5. 메인 안 SDK MCP 통로도 같은 검사.** type `'sdk'` 서버(`permission-prompt` · `plan` · `epic` · `incident_evidence` · `voice-dialog`)
-  호출은 CLI stdout의 제어 메시지(`mcp_message`)로 오므로 노드가 위조할 수 있다. 도구 호출은 R4를 받는다. `permission-prompt`는 그 (도구,
-  다이제스트)에 `통과` 또는 `승인 대기` 기록이 있을 때만 사람에게 묻는다 — 기록 없는 프롬프트는 묻지 않고 거절로 답한다. (v3.1-5)
+- **R4. 통과 기록과 1회 소비 — 노드 카드의 `pass`는 허용이 아니다.** 훅의 `pass`는 "정책은 의견 없음 — SDK · 사람에게 판단을 맡김"이다
+  (`build-stream-options.ts:663–667`). legacy 모드의 `pass`는 사람에게 묻고, auto · bypass 모드에서만 SDK가 곧 실행한다
+  (`src/agent-runtime/policy/tool-policy.ts:415–448`). 그래서 **통과 기록**은 두 경우에만 생긴다: (a) 결정 파이프라인이 `allow`로 끝났을
+  때(정적 allow, 또는 `rules/permission.md` ③ 분류기의 allow), (b) 사람이 권한 프롬프트(`permission-prompt` 또는 canUseTool)로 승인했을 때.
+  기록 = (도구 이름, 입력 다이제스트 = 정규화한 입력 JSON의 SHA-256), 그 턴에 묶이고 한 번만 쓰인다. 노드 카드에서 기록 없는 `pass` ·
+  `ask` · `classify`는 승인 대기이거나 거절이다 — 이 판정은 **`evaluateToolPolicy` 안의 노드 카드 케이스**가 내린다: 훅 시점에는 `pass`를
+  `ask`로 바꿔 사람에게 묻게 하고(auto · bypass여도), 종단 시점에는 통과 기록이 없는 호출을 `deny`로 판정한다. 종단(MCP 중계 · 메인 안
+  SDK MCP)은 판정을 집행만 한다 — 판정이 가리킨 기록을 원자적으로 소비하고, 이미 소비됐으면(동시 재생) 거절한다. 같은 호출의 재생은
+  기록이 없어 거절되고, 턴이 끝나면 기록을 모두 버린다. 배치 없는 카드에는 이 케이스가 없다(R14). 왜: 종단은 메인이 직접 보는 유일한
+  곳이고, 허용 · 거부 결정은 한 함수에 둔다(`rules/permission.md` — 훅 · MCP 권한서버는 집행자). 대가: 노드 카드에서는 정책이 명시적으로
+  allow하지 않은 MCP 도구가 auto 모드에서도 사람에게 묻는다. 줄여야 하면 `evaluateToolPolicy`에 명시적 allow 케이스를 더한다 — 종단에
+  더하지 않는다. (v3.1-6, R3 메모 1, 리뷰 1라운드 P1-1)
+- **R5. 메인 안 SDK MCP 통로도 같은 판정.** type `'sdk'` 서버(`permission-prompt` · `plan` · `epic` · `incident_evidence` · `voice-dialog`)
+  호출은 CLI stdout의 제어 메시지(`mcp_message`)로 오므로 노드가 위조할 수 있다. 도구 호출은 R4의 종단 판정을 받는다. `permission-prompt`는
+  훅이 이 턴에 `ask`로 남긴 승인 대기 기록이 그 (도구, 다이제스트)에 있을 때만 사람에게 묻는다 — 없으면 묻지 않고 거절로 답한다. 사람이
+  승인하면 그 기록이 통과 기록이 되고, 거절하면 지운다. (v3.1-5)
 - **R6. MCP 중계 종단.** soma-work 내부 stdio 서버(model-command · user-action · work-queue · slack-mcp · cron · server-tools ·
   mcp-tool-permission · agent)는 메인에서 지금처럼 띄우고, 노드 CLI에는 `soma-agent mcp-relay <relayId>`만 stdio 서버로 준다(서버 코드
   무변경). 메인 종단은 `tools/call`마다 R4를 건다 — 세션 · 사용자 귀속, 그 세션의 턴이 살아 있을 때만, `tools/list`에는 그 세션이 쓸 수
@@ -220,7 +226,8 @@ transport"로 이 미래를 남겨 두었다.
   · `CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE` · `CLAUDE_CODE_STREAM_CLOSE_TIMEOUT` 등 — 목록은 42 §5)만 전선에 싣고, 노드 에이전트가 자기 기본
   env 위에 합친다. 금지: `CLAUDE_CODE_OAUTH_TOKEN` · `ANTHROPIC_API_KEY` · `ANTHROPIC_AUTH_TOKEN` · `GITHUB_TOKEN` · `GH_TOKEN` · `GH_CONFIG_DIR`,
   메인의 `HOME` · `DATA_DIR` · `SOMA_CONFIG_DIR` · `CLAUDE_CONFIG_DIR`. 검사는 env만이 아니라 spawn 프레임 전체(인자의 MCP 설정 포함)에서
-  금지 키 이름과 메인 비밀 값이 0인지 본다. M1에서 노드 `ps eww`로 실측한다. RN-1부터. (§C)
+  금지 키 이름 · 메인 비밀 값 · 메인 경로(메인의 `HOME` · `DATA_DIR` · 설정 디렉터리)가 0인지 본다 — **RN-1부터 spawn 프레임 전체(env ·
+  args · cwd)**, 이 통로를 처음 여는 PR의 필수 시험이다. M1에서 노드 `ps eww`로 실측한다. (§C, 리뷰 1라운드 P1-2a)
 - **R11. RN-1 게이트의 판정 = 실제 SDK + 실제 CLI.** 통과 리시트는 실제 SDK `query()` + 고정 버전 실제 Claude Code CLI다. CI는 실제 CLI +
   로컬 mock Messages API(SSE) + 루프백 터널로 돌린다. CI에서 실제 CLI가 불가하면 fake CLI는 회귀 방지 전용이고 같은 항목의 로컬 실측
   리시트가 반드시 붙는다 — fake 단독 통과 금지. SDK · CLI 버전이 오르면 다시 돌린다. stderr를 항상 비운다(원격 계약), stdout 역압(수 MB
@@ -233,23 +240,29 @@ transport"로 이 미래를 남겨 두었다.
   spawn이 실패한다. (§D, SDK `sdk.d.ts:2882–2883`)
 - **R14. 골든 시험 — 매 PR 필수 게이트.** 배치가 없으면 옵션과 스포너가 변경 전과 같다: 로컬 `spawn`, 같은 인자, stderr drain. 왜:
   스포너가 깨지면 이 봇을 포함한 모든 세션이 뜨지 않는다. (§D, §E)
-- **R15. RN-5 전 노드 턴의 Write · Edit · NotebookEdit는 거절.** 시험 하네스의 노드 턴에서도 fail-closed. 그래서 "커밋 · PR까지"의 실측은
+- **R15. RN-5 전 노드 턴의 Write · Edit · NotebookEdit는 거절.** 시험 하네스의 노드 턴에서도 fail-closed. 배치가 처음 코드에 들어오는
+  RN-4a의 필수 시험이다(RN-4c가 아니다). RN-5에서 경로 사실 판정(D7)으로 바뀐다. 그래서 "커밋 · PR까지"의 실측은
   RN-4c가 아니라 RN-5 뒤 M1에서 한다. (v3.1-2)
 - **R16. 관리자 턴(D3 · D4의 대가).** 관리자 모드 지시는 메인 카드와 똑같이 허용한다. 단 관리자가 시킨 턴은 노드 소유자의 sandbox-off를
   물려받지 않고 기본 샌드박스 프로필로 돈다. 돌기 전에 노드 소유자에게 누가 시켰는지 알린다. 지시자와 대상 노드를 메인 기록에 남긴다.
-  남의 카드를 개인 노드에 새로 배치할 권한은 아니다. (§F)
+  남의 카드를 개인 노드에 새로 배치할 권한은 아니다. 기본 샌드박스 · 돌기 전 알림 · 기록은 실노드 실행이 처음 열리는 RN-5의 필수 시험이다
+  (RN-3이 아니다). (§F, 리뷰 1라운드 P1-2c)
 - **R17. 배치 규칙.** 세션의 배치(`placement {nodeId, workDir}`)는 첫 턴 전에 정해 영속하고, 한 번 노드에서 돈 세션은 그 노드에 고정된다
   (CLI 대화 파일과 작업 폴더가 거기 있다 — 노드의 jsonl + 노드의 `CLAUDE_CONFIG_DIR`). 스폰 때마다 (배치 노드의 소유자 == 세션 소유자)를
-  검사한다. 첫 턴 전에 노드가 오프라인이면 메인으로 + 알림 + 메인 한도. 이미 노드에 고정된 카드는 단절돼도 메인에서 다시 띄우지 않는다.
-  큐 소비와 "내 맥에서 실행" 클릭이 경합해도 한 번만 실행한다. (§G #3, #4)
+  검사한다 — 실노드 실행이 처음 열리는 RN-5의 필수 시험이다. 첫 턴 전에 노드가 오프라인이면 메인으로 + 알림 + 메인 한도. 이미 노드에 고정된 카드는 단절돼도 메인에서 다시 띄우지 않는다.
+  큐 소비와 "내 맥에서 실행" 클릭이 경합해도 한 번만 실행한다. 구현 메모: `placement`라는 이름은 에픽 자식 폴더의 `placedDir`
+  (`packages/slack/src/pipeline/session-initializer.ts:500–511`, `placedDirOf`)와 겹친다 — 구현 PR에서 이름을 갈라 둔다(예: `nodePlacement`).
+  (§G #3, #4)
 - **R18. 등록과 노드 수명.** 등록 토큰은 1회용(동시 등록은 하나만 성공 — 원자적), 1시간 만료, 등록 엔드포인트 속도 제한. 노드 자격은 노드에서
   만든 Ed25519 키쌍(메인은 공개키만), 서명한 챌린지로 연결. 노드 삭제 = 키 폐기 + **살아 있는 연결과 진행 중 권한 즉시 종료**(턴 토큰 ·
   git 토큰 폐기 포함). 번들 · CLI 바이너리 체크섬 검증. 깨끗한 맥에서 sudo 없이 설치 → 온라인 → 재부팅 뒤 같은 노드로 재연결. 메인 재시작 때
   노드의 고아 CLI 0개. 등록만으로 카드 실행이 열리지 않는다. (§G #2)
 - **R19. 자기 재시작 배포의 판정과 사람용 되돌리기.** 이 봇은 dev 호스트에서 돌아 dev 배포가 자기 세션을 재시작한다. dev 배포는 턴의 마지막
   행동이고, 직전에 진행 원장 · 이슈에 상태와 dev의 진행 카드 목록 · 상태를 적는다. 재기동 뒤 판정: (a) 그 카드들이 완료 · 재개 · 중단 표시 중
-  하나이고 중복 실행 0 (b) 배치 없는 새 세션 2개 이상이 시작되고 턴을 끝냄(로그의 시작 · 결과 줄) (c) 배포 워크플로 Verify 성공. 디스패처가
-  돌아오지 않으면 그 자체가 실패 신호 → 봇 없이 사람이 되돌린다(절차는 42 §10). 에이전트는 데몬 호스트에 설치하지 않는다 — M1 노드는 메인과
+  하나이고 중복 실행 0 (b) 배포 뒤 새로 생긴 서로 다른 두 카드를 각각 `sessionKey` 하나로 로컬 배치 · 턴 시작 · 턴 종료
+  상태까지 대조(로그 줄 개수가 아니다 — 새 세션의 `STARTING QUERY` 줄은 `sessionId`가 비어 있을 수 있다) (c) 배포 워크플로 Verify 성공.
+  디스패처가 돌아오지 않으면 그 자체가 실패 신호 → 봇 없이 사람이 되돌린다(절차는 42 §10.2: 되돌릴 SHA와 대상 호스트 하나를 확정 → 실행
+  생성 · Verify 확인). 에이전트는 데몬 호스트에 설치하지 않는다 — M1 노드는 메인과
   다른 맥(오너의 맥)이다. (§E, v3.1-4)
 - **R20. 기록 무결성의 한계.** 메인에 남는 메시지 · 도구 결과는 노드가 보낸 스트림이다. 노드 소유자는 자기 카드의 기록을 꾸밀 수 있다. 개인
   노드에서는 받아들인다(자기 카드다). ADR 0004에 한계로 적고 공유 노드(에픽 3)에서 다시 판단한다. 권한 결정 · 종단 판정 · 토큰 발급은 메인이
@@ -299,16 +312,19 @@ transport"로 이 미래를 남겨 두었다.
   남고, 재시작 전에 살아 있던 토큰은 폐기된다.
 - **A22 (이어 가기).** 시험 카드의 두 번째 턴이 같은 노드 · 폴더 · 대화를 잇는다.
 - **A23 (일반 카드).** 일반 카드는 어떤 요청에도 원격으로 스폰되지 않는다(0회).
-- **A24 (중계 종단).** 훅이 허용하지 않은 `tools/call`은 거절된다. 같은 허용 기록을 다시 쓰는 호출(재생)은 거절된다. 정책이 `ask` · `pass`인데 기록이
-  없는 호출은 거절된다.
-- **A25 (위조한 메인 안 MCP).** 노드가 위조한 type `'sdk'` MCP 제어 메시지는 거절된다. 기록 없는 `permission-prompt` 요청은 사람에게 가지 않는다.
+- **A24 (중계 종단).** 정책이 `allow`하지 않고 사람도 승인하지 않은 `tools/call`은 서버에 닿지 않는다: 승인 전 0회 · 거절 후 0회 · 승인 후 정확히
+  1회, 같은 호출의 재생은 거절. 기록 없는 `pass` · `ask` · `classify`는 거절되고, 그 판정은 `evaluateToolPolicy`가 낸다(종단 코드는 집행만).
+  `tools/list`에는 그 세션이 쓸 수 있는 도구만 있고, 호출은 그 세션 · 사용자에 귀속된다.
+- **A25 (위조한 메인 안 MCP).** type `'sdk'` MCP 도구 호출도 승인 전 0회 · 거절 후 0회 · 승인 후 정확히 1회, 재생은 거절. 승인 대기 기록 없는
+  `permission-prompt` 요청은 사람에게 가지 않는다.
 - **A26 (비밀 실은 서버).** 메인이 env · headers를 채우는 MCP 서버는 노드에서 뜨지 않고 중계된다. spawn 프레임 전체에 금지 키 · 메인 비밀 값이 0이다.
 - **A27 (파일 다리).** 세션 폴더 밖 · 상한을 넘는 파일 · 턴이 끝난 뒤의 전송은 거절된다.
 - **A28 (노드 프로필).** 플러그인 · 프로젝트 설정 루트 · 샌드박스 경로가 노드 경로다. 샌드박스 쓰기 = 작업 루트. 소유자 끄기 스위치가 동작한다.
 - **A29 (업로드).** Slack 업로드가 노드 세션 폴더로 가고 프롬프트에는 노드 경로가 적힌다.
 - **A30 (미지원 표시).** 코드 변경 카드 · PR 자동 연결 · 파일 보기 · 아티팩트 · 되감기 · 복원 · 요약 fork · 프로세스 탭이 노드 카드에서
   "아직 지원 안 함"으로 보인다.
-- **A31 (RN-5 전 쓰기).** 노드 턴의 Write · Edit · NotebookEdit가 거절된다.
+- **A31 (RN-5 전 쓰기, RN-4a부터).** 노드 턴의 Write · Edit · NotebookEdit가 거절되고 대상 파일이 없다. 배치가 처음 코드에 들어오는 RN-4a의
+  필수 시험이다.
 
 ### RN-5 노드 카드의 쓰기도 메인 정책이 막는다 (#1534)
 
@@ -318,16 +334,18 @@ transport"로 이 미래를 남겨 두었다.
 - **A33 (RPC 실패).** 경로 사실 RPC가 시간 초과 · 불완전 응답이면 쓰기가 거절된다.
 - **A34 (샌드박스 해제 ≠ 정책 해제).** 소유자가 노드 샌드박스를 꺼도 메인의 쓰기 경계 · 비밀 경로 검사는 그대로 거절한다.
 - **A35 (실행 스위치).** `dispatch`가 꺼져 있으면 실노드 스폰 0. 켜면 어드민의 배치만 실노드로 간다(사용자 배치는 아직 없음).
+- **A39 (소유자 검사, RN-5 필수).** 배치 노드의 소유자와 세션 소유자가 다르면 스폰이 거절된다 — 실노드 실행이 처음 열리는 이 PR부터.
+- **A53 (관리자 턴, RN-5 필수).** 관리자 모드로 시킨 노드 카드의 턴은 소유자의 sandbox-off를 물려받지 않고 기본 샌드박스로 돈다. 돌기 전에
+  소유자에게 누가 시켰는지 알림이 가고, 메인 기록에 지시자와 노드가 남는다.
 
 ### RN-3 대기 카드를 내 맥에서, 기본 실행 위치 (#1535)
 
 - **A36 (내 맥에서 실행).** 개인별 큐의 대기 카드에 `내 맥에서 실행` → 큐에서 빠지고 노드에서 시작한다. 큐 소비와 클릭이 경합해도 한 번만 실행된다.
 - **A37 (기본 실행 위치).** 기본 실행 위치가 내 맥이면 새 카드가 첫 턴부터 노드로 간다.
 - **A38 (D5).** 개인 노드 카드는 작업 큐 한도와 CPU 한도 밖이다. 메인 카드의 유저당 한도는 그대로다.
-- **A39 (소유자 검사).** 배치 노드의 소유자와 세션 소유자가 다르면 스폰이 거절된다.
 - **A40 (오프라인).** 첫 턴 전 노드 오프라인 → 메인에서 돌고 스레드 알림, 메인 한도 적용. 이미 노드에 고정된 카드는 단절돼도 메인에서 다시 띄우지 않는다.
-- **A41 (D4).** 관리자 모드 지시가 노드 카드에서 추가로 막히지 않는다. 그 턴은 기본 샌드박스로 돌고, 돌기 전에 소유자에게 알림이 가고, 메인 기록에
-  지시자와 노드가 남는다. 어드민이 남의 카드를 남의 개인 노드에 새로 배치할 수는 없다.
+- **A41 (D4).** 관리자 모드 지시가 노드 카드에서 추가로 막히지 않는다(그 턴의 샌드박스 · 알림 · 기록은 A53, RN-5). 사용자 배치 화면에서도
+  어드민이 남의 카드를 남의 개인 노드에 새로 배치할 수는 없다.
 
 ### M1 오너의 맥에서 실측 (에픽 1 완료)
 
@@ -341,9 +359,10 @@ dev 호스트에 두 스위치를 켜고, 메인과 다른 실제 맥(오너의 
 ### 배포 — 매 PR (자기 재시작)
 
 - **A46 (배포 판정).** 배포 전 dev의 진행 카드 목록 · 상태가 원장에 있다. 재기동 뒤 그 카드들이 완료 · 재개 · 중단 표시 중 하나이고 중복 실행이 0이다.
-  배치 없는 새 세션 2개 이상이 시작되고 턴을 끝낸다. 배포 워크플로 Verify가 성공한다.
-- **A47 (사람용 되돌리기).** 디스패처가 돌아오지 않으면 사람이 봇 없이 42 §10의 절차로 되돌린다. 절차의 명령은 현재 배포 워크플로 · 스크립트와
-  맞는다(RN-0 리뷰에서 대조).
+  배포 뒤 새로 생긴 서로 다른 두 카드를 각각 같은 식별자(`sessionKey`)로 로컬 배치 · 턴 시작 · 턴 종료 상태까지 대조한다(줄 개수를 세지 않는다 —
+  42 §10.1). 배포 워크플로 Verify가 성공한다.
+- **A47 (사람용 되돌리기).** 디스패처가 돌아오지 않으면 사람이 봇 없이 42 §10.2의 절차로 되돌린다: 되돌릴 SHA 하나와 대상 호스트 하나를 먼저
+  확정하고, 실행이 생겼는지와 그 실행의 Verify 성공까지 확인한다. 절차의 명령은 현재 배포 워크플로 · 스크립트와 맞는다(RN-0 리뷰에서 대조).
 
 ### 에픽 2 — 노드 카드도 메인 카드와 똑같이 (#1536, M1 뒤, 서로 독립)
 
