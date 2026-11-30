@@ -8,11 +8,12 @@
  * launchctl itself is not run here (CI): a recording runner stands in, and the commands are asserted. The real
  * install → status → uninstall on a Mac is the PR's receipt.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { processStartTime } from '../cli-processes';
 import { writeCredentials } from '../credentials';
 import {
   installService,
@@ -268,6 +269,62 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
       expect(fs.existsSync(paths.credentials)).toBe(true);
     }
     expect(fs.existsSync(userHome)).toBe(true);
+  });
+
+  it('uninstalls the agent launchd runs: boots it out, waits until its lock is let go, then removes', async () => {
+    const paths = registered();
+    // The launchd job: a process holding the agent home's lock.
+    const job = spawn('sleep', ['30'], { stdio: 'ignore' });
+    let startedAt: string | undefined;
+    for (let i = 0; i < 100 && !startedAt; i += 1) {
+      startedAt = processStartTime(job.pid as number);
+      if (!startedAt) await new Promise((r) => setTimeout(r, 20));
+    }
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'agent.lock'), JSON.stringify({ pid: job.pid, startedAt, token: 'job' }));
+    let loaded = true;
+    const run: RunCommand = (_command, args) => {
+      if (args[0] === 'print') {
+        return loaded
+          ? { status: 0, stdout: `\tstate = running\n\tpid = ${job.pid}\n`, stderr: '' }
+          : { status: 113, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'bootout') {
+        loaded = false;
+        // launchd's SIGTERM: the agent stops a moment later and lets its lock go.
+        setTimeout(() => job.kill('SIGTERM'), 300);
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    try {
+      await uninstallService({ paths, userHome, uid: 501, run, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+    } finally {
+      job.kill('SIGKILL');
+    }
+    expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('refuses to uninstall while an agent outside launchd holds the home — nothing is touched', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(
+      path.join(paths.run, 'agent.lock'),
+      JSON.stringify({ pid: process.pid, startedAt: processStartTime(process.pid), token: 'foreground' }),
+    );
+    const launchctl = recorder(true);
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: launchctl.run,
+      sleep: async () => undefined,
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/is running/);
+    expect(launchctl.calls.filter(([, verb]) => verb === 'bootout')).toEqual([]);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+    expect(fs.existsSync(path.join(paths.run, 'agent.lock'))).toBe(true);
   });
 
   it('keeps everything else in a custom agent home it did not make', async () => {

@@ -15,7 +15,7 @@ import type { NodeCredentials } from '../credentials';
 import { EXIT_FAILURE } from '../exit-codes';
 import { installService, type RunCommand, ServiceError, uninstallService } from '../launchd';
 import { agentPaths } from '../paths';
-import { registerNode } from '../register';
+import { RegistrationError, registerNode } from '../register';
 
 let root: string;
 let userHome: string;
@@ -165,6 +165,58 @@ describe('the agent home', { timeout: 30_000 }, () => {
     });
     await uninstallService({ paths, userHome, uid: 501, run: launchctl, sleep: async () => undefined });
     expect(fs.existsSync(home)).toBe(false);
+  });
+
+  it.each([
+    ['a file of its own', 'notes.txt', 'mine, written while the registration was in flight'],
+    ['an owned.json of its own', 'owned.json', '{"version":1,"kind":"soma-agent-home","made":false,"nonce":"theirs"}'],
+    ['a credentials.json of its own', 'credentials.json', '{"theirs":true}'],
+  ])('someone writes %s into the home while the registration is in flight: it keeps its exact content, and register refuses', async (_what, name, content) => {
+    const home = path.join(userHome, `racing-${name}`);
+    const paths = agentPaths(home);
+    const main = await startFakeMain({
+      registerAnswer: () => {
+        // The home was claimed before the request; this lands while it is pending.
+        fs.writeFileSync(path.join(home, name), content);
+        return { status: 200, body: { nodeId: 'node_racing' } };
+      },
+    });
+    try {
+      const error = await registerNode({ url: main.url, token: 'swreg_racing', paths, userHome }).catch(
+        (e: Error) => e,
+      );
+      expect(error).toBeInstanceOf(RegistrationError);
+      expect((error as Error).message).toMatch(/changed|not the agent's/);
+    } finally {
+      await main.close();
+    }
+    expect(fs.readFileSync(path.join(home, name), 'utf8')).toBe(content);
+    // Only what register made is gone: its own marker (and credentials, which it never wrote).
+    expect(fs.readdirSync(home)).toEqual([name]);
+  });
+
+  it('register claims the home before it asks the main host: a home whose marker another register holds is refused without a request', async () => {
+    const home = path.join(userHome, 'claimed');
+    const paths = agentPaths(home);
+    fs.mkdirSync(home);
+    let requests = 0;
+    let second: unknown;
+    const main = await startFakeMain({
+      registerAnswer: () => {
+        requests += 1;
+        return { status: 200, body: { nodeId: 'node_first' } };
+      },
+    });
+    try {
+      const firstRegistration = registerNode({ url: main.url, token: 'swreg_a', paths, userHome });
+      // While the first is in flight (its claim already on disk), a second one on the same home.
+      second = await registerNode({ url: main.url, token: 'swreg_b', paths, userHome }).catch((e: Error) => e);
+      await firstRegistration;
+    } finally {
+      await main.close();
+    }
+    expect(second).toBeInstanceOf(RegistrationError);
+    expect(requests).toBe(1);
   });
 
   it('a CLI cache folder without the agent’s manifest is never deleted — the lookup is refused instead', async () => {

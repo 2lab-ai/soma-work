@@ -28,6 +28,7 @@ import type { FakeRegistry } from '../__fixtures__/fake-registry';
 import { createCliProcessLedger, processStartTime } from '../cli-processes';
 import { readCredentials } from '../credentials';
 import { EXIT_REVOKED } from '../exit-codes';
+import { type RunCommand, ServiceError, uninstallService } from '../launchd';
 
 let work: string;
 let registry: FakeRegistry;
@@ -363,6 +364,41 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(ended).toMatchObject({ turnId: 'escaped-2', cleared: true });
     expect(isProcessAlive(child)).toBe(false);
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('uninstall while a foreground run holds the agent home: refused, nothing deleted, and the run keeps working', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const before = fs.readdirSync(h.paths.home, { recursive: true }).map(String).sort();
+    const notLoaded: RunCommand = (_command, args) =>
+      args[0] === 'print' ? { status: 113, stdout: '', stderr: '' } : { status: 0, stdout: '', stderr: '' };
+    const error = await uninstallService({
+      paths: h.paths,
+      userHome: h.userHome,
+      uid: 501,
+      run: notLoaded,
+      sleep: async () => undefined,
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/is running/);
+    for (const kept of ['credentials.json', 'owned.json', 'run/agent.lock']) {
+      expect(fs.existsSync(path.join(h.paths.home, kept)), kept).toBe(true);
+    }
+    expect(fs.readdirSync(h.paths.home, { recursive: true }).map(String).sort()).toEqual(before);
+    // The run goes on: a turn after the refused uninstall runs as before.
+    const { channel, turn } = await h.turn();
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'after-uninstall'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin', data: toWireData(Buffer.from('still here')) });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.stdout()).toBe('still here');
   });
 
   it('the launch gate execs the CLI only once its record exists', async () => {

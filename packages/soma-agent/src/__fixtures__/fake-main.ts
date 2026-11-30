@@ -118,6 +118,11 @@ export interface FakeMain {
   ackTurnEnded(on: boolean): void;
   /** Send any control frame to the node now (a late or out-of-order answer). */
   sendControl(nodeId: string, frame: ControlFrame): void;
+  /**
+   * The main side's end of one data connection stops taking frames now (as a channel it closed does) and its close
+   * (1000, completed handshake) reaches the node only after `ms` — a clean close that raced the node's `exit`.
+   */
+  ignoreThenClose(channelId: string, ms: number): void;
   close(): Promise<void>;
 }
 
@@ -145,6 +150,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   const pongWaiters = new Map<WebSocket, Array<() => void>>();
   const held = new Map<string, string>(); // sessionKey → turnId
   const busy = new Set<string>(); // sessions with a turn's data connection open (or being opened)
+  const ignoring = new Set<string>(); // data connections whose frames the main side no longer takes
   const issuedTokens: string[] = [];
   let refusing = false;
   let acking = true;
@@ -301,6 +307,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
       // RN-1's hold: the session stays held unless the node confirms the CLI's whole session is gone.
       let cleared = false;
       channel.onFrame((frame) => {
+        if (ignoring.has(channelId)) return;
         if (frame.type === 'exit') cleared = frame.cleared === true;
       });
       channel.onClose(() => {
@@ -418,6 +425,10 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     },
     sendControl(nodeId, frame) {
       controls.get(nodeId)?.send(encodeControlFrame(frame));
+    },
+    ignoreThenClose(channelId, ms) {
+      ignoring.add(channelId);
+      setTimeout(() => dataSockets.get(channelId)?.close(1000, 'main side done'), ms);
     },
     close: () =>
       new Promise<void>((resolve) => {

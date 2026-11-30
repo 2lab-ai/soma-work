@@ -244,7 +244,7 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     await h.main.waitFor('released', (e) => e.sessionKey === 'sess-unread');
   });
 
-  it('a turn whose exit arrived and whose data connection closed cleanly is not reported again over control', async () => {
+  it('every final result goes over control too — a turn whose exit arrived is reported once more, and the main side ignores the repeat', async () => {
     h.start();
     await h.main.waitFor('hello');
     const a = await h.turn({ sessionKey: 'sess-clean', turnId: 'k0' });
@@ -252,9 +252,54 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     a.channel.send({ type: 'stdin', data: toWireData(Buffer.from('clean')) });
     a.channel.send({ type: 'stdin-end' });
     await waitFor(() => a.turn.exit() && a.turn.closed(), 15_000, 'the turn to end');
-    await new Promise((r) => setTimeout(r, 500));
-    expect(h.main.events.filter((e) => e.type === 'turn-ended')).toEqual([]);
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-clean', 10_000);
+    expect(ended).toMatchObject({ turnId: 'k0', cleared: true });
     expect(h.main.isHeld('sess-clean')).toBe(false);
+    // Acknowledged: no report is left on disk.
+    await waitFor(() => !fs.readdirSync(h.paths.run).some((n) => n.startsWith('ended-')), 5_000, 'the report to go');
+  });
+
+  it('the main side began a clean close just as the node queued the exit (its channel took no more frames): turn-ended still releases the session', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const a = await h.turn({ sessionKey: 'sess-raced', turnId: 'q1' });
+    await spawnOn(a.channel, a.turn, 'echo');
+    a.channel.send({ type: 'stdin', data: toWireData(Buffer.from('raced')) });
+    a.channel.send({ type: 'stdin-end' });
+    h.main.ignoreThenClose(a.channel.channelId, 1_500);
+    await h.main.waitFor('held', (e) => e.sessionKey === 'sess-raced', 15_000);
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-raced' && e.cleared, 15_000);
+    expect(ended.turnId).toBe('q1');
+    await h.main.waitFor('released', (e) => e.sessionKey === 'sess-raced', 5_000);
+  });
+
+  it('a turn-end result outlives the agent: control down, the CLI cleanup finishes, the agent restarts before it could re-auth — after auth the main side gets turn-ended and releases the session', async () => {
+    const first = h.start();
+    await h.main.waitFor('hello');
+    const a = await h.turn({ sessionKey: 'sess-restart', turnId: 'r1' });
+    const { pid, child } = await spawnOn(a.channel, a.turn, 'tree');
+    h.main.refuseAuth(true);
+    h.main.dropControl(h.credentials.nodeId);
+    h.main.dropChannel(a.channel.channelId);
+    await waitFor(() => !isProcessAlive(pid) && !isProcessAlive(child), 15_000, 'the CLI tree to end');
+    await waitFor(
+      () => !fs.readdirSync(h.paths.run).some((n) => /^cli-\d+\.json$/.test(n)),
+      15_000,
+      'the CLI cleanup to finish (its record gone)',
+    );
+    await first.stop();
+    expect(h.main.count('turn-ended')).toBe(0);
+
+    h.main.refuseAuth(false);
+    const accepted = Date.now();
+    h.start();
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-restart', 15_000);
+    expect(ended).toMatchObject({ turnId: 'r1', cleared: true });
+    const auth = h.main.events.find((e) => e.type === 'auth' && e.verdict === 'ok' && e.at >= accepted);
+    expect(auth && ended.at >= auth.at).toBe(true);
+    await h.main.waitFor('released', (e) => e.sessionKey === 'sess-restart', 5_000);
+    // Acknowledged: no report is left on disk.
+    await waitFor(() => !fs.readdirSync(h.paths.run).some((n) => n.startsWith('ended-')), 5_000, 'the report to go');
   });
 
   it('turn-ended stays queued until the main side acknowledges it: control lost before the ack, it is sent again', async () => {
