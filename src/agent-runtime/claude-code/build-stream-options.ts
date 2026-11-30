@@ -1451,9 +1451,15 @@ function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     enableWeakerNetworkIsolation: true,
-    network: networkOff
-      ? { allowedDomains: ['*'] }
-      : { allowedDomains: [...DEV_DOMAIN_ALLOWLIST, NODE_TURN_PROXY_HOST], strictAllowlist: true },
+    network: {
+      ...(networkOff
+        ? { allowedDomains: ['*'] }
+        : { allowedDomains: [...DEV_DOMAIN_ALLOWLIST, NODE_TURN_PROXY_HOST], strictAllowlist: true }),
+      // The git helper connects to the turn proxy directly (`curl --noproxy '*'`, so the turn token passes no other
+      // proxy); the sandbox lets a command reach a loopback port only with local binding allowed (measured: without
+      // it `git credential fill` was refused in a sandboxed node turn).
+      allowLocalBinding: true,
+    },
   };
 }
 

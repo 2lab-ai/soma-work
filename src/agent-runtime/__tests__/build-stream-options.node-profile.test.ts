@@ -132,6 +132,8 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     // The node's git helper and gh wrapper reach its loopback turn proxy from inside the sandbox.
     expect(options.sandbox?.network?.allowedDomains).toEqual([...DEV_DOMAIN_ALLOWLIST, '127.0.0.1']);
     expect(options.sandbox?.network?.strictAllowlist).toBe(true);
+    // … which the sandbox lets a command reach only with local binding allowed (the real-CLI git test, V4a.3).
+    expect(options.sandbox?.network?.allowLocalBinding).toBe(true);
   });
 
   it('the owner’s switch (as the port applies it) turns the sandbox off for that turn', async () => {
