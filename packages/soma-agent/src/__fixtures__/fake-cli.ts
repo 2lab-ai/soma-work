@@ -2,9 +2,14 @@
  * A stand-in Claude Code CLI for the node agent's tests (#1528): a shell script that answers `--version` like the real
  * binary (`<version> (Claude Code)`) and otherwise runs a small Node program in one of three modes:
  *
- *   echo  — copies stdin to stdout (a turn whose bytes can be checked end to end)
- *   env   — prints its env, cwd and the rest of its arguments as one JSON line
- *   tree  — starts a `sleep` child, prints `{pid, child}` and runs until killed (a CLI with a tree to end)
+ *   echo      — copies stdin to stdout (a turn whose bytes can be checked end to end)
+ *   env       — prints its env, cwd and the rest of its arguments as one JSON line
+ *   tree      — starts a `sleep` child, prints `{pid, child}` and runs until killed (a CLI with a tree to end)
+ *   stubborn  — ignores SIGTERM; starts a `sleep` child in a process group of its own (same session), prints
+ *               `{pid, child}` and runs until killed (what only a session-wide SIGKILL ends)
+ *   mark <file> <runDir> — writes `<file>` at start (proof the binary ran), noting whether the agent had recorded
+ *               this process (`<runDir>/cli-<pid>.json`) by then; then copies stdin to stdout
+ *   flood <MB> — writes that many MiB to stdout, then exits
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -20,6 +25,29 @@ if (mode === 'echo') {
   const child = spawn('sleep', ['61'], { stdio: 'ignore' });
   process.stdout.write(JSON.stringify({ pid: process.pid, child: child.pid }) + '\\n');
   setInterval(() => {}, 1000);
+} else if (mode === 'stubborn') {
+  const { spawn } = require('node:child_process');
+  process.on('SIGTERM', () => {});
+  // perl setpgrp: a group of its own, still in this session — a group kill misses it, a session sweep does not.
+  const child = spawn('perl', ['-e', 'setpgrp(0, 0); exec "sleep", "62"'], { stdio: 'ignore' });
+  process.stdout.write(JSON.stringify({ pid: process.pid, child: child.pid }) + '\\n');
+  setInterval(() => {}, 1000);
+} else if (mode === 'mark') {
+  const fs = require('node:fs');
+  const recorded = fs.existsSync(require('node:path').join(process.argv[4], 'cli-' + process.pid + '.json'));
+  fs.writeFileSync(process.argv[3], recorded ? 'recorded' : 'not recorded');
+  process.stdin.pipe(process.stdout);
+} else if (mode === 'flood') {
+  const chunk = Buffer.alloc(1024 * 1024, 'x');
+  let left = Number(process.argv[3]);
+  const write = () => {
+    while (left > 0) {
+      left -= 1;
+      if (!process.stdout.write(chunk)) return process.stdout.once('drain', write);
+    }
+    process.stdout.end();
+  };
+  write();
 } else {
   process.stderr.write('fake claude: unknown mode ' + mode + '\\n');
   process.exit(2);

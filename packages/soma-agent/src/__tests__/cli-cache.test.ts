@@ -5,13 +5,14 @@
  * and deleted; a binary whose `--version` is not the asked CLI version is refused and deleted; many asks at once fetch
  * once. A fake registry stands in for npm.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import { type FakeRegistry, type PackedCli, packCli, startFakeRegistry } from '../__fixtures__/fake-registry';
-import { CliCacheError, createCliCache, platformPackageName } from '../cli-cache';
+import { CliCacheError, createCliCache, installLocalCli, platformPackageName } from '../cli-cache';
 
 const PKG = '@anthropic-ai/claude-agent-sdk-darwin-arm64';
 let work: string;
@@ -98,12 +99,75 @@ describe('CLI cache', { timeout: 30_000 }, () => {
     expect(tree(dir)).toEqual([]);
   });
 
-  it('refuses a cached binary that reports another version than asked', async () => {
-    const { cache: c } = cache();
+  it('replaces a cached binary that reports another version than asked (and refuses if the registry has no better)', async () => {
+    const { dir, cache: c } = cache();
     await c.resolve('9.9.4', '2.9.4');
+    const before = registry.tarballRequests();
     const error = await c.resolve('9.9.4', '2.9.5').catch((e) => e);
     expect(error).toBeInstanceOf(CliCacheError);
     expect(error.code).toBe('version');
+    // It fetched again rather than refusing from the cache forever; what it got was no better, so nothing is kept.
+    expect(registry.tarballRequests()).toBe(before + 1);
+    expect(tree(dir)).toEqual([]);
+  });
+
+  it('keeps the sha256 of the binary it verified in a manifest beside it', async () => {
+    const { dir, cache: c } = cache();
+    const binary = await c.resolve('9.9.1', '2.9.1');
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, '9.9.1', 'manifest.json'), 'utf8'));
+    expect(manifest).toMatchObject({
+      sdkVersion: '9.9.1',
+      cliVersion: '2.9.1',
+      package: PKG,
+      integrity: good.integrity,
+      sha256: createHash('sha256').update(fs.readFileSync(binary)).digest('hex'),
+    });
+  });
+
+  it('never runs a cached binary that is not the one it verified — not even for --version — and fetches it again', async () => {
+    const { dir, cache: c } = cache();
+    const binary = await c.resolve('9.9.1', '2.9.1');
+    const original = fs.readFileSync(binary);
+    const ran = path.join(dir, '..', `tampered-ran-${path.basename(dir)}`);
+    // Same name, same reported version: only the digest tells it apart.
+    fs.writeFileSync(binary, `#!/bin/sh\ntouch "${ran}"\necho "2.9.1 (Claude Code)"\n`, { mode: 0o755 });
+    const before = registry.tarballRequests();
+    for (const resolver of [c, createCliCache({ dir, registry: registry.url, platform: 'darwin', arch: 'arm64' })]) {
+      fs.writeFileSync(binary, `#!/bin/sh\ntouch "${ran}"\necho "2.9.1 (Claude Code)"\n`, { mode: 0o755 });
+      await expect(resolver.resolve('9.9.1', '2.9.1')).resolves.toBe(binary);
+      expect(fs.existsSync(ran)).toBe(false);
+      expect(fs.readFileSync(binary)).toEqual(original);
+    }
+    expect(registry.tarballRequests()).toBe(before + 2);
+  });
+
+  it('fetches again when the manifest is missing', async () => {
+    const { dir, cache: c } = cache();
+    await c.resolve('9.9.1', '2.9.1');
+    fs.rmSync(path.join(dir, '9.9.1', 'manifest.json'));
+    const before = registry.tarballRequests();
+    await createCliCache({ dir, registry: registry.url, platform: 'darwin', arch: 'arm64' }).resolve('9.9.1', '2.9.1');
+    expect(registry.tarballRequests()).toBe(before + 1);
+    expect(fs.existsSync(path.join(dir, '9.9.1', 'manifest.json'))).toBe(true);
+  });
+
+  it('adopts a local binary (an install bundle, a test) through the same manifest', async () => {
+    const { dir } = cache();
+    const local = writeFakeClaude(path.join(work, 'local-src'), '2.9.7');
+    const installed = await installLocalCli({ dir, sdkVersion: '9.9.7', cliVersion: '2.9.7', source: local });
+    expect(installed).toBe(path.join(dir, '9.9.7', 'claude'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, '9.9.7', 'manifest.json'), 'utf8'));
+    expect(manifest.sha256).toBe(createHash('sha256').update(fs.readFileSync(installed)).digest('hex'));
+    const before = registry.requests.length;
+    await expect(
+      createCliCache({ dir, registry: registry.url, platform: 'darwin', arch: 'arm64' }).resolve('9.9.7', '2.9.7'),
+    ).resolves.toBe(installed);
+    expect(registry.requests.length).toBe(before);
+    // A local binary that does not report the version it is installed as is refused.
+    await expect(
+      installLocalCli({ dir, sdkVersion: '9.9.8', cliVersion: '2.9.8', source: local }),
+    ).rejects.toMatchObject({ code: 'version' });
+    expect(fs.existsSync(path.join(dir, '9.9.8'))).toBe(false);
   });
 
   it('downloads once for many concurrent asks', async () => {

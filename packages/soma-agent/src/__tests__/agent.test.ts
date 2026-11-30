@@ -169,6 +169,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       memBytes: MACHINE.memBytes,
       workRoot: credentials.workRoot,
       cliVersions: [],
+      liveTurns: [],
     });
     await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
 
@@ -187,7 +188,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     channel.send({ type: 'stdin', data: toWireData(Buffer.from('hello node\n')) });
     channel.send({ type: 'stdin-end' });
     await waitFor(() => turn.exit(), 10_000, 'the CLI to exit');
-    expect(turn.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(turn.exit()).toEqual({ type: 'exit', code: 0, signal: null, cleared: true });
     expect(turn.stdout()).toBe('hello node\n');
     expect(fs.existsSync(path.join(paths.cliCache, SDK, 'claude'))).toBe(true);
     // The finished CLI is no longer in the ledger.
@@ -332,22 +333,28 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(paths.run).list()).toEqual([]);
   });
 
-  it('does not open a channel asked for on a control connection that was lost meanwhile', async () => {
-    // A slow download, so the control connection can be lost while the node is still getting the CLI.
+  it('ends after the grace a turn whose CLI was still being fetched when control was lost, and reports it', async () => {
+    // A slow download, so the control connection is lost while the node is still getting the CLI.
     const slow = await startFakeRegistry({ tarballDelayMs: 1_500 });
     slow.publish(PKG, SDK, packCli(work, writeFakeClaude(path.join(root, 'slow-cli'), CLI), PKG, SDK));
     try {
       start(FAST, () => 1, slow.url);
       await main.waitFor('hello');
-      const asked = main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI }).catch(() => undefined);
-      await waitFor(() => slow.tarballRequests() > 0, 5_000, 'the download to start');
+      const channel = await main.openChannel(credentials.nodeId, {
+        sdkVersion: SDK,
+        cliVersion: CLI,
+        sessionKey: 'sess-fetching',
+        turnId: 'f1',
+      });
+      const turn = watch(channel);
+      channel.send({ type: 'spawn', cwd: sessionFolder('f'), args: ['tree'], env: {}, cliVersion: CLI, turnId: 'f1' });
       const dropped = Date.now();
       main.dropControl(credentials.nodeId);
-      await main.waitFor('auth', (e) => e.at > dropped && e.verdict === 'ok', 5_000);
-      await waitFor(() => logs.some((line) => /not opened/.test(line)), 10_000, 'the agent to skip the channel');
-      expect(main.count('channel')).toBe(0);
-      expect(main.count('channel-refused')).toBe(0);
-      void asked;
+      const ended = await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-fetching', 15_000);
+      expect(ended).toMatchObject({ turnId: 'f1', cleared: true });
+      expect(ended.at - dropped).toBeGreaterThanOrEqual(FAST.controlLossGraceMs as number);
+      await waitFor(() => turn.closed(), 5_000, 'the turn to close');
+      expect(createCliProcessLedger(paths.run).list()).toEqual([]);
     } finally {
       await slow.close();
     }

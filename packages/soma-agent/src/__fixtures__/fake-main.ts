@@ -4,13 +4,18 @@
  *   POST /api/agent/register          one-time registration tokens → `{nodeId}`, keeps the node's public key
  *   WS   /agent/connect               challenge → auth (checked with `verifyNodeAuth`, the function RN-2b reuses) →
  *                                     hello → ping/pong; the test can then open channels, revoke, or cut the socket
- *   WS   /agent/channel/<channelId>   the data channel a turn runs on; accepted once, with the channel's token
+ *   WS   /agent/channel/<channelId>   the data connection one turn runs on; accepted once, with the channel's token in
+ *                                     the `Authorization` header (never in the URL)
+ *
+ * It also models RN-1's hold on the main side: a session with a turn running takes no second turn, and a turn whose
+ * data connection ends without an `exit` the node marked `cleared` (or with `cleared: false`) holds its session — a
+ * new turn for that session is refused — until the node reports `turn-ended {cleared: true}` for that turn.
  *
  * Every step is recorded as an event with its time, so a test can check order and timing (reconnect back-off).
  */
 import { randomBytes } from 'node:crypto';
 import * as http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { type FrameChannel, webSocketFrameChannel } from '@soma/remote-node';
 import {
@@ -28,8 +33,24 @@ export type FakeMainEvent =
   | { readonly type: 'auth'; readonly nodeId: string; readonly verdict: string; readonly at: number }
   | { readonly type: 'hello'; readonly nodeId: string; readonly frame: HelloFrame; readonly at: number }
   | { readonly type: 'control-closed'; readonly nodeId?: string; readonly at: number }
-  | { readonly type: 'channel'; readonly nodeId: string; readonly channelId: string; readonly at: number }
-  | { readonly type: 'channel-refused'; readonly channelId: string; readonly at: number };
+  | {
+      readonly type: 'channel';
+      readonly nodeId: string;
+      readonly channelId: string;
+      readonly url: string;
+      readonly at: number;
+    }
+  | { readonly type: 'channel-refused'; readonly channelId: string; readonly url: string; readonly at: number }
+  | {
+      readonly type: 'turn-ended';
+      readonly nodeId: string;
+      readonly sessionKey: string;
+      readonly turnId: string;
+      readonly cleared: boolean;
+      readonly at: number;
+    }
+  | { readonly type: 'held'; readonly sessionKey: string; readonly turnId: string; readonly at: number }
+  | { readonly type: 'released'; readonly sessionKey: string; readonly turnId: string; readonly at: number };
 
 export interface RegisteredNode {
   readonly nodeId: string;
@@ -45,22 +66,49 @@ export interface FakeMainOptions {
   readonly registerAnswer?: () => { status: number; body: unknown };
 }
 
+export interface OpenChannelRequest {
+  readonly sdkVersion: string;
+  readonly cliVersion: string;
+  readonly sessionKey?: string;
+  readonly turnId?: string;
+}
+
+export type MainChannel = FrameChannel & {
+  readonly channelId: string;
+  readonly sessionKey: string;
+  readonly turnId: string;
+};
+
 export interface FakeMain {
   readonly url: string;
   readonly events: FakeMainEvent[];
   readonly nodes: Map<string, RegisteredNode>;
+  /** Every channel token issued, so a test can search logs and URLs for them. */
+  readonly issuedTokens: string[];
   count(type: FakeMainEvent['type'], nodeId?: string): number;
   waitFor<T extends FakeMainEvent['type']>(
     type: T,
     predicate?: (event: Extract<FakeMainEvent, { type: T }>) => boolean,
     timeoutMs?: number,
   ): Promise<Extract<FakeMainEvent, { type: T }>>;
-  /** Ask the node over its control connection to open a data channel; resolves with the main side's end. */
-  openChannel(nodeId: string, versions: { sdkVersion: string; cliVersion: string }): Promise<FrameChannel>;
+  /**
+   * Ask the node over its control connection to open a data connection for a turn; resolves with the main side's end.
+   * Refused (rejects) while the session is held by an unconfirmed earlier turn.
+   */
+  openChannel(nodeId: string, request: OpenChannelRequest): Promise<MainChannel>;
+  /** Whether a session is held (an earlier turn's end not yet confirmed by the node). */
+  isHeld(sessionKey: string): boolean;
   /** Delete the node: tell it `revoked`, forget its key (a later login is refused). */
   revoke(nodeId: string): void;
   /** Cut the node's control connection without a closing handshake (the main host went away). */
   dropControl(nodeId: string): void;
+  /** Cut one turn's data connection without a closing handshake. */
+  dropChannel(channelId: string): void;
+  /** Stop / start reading one turn's data connection (a slow reader on the main side). */
+  pauseChannel(channelId: string): void;
+  resumeChannel(channelId: string): void;
+  /** Ping the node over control; resolves with the round trip (ms). */
+  pingNode(nodeId: string): Promise<number>;
   /** Stop answering on the node's current control connection, socket left open (a main host that hung). */
   silenceControl(nodeId: string): void;
   /** Refuse every authentication from now on (`bye`), as a main that does not accept the node would. */
@@ -72,22 +120,36 @@ function token(): string {
   return randomBytes(24).toString('base64url');
 }
 
+interface PendingChannel {
+  readonly nodeId: string;
+  readonly token: string;
+  readonly sessionKey: string;
+  readonly turnId: string;
+  readonly resolve: (channel: MainChannel) => void;
+  readonly reject: (e: Error) => void;
+}
+
 export async function startFakeMain(options: FakeMainOptions = {}): Promise<FakeMain> {
   const tokens = new Set(options.tokens ?? []);
   const nodes = new Map<string, RegisteredNode>();
   const events: FakeMainEvent[] = [];
   const controls = new Map<string, WebSocket>();
-  const pending = new Map<
-    string,
-    { nodeId: string; token: string; resolve: (channel: FrameChannel) => void; reject: (e: Error) => void }
-  >();
-  const dataSockets = new Set<WebSocket>();
+  const pending = new Map<string, PendingChannel>();
+  const dataSockets = new Map<string, WebSocket>();
   const silenced = new WeakSet<WebSocket>();
+  const pongWaiters = new Map<WebSocket, Array<() => void>>();
+  const held = new Map<string, string>(); // sessionKey → turnId
+  const busy = new Set<string>(); // sessions with a turn's data connection open (or being opened)
+  const issuedTokens: string[] = [];
   let refusing = false;
   const listeners = new Set<() => void>();
   const record = (event: FakeMainEvent) => {
     events.push(event);
     for (const listener of [...listeners]) listener();
+  };
+  const hold = (sessionKey: string, turnId: string) => {
+    held.set(sessionKey, turnId);
+    record({ type: 'held', sessionKey, turnId, at: Date.now() });
   };
 
   const wss = new WebSocketServer({ noServer: true });
@@ -137,7 +199,18 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
           if (!nodeId) return refuse('protocol: ping before auth');
           if (!silenced.has(socket)) send({ type: 'pong' });
           return;
-        case 'pong':
+        case 'pong': {
+          const waiting = pongWaiters.get(socket)?.shift();
+          waiting?.();
+          return;
+        }
+        case 'turn-ended':
+          if (!nodeId) return refuse('protocol: turn-ended before auth');
+          record({ type: 'turn-ended', nodeId, ...frame, at: Date.now() });
+          if (frame.cleared && held.get(frame.sessionKey) === frame.turnId) {
+            held.delete(frame.sessionKey);
+            record({ type: 'released', sessionKey: frame.sessionKey, turnId: frame.turnId, at: Date.now() });
+          }
           return;
         case 'bye':
           socket.close();
@@ -201,26 +274,40 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     const match = url.match(/^\/agent\/channel\/([A-Za-z0-9_-]+)$/);
     const entry = match ? pending.get(match[1]) : undefined;
     if (!match || !entry || req.headers.authorization !== `Bearer ${entry.token}`) {
-      record({ type: 'channel-refused', channelId: match?.[1] ?? url, at: Date.now() });
+      record({ type: 'channel-refused', channelId: match?.[1] ?? url, url, at: Date.now() });
       refuseUpgrade(socket, '401 Unauthorized');
       return;
     }
-    pending.delete(match[1]);
+    const channelId = match[1];
+    pending.delete(channelId);
     wss.handleUpgrade(req, socket, head, (ws) => {
-      dataSockets.add(ws);
-      ws.on('close', () => dataSockets.delete(ws));
-      record({ type: 'channel', nodeId: entry.nodeId, channelId: match[1], at: Date.now() });
-      entry.resolve(webSocketFrameChannel(ws));
+      dataSockets.set(channelId, ws);
+      record({ type: 'channel', nodeId: entry.nodeId, channelId, url, at: Date.now() });
+      const channel = webSocketFrameChannel(ws);
+      // RN-1's hold: the session stays held unless the node confirms the CLI's whole session is gone.
+      let cleared = false;
+      channel.onFrame((frame) => {
+        if (frame.type === 'exit') cleared = frame.cleared === true;
+      });
+      channel.onClose(() => {
+        dataSockets.delete(channelId);
+        busy.delete(entry.sessionKey);
+        if (!cleared) hold(entry.sessionKey, entry.turnId);
+      });
+      entry.resolve(Object.assign(channel, { channelId, sessionKey: entry.sessionKey, turnId: entry.turnId }));
     });
   });
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const rawSocket = (channelId: string) =>
+    (dataSockets.get(channelId) as unknown as { _socket?: Socket } | undefined)?._socket;
 
   const fake: FakeMain = {
     url,
     events,
     nodes,
+    issuedTokens,
     count(type, nodeId) {
       return events.filter((e) => e.type === type && (nodeId === undefined || ('nodeId' in e && e.nodeId === nodeId)))
         .length;
@@ -245,33 +332,65 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
         listeners.add(check);
       });
     },
-    async openChannel(nodeId, versions) {
+    async openChannel(nodeId, request) {
       // A node that is reconnecting right now gets a moment to come back (a busy machine is slow to reconnect).
       const deadline = Date.now() + 5_000;
       while (!controls.has(nodeId) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
       const control = controls.get(nodeId);
       if (!control) throw new Error(`fake main: ${nodeId} is not connected`);
+      const sessionKey = request.sessionKey ?? `session-${randomBytes(4).toString('hex')}`;
+      const turnId = request.turnId ?? `turn-${randomBytes(4).toString('hex')}`;
+      const holder = held.get(sessionKey);
+      if (holder !== undefined) {
+        throw new Error(`fake main: session ${sessionKey} is held — turn ${holder} not confirmed ended`);
+      }
+      if (busy.has(sessionKey)) throw new Error(`fake main: session ${sessionKey} is busy with a running turn`);
+      busy.add(sessionKey);
       const channelId = `ch_${randomBytes(6).toString('hex')}`;
       const channelToken = token();
-      return new Promise<FrameChannel>((resolve, reject) => {
-        pending.set(channelId, { nodeId, token: channelToken, resolve, reject });
+      issuedTokens.push(channelToken);
+      return new Promise<MainChannel>((resolve, reject) => {
+        pending.set(channelId, { nodeId, token: channelToken, sessionKey, turnId, resolve, reject });
         control.send(
           encodeControlFrame({
             type: 'open-channel',
             channelId,
             token: channelToken,
-            sdkVersion: versions.sdkVersion,
-            cliVersion: versions.cliVersion,
+            sdkVersion: request.sdkVersion,
+            cliVersion: request.cliVersion,
+            sessionKey,
+            turnId,
           }),
         );
       });
     },
+    isHeld: (sessionKey) => held.has(sessionKey),
     revoke(nodeId) {
       nodes.delete(nodeId);
       controls.get(nodeId)?.send(encodeControlFrame({ type: 'revoked' }));
     },
     dropControl(nodeId) {
       controls.get(nodeId)?.terminate();
+    },
+    dropChannel(channelId) {
+      dataSockets.get(channelId)?.terminate();
+    },
+    pauseChannel(channelId) {
+      rawSocket(channelId)?.pause();
+    },
+    resumeChannel(channelId) {
+      rawSocket(channelId)?.resume();
+    },
+    pingNode(nodeId) {
+      const control = controls.get(nodeId);
+      if (!control) return Promise.reject(new Error(`fake main: ${nodeId} is not connected`));
+      const sent = performance.now();
+      return new Promise<number>((resolve) => {
+        const list = pongWaiters.get(control) ?? [];
+        list.push(() => resolve(performance.now() - sent));
+        pongWaiters.set(control, list);
+        control.send(encodeControlFrame({ type: 'ping' }));
+      });
     },
     silenceControl(nodeId) {
       const control = controls.get(nodeId);
@@ -282,7 +401,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     },
     close: () =>
       new Promise<void>((resolve) => {
-        for (const socket of [...controls.values(), ...dataSockets]) socket.terminate();
+        for (const socket of [...controls.values(), ...dataSockets.values()]) socket.terminate();
         for (const client of wss.clients) client.terminate();
         for (const entry of pending.values()) entry.reject(new Error('fake main closed'));
         pending.clear();

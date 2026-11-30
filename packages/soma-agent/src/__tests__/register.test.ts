@@ -76,8 +76,13 @@ describe('register', { timeout: 30_000 }, () => {
       workRoot: path.join(userHome, 'soma-work'),
     });
     expect(mode(path.join(userHome, 'soma-work'))).toBe(0o700);
-    // Only the credentials file was written in the agent home.
-    expect(fs.readdirSync(paths.home)).toEqual(['credentials.json']);
+    // Only the credentials file was written in the agent home, and the record of what the agent owns there.
+    expect(fs.readdirSync(paths.home).sort()).toEqual(['credentials.json', 'owned.json']);
+    expect(JSON.parse(fs.readFileSync(path.join(paths.home, 'owned.json'), 'utf8'))).toEqual({
+      version: 1,
+      home: true,
+      entries: ['credentials.json'],
+    });
 
     // The stored private key answers a challenge the main side accepts with the key it was sent.
     const nonce = newChallengeNonce();
@@ -140,6 +145,27 @@ describe('register', { timeout: 30_000 }, () => {
     await registerNode({ url: main.url, token: 'nope', paths, userHome, machine: MACHINE }).catch(() => undefined);
     expect(fs.readdirSync(paths.home)).toEqual(['config.json']);
     expect(fs.existsSync(path.join(userHome, 'soma-work'))).toBe(true);
+  });
+
+  it('on failure removes only the folders it made that are still empty — a file put there meanwhile survives', async () => {
+    const workRoot = path.join(userHome, 'work', 'deep', 'root');
+    await main.close();
+    main = await startFakeMain({
+      registerAnswer: () => {
+        // While the registration is in flight, something else writes into the folder it just made.
+        fs.writeFileSync(path.join(userHome, 'work', 'notes.txt'), 'mine');
+        return { status: 401, body: { error: 'invalid token' } };
+      },
+    });
+    const paths = agentPaths(path.join(userHome, '.soma-agent'));
+    const error = await registerNode({ url: main.url, token: 't', workRoot, paths, userHome, machine: MACHINE }).catch(
+      (e) => e,
+    );
+    expect(error).toBeInstanceOf(RegistrationError);
+    expect(fs.readFileSync(path.join(userHome, 'work', 'notes.txt'), 'utf8')).toBe('mine');
+    // The empty folders it made are gone; the one holding someone's file stays.
+    expect(fs.existsSync(path.join(userHome, 'work', 'deep'))).toBe(false);
+    expect(fs.existsSync(paths.home)).toBe(false);
   });
 
   it('refuses to register twice without asking the main', async () => {
