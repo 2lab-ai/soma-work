@@ -62,14 +62,6 @@ export interface DrainOptions {
  * `process.exit()`, so soma keeps a host-visible registry and drains it before
  * exiting. Children remove themselves on exit or spawn error.
  */
-/**
- * How many node confirmations one session keeps for turns whose exit has not come yet (`confirmRemoteExit` before the
- * exit — the control report can overtake the data connection's end). The oldest goes first.
- */
-export const EARLY_CONFIRMATIONS_PER_SESSION = 16;
-/** How many sessions keep such confirmations at once. The session confirmed longest ago goes first. */
-const EARLY_CONFIRMATION_SESSIONS = 1024;
-
 export class ClaudeChildProcessRegistry {
   private readonly children = new Set<TrackedClaudeProcess>();
   private readonly owners = new WeakMap<TrackedClaudeProcess, ClaudeProcessOwner>();
@@ -89,8 +81,11 @@ export class ClaudeChildProcessRegistry {
    */
   private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly turnId?: string }>();
   /**
-   * Node confirmations that came before the exit they confirm (sessionKey → turn ids, oldest first): the exit, when
-   * it comes unconfirmed, finds its confirmation here and holds nothing. Order-independent release, bounded.
+   * Node confirmations that came before the exit they confirm (sessionKey → turn ids): the exit, when it comes
+   * unconfirmed, finds its confirmation here and holds nothing — order-independent release. A confirmation is kept only
+   * while its session has a remote child registered, and never dropped by a count (a node acked it: dropping it would
+   * hold the session for good); it goes when used, or when the session's last remote child leaves. The bound is at
+   * admission: the hub takes only a few turns of one session at a time (`MAX_UNCONFIRMED_TURNS_PER_SESSION`).
    */
   private readonly earlyConfirmations = new Map<string, string[]>();
 
@@ -107,6 +102,7 @@ export class ClaudeChildProcessRegistry {
       child.off('exit', onExit);
       child.off('error', onError);
       this.children.delete(child);
+      if (isRemote(child)) this.dropEarlyConfirmationsWithoutChild(this.owners.get(child)?.sessionKey);
       this.killFailures.delete(child.pid);
       this.notifyChange();
     };
@@ -269,15 +265,24 @@ export class ClaudeChildProcessRegistry {
     return false;
   }
 
+  /** Keep it while the session has a remote child registered (else there is no exit it could be for). */
   private keepEarlyConfirmation(sessionKey: string, turnId: string): void {
+    if (!this.hasRemoteChildFor(sessionKey)) return;
     const turns = this.earlyConfirmations.get(sessionKey) ?? [];
-    this.earlyConfirmations.delete(sessionKey); // re-inserted: the newest session last
     if (!turns.includes(turnId)) turns.push(turnId);
-    while (turns.length > EARLY_CONFIRMATIONS_PER_SESSION) turns.shift();
     this.earlyConfirmations.set(sessionKey, turns);
-    while (this.earlyConfirmations.size > EARLY_CONFIRMATION_SESSIONS) {
-      this.earlyConfirmations.delete(this.earlyConfirmations.keys().next().value as string);
+  }
+
+  private hasRemoteChildFor(sessionKey: string): boolean {
+    for (const child of this.children) {
+      if (isRemote(child) && this.owners.get(child)?.sessionKey === sessionKey) return true;
     }
+    return false;
+  }
+
+  /** The session's last remote child left: the confirmations it kept have nothing left to apply to. */
+  private dropEarlyConfirmationsWithoutChild(sessionKey: string | undefined): void {
+    if (sessionKey !== undefined && !this.hasRemoteChildFor(sessionKey)) this.earlyConfirmations.delete(sessionKey);
   }
 
   /** Whether the node confirmed `sessionKey`'s turn `turnId` before its exit came; the confirmation is used up. */

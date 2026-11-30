@@ -63,6 +63,13 @@ export const AUTH_TIMEOUT_MS = 15_000;
  * back. They are never dropped to make room: at the cap a new `open-channel` is refused.
  */
 export const MAX_UNCONFIRMED_TURNS_PER_NODE = MAX_LIVE_TURNS;
+/**
+ * Turns of one session whose end is not confirmed (asked for, running or held), at most: a new `open-channel` for that
+ * session is refused at this many (.prd/42 §3). A session runs one turn at a time, so this is room for a turn boundary,
+ * not for parallel turns — and it bounds what the child registry keeps per session (confirmations that came before
+ * their exit, which it never drops by a count).
+ */
+export const MAX_UNCONFIRMED_TURNS_PER_SESSION = 4;
 /** The main side pings an idle control connection this often (ms)… */
 export const PING_INTERVAL_MS = 20_000;
 /** …and ends one it heard nothing from for this long (ms). The node pings every 15 s. */
@@ -548,6 +555,14 @@ export class RemoteNodeHub {
     if (state.data.size + state.claimed.size >= this.limits.maxDataChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} runs too many turns at once`));
     }
+    // Bounded at admission, never by dropping: a session with this many turns not confirmed ended takes no new one.
+    if (this.unconfirmedTurnsOf(request.sessionKey, request.turnId) >= MAX_UNCONFIRMED_TURNS_PER_SESSION) {
+      return Promise.reject(
+        new HubRefusedError(
+          `session ${request.sessionKey} already has ${MAX_UNCONFIRMED_TURNS_PER_SESSION} turns whose end is not confirmed — it takes no new one`,
+        ),
+      );
+    }
     // A held turn is never dropped to make room (its `turn-ended` must still find it): at the cap, no new one.
     if (state.turns.size >= this.limits.maxUnconfirmedTurnsPerNode) {
       return Promise.reject(
@@ -763,6 +778,17 @@ export class RemoteNodeHub {
     return [...state.turns.values()]
       .filter((t) => t.liveOnNode && !t.confirmed)
       .map((t) => ({ sessionKey: t.sessionKey, turnId: t.turnId }));
+  }
+
+  /** Turns of `sessionKey`, on any node, not confirmed ended — `turnId` itself not counted (another channel for it). */
+  private unconfirmedTurnsOf(sessionKey: string, turnId: string): number {
+    let count = 0;
+    for (const state of this.nodes.values()) {
+      for (const turn of state.turns.values()) {
+        if (turn.sessionKey === sessionKey && turn.turnId !== turnId && !turn.confirmed) count += 1;
+      }
+    }
+    return count;
   }
 
   /**
