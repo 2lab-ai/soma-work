@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ClaudeChildProcessRegistry,
   createTrackedClaudeProcessSpawner,
-  EARLY_CONFIRMATIONS_PER_SESSION,
   getClaudeChildProcessRegistry,
   type TrackedClaudeProcess,
 } from '../claude-child-process-registry';
@@ -182,9 +181,9 @@ describe('ClaudeChildProcessRegistry — a remote exit the node never confirmed'
 
   it('…and a kept confirmation is used once', () => {
     const registry = new ClaudeChildProcessRegistry();
-    registry.confirmRemoteExit('work:C1:1.1', 'turn-a');
     const first = unconfirmed('turn-a');
     registry.track(first, { sessionKey: 'work:C1:1.1' });
+    registry.confirmRemoteExit('work:C1:1.1', 'turn-a');
     first.finish(null, null);
     const again = unconfirmed('turn-a');
     registry.track(again, { sessionKey: 'work:C1:1.1' });
@@ -192,18 +191,33 @@ describe('ClaudeChildProcessRegistry — a remote exit the node never confirmed'
     expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(true);
   });
 
-  it('kept confirmations are bounded per session: the oldest goes first', () => {
+  it('kept confirmations are never dropped by a count while the session has a remote child: 17 early, 17 exits, nothing held (review round 3, #1547)', () => {
     const registry = new ClaudeChildProcessRegistry();
-    for (let i = 0; i <= EARLY_CONFIRMATIONS_PER_SESSION; i += 1) registry.confirmRemoteExit('work:C1:1.1', `t${i}`);
-    const oldest = unconfirmed('t0');
-    registry.track(oldest, { sessionKey: 'work:C1:1.1' });
-    oldest.finish(null, null);
-    expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(true);
-    expect(registry.confirmRemoteExit('work:C1:1.1', 't0')).toBe(true);
-    const newest = unconfirmed(`t${EARLY_CONFIRMATIONS_PER_SESSION}`);
-    registry.track(newest, { sessionKey: 'work:C1:1.1' });
-    newest.finish(null, null);
+    const children = Array.from({ length: 17 }, (_, i) => unconfirmed(`t${i}`));
+    for (const child of children) registry.track(child, { sessionKey: 'work:C1:1.1' });
+    for (let i = 0; i < 17; i += 1) expect(registry.confirmRemoteExit('work:C1:1.1', `t${i}`)).toBe(false);
+    for (const child of children) child.finish(null, null);
     expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(false);
+  });
+
+  it('a confirmation for a session with no remote child is not kept; kept ones go when the session’s last remote child does', () => {
+    const registry = new ClaudeChildProcessRegistry();
+    registry.confirmRemoteExit('work:C1:1.1', 'nobody');
+    const later = unconfirmed('nobody');
+    registry.track(later, { sessionKey: 'work:C1:1.1' });
+    later.finish(null, null);
+    expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(true); // not kept: nothing it could have been for
+    expect(registry.confirmRemoteExit('work:C1:1.1', 'nobody')).toBe(true);
+
+    const running = unconfirmed('running');
+    registry.track(running, { sessionKey: 'work:C2:2.2' });
+    registry.confirmRemoteExit('work:C2:2.2', 'other'); // kept while `running` is registered
+    running.finish(0, null); // the session's last remote child leaves (held: its own exit was not confirmed)
+    expect(registry.confirmRemoteExit('work:C2:2.2', 'running')).toBe(true);
+    const stray = unconfirmed('other');
+    registry.track(stray, { sessionKey: 'work:C2:2.2' });
+    stray.finish(null, null);
+    expect(registry.hasLiveChildFor('work:C2:2.2')).toBe(true); // `other` was dropped with the session's last child
   });
 
   it('a confirmed exit releases the session at once', () => {

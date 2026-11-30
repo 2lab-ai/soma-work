@@ -40,6 +40,7 @@ import {
   MAX_PENDING_CHANNELS_PER_NODE,
   MAX_PENDING_HANDSHAKES,
   MAX_UNCONFIRMED_TURNS_PER_NODE,
+  MAX_UNCONFIRMED_TURNS_PER_SESSION,
 } from '../hub';
 
 let dataDir: string;
@@ -1075,8 +1076,8 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
   }
 
   /** Open a channel for `turnId` and attach a stand-in data connection to it. */
-  function turn(node: Node, socket: ReturnType<typeof fakeSocket>, turnId: string) {
-    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId }).catch(() => undefined);
+  function turn(node: Node, socket: ReturnType<typeof fakeSocket>, turnId: string, sessionKey = SESSION) {
+    main.services.hub.openChannel(node.id, { ...TURN, sessionKey, turnId }).catch(() => undefined);
     const open = JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
     expect(open).toMatchObject({ type: 'open-channel', turnId });
     const claim = main.services.hub.claimChannel(open.channelId, `Bearer ${open.token}`);
@@ -1188,15 +1189,15 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
   it('held turns at the cap: a new open-channel is refused outright (nothing sent), and a release makes room (C8)', async () => {
     const node = addNode();
     const { socket, say, sent } = drive(node);
-    for (let i = 0; i < MAX_LIVE_TURNS; i += 1) turn(node, socket, `h${i}`).drop();
+    for (let i = 0; i < MAX_LIVE_TURNS; i += 1) turn(node, socket, `h${i}`, `work:C7:h${i}`).drop();
     const before = socket.sent.length;
     await expect(
-      main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'one-more' }),
+      main.services.hub.openChannel(node.id, { ...TURN, sessionKey: 'work:C7:one-more', turnId: 'one-more' }),
     ).rejects.toThrow(/too many turns/);
     expect(socket.sent.length).toBe(before);
-    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'h0', cleared: true });
-    expect(cleared).toEqual([[SESSION, 'h0']]);
-    turn(node, socket, 'after');
+    say({ type: 'turn-ended', sessionKey: 'work:C7:h0', turnId: 'h0', cleared: true });
+    expect(cleared).toEqual([['work:C7:h0', 'h0']]);
+    turn(node, socket, 'after', 'work:C7:after');
     expect(sent()[sent().length - 1]).toMatchObject({ type: 'open-channel', turnId: 'after' });
   });
 
@@ -1370,6 +1371,50 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     expect(cleared).toEqual([[SESSION, 'twice']]);
   });
 
+  it('review round 3: 17 turns asked for in one session — refused at admission past the per-session bound; those admitted, confirmed before their data closes, leave no lock', async () => {
+    const registry = new ClaudeChildProcessRegistry();
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 60_000 },
+      onTurnCleared: (sessionKey, turnId) => {
+        registry.confirmRemoteExit(sessionKey, turnId);
+      },
+    });
+    const node = addNode();
+    const { socket, say, sent } = drive(node);
+    const admitted: Array<{ turnId: string; data: ReturnType<typeof fakeSocket>; child: HeldChild }> = [];
+    let refused = 0;
+    for (let i = 0; i < 17; i += 1) {
+      const before = socket.sent.length;
+      const asked = main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: `t${i}` });
+      asked.catch(() => undefined);
+      if (socket.sent.length === before) {
+        await expect(asked).rejects.toThrow(/session/);
+        refused += 1;
+        continue;
+      }
+      const open = JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
+      const claim = main.services.hub.claimChannel(open.channelId, `Bearer ${open.token}`);
+      if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
+      const dataSocket = fakeSocket();
+      main.services.hub.attachChannel(claim, dataSocket as unknown as WebSocket);
+      const child = unconfirmedRemoteChild(`t${i}`);
+      registry.track(child, { sessionKey: SESSION });
+      admitted.push({ turnId: `t${i}`, data: dataSocket, child });
+    }
+    expect(admitted).toHaveLength(MAX_UNCONFIRMED_TURNS_PER_SESSION);
+    expect(refused).toBe(17 - MAX_UNCONFIRMED_TURNS_PER_SESSION);
+    for (const a of admitted) say({ type: 'turn-ended', sessionKey: SESSION, turnId: a.turnId, cleared: true });
+    for (const a of admitted) {
+      a.data.emit('close', 1006, Buffer.alloc(0)); // the data connection goes without an exit
+      a.child.finish(null, null);
+    }
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: admitted[0].turnId, cleared: true });
+    expect(sent().filter((f) => f.type === 'turn-ended-ack')).toHaveLength(MAX_UNCONFIRMED_TURNS_PER_SESSION + 1);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+
   it('the caps are .prd/42 §3’s numbers', () => {
     const doc = fs.readFileSync(
       path.join(__dirname, '..', '..', '..', '.prd', '42-remote-node-architecture.md'),
@@ -1382,5 +1427,6 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     expect(AUTH_TIMEOUT_MS).toBe(number(/handshake (\d+) s/) * 1000);
     // As many as one hello can list back.
     expect(MAX_UNCONFIRMED_TURNS_PER_NODE).toBe(MAX_LIVE_TURNS);
+    expect(MAX_UNCONFIRMED_TURNS_PER_SESSION).toBe(number(/세션당 끝이 확인 안 된 턴 (\d+)/));
   });
 });
