@@ -31,6 +31,8 @@ import {
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
+  type TurnEndedFrame,
+  type TurnRef,
 } from '@soma/remote-node/control-frames';
 import { newChallengeNonce, verifyNodeAuth } from '@soma/remote-node/node-auth';
 import type { WebSocket } from 'ws';
@@ -147,11 +149,19 @@ interface NodeState {
   /** Tokens spent by an upgrade whose WebSocket handshake has not finished: settled by attach, abandon or a control end. */
   readonly claimed: Map<string, ChannelClaim>;
   readonly data: Map<string, DataConnection>;
-  /** `sessionKey\0turnId` of the turns this node was given a channel for, oldest first. */
-  readonly turns: Map<string, { sessionKey: string; turnId: string }>;
+  /**
+   * `sessionKey\0turnId` of the turns this node was given a channel for, oldest first — the only turns its
+   * `turn-ended` may speak for. `liveOnNode`: the node's last `hello` listed it among the turns whose CLI session it
+   * has not confirmed gone.
+   */
+  readonly turns: Map<string, { sessionKey: string; turnId: string; liveOnNode: boolean }>;
 }
 
 const logger = new Logger('RemoteNodeHub');
+
+function turnKey(sessionKey: string, turnId: string): string {
+  return `${sessionKey}\0${turnId}`;
+}
 
 function hashToken(token: string): Buffer {
   return createHash('sha256').update(token).digest();
@@ -323,6 +333,7 @@ export class RemoteNodeHub {
           phase = 'online';
           clearTimeout(authTimer);
           this.recordHello(control.nodeId, frame);
+          this.reconcileLiveTurns(control.nodeId, frame.liveTurns);
           pingTimer = setInterval(() => this.keepAlive(control as Control), this.timing.pingIntervalMs);
           pingTimer.unref?.();
           logger.info('Remote node online', { nodeId: control.nodeId, agentVersion: frame.agentVersion });
@@ -333,6 +344,10 @@ export class RemoteNodeHub {
           return;
         case 'pong':
           if (phase !== 'online') return refuse('protocol: pong before hello');
+          return;
+        case 'turn-ended':
+          if (phase !== 'online' || !control) return refuse('protocol: turn-ended before hello');
+          this.turnEnded(control.nodeId, frame);
           return;
         case 'bye':
           phase = 'done';
@@ -466,6 +481,8 @@ export class RemoteNodeHub {
           token,
           sdkVersion: request.sdkVersion,
           cliVersion: request.cliVersion,
+          sessionKey: request.sessionKey,
+          turnId: request.turnId,
         }),
       );
     });
@@ -550,10 +567,62 @@ export class RemoteNodeHub {
     pending.reject(new HubRefusedError(`channel ${pending.channelId} not opened: ${reason}`));
   }
 
-  private rememberTurn(state: NodeState, sessionKey: string, turnId: string): void {
-    const key = `${sessionKey}\0${turnId}`;
+  /**
+   * C6 — the node ended a turn without its `exit` reaching the main side (or confirmed it gone later). Only a turn this
+   * node was given counts, and only `cleared` releases the main side's hold on that session (`onTurnCleared` →
+   * the child registry's `confirmRemoteExit`); `cleared: false` keeps it — the node sends `cleared: true` once it
+   * knows, after a reconnect if need be.
+   */
+  private turnEnded(nodeId: string, frame: TurnEndedFrame): void {
+    const state = this.stateOf(nodeId);
+    const key = turnKey(frame.sessionKey, frame.turnId);
+    const turn = state.turns.get(key);
+    if (!turn) {
+      logger.warn('A node reported the end of a turn it was not given; ignored', { nodeId });
+      return;
+    }
+    if (!frame.cleared) {
+      turn.liveOnNode = true;
+      logger.warn('A node ended a turn but could not confirm its CLI session gone; the session stays held', {
+        nodeId,
+        sessionKey: frame.sessionKey,
+      });
+      return;
+    }
     state.turns.delete(key);
-    state.turns.set(key, { sessionKey, turnId });
+    try {
+      this.onTurnCleared?.(frame.sessionKey, frame.turnId);
+    } catch (error) {
+      logger.error('Releasing a cleared remote turn failed', { nodeId, error: (error as Error)?.name });
+    }
+  }
+
+  /**
+   * C6 after a reconnect — `hello.liveTurns` names the turns whose CLI session the node has not confirmed gone. Those
+   * stay held; nothing is released by its absence from the list (only `turn-ended {cleared: true}` releases). A turn
+   * the main side never gave this node is reported, not adopted.
+   */
+  private reconcileLiveTurns(nodeId: string, liveTurns: readonly TurnRef[]): void {
+    const state = this.stateOf(nodeId);
+    const live = new Set(liveTurns.map((t) => turnKey(t.sessionKey, t.turnId)));
+    for (const [key, turn] of state.turns) turn.liveOnNode = live.has(key);
+    const unknown = [...live].filter((key) => !state.turns.has(key)).length;
+    if (unknown > 0) logger.warn('A node reports live turns this main host did not give it', { nodeId, unknown });
+  }
+
+  /** The turns `nodeId`'s last hello (or a `cleared: false`) said are still alive there, among those it was given. */
+  liveTurnsOf(nodeId: string): TurnRef[] {
+    const state = this.nodes.get(nodeId);
+    if (!state) return [];
+    return [...state.turns.values()]
+      .filter((t) => t.liveOnNode)
+      .map((t) => ({ sessionKey: t.sessionKey, turnId: t.turnId }));
+  }
+
+  private rememberTurn(state: NodeState, sessionKey: string, turnId: string): void {
+    const key = turnKey(sessionKey, turnId);
+    state.turns.delete(key);
+    state.turns.set(key, { sessionKey, turnId, liveOnNode: false });
     while (state.turns.size > MAX_TURNS_PER_NODE) state.turns.delete(state.turns.keys().next().value as string);
   }
 

@@ -28,6 +28,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import {
   ClaudeChildProcessRegistry,
+  getClaudeChildProcessRegistry,
   type TrackedClaudeProcess,
 } from '../../agent-runtime/claude-child-process-registry';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';

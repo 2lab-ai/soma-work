@@ -3,6 +3,7 @@
  * registry, the connection hub and the audit ledger. The routes and the `agent install` command share the daemon's
  * set (`getRemoteNodeServices`), which exists only once the registration switch is on and something loaded it.
  */
+import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
@@ -26,8 +27,18 @@ export interface RemoteNodeServicesOptions {
   readonly now?: () => number;
   readonly hub?: Partial<HubTiming>;
   readonly limits?: Partial<HubLimits>;
-  /** A node reported a turn's CLI session cleared (`turn-ended {cleared: true}`). */
+  /**
+   * A node reported a turn's CLI session cleared (`turn-ended {cleared: true}`, C6). Default: release that session's
+   * hold in the daemon's child registry (RN-1 `confirmRemoteExit` — an unconfirmed remote exit holds its session until
+   * then; time never releases it).
+   */
   readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
+}
+
+function releaseHeldSession(sessionKey: string, turnId: string): void {
+  if (!getClaudeChildProcessRegistry().confirmRemoteExit(sessionKey, turnId)) {
+    logger.info('A node cleared a turn the child registry was not holding', { sessionKey });
+  }
 }
 
 export function createRemoteNodeServices(options: RemoteNodeServicesOptions): RemoteNodeServices {
@@ -55,7 +66,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       now,
       ...(options.hub ? { timing: options.hub } : {}),
       ...(options.limits ? { limits: options.limits } : {}),
-      ...(options.onTurnCleared ? { onTurnCleared: options.onTurnCleared } : {}),
+      onTurnCleared: options.onTurnCleared ?? releaseHeldSession,
     }),
     audit,
   };
