@@ -1415,6 +1415,16 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     expect(registry.hasLiveChildFor(SESSION)).toBe(false);
   });
 
+  it('review round 3: turns confirmed while their data connections are still closing do not count against the session — the next turn is admitted', () => {
+    const node = addNode();
+    const { socket, say } = drive(node);
+    for (let i = 0; i < MAX_UNCONFIRMED_TURNS_PER_SESSION; i += 1) {
+      turn(node, socket, `c${i}`);
+      say({ type: 'turn-ended', sessionKey: SESSION, turnId: `c${i}`, cleared: true }); // data still open
+    }
+    turn(node, socket, 'next');
+  });
+
   it('the caps are .prd/42 §3’s numbers', () => {
     const doc = fs.readFileSync(
       path.join(__dirname, '..', '..', '..', '.prd', '42-remote-node-architecture.md'),
