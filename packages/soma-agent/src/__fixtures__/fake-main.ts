@@ -116,6 +116,8 @@ export interface FakeMain {
   refuseAuth(on: boolean): void;
   /** Answer each `turn-ended` with `turn-ended-ack` (on) or leave it unanswered (off — an ack lost on the way). */
   ackTurnEnded(on: boolean): void;
+  /** Send any control frame to the node now (a late or out-of-order answer). */
+  sendControl(nodeId: string, frame: ControlFrame): void;
   close(): Promise<void>;
 }
 
@@ -413,6 +415,9 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     },
     ackTurnEnded(on) {
       acking = on;
+    },
+    sendControl(nodeId, frame) {
+      controls.get(nodeId)?.send(encodeControlFrame(frame));
     },
     close: () =>
       new Promise<void>((resolve) => {

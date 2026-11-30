@@ -128,6 +128,16 @@ describe('the agent home', { timeout: 30_000 }, () => {
     }
     fs.writeFileSync(path.join(home, 'owned.json'), '{ damaged');
     const before = snapshot(home);
+    const installed = await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: ['/node', '/agent.js', 'run'],
+      environment: {},
+      run: launchctl,
+    }).catch((e: Error) => e);
+    expect(installed).toBeInstanceOf(ServiceError);
+    expect(snapshot(home)).toEqual(before);
     const removed = await uninstallService({ paths, userHome, uid: 501, run: launchctl, sleep: async () => undefined })
       .then(() => 'removed')
       .catch((e: Error) => e);

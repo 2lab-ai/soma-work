@@ -300,6 +300,60 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
   });
 
+  it('an ack of an older report (cleared:false) does not drop the newer one (cleared:true) for the same turn', async () => {
+    const marker = 'marker-late-ack';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-late-ack', 'late-1');
+    h.main.ackTurnEnded(false);
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 300 },
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-late-ack' && !e.cleared, 15_000);
+    process.kill(child, 'SIGKILL');
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-late-ack' && e.cleared, 20_000);
+    // The main side's answer to the first report arrives only now.
+    h.main.sendControl(h.credentials.nodeId, {
+      type: 'turn-ended-ack',
+      sessionKey: 'sess-late-ack',
+      turnId: 'late-1',
+      cleared: false,
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const dropped = Date.now();
+    h.main.dropControl(h.credentials.nodeId);
+    const again = await h.main.waitFor(
+      'turn-ended',
+      (e) => e.sessionKey === 'sess-late-ack' && e.cleared && e.at > dropped,
+      15_000,
+    );
+    expect(again.turnId).toBe('late-1');
+  });
+
+  it('records each CLI with its turn marker and when its turn started — what recovery judges the turn by', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const before = Date.now();
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-marked', turnId: 'marked-1' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'marked'),
+      args: ['marker'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    const line = await waitFor(() => turn.stdout().split('\n')[0] || undefined, 15_000, 'the CLI to report');
+    const { pid, marker } = JSON.parse(line) as { pid: number; marker: string };
+    expect(marker).toMatch(/^[0-9a-f]{32}$/);
+    const [record] = createCliProcessLedger(h.paths.run).list();
+    expect(record).toMatchObject({ pid, marker, sessionKey: 'sess-marked', turnId: 'marked-1' });
+    expect(record.turnStartedAt).toBeGreaterThanOrEqual(before);
+    expect(record.turnStartedAt).toBeLessThanOrEqual(Date.now());
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+  });
+
   it('recovery ends a child that left for a session of its own (found by the turn marker) before it says cleared', async () => {
     const marker = 'marker-escaped-ended';
     const child = escapedChild(marker);

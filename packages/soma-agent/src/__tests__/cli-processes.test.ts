@@ -14,6 +14,7 @@ import {
   AgentLockError,
   acquireAgentLock,
   createCliProcessLedger,
+  lockOwnerState,
   processStartTime,
   sweepOrphanClis,
 } from '../cli-processes';
@@ -120,6 +121,18 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
         turnStartedAt: T0_MS,
       }),
     ).toThrow(/start time/);
+    // Nor one without its turn marker: recovery could not find what left the CLI's session.
+    expect(() =>
+      ledger.record({
+        pid: 4243,
+        startedAt: 'T0',
+        sessionKey: 's',
+        turnId: 't',
+        channelId: 'c',
+        marker: '',
+        turnStartedAt: T0_MS,
+      }),
+    ).toThrow(/marker/);
     fs.chmodSync(dir, 0o500);
     try {
       expect(() =>
@@ -429,6 +442,13 @@ describe('the one-agent lock', () => {
     fs.writeFileSync(path.join(dir, 'agent.lock'), JSON.stringify({ ...STALE, token: 't' }));
     expect(() => acquireAgentLock(dir, { self: A, ownerState: () => 'unknown' })).toThrow(AgentLockError);
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'agent.lock'), 'utf8'))).toEqual({ ...STALE, token: 't' });
+  });
+
+  it('tells a running owner from a dead one by pid and start time — a reused pid is a dead owner', () => {
+    const started = processStartTime(process.pid) as string;
+    expect(lockOwnerState({ pid: process.pid, startedAt: started })).toBe('alive');
+    expect(lockOwnerState({ pid: process.pid, startedAt: 'Thu Jan  1 09:00:00 1970' })).toBe('dead');
+    expect(lockOwnerState({ pid: 2 ** 22 + 13, startedAt: started })).toBe('dead');
   });
 
   it('refuses to take the lock when its own start time is unknown (no one could check it later)', () => {
