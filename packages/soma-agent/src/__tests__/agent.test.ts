@@ -1,0 +1,346 @@
+/**
+ * The node agent end to end against a stand-in main host (#1528, .prd/42 §3 · §8):
+ *
+ *   register → credentials 0600 → dial out (challenge, signed auth) → hello → open-channel → a data WebSocket of its
+ *   own → the RN-1 node executor runs the CLI (fetched into the cache and checked) for one turn → exit
+ *
+ * and what the node does when things go wrong: the control connection drops (reconnect with back-off; after a grace,
+ * every CLI still running is ended — no orphan, checked by pid), the main side refuses it (the back-off grows), the
+ * node is deleted (`revoked`: every CLI ended, the credentials deleted, an exit code), and a previous agent left CLIs
+ * behind (ended at startup). The CLI is a stand-in (`__fixtures__/fake-cli.ts`); the real CLI runs through the same
+ * agent in `agent.real-cli.test.ts`.
+ */
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { FrameChannel } from '@soma/remote-node';
+import { type Frame, fromWireData, toWireData } from '@soma/remote-node/frames';
+import { isProcessAlive } from '@soma/remote-node/process-tree';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { writeFakeClaude } from '../__fixtures__/fake-cli';
+import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
+import { type FakeRegistry, packCli, startFakeRegistry } from '../__fixtures__/fake-registry';
+import { type AgentTiming, type RunningAgent, startAgent } from '../agent';
+import { createCliCache } from '../cli-cache';
+import { createCliProcessLedger, processStartTime } from '../cli-processes';
+import { type NodeCredentials, readCredentials } from '../credentials';
+import { EXIT_OK, EXIT_REVOKED } from '../exit-codes';
+import { nodeCliEnv } from '../node-env';
+import { type AgentPaths, agentPaths } from '../paths';
+import { registerNode } from '../register';
+import { collectStatus } from '../status';
+import { AGENT_VERSION } from '../version';
+
+const SDK = '9.9.1';
+const CLI = '2.9.1';
+const PKG = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
+const MACHINE = { os: process.platform, arch: process.arch, cores: 8, memBytes: 17_179_869_184, hostname: 'test-node' };
+const FAST: Partial<AgentTiming> = {
+  reconnectInitialMs: 80,
+  reconnectMaxMs: 640,
+  pingIntervalMs: 200,
+  deadAfterMs: 2_000,
+  controlLossGraceMs: 800,
+  killGraceMs: 300,
+};
+
+let work: string;
+let registry: FakeRegistry;
+
+beforeAll(async () => {
+  work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soma-agent-e2e-')));
+  registry = await startFakeRegistry();
+  registry.publish(PKG, SDK, packCli(work, writeFakeClaude(path.join(work, 'cli-src'), CLI), PKG, SDK));
+});
+afterAll(async () => {
+  await registry.close();
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+let root: string;
+let userHome: string;
+let paths: AgentPaths;
+let main: FakeMain;
+let credentials: NodeCredentials;
+const agents: RunningAgent[] = [];
+const logs: string[] = [];
+
+beforeEach(async () => {
+  root = fs.mkdtempSync(path.join(work, 'case-'));
+  userHome = path.join(root, 'home');
+  fs.mkdirSync(userHome);
+  paths = agentPaths(path.join(userHome, '.soma-agent'));
+  main = await startFakeMain({ tokens: ['swreg_e2e'] });
+  credentials = await registerNode({ url: main.url, token: 'swreg_e2e', paths, userHome, machine: MACHINE });
+  logs.length = 0;
+});
+
+afterEach(async () => {
+  for (const agent of agents.splice(0)) await agent.stop();
+  await main.close();
+});
+
+function start(timing: Partial<AgentTiming> = FAST, random = () => 1): RunningAgent {
+  const agent = startAgent({
+    paths,
+    credentials,
+    cliCache: createCliCache({ dir: paths.cliCache, registry: registry.url }),
+    cliEnv: nodeCliEnv(
+      { PATH: process.env.PATH, HOME: userHome, AWS_SECRET_ACCESS_KEY: 'agent-own-secret' },
+      {
+        cliEnv: { NODE_SETTING: 'from-node-config' },
+        llm: { baseUrl: 'http://127.0.0.1:9/mock-llm', apiKey: 'sk-node' },
+      },
+    ),
+    timing,
+    random,
+    machine: MACHINE,
+    log: (line) => logs.push(line),
+  });
+  agents.push(agent);
+  return agent;
+}
+
+async function waitFor<T>(probe: () => T | undefined | false, ms: number, what: string): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+interface Turn {
+  readonly frames: Frame[];
+  stdout(): string;
+  exit(): Extract<Frame, { type: 'exit' }> | undefined;
+  closed(): boolean;
+}
+
+function watch(channel: FrameChannel): Turn {
+  const frames: Frame[] = [];
+  let closed = false;
+  channel.onFrame((frame) => frames.push(frame));
+  channel.onClose(() => {
+    closed = true;
+  });
+  return {
+    frames,
+    stdout: () =>
+      Buffer.concat(frames.flatMap((f) => (f.type === 'stdout' ? [fromWireData(f.data)] : []))).toString('utf8'),
+    exit: () => frames.find((f): f is Extract<Frame, { type: 'exit' }> => f.type === 'exit'),
+    closed: () => closed,
+  };
+}
+
+function sessionFolder(name: string): string {
+  const dir = path.join(credentials.workRoot, name);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Start the `tree` CLI on a fresh channel; returns the channel, its record and the CLI's and its child's pids. */
+async function startTree(): Promise<{ channel: FrameChannel; turn: Turn; pid: number; child: number }> {
+  const channel = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
+  const turn = watch(channel);
+  channel.send({ type: 'spawn', cwd: sessionFolder('tree'), args: ['tree'], env: {}, cliVersion: CLI, turnId: 'tree' });
+  const line = await waitFor(() => turn.stdout().split('\n')[0] || undefined, 10_000, 'the tree CLI to report');
+  const { pid, child } = JSON.parse(line) as { pid: number; child: number };
+  expect(isProcessAlive(pid)).toBe(true);
+  expect(isProcessAlive(child)).toBe(true);
+  return { channel, turn, pid, child };
+}
+
+describe('node agent against a main host', () => {
+  it('registers, dials out, authenticates, says hello, and runs one CLI turn on a data channel', async () => {
+    const agent = start();
+    const auth = await main.waitFor('auth', (e) => e.nodeId === credentials.nodeId);
+    expect(auth.verdict).toBe('ok');
+    const hello = await main.waitFor('hello');
+    expect(hello.frame).toEqual({
+      type: 'hello',
+      agentVersion: AGENT_VERSION,
+      os: MACHINE.os,
+      arch: MACHINE.arch,
+      cores: MACHINE.cores,
+      memBytes: MACHINE.memBytes,
+      workRoot: credentials.workRoot,
+      cliVersions: [],
+    });
+    await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+
+    // The main side asks for a channel; the CLI is not cached yet, so the node fetches and checks it first.
+    const channel = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
+    expect(registry.tarballRequests()).toBeGreaterThanOrEqual(1);
+    const turn = watch(channel);
+    channel.send({
+      type: 'spawn',
+      cwd: sessionFolder('session-1'),
+      args: ['echo'],
+      env: { DISABLE_AUTO_COMPACT: '1' },
+      cliVersion: CLI,
+      turnId: 'turn-1',
+    });
+    channel.send({ type: 'stdin', data: toWireData(Buffer.from('hello node\n')) });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 10_000, 'the CLI to exit');
+    expect(turn.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(turn.stdout()).toBe('hello node\n');
+    expect(fs.existsSync(path.join(paths.cliCache, SDK, 'claude'))).toBe(true);
+    // The finished CLI is no longer in the ledger.
+    await waitFor(() => createCliProcessLedger(paths.run).list().length === 0, 3_000, 'the ledger to empty');
+
+    const status = collectStatus({ paths, userHome, uid: 501, run: () => ({ status: 113, stdout: '', stderr: '' }) });
+    expect(status).toMatchObject({
+      registered: true,
+      nodeId: credentials.nodeId,
+      url: main.url,
+      agent: { running: true, connection: 'online' },
+      cliCache: [{ sdkVersion: SDK, cliVersion: CLI }],
+    });
+
+    expect(await agent.stop()).toBe(EXIT_OK);
+    expect(
+      collectStatus({ paths, userHome, uid: 501, run: () => ({ status: 113, stdout: '', stderr: '' }) }).agent,
+    ).toMatchObject({
+      running: false,
+    });
+  });
+
+  it('gives the CLI the node env: its own minimal env, its settings, the LLM slot, the allowed session keys only', async () => {
+    start();
+    await main.waitFor('hello');
+    const channel = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
+    const turn = watch(channel);
+    channel.send({
+      type: 'spawn',
+      cwd: sessionFolder('env'),
+      args: ['env', '--flag'],
+      env: { DISABLE_AUTO_COMPACT: '1', ANTHROPIC_API_KEY: 'main-secret-key', HOME: '/main/home' },
+      cliVersion: CLI,
+      turnId: 'env',
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 10_000, 'the env CLI to exit');
+    const report = JSON.parse(turn.stdout()) as { env: Record<string, string>; cwd: string; argv: string[] };
+    expect(report.cwd).toBe(path.join(credentials.workRoot, 'env'));
+    expect(report.argv).toEqual(['--flag']);
+    expect(report.env.HOME).toBe(userHome);
+    expect(report.env.NODE_SETTING).toBe('from-node-config');
+    expect(report.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9/mock-llm');
+    expect(report.env.ANTHROPIC_API_KEY).toBe('sk-node');
+    expect(report.env.DISABLE_AUTO_COMPACT).toBe('1');
+    expect(report.env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(JSON.stringify(report.env)).not.toContain('main-secret-key');
+    expect(JSON.stringify(report.env)).not.toContain('/main/home');
+  });
+
+  it('reconnects with back-off when the control connection drops, and ends every running CLI after the grace', async () => {
+    const agent = start();
+    await main.waitFor('hello');
+    const { turn, pid, child } = await startTree();
+    expect(
+      createCliProcessLedger(paths.run)
+        .list()
+        .map((r) => r.pid),
+    ).toEqual([pid]);
+
+    const dropped = Date.now();
+    main.dropControl(credentials.nodeId);
+    // Within the grace the CLI keeps running (a reconnect may be under way).
+    await new Promise((r) => setTimeout(r, 200));
+    expect(isProcessAlive(pid)).toBe(true);
+
+    // The agent comes back on its own, after the first back-off step (80 ms with the jitter at its top).
+    const again = await main.waitFor('auth', (e) => e.at > dropped && e.verdict === 'ok', 5_000);
+    expect(again.at - dropped).toBeGreaterThanOrEqual(FAST.reconnectInitialMs as number);
+    expect(again.at - dropped).toBeLessThan(3_000);
+    await waitFor(() => agent.status().connection === 'online', 5_000, 'online again');
+
+    // After the grace, the CLI tree is gone — the CLI and its child — and so is its record.
+    await waitFor(() => !isProcessAlive(pid) && !isProcessAlive(child), 5_000, 'the CLI tree to end');
+    const ended = Date.now() - dropped;
+    expect(ended).toBeGreaterThanOrEqual(FAST.controlLossGraceMs as number);
+    await waitFor(() => createCliProcessLedger(paths.run).list().length === 0, 3_000, 'the ledger to empty');
+    await waitFor(() => turn.closed(), 3_000, 'the data channel to close');
+    // The node stays usable: a new channel after the reconnect runs a turn.
+    const channel = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
+    const next = watch(channel);
+    channel.send({
+      type: 'spawn',
+      cwd: sessionFolder('after'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: 'after',
+    });
+    channel.send({ type: 'stdin', data: toWireData(Buffer.from('still here')) });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => next.exit(), 10_000, 'the turn after the reconnect');
+    expect(next.stdout()).toBe('still here');
+  });
+
+  it('backs off further each time the main side turns it away, up to the cap', async () => {
+    main.refuseAuth(true);
+    start();
+    await waitFor(() => main.count('auth') >= 6, 10_000, 'six refused attempts');
+    const attempts = main.events.filter((e) => e.type === 'connect').map((e) => e.at);
+    const gaps = attempts.slice(1, 6).map((at, i) => at - attempts[i]);
+    // 80, 160, 320, 640, 640 ms (jitter at its top), plus the time a connection takes.
+    const expected = [80, 160, 320, 640, 640];
+    gaps.forEach((gap, i) => {
+      expect(gap).toBeGreaterThanOrEqual(expected[i] - 5);
+      expect(gap).toBeLessThan(expected[i] + 400);
+    });
+    expect(logs.join('\n')).toMatch(/auth refused: refused/);
+  });
+
+  it('when the node is revoked: ends every CLI, deletes the credentials and exits with the revoked code', async () => {
+    const agent = start();
+    await main.waitFor('hello');
+    const { pid, child } = await startTree();
+    main.revoke(credentials.nodeId);
+    expect(await agent.done).toBe(EXIT_REVOKED);
+    expect(isProcessAlive(pid)).toBe(false);
+    expect(isProcessAlive(child)).toBe(false);
+    expect(fs.existsSync(paths.credentials)).toBe(false);
+    expect(readCredentials(paths)).toBeUndefined();
+    expect(createCliProcessLedger(paths.run).list()).toEqual([]);
+    // It does not come back.
+    const connects = main.count('connect');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(main.count('connect')).toBe(connects);
+    expect(
+      collectStatus({ paths, userHome, uid: 501, run: () => ({ status: 113, stdout: '', stderr: '' }) }),
+    ).toMatchObject({
+      registered: false,
+      agent: { running: false, connection: 'revoked' },
+    });
+  });
+
+  it('at startup ends CLIs a previous agent left running, before it connects', async () => {
+    const leftover = spawn('sleep', ['81'], { detached: true, stdio: 'ignore' });
+    const pid = leftover.pid as number;
+    createCliProcessLedger(paths.run).record({
+      pid,
+      startedAt: processStartTime(pid) as string,
+      turnId: 'old',
+      channelId: 'old',
+    });
+    start();
+    await main.waitFor('hello');
+    expect(isProcessAlive(pid)).toBe(false);
+    expect(createCliProcessLedger(paths.run).list()).toEqual([]);
+  });
+
+  it('runs one agent per node home: a second one exits instead of sweeping the first one’s CLIs', async () => {
+    start();
+    await main.waitFor('hello');
+    const { pid } = await startTree();
+    const second = start();
+    expect(await second.done).not.toBe(EXIT_OK);
+    expect(isProcessAlive(pid)).toBe(true);
+  });
+});
