@@ -18,7 +18,8 @@ soma-work (Slack multi-tenant AI Assistant) 아키텍처 문서. 2026-06-10 기�
 | McpManager | MCP 서버 프로비저닝 (stdio) | `src/mcp-manager.ts`, `src/mcp/` |
 | PluginManager | 플러그인/마켓플레이스 라이프사이클 | `src/plugin/` |
 | AgentManager | 멀티 에이전트 인스턴스 기동 | `src/agent-manager.ts`, `src/agent-instance.ts` |
-| Claude Child Registry | Agent SDK 자식 프로세스 소유, 종료 시 bounded TERM→KILL 회수 | `src/agent-runtime/claude-child-process-registry.ts` |
+| Claude Child Registry | Agent SDK 자식 프로세스 소유, 종료 시 bounded TERM→KILL 회수. 원격 자식(노드에서 도는 CLI)은 pid 없이 `remote: true`로 세션·턴에 묶여 같은 정리를 받는다 | `src/agent-runtime/claude-child-process-registry.ts` |
+| Remote CLI (RN-1, 아직 배선 없음) | 노드에서 도는 Claude Code CLI를 SDK `SpawnedProcess`로 — 프레임 채널(WebSocket) 위 stdio·kill·exit, env 허용 목록, spawn 프레임 전체 검사(자격증명이면 안 보냄). 노드 쪽 실행기는 자기 CLI·자기 env·이미 있는 cwd만 쓴다 | `src/agent-runtime/remote/`, `packages/remote-node/` |
 | A2T Service | 음성→텍스트 (Python worker — faster-whisper, Apple Silicon에서는 mlx-whisper). 음성 메모용 1개 + 받아쓰기(서버 위스퍼)용 1개 | `services/a2t/worker.py`, `src/a2t/` |
 | 브라우저 위스퍼 | 브라우저 Web Worker에서 transformers.js Whisper(WebGPU/WebAssembly) + 같은 `DictationStream` 소스(`dictationStreamSource()`) | `src/conversation/dictation-browser-client.ts` |
 | 받아쓰기 스트림 | 브라우저 마이크(16 kHz) → `/ws/dictation` → `DictationStream`(0.5초마다 재전사, 연속 두 가설이 일치하는 앞부분 확정, 쉬면 구간 확정) → 글자 | `src/conversation/dictation-routes.ts`, `src/a2t/dictation-stream.ts`, `src/conversation/dictation-server-client.ts` |
@@ -190,6 +191,9 @@ updates inside its terminal-cleanup boundary, including setup failures.
 - 세션 = Claude Code 프로세스 하나. SDK spawn 훅(`createTrackedClaudeProcessSpawner(onStderr, owner)`, `claude-child-process-registry.ts`)이
   자식마다 `{ sessionKey }`를 붙인다 — `ClaudeHandler.streamSdkQuery`가 `buildStreamOptions({ processOwner })`로 넘긴다. 세션 없는
   one-shot(제목 · 디스패치 · 음성)은 owner가 없고 노드의 `unattributed`로 잡힌다.
+- 스포너의 세 번째 인자(원격 팩토리, `src/agent-runtime/remote/remote-claude-process.ts` `createRemoteProcessFactory`)를 주면 CLI는
+  노드에서 돈다(#1526). 스포너는 원격 코드를 import하지 않고, 아직 어떤 프로덕션 경로도 그 인자를 넘기지 않는다 — 넘기지 않은 스포너는
+  예전과 같은 로컬 spawn이다(골든 시험 `claude-child-process-registry.golden.test.ts`). 원격 자식은 `roots()`에 나오지 않는다(이 기계의 pid가 아니다).
 - `LocalProcessMonitor`(데몬이 `startProcessMonitor()`로 기동, `setDashboardProcessSource`로 대시보드에 연결)는 추적 루트가 있거나 기억한 프로세스가
   남아 있을 때만 5초마다 `ps` 두 번(`-A -o pid=,ppid=` 전체 부모 맵 → 트리 멤버만 `-ww -o pid,ppid,stat,lstart,time,%cpu,rss,args -p …`)으로
   `TreeSampler`가 루트 아래 자손 전부를 모은다. CPU = 두 샘플 사이 누적 CPU 시간 변화 ÷ 벽시계(100% = 코어 1개). 부모가 끝나 재부모된 프로세스는
@@ -355,6 +359,7 @@ src/                  # 메인 앱 (~130k LOC)
 packages/
   common/             # 공유 상수·헬퍼
   process-shared/     # MCP 클라이언트, config 캐시
+  remote-node/        # 원격 실행 노드 전선: 프레임 · WebSocket 채널 · 노드 실행기 (메인·노드 에이전트 공용, 의존 없음)
   mcp-servers/        # 내장 MCP 서버 (목록은 디렉터리가 SSOT)
   test-utils/         # 모킹 유틸
 somalib/              # soma 계열 공유 라이브러리 (model-commands, permission, cron)

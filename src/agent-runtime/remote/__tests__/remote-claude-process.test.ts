@@ -278,8 +278,9 @@ describe('RemoteClaudeProcess — the whole spawn frame is checked before it is 
     expect(errors[0].message).not.toContain('ghs_should_not_cross');
     expect(exits).toEqual([[null, null]]);
     expect(scripted.closedLocally()).toBe(true);
+    const failed = new Promise<Error>((resolve) => child.stdin.once('error', resolve));
     child.stdin.write('x');
-    await flush();
+    expect((await failed).message).toMatch(/exited/i);
     expect(scripted.sent).toEqual([]);
   });
 });

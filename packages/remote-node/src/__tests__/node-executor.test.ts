@@ -331,6 +331,17 @@ describe('serveProcessChannel', () => {
     expect(session.events.map((e) => e.type)).toContain('channel-lost');
   });
 
+  it('a lost channel asks the CLI to stop first (SIGTERM): one that honours it ends well before the grace runs out', async () => {
+    const session = serve('termGraceful', { killGraceMs: 3_000 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('ready'), 10_000, 'ready');
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    const lostAt = Date.now();
+    session.main.close('network gone');
+    await until(() => !isProcessAlive(cli), 5_000, 'the CLI to end');
+    expect(Date.now() - lostAt).toBeLessThan(2_000);
+  });
+
   it('after the CLI exits, what it left in its process group is ended too', async () => {
     const session = serve('leaver');
     session.main.send(spawnFrame(dir));
