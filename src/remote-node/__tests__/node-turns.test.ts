@@ -59,6 +59,8 @@ afterEach(() => {
 
 function nodeTurns() {
   return createNodeTurns({
+    // #1533 — the node's registry row: its owner and work root (the card's folder goes relative to it).
+    nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
     hub: {
       openChannel: (nodeId: string, request: { sessionKey: string; turnId: string }): Promise<FrameChannel> => {
         if (refuse) return Promise.reject(new Error(`node ${nodeId} is not online`));
@@ -134,7 +136,8 @@ describe('node turns (main side)', () => {
     expect(turn.nodeId).toBe('node_a');
     expect(turn.request.sessionKey).toBe(SESSION);
     expect(spawn.turnId).toBe(turn.request.turnId);
-    expect(spawn.cwd).toBe(PLACEMENT.workDir);
+    // #1533 (carried #1545 a): relative to the node's work root — no node path on the wire.
+    expect(spawn.cwd).toBe('session-1');
     expect(spawn.turnToken).toMatch(/^swtt_/);
     expect(tokens.check(spawn.turnToken, binding)).toEqual({ ok: true });
     const raw = JSON.stringify(spawn);

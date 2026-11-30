@@ -97,6 +97,8 @@ afterEach(() => {
 
 function nodeTurns() {
   return createNodeTurns({
+    // #1533 — the node's registry row: its owner and work root (the card's folder goes relative to it).
+    nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
     hub: {
       openChannel: (_nodeId: string, request: { sessionKey: string; turnId: string }): Promise<FrameChannel> => {
         const { main, node } = channelPair();

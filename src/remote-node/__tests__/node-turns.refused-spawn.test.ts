@@ -55,6 +55,7 @@ afterEach(() => {
 
 function port() {
   return createNodeTurns({
+    nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
     hub: {
       openChannel: (nodeId: string, request: ChannelRequest): Promise<FrameChannel> => {
         if (!online) return services.hub.openChannel(nodeId, request);
@@ -110,7 +111,8 @@ describe('a node turn whose spawn never reached the node (P1 ①, review round 1
       if (!frame) throw new Error('no spawn frame yet');
       return frame;
     })) as SpawnFrame;
-    expect(spawn.cwd).toBe(PLACEMENT.workDir);
+    // #1533 (carried #1545 a): relative to the node's work root — no node path on the wire.
+    expect(spawn.cwd).toBe('s1');
     expect(opened[0].request.sessionKey).toBe(SESSION);
     expect(registry.hasLiveChildFor(SESSION)).toBe(true);
     opened[0].node.send({ type: 'exit', code: 0, signal: null, cleared: true });

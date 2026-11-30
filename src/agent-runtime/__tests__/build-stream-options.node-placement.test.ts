@@ -4,9 +4,10 @@
  * - golden: a card without a placement gets the options and the local spawner it got before — the node-turn port is
  *   never asked, whether or not the host has one;
  * - a placed card on a host without the port (every production host until RN-5) does not run at all — never locally;
- * - a placed card with the port runs on the node: the node's folder, the env the port cut (no main credential), the
- *   port's remote spawner, and only the options that mean something there — no MCP server, plugin, sandbox, system
- *   prompt or main path (RN-4b/4c add theirs); the policy hook refuses Write, Edit and NotebookEdit (R15);
+ * - a placed card with the port runs on the node: the node's folder (relative to its work root, #1533), the env the
+ *   port cut (no main credential), the port's remote spawner, and only the options that mean something there — no MCP
+ *   server (RN-4b relays its own), no plugin path, no system prompt, no main path; the node's sandbox profile (RN-4c,
+ *   `build-stream-options.node-profile.test.ts`); the policy hook refuses Write, Edit and NotebookEdit (R15);
  * - the main host makes no folder for it.
  */
 import * as fs from 'node:fs';
@@ -88,6 +89,8 @@ function fakePort() {
       factory: factory as never,
       mcpServers: {},
       clearances: { clear: vi.fn(), pend: vi.fn() },
+      cwd: 's1',
+      sandbox: 'on' as const,
     })),
   };
   return { port, factory };
@@ -205,14 +208,16 @@ describe('buildStreamOptions — a card placed on a node', () => {
     });
     // The main env the port cuts from: the turn's own (with its credential) — the port decides what crosses.
     expect(request.mainEnv.ANTHROPIC_API_KEY).toBe('tenant-key-of-owner');
-    expect(options.cwd).toBe(PLACEMENT.workDir);
+    // #1533: the folder relative to the node's work root, as the port gave it — no node path on the wire.
+    expect(options.cwd).toBe('s1');
     expect(options.env).toEqual({ DISABLE_AUTO_COMPACT: '1' });
     expect(options.resume).toBe('sdk-session-1');
     expect(options.model).toBe('claude-sonnet-4-5');
     expect(options.mcpServers).toBeUndefined();
+    // #1533: the plugins go to the node by hash (the port's), project settings from the node's own root, its sandbox.
     expect(options.plugins).toEqual([]);
-    expect(options.settingSources).toEqual([]);
-    expect(options.sandbox).toBeUndefined();
+    expect(options.settingSources).toEqual(['project']);
+    expect(options.sandbox?.enabled).toBe(true);
     expect(options.systemPrompt).toBeUndefined();
     expect(options.additionalDirectories).toBeUndefined();
     expect((options as { projectConfigRoot?: unknown }).projectConfigRoot).toBeUndefined();

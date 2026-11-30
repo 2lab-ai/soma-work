@@ -261,6 +261,7 @@ function serve(
   overrides: {
     baseEnv?: Record<string, string>;
     spawnEnv?: NodeExecutorConfig['spawnEnv'];
+    materialize?: NodeExecutorConfig['materialize'];
     killGraceMs?: number;
     executable?: string;
     workRoot?: string;
@@ -301,6 +302,7 @@ function serve(
   serveProcessChannel(node, {
     baseEnv: overrides.baseEnv ?? { PATH: process.env.PATH ?? '/usr/bin:/bin' },
     ...(overrides.spawnEnv ? { spawnEnv: overrides.spawnEnv } : {}),
+    ...(overrides.materialize ? { materialize: overrides.materialize } : {}),
     resolveCli: (version) =>
       version === '1.0.0' ? (overrides.executable ?? (cli ? wrappers[cli] : undefined)) : undefined,
     killGraceMs: overrides.killGraceMs ?? 300,
@@ -431,6 +433,109 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect((session.received[0] as { message: string }).message).toMatch(/working directory/i);
     expect(fs.existsSync(cwd)).toBe(false);
     expect(session.events.map((e) => e.type)).toEqual(['refused']);
+  });
+
+  // #1533 (RN-4c, carried from #1545 a): the main side sends the folder relative to the node's work root — a node path
+  // never crosses, so a main side whose HOME is spelled like the node's has nothing to refuse — and the node joins it.
+  it('takes a folder relative to its work root and runs the CLI there (made when missing)', async () => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const session = serve('envDump', { workRoot: root });
+    session.main.send(spawnFrame('cards/session-rel'));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(JSON.parse(session.stdout()).cwd).toBe(fs.realpathSync(path.join(root, 'cards/session-rel')));
+    expect(session.events.find((e) => e.type === 'spawned')).toMatchObject({
+      cwd: fs.realpathSync(path.join(root, 'cards/session-rel')),
+    });
+  });
+
+  it('refuses a relative folder without a work root, and one that climbs out of it', async () => {
+    const without = serve('envDump');
+    without.main.send(spawnFrame('session-rel'));
+    await until(without.closed, 5_000, 'close');
+    expect((without.received[0] as { message: string }).message).toMatch(/working directory/i);
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const climbing = serve('envDump', { workRoot: root });
+    climbing.main.send(spawnFrame('../climbed'));
+    await until(climbing.closed, 5_000, 'close');
+    expect(climbing.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect(fs.existsSync(path.join(path.dirname(root), 'climbed'))).toBe(false);
+  });
+
+  // #1533 (carried from #1545 b): an EXISTING folder outside the work root was accepted; now its real path must lie in
+  // the root — a link inside the root that leads out of it is refused too.
+  it.each([
+    ['an existing folder outside the work root', (root: string) => fs.mkdtempSync(path.join(dir, 'elsewhere-'))],
+    [
+      'an existing link in the work root that leads out of it',
+      (root: string) => {
+        const outside = fs.mkdtempSync(path.join(dir, 'outside-'));
+        fs.symlinkSync(outside, path.join(root, 'link-out'));
+        return path.join(root, 'link-out');
+      },
+    ],
+    ['the work root itself', (root: string) => root],
+  ])('refuses %s, and starts nothing', async (_label, target) => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const cwd = target(root);
+    for (const sent of [cwd, path.relative(root, cwd) || '.']) {
+      const session = serve('envDump', { workRoot: root });
+      session.main.send(spawnFrame(sent));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type), sent).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/working directory/i);
+      expect(session.events.map((e) => e.type)).toEqual(['refused']);
+    }
+  });
+
+  // #1533 — the node profile: what the node adds to the CLI's arguments before it starts (its own plugin copies, its
+  // project config root), after its own asynchronous preparation; stdin sent meanwhile is held, in order.
+  it('appends what its profile hook returns to the arguments, holding stdin until the CLI starts', async () => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    let release: (args: readonly string[]) => void = () => {};
+    const seen: Array<[string, string]> = [];
+    const session = serve('envDump', {
+      workRoot: root,
+      materialize: (frame, cwd) => {
+        seen.push([frame.cwd, cwd]);
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    session.main.send(spawnFrame('s-prof', { args: ['--model', 'm'] }));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => seen.length > 0, 5_000, 'the profile hook');
+    expect(seen[0]).toEqual(['s-prof', fs.realpathSync(path.join(root, 's-prof'))]);
+    expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    release(['--plugin-dir', '/node/plugins/x']);
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(JSON.parse(session.stdout()).argv).toEqual(['--model', 'm', '--plugin-dir', '/node/plugins/x']);
+  });
+
+  it('a profile hook that fails refuses the spawn: error, exit, nothing started', async () => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const session = serve('envDump', {
+      workRoot: root,
+      materialize: async () => {
+        throw new Error('the plugin bundle did not match its hash');
+      },
+    });
+    session.main.send(spawnFrame('s-fail'));
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((session.received[0] as { message: string }).message).toMatch(/did not match its hash/);
+    expect(session.exit()).toMatchObject({ code: null, signal: null, cleared: true });
+    expect(session.events.map((e) => e.type)).toEqual(['created-cwd', 'refused']);
+  });
+
+  it('a spawn frame with a profile is refused by a node that cannot make one', async () => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const session = serve('envDump', { workRoot: root });
+    session.main.send(spawnFrame('s-noprof', { profile: { plugins: [], uploads: [] } }));
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((session.received[0] as { message: string }).message).toMatch(/profile/);
   });
 
   it('a child the CLI moved to its own process group right before a normal exit is ended too', async () => {
