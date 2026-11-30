@@ -13,7 +13,12 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ChannelClose, FrameChannel } from '../channel';
 import { type Frame, fromWireData, toWireData } from '../frames';
-import { MIN_CONFIRMATION_SCANS, type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
+import {
+  MIN_CONFIRMATION_SCANS,
+  type NodeExecutorConfig,
+  type NodeExecutorEvent,
+  serveProcessChannel,
+} from '../node-executor';
 import {
   IncompleteScanError,
   isProcessAlive,
@@ -255,6 +260,7 @@ function serve(
   cli: CliName | undefined,
   overrides: {
     baseEnv?: Record<string, string>;
+    spawnEnv?: NodeExecutorConfig['spawnEnv'];
     killGraceMs?: number;
     executable?: string;
     workRoot?: string;
@@ -294,6 +300,7 @@ function serve(
   });
   serveProcessChannel(node, {
     baseEnv: overrides.baseEnv ?? { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+    ...(overrides.spawnEnv ? { spawnEnv: overrides.spawnEnv } : {}),
     resolveCli: (version) =>
       version === '1.0.0' ? (overrides.executable ?? (cli ? wrappers[cli] : undefined)) : undefined,
     killGraceMs: overrides.killGraceMs ?? 300,
@@ -490,6 +497,31 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expectExitLast(session);
     const spawned = session.events.find((e) => e.type === 'spawned') as { pid: number; turnId: string };
     expect(spawned.turnId).toBe('turn-1');
+  });
+
+  // #1531 (review of a229ec29): the node's turn env is merged last, and it can take away what the node's own base env
+  // set — a provider selector (Bedrock, Vertex …) left in place would route the turn's LLM around its proxy.
+  it('the turn env the node adds is merged last, and a key it leaves undefined is taken out of the CLI’s env', async () => {
+    const session = serve('envDump', {
+      baseEnv: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        CLAUDE_CODE_USE_BEDROCK: '1',
+        ANTHROPIC_AUTH_TOKEN: 'node-own-auth',
+        NODE_ONLY: 'n',
+      },
+      spawnEnv: () => ({
+        CLAUDE_CODE_USE_BEDROCK: undefined,
+        ANTHROPIC_AUTH_TOKEN: undefined,
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
+      }),
+    });
+    session.main.send(spawnFrame(dir, { env: { DISABLE_AUTO_COMPACT: '1' } }));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 10_000, 'exit');
+    const out = JSON.parse(session.stdout());
+    expect(out.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', NODE_ONLY: 'n', DISABLE_AUTO_COMPACT: '1' });
+    expect(out.env).not.toHaveProperty('CLAUDE_CODE_USE_BEDROCK');
+    expect(out.env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
   });
 
   it('relays stdin to the CLI and its stdout back, in order, and EOF ends it', async () => {

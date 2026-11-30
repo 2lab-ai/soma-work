@@ -210,12 +210,44 @@ describe('the node’s loopback turn proxy', () => {
       expect(filesContaining(path.join(root, 'run'), GIT_TOKEN)).toEqual([]);
     }, 30_000);
 
+    // #1531 (review of a229ec29): the node's own LLM — a provider selector (Bedrock, Vertex, Foundry …), its own
+    // Anthropic credentials and settings — must not reach a token-bearing turn, or its calls go around the proxy.
+    it('takes the node’s own LLM provider and credentials out of a token-bearing turn’s env', () => {
+      const { turn } = fakeTurn();
+      const base = {
+        PATH: '/usr/bin:/bin',
+        CLAUDE_CODE_USE_BEDROCK: '1',
+        CLAUDE_CODE_USE_VERTEX: '1',
+        CLAUDE_CODE_USE_FOUNDRY: '1',
+        ANTHROPIC_AUTH_TOKEN: 'node-own-auth',
+        ANTHROPIC_BEDROCK_BASE_URL: 'https://bedrock.example',
+        CLAUDE_CODE_OAUTH_TOKEN: 'node-own-oauth',
+        CLAUDE_CODE_USE_NATIVE_FILE_SEARCH: '1',
+      };
+      const env = turn.env(base);
+      for (const key of [
+        'CLAUDE_CODE_USE_BEDROCK',
+        'CLAUDE_CODE_USE_VERTEX',
+        'CLAUDE_CODE_USE_FOUNDRY',
+        'ANTHROPIC_AUTH_TOKEN',
+        'ANTHROPIC_BEDROCK_BASE_URL',
+        'CLAUDE_CODE_OAUTH_TOKEN',
+      ]) {
+        expect(key in env, key).toBe(true);
+        expect(env[key], key).toBeUndefined();
+      }
+      // Not an LLM provider: left as the node set it.
+      expect('CLAUDE_CODE_USE_NATIVE_FILE_SEARCH' in env).toBe(false);
+      expect(env.ANTHROPIC_BASE_URL).toBe(proxy.url);
+      expect(env.ANTHROPIC_API_KEY).toBe(TOKEN);
+    });
+
     it('the CLI’s env points the LLM at the proxy with the turn token and git at the helper', () => {
       const { turn } = fakeTurn();
       const env = turn.env({ PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'node-own', ANTHROPIC_BASE_URL: 'http://x' });
       expect(env.ANTHROPIC_BASE_URL).toBe(proxy.url);
       expect(env.ANTHROPIC_API_KEY).toBe(TOKEN);
-      expect(env.PATH.split(':')[0]).toBe(path.join(runDir, 'proxy-bin'));
+      expect(env.PATH?.split(':')[0]).toBe(path.join(runDir, 'proxy-bin'));
       const count = Number(env.GIT_CONFIG_COUNT);
       const config = Array.from({ length: count }, (_, i) => [
         env[`GIT_CONFIG_KEY_${i}`],
