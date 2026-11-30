@@ -2,7 +2,8 @@
  * Golden: without a remote factory the tracked spawner is the local spawner it was before #1526 — the same
  * `child_process.spawn` call (command, args, cwd, env, signal, stdio, windowsHide), the ChildProcess itself handed to
  * the SDK, stderr drained into the sink, the child tracked under its session, the abort continuing a paused child and
- * telling the monitor. And no production code passes a remote factory yet: every session still runs locally.
+ * telling the monitor. And only a card placed on a node — which no production code places before RN-5 — gets a
+ * remote factory: every other session runs locally.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -137,7 +138,9 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     )
     .filter((file) => fs.existsSync(path.join(REPO_ROOT, file)));
 
-  it('every call of the tracked spawner passes at most the stderr sink and the owner (read from the syntax tree)', () => {
+  // #1531: the one call with a remote factory is the options builder's node branch, which takes the factory from the
+  // node-turn port in its deps — a port no production code supplies before RN-5 (node-placement.no-dispatch.test.ts).
+  it('only the options builder passes a remote factory to the tracked spawner (read from the syntax tree)', () => {
     const offenders: string[] = [];
     for (const file of productionFiles) {
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
@@ -156,7 +159,9 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       };
       visit(tree);
     }
-    expect(offenders).toEqual([]);
+    expect(offenders.map((at) => at.slice(0, at.lastIndexOf(':')))).toEqual([
+      'src/agent-runtime/claude-code/build-stream-options.ts',
+    ]);
   }, 30_000);
 
   it('the syntax-tree check sees a third argument however it is written', () => {

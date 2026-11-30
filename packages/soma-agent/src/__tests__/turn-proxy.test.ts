@@ -1,0 +1,212 @@
+/**
+ * The node's side of a turn's LLM and git paths (#1531, .prd/42 §1 · §5, R7 · R8): one loopback proxy per agent,
+ * bound to 127.0.0.1 only. A request carrying a live turn's token goes to the main side over that turn's data
+ * connection (`api` frames); the git credential helper and the gh wrapper the CLI's env points at ask the main side
+ * over the same connection (`rpc`), and the token they get lives in memory and in the helper's output only.
+ */
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { type ApiFrame, fromWireData, type RpcCallFrame, type TurnChannelFrame, toWireData } from '@soma/remote-node/frames';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { startTurnProxy, TURN_PROXY_HOST, type TurnProxy } from '../turn-proxy';
+
+const TOKEN = 'swtt_turn_token_for_tests_0123456789abcdef';
+const OTHER = 'swtt_some_other_turn_token_0123456789abcdef';
+const GIT_TOKEN = 'ghs_scoped_installation_token_value_1531';
+
+let root: string;
+let runDir: string;
+let proxy: TurnProxy;
+
+beforeEach(async () => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'turn-proxy-')));
+  runDir = path.join(root, 'run');
+  fs.mkdirSync(runDir, { mode: 0o700 });
+  proxy = await startTurnProxy({ runDir, log: () => undefined });
+});
+
+afterEach(async () => {
+  await proxy.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** A turn whose main side is this test: every frame the proxy sends is kept; `answer` plays the main side. */
+function fakeTurn(token = TOKEN, answer?: (frame: TurnChannelFrame, reply: (f: TurnChannelFrame) => void) => void) {
+  const sent: TurnChannelFrame[] = [];
+  const turn = proxy.addTurn(token, {
+    send(frame) {
+      sent.push(frame);
+      if (answer) setImmediate(() => answer(frame, (f) => turn.deliver(f)));
+      return true;
+    },
+    isClosed: false,
+  });
+  return { turn, sent };
+}
+
+function run(command: string, args: string[], env: Record<string, string>, stdin: string) {
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => {
+      stdout += d;
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d;
+    });
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(stdin);
+  });
+}
+
+/** Every file under `dir` whose bytes contain `needle`. */
+function filesContaining(dir: string, needle: string): string[] {
+  const hits: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) hits.push(...filesContaining(full, needle));
+    else if (entry.isFile() && fs.readFileSync(full).includes(needle)) hits.push(full);
+  }
+  return hits;
+}
+
+describe('the node’s loopback turn proxy', () => {
+  it('listens on 127.0.0.1 only', () => {
+    expect(TURN_PROXY_HOST).toBe('127.0.0.1');
+    expect(proxy.address).toBe('127.0.0.1');
+    expect(proxy.url).toBe(`http://127.0.0.1:${proxy.port}`);
+  });
+
+  it('a request without a live turn token is refused here, and nothing goes to the main side', async () => {
+    const { sent } = fakeTurn();
+    for (const headers of [{}, { 'x-api-key': OTHER }, { authorization: `Bearer ${OTHER}` }]) {
+      const res = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers, body: '{}' });
+      expect(res.status).toBe(401);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('a live turn’s request goes to the main side as api frames, and the main side’s answer comes back', async () => {
+    const body = JSON.stringify({ model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'x'.repeat(200_000) }] });
+    const { sent } = fakeTurn(TOKEN, (frame, reply) => {
+      if (frame.ch === 'api' && frame.type === 'end') {
+        reply({ ch: 'api', type: 'response', id: frame.id, status: 200, headers: { 'content-type': 'text/plain' } });
+        reply({ ch: 'api', type: 'body', id: frame.id, data: toWireData(Buffer.from('from the main side')) });
+        reply({ ch: 'api', type: 'end', id: frame.id });
+      }
+    });
+    const res = await fetch(`${proxy.url}/v1/messages?beta=true`, {
+      method: 'POST',
+      headers: { 'x-api-key': TOKEN, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+      body,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('from the main side');
+    const api = sent.filter((f): f is ApiFrame => f.ch === 'api');
+    const request = api[0];
+    expect(request).toMatchObject({ ch: 'api', type: 'request', method: 'POST', path: '/v1/messages?beta=true' });
+    expect(request.type === 'request' && request.headers['x-api-key']).toBe(TOKEN);
+    const pieces = api.filter((f) => f.type === 'body');
+    expect(pieces.length).toBeGreaterThan(1); // 200 KB in 64 KiB pieces
+    expect(Buffer.concat(pieces.map((f) => (f.type === 'body' ? fromWireData(f.data) : Buffer.alloc(0)))).toString()).toBe(
+      body,
+    );
+    expect(api[api.length - 1]).toEqual({ ch: 'api', type: 'end', id: request.id });
+  });
+
+  it('once the turn ended its token opens nothing', async () => {
+    const { turn, sent } = fakeTurn();
+    turn.end();
+    const res = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'x-api-key': TOKEN }, body: '{}' });
+    expect(res.status).toBe(401);
+    expect(sent).toEqual([]);
+  });
+
+  it('an exchange the main side aborts fails the request (502)', async () => {
+    fakeTurn(TOKEN, (frame, reply) => {
+      if (frame.ch === 'api' && frame.type === 'end') reply({ ch: 'api', type: 'abort', id: frame.id, message: 'no' });
+    });
+    const res = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'x-api-key': TOKEN }, body: '{}' });
+    expect(res.status).toBe(502);
+  });
+
+  describe('git credential helper and gh wrapper (D2)', () => {
+    const answerGit = (frame: TurnChannelFrame, reply: (f: TurnChannelFrame) => void) => {
+      if (frame.ch !== 'rpc' || frame.type !== 'call') return;
+      if (frame.params.path === 'o/r.git' || frame.params.path === undefined) {
+        reply({ ch: 'rpc', type: 'result', id: frame.id, result: { username: 'x-access-token', password: GIT_TOKEN } });
+      } else {
+        reply({ ch: 'rpc', type: 'fail', id: frame.id, message: 'not the session repository' });
+      }
+    };
+
+    function gitEnv(env: Record<string, string>): Record<string, string> {
+      return { ...env, HOME: path.join(root, 'home'), GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+    }
+
+    it('git asks the main side over rpc with the turn token, and gets the session repository token', async () => {
+      fs.mkdirSync(path.join(root, 'home'));
+      const { turn, sent } = fakeTurn(TOKEN, answerGit);
+      const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }));
+      const filled = await run('git', ['credential', 'fill'], env, 'protocol=https\nhost=github.com\npath=o/r.git\n\n');
+      expect(filled.stderr).toBe('');
+      expect(filled.code).toBe(0);
+      expect(filled.stdout).toContain('username=x-access-token\n');
+      expect(filled.stdout).toContain(`password=${GIT_TOKEN}\n`);
+      const calls = sent.filter((f): f is RpcCallFrame => f.ch === 'rpc' && f.type === 'call');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        method: 'git-credential',
+        token: TOKEN,
+        params: { protocol: 'https', host: 'github.com', path: 'o/r.git' },
+      });
+      // Memory and the helper's output only: nothing of it on the node's disk.
+      expect(filesContaining(root, GIT_TOKEN)).toEqual([]);
+      // The turn token is not on disk either (the helper reads it from its env).
+      expect(filesContaining(root, TOKEN)).toEqual([]);
+    }, 30_000);
+
+    it('another repository is refused: git gets no credential', async () => {
+      fs.mkdirSync(path.join(root, 'home'));
+      const { turn } = fakeTurn(TOKEN, answerGit);
+      const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }));
+      const filled = await run('git', ['credential', 'fill'], env, 'protocol=https\nhost=github.com\npath=x/y.git\n\n');
+      expect(filled.code).not.toBe(0);
+      expect(filled.stdout).not.toContain('password=');
+    }, 30_000);
+
+    it('gh gets the same helper token in its environment only', async () => {
+      fs.mkdirSync(path.join(root, 'home'));
+      const fakeBin = path.join(root, 'fake-bin');
+      fs.mkdirSync(fakeBin);
+      fs.writeFileSync(path.join(fakeBin, 'gh'), '#!/bin/sh\nprintf "token=%s args=%s\\n" "$GH_TOKEN" "$*"\n', {
+        mode: 0o755,
+      });
+      const { turn } = fakeTurn(TOKEN, answerGit);
+      const env = gitEnv(turn.env({ PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}` }));
+      const ran = await run('gh', ['pr', 'list'], env, '');
+      expect(ran.stderr).toBe('');
+      expect(ran.stdout).toBe(`token=${GIT_TOKEN} args=pr list\n`);
+      expect(filesContaining(path.join(root, 'run'), GIT_TOKEN)).toEqual([]);
+    }, 30_000);
+
+    it('the CLI’s env points the LLM at the proxy with the turn token and git at the helper', () => {
+      const { turn } = fakeTurn();
+      const env = turn.env({ PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'node-own', ANTHROPIC_BASE_URL: 'http://x' });
+      expect(env.ANTHROPIC_BASE_URL).toBe(proxy.url);
+      expect(env.ANTHROPIC_API_KEY).toBe(TOKEN);
+      expect(env.PATH.split(':')[0]).toBe(path.join(runDir, 'turn-bin'));
+      const count = Number(env.GIT_CONFIG_COUNT);
+      const config = Array.from({ length: count }, (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]);
+      // The helpers git knew are reset first, then ours; the path goes to it so it can name the repository.
+      expect(config[0]).toEqual(['credential.helper', '']);
+      expect(config.some(([k, v]) => k === 'credential.helper' && v.includes('turn-bin/git-credential-soma'))).toBe(
+        true,
+      );
+      expect(config).toContainEqual(['credential.useHttpPath', 'true']);
+    });
+  });
+});
