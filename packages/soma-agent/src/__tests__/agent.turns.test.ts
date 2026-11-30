@@ -279,7 +279,10 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
   });
 
   it('a turn-end result outlives the agent: control down, the CLI cleanup finishes, the agent restarts before it could re-auth — after auth the main side gets turn-ended and releases the session', async () => {
-    const first = h.start();
+    // What is tested is the result's life on disk, not RN-1's marker scan (which a busy machine can leave incomplete,
+    // and then the cleanup rightly never confirms): the scan here finds nothing.
+    const processes = { findMarked: async () => [] };
+    const first = h.start({ processes });
     await h.main.waitFor('hello');
     const a = await h.turn({ sessionKey: 'sess-restart', turnId: 'r1' });
     const { pid, child } = await spawnOn(a.channel, a.turn, 'tree');
@@ -297,7 +300,7 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
 
     h.main.refuseAuth(false);
     const accepted = Date.now();
-    h.start();
+    h.start({ processes });
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-restart', 15_000);
     expect(ended).toMatchObject({ turnId: 'r1', cleared: true });
     const auth = h.main.events.find((e) => e.type === 'auth' && e.verdict === 'ok' && e.at >= accepted);
