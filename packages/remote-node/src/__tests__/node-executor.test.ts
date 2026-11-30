@@ -14,7 +14,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ChannelClose, FrameChannel } from '../channel';
 import { type Frame, fromWireData, toWireData } from '../frames';
 import { MIN_CONFIRMATION_SCANS, type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
-import { isProcessAlive, markedProcesses, type ProcessRow, processTableAsync } from '../process-tree';
+import {
+  IncompleteScanError,
+  isProcessAlive,
+  markedProcesses,
+  type ProcessRow,
+  processTableAsync,
+} from '../process-tree';
 
 let dir: string;
 const CLIS = {
@@ -1021,6 +1027,37 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     exitedAt = Date.now();
     await new Promise((resolve) => setTimeout(resolve, 3_500));
     expect(sessionReads.filter((at) => at > exitedAt)).toEqual([]);
+  });
+
+  it('a marker scan that is incomplete still hands over what it found: those processes are ended, cleared:false', async () => {
+    const { spawn } = await import('node:child_process');
+    const daemon = spawn('sleep', ['74'], { detached: true, stdio: 'ignore' });
+    started.add(daemon.pid as number);
+    const session = serve('echo', {
+      findMarked: async () => {
+        throw new IncompleteScanError('scan incomplete: the environment of pid 4242 is unreadable', [
+          daemon.pid as number,
+        ]);
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(daemon.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: false });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it('a protocol violation after the CLI started fails the channel and ends the CLI tree, detached children included', async () => {
+    const session = serve('tree', { killGraceMs: 300 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    session.main.send({ type: 'stdout', data: '' });
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.some((f) => f.type === 'error' && /protocol/.test(f.message))).toBe(true);
+    await until(() => [cli, ...pids].every((p) => !isProcessAlive(p)), 10_000, 'the CLI tree to end');
   });
 
   it('a peer that stops reading: the queue never grows past the hard cap, and the turn fails', async () => {

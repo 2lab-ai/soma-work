@@ -15,7 +15,7 @@
  * the CLI's process group when the caller can name it — its members cannot be watched then, so the grace is waited out
  * in full before SIGKILL, and the answer comes right after it.
  */
-import type { ProcessRow } from './process-tree';
+import { IncompleteScanError, type ProcessRow } from './process-tree';
 
 /**
  * The env var a node puts on every CLI it starts, with a fresh random value per turn: whatever keeps it — however far
@@ -75,6 +75,8 @@ export async function turnProcesses(
   const all = new Set<number>([
     ...(members.status === 'fulfilled' ? members.value : []),
     ...(marked.status === 'fulfilled' ? marked.value : []),
+    // An incomplete marker scan still names what it found marked: those are ended too (the turn stays unconfirmed).
+    ...(marked.status === 'rejected' && marked.reason instanceof IncompleteScanError ? marked.reason.found : []),
   ]);
   if (rows.status === 'fulfilled') {
     for (const [pid, started] of turn.noted ?? []) {

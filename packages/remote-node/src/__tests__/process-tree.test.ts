@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyEnvironmentScan,
+  IncompleteScanError,
   isTrustedAppBundle,
   markedProcesses,
   parseProcArgs,
@@ -64,6 +65,70 @@ describe('classifyEnvironmentScan (macOS marker scan)', () => {
       classifyEnvironmentScan(['40 NOENV /opt/tool/daemon'], [row(40)], { uid: me, since: turnStart }),
     ).toThrow(/incomplete/);
     expect(() => classifyEnvironmentScan(['41 ERR 1'], [row(41)], { uid: me, since: turnStart })).toThrow(/incomplete/);
+  });
+
+  it('an incomplete scan still hands over what it found: the marked pids ride on the error', () => {
+    let error: unknown;
+    try {
+      classifyEnvironmentScan(['10 HAS', '40 NOENV /opt/tool/daemon', '11 HAS'], [row(10), row(40), row(11)], {
+        uid: me,
+        since: turnStart,
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(IncompleteScanError);
+    expect((error as IncompleteScanError).message).toMatch(/incomplete.*pid 40/);
+    expect((error as IncompleteScanError).found).toEqual([10, 11]);
+  });
+
+  it.each([
+    ['an ordinary path', '42 NOENV /opt/a\nb'],
+    ['one that starts like a system program', '43 NOENV /usr/bin/x\n/opt/y'],
+    ['one that starts like a signed app', '44 NOENV /Applications/A.app/Contents/MacOS/A\n'],
+  ])('a NOENV record whose path carries a newline is read whole, and that path excuses nothing — %s', (_label, line) => {
+    const pid = Number(line.split(' ')[0]);
+    expect(() =>
+      classifyEnvironmentScan([line], [row(pid)], { uid: me, since: turnStart, trustedApp: () => true }),
+    ).toThrow(/incomplete/);
+    // The usual rules still apply to it: started before the turn, it is skipped.
+    expect(
+      classifyEnvironmentScan([line], [row(pid, { started: 'Mon Nov 30 17:00:00 2026' })], {
+        uid: me,
+        since: turnStart,
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(['garbage', '12 WHAT', '13 OK 00ff', 'x HAS'])('a malformed record fails the scan — %s', (line) => {
+    expect(() => classifyEnvironmentScan([line], [row(12), row(13)], { uid: me, since: turnStart })).toThrow(
+      /malformed/,
+    );
+  });
+
+  it('an empty line (the end of the helper output) is not a record', () => {
+    expect(classifyEnvironmentScan(['10 HAS', ''], [row(10)], { uid: me, since: turnStart })).toEqual([10]);
+  });
+
+  it('the writable Data volume is not a system location: an unreadable orphan there is not excused', () => {
+    expect(() =>
+      classifyEnvironmentScan(['45 NOENV /System/Volumes/Data/Users/u/bin/daemon'], [row(45)], {
+        uid: me,
+        since: turnStart,
+      }),
+    ).toThrow(/incomplete/);
+    expect(() =>
+      classifyEnvironmentScan(['46 ERR 1'], [{ ...row(46), path: '/System/Volumes/Data/private/tmp/x' }], {
+        uid: me,
+        since: turnStart,
+      }),
+    ).toThrow(/incomplete/);
+    expect(() =>
+      classifyEnvironmentScan(['48 NOENV /System/Volumes/./Data/Users/u/x'], [row(48)], { uid: me, since: turnStart }),
+    ).toThrow(/incomplete/);
+    expect(
+      classifyEnvironmentScan(['47 NOENV /System/Library/CoreServices/x'], [row(47)], { uid: me, since: turnStart }),
+    ).toEqual([]);
   });
 });
 
@@ -200,6 +265,30 @@ describe.runIf(process.platform === 'darwin')('isTrustedAppBundle (codesign on t
     }
   }, 60_000);
 
+  it('a trusted verdict is not kept: a resource-only change afterwards fails the next check', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rn1-resealed-app-'));
+    try {
+      const bundle = path.join(root, 'Sealed.app');
+      fs.mkdirSync(path.join(bundle, 'Contents', 'MacOS'), { recursive: true });
+      fs.mkdirSync(path.join(bundle, 'Contents', 'Resources'), { recursive: true });
+      fs.copyFileSync('/bin/ls', path.join(bundle, 'Contents', 'MacOS', 'ls'));
+      fs.writeFileSync(path.join(bundle, 'Contents', 'Resources', 'data.txt'), 'one');
+      fs.writeFileSync(
+        path.join(bundle, 'Contents', 'Info.plist'),
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>ls</string><key>CFBundleIdentifier</key><string>x.sealed</string></dict></plist>',
+      );
+      execFileSync('/usr/bin/codesign', ['-f', '-s', '-', '--deep', bundle], { stdio: 'ignore' });
+      // A requirement this ad-hoc bundle meets stands in for an Apple-anchored one.
+      const requirement = 'identifier "x.sealed"';
+      expect(await isTrustedAppBundle(bundle, requirement)).toBe(true);
+      fs.writeFileSync(path.join(bundle, 'Contents', 'Resources', 'data.txt'), 'two!');
+      expect(await isTrustedAppBundle(bundle, requirement)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it.runIf(fs.existsSync('/System/Applications/Calculator.app'))(
     "an Apple-signed app's bundle verifies",
     async () => {
@@ -284,6 +373,37 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('m
       }
     } finally {
       child.kill('SIGKILL');
+    }
+  }, 30_000);
+
+  it('a child whose executable path carries a newline is read correctly (found, or failing the scan when hidden)', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rn1-nl-exe-'));
+    const exe = path.join(root, 'tool\nname');
+    fs.symlinkSync(process.execPath, exe);
+    const turnStartedAt = Date.now();
+    // Orphaned at once (its shell leaves), carrying the marker.
+    const pid = Number(
+      execFileSync('/bin/sh', ['-c', '"$0" -e "setTimeout(() => {}, 20000)" >/dev/null 2>&1 & echo $!', exe], {
+        encoding: 'utf8',
+        env: { ...process.env, SOMA_NODE_TURN: 'newline-exe-marker' },
+      }).trim(),
+    );
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const scan = markedProcesses('SOMA_NODE_TURN', 'newline-exe-marker', { since: turnStartedAt });
+      if (await environmentVisible(pid, 'SOMA_NODE_TURN=newline-exe-marker')) {
+        expect(await scan).toContain(pid);
+      } else {
+        await expect(scan).rejects.toThrow(new RegExp(`pid ${pid}`));
+      }
+    } finally {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Gone.
+      }
+      fs.rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
 
