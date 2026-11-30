@@ -307,7 +307,7 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
 | `CLAUDE_CODE_ENABLE_TASKS` · `MCP_CONNECTION_NONBLOCKING` | 허용 (RN-4a) | 메인(`build-stream-options.ts`, 모든 턴) | 비밀 아닌 SDK 0.3 동작 키(Slack 어댑터는 task delta가 아니라 TodoWrite 스냅샷을 읽음) |
 | `ANTHROPIC_BASE_URL` | 금지(메인 값) | 노드 에이전트 = `http://127.0.0.1:<포트>` | 메인 값(llmux 주소)은 보내지 않는다 |
 | 프록시 열쇠(턴 토큰) | `spawn.turnToken`(env 아님) | 메인이 만들고 에이전트가 CLI에 건넴 — `ANTHROPIC_API_KEY` · `SOMA_AGENT_TURN_TOKEN`(RN-4a) | 단기 · (노드, 세션, 턴) 귀속 — R7 |
-| git credential helper · gh 래퍼 | 노드가 정함 | 노드 에이전트(RN-4a) — `GIT_CONFIG_COUNT`로 helper를 `turn-bin/git-credential-soma` 하나로, `credential.useHttpPath`, `GIT_TERMINAL_PROMPT=0`, PATH 앞에 `turn-bin`(gh 래퍼) | 토큰은 helper 출력과 gh 프로세스 env에만 — R8 |
+| git credential helper · gh 래퍼 | 노드가 정함 | 노드 에이전트(RN-4a) — `GIT_CONFIG_COUNT`로 helper를 `proxy-bin/git-credential-soma` 하나로, `credential.useHttpPath`, `GIT_TERMINAL_PROMPT=0`, PATH 앞에 `turn-bin`(gh 래퍼) | 토큰은 helper 출력과 gh 프로세스 env에만 — R8 |
 | `CLAUDE_CODE_TMPDIR` · `CLAUDE_CONFIG_DIR` | 금지(메인 값) | 노드 에이전트(노드 경로) | 두 번째 턴의 `resume`은 노드의 jsonl과 노드의 설정 디렉터리를 쓴다 |
 | `CLAUDE_CODE_OAUTH_TOKEN` · `ANTHROPIC_API_KEY` · `ANTHROPIC_AUTH_TOKEN` · `ANTHROPIC_CUSTOM_HEADERS` | **금지** | — | 진짜 자격과 테넌트 헤더는 메인 프록시가 붙인다 |
 | `GITHUB_TOKEN` · `GH_TOKEN` · `GH_CONFIG_DIR` | **금지** | — | git은 credential helper(R8). gh가 필요하면 RN-4a의 세션 임시 설정이 같은 helper 토큰을 쓴다 |

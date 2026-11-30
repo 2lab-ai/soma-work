@@ -6,10 +6,10 @@
  *         live turn's token goes to the main side over that turn's data connection as `api` frames (`ch: 'api'`, C11);
  *         the main side checks the token, the path and the model, attaches its own credential and answers. Nothing is
  *         decided here but which turn the request belongs to — an unknown token gets 401 and nothing is sent.
- *   git   the CLI's env points git's credential helper at `turn-bin/git-credential-soma`, which posts git's request
+ *   git   the CLI's env points git's credential helper at `proxy-bin/git-credential-soma`, which posts git's request
  *         (and the turn token, read from its env) to `/git-credential`; that becomes an `rpc` call on the same
  *         connection, and the main side's answer — a GitHub token for the session's repository — goes back to git on
- *         the helper's stdout. `turn-bin/gh` gets the same token the same way and runs the real gh with it in its
+ *         the helper's stdout. `proxy-bin/gh` gets the same token the same way and runs the real gh with it in its
  *         environment. The token is never written to this node's disk or log.
  *
  * Bound to 127.0.0.1 only: no other machine reaches it. Another program of the node's owner could — the node is the
@@ -31,8 +31,11 @@ import {
 } from '@soma/remote-node/frames';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
-/** The folder (in the agent's run folder) with the git credential helper and the gh wrapper. */
-export const TURN_BIN_DIR = 'turn-bin';
+/**
+ * The folder (in the agent's run folder) with the git credential helper and the gh wrapper. Not named `turn-*`: in the
+ * run folder that prefix is a turn's record, and whatever lists the records by it would take this folder for one.
+ */
+export const TURN_BIN_DIR = 'proxy-bin';
 export const GIT_HELPER_NAME = 'git-credential-soma';
 /** The most a request body may hold here (the main side holds it to the same bound). */
 export const MAX_TURN_REQUEST_BYTES = 32 * 1024 * 1024;

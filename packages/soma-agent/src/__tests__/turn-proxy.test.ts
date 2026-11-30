@@ -215,7 +215,7 @@ describe('the node’s loopback turn proxy', () => {
       const env = turn.env({ PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'node-own', ANTHROPIC_BASE_URL: 'http://x' });
       expect(env.ANTHROPIC_BASE_URL).toBe(proxy.url);
       expect(env.ANTHROPIC_API_KEY).toBe(TOKEN);
-      expect(env.PATH.split(':')[0]).toBe(path.join(runDir, 'turn-bin'));
+      expect(env.PATH.split(':')[0]).toBe(path.join(runDir, 'proxy-bin'));
       const count = Number(env.GIT_CONFIG_COUNT);
       const config = Array.from({ length: count }, (_, i) => [
         env[`GIT_CONFIG_KEY_${i}`],
@@ -223,7 +223,7 @@ describe('the node’s loopback turn proxy', () => {
       ]);
       // The helpers git knew are reset first, then ours; the path goes to it so it can name the repository.
       expect(config[0]).toEqual(['credential.helper', '']);
-      expect(config.some(([k, v]) => k === 'credential.helper' && v.includes('turn-bin/git-credential-soma'))).toBe(
+      expect(config.some(([k, v]) => k === 'credential.helper' && v.includes('proxy-bin/git-credential-soma'))).toBe(
         true,
       );
       expect(config).toContainEqual(['credential.useHttpPath', 'true']);
