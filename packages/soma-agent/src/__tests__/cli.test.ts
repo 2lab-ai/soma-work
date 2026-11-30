@@ -220,7 +220,12 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     await first.exited;
     expect(isProcessAlive(pid)).toBe(true);
     expect(isProcessAlive(child)).toBe(true);
-    expect(fs.readdirSync(path.join(agentHome, 'run')).some((name) => name === `cli-${pid}.json`)).toBe(true);
+    expect(
+      fs
+        .readdirSync(path.join(agentHome, 'run'))
+        .filter((name) => name.startsWith('turn-'))
+        .some((name) => JSON.parse(fs.readFileSync(path.join(agentHome, 'run', name), 'utf8')).pid === pid),
+    ).toBe(true);
 
     const authsBefore = main.count('auth');
     const second = agentProcess();
@@ -235,7 +240,7 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
       // record stays, and a later sweep confirms it.
       await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-survivor' && e.cleared, 75_000);
     }
-    expect(fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('cli-'))).toEqual([]);
+    expect(fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('turn-'))).toEqual([]);
     second.kill('SIGTERM');
     await second.exited;
   }, 150_000);

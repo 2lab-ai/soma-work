@@ -27,6 +27,8 @@ const T0_MS = Date.now() - 1_000;
  * machine such orphans appear every few seconds.)
  */
 const noMarked = async (): Promise<number[]> => [];
+/** A run id (each turn's record is named by one). */
+const run = (n: number) => n.toString(16).padStart(32, '0');
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
 afterEach(() => {
@@ -84,6 +86,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     const ledger = createCliProcessLedger(dir);
     expect(ledger.list()).toEqual([]);
     ledger.record({
+      runId: run(4242),
       pid: 4242,
       startedAt: 'Mon Nov 30 10:00:00 2026',
       sessionKey: 's1',
@@ -94,6 +97,8 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
     expect(ledger.list()).toEqual([
       {
+        state: 'spawned',
+        runId: run(4242),
         pid: 4242,
         startedAt: 'Mon Nov 30 10:00:00 2026',
         sessionKey: 's1',
@@ -103,9 +108,9 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
         turnStartedAt: T0_MS,
       },
     ]);
-    const file = fs.readdirSync(dir).find((name) => name.includes('4242')) as string;
+    const file = `turn-${run(4242)}.json`;
     expect(fs.statSync(path.join(dir, file)).mode & 0o777).toBe(0o600);
-    ledger.remove(4242);
+    ledger.remove(run(4242));
     expect(ledger.list()).toEqual([]);
   });
 
@@ -149,6 +154,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     const ledger = createCliProcessLedger(dir);
     expect(() =>
       ledger.record({
+        runId: run(4243),
         pid: 4243,
         startedAt: '',
         sessionKey: 's',
@@ -161,6 +167,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     // Nor one without its turn marker: recovery could not find what left the CLI's session.
     expect(() =>
       ledger.record({
+        runId: run(4243),
         pid: 4243,
         startedAt: 'T0',
         sessionKey: 's',
@@ -174,6 +181,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     try {
       expect(() =>
         ledger.record({
+          runId: run(4243),
           pid: 4243,
           startedAt: 'Mon Nov 30 10:00:00 2026',
           sessionKey: 's',
@@ -196,6 +204,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     const members = groupMembers(leader);
     expect(members.length).toBeGreaterThanOrEqual(3);
     createCliProcessLedger(dir).record({
+      runId: run(1),
       pid: leader,
       startedAt: processStartTime(leader) as string,
       sessionKey: 's',
@@ -206,7 +215,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
 
     const result = await sweepOrphanClis(dir, { graceMs: 500, hooks: { findMarked: noMarked } });
-    expect(result.ended).toEqual([leader]);
+    expect(result.ended).toEqual([run(1)]);
     expect(await waitFor(() => members.every((pid) => !isProcessAlive(pid)), 3_000)).toBe(true);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
   });
@@ -215,6 +224,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     const dir = runDir();
     const { leader } = detachedTree();
     createCliProcessLedger(dir).record({
+      runId: run(2),
       pid: leader,
       // Not this process's start time: the CLI recorded here ended long ago and the OS reused its pid.
       startedAt: 'Thu Jan  1 09:00:00 1970',
@@ -226,7 +236,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
     const result = await sweepOrphanClis(dir, { graceMs: 200, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([]);
-    expect(result.reused).toEqual([leader]);
+    expect(result.reused).toEqual([run(2)]);
     await new Promise((r) => setTimeout(r, 300));
     expect(isProcessAlive(leader)).toBe(true);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
@@ -255,6 +265,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     const child = Number(out);
     expect(isProcessAlive(child)).toBe(true);
     createCliProcessLedger(dir).record({
+      runId: run(3),
       pid: leaderPid,
       startedAt,
       sessionKey: 's',
@@ -266,13 +277,14 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
 
     const result = await sweepOrphanClis(dir, { graceMs: 300, hooks: { findMarked: noMarked } });
     expect(await waitFor(() => !isProcessAlive(child), 5_000)).toBe(true);
-    expect(result.cleared.map((r) => r.pid)).toEqual([leaderPid]);
+    expect(result.cleared.map((r) => r.runId)).toEqual([run(3)]);
     expect(createCliProcessLedger(dir).list()).toEqual([]);
   });
 
   it('signals the turn’s set read again each time — a pid that left the session meanwhile is not SIGKILLed', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({
+      runId: run(4244),
       pid: 4244,
       startedAt: 'T0',
       sessionKey: 's',
@@ -300,12 +312,13 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
     expect(signals.filter(([, s]) => s === 'SIGTERM').map(([p]) => p)).toEqual([4244, 4245]);
     expect(signals.filter(([, s]) => s === 'SIGKILL').map(([p]) => p)).toEqual([4245]);
-    expect(result.kept).toEqual([4244]);
+    expect(result.kept).toEqual([run(4244)]);
   });
 
   it('finds by the turn marker what left the CLI’s session, and keeps the record while it outlives SIGKILL', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({
+      runId: run(4248),
       pid: 4248,
       startedAt: 'T0',
       sessionKey: 's',
@@ -334,12 +347,13 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       [5001, 'SIGTERM'],
       [5001, 'SIGKILL'],
     ]);
-    expect(result.kept).toEqual([4248]);
+    expect(result.kept).toEqual([run(4248)]);
   });
 
   it('keeps the record when the processes cannot be listed — and does not throw', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({
+      runId: run(4246),
       pid: 4246,
       startedAt: 'T0',
       sessionKey: 's',
@@ -352,17 +366,18 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       throw new ProcessListError('injected');
     };
     const result = await sweepOrphanClis(dir, { graceMs: 50, hooks: { table: fail, listSession: fail } });
-    expect(result.kept).toEqual([4246]);
+    expect(result.kept).toEqual([run(4246)]);
     expect(
       createCliProcessLedger(dir)
         .list()
-        .map((r) => r.pid),
-    ).toEqual([4246]);
+        .map((r) => r.runId),
+    ).toEqual([run(4246)]);
   });
 
   it('leaves out the records it is told to (the turns still running)', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({
+      runId: run(4247),
       pid: 4247,
       startedAt: 'T0',
       sessionKey: 's',
@@ -373,21 +388,64 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
     const result = await sweepOrphanClis(dir, {
       graceMs: 50,
-      exclude: new Set([4247]),
+      exclude: new Set([run(4247)]),
       hooks: { table: async () => [], listSession: async () => [] },
     });
     expect(result).toEqual({ ended: [], reused: [], kept: [], cleared: [] });
     expect(
       createCliProcessLedger(dir)
         .list()
-        .map((r) => r.pid),
-    ).toEqual([4247]);
+        .map((r) => r.runId),
+    ).toEqual([run(4247)]);
+  });
+
+  it('a turn still preparing never ran a CLI: the sweep reports it cleared and removes it, reading no process', async () => {
+    const dir = runDir();
+    createCliProcessLedger(dir).prepare({ runId: run(6), sessionKey: 's-prep', turnId: 't-prep', channelId: 'c-prep' });
+    const looked: string[] = [];
+    const cleared: string[] = [];
+    const result = await sweepOrphanClis(dir, {
+      graceMs: 50,
+      hooks: {
+        table: async () => {
+          looked.push('table');
+          return [];
+        },
+        listSession: async () => {
+          looked.push('session');
+          return [];
+        },
+        findMarked: async () => {
+          looked.push('marker');
+          return [];
+        },
+      },
+      onCleared: (record) => cleared.push(`${record.state} ${record.sessionKey} ${record.turnId}`),
+    });
+    expect(looked).toEqual([]);
+    expect(cleared).toEqual(['preparing s-prep t-prep']);
+    expect(result).toMatchObject({ ended: [], reused: [], kept: [] });
+    expect(createCliProcessLedger(dir).list()).toEqual([]);
+  });
+
+  it('keeps a preparing record whose result could not be kept', async () => {
+    const dir = runDir();
+    createCliProcessLedger(dir).prepare({ runId: run(7), sessionKey: 's', turnId: 't', channelId: 'c' });
+    const result = await sweepOrphanClis(dir, {
+      graceMs: 50,
+      onCleared: () => {
+        throw new Error('cannot keep it');
+      },
+    });
+    expect(result.kept).toEqual([run(7)]);
+    expect(createCliProcessLedger(dir).list()).toMatchObject([{ state: 'preparing', runId: run(7) }]);
   });
 
   it('forgets a record whose process is gone, and an unreadable record', async () => {
     const dir = runDir();
     const ledger = createCliProcessLedger(dir);
     ledger.record({
+      runId: run(5),
       pid: 2 ** 22 + 777,
       startedAt: 'x',
       sessionKey: 's',
@@ -396,10 +454,10 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
       marker: 'm-c',
       turnStartedAt: Date.now(),
     });
-    fs.writeFileSync(path.join(dir, 'cli-99.json'), '{ nope');
+    fs.writeFileSync(path.join(dir, `turn-${run(99)}.json`), '{ nope');
     const result = await sweepOrphanClis(dir, { graceMs: 100, hooks: { findMarked: noMarked } });
     expect(result.ended).toEqual([]);
-    expect(fs.readdirSync(dir).filter((name) => name.startsWith('cli-'))).toEqual([]);
+    expect(fs.readdirSync(dir).filter((name) => name.startsWith('turn-'))).toEqual([]);
   });
 });
 

@@ -123,7 +123,10 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     await h.main.waitFor('hello');
     fs.chmodSync(h.paths.run, 0o500);
     try {
-      void h.main.openChannel(h.credentials.nodeId, { sdkVersion: '9.9.1', cliVersion: CLI, sessionKey: 'sess-w8' });
+      // Never answered (no data connection comes): it is let go when the stand-in main closes.
+      h.main
+        .openChannel(h.credentials.nodeId, { sdkVersion: '9.9.1', cliVersion: CLI, sessionKey: 'sess-w8' })
+        .catch(() => undefined);
       await waitFor(
         () => h.logs.some((line) => /cannot keep the turn/.test(line)),
         5_000,

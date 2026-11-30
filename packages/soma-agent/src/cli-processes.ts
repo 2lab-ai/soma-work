@@ -1,20 +1,27 @@
 /**
- * The CLI processes this agent started, on disk (#1528): what lets a later agent end what an earlier one left. The
- * executor of `@soma/remote-node` starts each CLI as the leader of a session of its own (its pid is the session id),
- * and ends the turn's processes when its turn ends; if the agent itself dies (a crash, `kill -9`, killed between
- * SIGTERM and SIGKILL), nothing else would.
+ * The turns this agent runs and the CLI processes it started, on disk (#1528): what lets a later agent end what an
+ * earlier one left, and report every turn it took. The executor of `@soma/remote-node` starts each CLI as the leader of
+ * a session of its own (its pid is the session id), and ends the turn's processes when its turn ends; if the agent
+ * itself dies (a crash, `kill -9`, killed between SIGTERM and SIGKILL — or while it was still fetching the CLI),
+ * nothing else would.
  *
- * - A record (`run/cli-<pid>.json`: pid, start time, session key, turn id, the turn marker and when the turn's CLI
- *   started) is written before the CLI's binary runs — the agent's launch gate holds the exec until it exists — and
- *   writing it can fail the spawn: `record` throws, and a start time it could not read is never recorded.
- * - A record goes only when the turn's processes are confirmed gone: the executor's `exit` said `cleared`, or a sweep
- *   confirmed it.
- * - The sweep (at startup, at stop, and later for records kept) judges a recorded turn exactly as the executor judges
- *   a turn's end — the one judgment in `@soma/remote-node/turn-end`: the CLI's session members, and every same-user
- *   process holding the turn marker wherever it went (a child that called setsid included); SIGTERM, the grace,
- *   SIGKILL to the set read again, and a confirmation that reads the whole set again. A recorded pid now held by
- *   another process means the CLI's session is gone (a pid is not reused while it names a session): the session is
- *   not read, the marker still is. A lookup that fails keeps the record for next time.
+ * - One record per turn, `run/turn-<runId>.json`, `runId` a random id of that one turn on this node (never a pid: the
+ *   OS gives a pid again, and a record kept for an earlier, unconfirmed turn must not be read, opened on or removed as
+ *   a later one's). It is written twice, atomically (0600):
+ *   1. `preparing` — session key, turn id, channel — before the turn's data connection opens. An agent that dies from
+ *      then on (fetching the CLI, say) leaves the next one the turn to report: no CLI of it ever ran.
+ *   2. `spawned` — the CLI's pid, its start time, the turn marker and when the turn's CLI started — before the CLI's
+ *      binary runs: the agent's launch gate holds the exec until its own run's record names its own pid. Writing it can
+ *      fail the spawn: `record` throws, and a start time it could not read is never recorded.
+ * - A record goes once the turn's result is kept (`turn-reports.ts`) and, for a CLI that ran, once the turn's
+ *   processes are confirmed gone: the executor's `exit` said `cleared`, or a sweep confirmed it.
+ * - The sweep (at startup, at stop, and later for records kept) takes a `preparing` record as a turn whose CLI never
+ *   ran, and judges a `spawned` one exactly as the executor judges a turn's end — the one judgment in
+ *   `@soma/remote-node/turn-end`: the CLI's session members, and every same-user process holding the turn marker
+ *   wherever it went (a child that called setsid included); SIGTERM, the grace, SIGKILL to the set read again, and a
+ *   confirmation that reads the whole set again. A recorded pid now held by another process means the CLI's session is
+ *   gone (a pid is not reused while it names a session): the session is not read, the marker still is. A lookup that
+ *   fails keeps the record for next time.
  *
  * The same folder holds the one-agent lock (`agent.lock`): two agents on one agent home would sweep each other's CLIs.
  */
@@ -34,7 +41,20 @@ import {
 import { endTurnProcesses, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
 import { makeDir, readJsonFile, writeFileAtomic } from './fs-util';
 
+/** A turn on this node, from before its data connection opens: no CLI of it has run. */
+export interface PreparingRecord {
+  readonly state: 'preparing';
+  /** This one turn on this node (random, see {@link newRunId}) — what names the record, never a pid. */
+  readonly runId: string;
+  readonly sessionKey: string;
+  readonly turnId: string;
+  readonly channelId: string;
+}
+
+/** A turn whose CLI process exists — recorded before its binary runs. */
 export interface CliProcessRecord {
+  readonly state: 'spawned';
+  readonly runId: string;
   readonly pid: number;
   /** `ps -o lstart=` of the process when it was recorded: with the pid, it names the process. */
   readonly startedAt: string;
@@ -45,6 +65,13 @@ export interface CliProcessRecord {
   readonly marker: string;
   /** When the turn's CLI was started (ms since the epoch): a process older than that is not the turn's. */
   readonly turnStartedAt: number;
+}
+
+export type TurnRecord = PreparingRecord | CliProcessRecord;
+
+/** A fresh run id: 128 random bits, hex. */
+export function newRunId(): string {
+  return randomBytes(16).toString('hex');
 }
 
 /** The start time of `pid` as `ps` reports it (second resolution), or undefined when no such process runs. */
@@ -67,21 +94,30 @@ export function isSameProcess(pid: number, startedAt: string): boolean {
   return isProcessAlive(pid) && processStartTime(pid) === startedAt;
 }
 
-const RECORD = /^cli-(\d+)\.json$/;
+const RUN_ID = /^[0-9a-f]{32}$/;
+const RECORD = /^turn-([0-9a-f]{32})\.json$/;
 
-function parseRecord(value: unknown): CliProcessRecord | undefined {
+function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
   const r = value as Record<string, unknown> | undefined;
   if (
     typeof r !== 'object' ||
     r === null ||
+    r.runId !== runId ||
+    typeof r.sessionKey !== 'string' ||
+    typeof r.turnId !== 'string' ||
+    typeof r.channelId !== 'string'
+  ) {
+    return undefined;
+  }
+  const turn = { runId, sessionKey: r.sessionKey, turnId: r.turnId, channelId: r.channelId };
+  if (r.state === 'preparing') return { state: 'preparing', ...turn };
+  if (
+    r.state !== 'spawned' ||
     typeof r.pid !== 'number' ||
     !Number.isSafeInteger(r.pid) ||
     r.pid <= 1 ||
     typeof r.startedAt !== 'string' ||
     r.startedAt === '' ||
-    typeof r.sessionKey !== 'string' ||
-    typeof r.turnId !== 'string' ||
-    typeof r.channelId !== 'string' ||
     typeof r.marker !== 'string' ||
     r.marker === '' ||
     typeof r.turnStartedAt !== 'number' ||
@@ -90,42 +126,71 @@ function parseRecord(value: unknown): CliProcessRecord | undefined {
     return undefined;
   }
   return {
+    state: 'spawned',
+    ...turn,
     pid: r.pid,
     startedAt: r.startedAt,
-    sessionKey: r.sessionKey,
-    turnId: r.turnId,
-    channelId: r.channelId,
     marker: r.marker,
     turnStartedAt: r.turnStartedAt,
   };
 }
 
 export interface CliProcessLedger {
-  /** Write the record (atomically, 0600). Throws when it cannot — the CLI must then not run. */
-  record(record: CliProcessRecord): void;
-  remove(pid: number): void;
-  list(): CliProcessRecord[];
+  /** Write the turn's `preparing` record (atomically, 0600). Throws when it cannot — its data connection must then not open. */
+  prepare(record: Omit<PreparingRecord, 'state'>): void;
+  /** Write the turn's `spawned` record over it (atomically, 0600). Throws when it cannot — the CLI must then not run. */
+  record(record: Omit<CliProcessRecord, 'state'>): void;
+  /** Remove the record of that one run. */
+  remove(runId: string): void;
+  list(): TurnRecord[];
 }
 
 export function createCliProcessLedger(runDir: string): CliProcessLedger {
-  const file = (pid: number) => path.join(runDir, `cli-${pid}.json`);
+  const file = (runId: string) => {
+    if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${JSON.stringify(runId)}`);
+    return path.join(runDir, `turn-${runId}.json`);
+  };
+  // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it.
+  const write = (record: TurnRecord) => {
+    makeDir(runDir, 0o700);
+    writeFileAtomic(file(record.runId), `${JSON.stringify(record)}\n`, 0o600);
+  };
   return {
+    prepare(record) {
+      write({
+        state: 'preparing',
+        runId: record.runId,
+        sessionKey: record.sessionKey,
+        turnId: record.turnId,
+        channelId: record.channelId,
+      });
+    },
     record(record) {
       if (!record.startedAt) throw new Error(`no start time for pid ${record.pid}: not recorded`);
       if (!record.marker) throw new Error(`no turn marker for pid ${record.pid}: not recorded`);
-      makeDir(runDir, 0o700);
-      writeFileAtomic(file(record.pid), JSON.stringify(record), 0o600);
+      write({
+        state: 'spawned',
+        runId: record.runId,
+        pid: record.pid,
+        startedAt: record.startedAt,
+        sessionKey: record.sessionKey,
+        turnId: record.turnId,
+        channelId: record.channelId,
+        marker: record.marker,
+        turnStartedAt: record.turnStartedAt,
+      });
     },
-    remove(pid) {
-      fs.rmSync(file(pid), { force: true });
+    remove(runId) {
+      fs.rmSync(file(runId), { force: true });
     },
     list() {
       if (!fs.existsSync(runDir)) return [];
-      const out: CliProcessRecord[] = [];
+      const out: TurnRecord[] = [];
       for (const name of fs.readdirSync(runDir).sort()) {
-        if (!RECORD.test(name)) continue;
+        const match = name.match(RECORD);
+        if (!match) continue;
         try {
-          const record = parseRecord(readJsonFile(path.join(runDir, name)));
+          const record = parseRecord(readJsonFile(path.join(runDir, name)), match[1]);
           if (record) out.push(record);
         } catch {
           // Unreadable: not a record (the sweep removes it).
@@ -206,22 +271,22 @@ export async function sweepCliSession(
 }
 
 export interface SweepResult {
-  /** Records whose turn still had processes, now ended. */
-  readonly ended: number[];
-  /** Records whose pid another process holds now (left alone). */
-  readonly reused: number[];
-  /** Records kept: the turn's processes could not be confirmed gone. */
-  readonly kept: number[];
-  /** Every record removed (turn confirmed gone) — the turns the main side can be told about. */
-  readonly cleared: CliProcessRecord[];
+  /** Runs whose turn still had processes, now ended. */
+  readonly ended: string[];
+  /** Runs whose recorded pid another process holds now (left alone). */
+  readonly reused: string[];
+  /** Runs kept: the turn's processes could not be confirmed gone, or its result could not be kept. */
+  readonly kept: string[];
+  /** Every record removed (nothing of the turn runs) — the turns the main side can be told about. */
+  readonly cleared: TurnRecord[];
 }
 
-/** Sweep every record in `runDir` except `exclude` (the turns still running here). Never throws for a process list. */
+/** Sweep every record in `runDir` except the runs in `exclude` (the turns still going here). Never throws for a process list. */
 export async function sweepOrphanClis(
   runDir: string,
   options: {
     readonly graceMs: number;
-    readonly exclude?: ReadonlySet<number>;
+    readonly exclude?: ReadonlySet<string>;
     readonly hooks?: ProcessHooks;
     /** Why a turn could not be confirmed gone (a process list that failed, a process that outlived SIGKILL). */
     readonly onError?: (message: string) => void;
@@ -229,7 +294,7 @@ export async function sweepOrphanClis(
      * Called with a record whose turn is confirmed gone, before the record is removed — to keep the turn's result
      * (`turn-reports.ts`). A throw keeps the record for the next try.
      */
-    readonly onCleared?: (record: CliProcessRecord) => void;
+    readonly onCleared?: (record: TurnRecord) => void;
   },
 ): Promise<SweepResult> {
   const result: SweepResult = { ended: [], reused: [], kept: [], cleared: [] };
@@ -237,31 +302,34 @@ export async function sweepOrphanClis(
   for (const name of fs.readdirSync(runDir).sort()) {
     const match = name.match(RECORD);
     if (!match) continue;
-    if (options.exclude?.has(Number(match[1]))) continue;
+    const runId = match[1];
+    if (options.exclude?.has(runId)) continue;
     const full = path.join(runDir, name);
-    let record: CliProcessRecord | undefined;
+    let record: TurnRecord | undefined;
     try {
-      record = parseRecord(readJsonFile(full));
+      record = parseRecord(readJsonFile(full), runId);
     } catch {
       record = undefined;
     }
     if (!record) {
-      // Not a record anyone can act on (and the agent never writes one without a pid, a start time and a marker).
+      // Not a record anyone can act on (and the agent never writes one without its run id, or a spawned one without a
+      // pid, a start time and a marker).
       fs.rmSync(full, { force: true });
       continue;
     }
-    const outcome = await sweepCliSession(record, options);
+    // A turn still preparing never ran a CLI (the launch gate execs one only on its run's spawned record): nothing to end.
+    const outcome = record.state === 'preparing' ? 'cleared' : await sweepCliSession(record, options);
     if (outcome === 'blind') {
-      result.kept.push(record.pid);
+      result.kept.push(runId);
       continue;
     }
-    if (outcome === 'reused') result.reused.push(record.pid);
-    if (outcome === 'ended') result.ended.push(record.pid);
+    if (outcome === 'reused') result.reused.push(runId);
+    if (outcome === 'ended') result.ended.push(runId);
     try {
       options.onCleared?.(record);
     } catch (error) {
       options.onError?.((error as Error).message);
-      result.kept.push(record.pid);
+      result.kept.push(runId);
       continue;
     }
     fs.rmSync(full, { force: true });

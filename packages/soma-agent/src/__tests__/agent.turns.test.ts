@@ -291,7 +291,7 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     h.main.dropChannel(a.channel.channelId);
     await waitFor(() => !isProcessAlive(pid) && !isProcessAlive(child), 15_000, 'the CLI tree to end');
     await waitFor(
-      () => !fs.readdirSync(h.paths.run).some((n) => /^cli-\d+\.json$/.test(n)),
+      () => !fs.readdirSync(h.paths.run).some((n) => /^turn-[0-9a-f]{32}\.json$/.test(n)),
       15_000,
       'the CLI cleanup to finish (its record gone)',
     );
