@@ -61,7 +61,10 @@ async function registerNode(owner: string): Promise<string> {
 async function giveGitToken(nodeId: string, turnId: string): Promise<void> {
   const binding = { nodeId, sessionKey: 'work:C1:1.1', turnId };
   main.services.turnTokens.issue(binding);
-  await main.services.gitCredentials.issue({ ...binding, repo: 'owner/repo' }, { protocol: 'https', host: 'github.com' });
+  await main.services.gitCredentials.issue(
+    { ...binding, repo: 'owner/repo' },
+    { protocol: 'https', host: 'github.com' },
+  );
 }
 
 function deleteNode(nodeId: string): Promise<Response> {
@@ -105,7 +108,11 @@ describe('a node’s deletion and its git tokens (P1 ③, review round 1 of #154
 
     const res = await deleteNode(nodeId);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; gitTokens: { revoked: number; pending: number }; notice?: string };
+    const body = (await res.json()) as {
+      ok: boolean;
+      gitTokens: { revoked: number; pending: number };
+      notice?: string;
+    };
     expect(body.ok).toBe(true);
     expect(body.gitTokens).toEqual({ revoked: 0, pending: 1 });
     expect(body.notice).toMatch(/GitHub/);

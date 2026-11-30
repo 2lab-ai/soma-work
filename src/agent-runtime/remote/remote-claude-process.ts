@@ -13,7 +13,8 @@
  * - 'exit' exactly once, 'error' at most once. A node that refused the spawn sends `error`, then an exit with no
  *   status (code and signal null). A channel that closes before the exit — lost, silent past its liveness bound, or a
  *   protocol violation — ends the process the same way: 'error' naming the cause, then 'exit' with no status. An
- *   'exit' with no status always follows an 'error', which is what fails the turn.
+ *   'exit' with no status always follows an 'error', which is what fails the turn. Such an end is confirmed only when
+ *   the channel never opened (`neverOpened`: the spawn frame reached nothing) — otherwise the CLI may still run there.
  *
  * The working folder is the node's: nothing here creates it, and a missing one fails the turn (the node refuses).
  *
@@ -138,6 +139,9 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     this.channel.onFrame((frame) => this.onFrame(frame));
     this.channel.onClose((info) => {
       if (this.exited) return;
+      // A channel that never opened delivered nothing — the spawn frame neither: nothing ran on the node, so the end is
+      // certain and the session is not held (review round 1 of #1549). Any other close leaves it to the node.
+      if (info.neverOpened === true) this.confirmed = true;
       this.fail(`the remote channel closed before the CLI exited (${info.reason})`);
     });
     this.channel.send({

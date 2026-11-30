@@ -264,6 +264,8 @@ function sessionToArchive(
     agents: session.agents ? JSON.parse(JSON.stringify(session.agents)) : undefined,
     sessionWorkingDir: session.sessionWorkingDir,
     incidentRequest: session.incidentRequest ? JSON.parse(JSON.stringify(session.incidentRequest)) : undefined,
+    // #1531 — as the session holds it (a damaged one too: the options builder refuses it rather than run it here).
+    nodePlacement: session.nodePlacement === undefined ? undefined : JSON.parse(JSON.stringify(session.nodePlacement)),
     incidentAttemptFinishedId: session.incidentAttemptFinishedId,
     incidentAttemptPublishedId: session.incidentAttemptPublishedId,
     incidentResultOwedId: session.incidentResultOwedId,

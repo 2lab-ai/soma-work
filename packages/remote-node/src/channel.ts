@@ -10,6 +10,11 @@ export interface ChannelClose {
   /** This end closed it (`close()`, a liveness timeout, a frame it could not decode); otherwise the peer or the network did. */
   readonly initiatedLocally: boolean;
   readonly reason: string;
+  /**
+   * The channel never reached its peer: its connection was refused or failed before it opened, so nothing sent on it
+   * was delivered (#1531). A remote process takes this as certain that nothing of it ran there.
+   */
+  readonly neverOpened?: true;
 }
 
 export interface FrameChannel {

@@ -333,27 +333,33 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
 발급 원장(RN-4a, 파일 이름은 가칭):
 
 ```ts
-// DATA_DIR/remote-node-git-tokens.json — atomicWriteJson(0600), 로드 실패는 WARN + .bak (rules/config.md) — RN-4a 구현 그대로
+// DATA_DIR/remote-node-git-tokens.json — atomicWriteJson(0600) 두 번(.bak도 같은 세대 — 낡은 .bak이 토큰을 숨기지 않게),
+// 로드 실패는 WARN + .bak (rules/config.md) — RN-4a 구현 그대로
 interface GitTokenLedger { version: 1; entries: GitTokenEntry[] }
 interface GitTokenEntry {
   id: string;            // 지문(토큰 SHA-256 앞부분) — 로그에는 이것만
   nodeId: string; sessionKey: string; turnId: number;
   repo: string;          // owner/name — 메인이 아는 세션 저장소
   issuedAt: number; expiresAt: number;
-  state: 'live' | 'revoked' | 'expired' | 'revoke_failed';
+  state: 'live' | 'revoked' | 'expired' | 'revoke_pending';
   revokedAt?: number;
-  secret?: string;       // 폐기 요청에 필요한 값 — live 동안만 두고 폐기 · 만료 때 지운다
+  secret?: string;       // 폐기 요청에 필요한 값 — live · revoke_pending 동안만 두고 폐기 · 만료 때 지운다
 }
 ```
 
-- 메인이 재기동하면 모든 턴이 끝난 것이므로 `live` 항목을 전부 폐기한다. 폐기에 실패하면 `revoke_failed`로 두고 만료까지 다시
-  시도한다.
+- 토큰은 원장 두 사본에 적힌 뒤에야 노드로 나간다. 원장이 그 기록을 못 남기면 그 토큰은 나가지 않고 곧바로 폐기한다.
+- 메인이 재기동하면 모든 턴이 끝난 것이므로 기동 전에 발급된 항목 중 쓸 수 있는 것을 전부 폐기한다 — 등록 스위치와 무관하게
+  데몬 기동이 원장만 읽어 돈다(`src/remote-node-git-sweep.ts`, 원장이 디스크에 없으면 원격 코드를 읽지 않는다).
+- 폐기에 GitHub가 실패하면 `revoke_pending`으로 두고 타이머로 다시 시도한다 — 30초부터 두 배씩, 10분 상한, 폐기되거나 만료될
+  때까지. 노드 삭제는 연결 차단(즉시)과 토큰 폐기(GitHub 응답)를 나눠 말한다: 삭제 응답은 GitHub의 답을 기다리고, 남은
+  `revoke_pending` 수와 안내를 본문에 싣는다(다시 지우면 곧바로 다시 시도).
 - 원장 파일은 `DATA_DIR` 루트라 샌드박스 세션이 읽지 못하고, 모델 파일 도구의 거부 목록(`devops-secret-guard.ts`)에도 넣는다.
   `DATA_DIR`(`data/`)은 `deploy/protected-paths.txt`에 있어 배포를 넘어 남는다.
 
 ## 7. 스위치 두 개와 단계별로 켜지는 것
 
-`config.json` `remoteNodes: { registration: false, dispatch: false }`. 둘 다 꺼져 있으면 원격 모듈을 읽지 않는다. `dispatch`는
+`config.json` `remoteNodes: { registration: false, dispatch: false }`. 둘 다 꺼져 있으면 원격 모듈을 읽지 않는다 — 하나의 예외는
+기동 때 git 토큰 원장 정리(§6): 원장이 디스크에 있을 때만 그 원장 코드를 읽는다. `dispatch`는
 `registration`이 켜져 있을 때만 의미가 있다(아니면 기동 로그에 경고 한 줄, 꺼진 것으로 본다). 골든 시험(V1.11)은 RN-1부터 모든
 PR에서 돈다. 보호 장치는 그 경로를 처음 여는 PR의 필수 시험이다: 전선 금지 검사는 RN-1, 노드 턴 쓰기 거절은 RN-1(터널이 세 도구의
 거절을 집행할 수 있음 — 하네스 훅, V1.1)과 RN-4a(프로덕션 정책이 그 거절을 결정함 — 배치가 처음 코드에 들어오는 PR,

@@ -16,8 +16,8 @@ vi.mock('../remote-node/git-credentials', async (importOriginal) => {
   return importOriginal();
 });
 
-import { getRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
 import { NODE_GIT_TOKEN_LEDGER_FILE, sweepNodeGitTokensAtStart } from '../remote-node-git-sweep';
+import { getRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
 
 let dataDir: string;
 const authority = { mint: vi.fn(), revoke: vi.fn(async (_token: string) => undefined) };

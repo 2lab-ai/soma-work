@@ -314,6 +314,11 @@ export async function buildStreamOptions(
   if (nodePlacement && !deps.nodeTurns) {
     throw new NodeTurnUnavailableError('이 호스트는 아직 노드에서 턴을 실행하지 않습니다 (dispatch: RN-5)');
   }
+  // A combination the node branch does not support is refused, never run here instead: the incident branch below
+  // returns its own (local) spawner before the node branch is reached (review round 1 of #1549).
+  if (nodePlacement && session?.incidentRequest !== undefined) {
+    throw new NodeTurnUnavailableError('노드에 배치된 카드는 incident 세션으로 돌 수 없습니다');
+  }
 
   // A node card's folder is the node's: nothing here makes or confines a folder on the main host for it.
   const workingDirectory = nodePlacement ? undefined : input.workingDirectory;

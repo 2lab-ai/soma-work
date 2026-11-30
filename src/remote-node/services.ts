@@ -4,9 +4,12 @@
  * ledger, and the node-turn port. The routes and the `agent install` command share the daemon's set
  * (`getRemoteNodeServices`), which exists only once the registration switch is on and something loaded it.
  *
- * A node's deletion revokes its turn tokens and its git tokens (the hub's `onNodeRevoked`); a start of the services
- * revokes every git token the ledger still holds as live (`gitTokensSwept`). The node-turn port is the test harness's
- * until RN-5: nothing in production hands it to the options builder.
+ * A node's deletion kills its turn tokens at once (the hub's `onNodeRevoked`, before its connections end) and revokes
+ * its git tokens through GitHub (`revokeNodeGitTokens` — the delete route waits for GitHub's answer and reports what is
+ * still pending; the ledger retries those on its own). The services sweep nothing when they load: the start's sweep is
+ * the daemon's, whatever the switch says (`src/remote-node-git-sweep.ts`) — a sweep here, loaded later, could revoke a
+ * token a running turn holds. The node-turn port is the test harness's until RN-5: nothing in production hands it to
+ * the options builder.
  */
 
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
@@ -14,7 +17,7 @@ import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
-import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority } from './git-credentials';
+import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
 import { createNodeTurns } from './node-turns';
 import { RegistrationTokens } from './registration-tokens';
@@ -34,8 +37,11 @@ export interface RemoteNodeServices {
   readonly gitCredentials: GitCredentials;
   /** The node-turn port (#1531) — the test harness hands it to the options builder; production does not (RN-5). */
   readonly nodeTurns: NodeTurnsPort;
-  /** The start's revocation of git tokens a previous run left live: how many GitHub revoked. */
-  readonly gitTokensSwept: Promise<number>;
+  /**
+   * Revoke a deleted node's git tokens through GitHub: resolves once GitHub answered for each — what it revoked, and
+   * what it refused (kept `revoke_pending` and retried on a timer). Rejects when the ledger cannot be read.
+   */
+  revokeNodeGitTokens(nodeId: string): Promise<RevokeOutcome>;
   /** Append to the audit ledger; a ledger that cannot be written is logged, never thrown to the caller. */
   audit(record: RemoteNodeAuditRecord): boolean;
 }
@@ -92,20 +98,9 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     ...(options.hub ? { timing: options.hub } : {}),
     ...(options.limits ? { limits: options.limits } : {}),
     onTurnCleared: options.onTurnCleared ?? releaseHeldSession,
-    // V2.4: a deleted node's turns lose their LLM path and their git tokens now.
-    onNodeRevoked: (nodeId) => {
-      turnTokens.revokeNode(nodeId);
-      void gitCredentials
-        .revokeNode(nodeId)
-        .catch((error: Error) =>
-          logger.error('Revoking a deleted node’s git tokens failed', { nodeId, error: error?.name }),
-        );
-    },
-  });
-  // No turn outlives the main side: what a previous run left live is revoked now (a failure is retried next start).
-  const gitTokensSwept = gitCredentials.revokeLiveAtStartup().catch((error: Error) => {
-    logger.error('The git token ledger could not be swept at start', { error: error?.name });
-    return 0;
+    // V2.4: a deleted node's turns lose their LLM path now — and with it any new git token (issued only while the turn
+    // token lives). The tokens already given are revoked through GitHub by the delete (`revokeNodeGitTokens`).
+    onNodeRevoked: (nodeId) => turnTokens.revokeNode(nodeId),
   });
   return {
     dataDir: options.dataDir,
@@ -120,7 +115,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       git: gitCredentials,
       ...(options.llmModels ? { models: options.llmModels } : {}),
     }),
-    gitTokensSwept,
+    revokeNodeGitTokens: (nodeId) => gitCredentials.revokeNode(nodeId),
     audit,
   };
 }

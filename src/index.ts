@@ -192,6 +192,7 @@ import { setActiveCpuLimits, UserCpuLimits } from './process-monitor/cpu-limits'
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
+import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import {
   getRemoteNodesConfig,
   isNodeRegistrationOn,
@@ -703,6 +704,15 @@ async function start() {
     // do not exist and no remote-node code is loaded. Read once; a change needs a restart.
     setRemoteNodesConfig(parseRemoteNodesConfig(appConfig.remoteNodes, (message) => logger.warn(message)));
     if (isNodeRegistrationOn()) timing(`Remote node registration on (nodes dial ${getRemoteNodesConfig().publicUrl})`);
+    // Node turns' GitHub tokens a previous run left usable are revoked now, whatever the switch says (#1531): no turn
+    // outlives a restart. Only the ledger is read — with none on disk nothing of the remote code is loaded.
+    void sweepNodeGitTokensAtStart(DATA_DIR).then(
+      (swept) => {
+        if (swept && swept.revoked + swept.pending > 0)
+          logger.info('Node turns’ git tokens of the previous run revoked', swept);
+      },
+      (error: Error) => logger.error('The node git-token ledger could not be swept at start', { error: error?.name }),
+    );
 
     // Install UI surface composition overrides (config.json#ui) — single
     // injection point for @soma/slack/surface-config (thread header /

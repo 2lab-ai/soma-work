@@ -16,9 +16,16 @@ function stubGitHub(tokenAnswer: Record<string, unknown>): void {
     'fetch',
     vi.fn(async (url: string | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
-      calls.push({ url: String(url), method: init?.method ?? 'GET', authorization: headers.get('authorization') ?? '' });
+      calls.push({
+        url: String(url),
+        method: init?.method ?? 'GET',
+        authorization: headers.get('authorization') ?? '',
+      });
       if (String(url).endsWith('/access_tokens')) {
-        return new Response(JSON.stringify(tokenAnswer), { status: 201, headers: { 'content-type': 'application/json' } });
+        return new Response(JSON.stringify(tokenAnswer), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       if (String(url) === 'https://api.github.com/installation/token') return new Response(null, { status: 204 });
       return new Response('{}', { status: 404 });
@@ -65,13 +72,20 @@ describe('GitHubApiClient.createRepositoryToken', () => {
     ['no repository selection in the answer', { permissions: { contents: 'write', pull_requests: 'write' } }],
     [
       'more than was asked',
-      { permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' }, repository_selection: 'selected' },
+      {
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        repository_selection: 'selected',
+      },
     ],
   ])('%s: the token is revoked at once and the call fails', async (_label, answer) => {
     stubGitHub({ token: 'ghs_untrusted_token', expires_at: '2026-12-01T03:00:00Z', ...answer });
     await expect(client().createRepositoryToken(42, 'repo', ASKED)).rejects.toThrow(/GitHub/);
     expect(revokes()).toEqual([
-      { url: 'https://api.github.com/installation/token', method: 'DELETE', authorization: 'Bearer ghs_untrusted_token' },
+      {
+        url: 'https://api.github.com/installation/token',
+        method: 'DELETE',
+        authorization: 'Bearer ghs_untrusted_token',
+      },
     ]);
   });
 });

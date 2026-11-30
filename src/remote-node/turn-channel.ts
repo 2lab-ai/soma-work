@@ -3,7 +3,9 @@
  *
  * - {@link deferredChannel}: the SDK's spawn hook is synchronous, the hub's `openChannel` is not (the node dials in
  *   after `open-channel`). Frames sent meanwhile wait, in order; a refused or failed open closes the channel with its
- *   reason, which fails the turn (`RemoteClaudeProcess` reports it).
+ *   reason and `neverOpened` — none of the frames (the spawn among them) reached the node, so the remote process ends
+ *   confirmed and holds nothing (review round 1 of #1549). A close after the open says nothing of the kind: the spawn
+ *   may have reached the node, and its end is the node's to confirm.
  * - {@link splitTurnChannel}: one connection carries the CLI's stdio and the turn's `api` and `rpc` channels. Frames
  *   with `ch` go to the turn's endpoints, the rest to the remote process — which never sees a channel frame.
  */
@@ -36,7 +38,14 @@ export function deferredChannel(pending: Promise<FrameChannel>): FrameChannel {
       channel.onClose((info) => end(info));
       for (const frame of queue.splice(0)) channel.send(frame);
     },
-    (error: Error) => end({ initiatedLocally: false, reason: error?.message ?? 'the channel could not be opened' }),
+    // Refused or failed before it opened (the node offline, a cap, its channel token refused, its upgrade failed):
+    // the hub gave no connection, so nothing queued here was ever sent.
+    (error: Error) =>
+      end({
+        initiatedLocally: false,
+        reason: error?.message ?? 'the channel could not be opened',
+        neverOpened: true,
+      }),
   );
   return {
     send(frame) {
@@ -54,7 +63,8 @@ export function deferredChannel(pending: Promise<FrameChannel>): FrameChannel {
         return;
       }
       closeReason = reason;
-      end({ initiatedLocally: true, reason });
+      // Nothing queued was sent, and nothing will be: a connection that still comes is closed unused.
+      end({ initiatedLocally: true, reason, neverOpened: true });
     },
     get isClosed() {
       return closed || (inner?.isClosed ?? false);

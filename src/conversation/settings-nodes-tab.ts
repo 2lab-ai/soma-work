@@ -142,6 +142,8 @@ async function ndDelete(btn) {
   }
   _nd.nodes = (_nd.nodes || []).filter(function(n) { return n.id !== nodeId; });
   renderNodes();
-  ndStatus((node ? node.name : nodeId) + ' 노드를 지웠습니다');
+  // Cut off at once; its GitHub tokens may still wait for GitHub (#1531) — the answer says so.
+  var notice = r.data && r.data.notice;
+  ndStatus((node ? node.name : nodeId) + ' 노드를 지웠습니다' + (notice ? ' — ' + notice : ''), !!notice);
 }
 `;

@@ -205,11 +205,20 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       if (/import\(\s*['"]\.{1,2}\/[^'"]*remote-node\//.test(source)) loaders.push(file);
     }
     expect(staticImports).toEqual([]);
-    expect(loaders.sort()).toEqual(['src/conversation/web-server.ts', 'src/slack/commands/agent-install-handler.ts']);
-    // Each loader reads the switch before it loads anything.
-    for (const file of loaders) {
+    expect(loaders.sort()).toEqual([
+      'src/conversation/web-server.ts',
+      'src/remote-node-git-sweep.ts',
+      'src/slack/commands/agent-install-handler.ts',
+    ]);
+    // Each loader reads the switch before it loads anything…
+    for (const file of loaders.filter((f) => f !== 'src/remote-node-git-sweep.ts')) {
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
       expect(source, file).toMatch(/getRemoteNodesConfig\(\)|isNodeRegistrationOn\(\)/);
     }
+    // …but the start's git-token sweep, which must run whatever the switch says (review round 1 of #1549): it loads the
+    // ledger's code only once a ledger is on disk — a host that never ran a node turn loads nothing.
+    const sweep = fs.readFileSync(path.join(REPO_ROOT, 'src/remote-node-git-sweep.ts'), 'utf8');
+    expect(sweep.indexOf('existsSync')).toBeGreaterThan(-1);
+    expect(sweep.indexOf('existsSync')).toBeLessThan(sweep.indexOf("import('./remote-node/"));
   });
 });

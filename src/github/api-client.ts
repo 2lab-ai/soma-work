@@ -112,9 +112,10 @@ export class GitHubApiClient {
   }
 
   /**
-   * An installation token narrowed to one repository and to `permissions` (#1531 — a node turn's git token). GitHub
-   * answers with the permissions it granted; anything beyond the ones asked for (and read-only `metadata`, which every
-   * token has) is refused: the token is revoked and this throws.
+   * An installation token narrowed to one repository and to `permissions` (#1531 — a node turn's git token). The token
+   * is kept only when GitHub's answer shows it is that: `repository_selection` is `selected`, and `permissions` names
+   * nothing beyond the ones asked for (and read-only `metadata`, which every token has). An answer that does not say —
+   * no `permissions`, no or another selection — is not trusted either: the token is revoked and this throws.
    */
   async createRepositoryToken(
     installationId: number,
@@ -133,14 +134,27 @@ export class GitHubApiClient {
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
-    const data = (await response.json()) as { token: string; expires_at: string; permissions?: Record<string, string> };
-    const granted = Object.entries(data.permissions ?? {});
-    const extra = granted.filter(
+    const data = (await response.json()) as {
+      token: string;
+      expires_at: string;
+      permissions?: Record<string, string>;
+      repository_selection?: string;
+    };
+    const refuse = async (why: string): Promise<never> => {
+      await this.revokeInstallationToken(data.token).catch(() => undefined);
+      throw new Error(`GitHub token refused: ${why}`);
+    };
+    if (!data.permissions || typeof data.permissions !== 'object') {
+      return refuse('GitHub did not say which permissions it granted');
+    }
+    if (data.repository_selection !== 'selected') {
+      return refuse('GitHub did not narrow it to the selected repository');
+    }
+    const extra = Object.entries(data.permissions).filter(
       ([name, level]) => !(name === 'metadata' && level === 'read') && permissions[name] !== level,
     );
     if (extra.length > 0) {
-      await this.revokeInstallationToken(data.token).catch(() => undefined);
-      throw new Error(`GitHub granted more than was asked: ${extra.map(([name]) => name).join(', ')}`);
+      return refuse(`GitHub granted more than was asked: ${extra.map(([name]) => name).join(', ')}`);
     }
     return { token: data.token, expiresAt: new Date(data.expires_at) };
   }
