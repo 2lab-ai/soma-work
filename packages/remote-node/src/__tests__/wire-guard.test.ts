@@ -18,7 +18,12 @@ describe('inspectSpawnFrame', () => {
           '--mcp-config',
           mcpConfig({
             host: { type: 'sdk', name: 'host' },
-            tools: { type: 'stdio', command: 'node', args: ['server.js'], env: { LOG_LEVEL: 'debug', MAX_THINKING_TOKENS: '1' } },
+            tools: {
+              type: 'stdio',
+              command: 'node',
+              args: ['server.js'],
+              env: { LOG_LEVEL: 'debug', MAX_THINKING_TOKENS: '1' },
+            },
             web: { type: 'http', url: 'https://example.invalid/mcp', headers: { 'X-Request-Source': 'soma' } },
           }),
         ],
@@ -26,12 +31,16 @@ describe('inspectSpawnFrame', () => {
     ).toEqual([]);
   });
 
-  it.each(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'GH_TOKEN', 'GH_CONFIG_DIR', 'SOMA_CONFIG_DIR', 'HOME'])(
-    'finds %s in the frame env',
-    (key) => {
-      expect(inspectSpawnFrame({ ...clean, env: { ...clean.env, [key]: 'x' } })).toEqual([`env.${key}`]);
-    },
-  );
+  it.each([
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'ANTHROPIC_API_KEY',
+    'GH_TOKEN',
+    'GH_CONFIG_DIR',
+    'SOMA_CONFIG_DIR',
+    'HOME',
+  ])('finds %s in the frame env', (key) => {
+    expect(inspectSpawnFrame({ ...clean, env: { ...clean.env, [key]: 'x' } })).toEqual([`env.${key}`]);
+  });
 
   it.each([
     'CLAUDE_CODE_OAUTH_TOKEN',
@@ -46,20 +55,30 @@ describe('inspectSpawnFrame', () => {
     'SOMA_UPLOAD_ROOTS',
     'SOMA_CONFIG_FILE',
   ])('finds %s in an MCP server env inside --mcp-config', (key) => {
-    const frame = { ...clean, args: ['--mcp-config', mcpConfig({ github: { type: 'stdio', command: 'x', env: { [key]: 'v' } } })] };
+    const frame = {
+      ...clean,
+      args: ['--mcp-config', mcpConfig({ github: { type: 'stdio', command: 'x', env: { [key]: 'v' } } })],
+    };
     expect(inspectSpawnFrame(frame)).toEqual([`--mcp-config mcpServers.github.env.${key}`]);
   });
 
-  it.each(['Authorization', 'authorization', 'Proxy-Authorization', 'Cookie', 'X-Api-Key', 'X-GitHub-Token'])(
-    'finds the credential header %s in an MCP server',
-    (header) => {
-      const frame = {
-        ...clean,
-        args: ['--mcp-config', mcpConfig({ web: { type: 'http', url: 'https://x.invalid', headers: { [header]: 'Bearer v' } } })],
-      };
-      expect(inspectSpawnFrame(frame)).toEqual([`--mcp-config mcpServers.web.headers.${header}`]);
-    },
-  );
+  it.each([
+    'Authorization',
+    'authorization',
+    'Proxy-Authorization',
+    'Cookie',
+    'X-Api-Key',
+    'X-GitHub-Token',
+  ])('finds the credential header %s in an MCP server', (header) => {
+    const frame = {
+      ...clean,
+      args: [
+        '--mcp-config',
+        mcpConfig({ web: { type: 'http', url: 'https://x.invalid', headers: { [header]: 'Bearer v' } } }),
+      ],
+    };
+    expect(inspectSpawnFrame(frame)).toEqual([`--mcp-config mcpServers.web.headers.${header}`]);
+  });
 
   it('reads --flag=value as well as --flag value', () => {
     const frame = { ...clean, args: [`--mcp-config=${mcpConfig({ a: { env: { GH_TOKEN: 'v' } } })}`] };

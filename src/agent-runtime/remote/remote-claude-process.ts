@@ -16,6 +16,11 @@
  *   'exit' with no status always follows an 'error', which is what fails the turn.
  *
  * The working folder is the node's: nothing here creates it, and a missing one fails the turn (the node refuses).
+ *
+ * Nothing that must stay on the main side crosses: the env is cut to the allowlist (`wire-env.ts`), and then the whole
+ * spawn frame — env, CLI arguments (the MCP servers' env and headers inside `--mcp-config`, the env inside
+ * `--settings`), cwd — is checked (`@soma/remote-node/wire-guard`). A frame with a finding is never sent: the factory
+ * throws before it opens a channel, which fails the turn.
  */
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -24,15 +29,26 @@ import { StringDecoder } from 'node:string_decoder';
 import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
+import { inspectSpawnFrame, secretValuesOf } from '@soma/remote-node/wire-guard';
 import type { RemoteClaudeProcessFactory } from '../claude-child-process-registry';
 import { wireEnv } from './wire-env';
 
 /** stdout buffer on this side before the node is asked to pause (bytes). */
 const STDOUT_HIGH_WATER_MARK = 64 * 1024;
 
+/** A spawn refused on the main side: its frame would carry what must not cross. Names where, never the value. */
+export class RemoteSpawnRefusedError extends Error {
+  constructor(readonly findings: readonly string[]) {
+    super(`refused to start the remote Claude Code CLI: the spawn frame would carry ${findings.join(', ')}`);
+    this.name = 'RemoteSpawnRefusedError';
+  }
+}
+
 export interface RemoteClaudeProcessOptions {
   readonly channel: FrameChannel;
   readonly spawn: Omit<SpawnFrame, 'type'>;
+  /** The main side's credential values: none may appear anywhere in the spawn frame. */
+  readonly secretValues?: readonly string[];
   /** The SDK's forwarded abort signal (fires after its stdin-EOF grace). */
   readonly signal?: AbortSignal;
   readonly onStderr?: (data: string) => void;
@@ -83,6 +99,15 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
         if (!this.exited) this.channel.send({ type: 'flow', state: 'resume' });
       },
     });
+
+    const findings = inspectSpawnFrame(options.spawn, { secretValues: options.secretValues });
+    if (findings.length > 0) {
+      // Nothing was sent and nothing will be: close the channel now, fail once the SDK has its listeners on.
+      const refused = new RemoteSpawnRefusedError(findings);
+      this.channel.close('refused before the spawn frame was sent');
+      setImmediate(() => this.fail(refused.message));
+      return;
+    }
 
     this.channel.onFrame((frame) => this.onFrame(frame));
     this.channel.onClose((info) => {
@@ -186,22 +211,29 @@ export interface RemoteSpawnTarget {
 }
 
 /**
- * The factory the tracked spawner takes (`createTrackedClaudeProcessSpawner(onStderr, owner, factory)`): one channel and
+ * The factory the tracked spawner takes as its optional third argument (the remote factory): one channel and
  * one `RemoteClaudeProcess` per spawn. The command the SDK resolved (a path on this machine) is not sent; the args, the
  * working folder and the allowlisted env are.
  */
 export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteClaudeProcessFactory {
-  return (options: SpawnOptions, onStderr?: (data: string) => void) =>
-    new RemoteClaudeProcess({
+  return (options: SpawnOptions, onStderr?: (data: string) => void) => {
+    const spawn = {
+      cwd: options.cwd ?? '',
+      args: options.args,
+      env: wireEnv(options.env),
+      cliVersion: target.cliVersion,
+      turnId: randomUUID(),
+    };
+    const secretValues = secretValuesOf(options.env);
+    const findings = inspectSpawnFrame(spawn, { secretValues });
+    // Before any channel is opened: the SDK's spawn hook throwing fails the turn, and the node never hears of it.
+    if (findings.length > 0) throw new RemoteSpawnRefusedError(findings);
+    return new RemoteClaudeProcess({
       channel: target.openChannel(),
-      spawn: {
-        cwd: options.cwd ?? '',
-        args: options.args,
-        env: wireEnv(options.env),
-        cliVersion: target.cliVersion,
-        turnId: randomUUID(),
-      },
+      spawn,
+      secretValues,
       signal: options.signal,
       onStderr,
     });
+  };
 }

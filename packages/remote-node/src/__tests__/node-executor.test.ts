@@ -187,7 +187,9 @@ describe('serveProcessChannel', () => {
 
   it('refuses a spawn frame that carries a credential in its arguments (an MCP server env), and starts nothing', async () => {
     const session = serve('envDump');
-    const mcp = JSON.stringify({ mcpServers: { github: { type: 'stdio', command: 'x', env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'v' } } } });
+    const mcp = JSON.stringify({
+      mcpServers: { github: { type: 'stdio', command: 'x', env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'v' } } },
+    });
     session.main.send(spawnFrame(dir, { args: ['--mcp-config', mcp] }));
     await until(session.closed, 5_000, 'close');
     expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);

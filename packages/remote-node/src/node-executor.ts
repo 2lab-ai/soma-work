@@ -6,7 +6,9 @@
  * - the executable: its own copy for the requested `cliVersion` (`resolveCli`); the main side sends no command;
  * - the env: its own configuration (`baseEnv`: LLM endpoint and key, home, config dir, PATH) plus the session settings
  *   from the frame, minus every forbidden key (`wire-env.ts`) — whatever the main side put there;
- * - the folder: the `cwd` must already exist here; a missing one is refused, never created.
+ * - the folder: the `cwd` must already exist here; a missing one is refused, never created;
+ * - the arguments: a credential inside them (an MCP server's env or headers in `--mcp-config`, the env in
+ *   `--settings`) refuses the spawn — the main side should never have sent it (`wire-guard.ts`).
  *
  * What it guarantees:
  * - stderr is always read and forwarded (a CLI never blocks on a full stderr pipe); stdout stops while the main side
@@ -24,6 +26,7 @@ import type { FrameChannel } from './channel';
 import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from './frames';
 import { descendantPids, signalGroup, signalPids } from './process-tree';
 import { dropForbiddenEnv } from './wire-env';
+import { inspectSpawnFrame } from './wire-guard';
 
 /** Default time a CLI tree gets between SIGTERM and SIGKILL when its channel is lost (ms). */
 export const DEFAULT_KILL_GRACE_MS = 3_000;
@@ -105,6 +108,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   };
 
   const start = (frame: SpawnFrame) => {
+    // Forbidden env keys are dropped below; a credential inside the arguments cannot be dropped, so the spawn is refused.
+    const carried = inspectSpawnFrame({ cwd: frame.cwd, args: frame.args, env: {} });
+    if (carried.length > 0) return refuse(`refused: the spawn frame carries ${carried.join(', ')}`, frame.turnId);
     const problem = workingDirectoryProblem(frame.cwd);
     if (problem) return refuse(problem, frame.turnId);
     const executable = config.resolveCli(frame.cliVersion);

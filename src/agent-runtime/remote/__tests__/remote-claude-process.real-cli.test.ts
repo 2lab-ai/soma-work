@@ -242,8 +242,9 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
   }, 5);
   const messages: SDKMessage[] = [];
   let error: Error | undefined;
-  const q = query({ prompt: setup.prompt, options });
   try {
+    // Inside the try: a spawn hook that throws (a refused spawn) makes query() itself throw.
+    const q = query({ prompt: setup.prompt, options });
     for await (const message of q) {
       messages.push(message);
       await setup.onMessage?.(message, { close: () => q.close() });
@@ -728,30 +729,44 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     ],
     [
       'an MCP server header in --mcp-config',
-      { mcpServers: { web: { type: 'http' as const, url: 'http://127.0.0.1:9/mcp', headers: { Authorization: SMUGGLED.header } } } },
+      {
+        mcpServers: {
+          web: { type: 'http' as const, url: 'http://127.0.0.1:9/mcp', headers: { Authorization: SMUGGLED.header } },
+        },
+      },
       /--mcp-config mcpServers\.web\.headers\.Authorization/,
     ],
     [
       'a main credential value under an allowlisted env key',
-      { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...MAIN_SECRETS, CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: MAIN_SECRETS.CLAUDE_CODE_OAUTH_TOKEN } },
+      {
+        env: {
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+          ...MAIN_SECRETS,
+          CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: MAIN_SECRETS.CLAUDE_CODE_OAUTH_TOKEN,
+        },
+      },
       /env\.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: a main-side credential value/,
     ],
-  ] as const)('a credential in %s: no frame is sent and the turn fails', async (_where, extra, finding) => {
-    const cwd = freshNodeFolder();
-    mock.setScript(() => text('must not be asked'));
-    const nodeFramesBefore = node.frames.length;
-    const nodeEventsBefore = node.events.length;
-    const requestsBefore = mock.requests.length;
-    const run = await runTurn({ prompt: 'hello', options: { cwd, ...extra } as Partial<Options> });
+  ] as const)(
+    'a credential in %s: no frame is sent and the turn fails',
+    async (_where, extra, finding) => {
+      const cwd = freshNodeFolder();
+      mock.setScript(() => text('must not be asked'));
+      const nodeFramesBefore = node.frames.length;
+      const nodeEventsBefore = node.events.length;
+      const requestsBefore = mock.requests.length;
+      const run = await runTurn({ prompt: 'hello', options: { cwd, ...extra } as Partial<Options> });
 
-    expect(run.error?.message).toMatch(finding);
-    expect(run.children).toEqual([]);
-    expect(run.mainFrames).toEqual([]);
-    expect(node.frames.length).toBe(nodeFramesBefore);
-    expect(node.events.length).toBe(nodeEventsBefore);
-    expect(mock.requests.length).toBe(requestsBefore);
-    for (const value of Object.values(SMUGGLED)) expect(run.error?.message).not.toContain(value);
-  }, 60_000);
+      expect(run.error?.message).toMatch(finding);
+      expect(run.children).toEqual([]);
+      expect(run.mainFrames).toEqual([]);
+      expect(node.frames.length).toBe(nodeFramesBefore);
+      expect(node.events.length).toBe(nodeEventsBefore);
+      expect(mock.requests.length).toBe(requestsBefore);
+      for (const value of Object.values(SMUGGLED)) expect(run.error?.message).not.toContain(value);
+    },
+    60_000,
+  );
 
   it('an MCP server without a credential in --mcp-config crosses, and the turn runs', async () => {
     const cwd = freshNodeFolder();
@@ -766,8 +781,9 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
 
     expect(run.error).toBeUndefined();
     expect(resultOf(run)?.subtype).toBe('success');
-    const spawn = run.nodeFrames.find((r) => r.dir === 'in' && r.frame.type === 'spawn')?.frame as { args: string[] };
-    const config = spawn.args[spawn.args.indexOf('--mcp-config') + 1];
+    const spawn = run.nodeFrames.find((r) => r.dir === 'in' && r.frame.type === 'spawn')?.frame;
+    const args = spawn?.type === 'spawn' ? spawn.args : [];
+    const config = args[args.indexOf('--mcp-config') + 1];
     expect(JSON.parse(config).mcpServers.tools.env).toEqual({ LOG_LEVEL: 'debug' });
     expect(run.children[0].exits).toEqual([[0, null]]);
   }, 60_000);
@@ -901,7 +917,12 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
   it('no frame of any turn carried a main secret, the main CLI path, or a forbidden env key; the node used its own key', () => {
     const everyFrame = [...node.frames, ...mainFramesAll];
     expect(everyFrame.length).toBeGreaterThan(0);
-    for (const value of [...Object.values(MAIN_SECRETS), ...Object.values(SMUGGLED), MAIN_ONLY_CLI_PATH, mainConfigDir]) {
+    for (const value of [
+      ...Object.values(MAIN_SECRETS),
+      ...Object.values(SMUGGLED),
+      MAIN_ONLY_CLI_PATH,
+      mainConfigDir,
+    ]) {
       expect(everyFrame.filter((r) => r.raw.includes(value)).map((r) => r.frame.type)).toEqual([]);
     }
     const spawnFrames = node.frames.filter((r) => r.dir === 'in' && r.frame.type === 'spawn');

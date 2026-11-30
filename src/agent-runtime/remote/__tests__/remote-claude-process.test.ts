@@ -260,7 +260,13 @@ describe('RemoteClaudeProcess — the whole spawn frame is checked before it is 
     const scripted = scriptedChannel();
     const child = new RemoteClaudeProcess({
       channel: scripted.channel,
-      spawn: { cwd: '/node/work', args: [], env: { GH_TOKEN: 'ghs_should_not_cross' }, cliVersion: '9.9.9', turnId: 't' },
+      spawn: {
+        cwd: '/node/work',
+        args: [],
+        env: { GH_TOKEN: 'ghs_should_not_cross' },
+        cliVersion: '9.9.9',
+        turnId: 't',
+      },
     });
     const errors: Error[] = [];
     const exits: unknown[] = [];
@@ -284,7 +290,9 @@ describe('createRemoteProcessFactory', () => {
   it('refuses, before opening any channel, a spawn whose --mcp-config gives a server a credential', () => {
     const openChannel = vi.fn(() => scriptedChannel().channel);
     const spawn = createRemoteProcessFactory({ openChannel, cliVersion: '2.1.321' });
-    const mcp = JSON.stringify({ mcpServers: { github: { type: 'stdio', command: 'x', env: { GITHUB_TOKEN: 'ghs_1' } } } });
+    const mcp = JSON.stringify({
+      mcpServers: { github: { type: 'stdio', command: 'x', env: { GITHUB_TOKEN: 'ghs_1' } } },
+    });
     expect(() => spawn({ command: 'claude', args: ['--mcp-config', mcp], cwd: '/w', env: {}, signal })).toThrow(
       /--mcp-config mcpServers\.github\.env\.GITHUB_TOKEN/,
     );
@@ -315,8 +323,16 @@ describe('createRemoteProcessFactory', () => {
   it('lets a spawn through whose MCP servers carry no credential', () => {
     const scripted = scriptedChannel();
     const spawn = createRemoteProcessFactory({ openChannel: () => scripted.channel, cliVersion: '2.1.321' });
-    const mcp = JSON.stringify({ mcpServers: { tools: { type: 'stdio', command: 'node', env: { LOG_LEVEL: 'debug' } } } });
-    spawn({ command: 'claude', args: ['--mcp-config', mcp], cwd: '/w', env: { CLAUDE_CODE_OAUTH_TOKEN: 'oauth-0123456789' }, signal });
+    const mcp = JSON.stringify({
+      mcpServers: { tools: { type: 'stdio', command: 'node', env: { LOG_LEVEL: 'debug' } } },
+    });
+    spawn({
+      command: 'claude',
+      args: ['--mcp-config', mcp],
+      cwd: '/w',
+      env: { CLAUDE_CODE_OAUTH_TOKEN: 'oauth-0123456789' },
+      signal,
+    });
     expect(scripted.sent[0]).toMatchObject({ type: 'spawn', args: ['--mcp-config', mcp], env: {} });
   });
 

@@ -27,9 +27,25 @@ export const FORBIDDEN_WIRE_ENV_KEYS: ReadonlySet<string> = new Set([
 /** Forbidden by prefix: every soma setting, and every Anthropic endpoint/credential/header setting (the node's own). */
 export const FORBIDDEN_WIRE_ENV_PREFIXES: readonly string[] = ['SOMA_', 'ANTHROPIC_'];
 
+/**
+ * A name that holds a credential by its shape — `GITHUB_PERSONAL_ACCESS_TOKEN`, `AWS_SECRET_ACCESS_KEY`,
+ * `NPM_TOKEN`, `DB_PASSWORD`, `X_API_KEY` … A word boundary on both sides: `MAX_THINKING_TOKENS` is not one.
+ */
+const SECRET_NAME = /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)(_|$)/;
+
+/** Whether an env name holds a credential (the forbidden credentials by name, or any name shaped like one). */
+export function isSecretEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  return SECRET_NAME.test(upper) || upper === 'CLAUDE_CODE_OAUTH_TOKEN' || upper === 'ANTHROPIC_AUTH_TOKEN';
+}
+
 export function isForbiddenWireEnvKey(key: string): boolean {
   const upper = key.toUpperCase();
-  return FORBIDDEN_WIRE_ENV_KEYS.has(upper) || FORBIDDEN_WIRE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+  return (
+    FORBIDDEN_WIRE_ENV_KEYS.has(upper) ||
+    FORBIDDEN_WIRE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix)) ||
+    isSecretEnvKey(upper)
+  );
 }
 
 /** A copy of `env` without forbidden keys and without unset values. */
