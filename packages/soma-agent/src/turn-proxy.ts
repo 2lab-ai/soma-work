@@ -124,8 +124,12 @@ exec ${command.map(shellQuote).join(' ')} "$@"
 export interface TurnHandle {
   /** A frame the main side sent on the turn's connection (an answer to an `api` exchange or an `rpc` call). */
   deliver(frame: TurnChannelFrame): void;
-  /** The env the turn's CLI gets on top of `base`: the proxy as its LLM, the turn token, git's helper, gh's wrapper. */
-  env(base: Readonly<Record<string, string>>): Record<string, string>;
+  /**
+   * The env the turn's CLI gets on top of `base`: the proxy as its LLM, the turn token, git's helper, gh's wrapper — and
+   * `undefined` for what of `base` it must not inherit ({@link isNodeOwnLlmKey}: the node's own LLM provider and
+   * credentials), which the executor then leaves out.
+   */
+  env(base: Readonly<Record<string, string>>): Record<string, string | undefined>;
   /** The turn is over: its token opens nothing any more, and its open requests fail. Safe to call again. */
   end(): void;
 }
@@ -159,6 +163,18 @@ interface Turn {
   /** Relayed MCP messages waiting for the main side's answer (#1532); undefined: the turn ended first. */
   readonly relayed: Map<number, (frame: McpResponseFrame | undefined) => void>;
   ended: boolean;
+}
+
+/** The Claude Code provider selectors: each makes the CLI call that provider, not `ANTHROPIC_BASE_URL`. */
+const PROVIDER_SELECTOR =
+  /^CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY|GATEWAY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD)$/;
+
+/**
+ * Whether `key` of the node's own env is part of its own LLM — a provider selector, an `ANTHROPIC_*` setting or
+ * credential, its OAuth token — which a token-bearing turn does not inherit: its LLM is the proxy, nothing else.
+ */
+export function isNodeOwnLlmKey(key: string): boolean {
+  return PROVIDER_SELECTOR.test(key) || key.startsWith('ANTHROPIC_') || key === 'CLAUDE_CODE_OAUTH_TOKEN';
 }
 
 /** The turn token a request presents: `x-api-key`, or `authorization: Bearer …`. */
@@ -500,7 +516,12 @@ export async function startTurnProxy(options: {
           }
         },
         env(base) {
+          // The node's own LLM goes: a provider selector left in place (Bedrock, Vertex …) would take the CLI around the
+          // proxy, and the node's own Anthropic credentials and settings are not the turn's.
+          const cleared: Record<string, undefined> = {};
+          for (const key of Object.keys(base)) if (isNodeOwnLlmKey(key)) cleared[key] = undefined;
           return {
+            ...cleared,
             ANTHROPIC_BASE_URL: url,
             ANTHROPIC_API_KEY: token,
             SOMA_AGENT_TURN_URL: url,

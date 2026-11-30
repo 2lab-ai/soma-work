@@ -67,10 +67,13 @@ export interface NodeExecutorConfig {
   /**
    * The env this node adds for one turn, from its spawn frame (#1531): the turn's LLM endpoint and key (its loopback
    * proxy and `spawn.turnToken`), its git credential helper. Merged last — over the base and the frame's session
-   * settings — so nothing the main side sent replaces it. Given the env so far (to extend PATH). A throw refuses the
-   * spawn.
+   * settings — so nothing the main side sent replaces it; a key it maps to `undefined` is taken out (the node's own LLM
+   * provider and credentials). Given the env so far (to extend PATH). A throw refuses the spawn.
    */
-  readonly spawnEnv?: (frame: SpawnFrame, env: Readonly<Record<string, string>>) => Readonly<Record<string, string>>;
+  readonly spawnEnv?: (
+    frame: SpawnFrame,
+    env: Readonly<Record<string, string>>,
+  ) => Readonly<Record<string, string | undefined>>;
   /** This node's executable for a Claude Code version, or undefined when it has none. */
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
@@ -409,7 +412,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: frame.cwd });
 
     const settled = { ...config.baseEnv, ...dropForbiddenEnv(frame.env) };
-    let turnEnv: Readonly<Record<string, string>> = {};
+    let turnEnv: Readonly<Record<string, string | undefined>> = {};
     try {
       turnEnv = config.spawnEnv?.(frame, settled) ?? {};
     } catch (error) {
@@ -417,7 +420,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     }
     marker = randomBytes(16).toString('hex');
     cliStartedAt = Date.now();
-    const env = { ...settled, ...turnEnv, [TURN_MARKER_ENV]: marker };
+    const env: Record<string, string> = { ...settled };
+    for (const [key, value] of Object.entries(turnEnv)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+    env[TURN_MARKER_ENV] = marker;
     let proc: ChildProcess;
     try {
       proc = spawn(executable, [...frame.args], {
