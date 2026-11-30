@@ -102,10 +102,16 @@ function homeEntries(): string[] {
 }
 
 /** A stand-in main host: serves `bundle` under `/agent/bundle/<path sha>.mjs`, records every request. */
-async function bundleHost(bundle: Buffer, served = createHash('sha256').update(bundle).digest('hex')) {
+async function bundleHost(
+  bundle: Buffer,
+  served = createHash('sha256').update(bundle).digest('hex'),
+  /** Runs as each request arrives — another process acting while the installer downloads. */
+  onRequest: () => void = () => undefined,
+) {
   const requests: string[] = [];
   const server = http.createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
+    onRequest();
     if (req.method === 'GET' && req.url === `/agent/bundle/${served}.mjs`) {
       res.writeHead(200, { 'content-type': 'text/javascript' }).end(bundle);
       return;
@@ -138,6 +144,32 @@ function fakeAgentBundle(): Buffer {
       '  }',
       '  fs.mkdirSync(home, { recursive: true });',
       '  fs.writeFileSync(path.join(home, "owned.json"), "{}\\n");',
+      '}',
+      'if (process.env.FAKE_AGENT_FILES === "1") {',
+      '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
+      '  const plist = path.join(process.env.HOME, "Library", "LaunchAgents", "ai.2lab.soma-agent.plist");',
+      '  if (process.argv[2] === "register") {',
+      '    if (process.env.FAKE_FOREIGN_FILE) { fs.mkdirSync(path.dirname(process.env.FAKE_FOREIGN_FILE), { recursive: true }); fs.writeFileSync(process.env.FAKE_FOREIGN_FILE, "theirs\\n"); }',
+      '    fs.mkdirSync(home, { recursive: true });',
+      '    fs.mkdirSync(path.join(process.env.HOME, "soma-work"), { recursive: true });',
+      '    if (!fs.existsSync(path.join(home, "owned.json"))) fs.writeFileSync(path.join(home, "owned.json"), "{}\\n");',
+      '    if (process.argv[2] !== process.env.FAKE_AGENT_FAIL) fs.writeFileSync(path.join(home, "credentials.json"), "{}\\n");',
+      '  }',
+      '  if (process.argv[2] === "install-service") {',
+      '    fs.mkdirSync(path.join(home, "logs"), { recursive: true });',
+      '    fs.mkdirSync(path.dirname(plist), { recursive: true });',
+      '    fs.writeFileSync(plist, "<plist>this run</plist>\\n");',
+      '    if (process.env.FAKE_LAUNCHD === "1") {',
+      '      const { spawnSync } = await import("node:child_process");',
+      '      const target = "gui/" + process.getuid() + "/ai.2lab.soma-agent";',
+      '      if (spawnSync("launchctl", ["print", target]).status === 0) spawnSync("launchctl", ["bootout", target]);',
+      '      if (spawnSync("launchctl", ["bootstrap", "gui/" + process.getuid(), plist]).status !== 0) process.exit(9);',
+      '    }',
+      '  }',
+      '  if (process.argv[2] === "uninstall") {',
+      '    for (const f of ["credentials.json", "config.json", "state.json", "cli", "run", "logs", "owned.json"]) fs.rmSync(path.join(home, f), { recursive: true, force: true });',
+      '    fs.rmSync(plist, { force: true });',
+      '  }',
       '}',
       'if (process.argv[2] === process.env.FAKE_AGENT_FAIL) process.exit(9);',
       '',
@@ -300,7 +332,7 @@ describe('running it', { timeout: 60_000 }, () => {
       },
     );
     expect(run.status).not.toBe(0);
-    expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'uninstall']);
+    expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
     expect(homeEntries()).toEqual([]);
   });
 
@@ -423,7 +455,7 @@ describe('running it', { timeout: 60_000 }, () => {
         FAKE_AGENT_FAIL: 'install-service',
       });
       expect(run.status).not.toBe(0);
-      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'uninstall']);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
       expect(fs.existsSync(custom)).toBe(false);
     });
 
@@ -456,6 +488,210 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(fs.readFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs')).equals(bundle)).toBe(true);
       expect(fs.readdirSync(path.join(agentHome, 'bin'))).toEqual(['soma-agent.mjs']);
       expect(fs.readdirSync(agentHome).sort()).toEqual(['bin', 'owned.json']);
+    });
+  });
+
+  describe('review round 2 (#1547): a rollback removes only what this run made — never the agent’s full uninstall', () => {
+    const plist = () => path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist');
+
+    /** `~/.soma-agent` as an earlier install and its user left it: settings, a CLI cache, no credentials. */
+    function existingHome(): string {
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(path.join(agentHome, 'cli', '2.1.0'), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(agentHome, 'config.json'), '{"cliEnv":{"MY_SETTING":"kept"}}\n');
+      fs.writeFileSync(path.join(agentHome, 'cli', '2.1.0', 'claude'), 'a cached CLI\n');
+      return agentHome;
+    }
+
+    async function run(fail: 'download' | 'register' | 'install-service') {
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      return runInstaller(
+        renderInstallScript({ publicUrl: host.url, bundleSha256: fail === 'download' ? SHA : sha }),
+        ['--token', 'swreg_x'],
+        {
+          FAKE_AGENT_FILES: '1',
+          FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+          ...(fail === 'download' ? {} : { FAKE_AGENT_FAIL: fail }),
+        },
+      );
+    }
+
+    for (const fail of ['download', 'register', 'install-service'] as const) {
+      it(`a failure at ${fail}: the existing home’s config.json and CLI cache keep their exact content, and nothing of the run is left`, async () => {
+        const agentHome = existingHome();
+        const before = tree(agentHome);
+        const result = await run(fail);
+        expect(result.status).not.toBe(0);
+        expect(agentCalls().map((c) => c.argv[0])).not.toContain('uninstall');
+        expect(tree(agentHome)).toEqual(before);
+        expect(fs.existsSync(plist())).toBe(false);
+        expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
+      });
+    }
+
+    it('a failure at install-service: the service this run may have loaded is booted out', async () => {
+      existingHome();
+      const result = await run('install-service');
+      expect(result.status).not.toBe(0);
+      expect(launchctlCalls()).toContainEqual(expect.stringMatching(/^bootout gui\/\d+\/ai\.2lab\.soma-agent$/));
+    });
+
+    it('a launchd plist that was there before this run comes back as it was', async () => {
+      existingHome();
+      fs.mkdirSync(path.dirname(plist()), { recursive: true });
+      fs.writeFileSync(plist(), '<plist>an earlier one</plist>\n');
+      const result = await run('install-service');
+      expect(result.status).not.toBe(0);
+      expect(fs.readFileSync(plist(), 'utf8')).toBe('<plist>an earlier one</plist>\n');
+    });
+
+    it('a home this run made is removed whole, the plist and the work root it made with it', async () => {
+      const result = await run('install-service');
+      expect(result.status).not.toBe(0);
+      expect(homeEntries().filter((e) => e !== 'Library')).toEqual([]);
+      expect(fs.existsSync(plist())).toBe(false);
+    });
+
+    it('the label and plist path are the agent’s own (packages/soma-agent/src/paths.ts)', () => {
+      const paths = fs.readFileSync(
+        path.join(__dirname, '..', '..', '..', 'packages', 'soma-agent', 'src', 'paths.ts'),
+        'utf8',
+      );
+      expect(paths).toContain("export const SERVICE_LABEL = 'ai.2lab.soma-agent';");
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the agent's own source text, matched as written.
+      expect(paths).toContain("path.join(userHome, 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`)");
+      const script = renderInstallScript({ publicUrl: URL_, bundleSha256: SHA });
+      expect(script).toContain("SERVICE_LABEL='ai.2lab.soma-agent'");
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the script's own shell expansion.
+      expect(script).toContain('plist="$HOME/Library/LaunchAgents/${SERVICE_LABEL}.plist"');
+    });
+  });
+
+  describe('review round 3 (#1547): a rollback removes only the paths this run made — what others put there stays', () => {
+    async function failingRun(env: Record<string, string>, onRequest?: () => void, badBundle = false) {
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle, undefined, onRequest);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      return runInstaller(
+        renderInstallScript({ publicUrl: host.url, bundleSha256: badBundle ? SHA : sha }),
+        ['--token', 'swreg_x'],
+        { FAKE_AGENT_FILES: '1', FAKE_AGENT_LOG: path.join(root, 'agent.log'), ...env },
+      );
+    }
+
+    it('a file another process saves into an existing home during a failed download survives, exactly', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(agentHome, { mode: 0o700 });
+      fs.writeFileSync(path.join(agentHome, 'config.json'), '{"mine":true}\n');
+      const foreign = path.join(agentHome, 'notes.txt');
+      const result = await failingRun({}, () => fs.writeFileSync(foreign, 'saved meanwhile\n'), true);
+      expect(result.status).not.toBe(0);
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('saved meanwhile\n');
+      expect(fs.readFileSync(path.join(agentHome, 'config.json'), 'utf8')).toBe('{"mine":true}\n');
+    });
+
+    it('…and when the home did not exist: the folder another process made, with its file, survives', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      const foreign = path.join(agentHome, 'notes.txt');
+      const result = await failingRun(
+        {},
+        () => {
+          fs.mkdirSync(agentHome, { recursive: true });
+          fs.writeFileSync(foreign, 'saved meanwhile\n');
+        },
+        true,
+      );
+      expect(result.status).not.toBe(0);
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('saved meanwhile\n');
+    });
+
+    it('a file another process saves during register survives the rollback after a failed service install — in a home that existed', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(agentHome, { mode: 0o700 });
+      const foreign = path.join(agentHome, 'notes.txt');
+      const result = await failingRun({ FAKE_FOREIGN_FILE: foreign, FAKE_AGENT_FAIL: 'install-service' });
+      expect(result.status).not.toBe(0);
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('theirs\n');
+      expect(fs.readdirSync(agentHome)).toEqual(['notes.txt']);
+    });
+
+    it('…and in a home register made: the home stays for that file, everything of the run is gone', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      const foreign = path.join(agentHome, 'notes.txt');
+      const result = await failingRun({ FAKE_FOREIGN_FILE: foreign, FAKE_AGENT_FAIL: 'install-service' });
+      expect(result.status).not.toBe(0);
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('theirs\n');
+      expect(fs.readdirSync(agentHome)).toEqual(['notes.txt']);
+      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
+    });
+  });
+
+  describe('review round 3 (#1547): a soma-agent service that was loaded before a failed install runs again', () => {
+    /** launchd stood in for: what is loaded (and from which plist) lives in a file; one bootstrap can be made to fail. */
+    function standInLaunchd(loadedPlist: string | undefined, failNextBootstrap: boolean): string {
+      const state = path.join(root, 'launchd');
+      fs.mkdirSync(state);
+      if (loadedPlist !== undefined) fs.writeFileSync(path.join(state, 'loaded'), loadedPlist);
+      if (failNextBootstrap) fs.writeFileSync(path.join(state, 'fail-bootstrap'), '');
+      writeExecutable(
+        'launchctl',
+        [
+          '#!/bin/sh',
+          `echo "$*" >> "${root}/launchctl.log"`,
+          `s="${state}"`,
+          'case "$1" in',
+          '  print) [ -f "$s/loaded" ] && exit 0; exit 113 ;;',
+          '  bootout) [ -f "$s/loaded" ] || exit 3; rm -f "$s/loaded"; exit 0 ;;',
+          '  bootstrap) if [ -f "$s/fail-bootstrap" ]; then rm -f "$s/fail-bootstrap"; exit 5; fi; cat "$3" > "$s/loaded"; exit 0 ;;',
+          'esac',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      return state;
+    }
+
+    it('the old plist was loaded, the new bootstrap fails: the old plist is back and loaded again', async () => {
+      const plist = path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist');
+      fs.mkdirSync(path.dirname(plist), { recursive: true });
+      fs.writeFileSync(plist, '<plist>the running one</plist>\n');
+      const state = standInLaunchd('<plist>the running one</plist>\n', true);
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      const result = await runInstaller(
+        renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
+        ['--token', 'swreg_x'],
+        {
+          FAKE_AGENT_FILES: '1',
+          FAKE_LAUNCHD: '1',
+          FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        },
+      );
+      expect(result.status).not.toBe(0);
+      expect(fs.readFileSync(plist, 'utf8')).toBe('<plist>the running one</plist>\n');
+      expect(fs.readFileSync(path.join(state, 'loaded'), 'utf8')).toBe('<plist>the running one</plist>\n');
+    });
+
+    it('nothing was loaded before: after a failed bootstrap nothing is loaded and no plist is left', async () => {
+      const state = standInLaunchd(undefined, true);
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      const result = await runInstaller(
+        renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
+        ['--token', 'swreg_x'],
+        {
+          FAKE_AGENT_FILES: '1',
+          FAKE_LAUNCHD: '1',
+          FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        },
+      );
+      expect(result.status).not.toBe(0);
+      expect(fs.existsSync(path.join(state, 'loaded'))).toBe(false);
+      expect(fs.existsSync(path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist'))).toBe(false);
     });
   });
 
@@ -570,7 +806,7 @@ describe('running it', { timeout: 60_000 }, () => {
         },
       );
       expect(run.status).not.toBe(0);
-      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'uninstall']);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
       expect(tree(agentHome)).toEqual(before);
     });
 

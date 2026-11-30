@@ -1752,7 +1752,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // The bound is no proof of exit: the session's previous CLI is killed, and the turn waits for it once more. One
         // that survives even that is not run beside — this turn fails instead (round 6, grok/astra).
         // #1531 — a CLI on a node: the kill goes as a frame, and its end is the node's to confirm.
-        const remote = registry.hasRemoteChildFor(sessionKey);
+        const remote = registry.isPreviousCliOnNode(sessionKey);
         const killed = registry.killSession(sessionKey, 'SIGKILL');
         this.logger.warn('The session’s previous CLI did not exit in time — killed', {
           sessionKey,

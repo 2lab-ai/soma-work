@@ -135,6 +135,50 @@ describe('registration tokens', () => {
     expect(tokens.consume(token)).toEqual({ ok: false, reason: 'used' });
   });
 
+  /** Make the `n`-th token-file write from now fail before it touches the disk; `also` runs first (review round 2). */
+  function failWrite(n: number, also: () => void = () => undefined) {
+    const target = tokens as unknown as { save(state: unknown): void };
+    const real = target.save.bind(target);
+    let calls = 0;
+    return vi.spyOn(target, 'save').mockImplementation((state: unknown) => {
+      calls += 1;
+      if (calls === n) {
+        also();
+        throw new Error('atomic-json: failed to write: ENOSPC');
+      }
+      real(state);
+    });
+  }
+
+  it('the .bak refresh after spending fails: the stale .bak goes, so a damaged live file never makes the token good again (review round 2, #1547)', () => {
+    const token = issued('U_ALICE');
+    issued('U_BOB'); // the token is in the .bak, unspent
+    const spy = failWrite(2);
+    expect(tokens.consume(token)).toEqual({ ok: true, owner: 'U_ALICE' });
+    spy.mockRestore();
+    fs.writeFileSync(path.join(dataDir, REGISTRATION_TOKENS_FILE), '{ not json');
+    let again: unknown;
+    try {
+      again = new RegistrationTokens({ dataDir, now: () => now }).consume(token);
+    } catch {
+      again = 'refused';
+    }
+    expect(again === 'refused' || (again as { ok?: boolean }).ok === false).toBe(true);
+  });
+
+  it('…and when the stale .bak cannot be removed either, spending fails — the token is spent in the live file', () => {
+    const token = issued('U_ALICE');
+    issued('U_BOB');
+    const spy = failWrite(2, () => fs.chmodSync(dataDir, 0o500));
+    try {
+      expect(() => tokens.consume(token)).toThrow();
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+      spy.mockRestore();
+    }
+    expect(new RegistrationTokens({ dataDir, now: () => now }).consume(token)).toEqual({ ok: false, reason: 'used' });
+  });
+
   it('a damaged live file falls back to the .bak; both damaged refuses instead of starting empty', () => {
     const token = issued('U_ALICE');
     issued('U_BOB'); // second write: the first state is now the .bak

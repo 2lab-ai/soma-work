@@ -80,6 +80,14 @@ export class ClaudeChildProcessRegistry {
    * `killOwned` and `drain` pass them by.
    */
   private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly turnId?: string }>();
+  /**
+   * Node confirmations that came before the exit they confirm (sessionKey → turn ids): the exit, when it comes
+   * unconfirmed, finds its confirmation here and holds nothing — order-independent release. A confirmation is kept only
+   * while its session has a remote child registered, and never dropped by a count (a node acked it: dropping it would
+   * hold the session for good); it goes when used, or when the session's last remote child leaves. The bound is at
+   * admission: the hub takes only a few turns of one session at a time (`MAX_UNCONFIRMED_TURNS_PER_SESSION`).
+   */
+  private readonly earlyConfirmations = new Map<string, string[]>();
 
   get size(): number {
     return this.children.size;
@@ -94,13 +102,19 @@ export class ClaudeChildProcessRegistry {
       child.off('exit', onExit);
       child.off('error', onError);
       this.children.delete(child);
+      if (isRemote(child)) this.dropEarlyConfirmationsWithoutChild(this.owners.get(child)?.sessionKey);
       this.killFailures.delete(child.pid);
       this.notifyChange();
     };
     const onExit = () => {
-      // An exit the node did not confirm (its CLI may still run there) holds the session until it does.
-      if (isRemote(child) && child.exitConfirmed === false) {
-        this.held.set(child, { sessionKey: this.owners.get(child)?.sessionKey, turnId: child.turnId });
+      // An exit the node did not confirm (its CLI may still run there) holds the session until it does — unless the
+      // node's confirmation of that turn came first.
+      if (isRemote(child)) {
+        const sessionKey = this.owners.get(child)?.sessionKey;
+        const confirmedEarly = this.takeEarlyConfirmation(sessionKey, child.turnId);
+        if (child.exitConfirmed === false && !confirmedEarly) {
+          this.held.set(child, { sessionKey, turnId: child.turnId });
+        }
       }
       remove();
     };
@@ -237,7 +251,7 @@ export class ClaudeChildProcessRegistry {
    * confirmed. Its end is the node's to confirm (kill grace, confirmation scans, or the grace of a lost connection),
    * so the next turn's cleanup waits for it longer than for a local CLI.
    */
-  hasRemoteChildFor(sessionKey: string): boolean {
+  isPreviousCliOnNode(sessionKey: string): boolean {
     for (const child of this.children) {
       if (isRemote(child) && child.exitCode === null && this.owners.get(child)?.sessionKey === sessionKey) return true;
     }
@@ -260,7 +274,41 @@ export class ClaudeChildProcessRegistry {
         return true;
       }
     }
+    // No hold (yet): the exit has not come — the report overtook the data connection's end — or came confirmed. Kept,
+    // so an unconfirmed exit of that turn that comes later holds nothing.
+    this.keepEarlyConfirmation(sessionKey, turnId);
     return false;
+  }
+
+  /** Keep it while the session has a remote child registered (else there is no exit it could be for). */
+  private keepEarlyConfirmation(sessionKey: string, turnId: string): void {
+    if (!this.hasRemoteChildFor(sessionKey)) return;
+    const turns = this.earlyConfirmations.get(sessionKey) ?? [];
+    if (!turns.includes(turnId)) turns.push(turnId);
+    this.earlyConfirmations.set(sessionKey, turns);
+  }
+
+  private hasRemoteChildFor(sessionKey: string): boolean {
+    for (const child of this.children) {
+      if (isRemote(child) && this.owners.get(child)?.sessionKey === sessionKey) return true;
+    }
+    return false;
+  }
+
+  /** The session's last remote child left: the confirmations it kept have nothing left to apply to. */
+  private dropEarlyConfirmationsWithoutChild(sessionKey: string | undefined): void {
+    if (sessionKey !== undefined && !this.hasRemoteChildFor(sessionKey)) this.earlyConfirmations.delete(sessionKey);
+  }
+
+  /** Whether the node confirmed `sessionKey`'s turn `turnId` before its exit came; the confirmation is used up. */
+  private takeEarlyConfirmation(sessionKey: string | undefined, turnId: string | undefined): boolean {
+    if (sessionKey === undefined || turnId === undefined) return false;
+    const turns = this.earlyConfirmations.get(sessionKey);
+    const at = turns?.indexOf(turnId) ?? -1;
+    if (!turns || at < 0) return false;
+    turns.splice(at, 1);
+    if (turns.length === 0) this.earlyConfirmations.delete(sessionKey);
+    return true;
   }
 
   /**
@@ -323,6 +371,7 @@ export class ClaudeChildProcessRegistry {
   resetForTests(): void {
     this.children.clear();
     this.held.clear();
+    this.earlyConfirmations.clear();
     this.shutdownSignal = null;
     this.drainPromise = null;
     this.killFailures.clear();
