@@ -5,7 +5,13 @@
  * refused, the policy's allow runs without one; `tools/list` holds what the session may use; a call presented with
  * another turn's token or relay, or after the turn, reaches nothing. The decisions are the real `evaluateToolPolicy`'s.
  */
-import type { McpRequestFrame, McpResponseFrame } from '@soma/remote-node/frames';
+import {
+  decodeFrame,
+  encodeFrame,
+  MAX_MCP_MESSAGE,
+  type McpRequestFrame,
+  type McpResponseFrame,
+} from '@soma/remote-node/frames';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { NodeTurnPolicy } from '../../agent-runtime/node-placement';
 import { evaluateToolPolicy, type ToolPolicyContext } from '../../agent-runtime/policy/tool-policy';
@@ -212,6 +218,133 @@ describe('a relayed tools/call (V4b.1)', () => {
     expect(answer?.error).toBeDefined();
     expect(calls).toHaveLength(0);
     expect(ran(await callTool(mine, { n: 1 }))).toBe(true);
+  });
+});
+
+describe('a turn that ends while a relayed call waits (review round 1, P1)', () => {
+  /** A promise this test settles. */
+  function gate<T>() {
+    let open!: (value: T) => void;
+    const promise = new Promise<T>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open };
+  }
+
+  const endings = {
+    'the turn ends (records and relay)': (ep: ReturnType<typeof endpoint>) => {
+      clearance.end();
+      ep.close();
+    },
+    'only the turn’s records end': () => clearance.end(),
+    'only the relay closes': (ep: ReturnType<typeof endpoint>) => ep.close(),
+  } as const;
+
+  for (const [ending, endTurn] of Object.entries(endings)) {
+    it(`while the node's file comes over — ${ending}: the server runs nothing and no client is left`, async () => {
+      const file = gate<Record<string, unknown>>();
+      let prepared = 0;
+      const ep = createMcpRelayEndpoint({
+        binding: BINDING,
+        relays: new Map([[RELAY.relayId, RELAY]]),
+        clearance,
+        policy: policy(),
+        tokens,
+        send: (frame) => Boolean(sent.push(frame)),
+        connect: async () => {
+          connects += 1;
+          return fakeServer;
+        },
+        files: {
+          prepare: () => {
+            prepared += 1;
+            return file.promise;
+          },
+        },
+      });
+      clearance.clear(TOOL, { n: 1 });
+      const answer = callTool(ep, { n: 1 });
+      for (let i = 0; i < 200 && prepared === 0; i += 1) await new Promise((r) => setTimeout(r, 2));
+      expect(prepared).toBe(1);
+      endTurn(ep);
+      file.open({ n: 1 });
+      expect(ran(await answer)).toBe(false);
+      ep.close();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toHaveLength(0);
+      expect(connects - closes).toBe(0);
+    });
+
+    it(`while the real server starts — ${ending}: the server runs nothing and the new client is closed`, async () => {
+      const started = gate<RelayedServerClient>();
+      const ep = createMcpRelayEndpoint({
+        binding: BINDING,
+        relays: new Map([[RELAY.relayId, RELAY]]),
+        clearance,
+        policy: policy(),
+        tokens,
+        send: (frame) => Boolean(sent.push(frame)),
+        connect: () => {
+          connects += 1;
+          return started.promise;
+        },
+      });
+      clearance.clear(TOOL, { n: 1 });
+      const answer = callTool(ep, { n: 1 });
+      for (let i = 0; i < 200 && connects === 0; i += 1) await new Promise((r) => setTimeout(r, 2));
+      expect(connects).toBe(1);
+      endTurn(ep);
+      started.open(fakeServer);
+      expect(ran(await answer)).toBe(false);
+      ep.close();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toHaveLength(0);
+      expect(closes).toBe(connects);
+    });
+  }
+
+  it('after the turn, no request starts a real server', async () => {
+    const ep = endpoint();
+    ep.close();
+    await request(ep, { id: 901, method: 'tools/list' });
+    clearance.clear(TOOL, { n: 1 });
+    await callTool(ep, { n: 1 });
+    expect(connects).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('an answer too large for one frame (review round 1, P2)', () => {
+  it('is a tool error the node can take, not a frame its connection refuses', async () => {
+    const huge = 'x'.repeat(MAX_MCP_MESSAGE + 1024);
+    const ep = createMcpRelayEndpoint({
+      binding: BINDING,
+      relays: new Map([[RELAY.relayId, RELAY]]),
+      clearance,
+      policy: policy(),
+      tokens,
+      send: (frame) => Boolean(sent.push(frame)),
+      connect: async () => ({
+        ...fakeServer,
+        listTools: async () => [{ name: 'run', description: huge }],
+        callTool: async (name, args) => {
+          calls.push({ name, args });
+          return { content: [{ type: 'text', text: huge }] };
+        },
+      }),
+    });
+    clearance.clear(TOOL, { n: 1 });
+    const answer = await callTool(ep, { n: 1 });
+    expect(calls).toHaveLength(1);
+    expect(answer?.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(answer)).toMatch(/too large/);
+    const list = await request(ep, { id: 902, method: 'tools/list' });
+    expect((list?.error as { message: string }).message).toMatch(/too large/);
+    for (const frame of sent) {
+      expect(Buffer.byteLength(frame.message ?? '')).toBeLessThanOrEqual(MAX_MCP_MESSAGE);
+      // The node decodes what it receives: every answer here is one it takes.
+      expect(() => decodeFrame(encodeFrame(frame))).not.toThrow();
+    }
   });
 });
 

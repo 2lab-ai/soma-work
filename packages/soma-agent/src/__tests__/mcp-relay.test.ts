@@ -9,7 +9,7 @@
  * - the main side's `rpc` `file-read` is answered from the turn's folder only (no path out, no link out, no other turn);
  * - the proxy's `soma-agent` on the turn's PATH runs the agent's own program.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -182,6 +182,101 @@ describe('the file bridge, on the node (V4b.4)', () => {
     expect(
       ask(8, { path: path.join(work, 'out', 'a.txt'), offset: '0', length: '10' }, 'swtt_other_0123456789abcdef').type,
     ).toBe('fail');
+  });
+
+  it('the folder is the one the turn started in: swapped for a link (or another folder) mid-turn, it is refused (review round 1, P1)', () => {
+    const work = path.join(root, 'session');
+    fs.mkdirSync(path.join(work, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'mine');
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(path.join(elsewhere, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'out', 'a.txt'), 'not yours');
+    fs.writeFileSync(path.join(elsewhere, 'secret.txt'), 'not yours');
+    const { handle, sent } = mainSide(() => undefined, work);
+    let id = 0;
+    const ask = (file: string) => {
+      id += 1;
+      handle.deliver({
+        ch: 'rpc',
+        type: 'call',
+        id,
+        method: 'file-read',
+        token: TOKEN,
+        params: { path: file, offset: '0', length: '100' },
+      });
+      return sent.find((f): f is RpcFrame => f.ch === 'rpc' && f.id === id) as RpcFrame;
+    };
+    expect(ask(path.join(work, 'out', 'a.txt')).type).toBe('result');
+    // The session folder becomes a link to a folder outside it.
+    fs.renameSync(work, path.join(root, 'session.moved'));
+    fs.symlinkSync(elsewhere, work);
+    expect(ask(path.join(work, 'out', 'a.txt')).type).toBe('fail');
+    expect(ask(path.join(work, 'secret.txt')).type).toBe('fail');
+    // … or another real folder at the same path.
+    fs.unlinkSync(work);
+    fs.cpSync(elsewhere, work, { recursive: true });
+    expect(ask(path.join(work, 'out', 'a.txt')).type).toBe('fail');
+    // A folder inside it that becomes a link out.
+    fs.rmSync(work, { recursive: true });
+    fs.renameSync(path.join(root, 'session.moved'), work);
+    expect(ask(path.join(work, 'out', 'a.txt')).type).toBe('result');
+    fs.renameSync(path.join(work, 'out'), path.join(work, 'out.moved'));
+    fs.symlinkSync(path.join(elsewhere, 'out'), path.join(work, 'out'));
+    expect(ask(path.join(work, 'out', 'a.txt')).type).toBe('fail');
+  });
+
+  it('a FIFO with no writer is refused at once — the agent never waits on it (review round 1, P1)', {
+    timeout: 20_000,
+  }, async () => {
+    const work = path.join(root, 'fifo-session');
+    fs.mkdirSync(work);
+    const fifo = path.join(work, 'pipe');
+    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+    fs.writeFileSync(path.join(work, 'f.txt'), 'other turn');
+    // Should the read block on the FIFO, a writer comes after 2 s so the test ends instead of hanging the worker.
+    const rescue = spawn('sh', ['-c', 'sleep 2; : > "$1"', 'sh', fifo], { stdio: 'ignore' });
+    try {
+      const { handle, sent } = mainSide(() => undefined, work);
+      const otherSent: TurnChannelFrame[] = [];
+      const other = proxy.addTurn(
+        'swtt_other_turn_token_0123456789abcdef',
+        { send: (f) => Boolean(otherSent.push(f)), isClosed: false },
+        { workDir: work },
+      );
+      let beats = 0;
+      const beat = setInterval(() => {
+        beats += 1;
+      }, 5);
+      const started = Date.now();
+      handle.deliver({
+        ch: 'rpc',
+        type: 'call',
+        id: 1,
+        method: 'file-read',
+        token: TOKEN,
+        params: { path: fifo, offset: '0', length: '100' },
+      });
+      const took = Date.now() - started;
+      const answer = sent.find((f): f is RpcFrame => f.ch === 'rpc' && f.id === 1);
+      expect(answer?.type).toBe('fail');
+      expect(took).toBeLessThan(500);
+      // The other turn is answered, and the agent's loop kept running.
+      other.deliver({
+        ch: 'rpc',
+        type: 'call',
+        id: 2,
+        method: 'file-read',
+        token: 'swtt_other_turn_token_0123456789abcdef',
+        params: { path: path.join(work, 'f.txt'), offset: '0', length: '100' },
+      });
+      expect(otherSent.find((f): f is RpcFrame => f.ch === 'rpc' && f.id === 2)?.type).toBe('result');
+      await new Promise((r) => setTimeout(r, 100));
+      clearInterval(beat);
+      expect(beats).toBeGreaterThan(3);
+      expect(Date.now() - started).toBeLessThan(1_500);
+    } finally {
+      rescue.kill('SIGKILL');
+    }
   });
 
   it('readTurnFile refuses what is not a regular file inside the folder', () => {

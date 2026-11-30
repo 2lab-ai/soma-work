@@ -218,6 +218,75 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
     expect(opened).toHaveLength(0);
   });
 
+  it('every header value and every env value the main side fills is a secret of the whole frame (review round 1, P1)', () => {
+    const bareKey = SERVER_SECRETS.bearer.slice('Bearer '.length);
+    // A server the node runs as it is, holding what one of the relayed servers carries — in its args, in the CLI's env.
+    const leaks: Array<[string, (servers: Record<string, unknown>, env: Record<string, string>) => void]> = [
+      [
+        'an Authorization header value in another server’s args',
+        (s) => {
+          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', '--auth', SERVER_SECRETS.bearer] };
+        },
+      ],
+      [
+        'the credential of an Authorization header in another server’s args',
+        (s) => {
+          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', '--api-key', bareKey] };
+        },
+      ],
+      [
+        'a context env value (no secret-shaped name) in another server’s args',
+        (s) => {
+          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', SERVER_SECRETS.context] };
+        },
+      ],
+      [
+        'an Authorization header value in the CLI’s env',
+        (_s, env) => {
+          env.SOMETHING_ELSE = SERVER_SECRETS.bearer;
+        },
+      ],
+    ];
+    for (const [what, leak] of leaks) {
+      opened = [];
+      const servers = mcpServers();
+      servers['other-api'] = {
+        type: 'http',
+        url: 'https://other.example.test/mcp',
+        headers: { Cookie: 'session=cookie-SECRET-1532-05' },
+      };
+      const prepared = nodeTurns().prepare({
+        sessionKey: SESSION,
+        placement: PLACEMENT,
+        mainEnv: MAIN_ENV,
+        mcpServers: servers,
+        policy,
+      });
+      const wire = { ...prepared.mcpServers } as Record<string, unknown>;
+      const env = { ...prepared.env } as Record<string, string>;
+      leak(wire, env);
+      expect(() => prepared.factory(spawnOptions(env, sdkArgs(wire))), what).toThrow(RemoteSpawnRefusedError);
+      expect(opened, what).toHaveLength(0);
+    }
+    // A Cookie header's value, too.
+    const servers = mcpServers();
+    servers['other-api'] = {
+      type: 'http',
+      url: 'https://other.example.test/mcp',
+      headers: { Cookie: 'session=cookie-SECRET-1532-05' },
+    };
+    const prepared = nodeTurns().prepare({
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: servers,
+      policy,
+    });
+    const wire = { ...prepared.mcpServers, context7: { command: 'x', args: ['session=cookie-SECRET-1532-05'] } };
+    expect(() => prepared.factory(spawnOptions(prepared.env, sdkArgs(wire)))).toThrow(RemoteSpawnRefusedError);
+    expect(opened).toHaveLength(0);
+  });
+
   it('without the turn’s policy no MCP server reaches the node', () => {
     const prepared = nodeTurns().prepare({
       sessionKey: SESSION,
@@ -299,6 +368,29 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
     await waitFor(() => !clearance.alive, 'the turn end');
     await waitFor(() => relayCloses === 1, 'the relayed server closed');
     await waitFor(() => !fs.existsSync(copied), 'the copy removed');
+  });
+
+  it('a node’s rpc call for a method only the main side calls (file-read) is refused — no git token is asked for (review round 1, P2)', async () => {
+    const issue = vi.spyOn(GitCredentials.prototype, 'issue');
+    try {
+      const { turn, spawn } = await startTurn();
+      turn.node.send({
+        ch: 'rpc',
+        type: 'call',
+        id: 41,
+        method: 'file-read',
+        token: spawn.turnToken as string,
+        params: { path: '/etc/hosts', offset: '0', length: '10' },
+      });
+      const answer = await waitFor(
+        () => turn.node.received.find((f) => 'ch' in f && f.ch === 'rpc' && f.id === 41),
+        'the rpc answer',
+      );
+      expect(answer).toMatchObject({ type: 'fail', message: expect.stringMatching(/file-read/) });
+      expect(issue).not.toHaveBeenCalled();
+    } finally {
+      issue.mockRestore();
+    }
   });
 
   it('a relayed call nobody cleared runs nothing', async () => {
