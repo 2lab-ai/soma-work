@@ -260,22 +260,21 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (rows) noteFrom(rows);
   };
 
-  /** The same, in the background — for the regular watch and output, which must not stall the other channels. */
-  let noting = false;
+  /**
+   * The same, in the background — for the regular watch and output, which must not stall the other channels. A list
+   * still being taken when the CLI exits is waited for by the cleanup (`endSession`), so what it finds gets the same
+   * SIGTERM, grace and SIGKILL as the rest — never a signal of its own.
+   */
+  let noting: Promise<void> | undefined;
   const noteDescendantsSoon = () => {
     if (pid === undefined || exited || noting) return;
-    noting = true;
-    listProcesses()
-      .then((rows) => {
-        // The list was taken while the CLI ran. If it has exited since, end at once what the list found under it.
-        noteFrom(rows);
-        if (exited) signalSurvivorsIn(rows, 'SIGKILL');
-      })
+    noting = listProcesses()
+      .then(noteFrom)
       .catch((error: Error) => {
         if (pid !== undefined) emit({ type: 'cleanup-blind', pid, reason: error.message });
       })
       .finally(() => {
-        noting = false;
+        noting = undefined;
       });
   };
 
@@ -331,37 +330,61 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   /**
    * Everything that belongs to the turn and still runs: the CLI's session members, every noted descendant that is
-   * still the same process (pid and start time), and every same-user process holding the turn marker. Throws when any
-   * of the three cannot be read.
+   * still the same process (pid and start time), and every same-user process holding the turn marker. A source that
+   * cannot be read is named in `failures`; what the others found is still returned (and ended). The noted descendants
+   * need the process list: without it their identity cannot be checked, so none of them is returned.
    */
-  const turnProcesses = async (sid: number): Promise<number[]> => {
-    const [members, rows, marked] = await Promise.all([
+  const turnProcesses = async (sid: number): Promise<{ found: number[]; failures: string[] }> => {
+    const [members, rows, marked] = await Promise.allSettled([
       listSession(sid),
       listProcesses(),
       marker ? findMarked(TURN_MARKER_ENV, marker) : Promise.resolve([]),
     ]);
-    const all = new Set<number>([...members, ...marked]);
-    for (const [p, started] of noted) {
-      if (rows.some((row) => row.pid === p && row.started === started && !row.state.startsWith('Z'))) all.add(p);
+    const failures = [members, rows, marked].flatMap((result) =>
+      result.status === 'rejected' ? [(result.reason as Error)?.message ?? String(result.reason)] : [],
+    );
+    const all = new Set<number>([
+      ...(members.status === 'fulfilled' ? members.value : []),
+      ...(marked.status === 'fulfilled' ? marked.value : []),
+    ]);
+    if (rows.status === 'fulfilled') {
+      for (const [p, started] of noted) {
+        if (rows.value.some((row) => row.pid === p && row.started === started && !row.state.startsWith('Z'))) {
+          all.add(p);
+        }
+      }
     }
     all.delete(process.pid);
-    return [...all];
+    return { found: [...all], failures };
   };
 
   /**
    * After the CLI exits: end everything of the turn — SIGTERM, the grace, SIGKILL — re-reading the set before each
    * signal, and confirm that nothing of it is left. True only when the whole set was read as empty; a lookup that fails
-   * or times out, or a process that outlives SIGKILL, means "not confirmed".
+   * or times out, or a process that outlives SIGKILL, means "not confirmed". A lookup that fails does not stop the
+   * rest: what the other lookups found still gets SIGTERM, the grace and SIGKILL, and so does the CLI's process group
+   * (its members cannot be watched then, so the grace is waited out in full).
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
     const sid = pid;
+    // A descendant list taken while the CLI ran may still be on its way: what it finds is part of the set.
+    await noting;
     let slowestScanMs = 0;
+    let blind = false;
     const scan = async (): Promise<number[]> => {
       const started = Date.now();
-      const found = await turnProcesses(sid);
+      const { found, failures } = await turnProcesses(sid);
       slowestScanMs = Math.max(slowestScanMs, Date.now() - started);
+      if (failures.length > 0 && !blind) {
+        blind = true;
+        emit({ type: 'cleanup-blind', pid: sid, reason: failures.join('; ') });
+      }
       return found;
+    };
+    const signalSet = (pids: readonly number[], signal: NodeJS.Signals) => {
+      signalPids(pids, signal);
+      if (blind) signalGroup(sid, signal);
     };
     // Waits long enough for MIN_CONFIRMATION_SCANS scans at the speed measured; only an empty read confirms.
     const settle = async (baseMs: number): Promise<number[]> => {
@@ -381,12 +404,15 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     };
     try {
       let left = await scan();
-      if (left.length === 0) return true;
-      signalPids(left, 'SIGTERM');
+      if (left.length === 0 && !blind) return true;
+      const termAt = Date.now();
+      signalSet(left, 'SIGTERM');
       left = await settle(killGraceMs);
-      if (left.length === 0) return true;
-      signalPids(await scan(), 'SIGKILL');
-      return (await settle(SESSION_KILL_WAIT_MS)).length === 0;
+      if (left.length === 0 && !blind) return true;
+      if (blind) await new Promise((resolve) => setTimeout(resolve, Math.max(termAt + killGraceMs - Date.now(), 0)));
+      signalSet(await scan(), 'SIGKILL');
+      left = await settle(SESSION_KILL_WAIT_MS);
+      return left.length === 0 && !blind;
     } catch (error) {
       emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });
       signalGroup(sid, 'SIGKILL');

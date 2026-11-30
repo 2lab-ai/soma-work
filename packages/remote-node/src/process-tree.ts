@@ -258,6 +258,13 @@ function darwinScanLine(line: string, needle: string): string {
 /** Where Apple's own programs live (SIP-protected): the kernel withholds their environment. */
 const SYSTEM_PROGRAM = /^\/(bin|sbin|usr\/bin|usr\/sbin|usr\/libexec|System)\//;
 
+/**
+ * An executable inside an app bundle: under an `Applications` folder (`/Applications`, `~/Applications`) in a
+ * `.app/Contents/`, or anywhere in a `.app/Contents/MacOS/`. Such a process whose parent is launchd is one the user
+ * launched (from the Dock, Finder, Spotlight); a hardened app hides its environment, so it cannot be told apart by it.
+ */
+const APP_BUNDLE_PROGRAM = /(?:^|\/)Applications\/.*\.app\/Contents\/|\.app\/Contents\/MacOS\//;
+
 export interface ScanRow {
   readonly pid: number;
   readonly ppid: number;
@@ -271,9 +278,10 @@ export interface ScanRow {
 /**
  * Which pids hold the marker, from the macOS scan's lines. Skipped: a pid gone since the listing (ESRCH or no row),
  * another user's, a zombie. A process whose environment could not be read is skipped only when it cannot be the turn's:
- * an Apple program (SIP path), one started before the turn (`since`, ms), or one with a live parent other than launchd
- * (it was not orphaned by the turn's CLI). Any other unreadable one — a same-user orphan started during the turn —
- * makes the scan incomplete: throws {@link ProcessListError}.
+ * an Apple program (SIP path), an app bundle whose parent is launchd (the user launched it — macOS only), one started
+ * before the turn (`since`, ms), or one with a live parent other than launchd (it was not orphaned by the turn's CLI).
+ * Any other unreadable one — a same-user orphan started during the turn — makes the scan incomplete: throws
+ * {@link ProcessListError}.
  */
 export function classifyEnvironmentScan(
   lines: readonly string[],
@@ -290,12 +298,12 @@ export function classifyEnvironmentScan(
     if (match[2] === 'HAS') marked.push(pid);
     if (match[2] === 'HAS' || match[2] === 'NO') continue;
     if (match[2] === 'ERR' && match[3] === '3') continue; // ESRCH: gone.
-    // Apple's programs are a macOS exception only: on Linux an unreadable /usr/bin program is not excused.
-    if (
-      (options.platform ?? 'darwin') === 'darwin' &&
-      SYSTEM_PROGRAM.test((match[2] === 'NOENV' && match[3]) || row.path || '')
-    ) {
-      continue;
+    // Apple's programs and apps the user launched are macOS exceptions only: on Linux neither is excused.
+    const executable = (match[2] === 'NOENV' && match[3]) || row.path || '';
+    if ((options.platform ?? 'darwin') === 'darwin') {
+      if (SYSTEM_PROGRAM.test(executable)) continue;
+      // An app whose parent is launchd was launched by the user; one with another live parent is skipped below anyway.
+      if (APP_BUNDLE_PROGRAM.test(executable)) continue;
     }
     if (Date.parse(row.started) < options.since - 1_000 || row.ppid !== 1) continue;
     throw new ProcessListError(
