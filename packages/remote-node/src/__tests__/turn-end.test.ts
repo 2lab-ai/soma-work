@@ -5,7 +5,7 @@
  * turn marker — read again before each signal and for the confirmation.
  */
 import { describe, expect, it } from 'vitest';
-import type { ProcessRow } from '../process-tree';
+import { IncompleteScanError, type ProcessRow } from '../process-tree';
 import { endTurnProcesses, type TurnLookups, turnProcesses } from '../turn-end';
 
 const row = (pid: number, started: string, state = 'S'): ProcessRow => ({ pid, ppid: 1, state, started, command: 'x' });
@@ -145,6 +145,19 @@ describe('ending a turn', () => {
       [10, 'SIGKILL'],
     ]);
     expect(groupSignals).toEqual(['SIGTERM', 'SIGKILL']);
+  });
+
+  it('an incomplete marker scan still names what it found marked: those are ended too, and the turn is not confirmed', async () => {
+    const world: World = { session: [], marked: [], rows: [], signals: [] };
+    const incomplete: TurnLookups = {
+      ...lookups(world),
+      findMarked: async () => {
+        throw new IncompleteScanError('an unreadable orphan', [30]);
+      },
+    };
+    const end = await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, incomplete, { killGraceMs: 0 });
+    expect(end).toBe('blind');
+    expect(world.signals).toEqual([[30, 'SIGKILL']]);
   });
 
   it('blind with nothing found still waits the grace and is not confirmed (nothing seen is not nothing there)', async () => {
