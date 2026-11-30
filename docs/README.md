@@ -12,6 +12,7 @@
 - [llmux SDK authentication](current/spec/llmux-sdk-auth.md) — per-call tenant identity and parent-environment isolation, verified through the actual SDK.
 - [`/z` command master spec](./current/spec/z-command-master-spec.md)
 - [Context rollback](current/spec/context-rollback.md) — roll the model's context back to before an input or a work-log point (`resumeSessionAt`).
+- [Remote execution node](../.prd/41-remote-node-spec.md) — design, Proposed: run a card's Claude Code CLI on the owner's Mac while decisions and records stay on the main host; [architecture, trust boundary, test list](../.prd/42-remote-node-architecture.md), [ADR 0004](./adr/0004-remote-execution-node.md).
 - [goal-command/](./goal-command/) — goal command spec (top-level legacy location; new specs go under `current/`)
 
 ## 2. Stale Plans
