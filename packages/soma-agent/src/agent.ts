@@ -20,11 +20,11 @@
  *   once and starts none;
  * - the node decides a turn's `cleared` once (the executor's answer, and nothing the agent could not see), and the
  *   `exit` on the data connection, the record and `turn-ended` all carry that one answer;
- * - a turn whose `exit` the node cannot be sure the main side read — its data connection did not close with a
- *   completed 1000 handshake after the exit was queued — or whose CLI session is confirmed gone only later, is
- *   reported over control: `turn-ended {sessionKey, turnId, cleared}`, kept until the main side answers
- *   `turn-ended-ack` and sent again after every accepted auth until then. `hello.liveTurns` lists the turns whose CLI
- *   session is not yet confirmed gone;
+ * - every turn's final result — and a later confirmation that its CLI session is gone — is reported over control as
+ *   `turn-ended {sessionKey, turnId, cleared}` (idempotent; how the data connection closed proves nothing), kept on
+ *   disk before the CLI's record goes (`turn-reports.ts`), and sent again after every accepted auth — of this agent or
+ *   the next one — until the main side answers `turn-ended-ack`. `hello.liveTurns` lists the turns whose CLI session is
+ *   not yet confirmed gone;
  * - `revoked`: no grace — every CLI session is ended at once, the credentials deleted, the agent stops with
  *   {@link EXIT_REVOKED} and does not come back (launchd keeps it alive only while the credentials exist);
  * - every CLI is recorded (pid + start time, its turn marker and start) before its binary runs — a launch gate holds
@@ -65,6 +65,7 @@ import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import { requireAgentHome } from './ownership';
 import type { AgentPaths } from './paths';
+import { createTurnReportStore } from './turn-reports';
 import { AGENT_VERSION } from './version';
 
 /** G: how long the turns running when control is lost keep running (ms) — the main side fails them within it too. */
@@ -203,14 +204,11 @@ interface TurnState {
   blind: boolean;
   /** Control was lost before this turn's CLI started: it takes no spawn. */
   noSpawn: boolean;
+  /** The turn marker and when the CLI started (from the executor's `spawned`) — kept with the turn's result. */
+  marker?: string;
+  since?: number;
   /** The node's one answer on the turn's end — undefined while it is not over. */
   cleared?: boolean;
-  /** The `exit` was queued on the data connection while it was open. */
-  exitQueued: boolean;
-  /** The data connection is gone; `clean`: a close handshake with code 1000 completed. */
-  closed?: { readonly clean: boolean };
-  /** Its end is settled (reported over control, or known to have reached the main side). */
-  settled: boolean;
 }
 
 export function startAgent(options: AgentOptions): RunningAgent {
@@ -219,6 +217,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`));
   const machine = options.machine ?? machineInfo();
   const ledger = createCliProcessLedger(paths.run);
+  const reports = createTurnReportStore(paths.run);
   const hooks = options.processes ?? {};
   const wsOrigin = webSocketOrigin(credentials.url);
   const processStartedAt = processStartTime(process.pid) ?? '';
@@ -246,11 +245,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const graceTimers = new Set<ReturnType<typeof setTimeout>>();
   /**
    * turn-ended frames the main side has not acknowledged, by `sessionKey turnId` (a later report for the same turn
-   * replaces one), with the control connection each was last sent on.
+   * replaces one), with the control connection each was last sent on — the in-memory side of `turn-reports.ts`.
    */
   const pendingEnds = new Map<string, { ref: TurnRef; cleared: boolean; sentOn?: WebSocket }>();
-  /** The records found unconfirmed at startup, reported `cleared: false` once. */
-  const reportedUnconfirmed = new Set<number>();
 
   let resolveDone: (code: number) => void = () => undefined;
   const done = new Promise<number>((resolve) => {
@@ -300,17 +297,40 @@ export function startAgent(options: AgentOptions): RunningAgent {
     }
   };
 
-  const reportTurnEnded = (ref: TurnRef, cleared: boolean) => {
-    // A report never goes back to "not confirmed" once the turn was reported cleared.
-    if (pendingEnds.get(turnKey(ref))?.cleared && !cleared) return;
+  /**
+   * A turn's final result: kept on disk first (`turn-reports.ts`), then sent over control and resent until the main
+   * side acknowledges it. False when it could not be kept on disk (the caller then keeps the CLI's record, so the result
+   * can be found again). A result never goes back to "not confirmed" once the turn was reported cleared.
+   */
+  const reportTurnEnded = (
+    ref: TurnRef,
+    cleared: boolean,
+    detail: { readonly marker?: string; readonly turnStartedAt?: number } = {},
+  ): boolean => {
+    if (pendingEnds.get(turnKey(ref))?.cleared && !cleared) return true;
+    let kept = true;
+    try {
+      reports.save({ sessionKey: ref.sessionKey, turnId: ref.turnId, cleared, ...detail });
+    } catch (error) {
+      kept = false;
+      log(`turn ${ref.turnId}: cannot keep its result on disk (${(error as Error).message}); it is sent anyway`);
+    }
     pendingEnds.set(turnKey(ref), { ref, cleared });
     flushTurnEnded();
+    return kept;
   };
 
   const acknowledged = (ack: { sessionKey: string; turnId: string; cleared: boolean }) => {
     const end = pendingEnds.get(turnKey(ack));
     // An ack of an older report (cleared:false, since replaced by cleared:true) leaves the newer one queued.
-    if (end && end.cleared === ack.cleared) pendingEnds.delete(turnKey(ack));
+    if (!end || end.cleared !== ack.cleared) return;
+    try {
+      reports.acknowledge(ack);
+    } catch (error) {
+      log(`turn ${ack.turnId}: cannot remove its acknowledged result: ${(error as Error).message}`);
+      return;
+    }
+    pendingEnds.delete(turnKey(ack));
   };
 
   /** The turns whose CLI session is not yet confirmed gone: running here, or recorded and not cleared. */
@@ -340,21 +360,26 @@ export function startAgent(options: AgentOptions): RunningAgent {
       exclude: running,
       hooks: sweepHooks,
       onError: (message) => log(`${why}: ${message}`),
+      // Kept on disk before the record goes: a result is never only in memory.
+      onCleared: (record) => {
+        const kept = reportTurnEnded({ sessionKey: record.sessionKey, turnId: record.turnId }, true, {
+          marker: record.marker,
+          turnStartedAt: record.turnStartedAt,
+        });
+        if (!kept) throw new Error(`the result of turn ${record.turnId} could not be kept; its record stays`);
+      },
     });
     if (result.ended.length > 0) log(`${why}: ended ${result.ended.length} CLI session(s) left running`);
-    for (const record of result.cleared) {
-      if (record.sessionKey && record.turnId) {
-        reportTurnEnded({ sessionKey: record.sessionKey, turnId: record.turnId }, true);
-      }
-    }
     if (result.kept.length > 0) {
       log(`${why}: ${result.kept.length} CLI session(s) not confirmed gone; kept for the next try`);
       if (why === 'startup') {
         // A previous agent's turn, over but not confirmed: the main side hears it once (cleared:true follows later).
         for (const record of ledger.list()) {
-          if (!result.kept.includes(record.pid) || reportedUnconfirmed.has(record.pid)) continue;
-          reportedUnconfirmed.add(record.pid);
-          reportTurnEnded({ sessionKey: record.sessionKey, turnId: record.turnId }, false);
+          if (!result.kept.includes(record.pid) || pendingEnds.has(turnKey(record))) continue;
+          reportTurnEnded({ sessionKey: record.sessionKey, turnId: record.turnId }, false, {
+            marker: record.marker,
+            turnStartedAt: record.turnStartedAt,
+          });
         }
       }
       scheduleRetrySweep();
@@ -374,15 +399,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
   // ── data connections ─────────────────────────────────────────────────────────────────────────────────────────────
 
   /**
-   * A turn is settled once both its end and its data connection's end are known: reported over control unless its
-   * `exit` was queued while the connection was open and the connection then closed with a completed 1000 handshake —
-   * the one sign that the main side read it.
+   * A turn's end is decided once: every final result goes over control (idempotent — the main side ignores repeats)
+   * and is kept until acknowledged, whatever the data connection did. A close of the data connection, even a clean
+   * one, is no proof the main side took the `exit` (a channel it closed takes no more frames).
    */
-  const settleTurn = (turn: TurnState) => {
-    if (turn.settled || turn.cleared === undefined || !turn.closed) return;
-    turn.settled = true;
+  const endTurn = (turn: TurnState, cleared: boolean): boolean => {
+    turn.cleared = cleared;
     turns.delete(turn.channelId);
-    if (!(turn.exitQueued && turn.closed.clean)) reportTurnEnded(turn.ref, turn.cleared);
+    return reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
   };
 
   const openChannel = async (frame: OpenChannelFrame) => {
@@ -404,8 +428,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
       channel: inner,
       blind: false,
       noSpawn: false,
-      exitQueued: false,
-      settled: false,
     };
     turns.set(frame.channelId, turn);
     channels.add(inner);
@@ -453,18 +475,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     inner.onClose((info) => {
       channels.delete(inner);
+      waiting.length = 0;
       writeState();
       if (!info.initiatedLocally) log(`channel ${frame.channelId} closed: ${info.reason}`);
-    });
-    socket.on('close', (code: number) => {
-      waiting.length = 0;
       // Nothing ran on it, and nothing will: the turn is over, with nothing left behind.
-      if (turn.pid === undefined && turn.cleared === undefined) turn.cleared = true;
-      turn.closed = { clean: code === 1000 };
-      settleTurn(turn);
-    });
-    socket.on('error', () => {
-      // The close that follows settles the turn.
+      if (turn.pid === undefined && turn.cleared === undefined) endTurn(turn, true);
     });
 
     /** What the executor sees: the connection, with the turn's one `cleared` put on its `exit`. */
@@ -472,19 +487,18 @@ export function startAgent(options: AgentOptions): RunningAgent {
       send(out) {
         if (out.type !== 'exit') return inner.send(out);
         if (turn.cleared !== undefined) return inner.send({ ...out, cleared: turn.cleared });
-        // Decided once: the executor's answer, and nothing it could not see. Every report carries this.
+        // Decided once: the executor's answer, and nothing it could not see. Every report carries this; the result is
+        // on disk before the CLI's record goes.
         const cleared = out.cleared === true && !turn.blind;
-        turn.cleared = cleared;
+        const kept = endTurn(turn, cleared);
         if (turn.pid !== undefined) {
-          if (cleared) ledger.remove(turn.pid);
+          if (cleared && kept) ledger.remove(turn.pid);
           else {
-            log(`channel ${frame.channelId}: could not confirm CLI pid ${turn.pid}'s session gone; its record is kept`);
+            log(`channel ${frame.channelId}: CLI pid ${turn.pid}'s turn is not confirmed ended; its record is kept`);
             scheduleRetrySweep();
           }
         }
-        turn.exitQueued = !inner.isClosed && socket.readyState === WebSocket.OPEN && inner.send({ ...out, cleared });
-        settleTurn(turn);
-        return turn.exitQueued;
+        return inner.send({ ...out, cleared });
       },
       onFrame: (listener) => {
         listeners.push(listener);
@@ -519,6 +533,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       switch (event.type) {
         case 'spawned': {
           turn.pid = event.pid;
+          turn.marker = event.marker;
+          turn.since = event.since;
           // Recorded before the CLI's binary runs: the launch gate waits for this file.
           const startedAt = (hooks.startTime ?? processStartTime)(event.pid);
           try {
@@ -762,7 +778,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
         // The executors end their trees (SIGTERM, then SIGKILL after the grace); their exits clear the records.
         const deadline = Date.now() + timing.killGraceMs + STOP_BACKSTOP_MS;
         const executorsRunning = () => [...turns.values()].some((t) => t.pid !== undefined && t.cleared === undefined);
-        while (Date.now() < deadline && (executorsRunning() || ledger.list().length > 0)) {
+        // Until every executor has decided its turn (a record it could not clear is the sweep's below, not a wait's).
+        while (Date.now() < deadline && executorsRunning()) {
           await new Promise((r) => setTimeout(r, 25));
         }
         if (ledger.list().length > 0) {
@@ -805,6 +822,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
       requireAgentHome(paths);
       makeDir(paths.run, 0o700);
       lock = acquireAgentLock(paths.run);
+      // The results an earlier agent kept and the main side never acknowledged: sent after the next accepted auth.
+      for (const report of reports.list()) {
+        pendingEnds.set(turnKey(report), {
+          ref: { sessionKey: report.sessionKey, turnId: report.turnId },
+          cleared: report.cleared,
+        });
+      }
     } catch (error) {
       log((error as Error).message);
       finishing = true;

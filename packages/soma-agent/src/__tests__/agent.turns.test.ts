@@ -241,7 +241,9 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     h.main.dropChannel(a.channel.channelId);
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread', 10_000);
     expect(ended).toMatchObject({ turnId: 'u1', cleared: true });
-    await h.main.waitFor('released', (e) => e.sessionKey === 'sess-unread');
+    await waitFor(() => a.turn.closed(), 5_000, 'the data connection to be gone');
+    // Whichever came first — the result over control or the dropped connection — the session is free.
+    expect(h.main.isHeld('sess-unread')).toBe(false);
   });
 
   it('every final result goes over control too — a turn whose exit arrived is reported once more, and the main side ignores the repeat', async () => {
@@ -267,10 +269,13 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
     a.channel.send({ type: 'stdin', data: toWireData(Buffer.from('raced')) });
     a.channel.send({ type: 'stdin-end' });
     h.main.ignoreThenClose(a.channel.channelId, 1_500);
-    await h.main.waitFor('held', (e) => e.sessionKey === 'sess-raced', 15_000);
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-raced' && e.cleared, 15_000);
     expect(ended.turnId).toBe('q1');
-    await h.main.waitFor('released', (e) => e.sessionKey === 'sess-raced', 5_000);
+    await waitFor(() => a.turn.closed(), 10_000, 'the clean close to complete');
+    // The main side never took the exit on the data connection; the result over control is what frees the session.
+    expect(h.main.isHeld('sess-raced')).toBe(false);
+    const other = await h.turn({ sessionKey: 'sess-raced', turnId: 'q2' });
+    expect(other.channel.turnId).toBe('q2');
   });
 
   it('a turn-end result outlives the agent: control down, the CLI cleanup finishes, the agent restarts before it could re-auth — after auth the main side gets turn-ended and releases the session', async () => {

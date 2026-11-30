@@ -13,6 +13,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { AgentLockError, agentLockHolder } from './cli-processes';
 import { readCredentials } from './credentials';
 import { makeDir, writeFileAtomic } from './fs-util';
 import {
@@ -119,6 +120,17 @@ export function isServiceLoaded(uid: number, run: RunCommand): boolean {
   return run('launchctl', ['print', serviceTarget(uid)]).status === 0;
 }
 
+/** The pid of the agent launchd runs for this user, when the service is loaded and running. */
+export function servicePid(uid: number, run: RunCommand): number | undefined {
+  const result = run('launchctl', ['print', serviceTarget(uid)]);
+  if (result.status !== 0) return undefined;
+  const match = result.stdout.match(/^\s*pid = (\d+)\s*$/m);
+  return match ? Number(match[1]) : undefined;
+}
+
+/** How long uninstall waits, after the bootout, for the agent launchd ran to let its lock go (ms). */
+const LOCK_RELEASE_WAIT_MS = 20_000;
+
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Boot the service out of the user domain and wait (up to `waitMs`) until launchd no longer has it. */
@@ -185,14 +197,38 @@ const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'ru
  * Boot the agent out and remove the plist and the agent's files in its home (credentials, settings, state, CLI cache,
  * run records, logs, then the marker) — only in a home that carries the agent's marker (`ownership.ts`). A home that
  * holds someone else's files, or whose `owned.json` cannot be read as the marker, is refused before anything — the
- * service, the plist, any file — is touched. The home folder goes when it is left empty and the agent made it (or it
- * is the default `~/.soma-agent`). The work root stays unless `removeWorkRoot`.
+ * service, the plist, any file — is touched; so is a home an agent runs in outside launchd (a foreground `soma-agent
+ * run`, whose lock, records and credentials these are): stop it first. The agent launchd runs is booted out, and its
+ * lock waited for, before anything is removed. The marker goes only while it still reads as it did. The home folder
+ * goes when it is left empty and the agent made it (or it is the default `~/.soma-agent`). The work root stays unless
+ * `removeWorkRoot`.
  */
 export async function uninstallService(
   options: UninstallOptions,
 ): Promise<{ removed: string[]; workRootKept?: string }> {
   const home = inspectAgentHome(options.paths);
   if (home.kind === 'damaged' || home.kind === 'foreign') throw new ServiceError(homeProblem(options.paths, home));
+  // An agent that holds the home now: the one launchd runs is booted out below; any other is not this command's to end.
+  let holder: ReturnType<typeof agentLockHolder>;
+  try {
+    holder = home.kind === 'agent' ? agentLockHolder(options.paths.run) : undefined;
+  } catch (error) {
+    if (error instanceof AgentLockError) throw new ServiceError(`${error.message}; nothing was removed`);
+    throw error;
+  }
+  if (holder && holder.state !== 'dead') {
+    const pid = holder.owner.pid;
+    if (holder.state === 'unknown') {
+      throw new ServiceError(
+        `cannot tell whether soma-agent pid ${pid} is running for ${options.paths.home}; nothing was removed`,
+      );
+    }
+    if (servicePid(options.uid, options.run) !== pid) {
+      throw new ServiceError(
+        `a soma-agent (pid ${pid}) is running for ${options.paths.home} outside launchd (soma-agent run): stop it first (Ctrl-C or kill ${pid}), then uninstall; nothing was removed`,
+      );
+    }
+  }
   const credentials = home.kind === 'agent' ? readCredentials(options.paths) : undefined;
   const workRoot = credentials?.workRoot;
   if (options.removeWorkRoot && workRoot) {
@@ -204,6 +240,20 @@ export async function uninstallService(
   }
   const sleep = options.sleep ?? defaultSleep;
   await bootOut(options.uid, options.run, sleep);
+  if (holder?.state === 'alive') {
+    // launchd's SIGTERM: the agent ends its CLIs and lets the lock go; nothing is removed before it has.
+    const deadline = Date.now() + LOCK_RELEASE_WAIT_MS;
+    for (;;) {
+      const now = agentLockHolder(options.paths.run);
+      if (!now || now.state === 'dead' || now.owner.pid !== holder.owner.pid) break;
+      if (Date.now() > deadline) {
+        throw new ServiceError(
+          `soma-agent pid ${holder.owner.pid} did not stop after the bootout; nothing in ${options.paths.home} was removed`,
+        );
+      }
+      await sleep(200);
+    }
+  }
   const removed: string[] = [];
   const plistPath = launchAgentPlistPath(options.userHome);
   if (fs.existsSync(plistPath)) {
@@ -218,7 +268,13 @@ export async function uninstallService(
         removed.push(full);
       }
     }
-    fs.rmSync(path.join(options.paths.home, OWNED_FILE), { force: true });
+    // The marker goes only while it still reads as it did when uninstall looked.
+    const marker = path.join(options.paths.home, OWNED_FILE);
+    try {
+      if (fs.readFileSync(marker, 'utf8') === home.text) fs.rmSync(marker, { force: true });
+    } catch {
+      // Gone already.
+    }
   }
   if (
     home.kind === 'agent' &&

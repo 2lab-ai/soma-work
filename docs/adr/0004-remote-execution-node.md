@@ -59,11 +59,11 @@ switches, both off by default, gate the feature; with them off the remote code i
    and `rpc` (path facts, git credentials, file bridge, process control, reads). No channel gets a connection of its
    own. Control lost: after a fixed grace G (10 s) the node ends every turn whose CLI was running, and closes at once
    a turn whose CLI had not started (it takes no spawn); the main host fails them; a reconnect does not save them.
-   A turn whose `exit` the node cannot be sure the main host read (its data connection did not close with a completed
-   1000 handshake after it) — a lost data connection included — is reported as `turn-ended {cleared}` over control,
-   kept and re-sent after each accepted auth until the main host answers `turn-ended-ack`; repeats are ignored. The
-   node decides `cleared` once per turn, and the `exit`, its own record and `turn-ended` all carry it; the main host
-   starts no new turn in that session before `cleared: true`.
+   Every turn's final result is reported as `turn-ended {cleared}` over control — how the data connection closed proves
+   nothing (a channel the main host closed takes no later `exit`) — kept on the node's disk before the CLI's record goes
+   and re-sent after each accepted auth (an agent restart included) until the main host answers `turn-ended-ack`;
+   repeats are ignored. The node decides `cleared` once per turn, and the `exit`, its own record and `turn-ended` all
+   carry it; the main host starts no new turn in that session before `cleared: true`.
    Revocation ends everything without grace. Resuming a dropped turn waits for RN-10.
 3. **The node is untrusted. Enforce at the main host's end (R3–R9).** The node's native tools act only on the owner's
    machine. Every path into the main host is checked where it lands:

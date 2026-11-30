@@ -173,13 +173,14 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
   끝났지만 확인 못 한 턴. 재접속 뒤 메인이 붙들고 있는 턴과 대조한다.
 - `open-channel`: 그 턴의 `sessionKey` · `turnId`, 노드가 쓸 SDK · CLI 버전, 1회용 채널 토큰.
-- `turn-ended {sessionKey, turnId, cleared}`: 노드가 턴의 `exit`를 메인이 읽었다고 확신할 수 없을 때 — `exit`를 쌓은 뒤 그 data
-  연결이 1000 close 핸드셰이크(상대의 close 응답까지)로 닫히지 않았을 때, 또는 `exit` 전에 연결이 끊겼을 때 — 그리고 CLI 세션이
-  나중에야 비었다고 확인됐을 때 보낸다. `cleared`는 노드가 그 턴에 한 번 정한 답이고, data의 `exit` · 노드의 기록 · `turn-ended`가 같은
-  값을 싣는다. 노드는 메인의 `turn-ended-ack`(같은 `sessionKey` · `turnId` · `cleared`)를 받을 때까지 간직하고, 수락된 auth마다 다시
-  보낸다.
+- `turn-ended {sessionKey, turnId, cleared}`: 노드는 **모든 턴의 최종 결과**를 control로 보낸다(멱등) — data 연결이 어떻게 닫혔는지는
+  증거가 아니다(메인이 먼저 깨끗한 close를 시작하면 그 채널은 뒤에 온 `exit`를 받지 않는다). CLI 세션이 나중에야 비었다고 확인되면
+  그것도 보낸다. `cleared`는 노드가 그 턴에 한 번 정한 답이고, data의 `exit` · 노드의 기록 · `turn-ended`가 같은 값을 싣는다. 노드는
+  결과를 CLI 기록을 지우기 **전에** 디스크(`run/ended-*.json`)에 남기고, 메인의 `turn-ended-ack`(같은 `sessionKey` · `turnId` ·
+  `cleared`)를 받을 때만 지운다 — 수락된 auth마다(에이전트가 다시 떠도) 다시 보낸다.
 - 메인은 한 턴의 끝을 여러 번 받을 수 있다(data의 `exit`과 control의 `turn-ended`, 재접속 뒤 재전송) — 중복은 무시하고(멱등), 보류
-  해제는 `cleared: true`를 처음 본 때 한 번이다. 받은 `turn-ended`마다 `turn-ended-ack`로 답한다.
+  해제는 `cleared: true`를 처음 본 때 한 번이다. 순서도 무관하다: `turn-ended{cleared:true}`가 그 턴의 data 연결이 끝나기 전에 와도
+  반영한다(그 턴은 보류하지 않음). 받은 `turn-ended`마다 `turn-ended-ack`로 답한다.
 - `revoked`: 노드가 메인에서 지워졌다(또는 모르는 노드). `bye`: 의도한 종료(인증 거절 · 종료).
 
 채널 토큰 (C2 · C3 · C4):

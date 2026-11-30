@@ -18,12 +18,12 @@
  *                                               <token>` (one use, short-lived), then get the CLI that SDK version
  *                                               pins and run it there for that session's turn
  *   node → main   turn-ended {sessionKey, turnId, cleared}
- *                                               a turn ended and the node could not confirm that its `exit` reached the
- *                                               main side (its data connection did not close with a completed 1000
- *                                               handshake after the exit), or its CLI session was confirmed gone later:
- *                                               `cleared` = nothing of it runs any more. Kept until the main side
- *                                               acknowledges it; sent again after every accepted auth until then. The
- *                                               main side may see one turn's end more than once — it ignores repeats
+ *                                               every turn's final result (whatever its data connection did), and a
+ *                                               later confirmation that its CLI session is gone: `cleared` = nothing of
+ *                                               it runs any more. Idempotent; kept by the node (on disk) until the main
+ *                                               side acknowledges it, and sent again after every accepted auth until
+ *                                               then. The main side may see one turn's end more than once (this, the
+ *                                               data connection's `exit`) — it ignores repeats
  *   main → node   turn-ended-ack {sessionKey, turnId, cleared}
  *                                               the main side has that report: the node stops sending it
  *   main → node   revoked {}                    the node is gone from the main host (deleted, or unknown): end every

@@ -208,6 +208,11 @@ export async function sweepOrphanClis(
     readonly hooks?: ProcessHooks;
     /** Why a turn could not be confirmed gone (a process list that failed, a process that outlived SIGKILL). */
     readonly onError?: (message: string) => void;
+    /**
+     * Called with a record whose turn is confirmed gone, before the record is removed — to keep the turn's result
+     * (`turn-reports.ts`). A throw keeps the record for the next try.
+     */
+    readonly onCleared?: (record: CliProcessRecord) => void;
   },
 ): Promise<SweepResult> {
   const result: SweepResult = { ended: [], reused: [], kept: [], cleared: [] };
@@ -235,6 +240,13 @@ export async function sweepOrphanClis(
     }
     if (outcome === 'reused') result.reused.push(record.pid);
     if (outcome === 'ended') result.ended.push(record.pid);
+    try {
+      options.onCleared?.(record);
+    } catch (error) {
+      options.onError?.((error as Error).message);
+      result.kept.push(record.pid);
+      continue;
+    }
     fs.rmSync(full, { force: true });
     result.cleared.push(record);
   }
@@ -352,6 +364,18 @@ function readLockFile(file: string): LockFile | undefined {
     owner: { pid: value.pid, startedAt: value.startedAt },
     key: createHash('sha256').update(text).digest('hex').slice(0, 32),
   };
+}
+
+/**
+ * Who holds the one-agent lock in `runDir`, and whether it still runs — undefined when there is no lock. Throws
+ * {@link AgentLockError} when the lock names no owner that can be checked.
+ */
+export function agentLockHolder(
+  runDir: string,
+  ownerState: (owner: LockIdentity) => OwnerState = lockOwnerState,
+): { readonly owner: LockIdentity; readonly state: OwnerState } | undefined {
+  const lock = readLockFile(path.join(runDir, LOCK));
+  return lock ? { owner: lock.owner, state: ownerState(lock.owner) } : undefined;
 }
 
 /** Make a hard link `to` → `from`'s file; false when `to` exists (never overwrites). */
