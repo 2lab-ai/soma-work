@@ -156,10 +156,20 @@ switches, both off by default, gate the feature; with them off the remote code i
   environment of Apple's own programs (and of hardened apps), so a marked system binary that left the session is not
   found either. An unreadable environment is skipped only for an Apple program (`/bin`, `/sbin`, `/usr/bin`,
   `/usr/sbin`, `/usr/libexec`, `/System`), a process older than the turn, one with a live parent other than launchd,
-  or an app-bundle executable (under `Applications/…/*.app/Contents/`, or in any `*.app/Contents/MacOS/`) whose parent
-  is launchd — an app the user launched from the Dock or Finder during the turn; a same-user orphan from during the
-  turn that stays unreadable makes the exit `cleared: false`. A turn process that is an app bundle, escaped to launchd
-  and hides its environment is the accepted residual: it is not found. Zombies count as gone. A lookup that fails does
+  or the program of a signed app the user launched from the Dock or Finder: parent launchd, executable
+  `<bundle>.app/Contents/MacOS/<name>` (normalised, innermost `.app`), the bundle under `/Applications`,
+  `/System/Applications` or `~/Applications`, and `codesign --verify --strict -R='anchor apple generic'` passing on the
+  bundle (its seal, and a chain to Apple's CA: Apple, App Store or Developer ID). The verdict is kept for the node's
+  lifetime per (bundle path, bundle mtime, mtime and size of each file in `Contents/MacOS`); a failed check, or one not
+  done within the scan's deadline (not kept), does not excuse it. A signed binary copied into a made-up `X.app` fails
+  the seal; that bundle re-signed ad hoc fails the anchor. Any other same-user orphan from during the turn that stays
+  unreadable makes the exit `cleared: false`. The accepted residual: a turn process that is the program of a verified
+  app bundle, escaped to launchd and hides its environment, is not found. The marker counts wherever the exact string
+  `SOMA_NODE_TURN=<value>` is a NUL-delimited string after the executable path (argument or environment): an empty
+  argv[0] cannot be told from the padding, so the buffer is not walked by argc. `cleared: true` takes
+  `MIN_CONFIRMATION_SCANS` (3) complete scans in a row with all three lookups empty, before any signal as after one —
+  one scan is not atomic. A lost channel's delayed SIGKILL is cancelled once the cleanup is confirmed (its session id
+  may belong to another program by then). Zombies count as gone. A lookup that fails does
   not spare what the others found: it (noted descendants after their pid and start time are checked) and the CLI's
   process group still get SIGTERM, the grace and SIGKILL, and the exit says `cleared: false`. Linux nodes (epic 3)
   close this with cgroups.

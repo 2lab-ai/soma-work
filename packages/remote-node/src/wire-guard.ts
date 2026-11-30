@@ -69,11 +69,13 @@ function holdsPath(text: string, path: string): boolean {
 }
 
 /**
- * The absolute paths a text names, normalised (`/./`, `/a/../`, `//` collapsed): every `file:` URI's path (no host
+ * The absolute paths a text names, normalised (`/./`, `/a/../`, `//` collapsed): the whole text (or what follows a
+ * flag's `=`) when it is a path — spaces kept, `/Library/./Application Support/x` — every `file:` URI's path (no host
  * or `localhost`, any case) and every path that starts after a character no path name would contain.
  */
 function pathTokens(text: string): string[] {
   const out: string[] = [];
+  for (const whole of [text, text.slice(text.indexOf('=') + 1)]) if (whole.startsWith('/')) out.push(whole);
   // A URL's authority ends where its path begins: `https://host/main/home` names `/main/home`.
   for (const match of text.matchAll(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\s"'`,;]*(\/[^\s"'`,;]*)/g)) out.push(match[1]);
   for (const match of text.matchAll(/file:\/\/(?:localhost)?(\/[^\s"'`,;]*)/gi)) out.push(match[1]);
@@ -102,10 +104,11 @@ function namesMainPath(text: string, path: string): boolean {
 }
 
 /**
- * A `file:` scheme: at the start, or after a character no URI scheme could contain (so `profile:` or `Dockerfile:` is
- * not one), in any case — also once percent-decoded.
+ * A `file:` URI: the scheme at the start or after a character no URI scheme could contain (so `profile:` or
+ * `Dockerfile:` is not one), then a path (`file:/x`, `file:///x`, `file://host/x`) — "this file: README.md" is prose.
+ * Any case; also once percent-decoded.
  */
-const FILE_SCHEME = /(?:^|[^A-Za-z0-9+.-])file:/i;
+const FILE_SCHEME = /(?:^|[^A-Za-z0-9+.-])file:\//i;
 
 /** A `file:` URI, in any case and with any host — also once percent-decoded. */
 function holdsFileUri(text: string): boolean {

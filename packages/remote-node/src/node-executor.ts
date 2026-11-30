@@ -198,6 +198,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   /** When this turn's CLI was started (ms): a process older than that cannot be the turn's. */
   let cliStartedAt = 0;
   let heldByBacklog = false;
+  /** The SIGKILL a lost channel schedules after the grace; cancelled once the cleanup confirmed nothing is left. */
+  let lostChannelKill: ReturnType<typeof setTimeout> | undefined;
 
   const emit = (event: NodeExecutorEvent) => {
     try {
@@ -360,7 +362,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   /**
    * After the CLI exits: end everything of the turn — SIGTERM, the grace, SIGKILL — re-reading the set before each
-   * signal, and confirm that nothing of it is left. True only when the whole set was read as empty; a lookup that fails
+   * signal, and confirm that nothing of it is left. True only when MIN_CONFIRMATION_SCANS complete reads in a row found
+   * the whole set empty — before any signal as after one; a lookup that fails
    * or times out, or a process that outlives SIGKILL, means "not confirmed". A lookup that fails does not stop the
    * rest: what the other lookups found still gets SIGTERM, the grace and SIGKILL, and so does the CLI's process group
    * (its members cannot be watched then, so the grace is waited out in full).
@@ -386,33 +389,44 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       signalPids(pids, signal);
       if (blind) signalGroup(sid, signal);
     };
-    // Waits long enough for MIN_CONFIRMATION_SCANS scans at the speed measured; only an empty read confirms.
-    const settle = async (baseMs: number): Promise<number[]> => {
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 100));
+    /**
+     * After a signal: reads until MIN_CONFIRMATION_SCANS complete reads in a row find nothing (confirmed — one read is
+     * not atomic: a process can be handed off between its listing and its inspection), or until the wait is over — at
+     * least `baseMs` and that many scans at the speed measured — with the last read not empty (what it found).
+     */
+    const settle = async (baseMs: number): Promise<{ confirmed: boolean; left: number[] }> => {
       const begun = Date.now();
-      let left = await scan();
-      let scans = 1;
-      while (
-        left.length > 0 &&
-        (Date.now() - begun < Math.max(baseMs, MIN_CONFIRMATION_SCANS * slowestScanMs) ||
-          scans < MIN_CONFIRMATION_SCANS)
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        left = await scan();
+      let scans = 0;
+      let emptyInARow = 0;
+      for (;;) {
+        const left = await scan();
         scans += 1;
+        emptyInARow = left.length === 0 && !blind ? emptyInARow + 1 : 0;
+        if (emptyInARow >= MIN_CONFIRMATION_SCANS) return { confirmed: true, left };
+        const over =
+          scans >= MIN_CONFIRMATION_SCANS &&
+          Date.now() - begun >= Math.max(baseMs, MIN_CONFIRMATION_SCANS * slowestScanMs);
+        if (over && emptyInARow === 0) return { confirmed: false, left };
+        await pause();
       }
-      return left;
     };
     try {
-      let left = await scan();
-      if (left.length === 0 && !blind) return true;
-      const termAt = Date.now();
-      signalSet(left, 'SIGTERM');
-      left = await settle(killGraceMs);
-      if (left.length === 0 && !blind) return true;
-      if (blind) await new Promise((resolve) => setTimeout(resolve, Math.max(termAt + killGraceMs - Date.now(), 0)));
+      // Before any signal, too: MIN_CONFIRMATION_SCANS empty reads in a row confirm; the first that finds something
+      // (or cannot read a source) starts the ending.
+      let found: number[] = [];
+      let quiet = true;
+      for (let read = 0; quiet && read < MIN_CONFIRMATION_SCANS; read += 1) {
+        if (read > 0) await pause();
+        found = await scan();
+        quiet = found.length === 0 && !blind;
+      }
+      if (quiet) return true;
+      signalSet(found, 'SIGTERM');
+      // A source that cannot be read never confirms, so the whole grace is waited out (the group cannot be watched).
+      if ((await settle(killGraceMs)).confirmed) return true;
       signalSet(await scan(), 'SIGKILL');
-      left = await settle(SESSION_KILL_WAIT_MS);
-      return left.length === 0 && !blind;
+      return (await settle(SESSION_KILL_WAIT_MS)).confirmed;
     } catch (error) {
       emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });
       signalGroup(sid, 'SIGKILL');
@@ -559,6 +573,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       }, PIPE_CLOSE_WAIT_MS);
       void Promise.all([pipesDone, cleared]).then(([, confirmed]) => {
         clearTimeout(closeWait);
+        // Nothing of the turn is left: a lost channel's pending SIGKILL would only find the old session id, which
+        // the OS may have given to another program by then.
+        if (confirmed) clearTimeout(lostChannelKill);
         sendExit(exitStatus.code, exitStatus.signal, confirmed);
       });
     });
@@ -629,7 +646,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     emit({ type: 'channel-lost', pid, reason: info.reason });
     signalTree('SIGTERM');
     void signalSession('SIGTERM');
-    setTimeout(() => {
+    lostChannelKill = setTimeout(() => {
       // Still running → the whole tree; already gone → only the noted descendants that still run as the same program.
       // The session gets its SIGKILL either way (the exit handler also ends whatever is left once the CLI is gone).
       signalTree('SIGKILL');
