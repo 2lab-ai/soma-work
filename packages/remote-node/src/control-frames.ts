@@ -176,7 +176,7 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) fail('not an object');
   const value = parsed as Fields;
   const type = value.type;
-  if (typeof type !== 'string' || !Object.hasOwn(CONTROL_FRAME_SENDER, type))
+  if (typeof type !== 'string' || !Object.keys(CONTROL_FRAME_SENDER).includes(type))
     fail(`unknown control frame type ${JSON.stringify(type)}`);
   const allowed = CONTROL_FRAME_SENDER[type as ControlFrame['type']];
   if (sender && allowed !== 'either' && allowed !== sender) fail(`the ${sender} side does not send ${type}`);
