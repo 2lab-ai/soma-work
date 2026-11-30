@@ -62,14 +62,12 @@ function newProcess(
   overrides: {
     onStderr?: (data: string) => void;
     signal?: AbortSignal;
-    unconfirmedHoldMs?: number;
     killExitDeadlineMs?: number;
     maxBufferedStdout?: number;
   } = {},
 ) {
   const scripted = scriptedChannel();
   const process = new RemoteClaudeProcess({
-    unconfirmedHoldMs: overrides.unconfirmedHoldMs,
     killExitDeadlineMs: overrides.killExitDeadlineMs,
     maxBufferedStdout: overrides.maxBufferedStdout,
     channel: scripted.channel,
@@ -278,16 +276,26 @@ describe('RemoteClaudeProcess', () => {
 });
 
 describe('RemoteClaudeProcess — what the node confirmed', () => {
-  it('an exit frame is a confirmed exit; a lost channel is not, and carries the hold the registry keeps', () => {
+  it('an exit the node reports with its session cleared is confirmed; a lost channel is not, and names its turn', () => {
     const confirmed = newProcess();
     confirmed.process.stdout.resume();
-    confirmed.deliver({ type: 'exit', code: 0, signal: null });
+    confirmed.deliver({ type: 'exit', code: 0, signal: null, cleared: true });
     expect(confirmed.process.exitConfirmed).toBe(true);
 
-    const lost = newProcess({ unconfirmedHoldMs: 4_321 });
+    const lost = newProcess();
     lost.drop('reset');
     expect(lost.process.exitConfirmed).toBe(false);
-    expect(lost.process.unconfirmedHoldMs).toBe(4_321);
+    expect(lost.process.turnId).toBe('t-1');
+  });
+
+  it('an exit whose session the node could not confirm cleared (or did not say) stays unconfirmed', () => {
+    for (const cleared of [false, undefined]) {
+      const { process, deliver, exits } = newProcess();
+      process.stdout.resume();
+      deliver({ type: 'exit', code: 0, signal: null, ...(cleared === undefined ? {} : { cleared }) });
+      expect(exits).toEqual([[0, null]]);
+      expect(process.exitConfirmed).toBe(false);
+    }
   });
 
   it('a SIGKILL the node does not answer with an exit in time: the channel is closed and the exit is unconfirmed', async () => {

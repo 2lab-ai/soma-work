@@ -77,6 +77,15 @@ const CLIS = {
         process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n', () => setTimeout(() => process.exit(0), 30));
       }, 150);
     });`,
+  sessionLeaver: `
+    // A grandchild in a process group of its own (job control), whose parent shell is gone at once; then the CLI
+    // leaves immediately — nothing watching from outside could have seen it under the CLI.
+    const pid = require('node:child_process').execFileSync('/bin/sh', ['-c', 'set -m; sleep 68 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).trim();
+    process.stdout.write(JSON.stringify({ pids: [Number(pid)] }) + '\\n', () => process.exit(0));`,
+  sessionHolder: `
+    const pid = require('node:child_process').execFileSync('/bin/sh', ['-c', 'set -m; sleep 69 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).trim();
+    process.stdout.write(JSON.stringify({ pids: [Number(pid)] }) + '\\n');
+    setInterval(() => {}, 1000);`,
   closesStdin: `
     require('node:fs').closeSync(0);
     process.stdout.write('closed\\n');
@@ -115,7 +124,7 @@ afterAll(() => {
 });
 
 /** Two ends of an in-memory channel; frames cross asynchronously and in order, like over a socket. */
-function channelPair(): { main: FrameChannel; node: FrameChannel } {
+function channelPair(): { main: FrameChannel; node: FrameChannel & { bufferedAmount: number } } {
   const make = () => ({
     frames: [] as Array<(frame: Frame) => void>,
     closes: [] as Array<(info: ChannelClose) => void>,
@@ -147,11 +156,18 @@ function channelPair(): { main: FrameChannel; node: FrameChannel } {
       return self.closed;
     },
   });
-  return { main: channel(a, b), node: channel(b, a) };
+  const node = channel(b, a) as FrameChannel & { bufferedAmount: number };
+  // The node side's send backlog, as a socket would report it (set by tests that play a slow link).
+  node.bufferedAmount = 0;
+  return { main: channel(a, b), node };
 }
 
 interface Session {
   readonly main: FrameChannel;
+  readonly node: FrameChannel & { bufferedAmount: number };
+  /** For each frame type received: whether `pid` was alive when that frame arrived (set with `watchAlive`). */
+  readonly aliveAt: Map<string, boolean>;
+  watchAlive(pid: number): void;
   readonly received: Frame[];
   readonly events: NodeExecutorEvent[];
   stdout(): string;
@@ -162,13 +178,27 @@ interface Session {
 
 function serve(
   cli: CliName | undefined,
-  overrides: { baseEnv?: Record<string, string>; killGraceMs?: number; executable?: string; workRoot?: string } = {},
+  overrides: {
+    baseEnv?: Record<string, string>;
+    killGraceMs?: number;
+    executable?: string;
+    workRoot?: string;
+    watchMs?: number;
+    listSession?: (sid: number) => Promise<number[]>;
+    backlogHighBytes?: number;
+    backlogTimeoutMs?: number;
+  } = {},
 ): Session {
   const { main, node } = channelPair();
   const received: Frame[] = [];
   const events: NodeExecutorEvent[] = [];
+  const aliveAt = new Map<string, boolean>();
+  let watched: number | undefined;
   let closed = false;
-  main.onFrame((frame) => received.push(frame));
+  main.onFrame((frame) => {
+    received.push(frame);
+    if (watched !== undefined && !aliveAt.has(frame.type)) aliveAt.set(frame.type, isProcessAlive(watched));
+  });
   main.onClose(() => {
     closed = true;
   });
@@ -177,8 +207,11 @@ function serve(
     resolveCli: (version) =>
       version === '1.0.0' ? (overrides.executable ?? (cli ? wrappers[cli] : undefined)) : undefined,
     killGraceMs: overrides.killGraceMs ?? 300,
-    watchMs: 100,
+    watchMs: overrides.watchMs ?? 100,
     workRoot: overrides.workRoot,
+    listSession: overrides.listSession,
+    backlogHighBytes: overrides.backlogHighBytes,
+    backlogTimeoutMs: overrides.backlogTimeoutMs,
     onEvent: (event) => {
       events.push(event);
       if (event.type === 'spawned') started.add(event.pid);
@@ -186,6 +219,11 @@ function serve(
   });
   return {
     main,
+    node,
+    aliveAt,
+    watchAlive: (pid) => {
+      watched = pid;
+    },
     received,
     events,
     stdout: () => {
@@ -494,6 +532,73 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.received.some((f) => f.type === 'error' && /stdin/.test(f.message))).toBe(true);
     const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
     await until(() => !isProcessAlive(cli), 5_000, 'the CLI to end');
+  });
+
+  it('ends the whole session after a normal exit — a grandchild in its own group that no watch saw — before it reports the exit', async () => {
+    const session = serve('sessionLeaver', { watchMs: 60_000 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it.each([
+    'kill',
+    'lost channel',
+  ] as const)('the %s path ends the whole session too, before any exit is reported', async (how) => {
+    const session = serve('sessionHolder', { watchMs: 60_000, killGraceMs: 300 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    if (how === 'kill') {
+      session.main.send({ type: 'kill', signal: 'SIGKILL' });
+      await until(() => session.exit(), 15_000, 'exit');
+      expect(session.exit()).toMatchObject({ type: 'exit', signal: 'SIGKILL', cleared: true });
+      expect(session.aliveAt.get('exit')).toBe(false);
+    } else {
+      session.main.close('network gone');
+      await until(() => !isProcessAlive(pids[0]), 10_000, 'the grandchild to end');
+    }
+  });
+
+  it('when it cannot confirm the session is empty, the exit says so (the main side then keeps the session held)', async () => {
+    const session = serve('echo', {
+      listSession: async () => {
+        throw new Error('cannot read session ids');
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null, cleared: false });
+  });
+
+  it('holds the CLI’s stdout while its own send backlog is over the bound, resumes below it', async () => {
+    const session = serve('flood', { backlogHighBytes: 1024 * 1024, backlogTimeoutMs: 60_000 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
+    session.node.bufferedAmount = 8 * 1024 * 1024;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const held = session.stdout().length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(session.stdout().length).toBe(held);
+    expect(session.exit()).toBeUndefined();
+    session.node.bufferedAmount = 0;
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.stdout().length).toBe(65536 * 64);
+  });
+
+  it('a send backlog that stays over the bound too long fails the turn', async () => {
+    const session = serve('flood', { backlogHighBytes: 1024 * 1024, backlogTimeoutMs: 300 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
+    session.node.bufferedAmount = 8 * 1024 * 1024;
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(session.received.some((f) => f.type === 'error' && /backlog/.test(f.message))).toBe(true);
   });
 
   it('SIGKILL ends the whole CLI tree, children in other process groups included', async () => {

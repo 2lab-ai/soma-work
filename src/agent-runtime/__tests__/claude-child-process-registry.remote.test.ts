@@ -120,33 +120,36 @@ describe('ClaudeChildProcessRegistry — remote children', () => {
 });
 
 describe('ClaudeChildProcessRegistry — a remote exit the node never confirmed', () => {
-  function unconfirmed(holdMs: number): FakeRemoteChild {
+  function unconfirmed(turnId: string): FakeRemoteChild {
     const child = remoteChild();
-    Object.defineProperties(child, {
-      exitConfirmed: { get: () => false },
-      unconfirmedHoldMs: { value: holdMs },
-    });
+    Object.defineProperties(child, { exitConfirmed: { get: () => false }, turnId: { value: turnId } });
     return child;
   }
 
-  it('holds the session for the hold: live to the next turn’s cleanup, nothing to kill, then released', async () => {
+  it('holds the session with no time limit — past the old 12 s bound — until the node confirms the exit', async () => {
+    vi.useFakeTimers();
     const registry = new ClaudeChildProcessRegistry();
-    const child = unconfirmed(200);
+    const child = unconfirmed('turn-a');
     registry.track(child, { sessionKey: 'work:C1:1.1' });
     child.finish(null, null);
 
+    await vi.advanceTimersByTimeAsync(13_000);
     expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(true);
     expect(registry.killSession('work:C1:1.1', 'SIGKILL')).toBe(0);
-    expect(await registry.waitForSessionExit('work:C1:1.1', 50)).toBe(false);
-    const started = Date.now();
-    expect(await registry.waitForSessionExit('work:C1:1.1', 2_000)).toBe(true);
-    expect(Date.now() - started).toBeLessThan(1_000);
+    const waiting = registry.waitForSessionExit('work:C1:1.1', 60_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(true);
+
+    expect(registry.confirmRemoteExit('work:C1:1.1', 'another-turn')).toBe(false);
+    expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(true);
+    expect(registry.confirmRemoteExit('work:C1:1.1', 'turn-a')).toBe(true);
+    expect(await waiting).toBe(true);
     expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(false);
   });
 
   it('does not hold up shutdown: drain is not waiting on what it cannot reach', async () => {
     const registry = new ClaudeChildProcessRegistry();
-    const child = unconfirmed(60_000);
+    const child = unconfirmed('turn-b');
     registry.track(child, { sessionKey: 'work:C1:1.1' });
     child.finish(null, null);
     const started = Date.now();
@@ -157,7 +160,7 @@ describe('ClaudeChildProcessRegistry — a remote exit the node never confirmed'
   it('a confirmed exit releases the session at once', () => {
     const registry = new ClaudeChildProcessRegistry();
     const child = remoteChild();
-    Object.defineProperties(child, { exitConfirmed: { get: () => true }, unconfirmedHoldMs: { value: 60_000 } });
+    Object.defineProperties(child, { exitConfirmed: { get: () => true }, turnId: { value: 'turn-c' } });
     registry.track(child, { sessionKey: 'work:C1:1.1' });
     child.finish(0, null);
     expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(false);

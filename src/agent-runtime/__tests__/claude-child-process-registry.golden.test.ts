@@ -174,7 +174,7 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     const offenders = productionFiles.filter((file) => {
       if (file.startsWith('src/agent-runtime/remote/') || file.startsWith('packages/remote-node/')) return false;
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
-      return /from\s+['"][^'"]*agent-runtime\/remote\b|from\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(
+      return /(?:from|import)\s+['"][^'"]*agent-runtime\/remote\b|(?:from|import)\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(
         source,
       );
     });

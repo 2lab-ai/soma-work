@@ -157,9 +157,8 @@ interface TurnSetup {
   readonly options: Partial<Options>;
   readonly sessionKey?: string;
   readonly deadAfterMs?: number;
-  /** How long the registry holds a remote child whose exit the node never confirmed (ms). */
-  readonly unconfirmedHoldMs?: number;
   readonly nodeUrl?: string;
+  readonly nodeToken?: string;
   readonly nodeFrames?: RecordedFrame[];
   /** Called for each SDK message; may drive the turn (abort, close, kill) once it reaches a point. */
   readonly onMessage?: (message: SDKMessage, turn: { close(): void }) => void | Promise<void>;
@@ -210,10 +209,14 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
   const stderr: string[] = [];
   const factory = createRemoteProcessFactory({
     cliVersion: PINNED_CLI_VERSION,
-    unconfirmedHoldMs: setup.unconfirmedHoldMs,
     openChannel: () =>
       tapChannel(
-        webSocketFrameChannel(new WebSocket(setup.nodeUrl ?? node.url), { deadAfterMs: setup.deadAfterMs }),
+        webSocketFrameChannel(
+          new WebSocket(setup.nodeUrl ?? node.url, {
+            headers: { authorization: `Bearer ${setup.nodeToken ?? node.token}` },
+          }),
+          { deadAfterMs: setup.deadAfterMs },
+        ),
         mainFrames,
       ),
   });
@@ -912,6 +915,21 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(run.children[0].exits).toEqual([[0, null]]);
   }, 60_000);
 
+  it('the loopback node refuses a connection without its token (or with a wrong one): no spawn', async () => {
+    const before = node.events.length;
+    for (const headers of [{}, { authorization: 'Bearer not-the-token' }]) {
+      const socket = new WebSocket(node.url, { headers });
+      const outcome = await new Promise<string>((resolve) => {
+        socket.on('unexpected-response', (_req, res) => resolve(`http ${res.statusCode}`));
+        socket.on('open', () => resolve('open'));
+        socket.on('error', (error) => resolve(`error ${error.message}`));
+      });
+      expect(outcome).toMatch(/^(http 401|error)/);
+      socket.terminate();
+    }
+    expect(node.events.length).toBe(before);
+  });
+
   it('a missing working folder outside the node’s work root fails the turn with an error, and nobody makes it', async () => {
     const missing = path.join(nodeRoot, `no-such-folder-${randomUUID()}`);
     const before = mock.requests.length;
@@ -933,10 +951,9 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     }
   });
 
-  it('a lost channel ends the turn on the main side and the CLI tree on the node; the session is held until the node’s cleanup must be over', async () => {
+  it('a lost channel ends the turn on the main side and the CLI tree on the node; the session stays held until the node confirms', async () => {
     const cwd = freshNodeFolder();
     const sessionKey = `rn1:lost:${randomUUID()}`;
-    const holdMs = 2_500;
     const marker = 'sleep 37.4';
     mock.setScript(({ body }) =>
       body.messages.length === 1
@@ -949,7 +966,6 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     const run = await runTurn({
       prompt: 'sleep',
       sessionKey,
-      unconfirmedHoldMs: holdMs,
       options: { cwd, permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },
       onMessage: async (message) => {
         if (message.type !== 'assistant' || droppedAt) return;
@@ -976,8 +992,15 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
       6_000,
       'the node to end the CLI tree',
     );
-    // Once the hold is over the session is released, and its next turn runs normally.
-    expect(await nextTurnMayStart(sessionKey, holdMs + 2_000, 300)).toBe(true);
+    // Time does not release it: well after the node ended the tree, the session is still held.
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    expect(await nextTurnMayStart(sessionKey, 300, 300)).toBe(false);
+    expect(node.events.filter((e) => e.type === 'spawned').length).toBe(spawnsBefore);
+    // Only the node's confirmation does (RN-2 wires it; here the test plays the node's report for that turn).
+    const turnId = (run.nodeFrames.find((r) => r.dir === 'in' && r.frame.type === 'spawn')?.frame as { turnId: string })
+      .turnId;
+    expect(getClaudeChildProcessRegistry().confirmRemoteExit(sessionKey, turnId)).toBe(true);
+    expect(await nextTurnMayStart(sessionKey, 300, 300)).toBe(true);
     mock.setScript(({ body }) => (body.messages.length === 1 ? text('again') : undefined));
     const again = await runTurn({ prompt: 'again', sessionKey, options: { cwd } });
     expect(again.error).toBeUndefined();
@@ -1016,6 +1039,7 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
       const run = await runTurn({
         prompt: 'sleep',
         nodeUrl: silent.url,
+        nodeToken: silent.token,
         nodeFrames: silentFrames,
         deadAfterMs,
         options: { cwd, permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },

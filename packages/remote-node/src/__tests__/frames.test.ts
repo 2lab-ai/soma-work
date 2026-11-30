@@ -12,6 +12,8 @@ const valid: Frame[] = [
   { type: 'exit', code: 0, signal: null },
   { type: 'exit', code: null, signal: 'SIGKILL' },
   { type: 'exit', code: null, signal: null },
+  { type: 'exit', code: 0, signal: null, cleared: true },
+  { type: 'exit', code: null, signal: 'SIGKILL', cleared: false },
   { type: 'error', message: 'no such folder' },
   { type: 'flow', state: 'pause' },
   { type: 'flow', state: 'resume' },
@@ -55,6 +57,7 @@ describe('frames', () => {
     ['data that is not base64', '{"type":"stdin","data":"%%%"}'],
     ['a signal off the list', '{"type":"kill","signal":"SIGSTOP"}'],
     ['a fractional exit code', '{"type":"exit","code":1.5,"signal":null}'],
+    ['a cleared that is not a boolean', '{"type":"exit","code":0,"signal":null,"cleared":"yes"}'],
     ['a flow state off the list', '{"type":"flow","state":"maybe"}'],
     ['an extra field', '{"type":"stdin-end","x":1}'],
   ])('rejects %s', (_label, text) => {

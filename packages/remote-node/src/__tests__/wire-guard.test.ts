@@ -189,6 +189,15 @@ describe('main-side paths', () => {
       inspectSpawnFrame({ cwd: '/main/homework/x', args: ['--add-dir', '/main/data2'], env: {} }, { mainPaths }),
     ).toEqual([]);
   });
+
+  it('nor is a path that merely ends in one (/srv/main/home is not /main/home)', () => {
+    expect(
+      inspectSpawnFrame({ cwd: '/srv/main/home/x', args: ['--add-dir', 'x/main/data'], env: {} }, { mainPaths }),
+    ).toEqual([]);
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--add-dir=/main/home/w'], env: {} }, { mainPaths })).toEqual([
+      'args[0]: a main-side path',
+    ]);
+  });
 });
 
 describe('secretValuesOf', () => {
