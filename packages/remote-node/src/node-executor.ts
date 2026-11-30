@@ -426,6 +426,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       // A source that cannot be read never confirms, so the whole grace is waited out (the group cannot be watched).
       if ((await settle(killGraceMs)).confirmed) return true;
       signalSet(await scan(), 'SIGKILL');
+      // A source that cannot be read never confirms: waiting on it after SIGKILL would only delay the exit.
+      if (blind) return false;
       return (await settle(SESSION_KILL_WAIT_MS)).confirmed;
     } catch (error) {
       emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });
