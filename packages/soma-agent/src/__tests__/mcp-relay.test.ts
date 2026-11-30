@@ -153,7 +153,7 @@ describe('soma-agent mcp-relay', () => {
     const env = proxy.addTurn('swtt_another_turn_token_0123456789', { send: () => true, isClosed: false }).env({
       PATH: '/usr/bin',
     });
-    expect(env.PATH.split(path.delimiter)[0]).toBe(path.join(root, 'run', TURN_BIN_DIR));
+    expect((env.PATH ?? '').split(path.delimiter)[0]).toBe(path.join(root, 'run', TURN_BIN_DIR));
   });
 });
 

@@ -5,7 +5,7 @@ import SomaVerify.ToolPolicy.Model
 /-!
 # Conformance vectors for `SomaVerify.ToolPolicy`
 
-`verification/vectors/tool-policy.json` holds eleven kinds of case, told apart by `kind`.
+`verification/vectors/tool-policy.json` holds twelve kinds of case, told apart by `kind`.
 
 Replayed by `tool-policy.lean-conformance.test.ts`, which mocks the guard primitives with each
 row's `prims` and calls the real `evaluateToolPolicy` once per entry of `calls`. Every call also
@@ -25,7 +25,9 @@ other, so a wrong argument or a wrong check fails the replay.
 * `tool-names`: every native tool and a set of near misses (case, spacing, look-alike letters,
   prefixes, the empty name), with no primitive firing, each firing alone, and all firing, in
   every mode, for admins and non-admins.
-* Every `expect` is the output of `evaluateToolPolicyNode` (#1531: the node-turn step 0, then
+* Every `expect` is the output of `evaluateToolPolicyCard` (#1532: the tiers, then the node-card
+  case when `nodeTurn.stage` is set; a row without a stage gets the tiers' result,
+  `ProofsNodeCard.lean`), that is of `evaluateToolPolicyNode` (#1531: the node-turn step 0, then
   `evaluateToolPolicySsh`; a row without `nodeTurn` gets the latter's, `ProofsNode.lean`), the model of the whole TS function
   (phase 4 with the native write boundary, plan mode, the environment plugin MCP step, and phase 8:
   the ssh ban for every user and a message per devops-secret reason); a row whose call is not a
@@ -65,9 +67,14 @@ other, so a wrong argument or a wrong check fails the replay.
   `mcp__` tools and the tools of the other steps. The replay fails when the policy asks the check
   about a tool outside the prefix, or for an admin.
 
-* `node-turn` (#1531): the only rows with `ctx.nodeTurn` set, as `nodeTurn`: every pattern of
+* `node-turn` (#1531): rows with `ctx.nodeTurn` set and no stage, as `nodeTurn`: every pattern of
   `patterns`, in every mode, for admins and non-admins, with and without the live incident context,
   over the calls of the `native-write` rows. Write, Edit and NotebookEdit are denied on every row.
+
+* `node-card` (#1532): the only rows with `ctx.nodeTurn.stage` set — the hook, and an endpoint alive
+  or not with the lookup finding a record or none (`cleared`: what the replay's lookup returns) —
+  over every pattern, mode and admin flag, with and without the live incident context, on MCP tools,
+  native tools, the other steps' tools and the empty name.
 
 Replayed by `tool-policy.concrete.lean-conformance.test.ts` against the real modules, no mocks:
 
@@ -171,10 +178,33 @@ def planProp : Option (Option String) → List (String × Json)
   | some v => [("checkPlanPending", (v.map .str).getD .null)]
   | none => []
 
-/-- The `nodeTurn` property (#1531): present with its node id, or left out. -/
-def nodeProp : Option String → List (String × Json)
-  | some n => [("nodeTurn", .obj [("nodeId", .str n)])]
-  | none => []
+/-- `NodeTurnStage` as the replay builds it: `cleared` is what its lookup returns (`null` for none). -/
+def stageJson : NodeStage → Json
+  | .hook => .obj [("at", .str "hook")]
+  | .endpoint alive cleared =>
+    .obj [("at", .str "endpoint"), ("turnAlive", .bool alive), ("cleared", (cleared.map .str).getD .null)]
+
+/-- The `nodeTurn` property (#1531): present with its node id (and #1532's stage, when set), or left out. -/
+def nodeProp : Option String → Option NodeStage → List (String × Json)
+  | some n, some s => [("nodeTurn", .obj [("nodeId", .str n), ("stage", stageJson s)])]
+  | some n, none => [("nodeTurn", .obj [("nodeId", .str n)])]
+  | none, _ => []
+
+def cardDecisionName : CardDecision → String
+  | .allow => "allow"
+  | .deny => "deny"
+  | .classify => "classify"
+  | .pass => "pass"
+  | .ask => "ask"
+
+/-- A `CardResult` as the TS object (#1532); for a result of the tiers, `resultJson`'s object. -/
+def cardResultJson (r : CardResult) : Json :=
+  .obj ([("decision", .str (cardDecisionName r.decision)), ("reason", .str r.reason)] ++
+    opt "denyMessage" r.denyMessage ++
+    (match r.matchedRuleIds with
+    | some ids => [("matchedRuleIds", strs ids)]
+    | none => []) ++
+    opt "clearance" r.clearance)
 
 def primsJson (p : Primitives) : Json :=
   .obj [("ssh", .bool p.ssh), ("sensitive", sensitiveJson p.sensitive),
@@ -200,6 +230,8 @@ structure Row where
   plan : Option (Option String) := none
   /-- `ctx.nodeTurn.nodeId`; `none` leaves `ctx.nodeTurn` undefined (#1531) -/
   node : Option String := none
+  /-- `ctx.nodeTurn.stage`; `none` leaves it undefined (#1532) -/
+  stage : Option NodeStage := none
 
 /-- A call: the tool name and the exact `toolInput` handed to the TS (`none` is `undefined`). -/
 structure Call where
@@ -216,12 +248,13 @@ def callJson (r : Row) (c : Call) : Json :=
   .obj [("tool", .str c.tool), ("input", c.input.getD .null),
     ("sensitiveCall", sensitiveCallJson (sensitiveCall (r.toInput c))),
     ("devopsCall", devopsCallJson (devopsCall (r.toInput c))),
-    ("expect", resultJson (evaluateToolPolicyNode r.node r.nativeWrite r.plan r.incident (r.toInput c)))]
+    ("expect",
+      cardResultJson (evaluateToolPolicyCard r.node r.stage r.nativeWrite r.plan r.incident (r.toInput c)))]
 
 def rowJson (kind : String) (calls : List Call) (r : Row) : Json :=
   .obj ([("kind", .str kind), ("mode", .str (modeName r.mode)), ("isAdmin", .bool r.isAdmin),
     ("aborted", .bool r.aborted), ("handoff", .bool r.handoff), ("prims", primsJson r.prims)] ++
-    incidentProp r.incident ++ nativeWriteProp r.nativeWrite ++ planProp r.plan ++ nodeProp r.node ++
+    incidentProp r.incident ++ nativeWriteProp r.nativeWrite ++ planProp r.plan ++ nodeProp r.node r.stage ++
     [("calls", .arr (calls.map (callJson r)))])
 
 /-- Every primitive silent: nothing sensitive, no deny reason, not blocked, not dangerous. -/
@@ -558,6 +591,33 @@ def nodeRows : List Row :=
   bools.flatMap fun isAdmin =>
   patterns.map fun (aborted, handoff, prims) =>
     { mode, isAdmin, aborted, handoff, prims, incident, node := some "node_vector" }
+
+/-! ## Node cards (the node-card case, #1532) -/
+
+/-- The stages a node card's call is judged at: the hook, and an endpoint alive or not, the lookup
+finding a record or none. -/
+def nodeStages : List NodeStage :=
+  [.hook, .endpoint true none, .endpoint true (some "rec_vector"), .endpoint false none,
+    .endpoint false (some "rec_vector")]
+
+/-- MCP tools (one the tiers pass, the evidence tool the incident tier allows, a grant-checked one,
+the PR-create tool), native tools (one the mode allows, a refused writer, Bash for the classifier),
+`Skill`, and the empty name. -/
+def nodeCardCalls : List Call :=
+  [⟨"mcp__model-command__run", some (.obj [("command", .str "GET_SESSION")])⟩, ⟨evidenceTool, empty⟩,
+    ⟨"mcp__server-tools__db_query", empty⟩, ⟨prCreateMcpTool, empty⟩,
+    ⟨"Read", some (.obj [("file_path", .str "/tmp/U0VECTOR01/a.txt")])⟩, ⟨"Write", empty⟩,
+    ⟨"Bash", empty⟩, ⟨"Skill", empty⟩, ⟨"", empty⟩]
+
+/-- Every stage × `patterns` × mode × `isAdmin`, without and with the live incident context, on a
+node. -/
+def nodeCardRows : List Row :=
+  nodeStages.flatMap fun stage =>
+  [none, some { allowedMcpTools := [evidenceTool] }].flatMap fun incident =>
+  modes.flatMap fun mode =>
+  bools.flatMap fun isAdmin =>
+  patterns.map fun (aborted, handoff, prims) =>
+    { mode, isAdmin, aborted, handoff, prims, incident, node := some "node_vector", stage := some stage }
 
 /-! ## Environment plugin MCP tools (step 6d) -/
 
@@ -951,6 +1011,7 @@ def cases : List Json :=
   planRows.map (rowJson "plan-pending" nativeWriteCalls) ++
   envMcpRows.map (rowJson "env-plugin-mcp" envMcpCalls) ++
   nodeRows.map (rowJson "node-turn" nativeWriteCalls) ++
+  nodeCardRows.map (rowJson "node-card" nodeCardCalls) ++
   [constantsJson] ++
   concreteCases.map concreteJson
 
