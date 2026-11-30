@@ -912,9 +912,10 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       findMarked: async () => [],
       listProcesses: async () => {
         const rows = await processTableAsync();
-        const holdsChild = rows.some((r) => r.command.includes(flag));
-        if (!armed) return rows.filter((r) => !r.command.includes(flag));
-        if (!blocked && holdsChild) {
+        // The child's own row (its command line carries the flag and its `.ready` file; the CLI's carries the flag only).
+        const isChild = (r: ProcessRow) => r.command.includes(flag) && r.command.includes('.ready');
+        if (!armed) return rows.filter((r) => !isChild(r));
+        if (!blocked && rows.some(isChild)) {
           // Taken while the CLI runs, answered only after it exited.
           blocked = true;
           await gate;
@@ -932,7 +933,8 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
     session.main.send({ type: 'stdin-end' });
     await until(() => !isProcessAlive(cli), 10_000, 'the CLI to exit');
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // Longer than the confirmation scans take: only waiting for the snapshot can find the child.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
     open();
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ code: 0, cleared: true });
