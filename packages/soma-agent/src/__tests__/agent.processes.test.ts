@@ -20,6 +20,7 @@ import {
   type AgentHarness,
   CLI,
   createAgentHarness,
+  FAST,
   startRegistryWithCli,
   waitFor,
 } from '../__fixtures__/agent-harness';
@@ -57,6 +58,39 @@ afterEach(async () => {
 });
 
 const failingList = () => Promise.reject(new ProcessListError('ps: injected failure'));
+
+/** A process in a session of its own (setsid), carrying a turn marker — what a CLI's escaped child looks like. */
+function escapedChild(marker: string): number {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, SOMA_NODE_TURN: marker },
+  });
+  child.unref();
+  strays.push(child.pid as number);
+  return child.pid as number;
+}
+
+/** The record a killed agent left for a turn: its CLI (the session leader) is long gone. */
+let leftPid = 2 ** 22 + 4400;
+function leftTurn(marker: string, sessionKey: string, turnId: string): void {
+  leftPid += 1;
+  createCliProcessLedger(h.paths.run).record({
+    pid: leftPid,
+    startedAt: 'Mon Nov 30 10:00:00 2026',
+    sessionKey,
+    turnId,
+    channelId: 'ch_left',
+    marker,
+    turnStartedAt: Date.now() - 5_000,
+  });
+}
+
+/** The turn-marker scan, seeing only `pid` (while it runs) for `marker` — the real scan's answer, without its cost. */
+function markedOnly(marker: string, pid: number) {
+  return async (name: string, value: string) =>
+    name === 'SOMA_NODE_TURN' && value === marker && isProcessAlive(pid) ? [pid] : [];
+}
 
 describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
   it('runs the first turn into a session folder that does not exist yet, made inside the work root', async () => {
@@ -155,9 +189,9 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
   });
 
-  it('keeps the record when the executor went blind during the turn, even if its final check came out clear', async () => {
-    // The session listing fails once (while a kill is under way) and works after: the exit says cleared, but part
-    // of the cleanup was not seen — the record stays.
+  it('went blind during the turn: one answer — the exit the main side reads, the record and turn-ended all say not cleared', async () => {
+    // The session listing fails once (while a kill is under way) and works after: the executor's final check came
+    // out clear, but part of the cleanup was not seen. The node decides `cleared` once, and every report carries it.
     let failures = 1;
     h.start({
       processes: {
@@ -180,9 +214,15 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
     channel.send({ type: 'kill', signal: 'SIGKILL' });
     await waitFor(() => turn.exit(), 15_000, 'the turn to end');
-    expect(turn.exit()).toMatchObject({ cleared: true });
+    expect(turn.exit()).toMatchObject({ cleared: false });
     await new Promise((r) => setTimeout(r, 200));
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-half' }]);
+    // The main side read `cleared: false`: it keeps the session held, as the node keeps the record.
+    await waitFor(() => turn.closed(), 5_000, 'the data connection to close');
+    expect(h.main.isHeld('sess-half')).toBe(true);
+    expect(h.main.events.filter((e) => e.type === 'turn-ended' && e.sessionKey === 'sess-half' && e.cleared)).toEqual(
+      [],
+    );
   });
 
   it('a process list that fails at startup: logged, connects anyway, the record kept for the next start', async () => {
@@ -195,6 +235,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       sessionKey: 'old',
       turnId: 'old-1',
       channelId: 'old',
+      marker: 'marker-old',
+      turnStartedAt: Date.now() - 1_000,
     });
     h.start({ processes: { table: failingList, listSession: failingList } });
     await h.main.waitFor('hello');
@@ -223,12 +265,49 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       sessionKey: 'sess-left',
       turnId: 'left-1',
       channelId: 'ch_left',
+      marker: 'marker-left',
+      turnStartedAt: Date.now() - 60_000,
     });
     h.start();
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-left', 15_000);
     expect(ended).toMatchObject({ turnId: 'left-1', cleared: true });
     const auth = h.main.events.find((e) => e.type === 'auth' && e.verdict === 'ok');
     expect(auth && ended.at >= auth.at).toBe(true);
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('recovery judges a turn as its end does: a child that left for a session of its own, still running, keeps the record — cleared:false, then cleared:true once it is gone', async () => {
+    // What a killed agent left: the CLI (its session leader) is gone, but a child it started called setsid and still
+    // runs, carrying the turn marker. Its session is not the CLI's, so only the marker finds it.
+    const marker = 'marker-escaped-alive';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-escaped', 'escaped-1');
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 300 },
+      // It cannot be ended (signals do not land): the turn stays unconfirmed for as long as it runs.
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    const hello = await h.main.waitFor('hello');
+    expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-escaped', turnId: 'escaped-1' }]);
+    const first = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-escaped', 15_000);
+    expect(first).toMatchObject({ turnId: 'escaped-1', cleared: false });
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-escaped' }]);
+    expect(isProcessAlive(child)).toBe(true);
+
+    process.kill(child, 'SIGKILL');
+    const cleared = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-escaped' && e.cleared, 20_000);
+    expect(cleared.turnId).toBe('escaped-1');
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('recovery ends a child that left for a session of its own (found by the turn marker) before it says cleared', async () => {
+    const marker = 'marker-escaped-ended';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-escaped-2', 'escaped-2');
+    h.start({ processes: { findMarked: markedOnly(marker, child) } });
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-escaped-2', 20_000);
+    expect(ended).toMatchObject({ turnId: 'escaped-2', cleared: true });
+    expect(isProcessAlive(child)).toBe(false);
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
   });
 

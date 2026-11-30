@@ -113,6 +113,8 @@ export interface FakeMain {
   silenceControl(nodeId: string): void;
   /** Refuse every authentication from now on (`bye`), as a main that does not accept the node would. */
   refuseAuth(on: boolean): void;
+  /** Answer each `turn-ended` with `turn-ended-ack` (on) or leave it unanswered (off — an ack lost on the way). */
+  ackTurnEnded(on: boolean): void;
   close(): Promise<void>;
 }
 
@@ -142,6 +144,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   const busy = new Set<string>(); // sessions with a turn's data connection open (or being opened)
   const issuedTokens: string[] = [];
   let refusing = false;
+  let acking = false;
   const listeners = new Set<() => void>();
   const record = (event: FakeMainEvent) => {
     events.push(event);
@@ -207,6 +210,16 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
         case 'turn-ended':
           if (!nodeId) return refuse('protocol: turn-ended before auth');
           record({ ...frame, nodeId, at: Date.now() });
+          if (acking) {
+            socket.send(
+              JSON.stringify({
+                type: 'turn-ended-ack',
+                sessionKey: frame.sessionKey,
+                turnId: frame.turnId,
+                cleared: frame.cleared,
+              }),
+            );
+          }
           if (frame.cleared && held.get(frame.sessionKey) === frame.turnId) {
             held.delete(frame.sessionKey);
             record({ type: 'released', sessionKey: frame.sessionKey, turnId: frame.turnId, at: Date.now() });
@@ -398,6 +411,9 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     },
     refuseAuth(on) {
       refusing = on;
+    },
+    ackTurnEnded(on) {
+      acking = on;
     },
     close: () =>
       new Promise<void>((resolve) => {

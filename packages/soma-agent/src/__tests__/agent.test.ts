@@ -392,6 +392,8 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       sessionKey: 'old',
       turnId: 'old',
       channelId: 'old',
+      marker: 'marker-old',
+      turnStartedAt: Date.now() - 1_000,
     });
     start();
     await main.waitFor('hello');

@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import type { FrameChannel } from '@soma/remote-node';
 import { type Frame, fromWireData } from '@soma/remote-node/frames';
 import { type AgentProcessHooks, type AgentTiming, type RunningAgent, startAgent } from '../agent';
-import { createCliCache } from '../cli-cache';
+import { type CliCache, createCliCache } from '../cli-cache';
 import type { NodeCredentials } from '../credentials';
 import { nodeCliEnv } from '../node-env';
 import { type AgentPaths, agentPaths } from '../paths';
@@ -98,6 +98,8 @@ export interface AgentHarness {
     random?: () => number;
     registryUrl?: string;
     processes?: AgentProcessHooks;
+    /** Replaces the CLI cache (a test that holds the fetch). */
+    cliCache?: CliCache;
   }): RunningAgent;
   /** Open a turn's data connection; resolves with the main side's end and a recorder of what came back. */
   turn(request?: Partial<OpenChannelRequest>): Promise<{ channel: MainChannel; turn: Turn }>;
@@ -128,7 +130,9 @@ export async function createAgentHarness(
       const agent = startAgent({
         paths,
         credentials,
-        cliCache: createCliCache({ dir: paths.cliCache, registry: startOptions.registryUrl ?? registry.url }),
+        cliCache:
+          startOptions.cliCache ??
+          createCliCache({ dir: paths.cliCache, registry: startOptions.registryUrl ?? registry.url }),
         cliEnv: nodeCliEnv({ PATH: process.env.PATH, HOME: userHome }, {}),
         timing: startOptions.timing ?? FAST,
         random: startOptions.random ?? (() => 1),

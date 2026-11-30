@@ -1,0 +1,113 @@
+/**
+ * One judgment of "nothing of this turn runs any more" (#1528, review round 2), used by the executor when a turn's CLI
+ * exits and by the node agent when it recovers the turns a killed agent left: the turn's processes are the CLI's
+ * session members, its noted descendants that are still the same process, and every same-user process holding the
+ * turn marker — read again before each signal and for the confirmation.
+ */
+import { describe, expect, it } from 'vitest';
+import type { ProcessRow } from '../process-tree';
+import { endTurnProcesses, type TurnLookups, turnProcesses } from '../turn-end';
+
+const row = (pid: number, started: string, state = 'S'): ProcessRow => ({ pid, ppid: 1, state, started, command: 'x' });
+
+interface World {
+  session: number[];
+  marked: number[];
+  rows: ProcessRow[];
+  signals: Array<[number, string]>;
+  /** What each signal does to the world. */
+  onSignal?: (pid: number, signal: string) => void;
+}
+
+function lookups(world: World, calls: string[] = []): TurnLookups {
+  return {
+    listSession: async (sid) => {
+      calls.push(`session ${sid}`);
+      return [...world.session];
+    },
+    listProcesses: async () => [...world.rows],
+    findMarked: async (name, value, since) => {
+      calls.push(`marked ${name}=${value} since ${since}`);
+      return [...world.marked];
+    },
+    signal: (pids, signal) => {
+      for (const pid of pids) {
+        world.signals.push([pid, signal]);
+        world.onSignal?.(pid, signal);
+      }
+    },
+    sleep: async () => undefined,
+  };
+}
+
+describe('the turn’s processes', () => {
+  it('are the session members, the marked processes and the noted descendants still the same process', async () => {
+    const world: World = {
+      session: [100, 101],
+      marked: [200],
+      rows: [row(300, 'T3'), row(301, 'T9'), row(302, 'T2', 'Z')],
+      signals: [],
+    };
+    const calls: string[] = [];
+    const noted = new Map([
+      [300, 'T3'],
+      [301, 'T1'], // reused: another start time
+      [302, 'T2'], // a zombie: gone
+    ]);
+    const found = await turnProcesses({ sid: 100, marker: 'm1', since: 5, noted }, lookups(world, calls));
+    expect(found.sort()).toEqual([100, 101, 200, 300]);
+    expect(calls).toEqual(['session 100', 'marked SOMA_NODE_TURN=m1 since 5']);
+  });
+
+  it('without a session id (the CLI’s pid is another process now) the session is not read', async () => {
+    const world: World = { session: [999], marked: [200], rows: [], signals: [] };
+    const calls: string[] = [];
+    expect(await turnProcesses({ marker: 'm1', since: 0 }, lookups(world, calls))).toEqual([200]);
+    expect(calls.some((call) => call.startsWith('session'))).toBe(false);
+  });
+});
+
+describe('ending a turn', () => {
+  it('confirms at once when nothing runs', async () => {
+    const world: World = { session: [], marked: [], rows: [], signals: [] };
+    expect(await endTurnProcesses({ sid: 1, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50 })).toBe(true);
+    expect(world.signals).toEqual([]);
+  });
+
+  it('SIGTERM to the set, then SIGKILL to the set read again — a process that joined meanwhile included', async () => {
+    const world: World = { session: [10], marked: [20], rows: [], signals: [] };
+    world.onSignal = (pid, signal) => {
+      // 10 ignores SIGTERM and lets a new member in; SIGKILL ends whatever it hits.
+      if (signal === 'SIGTERM' && pid === 10) world.session = [10, 11];
+      if (signal === 'SIGTERM' && pid === 20) world.marked = [];
+      if (signal === 'SIGKILL') world.session = world.session.filter((p) => p !== pid);
+    };
+    expect(await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50 })).toBe(true);
+    expect(world.signals.filter(([, s]) => s === 'SIGTERM').map(([p]) => p)).toEqual([10, 20]);
+    expect(world.signals.filter(([, s]) => s === 'SIGKILL').map(([p]) => p)).toEqual([10, 11]);
+  });
+
+  it('not confirmed while anything of the turn is still read after SIGKILL — the confirmation reads the whole set', async () => {
+    // The marked process outlives SIGKILL (stands for one that cannot be ended): the session alone looks empty.
+    const world: World = { session: [10], marked: [20], rows: [], signals: [] };
+    world.onSignal = (pid) => {
+      if (pid === 10) world.session = [];
+    };
+    expect(
+      await endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, lookups(world), { killGraceMs: 50, killWaitMs: 50 }),
+    ).toBe(false);
+  });
+
+  it('throws when a lookup fails (the caller reports it as not confirmed)', async () => {
+    const world: World = { session: [10], marked: [], rows: [], signals: [] };
+    const failing: TurnLookups = {
+      ...lookups(world),
+      findMarked: async () => {
+        throw new Error('scan incomplete');
+      },
+    };
+    await expect(endTurnProcesses({ sid: 10, marker: 'm', since: 0 }, failing, { killGraceMs: 50 })).rejects.toThrow(
+      /scan incomplete/,
+    );
+  });
+});

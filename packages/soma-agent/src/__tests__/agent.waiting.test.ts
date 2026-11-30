@@ -1,0 +1,175 @@
+/**
+ * What a turn's data connection takes while the node is still getting the CLI (#1528, review round 2): the frames the
+ * main side sends meanwhile wait — bounded by the bytes as they came off the wire and by their number, a second
+ * `spawn` refused before it is kept — and they reach the executor only while the connection is still good. A data
+ * connection that closed, or whose control connection was lost before its CLI started, starts no CLI.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { type Frame, toWireData } from '@soma/remote-node/frames';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  type AgentHarness,
+  CLI,
+  createAgentHarness,
+  FAST,
+  startRegistryWithCli,
+  type Turn,
+  waitFor,
+} from '../__fixtures__/agent-harness';
+import { writeFakeClaude } from '../__fixtures__/fake-cli';
+import type { MainChannel } from '../__fixtures__/fake-main';
+import type { FakeRegistry } from '../__fixtures__/fake-registry';
+import type { CliCache } from '../cli-cache';
+
+let work: string;
+let registry: FakeRegistry;
+let fakeCli: string;
+let h: AgentHarness;
+
+beforeAll(async () => {
+  work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soma-agent-waiting-')));
+  registry = await startRegistryWithCli(work);
+  fakeCli = writeFakeClaude(path.join(work, 'held-cli'), CLI);
+});
+afterAll(async () => {
+  await registry.close();
+  fs.rmSync(work, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  h = await createAgentHarness(work, registry);
+});
+afterEach(async () => {
+  await h.close();
+});
+
+/** A CLI cache whose fetch ends only when the test says so. */
+function heldCache(): { cache: CliCache; release: () => void } {
+  let release: () => void = () => undefined;
+  const fetched = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    cache: {
+      resolve: async () => {
+        await fetched;
+        return fakeCli;
+      },
+      cached: () => [],
+    },
+    release,
+  };
+}
+
+/** A spawn of the `mark` CLI: if the binary ever runs, `marker` exists. */
+function markSpawn(channel: MainChannel, marker: string, extraArgs: string[] = []): Frame {
+  const cwd = path.join(h.credentials.workRoot, channel.sessionKey);
+  fs.mkdirSync(cwd, { recursive: true });
+  return {
+    type: 'spawn',
+    cwd,
+    args: ['mark', marker, h.paths.run, ...extraArgs],
+    env: {},
+    cliVersion: CLI,
+    turnId: channel.turnId,
+  };
+}
+
+const started = () => h.logs.filter((line) => /started \(pid/.test(line));
+const errors = (turn: Turn) => turn.frames.flatMap((f) => (f.type === 'error' ? [f.message] : []));
+
+describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
+  it('a data connection the main side closed while the CLI was being fetched starts no CLI when the fetch ends', async () => {
+    const held = heldCache();
+    h.start({ cliCache: held.cache });
+    await h.main.waitFor('hello');
+    const { channel } = await h.turn({ sessionKey: 'sess-w1' });
+    const marker = path.join(h.root, 'w1-ran');
+    channel.send(markSpawn(channel, marker));
+    channel.send({ type: 'stdin-end' });
+    channel.close('the main side gave up on the turn');
+    await waitFor(
+      () => h.logs.some((line) => line.includes(`channel ${channel.channelId} closed`)),
+      5_000,
+      'the node to see the close',
+    );
+    held.release();
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(started()).toEqual([]);
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w1', 5_000);
+    expect(ended.cleared).toBe(true);
+  });
+
+  it('control lost before a turn’s CLI started: its data connection takes no spawn — none starts within the grace', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-w2' });
+    h.main.dropControl(h.credentials.nodeId);
+    await waitFor(
+      () => h.logs.some((line) => line.startsWith('control: disconnected')),
+      5_000,
+      'the node to see control go',
+    );
+    const marker = path.join(h.root, 'w2-ran');
+    channel.send(markSpawn(channel, marker));
+    channel.send({ type: 'stdin-end' });
+    await new Promise((r) => setTimeout(r, (FAST.controlLossGraceMs as number) + 1_500));
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(started()).toEqual([]);
+    expect(turn.closed()).toBe(true);
+  });
+
+  it('a second spawn while the CLI is still being fetched is refused at once, and nothing is kept for it', async () => {
+    const held = heldCache();
+    h.start({ cliCache: held.cache });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-w3' });
+    const marker = path.join(h.root, 'w3-ran');
+    const big = 'a'.repeat(2 * 1024 * 1024);
+    channel.send(markSpawn(channel, marker, [big]));
+    channel.send(markSpawn(channel, marker, [big]));
+    await waitFor(() => turn.closed(), 10_000, 'the node to refuse the second spawn');
+    expect(errors(turn).join('\n')).toMatch(/second spawn/);
+    held.release();
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(started()).toEqual([]);
+  });
+
+  it('counts what waits by the bytes that came off the wire — a big spawn included — and refuses past the bound', async () => {
+    const held = heldCache();
+    h.start({ cliCache: held.cache });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-w4' });
+    const marker = path.join(h.root, 'w4-ran');
+    // 12 MiB of arguments, then 80 stdin frames of 64 KiB: 17 MiB on the wire, over the 16 MiB bound. Counted by
+    // their data alone (the spawn as a few bytes) it would look like 7 MiB.
+    channel.send(markSpawn(channel, marker, ['a'.repeat(12 * 1024 * 1024)]));
+    const chunk = toWireData(Buffer.alloc(64 * 1024, 'x'));
+    for (let i = 0; i < 80; i += 1) channel.send({ type: 'stdin', data: chunk });
+    await waitFor(() => turn.closed(), 15_000, 'the node to refuse the backlog');
+    expect(errors(turn).join('\n')).toMatch(/too much input/);
+    held.release();
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(started()).toEqual([]);
+  });
+
+  it('bounds the number of waiting frames too, however small', async () => {
+    const held = heldCache();
+    h.start({ cliCache: held.cache });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-w5' });
+    const marker = path.join(h.root, 'w5-ran');
+    channel.send(markSpawn(channel, marker));
+    const tiny = toWireData(Buffer.from('x'));
+    for (let i = 0; i < 2_000; i += 1) channel.send({ type: 'stdin', data: tiny });
+    await waitFor(() => turn.closed(), 15_000, 'the node to refuse the backlog');
+    expect(errors(turn).join('\n')).toMatch(/too much input/);
+    held.release();
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+});

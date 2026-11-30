@@ -55,6 +55,7 @@ const valid: ControlFrame[] = [
   { type: 'bye', reason: 'auth refused: stale timestamp' },
   { type: 'turn-ended', sessionKey: 'C08ABC:1764480000.123456', turnId: 'turn-7', cleared: true },
   { type: 'turn-ended', sessionKey: 'work:C1:9.9', turnId: 't', cleared: false },
+  { type: 'turn-ended-ack', sessionKey: 'C08ABC:1764480000.123456', turnId: 'turn-7', cleared: true },
 ];
 
 describe('control frames', () => {
@@ -73,6 +74,7 @@ describe('control frames', () => {
       revoked: 'main',
       bye: 'either',
       'turn-ended': 'node',
+      'turn-ended-ack': 'main',
     });
   });
 
@@ -83,6 +85,7 @@ describe('control frames', () => {
     ['node', 'open-channel', valid[6]],
     ['node', 'revoked', valid[7]],
     ['main', 'turn-ended', valid[9]],
+    ['node', 'turn-ended-ack', valid[11]],
   ] as const)('refuses, from the %s side, a %s frame only the other side sends', (sender, _type, frame) => {
     expect(() => decodeControlFrame(encodeControlFrame(frame), sender)).toThrow(/frame/i);
     const other = sender === 'main' ? 'node' : 'main';
@@ -162,6 +165,11 @@ describe('control frames', () => {
       '{"type":"turn-ended","sessionKey":"s","turnId":"t","cleared":"yes"}',
     ],
     ['turn-ended without cleared', '{"type":"turn-ended","sessionKey":"s","turnId":"t"}'],
+    ['turn-ended-ack without cleared', '{"type":"turn-ended-ack","sessionKey":"s","turnId":"t"}'],
+    [
+      'turn-ended-ack with a turn id holding a space',
+      '{"type":"turn-ended-ack","sessionKey":"s","turnId":"a b","cleared":true}',
+    ],
     ['bye without a reason', '{"type":"bye"}'],
   ])('rejects %s', (_label, text) => {
     expect(() => decodeControlFrame(text)).toThrow(/frame/i);
