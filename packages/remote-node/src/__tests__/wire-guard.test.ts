@@ -256,6 +256,60 @@ describe('main-side paths', () => {
       'args[0]: a main-side path',
     ]);
   });
+
+  it.each([
+    'User profile: engineer',
+    'myfile:1',
+    'Dockerfile: build it',
+  ])('text that only ends a word in "file:" is not a file URI — %s', (text) => {
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--append-system-prompt', text], env: {} }, { mainPaths })).toEqual(
+      [],
+    );
+    expect(inspectSpawnFrame({ cwd: '/node', args: [], env: { DISABLE_AUTO_COMPACT: text } })).toEqual([]);
+  });
+
+  it.each([
+    ['at the start', 'file:///node/x'],
+    ['after a space, upper case', 'see FILE://host/node/x'],
+    ['in quotes', 'open "file:/node/x"'],
+  ])('a file: scheme at a token boundary is still refused — %s', (_label, text) => {
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--append-system-prompt', text], env: {} })).toEqual([
+      'args[1]: a file URI',
+    ]);
+  });
+});
+
+describe('percent-encoded main-side credentials', () => {
+  const secret = 'abc+def/ghi=jkl';
+  const encoded = encodeURIComponent(secret);
+
+  it('a credential value percent-encoded in an MCP URL argument is found', () => {
+    expect(encoded).not.toContain(secret);
+    const findings = inspectSpawnFrame(
+      { cwd: '/node', args: ['--x', `https://mcp.invalid/sse?key=${encoded}`], env: {} },
+      { secretValues: [secret] },
+    );
+    expect(findings).toEqual(['args[1]: a main-side credential value']);
+    expect(findings.join('\n')).not.toContain(secret);
+    expect(findings.join('\n')).not.toContain(encoded);
+  });
+
+  it('and inside a JSON argument (an MCP server URL in --mcp-config)', () => {
+    const frame = {
+      ...clean,
+      args: ['--mcp-config', mcpConfig({ s: { type: 'http', url: `https://mcp.invalid/mcp?token=${encoded}` } })],
+    };
+    expect(inspectSpawnFrame(frame, { secretValues: [secret] })).toEqual(['args[1]: a main-side credential value']);
+  });
+
+  it('a malformed escape does not hide it either (lenient decoding)', () => {
+    expect(
+      inspectSpawnFrame(
+        { cwd: '/node', args: [`%zz${encoded.replace('%2B', '%2b')}`], env: {} },
+        { secretValues: [secret] },
+      ),
+    ).toEqual(['args[0]: a main-side credential value']);
+  });
 });
 
 describe('secretValuesOf', () => {

@@ -64,6 +64,37 @@ describe('classifyEnvironmentScan (macOS marker scan)', () => {
   });
 });
 
+describe('classifyEnvironmentScan: an app the user launched (macOS)', () => {
+  it.each([
+    ['in /Applications', '40 NOENV /Applications/Mail Helper.app/Contents/MacOS/Mail Helper', undefined],
+    ['in ~/Applications', '41 NOENV /Users/u/Applications/Tool.app/Contents/MacOS/Tool', undefined],
+    ['nested in another bundle', '42 NOENV /opt/x/Outer.app/Contents/Frameworks/In.app/Contents/MacOS/In', undefined],
+    ['unreadable, judged by its path', '43 ERR 1', '/Applications/Editor.app/Contents/MacOS/Editor'],
+  ])('an unreadable app bundle whose parent is launchd is skipped as user-launched — %s', (_label, line, path) => {
+    const pid = Number(line.split(' ')[0]);
+    expect(classifyEnvironmentScan([line], [{ ...row(pid), path }], { uid: me, since: turnStart })).toEqual([]);
+  });
+
+  it('an orphaned unreadable process outside an app bundle still makes the scan incomplete', () => {
+    expect(() =>
+      classifyEnvironmentScan(['44 NOENV /Applications/tools/daemon'], [row(44)], { uid: me, since: turnStart }),
+    ).toThrow(/incomplete/);
+    expect(() =>
+      classifyEnvironmentScan(['45 NOENV /opt/Thing.app/bin/daemon'], [row(45)], { uid: me, since: turnStart }),
+    ).toThrow(/incomplete/);
+  });
+
+  it('is a macOS rule: on Linux an unreadable process at such a path is not excused', () => {
+    expect(() =>
+      classifyEnvironmentScan(['46 ERR 13'], [{ ...row(46), path: '/opt/A.app/Contents/MacOS/A' }], {
+        uid: me,
+        since: turnStart,
+        platform: 'linux',
+      }),
+    ).toThrow(/incomplete/);
+  });
+});
+
 describe('parseProcArgs (KERN_PROCARGS2)', () => {
   it('keeps an empty argument as one, so the environment starts where it does', () => {
     const buf = Buffer.concat([
@@ -87,6 +118,16 @@ describe('classifyEnvironmentScan on Linux', () => {
   });
 });
 
+/**
+ * Whether the kernel shows `pid`'s environment to this user (`ps e` reads it the way the scan does). A Node built with
+ * the hardened runtime hides its own: then the scan must skip such a child (it has a live parent), not report it.
+ */
+async function environmentVisible(pid: number, needle: string): Promise<boolean> {
+  if (process.platform === 'linux') return true;
+  const { execFileSync } = await import('node:child_process');
+  return execFileSync('ps', ['eww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).includes(needle);
+}
+
 describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('markedProcesses on a real child', () => {
   it('finds the marker in a child that was given an empty argument', async () => {
     const { spawn } = await import('node:child_process');
@@ -97,9 +138,12 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('m
     });
     try {
       await new Promise((resolve) => setTimeout(resolve, 300));
-      expect(await markedProcesses('SOMA_NODE_TURN', 'empty-arg-marker', { since: turnStartedAt })).toContain(
-        child.pid,
-      );
+      const found = await markedProcesses('SOMA_NODE_TURN', 'empty-arg-marker', { since: turnStartedAt });
+      if (await environmentVisible(child.pid as number, 'SOMA_NODE_TURN=empty-arg-marker')) {
+        expect(found).toContain(child.pid);
+      } else {
+        expect(found).not.toContain(child.pid);
+      }
     } finally {
       child.kill('SIGKILL');
     }
@@ -137,7 +181,12 @@ describe.runIf(process.platform === 'darwin')("the Perl a macOS node runs is App
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(processInspectionProblem(), `which -a perl: ${which}`).toBeUndefined();
       expect(await sessionMembers(child.pid as number)).toEqual([child.pid]);
-      expect(await markedProcesses('SOMA_NODE_TURN', 'path-perl-marker', { since })).toContain(child.pid);
+      const found = await markedProcesses('SOMA_NODE_TURN', 'path-perl-marker', { since });
+      if (await environmentVisible(child.pid as number, 'SOMA_NODE_TURN=path-perl-marker')) {
+        expect(found).toContain(child.pid);
+      } else {
+        expect(found).not.toContain(child.pid);
+      }
     } finally {
       child.kill('SIGKILL');
       process.env.PATH = saved;
