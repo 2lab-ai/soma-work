@@ -401,6 +401,8 @@ describe('createRemoteProcessFactory', () => {
       'the main CLAUDE_CONFIG_DIR in an argument',
       { cwd: '/node/w', args: ['--debug-file', '/main/claude-0004/debug.log'] },
     ],
+    ['a file:// URL into the main HOME', { cwd: '/node/w', args: ['--add-dir', 'file:///main/home-0001/config'] }],
+    ['a file:// URL into the main HOME as the cwd', { cwd: 'file:///main/home-0001/config', args: [] as string[] }],
     [
       'the main ANTHROPIC_BASE_URL in an argument',
       { cwd: '/node/w', args: ['--settings', '{"apiUrl":"http://main-llm.invalid:8080/v1"}'] },

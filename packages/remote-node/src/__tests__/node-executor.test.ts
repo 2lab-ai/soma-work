@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ChannelClose, FrameChannel } from '../channel';
 import { type Frame, fromWireData, toWireData } from '../frames';
 import { type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
-import { isProcessAlive } from '../process-tree';
+import { isProcessAlive, type ProcessRow, processTableAsync } from '../process-tree';
 
 let dir: string;
 const CLIS = {
@@ -86,6 +86,19 @@ const CLIS = {
     const pid = require('node:child_process').execFileSync('/bin/sh', ['-c', 'set -m; sleep 69 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).trim();
     process.stdout.write(JSON.stringify({ pids: [Number(pid)] }) + '\\n');
     setInterval(() => {}, 1000);`,
+  setsidSleep: `
+    // A grandchild that left for a session of its own (detached = setsid), then the CLI leaves.
+    const child = require('node:child_process').spawn('sleep', ['70'], { detached: true, stdio: 'ignore' });
+    setTimeout(() => process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n', () => process.exit(0)), 300);`,
+  setsidDaemon: `
+    // A daemon (a non-system program, as a dev server would be) that called setsid and keeps the turn's env; the CLI
+    // leaves at once, so no watch sees it under the CLI.
+    const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 70000)'], { detached: true, stdio: 'ignore' });
+    process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n', () => process.exit(0));`,
+  stderrFlood: `
+    const chunk = 'e'.repeat(64 * 1024);
+    const write = () => { while (process.stderr.write(chunk)) {} process.stderr.once('drain', write); };
+    write();`,
   closesStdin: `
     require('node:fs').closeSync(0);
     process.stdout.write('closed\\n');
@@ -124,7 +137,10 @@ afterAll(() => {
 });
 
 /** Two ends of an in-memory channel; frames cross asynchronously and in order, like over a socket. */
-function channelPair(): { main: FrameChannel; node: FrameChannel & { bufferedAmount: number } } {
+function channelPair(): {
+  main: FrameChannel;
+  node: FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number };
+} {
   const make = () => ({
     frames: [] as Array<(frame: Frame) => void>,
     closes: [] as Array<(info: ChannelClose) => void>,
@@ -156,15 +172,26 @@ function channelPair(): { main: FrameChannel; node: FrameChannel & { bufferedAmo
       return self.closed;
     },
   });
-  const node = channel(b, a) as FrameChannel & { bufferedAmount: number };
-  // The node side's send backlog, as a socket would report it (set by tests that play a slow link).
+  const node = channel(b, a) as FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number };
+  // The node side's send backlog, as a socket would report it (set by tests that play a slow link) — or, with
+  // `countQueued`, a peer that never reads: every byte sent stays queued.
   node.bufferedAmount = 0;
+  node.countQueued = false;
+  node.maxQueued = 0;
+  const send = node.send.bind(node);
+  node.send = (frame) => {
+    if (!node.countQueued) return send(frame);
+    if (b.closed) return false;
+    node.bufferedAmount += JSON.stringify(frame).length;
+    node.maxQueued = Math.max(node.maxQueued, node.bufferedAmount);
+    return true;
+  };
   return { main: channel(a, b), node };
 }
 
 interface Session {
   readonly main: FrameChannel;
-  readonly node: FrameChannel & { bufferedAmount: number };
+  readonly node: FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number };
   /** For each frame type received: whether `pid` was alive when that frame arrived (set with `watchAlive`). */
   readonly aliveAt: Map<string, boolean>;
   watchAlive(pid: number): void;
@@ -185,8 +212,11 @@ function serve(
     workRoot?: string;
     watchMs?: number;
     listSession?: (sid: number) => Promise<number[]>;
+    listProcesses?: () => Promise<ProcessRow[]>;
+    findMarked?: (name: string, value: string) => Promise<number[]>;
     backlogHighBytes?: number;
     backlogTimeoutMs?: number;
+    backlogHardBytes?: number;
   } = {},
 ): Session {
   const { main, node } = channelPair();
@@ -210,8 +240,11 @@ function serve(
     watchMs: overrides.watchMs ?? 100,
     workRoot: overrides.workRoot,
     listSession: overrides.listSession,
+    listProcesses: overrides.listProcesses,
+    findMarked: overrides.findMarked,
     backlogHighBytes: overrides.backlogHighBytes,
     backlogTimeoutMs: overrides.backlogTimeoutMs,
+    backlogHardBytes: overrides.backlogHardBytes,
     onEvent: (event) => {
       events.push(event);
       if (event.type === 'spawned') started.add(event.pid);
@@ -247,9 +280,11 @@ function spawnFrame(cwd: string, overrides: Partial<Extract<Frame, { type: 'spaw
   return { type: 'spawn', cwd, args: [], env: {}, cliVersion: '1.0.0', turnId: 'turn-1', ...overrides };
 }
 
-const until = async (probe: () => unknown, ms = 10_000, what = 'condition') => {
+const until = async <T>(probe: () => T, ms = 10_000, what = 'condition'): Promise<NonNullable<T>> => {
   const deadline = Date.now() + ms;
-  while (!probe()) {
+  for (;;) {
+    const value = probe();
+    if (value) return value as NonNullable<T>;
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -577,8 +612,163 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null, cleared: false });
   });
 
+  it('a setsid grandchild the watch saw is ended before the exit says cleared', async () => {
+    const session = serve('setsidSleep', { watchMs: 100 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it('a setsid daemon no watch saw, carrying the turn marker, is found by the marker and ended before cleared', async () => {
+    const session = serve('setsidDaemon', { watchMs: 60_000 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it('a noted descendant that will not go away (or cannot be looked up) makes the exit cleared:false', async () => {
+    let cli = 0;
+    const ghost = (rows: ProcessRow[]): ProcessRow[] => [
+      ...rows,
+      { pid: 2_000_000_001, ppid: cli, state: 'S', started: 'never', command: 'ghost' },
+    ];
+    const stuck = serve('lateDaemon', { watchMs: 100, listProcesses: async () => ghost(await processTableAsync()) });
+    stuck.main.send(spawnFrame(dir));
+    cli = await until(
+      () => (stuck.events.find((e) => e.type === 'spawned') as { pid: number } | undefined)?.pid,
+      5_000,
+      'spawned',
+    );
+    stuck.main.send({ type: 'stdin-end' });
+    await until(() => stuck.exit(), 20_000, 'exit');
+    expect(stuck.exit()).toMatchObject({ cleared: false });
+
+    let calls = 0;
+    const blind = serve('lateDaemon', {
+      watchMs: 100,
+      listProcesses: async () => {
+        calls += 1;
+        if (calls > 2) throw new Error('ps unavailable');
+        return processTableAsync();
+      },
+    });
+    blind.main.send(spawnFrame(dir));
+    blind.main.send({ type: 'stdin-end' });
+    await until(() => blind.exit(), 20_000, 'exit');
+    expect(blind.exit()).toMatchObject({ cleared: false });
+  });
+
+  it('a noted pid that now belongs to another program (start time differs) is not signalled', async () => {
+    const { spawn } = await import('node:child_process');
+    const bystander = spawn('sleep', ['71'], { stdio: 'ignore' });
+    started.add(bystander.pid as number);
+    let cli = 0;
+    let first = true;
+    const session = serve('echo', {
+      watchMs: 50,
+      listProcesses: async () => {
+        const rows = await processTableAsync();
+        // While the CLI runs the bystander's pid shows up under it; afterwards it is "another" process (new start).
+        const fake = first
+          ? { pid: bystander.pid as number, ppid: cli, state: 'S', started: 'earlier', command: 'sleep 71' }
+          : { pid: bystander.pid as number, ppid: 1, state: 'S', started: 'later', command: 'sleep 71' };
+        return [...rows.filter((r) => r.pid !== bystander.pid), fake];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    cli = await until(
+      () => (session.events.find((e) => e.type === 'spawned') as { pid: number } | undefined)?.pid,
+      5_000,
+      'spawned',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    first = false;
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: true });
+    expect(isProcessAlive(bystander.pid as number)).toBe(true);
+  });
+
+  it('a noted descendant that is now an unreaped zombie does not hold the session', async () => {
+    let cli = 0;
+    const session = serve('lateDaemon', {
+      watchMs: 100,
+      listProcesses: async () => [
+        ...(await processTableAsync()),
+        { pid: 2_000_000_002, ppid: cli, state: 'Z', started: 'once', command: '(zombie)' },
+      ],
+    });
+    session.main.send(spawnFrame(dir));
+    cli = await until(
+      () => (session.events.find((e) => e.type === 'spawned') as { pid: number } | undefined)?.pid,
+      5_000,
+      'spawned',
+    );
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: true });
+  });
+
+  it('a marker scan that fails makes the exit cleared:false; an unrelated system binary elsewhere does not', async () => {
+    const failing = serve('echo', {
+      findMarked: async () => {
+        throw new Error('environment of pid 4242 unreadable: scan incomplete');
+      },
+    });
+    failing.main.send(spawnFrame(dir));
+    failing.main.send({ type: 'stdin-end' });
+    await until(() => failing.exit(), 15_000, 'exit');
+    expect(failing.exit()).toMatchObject({ cleared: false });
+
+    const { spawn } = await import('node:child_process');
+    const unrelated = spawn('/bin/sleep', ['72'], { detached: true, stdio: 'ignore' });
+    started.add(unrelated.pid as number);
+    const normal = serve('echo');
+    normal.main.send(spawnFrame(dir));
+    normal.main.send({ type: 'stdin-end' });
+    await until(() => normal.exit(), 15_000, 'exit');
+    expect(normal.exit()).toMatchObject({ cleared: true });
+    expect(isProcessAlive(unrelated.pid as number)).toBe(true);
+  });
+
+  it('a peer that stops reading: the queue never grows past the hard cap, and the turn fails', async () => {
+    const session = serve('stderrFlood', { backlogHighBytes: 512 * 1024, backlogTimeoutMs: 60_000 });
+    session.node.countQueued = true;
+    session.main.send(spawnFrame(dir));
+    await until(() => session.events.some((e) => e.type === 'spawned'), 10_000, 'spawned');
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    await until(() => !isProcessAlive(cli), 15_000, 'the CLI to end');
+    expect(session.node.isClosed).toBe(true);
+    expect(session.node.maxQueued).toBeLessThanOrEqual(2 * 512 * 1024 + 128 * 1024);
+  });
+
+  it('a stderr-only flood over the send backlog bound fails the turn too', async () => {
+    const session = serve('stderrFlood', {
+      backlogHighBytes: 1024 * 1024,
+      backlogTimeoutMs: 300,
+      backlogHardBytes: 64 * 1024 * 1024,
+    });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.received.some((f) => f.type === 'stderr'), 10_000, 'first stderr');
+    session.node.bufferedAmount = 8 * 1024 * 1024;
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(session.received.some((f) => f.type === 'error' && /backlog/.test(f.message))).toBe(true);
+  });
+
   it('holds the CLI’s stdout while its own send backlog is over the bound, resumes below it', async () => {
-    const session = serve('flood', { backlogHighBytes: 1024 * 1024, backlogTimeoutMs: 60_000 });
+    const session = serve('flood', {
+      backlogHighBytes: 1024 * 1024,
+      backlogTimeoutMs: 60_000,
+      backlogHardBytes: 64 * 1024 * 1024,
+    });
     session.main.send(spawnFrame(dir));
     await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
     session.node.bufferedAmount = 8 * 1024 * 1024;
@@ -593,7 +783,11 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   });
 
   it('a send backlog that stays over the bound too long fails the turn', async () => {
-    const session = serve('flood', { backlogHighBytes: 1024 * 1024, backlogTimeoutMs: 300 });
+    const session = serve('flood', {
+      backlogHighBytes: 1024 * 1024,
+      backlogTimeoutMs: 300,
+      backlogHardBytes: 64 * 1024 * 1024,
+    });
     session.main.send(spawnFrame(dir));
     await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
     session.node.bufferedAmount = 8 * 1024 * 1024;

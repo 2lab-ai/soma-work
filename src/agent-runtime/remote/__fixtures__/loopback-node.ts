@@ -41,6 +41,9 @@ export function tapChannel(channel: FrameChannel, log: RecordedFrame[]): FrameCh
     get isClosed() {
       return channel.isClosed;
     },
+    get bufferedAmount() {
+      return channel.bufferedAmount;
+    },
   };
 }
 
@@ -87,6 +90,9 @@ export async function startLoopbackNode(options: LoopbackNodeOptions): Promise<L
       send: (frame) => (frozen ? true : channel.send(frame)),
       get isClosed() {
         return channel.isClosed;
+      },
+      get bufferedAmount() {
+        return channel.bufferedAmount;
       },
     };
     serveProcessChannel(node, { ...options, onEvent: (event) => events.push(event) });

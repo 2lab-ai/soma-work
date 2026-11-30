@@ -14,6 +14,7 @@
  *
  * Findings name where, never the value.
  */
+import { posix } from 'node:path';
 import type { SpawnFrame } from './frames';
 import { isForbiddenWireEnvKey, isSecretEnvKey } from './wire-env';
 
@@ -52,17 +53,37 @@ export function mainPathsOf(env: Readonly<Record<string, string | undefined>>): 
 }
 
 /**
- * `text` holds `path` as a path: not the tail of a longer path before it, and followed by its end, a `/`, or a
- * character no path name would go on with.
+ * `text` holds `path` as a path: not run into by a name character before it (the tail of a longer path), and followed
+ * by its end, a `/`, or a character no path name would go on with.
  */
 function holdsPath(text: string, path: string): boolean {
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
     const previous = at > 0 ? text[at - 1] : undefined;
-    if (previous !== undefined && /[A-Za-z0-9._~/-]/.test(previous)) continue;
+    // Part of a longer path only when a name character runs into it (`/srv/main/home`); a `/` before it — `file://`,
+    // a `//` run — does not shield it.
+    if (previous !== undefined && /[A-Za-z0-9._~-]/.test(previous)) continue;
     const next = text[at + path.length];
     if (next === undefined || next === '/' || !/[A-Za-z0-9._~-]/.test(next)) return true;
   }
   return false;
+}
+
+/**
+ * The absolute paths a text names, normalised (`/./`, `/a/../`, `//` collapsed): every `file:` URI's path (no host
+ * or `localhost`, any case) and every path that starts after a character no path name would contain.
+ */
+function pathTokens(text: string): string[] {
+  const out: string[] = [];
+  for (const match of text.matchAll(/file:\/\/(?:localhost)?(\/[^\s"'`,;]*)/gi)) out.push(match[1]);
+  for (const match of text.matchAll(/(?:^|[^A-Za-z0-9._~/-])(\/[^\s"'`,;]*)/g)) out.push(match[1]);
+  return out.map((token) => posix.normalize(token));
+}
+
+/** `text` names `path` (or something under it) — as written, or once its paths are normalised. */
+function namesMainPath(text: string, path: string): boolean {
+  if (holdsPath(text, path)) return true;
+  if (!path.startsWith('/')) return false;
+  return pathTokens(text).some((token) => token === path || token.startsWith(`${path}/`));
 }
 
 /** A secret value shorter than this is not searched for (too likely to occur by chance). */
@@ -186,7 +207,7 @@ export function inspectSpawnFrame(
       if (texts.some((text) => needles.some((needle) => text.includes(needle)))) {
         findings.push(`${where}: a main-side credential value`);
       }
-      if (texts.some((text) => mainPaths.some((path) => holdsPath(text, path)))) {
+      if (texts.some((text) => mainPaths.some((path) => namesMainPath(text, path)))) {
         findings.push(`${where}: a main-side path`);
       }
     }
