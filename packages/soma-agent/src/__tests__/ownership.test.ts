@@ -14,6 +14,7 @@ import { CliCacheError, createCliCache } from '../cli-cache';
 import type { NodeCredentials } from '../credentials';
 import { EXIT_FAILURE } from '../exit-codes';
 import { installService, type RunCommand, ServiceError, uninstallService } from '../launchd';
+import { AgentHomeError, claimAgentHome } from '../ownership';
 import { agentPaths } from '../paths';
 import { RegistrationError, registerNode } from '../register';
 
@@ -217,6 +218,14 @@ describe('the agent home', { timeout: 30_000 }, () => {
     }
     expect(second).toBeInstanceOf(RegistrationError);
     expect(requests).toBe(1);
+  });
+
+  it('a claim is exclusive: a second claim on the same home is refused, and the first stays its own', () => {
+    const paths = agentPaths(path.join(userHome, 'two-claims'));
+    fs.mkdirSync(paths.home);
+    const first = claimAgentHome(paths, true);
+    expect(() => claimAgentHome(paths, false)).toThrow(AgentHomeError);
+    expect(first.isOurs()).toBe(true);
   });
 
   it('a CLI cache folder without the agent’s manifest is never deleted — the lookup is refused instead', async () => {

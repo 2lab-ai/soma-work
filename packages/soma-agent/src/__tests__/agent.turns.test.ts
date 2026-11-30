@@ -335,16 +335,16 @@ describe('node agent turns on the wire', { timeout: 60_000 }, () => {
   });
 
   it('C7: revoked ends every CLI at once — no grace, even one that ignores SIGTERM', async () => {
-    const agent = h.start({ timing: { ...FAST, killGraceMs: 5_000, controlLossGraceMs: 5_000 } });
+    // A grace of 10 s that revoke must not wait for: the CLI (which ignores SIGTERM) and its child die well before.
+    const agent = h.start({ timing: { ...FAST, killGraceMs: 10_000, controlLossGraceMs: 10_000 } });
     await h.main.waitFor('hello');
     const a = await h.turn();
     const { pid, child } = await spawnOn(a.channel, a.turn, 'stubborn');
     const revoked = Date.now();
     h.main.revoke(h.credentials.nodeId);
+    await waitFor(() => !isProcessAlive(pid) && !isProcessAlive(child), 5_000, 'the CLI tree to die without a grace');
+    expect(Date.now() - revoked).toBeLessThan(5_000);
     expect(await agent.done).toBe(EXIT_REVOKED);
-    expect(Date.now() - revoked).toBeLessThan(3_000);
-    expect(isProcessAlive(pid)).toBe(false);
-    expect(isProcessAlive(child)).toBe(false);
   });
 
   it('C9: one turn whose stdout the main side does not read holds back only its own connection', async () => {

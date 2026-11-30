@@ -6,7 +6,7 @@
  * - A result is written before the CLI's record (`cli-<pid>.json`) goes: whatever happens to the agent after that
  *   (a crash, a stop before control is back), the next agent still has the result to send.
  * - A later result for the same turn replaces the file (`cleared: false` → `true`, never back).
- * - A file goes only on the main side's `turn-ended-ack` with the same `cleared`.
+ * - A file goes only on the main side's `turn-ended-ack` with the same `cleared` (the agent checks it).
  * - At startup the agent loads every file and sends them all after the next accepted auth.
  */
 import { createHash } from 'node:crypto';
@@ -27,8 +27,8 @@ export interface TurnReport {
 export interface TurnReportStore {
   /** Write the result (atomically). Throws when it cannot — the caller then keeps the CLI's record. */
   save(report: TurnReport): void;
-  /** The main side acknowledged `cleared` for that turn: remove the file if it still says so. */
-  acknowledge(ack: { readonly sessionKey: string; readonly turnId: string; readonly cleared: boolean }): void;
+  /** The main side acknowledged the turn's current result (the caller checked `cleared`): remove its file. */
+  acknowledge(ref: { readonly sessionKey: string; readonly turnId: string }): void;
   list(): TurnReport[];
 }
 
@@ -73,9 +73,8 @@ export function createTurnReportStore(runDir: string): TurnReportStore {
     save(report) {
       writeFileAtomic(file(report), JSON.stringify(report), 0o600);
     },
-    acknowledge(ack) {
-      const full = file(ack);
-      if (read(full)?.cleared === ack.cleared) fs.rmSync(full, { force: true });
+    acknowledge(ref) {
+      fs.rmSync(file(ref), { force: true });
     },
     list() {
       if (!fs.existsSync(runDir)) return [];

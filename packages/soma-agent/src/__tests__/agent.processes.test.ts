@@ -10,6 +10,7 @@
  * - the first turn into a session folder that does not exist yet runs: the executor makes it inside the work root.
  */
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -399,6 +400,28 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     channel.send({ type: 'stdin-end' });
     await waitFor(() => turn.exit(), 15_000, 'the turn to end');
     expect(turn.stdout()).toBe('still here');
+  });
+
+  it('a turn whose result cannot be kept on disk keeps its CLI record — the exit and every later sweep alike', async () => {
+    h.start({ timing: { ...FAST, orphanRetryMs: 200 } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-1' });
+    // Where this turn's result would be written, a folder: the write fails.
+    const digest = createHash('sha256').update('sess-unkept\0unkept-1').digest('hex').slice(0, 32);
+    fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'unkept'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    // A few retry sweeps later the turn is still confirmed gone each time, and still not kept: the record stays.
+    await waitFor(() => h.logs.filter((l) => l.includes('could not be kept')).length >= 2, 15_000, 'two retry sweeps');
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
   });
 
   it('the launch gate execs the CLI only once its record exists', async () => {

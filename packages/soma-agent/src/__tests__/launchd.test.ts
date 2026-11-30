@@ -283,6 +283,7 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     fs.mkdirSync(paths.run, { recursive: true });
     fs.writeFileSync(path.join(paths.run, 'agent.lock'), JSON.stringify({ pid: job.pid, startedAt, token: 'job' }));
     let loaded = true;
+    let credentialsWhileStopping: boolean | undefined;
     const run: RunCommand = (_command, args) => {
       if (args[0] === 'print') {
         return loaded
@@ -291,8 +292,11 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
       }
       if (args[0] === 'bootout') {
         loaded = false;
-        // launchd's SIGTERM: the agent stops a moment later and lets its lock go.
-        setTimeout(() => job.kill('SIGTERM'), 300);
+        // launchd's SIGTERM: the agent stops a moment later and lets its lock go — until then nothing is removed.
+        setTimeout(() => {
+          credentialsWhileStopping = fs.existsSync(paths.credentials);
+          job.kill('SIGTERM');
+        }, 300);
         return { status: 0, stdout: '', stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
@@ -302,7 +306,20 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     } finally {
       job.kill('SIGKILL');
     }
+    expect(credentialsWhileStopping).toBe(true);
     expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('removes the marker only while it reads as uninstall found it', async () => {
+    const paths = registered(agentPaths(path.join(userHome, 'rewritten')));
+    const replaced = '{"someone":"else"}';
+    const run: RunCommand = (_command, args) => {
+      // While uninstall boots the agent out, someone puts their own file where the marker was.
+      if (args[0] === 'bootout') fs.writeFileSync(path.join(paths.home, 'owned.json'), replaced);
+      return args[0] === 'print' ? { status: 113, stdout: '', stderr: '' } : { status: 0, stdout: '', stderr: '' };
+    };
+    await uninstallService({ paths, userHome, uid: 501, run, sleep: async () => undefined });
+    expect(fs.readFileSync(path.join(paths.home, 'owned.json'), 'utf8')).toBe(replaced);
   });
 
   it('refuses to uninstall while an agent outside launchd holds the home — nothing is touched', async () => {

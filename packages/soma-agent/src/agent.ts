@@ -772,19 +772,22 @@ export function startAgent(options: AgentOptions): RunningAgent {
         const reason = how.revoked ? 'node revoked' : 'agent stopping';
         for (const channel of [...channels]) channel.close(reason);
         if (how.revoked) {
-          // C7: no grace — every recorded CLI session is ended now.
+          // C7: no grace — every recorded CLI session is ended now, and the agent does not wait for the executors'
+          // confirmations (the node is gone from the main host; nothing it would report is wanted).
           await sweep(0, 'revoked', true).catch((error) => log(`revoked: ${(error as Error).message}`));
-        }
-        // The executors end their trees (SIGTERM, then SIGKILL after the grace); their exits clear the records.
-        const deadline = Date.now() + timing.killGraceMs + STOP_BACKSTOP_MS;
-        const executorsRunning = () => [...turns.values()].some((t) => t.pid !== undefined && t.cleared === undefined);
-        // Until every executor has decided its turn (a record it could not clear is the sweep's below, not a wait's).
-        while (Date.now() < deadline && executorsRunning()) {
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        if (ledger.list().length > 0) {
-          log(`stop: ${ledger.list().length} CLI(s) still recorded after the grace; ending them by pid`);
-          await sweep(0, 'stop', true).catch((error) => log(`stop: ${(error as Error).message}`));
+        } else {
+          // The executors end their trees (SIGTERM, then SIGKILL after the grace); their exits clear the records.
+          const deadline = Date.now() + timing.killGraceMs + STOP_BACKSTOP_MS;
+          const executorsRunning = () =>
+            [...turns.values()].some((t) => t.pid !== undefined && t.cleared === undefined);
+          // Until every executor has decided its turn (a record it could not clear is the sweep's below, not a wait's).
+          while (Date.now() < deadline && executorsRunning()) {
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          if (ledger.list().length > 0) {
+            log(`stop: ${ledger.list().length} CLI(s) still recorded after the grace; ending them by pid`);
+            await sweep(0, 'stop', true).catch((error) => log(`stop: ${(error as Error).message}`));
+          }
         }
         if (!how.revoked) flushTurnEnded();
         if (control) {
