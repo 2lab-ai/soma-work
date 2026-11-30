@@ -125,6 +125,16 @@ const CLIS = {
     process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
     process.stdin.resume();
     process.stdin.on('end', () => process.exit(0));`,
+  lastWords: `
+    // A child in the CLI's session, sharing its stdout and stderr, that answers SIGTERM 2.5 s later with a last stderr
+    // line before it ends; the CLI leaves at stdin EOF.
+    const { spawn } = require('node:child_process');
+    const body = 'process.on("SIGTERM", () => setTimeout(() => process.stderr.write("last words\\\\n", () => process.exit(0)), 2500));'
+      + ' process.stdout.write("child ready\\\\n"); setInterval(() => {}, 1000);';
+    const child = spawn(process.execPath, ['-e', body], { stdio: ['ignore', 'inherit', 'inherit'] });
+    process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
+    process.stdin.resume();
+    process.stdin.on('end', () => process.exit(0));`,
   stderrFlood: `
     const chunk = 'e'.repeat(64 * 1024);
     const write = () => { while (process.stderr.write(chunk)) {} process.stderr.once('drain', write); };
@@ -253,6 +263,7 @@ function serve(
     listProcesses?: () => Promise<ProcessRow[]>;
     findMarked?: (name: string, value: string) => Promise<number[]>;
     perl?: string;
+    cleanupDeadlineMs?: number;
     backlogHighBytes?: number;
     backlogTimeoutMs?: number;
     backlogHardBytes?: number;
@@ -292,6 +303,7 @@ function serve(
     listProcesses: overrides.listProcesses,
     findMarked: overrides.findMarked,
     perl: overrides.perl,
+    cleanupDeadlineMs: overrides.cleanupDeadlineMs,
     backlogHighBytes: overrides.backlogHighBytes,
     backlogTimeoutMs: overrides.backlogTimeoutMs,
     backlogHardBytes: overrides.backlogHardBytes,
@@ -1059,6 +1071,130 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.received.some((f) => f.type === 'error' && /protocol/.test(f.message))).toBe(true);
     await until(() => [cli, ...pids].every((p) => !isProcessAlive(p)), 10_000, 'the CLI tree to end');
   });
+
+  it('a process that replaces the last one right after the SIGKILL is still ended, and cleared:true follows', async () => {
+    const { spawn } = await import('node:child_process');
+    // Ignores SIGTERM: only SIGKILL ends it. When it is gone, its replacement shows up (as a fork that outlives it).
+    const first = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    started.add(first.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let replacement: number | undefined;
+    const session = serve('echo', {
+      killGraceMs: 300,
+      cleanupDeadlineMs: 20_000,
+      findMarked: async () => {
+        if (isProcessAlive(first.pid as number)) return [first.pid as number];
+        if (replacement === undefined) {
+          const next = spawn('sleep', ['75'], { detached: true, stdio: 'ignore' });
+          replacement = next.pid as number;
+          started.add(replacement);
+        }
+        return isProcessAlive(replacement) ? [replacement] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => replacement !== undefined, 15_000, 'the replacement');
+    session.watchAlive(replacement as number);
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  }, 40_000);
+
+  it('a process seen once and then hidden from every lookup is still ended before cleared', async () => {
+    const { spawn } = await import('node:child_process');
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    started.add(stubborn.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let calls = 0;
+    const session = serve('echo', {
+      killGraceMs: 300,
+      findMarked: async () => {
+        calls += 1;
+        return calls === 1 ? [stubborn.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(stubborn.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  }, 30_000);
+
+  it('a target that is another program by the time of its signal (start time changed) is not signalled', async () => {
+    const { spawn } = await import('node:child_process');
+    const bystander = spawn('sleep', ['77'], { detached: true, stdio: 'ignore' });
+    started.add(bystander.pid as number);
+    let phase = 0;
+    const session = serve('echo', {
+      watchMs: 60_000,
+      // First read: the bystander as the turn's process; every read after the marker scan: a later start time.
+      listProcesses: async () => {
+        const started = phase >= 1 ? 'Mon Nov 30 23:59:59 2026' : 'Mon Nov 30 00:00:01 2026';
+        const rows = await processTableAsync();
+        return rows.map((r) => (r.pid === bystander.pid ? { ...r, started } : r));
+      },
+      findMarked: async () => {
+        phase += 1;
+        return phase === 1 ? [bystander.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(isProcessAlive(bystander.pid as number)).toBe(true);
+  });
+
+  it('a turn that keeps producing new processes past the cleanup deadline exits cleared:false, in time', async () => {
+    const { spawn } = await import('node:child_process');
+    const respawned: number[] = [];
+    let exitedAt = 0;
+    const session = serve('echo', {
+      killGraceMs: 200,
+      cleanupDeadlineMs: 2_000,
+      findMarked: async () => {
+        const next = spawn('sleep', ['76'], { detached: true, stdio: 'ignore' });
+        respawned.push(next.pid as number);
+        started.add(next.pid as number);
+        return respawned.filter(isProcessAlive);
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    const cli = await until(
+      () => (session.events.find((e) => e.type === 'spawned') as { pid: number } | undefined)?.pid,
+      5_000,
+      'spawned',
+    );
+    await until(() => !isProcessAlive(cli), 10_000, 'the CLI to exit');
+    exitedAt = Date.now();
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: false });
+    expect(Date.now() - exitedAt).toBeLessThan(2_000 + 6_000);
+  }, 40_000);
+
+  it('what a descendant writes late in the cleanup grace still reaches the main side, before the exit', async () => {
+    const session = serve('lastWords', { killGraceMs: 3_000 });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('child ready'), 10_000, 'the child to be ready');
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    const stderrText = Buffer.concat(
+      session.received.filter((f) => f.type === 'stderr').map((f) => fromWireData((f as { data: string }).data)),
+    ).toString();
+    expect(stderrText).toContain('last words');
+    const lastStderr = session.received.map((f) => f.type).lastIndexOf('stderr');
+    expect(lastStderr).toBeLessThan(session.received.findIndex((f) => f.type === 'exit'));
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+  }, 30_000);
 
   it('a peer that stops reading: the queue never grows past the hard cap, and the turn fails', async () => {
     const session = serve('stderrFlood', { backlogHighBytes: 512 * 1024, backlogTimeoutMs: 60_000 });

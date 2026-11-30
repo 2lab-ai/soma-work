@@ -22,6 +22,7 @@ import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import type { MainChannel } from '../__fixtures__/fake-main';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
 import type { CliCache } from '../cli-cache';
+import { createCliProcessLedger, newRunId } from '../cli-processes';
 
 let work: string;
 let registry: FakeRegistry;
@@ -100,6 +101,80 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     expect(started()).toEqual([]);
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w1', 5_000);
     expect(ended.cleared).toBe(true);
+  });
+
+  it('a turn is on disk before its data connection opens: while its CLI is fetched, the record names it (preparing)', async () => {
+    const held = heldCache();
+    h.start({ cliCache: held.cache });
+    await h.main.waitFor('hello');
+    const { channel } = await h.turn({ sessionKey: 'sess-w7', turnId: 'prep-1' });
+    // The data connection is open and the CLI not there yet: an agent killed now leaves the next one this record.
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([
+      { state: 'preparing', sessionKey: 'sess-w7', turnId: 'prep-1', channelId: channel.channelId },
+    ]);
+    channel.close('done');
+    held.release();
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w7', 5_000);
+    await waitFor(() => createCliProcessLedger(h.paths.run).list().length === 0, 5_000, 'the record to go');
+  });
+
+  it('a turn still being prepared is left alone by the sweeps that run meanwhile — not reported, its record kept', async () => {
+    // An earlier turn the node cannot confirm (its marker scan fails) keeps sweeps coming.
+    createCliProcessLedger(h.paths.run).record({
+      runId: newRunId(),
+      pid: 2 ** 22 + 4500,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-old',
+      turnId: 'old-1',
+      channelId: 'ch_old',
+      marker: 'marker-old',
+      turnStartedAt: Date.now() - 5_000,
+    });
+    const held = heldCache();
+    h.start({
+      cliCache: held.cache,
+      timing: { ...FAST, orphanRetryMs: 150 },
+      processes: {
+        findMarked: async () => {
+          throw new Error('injected: the marker scan fails');
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { channel } = await h.turn({ sessionKey: 'sess-w9', turnId: 'prep-9' });
+    const sweeps = h.logs.filter((line) => line.startsWith('sweep:')).length;
+    await waitFor(
+      () => h.logs.filter((line) => line.startsWith('sweep:')).length >= sweeps + 2,
+      10_000,
+      'two sweeps while the turn is prepared',
+    );
+    expect(h.main.events.filter((e) => e.type === 'turn-ended' && e.sessionKey === 'sess-w9')).toEqual([]);
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ state: 'preparing', sessionKey: 'sess-w9' })]),
+    );
+    channel.close('done');
+    held.release();
+  });
+
+  it('a turn the node cannot keep on disk gets no data connection — its one-time token is never used', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    fs.chmodSync(h.paths.run, 0o500);
+    try {
+      // Never answered (no data connection comes): it is let go when the stand-in main closes.
+      h.main
+        .openChannel(h.credentials.nodeId, { sdkVersion: '9.9.1', cliVersion: CLI, sessionKey: 'sess-w8' })
+        .catch(() => undefined);
+      await waitFor(
+        () => h.logs.some((line) => /cannot keep the turn/.test(line)),
+        5_000,
+        'the node to refuse the turn',
+      );
+      await new Promise((r) => setTimeout(r, 500));
+      expect(h.main.count('channel')).toBe(0);
+    } finally {
+      fs.chmodSync(h.paths.run, 0o700);
+    }
   });
 
   it('control lost before a turn’s CLI started: its data connection takes no spawn — none starts within the grace', async () => {

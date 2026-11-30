@@ -6,8 +6,9 @@
  *   config.json        the node's own settings (CLI env, the LLM slot RN-4a fills, npm registry) — optional
  *   state.json         what the running agent reports: connection, since, channels
  *   cli/<sdkVersion>/claude   the Claude Code CLI cache
- *   run/               the CLI processes the agent started (pid + start time + turn marker), the turn results the
- *                      main side has not acknowledged (`ended-*.json`), and the one-agent lock
+ *   run/               one record per turn (`turn-<runId>.json`: written before its data connection opens, then with
+ *                      its CLI's pid + start time + turn marker), the turn results the main side has not acknowledged
+ *                      (`ended-*.json`), the launch gate, and the one-agent lock
  *   logs/              launchd's stdout/stderr
  *   owned.json         the marker that makes the folder the agent's own (`ownership.ts`) — written by register
  *

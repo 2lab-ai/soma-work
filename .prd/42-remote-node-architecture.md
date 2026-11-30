@@ -192,7 +192,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 수명(TTL) | 30 s | RN-2b |
 | 전달 | data 연결 업그레이드의 `Authorization: Bearer <token>` 헤더로만 — URL · 로그 · 파일에 값 없음. 메인은 해시만 보관 | 노드(RN-2a, 시험 C2) · RN-2b |
 | 수락 | 그 순간 발급한 노드의 같은 세대 control이 살아 있을 때만(C3) | RN-2b |
-| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다 — C4, 노드 시험 C4 · `agent.waiting.test.ts` | 노드(RN-2a) |
+| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
 | 다른 검사 | 턴 토큰(R7) · git 토큰(R8) 검사를 대신하지 않는다 | — |
 
 끊김과 폐기 (C5 · C6 · C7):
@@ -378,6 +378,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | 턴 중 메인 재시작 | 기동 때 원장의 `live` git 토큰 폐기. 노드 카드의 재시작 재전달 판정(대화 파일을 읽음)은 꺼져 있어 자동으로 다시 보내지 않음 | 연결 단절 → CLI 트리 종료(고아 0) | 중단 안내 | R12 · R21 |
 | 턴 토큰 폐기 · 만료 뒤 LLM 호출 | 401 | CLI 오류 → 종료 | 턴 오류 | R7 |
 | CLI 버전을 받지 못함 · 체크섬 불일치 | spawn error → 턴 실패 | 기존 캐시 유지 | "노드 CLI 준비 실패" | R18 |
+| CLI를 받는 중 노드 에이전트가 죽음 | data 연결이 `exit` 없이 끊겨 그 세션을 붙든다 | 다음 에이전트가 기동 때 디스크의 `preparing` 턴을 `turn-ended {cleared: true}`로 보냄(CLI 실행 0회) → 세션 풀림 | 턴 오류 | R12 |
 | `options.cwd`를 노드가 만들지 못함 | spawn error → 턴 실패 | — | 턴 오류 | R13 |
 | 경로 사실 RPC 시간 초과 · 불완전 | 그 쓰기만 거절, 턴은 계속 | — | 도구 거절 메시지 | D7 |
 | 중계 · SDK MCP 호출에 통과 기록 없음(정책 allow도 사람 승인도 없음) | `evaluateToolPolicy`가 deny, 종단이 집행 — 그 호출만 거절, 턴은 계속 | — | 도구 오류 | R4 · R5 |

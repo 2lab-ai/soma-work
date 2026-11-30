@@ -5,6 +5,8 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { type Frame, fromWireData } from '@soma/remote-node/frames';
@@ -218,7 +220,12 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     await first.exited;
     expect(isProcessAlive(pid)).toBe(true);
     expect(isProcessAlive(child)).toBe(true);
-    expect(fs.readdirSync(path.join(agentHome, 'run')).some((name) => name === `cli-${pid}.json`)).toBe(true);
+    expect(
+      fs
+        .readdirSync(path.join(agentHome, 'run'))
+        .filter((name) => name.startsWith('turn-'))
+        .some((name) => JSON.parse(fs.readFileSync(path.join(agentHome, 'run', name), 'utf8')).pid === pid),
+    ).toBe(true);
 
     const authsBefore = main.count('auth');
     const second = agentProcess();
@@ -233,10 +240,74 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
       // record stays, and a later sweep confirms it.
       await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-survivor' && e.cleared, 75_000);
     }
-    expect(fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('cli-'))).toEqual([]);
+    expect(fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('turn-'))).toEqual([]);
     second.kill('SIGTERM');
     await second.exited;
   }, 150_000);
+
+  it('killed while it fetched a turn’s CLI: the next agent starts no CLI and releases that session', async () => {
+    // A registry that never answers: the agent is still getting the CLI (its data connection already open) when it is
+    // killed.
+    const asked: string[] = [];
+    const silent = http.createServer((req) => {
+      asked.push(req.url ?? '');
+    });
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const nodeId = await registerThroughCli();
+      fs.writeFileSync(
+        path.join(agentHome, 'config.json'),
+        JSON.stringify({ registry: `http://127.0.0.1:${(silent.address() as AddressInfo).port}` }),
+      );
+      const first = agentProcess();
+      await main.waitFor('hello', undefined, 20_000);
+      const channel = await main.openChannel(nodeId, {
+        sdkVersion: SDK,
+        cliVersion: CLI,
+        sessionKey: 'sess-fetching',
+        turnId: 'fetching-1',
+      });
+      // The turn's spawn waits for the CLI: if the binary ever ran, `ran` would exist.
+      const ran = path.join(userHome, 'cli-ran');
+      const cwd = path.join(userHome, 'work', 'fetching');
+      fs.mkdirSync(cwd, { recursive: true });
+      channel.send({
+        type: 'spawn',
+        cwd,
+        args: ['mark', ran, path.join(agentHome, 'run')],
+        env: {},
+        cliVersion: CLI,
+        turnId: channel.turnId,
+      });
+      const deadline = Date.now() + 20_000;
+      while (asked.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      expect(asked.length).toBeGreaterThan(0);
+      first.kill('SIGKILL');
+      await first.exited;
+      // RN-1's hold on the main side: the data connection ended with no cleared exit, so the session is held.
+      await main.waitFor('held', (e) => e.sessionKey === 'sess-fetching', 10_000);
+
+      const second = agentProcess();
+      const report = await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-fetching', 30_000);
+      expect(report).toMatchObject({ turnId: 'fetching-1', cleared: true });
+      await main.waitFor('released', (e) => e.sessionKey === 'sess-fetching', 5_000);
+      expect(main.isHeld('sess-fetching')).toBe(false);
+      // Nothing of the turn ran — not under the first agent, not under the next.
+      await new Promise((r) => setTimeout(r, 500));
+      expect(fs.existsSync(ran)).toBe(false);
+      expect(`${first.output()}${second.output()}`).not.toMatch(/started \(pid/);
+      // Acknowledged: neither the turn's record nor its result is left.
+      const left = () => fs.readdirSync(path.join(agentHome, 'run')).filter((name) => /^(turn|cli|ended)-/.test(name));
+      const until = Date.now() + 5_000;
+      while (left().length > 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+      expect(left()).toEqual([]);
+      second.kill('SIGTERM');
+      await second.exited;
+    } finally {
+      silent.closeAllConnections();
+      await new Promise((resolve) => silent.close(resolve));
+    }
+  }, 120_000);
 
   it('a stale lock and two agents started at once on one home: exactly one runs', async () => {
     await registerThroughCli();
