@@ -107,6 +107,18 @@ const CLIS = {
     process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
     process.stdin.resume();
     process.stdin.on('end', () => process.exit(0));`,
+  groupTermChild: `
+    // A child in the CLI's own process group that takes 200 ms to end after SIGTERM (it notes that it got one); the
+    // CLI leaves at stdin EOF. argv: <flag file>.
+    const { spawn } = require('node:child_process');
+    const flag = process.argv[2];
+    const body = 'const fs = require("node:fs"); const flag = process.argv[1];'
+      + ' process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(flag, "TERM"); process.exit(0); }, 200));'
+      + ' fs.writeFileSync(flag + ".ready", "1"); setInterval(() => {}, 1000);';
+    const child = spawn(process.execPath, ['-e', body, flag], { stdio: 'ignore' });
+    process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
+    process.stdin.resume();
+    process.stdin.on('end', () => process.exit(0));`,
   stderrFlood: `
     const chunk = 'e'.repeat(64 * 1024);
     const write = () => { while (process.stderr.write(chunk)) {} process.stderr.once('drain', write); };
@@ -860,6 +872,29 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toMatchObject({ cleared: false });
     expect(session.aliveAt.get('exit')).toBe(false);
     expect(session.events.some((e) => e.type === 'cleanup-blind')).toBe(true);
+  });
+
+  it('with the session unreadable, the CLI’s process group still gets SIGTERM and the whole grace before SIGKILL', async () => {
+    const flag = path.join(dir, `group-term-${Date.now()}`);
+    const session = serve('groupTermChild', {
+      killGraceMs: 1_500,
+      listSession: async () => {
+        throw new Error('cannot read session ids');
+      },
+      // Neither the noted descendants nor the marker scan see the child: only its process group reaches it.
+      listProcesses: async () => (await processTableAsync()).filter((r) => !r.command.includes(flag)),
+      findMarked: async () => [],
+    });
+    session.main.send(spawnFrame(dir, { args: [flag] }));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    session.watchAlive(pids[0]);
+    await until(() => fs.existsSync(`${flag}.ready`), 10_000, 'the child to be ready');
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: false });
+    expect(session.aliveAt.get('exit')).toBe(false);
+    expect(fs.readFileSync(flag, 'utf8')).toBe('TERM');
   });
 
   it('a descendant a slow snapshot finds only after the CLI exited gets the same SIGTERM and grace, and is waited for', async () => {
