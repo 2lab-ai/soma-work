@@ -10,6 +10,7 @@ import {
   procArgsVerdict,
   processInspectionProblem,
   sessionMembers,
+  verifiedAppBundles,
 } from '../process-tree';
 
 const me = 501;
@@ -78,12 +79,6 @@ describe('classifyEnvironmentScan: an app the user launched (macOS)', () => {
       '/Applications/Mail Helper.app',
     ],
     [
-      'in /System/Applications',
-      '41 NOENV /System/Applications/Notes.app/Contents/MacOS/Notes',
-      undefined,
-      '/System/Applications/Notes.app',
-    ],
-    [
       'in ~/Applications',
       '42 NOENV /Users/u/Applications/Tool.app/Contents/MacOS/Tool',
       undefined,
@@ -112,6 +107,20 @@ describe('classifyEnvironmentScan: an app the user launched (macOS)', () => {
       classifyEnvironmentScan([line], [{ ...row(pid), path }], { uid: me, since: turnStart, home, trustedApp }),
     ).toEqual([]);
     expect(asked).toEqual([bundle]);
+  });
+
+  it('/System/Applications (sealed system volume) is an Apple program before any signature check', () => {
+    const asked: string[] = [];
+    const line = '41 NOENV /System/Applications/Notes.app/Contents/MacOS/Notes';
+    expect(
+      classifyEnvironmentScan([line], [row(41)], {
+        uid: me,
+        since: turnStart,
+        home,
+        trustedApp: (b) => asked.push(b) > 0,
+      }),
+    ).toEqual([]);
+    expect(asked).toEqual([]);
   });
 
   it('a bundle-shaped path alone is not enough: unverified (or no verifier), the scan is incomplete', () => {
@@ -165,6 +174,27 @@ describe.runIf(process.platform === 'darwin')('isTrustedAppBundle (codesign on t
       execFileSync('/usr/bin/codesign', ['-f', '-s', '-', '-o', 'runtime', '--deep', bundle], { stdio: 'ignore' });
       fs.utimesSync(bundle, new Date(), new Date(Date.now() + 2_000));
       expect(await isTrustedAppBundle(bundle)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('verifiedAppBundles: only bundles whose check passes, for unreadable same-user orphans of the turn', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn1-home-')));
+    try {
+      const fake = path.join(root, 'Applications', 'Fake.app');
+      fs.mkdirSync(path.join(fake, 'Contents', 'MacOS'), { recursive: true });
+      fs.copyFileSync('/bin/ls', path.join(fake, 'Contents', 'MacOS', 'ls'));
+      const calculator = '/System/Applications/Calculator.app';
+      const lines = [`80 NOENV ${fake}/Contents/MacOS/ls`, `81 NOENV ${calculator}/Contents/MacOS/Calculator`];
+      const verified = await verifiedAppBundles(lines, [row(80), row(81)], {
+        uid: me,
+        since: turnStart,
+        home: root,
+        deadline: Date.now() + 30_000,
+      });
+      expect(verified.has(fake)).toBe(false);
+      expect(verified.has(calculator)).toBe(fs.existsSync(calculator));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -960,6 +960,32 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.aliveAt.get('exit')).toBe(false);
   });
 
+  it('after a signal too: an empty read between two that find a survivor is not a confirmation', async () => {
+    const { spawn } = await import('node:child_process');
+    // Ignores SIGTERM: only the SIGKILL after the grace ends it.
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    started.add(stubborn.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let scans = 0;
+    const session = serve('echo', {
+      killGraceMs: 500,
+      findMarked: async () => {
+        scans += 1;
+        // The read right after SIGTERM misses it once.
+        return scans !== 2 && isProcessAlive(stubborn.pid as number) ? [stubborn.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(stubborn.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
   it('cleared:true takes MIN_CONFIRMATION_SCANS complete empty scans in a row', async () => {
     let scans = 0;
     const session = serve('echo', {
