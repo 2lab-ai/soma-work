@@ -119,9 +119,9 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       // #1532 — the turn's MCP. Without the turn's policy no server reaches the node: nothing could judge its calls.
       const clearance = new CallClearance();
       const policy = request.policy;
-      const mcpSplit: NodeMcpServers = policy
-        ? splitNodeMcpServers(request.mcpServers ?? {}, () => randomBytes(12).toString('base64url'))
-        : { servers: {}, relays: [] };
+      const mcpSplit: NodeMcpServers = splitNodeMcpServers(request.mcpServers ?? {}, () =>
+        randomBytes(12).toString('base64url'),
+      );
       const mcpServers = policy
         ? gateSdkMcpServers(mcpSplit.servers, {
             binding: { nodeId: placement.nodeId, sessionKey },
