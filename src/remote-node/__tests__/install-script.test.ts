@@ -1,0 +1,324 @@
+/**
+ * `GET /agent/install.sh` (#1529): the one line a user pastes —
+ *
+ *   curl -fsSL <publicUrl>/agent/install.sh | bash -s -- --token <token>
+ *
+ * macOS only; `set -euo pipefail`; Node ≥ 20 from PATH or the nodejs.org tarball checked against SHASUMS256.txt; the
+ * agent bundle checked against the sha256 baked into the script; register → install-service; no administrator
+ * rights anywhere; a failed run removes what it made. The script runs here for real under bash (macOS ships 3.2),
+ * with `uname`, `launchctl` and the nodejs.org downloads stood in for on PATH.
+ */
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { renderInstallScript } from '../install-script';
+
+const SHA = 'a'.repeat(64);
+const URL_ = 'https://soma.example.com';
+
+let root: string;
+let fakeBin: string;
+let home: string;
+const servers: http.Server[] = [];
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn-install-')));
+  fakeBin = path.join(root, 'bin');
+  home = path.join(root, 'home');
+  fs.mkdirSync(fakeBin);
+  fs.mkdirSync(home);
+  writeExecutable(
+    'uname',
+    '#!/bin/sh\ncase "$1" in -m) echo "${FAKE_UNAME_M:-arm64}" ;; *) echo "${FAKE_UNAME_S:-Darwin}" ;; esac\n',
+  );
+  // launchctl: record every call; nothing is loaded (`print` fails), bootstrap succeeds.
+  writeExecutable(
+    'launchctl',
+    `#!/bin/sh\necho "$*" >> "${root}/launchctl.log"\ncase "$1" in print) exit 113 ;; *) exit 0 ;; esac\n`,
+  );
+});
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) await new Promise((r) => server.close(() => r(undefined)));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function writeExecutable(name: string, text: string, dir = fakeBin): string {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, text, { mode: 0o755 });
+  return file;
+}
+
+/** `… | bash -s -- <args>`: the script on stdin, as the pasted line runs it. */
+function runInstaller(script: string, args: string[], env: Record<string, string> = {}) {
+  const result = spawnSync('/bin/bash', ['-s', '--', ...args], {
+    input: script,
+    encoding: 'utf8',
+    env: {
+      HOME: home,
+      TMPDIR: `${root}/`,
+      PATH: [fakeBin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+      ...env,
+    },
+    timeout: 120_000,
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function launchctlCalls(): string[] {
+  const file = path.join(root, 'launchctl.log');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+}
+
+/** What is left in the fake home besides what the test put there. */
+function homeEntries(): string[] {
+  return fs.readdirSync(home);
+}
+
+/** A stand-in main host: serves `bundle` under `/agent/bundle/<path sha>.mjs`, records every request. */
+async function bundleHost(bundle: Buffer, served = createHash('sha256').update(bundle).digest('hex')) {
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.method === 'GET' && req.url === `/agent/bundle/${served}.mjs`) {
+      res.writeHead(200, { 'content-type': 'text/javascript' }).end(bundle);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
+}
+
+/** A stand-in agent bundle: logs each command it is run with (and how) and succeeds, or fails on `FAKE_AGENT_FAIL`. */
+function fakeAgentBundle(): Buffer {
+  return Buffer.from(
+    [
+      "import * as fs from 'node:fs';",
+      'fs.appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify({ argv: process.argv.slice(2), viaWrapper: process.env.FAKE_NODE_WRAPPER === "1" }) + "\\n");',
+      'if (process.argv[2] === process.env.FAKE_AGENT_FAIL) process.exit(9);',
+      '',
+    ].join('\n'),
+  );
+}
+
+function agentCalls(): Array<{ argv: string[]; viaWrapper: boolean }> {
+  const file = path.join(root, 'agent.log');
+  return fs.existsSync(file)
+    ? fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+    : [];
+}
+
+describe('the rendered script', () => {
+  const script = renderInstallScript({ publicUrl: URL_, bundleSha256: SHA });
+
+  it('is bash with strict mode, the public URL and the bundle hash baked in', () => {
+    expect(script.startsWith('#!/usr/bin/env bash\n')).toBe(true);
+    expect(script).toMatch(/^set -euo pipefail$/m);
+    expect(script).toContain(`MAIN_URL='${URL_}'`);
+    expect(script).toContain(`AGENT_SHA256='${SHA}'`);
+  });
+
+  it('never asks for administrator rights', () => {
+    expect(script).not.toMatch(/sudo/i);
+    expect(script).not.toMatch(/\/Library\/LaunchDaemons|\/usr\/local/);
+  });
+
+  it('refuses inputs that are not a main origin and a sha256', () => {
+    expect(() => renderInstallScript({ publicUrl: "https://x.example.com/'; rm -rf ~", bundleSha256: SHA })).toThrow();
+    expect(() => renderInstallScript({ publicUrl: 'https://x.example.com/path', bundleSha256: SHA })).toThrow();
+    expect(() => renderInstallScript({ publicUrl: URL_, bundleSha256: 'abc' })).toThrow();
+    expect(() => renderInstallScript({ publicUrl: URL_, bundleSha256: `${SHA.slice(1)}'` })).toThrow();
+  });
+
+  it('passes shellcheck (bash -n where shellcheck is not installed)', () => {
+    const file = path.join(root, 'install.sh');
+    fs.writeFileSync(file, script);
+    const which = spawnSync('/bin/sh', ['-c', 'command -v shellcheck'], {
+      encoding: 'utf8',
+      env: { PATH: `${process.env.PATH ?? ''}:/opt/homebrew/bin:/usr/local/bin` },
+    });
+    const shellcheck = which.status === 0 ? which.stdout.trim() : '';
+    const result = shellcheck
+      ? spawnSync(shellcheck, ['--shell=bash', '--severity=style', file], { encoding: 'utf8' })
+      : spawnSync('/bin/bash', ['-n', file], { encoding: 'utf8' });
+    if (!shellcheck) console.warn('[rn2b] shellcheck is not installed here: checked with bash -n only');
+    expect(result.stdout + result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  });
+});
+
+describe('running it', () => {
+  it('on anything but macOS: stops before touching the machine or the network', () => {
+    const script = renderInstallScript({ publicUrl: 'http://127.0.0.1:9', bundleSha256: SHA });
+    const run = runInstaller(script, ['--token', 'swreg_x'], { FAKE_UNAME_S: 'Linux' });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/macOS/);
+    expect(run.stderr).toContain('Linux');
+    expect(homeEntries()).toEqual([]);
+    expect(launchctlCalls()).toEqual([]);
+  });
+
+  it('without a token: usage, nothing done', () => {
+    const run = runInstaller(renderInstallScript({ publicUrl: URL_, bundleSha256: SHA }), []);
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain('--token');
+    expect(homeEntries()).toEqual([]);
+  });
+
+  it('an agent bundle that does not match the baked-in sha256: stops, cleans up, registers nothing', async () => {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle, SHA); // served under SHA, but its bytes hash to something else
+    const script = renderInstallScript({ publicUrl: host.url, bundleSha256: SHA });
+    const run = runInstaller(script, ['--token', 'swreg_x'], { FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/sha256/i);
+    expect(host.requests).toEqual([`GET /agent/bundle/${SHA}.mjs`]);
+    expect(homeEntries()).toEqual([]);
+    expect(agentCalls()).toEqual([]);
+    expect(launchctlCalls()).toEqual([]);
+    expect(fs.readdirSync(root).filter((e) => e.startsWith('soma-agent-install'))).toEqual([]);
+  });
+
+  it('a good bundle and Node on PATH: installs the agent, registers with the token, installs the service', async () => {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const sha = createHash('sha256').update(bundle).digest('hex');
+    const run = runInstaller(
+      renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
+      ['--token', 'swreg_good', '--name', 'my mac'],
+      { FAKE_AGENT_LOG: path.join(root, 'agent.log') },
+    );
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    const installed = path.join(home, '.soma-agent', 'bin', 'soma-agent.mjs');
+    expect(fs.readFileSync(installed).equals(bundle)).toBe(true);
+    expect(fs.statSync(path.join(home, '.soma-agent')).mode & 0o777).toBe(0o700);
+    expect(agentCalls().map((c) => c.argv)).toEqual([
+      ['register', '--url', host.url, '--token', 'swreg_good', '--name', 'my mac'],
+      ['install-service'],
+    ]);
+    expect(run.stdout).not.toContain('swreg_good');
+    expect(fs.existsSync(path.join(home, '.soma-agent', 'node'))).toBe(false);
+  });
+
+  it('a failed registration: removes the agent home it made', async () => {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const sha = createHash('sha256').update(bundle).digest('hex');
+    const run = runInstaller(renderInstallScript({ publicUrl: host.url, bundleSha256: sha }), ['--token', 'swreg_x'], {
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      FAKE_AGENT_FAIL: 'register',
+    });
+    expect(run.status).not.toBe(0);
+    expect(homeEntries()).toEqual([]);
+  });
+
+  it('a failed service install after registering: undoes the registration on this machine and cleans up', async () => {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const sha = createHash('sha256').update(bundle).digest('hex');
+    const run = runInstaller(renderInstallScript({ publicUrl: host.url, bundleSha256: sha }), ['--token', 'swreg_x'], {
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      FAKE_AGENT_FAIL: 'install-service',
+    });
+    expect(run.status).not.toBe(0);
+    expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'uninstall']);
+    expect(homeEntries()).toEqual([]);
+  });
+
+  it('a machine already registered: refuses before downloading anything and leaves it as it was', async () => {
+    const agentHome = path.join(home, '.soma-agent');
+    fs.mkdirSync(agentHome, { mode: 0o700 });
+    fs.writeFileSync(path.join(agentHome, 'credentials.json'), '{}', { mode: 0o600 });
+    const host = await bundleHost(fakeAgentBundle());
+    const run = runInstaller(renderInstallScript({ publicUrl: host.url, bundleSha256: SHA }), ['--token', 'swreg_x']);
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/already registered/);
+    expect(host.requests).toEqual([]);
+    expect(fs.readdirSync(agentHome)).toEqual(['credentials.json']);
+  });
+
+  describe('no Node.js 20 on PATH', () => {
+    /** nodejs.org stood in for by a local folder: `curl` serves `https://nodejs.org/dist/…` from it. */
+    function standInNodejsOrg(tamper: 'none' | 'checksum'): void {
+      const dist = path.join(root, 'nodejs-dist', 'latest-v22.x');
+      const name = 'node-v22.99.0-darwin-arm64';
+      const stage = path.join(root, 'node-stage', name, 'bin');
+      fs.mkdirSync(stage, { recursive: true });
+      writeExecutable('node', `#!/bin/sh\nFAKE_NODE_WRAPPER=1 exec "${process.execPath}" "$@"\n`, stage);
+      fs.mkdirSync(dist, { recursive: true });
+      const tarball = path.join(dist, `${name}.tar.gz`);
+      const tar = spawnSync('/usr/bin/tar', ['-czf', tarball, '-C', path.join(root, 'node-stage'), name]);
+      expect(tar.status).toBe(0);
+      const sum =
+        tamper === 'checksum' ? 'f'.repeat(64) : createHash('sha256').update(fs.readFileSync(tarball)).digest('hex');
+      fs.writeFileSync(
+        path.join(dist, 'SHASUMS256.txt'),
+        `${'0'.repeat(64)}  node-v22.99.0-darwin-x64.tar.gz\n${sum}  ${name}.tar.gz\n${'1'.repeat(64)}  node-v22.99.0-linux-arm64.tar.gz\n`,
+      );
+      writeExecutable(
+        'curl',
+        [
+          '#!/bin/sh',
+          'out=""; url=""; prev=""',
+          'for a in "$@"; do',
+          '  if [ "$prev" = "-o" ]; then out="$a"; fi',
+          '  case "$a" in http*) url="$a" ;; esac',
+          '  prev="$a"',
+          'done',
+          'case "$url" in',
+          `  https://nodejs.org/dist/*) f="${root}/nodejs-dist/\${url#https://nodejs.org/dist/}"; [ -f "$f" ] || exit 22; cp "$f" "$out" ;;`,
+          '  *) exec /usr/bin/curl "$@" ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      );
+      // A node that is too old: the installer must not use it.
+      writeExecutable('node', '#!/bin/sh\nexit 1\n');
+    }
+
+    it('downloads the release, checks it against SHASUMS256.txt, installs it in the agent home and runs with it', async () => {
+      standInNodejsOrg('none');
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      const run = runInstaller(renderInstallScript({ publicUrl: host.url, bundleSha256: sha }), ['--token', 'swreg_x'], {
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(fs.existsSync(path.join(home, '.soma-agent', 'node', 'bin', 'node'))).toBe(true);
+      expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([
+        ['register', true],
+        ['install-service', true],
+      ]);
+    });
+
+    it('a tarball that does not match its published checksum: stops and removes what it made', async () => {
+      standInNodejsOrg('checksum');
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      const run = runInstaller(renderInstallScript({ publicUrl: host.url, bundleSha256: sha }), ['--token', 'swreg_x'], {
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/SHA-?256/i);
+      expect(homeEntries()).toEqual([]);
+      expect(agentCalls()).toEqual([]);
+    });
+  });
+});

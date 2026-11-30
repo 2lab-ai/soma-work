@@ -155,11 +155,35 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       // The node agent (#1528) is the wire's other end: it runs on the user's machine, and nothing of the main side
       // loads it (packages/soma-agent/src/__tests__/boundary.test.ts).
       if (file.startsWith('packages/soma-agent/')) return false;
+      // The main side's node registry, hub and routes (#1529): loaded only when the registration switch is on — the
+      // next test pins that nothing loads them any other way.
+      if (file.startsWith('src/remote-node/')) return false;
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
       return /from\s+['"][^'"]*agent-runtime\/remote\b|from\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(
         source,
       );
     });
     expect(offenders).toEqual([]);
+  });
+
+  it('the main side of remote nodes (src/remote-node) is loaded only behind the registration switch (#1529)', () => {
+    const loaders: string[] = [];
+    const staticImports: string[] = [];
+    for (const file of productionFiles) {
+      if (file.startsWith('src/remote-node/')) continue;
+      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+      // Relative specifiers only: `@soma/remote-node/…` is the shared wire package, covered by the test above.
+      if (/from\s+['"]\.{1,2}\/[^'"]*remote-node\/|require\(\s*['"]\.{1,2}\/[^'"]*remote-node\//.test(source)) {
+        staticImports.push(file);
+      }
+      if (/import\(\s*['"]\.{1,2}\/[^'"]*remote-node\//.test(source)) loaders.push(file);
+    }
+    expect(staticImports).toEqual([]);
+    expect(loaders.sort()).toEqual(['src/conversation/web-server.ts', 'src/slack/commands/agent-install-handler.ts']);
+    // Each loader reads the switch before it loads anything.
+    for (const file of loaders) {
+      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+      expect(source, file).toMatch(/getRemoteNodesConfig\(\)|isNodeRegistrationOn\(\)/);
+    }
   });
 });

@@ -1,0 +1,85 @@
+/**
+ * The node registry (#1529, .prd/42 §1): `DATA_DIR/remote-nodes.json`, written atomically with a `.bak`. A deleted node
+ * keeps its row (who, when) but loses its key — nothing can log in as it again.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { generateNodeKeyPair } from '@soma/remote-node/node-auth';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { REMOTE_NODES_FILE, RemoteNodeRegistry } from '../registry';
+
+let dataDir: string;
+let now: number;
+let registry: RemoteNodeRegistry;
+const KEY = generateNodeKeyPair().publicKey;
+const NODE = {
+  owner: 'U_ALICE',
+  name: 'alice-mbp',
+  os: 'darwin',
+  arch: 'arm64',
+  cores: 12,
+  memBytes: 34_359_738_368,
+  workRoot: '/Users/alice/soma-work',
+  publicKey: KEY,
+};
+
+beforeEach(() => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-nodes-'));
+  now = 1_800_000_000_000;
+  registry = new RemoteNodeRegistry({ dataDir, now: () => now });
+});
+afterEach(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+describe('remote node registry', () => {
+  it('an empty registry lists nothing (no file yet)', () => {
+    expect(registry.list()).toEqual([]);
+    expect(registry.get('node_x')).toBeUndefined();
+  });
+
+  it('add keeps every field, a fresh id, and the time; get and list read it back from disk', () => {
+    const node = registry.add(NODE);
+    expect(node.id).toMatch(/^node_[0-9a-f]{16}$/);
+    expect(node).toMatchObject({ ...NODE, kind: 'personal', createdAt: new Date(now).toISOString(), lastSeen: null });
+    expect(node.revokedAt).toBeUndefined();
+    const fresh = new RemoteNodeRegistry({ dataDir, now: () => now });
+    expect(fresh.get(node.id)).toEqual(node);
+    expect(fresh.list()).toEqual([node]);
+    expect(registry.add(NODE).id).not.toBe(node.id);
+    expect(fs.statSync(path.join(dataDir, REMOTE_NODES_FILE)).mode & 0o777).toBe(0o600);
+  });
+
+  it('revoke drops the key and stamps the time; the row stays; a second revoke is a no-op', () => {
+    const node = registry.add(NODE);
+    now += 5_000;
+    const revoked = registry.revoke(node.id);
+    expect(revoked).toMatchObject({ id: node.id, owner: 'U_ALICE', publicKey: '', revokedAt: new Date(now).toISOString() });
+    const fresh = new RemoteNodeRegistry({ dataDir, now: () => now });
+    expect(fresh.get(node.id)?.publicKey).toBe('');
+    expect(fs.readFileSync(path.join(dataDir, REMOTE_NODES_FILE), 'utf8')).not.toContain(KEY);
+    expect(registry.revoke(node.id)).toBeUndefined();
+    expect(registry.revoke('node_missing')).toBeUndefined();
+    expect(registry.active()).toEqual([]);
+  });
+
+  it('touch records lastSeen; hello updates what the machine reports', () => {
+    const node = registry.add(NODE);
+    now += 1_000;
+    registry.touch(node.id);
+    expect(registry.get(node.id)?.lastSeen).toBe(new Date(now).toISOString());
+    registry.recordHello(node.id, { os: 'darwin', arch: 'arm64', cores: 16, memBytes: 1, workRoot: '/w' });
+    expect(registry.get(node.id)).toMatchObject({ cores: 16, memBytes: 1, workRoot: '/w' });
+    registry.touch('node_missing');
+    expect(registry.list()).toHaveLength(1);
+  });
+
+  it('a damaged live file falls back to the .bak; both damaged refuses instead of reporting no nodes', () => {
+    const a = registry.add(NODE);
+    registry.add({ ...NODE, name: 'second' });
+    const file = path.join(dataDir, REMOTE_NODES_FILE);
+    fs.writeFileSync(file, 'garbage');
+    expect(new RemoteNodeRegistry({ dataDir }).get(a.id)?.name).toBe('alice-mbp');
+    fs.writeFileSync(`${file}.bak`, 'garbage');
+    expect(() => new RemoteNodeRegistry({ dataDir }).list()).toThrow();
+  });
+});

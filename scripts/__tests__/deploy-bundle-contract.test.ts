@@ -354,3 +354,57 @@ describe('staged services tree', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// The node agent bundle (#1529)
+// ---------------------------------------------------------------------------
+//
+// `GET /agent/install.sh` hands a user's Mac the agent the main host serves from
+// `dist/agent/soma-agent.mjs` — one esbuild file of `packages/soma-agent`. A runtime
+// bundle without it serves an installer that cannot work, so the build makes it, the
+// stage requires it, and both smokes fail when it is gone.
+
+const AGENT_BUNDLE = 'dist/agent/soma-agent.mjs';
+
+describe('the node agent bundle in the runtime bundle', () => {
+  it('the build makes it: `npm run build` runs `build:agent`, which runs the bundler script', () => {
+    const pkg = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
+    expect(pkg.scripts.build).toContain('npm run build:agent');
+    expect(pkg.scripts['build:agent']).toBe(`node scripts/build/agent-bundle.cjs ${AGENT_BUNDLE}`);
+    // After tsc, which writes dist/ — and the bundle is not a tsc output that a clean would drop.
+    expect(pkg.scripts.build.indexOf('npm run build:agent')).toBeGreaterThan(pkg.scripts.build.indexOf('&& tsc &&'));
+  });
+
+  it('the stage requires it after pruning', () => {
+    const script = read('scripts/deploy/stage-bundle.sh');
+    expect(script).toContain(`require_staged_file ${AGENT_BUNDLE}`);
+    expect(script.indexOf(`require_staged_file ${AGENT_BUNDLE}`)).toBeGreaterThan(
+      script.indexOf('prune_non_runtime_artifacts\n'),
+    );
+  });
+
+  it('setup-package: a staged tree without it fails the inventory, naming the path', () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-bundle-inventory-'));
+    try {
+      expect(inventoryProblems(empty)).toContain(`missing required staged file: ${AGENT_BUNDLE}`);
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+    // …and the smoke's own mutation matrix removes it from a clone of the real stage.
+    const smoke = read('scripts/smoke/setup-package.js');
+    expect(smoke).toMatch(/const removals = \[[^\]]*AGENT_BUNDLE/);
+  });
+
+  it('deploy-bundle: a tree without it fails, naming the path', () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-bundle-deploy-'));
+    try {
+      const run = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/smoke/deploy-bundle.js'), empty], {
+        encoding: 'utf8',
+      });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain(`Missing required deploy bundle file: ${AGENT_BUNDLE}`);
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+});
