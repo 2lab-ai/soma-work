@@ -1,0 +1,132 @@
+/**
+ * Review round 1 of #1549 (P1 ①): a node turn whose spawn never reached the node holds nothing.
+ *
+ * The hub refuses a turn's data connection before any frame of it reaches the node — the node is offline, at a cap,
+ * its channel token was refused — and then nothing of the turn ran there: the remote process's end is certain, so the
+ * child registry does not hold the session. Once the node is back, the card's next turn starts. Only a connection that
+ * opened (the spawn could have reached the node) and then went away holds the session until the node confirms.
+ *
+ * Through the production pieces: the main side's services (the real hub — no node connected), the node-turn port, the
+ * tracked spawner and the daemon's child registry.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import type { FrameChannel } from '@soma/remote-node/channel';
+import type { SpawnFrame } from '@soma/remote-node/frames';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createTrackedClaudeProcessSpawner,
+  getClaudeChildProcessRegistry,
+} from '../../agent-runtime/claude-child-process-registry';
+import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
+import type { ChannelRequest } from '../hub';
+import { createNodeTurns } from '../node-turns';
+import { createRemoteNodeServices, type RemoteNodeServices } from '../services';
+
+const PLACEMENT = { nodeId: 'node_0123456789abcdef', workDir: '/Users/owner/soma-work/s1', repo: 'owner/repo' };
+const SESSION = 'work:C1549:1.1';
+const MAIN_ENV = { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key-SECRET-1549' };
+
+let dataDir: string;
+let services: RemoteNodeServices;
+/** Whether the node is back: off, every channel goes to the real hub (which has no node — refused). */
+let online: boolean;
+let opened: Array<{ request: ChannelRequest; node: RecordingChannel }>;
+
+beforeEach(() => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-refused-spawn-'));
+  services = createRemoteNodeServices({
+    dataDir,
+    gitAuthority: { mint: vi.fn(), revoke: vi.fn(async () => undefined) },
+  });
+  online = false;
+  opened = [];
+});
+
+afterEach(() => {
+  getClaudeChildProcessRegistry().resetForTests();
+  services.gitCredentials.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+function port() {
+  return createNodeTurns({
+    hub: {
+      openChannel: (nodeId: string, request: ChannelRequest): Promise<FrameChannel> => {
+        if (!online) return services.hub.openChannel(nodeId, request);
+        const { main, node } = channelPair();
+        opened.push({ request, node });
+        return Promise.resolve(main);
+      },
+    },
+    tokens: services.turnTokens,
+    git: services.gitCredentials,
+    cliVersion: '2.1.321',
+    sdkVersion: '0.3.1',
+    models: () => ['claude-sonnet-4-5'],
+  });
+}
+
+/** One SDK spawn of the card's turn, through the tracked spawner (the registry owns the child). */
+function spawnTurn() {
+  const prepared = port().prepare({ sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV });
+  const spawner = createTrackedClaudeProcessSpawner(undefined, { sessionKey: SESSION }, prepared.factory);
+  const options: SpawnOptions = {
+    command: '/main/only/claude',
+    args: ['--output-format', 'stream-json'],
+    cwd: PLACEMENT.workDir,
+    env: prepared.env,
+    signal: new AbortController().signal,
+  };
+  const child = spawner(options);
+  const exits: unknown[] = [];
+  const errors: Error[] = [];
+  child.on('exit', (...args: unknown[]) => exits.push(args));
+  child.on('error', (error: Error) => errors.push(error));
+  return { child, exits, errors };
+}
+
+describe('a node turn whose spawn never reached the node (P1 ①, review round 1 of #1549)', () => {
+  it('the hub refused it (node offline): no hold — and once the node is back, the card’s next turn starts', async () => {
+    const registry = getClaudeChildProcessRegistry();
+    const first = spawnTurn();
+    await vi.waitFor(() => expect(first.exits).toHaveLength(1));
+    expect(first.errors[0]?.message).toMatch(/not online/);
+    expect((first.child as unknown as { exitConfirmed: boolean }).exitConfirmed).toBe(true);
+    // Nothing of the turn ran on the node: the session is free at once.
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+    expect(await registry.waitForSessionExit(SESSION, 0)).toBe(true);
+
+    // The node is back: the card's next turn gets its data connection and its spawn frame.
+    online = true;
+    const second = spawnTurn();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    const spawn = (await vi.waitFor(() => {
+      const frame = opened[0].node.received.find((f) => f.type === 'spawn');
+      if (!frame) throw new Error('no spawn frame yet');
+      return frame;
+    })) as SpawnFrame;
+    expect(spawn.cwd).toBe(PLACEMENT.workDir);
+    expect(opened[0].request.sessionKey).toBe(SESSION);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+    opened[0].node.send({ type: 'exit', code: 0, signal: null, cleared: true });
+    await vi.waitFor(() => expect(second.exits).toEqual([[0, null]]));
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+
+  it('a connection that opened and then went away still holds the session until the node confirms', async () => {
+    const registry = getClaudeChildProcessRegistry();
+    online = true;
+    const turn = spawnTurn();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    await vi.waitFor(() => expect(opened[0].node.received.some((f) => f.type === 'spawn')).toBe(true));
+    opened[0].node.close('network lost');
+    await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
+    expect((turn.child as unknown as { exitConfirmed: boolean }).exitConfirmed).toBe(false);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+    expect(registry.confirmRemoteExit(SESSION, opened[0].request.turnId)).toBe(true);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+});

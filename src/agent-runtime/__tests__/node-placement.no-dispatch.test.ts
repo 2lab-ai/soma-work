@@ -80,9 +80,16 @@ function writersOf(name: string): string[] {
 }
 
 describe('V4a.5 — no production path places a card on a node or hands the builder a node-turn port', () => {
-  it('only the session registry writes nodePlacement (it saves and restores what the harness set)', () => {
-    const files = [...new Set(writersOf('nodePlacement').map((at) => at.slice(0, at.lastIndexOf(':'))))];
-    expect(files).toEqual(['src/session-registry.ts']);
+  it('only the session registry and its archive write nodePlacement (they keep and restore what the harness set)', () => {
+    const writers = writersOf('nodePlacement');
+    const files = [...new Set(writers.map((at) => at.slice(0, at.lastIndexOf(':'))))];
+    expect(files.sort()).toEqual(['src/session-archive.ts', 'src/session-registry.ts']);
+    // The archive (review round 1 of #1549, P1 ② a) only copies what the session holds — it makes no placement.
+    const archiveSource = fs.readFileSync(path.join(REPO_ROOT, 'src/session-archive.ts'), 'utf8').split('\n');
+    for (const at of writers.filter((w) => w.startsWith('src/session-archive.ts:'))) {
+      const line = archiveSource[Number(at.slice(at.lastIndexOf(':') + 1)) - 1];
+      expect(line, at).toContain('session.nodePlacement');
+    }
   }, 30_000);
 
   it('no production code hands the node-turn port to anything: only the remote side makes it, nobody passes it on', () => {

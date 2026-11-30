@@ -115,7 +115,7 @@ describe('GitCredentials', () => {
     const other = { ...TURN, turnId: 'turn-2' };
     live.add(key(other));
     await git.issue(other, REQUEST);
-    expect(await git.revokeTurn(TURN)).toBe(2);
+    expect(await git.revokeTurn(TURN)).toEqual({ revoked: 2, pending: 0 });
     expect(authority.revoke.mock.calls.map(([t]) => t)).toEqual([
       'ghs_minted_token_1_abcdefghij',
       'ghs_minted_token_2_abcdefghij',
@@ -124,6 +124,10 @@ describe('GitCredentials', () => {
     expect(entries.map((e: { state: string }) => e.state)).toEqual(['revoked', 'revoked', 'live']);
     expect(entries.slice(0, 2).every((e: { secret?: string }) => e.secret === undefined)).toBe(true);
     expect(JSON.stringify(entries.slice(0, 2))).not.toContain('ghs_');
+    // No older copy keeps a revoked token's value either.
+    expect(fs.readFileSync(path.join(dataDir, `${GIT_TOKEN_LEDGER_FILE}.bak`), 'utf8')).not.toContain(
+      'ghs_minted_token_1_',
+    );
   });
 
   it('a node’s deletion revokes every token of that node', async () => {
@@ -132,7 +136,7 @@ describe('GitCredentials', () => {
     const elsewhere = { ...TURN, nodeId: 'node_b', turnId: 'turn-b' };
     live.add(key(elsewhere));
     await git.issue(elsewhere, REQUEST);
-    expect(await git.revokeNode('node_a')).toBe(1);
+    expect(await git.revokeNode('node_a')).toEqual({ revoked: 1, pending: 0 });
     expect(authority.revoke.mock.calls.map(([t]) => t)).toEqual(['ghs_minted_token_1_abcdefghij']);
     expect(ledger().entries.map((e: { state: string }) => e.state)).toEqual(['revoked', 'live']);
   });
@@ -141,37 +145,104 @@ describe('GitCredentials', () => {
     await credentials().issue(TURN, REQUEST);
     const restarted = credentials();
     expect(restarted.entries()).toEqual([expect.objectContaining({ turnId: 'turn-1', state: 'live' })]);
-    expect(await restarted.revokeLiveAtStartup()).toBe(1);
+    expect(await restarted.revokeLiveAtStartup()).toEqual({ revoked: 1, pending: 0 });
     expect(authority.revoke).toHaveBeenCalledWith('ghs_minted_token_1_abcdefghij');
     expect(ledger().entries[0].state).toBe('revoked');
     expect(fs.existsSync(path.join(dataDir, `${GIT_TOKEN_LEDGER_FILE}.bak`))).toBe(true);
   });
 
-  it('a revoke GitHub refuses stays revoke_failed (value kept) and is tried again; an expired one is just expired', async () => {
+  it('the start’s sweep takes only what was issued before the start (a turn that began since keeps its token)', async () => {
+    await credentials().issue(TURN, REQUEST);
+    const startedAt = now + 1;
+    now += 5;
+    const later = { ...TURN, turnId: 'turn-after-start' };
+    live.add(key(later));
+    await credentials().issue(later, REQUEST);
+    expect(await credentials().revokeLiveAtStartup(startedAt)).toEqual({ revoked: 1, pending: 0 });
+    expect(ledger().entries.map((e: { state: string }) => e.state)).toEqual(['revoked', 'live']);
+  });
+
+  it('a revoke GitHub refuses is revoke_pending (value kept) and tried again; an expired one is just expired', async () => {
     const git = credentials();
     await git.issue(TURN, REQUEST);
     authority.revoke.mockRejectedValueOnce(new Error('GitHub 503'));
-    expect(await git.revokeTurn(TURN)).toBe(0);
-    expect(ledger().entries[0]).toMatchObject({ state: 'revoke_failed', secret: 'ghs_minted_token_1_abcdefghij' });
-    expect(await git.revokeLiveAtStartup()).toBe(1);
+    expect(await git.revokeTurn(TURN)).toEqual({ revoked: 0, pending: 1 });
+    expect(ledger().entries[0]).toMatchObject({ state: 'revoke_pending', secret: 'ghs_minted_token_1_abcdefghij' });
+    expect(await git.revokeLiveAtStartup()).toEqual({ revoked: 1, pending: 0 });
     expect(ledger().entries[0].state).toBe('revoked');
+    git.close();
 
     const late = { ...TURN, turnId: 'turn-late' };
     live.add(key(late));
     await git.issue(late, REQUEST);
     now += 3_600_001;
     authority.revoke.mockClear();
-    expect(await credentials().revokeLiveAtStartup()).toBe(0);
+    expect(await credentials().revokeLiveAtStartup()).toEqual({ revoked: 0, pending: 0 });
     expect(authority.revoke).not.toHaveBeenCalled();
     expect(ledger().entries[1]).toMatchObject({ state: 'expired' });
     expect(ledger().entries[1].secret).toBeUndefined();
   });
 
-  it('a damaged ledger falls back to its .bak', async () => {
+  // Review round 1 of #1549 (P1 ③, fable P2): a revoke GitHub refused is not left to the next start — it is tried
+  // again on a timer, backing off to a bound, until GitHub revokes it or it expires.
+  it('a pending revoke is retried on its own, backing off to a bound, until GitHub revokes it', async () => {
+    vi.useFakeTimers({ now, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const git = new GitCredentials({
+        dataDir,
+        authority,
+        isTurnLive: (b) => live.has(key(b)),
+        now: () => Date.now(),
+        revokeRetry: { firstMs: 1_000, maxMs: 4_000 },
+      });
+      await git.issue(TURN, REQUEST);
+      const attempts: number[] = [];
+      let failures = 4;
+      authority.revoke.mockImplementation(async () => {
+        attempts.push(Date.now());
+        if (failures-- > 0) throw new Error('GitHub 503');
+      });
+      const started = Date.now();
+      expect(await git.revokeTurn(TURN)).toEqual({ revoked: 0, pending: 1 });
+      await vi.advanceTimersByTimeAsync(1_000 + 2_000 + 4_000 + 4_000);
+      expect(attempts.map((at) => at - started)).toEqual([0, 1_000, 3_000, 7_000, 11_000]);
+      expect(ledger().entries[0].state).toBe('revoked');
+      expect(ledger().entries[0].secret).toBeUndefined();
+      // Nothing pending: no more attempts.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(attempts).toHaveLength(5);
+      git.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Review round 1 of #1549 (P1 ④): every token issued is on disk in both copies before it leaves — a damaged live file
+  // falls back to a `.bak` that knows every token, and the start revokes them all.
+  it('a damaged ledger falls back to a .bak that knows every token issued, and the start revokes them all', async () => {
     const git = credentials();
     await git.issue(TURN, REQUEST);
     await git.issue(TURN, REQUEST);
     fs.writeFileSync(path.join(dataDir, GIT_TOKEN_LEDGER_FILE), '{broken');
-    expect(credentials().entries()).toHaveLength(1);
+    const restarted = credentials();
+    expect(restarted.entries()).toHaveLength(2);
+    expect(await restarted.revokeLiveAtStartup()).toEqual({ revoked: 2, pending: 0 });
+    expect(authority.revoke.mock.calls.map(([t]) => t)).toEqual([
+      'ghs_minted_token_1_abcdefghij',
+      'ghs_minted_token_2_abcdefghij',
+    ]);
+  });
+
+  it('a token the ledger cannot keep never leaves: it is revoked at once and the request refused', async () => {
+    const git = credentials();
+    await git.issue(TURN, REQUEST);
+    // The data directory can no longer be written (a full disk, a read-only mount).
+    fs.chmodSync(dataDir, 0o500);
+    try {
+      await expect(git.issue(TURN, REQUEST)).rejects.toThrow();
+      expect(authority.revoke).toHaveBeenCalledWith('ghs_minted_token_2_abcdefghij');
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
   });
 });

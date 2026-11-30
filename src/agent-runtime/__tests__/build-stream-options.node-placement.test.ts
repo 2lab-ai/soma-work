@@ -144,6 +144,39 @@ describe('buildStreamOptions — a card placed on a node', () => {
     expect(port.prepare).not.toHaveBeenCalled();
   });
 
+  // Review round 1 of #1549 (P1 ② b): the incident branch returns the local spawner before the node branch — a placed
+  // card that is also an incident session would run on the main host. A combination the node branch does not support
+  // is refused, never run locally.
+  it('a placed card that is also an incident session is refused — not run on the main host', async () => {
+    const { port, factory } = fakePort();
+    const incidentRequest = {
+      version: 1,
+      incident_id: 'host:devbox-a-dev',
+      lifecycle_id: 'lc-0001',
+      attempt_id: 'att-0001',
+      channel_id: 'C0EAGLEINC',
+      parent_ts: '1757600000.000100',
+      env: 'dev2',
+      summary: 'disk full',
+    };
+    const built = buildStreamOptions(
+      {
+        queryEnv: { ...MAIN_ENV },
+        session: session({ nodePlacement: PLACEMENT, incidentRequest } as never),
+        workingDirectory: WORK_DIR,
+        slackContext,
+        processOwner: { sessionKey: 'work:C123:1700000000.0002' },
+      },
+      // With what the incident branch needs, so nothing but the placement could stop it.
+      makeDeps({ nodeTurns: port, getIncidentEvidenceConfig: () => ({ baseUrl: 'https://eagle.internal' }) }),
+    );
+    await expect(built).rejects.toBeInstanceOf(NodeTurnUnavailableError);
+    await expect(built).rejects.toThrow(/incident/);
+    // No options, so no spawner of either kind: nothing starts, here or on the node.
+    expect(port.prepare).not.toHaveBeenCalled();
+    expect(factory).not.toHaveBeenCalled();
+  });
+
   it('runs on the node: its folder, the cut env, the remote spawner, and nothing that only means something here', async () => {
     const { port, factory } = fakePort();
     const placed = session({ nodePlacement: PLACEMENT, sessionId: 'sdk-session-1' });
