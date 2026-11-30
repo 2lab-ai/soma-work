@@ -13,17 +13,23 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { inspect } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node';
 import {
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
+  type HelloFrame,
   type OpenChannelFrame,
 } from '@soma/remote-node/control-frames';
 import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import {
+  ClaudeChildProcessRegistry,
+  type TrackedClaudeProcess,
+} from '../../agent-runtime/claude-child-process-registry';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
 
@@ -118,7 +124,7 @@ async function open(): Promise<Peer> {
 
 const TURN = { sessionKey: 'work:C1:1.1', turnId: 'turn-1', sdkVersion: '0.3.321', cliVersion: '2.1.321' };
 
-const HELLO: ControlFrame = {
+const HELLO: HelloFrame = {
   type: 'hello',
   agentVersion: '0.1.0',
   os: 'darwin',
@@ -127,10 +133,14 @@ const HELLO: ControlFrame = {
   memBytes: 2048,
   workRoot: '/Users/test/soma-work',
   cliVersions: [],
+  liveTurns: [],
 };
 
 /** challenge → auth → hello → ping; resolves with the peer once the main side answered pong. */
-async function login(node: Node, tamper: { ts?: number; keys?: NodeKeyPair; nodeId?: string } = {}): Promise<Peer> {
+async function login(
+  node: Node,
+  tamper: { ts?: number; keys?: NodeKeyPair; nodeId?: string; liveTurns?: HelloFrame['liveTurns'] } = {},
+): Promise<Peer> {
   const peer = await open();
   const challenge = await peer.next('challenge');
   if (challenge.type !== 'challenge') throw new Error('unreachable');
@@ -142,7 +152,7 @@ async function login(node: Node, tamper: { ts?: number; keys?: NodeKeyPair; node
       ...(tamper.ts !== undefined ? { now: tamper.ts } : {}),
     }),
   );
-  peer.send(HELLO);
+  peer.send(tamper.liveTurns ? { ...HELLO, liveTurns: tamper.liveTurns } : HELLO);
   peer.send({ type: 'ping' });
   return peer;
 }
@@ -294,7 +304,8 @@ describe('data channels', () => {
   ): Promise<{ frame: OpenChannelFrame; main: Promise<FrameChannel> }> {
     const mainEnd = main.services.hub.openChannel(node.id, TURN);
     const frame = (await peer.next('open-channel')) as OpenChannelFrame;
-    expect(frame).toMatchObject({ sdkVersion: TURN.sdkVersion, cliVersion: TURN.cliVersion });
+    // The turn it is for travels with it: `turn-ended` and `hello.liveTurns` name it back.
+    expect(frame).toMatchObject(TURN);
     return { frame, main: mainEnd };
   }
 
@@ -619,6 +630,152 @@ describe('review R1 — liveness, replay, refusal, claimed channels', () => {
     if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
     peer.socket.terminate();
     await expect(asked).rejects.toThrow();
+  });
+});
+
+/** A remote child as the registry sees it (RN-1's shape): no pid, `remote: true`, an exit the node never confirmed. */
+type HeldChild = TrackedClaudeProcess &
+  EventEmitter & { finish(code: number | null, signal: NodeJS.Signals | null): void };
+
+function unconfirmedRemoteChild(turnId: string): HeldChild {
+  const child = new EventEmitter() as HeldChild;
+  let exitCode: number | null = null;
+  let signalCode: NodeJS.Signals | null = null;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  Object.defineProperties(child, {
+    remote: { value: true },
+    pid: { value: undefined },
+    exitCode: { get: () => exitCode },
+    signalCode: { get: () => signalCode },
+    killed: { get: () => false },
+    exitConfirmed: { get: () => false },
+    turnId: { value: turnId },
+  });
+  child.kill = () => false;
+  child.finish = (code, signal) => {
+    exitCode = code;
+    signalCode = signal;
+    child.emit('exit', code, signal);
+  };
+  return child;
+}
+
+describe('turn-ended and live turns (C6)', () => {
+  const SESSION = 'work:C9:9.9';
+  let registry: ClaudeChildProcessRegistry;
+
+  beforeEach(async () => {
+    registry = new ClaudeChildProcessRegistry();
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 60_000 },
+      onTurnCleared: (sessionKey, turnId) => {
+        registry.confirmRemoteExit(sessionKey, turnId);
+      },
+    });
+  });
+
+  /** The node was given (SESSION, turnId) and the main side holds that session: its exit was never confirmed. */
+  async function heldTurn(peer: Peer, node: Node, turnId: string): Promise<void> {
+    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId }).catch(() => undefined);
+    await peer.next('open-channel');
+    const child = unconfirmedRemoteChild(turnId);
+    registry.track(child, { sessionKey: SESSION });
+    child.finish(null, null);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+  }
+
+  /** Every frame sent before this has been handled (one ping round trip on the same connection). */
+  async function settled(peer: Peer): Promise<void> {
+    peer.send({ type: 'ping' });
+    await peer.next('pong');
+  }
+
+  it('the session stays held until the node says the turn is cleared; cleared:false keeps it; then it is released', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    await heldTurn(peer, node, 'turn-x');
+    const waiting = registry.waitForSessionExit(SESSION, 30_000);
+
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-x', cleared: false });
+    await settled(peer);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+    expect(main.services.hub.liveTurnsOf(node.id)).toEqual([{ sessionKey: SESSION, turnId: 'turn-x' }]);
+
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-x', cleared: true });
+    expect(await waiting).toBe(true);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+
+  it('a node cannot clear a turn it was not given (another node’s, or one it makes up)', async () => {
+    const node = addNode();
+    const other = addNode('U_BOB');
+    const peer = await accepted(node);
+    const otherPeer = await accepted(other);
+    await heldTurn(peer, node, 'turn-y');
+    otherPeer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-y', cleared: true });
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'made-up', cleared: true });
+    await settled(otherPeer);
+    await settled(peer);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+  });
+
+  it('after a reconnect: hello.liveTurns keeps the turn held; the turn-ended the node sends then releases it', async () => {
+    const node = addNode();
+    const first = await accepted(node);
+    await heldTurn(first, node, 'turn-z');
+    first.socket.terminate();
+    await waitFor(() => !main.services.hub.isOnline(node.id));
+
+    const second = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-z' }] });
+    expect((await second.next()).type).toBe('pong');
+    expect(main.services.hub.liveTurnsOf(node.id)).toEqual([{ sessionKey: SESSION, turnId: 'turn-z' }]);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+
+    // Not listed any more is not a release: only turn-ended {cleared: true} is.
+    const third = await login(node, { liveTurns: [] });
+    expect((await third.next()).type).toBe('pong');
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+
+    third.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-z', cleared: true });
+    await settled(third);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+
+  it('by default the release goes to the daemon’s own child registry (confirmRemoteExit)', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 60_000 } });
+    const host = getClaudeChildProcessRegistry();
+    try {
+      const node = addNode();
+      const peer = await accepted(node);
+      main.services.hub
+        .openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'turn-host' })
+        .catch(() => undefined);
+      await peer.next('open-channel');
+      const child = unconfirmedRemoteChild('turn-host');
+      host.track(child, { sessionKey: SESSION });
+      child.finish(null, null);
+      expect(host.hasLiveChildFor(SESSION)).toBe(true);
+      peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-host', cleared: true });
+      await settled(peer);
+      expect(host.hasLiveChildFor(SESSION)).toBe(false);
+    } finally {
+      host.resetForTests();
+    }
+  });
+
+  it('turn-ended before hello is a protocol error', async () => {
+    const node = addNode();
+    const peer = await open();
+    const challenge = await peer.next('challenge');
+    if (challenge.type !== 'challenge') throw new Error('unreachable');
+    peer.send(createNodeAuthFrame({ privateKey: node.keys.privateKey, nodeId: node.id, nonce: challenge.nonce }));
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 't', cleared: true });
+    expect(await peer.next()).toMatchObject({ type: 'bye' });
+    await peer.closed;
   });
 });
 
