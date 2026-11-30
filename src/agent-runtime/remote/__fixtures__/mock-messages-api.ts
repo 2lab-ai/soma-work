@@ -87,7 +87,10 @@ function sseEvents(model: string, reply: MockReply): Array<[string, unknown]> {
   ];
   reply.blocks.forEach((block, index) => {
     if (block.type === 'text') {
-      events.push(['content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } }]);
+      events.push([
+        'content_block_start',
+        { type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
+      ]);
       const size = reply.textChunk ?? (block.text.length || 1);
       for (let at = 0; at < block.text.length; at += size) {
         events.push([
@@ -98,18 +101,30 @@ function sseEvents(model: string, reply: MockReply): Array<[string, unknown]> {
     } else {
       events.push([
         'content_block_start',
-        { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} } },
+        {
+          type: 'content_block_start',
+          index,
+          content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} },
+        },
       ]);
       events.push([
         'content_block_delta',
-        { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } },
+        {
+          type: 'content_block_delta',
+          index,
+          delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) },
+        },
       ]);
     }
     events.push(['content_block_stop', { type: 'content_block_stop', index }]);
   });
   events.push([
     'message_delta',
-    { type: 'message_delta', delta: { stop_reason: reply.stopReason, stop_sequence: null }, usage: { output_tokens: 5 } },
+    {
+      type: 'message_delta',
+      delta: { stop_reason: reply.stopReason, stop_sequence: null },
+      usage: { output_tokens: 5 },
+    },
   ]);
   events.push(['message_stop', { type: 'message_stop' }]);
   return events;
@@ -122,7 +137,9 @@ function jsonMessage(model: string, reply: MockReply): unknown {
     role: 'assistant',
     model,
     content: reply.blocks.map((block) =>
-      block.type === 'text' ? { type: 'text', text: block.text } : { type: 'tool_use', id: block.id, name: block.name, input: block.input },
+      block.type === 'text'
+        ? { type: 'text', text: block.text }
+        : { type: 'tool_use', id: block.id, name: block.name, input: block.input },
     ),
     stop_reason: reply.stopReason,
     stop_sequence: null,
@@ -173,7 +190,8 @@ export async function startMockMessagesApi(): Promise<MockMessagesApi> {
       const model = typeof body?.model === 'string' ? body.model : 'claude-mock';
       if (body?.stream === true) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-        for (const [event, data] of sseEvents(model, reply)) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        for (const [event, data] of sseEvents(model, reply))
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
         res.end();
       } else {
         res.writeHead(200, { 'content-type': 'application/json' });

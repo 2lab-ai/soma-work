@@ -17,12 +17,14 @@
  *
  * A CLI or SDK bump re-runs this suite: it is the receipt that the protocol still works through the tunnel.
  */
-import { createHash, randomUUID } from 'node:crypto';
+
 import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Transform } from 'node:stream';
 import {
   createSdkMcpServer,
   type Options,
@@ -38,8 +40,20 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { createTrackedClaudeProcessSpawner, getClaudeChildProcessRegistry } from '../../claude-child-process-registry';
-import { controlRoundTrips, type LoopbackNode, type RecordedFrame, startLoopbackNode, tapChannel } from '../__fixtures__/loopback-node';
-import { contentText, lastToolResults, type MockMessagesApi, type MockReply, startMockMessagesApi } from '../__fixtures__/mock-messages-api';
+import {
+  controlRoundTrips,
+  type LoopbackNode,
+  type RecordedFrame,
+  startLoopbackNode,
+  tapChannel,
+} from '../__fixtures__/loopback-node';
+import {
+  contentText,
+  lastToolResults,
+  type MockMessagesApi,
+  type MockReply,
+  startMockMessagesApi,
+} from '../__fixtures__/mock-messages-api';
 import { createRemoteProcessFactory } from '../remote-claude-process';
 
 const nodeRequire = createRequire(__filename);
@@ -129,6 +143,8 @@ interface TurnRun {
   readonly nodeFrames: RecordedFrame[];
   readonly stderr: string[];
   readonly nodeEventsFrom: number;
+  /** The most stdout bytes buffered on the main side at once (sampled). */
+  readonly maxStdoutBuffered: number;
 }
 
 interface TurnSetup {
@@ -140,6 +156,42 @@ interface TurnSetup {
   readonly nodeFrames?: RecordedFrame[];
   /** Called for each SDK message; may drive the turn (abort, close, kill) once it reaches a point. */
   readonly onMessage?: (message: SDKMessage, turn: { close(): void }) => void | Promise<void>;
+  /**
+   * Put a slow reader (16 KB buffer, a timer per chunk) between the remote child's stdout and the SDK: a host slower
+   * than its node, so stdout flow control has to act. The SDK otherwise reads as fast as frames arrive.
+   */
+  readonly slowReader?: boolean;
+}
+
+/** The SDK's view of `child` with its stdout read through a slow, bounded stage (see `TurnSetup.slowReader`). */
+function behindSlowReader(child: SpawnedProcess): SpawnedProcess {
+  const slow = new Transform({
+    highWaterMark: 16 * 1024,
+    transform(chunk, _encoding, callback) {
+      setTimeout(() => callback(null, chunk), 2);
+    },
+  });
+  child.stdout.pipe(slow);
+  return {
+    stdin: child.stdin,
+    stdout: slow,
+    get killed() {
+      return child.killed;
+    },
+    get exitCode() {
+      return child.exitCode;
+    },
+    get signalCode() {
+      return child.signalCode;
+    },
+    kill: (signal: NodeJS.Signals) => child.kill(signal),
+    // biome-ignore lint/suspicious/noExplicitAny: forwards the SDK's overloaded 'exit' / 'error' listeners unchanged.
+    on: (event: any, listener: any) => child.on(event, listener),
+    // biome-ignore lint/suspicious/noExplicitAny: as above.
+    once: (event: any, listener: any) => child.once(event, listener),
+    // biome-ignore lint/suspicious/noExplicitAny: as above.
+    off: (event: any, listener: any) => child.off(event, listener),
+  };
 }
 
 async function runTurn(setup: TurnSetup): Promise<TurnRun> {
@@ -164,7 +216,12 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
   );
   const options: Options = {
     model: MODEL,
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...MAIN_SECRETS, CLAUDE_CONFIG_DIR: mainConfigDir, ...MAIN_SESSION_SETTINGS },
+    env: {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      ...MAIN_SECRETS,
+      CLAUDE_CONFIG_DIR: mainConfigDir,
+      ...MAIN_SESSION_SETTINGS,
+    },
     pathToClaudeCodeExecutable: MAIN_ONLY_CLI_PATH,
     settingSources: [],
     ...setup.options,
@@ -174,9 +231,13 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
       child.on('exit', (code, signal) => record.exits.push([code, signal]));
       child.on('error', (error) => record.errors.push(error));
       children.push(record);
-      return child;
+      return setup.slowReader ? behindSlowReader(child) : child;
     },
   };
+  let maxStdoutBuffered = 0;
+  const sampler = setInterval(() => {
+    for (const record of children) maxStdoutBuffered = Math.max(maxStdoutBuffered, record.child.stdout.readableLength);
+  }, 5);
   const messages: SDKMessage[] = [];
   let error: Error | undefined;
   const q = query({ prompt: setup.prompt, options });
@@ -191,6 +252,7 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
   // Every child must report its end (once) before the run is judged.
   await waitFor(() => children.every((record) => record.exits.length > 0), 15_000, 'the remote child to exit');
   await new Promise((resolve) => setTimeout(resolve, 150)); // a duplicate 'exit' would land here
+  clearInterval(sampler);
   mainFramesAll.push(...mainFrames);
   return {
     messages,
@@ -200,6 +262,7 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
     nodeFrames: nodeFrames.slice(nodeFramesFrom),
     stderr,
     nodeEventsFrom,
+    maxStdoutBuffered,
   };
 }
 
@@ -208,9 +271,7 @@ function resultOf(run: TurnRun): Extract<SDKMessage, { type: 'result' }> | undef
 }
 
 function spawnedPids(run: TurnRun, events = node.events): number[] {
-  return events
-    .slice(run.nodeEventsFrom)
-    .flatMap((event) => (event.type === 'spawned' ? [event.pid] : []));
+  return events.slice(run.nodeEventsFrom).flatMap((event) => (event.type === 'spawned' ? [event.pid] : []));
 }
 
 /** A process under the node's CLI whose command line contains `needle`. */
@@ -261,7 +322,9 @@ beforeAll(async () => {
     resolveCli: (version) => (version === PINNED_CLI_VERSION ? binary : undefined),
     killGraceMs: 1_000,
   });
-  console.log(`[rn1-receipt] real CLI ${PINNED_CLI_VERSION} at ${path.relative(process.cwd(), binary)}, node ${process.version}`);
+  console.log(
+    `[rn1-receipt] real CLI ${PINNED_CLI_VERSION} at ${path.relative(process.cwd(), binary)}, node ${process.version}`,
+  );
 }, 60_000);
 
 afterEach(() => {
@@ -283,7 +346,8 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     mock.setScript(({ body }) => {
       const results = lastToolResults(body);
       if (body.messages.length === 1) return toolUse('toolu_deny', 'Bash', { command: `touch ${denied}` });
-      if (results[0]?.toolUseId === 'toolu_deny') return toolUse('toolu_allow', 'Bash', { command: `touch ${allowed}` });
+      if (results[0]?.toolUseId === 'toolu_deny')
+        return toolUse('toolu_allow', 'Bash', { command: `touch ${allowed}` });
       if (results[0]?.toolUseId === 'toolu_allow') return text('done');
       return undefined;
     });
@@ -327,7 +391,7 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(spawnedPids(run)[0]).not.toBe(process.pid);
     expect(fs.existsSync(denied)).toBe(false);
     expect(fs.existsSync(allowed)).toBe(true);
-    const denyResult = mock.requests.map((r) => lastToolResults(r.body)).flat().find((r) => r.toolUseId === 'toolu_deny');
+    const denyResult = mock.requests.flatMap((r) => lastToolResults(r.body)).find((r) => r.toolUseId === 'toolu_deny');
     expect(denyResult?.text).toContain('host policy says no (rn1)');
     // A normal end: exit delivered once, with the CLI's own status, and the node's CLI is gone.
     expect(run.children).toHaveLength(1);
@@ -400,7 +464,12 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     });
     const run = await runTurn({
       prompt: 'call the host tool',
-      options: { cwd, mcpServers: { host }, permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },
+      options: {
+        cwd,
+        mcpServers: { host },
+        permissionMode: 'bypassPermissions',
+        allowDangerouslySkipPermissions: true,
+      },
     });
 
     expect(run.error).toBeUndefined();
@@ -411,58 +480,63 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(trips.length).toBeGreaterThanOrEqual(1);
   }, 90_000);
 
-  it.each(['abort', 'close'] as const)(
-    '(d) stopping a turn mid-tool (%s): stdin EOF, then the grace, then the kill — exit once, no CLI left on the node',
-    async (how) => {
-      const cwd = freshNodeFolder();
-      const marker = `sleep 37.${how === 'abort' ? 1 : 2}`;
-      mock.setScript(({ body }) => {
-        if (body.messages.length === 1) return toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` });
-        if (lastToolResults(body).length > 0) return text('stopped');
-        return undefined;
-      });
-      const abortController = new AbortController();
-      let toolPid: number | undefined;
-      let stoppedAt = 0;
-      const run = await runTurn({
-        prompt: 'sleep',
-        options: { cwd, abortController, permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },
-        onMessage: async (message, turn) => {
-          if (message.type !== 'assistant' || stoppedAt) return;
-          toolPid = await waitFor(() => nodeDescendantRunning(marker), 15_000, 'the Bash tool to run on the node');
-          stoppedAt = performance.now();
-          if (how === 'abort') abortController.abort();
-          else turn.close();
-        },
-      });
+  it.each([
+    'abort',
+    'close',
+  ] as const)('(d) stopping a turn mid-tool (%s): stdin EOF, then the grace, then the kill — exit once, no CLI left on the node', async (how) => {
+    const cwd = freshNodeFolder();
+    const marker = `sleep 37.${how === 'abort' ? 1 : 2}`;
+    mock.setScript(({ body }) => {
+      if (body.messages.length === 1)
+        return toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` });
+      if (lastToolResults(body).length > 0) return text('stopped');
+      return undefined;
+    });
+    const abortController = new AbortController();
+    let toolPid: number | undefined;
+    let stoppedAt = 0;
+    const run = await runTurn({
+      prompt: 'sleep',
+      options: { cwd, abortController, permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },
+      onMessage: async (message, turn) => {
+        if (message.type !== 'assistant' || stoppedAt) return;
+        toolPid = await waitFor(() => nodeDescendantRunning(marker), 15_000, 'the Bash tool to run on the node');
+        stoppedAt = performance.now();
+        if (how === 'abort') abortController.abort();
+        else turn.close();
+      },
+    });
 
-      expect(stoppedAt).toBeGreaterThan(0);
-      if (how === 'abort') expect(run.error?.message).toMatch(/abort/i);
-      const out = run.mainFrames.filter((r) => r.dir === 'out');
-      const stdinEnd = out.findIndex((r) => r.frame.type === 'stdin-end');
-      const firstKill = out.findIndex((r) => r.frame.type === 'kill');
-      expect(stdinEnd).toBeGreaterThanOrEqual(0);
-      expect(firstKill).toBeGreaterThan(stdinEnd);
-      expect(out[firstKill].frame).toEqual({ type: 'kill', signal: 'SIGTERM' });
-      // The SDK's graceful window (stdin EOF → ~2 s → SIGTERM) survives the tunnel.
-      const graceMs = out[firstKill].at - out[stdinEnd].at;
-      console.log(`[rn1-receipt] (d ${how}) stdin EOF → kill ${graceMs.toFixed(0)} ms`);
-      expect(graceMs).toBeGreaterThanOrEqual(1_500);
-      expect(run.children).toHaveLength(1);
-      expect(run.children[0].exits).toHaveLength(1);
-      expect(framesOfType(run.nodeFrames, 'exit')).toHaveLength(1);
-      const cliPid = spawnedPids(run)[0];
-      await waitFor(() => !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid), 5_000, 'no CLI process left');
-    },
-    90_000,
-  );
+    expect(stoppedAt).toBeGreaterThan(0);
+    if (how === 'abort') expect(run.error?.message).toMatch(/abort/i);
+    const out = run.mainFrames.filter((r) => r.dir === 'out');
+    const stdinEnd = out.findIndex((r) => r.frame.type === 'stdin-end');
+    const firstKill = out.findIndex((r) => r.frame.type === 'kill');
+    expect(stdinEnd).toBeGreaterThanOrEqual(0);
+    expect(firstKill).toBeGreaterThan(stdinEnd);
+    expect(out[firstKill].frame).toEqual({ type: 'kill', signal: 'SIGTERM' });
+    // The SDK's graceful window (stdin EOF → ~2 s → SIGTERM) survives the tunnel.
+    const graceMs = out[firstKill].at - out[stdinEnd].at;
+    console.log(`[rn1-receipt] (d ${how}) stdin EOF → kill ${graceMs.toFixed(0)} ms`);
+    expect(graceMs).toBeGreaterThanOrEqual(1_500);
+    expect(run.children).toHaveLength(1);
+    expect(run.children[0].exits).toHaveLength(1);
+    expect(framesOfType(run.nodeFrames, 'exit')).toHaveLength(1);
+    const cliPid = spawnedPids(run)[0];
+    await waitFor(
+      () => !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid),
+      5_000,
+      'no CLI process left',
+    );
+  }, 90_000);
 
   it('(d) a forced kill through the registry: the remote child is tracked by session, waited on, and killed', async () => {
     const cwd = freshNodeFolder();
     const sessionKey = `rn1:registry:${randomUUID()}`;
     const marker = 'sleep 37.3';
     mock.setScript(({ body }) => {
-      if (body.messages.length === 1) return toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` });
+      if (body.messages.length === 1)
+        return toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` });
       return undefined;
     });
     const registry = getClaudeChildProcessRegistry();
@@ -495,15 +569,21 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
       liveAfter: false,
     });
     expect(run.error).toBeDefined();
-    expect(run.mainFrames.filter((r) => r.dir === 'out' && r.frame.type === 'kill').map((r) => r.frame)).toContainEqual({
-      type: 'kill',
-      signal: 'SIGKILL',
-    });
+    expect(run.mainFrames.filter((r) => r.dir === 'out' && r.frame.type === 'kill').map((r) => r.frame)).toContainEqual(
+      {
+        type: 'kill',
+        signal: 'SIGKILL',
+      },
+    );
     expect(run.children[0].exits).toEqual([[null, 'SIGKILL']]);
     expect(run.children[0].child.signalCode).toBe('SIGKILL');
     expect(run.children[0].child.killed).toBe(true);
     const cliPid = spawnedPids(run)[0];
-    await waitFor(() => !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid), 5_000, 'no CLI process left');
+    await waitFor(
+      () => !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid),
+      5_000,
+      'no CLI process left',
+    );
   }, 90_000);
 
   it('(e) a second turn resumes the first turn’s conversation on the same node and folder', async () => {
@@ -527,11 +607,14 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     const second = await runTurn({ prompt: 'what was the word?', options: { cwd, resume: sessionId } });
     expect(second.error).toBeUndefined();
     expect(secondTurnSaw).toContain(`remember ${word}`);
-    expect(resultOf(second)?.result).toBe(word);
+    const answer = resultOf(second);
+    expect(answer?.subtype === 'success' ? answer.result : answer?.subtype).toBe(word);
     // Both turns' CLIs ran in the same node folder, and the transcript lives in the node's config dir only.
     const spawns = node.frames.filter((r) => r.dir === 'in' && r.frame.type === 'spawn').slice(-2);
     expect(spawns.map((r) => (r.frame as { cwd: string }).cwd)).toEqual([cwd, cwd]);
-    const transcripts = execFileSync('find', [nodeConfigDir, '-name', `${sessionId}.jsonl`], { encoding: 'utf8' }).trim();
+    const transcripts = execFileSync('find', [nodeConfigDir, '-name', `${sessionId}.jsonl`], {
+      encoding: 'utf8',
+    }).trim();
     expect(transcripts).not.toBe('');
     expect(fs.readdirSync(mainConfigDir)).toEqual([]);
   }, 90_000);
@@ -547,7 +630,9 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     const host = createSdkMcpServer({
       name: 'host',
       version: '1.0.0',
-      tools: [tool('big', 'Return a large output', {}, async () => ({ content: [{ type: 'text', text: toolOutput }] }))],
+      tools: [
+        tool('big', 'Return a large output', {}, async () => ({ content: [{ type: 'text', text: toolOutput }] })),
+      ],
     });
     mock.setScript(({ body }) => {
       const results = lastToolResults(body);
@@ -560,6 +645,7 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     });
     const run = await runTurn({
       prompt: 'big',
+      slowReader: true,
       options: {
         cwd,
         mcpServers: { host },
@@ -573,9 +659,9 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(run.error).toBeUndefined();
     const answered = run.messages
       .filter((m): m is Extract<SDKMessage, { type: 'assistant' }> => m.type === 'assistant')
-      .flatMap((m) => m.message.content)
-      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-      .map((block) => block.text)
+      .flatMap((m) => m.message.content as Array<{ type: string; text?: string }>)
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text ?? '')
       .join('');
     expect(answered.length).toBe(answer.length);
     expect(createHash('sha256').update(answered).digest('hex')).toBe(createHash('sha256').update(answer).digest('hex'));
@@ -592,10 +678,31 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
       0,
     );
     expect(stdinBytes).toBeGreaterThan(5_000_000);
-    const flows = run.mainFrames.filter((r) => r.dir === 'out' && r.frame.type === 'flow').map((r) => (r.frame as { state: string }).state);
-    console.log(`[rn1-receipt] 5 MB each way: flow pause ${flows.filter((s) => s === 'pause').length}×, stderr ${run.stderr.join('').length} bytes`);
+    const flows = run.mainFrames
+      .filter((r) => r.dir === 'out' && r.frame.type === 'flow')
+      .map((r) => (r.frame as { state: string }).state);
+    const stdoutBytes = framesOfType(run.nodeFrames, 'stdout').reduce(
+      (sum, r) => sum + Buffer.from((r.frame as { data: string }).data, 'base64').length,
+      0,
+    );
+    console.log(
+      `[rn1-receipt] 5 MB each way behind a slow reader: stdout ${stdoutBytes} bytes, flow pause ` +
+        `${flows.filter((s) => s === 'pause').length}×, most stdout buffered on the main side ${run.maxStdoutBuffered} bytes ` +
+        `(in flight before a pause lands), stderr ${run.stderr.join('').length} bytes`,
+    );
     expect(flows).toContain('pause');
     expect(flows).toContain('resume');
+    // The node honours a pause: between a pause and the next resume (as the node received them) it reads no more of
+    // the CLI's stdout. Only the bounded rest of the pipe may cross a pause, once the CLI has exited.
+    let paused = false;
+    let sentWhilePaused = 0;
+    for (const record of run.nodeFrames) {
+      if (record.dir === 'in' && record.frame.type === 'flow') paused = record.frame.state === 'pause';
+      if (record.dir === 'out' && record.frame.type === 'stdout' && paused) {
+        sentWhilePaused += Buffer.from(record.frame.data, 'base64').length;
+      }
+    }
+    expect(sentWhilePaused).toBeLessThanOrEqual(256 * 1024);
     expect(run.stderr.join('').length).toBeGreaterThan(0);
     expect(run.children[0].exits).toEqual([[0, null]]);
   }, 120_000);
@@ -617,7 +724,11 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
   it('a lost channel ends the turn on the main side and the CLI tree on the node', async () => {
     const cwd = freshNodeFolder();
     const marker = 'sleep 37.4';
-    mock.setScript(({ body }) => (body.messages.length === 1 ? toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` }) : undefined));
+    mock.setScript(({ body }) =>
+      body.messages.length === 1
+        ? toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` })
+        : undefined,
+    );
     let toolPid: number | undefined;
     let droppedAt = 0;
     let exitAt = 0;
@@ -639,7 +750,11 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(run.children[0].exits).toHaveLength(1);
     expect(exitAt - droppedAt).toBeLessThan(5_000);
     const cliPid = spawnedPids(run)[0];
-    await waitFor(() => !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid), 6_000, 'the node to end the CLI tree');
+    await waitFor(
+      () => !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid),
+      6_000,
+      'the node to end the CLI tree',
+    );
   }, 90_000);
 
   it('a silent channel (no frame, no answer to pings) ends the turn within the configured bound, and the node ends its CLI', async () => {
@@ -662,7 +777,11 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     try {
       const cwd = freshNodeFolder();
       const marker = 'sleep 37.5';
-      mock.setScript(({ body }) => (body.messages.length === 1 ? toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` }) : undefined));
+      mock.setScript(({ body }) =>
+        body.messages.length === 1
+          ? toolUse('toolu_sleep', 'Bash', { command: `echo start; ${marker}; echo end` })
+          : undefined,
+      );
       const deadAfterMs = 3_000;
       let quietFrom = 0;
       let cliPid: number | undefined;
@@ -675,10 +794,19 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
         options: { cwd, permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },
         onMessage: async (message) => {
           if (message.type !== 'assistant' || quietFrom) return;
-          cliPid = await waitFor(() => silent.events.find((e) => e.type === 'spawned')?.pid, 5_000, 'the silent node to spawn');
+          cliPid = await waitFor(
+            () => silent.events.find((e) => e.type === 'spawned')?.pid,
+            5_000,
+            'the silent node to spawn',
+          );
           const table = () => processTable();
           toolPid = await waitFor(
-            () => descendantPids(cliPid as number, table()).find((pid) => table().find((r) => r.pid === pid)?.command.includes(marker)),
+            () =>
+              descendantPids(cliPid as number, table()).find((pid) =>
+                table()
+                  .find((r) => r.pid === pid)
+                  ?.command.includes(marker),
+              ),
             15_000,
             'the Bash tool to run on the silent node',
           );
@@ -691,7 +819,9 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
       expect(run.error).toBeDefined();
       expect(run.children[0].errors[0]?.message).toMatch(/channel/i);
       expect(run.children[0].exits).toHaveLength(1);
-      console.log(`[rn1-receipt] silent channel ended the turn ${(endedAt - quietFrom).toFixed(0)} ms after the CLI went quiet (bound ${deadAfterMs} ms)`);
+      console.log(
+        `[rn1-receipt] silent channel ended the turn ${(endedAt - quietFrom).toFixed(0)} ms after the CLI went quiet (bound ${deadAfterMs} ms)`,
+      );
       expect(endedAt - quietFrom).toBeLessThan(deadAfterMs + 2_500);
       await waitFor(
         () => cliPid !== undefined && !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid),

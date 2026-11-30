@@ -104,7 +104,12 @@ export function controlRoundTrips(frames: readonly RecordedFrame[]): Array<{ sub
   const lines = { stdout: '', stdin: '' };
   for (const record of frames) {
     const frame = record.frame;
-    const stream = frame.type === 'stdout' && record.dir === 'out' ? 'stdout' : frame.type === 'stdin' && record.dir === 'in' ? 'stdin' : undefined;
+    const stream =
+      frame.type === 'stdout' && record.dir === 'out'
+        ? 'stdout'
+        : frame.type === 'stdin' && record.dir === 'in'
+          ? 'stdin'
+          : undefined;
     if (!stream || (frame.type !== 'stdout' && frame.type !== 'stdin')) continue;
     lines[stream] += Buffer.from(frame.data, 'base64').toString('utf8');
     let newline = lines[stream].indexOf('\n');

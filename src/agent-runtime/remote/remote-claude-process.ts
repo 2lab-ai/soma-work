@@ -1,0 +1,207 @@
+/**
+ * A Claude Code CLI that runs on a node, as the Agent SDK sees it: a `SpawnedProcess` whose stdio and lifecycle travel
+ * as frames over a channel (#1526, ADR 0004). The SDK's control protocol — hook callbacks, permission prompts,
+ * in-process MCP calls — rides on stdin/stdout unchanged, so every callback still runs here, on the main side.
+ *
+ * The contract kept:
+ * - created synchronously (the SDK's spawn hook is synchronous): the `spawn` frame and any stdin written before the
+ *   channel connects wait in the channel, in order;
+ * - stdin → `stdin` frames (bounded pieces) and `stdin-end`; `stdout` frames → `stdout`, with flow control: a full
+ *   buffer sends `flow pause`, the next read `flow resume`; `stderr` frames are always consumed into `onStderr`;
+ * - `kill(signal)` → a `kill` frame; the SDK's forwarded abort signal kills with SIGTERM, as Node's spawn({signal})
+ *   does for a local CLI;
+ * - 'exit' exactly once, 'error' at most once. A node that refused the spawn sends `error`, then an exit with no
+ *   status (code and signal null). A channel that closes before the exit — lost, silent past its liveness bound, or a
+ *   protocol violation — ends the process the same way: 'error' naming the cause, then 'exit' with no status. An
+ *   'exit' with no status always follows an 'error', which is what fails the turn.
+ *
+ * The working folder is the node's: nothing here creates it, and a missing one fails the turn (the node refuses).
+ */
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Readable, Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
+import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import type { FrameChannel } from '@soma/remote-node/channel';
+import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
+import type { RemoteClaudeProcessFactory } from '../claude-child-process-registry';
+import { wireEnv } from './wire-env';
+
+/** stdout buffer on this side before the node is asked to pause (bytes). */
+const STDOUT_HIGH_WATER_MARK = 64 * 1024;
+
+export interface RemoteClaudeProcessOptions {
+  readonly channel: FrameChannel;
+  readonly spawn: Omit<SpawnFrame, 'type'>;
+  /** The SDK's forwarded abort signal (fires after its stdin-EOF grace). */
+  readonly signal?: AbortSignal;
+  readonly onStderr?: (data: string) => void;
+}
+
+export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess {
+  readonly remote = true as const;
+  /** A remote CLI has no pid on this machine. */
+  readonly pid: undefined = undefined;
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+
+  private readonly channel: FrameChannel;
+  private readonly onStderr?: (data: string) => void;
+  private readonly stderrDecoder = new StringDecoder('utf8');
+  private code: number | null = null;
+  private signalName: NodeJS.Signals | null = null;
+  private wasKilled = false;
+  private exited = false;
+  private errored = false;
+  private stdoutPaused = false;
+
+  constructor(options: RemoteClaudeProcessOptions) {
+    super();
+    this.channel = options.channel;
+    this.onStderr = options.onStderr;
+    this.stdin = new Writable({
+      write: (chunk: Buffer, _encoding, callback) => {
+        if (this.exited || this.channel.isClosed) {
+          callback(new Error('the remote Claude Code process has exited'));
+          return;
+        }
+        for (let at = 0; at < chunk.length; at += MAX_FRAME_DATA_BYTES) {
+          this.channel.send({ type: 'stdin', data: toWireData(chunk.subarray(at, at + MAX_FRAME_DATA_BYTES)) });
+        }
+        callback();
+      },
+      final: (callback) => {
+        if (!this.exited) this.channel.send({ type: 'stdin-end' });
+        callback();
+      },
+    });
+    this.stdout = new Readable({
+      highWaterMark: STDOUT_HIGH_WATER_MARK,
+      read: () => {
+        if (!this.stdoutPaused) return;
+        this.stdoutPaused = false;
+        if (!this.exited) this.channel.send({ type: 'flow', state: 'resume' });
+      },
+    });
+
+    this.channel.onFrame((frame) => this.onFrame(frame));
+    this.channel.onClose((info) => {
+      if (this.exited) return;
+      this.fail(`the remote channel closed before the CLI exited (${info.reason})`);
+    });
+    this.channel.send({
+      type: 'spawn',
+      ...options.spawn,
+      args: [...options.spawn.args],
+      env: { ...options.spawn.env },
+    });
+
+    const signal = options.signal;
+    if (signal) {
+      const onAbort = () => {
+        if (!this.exited) this.kill('SIGTERM');
+      };
+      if (signal.aborted) queueMicrotask(onAbort);
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+
+  get exitCode(): number | null {
+    return this.code;
+  }
+
+  get signalCode(): NodeJS.Signals | null {
+    return this.signalName;
+  }
+
+  get killed(): boolean {
+    return this.wasKilled;
+  }
+
+  kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
+    if (this.exited || this.channel.isClosed) return false;
+    if (signal !== 'SIGTERM' && signal !== 'SIGKILL' && signal !== 'SIGINT' && signal !== 'SIGHUP') return false;
+    const sent = this.channel.send({ type: 'kill', signal });
+    if (sent) this.wasKilled = true;
+    return sent;
+  }
+
+  private onFrame(frame: Frame): void {
+    if (this.exited) return;
+    switch (frame.type) {
+      case 'stdout':
+        if (!this.stdout.push(fromWireData(frame.data)) && !this.stdoutPaused) {
+          this.stdoutPaused = true;
+          this.channel.send({ type: 'flow', state: 'pause' });
+        }
+        return;
+      case 'stderr': {
+        const text = this.stderrDecoder.write(fromWireData(frame.data));
+        if (text) this.onStderr?.(text);
+        return;
+      }
+      case 'error':
+        this.emitErrorOnce(new Error(frame.message));
+        return;
+      case 'exit':
+        this.finish(frame.code, (frame.signal as NodeJS.Signals | null) ?? null);
+        return;
+      default:
+        // spawn, stdin, stdin-end, kill and flow only flow the other way.
+        this.fail(`protocol: the node sent a ${frame.type} frame`);
+    }
+  }
+
+  private emitErrorOnce(error: Error): void {
+    if (this.errored) return;
+    this.errored = true;
+    this.emit('error', error);
+  }
+
+  /** End the process without a status from the node: an error, then the exit, then the channel. */
+  private fail(reason: string): void {
+    if (this.exited) return;
+    this.emitErrorOnce(new Error(reason));
+    this.finish(null, null);
+  }
+
+  private finish(code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.exited) return;
+    this.exited = true;
+    this.code = code;
+    this.signalName = signal;
+    const tail = this.stderrDecoder.end();
+    if (tail) this.onStderr?.(tail);
+    this.stdout.push(null);
+    this.emit('exit', code, signal);
+    this.channel.close('exited');
+  }
+}
+
+export interface RemoteSpawnTarget {
+  /** A new channel to the node for one process (may still be connecting). */
+  readonly openChannel: () => FrameChannel;
+  /** The Claude Code version this side's SDK pins; the node runs its own executable for it. */
+  readonly cliVersion: string;
+}
+
+/**
+ * The factory the tracked spawner takes (`createTrackedClaudeProcessSpawner(onStderr, owner, factory)`): one channel and
+ * one `RemoteClaudeProcess` per spawn. The command the SDK resolved (a path on this machine) is not sent; the args, the
+ * working folder and the allowlisted env are.
+ */
+export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteClaudeProcessFactory {
+  return (options: SpawnOptions, onStderr?: (data: string) => void) =>
+    new RemoteClaudeProcess({
+      channel: target.openChannel(),
+      spawn: {
+        cwd: options.cwd ?? '',
+        args: options.args,
+        env: wireEnv(options.env),
+        cliVersion: target.cliVersion,
+        turnId: randomUUID(),
+      },
+      signal: options.signal,
+      onStderr,
+    });
+}

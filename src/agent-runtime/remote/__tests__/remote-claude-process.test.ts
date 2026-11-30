@@ -61,7 +61,13 @@ function newProcess(overrides: { onStderr?: (data: string) => void; signal?: Abo
   const scripted = scriptedChannel();
   const process = new RemoteClaudeProcess({
     channel: scripted.channel,
-    spawn: { cwd: '/node/work', args: ['--print'], env: { DISABLE_AUTO_COMPACT: '1' }, cliVersion: '9.9.9', turnId: 't-1' },
+    spawn: {
+      cwd: '/node/work',
+      args: ['--print'],
+      env: { DISABLE_AUTO_COMPACT: '1' },
+      cliVersion: '9.9.9',
+      turnId: 't-1',
+    },
     onStderr: overrides.onStderr,
     signal: overrides.signal,
   });
@@ -100,7 +106,9 @@ describe('RemoteClaudeProcess', () => {
     await flush();
     const stdin = sent.filter((f) => f.type === 'stdin') as Array<{ data: string }>;
     for (const frame of stdin) expect(Buffer.from(frame.data, 'base64').length).toBeLessThanOrEqual(64 * 1024);
-    expect(Buffer.concat(stdin.map((f) => Buffer.from(f.data, 'base64')))).toEqual(Buffer.concat([Buffer.from('hello\n'), big]));
+    expect(Buffer.concat(stdin.map((f) => Buffer.from(f.data, 'base64')))).toEqual(
+      Buffer.concat([Buffer.from('hello\n'), big]),
+    );
     expect(sent[sent.length - 1]).toEqual({ type: 'stdin-end' });
   });
 
@@ -288,7 +296,9 @@ describe('createRemoteProcessFactory', () => {
     const scripted = scriptedChannel();
     const spawn = createRemoteProcessFactory({ openChannel: () => scripted.channel, cliVersion: '2.1.321' });
     const seen: string[] = [];
-    spawn({ command: 'claude', args: [], cwd: '/w', env: {}, signal: new AbortController().signal }, (data) => seen.push(data));
+    spawn({ command: 'claude', args: [], cwd: '/w', env: {}, signal: new AbortController().signal }, (data) =>
+      seen.push(data),
+    );
     scripted.deliver({ type: 'stderr', data: b64('boom\n') });
     expect(seen).toEqual(['boom\n']);
   });

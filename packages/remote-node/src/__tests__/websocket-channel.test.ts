@@ -46,7 +46,11 @@ describe('webSocketFrameChannel', () => {
     main.send({ type: 'flow', state: 'pause' });
     main.send({ type: 'kill', signal: 'SIGTERM' });
     await until(() => received.length === 3);
-    expect(received).toEqual([{ type: 'stdin-end' }, { type: 'flow', state: 'pause' }, { type: 'kill', signal: 'SIGTERM' }]);
+    expect(received).toEqual([
+      { type: 'stdin-end' },
+      { type: 'flow', state: 'pause' },
+      { type: 'kill', signal: 'SIGTERM' },
+    ]);
     main.close();
   });
 

@@ -4,7 +4,24 @@ import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sd
 const DEFAULT_DRAIN_GRACE_MS = 5_000;
 const DEFAULT_KILL_WAIT_MS = 1_000;
 
-export type TrackedClaudeProcess = SpawnedProcess & { readonly pid?: number };
+/**
+ * A child the registry owns. A local one has a `pid`; a remote one (a CLI on a node, #1526) has none and says
+ * `remote: true` — it is owned by session and turn like any other, but the OS of this machine cannot see it.
+ */
+export type TrackedClaudeProcess = SpawnedProcess & { readonly pid?: number; readonly remote?: true };
+
+/**
+ * Builds a remote child for one SDK spawn (`src/agent-runtime/remote/remote-claude-process.ts`). The remote side
+ * hands it in, so the spawner never loads remote code itself.
+ */
+export type RemoteClaudeProcessFactory = (
+  options: SpawnOptions,
+  onStderr?: (data: string) => void,
+) => TrackedClaudeProcess & { readonly remote: true };
+
+function isRemote(child: TrackedClaudeProcess): boolean {
+  return child.remote === true;
+}
 
 /** Who a Claude Code child runs for. Absent for one-shot helpers (title, dispatch, voice). */
 export interface ClaudeProcessOwner {
@@ -67,8 +84,10 @@ export class ClaudeChildProcessRegistry {
     const onError = () => {
       // AbortSignal-backed ChildProcess emits AbortError before a stubborn
       // child necessarily exits. Keep spawned children registered so shutdown
-      // can still escalate them to SIGKILL. A child with no pid never spawned.
-      if (child.pid === undefined) remove();
+      // can still escalate them to SIGKILL. A local child with no pid never
+      // spawned. A remote child has no pid at all: it always reports its exit,
+      // which is when it leaves.
+      if (child.pid === undefined && !isRemote(child)) remove();
     };
     child.once('exit', onExit);
     child.once('error', onError);
@@ -80,11 +99,11 @@ export class ClaudeChildProcessRegistry {
     return child;
   }
 
-  /** Live children that have a pid, with the session each runs for. */
+  /** Live local children (they have a pid), with the session each runs for. A remote child is not the monitor's. */
   roots(): TrackedClaudeRootInfo[] {
     const out: TrackedClaudeRootInfo[] = [];
     for (const child of this.children) {
-      if (child.pid === undefined || child.exitCode !== null) continue;
+      if (isRemote(child) || child.pid === undefined || child.exitCode !== null) continue;
       out.push(this.infoOf(child, child.pid));
     }
     return out;
@@ -173,7 +192,7 @@ export class ClaudeChildProcessRegistry {
     if (this.hasLiveChildren() || this.killFailures.size > 0) {
       const pids = [...this.children]
         .filter((child) => child.exitCode === null)
-        .map((child) => child.pid ?? 'unknown')
+        .map((child) => (isRemote(child) ? 'remote' : (child.pid ?? 'unknown')))
         .join(', ');
       throw new Error(`Claude child cleanup failed; survivors: ${pids || 'signal delivery failure'}`);
     }
@@ -309,9 +328,12 @@ export class ClaudeChildProcessRegistry {
 
 const registry = new ClaudeChildProcessRegistry();
 
-/** SIGCONT through the child's own handle — never a bare pid, which the OS may have handed to another program. */
+/**
+ * SIGCONT through the child's own handle — never a bare pid, which the OS may have handed to another program. Not for a
+ * remote child: nothing here paused it, and its kill is a frame the node acts on.
+ */
 function continueChild(child: TrackedClaudeProcess): void {
-  if (process.platform === 'win32' || child.exitCode !== null || child.signalCode) return;
+  if (process.platform === 'win32' || isRemote(child) || child.exitCode !== null || child.signalCode) return;
   try {
     child.kill('SIGCONT');
   } catch {
@@ -326,11 +348,17 @@ export function getClaudeChildProcessRegistry(): ClaudeChildProcessRegistry {
 /**
  * Build the SDK spawn hook while preserving its local-process contract.
  * stderr is always drained so a noisy child can never block on a full pipe.
+ *
+ * With `remote`, the CLI runs on a node instead (#1526): the factory builds the child (its stderr goes to the same
+ * sink; it handles the SDK's abort signal itself) and the registry tracks it under the same owner. Without it, the
+ * local spawn below is unchanged.
  */
 export function createTrackedClaudeProcessSpawner(
   onStderr?: (data: string) => void,
   owner?: ClaudeProcessOwner,
+  remote?: RemoteClaudeProcessFactory,
 ): (options: SpawnOptions) => SpawnedProcess {
+  if (remote) return (options) => registry.track(remote(options, onStderr), owner);
   return ({ command, args, cwd, env, signal }) => {
     const child = spawn(command, args, {
       cwd,

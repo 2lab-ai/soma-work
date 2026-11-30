@@ -4,8 +4,9 @@
  * the SDK, stderr drained into the sink, the child tracked under its session, the abort continuing a paused child and
  * telling the monitor. And no production code passes a remote factory yet: every session still runs locally.
  */
-import { EventEmitter } from 'node:events';
+
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -57,7 +58,13 @@ describe('createTrackedClaudeProcessSpawner without a remote factory (golden)', 
     const controller = new AbortController();
     const env = { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: 'local-token' };
 
-    const returned = spawner({ command: '/opt/claude', args: ['--output-format', 'stream-json'], cwd: '/tmp/U1/s', env, signal: controller.signal });
+    const returned = spawner({
+      command: '/opt/claude',
+      args: ['--output-format', 'stream-json'],
+      cwd: '/tmp/U1/s',
+      env,
+      signal: controller.signal,
+    });
 
     expect(spawnMock).toHaveBeenCalledTimes(1);
     expect(spawnMock.mock.calls[0]).toEqual([
@@ -72,7 +79,9 @@ describe('createTrackedClaudeProcessSpawner without a remote factory (golden)', 
     child.stderr.emit('data', Buffer.from('noise\n'));
     expect(seen).toEqual(['noise\n']);
 
-    expect(getClaudeChildProcessRegistry().roots()).toEqual([{ pid: 4242, sessionKey: 'work:C1:1.1', turnId: expect.any(Number) }]);
+    expect(getClaudeChildProcessRegistry().roots()).toEqual([
+      { pid: 4242, sessionKey: 'work:C1:1.1', turnId: expect.any(Number) },
+    ]);
     expect(getClaudeChildProcessRegistry().hasLiveChildFor('work:C1:1.1')).toBe(true);
 
     const aborted: unknown[] = [];
@@ -89,7 +98,13 @@ describe('createTrackedClaudeProcessSpawner without a remote factory (golden)', 
   it('drains stderr even with no sink', () => {
     const child = fakeChildProcess(4243);
     spawnMock.mockReturnValue(child);
-    createTrackedClaudeProcessSpawner()({ command: 'c', args: [], cwd: '/', env: {}, signal: new AbortController().signal });
+    createTrackedClaudeProcessSpawner()({
+      command: 'c',
+      args: [],
+      cwd: '/',
+      env: {},
+      signal: new AbortController().signal,
+    });
     expect(child.stderr.listenerCount('data')).toBe(1);
   });
 
@@ -116,7 +131,9 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     encoding: 'utf8',
   })
     .split('\0')
-    .filter((file) => /\.(ts|tsx)$/.test(file) && !/(^|\/)(__tests__|__fixtures__)\//.test(file) && !/\.test\.ts$/.test(file))
+    .filter(
+      (file) => /\.(ts|tsx)$/.test(file) && !/(^|\/)(__tests__|__fixtures__)\//.test(file) && !/\.test\.ts$/.test(file),
+    )
     .filter((file) => fs.existsSync(path.join(REPO_ROOT, file)));
 
   it('every call of the tracked spawner passes at most the stderr sink and the owner', () => {
@@ -136,7 +153,9 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     const offenders = productionFiles.filter((file) => {
       if (file.startsWith('src/agent-runtime/remote/') || file.startsWith('packages/remote-node/')) return false;
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
-      return /from\s+['"][^'"]*agent-runtime\/remote\b|from\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(source);
+      return /from\s+['"][^'"]*agent-runtime\/remote\b|from\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(
+        source,
+      );
     });
     expect(offenders).toEqual([]);
   });

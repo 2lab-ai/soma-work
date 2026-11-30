@@ -17,9 +17,15 @@ import {
 } from '../claude-child-process-registry';
 
 /** A remote child as the registry sees it: no pid, `remote: true`, ends only when its exit arrives. */
-function remoteChild(): TrackedClaudeProcess & EventEmitter & { kills: NodeJS.Signals[]; finish(code: number | null, signal: NodeJS.Signals | null): void } {
-  const child = new EventEmitter() as TrackedClaudeProcess &
-    EventEmitter & { kills: NodeJS.Signals[]; finish(code: number | null, signal: NodeJS.Signals | null): void };
+type FakeRemoteChild = TrackedClaudeProcess &
+  EventEmitter & {
+    readonly remote: true;
+    kills: NodeJS.Signals[];
+    finish(code: number | null, signal: NodeJS.Signals | null): void;
+  };
+
+function remoteChild(): FakeRemoteChild {
+  const child = new EventEmitter() as FakeRemoteChild;
   let exitCode: number | null = null;
   let signalCode: NodeJS.Signals | null = null;
   let killed = false;
@@ -119,7 +125,13 @@ describe('createTrackedClaudeProcessSpawner — remote factory', () => {
     const factory = vi.fn(() => child);
     const onStderr = vi.fn();
     const spawner = createTrackedClaudeProcessSpawner(onStderr, { sessionKey: 'work:C1:2.2' }, factory);
-    const options = { command: '/x/claude', args: ['-p'], cwd: '/node/w', env: {}, signal: new AbortController().signal };
+    const options = {
+      command: '/x/claude',
+      args: ['-p'],
+      cwd: '/node/w',
+      env: {},
+      signal: new AbortController().signal,
+    };
 
     expect(spawner(options)).toBe(child);
     expect(factory).toHaveBeenCalledWith(options, onStderr);

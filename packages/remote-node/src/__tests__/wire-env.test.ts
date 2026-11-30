@@ -20,16 +20,25 @@ describe('forbidden wire env (the node’s own check)', () => {
     );
   });
 
-  it.each(['SOMA_', 'SOMA_ANY', 'ANTHROPIC_CUSTOM_HEADERS', 'ANTHROPIC_MODEL', 'PATH', 'SOMAWORK_HOME'])('forbids %s', (key) => {
+  it.each([
+    'SOMA_',
+    'SOMA_ANY',
+    'ANTHROPIC_CUSTOM_HEADERS',
+    'ANTHROPIC_MODEL',
+    'PATH',
+    'SOMAWORK_HOME',
+  ])('forbids %s', (key) => {
     expect(isForbiddenWireEnvKey(key)).toBe(true);
   });
 
-  it.each(['DISABLE_AUTO_COMPACT', 'CLAUDE_CODE_STREAM_CLOSE_TIMEOUT', 'MAX_THINKING_TOKENS', 'CLAUDE_CODE_ENTRYPOINT'])(
-    'lets %s through',
-    (key) => {
-      expect(isForbiddenWireEnvKey(key)).toBe(false);
-    },
-  );
+  it.each([
+    'DISABLE_AUTO_COMPACT',
+    'CLAUDE_CODE_STREAM_CLOSE_TIMEOUT',
+    'MAX_THINKING_TOKENS',
+    'CLAUDE_CODE_ENTRYPOINT',
+  ])('lets %s through', (key) => {
+    expect(isForbiddenWireEnvKey(key)).toBe(false);
+  });
 
   it('forbids a name whatever its letter case', () => {
     expect(isForbiddenWireEnvKey('home')).toBe(true);

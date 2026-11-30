@@ -116,7 +116,10 @@ interface Session {
   closed(): boolean;
 }
 
-function serve(cli: CliName | undefined, overrides: { baseEnv?: Record<string, string>; killGraceMs?: number } = {}): Session {
+function serve(
+  cli: CliName | undefined,
+  overrides: { baseEnv?: Record<string, string>; killGraceMs?: number } = {},
+): Session {
   const { main, node } = channelPair();
   const received: Frame[] = [];
   const events: NodeExecutorEvent[] = [];
@@ -136,9 +139,13 @@ function serve(cli: CliName | undefined, overrides: { baseEnv?: Record<string, s
     received,
     events,
     stdout: () =>
-      Buffer.concat(received.filter((f) => f.type === 'stdout').map((f) => fromWireData((f as { data: string }).data))).toString(),
+      Buffer.concat(
+        received.filter((f) => f.type === 'stdout').map((f) => fromWireData((f as { data: string }).data)),
+      ).toString(),
     stderrBytes: () =>
-      received.filter((f) => f.type === 'stderr').reduce((n, f) => n + fromWireData((f as { data: string }).data).length, 0),
+      received
+        .filter((f) => f.type === 'stderr')
+        .reduce((n, f) => n + fromWireData((f as { data: string }).data).length, 0),
     exit: () => received.find((f): f is Extract<Frame, { type: 'exit' }> => f.type === 'exit'),
     closed: () => closed,
   };
@@ -195,12 +202,23 @@ describe('serveProcessChannel', () => {
 
   it('runs its own CLI with its own env plus the session settings, dropping forbidden keys', async () => {
     const session = serve('envDump', {
-      baseEnv: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/node/home', ANTHROPIC_API_KEY: 'node-key', NODE_ONLY: 'n' },
+      baseEnv: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        HOME: '/node/home',
+        ANTHROPIC_API_KEY: 'node-key',
+        NODE_ONLY: 'n',
+      },
     });
     session.main.send(
       spawnFrame(dir, {
         args: ['--output-format', 'stream-json'],
-        env: { HOME: '/main/home', ANTHROPIC_API_KEY: 'main-key', SOMA_CONFIG_DIR: '/main', GH_TOKEN: 'g', DISABLE_AUTO_COMPACT: '1' },
+        env: {
+          HOME: '/main/home',
+          ANTHROPIC_API_KEY: 'main-key',
+          SOMA_CONFIG_DIR: '/main',
+          GH_TOKEN: 'g',
+          DISABLE_AUTO_COMPACT: '1',
+        },
       }),
     );
     session.main.send({ type: 'stdin-end' });
@@ -208,7 +226,12 @@ describe('serveProcessChannel', () => {
     const out = JSON.parse(session.stdout());
     expect(out.argv).toEqual(['--output-format', 'stream-json']);
     expect(fs.realpathSync(out.cwd)).toBe(dir);
-    expect(out.env).toMatchObject({ HOME: '/node/home', ANTHROPIC_API_KEY: 'node-key', NODE_ONLY: 'n', DISABLE_AUTO_COMPACT: '1' });
+    expect(out.env).toMatchObject({
+      HOME: '/node/home',
+      ANTHROPIC_API_KEY: 'node-key',
+      NODE_ONLY: 'n',
+      DISABLE_AUTO_COMPACT: '1',
+    });
     expect(out.env).not.toHaveProperty('SOMA_CONFIG_DIR');
     expect(out.env).not.toHaveProperty('GH_TOKEN');
     expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });

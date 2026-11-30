@@ -1,0 +1,26 @@
+/**
+ * A two-way, ordered channel of frames that carries one remote CLI process (#1526).
+ *
+ * RN-1 implements it over one WebSocket per process (`websocket-channel.ts`); the node agent's lasting connection
+ * (RN-2) carries the same frames multiplexed. Whoever holds a channel sees the same contract either way.
+ */
+import type { Frame } from './frames';
+
+export interface ChannelClose {
+  /** This end closed it (`close()`, a liveness timeout, a frame it could not decode); otherwise the peer or the network did. */
+  readonly initiatedLocally: boolean;
+  readonly reason: string;
+}
+
+export interface FrameChannel {
+  /**
+   * Queue a frame for the peer, in order. Frames sent before the underlying connection opens wait for it. False when
+   * the channel is already closed and the frame was dropped.
+   */
+  send(frame: Frame): boolean;
+  onFrame(listener: (frame: Frame) => void): void;
+  /** Called once, when the channel closes for any reason. */
+  onClose(listener: (info: ChannelClose) => void): void;
+  close(reason?: string): void;
+  readonly isClosed: boolean;
+}

@@ -37,8 +37,14 @@ describe('frames', () => {
     ['an unknown type', '{"type":"exec","cmd":"rm -rf /"}'],
     ['spawn without args', '{"type":"spawn","cwd":"/w","env":{},"cliVersion":"1","turnId":"t"}'],
     ['spawn with a non-string arg', '{"type":"spawn","cwd":"/w","args":[1],"env":{},"cliVersion":"1","turnId":"t"}'],
-    ['spawn with a non-string env value', '{"type":"spawn","cwd":"/w","args":[],"env":{"A":1},"cliVersion":"1","turnId":"t"}'],
-    ['spawn with a command', '{"type":"spawn","command":"/bin/sh","cwd":"/w","args":[],"env":{},"cliVersion":"1","turnId":"t"}'],
+    [
+      'spawn with a non-string env value',
+      '{"type":"spawn","cwd":"/w","args":[],"env":{"A":1},"cliVersion":"1","turnId":"t"}',
+    ],
+    [
+      'spawn with a command',
+      '{"type":"spawn","command":"/bin/sh","cwd":"/w","args":[],"env":{},"cliVersion":"1","turnId":"t"}',
+    ],
     ['data that is not base64', '{"type":"stdin","data":"%%%"}'],
     ['a signal off the list', '{"type":"kill","signal":"SIGSTOP"}'],
     ['a fractional exit code', '{"type":"exit","code":1.5,"signal":null}'],
