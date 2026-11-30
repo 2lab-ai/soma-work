@@ -101,3 +101,24 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   }
   return { nodeId: p.nodeId, workDir: p.workDir, ...(p.repo !== undefined ? { repo: p.repo as string } : {}) };
 }
+
+/**
+ * A node card's query env names exactly its owner's llmux (URL, key) pair and no other LLM credential (#1531, review
+ * round 2 of #1549): the LLM proxy fixes the turn's upstream from it, so an env built on another path — the auth mode
+ * flipped to CCP while the owner's key was fetched, and the builder took the lease's slot — would meter the turn to
+ * the shared slot. Throws {@link NodeTurnUnavailableError} (before any spawn) otherwise.
+ */
+export function assertNodeTurnTenantEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  tenant: { readonly baseUrl: string; readonly secret: string } | null,
+): void {
+  const exact =
+    tenant !== null &&
+    env.ANTHROPIC_BASE_URL === tenant.baseUrl &&
+    env.ANTHROPIC_API_KEY === tenant.secret &&
+    env.ANTHROPIC_AUTH_TOKEN === undefined &&
+    env.CLAUDE_CODE_OAUTH_TOKEN === undefined;
+  if (!exact) {
+    throw new NodeTurnUnavailableError('인증 모드가 바뀌어 카드 주인의 llmux 테넌트로 노드 턴을 계량할 수 없습니다');
+  }
+}

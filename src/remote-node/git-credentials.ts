@@ -240,7 +240,8 @@ export class GitCredentials {
     try {
       const ledger = this.load();
       ledger.entries.push(entry);
-      this.save(ledger);
+      // Both copies, or it does not leave: a token only the live file knows is one a damaged live file would hide.
+      this.save(ledger, { bothCopies: true });
     } catch (error) {
       // The ledger cannot keep it: it never leaves, and GitHub forgets it now rather than in an hour.
       await this.authority.revoke(minted.token).catch((revokeError: Error) =>
@@ -367,10 +368,11 @@ export class GitCredentials {
   /**
    * Write the ledger, then write it again — which makes the `.bak` this generation too. No `.bak` older than a change
    * may stay: an older one would hide a token issued since (from the start's sweep) when the live file is damaged, or
-   * keep a revoked token's value. When the second write fails the old `.bak` is removed instead; when that fails too,
-   * this throws (the change is in the live file, but it is not safe).
+   * keep a revoked token's value. When the second write fails the old `.bak` is removed; with `bothCopies` (a token
+   * about to be handed out) this then throws — the token must not leave on one copy (review round 2 of #1549). When the
+   * removal fails too, it throws either way (the change is in the live file, but it is not safe).
    */
-  private save(ledger: LedgerFile): void {
+  private save(ledger: LedgerFile, options: { readonly bothCopies?: boolean } = {}): void {
     const write = () =>
       atomicWriteJson(this.file, ledger, {
         warn,
@@ -387,6 +389,7 @@ export class GitCredentials {
         error: (error as Error)?.message,
       });
       fs.rmSync(`${this.file}.bak`, { force: true });
+      if (options.bothCopies) throw error;
     }
   }
 }
@@ -409,7 +412,10 @@ export function sweepGitTokenLedger(
   return credentials.revokeLiveAtStartup(options.startedAt);
 }
 
-/** The authority of the main host's GitHub App (`config.github`): built on first use; none when no App is set up. */
+/**
+ * The authority of the main host's GitHub App (`config.github`): minting needs the App (built on first use; refused
+ * when none is set up); revoking needs only the token.
+ */
 export function githubAppTokenAuthority(): GitTokenAuthority {
   const app = async () => {
     const { getGitHubAppAuth } = await import('../github-auth');
@@ -419,6 +425,11 @@ export function githubAppTokenAuthority(): GitTokenAuthority {
   };
   return {
     mint: async (repo, permissions) => (await app()).mintRepositoryToken(repo.owner, repo.name, permissions),
-    revoke: async (token) => (await app()).revokeInstallationToken(token),
+    // `DELETE /installation/token` is authenticated by the token itself: no App needed — the start's sweep and the
+    // retries revoke with what the ledger holds even after the App's configuration is gone (review round 2 of #1549).
+    revoke: async (token) => {
+      const { revokeInstallationToken } = await import('../github/api-client');
+      await revokeInstallationToken(token);
+    },
   };
 }

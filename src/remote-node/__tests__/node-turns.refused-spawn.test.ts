@@ -20,10 +20,12 @@ import {
   createTrackedClaudeProcessSpawner,
   getClaudeChildProcessRegistry,
 } from '../../agent-runtime/claude-child-process-registry';
+import { RemoteClaudeProcess } from '../../agent-runtime/remote/remote-claude-process';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import type { ChannelRequest } from '../hub';
 import { createNodeTurns } from '../node-turns';
 import { createRemoteNodeServices, type RemoteNodeServices } from '../services';
+import { deferredChannel } from '../turn-channel';
 
 const PLACEMENT = { nodeId: 'node_0123456789abcdef', workDir: '/Users/owner/soma-work/s1', repo: 'owner/repo' };
 const SESSION = 'work:C1549:1.1';
@@ -128,5 +130,57 @@ describe('a node turn whose spawn never reached the node (P1 ①, review round 1
     expect(registry.hasLiveChildFor(SESSION)).toBe(true);
     expect(registry.confirmRemoteExit(SESSION, opened[0].request.turnId)).toBe(true);
     expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+});
+
+/**
+ * Review round 2 of #1549 (P1 ①): a SIGKILL whose deadline runs out before the channel opened. The process ends
+ * itself (the node never answered) — and whether its spawn was ever sent must be known before its `exit` is emitted,
+ * or the registry holds the session on an exit that could not have run anything. Real pieces: `deferredChannel`,
+ * `RemoteClaudeProcess`, the daemon's child registry.
+ */
+describe('a SIGKILL deadline that runs out before the channel opened (P1 ①, review round 2 of #1549)', () => {
+  const spawn = { cwd: PLACEMENT.workDir, args: ['--print'], env: {}, cliVersion: '2.1.321', turnId: 'turn-killed' };
+
+  it('never sent: the exit is confirmed and holds nothing; the connection that comes later is closed unused', async () => {
+    const registry = getClaudeChildProcessRegistry();
+    let open!: (channel: FrameChannel) => void;
+    const channel = deferredChannel(new Promise<FrameChannel>((resolve) => (open = resolve)));
+    const child = new RemoteClaudeProcess({ channel, spawn, killExitDeadlineMs: 30 });
+    const exits: unknown[] = [];
+    child.on('error', () => undefined);
+    child.on('exit', (...args: unknown[]) => exits.push(args));
+    registry.track(child, { sessionKey: SESSION });
+    expect(child.kill('SIGKILL')).toBe(true);
+    await vi.waitFor(() => expect(exits).toHaveLength(1));
+    expect(child.exitConfirmed).toBe(true);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+
+    // The node dials in after all: nothing of the turn reaches it, and the connection is closed.
+    const { main, node } = channelPair();
+    open(main);
+    await vi.waitFor(() => expect(node.isClosed).toBe(true));
+    expect(node.received).toEqual([]);
+  });
+
+  it('sent: the same deadline after the channel opened holds the session until the node confirms', async () => {
+    const registry = getClaudeChildProcessRegistry();
+    const { main, node } = channelPair();
+    const channel = deferredChannel(Promise.resolve(main));
+    const child = new RemoteClaudeProcess({
+      channel,
+      spawn: { ...spawn, turnId: 'turn-sent' },
+      killExitDeadlineMs: 30,
+    });
+    const exits: unknown[] = [];
+    child.on('error', () => undefined);
+    child.on('exit', (...args: unknown[]) => exits.push(args));
+    registry.track(child, { sessionKey: SESSION });
+    await vi.waitFor(() => expect(node.received.some((f) => f.type === 'spawn')).toBe(true));
+    child.kill('SIGKILL');
+    await vi.waitFor(() => expect(exits).toHaveLength(1));
+    expect(child.exitConfirmed).toBe(false);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(true);
+    expect(registry.confirmRemoteExit(SESSION, 'turn-sent')).toBe(true);
   });
 });

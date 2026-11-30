@@ -28,6 +28,12 @@ export interface FrameChannel {
   onClose(listener: (info: ChannelClose) => void): void;
   close(reason?: string): void;
   readonly isClosed: boolean;
+  /**
+   * True while nothing sent on this channel can have reached its peer — its connection has not opened, and may never
+   * (#1531). Read synchronously: a remote process decides by it, before it reports an exit, whether its spawn ever left.
+   * Absent where the transport cannot tell.
+   */
+  readonly neverOpened?: boolean;
   /** Bytes this end has queued to send and not yet put on the network, where the transport can tell. */
   readonly bufferedAmount?: number;
 }

@@ -10,9 +10,11 @@
  *      (`llm-proxy.ts`, the turn's upstream fixed now: the card owner's tenant), `rpc` calls to the git credentials
  *      (`git-credentials.ts`, the placement's repository) and `mcp` frames to the turn's relays (`mcp-relay.ts`, #1532);
  *      the main side's own `rpc` calls (`file-read`, the file bridge) go the other way;
- *   5. when the connection closes — the CLI's exit, a lost or refused connection, the node's deletion, the control
- *      connection's end — the turn token dies, the turn's clearance records go, its relayed servers close, and its git
- *      tokens are revoked through GitHub.
+ *   5. on the FIRST end signal the main side accepts — the node's control `turn-ended` (which the agent sends before
+ *      its data `exit`; the services call {@link NodeTurns.endTurn}), the data `exit`, or the connection's close (a
+ *      loss, a refusal, the node's deletion) — the turn's powers end at once: its turn token dies, its in-flight LLM
+ *      requests are aborted (the node told), its clearance records go, its relayed servers close, its file copies are
+ *      removed, its git tokens are revoked through GitHub. Later signals are no-ops.
  *
  * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own and those it
  * fills an env or a header of are relayed (the node gets `soma-agent mcp-relay <relayId>`), in-process servers are
@@ -89,7 +91,17 @@ function pinnedVersions(): { sdkVersion: string; cliVersion: string } {
   return pinned;
 }
 
-export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
+/** The port, and the end of a turn's powers by its (node, session, turn) — for the control connection's `turn-ended`. */
+export interface NodeTurns extends NodeTurnsPort {
+  /** End the turn's powers now (idempotent: false when it had already ended, or is not one of these turns). */
+  endTurn(binding: TurnBinding): boolean;
+}
+
+const bindingKey = (b: TurnBinding) => `${b.nodeId}\u0000${b.sessionKey}\u0000${b.turnId}`;
+
+export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
+  /** The turns whose powers have not ended yet, each with its one end. */
+  const live = new Map<string, () => void>();
   const versions = () => ({
     sdkVersion: options.sdkVersion ?? pinnedVersions().sdkVersion,
     cliVersion: options.cliVersion ?? pinnedVersions().cliVersion,
@@ -242,8 +254,14 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
             } else if (frame.type === 'call') void serveRpc(frame);
             else settle(frame);
           });
-          // However the connection ends — the CLI's exit, a loss, a refusal, the node's deletion — the turn is over.
-          channel.onClose(() => {
+          // The turn's powers end once, on the first end signal: here the data `exit` or the connection's close (the
+          // CLI's exit, a loss, a refusal, the node's deletion); the control `turn-ended` comes through `endTurn`.
+          const key = bindingKey(binding);
+          let ended = false;
+          const end = () => {
+            if (ended) return;
+            ended = true;
+            if (live.get(key) === end) live.delete(key);
             options.tokens.revokeTurn(binding);
             clearance.end();
             mcp?.close();
@@ -259,11 +277,22 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
               .catch((error: Error) =>
                 logger.warn('Revoking a node turn’s git tokens failed', { sessionKey, error: error?.message }),
               );
+          };
+          live.set(key, end);
+          split.stdio.onFrame((frame) => {
+            if (frame.type === 'exit') end();
           });
+          channel.onClose(end);
           return split.stdio;
         },
       });
       return { env, factory, mcpServers, clearances: clearance };
+    },
+    endTurn(binding: TurnBinding): boolean {
+      const end = live.get(bindingKey(binding));
+      if (!end) return false;
+      end();
+      return true;
     },
   };
 }

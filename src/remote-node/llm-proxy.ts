@@ -59,7 +59,7 @@ export interface ApiEndpointOptions {
 
 export interface ApiEndpoint {
   onFrame(frame: ApiFrame): void;
-  /** The turn is over: every request in flight is cut. */
+  /** The turn is over: every request in flight is cut, and the node told (`abort`) while its connection is open. */
   close(): void;
 }
 
@@ -280,6 +280,8 @@ export function createApiEndpoint(
       }
     },
     close() {
+      // The node's waiting client hears of it (its connection may still be open — the turn ended by control).
+      for (const id of exchanges.keys()) send({ ch: 'api', type: 'abort', id, message: 'the turn ended' });
       closed = true;
       for (const exchange of exchanges.values()) exchange.controller?.abort();
       exchanges.clear();

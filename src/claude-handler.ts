@@ -41,7 +41,7 @@ import {
 import { loggableOptions } from './agent-runtime/claude-code/loggable-options';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
-import { NodeTurnUnavailableError } from './agent-runtime/node-placement';
+import { assertNodeTurnTenantEnv, NodeTurnUnavailableError } from './agent-runtime/node-placement';
 import { permissionAdviceBoard, resolvePermissionAdvice } from './agent-runtime/policy/permission-advice';
 import type { SafetyClassifier } from './agent-runtime/policy/safety-classifier';
 import { buildSafetyClassifier } from './agent-runtime/policy/safety-classifier-factory';
@@ -1868,6 +1868,9 @@ export class ClaudeHandler implements TurnSteeringPort {
           ? await nodeCardTenantKey(session.ownerId)
           : await userTenantKey(session?.currentInitiatorId || session?.userId || slackContext?.user);
       const { env: queryEnv } = buildQueryEnv(lease, { llmuxTenant });
+      // The auth mode can flip while the owner's key is fetched: the builder re-reads it and may take the CCP path (the
+      // lease's slot). A node turn runs on exactly the pair it got with the owner's key, or not at all.
+      if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
       const { options, getStderrBuffer } = await buildStreamOptions(
         {
           queryEnv,
