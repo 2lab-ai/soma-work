@@ -28,6 +28,7 @@ import {
   type ProcessRow,
   processTableAsync,
   sessionMembers,
+  signalGroup,
   signalPids,
 } from '@soma/remote-node/process-tree';
 import { endTurnProcesses, type TurnIdentity, type TurnLookups } from '@soma/remote-node/turn-end';
@@ -142,6 +143,8 @@ export interface ProcessHooks {
   /** Same-user processes holding `name=value`, started since `since` (default `markedProcesses`). */
   readonly findMarked?: (name: string, value: string, since: number) => Promise<number[]>;
   readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Signal a process group (default `kill(-pgid)`) — used only for a session that is still the CLI's. */
+  readonly signalGroup?: (pgid: number, signal: NodeJS.Signals) => void;
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
@@ -158,29 +161,43 @@ export async function sweepCliSession(
 ): Promise<SessionSweep> {
   const hooks = options.hooks ?? {};
   const signal = hooks.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
-  const lookups: TurnLookups = {
-    listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
-    listProcesses: hooks.table ?? processTableAsync,
-    findMarked: hooks.findMarked ?? ((name, value, since) => markedProcesses(name, value, { since })),
-    signal: (pids, sig) => {
-      for (const pid of pids) signal(pid, sig);
-    },
-    sleep: hooks.sleep,
-  };
+  const listProcesses = hooks.table ?? processTableAsync;
   try {
-    const rows = await lookups.listProcesses();
-    const leader = rows.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
-    // The pid names the CLI's session only while it is not another process (a pid is not reused while it names one).
-    const sessionIsOurs = !leader || leader.started === record.startedAt;
+    // The pid names the CLI's session (and its process group) only while it is not another process — a pid is not
+    // reused while it names one. Without a process list that cannot be told: the session and group are left out, and
+    // the turn's judgment (whose own list fails too) makes it blind.
+    let rows: ProcessRow[] | undefined;
+    try {
+      rows = await listProcesses();
+    } catch {
+      rows = undefined;
+    }
+    const leader = rows?.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
+    const sessionIsOurs = rows !== undefined && (!leader || leader.started === record.startedAt);
     const turn: TurnIdentity = {
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
       since: record.turnStartedAt,
     };
-    const end = await endTurnProcesses(turn, lookups, { killGraceMs: options.graceMs });
+    const lookups: TurnLookups = {
+      listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),
+      listProcesses,
+      findMarked: hooks.findMarked ?? ((name, value, since) => markedProcesses(name, value, { since })),
+      signal: (pids, sig) => {
+        for (const pid of pids) signal(pid, sig);
+      },
+      signalGroup: sessionIsOurs
+        ? (sig) => (hooks.signalGroup ?? ((pgid: number, s: NodeJS.Signals) => signalGroup(pgid, s)))(record.pid, sig)
+        : undefined,
+      sleep: hooks.sleep,
+    };
+    const end = await endTurnProcesses(turn, lookups, {
+      killGraceMs: options.graceMs,
+      onBlind: (reason) => options.onError?.(reason),
+    });
     if (end === 'none') return sessionIsOurs ? 'cleared' : 'reused';
     if (end === 'ended') return 'ended';
-    options.onError?.(`a process of CLI pid ${record.pid}'s turn outlived SIGKILL`);
+    if (end === 'left') options.onError?.(`a process of CLI pid ${record.pid}'s turn outlived SIGKILL`);
     return 'blind';
   } catch (error) {
     options.onError?.((error as Error).message);

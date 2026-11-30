@@ -261,22 +261,21 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (rows) noteFrom(rows);
   };
 
-  /** The same, in the background — for the regular watch and output, which must not stall the other channels. */
-  let noting = false;
+  /**
+   * The same, in the background — for the regular watch and output, which must not stall the other channels. A list
+   * still being taken when the CLI exits is waited for by the cleanup (`endSession`), so what it finds gets the same
+   * SIGTERM, grace and SIGKILL as the rest — never a signal of its own.
+   */
+  let noting: Promise<void> | undefined;
   const noteDescendantsSoon = () => {
     if (pid === undefined || exited || noting) return;
-    noting = true;
-    listProcesses()
-      .then((rows) => {
-        // The list was taken while the CLI ran. If it has exited since, end at once what the list found under it.
-        noteFrom(rows);
-        if (exited) signalSurvivorsIn(rows, 'SIGKILL');
-      })
+    noting = listProcesses()
+      .then(noteFrom)
       .catch((error: Error) => {
         if (pid !== undefined) emit({ type: 'cleanup-blind', pid, reason: error.message });
       })
       .finally(() => {
-        noting = false;
+        noting = undefined;
       });
   };
 
@@ -334,18 +333,28 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   /**
    * After the CLI exits: end everything of the turn and confirm nothing of it is left — the judgment the node agent's
    * recovery uses too (`turn-end.ts`). A lookup that fails or times out, or a process that outlives SIGKILL, means "not
-   * confirmed".
+   * confirmed"; a lookup that fails does not stop the rest: what the other lookups found still gets SIGTERM, the grace
+   * and SIGKILL, and so does the CLI's process group (its members cannot be watched then, so the grace is waited out
+   * in full).
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
     const sid = pid;
+    // A descendant list taken while the CLI ran may still be on its way: what it finds is part of the set.
+    await noting;
     try {
       const end = await endTurnProcesses(
         { sid, marker, since: cliStartedAt, noted },
-        { listSession, listProcesses, findMarked, signal: signalPids },
-        { killGraceMs },
+        {
+          listSession,
+          listProcesses,
+          findMarked,
+          signal: signalPids,
+          signalGroup: (signal) => signalGroup(sid, signal),
+        },
+        { killGraceMs, onBlind: (reason) => emit({ type: 'cleanup-blind', pid: sid, reason }) },
       );
-      return end !== 'left';
+      return end === 'none' || end === 'ended';
     } catch (error) {
       emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });
       signalGroup(sid, 'SIGKILL');

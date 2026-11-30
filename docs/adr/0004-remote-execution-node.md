@@ -174,9 +174,14 @@ switches, both off by default, gate the feature; with them off the remote code i
   A process that drops the marker and changes session escapes this — macOS has no cgroups, and it withholds the
   environment of Apple's own programs (and of hardened apps), so a marked system binary that left the session is not
   found either. An unreadable environment is skipped only for an Apple program (`/bin`, `/sbin`, `/usr/bin`,
-  `/usr/sbin`, `/usr/libexec`, `/System`), a process older than the turn, or one with a live parent other than launchd;
-  a same-user orphan from during the turn that stays unreadable makes the exit `cleared: false`. Zombies count as gone. Linux
-  nodes (epic 3) close this with cgroups.
+  `/usr/sbin`, `/usr/libexec`, `/System`), a process older than the turn, one with a live parent other than launchd,
+  or an app-bundle executable (under `Applications/…/*.app/Contents/`, or in any `*.app/Contents/MacOS/`) whose parent
+  is launchd — an app the user launched from the Dock or Finder during the turn; a same-user orphan from during the
+  turn that stays unreadable makes the exit `cleared: false`. A turn process that is an app bundle, escaped to launchd
+  and hides its environment is the accepted residual: it is not found. Zombies count as gone. A lookup that fails does
+  not spare what the others found: it (noted descendants after their pid and start time are checked) and the CLI's
+  process group still get SIGTERM, the grace and SIGKILL, and the exit says `cleared: false`. Linux nodes (epic 3)
+  close this with cgroups.
 - A turn's background processes (a dev server, a watcher) do not outlive the turn on a node: they are ended with it.
 - A macOS node requires Apple's `/usr/bin/perl` (built with `syscall`). The node reads session ids (getsid) and
   environments (sysctl `KERN_PROCARGS2`) through it, by that absolute path; a Perl first on PATH (Homebrew's, say) may

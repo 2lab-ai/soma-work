@@ -10,7 +10,7 @@
  *   a credential header (`Authorization`, `Cookie`, `X-Api-Key`, any name shaped like a token) in an MCP server's
  *   `headers`;
  * - by value (main side only, which knows them): the value of any credential in the main side's env appearing anywhere
- *   in the frame — cwd, arguments, env values — whatever name it travels under.
+ *   in the frame — cwd, arguments, env values, as written or percent-decoded — whatever name it travels under.
  *
  * Findings name where, never the value.
  */
@@ -101,9 +101,20 @@ function namesMainPath(text: string, path: string): boolean {
   });
 }
 
+/**
+ * A `file:` scheme: at the start, or after a character no URI scheme could contain (so `profile:` or `Dockerfile:` is
+ * not one), in any case — also once percent-decoded.
+ */
+const FILE_SCHEME = /(?:^|[^A-Za-z0-9+.-])file:/i;
+
 /** A `file:` URI, in any case and with any host — also once percent-decoded. */
 function holdsFileUri(text: string): boolean {
-  return /file:/i.test(text) || /file:/i.test(percentDecoded(text));
+  return FILE_SCHEME.test(text) || FILE_SCHEME.test(percentDecoded(text));
+}
+
+/** `text` holds one of the credential `needles` — as written or percent-decoded (a token in a URL's query). */
+function holdsSecret(text: string, needles: readonly string[]): boolean {
+  return [text, percentDecoded(text)].some((form) => needles.some((needle) => form.includes(needle)));
 }
 
 /** A secret value shorter than this is not searched for (too likely to occur by chance). */
@@ -212,7 +223,8 @@ export function inspectSpawnFrame(
   const mainPaths = options.mainPaths ?? [];
   {
     // A value is searched for as written and as JSON escapes it (a multi-line key inside a JSON argument has its
-    // newlines escaped), and the strings of every JSON argument are searched decoded as well.
+    // newlines escaped), in each text as written and percent-decoded, and the strings of every JSON argument are
+    // searched decoded as well.
     const needles = [...new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]))];
     const decoded = new Map<number, string[]>();
     for (const { index, document } of documents) {
@@ -229,7 +241,7 @@ export function inspectSpawnFrame(
         findings.push(`${where}: a file URI`);
         continue;
       }
-      if (texts.some((text) => needles.some((needle) => text.includes(needle)))) {
+      if (texts.some((text) => holdsSecret(text, needles))) {
         findings.push(`${where}: a main-side credential value`);
       }
       if (texts.some((text) => mainPaths.some((path) => namesMainPath(text, path)))) {
