@@ -519,7 +519,11 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 10_000, 'exit');
     const out = JSON.parse(session.stdout());
-    expect(out.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', NODE_ONLY: 'n', DISABLE_AUTO_COMPACT: '1' });
+    expect(out.env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
+      NODE_ONLY: 'n',
+      DISABLE_AUTO_COMPACT: '1',
+    });
     expect(out.env).not.toHaveProperty('CLAUDE_CODE_USE_BEDROCK');
     expect(out.env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
   });
