@@ -13,7 +13,15 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type AgentLock, AgentLockError, acquireAgentLock, agentLockHolder } from './cli-processes';
+import {
+  type AgentLock,
+  AgentLockError,
+  acquireAgentLock,
+  agentLockHolder,
+  type ProcessHooks,
+  SWEEP_KILL_GRACE_MS,
+  sweepOrphanClis,
+} from './cli-processes';
 import { readCredentials } from './credentials';
 import { makeDir, writeFileAtomic } from './fs-util';
 import {
@@ -22,9 +30,11 @@ import {
   inspectAgentHome,
   isDedicatedHome,
   OWNED_FILE,
+  ownedPathProblem,
   requireAgentHome,
 } from './ownership';
 import { type AgentPaths, launchAgentPlistPath, SERVICE_LABEL } from './paths';
+import { createTurnReportStore } from './turn-reports';
 
 export type RunCommand = (
   command: string,
@@ -192,6 +202,41 @@ export interface UninstallOptions {
   readonly onLocked?: () => void;
   /** Called once everything of the agent's in its home is removed but the lock, which uninstall still holds. */
   readonly onRemoved?: () => void;
+  /** How the turns an agent left are seen and ended (tests replace it; the default reads the OS). */
+  readonly processes?: ProcessHooks;
+}
+
+/** Throw {@link ServiceError} unless every path of the agent's in the home is the home's own (no link out of it). */
+function requireOwnedPathsForUninstall(paths: AgentPaths): void {
+  const problem = ownedPathProblem(paths);
+  if (problem) throw new ServiceError(`${problem}; nothing was removed`);
+}
+
+/**
+ * End the turns an agent left, as the agent does at startup (the executor's own judgment, `cli-processes.ts`): the lock
+ * means no agent runs here, not that no CLI does. A turn confirmed ended has its result kept for the main side (a next
+ * agent sends it); one that cannot be confirmed makes uninstall refuse, with its record and everything else kept.
+ */
+async function endLeftTurns(options: UninstallOptions): Promise<void> {
+  const reports = createTurnReportStore(options.paths.run);
+  const problems: string[] = [];
+  const result = await sweepOrphanClis(options.paths.run, {
+    graceMs: SWEEP_KILL_GRACE_MS,
+    hooks: options.processes,
+    onError: (message) => problems.push(message),
+    onCleared: (record) =>
+      reports.save({
+        sessionKey: record.sessionKey,
+        turnId: record.turnId,
+        cleared: true,
+        ...(record.state === 'spawned' ? { marker: record.marker, turnStartedAt: record.turnStartedAt } : {}),
+      }),
+  });
+  if (result.kept.length > 0) {
+    throw new ServiceError(
+      `${result.kept.length} turn(s) a soma-agent started could not be confirmed ended (${problems.join('; ') || 'not confirmed'}): nothing was removed — their records, the credentials and the rest stay for \`soma-agent run\` (or install-service) to end them; then uninstall again`,
+    );
+  }
 }
 
 /** What an agent home holds of the agent's — `run`, which holds the lock, and the marker, `owned.json`, go last. */
@@ -251,10 +296,13 @@ function workRootToRemove(workRoot: string, userHome: string, agentHome: string)
 
 /**
  * Boot the agent out and remove the plist and the agent's files in its home (credentials, settings, state, CLI cache,
- * logs, run records, then the marker) — only in a home that carries the agent's marker (`ownership.ts`), and only while
- * uninstall itself holds the home's one-agent lock, the lock `run` takes: nothing is removed before it holds the lock,
- * and it holds it until everything of the agent's in the home is gone (the marker included, so an agent that takes the
- * lock after it finds no home of its own). A home that holds someone else's files, or whose `owned.json` cannot be
+ * logs, run records, then the marker) — only in a home that carries the agent's marker (`ownership.ts`) and whose
+ * agent paths are all its own (no link out of the home: checked before anything and again under the lock), and only
+ * while uninstall itself holds the home's one-agent lock, the lock `run` takes: nothing is removed before it holds the
+ * lock, and it holds it until everything of the agent's in the home is gone (the marker included, so an agent that
+ * takes the lock after it finds no home of its own). Under the lock it first ends the turns an agent left running, as
+ * the agent's startup does (the lock means no agent, not no CLI); one it cannot confirm ended makes it refuse with
+ * nothing removed. A home that holds someone else's files, or whose `owned.json` cannot be
  * read as the marker, is refused before anything — the service, the plist, any file — is touched; so is a home an
  * agent runs in outside launchd (a foreground `soma-agent run`): stop it first. The agent launchd runs is booted out,
  * and its lock waited for; when another agent takes the lock first, uninstall refuses and removes nothing. The marker
@@ -267,6 +315,8 @@ export async function uninstallService(
 ): Promise<{ removed: string[]; workRootKept?: string }> {
   const home = inspectAgentHome(options.paths);
   if (home.kind === 'damaged' || home.kind === 'foreign') throw new ServiceError(homeProblem(options.paths, home));
+  // Nothing is read, written or removed through a link out of the home (`run`, where the lock goes, included).
+  if (home.kind === 'agent') requireOwnedPathsForUninstall(options.paths);
   // An agent that holds the home now: the one launchd runs is booted out below; any other is not this command's to end.
   let holder: ReturnType<typeof agentLockHolder>;
   try {
@@ -326,6 +376,11 @@ export async function uninstallService(
   const removed: string[] = [];
   try {
     options.onLocked?.();
+    if (home.kind === 'agent') {
+      // Again, now that it holds the lock, and before anything is ended or removed.
+      requireOwnedPathsForUninstall(options.paths);
+      await endLeftTurns(options);
+    }
     const plistPath = launchAgentPlistPath(options.userHome);
     if (fs.existsSync(plistPath)) {
       fs.rmSync(plistPath, { force: true });

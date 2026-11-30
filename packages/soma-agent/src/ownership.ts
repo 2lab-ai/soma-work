@@ -11,7 +11,10 @@
  * that holds files of someone else's, or a home some marker already claims (another registration, or an earlier one:
  * uninstall first) — is refused before anything in it is touched. The agent never overwrites or deletes a marker that
  * is not its own. `run`, `install-service` and `uninstall` act only in a home that carries the marker (`uninstall`
- * also passes a home that is missing or empty, which holds nothing to remove).
+ * also passes a home that is missing or empty, which holds nothing to remove), and only while every path of the agent's
+ * in it is the home's own (`ownedPathProblem`): no link, of its kind, owned by this user, right inside the home — a
+ * `run` (or `cli`, `logs`, a credentials file) that leads out of the home is refused before anything is written or
+ * removed through it.
  */
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -104,7 +107,72 @@ export function homeProblem(paths: AgentPaths, state: HomeState): string {
 export function requireAgentHome(paths: AgentPaths): HomeMarker {
   const state = inspectAgentHome(paths);
   if (state.kind !== 'agent') throw new AgentHomeError(homeProblem(paths, state));
+  requireOwnedPaths(paths);
   return state.marker;
+}
+
+/** The agent's paths in its home, each a folder or a file. */
+const AGENT_PATHS: ReadonlyArray<readonly [string, 'folder' | 'file']> = [
+  ['credentials.json', 'file'],
+  ['config.json', 'file'],
+  ['state.json', 'file'],
+  [OWNED_FILE, 'file'],
+  ['cli', 'folder'],
+  ['logs', 'folder'],
+  ['run', 'folder'],
+  [path.join('run', 'agent.lock'), 'file'],
+];
+
+/**
+ * Why the agent may not act on its paths in this home — undefined when it may (or when there is no home). Each path
+ * that exists must be no link (`lstat`), of its kind (folder or file), owned by this user, and — by identity (device
+ * and inode) after links are resolved — right inside the home (`run/agent.lock` inside `run`). The agent writes and
+ * removes in those paths; through a link it would do so somewhere else.
+ */
+export function ownedPathProblem(paths: AgentPaths): string | undefined {
+  let home: fs.BigIntStats;
+  try {
+    home = fs.statSync(paths.home, { bigint: true });
+  } catch {
+    return undefined;
+  }
+  const uid = process.getuid?.();
+  for (const [name, kind] of AGENT_PATHS) {
+    const full = path.join(paths.home, name);
+    let stat: fs.BigIntStats;
+    try {
+      stat = fs.lstatSync(full, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') {
+        continue;
+      }
+      return `cannot read ${full}: ${(error as Error).message}`;
+    }
+    if (stat.isSymbolicLink()) {
+      let target = '?';
+      try {
+        target = fs.readlinkSync(full);
+      } catch {
+        // Unreadable link: still a link.
+      }
+      return `${full} is a link (to ${target}): the agent acts only on its own paths in its home, never through a link`;
+    }
+    if (kind === 'folder' ? !stat.isDirectory() : !stat.isFile()) return `${full} is not a ${kind}`;
+    if (uid !== undefined && Number(stat.uid) !== uid) return `${full} belongs to another user (uid ${stat.uid})`;
+    const parent = fs.statSync(path.dirname(fs.realpathSync.native(full)), { bigint: true });
+    const expected = name.includes(path.sep)
+      ? fs.statSync(path.join(paths.home, path.dirname(name)), { bigint: true })
+      : home;
+    if (parent.dev !== expected.dev || parent.ino !== expected.ino)
+      return `${full} is not inside the agent home ${paths.home}`;
+  }
+  return undefined;
+}
+
+/** Throw {@link AgentHomeError} unless the agent may act on its paths in this home ({@link ownedPathProblem}). */
+export function requireOwnedPaths(paths: AgentPaths): void {
+  const problem = ownedPathProblem(paths);
+  if (problem) throw new AgentHomeError(`${problem}; nothing in ${paths.home} was changed`);
 }
 
 /** Whether `register` may claim this home: missing, empty, or the default home without a marker. */
