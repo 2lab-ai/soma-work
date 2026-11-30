@@ -140,7 +140,14 @@ export function signalGroup(pgid: number, signal: NodeJS.Signals): void {
 /** How long one session listing may take before it counts as failed (ms). */
 export const SESSION_LIST_TIMEOUT_MS = 10_000;
 
-/** `getsid` on macOS (Perl ships with every macOS; `ps` shows the session as 0 there). */
+/**
+ * The Perl a macOS node runs: Apple's own, by absolute path. It is built with `syscall`, which the session and
+ * environment reads need; a Perl found first on PATH (Homebrew's, say) may be built without it and fail with "The
+ * syscall function is unimplemented".
+ */
+export const DARWIN_PERL = '/usr/bin/perl';
+
+/** `getsid` on macOS (`ps` shows the session as 0 there), through {@link DARWIN_PERL}. */
 const DARWIN_GETSID = 'for my $p (@ARGV) { my $s = syscall(310, $p + 0); print "$p $s\\n" if $s >= 0 }';
 
 function run(command: string, args: readonly string[], timeoutMs: number): Promise<string> {
@@ -156,10 +163,15 @@ function run(command: string, args: readonly string[], timeoutMs: number): Promi
 
 /**
  * Every live process whose session ID is `sid` (a CLI started with setsid leads its own session, so `sid` is its pid).
- * Linux reads `/proc/<pid>/stat`; macOS asks the kernel through `getsid`. Throws {@link ProcessListError} when the
+ * Linux reads `/proc/<pid>/stat`; macOS asks the kernel through `getsid` (run by `perl`, default {@link DARWIN_PERL}).
+ * Throws {@link ProcessListError} when the
  * sessions cannot be read or the listing takes longer than `timeoutMs` — never an empty answer it is not sure of.
  */
-export async function sessionMembers(sid: number, timeoutMs = SESSION_LIST_TIMEOUT_MS): Promise<number[]> {
+export async function sessionMembers(
+  sid: number,
+  timeoutMs = SESSION_LIST_TIMEOUT_MS,
+  perl: string = DARWIN_PERL,
+): Promise<number[]> {
   if (process.platform === 'linux') {
     const members: number[] = [];
     for (const entry of fs.readdirSync('/proc')) {
@@ -184,7 +196,7 @@ export async function sessionMembers(sid: number, timeoutMs = SESSION_LIST_TIMEO
     .filter(([pid, state]) => /^\d+$/.test(pid ?? '') && !(state ?? '').startsWith('Z'))
     .map(([pid]) => pid as string);
   const remaining = Math.max(deadline - Date.now(), 1);
-  const out = await run('perl', ['-e', DARWIN_GETSID, ...pids], remaining);
+  const out = await run(perl, ['-e', DARWIN_GETSID, ...pids], remaining);
   return out
     .split('\n')
     .map((line) => line.split(' ').map(Number))
@@ -296,13 +308,13 @@ export function classifyEnvironmentScan(
 /**
  * Same-user processes whose environment holds `name=value` (the turn marker a node gives its CLI): found wherever they
  * went — another session, another group. Linux reads `/proc/<pid>/environ`; macOS reads the environment through
- * sysctl (see {@link classifyEnvironmentScan} for what an unreadable one means). `since` is when the turn's CLI started
- * (ms). Throws {@link ProcessListError} when it cannot look, the scan is incomplete, or past `timeoutMs`.
+ * sysctl, run by `perl` (default {@link DARWIN_PERL}; see {@link classifyEnvironmentScan} for what an unreadable one
+ * means). `since` is when the turn's CLI started (ms). Throws {@link ProcessListError} when it cannot look, the scan is incomplete, or past `timeoutMs`.
  */
 export async function markedProcesses(
   name: string,
   value: string,
-  options: { readonly since?: number; readonly timeoutMs?: number } = {},
+  options: { readonly since?: number; readonly timeoutMs?: number; readonly perl?: string } = {},
 ): Promise<number[]> {
   const needle = `${name}=${value}`;
   const timeoutMs = options.timeoutMs ?? SESSION_LIST_TIMEOUT_MS;
@@ -368,7 +380,11 @@ export async function markedProcesses(
     const pids = rows
       .filter((r) => r.uid === uid && r.pid !== process.pid && !r.state.startsWith('Z'))
       .map((r) => String(r.pid));
-    const out = await run('perl', ['-e', DARWIN_MARKED, ...pids], Math.max(deadline - Date.now(), 1));
+    const out = await run(
+      options.perl ?? DARWIN_PERL,
+      ['-e', DARWIN_MARKED, ...pids],
+      Math.max(deadline - Date.now(), 1),
+    );
     const lines = out.split('\n').map((line) => darwinScanLine(line, needle));
     try {
       return classifyEnvironmentScan(lines, rows, { uid, since: options.since ?? 0, platform: 'darwin' });
@@ -379,27 +395,72 @@ export async function markedProcesses(
   }
 }
 
-let environmentsReadable = false;
+/** Probes that passed, by Perl (`linux` for /proc): a success is remembered, a failure is checked again next time. */
+const inspectable = new Set<string>();
 
-/** Whether this node can read its own processes' environments (checked on itself once, then remembered). */
-export function canReadEnvironments(): boolean {
-  if (environmentsReadable) return true;
-  try {
-    if (process.platform === 'linux') {
-      environmentsReadable = fs.readFileSync('/proc/self/environ', 'latin1').length > 0;
-    } else if (process.platform === 'darwin') {
-      const out = execFileSync('perl', ['-e', DARWIN_MARKED, String(process.pid)], {
-        encoding: 'utf8',
-        timeout: SESSION_LIST_TIMEOUT_MS,
-        maxBuffer: 1 << 26,
-      });
-      // The mechanism is what is checked: sysctl KERN_PROCARGS2 answers for this very process and parses. Whether
-      // this process shows its environment (a hardened-runtime node does not) is a per-process matter (NOENV),
-      // judged by the scan's rules, never a reason to refuse the node.
-      environmentsReadable = /^\d+ (HAS|NO|NOENV)/.test(darwinScanLine(out.trim(), 'REMOTE_NODE_ENV_PROBE=1'));
+/** What a failed probe run said: the first line of its stderr, else its error code or message. */
+function probeFailure(error: unknown): string {
+  const { stderr, code, message } = error as { stderr?: string; code?: string; message?: string };
+  const said = String(stderr ?? '')
+    .split('\n')
+    .find((line) => line.trim() !== '');
+  return said?.trim() ?? code ?? String(message ?? error).split('\n')[0];
+}
+
+/** One probe run of `perl -e script <this pid>`, its stderr kept out of the node's own. */
+function probeRun(perl: string, script: string): string {
+  return execFileSync(perl, ['-e', script, String(process.pid)], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: SESSION_LIST_TIMEOUT_MS,
+    maxBuffer: 1 << 26,
+    env: { ...process.env, LC_ALL: 'C' },
+  }).trim();
+}
+
+/**
+ * Why this node cannot read its processes' sessions and environments, or undefined when it can — found by running
+ * the reads on this very process, not by finding a program on PATH. macOS: `perl` (default {@link DARWIN_PERL})
+ * must answer getsid with a session id, and sysctl KERN_PROCARGS2 with r=0 and a buffer that parses. Whether this
+ * process shows its environment (a hardened-runtime node does not) is a per-process matter the scan judges, never a
+ * reason to refuse the node. Linux: /proc must show this process's stat and environment.
+ */
+export function processInspectionProblem(perl: string = DARWIN_PERL): string | undefined {
+  const key = process.platform === 'darwin' ? perl : process.platform;
+  if (inspectable.has(key)) return undefined;
+  if (process.platform === 'linux') {
+    try {
+      fs.readFileSync('/proc/self/stat', 'utf8');
+      if (fs.readFileSync('/proc/self/environ', 'latin1').length === 0) return '/proc/self/environ is empty';
+    } catch (error) {
+      return `/proc is not readable: ${probeFailure(error)}`;
     }
-  } catch {
-    environmentsReadable = false;
+  } else if (process.platform === 'darwin') {
+    let sid: string;
+    try {
+      sid = probeRun(perl, DARWIN_GETSID);
+    } catch (error) {
+      return `getsid through ${perl} failed: ${probeFailure(error)}`;
+    }
+    if (!new RegExp(`^${process.pid} \\d+$`).test(sid)) {
+      return `getsid through ${perl} gave no session id for this process`;
+    }
+    let scan: string;
+    try {
+      scan = probeRun(perl, DARWIN_MARKED);
+    } catch (error) {
+      return `sysctl KERN_PROCARGS2 through ${perl} failed: ${probeFailure(error)}`;
+    }
+    const refused = scan.match(new RegExp(`^${process.pid} ERR (\\d+)$`));
+    if (refused) return `sysctl KERN_PROCARGS2 through ${perl} answered errno ${refused[1]} for this process`;
+    const answer = scan.match(new RegExp(`^${process.pid} OK ((?:[0-9a-f]{2})+)$`));
+    if (!answer) return `sysctl KERN_PROCARGS2 through ${perl} did not parse for this process: ${scan.slice(0, 80)}`;
+    if (parseProcArgs(Buffer.from(answer[1], 'hex')).exec === '') {
+      return `sysctl KERN_PROCARGS2 through ${perl} did not parse for this process: no executable path`;
+    }
+  } else {
+    return `processes cannot be inspected on ${process.platform}`;
   }
-  return environmentsReadable;
+  inspectable.add(key);
+  return undefined;
 }
