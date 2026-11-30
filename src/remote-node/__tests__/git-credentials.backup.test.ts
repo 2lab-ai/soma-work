@@ -9,20 +9,23 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const writes = vi.hoisted(() => ({ count: 0, failAt: 0 }));
+/** `failAt`: that one write fails. `failFrom`: every write from that one on fails (a disk that stays bad). */
+const writes = vi.hoisted(() => ({ count: 0, failAt: 0, failFrom: 0 }));
 vi.mock('@soma/common/atomic-json', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@soma/common/atomic-json')>();
   return {
     ...actual,
     atomicWriteJson: (...args: Parameters<typeof actual.atomicWriteJson>) => {
       writes.count += 1;
-      if (writes.count === writes.failAt) throw new Error('atomic-json: failed to write (the disk said no once)');
+      if (writes.count === writes.failAt || (writes.failFrom > 0 && writes.count >= writes.failFrom)) {
+        throw new Error('atomic-json: failed to write (the disk said no)');
+      }
       return actual.atomicWriteJson(...args);
     },
   };
 });
 
-import { GIT_TOKEN_LEDGER_FILE, GitCredentials } from '../git-credentials';
+import { GIT_TOKEN_LEDGER_FILE, GitCredentials, sweepGitTokenLedger } from '../git-credentials';
 
 const TURN = { nodeId: 'node_a', sessionKey: 'work:C1:1.1', turnId: 'turn-1', repo: 'owner/repo' };
 const REQUEST = { protocol: 'https', host: 'github.com', path: 'owner/repo.git' };
@@ -36,6 +39,7 @@ beforeEach(() => {
   minted = 0;
   writes.count = 0;
   writes.failAt = 0;
+  writes.failFrom = 0;
   authority.mint.mockImplementation(async () => ({
     token: `ghs_backup_test_token_${++minted}_abcdefghij`,
     expiresAt: Date.now() + 3_600_000,
@@ -70,8 +74,69 @@ describe('a git token and the two ledger copies (P1 ③, review round 2 of #1549
     await expect(second).rejects.toThrow();
     expect(writes.count).toBeGreaterThanOrEqual(writes.failAt);
     expect(authority.revoke).toHaveBeenCalledWith('ghs_backup_test_token_2_abcdefghij');
-    // And no .bak older than that token is left to hide it.
-    const bak = path.join(dataDir, `${GIT_TOKEN_LEDGER_FILE}.bak`);
-    if (fs.existsSync(bak)) expect(fs.readFileSync(bak, 'utf8')).toContain('"turnId": "turn-2"');
+  });
+});
+
+const LIVE = () => path.join(dataDir, GIT_TOKEN_LEDGER_FILE);
+const BAK = () => path.join(dataDir, `${GIT_TOKEN_LEDGER_FILE}.bak`);
+
+/**
+ * Review round 3 of #1549: the ledger never loses the ability to revoke a token it handed out — not by dropping its
+ * last good copy, and not by reading a copy that lost a token's value as if nothing were wrong.
+ */
+describe('the ledger never loses a token it handed out (P1, review round 3 of #1549)', () => {
+  it('A issued; B’s second write fails (and the disk stays bad); the primary then breaks — the start still revokes A', async () => {
+    const git = credentials();
+    await git.issue(TURN, REQUEST);
+    // From B's second write on, every write fails: nothing may repair the copies behind the test's back.
+    writes.failFrom = writes.count + 2;
+    await expect(git.issue({ ...TURN, turnId: 'turn-2' }, REQUEST)).rejects.toThrow();
+    expect(authority.revoke).toHaveBeenCalledWith('ghs_backup_test_token_2_abcdefghij');
+    git.close();
+    writes.failFrom = 0;
+    authority.revoke.mockClear();
+
+    // The live file is damaged; A must still be found — its last good copy was kept.
+    fs.writeFileSync(LIVE(), '{broken');
+    const swept = await sweepGitTokenLedger(dataDir, { authority });
+    expect(authority.revoke).toHaveBeenCalledWith('ghs_backup_test_token_1_abcdefghij');
+    expect(swept).toMatchObject({ revoked: 1 });
+  });
+
+  it('a live entry that lost its value in the primary makes that copy damaged: the good backup revokes it', async () => {
+    await credentials().issue(TURN, REQUEST);
+    // The field is dropped from the primary only (a partial hand edit, a bad tool) — the backup is intact.
+    const primary = JSON.parse(fs.readFileSync(LIVE(), 'utf8'));
+    delete primary.entries[0].secret;
+    fs.writeFileSync(LIVE(), JSON.stringify(primary));
+    authority.revoke.mockClear();
+
+    const swept = await sweepGitTokenLedger(dataDir, { authority });
+    expect(authority.revoke).toHaveBeenCalledWith('ghs_backup_test_token_1_abcdefghij');
+    expect(swept).toMatchObject({ revoked: 1, pending: 0 });
+    expect(swept.unrecoverable).toBeUndefined();
+  });
+
+  it.each([
+    ['live', { state: 'live' }],
+    ['revoke_pending', { state: 'revoke_pending' }],
+  ])('a %s entry without its value in both copies: an explicit unrecoverable error — never “expired”', async (_label, change) => {
+    await credentials().issue(TURN, REQUEST);
+    for (const file of [LIVE(), BAK()]) {
+      const copy = JSON.parse(fs.readFileSync(file, 'utf8'));
+      copy.entries[0] = { ...copy.entries[0], ...change };
+      delete copy.entries[0].secret;
+      fs.writeFileSync(file, JSON.stringify(copy));
+    }
+    authority.revoke.mockClear();
+
+    const swept = await sweepGitTokenLedger(dataDir, { authority });
+    expect(swept).toMatchObject({ revoked: 0, pending: 0 });
+    expect(swept.unrecoverable).toMatch(/unusable|cannot|value/i);
+    expect(authority.revoke).not.toHaveBeenCalled();
+    // Nothing was rewritten as expired: both copies are as they were.
+    for (const file of [LIVE(), BAK()]) {
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).entries[0].state).toBe(change.state);
+    }
   });
 });
