@@ -360,6 +360,72 @@ describe('the file bridge, on the node (V4b.4)', () => {
     }
   }, 20_000);
 
+  it('the file opened must lie under the pinned folder by the OS’s own account: a parent swapped between the steps of the last check is refused; a nested file is read (review round 2, P1)', async () => {
+    const work = path.join(root, 'walk');
+    fs.mkdirSync(path.join(work, 'a', 'b', 'c'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'a', 'b', 'c', 'deep.txt'), 'nested');
+    fs.mkdirSync(path.join(work, 'out'));
+    fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'mine');
+    const elsewhere = path.join(root, 'walk-elsewhere');
+    fs.mkdirSync(path.join(elsewhere, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'out', 'a.txt'), 'not yours');
+    const folder = pinTurnFolder(work);
+    const read = (file: string) =>
+      Promise.resolve().then(() => readTurnFile(folder, { path: file, offset: '0', length: '100' }));
+    // A normal nested file.
+    expect(fromWireData((await read(path.join(work, 'a', 'b', 'c', 'deep.txt'))).data).toString()).toBe('nested');
+
+    const out = path.join(work, 'out');
+    const toLink = () => {
+      fs.renameSync(out, `${out}.real`);
+      fs.symlinkSync(path.join(elsewhere, 'out'), out);
+    };
+    const back = () => {
+      fs.unlinkSync(out);
+      fs.renameSync(`${out}.real`, out);
+    };
+    // The open goes through `out` swapped for a link out (and put back at once); then, while the steps are looked at
+    // one by one, `out` is swapped again right after its own step — so a step-by-step look ends on the file outside.
+    const open = fs.openSync;
+    const lstat = fs.lstatSync;
+    let opened = false;
+    let swappedAgain = false;
+    const openSpy = vi.spyOn(fsModule, 'openSync').mockImplementation(((...args: Parameters<typeof fs.openSync>) => {
+      toLink();
+      try {
+        return open(...args);
+      } finally {
+        back();
+        opened = true;
+      }
+    }) as typeof fs.openSync);
+    const lstatSpy = vi.spyOn(fsModule, 'lstatSync').mockImplementation(((...args: Parameters<typeof fs.lstatSync>) => {
+      const stat = lstat(...args);
+      if (opened && !swappedAgain && String(args[0]) === out) {
+        swappedAgain = true;
+        toLink();
+      }
+      return stat;
+    }) as typeof fs.lstatSync);
+    syncBuiltinESMExports();
+    let answer: unknown;
+    let refused: unknown;
+    try {
+      answer = await read(path.join(out, 'a.txt'));
+    } catch (error) {
+      refused = error;
+    } finally {
+      openSpy.mockRestore();
+      lstatSpy.mockRestore();
+      syncBuiltinESMExports();
+      if (swappedAgain) back();
+    }
+    expect(answer).toBeUndefined();
+    expect(refused).toBeInstanceOf(TurnFileRefusedError);
+    // Put right, the same file is read.
+    expect(fromWireData((await read(path.join(out, 'a.txt'))).data).toString()).toBe('mine');
+  });
+
   it('a FIFO is never opened: a writer waiting on it keeps waiting', async () => {
     const work = path.join(root, 'fifo-writer');
     fs.mkdirSync(work);
