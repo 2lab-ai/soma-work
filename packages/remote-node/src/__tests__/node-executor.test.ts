@@ -108,12 +108,12 @@ const CLIS = {
     process.stdin.resume();
     process.stdin.on('end', () => process.exit(0));`,
   groupTermChild: `
-    // A child in the CLI's own process group that takes 200 ms to end after SIGTERM (it notes that it got one); the
+    // A child in the CLI's own process group that takes 1.5 s to end after SIGTERM (it notes that it got one); the
     // CLI leaves at stdin EOF. argv: <flag file>.
     const { spawn } = require('node:child_process');
     const flag = process.argv[2];
     const body = 'const fs = require("node:fs"); const flag = process.argv[1];'
-      + ' process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(flag, "TERM"); process.exit(0); }, 200));'
+      + ' process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(flag, "TERM"); process.exit(0); }, 1500));'
       + ' fs.writeFileSync(flag + ".ready", "1"); setInterval(() => {}, 1000);';
     const child = spawn(process.execPath, ['-e', body, flag], { stdio: 'ignore' });
     process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
@@ -877,7 +877,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   it('with the session unreadable, the CLI’s process group still gets SIGTERM and the whole grace before SIGKILL', async () => {
     const flag = path.join(dir, `group-term-${Date.now()}`);
     const session = serve('groupTermChild', {
-      killGraceMs: 1_500,
+      killGraceMs: 4_000,
       listSession: async () => {
         throw new Error('cannot read session ids');
       },
