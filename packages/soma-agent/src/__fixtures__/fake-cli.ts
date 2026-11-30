@@ -5,8 +5,8 @@
  *   echo      — copies stdin to stdout (a turn whose bytes can be checked end to end)
  *   env       — prints its env, cwd and the rest of its arguments as one JSON line
  *   tree      — starts a `sleep` child, prints `{pid, child}` and runs until killed (a CLI with a tree to end)
- *   stubborn  — ignores SIGTERM; starts a `sleep` child in a process group of its own (same session), prints
- *               `{pid, child}` and runs until killed (what only a session-wide SIGKILL ends)
+ *   stubborn  — ignores SIGTERM; starts a `sleep` child that ignores it too, in a process group of its own (same
+ *               session), prints `{pid, child}` and runs until killed (what only a session-wide SIGKILL ends)
  *   mark <file> <runDir> — writes `<file>` at start (proof the binary ran), noting whether the agent had recorded
  *               this process (`<runDir>/cli-<pid>.json`) by then; then copies stdin to stdout
  *   flood <MB> — writes that many MiB to stdout, then exits
@@ -28,8 +28,9 @@ if (mode === 'echo') {
 } else if (mode === 'stubborn') {
   const { spawn } = require('node:child_process');
   process.on('SIGTERM', () => {});
-  // perl setpgrp: a group of its own, still in this session — a group kill misses it, a session sweep does not.
-  const child = spawn('perl', ['-e', 'setpgrp(0, 0); exec "sleep", "62"'], { stdio: 'ignore' });
+  // perl setpgrp: a group of its own, still in this session — a group kill misses it, a session sweep does not. It
+  // ignores SIGTERM too (an ignored signal stays ignored across exec): only SIGKILL ends it.
+  const child = spawn('perl', ['-e', '$SIG{TERM} = "IGNORE"; setpgrp(0, 0); exec "sleep", "62"'], { stdio: 'ignore' });
   process.stdout.write(JSON.stringify({ pid: process.pid, child: child.pid }) + '\\n');
   setInterval(() => {}, 1000);
 } else if (mode === 'mark') {

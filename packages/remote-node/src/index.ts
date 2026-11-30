@@ -17,7 +17,10 @@ export {
   type HelloFrame,
   isCliVersion,
   MAX_CONTROL_FRAME_BYTES,
+  MAX_LIVE_TURNS,
   type OpenChannelFrame,
+  type TurnEndedFrame,
+  type TurnRef,
 } from './control-frames';
 export {
   decodeFrame,

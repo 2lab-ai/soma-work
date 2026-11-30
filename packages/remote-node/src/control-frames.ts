@@ -6,15 +6,24 @@
  *
  *   main → node   challenge {nonce}             the first frame of every connection; a fresh nonce each time
  *   node → main   auth {nodeId, nonce, ts, sig} Ed25519 over `nodeId|nonce|ts` (`node-auth.ts`)
- *   node → main   hello {agentVersion, os, arch, cores, memBytes, workRoot, cliVersions}
+ *   node → main   hello {agentVersion, os, arch, cores, memBytes, workRoot, cliVersions, liveTurns}
+ *                                               `liveTurns`: the turns whose CLI session the node has not yet
+ *                                               confirmed gone (running, or ended without confirmation) — what the
+ *                                               main side compares with the turns it holds after a reconnect
  *   either        ping / pong                   liveness: either end may ping, the other answers pong. The main side
  *                                               sends nothing but challenge and bye to a node it has not accepted, so
  *                                               the first other frame after hello tells the node it is in
- *   main → node   open-channel {channelId, token, sdkVersion, cliVersion}
- *                                               dial `/agent/channel/<channelId>` with `Authorization: Bearer <token>`
- *                                               (one use) and run the CLI that SDK version pins
+ *   main → node   open-channel {channelId, token, sdkVersion, cliVersion, sessionKey, turnId}
+ *                                               dial `/agent/channel/<channelId>` at once with `Authorization: Bearer
+ *                                               <token>` (one use, short-lived), then get the CLI that SDK version
+ *                                               pins and run it there for that session's turn
+ *   node → main   turn-ended {sessionKey, turnId, cleared}
+ *                                               a turn ended without its `exit` reaching the main side on its data
+ *                                               connection (that connection or control was lost), or its CLI session
+ *                                               was confirmed gone later: `cleared` = nothing of it runs any more.
+ *                                               Sent when control is up; kept and sent after the next accepted auth
  *   main → node   revoked {}                    the node is gone from the main host (deleted, or unknown): end every
- *                                               CLI, delete the credentials, exit — and do not come back
+ *                                               CLI at once, delete the credentials, exit — and do not come back
  *   either        bye {reason}                  closing on purpose (a refused auth, a shutdown)
  *
  * Decoding is strict like `frames.ts`: an unknown type, a missing or extra field, a value off its format, a frame the
@@ -46,6 +55,13 @@ export interface HelloFrame {
   readonly workRoot: string;
   /** The Claude Code versions the node has in its cache. */
   readonly cliVersions: readonly string[];
+  /** The turns whose CLI session the node has not yet confirmed gone. */
+  readonly liveTurns: readonly TurnRef[];
+}
+/** A turn, as both ends name it: the main side's session key and its turn id. */
+export interface TurnRef {
+  readonly sessionKey: string;
+  readonly turnId: string;
 }
 export interface PingFrame {
   readonly type: 'ping';
@@ -62,6 +78,16 @@ export interface OpenChannelFrame {
   readonly sdkVersion: string;
   /** The Claude Code version that SDK pins; the node's binary must report exactly this. */
   readonly cliVersion: string;
+  /** The session and turn this data connection is for (`turn-ended` and `hello.liveTurns` name them back). */
+  readonly sessionKey: string;
+  readonly turnId: string;
+}
+export interface TurnEndedFrame {
+  readonly type: 'turn-ended';
+  readonly sessionKey: string;
+  readonly turnId: string;
+  /** The node confirmed the turn's whole CLI session is gone. False: not confirmed (the main side keeps its hold). */
+  readonly cleared: boolean;
 }
 export interface RevokedFrame {
   readonly type: 'revoked';
@@ -79,7 +105,8 @@ export type ControlFrame =
   | PongFrame
   | OpenChannelFrame
   | RevokedFrame
-  | ByeFrame;
+  | ByeFrame
+  | TurnEndedFrame;
 
 export type ControlSide = 'main' | 'node';
 
@@ -93,10 +120,13 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   'open-channel': 'main',
   revoked: 'main',
   bye: 'either',
+  'turn-ended': 'node',
 };
 
 /** The longest control frame either end accepts (JSON text). */
-export const MAX_CONTROL_FRAME_BYTES = 16 * 1024;
+export const MAX_CONTROL_FRAME_BYTES = 256 * 1024;
+/** The most turns one `hello` lists. */
+export const MAX_LIVE_TURNS = 256;
 
 /** Node ids and channel ids: URL path segments and file names. */
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -105,6 +135,9 @@ const NONCE = /^[A-Za-z0-9_-]{22,128}$/;
 /** A header value: printable ASCII, no space. */
 const TOKEN = /^[\x21-\x7e]{16,512}$/;
 const BASE64 = /^[A-Za-z0-9+/]{1,1024}={0,2}$/;
+/** Session keys and turn ids: the main side's own names, printable ASCII without a space. */
+const SESSION_KEY = /^[\x21-\x7e]{1,256}$/;
+const TURN_ID = /^[\x21-\x7e]{1,128}$/;
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
 const PLATFORM_WORD = /^[a-z0-9_]{1,32}$/;
 const MAX_CLI_VERSIONS = 64;
@@ -158,6 +191,19 @@ function count(value: Fields, key: string, max: number): number {
   return v;
 }
 
+function turnRef(value: unknown, where: string): TurnRef {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(`${where} must be an object`);
+  const entry = value as Fields;
+  for (const key of Object.keys(entry)) {
+    if (key !== 'sessionKey' && key !== 'turnId') fail(`unexpected field "${key}" in ${where}`);
+  }
+  const { sessionKey, turnId } = entry;
+  if (typeof sessionKey !== 'string' || !SESSION_KEY.test(sessionKey))
+    fail(`${where}.sessionKey must be a session key`);
+  if (typeof turnId !== 'string' || !TURN_ID.test(turnId)) fail(`${where}.turnId must be a turn id`);
+  return { sessionKey, turnId };
+}
+
 function version(value: Fields, key: string): string {
   const v = value[key];
   if (typeof v !== 'string' || !isCliVersion(v)) fail(`${String(value.type)}.${key} must be a version`);
@@ -195,13 +241,18 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         sig: matching(value, 'sig', BASE64, 'base64'),
       };
     case 'hello': {
-      only(value, ['type', 'agentVersion', 'os', 'arch', 'cores', 'memBytes', 'workRoot', 'cliVersions']);
+      only(value, ['type', 'agentVersion', 'os', 'arch', 'cores', 'memBytes', 'workRoot', 'cliVersions', 'liveTurns']);
       const list = value.cliVersions;
       if (!Array.isArray(list) || list.length > MAX_CLI_VERSIONS) fail('hello.cliVersions must be a short list');
       const cliVersions = list.map((entry) => {
         if (typeof entry !== 'string' || !isCliVersion(entry)) fail('hello.cliVersions must hold versions');
         return entry;
       });
+      const live = value.liveTurns;
+      if (!Array.isArray(live) || live.length > MAX_LIVE_TURNS) {
+        fail(`hello.liveTurns must be a list of at most ${MAX_LIVE_TURNS} turns`);
+      }
+      const liveTurns = live.map((entry, i) => turnRef(entry, `hello.liveTurns[${i}]`));
       return {
         type: 'hello',
         agentVersion: version(value, 'agentVersion'),
@@ -211,6 +262,7 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         memBytes: count(value, 'memBytes', Number.MAX_SAFE_INTEGER),
         workRoot: bounded(value, 'workRoot', MAX_PATH),
         cliVersions,
+        liveTurns,
       };
     }
     case 'ping':
@@ -219,14 +271,26 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
       only(value, ['type']);
       return { type: type as 'ping' | 'pong' | 'revoked' };
     case 'open-channel':
-      only(value, ['type', 'channelId', 'token', 'sdkVersion', 'cliVersion']);
+      only(value, ['type', 'channelId', 'token', 'sdkVersion', 'cliVersion', 'sessionKey', 'turnId']);
       return {
         type: 'open-channel',
         channelId: matching(value, 'channelId', ID, 'an id'),
         token: matching(value, 'token', TOKEN, 'a token'),
         sdkVersion: version(value, 'sdkVersion'),
         cliVersion: version(value, 'cliVersion'),
+        sessionKey: matching(value, 'sessionKey', SESSION_KEY, 'a session key'),
+        turnId: matching(value, 'turnId', TURN_ID, 'a turn id'),
       };
+    case 'turn-ended': {
+      only(value, ['type', 'sessionKey', 'turnId', 'cleared']);
+      if (typeof value.cleared !== 'boolean') fail('turn-ended.cleared must be a boolean');
+      return {
+        type: 'turn-ended',
+        sessionKey: matching(value, 'sessionKey', SESSION_KEY, 'a session key'),
+        turnId: matching(value, 'turnId', TURN_ID, 'a turn id'),
+        cleared: value.cleared,
+      };
+    }
     case 'bye':
       only(value, ['type', 'reason']);
       return { type: 'bye', reason: bounded(value, 'reason', MAX_REASON) };

@@ -173,9 +173,8 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     });
     await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
 
-    // The main side asks for a channel; the CLI is not cached yet, so the node fetches and checks it first.
+    // The main side asks for a channel; the node dials it at once and fetches and checks the CLI (not cached yet).
     const channel = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
-    expect(registry.tarballRequests()).toBeGreaterThanOrEqual(1);
     const turn = watch(channel);
     channel.send({
       type: 'spawn',
@@ -190,6 +189,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     await waitFor(() => turn.exit(), 10_000, 'the CLI to exit');
     expect(turn.exit()).toEqual({ type: 'exit', code: 0, signal: null, cleared: true });
     expect(turn.stdout()).toBe('hello node\n');
+    expect(registry.tarballRequests()).toBeGreaterThanOrEqual(1);
     expect(fs.existsSync(path.join(paths.cliCache, SDK, 'claude'))).toBe(true);
     // The finished CLI is no longer in the ledger.
     await waitFor(() => createCliProcessLedger(paths.run).list().length === 0, 3_000, 'the ledger to empty');
@@ -389,6 +389,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     createCliProcessLedger(paths.run).record({
       pid,
       startedAt: processStartTime(pid) as string,
+      sessionKey: 'old',
       turnId: 'old',
       channelId: 'old',
     });

@@ -6,14 +6,17 @@
  *   3. `POST <url>/api/agent/register {token, publicKey, name, os, arch, cores, memBytes, workRoot}` → `{nodeId}`;
  *   4. keep the node id, the origin and the key pair in `credentials.json` (0600).
  *
- * Only the public key leaves the machine. A registration that fails at any step removes what it made (the folders it
- * created, a half-written file) — nothing is left behind. The token is never written to disk or into an error.
+ * Only the public key leaves the machine. A registration that fails at any step removes the folders it made that are
+ * still empty (a file someone put there meanwhile keeps its folder), and writes no credentials. The token is never
+ * written to disk or into an error.
  */
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { generateNodeKeyPair } from '@soma/remote-node/node-auth';
 import { type NodeCredentials, readCredentials, writeCredentials } from './credentials';
 import { makeDir } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
+import { noteOwnedHome } from './ownership';
 import { type AgentPaths, DEFAULT_WORK_ROOT, expandHome } from './paths';
 
 export class RegistrationError extends Error {
@@ -75,14 +78,22 @@ export async function registerNode(options: RegisterOptions): Promise<NodeCreden
   const name = options.name ?? machine.hostname;
   const keys = generateNodeKeyPair();
 
-  // The folders this registration created (the first new one of each path), removed again if it fails. The
-  // credentials file is written last and atomically: it exists only if the registration succeeded.
+  // The folders this registration made, deepest first. If it fails, each is removed only while it is still empty: a
+  // file something else put there meanwhile keeps its folder (and the folders above it). The credentials file is
+  // written last and atomically: it exists only if the registration succeeded.
   const made: string[] = [];
+  const makeTracked = (dir: string) => {
+    const first = makeDir(dir, 0o700);
+    if (!first) return false;
+    for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+      made.push(at);
+      if (at === path.resolve(first) || at === path.dirname(at)) break;
+    }
+    return true;
+  };
   try {
-    const home = makeDir(options.paths.home, 0o700);
-    if (home) made.push(home);
-    const root = makeDir(workRoot, 0o700);
-    if (root) made.push(root);
+    const madeHome = makeTracked(options.paths.home);
+    makeTracked(workRoot);
 
     const doFetch = options.fetch ?? fetch;
     let response: Response;
@@ -130,9 +141,16 @@ export async function registerNode(options: RegisterOptions): Promise<NodeCreden
       registeredAt: (options.now ?? (() => new Date()))().toISOString(),
     };
     writeCredentials(options.paths, credentials);
+    if (madeHome) noteOwnedHome(options.paths);
     return credentials;
   } catch (error) {
-    for (const dir of made.reverse()) fs.rmSync(dir, { recursive: true, force: true });
+    for (const dir of [...made].sort((a, b) => b.length - a.length)) {
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        // Not empty (something was put there) or already gone: left as it is.
+      }
+    }
     throw error instanceof RegistrationError ? error : new RegistrationError((error as Error).message);
   }
 }

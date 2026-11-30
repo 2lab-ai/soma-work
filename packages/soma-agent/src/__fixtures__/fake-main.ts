@@ -206,7 +206,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
         }
         case 'turn-ended':
           if (!nodeId) return refuse('protocol: turn-ended before auth');
-          record({ type: 'turn-ended', nodeId, ...frame, at: Date.now() });
+          record({ ...frame, nodeId, at: Date.now() });
           if (frame.cleared && held.get(frame.sessionKey) === frame.turnId) {
             held.delete(frame.sessionKey);
             record({ type: 'released', sessionKey: frame.sessionKey, turnId: frame.turnId, at: Date.now() });

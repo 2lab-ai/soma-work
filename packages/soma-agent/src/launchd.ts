@@ -14,7 +14,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readCredentials } from './credentials';
-import { makeDir, writeFileAtomic } from './fs-util';
+import { writeFileAtomic } from './fs-util';
+import { isDedicatedHome, makeOwnedDir, OWNED_FILE, readOwned } from './ownership';
 import { type AgentPaths, launchAgentPlistPath, SERVICE_LABEL } from './paths';
 
 export type RunCommand = (
@@ -140,7 +141,7 @@ export async function installService(options: InstallOptions): Promise<{ plistPa
     throw new ServiceError('this machine is not registered: run `soma-agent register` first');
   }
   const sleep = options.sleep ?? defaultSleep;
-  makeDir(options.paths.logs, 0o700);
+  makeOwnedDir(options.paths, 'logs', 0o700);
   const plistPath = launchAgentPlistPath(options.userHome);
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
   writeFileAtomic(plistPath, renderLaunchAgentPlist(launchAgentSpec(options)), 0o644);
@@ -164,12 +165,14 @@ export interface UninstallOptions {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/** What `uninstall` deletes in the agent home; anything else there is left (and the home with it). */
+/** What the default agent home (`~/.soma-agent`, the agent's own folder) holds of the agent's. */
 const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'run', 'logs'];
 
 /**
- * Boot the agent out, remove the plist, the credentials, the settings, the CLI cache, the run records and the logs —
- * and the agent home when nothing else is in it. The work root stays unless `removeWorkRoot`.
+ * Boot the agent out and remove the plist and what the agent made in its home: in the default home its known files
+ * (credentials, settings, state, CLI cache, run records, logs); in a custom home only what `owned.json` lists — the
+ * user's own files there, even ones named like the agent's, stay. The home goes when it is left empty and was the
+ * agent's. The work root stays unless `removeWorkRoot`.
  */
 export async function uninstallService(
   options: UninstallOptions,
@@ -191,14 +194,24 @@ export async function uninstallService(
     fs.rmSync(plistPath, { force: true });
     removed.push(plistPath);
   }
-  for (const entry of AGENT_FILES) {
+  const dedicated = isDedicatedHome(options.paths, options.userHome);
+  const owned = readOwned(options.paths);
+  const entries = [...new Set([...(dedicated ? AGENT_FILES : []), ...owned.entries])];
+  // Deepest first, so an owned file inside an owned folder is not looked for after its folder went.
+  for (const entry of entries.sort((a, b) => b.length - a.length)) {
     const full = path.join(options.paths.home, entry);
     if (fs.existsSync(full)) {
       fs.rmSync(full, { recursive: true, force: true });
       removed.push(full);
     }
   }
-  if (fs.existsSync(options.paths.home) && fs.readdirSync(options.paths.home).length === 0) {
+  const ownedFile = path.join(options.paths.home, OWNED_FILE);
+  if (fs.existsSync(ownedFile)) fs.rmSync(ownedFile, { force: true });
+  if (
+    (dedicated || owned.home) &&
+    fs.existsSync(options.paths.home) &&
+    fs.readdirSync(options.paths.home).length === 0
+  ) {
     fs.rmdirSync(options.paths.home);
     removed.push(options.paths.home);
   }
