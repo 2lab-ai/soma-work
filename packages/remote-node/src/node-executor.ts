@@ -15,16 +15,18 @@
  *   asks it to (`flow`) and drains at the end;
  * - one `exit` frame, after the last output; `error` first when the CLI could not be started;
  * - the CLI runs in a process group of its own. `SIGKILL` ends the whole tree (children that left the group
- *   included, found through `ps`); other signals go to the CLI itself, as the SDK sends them to a local CLI. After the
- *   CLI exits, what it left in its group is ended. A channel lost before the exit ends the tree: SIGTERM, then SIGKILL
- *   after `killGraceMs`.
+ *   included, found through `ps`); other signals go to the CLI itself, as the SDK sends them to a local CLI. When the
+ *   turn starts to end (stdin EOF, a kill) the executor notes the CLI's descendants; after the CLI exits it ends what
+ *   it left in its group and those noted descendants still running (same pid and command — a reused pid is left
+ *   alone). A channel lost before the exit ends the tree: SIGTERM, then SIGKILL after `killGraceMs`;
+ * - a spawn frame the executor cannot start (the OS call itself rejects it) fails that channel only.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from './channel';
 import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from './frames';
-import { descendantPids, signalGroup, signalPids } from './process-tree';
+import { descendantPids, processTable, signalGroup, signalPids } from './process-tree';
 import { dropForbiddenEnv } from './wire-env';
 import { inspectSpawnFrame } from './wire-guard';
 
@@ -90,13 +92,42 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     channel.close('refused');
   };
 
-  /** Every process of the CLI's tree: itself, its descendants by parent link, and its process group. */
-  const signalTree = (signal: NodeJS.Signals, alsoPids: Iterable<number> = []): number[] => {
-    if (pid === undefined) return [];
-    const pids = new Set<number>([pid, ...descendantPids(pid), ...alsoPids]);
-    signalPids(pids, signal);
-    signalGroup(pid, signal);
-    return [...pids];
+  /** The CLI's descendants seen so far (pid → command line), to end the ones that outlive it. */
+  const noted = new Map<number, string>();
+
+  /** Note the CLI's current descendants (while it runs, the parent links still lead to them). */
+  const noteDescendants = () => {
+    if (pid === undefined || exited) return;
+    const table = processTable();
+    for (const descendant of descendantPids(pid, table)) {
+      noted.set(descendant, table.find((row) => row.pid === descendant)?.command ?? '');
+    }
+  };
+
+  /** Signal the noted descendants that still run as the same program (a pid the OS gave to another is left alone). */
+  const signalNotedSurvivors = (signal: NodeJS.Signals) => {
+    if (noted.size === 0) return;
+    const table = processTable();
+    const same = [...noted].filter(([p, command]) => table.some((row) => row.pid === p && row.command === command));
+    signalPids(
+      same.map(([p]) => p),
+      signal,
+    );
+  };
+
+  /**
+   * Every process of the CLI's tree. While the CLI runs: itself, its descendants and its process group. Always: the
+   * noted descendants that still run as the same program. After the exit the group was already swept, and the CLI's
+   * pid may belong to another program by now, so neither is signalled again.
+   */
+  const signalTree = (signal: NodeJS.Signals) => {
+    if (pid === undefined) return;
+    if (!exited) {
+      noteDescendants();
+      signalPids([pid], signal);
+      signalGroup(pid, signal);
+    }
+    signalNotedSurvivors(signal);
   };
 
   const sendExit = (code: number | null, signal: string | null) => {
@@ -117,14 +148,20 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (!executable) return refuse(`this node has no Claude Code CLI version ${frame.cliVersion}`, frame.turnId);
 
     const env = { ...config.baseEnv, ...dropForbiddenEnv(frame.env) };
-    const proc = spawn(executable, [...frame.args], {
-      cwd: frame.cwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      // A process group of its own: the tree can be signalled as a whole, and leftovers found after the exit.
-      detached: true,
-      windowsHide: true,
-    });
+    let proc: ChildProcess;
+    try {
+      proc = spawn(executable, [...frame.args], {
+        cwd: frame.cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // A process group of its own: the tree can be signalled as a whole, and leftovers found after the exit.
+        detached: true,
+        windowsHide: true,
+      });
+    } catch (error) {
+      // Rejected before any process existed (a NUL in an argument, an invalid option): this turn fails, not the node.
+      return refuse(`could not start the CLI: ${(error as Error).message}`, frame.turnId);
+    }
     child = proc;
     pid = proc.pid;
 
@@ -147,8 +184,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     let closeWait: ReturnType<typeof setTimeout> | undefined;
     proc.once('exit', (code, signal) => {
       exited = true;
-      // Whatever the CLI left in its group is an orphan now.
+      // Whatever the CLI left in its group, or started elsewhere and was noted, is an orphan now.
       if (pid !== undefined) signalGroup(pid, 'SIGKILL');
+      signalNotedSurvivors('SIGKILL');
       // The CLI is gone, so what is still in the pipe is bounded: let it out even if the main side asked for a pause.
       proc.stdout?.resume();
       closeWait = setTimeout(() => {
@@ -163,7 +201,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     });
   };
 
-  channel.onFrame((frame: Frame) => {
+  const onFrame = (frame: Frame) => {
     if (!started) {
       started = true;
       if (frame.type !== 'spawn') {
@@ -180,12 +218,15 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         if (!exited && proc.stdin && !proc.stdin.destroyed) proc.stdin.write(fromWireData(frame.data));
         return;
       case 'stdin-end':
+        // The turn starts to end: note what the CLI runs now, in case it exits leaving some of it behind.
+        noteDescendants();
         proc.stdin?.end();
         return;
       case 'kill':
         if (exited) return;
         if (frame.signal === 'SIGKILL') signalTree('SIGKILL');
         else {
+          noteDescendants();
           try {
             proc.kill(frame.signal);
           } catch {
@@ -203,15 +244,26 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         channel.send({ type: 'error', message: `protocol: unexpected ${frame.type} frame from the main side` });
         channel.close('protocol');
     }
+  };
+
+  channel.onFrame((frame: Frame) => {
+    try {
+      onFrame(frame);
+    } catch (error) {
+      // Nothing one channel sends may take the node agent (and every other channel's CLI) down: this one fails.
+      channel.send({ type: 'error', message: `node executor failed: ${(error as Error).message}` });
+      if (pid === undefined) channel.send({ type: 'exit', code: null, signal: null });
+      channel.close('executor error');
+    }
   });
 
   channel.onClose((info) => {
     if (pid === undefined || exited) return;
     emit({ type: 'channel-lost', pid, reason: info.reason });
-    const first = signalTree('SIGTERM');
+    signalTree('SIGTERM');
     setTimeout(() => {
-      if (!exited || descendantPids(pid as number).length > 0) signalTree('SIGKILL', first);
-      else signalPids(first, 'SIGKILL');
+      // Still running → the whole tree; already gone → only the noted descendants that still run as the same program.
+      signalTree('SIGKILL');
     }, killGraceMs);
   });
 }

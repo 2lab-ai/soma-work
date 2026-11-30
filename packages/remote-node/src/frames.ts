@@ -114,6 +114,11 @@ function str(value: Fields, key: string): string {
 function data(value: Fields): string {
   const v = str(value, 'data');
   if (v.length % 4 !== 0 || !BASE64.test(v)) throw new FrameProtocolError(`${String(value.type)}.data must be base64`);
+  // The decoded size, from the text alone: refuse an oversized piece before allocating it.
+  const padding = v.endsWith('==') ? 2 : v.endsWith('=') ? 1 : 0;
+  if ((v.length / 4) * 3 - padding > MAX_FRAME_DATA_BYTES) {
+    throw new FrameProtocolError(`${String(value.type)}.data is larger than ${MAX_FRAME_DATA_BYTES} bytes`);
+  }
   return v;
 }
 

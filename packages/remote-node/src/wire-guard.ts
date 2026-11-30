@@ -17,9 +17,6 @@
 import type { SpawnFrame } from './frames';
 import { isForbiddenWireEnvKey, isSecretEnvKey } from './wire-env';
 
-/** Arguments whose value is a JSON document the guard opens. */
-const JSON_ARGUMENTS = ['--mcp-config', '--settings'] as const;
-
 /** Header names that carry credentials whatever their value. */
 const CREDENTIAL_HEADERS = new Set([
   'authorization',
@@ -53,14 +50,31 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** The JSON arguments of `args`, in both spellings (`--flag value` and `--flag=value`). */
-function jsonArguments(args: readonly string[]): Array<{ flag: (typeof JSON_ARGUMENTS)[number]; value: string }> {
-  const out: Array<{ flag: (typeof JSON_ARGUMENTS)[number]; value: string }> = [];
+/**
+ * Every argument that is a JSON object, with the flag it belongs to: `--flag=<json>`, or a value after a flag — all of
+ * them, since some flags take several (`--mcp-config <configs...>`). A value that is not a JSON object (a path, a
+ * word) has nothing inside to check by name; the value check still reads its text.
+ */
+function jsonArguments(
+  args: readonly string[],
+): Array<{ index: number; flag: string; document: Record<string, unknown> }> {
+  const out: Array<{ index: number; flag: string; document: Record<string, unknown> }> = [];
+  let flag = '(no flag)';
   args.forEach((arg, index) => {
-    for (const flag of JSON_ARGUMENTS) {
-      if (arg === flag && index + 1 < args.length) out.push({ flag, value: args[index + 1] });
-      else if (arg.startsWith(`${flag}=`)) out.push({ flag, value: arg.slice(flag.length + 1) });
+    let value = arg;
+    let owner = flag;
+    if (arg.startsWith('-')) {
+      const eq = arg.indexOf('=');
+      if (eq === -1) {
+        flag = arg;
+        return;
+      }
+      owner = arg.slice(0, eq);
+      value = arg.slice(eq + 1);
     }
+    if (!value.trimStart().startsWith('{')) return;
+    const document = asRecord(parseJson(value));
+    if (document) out.push({ index, flag: owner, document });
   });
   return out;
 }
@@ -69,9 +83,21 @@ function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    // A path, not a document: nothing inside to check by name (the value check still covers the text).
     return undefined;
   }
+}
+
+/** Every string inside a parsed JSON value, keys included (as decoded — escapes undone). */
+function stringsIn(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const item of value) stringsIn(item, out);
+  else if (typeof value === 'object' && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      out.push(key);
+      stringsIn(item, out);
+    }
+  }
+  return out;
 }
 
 /**
@@ -87,34 +113,39 @@ export function inspectSpawnFrame(
   for (const key of Object.keys(frame.env)) {
     if (isForbiddenWireEnvKey(key)) findings.push(`env.${key}`);
   }
-  for (const { flag, value } of jsonArguments(frame.args)) {
-    const document = asRecord(parseJson(value));
-    if (!document) continue;
-    if (flag === '--mcp-config') {
-      for (const [name, server] of Object.entries(asRecord(document.mcpServers) ?? {})) {
-        const config = asRecord(server);
-        for (const key of Object.keys(asRecord(config?.env) ?? {})) {
-          if (isForbiddenWireEnvKey(key)) findings.push(`${flag} mcpServers.${name}.env.${key}`);
-        }
-        for (const header of Object.keys(asRecord(config?.headers) ?? {})) {
-          if (isForbiddenHeaderName(header)) findings.push(`${flag} mcpServers.${name}.headers.${header}`);
-        }
+  const documents = jsonArguments(frame.args);
+  for (const { flag, document } of documents) {
+    // MCP servers (`--mcp-config`) and a settings document's env (`--settings`) — wherever a JSON argument has them.
+    for (const [name, server] of Object.entries(asRecord(document.mcpServers) ?? {})) {
+      const config = asRecord(server);
+      for (const key of Object.keys(asRecord(config?.env) ?? {})) {
+        if (isForbiddenWireEnvKey(key)) findings.push(`${flag} mcpServers.${name}.env.${key}`);
       }
-    } else {
-      for (const key of Object.keys(asRecord(document.env) ?? {})) {
-        if (isForbiddenWireEnvKey(key)) findings.push(`${flag} env.${key}`);
+      for (const header of Object.keys(asRecord(config?.headers) ?? {})) {
+        if (isForbiddenHeaderName(header)) findings.push(`${flag} mcpServers.${name}.headers.${header}`);
       }
+    }
+    for (const key of Object.keys(asRecord(document.env) ?? {})) {
+      if (isForbiddenWireEnvKey(key)) findings.push(`${flag} env.${key}`);
     }
   }
   const secrets = (options.secretValues ?? []).filter((value) => value.length >= MIN_SECRET_VALUE_LENGTH);
   if (secrets.length > 0) {
-    const places: Array<[string, string]> = [
-      ['cwd', frame.cwd],
-      ...frame.args.map((arg, index): [string, string] => [`args[${index}]`, arg]),
-      ...Object.entries(frame.env).map(([key, value]): [string, string] => [`env.${key}`, value]),
+    // A value is searched for as written and as JSON escapes it (a multi-line key inside a JSON argument has its
+    // newlines escaped), and the strings of every JSON argument are searched decoded as well.
+    const needles = [...new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]))];
+    const decoded = new Map<number, string[]>();
+    for (const { index, document } of documents)
+      decoded.set(index, [...(decoded.get(index) ?? []), ...stringsIn(document)]);
+    const places: Array<[string, string[]]> = [
+      ['cwd', [frame.cwd]],
+      ...frame.args.map((arg, index): [string, string[]] => [`args[${index}]`, [arg, ...(decoded.get(index) ?? [])]]),
+      ...Object.entries(frame.env).map(([key, value]): [string, string[]] => [`env.${key}`, [value]]),
     ];
-    for (const [where, text] of places) {
-      if (secrets.some((secret) => text.includes(secret))) findings.push(`${where}: a main-side credential value`);
+    for (const [where, texts] of places) {
+      if (texts.some((text) => needles.some((needle) => text.includes(needle)))) {
+        findings.push(`${where}: a main-side credential value`);
+      }
     }
   }
   return findings;

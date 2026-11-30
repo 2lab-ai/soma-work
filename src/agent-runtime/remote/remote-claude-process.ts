@@ -70,6 +70,8 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
   private exited = false;
   private errored = false;
   private stdoutPaused = false;
+  /** Detaches the abort listener; called once the process has exited. */
+  private releaseSignal: () => void = () => {};
 
   constructor(options: RemoteClaudeProcessOptions) {
     super();
@@ -127,7 +129,11 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
         if (!this.exited) this.kill('SIGTERM');
       };
       if (signal.aborted) queueMicrotask(onAbort);
-      else signal.addEventListener('abort', onAbort, { once: true });
+      else {
+        signal.addEventListener('abort', onAbort, { once: true });
+        // A signal can outlive the process (one controller across spawns): do not keep the process alive through it.
+        this.releaseSignal = () => signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
@@ -193,6 +199,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
   private finish(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.exited) return;
     this.exited = true;
+    this.releaseSignal();
     this.code = code;
     this.signalName = signal;
     const tail = this.stderrDecoder.end();
