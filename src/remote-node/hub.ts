@@ -349,10 +349,14 @@ export class RemoteNodeHub {
           if (phase !== 'online' || !control) return refuse('protocol: turn-ended before hello');
           this.turnEnded(control.nodeId, frame);
           return;
-        case 'bye':
+        case 'bye': {
           phase = 'done';
-          socket.close(1000);
+          // The node is leaving: its generation ends now, not when the close handshake finishes.
+          const state = control ? this.nodes.get(control.nodeId) : undefined;
+          if (state && control && state.control === control) this.endControl(state, frame.reason, { code: 1000 });
+          else socket.close(1000);
           return;
+        }
         default:
           refuse(`protocol: a node does not send ${frame.type}`);
       }
@@ -450,7 +454,8 @@ export class RemoteNodeHub {
     if (state.pending.size >= this.limits.maxPendingChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} has too many unused channel tokens`));
     }
-    if (state.data.size >= this.limits.maxDataChannelsPerNode) {
+    // Upgrades that spent their token but have not attached yet hold a place too.
+    if (state.data.size + state.claimed.size >= this.limits.maxDataChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} runs too many turns at once`));
     }
     const channelId = `ch_${randomBytes(12).toString('hex')}`;
@@ -512,7 +517,7 @@ export class RemoteNodeHub {
     else if (pending.generation !== state.generation || control?.generation !== pending.generation) {
       refusal = 'stale-generation';
     } else if (!control?.hello || control.socket.readyState !== control.socket.OPEN) refusal = 'node-offline';
-    else if (state.data.size >= this.limits.maxDataChannelsPerNode) refusal = 'too-many';
+    else if (state.data.size + state.claimed.size >= this.limits.maxDataChannelsPerNode) refusal = 'too-many';
     if (refusal) {
       pending.reject(new HubRefusedError(`data connection for ${channelId} refused: ${refusal}`));
       return { refused: refusal };
