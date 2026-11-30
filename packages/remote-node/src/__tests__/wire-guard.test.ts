@@ -190,6 +190,27 @@ describe('main-side paths', () => {
     ).toEqual([]);
   });
 
+  it.each([
+    [
+      'an argument',
+      { cwd: '/node', args: ['--add-dir', 'file:///main/home/config'], env: {} },
+      'args[1]: a main-side path',
+    ],
+    ['the cwd', { cwd: 'file:///main/home/config', args: [], env: {} }, 'cwd: a main-side path'],
+    [
+      'a JSON string',
+      {
+        cwd: '/node',
+        args: ['--mcp-config', JSON.stringify({ mcpServers: { s: { args: ['file:///main/home/config'] } } })],
+        env: {},
+      },
+      'args[1]: a main-side path',
+    ],
+    ['a doubled slash', { cwd: '/node', args: ['x//main/home/y'], env: {} }, 'args[0]: a main-side path'],
+  ])('a file:// URL or a // run does not shield a main path — in %s', (_where, frame, finding) => {
+    expect(inspectSpawnFrame(frame, { mainPaths })).toEqual([finding]);
+  });
+
   it('nor is a path that merely ends in one (/srv/main/home is not /main/home)', () => {
     expect(
       inspectSpawnFrame({ cwd: '/srv/main/home/x', args: ['--add-dir', 'x/main/data'], env: {} }, { mainPaths }),
