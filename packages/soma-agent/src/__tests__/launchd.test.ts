@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AgentLockError, acquireAgentLock, processStartTime } from '../cli-processes';
+import { AgentLockError, acquireAgentLock, createCliProcessLedger, processStartTime } from '../cli-processes';
 import { writeCredentials } from '../credentials';
 import {
   installService,
@@ -25,6 +25,7 @@ import {
 } from '../launchd';
 import { markAgentHome } from '../ownership';
 import { agentPaths, launchAgentPlistPath, SERVICE_LABEL } from '../paths';
+import { createTurnReportStore } from '../turn-reports';
 
 let root: string;
 let userHome: string;
@@ -65,7 +66,7 @@ function recorder(initiallyLoaded = false) {
 }
 
 function registered(paths = agentPaths(path.join(userHome, '.soma-agent'))) {
-  fs.mkdirSync(path.join(userHome, 'soma-work'), { mode: 0o700 });
+  fs.mkdirSync(path.join(userHome, 'soma-work'), { recursive: true, mode: 0o700 });
   // What register leaves: the home, the agent's marker in it, the credentials.
   fs.mkdirSync(paths.home, { recursive: true, mode: 0o700 });
   markAgentHome(paths, true);
@@ -490,6 +491,138 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
       expect(error, workRoot).toBeInstanceOf(ServiceError);
       expect(fs.readFileSync(path.join(userHome, 'keep.txt'), 'utf8')).toBe('mine');
       expect(fs.existsSync(paths.credentials), workRoot).toBe(true);
+    }
+  });
+
+  it('a turn an agent left running that uninstall cannot confirm ended: refused — the records, the credentials and the rest kept', async () => {
+    const paths = registered();
+    const launchctl = recorder(false);
+    await installService({ paths, userHome, uid: 501, programArguments: PROGRAM, environment: {}, run: launchctl.run });
+    const ledger = createCliProcessLedger(paths.run);
+    ledger.record({
+      runId: '1'.repeat(32),
+      pid: 2 ** 22 + 4600,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-left',
+      turnId: 'left-1',
+      channelId: 'ch_left',
+      marker: 'marker-left',
+      turnStartedAt: Date.now() - 5_000,
+    });
+    const before = fs.readdirSync(paths.home, { recursive: true }).map(String).sort();
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: launchctl.run,
+      sleep: async () => undefined,
+      // The marker scan fails: the turn cannot be confirmed ended.
+      processes: {
+        table: async () => [],
+        listSession: async () => [],
+        findMarked: async () => {
+          throw new Error('injected: the marker scan fails');
+        },
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/could not be confirmed/);
+    expect(fs.readdirSync(paths.home, { recursive: true }).map(String).sort()).toEqual(before);
+    expect(ledger.list()).toMatchObject([{ sessionKey: 'sess-left' }]);
+    expect(fs.existsSync(launchAgentPlistPath(userHome))).toBe(true);
+  });
+
+  it('a turn uninstall confirms ended while another cannot be: refused, and the confirmed one’s result is kept for the next agent to report', async () => {
+    const paths = registered();
+    const ledger = createCliProcessLedger(paths.run);
+    for (const [runId, marker, sessionKey] of [
+      ['2'.repeat(32), 'marker-gone', 'sess-gone'],
+      ['3'.repeat(32), 'marker-unsure', 'sess-unsure'],
+    ]) {
+      ledger.record({
+        runId,
+        pid: 2 ** 22 + 4700 + Number(runId[0]),
+        startedAt: 'Mon Nov 30 10:00:00 2026',
+        sessionKey,
+        turnId: `${sessionKey}-1`,
+        channelId: 'ch',
+        marker,
+        turnStartedAt: Date.now() - 5_000,
+      });
+    }
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      processes: {
+        table: async () => [],
+        listSession: async () => [],
+        findMarked: async (_name, value) => {
+          if (value === 'marker-unsure') throw new Error('injected: cannot scan for this one');
+          return [];
+        },
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(ledger.list().map((r) => r.sessionKey)).toEqual(['sess-unsure']);
+    expect(createTurnReportStore(paths.run).list()).toMatchObject([{ sessionKey: 'sess-gone', cleared: true }]);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+  });
+
+  it('`run` is a link out of the agent home: uninstall refuses and touches nothing — not the folder it points to, not the registration', async () => {
+    const paths = registered();
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+    fs.writeFileSync(path.join(outside, `turn-${'4'.repeat(32)}.json`), '{"not":"the agent’s"}');
+    fs.symlinkSync(outside, paths.run);
+    const snapshot = (dir: string) =>
+      Object.fromEntries(fs.readdirSync(dir).map((name) => [name, fs.readFileSync(path.join(dir, name), 'utf8')]));
+    const outsideBefore = snapshot(outside);
+    const homeBefore = fs.readdirSync(paths.home).sort();
+    const credentials = fs.readFileSync(paths.credentials, 'utf8');
+    const launchctl = recorder(true);
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: launchctl.run,
+      sleep: async () => undefined,
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/link/);
+    expect(snapshot(outside)).toEqual(outsideBefore);
+    expect(fs.readdirSync(paths.home).sort()).toEqual(homeBefore);
+    expect(fs.lstatSync(paths.run).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(paths.credentials, 'utf8')).toBe(credentials);
+    expect(launchctl.calls.filter(([, verb]) => verb === 'bootout')).toEqual([]);
+  });
+
+  it('any other path of the agent’s that is a link — the CLI cache, the logs, the credentials — is refused the same way', async () => {
+    for (const entry of ['cli', 'logs', 'credentials.json']) {
+      const paths = registered(agentPaths(path.join(userHome, `home-${entry}`)));
+      const outside = path.join(root, `outside-${entry}`);
+      const full = path.join(paths.home, entry);
+      if (entry.endsWith('.json')) {
+        fs.renameSync(full, outside);
+      } else {
+        fs.mkdirSync(outside);
+        fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+      }
+      fs.symlinkSync(outside, full);
+      const error = await uninstallService({
+        paths,
+        userHome,
+        uid: 501,
+        run: recorder(false).run,
+        sleep: async () => undefined,
+      }).catch((e: Error) => e);
+      expect(error, entry).toBeInstanceOf(ServiceError);
+      expect(fs.existsSync(outside), entry).toBe(true);
+      expect(fs.lstatSync(full).isSymbolicLink(), entry).toBe(true);
+      expect(fs.existsSync(path.join(paths.home, 'owned.json')), entry).toBe(true);
     }
   });
 

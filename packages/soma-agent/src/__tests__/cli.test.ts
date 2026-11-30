@@ -245,6 +245,45 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     await second.exited;
   }, 150_000);
 
+  it('uninstall after the agent died with its CLI tree still running: ends the tree under the lock, or refuses and keeps what recovery needs', async () => {
+    const nodeId = await registerThroughCli();
+    const first = agentProcess();
+    await main.waitFor('hello', undefined, 20_000);
+    const { pid, child } = await treeOn(nodeId, 'stubborn', { sessionKey: 'sess-orphan', turnId: 'orphan-1' });
+    // Killed between its SIGTERM and its SIGKILL: the CLI (which ignores SIGTERM) and its child outlive the agent.
+    first.kill('SIGTERM');
+    await new Promise((r) => setTimeout(r, 700));
+    first.kill('SIGKILL');
+    await first.exited;
+    expect(isProcessAlive(pid)).toBe(true);
+    expect(isProcessAlive(child)).toBe(true);
+    const records = () => fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('turn-'));
+    expect(records().length).toBe(1);
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(['uninstall'], io(out, err));
+    if (code === EXIT_OK) {
+      // Ended under the lock (the startup judgment), then removed.
+      expect(isProcessAlive(pid)).toBe(false);
+      expect(isProcessAlive(child)).toBe(false);
+      expect(fs.existsSync(agentHome)).toBe(false);
+    } else {
+      // Not confirmed (a busy machine can leave the marker scan incomplete): nothing of what recovery needs is gone.
+      expect(err.join('')).toMatch(/could not be confirmed/);
+      expect(records().length).toBe(1);
+      expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(true);
+      expect(fs.existsSync(path.join(agentHome, 'owned.json'))).toBe(true);
+    }
+    for (const leftover of [pid, child]) {
+      try {
+        process.kill(leftover, 'SIGKILL');
+      } catch {
+        // Gone already.
+      }
+    }
+  }, 120_000);
+
   it('killed while it fetched a turn’s CLI: the next agent starts no CLI and releases that session', async () => {
     // A registry that never answers: the agent is still getting the CLI (its data connection already open) when it is
     // killed.

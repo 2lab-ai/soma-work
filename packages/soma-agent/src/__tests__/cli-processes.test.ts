@@ -374,6 +374,64 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     ).toEqual([run(4246)]);
   });
 
+  it('a process list that fails at first is never read as pid reuse: a marker-less child left in the CLI’s session keeps the record, and a later sweep ends it', async () => {
+    const dir = runDir();
+    createCliProcessLedger(dir).record({
+      runId: run(4250),
+      pid: 4250,
+      startedAt: 'T0',
+      sessionKey: 's',
+      turnId: 't',
+      channelId: 'c',
+      marker: 'm-c',
+      turnStartedAt: T0_MS,
+    });
+    // The CLI (4250) is gone; its child 4251 stays in its session and holds no marker.
+    let childAlive = true;
+    let failFirst = true;
+    const row = (pid: number, started: string) => ({ pid, ppid: 1, state: 'S', started, command: 'x' });
+    const signals: Array<[number, string]> = [];
+    const cleared: string[] = [];
+    const hooks = {
+      table: async () => {
+        if (failFirst) {
+          failFirst = false;
+          throw new ProcessListError('injected: the first process list fails');
+        }
+        return childAlive ? [row(4251, 'T1')] : [];
+      },
+      listSession: async (sid: number) => (sid === 4250 && childAlive ? [4251] : []),
+      findMarked: async () => [],
+      signal: (pid: number, signal: NodeJS.Signals) => {
+        signals.push([pid, signal]);
+        if (signal === 'SIGKILL') childAlive = false;
+      },
+      signalGroup: () => undefined,
+    };
+    const first = await sweepOrphanClis(dir, {
+      graceMs: 50,
+      hooks,
+      onCleared: (record) => cleared.push(record.runId),
+    });
+    expect(first.kept).toEqual([run(4250)]);
+    expect(first.reused).toEqual([]);
+    expect(cleared).toEqual([]);
+    expect(
+      createCliProcessLedger(dir)
+        .list()
+        .map((r) => r.runId),
+    ).toEqual([run(4250)]);
+    // The next sweep reads the list: the session is the CLI's, and the child in it is ended before it is confirmed.
+    const second = await sweepOrphanClis(dir, {
+      graceMs: 50,
+      hooks,
+      onCleared: (record) => cleared.push(record.runId),
+    });
+    expect(second.ended).toEqual([run(4250)]);
+    expect(signals.filter(([p]) => p === 4251).map(([, s]) => s)).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(cleared).toEqual([run(4250)]);
+  });
+
   it('leaves out the records it is told to (the turns still running)', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({
