@@ -26,15 +26,20 @@ export {
   type TurnRef,
 } from './control-frames';
 export {
+  type ApiFrame,
   decodeFrame,
   encodeFrame,
   type Frame,
   FrameProtocolError,
   fromWireData,
+  isTurnChannelFrame,
   MAX_FRAME_DATA_BYTES,
   REMOTE_SIGNALS,
   type RemoteSignal,
+  type RpcFrame,
   type SpawnFrame,
+  type StdioFrame,
+  type TurnChannelFrame,
   toWireData,
 } from './frames';
 export {

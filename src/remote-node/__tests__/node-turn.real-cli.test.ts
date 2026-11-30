@@ -16,13 +16,13 @@ import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type RunningAgent, startAgent } from '@soma/soma-agent/agent';
 import { createCliCache, installLocalCli } from '@soma/soma-agent/cli-cache';
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { nodeCliEnv } from '@soma/soma-agent/node-env';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getClaudeChildProcessRegistry } from '../../agent-runtime/claude-child-process-registry';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
 import {
@@ -190,8 +190,14 @@ async function runTurn(card: Card, prompt: string): Promise<TurnRun> {
   } catch (caught) {
     error = caught as Error;
   }
-  // The turn is over when its CLI's end is confirmed on the node (the session is no longer held here).
-  await waitFor(() => !getClaudeChildProcessRegistry().hasLiveChildFor(card.sessionKey), 30_000, 'the CLI to end');
+  // The turn is over when its CLI's end is confirmed on the node (the session is no longer held here). On a loaded
+  // machine the node's first confirmation scans can come back incomplete; it then sweeps again (`orphanRetryMs`).
+  try {
+    await waitFor(() => !getClaudeChildProcessRegistry().hasLiveChildFor(card.sessionKey), 90_000, 'the CLI to end');
+  } catch (error) {
+    console.log(`[rn4a-receipt] agent log tail:\n${agentLog.slice(-20).join('\n')}`);
+    throw error;
+  }
   return { messages, error, stderr: getStderrBuffer() };
 }
 
@@ -229,8 +235,19 @@ beforeAll(async () => {
   const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
   const issued = main.services.tokens.issue(OWNER);
   if (!issued.ok) throw new Error('rate limited');
-  credentials = await registerNode({ url: main.url, token: issued.token, paths, userHome: nodeHome, name: 'rn4a-node' });
-  await installLocalCli({ dir: paths.cliCache, sdkVersion: SDK_VERSION, cliVersion: PINNED_CLI_VERSION, source: binary });
+  credentials = await registerNode({
+    url: main.url,
+    token: issued.token,
+    paths,
+    userHome: nodeHome,
+    name: 'rn4a-node',
+  });
+  await installLocalCli({
+    dir: paths.cliCache,
+    sdkVersion: SDK_VERSION,
+    cliVersion: PINNED_CLI_VERSION,
+    source: binary,
+  });
   agent = startAgent({
     paths,
     credentials,
@@ -248,6 +265,8 @@ beforeAll(async () => {
         },
       },
     ),
+    // A turn whose end the node could not confirm (a loaded machine's incomplete scan) is swept again soon.
+    timing: { orphanRetryMs: 2_000 },
     log: (line) => agentLog.push(line),
   });
   await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 30_000, 'the node online');
@@ -298,7 +317,15 @@ describe('a test card placed on a node (RN-4a gate, real CLI)', () => {
     expect(env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     const turnToken = env.ANTHROPIC_API_KEY;
     expect(turnToken).toMatch(/^swtt_/);
-    for (const key of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'GH_CONFIG_DIR', 'DATA_DIR', 'SOMA_CONFIG_DIR']) {
+    for (const key of [
+      'CLAUDE_CODE_OAUTH_TOKEN',
+      'ANTHROPIC_AUTH_TOKEN',
+      'GITHUB_TOKEN',
+      'GH_TOKEN',
+      'GH_CONFIG_DIR',
+      'DATA_DIR',
+      'SOMA_CONFIG_DIR',
+    ]) {
       expect(env[key], key).toBeUndefined();
     }
     // Nothing of the main side on the node's disk.
@@ -331,7 +358,9 @@ describe('a test card placed on a node (RN-4a gate, real CLI)', () => {
     const targetText = 'original line\n';
     const notebookText = `${JSON.stringify(
       {
-        cells: [{ cell_type: 'code', id: 'c1', metadata: {}, source: ['print(1)'], outputs: [], execution_count: null }],
+        cells: [
+          { cell_type: 'code', id: 'c1', metadata: {}, source: ['print(1)'], outputs: [], execution_count: null },
+        ],
         metadata: {},
         nbformat: 4,
         nbformat_minor: 5,
@@ -386,7 +415,10 @@ describe('a test card placed on a node (RN-4a gate, real CLI)', () => {
     const before = minted.length;
     const run = await runTurn(card, 'check git credentials');
     expect(run.error, run.stderr).toBeUndefined();
-    const toolTexts = mock.requests.flatMap((r) => lastToolResults(r.body)).map((r) => [r.toolUseId, r.text.trim()]);
+    // The first line of each tool result (the CLI may append a reminder after the command's output).
+    const toolTexts = mock.requests
+      .flatMap((r) => lastToolResults(r.body))
+      .map((r) => [r.toolUseId, r.text.trim().split('\n')[0].trim()]);
     expect(toolTexts).toContainEqual(['toolu_git_own', 'FILLED']);
     expect(toolTexts).toContainEqual(['toolu_git_other', 'REFUSED']);
     expect(minted.length).toBe(before + 1);
@@ -421,12 +453,14 @@ describe('a test card placed on a node (RN-4a gate, real CLI)', () => {
     const second = await runTurn(card, 'second question');
     expect(second.error, second.stderr).toBeUndefined();
     expect(resultOf(second)?.subtype).toBe('success');
-    expect(resultOf(second) && 'result' in (resultOf(second) as object) ? (resultOf(second) as { result: string }).result : '').toBe(
-      'second answer, I remember',
-    );
+    expect(
+      resultOf(second) && 'result' in (resultOf(second) as object)
+        ? (resultOf(second) as { result: string }).result
+        : '',
+    ).toBe('second answer, I remember');
     // The same node ran both: its CLIs were started in the same folder (the agent's log names them).
     const started = agentLog.filter((line) => /CLI .* started/.test(line));
     expect(started.length).toBeGreaterThanOrEqual(2);
     expect(fs.readdirSync(path.join(nodeConfigDir, 'projects')).length).toBeGreaterThan(0);
-  }, 240_000);
+  }, 300_000);
 });

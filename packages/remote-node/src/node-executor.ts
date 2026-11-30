@@ -64,6 +64,13 @@ const PIPE_CLOSE_WAIT_MS = 2_000;
 export interface NodeExecutorConfig {
   /** The CLI's base environment on this node — the node's own settings, credentials and paths. */
   readonly baseEnv: Readonly<Record<string, string>>;
+  /**
+   * The env this node adds for one turn, from its spawn frame (#1531): the turn's LLM endpoint and key (its loopback
+   * proxy and `spawn.turnToken`), its git credential helper. Merged last — over the base and the frame's session
+   * settings — so nothing the main side sent replaces it. Given the env so far (to extend PATH). A throw refuses the
+   * spawn.
+   */
+  readonly spawnEnv?: (frame: SpawnFrame, env: Readonly<Record<string, string>>) => Readonly<Record<string, string>>;
   /** This node's executable for a Claude Code version, or undefined when it has none. */
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
@@ -391,9 +398,16 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (folder.problem) return refuse(folder.problem, frame.turnId);
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: frame.cwd });
 
+    const settled = { ...config.baseEnv, ...dropForbiddenEnv(frame.env) };
+    let turnEnv: Readonly<Record<string, string>> = {};
+    try {
+      turnEnv = config.spawnEnv?.(frame, settled) ?? {};
+    } catch (error) {
+      return refuse(`this node could not prepare the turn: ${(error as Error).message}`, frame.turnId);
+    }
     marker = randomBytes(16).toString('hex');
     cliStartedAt = Date.now();
-    const env = { ...config.baseEnv, ...dropForbiddenEnv(frame.env), [TURN_MARKER_ENV]: marker };
+    const env = { ...settled, ...turnEnv, [TURN_MARKER_ENV]: marker };
     let proc: ChildProcess;
     try {
       proc = spawn(executable, [...frame.args], {

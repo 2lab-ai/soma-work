@@ -83,8 +83,18 @@ import type { SessionRegistry } from '../../session-registry';
 import { isPlanPending } from '../../task-turn/task-plan';
 import type { ConversationSession, WorkflowType } from '../../types';
 import { DEFAULT_THINKING_ENABLED, userSettingsStore } from '../../user-settings-store';
-import { type ClaudeProcessOwner, createTrackedClaudeProcessSpawner } from '../claude-child-process-registry';
+import {
+  type ClaudeProcessOwner,
+  createTrackedClaudeProcessSpawner,
+  type RemoteClaudeProcessFactory,
+} from '../claude-child-process-registry';
 import { type ExecutionContext, executionContextFromSlack } from '../execution-context';
+import {
+  assertNodePlacement,
+  type NodePlacement,
+  type NodeTurnsPort,
+  NodeTurnUnavailableError,
+} from '../node-placement';
 import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
 import { permissionAdviceBoard } from '../policy/permission-advice';
@@ -215,6 +225,12 @@ export interface BuildStreamOptionsDeps {
   onIncidentEvidence?: (request: IncidentRequestLike, evidence: IncidentEvidence) => void;
   /** Parent of the non-admin CLI temp directories (default `CLAUDE_TMP_ROOT`); tests point it at a scratch dir. */
   claudeTmpRoot?: string;
+  /**
+   * #1531 — the main side's node-turn services (`src/remote-node/node-turns.ts`): how a card placed on a node runs
+   * there. Absent on every production host until RN-5 opens dispatch — a placed card then does not start at all (never
+   * on the main host). Only the test harness supplies it (`node-placement.no-dispatch.test.ts`).
+   */
+  nodeTurns?: NodeTurnsPort;
 }
 
 /** A `Skill` call step 6b denied: who asked, for which environment skill, in which thread. */
@@ -291,7 +307,16 @@ export async function buildStreamOptions(
   const { queryEnv, session, abortController, slackContext, processOwner } = input;
   const { logger } = deps;
 
-  const workingDirectory = input.workingDirectory;
+  // #1531 — a card placed on a node runs there or not at all: any placement present is checked (a damaged one is
+  // refused), and a host without the node-turn port does not start the turn — never on the main host instead.
+  const nodePlacement: NodePlacement | undefined =
+    session?.nodePlacement === undefined ? undefined : assertNodePlacement(session.nodePlacement);
+  if (nodePlacement && !deps.nodeTurns) {
+    throw new NodeTurnUnavailableError('이 호스트는 아직 노드에서 턴을 실행하지 않습니다 (dispatch: RN-5)');
+  }
+
+  // A node card's folder is the node's: nothing here makes or confines a folder on the main host for it.
+  const workingDirectory = nodePlacement ? undefined : input.workingDirectory;
 
   // SDK 0.3 child-process env, set BEFORE the incident branch on purpose: both
   // flags remove behaviour rather than grant capability, and the incident path
@@ -510,6 +535,8 @@ export async function buildStreamOptions(
         checkEnvPluginMcpPermission: (tool) =>
           checkEnvPluginMcpAccess(tool, policyUser, envSkillScope, getEnvMcpRegistry()),
         ...(planPending ? { checkPlanPending: checkPlanPendingCall } : {}),
+        // #1531 (R15): the node-turn case of the policy — Write, Edit and NotebookEdit are refused until RN-5.
+        ...(nodePlacement ? { nodeTurn: { nodeId: nodePlacement.nodeId } } : {}),
       };
 
       const result = evaluateToolPolicy(toolName, toolInput, ctx);
@@ -1071,6 +1098,19 @@ export async function buildStreamOptions(
     options.abortController = abortController;
   }
 
+  // #1531 — a card placed on a node: what is assembled so far, narrowed to what means the same there, runs on the node.
+  if (nodePlacement && deps.nodeTurns) {
+    const sessionKey = processOwner?.sessionKey ?? execCtx?.sessionKey;
+    if (!sessionKey) throw new NodeTurnUnavailableError('세션 키 없이 노드 턴을 시작할 수 없습니다');
+    return nodeTurnOptions(options, {
+      placement: nodePlacement,
+      port: deps.nodeTurns,
+      sessionKey,
+      logger,
+      processOwner,
+    });
+  }
+
   // Project settings, the project MCP config and the `.claude` config trees come from an empty host directory no
   // model writes, not from the working directory: the CLI runs their commands outside the sandbox (env-access
   // #1242). CLAUDE.md and plan files still come from the working directory. Checked last, against every directory
@@ -1287,18 +1327,76 @@ function attachStderrCapture(
   options: Options,
   logger: BuildStreamOptionsDeps['logger'],
   processOwner?: ClaudeProcessOwner,
+  /** #1531 — a node turn's remote factory (the node-turn port's); absent: the local spawner, as before. */
+  remote?: RemoteClaudeProcessFactory,
 ): BuildStreamOptionsResult {
   let stderrBuffer = '';
   options.stderr = (data: string) => {
     stderrBuffer += data;
     handleClaudeStderrChunk(logger, data);
   };
-  options.spawnClaudeCodeProcess = createTrackedClaudeProcessSpawner(options.stderr, processOwner);
+  options.spawnClaudeCodeProcess = remote
+    ? createTrackedClaudeProcessSpawner(options.stderr, processOwner, remote)
+    : createTrackedClaudeProcessSpawner(options.stderr, processOwner);
 
   return {
     options,
     getStderrBuffer: () => stderrBuffer,
   };
+}
+
+/**
+ * #1531 — the options a node turn keeps from the ordinary assembly: they mean the same on the node. Everything else
+ * stays behind — MCP servers (RN-4b relays them), plugins, project config, the sandbox profile and the system prompt
+ * (RN-4c builds the node's), the main host's folders and read boundary. Fail closed: an option added to the ordinary
+ * assembly later does not reach a node turn until it is listed here.
+ */
+const NODE_TURN_OPTION_KEYS = [
+  'model',
+  'effort',
+  'thinking',
+  'maxThinkingTokens',
+  'includePartialMessages',
+  'resume',
+  'abortController',
+  'permissionMode',
+  'allowDangerouslySkipPermissions',
+  'tools',
+  'disallowedTools',
+] as const;
+
+/**
+ * A node turn's options: the node's folder, the env the port cut (no main credential or path — the node's proxy is the
+ * CLI's LLM), the listed options of the ordinary assembly, its policy hook (which refuses the native file writers, R15),
+ * and the port's remote spawner.
+ */
+function nodeTurnOptions(
+  ordinary: Options,
+  args: {
+    readonly placement: NodePlacement;
+    readonly port: NodeTurnsPort;
+    readonly sessionKey: string;
+    readonly logger: BuildStreamOptionsDeps['logger'];
+    readonly processOwner?: ClaudeProcessOwner;
+  },
+): BuildStreamOptionsResult {
+  const prepared = args.port.prepare({
+    sessionKey: args.sessionKey,
+    placement: args.placement,
+    mainEnv: ordinary.env ?? {},
+    ...(ordinary.model ? { model: ordinary.model } : {}),
+  });
+  const options: Options = { settingSources: [], plugins: [], env: prepared.env, cwd: args.placement.workDir };
+  const from = ordinary as Record<string, unknown>;
+  const to = options as Record<string, unknown>;
+  for (const key of NODE_TURN_OPTION_KEYS) if (from[key] !== undefined) to[key] = from[key];
+  if (ordinary.hooks?.PreToolUse) options.hooks = { PreToolUse: ordinary.hooks.PreToolUse };
+  args.logger.info('A node card’s turn runs on its node', {
+    nodeId: args.placement.nodeId,
+    sessionKey: args.sessionKey,
+    model: options.model,
+  });
+  return attachStderrCapture(options, args.logger, args.processOwner, prepared.factory);
 }
 
 /**

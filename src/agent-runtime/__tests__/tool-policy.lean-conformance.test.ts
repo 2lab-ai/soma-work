@@ -135,7 +135,8 @@ interface MockedRow {
     | 'incident'
     | 'native-write'
     | 'plan-pending'
-    | 'env-plugin-mcp';
+    | 'env-plugin-mcp'
+    | 'node-turn';
   mode: PermissionMode;
   isAdmin: boolean;
   aborted: boolean;
@@ -153,6 +154,8 @@ interface MockedRow {
    * property stays undefined.
    */
   checkPlanPending?: string | null;
+  /** Present only on `node-turn` rows (#1531): `ctx.nodeTurn`. Absent means the property stays undefined. */
+  nodeTurn?: { nodeId: string };
   calls: MockedCall[];
 }
 
@@ -177,6 +180,7 @@ const MOCKED_KINDS = [
   'native-write',
   'plan-pending',
   'env-plugin-mcp',
+  'node-turn',
 ];
 const rows = vectors.cases.filter((c) => MOCKED_KINDS.includes(c.kind)) as MockedRow[];
 
@@ -269,6 +273,7 @@ function contextOf(row: MockedRow): ToolPolicyContext {
         }
       : {}),
     ...('checkPlanPending' in row ? { checkPlanPending: () => row.checkPlanPending ?? null } : {}),
+    ...(row.nodeTurn ? { nodeTurn: row.nodeTurn } : {}),
   };
 }
 
@@ -346,7 +351,7 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
     expect(table[0].calls).toHaveLength(9);
   });
 
-  it('set incidentReadOnly on every incident row and otherwise only on native-write, plan-pending and env-plugin-mcp rows', () => {
+  it('set incidentReadOnly on every incident row and otherwise only on native-write, plan-pending, env-plugin-mcp and node-turn rows', () => {
     expect(rows.filter((row) => row.kind === 'incident' && row.incidentReadOnly === undefined)).toEqual([]);
     expect(
       rows.filter(
@@ -355,7 +360,8 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
           row.kind !== 'incident' &&
           row.kind !== 'native-write' &&
           row.kind !== 'plan-pending' &&
-          row.kind !== 'env-plugin-mcp',
+          row.kind !== 'env-plugin-mcp' &&
+          row.kind !== 'node-turn',
       ),
     ).toEqual([]);
     const incident = rowsOf('incident');
@@ -403,6 +409,24 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
       12,
     );
     expect(new Set(envMcp.map((row) => row.prims.envMcpDenied))).toEqual(new Set([null, 'acme-env', '']));
+  });
+
+  it('set nodeTurn on exactly the node-turn rows, where Write, Edit and NotebookEdit are always denied (step 0, #1531)', () => {
+    expect(rows.filter((row) => (row.nodeTurn !== undefined) !== (row.kind === 'node-turn'))).toEqual([]);
+    const node = rowsOf('node-turn');
+    expect(new Set(node.map((row) => `${row.mode}/${row.isAdmin}/${row.incidentReadOnly !== undefined}`)).size).toBe(
+      12,
+    );
+    for (const row of node) {
+      for (const call of row.calls.filter((c) => ['Write', 'Edit', 'NotebookEdit'].includes(c.tool))) {
+        expect(call.expect.decision, call.tool).toBe('deny');
+        expect(String(call.expect.reason).startsWith(`node-turn: ${call.tool} on node `)).toBe(true);
+      }
+    }
+    // Other calls are left to the other steps (some allowed, some denied by them).
+    const others = node.flatMap((row) => row.calls.filter((c) => !['Write', 'Edit', 'NotebookEdit'].includes(c.tool)));
+    expect(others.some((call) => !String(call.expect.reason).startsWith('node-turn: '))).toBe(true);
+    expect(others.filter((call) => String(call.expect.reason).startsWith('node-turn: '))).toEqual([]);
   });
 
   it('fire the environment plugin MCP step (6d) on non-admin `mcp__plugin_` calls only, outside incidents', () => {

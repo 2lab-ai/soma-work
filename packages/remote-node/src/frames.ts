@@ -8,6 +8,10 @@
  * A `spawn` names no command: the node runs its own copy of the CLI for `cliVersion`, never a path the main side sent.
  * Decoding is strict — an unknown type, a missing or extra field, a signal off the list — and throws; a channel closes
  * on a frame it cannot decode rather than guess.
+ *
+ * The same connection carries the turn's other channels (#1531, .prd/42 §3, C11): a frame with a `ch` field belongs
+ * to one of them — `api` (the node's loopback LLM proxy: one HTTP exchange per `id`) and `rpc` (a call and its one
+ * answer: `git-credential`). A frame without `ch` is the CLI's stdio. No channel ever gets a connection of its own.
  */
 
 /** The signals a `kill` frame may carry: the ones the SDK and the registry send. */
@@ -29,6 +33,12 @@ export interface SpawnFrame {
   readonly cliVersion: string;
   /** The main side's id for this turn's process (logs, correlation). */
   readonly turnId: string;
+  /**
+   * The turn token (#1531, R7): the key the CLI presents to the node's loopback LLM proxy and its git credential
+   * helper, and the main side checks on every `api` request and `rpc` call of this turn — bound to (node, session,
+   * turn), dead when the turn ends. Not an env value: the node puts it where its own proxy expects it.
+   */
+  readonly turnToken?: string;
 }
 export interface StdinFrame {
   readonly type: 'stdin';
@@ -70,7 +80,8 @@ export interface FlowFrame {
   readonly state: 'pause' | 'resume';
 }
 
-export type Frame =
+/** The CLI's stdio and lifecycle (a frame without `ch`). */
+export type StdioFrame =
   | SpawnFrame
   | StdinFrame
   | StdinEndFrame
@@ -80,6 +91,98 @@ export type Frame =
   | ExitFrame
   | ErrorFrame
   | FlowFrame;
+
+// ── the turn's other channels (`ch`, #1531) ───────────────────────────────────────────────────────────────────────
+
+/** The HTTP methods an `api` request may name. */
+export const API_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+export type ApiMethod = (typeof API_METHODS)[number];
+/** The most headers one `api` request or response carries, and the longest name, value and path. */
+export const MAX_API_HEADERS = 100;
+export const MAX_API_HEADER_NAME = 256;
+export const MAX_API_HEADER_VALUE = 16 * 1024;
+export const MAX_API_PATH = 8 * 1024;
+/** The calls an `rpc` frame may name (RN-4a: the git credential helper's). */
+export const RPC_METHODS = ['git-credential'] as const;
+export type RpcMethod = (typeof RPC_METHODS)[number];
+/** The most entries an `rpc` call's params or answer carries, and the longest value. */
+export const MAX_RPC_ENTRIES = 32;
+export const MAX_RPC_VALUE = 16 * 1024;
+
+/** node → main: an HTTP request the node's loopback proxy took (its body follows as `body` frames, then `end`). */
+export interface ApiRequestFrame {
+  readonly ch: 'api';
+  readonly type: 'request';
+  /** The node's number for this exchange, unique on the connection. */
+  readonly id: number;
+  readonly method: ApiMethod;
+  /** The path and query, as the CLI sent it (`/v1/messages?beta=true`). Never a scheme or a host. */
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+/** main → node: the answer's status and headers (its body follows as `body` frames, then `end`). */
+export interface ApiResponseFrame {
+  readonly ch: 'api';
+  readonly type: 'response';
+  readonly id: number;
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+}
+/** Either way: a piece of the request's or the answer's body (base64, at most {@link MAX_FRAME_DATA_BYTES}). */
+export interface ApiBodyFrame {
+  readonly ch: 'api';
+  readonly type: 'body';
+  readonly id: number;
+  readonly data: string;
+}
+/** Either way: the body is complete. */
+export interface ApiEndFrame {
+  readonly ch: 'api';
+  readonly type: 'end';
+  readonly id: number;
+}
+/** Either way: the exchange is over without completing (the client went away, the upstream failed). */
+export interface ApiAbortFrame {
+  readonly ch: 'api';
+  readonly type: 'abort';
+  readonly id: number;
+  readonly message: string;
+}
+export type ApiFrame = ApiRequestFrame | ApiResponseFrame | ApiBodyFrame | ApiEndFrame | ApiAbortFrame;
+
+/** node → main: one call, answered by exactly one `result` or `fail` with the same `id`. */
+export interface RpcCallFrame {
+  readonly ch: 'rpc';
+  readonly type: 'call';
+  readonly id: number;
+  readonly method: RpcMethod;
+  /** The turn token the caller presented (the main side checks it against the connection's turn). */
+  readonly token: string;
+  readonly params: Readonly<Record<string, string>>;
+}
+export interface RpcResultFrame {
+  readonly ch: 'rpc';
+  readonly type: 'result';
+  readonly id: number;
+  readonly result: Readonly<Record<string, string>>;
+}
+export interface RpcFailFrame {
+  readonly ch: 'rpc';
+  readonly type: 'fail';
+  readonly id: number;
+  readonly message: string;
+}
+export type RpcFrame = RpcCallFrame | RpcResultFrame | RpcFailFrame;
+
+/** A frame of the turn's `api` or `rpc` channel. */
+export type TurnChannelFrame = ApiFrame | RpcFrame;
+
+export type Frame = StdioFrame | TurnChannelFrame;
+
+/** Whether `frame` belongs to one of the turn's other channels (it has `ch`), not to the CLI's stdio. */
+export function isTurnChannelFrame(frame: Frame): frame is TurnChannelFrame {
+  return 'ch' in frame;
+}
 
 export class FrameProtocolError extends Error {
   constructor(detail: string) {
@@ -142,6 +245,116 @@ function nullableStr(value: Fields, key: string): string | null {
   return v;
 }
 
+/** A turn token's shape: printable ASCII without spaces, 16–512 characters (it travels in an HTTP header). */
+const TURN_TOKEN = /^[\x21-\x7e]{16,512}$/;
+
+function exchangeId(value: Fields): number {
+  const v = value.id;
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || v > 0x7fffffff)
+    throw new FrameProtocolError(`${String(value.ch)}.${String(value.type)}.id must be a positive integer`);
+  return v;
+}
+
+function stringMap(value: Fields, key: string, limits: { entries: number; name: number; value: number }) {
+  const v = value[key];
+  const where = `${String(value.ch)}.${String(value.type)}.${key}`;
+  if (typeof v !== 'object' || v === null || Array.isArray(v))
+    throw new FrameProtocolError(`${where} must be an object`);
+  const entries = Object.entries(v);
+  if (entries.length > limits.entries) throw new FrameProtocolError(`${where} has more than ${limits.entries} entries`);
+  const out: Record<string, string> = {};
+  for (const [name, item] of entries) {
+    if (typeof item !== 'string') throw new FrameProtocolError(`${where}.${name} must be a string`);
+    if (name.length === 0 || name.length > limits.name || item.length > limits.value)
+      throw new FrameProtocolError(`${where}.${name} is too long`);
+    out[name] = item;
+  }
+  return out;
+}
+
+const HEADER_LIMITS = { entries: MAX_API_HEADERS, name: MAX_API_HEADER_NAME, value: MAX_API_HEADER_VALUE };
+const RPC_LIMITS = { entries: MAX_RPC_ENTRIES, name: 64, value: MAX_RPC_VALUE };
+/** A header name as HTTP allows it (a token). */
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+function headers(value: Fields): Record<string, string> {
+  const out = stringMap(value, 'headers', HEADER_LIMITS);
+  for (const [name, item] of Object.entries(out)) {
+    if (!HEADER_NAME.test(name)) throw new FrameProtocolError(`api header name ${JSON.stringify(name)} is not a token`);
+    // No line breaks or NUL: a value is put into an HTTP message as it is.
+    if (/[\r\n\0]/.test(item)) throw new FrameProtocolError(`api header ${name} carries a control character`);
+  }
+  return out;
+}
+
+function decodeApiFrame(value: Fields): ApiFrame {
+  switch (value.type) {
+    case 'request': {
+      only(value, ['ch', 'type', 'id', 'method', 'path', 'headers']);
+      const method = str(value, 'method');
+      if (!(API_METHODS as readonly string[]).includes(method))
+        throw new FrameProtocolError(`api.request.method ${method} is not allowed`);
+      const path = str(value, 'path');
+      // A path and query only: never a scheme, a host or a protocol-relative reference.
+      if (!path.startsWith('/') || path.startsWith('//') || path.length > MAX_API_PATH || /[\s\0]/.test(path))
+        throw new FrameProtocolError('api.request.path must be an absolute path');
+      return {
+        ch: 'api',
+        type: 'request',
+        id: exchangeId(value),
+        method: method as ApiMethod,
+        path,
+        headers: headers(value),
+      };
+    }
+    case 'response': {
+      only(value, ['ch', 'type', 'id', 'status', 'headers']);
+      const status = value.status;
+      if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599)
+        throw new FrameProtocolError('api.response.status must be an HTTP status');
+      return { ch: 'api', type: 'response', id: exchangeId(value), status, headers: headers(value) };
+    }
+    case 'body':
+      only(value, ['ch', 'type', 'id', 'data']);
+      return { ch: 'api', type: 'body', id: exchangeId(value), data: data(value) };
+    case 'end':
+      only(value, ['ch', 'type', 'id']);
+      return { ch: 'api', type: 'end', id: exchangeId(value) };
+    case 'abort':
+      only(value, ['ch', 'type', 'id', 'message']);
+      return { ch: 'api', type: 'abort', id: exchangeId(value), message: str(value, 'message') };
+    default:
+      throw new FrameProtocolError(`unknown api type ${JSON.stringify(value.type)}`);
+  }
+}
+
+function decodeRpcFrame(value: Fields): RpcFrame {
+  switch (value.type) {
+    case 'call': {
+      only(value, ['ch', 'type', 'id', 'method', 'token', 'params']);
+      const method = str(value, 'method');
+      if (!(RPC_METHODS as readonly string[]).includes(method))
+        throw new FrameProtocolError(`rpc.call.method ${method} is not known`);
+      return {
+        ch: 'rpc',
+        type: 'call',
+        id: exchangeId(value),
+        method: method as RpcMethod,
+        token: str(value, 'token'),
+        params: stringMap(value, 'params', RPC_LIMITS),
+      };
+    }
+    case 'result':
+      only(value, ['ch', 'type', 'id', 'result']);
+      return { ch: 'rpc', type: 'result', id: exchangeId(value), result: stringMap(value, 'result', RPC_LIMITS) };
+    case 'fail':
+      only(value, ['ch', 'type', 'id', 'message']);
+      return { ch: 'rpc', type: 'fail', id: exchangeId(value), message: str(value, 'message') };
+    default:
+      throw new FrameProtocolError(`unknown rpc type ${JSON.stringify(value.type)}`);
+  }
+}
+
 /** Parse one frame, or throw {@link FrameProtocolError}. */
 export function decodeFrame(text: string): Frame {
   let parsed: unknown;
@@ -153,9 +366,14 @@ export function decodeFrame(text: string): Frame {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
     throw new FrameProtocolError('not an object');
   const value = parsed as Fields;
+  if (value.ch !== undefined) {
+    if (value.ch === 'api') return decodeApiFrame(value);
+    if (value.ch === 'rpc') return decodeRpcFrame(value);
+    throw new FrameProtocolError(`unknown channel ${JSON.stringify(value.ch)}`);
+  }
   switch (value.type) {
     case 'spawn': {
-      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId']);
+      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId', 'turnToken']);
       const args = value.args;
       if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) {
         throw new FrameProtocolError('spawn.args must be a list of strings');
@@ -166,7 +384,7 @@ export function decodeFrame(text: string): Frame {
       for (const [key, v] of Object.entries(env)) {
         if (typeof v !== 'string') throw new FrameProtocolError(`spawn.env.${key} must be a string`);
       }
-      return {
+      const frame: SpawnFrame = {
         type: 'spawn',
         cwd: str(value, 'cwd'),
         args: [...args] as string[],
@@ -174,6 +392,10 @@ export function decodeFrame(text: string): Frame {
         cliVersion: str(value, 'cliVersion'),
         turnId: str(value, 'turnId'),
       };
+      if (value.turnToken === undefined) return frame;
+      const turnToken = str(value, 'turnToken');
+      if (!TURN_TOKEN.test(turnToken)) throw new FrameProtocolError('spawn.turnToken is not a token');
+      return { ...frame, turnToken };
     }
     case 'stdin':
     case 'stdout':

@@ -16,7 +16,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import type { ConversationSession } from '../../types';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
-import { NodeTurnUnavailableError, type NodeTurnsPort } from '../node-placement';
+import { type NodeTurnsPort, NodeTurnUnavailableError } from '../node-placement';
 
 const USER = 'U0PLACED01';
 const WORK_DIR = `/tmp/${USER}/session_node_placement_test`;
@@ -88,18 +88,26 @@ function fakePort() {
   return { port, factory };
 }
 
-type Hook = (input: unknown) => Promise<{ hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }>;
+type Hook = (
+  input: unknown,
+) => Promise<{ hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }>;
 
 describe('buildStreamOptions — a card without a placement (golden)', () => {
   it('the node-turn port is never asked, and the options are what they were without it', async () => {
     const { port } = fakePort();
     const input = () => ({ queryEnv: { ...MAIN_ENV }, session: session(), workingDirectory: WORK_DIR, slackContext });
+    // A first build makes the host folders a build makes (per-owner records then appear in the deny lists).
+    await buildStreamOptions(input(), makeDeps());
     const without = await buildStreamOptions(input(), makeDeps());
     const withPort = await buildStreamOptions(input(), makeDeps({ nodeTurns: port }));
     expect(port.prepare).not.toHaveBeenCalled();
     const shape = (o: Record<string, unknown>) =>
-      JSON.parse(JSON.stringify(o, (_k, v) => (typeof v === 'function' ? '[fn]' : v instanceof AbortController ? '[ac]' : v)));
-    expect(shape(withPort.options as Record<string, unknown>)).toEqual(shape(without.options as Record<string, unknown>));
+      JSON.parse(
+        JSON.stringify(o, (_k, v) => (typeof v === 'function' ? '[fn]' : v instanceof AbortController ? '[ac]' : v)),
+      );
+    expect(shape(withPort.options as Record<string, unknown>)).toEqual(
+      shape(without.options as Record<string, unknown>),
+    );
     expect(withPort.options.cwd).toBe(WORK_DIR);
     expect(withPort.options.mcpServers).toBeDefined();
   });
@@ -109,7 +117,12 @@ describe('buildStreamOptions — a card placed on a node', () => {
   it('without the node-turn port (no dispatch on this host) the turn does not start — never on the main host', async () => {
     await expect(
       buildStreamOptions(
-        { queryEnv: { ...MAIN_ENV }, session: session({ nodePlacement: PLACEMENT }), workingDirectory: WORK_DIR, slackContext },
+        {
+          queryEnv: { ...MAIN_ENV },
+          session: session({ nodePlacement: PLACEMENT }),
+          workingDirectory: WORK_DIR,
+          slackContext,
+        },
         makeDeps(),
       ),
     ).rejects.toBeInstanceOf(NodeTurnUnavailableError);
@@ -136,12 +149,22 @@ describe('buildStreamOptions — a card placed on a node', () => {
     const placed = session({ nodePlacement: PLACEMENT, sessionId: 'sdk-session-1' });
     const missing = path.join(TMP_ROOT, 'main-folder-for-a-node-card');
     const { options } = await buildStreamOptions(
-      { queryEnv: { ...MAIN_ENV }, session: placed, workingDirectory: missing, slackContext, processOwner: { sessionKey: 'work:C123:1700000000.0002' } },
+      {
+        queryEnv: { ...MAIN_ENV },
+        session: placed,
+        workingDirectory: missing,
+        slackContext,
+        processOwner: { sessionKey: 'work:C123:1700000000.0002' },
+      },
       makeDeps({ nodeTurns: port }),
     );
     expect(port.prepare).toHaveBeenCalledTimes(1);
     const request = port.prepare.mock.calls[0][0];
-    expect(request).toMatchObject({ sessionKey: 'work:C123:1700000000.0002', placement: PLACEMENT, model: 'claude-sonnet-4-5' });
+    expect(request).toMatchObject({
+      sessionKey: 'work:C123:1700000000.0002',
+      placement: PLACEMENT,
+      model: 'claude-sonnet-4-5',
+    });
     // The main env the port cuts from: the turn's own (with its credential) — the port decides what crosses.
     expect(request.mainEnv.ANTHROPIC_API_KEY).toBe('tenant-key-of-owner');
     expect(options.cwd).toBe(PLACEMENT.workDir);
@@ -165,7 +188,13 @@ describe('buildStreamOptions — a card placed on a node', () => {
     expect(fs.existsSync(missing)).toBe(false);
     // The spawner is the port's.
     expect(() =>
-      options.spawnClaudeCodeProcess?.({ command: 'c', args: [], cwd: PLACEMENT.workDir, env: {}, signal: new AbortController().signal }),
+      options.spawnClaudeCodeProcess?.({
+        command: 'c',
+        args: [],
+        cwd: PLACEMENT.workDir,
+        env: {},
+        signal: new AbortController().signal,
+      }),
     ).toThrow('the test does not spawn');
     expect(factory).toHaveBeenCalledTimes(1);
   });
@@ -173,7 +202,12 @@ describe('buildStreamOptions — a card placed on a node', () => {
   it('its policy hook refuses Write, Edit and NotebookEdit, and lets a read through', async () => {
     const { port } = fakePort();
     const { options } = await buildStreamOptions(
-      { queryEnv: { ...MAIN_ENV }, session: session({ nodePlacement: PLACEMENT }), workingDirectory: WORK_DIR, slackContext },
+      {
+        queryEnv: { ...MAIN_ENV },
+        session: session({ nodePlacement: PLACEMENT }),
+        workingDirectory: WORK_DIR,
+        slackContext,
+      },
       makeDeps({ nodeTurns: port }),
     );
     const entries = (options.hooks?.PreToolUse ?? []) as Array<{ hooks: Hook[] }>;
@@ -189,6 +223,8 @@ describe('buildStreamOptions — a card placed on a node', () => {
       expect(out.hookSpecificOutput?.permissionDecision, tool).toBe('deny');
       expect(out.hookSpecificOutput?.permissionDecisionReason, tool).toMatch(/node/i);
     }
-    expect((await call('Read', { file_path: `${PLACEMENT.workDir}/a.txt` })).hookSpecificOutput?.permissionDecision).toBe('allow');
+    expect(
+      (await call('Read', { file_path: `${PLACEMENT.workDir}/a.txt` })).hookSpecificOutput?.permissionDecision,
+    ).toBe('allow');
   });
 });

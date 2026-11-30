@@ -51,7 +51,9 @@ describe('remote node services — node-turn tokens', () => {
     const a = { nodeId: 'node_a', sessionKey: 's1', turnId: 't1' };
     first.turnTokens.issue(a);
     await first.gitCredentials.issue({ ...a, repo: 'o/r' }, { protocol: 'https', host: 'github.com' });
-    expect(JSON.parse(fs.readFileSync(path.join(dataDir, GIT_TOKEN_LEDGER_FILE), 'utf8')).entries[0].state).toBe('live');
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, GIT_TOKEN_LEDGER_FILE), 'utf8')).entries[0].state).toBe(
+      'live',
+    );
 
     const restarted = createRemoteNodeServices({ dataDir, gitAuthority: authority });
     expect(await restarted.gitTokensSwept).toBe(1);

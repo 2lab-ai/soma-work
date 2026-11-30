@@ -233,6 +233,21 @@ export class ClaudeChildProcessRegistry {
   }
 
   /**
+   * #1531 — whether `sessionKey`'s previous CLI is on a node: a live remote child, or a remote exit the node has not
+   * confirmed. Its end is the node's to confirm (kill grace, confirmation scans, or the grace of a lost connection),
+   * so the next turn's cleanup waits for it longer than for a local CLI.
+   */
+  hasRemoteChildFor(sessionKey: string): boolean {
+    for (const child of this.children) {
+      if (isRemote(child) && child.exitCode === null && this.owners.get(child)?.sessionKey === sessionKey) return true;
+    }
+    for (const hold of this.held.values()) {
+      if (hold.sessionKey === sessionKey) return true;
+    }
+    return false;
+  }
+
+  /**
    * The node confirmed that the remote CLI of `sessionKey`'s turn `turnId` is gone (its session cleaned up): release
    * the hold that turn's unconfirmed exit put on the session. True when one was released. RN-2 calls this when a
    * node reports back over its control connection.

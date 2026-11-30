@@ -257,10 +257,21 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
 }
 
 export interface RemoteSpawnTarget {
-  /** A new channel to the node for one process (may still be connecting). */
-  readonly openChannel: () => FrameChannel;
+  /** A new channel to the node for one process (may still be connecting), for the turn `turnId`. */
+  readonly openChannel: (turnId: string) => FrameChannel;
   /** The Claude Code version this side's SDK pins; the node runs its own executable for it. */
   readonly cliVersion: string;
+  /**
+   * The turn token for `turnId` (#1531), put on its spawn frame — issued once the frame passed the guard, before the
+   * channel opens. Absent: the spawn frame carries none (RN-1).
+   */
+  readonly turnToken?: (turnId: string) => string;
+  /**
+   * More main secret values and paths no spawn frame may carry, besides what the SDK's spawn env holds — the env a node
+   * turn's options carry is already cut, so the credentials and paths it was cut from are named here (#1531).
+   */
+  readonly secretValues?: readonly string[];
+  readonly mainPaths?: readonly string[];
   readonly killExitDeadlineMs?: number;
   readonly maxBufferedStdout?: number;
 }
@@ -268,24 +279,27 @@ export interface RemoteSpawnTarget {
 /**
  * The factory the tracked spawner takes as its optional third argument (the remote factory): one channel and
  * one `RemoteClaudeProcess` per spawn. The command the SDK resolved (a path on this machine) is not sent; the args, the
- * working folder and the allowlisted env are.
+ * working folder, the allowlisted env and (RN-4a) the turn token are.
  */
 export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteClaudeProcessFactory {
   return (options: SpawnOptions, onStderr?: (data: string) => void) => {
-    const spawn = {
+    const turnId = randomUUID();
+    const frame = {
       cwd: options.cwd ?? '',
       args: options.args,
       env: wireEnv(options.env),
       cliVersion: target.cliVersion,
-      turnId: randomUUID(),
+      turnId,
     };
-    const secretValues = secretValuesOf(options.env);
-    const mainPaths = mainPathsOf(options.env);
-    const findings = inspectSpawnFrame(spawn, { secretValues, mainPaths });
+    const secretValues = [...secretValuesOf(options.env), ...(target.secretValues ?? [])];
+    const mainPaths = [...mainPathsOf(options.env), ...(target.mainPaths ?? [])];
+    const findings = inspectSpawnFrame(frame, { secretValues, mainPaths });
     // Before any channel is opened: the SDK's spawn hook throwing fails the turn, and the node never hears of it.
     if (findings.length > 0) throw new RemoteSpawnRefusedError(findings);
+    const turnToken = target.turnToken?.(turnId);
+    const spawn = turnToken === undefined ? frame : { ...frame, turnToken };
     return new RemoteClaudeProcess({
-      channel: target.openChannel(),
+      channel: target.openChannel(turnId),
       spawn,
       secretValues,
       mainPaths,

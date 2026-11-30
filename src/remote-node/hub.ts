@@ -8,7 +8,8 @@
  *            The main side sends nothing but `challenge`, `bye` and `revoked` before `hello`, so its first other frame
  *            (the pong to the node's ping) tells the node it is in. A node's second connection ends the first.
  *   data     `/agent/channel/<channelId>` — opened by the node when asked with `open-channel`, with that channel's
- *            one-time token in `Authorization: Bearer`; carries one turn's RN-1 frames (stdio only for now).
+ *            one-time token in `Authorization: Bearer`; carries one turn's RN-1 frames and its `api` · `rpc` frames
+ *            (`ch`, RN-4a — served by `node-turns.ts`, not here).
  *
  * Who gets what:
  * - `revoked` goes only to a node whose registry row is deleted, or that its owner is deleting (a delete ends the
@@ -126,6 +127,11 @@ export interface HubOptions {
   readonly now?: () => number;
   /** A turn the node reports ended with its CLI session cleared (`turn-ended {cleared: true}`). */
   readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
+  /**
+   * The node is being deleted (#1531, V2.4): called first, before its connections end — the turn tokens and git tokens
+   * of its turns are revoked by the services. Called again by a retried delete.
+   */
+  readonly onNodeRevoked?: (nodeId: string) => void;
 }
 
 export interface ChannelRequest {
@@ -229,6 +235,7 @@ export class RemoteNodeHub {
   private readonly limits: HubLimits;
   private readonly now: () => number;
   private readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
+  private readonly onNodeRevoked?: (nodeId: string) => void;
   private readonly nodes = new Map<string, NodeState>();
   private readonly handshakes = new Set<WebSocket>();
   private closed = false;
@@ -252,6 +259,7 @@ export class RemoteNodeHub {
     };
     this.now = options.now ?? Date.now;
     this.onTurnCleared = options.onTurnCleared;
+    this.onNodeRevoked = options.onNodeRevoked;
   }
 
   /** Whether `nodeId` has an authenticated control connection that said hello. */
@@ -754,6 +762,12 @@ export class RemoteNodeHub {
    * tokens die — now. Safe to call again (a retried delete): it ends whatever came back.
    */
   revoke(nodeId: string): void {
+    // Its turns' tokens first (#1531): whatever the connections still carry is refused from now on.
+    try {
+      this.onNodeRevoked?.(nodeId);
+    } catch (error) {
+      logger.error('Revoking a deleted node’s turn tokens failed', { nodeId, error: (error as Error)?.name });
+    }
     const state = this.nodes.get(nodeId);
     if (!state) return;
     this.endControl(state, 'node revoked', { revoked: true, close: 'revoked' });

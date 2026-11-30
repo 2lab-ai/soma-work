@@ -154,6 +154,8 @@ export interface ArchivedSession {
   sessionWorkingDir?: string;
   /** Incident ownership: a revived incident session must stay restricted. */
   incidentRequest?: SessionIncidentRequest;
+  /** #1531 — a card placed on a node stays placed when revived (never moved to the main host). Kept as it was. */
+  nodePlacement?: unknown;
   incidentAttemptFinishedId?: string;
   incidentAttemptPublishedId?: string;
   incidentResultOwedId?: string;

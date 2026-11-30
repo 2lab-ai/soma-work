@@ -54,9 +54,16 @@ describe('GitCredentials', () => {
   it('asks GitHub for a token of the session repository only, with contents and pull requests only', async () => {
     expect(GIT_TOKEN_PERMISSIONS).toEqual({ contents: 'write', pull_requests: 'write' });
     const answer = await credentials().issue(TURN, REQUEST);
-    expect(answer).toEqual({ username: 'x-access-token', password: 'ghs_minted_token_1_abcdefghij', expiresAt: now + 3_600_000 });
+    expect(answer).toEqual({
+      username: 'x-access-token',
+      password: 'ghs_minted_token_1_abcdefghij',
+      expiresAt: now + 3_600_000,
+    });
     expect(authority.mint).toHaveBeenCalledTimes(1);
-    expect(authority.mint).toHaveBeenCalledWith({ owner: 'owner', name: 'repo' }, { contents: 'write', pull_requests: 'write' });
+    expect(authority.mint).toHaveBeenCalledWith(
+      { owner: 'owner', name: 'repo' },
+      { contents: 'write', pull_requests: 'write' },
+    );
   });
 
   it.each([

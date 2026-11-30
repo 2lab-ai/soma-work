@@ -12,7 +12,7 @@ import { type Frame, fromWireData, type SpawnFrame, toWireData } from '@soma/rem
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
-import { GitCredentials } from '../git-credentials';
+import { GitCredentials, type GitTokenAuthority } from '../git-credentials';
 import { createNodeTurns } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
@@ -35,7 +35,7 @@ const SESSION = 'work:C1:1.1';
 let dataDir: string;
 let tokens: TurnTokens;
 let git: GitCredentials;
-let authority: { mint: ReturnType<typeof vi.fn>; revoke: ReturnType<typeof vi.fn> };
+let authority: GitTokenAuthority & { mint: ReturnType<typeof vi.fn>; revoke: ReturnType<typeof vi.fn> };
 let opened: Array<{ nodeId: string; request: { sessionKey: string; turnId: string }; node: RecordingChannel }>;
 let refuse: boolean;
 let upstreamCalls: Array<{ url: string; headers: Record<string, string> }>;
@@ -100,14 +100,22 @@ async function waitFor<T>(probe: () => T | undefined | false, what: string, ms =
 }
 
 async function startTurn() {
-  const prepared = nodeTurns().prepare({ sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV, model: 'claude-sonnet-4-5' });
+  const prepared = nodeTurns().prepare({
+    sessionKey: SESSION,
+    placement: PLACEMENT,
+    mainEnv: MAIN_ENV,
+    model: 'claude-sonnet-4-5',
+  });
   const child = prepared.factory(spawnOptions(prepared.env));
   const exits: unknown[] = [];
   const errors: Error[] = [];
   child.on('exit', (...args: unknown[]) => exits.push(args));
   child.on('error', (error: Error) => errors.push(error));
   const turn = await waitFor(() => opened[0], 'the channel');
-  const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'the spawn frame')) as SpawnFrame;
+  const spawn = (await waitFor(
+    () => turn.node.received.find((f) => f.type === 'spawn'),
+    'the spawn frame',
+  )) as SpawnFrame;
   const binding = { nodeId: PLACEMENT.nodeId, sessionKey: SESSION, turnId: turn.request.turnId };
   return { prepared, child, exits, errors, turn, spawn, binding };
 }
@@ -136,15 +144,45 @@ describe('node turns (main side)', () => {
 
   it('the turn’s rpc asks the git credentials with the turn’s binding and the placement’s repository', async () => {
     const { turn, spawn } = await startTurn();
-    turn.node.send({ ch: 'rpc', type: 'call', id: 1, method: 'git-credential', token: spawn.turnToken as string, params: { protocol: 'https', host: 'github.com', path: 'owner/repo.git' } });
-    turn.node.send({ ch: 'rpc', type: 'call', id: 2, method: 'git-credential', token: spawn.turnToken as string, params: { protocol: 'https', host: 'github.com', path: 'other/repo.git' } });
-    turn.node.send({ ch: 'rpc', type: 'call', id: 3, method: 'git-credential', token: 'swtt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', params: { protocol: 'https', host: 'github.com' } });
+    turn.node.send({
+      ch: 'rpc',
+      type: 'call',
+      id: 1,
+      method: 'git-credential',
+      token: spawn.turnToken as string,
+      params: { protocol: 'https', host: 'github.com', path: 'owner/repo.git' },
+    });
+    turn.node.send({
+      ch: 'rpc',
+      type: 'call',
+      id: 2,
+      method: 'git-credential',
+      token: spawn.turnToken as string,
+      params: { protocol: 'https', host: 'github.com', path: 'other/repo.git' },
+    });
+    turn.node.send({
+      ch: 'rpc',
+      type: 'call',
+      id: 3,
+      method: 'git-credential',
+      token: 'swtt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      params: { protocol: 'https', host: 'github.com' },
+    });
     const answers = await waitFor(() => {
       const got = turn.node.received.filter((f) => 'ch' in f && f.ch === 'rpc');
       return got.length === 3 && got;
     }, 'three rpc answers');
     const byId = new Map(answers.map((f) => [(f as { id: number }).id, f]));
-    expect(byId.get(1)).toEqual({ ch: 'rpc', type: 'result', id: 1, result: { username: 'x-access-token', password: 'ghs_scoped_for_the_turn_0123456789', password_expiry_utc: expect.any(String) } });
+    expect(byId.get(1)).toEqual({
+      ch: 'rpc',
+      type: 'result',
+      id: 1,
+      result: {
+        username: 'x-access-token',
+        password: 'ghs_scoped_for_the_turn_0123456789',
+        password_expiry_utc: expect.any(String),
+      },
+    });
     expect(byId.get(2)).toMatchObject({ ch: 'rpc', type: 'fail', id: 2 });
     expect(byId.get(3)).toMatchObject({ ch: 'rpc', type: 'fail', id: 3 });
     expect(authority.mint).toHaveBeenCalledTimes(1);
@@ -152,18 +190,37 @@ describe('node turns (main side)', () => {
 
   it('the turn’s api frames reach the LLM upstream with the main side’s credential', async () => {
     const { turn, spawn } = await startTurn();
-    turn.node.send({ ch: 'api', type: 'request', id: 1, method: 'POST', path: '/v1/messages', headers: { 'x-api-key': spawn.turnToken as string } });
+    turn.node.send({
+      ch: 'api',
+      type: 'request',
+      id: 1,
+      method: 'POST',
+      path: '/v1/messages',
+      headers: { 'x-api-key': spawn.turnToken as string },
+    });
     turn.node.send({ ch: 'api', type: 'body', id: 1, data: toWireData(Buffer.from('{"model":"claude-sonnet-4-5"}')) });
     turn.node.send({ ch: 'api', type: 'end', id: 1 });
     await waitFor(() => turn.node.received.some((f) => 'ch' in f && f.type === 'end'), 'the answer');
-    expect(upstreamCalls).toEqual([{ url: 'http://127.0.0.1:1/llmux-SECRET/v1/messages', headers: expect.objectContaining({ 'x-api-key': 'owner-tenant-key-SECRET-1531' }) }]);
+    expect(upstreamCalls).toEqual([
+      {
+        url: 'http://127.0.0.1:1/llmux-SECRET/v1/messages',
+        headers: expect.objectContaining({ 'x-api-key': 'owner-tenant-key-SECRET-1531' }),
+      },
+    ]);
     const body = turn.node.received.flatMap((f) => ('ch' in f && f.type === 'body' ? [fromWireData(f.data)] : []));
     expect(Buffer.concat(body).toString()).toBe('{"ok":true}');
   });
 
   it('the turn’s end kills its turn token and revokes its git tokens', async () => {
     const { turn, spawn, binding, exits } = await startTurn();
-    turn.node.send({ ch: 'rpc', type: 'call', id: 1, method: 'git-credential', token: spawn.turnToken as string, params: { protocol: 'https', host: 'github.com' } });
+    turn.node.send({
+      ch: 'rpc',
+      type: 'call',
+      id: 1,
+      method: 'git-credential',
+      token: spawn.turnToken as string,
+      params: { protocol: 'https', host: 'github.com' },
+    });
     await waitFor(() => turn.node.received.some((f) => 'ch' in f && f.ch === 'rpc'), 'the git answer');
     turn.node.send({ type: 'exit', code: 0, signal: null, cleared: true });
     await waitFor(() => exits.length > 0, 'the exit');
@@ -193,12 +250,46 @@ describe('node turns (main side)', () => {
     expect((tokens as unknown as { live: Map<string, unknown> }).live.size).toBe(0);
   });
 
+  // C9 (.prd/42 §3): a PR that adds a channel to the turn's connection tests its answer time while the same turn's
+  // stdout is backed up. The main side reads every frame of the connection; stdout nobody reads is held in the
+  // process's buffer (and paused at the node), never in front of the turn's api answers.
+  it('an api request is answered while the same turn’s stdout is backed up (8 MiB nobody reads)', async () => {
+    const { child, turn, spawn } = await startTurn();
+    const piece = toWireData(Buffer.alloc(64 * 1024, 0x61));
+    for (let i = 0; i < 128; i += 1) turn.node.send({ type: 'stdout', data: piece });
+    const asked = Date.now();
+    turn.node.send({
+      ch: 'api',
+      type: 'request',
+      id: 1,
+      method: 'POST',
+      path: '/v1/messages',
+      headers: { 'x-api-key': spawn.turnToken as string },
+    });
+    turn.node.send({ ch: 'api', type: 'body', id: 1, data: toWireData(Buffer.from('{"model":"claude-sonnet-4-5"}')) });
+    turn.node.send({ ch: 'api', type: 'end', id: 1 });
+    await waitFor(() => turn.node.received.some((f) => 'ch' in f && f.type === 'end'), 'the answer');
+    const answeredInMs = Date.now() - asked;
+    // Nobody read the stdout: the process asked the node to pause, and the answer came anyway.
+    expect(turn.node.received.some((f) => f.type === 'flow' && f.state === 'pause')).toBe(true);
+    expect(child.stdout.readableLength).toBeGreaterThan(0);
+    expect(answeredInMs).toBeLessThan(2_000);
+    console.log(`[rn4a-receipt] C9: api answered in ${answeredInMs} ms behind 8 MiB of unread stdout`);
+  });
+
   it('a stdio frame and a channel frame on one connection go to their own ends', async () => {
     const { child, turn } = await startTurn();
     const out: Buffer[] = [];
     child.stdout.on('data', (d: Buffer) => out.push(d));
     turn.node.send({ type: 'stdout', data: toWireData(Buffer.from('{"type":"system"}\n')) });
-    turn.node.send({ ch: 'rpc', type: 'call', id: 9, method: 'git-credential', token: 'swtt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', params: {} });
+    turn.node.send({
+      ch: 'rpc',
+      type: 'call',
+      id: 9,
+      method: 'git-credential',
+      token: 'swtt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      params: {},
+    });
     await waitFor(() => out.length > 0 && turn.node.received.some((f: Frame) => 'ch' in f), 'both');
     expect(Buffer.concat(out).toString()).toBe('{"type":"system"}\n');
   });

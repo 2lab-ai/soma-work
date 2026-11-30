@@ -42,12 +42,11 @@ const valid: Frame[] = [
 ];
 
 describe('turn channel frames (api · rpc on the data connection)', () => {
-  it.each(valid.map((frame) => [`${'ch' in frame ? frame.ch : 'stdio'} ${frame.type}`, frame] as const))(
-    'round-trips %s',
-    (_label, frame) => {
-      expect(decodeFrame(encodeFrame(frame))).toEqual(frame);
-    },
-  );
+  it.each(
+    valid.map((frame) => [`${'ch' in frame ? frame.ch : 'stdio'} ${frame.type}`, frame] as const),
+  )('round-trips %s', (_label, frame) => {
+    expect(decodeFrame(encodeFrame(frame))).toEqual(frame);
+  });
 
   it('tells a channel frame from a stdio frame by its ch', () => {
     expect(valid.map((frame) => isTurnChannelFrame(frame))).toEqual([
@@ -92,7 +91,10 @@ describe('turn channel frames (api · rpc on the data connection)', () => {
     ],
     ['a status off the HTTP range', '{"ch":"api","type":"response","id":1,"status":99,"headers":{}}'],
     ['an rpc method that is not known', '{"ch":"rpc","type":"call","id":1,"method":"exec","token":"t","params":{}}'],
-    ['an rpc param that is not a string', '{"ch":"rpc","type":"call","id":1,"method":"git-credential","token":"t","params":{"a":1}}'],
+    [
+      'an rpc param that is not a string',
+      '{"ch":"rpc","type":"call","id":1,"method":"git-credential","token":"t","params":{"a":1}}',
+    ],
     ['an extra field', '{"ch":"api","type":"end","id":1,"x":1}'],
     [
       'a turn token with a space',

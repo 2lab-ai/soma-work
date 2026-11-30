@@ -92,6 +92,76 @@ export class GitHubApiClient {
     }
   }
 
+  /** The installation of this App on `owner/repo` (`GET /repos/{owner}/{repo}/installation`). */
+  async getRepositoryInstallationId(owner: string, repo: string): Promise<number> {
+    const response = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/installation`,
+      {
+        headers: {
+          Authorization: `Bearer ${this.getAppJWT()}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'Claude-Code-Slack-Bot/1.0.0',
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    if (!response.ok) throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
+    const body = (await response.json()) as { id?: unknown };
+    if (typeof body.id !== 'number') throw new Error('GitHub API error: no installation id');
+    return body.id;
+  }
+
+  /**
+   * An installation token narrowed to one repository and to `permissions` (#1531 — a node turn's git token). GitHub
+   * answers with the permissions it granted; anything beyond the ones asked for (and read-only `metadata`, which every
+   * token has) is refused: the token is revoked and this throws.
+   */
+  async createRepositoryToken(
+    installationId: number,
+    repository: string,
+    permissions: Readonly<Record<string, 'read' | 'write'>>,
+  ): Promise<TokenInfo> {
+    const response = await fetch(`https://api.github.com/app/installations/${installationId}/access_tokens`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.getAppJWT()}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'Claude-Code-Slack-Bot/1.0.0',
+      },
+      body: JSON.stringify({ repositories: [repository], permissions }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
+    const data = (await response.json()) as { token: string; expires_at: string; permissions?: Record<string, string> };
+    const granted = Object.entries(data.permissions ?? {});
+    const extra = granted.filter(
+      ([name, level]) => !(name === 'metadata' && level === 'read') && permissions[name] !== level,
+    );
+    if (extra.length > 0) {
+      await this.revokeInstallationToken(data.token).catch(() => undefined);
+      throw new Error(`GitHub granted more than was asked: ${extra.map(([name]) => name).join(', ')}`);
+    }
+    return { token: data.token, expiresAt: new Date(data.expires_at) };
+  }
+
+  /** Revoke an installation token now (`DELETE /installation/token`, authenticated by the token itself). */
+  async revokeInstallationToken(token: string): Promise<void> {
+    const response = await fetch('https://api.github.com/installation/token', {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Claude-Code-Slack-Bot/1.0.0',
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    // 401: already revoked or expired — the token is dead either way.
+    if (!response.ok && response.status !== 401) {
+      throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
+    }
+  }
+
   /**
    * List all installations for the GitHub App
    */

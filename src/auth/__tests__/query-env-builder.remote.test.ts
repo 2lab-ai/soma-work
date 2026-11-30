@@ -73,8 +73,8 @@ describe('buildRemoteQueryEnv', () => {
 
 describe('llmUpstreamOf — the turn’s own tenant, read from the credentials taken out', () => {
   it('llmux: the tenant daemon and the tenant key', () => {
-    expect(llmUpstreamOf({ ANTHROPIC_BASE_URL: 'http://llmux.local:9000/', ANTHROPIC_API_KEY: 'k' })).toEqual({
-      baseUrl: 'http://llmux.local:9000',
+    expect(llmUpstreamOf({ ANTHROPIC_BASE_URL: 'http://llmux.example:9000/', ANTHROPIC_API_KEY: 'k' })).toEqual({
+      baseUrl: 'http://llmux.example:9000',
       headers: { 'x-api-key': 'k' },
     });
   });

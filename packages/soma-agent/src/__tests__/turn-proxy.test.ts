@@ -8,7 +8,13 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { type ApiFrame, fromWireData, type RpcCallFrame, type TurnChannelFrame, toWireData } from '@soma/remote-node/frames';
+import {
+  type ApiFrame,
+  fromWireData,
+  type RpcCallFrame,
+  type TurnChannelFrame,
+  toWireData,
+} from '@soma/remote-node/frames';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startTurnProxy, TURN_PROXY_HOST, type TurnProxy } from '../turn-proxy';
 
@@ -90,7 +96,10 @@ describe('the node’s loopback turn proxy', () => {
   });
 
   it('a live turn’s request goes to the main side as api frames, and the main side’s answer comes back', async () => {
-    const body = JSON.stringify({ model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'x'.repeat(200_000) }] });
+    const body = JSON.stringify({
+      model: 'claude-sonnet-4-5',
+      messages: [{ role: 'user', content: 'x'.repeat(200_000) }],
+    });
     const { sent } = fakeTurn(TOKEN, (frame, reply) => {
       if (frame.ch === 'api' && frame.type === 'end') {
         reply({ ch: 'api', type: 'response', id: frame.id, status: 200, headers: { 'content-type': 'text/plain' } });
@@ -111,16 +120,20 @@ describe('the node’s loopback turn proxy', () => {
     expect(request.type === 'request' && request.headers['x-api-key']).toBe(TOKEN);
     const pieces = api.filter((f) => f.type === 'body');
     expect(pieces.length).toBeGreaterThan(1); // 200 KB in 64 KiB pieces
-    expect(Buffer.concat(pieces.map((f) => (f.type === 'body' ? fromWireData(f.data) : Buffer.alloc(0)))).toString()).toBe(
-      body,
-    );
+    expect(
+      Buffer.concat(pieces.map((f) => (f.type === 'body' ? fromWireData(f.data) : Buffer.alloc(0)))).toString(),
+    ).toBe(body);
     expect(api[api.length - 1]).toEqual({ ch: 'api', type: 'end', id: request.id });
   });
 
   it('once the turn ended its token opens nothing', async () => {
     const { turn, sent } = fakeTurn();
     turn.end();
-    const res = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'x-api-key': TOKEN }, body: '{}' });
+    const res = await fetch(`${proxy.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': TOKEN },
+      body: '{}',
+    });
     expect(res.status).toBe(401);
     expect(sent).toEqual([]);
   });
@@ -129,7 +142,11 @@ describe('the node’s loopback turn proxy', () => {
     fakeTurn(TOKEN, (frame, reply) => {
       if (frame.ch === 'api' && frame.type === 'end') reply({ ch: 'api', type: 'abort', id: frame.id, message: 'no' });
     });
-    const res = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'x-api-key': TOKEN }, body: '{}' });
+    const res = await fetch(`${proxy.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': TOKEN },
+      body: '{}',
+    });
     expect(res.status).toBe(502);
   });
 
@@ -200,7 +217,10 @@ describe('the node’s loopback turn proxy', () => {
       expect(env.ANTHROPIC_API_KEY).toBe(TOKEN);
       expect(env.PATH.split(':')[0]).toBe(path.join(runDir, 'turn-bin'));
       const count = Number(env.GIT_CONFIG_COUNT);
-      const config = Array.from({ length: count }, (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]);
+      const config = Array.from({ length: count }, (_, i) => [
+        env[`GIT_CONFIG_KEY_${i}`],
+        env[`GIT_CONFIG_VALUE_${i}`],
+      ]);
       // The helpers git knew are reset first, then ours; the path goes to it so it can name the repository.
       expect(config[0]).toEqual(['credential.helper', '']);
       expect(config.some(([k, v]) => k === 'credential.helper' && v.includes('turn-bin/git-credential-soma'))).toBe(

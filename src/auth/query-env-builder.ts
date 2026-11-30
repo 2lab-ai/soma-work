@@ -403,3 +403,83 @@ export function buildQueryEnv(lease: SlotAuthLease, opts?: QueryEnvOptions): Que
 
   return { env };
 }
+
+// ── remote mode: a turn placed on a node (#1531, .prd/42 §5, R7 · R10) ─────────────────────────────────────────────
+
+/**
+ * Where the main side's LLM proxy sends a node turn's calls, and with what credential: the turn's own upstream,
+ * read from the env the main side built for it (the card owner's llmux tenant, or the lease) and fixed for the turn.
+ * The node never holds any of it.
+ */
+export interface LlmUpstream {
+  /** Origin (and base path) of the upstream, no trailing slash: `/v1/messages` is appended. */
+  readonly baseUrl: string;
+  /** The credential headers the main side attaches, last. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** `anthropic-beta` values the credential needs (an OAuth token needs its beta). */
+  readonly betas?: readonly string[];
+}
+
+const ANTHROPIC_API_ORIGIN = 'https://api.anthropic.com';
+const OAUTH_BETA = 'oauth-2025-04-20';
+
+/**
+ * The upstream a turn's env points at, as the CLI would use it: `ANTHROPIC_API_KEY` → `x-api-key` (llmux: the tenant
+ * key), else `ANTHROPIC_AUTH_TOKEN` → bearer, else the lease's `CLAUDE_CODE_OAUTH_TOKEN` → bearer with the OAuth beta.
+ * `ANTHROPIC_BASE_URL` or Anthropic's API. The operator's `ANTHROPIC_CUSTOM_HEADERS` ride along (never an auth header:
+ * the credential above is the one). Throws when the env holds no credential.
+ */
+export function llmUpstreamOf(env: Readonly<Record<string, string | undefined>>): LlmUpstream {
+  const baseUrl = (env.ANTHROPIC_BASE_URL?.trim() || ANTHROPIC_API_ORIGIN).replace(/\/+$/, '');
+  const headers: Record<string, string> = {};
+  for (const line of (env.ANTHROPIC_CUSTOM_HEADERS ?? '').split(/\r?\n/)) {
+    const at = line.indexOf(':');
+    if (at <= 0) continue;
+    const name = line.slice(0, at).trim().toLowerCase();
+    const value = line.slice(at + 1).trim();
+    if (!name || name === 'authorization' || name === 'x-api-key' || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name)) continue;
+    headers[name] = value;
+  }
+  if (env.ANTHROPIC_API_KEY) return { baseUrl, headers: { 'x-api-key': env.ANTHROPIC_API_KEY, ...headers } };
+  if (env.ANTHROPIC_AUTH_TOKEN) {
+    return { baseUrl, headers: { authorization: `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`, ...headers } };
+  }
+  if (env.CLAUDE_CODE_OAUTH_TOKEN) {
+    return {
+      baseUrl,
+      headers: { authorization: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}`, ...headers },
+      betas: [OAUTH_BETA],
+    };
+  }
+  throw new Error('the turn env holds no LLM credential: a node turn cannot be served');
+}
+
+/**
+ * The remote mode of the query env: `mainEnv` (what {@link buildQueryEnv} and the options builder made for the turn)
+ * without the main side's credentials and paths, plus the upstream those credentials name — which stays on the main
+ * side. `isForbiddenKey` is the wire guard's own list (the remote-node package's `isForbiddenWireEnvKey`, passed in so
+ * this module loads no remote code): the credential names, the main paths (`HOME` · `DATA_DIR` · `SOMA_CONFIG_DIR` · `CLAUDE_CONFIG_DIR` …),
+ * `GITHUB_TOKEN` · `GH_TOKEN` · `GH_CONFIG_DIR`, every `SOMA_*` and `ANTHROPIC_*`. A kept value that holds a removed
+ * credential or names a removed path is dropped too. What the node's CLI then gets for its LLM is its node's loopback
+ * proxy and the turn token — the node agent sets both.
+ */
+export function buildRemoteQueryEnv(
+  mainEnv: Readonly<Record<string, string | undefined>>,
+  isForbiddenKey: (key: string) => boolean,
+): { env: Record<string, string>; upstream: LlmUpstream } {
+  const removed: string[] = [];
+  const kept: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(mainEnv)) {
+    if (value === undefined) continue;
+    if (isForbiddenKey(key)) removed.push(value);
+    else kept.push([key, value]);
+  }
+  // Paths by their value (`/…`, at least two characters) and credentials of a useful length: none may ride along.
+  const needles = removed.filter((value) => (value.startsWith('/') ? value.length > 1 : value.length >= 8));
+  const env: Record<string, string> = {};
+  for (const [key, value] of kept) {
+    if (needles.some((needle) => value.includes(needle))) continue;
+    env[key] = value;
+  }
+  return { env, upstream: llmUpstreamOf(mainEnv) };
+}

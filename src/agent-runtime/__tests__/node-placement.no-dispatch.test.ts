@@ -31,6 +31,25 @@ const productionFiles = execFileSync('git', ['ls-files', '-z', 'src', 'packages'
   )
   .filter((file) => fs.existsSync(path.join(REPO_ROOT, file)));
 
+/** Where production code reads property `name` (`x.name`), outside `except`. */
+function readersOf(name: string, except: (file: string) => boolean): string[] {
+  const out: string[] = [];
+  for (const file of productionFiles) {
+    if (except(file)) continue;
+    const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+    if (!source.includes(name)) continue;
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const visit = (node: ts.Node) => {
+      if (ts.isPropertyAccessExpression(node) && node.name.text === name) {
+        out.push(`${file}:${tree.getLineAndCharacterOfPosition(node.getStart()).line + 1}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+  }
+  return out;
+}
+
 /** Where production code writes property `name`: `x.name = …`, `{ name: … }`, `{ name }`. */
 function writersOf(name: string): string[] {
   const out: string[] = [];
@@ -47,7 +66,10 @@ function writersOf(name: string): string[] {
       ) {
         out.push(at(node));
       }
-      if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && node.name.getText(tree) === name) {
+      if (
+        (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+        node.name.getText(tree) === name
+      ) {
         out.push(at(node));
       }
       ts.forEachChild(node, visit);
@@ -63,8 +85,14 @@ describe('V4a.5 — no production path places a card on a node or hands the buil
     expect(files).toEqual(['src/session-registry.ts']);
   }, 30_000);
 
-  it('no production code supplies the node-turn port', () => {
-    expect(writersOf('nodeTurns')).toEqual([]);
+  it('no production code hands the node-turn port to anything: only the remote side makes it, nobody passes it on', () => {
+    // The services (src/remote-node, loaded behind the registration switch) make the port; no other module writes it…
+    expect(writersOf('nodeTurns').filter((at) => !at.startsWith('src/remote-node/'))).toEqual([]);
+    // …and only the options builder reads it — from its own deps, which no production caller fills with it.
+    const readers = readersOf('nodeTurns', (file) => file.startsWith('src/remote-node/'));
+    expect([...new Set(readers.map((at) => at.slice(0, at.lastIndexOf(':'))))]).toEqual([
+      'src/agent-runtime/claude-code/build-stream-options.ts',
+    ]);
   }, 30_000);
 });
 
@@ -79,7 +107,9 @@ describe('V4a.5 — every kind of ordinary card runs locally', () => {
     getEffectivePluginPaths: () => [],
     buildModelCommandContext: () => undefined,
     mcpConfigBuilder: {
-      buildConfig: vi.fn(async () => ({ permissionMode: 'default', userBypass: false, somaPermissionMode: 'legacy' }) as McpConfig),
+      buildConfig: vi.fn(
+        async () => ({ permissionMode: 'default', userBypass: false, somaPermissionMode: 'legacy' }) as McpConfig,
+      ),
     },
     promptBuilder: { buildSystemPrompt: () => 'PROMPT' },
     sessionRegistry: {
@@ -92,7 +122,14 @@ describe('V4a.5 — every kind of ordinary card runs locally', () => {
     // Even a host that had the port: an ordinary card never reaches it.
     nodeTurns: { prepare },
   });
-  const base = { ownerId: USER, userId: USER, channelId: 'C1', threadTs: '1.1', isActive: true, lastActivity: new Date() };
+  const base = {
+    ownerId: USER,
+    userId: USER,
+    channelId: 'C1',
+    threadTs: '1.1',
+    isActive: true,
+    lastActivity: new Date(),
+  };
 
   it.each([
     ['a Slack thread', {}],

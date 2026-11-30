@@ -491,6 +491,15 @@ const PREVIOUS_CLI_EXIT_WAIT_MS = 2_000 + 5_000 + 1_000;
 /** #1473 — after a SIGKILL of the session's previous CLI, how long the turn waits for that process to be gone. */
 const PREVIOUS_CLI_KILL_WAIT_MS = 2_000;
 
+/**
+ * #1531 — the same wait when the previous CLI is on a node: its SIGKILL is a frame the node acts on, and the node
+ * reports the exit only once it has confirmed the CLI's session empty (its kill grace and confirmation scans). When the
+ * main side gives up on an unanswered SIGKILL (`DEFAULT_KILL_EXIT_DEADLINE_MS`, 10 s) or the connection was lost, the
+ * session stays held until the node's `turn-ended {cleared: true}`, which a node that lost its connection sends after
+ * its control-loss grace (10 s). The turn waits that long; it never starts while the node has not confirmed.
+ */
+const PREVIOUS_REMOTE_CLI_KILL_WAIT_MS = 20_000;
+
 /** #1473 — the session's previous CLI survived a kill: this turn does not start a second one beside it. */
 export class PreviousCliStillRunningError extends Error {
   constructor(readonly sessionKey: string) {
@@ -1742,13 +1751,20 @@ export class ClaudeHandler implements TurnSteeringPort {
       if (!exited && !signal?.aborted) {
         // The bound is no proof of exit: the session's previous CLI is killed, and the turn waits for it once more. One
         // that survives even that is not run beside — this turn fails instead (round 6, grok/astra).
+        // #1531 — a CLI on a node: the kill goes as a frame, and its end is the node's to confirm.
+        const remote = registry.hasRemoteChildFor(sessionKey);
         const killed = registry.killSession(sessionKey, 'SIGKILL');
         this.logger.warn('The session’s previous CLI did not exit in time — killed', {
           sessionKey,
           boundMs: PREVIOUS_CLI_EXIT_WAIT_MS,
           killed,
+          remote,
         });
-        exited = await registry.waitForSessionExit(sessionKey, PREVIOUS_CLI_KILL_WAIT_MS, signal);
+        exited = await registry.waitForSessionExit(
+          sessionKey,
+          remote ? PREVIOUS_REMOTE_CLI_KILL_WAIT_MS : PREVIOUS_CLI_KILL_WAIT_MS,
+          signal,
+        );
         if (!exited && !signal?.aborted) throw new PreviousCliStillRunningError(sessionKey);
       }
     }
@@ -1827,7 +1843,10 @@ export class ClaudeHandler implements TurnSteeringPort {
       // unavailable / ccp mode) falls back to the shared key = legacy tenant.
       // The lease carries the daemon it belongs to, so an llmux switch during
       // issuance cannot pair this key with a different daemon's URL.
-      const tenantUserId = session?.currentInitiatorId || session?.userId || slackContext?.user;
+      // #1531 — a node card's calls are metered to the card's owner, whoever spoke this turn (R7).
+      const tenantUserId = session?.nodePlacement
+        ? session.ownerId
+        : session?.currentInitiatorId || session?.userId || slackContext?.user;
       const llmuxTenant = await userTenantKey(tenantUserId);
       const { env: queryEnv } = buildQueryEnv(lease, { llmuxTenant });
       const { options, getStderrBuffer } = await buildStreamOptions(

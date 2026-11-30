@@ -51,7 +51,11 @@ beforeEach(() => {
 function endpoint(tokens: TurnTokens) {
   const out: ApiFrame[] = [];
   const api = createApiEndpoint(
-    { binding: BINDING, upstream: { baseUrl: upstreamUrl, headers: { 'x-api-key': OWNER_TENANT_KEY } }, models: [MODEL] },
+    {
+      binding: BINDING,
+      upstream: { baseUrl: upstreamUrl, headers: { 'x-api-key': OWNER_TENANT_KEY } },
+      models: [MODEL],
+    },
     (frame) => {
       out.push(frame);
       return true;
@@ -84,7 +88,8 @@ function endpoint(tokens: TurnTokens) {
   return { api, exchange, out };
 }
 
-const messages = (model = MODEL) => JSON.stringify({ model, max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] });
+const messages = (model = MODEL) =>
+  JSON.stringify({ model, max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] });
 
 describe('the LLM proxy (api channel, main end)', () => {
   it('forwards a Messages request to the fixed upstream with the card owner’s credential, never the node’s', async () => {
@@ -220,14 +225,25 @@ describe('the LLM proxy (api channel, main end)', () => {
     const tokens = new TurnTokens();
     const out: ApiFrame[] = [];
     const api = createApiEndpoint(
-      { binding: BINDING, upstream: { baseUrl: 'http://127.0.0.1:9', headers: { 'x-api-key': OWNER_TENANT_KEY } }, models: [MODEL] },
+      {
+        binding: BINDING,
+        upstream: { baseUrl: 'http://127.0.0.1:9', headers: { 'x-api-key': OWNER_TENANT_KEY } },
+        models: [MODEL],
+      },
       (frame) => {
         out.push(frame);
         return true;
       },
       { tokens },
     );
-    api.onFrame({ ch: 'api', type: 'request', id: 1, method: 'POST', path: '/v1/messages', headers: { 'x-api-key': tokens.issue(BINDING) } });
+    api.onFrame({
+      ch: 'api',
+      type: 'request',
+      id: 1,
+      method: 'POST',
+      path: '/v1/messages',
+      headers: { 'x-api-key': tokens.issue(BINDING) },
+    });
     api.onFrame({ ch: 'api', type: 'body', id: 1, data: toWireData(Buffer.from(messages())) });
     api.onFrame({ ch: 'api', type: 'end', id: 1 });
     const deadline = Date.now() + 10_000;

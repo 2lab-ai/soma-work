@@ -1,10 +1,13 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../env-paths', () => ({
-  DATA_DIR: require('path').join(process.env.TMPDIR ?? require('os').tmpdir(), 'soma-work-session-registry-node-placement'),
+  DATA_DIR: require('path').join(
+    process.env.TMPDIR ?? require('os').tmpdir(),
+    'soma-work-session-registry-node-placement',
+  ),
 }));
 
 import { SessionRegistry } from '../session-registry';
