@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { processStartTime } from '../cli-processes';
+import { AgentLockError, acquireAgentLock, processStartTime } from '../cli-processes';
 import { writeCredentials } from '../credentials';
 import {
   installService,
@@ -83,6 +83,30 @@ function registered(paths = agentPaths(path.join(userHome, '.soma-agent'))) {
 }
 
 const PROGRAM = ['/usr/local/bin/node', '/opt/soma-agent/dist/cli.js', 'run'];
+
+/** A process that stands for an agent (launchd's, or one run in the foreground), with its start time. */
+async function standIn(): Promise<{ pid: number; startedAt: string; kill: () => void }> {
+  const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+  let startedAt: string | undefined;
+  for (let i = 0; i < 100 && !startedAt; i += 1) {
+    startedAt = processStartTime(child.pid as number);
+    if (!startedAt) await new Promise((r) => setTimeout(r, 20));
+  }
+  return { pid: child.pid as number, startedAt: startedAt as string, kill: () => child.kill('SIGKILL') };
+}
+
+function credentialsWithWorkRoot(paths: ReturnType<typeof agentPaths>, workRoot: string) {
+  writeCredentials(paths, {
+    version: 1,
+    nodeId: 'node_abc',
+    url: 'https://soma.example.com',
+    name: 'mac',
+    workRoot,
+    publicKey: 'pub',
+    privateKey: 'priv',
+    registeredAt: '2026-11-30T00:00:00.000Z',
+  });
+}
 
 describe('launchd user agent', { timeout: 30_000 }, () => {
   it('renders a user LaunchAgent: label, program, start at load, kept alive while registered, logs in the agent home', () => {
@@ -308,6 +332,115 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     }
     expect(credentialsWhileStopping).toBe(true);
     expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('launchd’s agent lets go after the bootout and a foreground run takes the home first: uninstall refuses, the run keeps its files', async () => {
+    const paths = registered();
+    const job = await standIn();
+    const foreground = await standIn();
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(
+      path.join(paths.run, 'agent.lock'),
+      JSON.stringify({ pid: job.pid, startedAt: job.startedAt, token: 'job' }),
+    );
+    const runFile = path.join(paths.run, `turn-${'e'.repeat(32)}.json`);
+    let loaded = true;
+    const run: RunCommand = (_command, args) => {
+      if (args[0] === 'print') {
+        return loaded
+          ? { status: 0, stdout: `\tstate = running\n\tpid = ${job.pid}\n`, stderr: '' }
+          : { status: 113, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'bootout') {
+        loaded = false;
+        // launchd's agent stops and lets its lock go — and a `soma-agent run` started by hand takes it right then,
+        // with a turn of its own on disk.
+        job.kill();
+        fs.rmSync(path.join(paths.run, 'agent.lock'));
+        acquireAgentLock(paths.run, { self: { pid: foreground.pid, startedAt: foreground.startedAt } });
+        fs.writeFileSync(runFile, '{"the":"foreground run’s turn"}');
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    try {
+      const error = await uninstallService({
+        paths,
+        userHome,
+        uid: 501,
+        run,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      }).catch((e: Error) => e);
+      expect(error).toBeInstanceOf(ServiceError);
+      for (const kept of [paths.credentials, runFile, path.join(paths.home, 'owned.json')]) {
+        expect(fs.existsSync(kept), kept).toBe(true);
+      }
+      expect(JSON.parse(fs.readFileSync(path.join(paths.run, 'agent.lock'), 'utf8')).pid).toBe(foreground.pid);
+    } finally {
+      job.kill();
+      foreground.kill();
+    }
+  });
+
+  it('no agent holds the home: uninstall takes its lock first and removes under it — a run that starts meanwhile is refused', async () => {
+    const paths = registered();
+    const contender = await standIn();
+    let refusedMeanwhile: unknown;
+    let credentialsWhileLocked: boolean | undefined;
+    try {
+      await uninstallService({
+        paths,
+        userHome,
+        uid: 501,
+        run: recorder(false).run,
+        sleep: async () => undefined,
+        onLocked: () => {
+          credentialsWhileLocked = fs.existsSync(paths.credentials);
+          try {
+            acquireAgentLock(paths.run, { self: { pid: contender.pid, startedAt: contender.startedAt } });
+          } catch (error) {
+            refusedMeanwhile = error;
+          }
+        },
+      });
+    } finally {
+      contender.kill();
+    }
+    expect(credentialsWhileLocked).toBe(true);
+    expect(refusedMeanwhile).toBeInstanceOf(AgentLockError);
+    expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('refuses a work root that is the user home, the agent home or a folder above them under another name — a case-only spelling, a link — and keeps them', async () => {
+    const paths = registered();
+    fs.writeFileSync(path.join(userHome, 'keep.txt'), 'mine');
+    const aliases: string[] = [];
+    // The same folder spelled with other case, on a case-insensitive volume (the macOS default).
+    if (fs.existsSync(path.join(root, 'HOME'))) aliases.push(path.join(root, 'HOME'));
+    // A link to the user home; a path through a link to the folder above it; that folder by a link; the agent home
+    // through it.
+    fs.symlinkSync(userHome, path.join(root, 'home-link'));
+    fs.symlinkSync(root, path.join(root, 'up'));
+    aliases.push(
+      path.join(root, 'home-link'),
+      path.join(root, 'up', 'home'),
+      path.join(root, 'up'),
+      path.join(root, 'up', 'home', '.soma-agent'),
+    );
+    if (process.platform === 'darwin') expect(aliases).toContain(path.join(root, 'HOME'));
+    for (const workRoot of aliases) {
+      credentialsWithWorkRoot(paths, workRoot);
+      const error = await uninstallService({
+        paths,
+        userHome,
+        uid: 501,
+        run: recorder(false).run,
+        removeWorkRoot: true,
+        sleep: async () => undefined,
+      }).catch((e: Error) => e);
+      expect(error, workRoot).toBeInstanceOf(ServiceError);
+      expect(fs.readFileSync(path.join(userHome, 'keep.txt'), 'utf8')).toBe('mine');
+      expect(fs.existsSync(paths.credentials), workRoot).toBe(true);
+    }
   });
 
   it('removes the marker only while it reads as uninstall found it', async () => {

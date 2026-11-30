@@ -109,6 +109,41 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(ledger.list()).toEqual([]);
   });
 
+  it('two generations of one pid keep apart: a later turn whose CLI got the pid of an earlier, unconfirmed one', () => {
+    const dir = runDir();
+    const ledger = createCliProcessLedger(dir);
+    const earlier = {
+      runId: 'a'.repeat(32),
+      pid: 4300,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 's-old',
+      turnId: 't-old',
+      channelId: 'c-old',
+      marker: 'm-old',
+      turnStartedAt: T0_MS,
+    };
+    // Kept: that turn is not confirmed ended. Then the OS gives its pid to the next turn's CLI.
+    ledger.record(earlier);
+    ledger.record({
+      ...earlier,
+      runId: 'b'.repeat(32),
+      startedAt: 'Mon Nov 30 11:00:00 2026',
+      sessionKey: 's-new',
+      turnId: 't-new',
+      channelId: 'c-new',
+      marker: 'm-new',
+    });
+    expect(
+      ledger
+        .list()
+        .map((r) => r.sessionKey)
+        .sort(),
+    ).toEqual(['s-new', 's-old']);
+    // Each goes by its own run: the later turn's end leaves the earlier record as it was.
+    ledger.remove('b'.repeat(32));
+    expect(ledger.list()).toMatchObject([{ sessionKey: 's-old', turnId: 't-old', marker: 'm-old' }]);
+  });
+
   it('throws when it cannot record (the caller must not start the CLI), and never records an unknown start time', () => {
     const dir = runDir();
     const ledger = createCliProcessLedger(dir);

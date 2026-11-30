@@ -424,6 +424,55 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
   });
 
+  it('the launch gate opens only on its own run’s record — never on an earlier turn’s record that names the same pid', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const gate = path.join(h.paths.run, 'launch-gate.sh');
+    const ran = path.join(h.root, 'gate-ran-own');
+    const cli = path.join(h.root, 'gate-cli-own.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\necho ran > "${ran}"\n`, { mode: 0o755 });
+    const ownRun = 'c'.repeat(32);
+    const child = spawn(gate, [], {
+      env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_RUN_ID: ownRun, SOMA_AGENT_CLI: cli },
+      stdio: 'ignore',
+    });
+    strays.push(child.pid as number);
+    const pid = child.pid as number;
+    const ledger = createCliProcessLedger(h.paths.run);
+    // An earlier turn's record, kept (not confirmed ended), names the pid the OS has just given this CLI.
+    ledger.record({
+      runId: 'd'.repeat(32),
+      pid,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-earlier',
+      turnId: 'earlier-1',
+      channelId: 'ch_earlier',
+      marker: 'marker-earlier',
+      turnStartedAt: Date.now() - 60_000,
+    });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(fs.existsSync(ran)).toBe(false);
+    // Its own run's record: now it execs.
+    ledger.record({
+      runId: ownRun,
+      pid,
+      startedAt: processStartTime(pid) as string,
+      sessionKey: 'sess-own',
+      turnId: 'own-1',
+      channelId: 'ch_own',
+      marker: 'marker-own',
+      turnStartedAt: Date.now(),
+    });
+    await waitFor(() => fs.existsSync(ran), 5_000, 'the gate to exec the CLI');
+    // Both records stay, each its own.
+    expect(
+      ledger
+        .list()
+        .map((r) => r.sessionKey)
+        .sort(),
+    ).toEqual(['sess-earlier', 'sess-own']);
+  });
+
   it('the launch gate execs the CLI only once its record exists', async () => {
     h.start();
     await h.main.waitFor('hello');

@@ -22,6 +22,7 @@ import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import type { MainChannel } from '../__fixtures__/fake-main';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
 import type { CliCache } from '../cli-cache';
+import { createCliProcessLedger } from '../cli-processes';
 
 let work: string;
 let registry: FakeRegistry;
@@ -100,6 +101,39 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     expect(started()).toEqual([]);
     const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w1', 5_000);
     expect(ended.cleared).toBe(true);
+  });
+
+  it('a turn is on disk before its data connection opens: while its CLI is fetched, the record names it (preparing)', async () => {
+    const held = heldCache();
+    h.start({ cliCache: held.cache });
+    await h.main.waitFor('hello');
+    const { channel } = await h.turn({ sessionKey: 'sess-w7', turnId: 'prep-1' });
+    // The data connection is open and the CLI not there yet: an agent killed now leaves the next one this record.
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([
+      { state: 'preparing', sessionKey: 'sess-w7', turnId: 'prep-1', channelId: channel.channelId },
+    ]);
+    channel.close('done');
+    held.release();
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w7', 5_000);
+    await waitFor(() => createCliProcessLedger(h.paths.run).list().length === 0, 5_000, 'the record to go');
+  });
+
+  it('a turn the node cannot keep on disk gets no data connection — its one-time token is never used', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    fs.chmodSync(h.paths.run, 0o500);
+    try {
+      void h.main.openChannel(h.credentials.nodeId, { sdkVersion: '9.9.1', cliVersion: CLI, sessionKey: 'sess-w8' });
+      await waitFor(
+        () => h.logs.some((line) => /cannot keep the turn/.test(line)),
+        5_000,
+        'the node to refuse the turn',
+      );
+      await new Promise((r) => setTimeout(r, 500));
+      expect(h.main.count('channel')).toBe(0);
+    } finally {
+      fs.chmodSync(h.paths.run, 0o700);
+    }
   });
 
   it('control lost before a turn’s CLI started: its data connection takes no spawn — none starts within the grace', async () => {
