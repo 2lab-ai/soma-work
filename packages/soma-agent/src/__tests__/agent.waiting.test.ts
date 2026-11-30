@@ -121,6 +121,31 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     expect(turn.closed()).toBe(true);
   });
 
+  it('control lost while the CLI is fetched and the data connection is still closing: what waited is not handed over', async () => {
+    const held = heldCache();
+    h.start({ cliCache: held.cache });
+    await h.main.waitFor('hello');
+    const { channel } = await h.turn({ sessionKey: 'sess-w6' });
+    const marker = path.join(h.root, 'w6-ran');
+    channel.send(markSpawn(channel, marker));
+    channel.send({ type: 'stdin-end' });
+    await new Promise((r) => setTimeout(r, 200));
+    // The main side stops reading that connection: the node's close cannot complete, so the frames that waited are
+    // still there when the fetch ends.
+    h.main.pauseChannel(channel.channelId);
+    h.main.dropControl(h.credentials.nodeId);
+    await waitFor(
+      () => h.logs.some((line) => line.startsWith('control: disconnected')),
+      5_000,
+      'the node to see control go',
+    );
+    held.release();
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(started()).toEqual([]);
+    h.main.resumeChannel(channel.channelId);
+  });
+
   it('a second spawn while the CLI is still being fetched is refused at once, and nothing is kept for it', async () => {
     const held = heldCache();
     h.start({ cliCache: held.cache });

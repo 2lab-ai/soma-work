@@ -103,9 +103,9 @@ export async function endTurnProcesses(
   if (left.length === 0) return 'none';
   if (options.killGraceMs > 0) {
     lookups.signal(left, 'SIGTERM');
+    // The set as read again at the end of the grace (settle's last read) is what gets SIGKILL.
     left = await settle(options.killGraceMs);
     if (left.length === 0) return 'ended';
-    left = await scan();
   }
   lookups.signal(left, 'SIGKILL');
   return (await settle(options.killWaitMs ?? DEFAULT_KILL_WAIT_MS)).length === 0 ? 'ended' : 'left';
