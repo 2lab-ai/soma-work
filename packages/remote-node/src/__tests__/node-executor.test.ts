@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ChannelClose, FrameChannel } from '../channel';
 import { type Frame, fromWireData, toWireData } from '../frames';
-import { type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
+import { MIN_CONFIRMATION_SCANS, type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
 import { isProcessAlive, type ProcessRow, processTableAsync } from '../process-tree';
 
 let dir: string;
@@ -695,6 +695,26 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: true });
     expect(isProcessAlive(bystander.pid as number)).toBe(true);
+  });
+
+  it('the confirmation window covers at least the minimum number of full scans, however slow a scan is', async () => {
+    expect(MIN_CONFIRMATION_SCANS).toBeGreaterThanOrEqual(3);
+    let scans = 0;
+    const session = serve('sessionHolder', {
+      watchMs: 60_000,
+      killGraceMs: 100,
+      // Every scan takes 400 ms; the grandchild only goes away on the third scan after the kill.
+      listSession: async (sid) => {
+        scans += 1;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return scans >= 6 ? [] : [sid + 1_000_000];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    session.main.send({ type: 'kill', signal: 'SIGKILL' });
+    await until(() => session.exit(), 30_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: true });
   });
 
   it('a noted descendant that is now an unreaped zombie does not hold the session', async () => {

@@ -428,7 +428,7 @@ describe('createRemoteProcessFactory', () => {
     } catch (error) {
       thrown = error as Error;
     }
-    expect(thrown?.message).toMatch(/a main-side path/);
+    expect(thrown?.message).toMatch(/a main-side path|a file URI/);
     expect(thrown?.message).not.toMatch(/main\/(home|data|config|claude|gh)-|main-llm/);
     expect(openChannel).not.toHaveBeenCalled();
   });

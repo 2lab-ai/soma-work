@@ -196,7 +196,7 @@ describe('main-side paths', () => {
       { cwd: '/node', args: ['--add-dir', 'file:///main/home/config'], env: {} },
       'args[1]: a main-side path',
     ],
-    ['the cwd', { cwd: 'file:///main/home/config', args: [], env: {} }, 'cwd: a main-side path'],
+    ['the cwd', { cwd: 'file:///main/home/config', args: [], env: {} }, 'cwd: a file URI'],
     [
       'a JSON string',
       {
@@ -224,13 +224,40 @@ describe('main-side paths', () => {
         args: ['--mcp-config', JSON.stringify({ mcpServers: { s: { args: ['file://localhost/main/home/x'] } } })],
         env: {},
       },
-      'args[1]: a main-side path',
+      'args[1]: a file URI',
     ],
     ['/./ in the path', { cwd: '/node', args: ['--add-dir', '/./main/home/x'], env: {} }, 'args[1]: a main-side path'],
     ['/a/../ in the path', { cwd: '/a/../main/home', args: [], env: {} }, 'cwd: a main-side path'],
     ['a leading //', { cwd: '/node', args: ['//main/home'], env: {} }, 'args[0]: a main-side path'],
   ])('a file:// URL or a // run does not shield a main path — in %s', (_where, frame, finding) => {
     expect(inspectSpawnFrame(frame, { mainPaths })).toEqual([finding]);
+  });
+
+  it.each([
+    ['astra: a %20-encoded file URI', 'file:///Library/Application%20Support/soma/settings.json'],
+    ['grok: a file URI with a host', 'file://127.0.0.1/main/home/config'],
+    ['an encoded scheme', 'file%3A///etc/hosts'],
+  ])('refuses any file URI outright — %s', (_label, arg) => {
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--x', arg], env: {} }, { mainPaths })).toEqual([
+      'args[1]: a file URI',
+    ]);
+    expect(inspectSpawnFrame({ cwd: '/node', args: [], env: { DISABLE_AUTO_COMPACT: arg } })).toEqual([
+      'env.DISABLE_AUTO_COMPACT: a file URI',
+    ]);
+  });
+
+  it('checks the percent-decoded form and treats a URL authority as a path boundary', () => {
+    const paths = mainPathsOf({ HOME: '/Library/Application Support/soma', DATA_DIR: '/main/data' });
+    const json = JSON.stringify({ s: { args: ['/Library/Application%20Support/soma/settings.json'] } });
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--mcp-config', json], env: {} }, { mainPaths: paths })).toEqual([
+      'args[1]: a main-side path',
+    ]);
+    expect(
+      inspectSpawnFrame({ cwd: '/node', args: ['https://host/main/data/x'], env: {} }, { mainPaths: paths }),
+    ).toEqual(['args[0]: a main-side path']);
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['%zz/srv/main/data/x'], env: {} }, { mainPaths: paths })).toEqual(
+      [],
+    );
   });
 
   it('nor is a path that merely ends in one (/srv/main/home is not /main/home)', () => {
