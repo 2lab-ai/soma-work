@@ -680,6 +680,60 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(fs.existsSync(paths.credentials)).toBe(true);
   });
 
+  it('a link inside `run` is removed as a link — what it points to is never entered', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    const outside = path.join(root, 'linked-from-run');
+    fs.mkdirSync(path.join(outside, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'sub', 'keep.txt'), 'someone else’s');
+    fs.symlinkSync(outside, path.join(paths.run, 'elsewhere'));
+    fs.mkdirSync(path.join(paths.run, 'real'));
+    fs.symlinkSync(path.join(outside, 'sub'), path.join(paths.run, 'real', 'deeper'));
+    await uninstallService({ paths, userHome, uid: 501, run: recorder(false).run, sleep: async () => undefined });
+    expect(fs.readFileSync(path.join(outside, 'sub', 'keep.txt'), 'utf8')).toBe('someone else’s');
+    expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('`run` swapped for a link while a left turn is being swept: no result is written where the link points', async () => {
+    const paths = registered();
+    createCliProcessLedger(paths.run).record({
+      runId: '7'.repeat(32),
+      pid: 2 ** 22 + 4800,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-swept',
+      turnId: 'swept-1',
+      channelId: 'ch',
+      marker: 'marker-swept',
+      turnStartedAt: Date.now() - 5_000,
+    });
+    const outside = path.join(root, 'swept-outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+    let swapped = false;
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      processes: {
+        table: async () => {
+          if (!swapped) {
+            swapped = true;
+            fs.renameSync(paths.run, path.join(paths.home, 'run-moved'));
+            fs.symlinkSync(outside, paths.run);
+          }
+          return [];
+        },
+        listSession: async () => [],
+        findMarked: async () => [],
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(fs.readdirSync(outside)).toEqual(['keep.txt']);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+  });
+
   it('`run` is a link out of the agent home: uninstall refuses and touches nothing — not the folder it points to, not the registration', async () => {
     const paths = registered();
     const outside = path.join(root, 'outside');
