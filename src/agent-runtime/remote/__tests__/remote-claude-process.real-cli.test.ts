@@ -106,6 +106,8 @@ let mock: MockMessagesApi;
 let node: LoopbackNode;
 let nodeRoot: string;
 let nodeConfigDir: string;
+/** The node's work root: the only place where it makes a missing working folder. */
+let workRoot: string;
 let mainConfigDir: string;
 const mainFramesAll: RecordedFrame[] = [];
 
@@ -155,6 +157,8 @@ interface TurnSetup {
   readonly options: Partial<Options>;
   readonly sessionKey?: string;
   readonly deadAfterMs?: number;
+  /** How long the registry holds a remote child whose exit the node never confirmed (ms). */
+  readonly unconfirmedHoldMs?: number;
   readonly nodeUrl?: string;
   readonly nodeFrames?: RecordedFrame[];
   /** Called for each SDK message; may drive the turn (abort, close, kill) once it reaches a point. */
@@ -206,6 +210,7 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
   const stderr: string[] = [];
   const factory = createRemoteProcessFactory({
     cliVersion: PINNED_CLI_VERSION,
+    unconfirmedHoldMs: setup.unconfirmedHoldMs,
     openChannel: () =>
       tapChannel(
         webSocketFrameChannel(new WebSocket(setup.nodeUrl ?? node.url), { deadAfterMs: setup.deadAfterMs }),
@@ -270,6 +275,19 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
   };
 }
 
+/**
+ * The gate `ClaudeHandler` runs before a turn's query starts (`awaitPreviousRunEnd`, claude-handler.ts): the session's
+ * previous CLI must be gone — waited for, then killed and waited for once more; otherwise the turn fails and no CLI
+ * is spawned. Bounds are the test's.
+ */
+async function nextTurnMayStart(sessionKey: string, waitMs: number, killWaitMs: number): Promise<boolean> {
+  const registry = getClaudeChildProcessRegistry();
+  if (!registry.hasLiveChildFor(sessionKey)) return true;
+  if (await registry.waitForSessionExit(sessionKey, waitMs)) return true;
+  registry.killSession(sessionKey, 'SIGKILL');
+  return registry.waitForSessionExit(sessionKey, killWaitMs);
+}
+
 function resultOf(run: TurnRun): Extract<SDKMessage, { type: 'result' }> | undefined {
   return run.messages.find((m): m is Extract<SDKMessage, { type: 'result' }> => m.type === 'result');
 }
@@ -306,6 +324,8 @@ beforeAll(async () => {
   nodeConfigDir = path.join(nodeRoot, 'claude-config');
   fs.mkdirSync(nodeConfigDir);
   fs.mkdirSync(path.join(nodeRoot, 'home'));
+  workRoot = path.join(nodeRoot, 'work-root');
+  fs.mkdirSync(workRoot);
   mainConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn1-main-config-'));
   mock = await startMockMessagesApi();
   const binary = nodeCliBinary();
@@ -325,6 +345,7 @@ beforeAll(async () => {
     },
     resolveCli: (version) => (version === PINNED_CLI_VERSION ? binary : undefined),
     killGraceMs: 1_000,
+    workRoot,
   });
   console.log(
     `[rn1-receipt] real CLI ${PINNED_CLI_VERSION} at ${path.relative(process.cwd(), binary)}, node ${process.version}`,
@@ -877,7 +898,21 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(run.children[0].exits).toEqual([[0, null]]);
   }, 60_000);
 
-  it('a working folder missing on the node fails the turn with an error, and nothing creates it', async () => {
+  it('a working folder missing on the node is made by the node, inside its work root, and the first turn runs there', async () => {
+    const cwd = path.join(workRoot, `session-${randomUUID()}`);
+    mock.setScript(({ body }) => (body.messages.length === 1 ? text('made') : undefined));
+    expect(fs.existsSync(cwd)).toBe(false);
+    const run = await runTurn({ prompt: 'hello', options: { cwd } });
+
+    expect(run.error).toBeUndefined();
+    expect(resultOf(run)?.subtype).toBe('success');
+    expect(fs.statSync(cwd).isDirectory()).toBe(true);
+    // The node made it (the main side's remote code has no file system access at all — a source check below).
+    expect(node.events.slice(run.nodeEventsFrom).map((e) => e.type)).toEqual(['created-cwd', 'spawned', 'exited']);
+    expect(run.children[0].exits).toEqual([[0, null]]);
+  }, 60_000);
+
+  it('a missing working folder outside the node’s work root fails the turn with an error, and nobody makes it', async () => {
     const missing = path.join(nodeRoot, `no-such-folder-${randomUUID()}`);
     const before = mock.requests.length;
     const run = await runTurn({ prompt: 'hello', options: { cwd: missing } });
@@ -891,8 +926,17 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(node.events.slice(run.nodeEventsFrom).map((e) => e.type)).toEqual(['refused']);
   }, 60_000);
 
-  it('a lost channel ends the turn on the main side and the CLI tree on the node', async () => {
+  it('the main side’s remote code never touches the file system (it cannot make a node folder)', () => {
+    for (const file of ['remote-claude-process.ts', 'wire-env.ts']) {
+      const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+      expect(source, file).not.toMatch(/from\s+['"](node:)?fs(\/promises)?['"]|mkdir/);
+    }
+  });
+
+  it('a lost channel ends the turn on the main side and the CLI tree on the node; the session is held until the node’s cleanup must be over', async () => {
     const cwd = freshNodeFolder();
+    const sessionKey = `rn1:lost:${randomUUID()}`;
+    const holdMs = 2_500;
     const marker = 'sleep 37.4';
     mock.setScript(({ body }) =>
       body.messages.length === 1
@@ -904,6 +948,8 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     let exitAt = 0;
     const run = await runTurn({
       prompt: 'sleep',
+      sessionKey,
+      unconfirmedHoldMs: holdMs,
       options: { cwd, permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },
       onMessage: async (message) => {
         if (message.type !== 'assistant' || droppedAt) return;
@@ -919,12 +965,23 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(run.children[0].errors[0].message).toMatch(/channel/i);
     expect(run.children[0].exits).toHaveLength(1);
     expect(exitAt - droppedAt).toBeLessThan(5_000);
+    // The node never confirmed the exit: the next turn of the session does not start while its CLI may still run.
+    const spawnsBefore = node.events.filter((e) => e.type === 'spawned').length;
+    expect(getClaudeChildProcessRegistry().hasLiveChildFor(sessionKey)).toBe(true);
+    expect(await nextTurnMayStart(sessionKey, 300, 300)).toBe(false);
+    expect(node.events.filter((e) => e.type === 'spawned').length).toBe(spawnsBefore);
     const cliPid = spawnedPids(run)[0];
     await waitFor(
       () => !isProcessAlive(cliPid) && toolPid !== undefined && !isProcessAlive(toolPid),
       6_000,
       'the node to end the CLI tree',
     );
+    // Once the hold is over the session is released, and its next turn runs normally.
+    expect(await nextTurnMayStart(sessionKey, holdMs + 2_000, 300)).toBe(true);
+    mock.setScript(({ body }) => (body.messages.length === 1 ? text('again') : undefined));
+    const again = await runTurn({ prompt: 'again', sessionKey, options: { cwd } });
+    expect(again.error).toBeUndefined();
+    expect(node.events.filter((e) => e.type === 'spawned').length).toBe(spawnsBefore + 1);
   }, 90_000);
 
   it('a silent channel (no frame, no answer to pings) ends the turn within the configured bound, and the node ends its CLI', async () => {

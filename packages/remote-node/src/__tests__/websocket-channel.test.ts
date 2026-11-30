@@ -71,6 +71,18 @@ describe('webSocketFrameChannel', () => {
     expect(main.send({ type: 'stdin-end' })).toBe(false);
   });
 
+  it('a message over the size bound closes the channel before it is parsed', async () => {
+    const { url, sockets } = await server();
+    const main = webSocketFrameChannel(new WebSocket(url), { maxMessageBytes: 1024 });
+    const closes: ChannelClose[] = [];
+    main.onClose((info) => closes.push(info));
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    sockets[0].send(JSON.stringify({ type: 'stdout', data: Buffer.alloc(2048).toString('base64') }));
+    await until(() => closes.length === 1);
+    expect(closes[0].reason).toMatch(/larger than/);
+  });
+
   it('a frame that does not decode closes the channel (fail closed)', async () => {
     const { url, sockets } = await server();
     const main = webSocketFrameChannel(new WebSocket(url));

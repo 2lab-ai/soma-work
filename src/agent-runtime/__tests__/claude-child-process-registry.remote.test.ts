@@ -119,6 +119,51 @@ describe('ClaudeChildProcessRegistry — remote children', () => {
   });
 });
 
+describe('ClaudeChildProcessRegistry — a remote exit the node never confirmed', () => {
+  function unconfirmed(holdMs: number): FakeRemoteChild {
+    const child = remoteChild();
+    Object.defineProperties(child, {
+      exitConfirmed: { get: () => false },
+      unconfirmedHoldMs: { value: holdMs },
+    });
+    return child;
+  }
+
+  it('holds the session for the hold: live to the next turn’s cleanup, nothing to kill, then released', async () => {
+    const registry = new ClaudeChildProcessRegistry();
+    const child = unconfirmed(200);
+    registry.track(child, { sessionKey: 'work:C1:1.1' });
+    child.finish(null, null);
+
+    expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(true);
+    expect(registry.killSession('work:C1:1.1', 'SIGKILL')).toBe(0);
+    expect(await registry.waitForSessionExit('work:C1:1.1', 50)).toBe(false);
+    const started = Date.now();
+    expect(await registry.waitForSessionExit('work:C1:1.1', 2_000)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(false);
+  });
+
+  it('does not hold up shutdown: drain is not waiting on what it cannot reach', async () => {
+    const registry = new ClaudeChildProcessRegistry();
+    const child = unconfirmed(60_000);
+    registry.track(child, { sessionKey: 'work:C1:1.1' });
+    child.finish(null, null);
+    const started = Date.now();
+    await registry.drain({ graceMs: 1_000, killWaitMs: 100 });
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('a confirmed exit releases the session at once', () => {
+    const registry = new ClaudeChildProcessRegistry();
+    const child = remoteChild();
+    Object.defineProperties(child, { exitConfirmed: { get: () => true }, unconfirmedHoldMs: { value: 60_000 } });
+    registry.track(child, { sessionKey: 'work:C1:1.1' });
+    child.finish(0, null);
+    expect(registry.hasLiveChildFor('work:C1:1.1')).toBe(false);
+  });
+});
+
 describe('createTrackedClaudeProcessSpawner — remote factory', () => {
   it('uses the given factory instead of a local spawn, hands it the stderr sink, and tracks the child by session', () => {
     const child = remoteChild();

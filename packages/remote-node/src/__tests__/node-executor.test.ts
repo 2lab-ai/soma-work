@@ -67,6 +67,16 @@ const CLIS = {
     process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
     process.stdin.resume();
     process.stdin.on('end', () => setTimeout(() => process.exit(0), 800));`,
+  groupChildBeforeExit: `
+    const { spawn } = require('node:child_process');
+    process.stdin.resume();
+    process.stdin.on('end', () => {
+      // Right before a normal exit: a child moved to a process group of its own (same session), left running.
+      const child = spawn('perl', ['-e', 'setpgrp(0, 0); exec "sleep", "67"'], { stdio: 'ignore' });
+      setTimeout(() => {
+        process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n', () => setTimeout(() => process.exit(0), 30));
+      }, 150);
+    });`,
   closesStdin: `
     require('node:fs').closeSync(0);
     process.stdout.write('closed\\n');
@@ -152,7 +162,7 @@ interface Session {
 
 function serve(
   cli: CliName | undefined,
-  overrides: { baseEnv?: Record<string, string>; killGraceMs?: number; executable?: string } = {},
+  overrides: { baseEnv?: Record<string, string>; killGraceMs?: number; executable?: string; workRoot?: string } = {},
 ): Session {
   const { main, node } = channelPair();
   const received: Frame[] = [];
@@ -168,6 +178,7 @@ function serve(
       version === '1.0.0' ? (overrides.executable ?? (cli ? wrappers[cli] : undefined)) : undefined,
     killGraceMs: overrides.killGraceMs ?? 300,
     watchMs: 100,
+    workRoot: overrides.workRoot,
     onEvent: (event) => {
       events.push(event);
       if (event.type === 'spawned') started.add(event.pid);
@@ -240,6 +251,57 @@ describe('serveProcessChannel', () => {
       '--mcp-config mcpServers.github.env.GITHUB_PERSONAL_ACCESS_TOKEN',
     );
     expect(session.events.map((e) => e.type)).toEqual(['refused']);
+  });
+
+  it('makes a missing working folder inside its work root, then runs the CLI there', async () => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const cwd = path.join(root, 'user', 'session-1');
+    const session = serve('envDump', { workRoot: root });
+    session.main.send(spawnFrame(cwd));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(fs.realpathSync(JSON.parse(session.stdout()).cwd)).toBe(fs.realpathSync(cwd));
+    expect(session.events.map((e) => e.type)).toEqual(['created-cwd', 'spawned', 'exited']);
+  });
+
+  it.each([
+    ['outside the work root', (root: string) => path.join(path.dirname(root), `outside-${path.basename(root)}`, 's')],
+    ['climbing out with ..', (root: string) => `${root}/../escaped-${path.basename(root)}`],
+    [
+      'through a link that leads out of it',
+      (root: string) => {
+        fs.symlinkSync(path.dirname(root), path.join(root, 'out'));
+        return path.join(root, 'out', `via-link-${path.basename(root)}`);
+      },
+    ],
+    [
+      'where it may not write',
+      (root: string) => {
+        fs.mkdirSync(path.join(root, 'locked'), { mode: 0o500 });
+        return path.join(root, 'locked', 'session');
+      },
+    ],
+  ])('refuses to make a working folder %s, and makes nothing', async (_label, target) => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const cwd = target(root);
+    const session = serve('envDump', { workRoot: root });
+    session.main.send(spawnFrame(cwd));
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((session.received[0] as { message: string }).message).toMatch(/working directory/i);
+    expect(fs.existsSync(cwd)).toBe(false);
+    expect(session.events.map((e) => e.type)).toEqual(['refused']);
+  });
+
+  it('a child the CLI moved to its own process group right before a normal exit is ended too', async () => {
+    const session = serve('groupChildBeforeExit');
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the group child to end');
   });
 
   it('refuses a CLI version it does not have', async () => {

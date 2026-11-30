@@ -58,9 +58,20 @@ function scriptedChannel(): ScriptedChannel {
 
 const b64 = (value: string | Buffer) => Buffer.from(value).toString('base64');
 
-function newProcess(overrides: { onStderr?: (data: string) => void; signal?: AbortSignal } = {}) {
+function newProcess(
+  overrides: {
+    onStderr?: (data: string) => void;
+    signal?: AbortSignal;
+    unconfirmedHoldMs?: number;
+    killExitDeadlineMs?: number;
+    maxBufferedStdout?: number;
+  } = {},
+) {
   const scripted = scriptedChannel();
   const process = new RemoteClaudeProcess({
+    unconfirmedHoldMs: overrides.unconfirmedHoldMs,
+    killExitDeadlineMs: overrides.killExitDeadlineMs,
+    maxBufferedStdout: overrides.maxBufferedStdout,
     channel: scripted.channel,
     spawn: {
       cwd: '/node/work',
@@ -266,6 +277,38 @@ describe('RemoteClaudeProcess', () => {
   });
 });
 
+describe('RemoteClaudeProcess — what the node confirmed', () => {
+  it('an exit frame is a confirmed exit; a lost channel is not, and carries the hold the registry keeps', () => {
+    const confirmed = newProcess();
+    confirmed.process.stdout.resume();
+    confirmed.deliver({ type: 'exit', code: 0, signal: null });
+    expect(confirmed.process.exitConfirmed).toBe(true);
+
+    const lost = newProcess({ unconfirmedHoldMs: 4_321 });
+    lost.drop('reset');
+    expect(lost.process.exitConfirmed).toBe(false);
+    expect(lost.process.unconfirmedHoldMs).toBe(4_321);
+  });
+
+  it('a SIGKILL the node does not answer with an exit in time: the channel is closed and the exit is unconfirmed', async () => {
+    const { process, errors, exits, closedLocally } = newProcess({ killExitDeadlineMs: 50 });
+    expect(process.kill('SIGKILL')).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(closedLocally()).toBe(true);
+    expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(/did not confirm/)]);
+    expect(exits).toEqual([[null, null]]);
+    expect(process.exitConfirmed).toBe(false);
+  });
+
+  it('a node that ignores the pause past the stdout limit fails the turn and loses its channel', () => {
+    const { deliver, errors, exits, closedLocally } = newProcess({ maxBufferedStdout: 256 * 1024 });
+    for (let i = 0; i < 6; i += 1) deliver({ type: 'stdout', data: b64(Buffer.alloc(64 * 1024, 3)) });
+    expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(/stdout/)]);
+    expect(exits).toHaveLength(1);
+    expect(closedLocally()).toBe(true);
+  });
+});
+
 describe('RemoteClaudeProcess — the whole spawn frame is checked before it is sent', () => {
   it('a forbidden key in the spawn env: nothing is sent, the process fails (error, then exit) and the channel closes', async () => {
     const scripted = scriptedChannel();
@@ -330,6 +373,67 @@ describe('createRemoteProcessFactory', () => {
     expect(thrown?.message).toContain('env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT: a main-side credential value');
     expect(thrown?.message).not.toContain(secret);
     expect(openChannel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cwd under the main HOME', { cwd: '/main/home-0001/work', args: [] as string[] }],
+    ['cwd under the main DATA_DIR (grok repro)', { cwd: '/main/data-0002/session', args: [] as string[] }],
+    ['--add-dir under the main HOME (grok repro)', { cwd: '/node/w', args: ['--add-dir', '/main/home-0001/work'] }],
+    [
+      'a path under the main SOMA_CONFIG_DIR inside --mcp-config',
+      {
+        cwd: '/node/w',
+        args: [
+          '--mcp-config',
+          JSON.stringify({ mcpServers: { s: { command: 'node', args: ['/main/config-0003/srv.js'] } } }),
+        ],
+      },
+    ],
+    [
+      'the main CLAUDE_CONFIG_DIR in an argument',
+      { cwd: '/node/w', args: ['--debug-file', '/main/claude-0004/debug.log'] },
+    ],
+    [
+      'the main ANTHROPIC_BASE_URL in an argument',
+      { cwd: '/node/w', args: ['--settings', '{"apiUrl":"http://main-llm.invalid:8080/v1"}'] },
+    ],
+  ])('refuses, before opening a channel, %s', (_label, where) => {
+    const openChannel = vi.fn(() => scriptedChannel().channel);
+    const spawn = createRemoteProcessFactory({ openChannel, cliVersion: '2.1.321' });
+    let thrown: Error | undefined;
+    try {
+      spawn({
+        command: 'claude',
+        ...where,
+        env: {
+          HOME: '/main/home-0001',
+          DATA_DIR: '/main/data-0002',
+          SOMA_CONFIG_DIR: '/main/config-0003',
+          CLAUDE_CONFIG_DIR: '/main/claude-0004',
+          GH_CONFIG_DIR: '/main/gh-0005',
+          ANTHROPIC_BASE_URL: 'http://main-llm.invalid:8080',
+        },
+        signal,
+      });
+    } catch (error) {
+      thrown = error as Error;
+    }
+    expect(thrown?.message).toMatch(/a main-side path/);
+    expect(thrown?.message).not.toMatch(/main\/(home|data|config|claude|gh)-|main-llm/);
+    expect(openChannel).not.toHaveBeenCalled();
+  });
+
+  it('lets node paths through, even ones that merely start with the same letters as a main path', () => {
+    const scripted = scriptedChannel();
+    const spawn = createRemoteProcessFactory({ openChannel: () => scripted.channel, cliVersion: '2.1.321' });
+    spawn({
+      command: 'claude',
+      args: ['--add-dir', '/main/home-0001x/elsewhere'],
+      cwd: '/Users/owner/soma-work/session-1',
+      env: { HOME: '/main/home-0001', DATA_DIR: '/main/data-0002' },
+      signal,
+    });
+    expect(scripted.sent[0]).toMatchObject({ type: 'spawn', cwd: '/Users/owner/soma-work/session-1' });
   });
 
   it('lets a spawn through whose MCP servers carry no credential', () => {
