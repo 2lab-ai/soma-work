@@ -261,7 +261,10 @@ describe('main-side paths', () => {
     'User profile: engineer',
     'myfile:1',
     'Dockerfile: build it',
-  ])('text that only ends a word in "file:" is not a file URI — %s', (text) => {
+    'Edit this file: README.md',
+    'ends with file:',
+    'file: and FILE:',
+  ])('text that is not a file: scheme followed by a path is not a file URI — %s', (text) => {
     expect(inspectSpawnFrame({ cwd: '/node', args: ['--append-system-prompt', text], env: {} }, { mainPaths })).toEqual(
       [],
     );
@@ -272,10 +275,45 @@ describe('main-side paths', () => {
     ['at the start', 'file:///node/x'],
     ['after a space, upper case', 'see FILE://host/node/x'],
     ['in quotes', 'open "file:/node/x"'],
-  ])('a file: scheme at a token boundary is still refused — %s', (_label, text) => {
+    ['one slash', 'file:/x'],
+    ['upper case, three slashes', 'FILE:///x'],
+    ['localhost', 'file://localhost/x'],
+    ['percent-encoded slashes', 'file:%2F%2Flocalhost%2Fx'],
+  ])('a file: scheme at a token boundary followed by a path is still refused — %s', (_label, text) => {
     expect(inspectSpawnFrame({ cwd: '/node', args: ['--append-system-prompt', text], env: {} })).toEqual([
       'args[1]: a file URI',
     ]);
+  });
+});
+
+describe('main-side paths with spaces', () => {
+  const paths = mainPathsOf({ HOME: '/Library/Application Support/soma' });
+
+  it.each([
+    ['a dot segment', '/Library/./Application Support/soma/private'],
+    ['a parent segment', '/Library/x/../Application Support/soma'],
+    ['a doubled slash', '/Library//Application Support/soma/a b/c'],
+  ])('a whole path value is normalised before it is compared — %s', (_label, value) => {
+    expect(inspectSpawnFrame({ cwd: '/node', args: ['--add-dir', value], env: {} }, { mainPaths: paths })).toEqual([
+      'args[1]: a main-side path',
+    ]);
+    expect(inspectSpawnFrame({ cwd: '/node', args: [`--add-dir=${value}`], env: {} }, { mainPaths: paths })).toEqual([
+      'args[0]: a main-side path',
+    ]);
+    expect(inspectSpawnFrame({ cwd: value, args: [], env: {} }, { mainPaths: paths })).toEqual([
+      'cwd: a main-side path',
+    ]);
+  });
+
+  it('a sibling that only shares the leading words is not one', () => {
+    expect(
+      inspectSpawnFrame(
+        { cwd: '/node', args: ['--add-dir', '/Library/./Application Support/somaX'], env: {} },
+        {
+          mainPaths: paths,
+        },
+      ),
+    ).toEqual([]);
   });
 });
 

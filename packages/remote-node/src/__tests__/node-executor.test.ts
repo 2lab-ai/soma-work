@@ -940,6 +940,61 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(fs.readFileSync(flag, 'utf8')).toBe('TERM');
   });
 
+  it('one empty scan is not a confirmation: a process the first scan missed is still found and ended before cleared', async () => {
+    const { spawn } = await import('node:child_process');
+    const missed = spawn('sleep', ['73'], { detached: true, stdio: 'ignore' });
+    started.add(missed.pid as number);
+    let scans = 0;
+    const session = serve('echo', {
+      // The first read misses it (a handoff between enumeration and inspection); later reads see it while it runs.
+      findMarked: async () => {
+        scans += 1;
+        return scans >= 2 && isProcessAlive(missed.pid as number) ? [missed.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(missed.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  });
+
+  it('cleared:true takes MIN_CONFIRMATION_SCANS complete empty scans in a row', async () => {
+    let scans = 0;
+    const session = serve('echo', {
+      findMarked: async () => {
+        scans += 1;
+        return [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(scans).toBeGreaterThanOrEqual(MIN_CONFIRMATION_SCANS);
+  });
+
+  it('once the cleanup after a lost channel is confirmed, the pending session kill is cancelled (a reused pid is never signalled)', async () => {
+    const sessionReads: number[] = [];
+    let exitedAt = 0;
+    const session = serve('termGraceful', {
+      killGraceMs: 3_000,
+      listSession: async (sid) => {
+        sessionReads.push(Date.now());
+        const { sessionMembers } = await import('../process-tree');
+        return sessionMembers(sid);
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('ready'), 10_000, 'ready');
+    session.main.close('network gone');
+    await until(() => session.events.some((e) => e.type === 'exited'), 10_000, 'the CLI to exit');
+    exitedAt = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+    expect(sessionReads.filter((at) => at > exitedAt)).toEqual([]);
+  });
+
   it('a peer that stops reading: the queue never grows past the hard cap, and the turn fails', async () => {
     const session = serve('stderrFlood', { backlogHighBytes: 512 * 1024, backlogTimeoutMs: 60_000 });
     session.node.countQueued = true;
