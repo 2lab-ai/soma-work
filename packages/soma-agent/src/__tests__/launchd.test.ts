@@ -600,6 +600,41 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(launchctl.calls.filter(([, verb]) => verb === 'bootout')).toEqual([]);
   });
 
+  it('a link that appears while uninstall boots the agent out — `run` or `cli` — is refused under the lock: nothing locked or removed through it', async () => {
+    for (const entry of ['run', 'cli']) {
+      const paths = registered(agentPaths(path.join(userHome, `late-${entry}`)));
+      const full = path.join(paths.home, entry);
+      fs.mkdirSync(full, { recursive: true });
+      const outside = path.join(root, `late-outside-${entry}`);
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+      let locked = false;
+      const run: RunCommand = (_command, args) => {
+        if (args[0] === 'bootout') {
+          fs.rmSync(full, { recursive: true });
+          fs.symlinkSync(outside, full);
+        }
+        return args[0] === 'print' ? { status: 113, stdout: '', stderr: '' } : { status: 0, stdout: '', stderr: '' };
+      };
+      const error = await uninstallService({
+        paths,
+        userHome,
+        uid: 501,
+        run,
+        sleep: async () => undefined,
+        onLocked: () => {
+          locked = true;
+        },
+      }).catch((e: Error) => e);
+      expect(error, entry).toBeInstanceOf(ServiceError);
+      expect(fs.readdirSync(outside), entry).toEqual(['keep.txt']);
+      expect(fs.existsSync(paths.credentials), entry).toBe(true);
+      expect(fs.existsSync(path.join(paths.home, 'owned.json')), entry).toBe(true);
+      // `run`: not even the lock was taken through it.
+      if (entry === 'run') expect(locked).toBe(false);
+    }
+  });
+
   it('any other path of the agent’s that is a link — the CLI cache, the logs, the credentials — is refused the same way', async () => {
     for (const entry of ['cli', 'logs', 'credentials.json']) {
       const paths = registered(agentPaths(path.join(userHome, `home-${entry}`)));

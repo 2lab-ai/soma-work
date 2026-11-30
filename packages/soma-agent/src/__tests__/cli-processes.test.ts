@@ -556,6 +556,15 @@ describe('the one-agent lock', () => {
     return dir;
   }
 
+  it('takes no lock in a run folder that is a link — nothing is written where it points', () => {
+    const dir = runDir();
+    const outside = runDir();
+    const run = path.join(dir, 'run');
+    fs.symlinkSync(outside, run);
+    expect(() => acquireAgentLock(run, { self: A, ownerState })).toThrow(AgentLockError);
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
   it('a stale lock and three contenders, B judging it stale just before A takes it over and C trying while B acts: exactly one holds', () => {
     const dir = staleLock();
     const held: Array<{ who: string; lock: ReturnType<typeof acquireAgentLock> | undefined }> = [];

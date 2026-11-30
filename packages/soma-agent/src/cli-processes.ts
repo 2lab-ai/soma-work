@@ -518,6 +518,11 @@ export function acquireAgentLock(runDir: string, options: AgentLockOptions = {})
   }
   const ownerState = options.ownerState ?? lockOwnerState;
   makeDir(runDir, 0o700);
+  // The lock goes in the run folder itself, never through a link to somewhere else.
+  const run = fs.lstatSync(runDir);
+  if (run.isSymbolicLink() || !run.isDirectory()) {
+    throw new AgentLockError(-1, `${runDir} is not a folder of its own (a link?): no lock is taken there`);
+  }
   const lock = path.join(runDir, LOCK);
   const succession = (key: string) => path.join(runDir, `${LOCK}.succ-${key}`);
   const mine = JSON.stringify({ ...self, token: randomBytes(12).toString('hex') });

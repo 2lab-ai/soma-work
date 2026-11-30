@@ -367,7 +367,9 @@ export async function uninstallService(
     } catch (error) {
       if (error instanceof AgentLockError) {
         throw new ServiceError(
-          `${error.message} — another soma-agent took ${options.paths.home} before uninstall could; nothing was removed`,
+          error.holder > 0
+            ? `${error.message} — another soma-agent took ${options.paths.home} before uninstall could; nothing was removed`
+            : `${error.message}; nothing was removed`,
         );
       }
       throw error;
