@@ -174,6 +174,28 @@ describe('an in-process MCP server of a node turn (V4b.2)', () => {
     expect(planRuns).toHaveLength(1);
   });
 
+  it('a second prompt under a request id still waiting is not asked (it would take the first one’s answer)', async () => {
+    const sides = await connectAll();
+    clearance.pend(PLAN_TOOL, { title: 'x' });
+    clearance.pend(PLAN_TOOL, { title: 'y' });
+    const side = sides['permission-prompt'];
+    const send = (title: string) =>
+      side.onmessage?.({
+        jsonrpc: '2.0',
+        id: 'same-id',
+        method: 'tools/call',
+        params: { name: 'permission_prompt', arguments: { tool_name: PLAN_TOOL, input: { title } } },
+      });
+    send('x');
+    send('y');
+    for (let i = 0; i < 200 && side.answers.length < 2; i += 1) await new Promise((r) => setTimeout(r, 2));
+    expect(promptsAsked.map((p) => p.input)).toEqual([{ title: 'x' }]);
+    // The answer approved x only: y has no clearance, and its pending record was not taken.
+    expect(clearance.find(PLAN_TOOL, { title: 'x' })).not.toBeNull();
+    expect(clearance.find(PLAN_TOOL, { title: 'y' })).toBeNull();
+    expect(clearance.takePending(PLAN_TOOL, { title: 'y' })).toBeDefined();
+  });
+
   it('after the turn: nothing runs and nobody is asked', async () => {
     const sides = await connectAll();
     clearance.clear(PLAN_TOOL, { title: 'p' });

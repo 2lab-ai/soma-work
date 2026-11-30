@@ -131,7 +131,8 @@ export function gateTransport(server: string, inner: GateTransport, options: Sdk
     if (options.permissionPromptTool !== undefined && toolName === options.permissionPromptTool) {
       const askedTool = typeof args.tool_name === 'string' ? args.tool_name : '';
       const askedInput = isObject(args.input) ? args.input : {};
-      const pending = clearance.takePending(askedTool, askedInput);
+      // One prompt per request id: a second one under an id still waiting would take the first one's answer.
+      const pending = prompts.has(call.id) ? undefined : clearance.takePending(askedTool, askedInput);
       logger.info('A node turn’s permission prompt', {
         nodeId: options.binding.nodeId,
         sessionKey: options.binding.sessionKey,
