@@ -34,4 +34,4 @@ export {
   FORBIDDEN_WIRE_ENV_PREFIXES,
   isForbiddenWireEnvKey,
 } from './wire-env';
-export { inspectSpawnFrame, isForbiddenHeaderName, secretValuesOf } from './wire-guard';
+export { inspectSpawnFrame, isForbiddenHeaderName, mainPathsOf, secretValuesOf } from './wire-guard';

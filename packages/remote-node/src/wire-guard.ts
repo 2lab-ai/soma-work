@@ -27,6 +27,39 @@ const CREDENTIAL_HEADERS = new Set([
   'x-auth-token',
 ]);
 
+/** The main side's own locations and LLM endpoint: a value of any of these in a frame means a main-side path. */
+const MAIN_PATH_KEYS = [
+  'HOME',
+  'DATA_DIR',
+  'SOMA_DATA_DIR',
+  'SOMA_CONFIG_DIR',
+  'SOMAWORK_HOME',
+  'SOMA_HOME',
+  'CLAUDE_CONFIG_DIR',
+  'GH_CONFIG_DIR',
+  'CLAUDE_CODE_TMPDIR',
+  'ANTHROPIC_BASE_URL',
+] as const;
+
+/** The main side's path values in `env` (its home, data, config dirs, LLM endpoint), without a trailing slash. */
+export function mainPathsOf(env: Readonly<Record<string, string | undefined>>): string[] {
+  const paths = new Set<string>();
+  for (const key of MAIN_PATH_KEYS) {
+    const value = env[key]?.replace(/\/+$/, '');
+    if (value && value.length >= 2) paths.add(value);
+  }
+  return [...paths];
+}
+
+/** `text` holds `path` as a path: followed by its end, a `/`, or a character no path name would go on with. */
+function holdsPath(text: string, path: string): boolean {
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    const next = text[at + path.length];
+    if (next === undefined || next === '/' || !/[A-Za-z0-9._~-]/.test(next)) return true;
+  }
+  return false;
+}
+
 /** A secret value shorter than this is not searched for (too likely to occur by chance). */
 const MIN_SECRET_VALUE_LENGTH = 8;
 
@@ -107,7 +140,7 @@ function stringsIn(value: unknown, out: string[] = []): string[] {
  */
 export function inspectSpawnFrame(
   frame: Pick<SpawnFrame, 'cwd' | 'args' | 'env'>,
-  options: { readonly secretValues?: readonly string[] } = {},
+  options: { readonly secretValues?: readonly string[]; readonly mainPaths?: readonly string[] } = {},
 ): string[] {
   const findings: string[] = [];
   for (const key of Object.keys(frame.env)) {
@@ -130,13 +163,15 @@ export function inspectSpawnFrame(
     }
   }
   const secrets = (options.secretValues ?? []).filter((value) => value.length >= MIN_SECRET_VALUE_LENGTH);
-  if (secrets.length > 0) {
+  const mainPaths = options.mainPaths ?? [];
+  if (secrets.length > 0 || mainPaths.length > 0) {
     // A value is searched for as written and as JSON escapes it (a multi-line key inside a JSON argument has its
     // newlines escaped), and the strings of every JSON argument are searched decoded as well.
     const needles = [...new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]))];
     const decoded = new Map<number, string[]>();
-    for (const { index, document } of documents)
+    for (const { index, document } of documents) {
       decoded.set(index, [...(decoded.get(index) ?? []), ...stringsIn(document)]);
+    }
     const places: Array<[string, string[]]> = [
       ['cwd', [frame.cwd]],
       ...frame.args.map((arg, index): [string, string[]] => [`args[${index}]`, [arg, ...(decoded.get(index) ?? [])]]),
@@ -145,6 +180,9 @@ export function inspectSpawnFrame(
     for (const [where, texts] of places) {
       if (texts.some((text) => needles.some((needle) => text.includes(needle)))) {
         findings.push(`${where}: a main-side credential value`);
+      }
+      if (texts.some((text) => mainPaths.some((path) => holdsPath(text, path)))) {
+        findings.push(`${where}: a main-side path`);
       }
     }
   }

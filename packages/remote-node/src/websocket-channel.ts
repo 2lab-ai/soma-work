@@ -11,6 +11,9 @@
 import type { ChannelClose, FrameChannel } from './channel';
 import { decodeFrame, encodeFrame, type Frame } from './frames';
 
+/** The largest message accepted before it is parsed (bytes); a spawn frame carries the CLI's arguments. */
+export const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
 /** How long a silent peer is given before the channel is declared dead (ms). */
 export const DEFAULT_DEAD_AFTER_MS = 6_000;
 
@@ -33,6 +36,8 @@ export interface WebSocketLike {
 export interface WebSocketChannelOptions {
   /** Declare the peer dead after this long without a frame or a pong (ms). Default {@link DEFAULT_DEAD_AFTER_MS}. */
   readonly deadAfterMs?: number;
+  /** Refuse (close on) a message larger than this before parsing it. Default {@link DEFAULT_MAX_MESSAGE_BYTES}. */
+  readonly maxMessageBytes?: number;
 }
 
 function textOf(raw: unknown): string {
@@ -119,6 +124,12 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
   socket.on('message', (raw: unknown) => {
     if (closed) return;
     lastHeard = Date.now();
+    const size =
+      typeof raw === 'string' ? Buffer.byteLength(raw) : Buffer.isBuffer(raw) ? raw.length : textOf(raw).length;
+    if (size > (options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES)) {
+      shutdown(`message larger than ${options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES} bytes`, false);
+      return;
+    }
     let frame: Frame;
     try {
       frame = decodeFrame(textOf(raw));

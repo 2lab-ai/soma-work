@@ -29,12 +29,21 @@ import { StringDecoder } from 'node:string_decoder';
 import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
-import { inspectSpawnFrame, secretValuesOf } from '@soma/remote-node/wire-guard';
+import { inspectSpawnFrame, mainPathsOf, secretValuesOf } from '@soma/remote-node/wire-guard';
 import type { RemoteClaudeProcessFactory } from '../claude-child-process-registry';
 import { wireEnv } from './wire-env';
 
 /** stdout buffer on this side before the node is asked to pause (bytes). */
 const STDOUT_HIGH_WATER_MARK = 64 * 1024;
+/**
+ * How long a session stays held after its remote CLI ended without the node confirming it (ms): the node's liveness
+ * bound (6 s) plus its SIGTERM→SIGKILL grace (3 s) plus room — by then the node has ended the CLI tree itself.
+ */
+export const DEFAULT_UNCONFIRMED_HOLD_MS = 12_000;
+/** How long the node has to answer a SIGKILL with the exit before the channel is closed on it (ms). */
+export const DEFAULT_KILL_EXIT_DEADLINE_MS = 10_000;
+/** stdout this side buffers at most; a node that goes on past it ignored the pause (bytes). */
+export const DEFAULT_MAX_BUFFERED_STDOUT = 32 * 1024 * 1024;
 
 /** A spawn refused on the main side: its frame would carry what must not cross. Names where, never the value. */
 export class RemoteSpawnRefusedError extends Error {
@@ -49,6 +58,14 @@ export interface RemoteClaudeProcessOptions {
   readonly spawn: Omit<SpawnFrame, 'type'>;
   /** The main side's credential values: none may appear anywhere in the spawn frame. */
   readonly secretValues?: readonly string[];
+  /** The main side's own locations and LLM endpoint: none may appear anywhere in the spawn frame. */
+  readonly mainPaths?: readonly string[];
+  /** Default {@link DEFAULT_UNCONFIRMED_HOLD_MS}. */
+  readonly unconfirmedHoldMs?: number;
+  /** Default {@link DEFAULT_KILL_EXIT_DEADLINE_MS}. */
+  readonly killExitDeadlineMs?: number;
+  /** Default {@link DEFAULT_MAX_BUFFERED_STDOUT}. */
+  readonly maxBufferedStdout?: number;
   /** The SDK's forwarded abort signal (fires after its stdin-EOF grace). */
   readonly signal?: AbortSignal;
   readonly onStderr?: (data: string) => void;
@@ -72,11 +89,20 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
   private stdoutPaused = false;
   /** Detaches the abort listener; called once the process has exited. */
   private releaseSignal: () => void = () => {};
+  private confirmed = false;
+  private killDeadline: ReturnType<typeof setTimeout> | undefined;
+  /** How long the registry holds the session if this process ends unconfirmed (ms). */
+  readonly unconfirmedHoldMs: number;
+  private readonly killExitDeadlineMs: number;
+  private readonly maxBufferedStdout: number;
 
   constructor(options: RemoteClaudeProcessOptions) {
     super();
     this.channel = options.channel;
     this.onStderr = options.onStderr;
+    this.unconfirmedHoldMs = options.unconfirmedHoldMs ?? DEFAULT_UNCONFIRMED_HOLD_MS;
+    this.killExitDeadlineMs = options.killExitDeadlineMs ?? DEFAULT_KILL_EXIT_DEADLINE_MS;
+    this.maxBufferedStdout = options.maxBufferedStdout ?? DEFAULT_MAX_BUFFERED_STDOUT;
     this.stdin = new Writable({
       write: (chunk: Buffer, _encoding, callback) => {
         if (this.exited || this.channel.isClosed) {
@@ -102,10 +128,15 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
       },
     });
 
-    const findings = inspectSpawnFrame(options.spawn, { secretValues: options.secretValues });
+    const findings = inspectSpawnFrame(options.spawn, {
+      secretValues: options.secretValues,
+      mainPaths: options.mainPaths,
+    });
     if (findings.length > 0) {
       // Nothing was sent and nothing will be: close the channel now, fail once the SDK has its listeners on.
       const refused = new RemoteSpawnRefusedError(findings);
+      // Nothing ran anywhere: this end is certain the CLI is not running, so the session is not held.
+      this.confirmed = true;
       this.channel.close('refused before the spawn frame was sent');
       setImmediate(() => this.fail(refused.message));
       return;
@@ -149,11 +180,24 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     return this.wasKilled;
   }
 
+  /** Whether the node reported the CLI's exit (false: it ended here — channel lost, silent, SIGKILL unanswered). */
+  get exitConfirmed(): boolean {
+    return this.confirmed;
+  }
+
   kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
     if (this.exited || this.channel.isClosed) return false;
     if (signal !== 'SIGTERM' && signal !== 'SIGKILL' && signal !== 'SIGINT' && signal !== 'SIGHUP') return false;
     const sent = this.channel.send({ type: 'kill', signal });
     if (sent) this.wasKilled = true;
+    if (sent && signal === 'SIGKILL' && !this.killDeadline) {
+      // A node that does not answer a SIGKILL with the exit must not hold the next turn or a shutdown: give up on it.
+      this.killDeadline = setTimeout(
+        () => this.fail(`the node did not confirm the exit within ${this.killExitDeadlineMs} ms of SIGKILL`),
+        this.killExitDeadlineMs,
+      );
+      this.killDeadline.unref?.();
+    }
     return sent;
   }
 
@@ -165,6 +209,9 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
           this.stdoutPaused = true;
           this.channel.send({ type: 'flow', state: 'pause' });
         }
+        if (this.stdout.readableLength > this.maxBufferedStdout) {
+          this.fail(`the node kept sending stdout past ${this.maxBufferedStdout} buffered bytes despite the pause`);
+        }
         return;
       case 'stderr': {
         const text = this.stderrDecoder.write(fromWireData(frame.data));
@@ -175,6 +222,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
         this.emitErrorOnce(new Error(frame.message));
         return;
       case 'exit':
+        this.confirmed = true;
         this.finish(frame.code, (frame.signal as NodeJS.Signals | null) ?? null);
         return;
       default:
@@ -200,6 +248,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     if (this.exited) return;
     this.exited = true;
     this.releaseSignal();
+    if (this.killDeadline) clearTimeout(this.killDeadline);
     this.code = code;
     this.signalName = signal;
     const tail = this.stderrDecoder.end();
@@ -215,6 +264,9 @@ export interface RemoteSpawnTarget {
   readonly openChannel: () => FrameChannel;
   /** The Claude Code version this side's SDK pins; the node runs its own executable for it. */
   readonly cliVersion: string;
+  readonly unconfirmedHoldMs?: number;
+  readonly killExitDeadlineMs?: number;
+  readonly maxBufferedStdout?: number;
 }
 
 /**
@@ -232,15 +284,20 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
       turnId: randomUUID(),
     };
     const secretValues = secretValuesOf(options.env);
-    const findings = inspectSpawnFrame(spawn, { secretValues });
+    const mainPaths = mainPathsOf(options.env);
+    const findings = inspectSpawnFrame(spawn, { secretValues, mainPaths });
     // Before any channel is opened: the SDK's spawn hook throwing fails the turn, and the node never hears of it.
     if (findings.length > 0) throw new RemoteSpawnRefusedError(findings);
     return new RemoteClaudeProcess({
       channel: target.openChannel(),
       spawn,
       secretValues,
+      mainPaths,
       signal: options.signal,
       onStderr,
+      unconfirmedHoldMs: target.unconfirmedHoldMs,
+      killExitDeadlineMs: target.killExitDeadlineMs,
+      maxBufferedStdout: target.maxBufferedStdout,
     });
   };
 }

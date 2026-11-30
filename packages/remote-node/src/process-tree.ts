@@ -3,7 +3,7 @@
  * group or session of their own are still found while their parent link holds. Used to end everything a CLI started,
  * and by the tests to prove nothing is left.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 
 export interface ProcessRow {
   readonly pid: number;
@@ -23,18 +23,9 @@ export class ProcessListError extends Error {
 
 const ROW = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s*(.*)$/;
 
-/** Every process the node can see, with its parent, start time and command line. Throws {@link ProcessListError}. */
-export function processTable(): ProcessRow[] {
-  let out: string;
-  try {
-    out = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,lstart=,command='], {
-      encoding: 'utf8',
-      maxBuffer: 1 << 26,
-      env: { ...process.env, LC_ALL: 'C' },
-    });
-  } catch (error) {
-    throw new ProcessListError((error as Error).message);
-  }
+const PS_ARGS = ['-A', '-o', 'pid=,ppid=,lstart=,command='];
+
+function parseTable(out: string): ProcessRow[] {
   const rows: ProcessRow[] = [];
   for (const line of out.split('\n')) {
     const match = line.match(ROW);
@@ -49,6 +40,39 @@ export function processTable(): ProcessRow[] {
   }
   if (rows.length === 0) throw new ProcessListError('no rows in its output');
   return rows;
+}
+
+/** Every process the node can see, with its parent, start time and command line. Throws {@link ProcessListError}. */
+export function processTable(): ProcessRow[] {
+  let out: string;
+  try {
+    out = execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, LC_ALL: 'C' } });
+  } catch (error) {
+    throw new ProcessListError((error as Error).message);
+  }
+  return parseTable(out);
+}
+
+/** {@link processTable} without blocking the event loop (other channels keep flowing while `ps` runs). */
+export function processTableAsync(): Promise<ProcessRow[]> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'ps',
+      PS_ARGS,
+      { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, LC_ALL: 'C' } },
+      (error, out) => {
+        if (error) {
+          reject(new ProcessListError(error.message));
+          return;
+        }
+        try {
+          resolve(parseTable(out));
+        } catch (parseError) {
+          reject(parseError);
+        }
+      },
+    );
+  });
 }
 
 /** The descendants of `rootPid` (not itself), parents before children. */

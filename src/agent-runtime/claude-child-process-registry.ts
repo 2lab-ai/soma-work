@@ -8,7 +8,17 @@ const DEFAULT_KILL_WAIT_MS = 1_000;
  * A child the registry owns. A local one has a `pid`; a remote one (a CLI on a node, #1526) has none and says
  * `remote: true` — it is owned by session and turn like any other, but the OS of this machine cannot see it.
  */
-export type TrackedClaudeProcess = SpawnedProcess & { readonly pid?: number; readonly remote?: true };
+export type TrackedClaudeProcess = SpawnedProcess & {
+  readonly pid?: number;
+  readonly remote?: true;
+  /**
+   * Remote only: false when the process ended without the node confirming the CLI's exit (the channel was lost, went
+   * silent, or a SIGKILL went unanswered) — the CLI may still be running there.
+   */
+  readonly exitConfirmed?: boolean;
+  /** Remote only: how long such an unconfirmed exit keeps the session held (ms). */
+  readonly unconfirmedHoldMs?: number;
+};
 
 /**
  * Builds a remote child for one SDK spawn (`src/agent-runtime/remote/remote-claude-process.ts`). The remote side
@@ -63,6 +73,12 @@ export class ClaudeChildProcessRegistry {
   private changeWaiters = new Set<() => void>();
   private drainPromise: Promise<void> | null = null;
   private killFailures = new Set<number | undefined>();
+  /**
+   * Remote children whose exit the node never confirmed. Each holds its session — live to `hasLiveChildFor` and
+   * `waitForSessionExit` — until its hold runs out: long enough for the node's own cleanup to be over. Nothing can be
+   * signalled there any more, so `killSession`, `killOwned` and `drain` pass them by.
+   */
+  private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly until: number }>();
 
   get size(): number {
     return this.children.size;
@@ -80,7 +96,18 @@ export class ClaudeChildProcessRegistry {
       this.killFailures.delete(child.pid);
       this.notifyChange();
     };
-    const onExit = () => remove();
+    const onExit = () => {
+      const holdMs = child.unconfirmedHoldMs ?? 0;
+      if (isRemote(child) && child.exitConfirmed === false && holdMs > 0) {
+        this.held.set(child, { sessionKey: this.owners.get(child)?.sessionKey, until: Date.now() + holdMs });
+        const release = setTimeout(() => {
+          this.held.delete(child);
+          this.notifyChange();
+        }, holdMs);
+        release.unref?.();
+      }
+      remove();
+    };
     const onError = () => {
       // AbortSignal-backed ChildProcess emits AbortError before a stubborn
       // child necessarily exits. Keep spawned children registered so shutdown
@@ -203,6 +230,10 @@ export class ClaudeChildProcessRegistry {
     for (const child of this.children) {
       if (child.exitCode === null && this.owners.get(child)?.sessionKey === sessionKey) return true;
     }
+    const now = Date.now();
+    for (const hold of this.held.values()) {
+      if (hold.sessionKey === sessionKey && hold.until > now) return true;
+    }
     return false;
   }
 
@@ -265,6 +296,7 @@ export class ClaudeChildProcessRegistry {
   /** Test isolation only. */
   resetForTests(): void {
     this.children.clear();
+    this.held.clear();
     this.shutdownSignal = null;
     this.drainPromise = null;
     this.killFailures.clear();
@@ -296,8 +328,8 @@ export class ClaudeChildProcessRegistry {
       timer = setTimeout(done, timeoutMs);
       timer.unref?.();
       // Close the exit-between-check-and-listener race: if the last child
-      // disappeared before this waiter was registered, settle immediately.
-      if (!this.hasLiveChildren()) done();
+      // disappeared before this waiter was registered, settle immediately (a held session ends by its own timer).
+      if (!this.hasLiveChildren() && this.held.size === 0) done();
     });
   }
 
