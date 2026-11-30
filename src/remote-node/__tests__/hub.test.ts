@@ -496,15 +496,129 @@ describe('numeric caps (C8)', () => {
     lasting.close();
   });
 
-  it('handshakes waiting to authenticate: over the cap a new connection is closed (1013), the waiting ones stay', async () => {
+  it('handshakes waiting to authenticate: over the cap a new connection is refused before the upgrade (503), the waiting ones stay', async () => {
     const a = await open();
     await a.next('challenge');
     const b = await open();
     await b.next('challenge');
-    const c = await open();
-    expect((await c.closed).code).toBe(1013);
+    const status = await new Promise<number>((resolve) => {
+      const socket = new WebSocket(wsUrl('/agent/connect'));
+      socket.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      socket.once('open', () => resolve(101));
+      socket.once('error', () => resolve(-1));
+    });
+    expect(status).toBe(503);
     expect(a.socket.readyState).toBe(WebSocket.OPEN);
     expect(b.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('a socket refused at the cap still has an error listener: a malformed frame while closing cannot crash the host (review R1)', () => {
+    for (let i = 0; i < 2; i += 1) main.services.hub.acceptControl(fakeSocket() as unknown as WebSocket);
+    const refused = fakeSocket();
+    main.services.hub.acceptControl(refused as unknown as WebSocket);
+    expect(refused.closes).toEqual([[1013, 'too many connections waiting to authenticate']]);
+    expect(() => refused.emit('error', new Error('Invalid WebSocket frame: MASK must be set'))).not.toThrow();
+  });
+});
+
+/** A stand-in upgraded socket: records what the hub sends and how it closes it. */
+function fakeSocket() {
+  const sent: string[] = [];
+  const closes: unknown[][] = [];
+  return Object.assign(new EventEmitter(), {
+    readyState: 1,
+    OPEN: 1,
+    sent,
+    closes,
+    send: (text: string) => sent.push(text),
+    close: (...args: unknown[]) => closes.push(args),
+    terminate: () => closes.push(['terminate']),
+    ping: () => undefined,
+  });
+}
+
+describe('review R1 — liveness, replay, refusal, claimed channels', () => {
+  it('a control connection that goes silent (socket still open) is ended: offline, its turns end, its tokens die', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 100, deadAfterMs: 500 } });
+    const node = addNode();
+    const peer = await accepted(node);
+    const running = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'running' });
+    const runFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const data = new WebSocket(wsUrl(`/agent/channel/${runFrame.channelId}`), {
+      headers: { authorization: `Bearer ${runFrame.token}` },
+    });
+    const channel = await running;
+    const unused = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'unused' });
+    unused.catch(() => undefined);
+    await peer.next('open-channel');
+    // The peer answers nothing from here on (it does not pong the main side's pings).
+    await waitFor(() => !main.services.hub.isOnline(node.id), 5_000);
+    expect(channel.isClosed).toBe(true);
+    await expect(unused).rejects.toThrow();
+    expect(peer.frames.some((f) => f.type === 'ping')).toBe(true);
+    data.close();
+  });
+
+  it('a peer that keeps answering stays online past the silence limit', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 100, deadAfterMs: 500 } });
+    const node = addNode();
+    const peer = await accepted(node);
+    const keepAlive = setInterval(() => peer.send({ type: 'ping' }), 100);
+    await new Promise((r) => setTimeout(r, 1_200));
+    clearInterval(keepAlive);
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+  });
+
+  it('a signed auth replayed on another connection (another challenge) is refused; the first connection stays', async () => {
+    const node = addNode();
+    const first = await open();
+    const challenge = await first.next('challenge');
+    if (challenge.type !== 'challenge') throw new Error('unreachable');
+    const auth = createNodeAuthFrame({ privateKey: node.keys.privateKey, nodeId: node.id, nonce: challenge.nonce });
+    first.send(auth);
+    first.send(HELLO);
+    first.send({ type: 'ping' });
+    expect((await first.next()).type).toBe('pong');
+
+    const replay = await open();
+    await replay.next('challenge');
+    replay.send(auth);
+    expect(await replay.next()).toMatchObject({ type: 'bye' });
+    expect((await replay.closed).code).toBe(1008);
+    expect(audit().find((l) => l.action === 'auth.refused')).toMatchObject({ reason: 'wrong-nonce' });
+    first.send({ type: 'ping' });
+    expect((await first.next()).type).toBe('pong');
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+  });
+
+  it('a protocol error on a live control connection ends its generation at once, before the close handshake', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const running = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'running' });
+    const runFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const data = new WebSocket(wsUrl(`/agent/channel/${runFrame.channelId}`), {
+      headers: { authorization: `Bearer ${runFrame.token}` },
+    });
+    const channel = await running;
+    peer.send('{"type":"nonsense"}');
+    expect(await peer.next()).toMatchObject({ type: 'bye' });
+    // The bye is here; the close handshake is not done yet — the generation is over already.
+    expect(main.services.hub.isOnline(node.id)).toBe(false);
+    expect(channel.isClosed).toBe(true);
+    data.close();
+  });
+
+  it('a claimed channel whose control generation ends before it is attached is rejected, not left hanging', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const asked = main.services.hub.openChannel(node.id, TURN);
+    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const claim = main.services.hub.claimChannel(frame.channelId, `Bearer ${frame.token}`);
+    if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
+    peer.socket.terminate();
+    await expect(asked).rejects.toThrow();
   });
 });
 

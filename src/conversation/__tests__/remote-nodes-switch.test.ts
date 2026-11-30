@@ -22,6 +22,18 @@ const mockConfig = {
 };
 
 vi.mock('../../config', () => ({ config: mockConfig }));
+
+// Which remote-node modules a test loaded: off, none may be (review R1 — the import itself is what the switch guards,
+// not only the registration).
+const loaded = vi.hoisted(() => new Set<string>());
+vi.mock('../../remote-node/routes', async (importOriginal) => {
+  loaded.add('routes');
+  return importOriginal();
+});
+vi.mock('../../remote-node/services', async (importOriginal) => {
+  loaded.add('services');
+  return importOriginal();
+});
 vi.mock('../../admin-utils', () => ({ isAdminUser: (id: string) => id === 'U_ADMIN' }));
 vi.mock('../recorder', () => ({
   listConversations: vi.fn().mockResolvedValue([]),
@@ -41,6 +53,7 @@ let web: WebServer;
 
 async function start(registration: boolean): Promise<void> {
   vi.resetModules();
+  loaded.clear();
   const { setRemoteNodesConfig } = await import('../../remote-nodes-config');
   setRemoteNodesConfig(
     registration ? { registration: true, publicUrl: 'https://soma.example.com' } : { registration: false },
@@ -91,6 +104,13 @@ describe('registration off (the default)', () => {
     ).rejects.toThrow(/404/);
   });
 
+  it('no remote-node module is loaded at all', async () => {
+    const { cookie } = await signIn('U_ALICE');
+    await web.injectWebServer({ method: 'GET', url: '/dashboard/settings', headers: { cookie } });
+    await web.injectWebServer({ method: 'GET', url: '/agent/install.sh' });
+    expect([...loaded]).toEqual([]);
+  });
+
   it('the settings page has no 노드 tab', async () => {
     const { cookie } = await signIn('U_ALICE');
     const page = await web.injectWebServer({ method: 'GET', url: '/dashboard/settings', headers: { cookie } });
@@ -103,7 +123,8 @@ describe('registration off (the default)', () => {
 describe('registration on', () => {
   beforeEach(async () => start(true), 60_000);
 
-  it('the routes exist', async () => {
+  it('the routes exist (and the modules behind them were loaded)', async () => {
+    expect([...loaded].sort()).toEqual(['routes', 'services']);
     const script = await web.injectWebServer({ method: 'GET', url: '/agent/install.sh' });
     expect(script.statusCode).not.toBe(404); // 200, or 503 on a tree that has not built the agent bundle
     const register = await web.injectWebServer({

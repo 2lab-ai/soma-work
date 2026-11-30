@@ -281,6 +281,41 @@ describe('running it', () => {
     expect(fs.readdirSync(agentHome)).toEqual(['credentials.json']);
   });
 
+  it('two installers at once: the second refuses before touching anything, so its cleanup cannot undo the first (review R1)', async () => {
+    const lock = path.join(home, '.soma-agent.install-lock');
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, 'pid'), `${process.pid}\n`); // a live installer
+    const host = await bundleHost(fakeAgentBundle());
+    const run = await runInstaller(renderInstallScript({ publicUrl: host.url, bundleSha256: SHA }), [
+      '--token',
+      'swreg_x',
+    ]);
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/another installation/);
+    expect(host.requests).toEqual([]);
+    expect(homeEntries()).toEqual(['.soma-agent.install-lock']);
+    expect(fs.readFileSync(path.join(lock, 'pid'), 'utf8')).toBe(`${process.pid}\n`);
+  });
+
+  it('a lock left by an installer that died is taken over, and released at the end', async () => {
+    const lock = path.join(home, '.soma-agent.install-lock');
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, 'pid'), '999999\n'); // no such process
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const sha = createHash('sha256').update(bundle).digest('hex');
+    const run = await runInstaller(
+      renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
+      ['--token', 'swreg_x'],
+      {
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      },
+    );
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
   describe('no Node.js 20 on PATH', () => {
     /** nodejs.org stood in for by a local folder: `curl` serves `https://nodejs.org/dist/…` from it. */
     function standInNodejsOrg(tamper: 'none' | 'checksum'): void {

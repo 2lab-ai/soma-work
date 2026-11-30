@@ -112,6 +112,14 @@ describe('registration tokens', () => {
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  it('a spent token stays spent after falling back to the .bak (review R1)', () => {
+    const token = issued('U_ALICE');
+    issued('U_BOB');
+    expect(tokens.consume(token).ok).toBe(true);
+    fs.writeFileSync(path.join(dataDir, REGISTRATION_TOKENS_FILE), '{ not json');
+    expect(new RegistrationTokens({ dataDir, now: () => now }).consume(token)).toEqual({ ok: false, reason: 'used' });
+  });
+
   it('a damaged live file falls back to the .bak; both damaged refuses instead of starting empty', () => {
     const token = issued('U_ALICE');
     issued('U_BOB'); // second write: the first state is now the .bak

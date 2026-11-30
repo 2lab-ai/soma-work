@@ -78,6 +78,16 @@ describe('remote node registry', () => {
     expect(registry.list()).toHaveLength(1);
   });
 
+  it('a delete survives falling back to the .bak: the key does not come back (review R1)', () => {
+    const node = registry.add(NODE);
+    registry.touch(node.id);
+    registry.revoke(node.id);
+    fs.writeFileSync(path.join(dataDir, REMOTE_NODES_FILE), 'garbage');
+    const recovered = new RemoteNodeRegistry({ dataDir }).get(node.id);
+    expect(recovered).toMatchObject({ publicKey: '', revokedAt: expect.any(String) });
+    expect(fs.readFileSync(path.join(dataDir, `${REMOTE_NODES_FILE}.bak`), 'utf8')).not.toContain(KEY);
+  });
+
   it('a damaged live file falls back to the .bak; both damaged refuses instead of reporting no nodes', () => {
     const a = registry.add(NODE);
     registry.add({ ...NODE, name: 'second' });
