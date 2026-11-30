@@ -273,7 +273,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(session.closed, 5_000, 'close');
     expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
     expect((session.received[0] as { message: string }).message).toMatch(/working directory/i);
-    expect(session.exit()).toEqual({ type: 'exit', code: null, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: null, signal: null });
     expect(session.events.map((e) => e.type)).toEqual(['refused']);
   });
 
@@ -338,7 +338,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     await until(() => session.exit(), 10_000, 'exit');
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null });
     await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the group child to end');
   });
 
@@ -391,7 +391,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     });
     expect(out.env).not.toHaveProperty('SOMA_CONFIG_DIR');
     expect(out.env).not.toHaveProperty('GH_TOKEN');
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null });
     expectExitLast(session);
     const spawned = session.events.find((e) => e.type === 'spawned') as { pid: number; turnId: string };
     expect(spawned.turnId).toBe('turn-1');
@@ -405,7 +405,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 10_000, 'exit');
     expect(session.stdout()).toBe(lines.join(''));
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null });
     expectExitLast(session);
   });
 
@@ -415,7 +415,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.exit(), 20_000, 'exit');
     expect(session.stderrBytes()).toBe(8 * 1024 * 1024);
     expect(session.stdout().length).toBe(1024 * 1024);
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null });
     expectExitLast(session);
   });
 
@@ -444,7 +444,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     session.main.send({ type: 'kill', signal: 'SIGTERM' });
     await until(() => session.exit(), 10_000, 'exit');
     expect(session.stdout()).toContain('got SIGTERM');
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null });
   });
 
   it('a spawn the OS call itself rejects (a NUL in an argument) fails that channel only — the executor keeps serving', async () => {
@@ -469,7 +469,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     session.main.send({ type: 'kill', signal: 'SIGTERM' });
     await until(() => session.exit(), 10_000, 'exit');
-    expect(session.exit()).toEqual({ type: 'exit', code: null, signal: 'SIGTERM' });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: null, signal: 'SIGTERM' });
     await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the children to end');
   });
 
@@ -480,7 +480,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     await until(() => session.exit(), 10_000, 'exit');
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null });
     await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the late child to end');
   });
 
@@ -541,7 +541,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     session.watchAlive(pids[0]);
     await until(() => session.exit(), 15_000, 'exit');
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null, cleared: true });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null, cleared: true });
     expect(session.aliveAt.get('exit')).toBe(false);
   });
 
@@ -574,7 +574,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     session.main.send(spawnFrame(dir));
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 15_000, 'exit');
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null, cleared: false });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null, cleared: false });
   });
 
   it('holds the CLI’s stdout while its own send backlog is over the bound, resumes below it', async () => {
@@ -609,7 +609,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(pids.every(isProcessAlive)).toBe(true);
     session.main.send({ type: 'kill', signal: 'SIGKILL' });
     await until(() => session.exit(), 10_000, 'exit');
-    expect(session.exit()).toEqual({ type: 'exit', code: null, signal: 'SIGKILL' });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: null, signal: 'SIGKILL' });
     await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the children to end');
     const spawned = session.events.find((e) => e.type === 'spawned') as { pid: number };
     expect(isProcessAlive(spawned.pid)).toBe(false);
@@ -645,6 +645,6 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.exit(), 10_000, 'exit');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the leftover to end');
-    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null });
   });
 });

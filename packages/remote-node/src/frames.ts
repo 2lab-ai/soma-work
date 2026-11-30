@@ -54,6 +54,11 @@ export interface ExitFrame {
   /** Both null: the CLI never ran (the spawn was refused); an `error` frame came first. */
   readonly code: number | null;
   readonly signal: string | null;
+  /**
+   * The node confirmed the CLI's whole session is gone (nothing it started is left running). Absent or false: not
+   * confirmed — the main side keeps the session held.
+   */
+  readonly cleared?: boolean;
 }
 export interface ErrorFrame {
   readonly type: 'error';
@@ -185,9 +190,13 @@ export function decodeFrame(text: string): Frame {
         throw new FrameProtocolError(`kill.signal ${signal} is not allowed`);
       return { type: 'kill', signal: signal as RemoteSignal };
     }
-    case 'exit':
-      only(value, ['type', 'code', 'signal']);
-      return { type: 'exit', code: nullableInt(value, 'code'), signal: nullableStr(value, 'signal') };
+    case 'exit': {
+      only(value, ['type', 'code', 'signal', 'cleared']);
+      const frame: ExitFrame = { type: 'exit', code: nullableInt(value, 'code'), signal: nullableStr(value, 'signal') };
+      if (value.cleared === undefined) return frame;
+      if (typeof value.cleared !== 'boolean') throw new FrameProtocolError('exit.cleared must be a boolean');
+      return { ...frame, cleared: value.cleared };
+    }
     case 'error':
       only(value, ['type', 'message']);
       return { type: 'error', message: str(value, 'message') };

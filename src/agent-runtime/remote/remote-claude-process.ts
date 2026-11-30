@@ -35,11 +35,6 @@ import { wireEnv } from './wire-env';
 
 /** stdout buffer on this side before the node is asked to pause (bytes). */
 const STDOUT_HIGH_WATER_MARK = 64 * 1024;
-/**
- * How long a session stays held after its remote CLI ended without the node confirming it (ms): the node's liveness
- * bound (6 s) plus its SIGTERM→SIGKILL grace (3 s) plus room — by then the node has ended the CLI tree itself.
- */
-export const DEFAULT_UNCONFIRMED_HOLD_MS = 12_000;
 /** How long the node has to answer a SIGKILL with the exit before the channel is closed on it (ms). */
 export const DEFAULT_KILL_EXIT_DEADLINE_MS = 10_000;
 /** stdout this side buffers at most; a node that goes on past it ignored the pause (bytes). */
@@ -60,8 +55,6 @@ export interface RemoteClaudeProcessOptions {
   readonly secretValues?: readonly string[];
   /** The main side's own locations and LLM endpoint: none may appear anywhere in the spawn frame. */
   readonly mainPaths?: readonly string[];
-  /** Default {@link DEFAULT_UNCONFIRMED_HOLD_MS}. */
-  readonly unconfirmedHoldMs?: number;
   /** Default {@link DEFAULT_KILL_EXIT_DEADLINE_MS}. */
   readonly killExitDeadlineMs?: number;
   /** Default {@link DEFAULT_MAX_BUFFERED_STDOUT}. */
@@ -91,8 +84,8 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
   private releaseSignal: () => void = () => {};
   private confirmed = false;
   private killDeadline: ReturnType<typeof setTimeout> | undefined;
-  /** How long the registry holds the session if this process ends unconfirmed (ms). */
-  readonly unconfirmedHoldMs: number;
+  /** The main side's id for this turn's process (sent in the spawn frame; a confirmation names it). */
+  readonly turnId: string;
   private readonly killExitDeadlineMs: number;
   private readonly maxBufferedStdout: number;
 
@@ -100,7 +93,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     super();
     this.channel = options.channel;
     this.onStderr = options.onStderr;
-    this.unconfirmedHoldMs = options.unconfirmedHoldMs ?? DEFAULT_UNCONFIRMED_HOLD_MS;
+    this.turnId = options.spawn.turnId;
     this.killExitDeadlineMs = options.killExitDeadlineMs ?? DEFAULT_KILL_EXIT_DEADLINE_MS;
     this.maxBufferedStdout = options.maxBufferedStdout ?? DEFAULT_MAX_BUFFERED_STDOUT;
     this.stdin = new Writable({
@@ -180,7 +173,10 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     return this.wasKilled;
   }
 
-  /** Whether the node reported the CLI's exit (false: it ended here — channel lost, silent, SIGKILL unanswered). */
+  /**
+   * Whether the node reported the CLI's exit with its session confirmed empty (false: it ended here — channel lost,
+   * silent, SIGKILL unanswered — or the node could not confirm its cleanup).
+   */
   get exitConfirmed(): boolean {
     return this.confirmed;
   }
@@ -222,7 +218,8 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
         this.emitErrorOnce(new Error(frame.message));
         return;
       case 'exit':
-        this.confirmed = true;
+        // Confirmed only when the node says the CLI's whole session is gone (fail closed when it cannot tell).
+        this.confirmed = frame.cleared === true;
         this.finish(frame.code, (frame.signal as NodeJS.Signals | null) ?? null);
         return;
       default:
@@ -264,7 +261,6 @@ export interface RemoteSpawnTarget {
   readonly openChannel: () => FrameChannel;
   /** The Claude Code version this side's SDK pins; the node runs its own executable for it. */
   readonly cliVersion: string;
-  readonly unconfirmedHoldMs?: number;
   readonly killExitDeadlineMs?: number;
   readonly maxBufferedStdout?: number;
 }
@@ -295,7 +291,6 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
       mainPaths,
       signal: options.signal,
       onStderr,
-      unconfirmedHoldMs: target.unconfirmedHoldMs,
       killExitDeadlineMs: target.killExitDeadlineMs,
       maxBufferedStdout: target.maxBufferedStdout,
     });

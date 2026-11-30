@@ -51,9 +51,14 @@ export function mainPathsOf(env: Readonly<Record<string, string | undefined>>): 
   return [...paths];
 }
 
-/** `text` holds `path` as a path: followed by its end, a `/`, or a character no path name would go on with. */
+/**
+ * `text` holds `path` as a path: not the tail of a longer path before it, and followed by its end, a `/`, or a
+ * character no path name would go on with.
+ */
 function holdsPath(text: string, path: string): boolean {
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    const previous = at > 0 ? text[at - 1] : undefined;
+    if (previous !== undefined && /[A-Za-z0-9._~/-]/.test(previous)) continue;
     const next = text[at + path.length];
     if (next === undefined || next === '/' || !/[A-Za-z0-9._~-]/.test(next)) return true;
   }

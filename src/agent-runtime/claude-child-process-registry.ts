@@ -16,8 +16,8 @@ export type TrackedClaudeProcess = SpawnedProcess & {
    * silent, or a SIGKILL went unanswered) — the CLI may still be running there.
    */
   readonly exitConfirmed?: boolean;
-  /** Remote only: how long such an unconfirmed exit keeps the session held (ms). */
-  readonly unconfirmedHoldMs?: number;
+  /** Remote only: the main side's id for this process's turn (`spawn.turnId`), which a confirmation names. */
+  readonly turnId?: string;
 };
 
 /**
@@ -74,11 +74,12 @@ export class ClaudeChildProcessRegistry {
   private drainPromise: Promise<void> | null = null;
   private killFailures = new Set<number | undefined>();
   /**
-   * Remote children whose exit the node never confirmed. Each holds its session — live to `hasLiveChildFor` and
-   * `waitForSessionExit` — until its hold runs out: long enough for the node's own cleanup to be over. Nothing can be
-   * signalled there any more, so `killSession`, `killOwned` and `drain` pass them by.
+   * Remote children whose exit the node never confirmed (lost or silent channel, unanswered SIGKILL, a node that could
+   * not confirm its cleanup). Each holds its session — live to `hasLiveChildFor` and `waitForSessionExit` — until
+   * `confirmRemoteExit` names it; time never releases it. Nothing can be signalled there any more, so `killSession`,
+   * `killOwned` and `drain` pass them by.
    */
-  private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly until: number }>();
+  private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly turnId?: string }>();
 
   get size(): number {
     return this.children.size;
@@ -97,14 +98,9 @@ export class ClaudeChildProcessRegistry {
       this.notifyChange();
     };
     const onExit = () => {
-      const holdMs = child.unconfirmedHoldMs ?? 0;
-      if (isRemote(child) && child.exitConfirmed === false && holdMs > 0) {
-        this.held.set(child, { sessionKey: this.owners.get(child)?.sessionKey, until: Date.now() + holdMs });
-        const release = setTimeout(() => {
-          this.held.delete(child);
-          this.notifyChange();
-        }, holdMs);
-        release.unref?.();
+      // An exit the node did not confirm (its CLI may still run there) holds the session until it does.
+      if (isRemote(child) && child.exitConfirmed === false) {
+        this.held.set(child, { sessionKey: this.owners.get(child)?.sessionKey, turnId: child.turnId });
       }
       remove();
     };
@@ -230,9 +226,24 @@ export class ClaudeChildProcessRegistry {
     for (const child of this.children) {
       if (child.exitCode === null && this.owners.get(child)?.sessionKey === sessionKey) return true;
     }
-    const now = Date.now();
     for (const hold of this.held.values()) {
-      if (hold.sessionKey === sessionKey && hold.until > now) return true;
+      if (hold.sessionKey === sessionKey) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The node confirmed that the remote CLI of `sessionKey`'s turn `turnId` is gone (its session cleaned up): release
+   * the hold that turn's unconfirmed exit put on the session. True when one was released. RN-2 calls this when a
+   * node reports back over its control connection.
+   */
+  confirmRemoteExit(sessionKey: string, turnId: string): boolean {
+    for (const [child, hold] of this.held) {
+      if (hold.sessionKey === sessionKey && hold.turnId === turnId) {
+        this.held.delete(child);
+        this.notifyChange();
+        return true;
+      }
     }
     return false;
   }
@@ -328,7 +339,7 @@ export class ClaudeChildProcessRegistry {
       timer = setTimeout(done, timeoutMs);
       timer.unref?.();
       // Close the exit-between-check-and-listener race: if the last child
-      // disappeared before this waiter was registered, settle immediately (a held session ends by its own timer).
+      // disappeared before this waiter was registered, settle immediately (a held session ends by confirmation).
       if (!this.hasLiveChildren() && this.held.size === 0) done();
     });
   }

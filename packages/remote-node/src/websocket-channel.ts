@@ -124,8 +124,17 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
   socket.on('message', (raw: unknown) => {
     if (closed) return;
     lastHeard = Date.now();
+    // Counted on the bytes as received, before any decoding (a fragmented message arrives as a list of buffers).
     const size =
-      typeof raw === 'string' ? Buffer.byteLength(raw) : Buffer.isBuffer(raw) ? raw.length : textOf(raw).length;
+      typeof raw === 'string'
+        ? Buffer.byteLength(raw)
+        : Buffer.isBuffer(raw)
+          ? raw.length
+          : Array.isArray(raw)
+            ? (raw as Buffer[]).reduce((sum, part) => sum + part.length, 0)
+            : raw instanceof ArrayBuffer
+              ? raw.byteLength
+              : textOf(raw).length;
     if (size > (options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES)) {
       shutdown(`message larger than ${options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES} bytes`, false);
       return;
@@ -187,6 +196,9 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
     },
     get isClosed() {
       return closed;
+    },
+    get bufferedAmount() {
+      return (socket.bufferedAmount ?? 0) + pending.reduce((sum, text) => sum + text.length, 0);
     },
   };
 }

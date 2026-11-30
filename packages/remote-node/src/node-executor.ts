@@ -31,6 +31,7 @@ import {
   type ProcessRow,
   processTable,
   processTableAsync,
+  sessionMembers,
   signalGroup,
   signalPids,
 } from './process-tree';
@@ -43,6 +44,12 @@ export const DEFAULT_KILL_GRACE_MS = 3_000;
 export const DEFAULT_WATCH_MS = 250;
 /** How long a CLI that broke its own stdin is given to exit before the channel fails (ms). */
 const STDIN_FAILURE_GRACE_MS = 500;
+/** Default send backlog (bytes queued on the channel) above which the CLI's stdout is held. */
+export const DEFAULT_BACKLOG_HIGH_BYTES = 8 * 1024 * 1024;
+/** Default time the backlog may stay above the bound before the turn fails (ms). */
+export const DEFAULT_BACKLOG_TIMEOUT_MS = 60_000;
+/** How long a session's processes get between SIGKILL and the check that none is left (ms). */
+const SESSION_KILL_WAIT_MS = 2_000;
 /** How long after the CLI's exit its pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
 const PIPE_CLOSE_WAIT_MS = 2_000;
 
@@ -61,6 +68,12 @@ export interface NodeExecutorConfig {
    * folder is always refused.
    */
   readonly workRoot?: string;
+  /** The live members of a session (default: the OS's own session ids — see `sessionMembers`). Tests replace it. */
+  readonly listSession?: (sid: number) => Promise<number[]>;
+  /** Hold the CLI's stdout while the channel's send backlog is above this (bytes). */
+  readonly backlogHighBytes?: number;
+  /** Fail the turn when the backlog stays above the bound this long (ms). */
+  readonly backlogTimeoutMs?: number;
   readonly onEvent?: (event: NodeExecutorEvent) => void;
 }
 
@@ -73,17 +86,27 @@ export type NodeExecutorEvent =
   /** `ps` failed while cleaning up: escaped descendants may survive (the CLI and its group were still signalled). */
   | { readonly type: 'cleanup-blind'; readonly pid: number; readonly reason: string };
 
-/** Whether `ps` can be found on this node's PATH (cheap: no process is started). */
-function canListProcesses(): boolean {
+function onPath(program: string): boolean {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
     if (!dir) continue;
     try {
-      fs.accessSync(path.join(dir, 'ps'), fs.constants.X_OK);
+      fs.accessSync(path.join(dir, program), fs.constants.X_OK);
       return true;
     } catch {
       // Not in this directory.
     }
   }
+  return false;
+}
+
+/**
+ * Whether this node can see its processes and their sessions (cheap: no process is started): `ps` everywhere, Perl
+ * on macOS (it reads session ids there), `/proc` on Linux.
+ */
+function canListProcesses(): boolean {
+  if (!onPath('ps')) return false;
+  if (process.platform === 'darwin') return onPath('perl');
+  if (process.platform === 'linux') return fs.existsSync('/proc/self/stat');
   return false;
 }
 
@@ -141,6 +164,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   let pid: number | undefined;
   let exited = false;
   let exitSent = false;
+  let pausedByMain = false;
+  let heldByBacklog = false;
 
   const emit = (event: NodeExecutorEvent) => {
     try {
@@ -158,7 +183,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   const refuse = (reason: string, turnId?: string) => {
     channel.send({ type: 'error', message: reason });
-    channel.send({ type: 'exit', code: null, signal: null });
+    // Nothing ran: nothing can be left behind.
+    channel.send({ type: 'exit', code: null, signal: null, cleared: true });
     emit({ type: 'refused', turnId, reason });
     channel.close('refused');
   };
@@ -242,10 +268,56 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     signalNotedSurvivors(signal);
   };
 
-  const sendExit = (code: number | null, signal: string | null) => {
+  const listSession = config.listSession ?? ((sid: number) => sessionMembers(sid));
+
+  /** Signal every process of the CLI's session (it leads one: its pid is the session id). False when unreadable. */
+  const signalSession = async (signal: NodeJS.Signals): Promise<boolean> => {
+    if (pid === undefined) return true;
+    try {
+      signalPids(await listSession(pid), signal);
+      return true;
+    } catch (error) {
+      emit({ type: 'cleanup-blind', pid, reason: (error as Error).message });
+      return false;
+    }
+  };
+
+  /**
+   * After the CLI exits: end its whole session — SIGTERM, the grace, SIGKILL — and confirm that nothing of it is
+   * left. A child that put itself into a group of its own is still in the session. True only when the session was
+   * read as empty; a listing that fails or a member that outlives SIGKILL means "not confirmed".
+   */
+  const endSession = async (): Promise<boolean> => {
+    if (pid === undefined) return true;
+    const sid = pid;
+    const settle = async (waitMs: number): Promise<number[]> => {
+      const deadline = Date.now() + waitMs;
+      let members = await listSession(sid);
+      while (members.length > 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        members = await listSession(sid);
+      }
+      return members;
+    };
+    try {
+      let members = await listSession(sid);
+      if (members.length === 0) return true;
+      signalPids(members, 'SIGTERM');
+      members = await settle(killGraceMs);
+      if (members.length === 0) return true;
+      signalPids(members, 'SIGKILL');
+      return (await settle(SESSION_KILL_WAIT_MS)).length === 0;
+    } catch (error) {
+      emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });
+      signalGroup(sid, 'SIGKILL');
+      return false;
+    }
+  };
+
+  const sendExit = (code: number | null, signal: string | null, cleared: boolean) => {
     if (exitSent) return;
     exitSent = true;
-    channel.send({ type: 'exit', code, signal });
+    channel.send({ type: 'exit', code, signal, cleared });
     if (pid !== undefined) emit({ type: 'exited', pid, code, signal });
     channel.close('exited');
   };
@@ -254,7 +326,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     // Without a process list, what a CLI starts outside its group could not be ended: take no work rather than leak it.
     if (!canListProcesses()) {
       return refuse(
-        'this node cannot list its processes (no ps on its PATH), so it could not clean up after the CLI',
+        'this node cannot list its processes and their sessions (ps, perl or /proc missing), so it could not clean up after the CLI',
         frame.turnId,
       );
     }
@@ -314,6 +386,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     let lastOutputNote = 0;
     proc.stdout?.on('data', (chunk: Buffer) => {
       sendData('stdout', chunk);
+      holdForBacklog();
       const now = Date.now();
       if (now - lastOutputNote >= (config.watchMs ?? DEFAULT_WATCH_MS)) {
         lastOutputNote = now;
@@ -322,12 +395,49 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     });
     proc.stderr?.on('data', (chunk: Buffer) => sendData('stderr', chunk));
 
-    let closeWait: ReturnType<typeof setTimeout> | undefined;
+    // Node-side flow control: the CLI's stdout is held while the main side asked for a pause, or while this end's own
+    // send backlog is over the bound (a slow link); a backlog that stays over it too long fails the turn.
+    const high = config.backlogHighBytes ?? DEFAULT_BACKLOG_HIGH_BYTES;
+    const backlogTimeoutMs = config.backlogTimeoutMs ?? DEFAULT_BACKLOG_TIMEOUT_MS;
+    let backlogPoll: ReturnType<typeof setInterval> | undefined;
+    const holdForBacklog = () => {
+      if (backlogPoll || exited || (channel.bufferedAmount ?? 0) <= high) return;
+      heldByBacklog = true;
+      proc.stdout?.pause();
+      const since = Date.now();
+      backlogPoll = setInterval(() => {
+        if (exited || exitSent) {
+          clearInterval(backlogPoll);
+          return;
+        }
+        if ((channel.bufferedAmount ?? 0) <= high / 4) {
+          clearInterval(backlogPoll);
+          backlogPoll = undefined;
+          heldByBacklog = false;
+          if (!pausedByMain) proc.stdout?.resume();
+        } else if (Date.now() - since > backlogTimeoutMs) {
+          clearInterval(backlogPoll);
+          channel.send({
+            type: 'error',
+            message: `the send backlog stayed over ${high} bytes for ${backlogTimeoutMs} ms`,
+          });
+          signalTree('SIGKILL');
+        }
+      }, 50);
+    };
+
+    let pipesClosed: () => void = () => {};
+    const pipesDone = new Promise<void>((resolve) => {
+      pipesClosed = resolve;
+    });
+    let exitStatus: { code: number | null; signal: string | null } = { code: null, signal: null };
     proc.once('exit', (code, signal) => {
       clearInterval(watch);
       exited = true;
-      // Whatever the CLI left in its group, or started elsewhere and was noted, is an orphan now.
-      if (pid !== undefined) signalGroup(pid, 'SIGKILL');
+      exitStatus = { code, signal };
+      // Whatever the CLI left in its session is an orphan now: end it all and confirm, then report the exit.
+      const cleared = endSession();
+      // A child that started a session of its own was noted while the CLI ran: end it too.
       if (noted.size > 0) {
         processTableAsync()
           .then((rows) => signalSurvivorsIn(rows, 'SIGKILL'))
@@ -335,18 +445,19 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
             if (pid !== undefined) emit({ type: 'cleanup-blind', pid, reason: error.message });
           });
       }
-      // The CLI is gone, so what is still in the pipe is bounded: let it out even if the main side asked for a pause.
+      // The CLI is gone, so what is still in the pipe is bounded: let it out even if a pause is in force.
       proc.stdout?.resume();
-      closeWait = setTimeout(() => {
+      const closeWait = setTimeout(() => {
         proc.stdout?.destroy();
         proc.stderr?.destroy();
-        sendExit(code, signal);
+        pipesClosed();
       }, PIPE_CLOSE_WAIT_MS);
+      void Promise.all([pipesDone, cleared]).then(([, confirmed]) => {
+        clearTimeout(closeWait);
+        sendExit(exitStatus.code, exitStatus.signal, confirmed);
+      });
     });
-    proc.once('close', (code, signal) => {
-      if (closeWait) clearTimeout(closeWait);
-      sendExit(code, signal);
-    });
+    proc.once('close', () => pipesClosed());
   };
 
   const onFrame = (frame: Frame) => {
@@ -372,8 +483,10 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         return;
       case 'kill':
         if (exited) return;
-        if (frame.signal === 'SIGKILL') signalTree('SIGKILL');
-        else {
+        if (frame.signal === 'SIGKILL') {
+          signalTree('SIGKILL');
+          void signalSession('SIGKILL');
+        } else {
           noteDescendants();
           try {
             proc.kill(frame.signal);
@@ -384,8 +497,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         return;
       case 'flow':
         if (exited) return;
-        if (frame.state === 'pause') proc.stdout?.pause();
-        else proc.stdout?.resume();
+        pausedByMain = frame.state === 'pause';
+        if (pausedByMain) proc.stdout?.pause();
+        else if (!heldByBacklog) proc.stdout?.resume();
         return;
       default:
         // Only the node sends the other frame types: a main side that sends them is not speaking this protocol.
@@ -400,7 +514,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     } catch (error) {
       // Nothing one channel sends may take the node agent (and every other channel's CLI) down: this one fails.
       channel.send({ type: 'error', message: `node executor failed: ${(error as Error).message}` });
-      if (pid === undefined) channel.send({ type: 'exit', code: null, signal: null });
+      if (pid === undefined) channel.send({ type: 'exit', code: null, signal: null, cleared: true });
       channel.close('executor error');
     }
   });
@@ -409,9 +523,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (pid === undefined || exited) return;
     emit({ type: 'channel-lost', pid, reason: info.reason });
     signalTree('SIGTERM');
+    void signalSession('SIGTERM');
     setTimeout(() => {
       // Still running → the whole tree; already gone → only the noted descendants that still run as the same program.
+      // The session gets its SIGKILL either way (the exit handler also ends whatever is left once the CLI is gone).
       signalTree('SIGKILL');
+      void signalSession('SIGKILL');
     }, killGraceMs);
   });
 }
