@@ -780,6 +780,62 @@ describe('turn-ended and live turns (C6)', () => {
   });
 });
 
+describe('review R2', () => {
+  /** A control connection driven frame by frame (no network): the hub's own sockets, deterministic. */
+  function drive(node: Node) {
+    const socket = fakeSocket();
+    main.services.hub.acceptControl(socket as unknown as WebSocket);
+    const challenge = JSON.parse(socket.sent[0]) as { nonce: string };
+    const say = (frame: ControlFrame) => socket.emit('message', Buffer.from(encodeControlFrame(frame)));
+    say(createNodeAuthFrame({ privateKey: node.keys.privateKey, nodeId: node.id, nonce: challenge.nonce }));
+    say(HELLO);
+    return { socket, say };
+  }
+
+  it('a bye from the node ends its generation at once, not when the close handshake finishes', () => {
+    const node = addNode();
+    const { socket, say } = drive(node);
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+    say({ type: 'bye', reason: 'agent stopping' });
+    expect(main.services.hub.isOnline(node.id)).toBe(false);
+    expect(socket.closes.length).toBeGreaterThan(0);
+  });
+
+  it('a claimed upgrade counts toward the data-connection cap until it is attached', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 60_000 }, limits: { maxDataChannelsPerNode: 1 } });
+    const node = addNode();
+    const { socket } = drive(node);
+    const first = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'first' });
+    first.catch(() => undefined);
+    const open = JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
+    const claim = main.services.hub.claimChannel(open.channelId, `Bearer ${open.token}`);
+    expect('refused' in claim).toBe(false);
+    await expect(main.services.hub.openChannel(node.id, { ...TURN, turnId: 'second' })).rejects.toThrow(/too many/);
+  });
+
+  it('authenticated but no hello: closed at the auth timeout, never online', async () => {
+    const node = addNode();
+    const peer = await open();
+    const challenge = await peer.next('challenge');
+    if (challenge.type !== 'challenge') throw new Error('unreachable');
+    peer.send(createNodeAuthFrame({ privateKey: node.keys.privateKey, nodeId: node.id, nonce: challenge.nonce }));
+    expect(await peer.next()).toMatchObject({ type: 'bye' });
+    await peer.closed;
+    expect(main.services.hub.isOnline(node.id)).toBe(false);
+  });
+
+  it('a registry it cannot read: the login is refused (1011), never revoked', async () => {
+    const node = addNode();
+    fs.writeFileSync(path.join(dataDir, 'remote-nodes.json'), 'garbage');
+    fs.writeFileSync(path.join(dataDir, 'remote-nodes.json.bak'), 'garbage');
+    const peer = await login(node);
+    expect(await peer.next()).toMatchObject({ type: 'bye' });
+    expect((await peer.closed).code).toBe(1011);
+    expect(peer.frames.some((f) => f.type === 'revoked')).toBe(false);
+  });
+});
+
 describe('delete (revoke) while the node is connected', () => {
   it('the live control and data connections end at once, the control gets revoked, and it cannot come back', async () => {
     const node = addNode();
