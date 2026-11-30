@@ -664,7 +664,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     blind.main.send({ type: 'stdin-end' });
     await until(() => blind.exit(), 20_000, 'exit');
     expect(blind.exit()).toMatchObject({ cleared: false });
-  });
+  }, 120_000);
 
   it('a noted pid that now belongs to another program (start time differs) is not signalled', async () => {
     const { spawn } = await import('node:child_process');

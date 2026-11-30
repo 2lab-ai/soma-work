@@ -88,7 +88,9 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('m
     });
     try {
       await new Promise((resolve) => setTimeout(resolve, 300));
-      expect(await markedProcesses('SOMA_NODE_TURN', 'empty-arg-marker', { since: turnStartedAt })).toContain(child.pid);
+      expect(await markedProcesses('SOMA_NODE_TURN', 'empty-arg-marker', { since: turnStartedAt })).toContain(
+        child.pid,
+      );
     } finally {
       child.kill('SIGKILL');
     }
