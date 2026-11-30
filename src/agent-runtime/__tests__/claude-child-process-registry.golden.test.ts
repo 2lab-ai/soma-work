@@ -10,6 +10,7 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
+import * as ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
@@ -136,17 +137,37 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     )
     .filter((file) => fs.existsSync(path.join(REPO_ROOT, file)));
 
-  it('every call of the tracked spawner passes at most the stderr sink and the owner', () => {
+  it('every call of the tracked spawner passes at most the stderr sink and the owner (read from the syntax tree)', () => {
     const offenders: string[] = [];
     for (const file of productionFiles) {
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
-      for (const match of source.matchAll(/createTrackedClaudeProcessSpawner\(([^)]*)\)/g)) {
-        if (file.endsWith('claude-child-process-registry.ts')) continue;
-        const args = match[1].split(',').filter((arg) => arg.trim() !== '');
-        if (args.length > 2) offenders.push(`${file}: ${match[0]}`);
-      }
+      if (!source.includes('createTrackedClaudeProcessSpawner')) continue;
+      const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const visit = (node: ts.Node) => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === 'createTrackedClaudeProcessSpawner' &&
+          node.arguments.length > 2
+        ) {
+          offenders.push(`${file}:${tree.getLineAndCharacterOfPosition(node.getStart()).line + 1}`);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(tree);
     }
     expect(offenders).toEqual([]);
+  }, 30_000);
+
+  it('the syntax-tree check sees a third argument however it is written', () => {
+    const tree = ts.createSourceFile(
+      'x.ts',
+      'createTrackedClaudeProcessSpawner(\n  sink, // a comment, with a comma\n  owner,\n  (o) => remote(o, sink),\n);',
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const call = (tree.statements[0] as ts.ExpressionStatement).expression as ts.CallExpression;
+    expect(call.arguments.length).toBe(3);
   });
 
   it('no production module outside the remote code loads it', () => {
@@ -159,7 +180,7 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       // next test pins that nothing loads them any other way.
       if (file.startsWith('src/remote-node/')) return false;
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
-      return /from\s+['"][^'"]*agent-runtime\/remote\b|from\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(
+      return /(?:from|import)\s+['"][^'"]*agent-runtime\/remote\b|(?:from|import)\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(
         source,
       );
     });

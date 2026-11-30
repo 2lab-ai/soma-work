@@ -9,15 +9,20 @@ export {
   type AuthFrame,
   type ByeFrame,
   type ChallengeFrame,
+  CONTROL_FRAME_FIELDS,
   CONTROL_FRAME_SENDER,
   type ControlFrame,
   type ControlSide,
+  controlFrameTable,
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
   isCliVersion,
   MAX_CONTROL_FRAME_BYTES,
+  MAX_LIVE_TURNS,
   type OpenChannelFrame,
+  type TurnEndedFrame,
+  type TurnRef,
 } from './control-frames';
 export {
   decodeFrame,
@@ -60,4 +65,4 @@ export {
   FORBIDDEN_WIRE_ENV_PREFIXES,
   isForbiddenWireEnvKey,
 } from './wire-env';
-export { inspectSpawnFrame, isForbiddenHeaderName, secretValuesOf } from './wire-guard';
+export { inspectSpawnFrame, isForbiddenHeaderName, mainPathsOf, secretValuesOf } from './wire-guard';

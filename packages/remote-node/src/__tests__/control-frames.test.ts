@@ -11,6 +11,7 @@ import {
   encodeControlFrame,
   isCliVersion,
   MAX_CONTROL_FRAME_BYTES,
+  MAX_LIVE_TURNS,
 } from '../control-frames';
 
 const NONCE = 'n0nce-0123456789abcdefABCDEF_-';
@@ -26,6 +27,7 @@ const valid: ControlFrame[] = [
     memBytes: 34_359_738_368,
     workRoot: '/Users/someone/soma-work',
     cliVersions: ['2.1.321', '2.1.300'],
+    liveTurns: [{ sessionKey: 'C08ABC:1764480000.123456', turnId: 'turn-7' }],
   },
   {
     type: 'hello',
@@ -36,6 +38,7 @@ const valid: ControlFrame[] = [
     memBytes: 0,
     workRoot: '/w',
     cliVersions: [],
+    liveTurns: [],
   },
   { type: 'ping' },
   { type: 'pong' },
@@ -45,9 +48,13 @@ const valid: ControlFrame[] = [
     token: 'chan-token-0123456789-abcdef',
     sdkVersion: '0.3.321',
     cliVersion: '2.1.321',
+    sessionKey: 'C08ABC:1764480000.123456',
+    turnId: 'turn-7',
   },
   { type: 'revoked' },
   { type: 'bye', reason: 'auth refused: stale timestamp' },
+  { type: 'turn-ended', sessionKey: 'C08ABC:1764480000.123456', turnId: 'turn-7', cleared: true },
+  { type: 'turn-ended', sessionKey: 'work:C1:9.9', turnId: 't', cleared: false },
 ];
 
 describe('control frames', () => {
@@ -65,6 +72,7 @@ describe('control frames', () => {
       'open-channel': 'main',
       revoked: 'main',
       bye: 'either',
+      'turn-ended': 'node',
     });
   });
 
@@ -74,6 +82,7 @@ describe('control frames', () => {
     ['node', 'challenge', valid[0]],
     ['node', 'open-channel', valid[6]],
     ['node', 'revoked', valid[7]],
+    ['main', 'turn-ended', valid[9]],
   ] as const)('refuses, from the %s side, a %s frame only the other side sends', (sender, _type, frame) => {
     expect(() => decodeControlFrame(encodeControlFrame(frame), sender)).toThrow(/frame/i);
     const other = sender === 'main' ? 'node' : 'main';
@@ -128,9 +137,43 @@ describe('control frames', () => {
       '{"type":"open-channel","channelId":"c1","token":"chan-token-0123456789","sdkVersion":"../../bin","cliVersion":"2.1.321"}',
     ],
     ['revoked with a field', '{"type":"revoked","nodeId":"n1"}'],
+    [
+      'open-channel without the session and turn it is for',
+      '{"type":"open-channel","channelId":"c1","token":"chan-token-0123456789","sdkVersion":"0.3.321","cliVersion":"2.1.321"}',
+    ],
+    [
+      'open-channel with a session key holding a space',
+      '{"type":"open-channel","channelId":"c1","token":"chan-token-0123456789","sdkVersion":"0.3.321","cliVersion":"2.1.321","sessionKey":"a b","turnId":"t"}',
+    ],
+    [
+      'hello without liveTurns',
+      '{"type":"hello","agentVersion":"0.1.0","os":"darwin","arch":"arm64","cores":1,"memBytes":1,"workRoot":"/w","cliVersions":[]}',
+    ],
+    [
+      'hello with a live turn missing its turn id',
+      '{"type":"hello","agentVersion":"0.1.0","os":"darwin","arch":"arm64","cores":1,"memBytes":1,"workRoot":"/w","cliVersions":[],"liveTurns":[{"sessionKey":"s"}]}',
+    ],
+    [
+      'hello with a live turn carrying more',
+      '{"type":"hello","agentVersion":"0.1.0","os":"darwin","arch":"arm64","cores":1,"memBytes":1,"workRoot":"/w","cliVersions":[],"liveTurns":[{"sessionKey":"s","turnId":"t","pid":1}]}',
+    ],
+    [
+      'turn-ended with cleared that is not a boolean',
+      '{"type":"turn-ended","sessionKey":"s","turnId":"t","cleared":"yes"}',
+    ],
+    ['turn-ended without cleared', '{"type":"turn-ended","sessionKey":"s","turnId":"t"}'],
     ['bye without a reason', '{"type":"bye"}'],
   ])('rejects %s', (_label, text) => {
     expect(() => decodeControlFrame(text)).toThrow(/frame/i);
+  });
+
+  it('caps the live turns a hello may list', () => {
+    const turns = Array.from({ length: MAX_LIVE_TURNS + 1 }, (_, i) => ({ sessionKey: `s${i}`, turnId: `t${i}` }));
+    const hello = { ...(valid[3] as object), liveTurns: turns };
+    expect(() => decodeControlFrame(JSON.stringify(hello))).toThrow(/frame/i);
+    expect(decodeControlFrame(JSON.stringify({ ...hello, liveTurns: turns.slice(1) }))).toMatchObject({
+      type: 'hello',
+    });
   });
 
   it('knows a Claude Code version from anything else', () => {

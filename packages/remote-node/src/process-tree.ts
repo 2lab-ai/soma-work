@@ -3,28 +3,80 @@
  * group or session of their own are still found while their parent link holds. Used to end everything a CLI started,
  * and by the tests to prove nothing is left.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 
 export interface ProcessRow {
   readonly pid: number;
   readonly ppid: number;
+  /** `ps` state; one starting with `Z` is a zombie — already gone for cleanup purposes. */
+  readonly state: string;
+  /** When the process started (`ps` lstart): with the pid, its identity — an exec keeps it, a reused pid does not. */
+  readonly started: string;
   readonly command: string;
 }
 
-/** Every process the node can see, with its parent and command line. */
+/** `ps` could not be run or read: without it a CLI's escaped children cannot be found. */
+export class ProcessListError extends Error {
+  constructor(cause: string) {
+    super(`cannot list processes with ps: ${cause}`);
+    this.name = 'ProcessListError';
+  }
+}
+
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s*(.*)$/;
+
+const PS_ARGS = ['-A', '-o', 'pid=,ppid=,stat=,lstart=,command='];
+
+function parseTable(out: string): ProcessRow[] {
+  const rows: ProcessRow[] = [];
+  for (const line of out.split('\n')) {
+    const match = line.match(ROW);
+    if (match) {
+      rows.push({
+        pid: Number(match[1]),
+        ppid: Number(match[2]),
+        state: match[3],
+        started: match[4].replace(/\s+/g, ' '),
+        command: match[5] ?? '',
+      });
+    }
+  }
+  if (rows.length === 0) throw new ProcessListError('no rows in its output');
+  return rows;
+}
+
+/** Every process the node can see, with its parent, start time and command line. Throws {@link ProcessListError}. */
 export function processTable(): ProcessRow[] {
   let out: string;
   try {
-    out = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 1 << 26 });
-  } catch {
-    return [];
+    out = execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, LC_ALL: 'C' } });
+  } catch (error) {
+    throw new ProcessListError((error as Error).message);
   }
-  const rows: ProcessRow[] = [];
-  for (const line of out.split('\n')) {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s?(.*)$/);
-    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] ?? '' });
-  }
-  return rows;
+  return parseTable(out);
+}
+
+/** {@link processTable} without blocking the event loop (other channels keep flowing while `ps` runs). */
+export function processTableAsync(): Promise<ProcessRow[]> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'ps',
+      PS_ARGS,
+      { encoding: 'utf8', maxBuffer: 1 << 26, env: { ...process.env, LC_ALL: 'C' } },
+      (error, out) => {
+        if (error) {
+          reject(new ProcessListError(error.message));
+          return;
+        }
+        try {
+          resolve(parseTable(out));
+        } catch (parseError) {
+          reject(parseError);
+        }
+      },
+    );
+  });
 }
 
 /** The descendants of `rootPid` (not itself), parents before children. */
@@ -83,4 +135,271 @@ export function signalGroup(pgid: number, signal: NodeJS.Signals): void {
   } catch {
     // No member left.
   }
+}
+
+/** How long one session listing may take before it counts as failed (ms). */
+export const SESSION_LIST_TIMEOUT_MS = 10_000;
+
+/** `getsid` on macOS (Perl ships with every macOS; `ps` shows the session as 0 there). */
+const DARWIN_GETSID = 'for my $p (@ARGV) { my $s = syscall(310, $p + 0); print "$p $s\\n" if $s >= 0 }';
+
+function run(command: string, args: readonly string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      [...args],
+      { encoding: 'utf8', maxBuffer: 1 << 26, timeout: timeoutMs, env: { ...process.env, LC_ALL: 'C' } },
+      (error, out) => (error ? reject(new ProcessListError(`${command}: ${error.message}`)) : resolve(out)),
+    );
+  });
+}
+
+/**
+ * Every live process whose session ID is `sid` (a CLI started with setsid leads its own session, so `sid` is its pid).
+ * Linux reads `/proc/<pid>/stat`; macOS asks the kernel through `getsid`. Throws {@link ProcessListError} when the
+ * sessions cannot be read or the listing takes longer than `timeoutMs` — never an empty answer it is not sure of.
+ */
+export async function sessionMembers(sid: number, timeoutMs = SESSION_LIST_TIMEOUT_MS): Promise<number[]> {
+  if (process.platform === 'linux') {
+    const members: number[] = [];
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      let stat: string;
+      try {
+        stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+      } catch {
+        continue; // Gone between the listing and the read.
+      }
+      // After the command name in parentheses: state ppid pgrp session …
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (Number(fields[3]) === sid && fields[0] !== 'Z') members.push(Number(entry));
+    }
+    return members;
+  }
+  if (process.platform !== 'darwin') throw new ProcessListError(`session ids are not readable on ${process.platform}`);
+  const deadline = Date.now() + timeoutMs;
+  const pids = (await run('ps', ['-A', '-o', 'pid=,stat='], timeoutMs))
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([pid, state]) => /^\d+$/.test(pid ?? '') && !(state ?? '').startsWith('Z'))
+    .map(([pid]) => pid as string);
+  const remaining = Math.max(deadline - Date.now(), 1);
+  const out = await run('perl', ['-e', DARWIN_GETSID, ...pids], remaining);
+  return out
+    .split('\n')
+    .map((line) => line.split(' ').map(Number))
+    .filter(([pid, session]) => Number.isInteger(pid) && session === sid)
+    .map(([pid]) => pid as number);
+}
+
+/**
+ * Reads each pid's environment through sysctl KERN_PROCARGS2 (macOS) and prints one line per pid: `HAS` (the
+ * environment holds the needle), `NO`, `NOENV <executable>` (the kernel returned no environment — it withholds it for
+ * Apple's own programs and for hardened apps), or `ERR <errno>`.
+ */
+const DARWIN_MARKED = [
+  'for my $p (@ARGV) {',
+  '  my $mib = pack("i3", 1, 49, $p + 0); my $size = pack("Q", 0);',
+  // First ask the kernel how much it will return, then read exactly that (plus room for a late change).
+  '  if (syscall(202, $mib, 3, 0, $size, 0, 0) != 0) { print "$p ERR ", ($! + 0), "\\n"; next; }',
+  '  my $len = unpack("Q", $size) + 4096; $size = pack("Q", $len); my $buf = "\\0" x $len;',
+  '  if (syscall(202, $mib, 3, $buf, $size, 0, 0) != 0) { print "$p ERR ", ($! + 0), "\\n"; next; }',
+  '  print "$p OK ", unpack("H*", substr($buf, 0, unpack("Q", $size))), "\\n";',
+  '}',
+].join('\n');
+
+/**
+ * A KERN_PROCARGS2 buffer, parsed exactly: argc, the executable path and its NUL padding, then exactly argc
+ * NUL-terminated arguments (an empty one included), then environment strings up to the first empty one.
+ */
+export function parseProcArgs(buf: Buffer): { exec: string; env: string[] } {
+  if (buf.length < 4) return { exec: '', env: [] };
+  const argc = buf.readInt32LE(0);
+  let pos = 4;
+  const next = () => {
+    const end = buf.indexOf(0, pos);
+    const value = buf.subarray(pos, end === -1 ? buf.length : end).toString('utf8');
+    pos = end === -1 ? buf.length : end + 1;
+    return value;
+  };
+  const exec = next();
+  while (pos < buf.length && buf[pos] === 0) pos += 1;
+  for (let i = 0; i < argc && pos < buf.length; i += 1) next();
+  const env: string[] = [];
+  while (pos < buf.length) {
+    const value = next();
+    if (value === '') break;
+    env.push(value);
+  }
+  return { exec, env };
+}
+
+/** One scan line (`HAS`, `NO`, `NOENV <exec>`, `ERR <errno>`) from the Perl helper's `OK <hex>` / `ERR` line. */
+function darwinScanLine(line: string, needle: string): string {
+  const match = line.match(/^(\d+) OK ([0-9a-f]*)$/);
+  if (!match) return line;
+  const { exec, env } = parseProcArgs(Buffer.from(match[2], 'hex'));
+  if (env.length === 0) return `${match[1]} NOENV ${exec}`;
+  return `${match[1]} ${env.includes(needle) ? 'HAS' : 'NO'}`;
+}
+
+/** Where Apple's own programs live (SIP-protected): the kernel withholds their environment. */
+const SYSTEM_PROGRAM = /^\/(bin|sbin|usr\/bin|usr\/sbin|usr\/libexec|System)\//;
+
+export interface ScanRow {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly uid: number;
+  readonly state: string;
+  readonly started: string;
+  /** The executable's path, when known (`ps` comm). */
+  readonly path?: string;
+}
+
+/**
+ * Which pids hold the marker, from the macOS scan's lines. Skipped: a pid gone since the listing (ESRCH or no row),
+ * another user's, a zombie. A process whose environment could not be read is skipped only when it cannot be the turn's:
+ * an Apple program (SIP path), one started before the turn (`since`, ms), or one with a live parent other than launchd
+ * (it was not orphaned by the turn's CLI). Any other unreadable one — a same-user orphan started during the turn —
+ * makes the scan incomplete: throws {@link ProcessListError}.
+ */
+export function classifyEnvironmentScan(
+  lines: readonly string[],
+  rows: readonly ScanRow[],
+  options: { readonly uid: number | undefined; readonly since: number; readonly platform?: 'darwin' | 'linux' },
+): number[] {
+  const marked: number[] = [];
+  for (const line of lines) {
+    const match = line.match(/^(\d+) (HAS|NO|NOENV|ERR)(?: (.*))?$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const row = rows.find((r) => r.pid === pid);
+    if (!row || row.uid !== options.uid || row.state.startsWith('Z')) continue;
+    if (match[2] === 'HAS') marked.push(pid);
+    if (match[2] === 'HAS' || match[2] === 'NO') continue;
+    if (match[2] === 'ERR' && match[3] === '3') continue; // ESRCH: gone.
+    // Apple's programs are a macOS exception only: on Linux an unreadable /usr/bin program is not excused.
+    if (
+      (options.platform ?? 'darwin') === 'darwin' &&
+      SYSTEM_PROGRAM.test((match[2] === 'NOENV' && match[3]) || row.path || '')
+    ) {
+      continue;
+    }
+    if (Date.parse(row.started) < options.since - 1_000 || row.ppid !== 1) continue;
+    throw new ProcessListError(
+      `scan incomplete: the environment of pid ${pid} (same user, orphaned during the turn) is unreadable`,
+    );
+  }
+  return marked;
+}
+
+/**
+ * Same-user processes whose environment holds `name=value` (the turn marker a node gives its CLI): found wherever they
+ * went — another session, another group. Linux reads `/proc/<pid>/environ`; macOS reads the environment through
+ * sysctl (see {@link classifyEnvironmentScan} for what an unreadable one means). `since` is when the turn's CLI started
+ * (ms). Throws {@link ProcessListError} when it cannot look, the scan is incomplete, or past `timeoutMs`.
+ */
+export async function markedProcesses(
+  name: string,
+  value: string,
+  options: { readonly since?: number; readonly timeoutMs?: number } = {},
+): Promise<number[]> {
+  const needle = `${name}=${value}`;
+  const timeoutMs = options.timeoutMs ?? SESSION_LIST_TIMEOUT_MS;
+  const uid = process.getuid?.();
+  if (process.platform === 'linux') {
+    const bootSeconds = Number(fs.readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)$/m)?.[1] ?? 0);
+    const rows: ScanRow[] = [];
+    const lines: string[] = [];
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+      let stat: string;
+      let owner: number;
+      try {
+        stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+        owner = fs.statSync(`/proc/${entry}`).uid;
+      } catch {
+        continue; // Gone.
+      }
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      // Field 22 of stat is the start time in clock ticks after boot (USER_HZ is 100 on every Linux we run on).
+      const startedMs = (bootSeconds + Number(fields[19]) / 100) * 1_000;
+      rows.push({
+        pid: Number(entry),
+        ppid: Number(fields[1]),
+        uid: owner,
+        state: fields[0],
+        started: new Date(startedMs).toString(),
+      });
+      try {
+        const environ = fs.readFileSync(`/proc/${entry}/environ`, 'latin1');
+        lines.push(`${entry} ${`\0${environ}`.includes(`\0${needle}\0`) ? 'HAS' : 'NO'}`);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        lines.push(`${entry} ERR ${code === 'ENOENT' || code === 'ESRCH' ? 3 : 13}`);
+      }
+    }
+    return classifyEnvironmentScan(lines, rows, { uid, since: options.since ?? 0, platform: 'linux' });
+  }
+  if (process.platform !== 'darwin') throw new ProcessListError(`environments are not readable on ${process.platform}`);
+  const deadline = Date.now() + timeoutMs;
+  // A short-lived process (an XPC helper, a process on its way out) can look unreadable for a moment: an incomplete
+  // scan is taken again; one that stays incomplete is.
+  for (let attempt = 1; ; attempt += 1) {
+    const rows: ScanRow[] = [];
+    const listing = await run(
+      'ps',
+      ['-A', '-o', 'pid=,ppid=,uid=,stat=,lstart=,comm='],
+      Math.max(deadline - Date.now(), 1),
+    );
+    for (const line of listing.split('\n')) {
+      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s*(.*)$/);
+      if (match) {
+        rows.push({
+          pid: Number(match[1]),
+          ppid: Number(match[2]),
+          uid: Number(match[3]),
+          state: match[4],
+          started: match[5].replace(/\s+/g, ' '),
+          path: match[6],
+        });
+      }
+    }
+    const pids = rows
+      .filter((r) => r.uid === uid && r.pid !== process.pid && !r.state.startsWith('Z'))
+      .map((r) => String(r.pid));
+    const out = await run('perl', ['-e', DARWIN_MARKED, ...pids], Math.max(deadline - Date.now(), 1));
+    const lines = out.split('\n').map((line) => darwinScanLine(line, needle));
+    try {
+      return classifyEnvironmentScan(lines, rows, { uid, since: options.since ?? 0, platform: 'darwin' });
+    } catch (error) {
+      if (attempt >= 3 || Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+}
+
+let environmentsReadable = false;
+
+/** Whether this node can read its own processes' environments (checked on itself once, then remembered). */
+export function canReadEnvironments(): boolean {
+  if (environmentsReadable) return true;
+  try {
+    if (process.platform === 'linux') {
+      environmentsReadable = fs.readFileSync('/proc/self/environ', 'latin1').length > 0;
+    } else if (process.platform === 'darwin') {
+      const out = execFileSync('perl', ['-e', DARWIN_MARKED, String(process.pid)], {
+        encoding: 'utf8',
+        timeout: SESSION_LIST_TIMEOUT_MS,
+        maxBuffer: 1 << 26,
+      });
+      // The mechanism is what is checked: sysctl KERN_PROCARGS2 answers for this very process and parses. Whether
+      // this process shows its environment (a hardened-runtime node does not) is a per-process matter (NOENV),
+      // judged by the scan's rules, never a reason to refuse the node.
+      environmentsReadable = /^\d+ (HAS|NO|NOENV)/.test(darwinScanLine(out.trim(), 'REMOTE_NODE_ENV_PROBE=1'));
+    }
+  } catch {
+    environmentsReadable = false;
+  }
+  return environmentsReadable;
 }

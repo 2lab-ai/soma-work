@@ -8,7 +8,17 @@ const DEFAULT_KILL_WAIT_MS = 1_000;
  * A child the registry owns. A local one has a `pid`; a remote one (a CLI on a node, #1526) has none and says
  * `remote: true` — it is owned by session and turn like any other, but the OS of this machine cannot see it.
  */
-export type TrackedClaudeProcess = SpawnedProcess & { readonly pid?: number; readonly remote?: true };
+export type TrackedClaudeProcess = SpawnedProcess & {
+  readonly pid?: number;
+  readonly remote?: true;
+  /**
+   * Remote only: false when the process ended without the node confirming the CLI's exit (the channel was lost, went
+   * silent, or a SIGKILL went unanswered) — the CLI may still be running there.
+   */
+  readonly exitConfirmed?: boolean;
+  /** Remote only: the main side's id for this process's turn (`spawn.turnId`), which a confirmation names. */
+  readonly turnId?: string;
+};
 
 /**
  * Builds a remote child for one SDK spawn (`src/agent-runtime/remote/remote-claude-process.ts`). The remote side
@@ -63,6 +73,13 @@ export class ClaudeChildProcessRegistry {
   private changeWaiters = new Set<() => void>();
   private drainPromise: Promise<void> | null = null;
   private killFailures = new Set<number | undefined>();
+  /**
+   * Remote children whose exit the node never confirmed (lost or silent channel, unanswered SIGKILL, a node that could
+   * not confirm its cleanup). Each holds its session — live to `hasLiveChildFor` and `waitForSessionExit` — until
+   * `confirmRemoteExit` names it; time never releases it. Nothing can be signalled there any more, so `killSession`,
+   * `killOwned` and `drain` pass them by.
+   */
+  private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly turnId?: string }>();
 
   get size(): number {
     return this.children.size;
@@ -80,7 +97,13 @@ export class ClaudeChildProcessRegistry {
       this.killFailures.delete(child.pid);
       this.notifyChange();
     };
-    const onExit = () => remove();
+    const onExit = () => {
+      // An exit the node did not confirm (its CLI may still run there) holds the session until it does.
+      if (isRemote(child) && child.exitConfirmed === false) {
+        this.held.set(child, { sessionKey: this.owners.get(child)?.sessionKey, turnId: child.turnId });
+      }
+      remove();
+    };
     const onError = () => {
       // AbortSignal-backed ChildProcess emits AbortError before a stubborn
       // child necessarily exits. Keep spawned children registered so shutdown
@@ -203,6 +226,25 @@ export class ClaudeChildProcessRegistry {
     for (const child of this.children) {
       if (child.exitCode === null && this.owners.get(child)?.sessionKey === sessionKey) return true;
     }
+    for (const hold of this.held.values()) {
+      if (hold.sessionKey === sessionKey) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The node confirmed that the remote CLI of `sessionKey`'s turn `turnId` is gone (its session cleaned up): release
+   * the hold that turn's unconfirmed exit put on the session. True when one was released. RN-2 calls this when a
+   * node reports back over its control connection.
+   */
+  confirmRemoteExit(sessionKey: string, turnId: string): boolean {
+    for (const [child, hold] of this.held) {
+      if (hold.sessionKey === sessionKey && hold.turnId === turnId) {
+        this.held.delete(child);
+        this.notifyChange();
+        return true;
+      }
+    }
     return false;
   }
 
@@ -265,6 +307,7 @@ export class ClaudeChildProcessRegistry {
   /** Test isolation only. */
   resetForTests(): void {
     this.children.clear();
+    this.held.clear();
     this.shutdownSignal = null;
     this.drainPromise = null;
     this.killFailures.clear();
@@ -296,8 +339,8 @@ export class ClaudeChildProcessRegistry {
       timer = setTimeout(done, timeoutMs);
       timer.unref?.();
       // Close the exit-between-check-and-listener race: if the last child
-      // disappeared before this waiter was registered, settle immediately.
-      if (!this.hasLiveChildren()) done();
+      // disappeared before this waiter was registered, settle immediately (a held session ends by confirmation).
+      if (!this.hasLiveChildren() && this.held.size === 0) done();
     });
   }
 

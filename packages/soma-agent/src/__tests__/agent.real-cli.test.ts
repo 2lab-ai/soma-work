@@ -18,7 +18,7 @@ import {
 } from '../../../../src/agent-runtime/remote/__fixtures__/mock-messages-api';
 import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type RunningAgent, startAgent } from '../agent';
-import { createCliCache } from '../cli-cache';
+import { createCliCache, installLocalCli } from '../cli-cache';
 import { nodeCliEnv } from '../node-env';
 import { agentPaths } from '../paths';
 import { registerNode } from '../register';
@@ -66,9 +66,14 @@ describe('node agent with the real Claude Code CLI', () => {
     fs.mkdirSync(userHome);
     const paths = agentPaths(path.join(userHome, '.soma-agent'));
     const credentials = await registerNode({ url: main.url, token: 'swreg_real', paths, userHome });
-    // The cache entry for the pinned SDK version is the binary from node_modules (no download in this test).
-    fs.mkdirSync(path.join(paths.cliCache, SDK_VERSION), { recursive: true });
-    fs.symlinkSync(binary, path.join(paths.cliCache, SDK_VERSION, 'claude'));
+    // The cache entry for the pinned SDK version is the binary from node_modules (no download in this test), adopted
+    // through the same manifest as a download: its digest is checked before every run, `--version` included.
+    await installLocalCli({
+      dir: paths.cliCache,
+      sdkVersion: SDK_VERSION,
+      cliVersion: PINNED_CLI_VERSION,
+      source: binary,
+    });
     const configDir = path.join(root, 'claude-config');
     fs.mkdirSync(configDir);
 
@@ -92,11 +97,13 @@ describe('node agent with the real Claude Code CLI', () => {
       log: () => undefined,
     });
     const hello = await main.waitFor('hello', undefined, 20_000);
-    expect(hello.frame.cliVersions).toEqual([]);
+    expect(hello.frame.cliVersions).toEqual([PINNED_CLI_VERSION]);
 
     const channel = await main.openChannel(credentials.nodeId, {
       sdkVersion: SDK_VERSION,
       cliVersion: PINNED_CLI_VERSION,
+      sessionKey: 'sess-real',
+      turnId: 'real-1',
     });
     const frames: Frame[] = [];
     channel.onFrame((frame) => frames.push(frame));
@@ -124,7 +131,7 @@ describe('node agent with the real Claude Code CLI', () => {
       frames.filter((f) => f.type === 'error'),
       stderr,
     ).toEqual([]);
-    expect(frames.find((f) => f.type === 'exit')).toEqual({ type: 'exit', code: 0, signal: null });
+    expect(frames.find((f) => f.type === 'exit')).toEqual({ type: 'exit', code: 0, signal: null, cleared: true });
     const result = JSON.parse(stdout.trim().split('\n').pop() as string);
     expect(result).toMatchObject({ type: 'result', is_error: false, result: ANSWER });
     // The model was reached with the node's own key, from the node's LLM slot.

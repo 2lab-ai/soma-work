@@ -13,6 +13,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { startFakeMain } from '../__fixtures__/fake-main';
+import { startAgent } from '../agent';
+import { createCliCache } from '../cli-cache';
 import { writeCredentials } from '../credentials';
 import {
   installService,
@@ -23,6 +26,7 @@ import {
   uninstallService,
 } from '../launchd';
 import { agentPaths, launchAgentPlistPath, SERVICE_LABEL } from '../paths';
+import { registerNode } from '../register';
 
 let root: string;
 let userHome: string;
@@ -271,5 +275,48 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     fs.writeFileSync(path.join(paths.home, 'someone-elses.txt'), 'x');
     await uninstallService({ paths, userHome, uid: 501, run: recorder(false).run, sleep: async () => undefined });
     expect(fs.readdirSync(paths.home)).toEqual(['someone-elses.txt']);
+  });
+
+  it('in a custom agent home, uninstall removes only what the agent made there — the user’s own files survive', async () => {
+    const home = path.join(userHome, 'custom');
+    const paths = agentPaths(home);
+    // The user's own things, there before the agent: a config, and folders named like the agent's.
+    fs.mkdirSync(path.join(home, 'run'), { recursive: true });
+    fs.mkdirSync(path.join(home, 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'config.json'), '{"cliEnv":{}}');
+    fs.writeFileSync(path.join(home, 'run', 'mine.txt'), 'mine');
+    fs.writeFileSync(path.join(home, 'logs', 'mine.log'), 'mine');
+    const main = await startFakeMain({ tokens: ['swreg_custom'] });
+    try {
+      const credentials = await registerNode({ url: main.url, token: 'swreg_custom', paths, userHome });
+      const agent = startAgent({
+        paths,
+        credentials,
+        cliCache: createCliCache({ dir: paths.cliCache }),
+        cliEnv: {},
+        log: () => undefined,
+      });
+      await main.waitFor('hello');
+      expect(await agent.stop()).toBe(0);
+      const launchctl = recorder(false);
+      await installService({
+        paths,
+        userHome,
+        uid: 501,
+        programArguments: PROGRAM,
+        environment: {},
+        run: launchctl.run,
+      });
+      await uninstallService({ paths, userHome, uid: 501, run: launchctl.run, sleep: async () => undefined });
+    } finally {
+      await main.close();
+    }
+    expect(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).toBe('{"cliEnv":{}}');
+    expect(fs.readFileSync(path.join(home, 'run', 'mine.txt'), 'utf8')).toBe('mine');
+    expect(fs.readFileSync(path.join(home, 'logs', 'mine.log'), 'utf8')).toBe('mine');
+    for (const made of ['credentials.json', 'state.json', 'cli', 'owned.json']) {
+      expect(fs.existsSync(path.join(home, made)), made).toBe(false);
+    }
+    expect(fs.existsSync(launchAgentPlistPath(userHome))).toBe(false);
   });
 });

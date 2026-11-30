@@ -15,7 +15,7 @@ import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type FakeRegistry, packCli, startFakeRegistry } from '../__fixtures__/fake-registry';
 import { parseArgs, UsageError } from '../args';
 import { readCredentials } from '../credentials';
-import { EXIT_NOT_REGISTERED, EXIT_OK, EXIT_REVOKED, EXIT_USAGE } from '../exit-codes';
+import { EXIT_ALREADY_RUNNING, EXIT_NOT_REGISTERED, EXIT_OK, EXIT_REVOKED, EXIT_USAGE } from '../exit-codes';
 import { type CliIo, main as runCli } from '../main';
 import { agentPaths } from '../paths';
 
@@ -119,7 +119,7 @@ async function registerThroughCli(): Promise<string> {
   return credentials?.nodeId as string;
 }
 
-function agentProcess(): ChildProcess & { output(): string; exited: Promise<number | null> } {
+function agentProcess(): ChildProcess & { output(): string; exited: Promise<number | null>; alive(): boolean } {
   const child = spawn(process.execPath, ['--import', 'tsx', CLI_ENTRY, 'run'], {
     cwd: REPO,
     env: { SOMA_AGENT_HOME: agentHome, HOME: userHome, PATH: process.env.PATH ?? '/usr/bin:/bin' },
@@ -133,17 +133,27 @@ function agentProcess(): ChildProcess & { output(): string; exited: Promise<numb
   child.stderr?.on('data', (chunk) => {
     output += chunk;
   });
-  const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
-  return Object.assign(child, { output: () => output, exited });
+  let running = true;
+  const exited = new Promise<number | null>((resolve) =>
+    child.once('exit', (code, signal) => {
+      running = false;
+      resolve(code ?? (signal ? -1 : null));
+    }),
+  );
+  return Object.assign(child, { output: () => output, exited, alive: () => running });
 }
 
-async function treeOn(nodeId: string): Promise<{ pid: number; child: number }> {
-  const channel = await main.openChannel(nodeId, { sdkVersion: SDK, cliVersion: CLI });
+async function treeOn(
+  nodeId: string,
+  mode: 'tree' | 'stubborn' = 'tree',
+  ids: { sessionKey?: string; turnId?: string } = {},
+): Promise<{ pid: number; child: number }> {
+  const channel = await main.openChannel(nodeId, { sdkVersion: SDK, cliVersion: CLI, ...ids });
   const frames: Frame[] = [];
   channel.onFrame((frame) => frames.push(frame));
   const cwd = path.join(userHome, 'work', 's');
   fs.mkdirSync(cwd, { recursive: true });
-  channel.send({ type: 'spawn', cwd, args: ['tree'], env: {}, cliVersion: CLI, turnId: 't' });
+  channel.send({ type: 'spawn', cwd, args: [mode], env: {}, cliVersion: CLI, turnId: channel.turnId });
   const deadline = Date.now() + 15_000;
   for (;;) {
     const text = Buffer.concat(frames.flatMap((f) => (f.type === 'stdout' ? [fromWireData(f.data)] : []))).toString();
@@ -193,5 +203,55 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     expect(isProcessAlive(pid)).toBe(false);
     expect(isProcessAlive(child)).toBe(false);
     expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(true);
+  });
+
+  it('killed between SIGTERM and SIGKILL: the next agent ends the CLI that outlived it, and tells the main side', async () => {
+    const nodeId = await registerThroughCli();
+    const first = agentProcess();
+    await main.waitFor('hello', undefined, 20_000);
+    const { pid, child } = await treeOn(nodeId, 'stubborn', { sessionKey: 'sess-survivor', turnId: 'survivor-1' });
+    // launchd's bootout: the agent starts ending its CLIs (SIGTERM, which this one ignores) …
+    first.kill('SIGTERM');
+    await new Promise((r) => setTimeout(r, 700));
+    // … and is killed before its SIGKILL comes (the kill grace is 3 s).
+    first.kill('SIGKILL');
+    await first.exited;
+    expect(isProcessAlive(pid)).toBe(true);
+    expect(isProcessAlive(child)).toBe(true);
+    expect(fs.readdirSync(path.join(agentHome, 'run')).some((name) => name === `cli-${pid}.json`)).toBe(true);
+
+    const authsBefore = main.count('auth');
+    const second = agentProcess();
+    const ended = await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-survivor', 30_000);
+    expect(ended).toMatchObject({ turnId: 'survivor-1', cleared: true });
+    expect(main.count('auth')).toBeGreaterThan(authsBefore);
+    expect(isProcessAlive(pid)).toBe(false);
+    expect(isProcessAlive(child)).toBe(false);
+    expect(fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('cli-'))).toEqual([]);
+    second.kill('SIGTERM');
+    await second.exited;
+  });
+
+  it('a stale lock and two agents started at once on one home: exactly one runs', async () => {
+    await registerThroughCli();
+    fs.mkdirSync(path.join(agentHome, 'run'), { recursive: true, mode: 0o700 });
+    // Left by an agent that died: its pid no longer runs.
+    fs.writeFileSync(
+      path.join(agentHome, 'run', 'agent.lock'),
+      JSON.stringify({ pid: 2 ** 22 + 99, startedAt: 'Thu Jan  1 09:00:00 1970' }),
+    );
+    const a = agentProcess();
+    const b = agentProcess();
+    const loser = await Promise.race([
+      a.exited.then((code) => ({ code, winner: b })),
+      b.exited.then((code) => ({ code, winner: a })),
+    ]);
+    expect(loser.code).toBe(EXIT_ALREADY_RUNNING);
+    await main.waitFor('hello', undefined, 20_000);
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(main.count('hello')).toBe(1);
+    expect(loser.winner.alive()).toBe(true);
+    loser.winner.kill('SIGTERM');
+    expect(await loser.winner.exited).toBe(EXIT_OK);
   });
 });
