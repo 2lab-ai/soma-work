@@ -9,8 +9,10 @@
  *   4. on that one connection (C11) the CLI's stdio goes to the remote process, `api` frames to the LLM proxy
  *      (`llm-proxy.ts`, the turn's upstream fixed now: the card owner's tenant) and `rpc` calls to the git credentials
  *      (`git-credentials.ts`, the placement's repository);
- *   5. when the connection closes — the CLI's exit, a lost or refused connection, the node's deletion, the control
- *      connection's end — the turn token dies and the turn's git tokens are revoked through GitHub.
+ *   5. on the FIRST end signal the main side accepts — the node's control `turn-ended` (which the agent sends before
+ *      its data `exit`; the services call {@link NodeTurns.endTurn}), the data `exit`, or the connection's close (a
+ *      loss, a refusal, the node's deletion) — the turn's powers end at once: its turn token dies, its in-flight LLM
+ *      requests are aborted (the node told), its git tokens are revoked through GitHub. Later signals are no-ops.
  *
  * Loaded only by the services (behind the registration switch) and the test harness; nothing in production hands the
  * port to the options builder before RN-5 (`node-placement.no-dispatch.test.ts`).
@@ -63,7 +65,17 @@ function pinnedVersions(): { sdkVersion: string; cliVersion: string } {
   return pinned;
 }
 
-export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
+/** The port, and the end of a turn's powers by its (node, session, turn) — for the control connection's `turn-ended`. */
+export interface NodeTurns extends NodeTurnsPort {
+  /** End the turn's powers now (idempotent: false when it had already ended, or is not one of these turns). */
+  endTurn(binding: TurnBinding): boolean;
+}
+
+const bindingKey = (b: TurnBinding) => `${b.nodeId}\u0000${b.sessionKey}\u0000${b.turnId}`;
+
+export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
+  /** The turns whose powers have not ended yet, each with its one end. */
+  const live = new Map<string, () => void>();
   const versions = () => ({
     sdkVersion: options.sdkVersion ?? pinnedVersions().sdkVersion,
     cliVersion: options.cliVersion ?? pinnedVersions().cliVersion,
@@ -136,8 +148,14 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
             if (frame.ch === 'api') api.onFrame(frame);
             else if (frame.type === 'call') void serveRpc(frame);
           });
-          // However the connection ends — the CLI's exit, a loss, a refusal, the node's deletion — the turn is over.
-          channel.onClose(() => {
+          // The turn's powers end once, on the first end signal: here the data `exit` or the connection's close (the
+          // CLI's exit, a loss, a refusal, the node's deletion); the control `turn-ended` comes through `endTurn`.
+          const key = bindingKey(binding);
+          let ended = false;
+          const end = () => {
+            if (ended) return;
+            ended = true;
+            if (live.get(key) === end) live.delete(key);
             options.tokens.revokeTurn(binding);
             api.close();
             void options.git
@@ -145,11 +163,22 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurnsPort {
               .catch((error: Error) =>
                 logger.warn('Revoking a node turn’s git tokens failed', { sessionKey, error: error?.message }),
               );
+          };
+          live.set(key, end);
+          split.stdio.onFrame((frame) => {
+            if (frame.type === 'exit') end();
           });
+          channel.onClose(end);
           return split.stdio;
         },
       });
       return { env, factory };
+    },
+    endTurn(binding: TurnBinding): boolean {
+      const end = live.get(bindingKey(binding));
+      if (!end) return false;
+      end();
+      return true;
     },
   };
 }

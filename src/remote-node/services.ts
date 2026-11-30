@@ -101,6 +101,14 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     // V2.4: a deleted node's turns lose their LLM path now — and with it any new git token (issued only while the turn
     // token lives). The tokens already given are revoked through GitHub by the delete (`revokeNodeGitTokens`).
     onNodeRevoked: (nodeId) => turnTokens.revokeNode(nodeId),
+    // The node's control `turn-ended` is the turn's first end signal when its data connection outlives it.
+    onTurnEnded: (nodeId, sessionKey, turnId) => nodeTurns.endTurn({ nodeId, sessionKey, turnId }),
+  });
+  const nodeTurns = createNodeTurns({
+    hub,
+    tokens: turnTokens,
+    git: gitCredentials,
+    ...(options.llmModels ? { models: options.llmModels } : {}),
   });
   return {
     dataDir: options.dataDir,
@@ -109,12 +117,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     hub,
     turnTokens,
     gitCredentials,
-    nodeTurns: createNodeTurns({
-      hub,
-      tokens: turnTokens,
-      git: gitCredentials,
-      ...(options.llmModels ? { models: options.llmModels } : {}),
-    }),
+    nodeTurns,
     revokeNodeGitTokens: (nodeId) => gitCredentials.revokeNode(nodeId),
     audit,
   };

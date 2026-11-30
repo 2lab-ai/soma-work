@@ -518,6 +518,23 @@ async function nodeCardTenantKey(ownerId: string | undefined): Promise<TenantKey
   return key;
 }
 
+/**
+ * #1531 — a node card's env names exactly its owner's (URL, key) pair (review round 2 of #1549): the LLM proxy fixes the
+ * turn's upstream from it, so an env built on another path (the auth mode flipped to CCP while the key was fetched)
+ * would meter the turn to the shared slot. Refused before any spawn.
+ */
+function assertOwnerTenantEnv(env: Readonly<Record<string, string | undefined>>, tenant: TenantKeyLease | null): void {
+  const exact =
+    tenant !== null &&
+    env.ANTHROPIC_BASE_URL === tenant.baseUrl &&
+    env.ANTHROPIC_API_KEY === tenant.secret &&
+    env.ANTHROPIC_AUTH_TOKEN === undefined &&
+    env.CLAUDE_CODE_OAUTH_TOKEN === undefined;
+  if (!exact) {
+    throw new NodeTurnUnavailableError('인증 모드가 바뀌어 카드 주인의 llmux 테넌트로 노드 턴을 계량할 수 없습니다');
+  }
+}
+
 /** #1473 — the session's previous CLI survived a kill: this turn does not start a second one beside it. */
 export class PreviousCliStillRunningError extends Error {
   constructor(readonly sessionKey: string) {
@@ -1868,6 +1885,9 @@ export class ClaudeHandler implements TurnSteeringPort {
           ? await nodeCardTenantKey(session.ownerId)
           : await userTenantKey(session?.currentInitiatorId || session?.userId || slackContext?.user);
       const { env: queryEnv } = buildQueryEnv(lease, { llmuxTenant });
+      // The auth mode can flip while the owner's key is fetched: the builder re-reads it and may take the CCP path (the
+      // lease's slot). A node turn runs on exactly the pair it got with the owner's key, or not at all.
+      if (session?.nodePlacement !== undefined) assertOwnerTenantEnv(queryEnv, llmuxTenant);
       const { options, getStderrBuffer } = await buildStreamOptions(
         {
           queryEnv,

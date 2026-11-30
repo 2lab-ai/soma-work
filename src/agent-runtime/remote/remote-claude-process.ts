@@ -247,6 +247,10 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
 
   private finish(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.exited) return;
+    // Decided before the exit is emitted — the registry reads `exitConfirmed` on it: a channel that never opened
+    // delivered nothing, the spawn neither, so nothing ran on the node (review round 2 of #1549: an unanswered SIGKILL
+    // before the connection came). Any other end leaves it to the node.
+    if (this.channel.neverOpened === true) this.confirmed = true;
     this.exited = true;
     this.releaseSignal();
     if (this.killDeadline) clearTimeout(this.killDeadline);

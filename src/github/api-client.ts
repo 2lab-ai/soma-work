@@ -160,20 +160,8 @@ export class GitHubApiClient {
   }
 
   /** Revoke an installation token now (`DELETE /installation/token`, authenticated by the token itself). */
-  async revokeInstallationToken(token: string): Promise<void> {
-    const response = await fetch('https://api.github.com/installation/token', {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'Claude-Code-Slack-Bot/1.0.0',
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-    // 401: already revoked or expired — the token is dead either way.
-    if (!response.ok && response.status !== 401) {
-      throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
-    }
+  revokeInstallationToken(token: string): Promise<void> {
+    return revokeInstallationToken(token);
   }
 
   /**
@@ -213,5 +201,25 @@ export class GitHubApiClient {
       logger.error('Failed to list GitHub App installations:', error);
       throw new Error(`Failed to list installations: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
+  }
+}
+
+/**
+ * Revoke an installation token now (`DELETE /installation/token`). Authenticated by the token itself — no App ID, no
+ * private key: a token can be revoked after the App's configuration is gone (#1531, review round 2 of #1549).
+ */
+export async function revokeInstallationToken(token: string): Promise<void> {
+  const response = await fetch('https://api.github.com/installation/token', {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Claude-Code-Slack-Bot/1.0.0',
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+  // 401: already revoked or expired — the token is dead either way.
+  if (!response.ok && response.status !== 401) {
+    throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
   }
 }

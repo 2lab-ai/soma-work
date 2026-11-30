@@ -139,6 +139,11 @@ export interface HubOptions {
    * of its turns are revoked by the services. Called again by a retried delete.
    */
   readonly onNodeRevoked?: (nodeId: string) => void;
+  /**
+   * The node reported a turn it was given ended (`turn-ended`, cleared or not — #1531, review round 2 of #1549): the
+   * services end that turn's powers now, even while its data connection is still open. Not called for a repeat.
+   */
+  readonly onTurnEnded?: (nodeId: string, sessionKey: string, turnId: string) => void;
 }
 
 export interface ChannelRequest {
@@ -256,6 +261,7 @@ export class RemoteNodeHub {
   private readonly now: () => number;
   private readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
   private readonly onNodeRevoked?: (nodeId: string) => void;
+  private readonly onTurnEnded?: (nodeId: string, sessionKey: string, turnId: string) => void;
   private readonly nodes = new Map<string, NodeState>();
   private readonly handshakes = new Set<WebSocket>();
   private closed = false;
@@ -280,6 +286,7 @@ export class RemoteNodeHub {
     this.now = options.now ?? Date.now;
     this.onTurnCleared = options.onTurnCleared;
     this.onNodeRevoked = options.onNodeRevoked;
+    this.onTurnEnded = options.onTurnEnded;
   }
 
   /** Whether `nodeId` has an authenticated control connection that said hello. */
@@ -734,6 +741,12 @@ export class RemoteNodeHub {
         nodeId,
       });
       return;
+    }
+    // The turn is over on the node, whatever it could confirm: its powers end now (its data connection may stay open).
+    try {
+      this.onTurnEnded?.(nodeId, frame.sessionKey, frame.turnId);
+    } catch (error) {
+      logger.error('Ending a node turn’s powers failed', { nodeId, error: (error as Error)?.name });
     }
     if (!frame.cleared) {
       turn.liveOnNode = true;

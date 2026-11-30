@@ -4,8 +4,9 @@
  * - {@link deferredChannel}: the SDK's spawn hook is synchronous, the hub's `openChannel` is not (the node dials in
  *   after `open-channel`). Frames sent meanwhile wait, in order; a refused or failed open closes the channel with its
  *   reason and `neverOpened` — none of the frames (the spawn among them) reached the node, so the remote process ends
- *   confirmed and holds nothing (review round 1 of #1549). A close after the open says nothing of the kind: the spawn
- *   may have reached the node, and its end is the node's to confirm.
+ *   confirmed and holds nothing (review round 1 of #1549). `neverOpened` is also readable at any moment, so a process
+ *   that ends itself first (an unanswered SIGKILL before the connection came) knows before its exit (round 2). A close
+ *   after the open says nothing of the kind: the spawn may have reached the node, and its end is the node's to confirm.
  * - {@link splitTurnChannel}: one connection carries the CLI's stdio and the turn's `api` and `rpc` channels. Frames
  *   with `ch` go to the turn's endpoints, the rest to the remote process — which never sees a channel frame.
  */
@@ -69,6 +70,10 @@ export function deferredChannel(pending: Promise<FrameChannel>): FrameChannel {
     get isClosed() {
       return closed || (inner?.isClosed ?? false);
     },
+    // No connection yet (or never): nothing queued here was sent.
+    get neverOpened() {
+      return inner === undefined;
+    },
     get bufferedAmount() {
       return inner?.bufferedAmount ?? 0;
     },
@@ -100,6 +105,9 @@ export function splitTurnChannel(channel: FrameChannel): SplitTurnChannel {
       close: (reason) => channel.close(reason),
       get isClosed() {
         return channel.isClosed;
+      },
+      get neverOpened() {
+        return channel.neverOpened;
       },
       get bufferedAmount() {
         return channel.bufferedAmount;
