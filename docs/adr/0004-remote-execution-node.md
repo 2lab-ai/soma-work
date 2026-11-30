@@ -155,16 +155,19 @@ switches, both off by default, gate the feature; with them off the remote code i
   A process that drops the marker and changes session escapes this — macOS has no cgroups, and it withholds the
   environment of Apple's own programs (and of hardened apps), so a marked system binary that left the session is not
   found either. An unreadable environment is skipped only for an Apple program (`/bin`, `/sbin`, `/usr/bin`,
-  `/usr/sbin`, `/usr/libexec`, `/System`), a process older than the turn, one with a live parent other than launchd,
+  `/usr/sbin`, `/usr/libexec`, `/System` — not the writable `/System/Volumes/Data`; paths normalised first), a process older than the turn, one with a live parent other than launchd,
   or the program of a signed app the user launched from the Dock or Finder: parent launchd, executable
   `<bundle>.app/Contents/MacOS/<name>` (normalised, innermost `.app`), the bundle under `/Applications`,
   `/System/Applications` or `~/Applications`, and `codesign --verify --strict -R='anchor apple generic'` passing on the
-  bundle (its seal, and a chain to Apple's CA: Apple, App Store or Developer ID). The verdict is kept for the node's
-  lifetime per (bundle path, bundle mtime, mtime and size of each file in `Contents/MacOS`); a failed check, or one not
-  done within the scan's deadline (not kept), does not excuse it. A signed binary copied into a made-up `X.app` fails
+  bundle (its seal, and a chain to Apple's CA: Apple, App Store or Developer ID). The check runs each time the
+  exception would apply and no verdict is kept, so a bundle changed after a check is judged as it is; a failed check,
+  or one not done within the scan's deadline, does not excuse it. A signed binary copied into a made-up `X.app` fails
   the seal; that bundle re-signed ad hoc fails the anchor. Any other same-user orphan from during the turn that stays
   unreadable makes the exit `cleared: false`. The accepted residual: a turn process that is the program of a verified
-  app bundle, escaped to launchd and hides its environment, is not found. The marker counts wherever the exact string
+  app bundle, escaped to launchd and hides its environment, is not found. Scan records are read whole: a malformed
+  one fails the scan, and a path carrying a control character (a newline) excuses nothing. An incomplete scan still
+  hands over the processes it found marked; they are ended like the rest, and the exit says `cleared: false`. The
+  marker counts wherever the exact string
   `SOMA_NODE_TURN=<value>` is a NUL-delimited string after the executable path (argument or environment): an empty
   argv[0] cannot be told from the padding, so the buffer is not walked by argc. `cleared: true` takes
   `MIN_CONFIRMATION_SCANS` (3) complete scans in a row with all three lookups empty, before any signal as after one —

@@ -30,6 +30,7 @@ import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWire
 import {
   DARWIN_PERL,
   descendantPids,
+  IncompleteScanError,
   markedProcesses,
   type ProcessRow,
   processInspectionProblem,
@@ -348,6 +349,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     const all = new Set<number>([
       ...(members.status === 'fulfilled' ? members.value : []),
       ...(marked.status === 'fulfilled' ? marked.value : []),
+      // An incomplete marker scan still names what it found marked: those are ended too (the exit stays unconfirmed).
+      ...(marked.status === 'rejected' && marked.reason instanceof IncompleteScanError ? marked.reason.found : []),
     ]);
     if (rows.status === 'fulfilled') {
       for (const [p, started] of noted) {
