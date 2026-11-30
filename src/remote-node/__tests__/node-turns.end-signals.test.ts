@@ -236,6 +236,7 @@ describe('a node turn’s powers end on the first end signal (P1 ②, review rou
   ])('control turn-ended first (cleared: %s) while the data connection stays open: token, LLM request and git token end now; the exit after changes nothing', async (cleared) => {
     const turn = await runningTurn();
     expect(tokenOpens(turn)).toBe(true);
+    const gitEnds = vi.spyOn(main.services.gitCredentials, 'revokeTurn');
 
     turn.peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: turn.spawn.turnId, cleared });
     await settled(turn.peer);
@@ -255,11 +256,15 @@ describe('a node turn’s powers end on the first end signal (P1 ②, review rou
     await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(authority.revoke).toHaveBeenCalledTimes(1);
+    // Ended once: the turn's git tokens were gone through once, not again for the second signal.
+    expect(gitEnds).toHaveBeenCalledTimes(1);
+    expect(turn.received.filter((f) => 'ch' in f && f.ch === 'api' && f.type === 'abort')).toHaveLength(1);
     turn.data.close();
   }, 60_000);
 
   it('the data exit first: the same powers end at once; the control turn-ended after changes nothing', async () => {
     const turn = await runningTurn();
+    const gitEnds = vi.spyOn(main.services.gitCredentials, 'revokeTurn');
     turn.send({ type: 'exit', code: 0, signal: null, cleared: true });
     await vi.waitFor(() => expect(turn.exits).toHaveLength(1));
     expect(tokenOpens(turn)).toBe(false);
@@ -270,6 +275,7 @@ describe('a node turn’s powers end on the first end signal (P1 ②, review rou
     await settled(turn.peer);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(authority.revoke).toHaveBeenCalledTimes(1);
+    expect(gitEnds).toHaveBeenCalledTimes(1);
     turn.data.close();
   }, 60_000);
 });
