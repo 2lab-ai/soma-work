@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { toWireData } from '@soma/remote-node/frames';
-import { isProcessAlive, ProcessListError } from '@soma/remote-node/process-tree';
+import { isProcessAlive, ProcessListError, sessionMembers } from '@soma/remote-node/process-tree';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   type AgentHarness,
@@ -76,7 +76,19 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
   });
 
   it('records each CLI before its binary runs (the binary finds its record already there)', async () => {
-    h.start();
+    // Recording is slow here (the start time takes 400 ms to read): without the launch gate the binary would start
+    // first and find no record.
+    h.start({
+      processes: {
+        startTime: (pid) => {
+          const until = Date.now() + 400;
+          while (Date.now() < until) {
+            // Busy: a slow `ps`.
+          }
+          return processStartTime(pid);
+        },
+      },
+    });
     await h.main.waitFor('hello');
     const { channel, turn } = await h.turn();
     const marker = path.join(h.root, 'marker');
@@ -135,8 +147,42 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
     expect(h.logs.join('\n')).toMatch(/cleanup-blind|could not confirm/);
-    // Not confirmed: the main side keeps the session held.
+    // Not confirmed: the main side keeps the session held, and a reconnect hello still lists the turn.
     expect(h.main.isHeld('sess-blind')).toBe(true);
+    const dropped = Date.now();
+    h.main.dropControl(h.credentials.nodeId);
+    const hello = await h.main.waitFor('hello', (e) => e.at > dropped, 10_000);
+    expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
+  });
+
+  it('keeps the record when the executor went blind during the turn, even if its final check came out clear', async () => {
+    // The session listing fails once (while a kill is under way) and works after: the exit says cleared, but part
+    // of the cleanup was not seen — the record stays.
+    let failures = 1;
+    h.start({
+      processes: {
+        listSession: async (sid) => {
+          if (failures-- > 0) throw new ProcessListError('injected once');
+          return sessionMembers(sid);
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-half', turnId: 'half-1' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'half'),
+      args: ['tree'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    channel.send({ type: 'kill', signal: 'SIGKILL' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toMatchObject({ cleared: true });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-half' }]);
   });
 
   it('a process list that fails at startup: logged, connects anyway, the record kept for the next start', async () => {
@@ -184,5 +230,26 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const auth = h.main.events.find((e) => e.type === 'auth' && e.verdict === 'ok');
     expect(auth && ended.at >= auth.at).toBe(true);
     expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('the launch gate execs the CLI only once its record exists', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const gate = path.join(h.paths.run, 'launch-gate.sh');
+    expect(fs.statSync(gate).mode & 0o777).toBe(0o700);
+    const ran = path.join(h.root, 'gate-ran');
+    const cli = path.join(h.root, 'gate-cli.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\necho "$@" > "${ran}"\n`, { mode: 0o755 });
+    const child = spawn(gate, ['a', 'b'], {
+      env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_CLI: cli },
+      stdio: 'ignore',
+    });
+    strays.push(child.pid as number);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(fs.existsSync(ran)).toBe(false);
+    fs.writeFileSync(path.join(h.paths.run, `cli-${child.pid}.json`), '{}');
+    await waitFor(() => fs.existsSync(ran), 5_000, 'the gate to exec the CLI');
+    expect(fs.readFileSync(ran, 'utf8')).toBe('a b\n');
+    fs.rmSync(path.join(h.paths.run, `cli-${child.pid}.json`));
   });
 });

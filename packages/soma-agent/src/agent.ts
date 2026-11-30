@@ -134,6 +134,8 @@ export interface AgentStateFile extends AgentRuntimeStatus {
 export interface AgentProcessHooks {
   readonly table?: () => Promise<ProcessRow[]>;
   readonly listSession?: (sid: number) => Promise<number[]>;
+  /** A process's start time (default `ps -o lstart=`). */
+  readonly startTime?: (pid: number) => string | undefined;
 }
 
 export interface AgentOptions {
@@ -411,7 +413,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
         case 'spawned': {
           turn.pid = event.pid;
           // Recorded before the CLI's binary runs: the launch gate waits for this file.
-          const startedAt = processStartTime(event.pid);
+          const startedAt = (options.processes?.startTime ?? processStartTime)(event.pid);
           try {
             if (!startedAt) throw new Error('its start time could not be read');
             ledger.record({
