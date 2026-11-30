@@ -440,6 +440,19 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(h.logs.join('\n')).toMatch(/link/);
   });
 
+  it('`cli` (where the agent keeps the CLI it fetches) is a link out of the agent home: the agent does not start', async () => {
+    const outside = path.join(h.root, 'outside-cli');
+    fs.mkdirSync(outside);
+    fs.rmSync(h.paths.cliCache, { recursive: true, force: true });
+    fs.symlinkSync(outside, h.paths.cliCache);
+    const agent = h.start();
+    const code = await Promise.race([agent.done, new Promise((r) => setTimeout(() => r('still running'), 10_000))]);
+    expect(code).not.toBe('still running');
+    expect(code).not.toBe(0);
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(h.main.count('hello')).toBe(0);
+  });
+
   it('a turn whose result cannot be kept on disk keeps its CLI record — the exit and every later sweep alike', async () => {
     h.start({ timing: { ...FAST, orphanRetryMs: 200 } });
     await h.main.waitFor('hello');
