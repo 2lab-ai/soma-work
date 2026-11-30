@@ -190,6 +190,8 @@ export interface UninstallOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   /** Called once uninstall holds the agent home's lock, before it removes anything (tests watch the removal from it). */
   readonly onLocked?: () => void;
+  /** Called once everything of the agent's in its home is removed but the lock, which uninstall still holds. */
+  readonly onRemoved?: () => void;
 }
 
 /** What an agent home holds of the agent's — `run`, which holds the lock, and the marker, `owned.json`, go last. */
@@ -349,6 +351,7 @@ export async function uninstallService(
         // Gone already.
       }
     }
+    options.onRemoved?.();
   } finally {
     lock?.release();
   }

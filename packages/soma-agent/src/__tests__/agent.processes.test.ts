@@ -9,7 +9,7 @@
  * - a CLI's turn the agent confirms ended at startup is reported to the main side (`turn-ended`) after auth;
  * - the first turn into a session folder that does not exist yet runs: the executor makes it inside the work root.
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -87,6 +87,23 @@ function leftTurn(marker: string, sessionKey: string, turnId: string): void {
     marker,
     turnStartedAt: Date.now() - 5_000,
   });
+}
+
+/**
+ * Wait until the launch gate `pid` has gone round its waiting loop `rounds` more times — each round ends in a `sleep`
+ * child, so the gate has read its record meanwhile — or until `opened()` (it exec'd the CLI instead).
+ */
+async function gateRounds(pid: number, rounds: number, opened: () => boolean): Promise<void> {
+  const seen = new Set<number>();
+  const deadline = Date.now() + 20_000;
+  while (seen.size < rounds && !opened()) {
+    if (Date.now() > deadline) throw new Error(`the launch gate ${pid} did not go round its loop ${rounds} times`);
+    for (const line of execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).split('\n')) {
+      const [child, parent, ...command] = line.trim().split(/\s+/);
+      if (Number(parent) === pid && command.join(' ').endsWith('sleep')) seen.add(Number(child));
+    }
+    await new Promise((r) => setTimeout(r, 5));
+  }
 }
 
 /** The turn-marker scan, seeing only `pid` (while it runs) for `marker` — the real scan's answer, without its cost. */
@@ -455,7 +472,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       marker: 'marker-earlier',
       turnStartedAt: Date.now() - 60_000,
     });
-    await new Promise((r) => setTimeout(r, 700));
+    // The gate has read its own record (none yet) more than once since: it has not opened.
+    await gateRounds(pid, 2, () => fs.existsSync(ran));
     expect(fs.existsSync(ran)).toBe(false);
     // Its own run's record: now it execs.
     ledger.record({
@@ -494,7 +512,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       stdio: 'ignore',
     });
     strays.push(child.pid as number);
-    await new Promise((r) => setTimeout(r, 500));
+    // The gate has read its record (still preparing) more than once: it has not opened.
+    await gateRounds(child.pid as number, 2, () => fs.existsSync(ran));
     expect(fs.existsSync(ran)).toBe(false);
     ledger.record({
       runId,
@@ -523,8 +542,11 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
         stdio: 'ignore',
       });
       strays.push(child.pid as number);
+      const began = Date.now();
       const code = await new Promise<number | null>((resolve) => child.once('exit', (c) => resolve(c)));
       expect(code, runId).toBe(70);
+      // At once — it does not wait for a record that could never be its own.
+      expect(Date.now() - began, runId).toBeLessThan(10_000);
     }
     expect(fs.existsSync(ran)).toBe(false);
   });

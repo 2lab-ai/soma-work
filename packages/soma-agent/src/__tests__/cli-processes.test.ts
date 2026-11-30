@@ -441,6 +441,19 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(createCliProcessLedger(dir).list()).toMatchObject([{ state: 'preparing', runId: run(7) }]);
   });
 
+  it('a record that names another run than its own file is not one: not listed, and the sweep removes it', async () => {
+    const dir = runDir();
+    const ledger = createCliProcessLedger(dir);
+    ledger.prepare({ runId: run(8), sessionKey: 's', turnId: 't', channelId: 'c' });
+    // Copied under another run's name (the launch gate reads a record by its file name).
+    fs.copyFileSync(path.join(dir, `turn-${run(8)}.json`), path.join(dir, `turn-${run(9)}.json`));
+    expect(ledger.list().map((r) => r.runId)).toEqual([run(8)]);
+    const cleared: string[] = [];
+    await sweepOrphanClis(dir, { graceMs: 50, onCleared: (record) => cleared.push(record.runId) });
+    expect(cleared).toEqual([run(8)]);
+    expect(fs.readdirSync(dir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
   it('forgets a record whose process is gone, and an unreadable record', async () => {
     const dir = runDir();
     const ledger = createCliProcessLedger(dir);

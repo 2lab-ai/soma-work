@@ -22,7 +22,7 @@ import { writeFakeClaude } from '../__fixtures__/fake-cli';
 import type { MainChannel } from '../__fixtures__/fake-main';
 import type { FakeRegistry } from '../__fixtures__/fake-registry';
 import type { CliCache } from '../cli-cache';
-import { createCliProcessLedger } from '../cli-processes';
+import { createCliProcessLedger, newRunId } from '../cli-processes';
 
 let work: string;
 let registry: FakeRegistry;
@@ -116,6 +116,44 @@ describe('frames that wait for the CLI', { timeout: 60_000 }, () => {
     held.release();
     await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-w7', 5_000);
     await waitFor(() => createCliProcessLedger(h.paths.run).list().length === 0, 5_000, 'the record to go');
+  });
+
+  it('a turn still being prepared is left alone by the sweeps that run meanwhile — not reported, its record kept', async () => {
+    // An earlier turn the node cannot confirm (its marker scan fails) keeps sweeps coming.
+    createCliProcessLedger(h.paths.run).record({
+      runId: newRunId(),
+      pid: 2 ** 22 + 4500,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-old',
+      turnId: 'old-1',
+      channelId: 'ch_old',
+      marker: 'marker-old',
+      turnStartedAt: Date.now() - 5_000,
+    });
+    const held = heldCache();
+    h.start({
+      cliCache: held.cache,
+      timing: { ...FAST, orphanRetryMs: 150 },
+      processes: {
+        findMarked: async () => {
+          throw new Error('injected: the marker scan fails');
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { channel } = await h.turn({ sessionKey: 'sess-w9', turnId: 'prep-9' });
+    const sweeps = h.logs.filter((line) => line.startsWith('sweep:')).length;
+    await waitFor(
+      () => h.logs.filter((line) => line.startsWith('sweep:')).length >= sweeps + 2,
+      10_000,
+      'two sweeps while the turn is prepared',
+    );
+    expect(h.main.events.filter((e) => e.type === 'turn-ended' && e.sessionKey === 'sess-w9')).toEqual([]);
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ state: 'preparing', sessionKey: 'sess-w9' })]),
+    );
+    channel.close('done');
+    held.release();
   });
 
   it('a turn the node cannot keep on disk gets no data connection — its one-time token is never used', async () => {

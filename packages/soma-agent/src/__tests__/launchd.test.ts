@@ -410,6 +410,56 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(fs.existsSync(paths.home)).toBe(false);
   });
 
+  it('removes everything of the agent’s under the lock: when only the lock is left, uninstall still holds it', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, `turn-${'f'.repeat(32)}.json`), '{}');
+    const contender = await standIn();
+    let left: string[] | undefined;
+    let refusedAtTheEnd: unknown;
+    try {
+      await uninstallService({
+        paths,
+        userHome,
+        uid: 501,
+        run: recorder(false).run,
+        sleep: async () => undefined,
+        onRemoved: () => {
+          left = fs.readdirSync(paths.home, { recursive: true }).map(String).sort();
+          try {
+            acquireAgentLock(paths.run, { self: { pid: contender.pid, startedAt: contender.startedAt } });
+          } catch (error) {
+            refusedAtTheEnd = error;
+          }
+        },
+      });
+    } finally {
+      contender.kill();
+    }
+    expect(left).toEqual(['run', path.join('run', 'agent.lock')]);
+    expect(refusedAtTheEnd).toBeInstanceOf(AgentLockError);
+    expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('a work root reached through a link: what is deleted is the folder it names, the one that was checked', async () => {
+    const paths = registered();
+    const sessions = path.join(root, 'sessions');
+    fs.mkdirSync(sessions);
+    fs.writeFileSync(path.join(sessions, 'session.txt'), 'x');
+    fs.symlinkSync(sessions, path.join(userHome, 'work-link'));
+    credentialsWithWorkRoot(paths, path.join(userHome, 'work-link'));
+    await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      removeWorkRoot: true,
+      sleep: async () => undefined,
+    });
+    expect(fs.existsSync(sessions)).toBe(false);
+    expect(fs.existsSync(userHome)).toBe(true);
+  });
+
   it('refuses a work root that is the user home, the agent home or a folder above them under another name — a case-only spelling, a link — and keeps them', async () => {
     const paths = registered();
     fs.writeFileSync(path.join(userHome, 'keep.txt'), 'mine');
