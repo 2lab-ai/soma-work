@@ -1,0 +1,211 @@
+/**
+ * The agent as a launchd *user* agent on macOS (#1528): `~/Library/LaunchAgents/ai.2lab.soma-agent.plist`, loaded into
+ * the user's own `gui/<uid>` domain with `launchctl bootstrap` — no sudo, nothing under /Library, no system domain.
+ *
+ *   RunAtLoad   start at login (and at install)
+ *   KeepAlive   PathState: kept alive — restarted after a crash or an exit — while the credentials file exists. A
+ *               revoked node deletes its credentials and exits, and is not started again; `uninstall` boots it out.
+ *   logs        `~/.soma-agent/logs/agent.{out,err}.log`
+ *   env         `SOMA_AGENT_HOME` and the PATH of the shell that installed it (launchd's own PATH is minimal, and
+ *               the CLI's tools — git, a package manager — live on the user's PATH)
+ *
+ * launchctl runs through an injected runner, so the commands are testable without touching launchd.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { readCredentials } from './credentials';
+import { makeDir, writeFileAtomic } from './fs-util';
+import { type AgentPaths, launchAgentPlistPath, SERVICE_LABEL } from './paths';
+
+export type RunCommand = (
+  command: string,
+  args: readonly string[],
+) => { status: number; stdout: string; stderr: string };
+
+export class ServiceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ServiceError';
+  }
+}
+
+export interface LaunchAgentSpec {
+  readonly label: string;
+  readonly programArguments: readonly string[];
+  readonly environment: Readonly<Record<string, string>>;
+  readonly workingDirectory: string;
+  readonly stdoutPath: string;
+  readonly stderrPath: string;
+  /** launchd keeps the agent alive while this file exists. */
+  readonly keepAlivePath: string;
+}
+
+export function launchAgentSpec(options: {
+  readonly paths: AgentPaths;
+  readonly programArguments: readonly string[];
+  readonly environment: Readonly<Record<string, string>>;
+}): LaunchAgentSpec {
+  return {
+    label: SERVICE_LABEL,
+    programArguments: options.programArguments,
+    environment: { ...options.environment, SOMA_AGENT_HOME: options.paths.home },
+    workingDirectory: options.paths.home,
+    stdoutPath: path.join(options.paths.logs, 'agent.out.log'),
+    stderrPath: path.join(options.paths.logs, 'agent.err.log'),
+    keepAlivePath: options.paths.credentials,
+  };
+}
+
+function xml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export function renderLaunchAgentPlist(spec: LaunchAgentSpec): string {
+  const env = Object.keys(spec.environment)
+    .sort()
+    .map((key) => `      <key>${xml(key)}</key>\n      <string>${xml(spec.environment[key])}</string>`)
+    .join('\n');
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>Label</key>',
+    `  <string>${xml(spec.label)}</string>`,
+    '  <key>ProgramArguments</key>',
+    '  <array>',
+    ...spec.programArguments.map((arg) => `    <string>${xml(arg)}</string>`),
+    '  </array>',
+    '  <key>EnvironmentVariables</key>',
+    '  <dict>',
+    env,
+    '  </dict>',
+    '  <key>WorkingDirectory</key>',
+    `  <string>${xml(spec.workingDirectory)}</string>`,
+    '  <key>RunAtLoad</key>',
+    '  <true/>',
+    '  <key>KeepAlive</key>',
+    '  <dict>',
+    '    <key>PathState</key>',
+    '    <dict>',
+    `      <key>${xml(spec.keepAlivePath)}</key>`,
+    '      <true/>',
+    '    </dict>',
+    '  </dict>',
+    '  <key>StandardOutPath</key>',
+    `  <string>${xml(spec.stdoutPath)}</string>`,
+    '  <key>StandardErrorPath</key>',
+    `  <string>${xml(spec.stderrPath)}</string>`,
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
+}
+
+/** `gui/<uid>/ai.2lab.soma-agent` — the service in the user's own launchd domain. */
+export function serviceTarget(uid: number): string {
+  return `gui/${uid}/${SERVICE_LABEL}`;
+}
+
+export function isServiceLoaded(uid: number, run: RunCommand): boolean {
+  return run('launchctl', ['print', serviceTarget(uid)]).status === 0;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Boot the service out of the user domain and wait (up to `waitMs`) until launchd no longer has it. */
+async function bootOut(uid: number, run: RunCommand, sleep: (ms: number) => Promise<void>, waitMs = 10_000) {
+  run('launchctl', ['bootout', serviceTarget(uid)]);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    if (!isServiceLoaded(uid, run)) return;
+    if (Date.now() > deadline) throw new ServiceError(`launchd still has ${SERVICE_LABEL} after bootout`);
+    await sleep(200);
+  }
+}
+
+export interface InstallOptions {
+  readonly paths: AgentPaths;
+  readonly userHome: string;
+  readonly uid: number;
+  readonly programArguments: readonly string[];
+  readonly environment: Readonly<Record<string, string>>;
+  readonly run: RunCommand;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** Write the plist and (re)load it into `gui/<uid>`. The node must be registered. */
+export async function installService(options: InstallOptions): Promise<{ plistPath: string }> {
+  if (!readCredentials(options.paths)) {
+    throw new ServiceError('this machine is not registered: run `soma-agent register` first');
+  }
+  const sleep = options.sleep ?? defaultSleep;
+  makeDir(options.paths.logs, 0o700);
+  const plistPath = launchAgentPlistPath(options.userHome);
+  fs.mkdirSync(path.dirname(plistPath), { recursive: true });
+  writeFileAtomic(plistPath, renderLaunchAgentPlist(launchAgentSpec(options)), 0o644);
+  if (isServiceLoaded(options.uid, options.run)) await bootOut(options.uid, options.run, sleep);
+  const result = options.run('launchctl', ['bootstrap', `gui/${options.uid}`, plistPath]);
+  if (result.status !== 0) {
+    throw new ServiceError(
+      `launchctl bootstrap failed (${result.status}): ${(result.stderr || result.stdout).trim() || 'no output'}`,
+    );
+  }
+  return { plistPath };
+}
+
+export interface UninstallOptions {
+  readonly paths: AgentPaths;
+  readonly userHome: string;
+  readonly uid: number;
+  readonly run: RunCommand;
+  /** Also delete the work root (the session folders). */
+  readonly removeWorkRoot?: boolean;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** What `uninstall` deletes in the agent home; anything else there is left (and the home with it). */
+const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'run', 'logs'];
+
+/**
+ * Boot the agent out, remove the plist, the credentials, the settings, the CLI cache, the run records and the logs —
+ * and the agent home when nothing else is in it. The work root stays unless `removeWorkRoot`.
+ */
+export async function uninstallService(
+  options: UninstallOptions,
+): Promise<{ removed: string[]; workRootKept?: string }> {
+  const credentials = readCredentials(options.paths);
+  const workRoot = credentials?.workRoot;
+  if (options.removeWorkRoot && workRoot) {
+    const resolved = path.resolve(workRoot);
+    const forbidden = [path.parse(resolved).root, path.resolve(options.userHome), path.resolve(options.paths.home)];
+    if (forbidden.includes(resolved) || path.resolve(options.paths.home).startsWith(`${resolved}${path.sep}`)) {
+      throw new ServiceError(`refusing to delete the work root ${resolved}: it is not a folder of its own`);
+    }
+  }
+  const sleep = options.sleep ?? defaultSleep;
+  await bootOut(options.uid, options.run, sleep);
+  const removed: string[] = [];
+  const plistPath = launchAgentPlistPath(options.userHome);
+  if (fs.existsSync(plistPath)) {
+    fs.rmSync(plistPath, { force: true });
+    removed.push(plistPath);
+  }
+  for (const entry of AGENT_FILES) {
+    const full = path.join(options.paths.home, entry);
+    if (fs.existsSync(full)) {
+      fs.rmSync(full, { recursive: true, force: true });
+      removed.push(full);
+    }
+  }
+  if (fs.existsSync(options.paths.home) && fs.readdirSync(options.paths.home).length === 0) {
+    fs.rmdirSync(options.paths.home);
+    removed.push(options.paths.home);
+  }
+  if (options.removeWorkRoot && workRoot && fs.existsSync(workRoot)) {
+    fs.rmSync(workRoot, { recursive: true, force: true });
+    removed.push(workRoot);
+    return { removed };
+  }
+  return { removed, workRootKept: workRoot };
+}

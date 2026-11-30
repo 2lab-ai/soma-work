@@ -61,6 +61,8 @@ export interface FakeMain {
   revoke(nodeId: string): void;
   /** Cut the node's control connection without a closing handshake (the main host went away). */
   dropControl(nodeId: string): void;
+  /** Stop answering on the node's current control connection, socket left open (a main host that hung). */
+  silenceControl(nodeId: string): void;
   /** Refuse every authentication from now on (`bye`), as a main that does not accept the node would. */
   refuseAuth(on: boolean): void;
   close(): Promise<void>;
@@ -80,6 +82,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     { nodeId: string; token: string; resolve: (channel: FrameChannel) => void; reject: (e: Error) => void }
   >();
   const dataSockets = new Set<WebSocket>();
+  const silenced = new WeakSet<WebSocket>();
   let refusing = false;
   const listeners = new Set<() => void>();
   const record = (event: FakeMainEvent) => {
@@ -132,7 +135,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
           return;
         case 'ping':
           if (!nodeId) return refuse('protocol: ping before auth');
-          send({ type: 'pong' });
+          if (!silenced.has(socket)) send({ type: 'pong' });
           return;
         case 'pong':
           return;
@@ -242,9 +245,12 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
         listeners.add(check);
       });
     },
-    openChannel(nodeId, versions) {
+    async openChannel(nodeId, versions) {
+      // A node that is reconnecting right now gets a moment to come back (a busy machine is slow to reconnect).
+      const deadline = Date.now() + 5_000;
+      while (!controls.has(nodeId) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
       const control = controls.get(nodeId);
-      if (!control) return Promise.reject(new Error(`fake main: ${nodeId} is not connected`));
+      if (!control) throw new Error(`fake main: ${nodeId} is not connected`);
       const channelId = `ch_${randomBytes(6).toString('hex')}`;
       const channelToken = token();
       return new Promise<FrameChannel>((resolve, reject) => {
@@ -266,6 +272,10 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     },
     dropControl(nodeId) {
       controls.get(nodeId)?.terminate();
+    },
+    silenceControl(nodeId) {
+      const control = controls.get(nodeId);
+      if (control) silenced.add(control);
     },
     refuseAuth(on) {
       refusing = on;

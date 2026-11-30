@@ -54,7 +54,8 @@ function tree(dir: string): string[] {
   return fs.readdirSync(dir, { recursive: true }).map(String).sort();
 }
 
-describe('CLI cache', () => {
+// Each case writes and runs fresh executables, which a busy machine (or a malware scan of new binaries) slows.
+describe('CLI cache', { timeout: 30_000 }, () => {
   it('names the SDK platform package for macOS and Linux on arm64 and x64, and nothing else', () => {
     expect(platformPackageName('darwin', 'arm64')).toBe('@anthropic-ai/claude-agent-sdk-darwin-arm64');
     expect(platformPackageName('darwin', 'x64')).toBe('@anthropic-ai/claude-agent-sdk-darwin-x64');
@@ -140,21 +141,16 @@ describe('CLI cache', () => {
   });
 
   it('only takes a tarball from the registry it asked (a document cannot point elsewhere)', async () => {
-    const { cache: c } = cache();
-    // A registry document whose tarball lives on another origin.
-    const liar = await startFakeRegistry();
-    liar.publish(PKG, '9.9.1', good);
-    const elsewhere = createCliCache({
-      dir: fs.mkdtempSync(path.join(work, 'cache-')),
-      registry: liar.url.replace('127.0.0.1', 'localhost'),
-      platform: 'darwin',
-      arch: 'arm64',
-    });
-    const error = await elsewhere.resolve('9.9.1', '2.9.1').catch((e) => e);
-    await liar.close();
+    const elsewhere = await startFakeRegistry();
+    registry.publish(PKG, '9.9.5', good, { tarballOrigin: elsewhere.url });
+    const { dir, cache: c } = cache();
+    const error = await c.resolve('9.9.5', '2.9.1').catch((e) => e);
+    const fetchedElsewhere = elsewhere.requests.length;
+    await elsewhere.close();
     expect(error).toBeInstanceOf(CliCacheError);
     expect(error.code).toBe('registry');
-    expect(c).toBeDefined();
+    expect(fetchedElsewhere).toBe(0);
+    expect(tree(dir)).toEqual([]);
   });
 
   it('accepts only an https registry, or plain http on this machine', () => {

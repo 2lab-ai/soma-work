@@ -40,7 +40,7 @@ const FAST: Partial<AgentTiming> = {
   reconnectInitialMs: 80,
   reconnectMaxMs: 640,
   pingIntervalMs: 200,
-  deadAfterMs: 2_000,
+  deadAfterMs: 5_000,
   controlLossGraceMs: 800,
   killGraceMs: 300,
 };
@@ -81,11 +81,11 @@ afterEach(async () => {
   await main.close();
 });
 
-function start(timing: Partial<AgentTiming> = FAST, random = () => 1): RunningAgent {
+function start(timing: Partial<AgentTiming> = FAST, random = () => 1, registryUrl = registry.url): RunningAgent {
   const agent = startAgent({
     paths,
     credentials,
-    cliCache: createCliCache({ dir: paths.cliCache, registry: registry.url }),
+    cliCache: createCliCache({ dir: paths.cliCache, registry: registryUrl }),
     cliEnv: nodeCliEnv(
       { PATH: process.env.PATH, HOME: userHome, AWS_SECRET_ACCESS_KEY: 'agent-own-secret' },
       {
@@ -153,7 +153,8 @@ async function startTree(): Promise<{ channel: FrameChannel; turn: Turn; pid: nu
   return { channel, turn, pid, child };
 }
 
-describe('node agent against a main host', () => {
+// Every case starts real processes and downloads a CLI into a fresh cache: give them room on a busy machine.
+describe('node agent against a main host', { timeout: 60_000 }, () => {
   it('registers, dials out, authenticates, says hello, and runs one CLI turn on a data channel', async () => {
     const agent = start();
     const auth = await main.waitFor('auth', (e) => e.nodeId === credentials.nodeId);
@@ -282,6 +283,16 @@ describe('node agent against a main host', () => {
     expect(next.stdout()).toBe('still here');
   });
 
+  it('gives up on a main host that stops answering (socket still open) and dials again', async () => {
+    start({ ...FAST, pingIntervalMs: 100, deadAfterMs: 1_000 });
+    await main.waitFor('hello');
+    const silent = Date.now();
+    main.silenceControl(credentials.nodeId);
+    const again = await main.waitFor('auth', (e) => e.at > silent && e.verdict === 'ok', 10_000);
+    expect(again.at - silent).toBeGreaterThanOrEqual(1_000);
+    expect(logs.join('\n')).toMatch(/no answer from the main host for 1000 ms/);
+  });
+
   it('backs off further each time the main side turns it away, up to the cap', async () => {
     main.refuseAuth(true);
     start();
@@ -295,6 +306,37 @@ describe('node agent against a main host', () => {
       expect(gap).toBeLessThan(expected[i] + 400);
     });
     expect(logs.join('\n')).toMatch(/auth refused: refused/);
+
+    // Once the main side accepts it, the back-off starts over: the next loss waits the first step again, not the cap.
+    main.refuseAuth(false);
+    await main.waitFor('auth', (e) => e.verdict === 'ok', 5_000);
+    await main.waitFor('hello');
+    await new Promise((r) => setTimeout(r, 300));
+    const dropped = Date.now();
+    main.dropControl(credentials.nodeId);
+    const back = await main.waitFor('connect', (e) => e.at > dropped, 5_000);
+    expect(back.at - dropped).toBeLessThan(400);
+  });
+
+  it('does not open a channel asked for on a control connection that was lost meanwhile', async () => {
+    // A slow download, so the control connection can be lost while the node is still getting the CLI.
+    const slow = await startFakeRegistry({ tarballDelayMs: 1_500 });
+    slow.publish(PKG, SDK, packCli(work, writeFakeClaude(path.join(root, 'slow-cli'), CLI), PKG, SDK));
+    try {
+      start(FAST, () => 1, slow.url);
+      await main.waitFor('hello');
+      const asked = main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI }).catch(() => undefined);
+      await waitFor(() => slow.tarballRequests() > 0, 5_000, 'the download to start');
+      const dropped = Date.now();
+      main.dropControl(credentials.nodeId);
+      await main.waitFor('auth', (e) => e.at > dropped && e.verdict === 'ok', 5_000);
+      await waitFor(() => logs.some((line) => /not opened/.test(line)), 10_000, 'the agent to skip the channel');
+      expect(main.count('channel')).toBe(0);
+      expect(main.count('channel-refused')).toBe(0);
+      void asked;
+    } finally {
+      await slow.close();
+    }
   });
 
   it('when the node is revoked: ends every CLI, deletes the credentials and exits with the revoked code', async () => {

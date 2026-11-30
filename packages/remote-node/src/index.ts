@@ -1,9 +1,24 @@
 /**
  * `@soma/remote-node` — the wire of a remote execution node (#1526, ADR 0004): frames, the frame channel over a
- * WebSocket, and the node-side executor that runs the CLI. The main daemon and the node agent both load it, so it
- * loads nothing of the main side (no other `@soma/*` package, no env-paths) and no npm module.
+ * WebSocket, and the node-side executor that runs the CLI; the control connection's frames and the node's key
+ * authentication (#1528). The main daemon and the node agent both load it, so it loads nothing of the main side (no
+ * other `@soma/*` package, no env-paths) and no npm module.
  */
 export type { ChannelClose, FrameChannel } from './channel';
+export {
+  type AuthFrame,
+  type ByeFrame,
+  type ChallengeFrame,
+  CONTROL_FRAME_SENDER,
+  type ControlFrame,
+  type ControlSide,
+  decodeControlFrame,
+  encodeControlFrame,
+  type HelloFrame,
+  isCliVersion,
+  MAX_CONTROL_FRAME_BYTES,
+  type OpenChannelFrame,
+} from './control-frames';
 export {
   decodeFrame,
   encodeFrame,
@@ -16,6 +31,17 @@ export {
   type SpawnFrame,
   toWireData,
 } from './frames';
+export {
+  AUTH_MAX_CLOCK_SKEW_MS,
+  authMessage,
+  createNodeAuthFrame,
+  generateNodeKeyPair,
+  isNodePublicKey,
+  type NodeAuthVerdict,
+  type NodeKeyPair,
+  newChallengeNonce,
+  verifyNodeAuth,
+} from './node-auth';
 export {
   DEFAULT_KILL_GRACE_MS,
   type NodeExecutorConfig,

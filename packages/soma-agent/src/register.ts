@@ -1,0 +1,138 @@
+/**
+ * `soma-agent register --url <main origin> --token <registration token> [--name] [--work-root]` (#1528, .prd/42 §6):
+ *
+ *   1. make an Ed25519 key pair here;
+ *   2. make the agent home (0700) and the work root (0700) when they are missing;
+ *   3. `POST <url>/api/agent/register {token, publicKey, name, os, arch, cores, memBytes, workRoot}` → `{nodeId}`;
+ *   4. keep the node id, the origin and the key pair in `credentials.json` (0600).
+ *
+ * Only the public key leaves the machine. A registration that fails at any step removes what it made (the folders it
+ * created, a half-written file) — nothing is left behind. The token is never written to disk or into an error.
+ */
+import * as fs from 'node:fs';
+import { generateNodeKeyPair } from '@soma/remote-node/node-auth';
+import { type NodeCredentials, readCredentials, writeCredentials } from './credentials';
+import { makeDir } from './fs-util';
+import { type MachineInfo, machineInfo } from './machine';
+import { type AgentPaths, DEFAULT_WORK_ROOT, expandHome } from './paths';
+
+export class RegistrationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RegistrationError';
+  }
+}
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const NODE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const REGISTER_TIMEOUT_MS = 30_000;
+
+/** Whether `url` is plain http to this machine (allowed for a main host on the same machine, and for tests). */
+export function isLoopbackHttp(url: URL): boolean {
+  return url.protocol === 'http:' && LOOPBACK.has(url.hostname);
+}
+
+/** The main host's origin: https, or plain http on this machine only; no path, query or credentials. */
+export function mainOrigin(text: string): string {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new RegistrationError(`--url ${JSON.stringify(text)} is not a URL`);
+  }
+  if (url.protocol !== 'https:' && !isLoopbackHttp(url)) {
+    throw new RegistrationError('--url must be https:// (plain http only for this machine)');
+  }
+  if ((url.pathname !== '/' && url.pathname !== '') || url.search || url.hash || url.username || url.password) {
+    throw new RegistrationError('--url must be the main host origin only (no path, query or user)');
+  }
+  return url.origin;
+}
+
+export interface RegisterOptions {
+  readonly url: string;
+  readonly token: string;
+  readonly name?: string;
+  readonly workRoot?: string;
+  readonly paths: AgentPaths;
+  readonly userHome: string;
+  readonly machine?: MachineInfo;
+  readonly fetch?: typeof fetch;
+  readonly now?: () => Date;
+}
+
+export async function registerNode(options: RegisterOptions): Promise<NodeCredentials> {
+  const origin = mainOrigin(options.url);
+  if (!options.token) throw new RegistrationError('--token is empty');
+  const existing = readCredentials(options.paths);
+  if (existing) {
+    throw new RegistrationError(
+      `this machine is already registered as ${existing.nodeId} with ${existing.url}; run \`soma-agent uninstall\` first`,
+    );
+  }
+  const machine = options.machine ?? machineInfo();
+  const workRoot = expandHome(options.workRoot ?? DEFAULT_WORK_ROOT, options.userHome);
+  const name = options.name ?? machine.hostname;
+  const keys = generateNodeKeyPair();
+
+  // The folders this registration created (the first new one of each path), removed again if it fails. The
+  // credentials file is written last and atomically: it exists only if the registration succeeded.
+  const made: string[] = [];
+  try {
+    const home = makeDir(options.paths.home, 0o700);
+    if (home) made.push(home);
+    const root = makeDir(workRoot, 0o700);
+    if (root) made.push(root);
+
+    const doFetch = options.fetch ?? fetch;
+    let response: Response;
+    try {
+      response = await doFetch(`${origin}/api/agent/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          token: options.token,
+          publicKey: keys.publicKey,
+          name,
+          os: machine.os,
+          arch: machine.arch,
+          cores: machine.cores,
+          memBytes: machine.memBytes,
+          workRoot,
+        }),
+        signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new RegistrationError(`cannot reach ${origin}: ${(error as Error).message}`);
+    }
+    if (!response.ok) {
+      const detail = await response
+        .json()
+        .then((body: unknown) => (body as { error?: unknown })?.error)
+        .catch(() => undefined);
+      throw new RegistrationError(
+        `${origin} refused the registration (HTTP ${response.status}${typeof detail === 'string' ? `: ${detail.slice(0, 200)}` : ''})`,
+      );
+    }
+    const body = (await response.json().catch(() => undefined)) as { nodeId?: unknown } | undefined;
+    const nodeId = body?.nodeId;
+    if (typeof nodeId !== 'string' || !NODE_ID.test(nodeId)) {
+      throw new RegistrationError(`${origin} answered without a usable node id`);
+    }
+    const credentials: NodeCredentials = {
+      version: 1,
+      nodeId,
+      url: origin,
+      name,
+      workRoot,
+      publicKey: keys.publicKey,
+      privateKey: keys.privateKey,
+      registeredAt: (options.now ?? (() => new Date()))().toISOString(),
+    };
+    writeCredentials(options.paths, credentials);
+    return credentials;
+  } catch (error) {
+    for (const dir of made.reverse()) fs.rmSync(dir, { recursive: true, force: true });
+    throw error instanceof RegistrationError ? error : new RegistrationError((error as Error).message);
+  }
+}

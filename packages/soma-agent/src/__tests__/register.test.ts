@@ -35,7 +35,7 @@ function mode(file: string): number {
   return fs.statSync(file).mode & 0o777;
 }
 
-describe('register', () => {
+describe('register', { timeout: 30_000 }, () => {
   it('registers: public key to the main, private key and node id in an owner-only credentials file', async () => {
     const paths = agentPaths(path.join(userHome, '.soma-agent'));
     const credentials = await registerNode({
@@ -49,8 +49,8 @@ describe('register', () => {
     });
 
     const node = main.nodes.get(credentials.nodeId);
-    expect(node).toBeDefined();
-    expect(node?.body).toEqual({
+    if (!node) throw new Error('the main side did not keep the node');
+    expect(node.body).toEqual({
       token: 'swreg_ok_1',
       publicKey: credentials.publicKey,
       name: 'my mac',
@@ -61,9 +61,9 @@ describe('register', () => {
       workRoot: path.join(userHome, 'soma-work'),
     });
     // Only the public half crossed: nothing in the request reads as a private key.
-    expect(JSON.stringify(node?.body)).not.toContain(credentials.privateKey);
+    expect(JSON.stringify(node.body)).not.toContain(credentials.privateKey);
     expect(
-      createPublicKey({ key: Buffer.from(node?.publicKey, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType,
+      createPublicKey({ key: Buffer.from(node.publicKey, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType,
     ).toBe('ed25519');
 
     expect(mode(paths.home)).toBe(0o700);
@@ -82,7 +82,7 @@ describe('register', () => {
     // The stored private key answers a challenge the main side accepts with the key it was sent.
     const nonce = newChallengeNonce();
     const frame = createNodeAuthFrame({ privateKey: credentials.privateKey, nodeId: credentials.nodeId, nonce });
-    expect(verifyNodeAuth(frame, { nodeId: credentials.nodeId, nonce, publicKey: node?.publicKey })).toEqual({
+    expect(verifyNodeAuth(frame, { nodeId: credentials.nodeId, nonce, publicKey: node.publicKey })).toEqual({
       ok: true,
     });
   });

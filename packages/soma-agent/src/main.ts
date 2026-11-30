@@ -1,0 +1,130 @@
+/**
+ * The `soma-agent` commands (#1528), with every effect of the outside world passed in (`CliIo`) — the environment,
+ * the user's home and uid, output, and the command runner for launchctl — so the commands run the same in tests.
+ * `cli.ts` is the only place that reads the real process.
+ */
+
+import { type RunningAgent, startAgent } from './agent';
+import { type Command, parseArgs, USAGE, UsageError } from './args';
+import { CliCacheError, createCliCache, DEFAULT_REGISTRY } from './cli-cache';
+import { CredentialsError, readCredentials } from './credentials';
+import { EXIT_FAILURE, EXIT_NOT_REGISTERED, EXIT_OK, EXIT_USAGE } from './exit-codes';
+import { installService, type RunCommand, ServiceError, uninstallService } from './launchd';
+import { NodeConfigError, nodeCliEnv, readNodeConfig } from './node-env';
+import { agentPaths, defaultAgentHome } from './paths';
+import { RegistrationError, registerNode } from './register';
+import { collectStatus, formatStatus } from './status';
+import { AGENT_VERSION } from './version';
+
+export interface CliIo {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly userHome: string;
+  readonly uid: number;
+  /** The node executable and this script — what the launchd plist runs. */
+  readonly execPath: string;
+  readonly scriptPath: string;
+  readonly stdout: (text: string) => void;
+  readonly stderr: (text: string) => void;
+  readonly run: RunCommand;
+  /** Called with the running agent, so the caller can stop it on a signal. */
+  readonly onAgent?: (agent: RunningAgent) => void;
+}
+
+const KNOWN_ERRORS = [UsageError, RegistrationError, CliCacheError, CredentialsError, NodeConfigError, ServiceError];
+
+async function execute(command: Command, io: CliIo): Promise<number> {
+  const paths = agentPaths(defaultAgentHome(io.env, io.userHome));
+  switch (command.name) {
+    case 'help':
+      io.stdout(USAGE);
+      return EXIT_OK;
+    case 'version':
+      io.stdout(`soma-agent ${AGENT_VERSION}\n`);
+      return EXIT_OK;
+    case 'register': {
+      const credentials = await registerNode({
+        url: command.url,
+        token: command.token,
+        name: command.nodeName,
+        workRoot: command.workRoot,
+        paths,
+        userHome: io.userHome,
+      });
+      io.stdout(
+        `registered as ${credentials.nodeId} with ${credentials.url}\n` +
+          `work root ${credentials.workRoot}\nnext: soma-agent install-service\n`,
+      );
+      return EXIT_OK;
+    }
+    case 'run': {
+      const credentials = readCredentials(paths);
+      if (!credentials) {
+        io.stderr('soma-agent: this machine is not registered (soma-agent register --url <main> --token <token>)\n');
+        return EXIT_NOT_REGISTERED;
+      }
+      const config = readNodeConfig(paths);
+      const agent = startAgent({
+        paths,
+        credentials,
+        cliCache: createCliCache({ dir: paths.cliCache, registry: config.registry ?? DEFAULT_REGISTRY }),
+        cliEnv: nodeCliEnv(io.env, config),
+        log: (line) => io.stdout(`${new Date().toISOString()} ${line}\n`),
+      });
+      io.onAgent?.(agent);
+      return agent.done;
+    }
+    case 'install-service': {
+      if (!readCredentials(paths)) {
+        io.stderr('soma-agent: this machine is not registered (soma-agent register --url <main> --token <token>)\n');
+        return EXIT_NOT_REGISTERED;
+      }
+      const { plistPath } = await installService({
+        paths,
+        userHome: io.userHome,
+        uid: io.uid,
+        programArguments: [io.execPath, io.scriptPath, 'run'],
+        environment: io.env.PATH ? { PATH: io.env.PATH } : {},
+        run: io.run,
+      });
+      io.stdout(`installed ${plistPath}\nloaded into gui/${io.uid} (no sudo); logs in ${paths.logs}\n`);
+      return EXIT_OK;
+    }
+    case 'uninstall': {
+      const result = await uninstallService({
+        paths,
+        userHome: io.userHome,
+        uid: io.uid,
+        run: io.run,
+        removeWorkRoot: command.removeWorkRoot,
+      });
+      for (const removed of result.removed) io.stdout(`removed ${removed}\n`);
+      if (result.workRootKept) io.stdout(`kept the work root ${result.workRootKept} (--remove-work-root deletes it)\n`);
+      return EXIT_OK;
+    }
+    case 'status': {
+      const report = collectStatus({ paths, userHome: io.userHome, uid: io.uid, run: io.run });
+      io.stdout(command.json ? `${JSON.stringify(report, null, 2)}\n` : formatStatus(report));
+      return EXIT_OK;
+    }
+  }
+}
+
+/** Run one `soma-agent` command; resolves with its exit code. */
+export async function main(argv: readonly string[], io: CliIo): Promise<number> {
+  let command: Command;
+  try {
+    command = parseArgs(argv);
+  } catch (error) {
+    io.stderr(`soma-agent: ${(error as Error).message}\n\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  try {
+    return await execute(command, io);
+  } catch (error) {
+    const known = KNOWN_ERRORS.some((type) => error instanceof type);
+    io.stderr(
+      `soma-agent: ${known ? (error as Error).message : `unexpected ${(error as Error)?.name ?? 'error'}: ${(error as Error)?.message}`}\n`,
+    );
+    return EXIT_FAILURE;
+  }
+}

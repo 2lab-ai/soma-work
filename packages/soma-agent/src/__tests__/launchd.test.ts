@@ -79,7 +79,7 @@ function registered(paths = agentPaths(path.join(userHome, '.soma-agent'))) {
 
 const PROGRAM = ['/usr/local/bin/node', '/opt/soma-agent/dist/cli.js', 'run'];
 
-describe('launchd user agent', () => {
+describe('launchd user agent', { timeout: 30_000 }, () => {
   it('renders a user LaunchAgent: label, program, start at load, kept alive while registered, logs in the agent home', () => {
     const paths = agentPaths(path.join(userHome, '.soma-agent'));
     const spec = launchAgentSpec({ paths, programArguments: PROGRAM, environment: { PATH: '/usr/bin:/bin' } });

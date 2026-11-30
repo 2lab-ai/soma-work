@@ -35,14 +35,23 @@ export function packCli(workDir: string, claudePath: string, name: string, versi
 interface Published {
   readonly packed: PackedCli;
   readonly integrity: string;
+  readonly tarballOrigin?: string;
 }
 
 export interface FakeRegistry {
   readonly url: string;
   /** Every request path, in order. */
   readonly requests: string[];
-  /** Serve `packed` as `name@version`; `integrity` overrides what the version document claims. */
-  publish(name: string, version: string, packed: PackedCli, options?: { integrity?: string }): void;
+  /**
+   * Serve `packed` as `name@version`. `integrity` overrides what the version document claims; `tarballOrigin` makes
+   * the document point at another host for the tarball.
+   */
+  publish(
+    name: string,
+    version: string,
+    packed: PackedCli,
+    options?: { integrity?: string; tarballOrigin?: string },
+  ): void;
   tarballRequests(): number;
   metadataRequests(): number;
   close(): Promise<void>;
@@ -83,7 +92,7 @@ export async function startFakeRegistry(options: { tarballDelayMs?: number } = {
       JSON.stringify({
         name: `${doc[1]}/${doc[2]}`,
         version: doc[3],
-        dist: { tarball: `${url}/tarballs/${id}.tgz`, integrity: entry.integrity },
+        dist: { tarball: `${entry.tarballOrigin ?? url}/tarballs/${id}.tgz`, integrity: entry.integrity },
       }),
     );
   });
@@ -93,7 +102,11 @@ export async function startFakeRegistry(options: { tarballDelayMs?: number } = {
     url,
     requests,
     publish(name, version, packed, publishOptions = {}) {
-      published.set(`${name}@${version}`, { packed, integrity: publishOptions.integrity ?? packed.integrity });
+      published.set(`${name}@${version}`, {
+        packed,
+        integrity: publishOptions.integrity ?? packed.integrity,
+        tarballOrigin: publishOptions.tarballOrigin,
+      });
     },
     tarballRequests: () => requests.filter((r) => r.startsWith('/tarballs/')).length,
     metadataRequests: () => requests.filter((r) => !r.startsWith('/tarballs/')).length,

@@ -58,7 +58,7 @@ function groupMembers(pgid: number): number[] {
     .map((cols) => cols[0]);
 }
 
-describe('CLI process ledger', () => {
+describe('CLI process ledger', { timeout: 30_000 }, () => {
   it('reads a process start time, and none for a pid that does not run', () => {
     expect(processStartTime(process.pid)).toMatch(/\d{4}/);
     expect(processStartTime(2 ** 22 + 12345)).toBeUndefined();

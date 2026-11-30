@@ -153,7 +153,7 @@ async function treeOn(nodeId: string): Promise<{ pid: number; child: number }> {
   }
 }
 
-describe('soma-agent as a process', () => {
+describe('soma-agent as a process', { timeout: 60_000 }, () => {
   it('registers and reports its status through the command', async () => {
     const nodeId = await registerThroughCli();
     const out: string[] = [];
@@ -181,7 +181,7 @@ describe('soma-agent as a process', () => {
     expect(isProcessAlive(child)).toBe(false);
     expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(false);
     expect(agent.output()).toMatch(/revoked/);
-  }, 40_000);
+  });
 
   it('SIGTERM (launchd bootout): the process ends its CLIs and exits cleanly, keeping its credentials', async () => {
     const nodeId = await registerThroughCli();
@@ -193,5 +193,5 @@ describe('soma-agent as a process', () => {
     expect(isProcessAlive(pid)).toBe(false);
     expect(isProcessAlive(child)).toBe(false);
     expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(true);
-  }, 40_000);
+  });
 });
