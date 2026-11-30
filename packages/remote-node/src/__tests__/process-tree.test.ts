@@ -81,13 +81,14 @@ describe('classifyEnvironmentScan on Linux', () => {
 describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('markedProcesses on a real child', () => {
   it('finds the marker in a child that was given an empty argument', async () => {
     const { spawn } = await import('node:child_process');
+    const turnStartedAt = Date.now();
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', '', 'x'], {
       stdio: 'ignore',
       env: { ...process.env, SOMA_NODE_TURN: 'empty-arg-marker' },
     });
     try {
       await new Promise((resolve) => setTimeout(resolve, 300));
-      expect(await markedProcesses('SOMA_NODE_TURN', 'empty-arg-marker', { since: 0 })).toContain(child.pid);
+      expect(await markedProcesses('SOMA_NODE_TURN', 'empty-arg-marker', { since: turnStartedAt })).toContain(child.pid);
     } finally {
       child.kill('SIGKILL');
     }

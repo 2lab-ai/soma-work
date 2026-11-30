@@ -59,6 +59,11 @@ export const DEFAULT_BACKLOG_TIMEOUT_MS = 60_000;
  * (`SOMA_*` is dropped there).
  */
 export const TURN_MARKER_ENV = 'SOMA_NODE_TURN';
+/**
+ * The fewest full scans each confirmation wait covers (after SIGTERM, after SIGKILL), however slow a scan is on a
+ * loaded node: a wait is max(its base time, this many times the slowest scan so far).
+ */
+export const MIN_CONFIRMATION_SCANS = 3;
 /** How long a session's processes get between SIGKILL and the check that none is left (ms). */
 const SESSION_KILL_WAIT_MS = 2_000;
 /** How long after the CLI's exit its pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
@@ -344,22 +349,36 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
     const sid = pid;
-    const settle = async (waitMs: number): Promise<number[]> => {
-      const deadline = Date.now() + waitMs;
-      let left = await turnProcesses(sid);
-      while (left.length > 0 && Date.now() < deadline) {
+    let slowestScanMs = 0;
+    const scan = async (): Promise<number[]> => {
+      const started = Date.now();
+      const found = await turnProcesses(sid);
+      slowestScanMs = Math.max(slowestScanMs, Date.now() - started);
+      return found;
+    };
+    // Waits long enough for MIN_CONFIRMATION_SCANS scans at the speed measured; only an empty read confirms.
+    const settle = async (baseMs: number): Promise<number[]> => {
+      const begun = Date.now();
+      let left = await scan();
+      let scans = 1;
+      while (
+        left.length > 0 &&
+        (Date.now() - begun < Math.max(baseMs, MIN_CONFIRMATION_SCANS * slowestScanMs) ||
+          scans < MIN_CONFIRMATION_SCANS)
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        left = await turnProcesses(sid);
+        left = await scan();
+        scans += 1;
       }
       return left;
     };
     try {
-      let left = await turnProcesses(sid);
+      let left = await scan();
       if (left.length === 0) return true;
       signalPids(left, 'SIGTERM');
       left = await settle(killGraceMs);
       if (left.length === 0) return true;
-      signalPids(await turnProcesses(sid), 'SIGKILL');
+      signalPids(await scan(), 'SIGKILL');
       return (await settle(SESSION_KILL_WAIT_MS)).length === 0;
     } catch (error) {
       emit({ type: 'cleanup-blind', pid: sid, reason: (error as Error).message });

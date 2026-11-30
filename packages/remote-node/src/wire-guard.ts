@@ -74,16 +74,36 @@ function holdsPath(text: string, path: string): boolean {
  */
 function pathTokens(text: string): string[] {
   const out: string[] = [];
+  // A URL's authority ends where its path begins: `https://host/main/home` names `/main/home`.
+  for (const match of text.matchAll(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\s"'`,;]*(\/[^\s"'`,;]*)/g)) out.push(match[1]);
   for (const match of text.matchAll(/file:\/\/(?:localhost)?(\/[^\s"'`,;]*)/gi)) out.push(match[1]);
   for (const match of text.matchAll(/(?:^|[^A-Za-z0-9._~/-])(\/[^\s"'`,;]*)/g)) out.push(match[1]);
   return out.map((token) => posix.normalize(token));
 }
 
-/** `text` names `path` (or something under it) — as written, or once its paths are normalised. */
+/** Percent-decoding that never stops at a malformed escape (it is left as it is). */
+function percentDecoded(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  });
+}
+
+/** `text` names `path` (or something under it) — as written or percent-decoded, and once its paths are normalised. */
 function namesMainPath(text: string, path: string): boolean {
-  if (holdsPath(text, path)) return true;
-  if (!path.startsWith('/')) return false;
-  return pathTokens(text).some((token) => token === path || token.startsWith(`${path}/`));
+  return [text, percentDecoded(text)].some((form) => {
+    if (holdsPath(form, path)) return true;
+    if (!path.startsWith('/')) return false;
+    return pathTokens(form).some((token) => token === path || token.startsWith(`${path}/`));
+  });
+}
+
+/** A `file:` URI, in any case and with any host — also once percent-decoded. */
+function holdsFileUri(text: string): boolean {
+  return /file:/i.test(text) || /file:/i.test(percentDecoded(text));
 }
 
 /** A secret value shorter than this is not searched for (too likely to occur by chance). */
@@ -190,7 +210,7 @@ export function inspectSpawnFrame(
   }
   const secrets = (options.secretValues ?? []).filter((value) => value.length >= MIN_SECRET_VALUE_LENGTH);
   const mainPaths = options.mainPaths ?? [];
-  if (secrets.length > 0 || mainPaths.length > 0) {
+  {
     // A value is searched for as written and as JSON escapes it (a multi-line key inside a JSON argument has its
     // newlines escaped), and the strings of every JSON argument are searched decoded as well.
     const needles = [...new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]))];
@@ -204,6 +224,11 @@ export function inspectSpawnFrame(
       ...Object.entries(frame.env).map(([key, value]): [string, string[]] => [`env.${key}`, [value]]),
     ];
     for (const [where, texts] of places) {
+      // The main side never needs to send a node a file: URI — any of them, anywhere, is refused outright.
+      if (texts.some(holdsFileUri)) {
+        findings.push(`${where}: a file URI`);
+        continue;
+      }
       if (texts.some((text) => needles.some((needle) => text.includes(needle)))) {
         findings.push(`${where}: a main-side credential value`);
       }

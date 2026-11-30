@@ -198,17 +198,50 @@ export async function sessionMembers(sid: number, timeoutMs = SESSION_LIST_TIMEO
  * Apple's own programs and for hardened apps), or `ERR <errno>`.
  */
 const DARWIN_MARKED = [
-  'my $needle = shift;',
   'for my $p (@ARGV) {',
-  '  my $mib = pack("i3", 1, 49, $p + 0); my $len = 1 << 20; my $size = pack("Q", $len); my $buf = "\\0" x $len;',
+  '  my $mib = pack("i3", 1, 49, $p + 0); my $size = pack("Q", 0);',
+  // First ask the kernel how much it will return, then read exactly that (plus room for a late change).
+  '  if (syscall(202, $mib, 3, 0, $size, 0, 0) != 0) { print "$p ERR ", ($! + 0), "\\n"; next; }',
+  '  my $len = unpack("Q", $size) + 4096; $size = pack("Q", $len); my $buf = "\\0" x $len;',
   '  if (syscall(202, $mib, 3, $buf, $size, 0, 0) != 0) { print "$p ERR ", ($! + 0), "\\n"; next; }',
-  '  my $data = substr($buf, 0, unpack("Q", $size)); my $argc = unpack("i", $data);',
-  '  my @parts = grep { length } split /\\0+/, substr($data, 4);',
-  '  my @env = grep { /=/ } @parts[(1 + $argc) .. $#parts];',
-  '  if (!@env) { print "$p NOENV ", ($parts[0] // ""), "\\n"; next; }',
-  '  print "$p ", ((grep { $_ eq $needle } @env) ? "HAS" : "NO"), "\\n";',
+  '  print "$p OK ", unpack("H*", substr($buf, 0, unpack("Q", $size))), "\\n";',
   '}',
 ].join('\n');
+
+/**
+ * A KERN_PROCARGS2 buffer, parsed exactly: argc, the executable path and its NUL padding, then exactly argc
+ * NUL-terminated arguments (an empty one included), then environment strings up to the first empty one.
+ */
+export function parseProcArgs(buf: Buffer): { exec: string; env: string[] } {
+  if (buf.length < 4) return { exec: '', env: [] };
+  const argc = buf.readInt32LE(0);
+  let pos = 4;
+  const next = () => {
+    const end = buf.indexOf(0, pos);
+    const value = buf.subarray(pos, end === -1 ? buf.length : end).toString('utf8');
+    pos = end === -1 ? buf.length : end + 1;
+    return value;
+  };
+  const exec = next();
+  while (pos < buf.length && buf[pos] === 0) pos += 1;
+  for (let i = 0; i < argc && pos < buf.length; i += 1) next();
+  const env: string[] = [];
+  while (pos < buf.length) {
+    const value = next();
+    if (value === '') break;
+    env.push(value);
+  }
+  return { exec, env };
+}
+
+/** One scan line (`HAS`, `NO`, `NOENV <exec>`, `ERR <errno>`) from the Perl helper's `OK <hex>` / `ERR` line. */
+function darwinScanLine(line: string, needle: string): string {
+  const match = line.match(/^(\d+) OK ([0-9a-f]*)$/);
+  if (!match) return line;
+  const { exec, env } = parseProcArgs(Buffer.from(match[2], 'hex'));
+  if (env.length === 0) return `${match[1]} NOENV ${exec}`;
+  return `${match[1]} ${env.includes(needle) ? 'HAS' : 'NO'}`;
+}
 
 /** Where Apple's own programs live (SIP-protected): the kernel withholds their environment. */
 const SYSTEM_PROGRAM = /^\/(bin|sbin|usr\/bin|usr\/sbin|usr\/libexec|System)\//;
@@ -233,7 +266,7 @@ export interface ScanRow {
 export function classifyEnvironmentScan(
   lines: readonly string[],
   rows: readonly ScanRow[],
-  options: { readonly uid: number | undefined; readonly since: number },
+  options: { readonly uid: number | undefined; readonly since: number; readonly platform?: 'darwin' | 'linux' },
 ): number[] {
   const marked: number[] = [];
   for (const line of lines) {
@@ -245,7 +278,13 @@ export function classifyEnvironmentScan(
     if (match[2] === 'HAS') marked.push(pid);
     if (match[2] === 'HAS' || match[2] === 'NO') continue;
     if (match[2] === 'ERR' && match[3] === '3') continue; // ESRCH: gone.
-    if (SYSTEM_PROGRAM.test((match[2] === 'NOENV' && match[3]) || row.path || '')) continue;
+    // Apple's programs are a macOS exception only: on Linux an unreadable /usr/bin program is not excused.
+    if (
+      (options.platform ?? 'darwin') === 'darwin' &&
+      SYSTEM_PROGRAM.test((match[2] === 'NOENV' && match[3]) || row.path || '')
+    ) {
+      continue;
+    }
     if (Date.parse(row.started) < options.since - 1_000 || row.ppid !== 1) continue;
     throw new ProcessListError(
       `scan incomplete: the environment of pid ${pid} (same user, orphaned during the turn) is unreadable`,
@@ -269,37 +308,38 @@ export async function markedProcesses(
   const timeoutMs = options.timeoutMs ?? SESSION_LIST_TIMEOUT_MS;
   const uid = process.getuid?.();
   if (process.platform === 'linux') {
-    const out: number[] = [];
+    const bootSeconds = Number(fs.readFileSync('/proc/stat', 'utf8').match(/^btime (\d+)$/m)?.[1] ?? 0);
+    const rows: ScanRow[] = [];
+    const lines: string[] = [];
     for (const entry of fs.readdirSync('/proc')) {
       if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
       let stat: string;
+      let owner: number;
       try {
         stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+        owner = fs.statSync(`/proc/${entry}`).uid;
       } catch {
         continue; // Gone.
       }
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (fields[0] === 'Z') continue;
-      let environ: string;
+      // Field 22 of stat is the start time in clock ticks after boot (USER_HZ is 100 on every Linux we run on).
+      const startedMs = (bootSeconds + Number(fields[19]) / 100) * 1_000;
+      rows.push({
+        pid: Number(entry),
+        ppid: Number(fields[1]),
+        uid: owner,
+        state: fields[0],
+        started: new Date(startedMs).toString(),
+      });
       try {
-        environ = fs.readFileSync(`/proc/${entry}/environ`, 'latin1');
+        const environ = fs.readFileSync(`/proc/${entry}/environ`, 'latin1');
+        lines.push(`${entry} ${`\0${environ}`.includes(`\0${needle}\0`) ? 'HAS' : 'NO'}`);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ESRCH') continue;
-        let owner: number | undefined;
-        try {
-          owner = fs.statSync(`/proc/${entry}`).uid;
-        } catch {
-          continue;
-        }
-        if (owner !== uid || Number(fields[1]) !== 1) continue;
-        throw new ProcessListError(
-          `scan incomplete: the environment of pid ${entry} (same user, orphaned) is unreadable`,
-        );
+        lines.push(`${entry} ERR ${code === 'ENOENT' || code === 'ESRCH' ? 3 : 13}`);
       }
-      if (`\0${environ}`.includes(`\0${needle}\0`)) out.push(Number(entry));
     }
-    return out;
+    return classifyEnvironmentScan(lines, rows, { uid, since: options.since ?? 0, platform: 'linux' });
   }
   if (process.platform !== 'darwin') throw new ProcessListError(`environments are not readable on ${process.platform}`);
   const deadline = Date.now() + timeoutMs;
@@ -328,9 +368,10 @@ export async function markedProcesses(
     const pids = rows
       .filter((r) => r.uid === uid && r.pid !== process.pid && !r.state.startsWith('Z'))
       .map((r) => String(r.pid));
-    const out = await run('perl', ['-e', DARWIN_MARKED, needle, ...pids], Math.max(deadline - Date.now(), 1));
+    const out = await run('perl', ['-e', DARWIN_MARKED, ...pids], Math.max(deadline - Date.now(), 1));
+    const lines = out.split('\n').map((line) => darwinScanLine(line, needle));
     try {
-      return classifyEnvironmentScan(out.split('\n'), rows, { uid, since: options.since ?? 0 });
+      return classifyEnvironmentScan(lines, rows, { uid, since: options.since ?? 0, platform: 'darwin' });
     } catch (error) {
       if (attempt >= 3 || Date.now() > deadline) throw error;
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -347,12 +388,13 @@ export function canReadEnvironments(): boolean {
     if (process.platform === 'linux') {
       environmentsReadable = fs.readFileSync('/proc/self/environ', 'latin1').length > 0;
     } else if (process.platform === 'darwin') {
-      const child = execFileSync('perl', ['-e', DARWIN_MARKED, 'REMOTE_NODE_ENV_PROBE=1', String(process.pid)], {
+      const out = execFileSync('perl', ['-e', DARWIN_MARKED, String(process.pid)], {
         encoding: 'utf8',
         timeout: SESSION_LIST_TIMEOUT_MS,
+        maxBuffer: 1 << 26,
       });
       // The probe reads this very process: any answer but a withheld environment (NOENV) or an error will do.
-      environmentsReadable = child.trim() === `${process.pid} HAS` || child.trim() === `${process.pid} NO`;
+      environmentsReadable = /^\d+ (HAS|NO)$/.test(darwinScanLine(out.trim(), 'REMOTE_NODE_ENV_PROBE=1'));
     }
   } catch {
     environmentsReadable = false;

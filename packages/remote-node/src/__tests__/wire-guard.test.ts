@@ -191,11 +191,7 @@ describe('main-side paths', () => {
   });
 
   it.each([
-    [
-      'an argument',
-      { cwd: '/node', args: ['--add-dir', 'file:///main/home/config'], env: {} },
-      'args[1]: a main-side path',
-    ],
+    ['an argument', { cwd: '/node', args: ['--add-dir', 'file:///main/home/config'], env: {} }, 'args[1]: a file URI'],
     ['the cwd', { cwd: 'file:///main/home/config', args: [], env: {} }, 'cwd: a file URI'],
     [
       'a JSON string',
@@ -204,19 +200,11 @@ describe('main-side paths', () => {
         args: ['--mcp-config', JSON.stringify({ mcpServers: { s: { args: ['file:///main/home/config'] } } })],
         env: {},
       },
-      'args[1]: a main-side path',
+      'args[1]: a file URI',
     ],
     ['a doubled slash', { cwd: '/node', args: ['x//main/home/y'], env: {} }, 'args[0]: a main-side path'],
-    [
-      'file://localhost',
-      { cwd: '/node', args: ['file://localhost/main/home/config'], env: {} },
-      'args[0]: a main-side path',
-    ],
-    [
-      'FILE://LOCALHOST as the cwd',
-      { cwd: 'FILE://LOCALHOST/main/home/c', args: [], env: {} },
-      'cwd: a main-side path',
-    ],
+    ['file://localhost', { cwd: '/node', args: ['file://localhost/main/home/config'], env: {} }, 'args[0]: a file URI'],
+    ['FILE://LOCALHOST as the cwd', { cwd: 'FILE://LOCALHOST/main/home/c', args: [], env: {} }, 'cwd: a file URI'],
     [
       'file://localhost in a JSON string',
       {
