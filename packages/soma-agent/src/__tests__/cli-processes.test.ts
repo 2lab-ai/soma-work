@@ -181,7 +181,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     createCliProcessLedger(dir).record({ pid: 4244, startedAt: 'T0', sessionKey: 's', turnId: 't', channelId: 'c' });
     const signals: Array<[number, string]> = [];
     let reads = 0;
-    const row = (pid: number, started: string) => ({ pid, ppid: 1, started, command: 'x' });
+    const row = (pid: number, started: string) => ({ pid, ppid: 1, state: 'S', started, command: 'x' });
     const result = await sweepOrphanClis(dir, {
       graceMs: 50,
       hooks: {

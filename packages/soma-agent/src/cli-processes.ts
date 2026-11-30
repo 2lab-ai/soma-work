@@ -138,7 +138,9 @@ export async function sweepCliSession(
   record: CliProcessRecord,
   options: { readonly graceMs: number; readonly hooks?: ProcessHooks; readonly onError?: (message: string) => void },
 ): Promise<SessionSweep> {
-  const table = options.hooks?.table ?? processTableAsync;
+  const read = options.hooks?.table ?? processTableAsync;
+  // A zombie is already gone: only its parent's wait is left.
+  const table = async () => (await read()).filter((row) => !row.state?.startsWith('Z'));
   const listSession = options.hooks?.listSession ?? ((sid: number) => sessionMembers(sid));
   const signal = options.hooks?.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
   const sleep = options.hooks?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
