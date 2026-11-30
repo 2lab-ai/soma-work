@@ -80,7 +80,8 @@ describe('plugin bundles', () => {
       Buffer.from('x'),
     ]);
     const target = path.join(dir, 'evil');
-    expect(() => unpackPluginBundle(evil, target)).toThrow(PluginBundleError);
+    // Refused by the path check itself (not only because no folder entry came before it).
+    expect(() => unpackPluginBundle(evil, target)).toThrow(/names a path it may not/);
     expect(fs.existsSync(path.join(dir, 'escaped'))).toBe(false);
     expect(fs.existsSync(target)).toBe(false);
   });
