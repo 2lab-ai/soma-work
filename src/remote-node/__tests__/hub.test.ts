@@ -9,6 +9,7 @@
  *
  * Driven by a raw WebSocket client acting as the node, so each refusal can be provoked on its own.
  */
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -388,6 +389,30 @@ describe('channel tokens (C2 · C3)', () => {
     expect(main.services.hub.isOnline(node.id)).toBe(true);
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
     second.socket.close();
+  });
+
+  it('a token claimed just before its control generation ended does not become a channel (C3, at the upgrade)', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const { promise, frame } = await asked(peer, node);
+    // The claim happens in the upgrade request; the WebSocket handshake completes after it. Control ends in between.
+    const claim = main.services.hub.claimChannel(frame.channelId, `Bearer ${frame.token}`);
+    if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
+    peer.socket.terminate();
+    await waitFor(() => !main.services.hub.isOnline(node.id));
+    const ended: unknown[] = [];
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      OPEN: 1,
+      send: () => undefined,
+      ping: () => undefined,
+      close: (...args: unknown[]) => ended.push(args),
+      terminate: () => ended.push('terminate'),
+    });
+    main.services.hub.attachChannel(claim, socket as unknown as WebSocket);
+    await expect(promise).rejects.toThrow(/stale-generation/);
+    expect(ended.length).toBeGreaterThan(0);
+    expect(main.services.hub.dataChannelCount(node.id)).toBe(0);
   });
 
   it('the store keeps a hash, not the token', async () => {

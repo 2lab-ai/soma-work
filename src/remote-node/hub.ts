@@ -414,7 +414,9 @@ export class RemoteNodeHub {
   openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel> {
     const state = this.nodes.get(nodeId);
     const control = state?.control;
-    if (!state || !control?.hello) return Promise.reject(new HubRefusedError(`node ${nodeId} is not online`));
+    if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
+      return Promise.reject(new HubRefusedError(`node ${nodeId} is not online`));
+    }
     if (state.pending.size >= this.limits.maxPendingChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} has too many unused channel tokens`));
     }
