@@ -3,6 +3,7 @@
  * default) means the remote-node routes do not exist — every one is 404, the WebSocket endpoints included — and the
  * settings page has no 노드 tab. On, they exist behind the dashboard's own sign-in and CSRF.
  */
+import * as net from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockConfig = {
@@ -51,7 +52,7 @@ vi.mock('../../session-archive', () => ({
 type WebServer = typeof import('../web-server');
 let web: WebServer;
 
-async function start(registration: boolean): Promise<void> {
+async function start(registration: boolean, listen = false): Promise<void> {
   vi.resetModules();
   loaded.clear();
   const { setRemoteNodesConfig } = await import('../../remote-nodes-config');
@@ -59,7 +60,19 @@ async function start(registration: boolean): Promise<void> {
     registration ? { registration: true, publicUrl: 'https://soma.example.com' } : { registration: false },
   );
   web = await import('../web-server');
-  await web.startWebServer({ listen: false });
+  await web.startWebServer({ listen });
+}
+
+/** A port nothing listens on right now. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as net.AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
 }
 
 afterEach(async () => {
@@ -177,4 +190,78 @@ describe('registration on', () => {
     const tabs = JSON.parse(page.body.match(/id="settings-tabs-data" data-i18n>([^<]*)</)?.[1] ?? '[]');
     expect(tabs.find((t: { id: string }) => t.id === 'nodes')).toEqual({ id: 'nodes', label: '노드', icon: 'agent' });
   });
+
+  it('with a node online, the product’s stopWebServer() still ends promptly: the hub lets go of its sockets first (review round 1, #1547)', async () => {
+    await web.stopWebServer();
+    // The services module is mocked (to see whether it loads), and a mocked module outlives vi.resetModules: load the
+    // real one afresh, so this server gets a hub of its own rather than the one the server before it closed.
+    vi.doUnmock('../../remote-node/services');
+    const port = await freePort();
+    mockConfig.conversation.viewerPort = port;
+    let socket: import('ws').WebSocket | undefined;
+    let stopping: Promise<void> | undefined;
+    try {
+      await start(true, true);
+      const { getRemoteNodeServices } = await import('../../remote-node/services');
+      const { createNodeAuthFrame, generateNodeKeyPair } = await import('@soma/remote-node/node-auth');
+      const { encodeControlFrame } = await import('@soma/remote-node/control-frames');
+      const keys = generateNodeKeyPair();
+      const node = getRemoteNodeServices().registry.add({
+        owner: 'U_ALICE',
+        name: 'alice-mbp',
+        os: 'darwin',
+        arch: 'arm64',
+        cores: 8,
+        memBytes: 1,
+        workRoot: '/Users/alice/soma-work',
+        publicKey: keys.publicKey,
+      });
+      const { default: WebSocket } = await import('ws');
+      const peer = new WebSocket(`ws://127.0.0.1:${port}/agent/connect`);
+      socket = peer;
+      await new Promise<void>((resolve, reject) => {
+        peer.on('message', (raw) => {
+          const frame = JSON.parse(raw.toString()) as { type: string; nonce?: string };
+          if (frame.type === 'challenge') {
+            peer.send(
+              encodeControlFrame(
+                createNodeAuthFrame({ privateKey: keys.privateKey, nodeId: node.id, nonce: frame.nonce as string }),
+              ),
+            );
+            peer.send(
+              encodeControlFrame({
+                type: 'hello',
+                agentVersion: '0.1.0',
+                os: 'darwin',
+                arch: 'arm64',
+                cores: 8,
+                memBytes: 1,
+                workRoot: '/Users/alice/soma-work',
+                cliVersions: [],
+                liveTurns: [],
+              }),
+            );
+            peer.send(encodeControlFrame({ type: 'ping' }));
+          } else if (frame.type === 'pong') {
+            resolve();
+          }
+        });
+        peer.once('error', reject);
+      });
+      expect(getRemoteNodeServices().hub.isOnline(node.id)).toBe(true);
+
+      const started = Date.now();
+      stopping = web.stopWebServer();
+      const stopped = await Promise.race([
+        stopping.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+      ]);
+      expect(stopped).toBe(true);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      socket?.terminate();
+      await stopping;
+      mockConfig.conversation.viewerPort = 0;
+    }
+  }, 30_000);
 });

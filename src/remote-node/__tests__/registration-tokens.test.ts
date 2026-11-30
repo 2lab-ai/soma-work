@@ -5,7 +5,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   REGISTRATION_TOKEN_PREFIX,
   REGISTRATION_TOKEN_TTL_MS,
@@ -118,6 +118,21 @@ describe('registration tokens', () => {
     expect(tokens.consume(token).ok).toBe(true);
     fs.writeFileSync(path.join(dataDir, REGISTRATION_TOKENS_FILE), '{ not json');
     expect(new RegistrationTokens({ dataDir, now: () => now }).consume(token)).toEqual({ ok: false, reason: 'used' });
+  });
+
+  it('spending is one write: when the .bak refresh after it fails, the token is spent and its owner returned (review round 1, #1547)', () => {
+    const token = issued('U_ALICE');
+    const target = tokens as unknown as { save(state: unknown): void };
+    const real = target.save.bind(target);
+    let calls = 0;
+    const spy = vi.spyOn(target, 'save').mockImplementation((state: unknown) => {
+      calls += 1;
+      if (calls === 2) throw new Error('atomic-json: failed to write: ENOSPC');
+      real(state);
+    });
+    expect(tokens.consume(token)).toEqual({ ok: true, owner: 'U_ALICE' });
+    spy.mockRestore();
+    expect(tokens.consume(token)).toEqual({ ok: false, reason: 'used' });
   });
 
   it('a damaged live file falls back to the .bak; both damaged refuses instead of starting empty', () => {

@@ -117,17 +117,54 @@ async function bundleHost(bundle: Buffer, served = createHash('sha256').update(b
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
 }
 
-/** A stand-in agent bundle: logs each command it is run with (and how) and succeeds, or fails on `FAKE_AGENT_FAIL`. */
+/**
+ * A stand-in agent bundle: logs each command it is run with (and how) and succeeds, or fails on `FAKE_AGENT_FAIL`.
+ * With `FAKE_AGENT_OWNERSHIP=1`, `register` keeps the real agent's home rule (RN-2a `ownership.ts`): a home that holds
+ * files but no `owned.json` is refused unless it is the default `~/.soma-agent`; otherwise it makes the home and marks it.
+ */
 function fakeAgentBundle(): Buffer {
   return Buffer.from(
     [
       "import * as fs from 'node:fs';",
+      "import * as path from 'node:path';",
       'fs.appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify({ argv: process.argv.slice(2), viaWrapper: process.env.FAKE_NODE_WRAPPER === "1" }) + "\\n");',
+      'if (process.env.FAKE_AGENT_OWNERSHIP === "1" && process.argv[2] === "register") {',
+      '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
+      '  let entries = null;',
+      '  try { entries = fs.readdirSync(home); } catch {}',
+      '  if (entries && entries.length > 0 && !entries.includes("owned.json") && process.env.SOMA_AGENT_HOME) {',
+      '    process.stderr.write("soma-agent: " + home + " holds files that are not the agent\'s\\n");',
+      '    process.exit(8);',
+      '  }',
+      '  fs.mkdirSync(home, { recursive: true });',
+      '  fs.writeFileSync(path.join(home, "owned.json"), "{}\\n");',
+      '}',
       'if (process.argv[2] === process.env.FAKE_AGENT_FAIL) process.exit(9);',
       '',
     ].join('\n'),
   );
 }
+
+/** Every entry under `dir`: a file's content, a folder's mode — to show that a run left them as they were. */
+function tree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (rel: string) => {
+    for (const name of fs.readdirSync(path.join(dir, rel)).sort()) {
+      const entry = rel ? `${rel}/${name}` : name;
+      const stat = fs.lstatSync(path.join(dir, entry));
+      if (stat.isDirectory()) {
+        out[`${entry}/`] = (stat.mode & 0o777).toString(8);
+        walk(entry);
+      } else {
+        out[entry] = fs.readFileSync(path.join(dir, entry), 'utf8');
+      }
+    }
+  };
+  walk('');
+  return out;
+}
+
+const OLD_AGENT = '// the agent an earlier install left here\n';
 
 function agentCalls(): Array<{ argv: string[]; viaWrapper: boolean }> {
   const file = path.join(root, 'agent.log');
@@ -316,6 +353,96 @@ describe('running it', () => {
     expect(fs.existsSync(lock)).toBe(false);
   });
 
+  describe('what was there before this run (review round 1, #1547)', () => {
+    async function goodHost() {
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      return { bundle, script: renderInstallScript({ publicUrl: host.url, bundleSha256: sha }) };
+    }
+
+    it('a failed registration in an existing home (no credentials) leaves its agent file and node/ as they were', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(path.join(agentHome, 'bin'), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs'), OLD_AGENT);
+      fs.mkdirSync(path.join(agentHome, 'node', 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(agentHome, 'node', 'VERSION'), 'v20.1.0\n');
+      const before = tree(agentHome);
+      const { script } = await goodHost();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        FAKE_AGENT_FAIL: 'register',
+      });
+      expect(run.status).not.toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register']);
+      expect(tree(agentHome)).toEqual(before);
+    });
+
+    it('a custom SOMA_AGENT_HOME that already holds files: a failed run leaves every one of them, and the folder, as they were', async () => {
+      const custom = path.join(root, 'my-folder');
+      fs.mkdirSync(path.join(custom, 'bin'), { recursive: true });
+      fs.chmodSync(custom, 0o755);
+      fs.writeFileSync(path.join(custom, 'notes.txt'), 'mine\n');
+      fs.writeFileSync(path.join(custom, 'bin', 'soma-agent.mjs'), OLD_AGENT);
+      const before = tree(custom);
+      const { script } = await goodHost();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        SOMA_AGENT_HOME: custom,
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        FAKE_AGENT_FAIL: 'register',
+      });
+      expect(run.status).not.toBe(0);
+      expect(tree(custom)).toEqual(before);
+      expect(fs.statSync(custom).mode & 0o777).toBe(0o755);
+      expect(fs.existsSync(`${custom}.install-lock`)).toBe(false);
+    });
+
+    it('a custom SOMA_AGENT_HOME that does not exist yet: register makes it the agent’s before the installer puts anything in it', async () => {
+      const custom = path.join(root, 'agent-home');
+      const { bundle, script } = await goodHost();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        SOMA_AGENT_HOME: custom,
+        FAKE_AGENT_OWNERSHIP: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
+      expect(fs.readFileSync(path.join(custom, 'bin', 'soma-agent.mjs')).equals(bundle)).toBe(true);
+      expect(fs.readdirSync(custom).sort()).toEqual(['bin', 'owned.json']);
+    });
+
+    it('a failed run in a custom SOMA_AGENT_HOME that did not exist removes the folder register made', async () => {
+      const custom = path.join(root, 'agent-home');
+      const { script } = await goodHost();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        SOMA_AGENT_HOME: custom,
+        FAKE_AGENT_OWNERSHIP: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        FAKE_AGENT_FAIL: 'install-service',
+      });
+      expect(run.status).not.toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'uninstall']);
+      expect(fs.existsSync(custom)).toBe(false);
+    });
+
+    it('a successful run in an existing home replaces the agent file, and leaves nothing of its own beside it', async () => {
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(path.join(agentHome, 'bin'), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs'), OLD_AGENT);
+      const { bundle, script } = await goodHost();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_AGENT_OWNERSHIP: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(fs.readFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs')).equals(bundle)).toBe(true);
+      expect(fs.readdirSync(path.join(agentHome, 'bin'))).toEqual(['soma-agent.mjs']);
+      expect(fs.readdirSync(agentHome).sort()).toEqual(['bin', 'owned.json']);
+    });
+  });
+
   describe('no Node.js 20 on PATH', () => {
     /** nodejs.org stood in for by a local folder: `curl` serves `https://nodejs.org/dist/…` from it. */
     function standInNodejsOrg(tamper: 'none' | 'checksum'): void {
@@ -371,6 +498,61 @@ describe('running it', () => {
       expect(run.stderr).toBe('');
       expect(run.status).toBe(0);
       expect(fs.existsSync(path.join(home, '.soma-agent', 'node', 'bin', 'node'))).toBe(true);
+      expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([
+        ['register', true],
+        ['install-service', true],
+      ]);
+    });
+
+    it('an existing node/ that is too old: a failed registration puts it back as it was, with the agent file', async () => {
+      standInNodejsOrg('none');
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(path.join(agentHome, 'node', 'bin'), { recursive: true, mode: 0o700 });
+      fs.chmodSync(agentHome, 0o700);
+      writeExecutable('node', '#!/bin/sh\nexit 1\n', path.join(agentHome, 'node', 'bin')); // too old to use
+      fs.writeFileSync(path.join(agentHome, 'node', 'VERSION'), 'v18.0.0\n');
+      fs.mkdirSync(path.join(agentHome, 'bin'));
+      fs.writeFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs'), OLD_AGENT);
+      const before = tree(agentHome);
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      const run = await runInstaller(
+        renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
+        ['--token', 'swreg_x'],
+        {
+          FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+          FAKE_AGENT_FAIL: 'register',
+          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+        },
+      );
+      expect(run.status).not.toBe(0);
+      expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([['register', true]]);
+      expect(tree(agentHome)).toEqual(before);
+    });
+
+    it('an existing node/ that is too old: a successful run replaces it whole, and leaves nothing of its own beside it', async () => {
+      standInNodejsOrg('none');
+      const agentHome = path.join(home, '.soma-agent');
+      fs.mkdirSync(path.join(agentHome, 'node', 'bin'), { recursive: true, mode: 0o700 });
+      writeExecutable('node', '#!/bin/sh\nexit 1\n', path.join(agentHome, 'node', 'bin'));
+      fs.writeFileSync(path.join(agentHome, 'node', 'VERSION'), 'v18.0.0\n');
+      const bundle = fakeAgentBundle();
+      const host = await bundleHost(bundle);
+      const sha = createHash('sha256').update(bundle).digest('hex');
+      const run = await runInstaller(
+        renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
+        ['--token', 'swreg_x'],
+        {
+          FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+        },
+      );
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(fs.existsSync(path.join(agentHome, 'node', 'VERSION'))).toBe(false);
+      expect(fs.readFileSync(path.join(agentHome, 'node', 'bin', 'node'), 'utf8')).toContain('FAKE_NODE_WRAPPER=1');
+      expect(fs.readdirSync(agentHome).sort()).toEqual(['bin', 'node']);
       expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([
         ['register', true],
         ['install-service', true],

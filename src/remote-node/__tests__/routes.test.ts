@@ -274,7 +274,10 @@ describe('the node list and delete', () => {
     expect(done.status).toBe(200);
     expect(main.services.registry.get(a)).toMatchObject({ publicKey: '', revokedAt: expect.any(String) });
     expect((await api('GET', '/api/remote-nodes', { user: 'U_ALICE' })).body.nodes).toEqual([]);
-    expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_ALICE', csrf: true })).status).toBe(404);
+    // Deleting it again ends whatever of it is still connected and answers 200 (review round 1, #1547) — the same
+    // owner check first.
+    expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_BOB', csrf: true })).status).toBe(403);
+    expect((await api('DELETE', `/api/remote-nodes/${a}`, { user: 'U_ALICE', csrf: true })).status).toBe(200);
     expect(auditLines().find((l) => l.action === 'node.revoke')).toMatchObject({
       actor: 'U_ALICE',
       nodeId: a,

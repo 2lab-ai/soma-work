@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { generateNodeKeyPair } from '@soma/remote-node/node-auth';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_NODES_FILE, RemoteNodeRegistry } from '../registry';
 
 let dataDir: string;
@@ -86,6 +86,24 @@ describe('remote node registry', () => {
     const recovered = new RemoteNodeRegistry({ dataDir }).get(node.id);
     expect(recovered).toMatchObject({ publicKey: '', revokedAt: expect.any(String) });
     expect(fs.readFileSync(path.join(dataDir, `${REMOTE_NODES_FILE}.bak`), 'utf8')).not.toContain(KEY);
+  });
+
+  it('a delete is one write: when the .bak refresh after it fails, the delete stands and does not throw (review round 1, #1547)', () => {
+    const node = registry.add(NODE);
+    const target = registry as unknown as { save(state: unknown): void };
+    const real = target.save.bind(target);
+    let calls = 0;
+    const spy = vi.spyOn(target, 'save').mockImplementation((state: unknown) => {
+      calls += 1;
+      if (calls === 2) throw new Error('atomic-json: failed to write: ENOSPC');
+      real(state);
+    });
+    expect(registry.revoke(node.id)).toMatchObject({ publicKey: '', revokedAt: expect.any(String) });
+    spy.mockRestore();
+    expect(new RemoteNodeRegistry({ dataDir }).get(node.id)).toMatchObject({
+      publicKey: '',
+      revokedAt: expect.any(String),
+    });
   });
 
   it('a damaged live file falls back to the .bak; both damaged refuses instead of reporting no nodes', () => {

@@ -15,16 +15,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { inspect } from 'node:util';
-import type { FrameChannel } from '@soma/remote-node';
+import { encodeFrame, type FrameChannel } from '@soma/remote-node';
 import {
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
+  MAX_LIVE_TURNS,
   type OpenChannelFrame,
 } from '@soma/remote-node/control-frames';
 import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import {
   ClaudeChildProcessRegistry,
@@ -33,6 +34,13 @@ import {
 } from '../../agent-runtime/claude-child-process-registry';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
+import {
+  AUTH_TIMEOUT_MS,
+  MAX_DATA_CHANNELS_PER_NODE,
+  MAX_PENDING_CHANNELS_PER_NODE,
+  MAX_PENDING_HANDSHAKES,
+  MAX_UNCONFIRMED_TURNS_PER_NODE,
+} from '../hub';
 
 let dataDir: string;
 let main: RoutesServer;
@@ -528,7 +536,7 @@ describe('numeric caps (C8)', () => {
     for (let i = 0; i < 2; i += 1) main.services.hub.acceptControl(fakeSocket() as unknown as WebSocket);
     const refused = fakeSocket();
     main.services.hub.acceptControl(refused as unknown as WebSocket);
-    expect(refused.closes).toEqual([[1013, 'too many connections waiting to authenticate']]);
+    expect(refused.closes).toEqual([[1013, 'busy']]);
     expect(() => refused.emit('error', new Error('Invalid WebSocket frame: MASK must be set'))).not.toThrow();
   });
 });
@@ -886,5 +894,302 @@ describe('delete (revoke) while the node is connected', () => {
       socket.once('error', () => resolve(-1));
     });
     expect(res).toBe(401);
+  });
+});
+
+describe('review round 1 (PR #1547) — delete when the registry write fails', () => {
+  /** Make the registry's `n`-th write from now fail, the way a full disk would. */
+  function failRegistryWrite(n: number) {
+    const registry = main.services.registry as unknown as { save(state: unknown): void };
+    const real = registry.save.bind(registry);
+    let calls = 0;
+    return vi.spyOn(registry, 'save').mockImplementation((state: unknown) => {
+      calls += 1;
+      if (calls === n) throw new Error('atomic-json: failed to write remote-nodes.json: ENOSPC');
+      real(state);
+    });
+  }
+
+  function remove(id: string): Promise<Response> {
+    return fetch(`${main.url}/api/remote-nodes/${id}`, {
+      method: 'DELETE',
+      headers: { 'x-test-user': 'U_ALICE', 'x-csrf-token': 'good' },
+    });
+  }
+
+  /** A node online with one running data connection and one channel token it has not used. */
+  async function busyNode() {
+    const node = addNode();
+    const peer = await accepted(node);
+    const asked = main.services.hub.openChannel(node.id, TURN);
+    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
+      headers: { authorization: `Bearer ${frame.token}` },
+    });
+    const dataClosed = new Promise<void>((resolve) => data.on('close', () => resolve()));
+    await asked;
+    const unused = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'unused' });
+    unused.catch(() => undefined);
+    const unusedFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    return { node, peer, dataClosed, unused, unusedFrame };
+  }
+
+  it('only the second write fails: control and data still end at once, the unused token dies, revoked is sent; a retry is 200', async () => {
+    const { node, peer, dataClosed, unused, unusedFrame } = await busyNode();
+    const spy = failRegistryWrite(2);
+    const res = await remove(node.id);
+    spy.mockRestore();
+    // The first write deleted the row: the delete happened.
+    expect(res.status).toBe(200);
+    expect(main.services.registry.get(node.id)).toMatchObject({ publicKey: '', revokedAt: expect.any(String) });
+    expect(await peer.next('revoked', 2_000)).toEqual({ type: 'revoked' });
+    await Promise.all([peer.closed, dataClosed]);
+    await expect(unused).rejects.toThrow();
+    expect(await dialStatus(unusedFrame.channelId, { authorization: `Bearer ${unusedFrame.token}` })).toBe(401);
+    expect(main.services.hub.isOnline(node.id)).toBe(false);
+    // Asking again for a node already deleted ends whatever it has (nothing now) and answers 200 — never 404.
+    expect((await remove(node.id)).status).toBe(200);
+  });
+
+  it('the write fails outright: 500 — and still every connection of it ends, with revoked; the retry deletes the row', async () => {
+    const { node, peer, dataClosed, unused } = await busyNode();
+    const spy = failRegistryWrite(1);
+    const res = await remove(node.id);
+    spy.mockRestore();
+    expect(res.status).toBe(500);
+    expect(await peer.next('revoked', 2_000)).toEqual({ type: 'revoked' });
+    await Promise.all([peer.closed, dataClosed]);
+    await expect(unused).rejects.toThrow();
+    expect(main.services.registry.get(node.id)?.revokedAt).toBeUndefined();
+    expect((await remove(node.id)).status).toBe(200);
+    expect(main.services.registry.get(node.id)).toMatchObject({ publicKey: '', revokedAt: expect.any(String) });
+  });
+
+  it('a retry while the deleted node is connected again (the key it no longer has) ends that connection too', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    // The row is deleted behind the hub's back (a delete whose connection ending was lost): the retry ends it.
+    main.services.registry.revoke(node.id);
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+    expect((await remove(node.id)).status).toBe(200);
+    expect(await peer.next('revoked', 2_000)).toEqual({ type: 'revoked' });
+    await peer.closed;
+  });
+});
+
+describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ack, the caps', () => {
+  const SESSION = 'work:C7:7.7';
+  const FIELD = '한글'.repeat(100);
+  let cleared: Array<[string, string]>;
+
+  beforeEach(async () => {
+    cleared = [];
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 60_000 },
+      onTurnCleared: (sessionKey, turnId) => {
+        cleared.push([sessionKey, turnId]);
+      },
+    });
+  });
+
+  /** A stand-in socket that refuses a close reason over 123 bytes the way `ws` does: a synchronous RangeError. */
+  function strictSocket() {
+    const socket = fakeSocket();
+    socket.close = (...args: unknown[]) => {
+      const reason = args[1];
+      if (typeof reason === 'string' && Buffer.byteLength(reason) > 123) {
+        throw new RangeError('The message must not be greater than 123 bytes');
+      }
+      return socket.closes.push(args);
+    };
+    return socket;
+  }
+
+  /** A control connection driven frame by frame, authenticated and online. */
+  function drive(node: Node, socket = fakeSocket()) {
+    main.services.hub.acceptControl(socket as unknown as WebSocket, '203.0.113.7');
+    const challenge = JSON.parse(socket.sent[0]) as { nonce: string };
+    const say = (frame: ControlFrame) => socket.emit('message', Buffer.from(encodeControlFrame(frame)));
+    say(createNodeAuthFrame({ privateKey: node.keys.privateKey, nodeId: node.id, nonce: challenge.nonce }));
+    say(HELLO);
+    const sent = () => socket.sent.map((text) => JSON.parse(text) as ControlFrame);
+    return { socket, say, sent };
+  }
+
+  /** Open a channel for `turnId` and attach a stand-in data connection to it. */
+  function turn(node: Node, socket: ReturnType<typeof fakeSocket>, turnId: string) {
+    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId }).catch(() => undefined);
+    const open = JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
+    expect(open).toMatchObject({ type: 'open-channel', turnId });
+    const claim = main.services.hub.claimChannel(open.channelId, `Bearer ${open.token}`);
+    if ('refused' in claim) throw new Error(`refused: ${claim.refused}`);
+    const data = fakeSocket();
+    main.services.hub.attachChannel(claim, data as unknown as WebSocket);
+    return {
+      /** The turn's `exit` arrives on its data connection. */
+      exit(isCleared: boolean) {
+        data.emit('message', Buffer.from(encodeFrame({ type: 'exit', code: 0, signal: null, cleared: isCleared })));
+      },
+      /** The data connection ends. */
+      drop() {
+        data.emit('close', 1006, Buffer.alloc(0));
+      },
+    };
+  }
+
+  it('a refusal before auth whose detail is long and not ASCII: that connection closes with a short fixed code — nothing throws', () => {
+    const socket = strictSocket();
+    main.services.hub.acceptControl(socket as unknown as WebSocket, '203.0.113.9');
+    expect(() => socket.emit('message', Buffer.from(`{"type":"auth","${FIELD}":1}`))).not.toThrow();
+    expect(socket.closes).toEqual([[1008, 'protocol']]);
+    expect(JSON.parse(socket.sent[1])).toMatchObject({ type: 'bye' });
+    // The detail goes to the audit ledger, not into the close frame.
+    expect(audit().find((l) => l.action === 'control.refused')).toMatchObject({
+      reason: expect.stringContaining('unexpected field'),
+      remote: '203.0.113.9',
+    });
+  });
+
+  it('the same on an authenticated connection: a clean close with the fixed code, its generation over', () => {
+    const node = addNode();
+    const { socket } = drive(node, strictSocket());
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+    expect(() => socket.emit('message', Buffer.from(`{"type":"ping","${FIELD}":1}`))).not.toThrow();
+    expect(socket.closes).toEqual([[1008, 'protocol']]);
+    expect(main.services.hub.isOnline(node.id)).toBe(false);
+  });
+
+  it('on a real connection: the node sees 1008 "protocol", and the host goes on taking logins', async () => {
+    const peer = await open();
+    await peer.next('challenge');
+    peer.send(`{"type":"auth","${FIELD}":1}`);
+    expect(await peer.next()).toMatchObject({ type: 'bye' });
+    expect(await peer.closed).toEqual({ code: 1008, reason: 'protocol' });
+    const node = addNode();
+    const again = await accepted(node);
+    again.socket.close();
+  });
+
+  it('every close the hub makes carries a short ASCII code', async () => {
+    const node = addNode();
+    const first = drive(node);
+    const second = drive(node); // replaces the first
+    main.services.registry.revoke(node.id);
+    main.services.hub.revoke(node.id);
+    const stopping = drive(addNode());
+    main.services.hub.close();
+    const closes = [...first.socket.closes, ...second.socket.closes, ...stopping.socket.closes];
+    expect(closes.length).toBeGreaterThanOrEqual(3);
+    for (const [code, reason] of closes) {
+      expect(typeof code).toBe('number');
+      expect(reason).toMatch(/^[a-z-]{1,32}$/);
+    }
+    expect(closes.map((c) => c[1])).toEqual(['replaced', 'revoked', 'stopping']);
+  });
+
+  it('a held turn is never pushed out by newer ones: 256 turns later its turn-ended still releases it (C6)', () => {
+    const node = addNode();
+    const { socket, say } = drive(node);
+    turn(node, socket, 'held').drop(); // its data connection lost before the exit: the session is held
+    for (let i = 0; i < 256; i += 1) {
+      const t = turn(node, socket, `t${i}`);
+      t.exit(true);
+      t.drop();
+    }
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'held', cleared: true });
+    expect(cleared).toEqual([[SESSION, 'held']]);
+    expect(main.services.hub.liveTurnsOf(node.id)).toEqual([]);
+  });
+
+  it('held turns at the cap: a new open-channel is refused outright (nothing sent), and a release makes room (C8)', async () => {
+    const node = addNode();
+    const { socket, say, sent } = drive(node);
+    for (let i = 0; i < MAX_LIVE_TURNS; i += 1) turn(node, socket, `h${i}`).drop();
+    const before = socket.sent.length;
+    await expect(
+      main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'one-more' }),
+    ).rejects.toThrow(/too many turns/);
+    expect(socket.sent.length).toBe(before);
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'h0', cleared: true });
+    expect(cleared).toEqual([[SESSION, 'h0']]);
+    turn(node, socket, 'after');
+    expect(sent().at(-1)).toMatchObject({ type: 'open-channel', turnId: 'after' });
+  });
+
+  it('a turn whose exit came back cleared, or whose channel never opened, holds no place', async () => {
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 60_000 },
+      limits: { maxUnconfirmedTurnsPerNode: 2 },
+    });
+    const node = addNode();
+    const first = drive(node);
+    for (const turnId of ['a', 'b']) {
+      const t = turn(node, first.socket, turnId);
+      t.exit(true);
+      t.drop();
+    }
+    // Two tokens the node never used: the control connection ends before it dials.
+    for (const turnId of ['c', 'd']) {
+      main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId }).catch(() => undefined);
+    }
+    first.socket.emit('close', 1006, Buffer.alloc(0));
+    const second = drive(node);
+    turn(node, second.socket, 'e').drop();
+    turn(node, second.socket, 'f').drop();
+    await expect(main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'g' })).rejects.toThrow(
+      /too many turns/,
+    );
+  });
+
+  it('every turn-ended is answered with turn-ended-ack carrying its fields; a repeat is harmless (C6)', () => {
+    const node = addNode();
+    const { socket, say, sent } = drive(node);
+    turn(node, socket, 'x').drop();
+    const acks = () => sent().filter((f) => f.type === 'turn-ended-ack');
+
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'x', cleared: false });
+    expect(acks()).toEqual([{ type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'x', cleared: false }]);
+    expect(cleared).toEqual([]);
+
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'x', cleared: true });
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'x', cleared: true });
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'never-given', cleared: true });
+    expect(acks()).toEqual([
+      { type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'x', cleared: false },
+      { type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'x', cleared: true },
+      { type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'x', cleared: true },
+      { type: 'turn-ended-ack', sessionKey: SESSION, turnId: 'never-given', cleared: true },
+    ]);
+    expect(cleared).toEqual([[SESSION, 'x']]);
+    expect(main.services.hub.isOnline(node.id)).toBe(true);
+  });
+
+  it('a turn whose exit came back cleared on its data connection: the later turn-ended for it is acked and changes nothing', () => {
+    const node = addNode();
+    const { socket, say, sent } = drive(node);
+    const t = turn(node, socket, 'clean');
+    t.exit(true);
+    t.drop();
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'clean', cleared: true });
+    expect(sent().filter((f) => f.type === 'turn-ended-ack')).toHaveLength(1);
+    expect(cleared).toEqual([]);
+  });
+
+  it('the caps are .prd/42 §3’s numbers', () => {
+    const doc = fs.readFileSync(
+      path.join(__dirname, '..', '..', '..', '.prd', '42-remote-node-architecture.md'),
+      'utf8',
+    );
+    const number = (pattern: RegExp) => Number(pattern.exec(doc)?.[1]);
+    expect(MAX_DATA_CHANNELS_PER_NODE).toBe(number(/활성 data 연결 (\d+)/));
+    expect(MAX_PENDING_HANDSHAKES).toBe(number(/대기 handshake\s+(\d+)/));
+    expect(MAX_PENDING_CHANNELS_PER_NODE).toBe(number(/미소비 토큰 (\d+)/));
+    expect(AUTH_TIMEOUT_MS).toBe(number(/handshake (\d+) s/) * 1000);
+    // As many as one hello can list back.
+    expect(MAX_UNCONFIRMED_TURNS_PER_NODE).toBe(MAX_LIVE_TURNS);
   });
 });
