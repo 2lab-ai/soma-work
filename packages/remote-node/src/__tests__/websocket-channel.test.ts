@@ -1,0 +1,105 @@
+/**
+ * The WebSocket frame channel: frames sent before the socket opens wait and go in order (the process is created
+ * synchronously, the connection is not), a bad frame closes the channel, and a peer that stops answering is declared
+ * dead within the configured bound.
+ */
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { ChannelClose } from '../channel';
+import type { Frame } from '../frames';
+import { webSocketFrameChannel } from '../websocket-channel';
+
+const servers: WebSocketServer[] = [];
+
+async function server(options: { autoPong?: boolean } = {}) {
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, autoPong: options.autoPong ?? true });
+  servers.push(wss);
+  await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+  const sockets: WebSocket[] = [];
+  wss.on('connection', (socket) => sockets.push(socket));
+  return { url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`, sockets, wss };
+}
+
+afterEach(async () => {
+  for (const wss of servers.splice(0)) {
+    for (const client of wss.clients) client.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
+});
+
+const until = async (probe: () => boolean, ms = 3_000) => {
+  const deadline = Date.now() + ms;
+  while (!probe()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+describe('webSocketFrameChannel', () => {
+  it('queues frames sent before the socket opens and delivers them in order', async () => {
+    const { url, wss } = await server();
+    const received: Frame[] = [];
+    wss.on('connection', (socket) => webSocketFrameChannel(socket).onFrame((frame) => received.push(frame)));
+    const main = webSocketFrameChannel(new WebSocket(url));
+    main.send({ type: 'stdin-end' });
+    main.send({ type: 'flow', state: 'pause' });
+    main.send({ type: 'kill', signal: 'SIGTERM' });
+    await until(() => received.length === 3);
+    expect(received).toEqual([{ type: 'stdin-end' }, { type: 'flow', state: 'pause' }, { type: 'kill', signal: 'SIGTERM' }]);
+    main.close();
+  });
+
+  it('closing one end is seen by the other as a remote close', async () => {
+    const { url, wss } = await server();
+    const closes: ChannelClose[] = [];
+    wss.on('connection', (socket) => webSocketFrameChannel(socket).onClose((info) => closes.push(info)));
+    const main = webSocketFrameChannel(new WebSocket(url));
+    main.send({ type: 'stdin-end' });
+    const mainCloses: ChannelClose[] = [];
+    main.onClose((info) => mainCloses.push(info));
+    await until(() => wss.clients.size === 1);
+    main.close('done');
+    await until(() => closes.length === 1 && mainCloses.length === 1);
+    expect(closes[0].initiatedLocally).toBe(false);
+    expect(mainCloses[0].initiatedLocally).toBe(true);
+    expect(main.isClosed).toBe(true);
+    expect(main.send({ type: 'stdin-end' })).toBe(false);
+  });
+
+  it('a frame that does not decode closes the channel (fail closed)', async () => {
+    const { url, sockets } = await server();
+    const main = webSocketFrameChannel(new WebSocket(url));
+    const closes: ChannelClose[] = [];
+    main.onClose((info) => closes.push(info));
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    sockets[0].send('{"type":"exec","cmd":"rm -rf /"}');
+    await until(() => closes.length === 1);
+    expect(closes[0].reason).toMatch(/frame/i);
+  });
+
+  it('declares a peer that stops answering dead within the bound', async () => {
+    const { url, sockets } = await server({ autoPong: false });
+    const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 400 });
+    const closes: Array<ChannelClose & { at: number }> = [];
+    main.onClose((info) => closes.push({ ...info, at: Date.now() }));
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    const from = Date.now();
+    await until(() => closes.length === 1, 3_000);
+    expect(closes[0].at - from).toBeLessThan(1_500);
+    expect(closes[0].reason).toMatch(/liveness|no answer/i);
+    expect(closes[0].initiatedLocally).toBe(true);
+  });
+
+  it('a peer that answers pings stays up past the bound', async () => {
+    const { url, sockets } = await server({ autoPong: true });
+    const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 300 });
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(main.isClosed).toBe(false);
+    main.close();
+  });
+});

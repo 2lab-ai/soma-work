@@ -1,0 +1,305 @@
+/**
+ * The node executor with stand-in CLIs (small Node programs run as real processes): what it refuses, the env it
+ * builds, that it never stops reading stderr, that it honours flow control, that a kill or a lost channel ends the
+ * whole CLI process tree, and that 'exit' goes out once, after the last output.
+ *
+ * The real Claude Code CLI runs through the same executor in
+ * src/agent-runtime/remote/__tests__/remote-claude-process.real-cli.test.ts; these cases cover what the real CLI cannot
+ * be made to do on demand (flood stderr, ignore SIGTERM, leave children behind).
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ChannelClose, FrameChannel } from '../channel';
+import { type Frame, fromWireData, toWireData } from '../frames';
+import { type NodeExecutorEvent, serveProcessChannel } from '../node-executor';
+import { isProcessAlive } from '../process-tree';
+
+let dir: string;
+const CLIS = {
+  envDump: `process.stdout.write(JSON.stringify({ env: process.env, argv: process.argv.slice(2), cwd: process.cwd() }) + '\\n');`,
+  echo: `process.stdin.pipe(process.stdout);`,
+  noisy: `
+    const mb = 'e'.repeat(1024 * 1024);
+    let left = 8;
+    const step = () => { if (left-- > 0) { process.stderr.write(mb, step); } else { process.stdout.write('o'.repeat(1024 * 1024), () => process.exit(0)); } };
+    step();`,
+  flood: `
+    let i = 0;
+    const write = () => {
+      while (i < 65536) {
+        const line = String(i).padStart(63, '0') + '\\n';
+        i += 1;
+        if (!process.stdout.write(line)) return process.stdout.once('drain', write);
+      }
+      process.stdout.end();
+    };
+    write();`,
+  termGraceful: `
+    process.on('SIGTERM', () => process.stdout.write('got SIGTERM\\n', () => process.exit(0)));
+    process.stdout.write('ready\\n');
+    setInterval(() => {}, 1000);`,
+  tree: `
+    const { spawn } = require('node:child_process');
+    if (process.argv.includes('stubborn')) process.on('SIGTERM', () => {});
+    const own = spawn('sleep', ['61'], { detached: true, stdio: 'ignore' });
+    const grouped = spawn('sleep', ['62'], { stdio: 'ignore' });
+    process.stdout.write(JSON.stringify({ pids: [own.pid, grouped.pid] }) + '\\n');
+    setInterval(() => {}, 1000);`,
+  leaver: `
+    const { spawn } = require('node:child_process');
+    const left = spawn('sleep', ['63'], { stdio: 'ignore' });
+    process.stdout.write(JSON.stringify({ pids: [left.pid] }) + '\\n', () => process.exit(0));`,
+} as const;
+type CliName = keyof typeof CLIS;
+const wrappers = {} as Record<CliName, string>;
+
+beforeAll(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'remote-node-executor-')));
+  for (const [name, body] of Object.entries(CLIS)) {
+    const script = path.join(dir, `${name}.js`);
+    fs.writeFileSync(script, body);
+    const wrapper = path.join(dir, name);
+    fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+    wrappers[name as CliName] = wrapper;
+  }
+});
+
+afterAll(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Two ends of an in-memory channel; frames cross asynchronously and in order, like over a socket. */
+function channelPair(): { main: FrameChannel; node: FrameChannel } {
+  const make = () => ({
+    frames: [] as Array<(frame: Frame) => void>,
+    closes: [] as Array<(info: ChannelClose) => void>,
+    closed: false,
+  });
+  const a = make();
+  const b = make();
+  const end = (side: typeof a, initiatedLocally: boolean, reason: string) => {
+    if (side.closed) return;
+    side.closed = true;
+    for (const listener of side.closes) listener({ initiatedLocally, reason });
+  };
+  const channel = (self: typeof a, peer: typeof a): FrameChannel => ({
+    send(frame) {
+      if (self.closed) return false;
+      const copy = JSON.parse(JSON.stringify(frame)) as Frame;
+      setImmediate(() => {
+        if (!peer.closed) for (const listener of peer.frames) listener(copy);
+      });
+      return true;
+    },
+    onFrame: (listener) => void self.frames.push(listener),
+    onClose: (listener) => void self.closes.push(listener),
+    close(reason = 'closed') {
+      end(self, true, reason);
+      setImmediate(() => end(peer, false, reason));
+    },
+    get isClosed() {
+      return self.closed;
+    },
+  });
+  return { main: channel(a, b), node: channel(b, a) };
+}
+
+interface Session {
+  readonly main: FrameChannel;
+  readonly received: Frame[];
+  readonly events: NodeExecutorEvent[];
+  stdout(): string;
+  stderrBytes(): number;
+  exit(): Extract<Frame, { type: 'exit' }> | undefined;
+  closed(): boolean;
+}
+
+function serve(cli: CliName | undefined, overrides: { baseEnv?: Record<string, string>; killGraceMs?: number } = {}): Session {
+  const { main, node } = channelPair();
+  const received: Frame[] = [];
+  const events: NodeExecutorEvent[] = [];
+  let closed = false;
+  main.onFrame((frame) => received.push(frame));
+  main.onClose(() => {
+    closed = true;
+  });
+  serveProcessChannel(node, {
+    baseEnv: overrides.baseEnv ?? { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+    resolveCli: (version) => (version === '1.0.0' && cli ? wrappers[cli] : undefined),
+    killGraceMs: overrides.killGraceMs ?? 300,
+    onEvent: (event) => events.push(event),
+  });
+  return {
+    main,
+    received,
+    events,
+    stdout: () =>
+      Buffer.concat(received.filter((f) => f.type === 'stdout').map((f) => fromWireData((f as { data: string }).data))).toString(),
+    stderrBytes: () =>
+      received.filter((f) => f.type === 'stderr').reduce((n, f) => n + fromWireData((f as { data: string }).data).length, 0),
+    exit: () => received.find((f): f is Extract<Frame, { type: 'exit' }> => f.type === 'exit'),
+    closed: () => closed,
+  };
+}
+
+function spawnFrame(cwd: string, overrides: Partial<Extract<Frame, { type: 'spawn' }>> = {}): Frame {
+  return { type: 'spawn', cwd, args: [], env: {}, cliVersion: '1.0.0', turnId: 'turn-1', ...overrides };
+}
+
+const until = async (probe: () => unknown, ms = 10_000, what = 'condition') => {
+  const deadline = Date.now() + ms;
+  while (!probe()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+function expectExitLast(session: Session) {
+  const exits = session.received.filter((f) => f.type === 'exit');
+  expect(exits).toHaveLength(1);
+  expect(session.received[session.received.length - 1].type).toBe('exit');
+}
+
+describe('serveProcessChannel', () => {
+  it.each([
+    ['a relative folder', () => 'relative/folder'],
+    ['a missing folder', () => path.join(dir, 'missing')],
+    ['a file, not a folder', () => wrappers.echo],
+    ['no folder at all', () => ''],
+  ])('refuses %s as the working directory: error, then exit, then close', async (_label, cwd) => {
+    const session = serve('echo');
+    session.main.send(spawnFrame(cwd()));
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((session.received[0] as { message: string }).message).toMatch(/working directory/i);
+    expect(session.exit()).toEqual({ type: 'exit', code: null, signal: null });
+    expect(session.events.map((e) => e.type)).toEqual(['refused']);
+  });
+
+  it('refuses a CLI version it does not have', async () => {
+    const session = serve(undefined);
+    session.main.send(spawnFrame(dir, { cliVersion: '0.0.1' }));
+    await until(session.closed, 5_000, 'close');
+    expect((session.received[0] as { message: string }).message).toMatch(/CLI version 0\.0\.1/);
+    expect(session.events.map((e) => e.type)).toEqual(['refused']);
+  });
+
+  it('refuses a session whose first frame is not spawn', async () => {
+    const session = serve('echo');
+    session.main.send({ type: 'stdin', data: toWireData(Buffer.from('x')) });
+    await until(session.closed, 5_000, 'close');
+    expect(session.received[0]?.type).toBe('error');
+  });
+
+  it('runs its own CLI with its own env plus the session settings, dropping forbidden keys', async () => {
+    const session = serve('envDump', {
+      baseEnv: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/node/home', ANTHROPIC_API_KEY: 'node-key', NODE_ONLY: 'n' },
+    });
+    session.main.send(
+      spawnFrame(dir, {
+        args: ['--output-format', 'stream-json'],
+        env: { HOME: '/main/home', ANTHROPIC_API_KEY: 'main-key', SOMA_CONFIG_DIR: '/main', GH_TOKEN: 'g', DISABLE_AUTO_COMPACT: '1' },
+      }),
+    );
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 10_000, 'exit');
+    const out = JSON.parse(session.stdout());
+    expect(out.argv).toEqual(['--output-format', 'stream-json']);
+    expect(fs.realpathSync(out.cwd)).toBe(dir);
+    expect(out.env).toMatchObject({ HOME: '/node/home', ANTHROPIC_API_KEY: 'node-key', NODE_ONLY: 'n', DISABLE_AUTO_COMPACT: '1' });
+    expect(out.env).not.toHaveProperty('SOMA_CONFIG_DIR');
+    expect(out.env).not.toHaveProperty('GH_TOKEN');
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expectExitLast(session);
+    const spawned = session.events.find((e) => e.type === 'spawned') as { pid: number; turnId: string };
+    expect(spawned.turnId).toBe('turn-1');
+  });
+
+  it('relays stdin to the CLI and its stdout back, in order, and EOF ends it', async () => {
+    const session = serve('echo');
+    session.main.send(spawnFrame(dir));
+    const lines = Array.from({ length: 200 }, (_, i) => `line ${i}\n`);
+    for (const line of lines) session.main.send({ type: 'stdin', data: toWireData(Buffer.from(line)) });
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(session.stdout()).toBe(lines.join(''));
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expectExitLast(session);
+  });
+
+  it('keeps reading stderr: a CLI that writes 8 MB to it still finishes', async () => {
+    const session = serve('noisy');
+    session.main.send(spawnFrame(dir));
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.stderrBytes()).toBe(8 * 1024 * 1024);
+    expect(session.stdout().length).toBe(1024 * 1024);
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+    expectExitLast(session);
+  });
+
+  it('stops sending stdout while paused and sends the rest, in order, once resumed', async () => {
+    const session = serve('flood');
+    session.main.send(spawnFrame(dir));
+    await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
+    session.main.send({ type: 'flow', state: 'pause' });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const held = session.stdout().length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(session.stdout().length).toBe(held);
+    expect(held).toBeLessThan(4 * 1024 * 1024);
+    expect(session.exit()).toBeUndefined();
+    session.main.send({ type: 'flow', state: 'resume' });
+    await until(() => session.exit(), 20_000, 'exit');
+    const expected = Array.from({ length: 65536 }, (_, i) => `${String(i).padStart(63, '0')}\n`).join('');
+    expect(session.stdout()).toBe(expected);
+    expectExitLast(session);
+  });
+
+  it('forwards SIGTERM to the CLI itself, which may end gracefully', async () => {
+    const session = serve('termGraceful');
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('ready'), 10_000, 'ready');
+    session.main.send({ type: 'kill', signal: 'SIGTERM' });
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(session.stdout()).toContain('got SIGTERM');
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+  });
+
+  it('SIGKILL ends the whole CLI tree, children in other process groups included', async () => {
+    const session = serve('tree');
+    session.main.send(spawnFrame(dir));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    expect(pids.every(isProcessAlive)).toBe(true);
+    session.main.send({ type: 'kill', signal: 'SIGKILL' });
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(session.exit()).toEqual({ type: 'exit', code: null, signal: 'SIGKILL' });
+    await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the children to end');
+    const spawned = session.events.find((e) => e.type === 'spawned') as { pid: number };
+    expect(isProcessAlive(spawned.pid)).toBe(false);
+  });
+
+  it('a lost channel ends the CLI tree: SIGTERM, then SIGKILL after the grace for what ignores it', async () => {
+    const session = serve('tree', { killGraceMs: 300 });
+    session.main.send(spawnFrame(dir, { args: ['stubborn'] }));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    const lostAt = Date.now();
+    session.main.close('network gone');
+    await until(() => !isProcessAlive(cli) && pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the tree to end');
+    expect(Date.now() - lostAt).toBeGreaterThanOrEqual(250);
+    expect(session.events.map((e) => e.type)).toContain('channel-lost');
+  });
+
+  it('after the CLI exits, what it left in its process group is ended too', async () => {
+    const session = serve('leaver');
+    session.main.send(spawnFrame(dir));
+    await until(() => session.exit(), 10_000, 'exit');
+    const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
+    await until(() => pids.every((pid) => !isProcessAlive(pid)), 5_000, 'the leftover to end');
+    expect(session.exit()).toEqual({ type: 'exit', code: 0, signal: null });
+  });
+});

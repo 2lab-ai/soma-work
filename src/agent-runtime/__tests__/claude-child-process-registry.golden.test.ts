@@ -1,0 +1,143 @@
+/**
+ * Golden: without a remote factory the tracked spawner is the local spawner it was before #1526 — the same
+ * `child_process.spawn` call (command, args, cwd, env, signal, stdio, windowsHide), the ChildProcess itself handed to
+ * the SDK, stderr drained into the sink, the child tracked under its session, the abort continuing a paused child and
+ * telling the monitor. And no production code passes a remote factory yet: every session still runs locally.
+ */
+import { EventEmitter } from 'node:events';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: spawnMock };
+});
+
+import { createTrackedClaudeProcessSpawner, getClaudeChildProcessRegistry } from '../claude-child-process-registry';
+
+const REPO_ROOT = path.join(__dirname, '..', '..', '..');
+
+function fakeChildProcess(pid: number) {
+  const child = new EventEmitter() as EventEmitter & {
+    pid: number;
+    stdin: PassThrough;
+    stdout: PassThrough;
+    stderr: PassThrough;
+    exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
+    killed: boolean;
+    kill: ReturnType<typeof vi.fn>;
+  };
+  child.pid = pid;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.exitCode = null;
+  child.signalCode = null;
+  child.killed = false;
+  child.kill = vi.fn(() => true);
+  return child;
+}
+
+afterEach(() => {
+  spawnMock.mockReset();
+  getClaudeChildProcessRegistry().resetForTests();
+});
+
+describe('createTrackedClaudeProcessSpawner without a remote factory (golden)', () => {
+  it('spawns locally exactly as before', () => {
+    const child = fakeChildProcess(4242);
+    spawnMock.mockReturnValue(child);
+    const seen: string[] = [];
+    const spawner = createTrackedClaudeProcessSpawner((data) => seen.push(data), { sessionKey: 'work:C1:1.1' });
+    const controller = new AbortController();
+    const env = { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: 'local-token' };
+
+    const returned = spawner({ command: '/opt/claude', args: ['--output-format', 'stream-json'], cwd: '/tmp/U1/s', env, signal: controller.signal });
+
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(spawnMock.mock.calls[0]).toEqual([
+      '/opt/claude',
+      ['--output-format', 'stream-json'],
+      { cwd: '/tmp/U1/s', env, signal: controller.signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+    ]);
+    // The same object, not a wrapper: the env (with its local credential) is the SDK's own map.
+    expect(spawnMock.mock.calls[0][2].env).toBe(env);
+    expect(returned).toBe(child);
+
+    child.stderr.emit('data', Buffer.from('noise\n'));
+    expect(seen).toEqual(['noise\n']);
+
+    expect(getClaudeChildProcessRegistry().roots()).toEqual([{ pid: 4242, sessionKey: 'work:C1:1.1', turnId: expect.any(Number) }]);
+    expect(getClaudeChildProcessRegistry().hasLiveChildFor('work:C1:1.1')).toBe(true);
+
+    const aborted: unknown[] = [];
+    getClaudeChildProcessRegistry().onAbort((root) => aborted.push(root));
+    controller.abort();
+    if (process.platform !== 'win32') expect(child.kill).toHaveBeenCalledWith('SIGCONT');
+    expect(aborted).toEqual([{ pid: 4242, sessionKey: 'work:C1:1.1', turnId: expect.any(Number) }]);
+
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    expect(getClaudeChildProcessRegistry().hasLiveChildFor('work:C1:1.1')).toBe(false);
+  });
+
+  it('drains stderr even with no sink', () => {
+    const child = fakeChildProcess(4243);
+    spawnMock.mockReturnValue(child);
+    createTrackedClaudeProcessSpawner()({ command: 'c', args: [], cwd: '/', env: {}, signal: new AbortController().signal });
+    expect(child.stderr.listenerCount('data')).toBe(1);
+  });
+
+  it('a local child that failed to spawn (no pid) is dropped on its error, as before', () => {
+    const child = fakeChildProcess(0);
+    (child as { pid: number | undefined }).pid = undefined;
+    spawnMock.mockReturnValue(child);
+    createTrackedClaudeProcessSpawner(undefined, { sessionKey: 'work:C1:9.9' })({
+      command: '/missing/claude',
+      args: [],
+      cwd: '/',
+      env: {},
+      signal: new AbortController().signal,
+    });
+    expect(getClaudeChildProcessRegistry().hasLiveChildFor('work:C1:9.9')).toBe(true);
+    child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+    expect(getClaudeChildProcessRegistry().hasLiveChildFor('work:C1:9.9')).toBe(false);
+  });
+});
+
+describe('no production path runs a remote CLI yet (#1526: dev behaviour unchanged)', () => {
+  const productionFiles = execFileSync('git', ['ls-files', '-z', 'src', 'packages', 'somalib'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .filter((file) => /\.(ts|tsx)$/.test(file) && !/(^|\/)(__tests__|__fixtures__)\//.test(file) && !/\.test\.ts$/.test(file))
+    .filter((file) => fs.existsSync(path.join(REPO_ROOT, file)));
+
+  it('every call of the tracked spawner passes at most the stderr sink and the owner', () => {
+    const offenders: string[] = [];
+    for (const file of productionFiles) {
+      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+      for (const match of source.matchAll(/createTrackedClaudeProcessSpawner\(([^)]*)\)/g)) {
+        if (file.endsWith('claude-child-process-registry.ts')) continue;
+        const args = match[1].split(',').filter((arg) => arg.trim() !== '');
+        if (args.length > 2) offenders.push(`${file}: ${match[0]}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('no production module outside the remote code loads it', () => {
+    const offenders = productionFiles.filter((file) => {
+      if (file.startsWith('src/agent-runtime/remote/') || file.startsWith('packages/remote-node/')) return false;
+      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+      return /from\s+['"][^'"]*agent-runtime\/remote\b|from\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(source);
+    });
+    expect(offenders).toEqual([]);
+  });
+});

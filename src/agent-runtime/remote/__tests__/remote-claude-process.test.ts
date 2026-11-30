@@ -1,0 +1,295 @@
+/**
+ * `RemoteClaudeProcess` against a scripted channel (#1526): the SDK's `SpawnedProcess` contract kept over frames —
+ * exactly one 'exit', at most one 'error', stderr always consumed, stdout flow control, kill and abort as frames, and
+ * a channel that goes away ending the process instead of leaving the turn waiting.
+ */
+import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import type { ChannelClose, FrameChannel } from '@soma/remote-node/channel';
+import type { Frame } from '@soma/remote-node/frames';
+import { describe, expect, it, vi } from 'vitest';
+import { createRemoteProcessFactory, RemoteClaudeProcess } from '../remote-claude-process';
+
+interface ScriptedChannel {
+  readonly channel: FrameChannel;
+  readonly sent: Frame[];
+  deliver(frame: Frame): void;
+  /** The peer or the network ends the channel. */
+  drop(reason?: string): void;
+  readonly closedLocally: () => boolean;
+}
+
+function scriptedChannel(): ScriptedChannel {
+  const sent: Frame[] = [];
+  const frameListeners: Array<(frame: Frame) => void> = [];
+  const closeListeners: Array<(info: ChannelClose) => void> = [];
+  let closed = false;
+  let closedLocally = false;
+  const end = (info: ChannelClose) => {
+    if (closed) return;
+    closed = true;
+    for (const listener of closeListeners) listener(info);
+  };
+  return {
+    sent,
+    channel: {
+      send(frame) {
+        if (closed) return false;
+        sent.push(frame);
+        return true;
+      },
+      onFrame: (listener) => void frameListeners.push(listener),
+      onClose: (listener) => void closeListeners.push(listener),
+      close(reason) {
+        closedLocally = true;
+        end({ initiatedLocally: true, reason: reason ?? 'closed' });
+      },
+      get isClosed() {
+        return closed;
+      },
+    },
+    deliver: (frame) => {
+      for (const listener of frameListeners) listener(frame);
+    },
+    drop: (reason = 'connection lost') => end({ initiatedLocally: false, reason }),
+    closedLocally: () => closedLocally,
+  };
+}
+
+const b64 = (value: string | Buffer) => Buffer.from(value).toString('base64');
+
+function newProcess(overrides: { onStderr?: (data: string) => void; signal?: AbortSignal } = {}) {
+  const scripted = scriptedChannel();
+  const process = new RemoteClaudeProcess({
+    channel: scripted.channel,
+    spawn: { cwd: '/node/work', args: ['--print'], env: { DISABLE_AUTO_COMPACT: '1' }, cliVersion: '9.9.9', turnId: 't-1' },
+    onStderr: overrides.onStderr,
+    signal: overrides.signal,
+  });
+  const exits: Array<[number | null, NodeJS.Signals | null]> = [];
+  const errors: Error[] = [];
+  process.on('exit', (code, signal) => exits.push([code, signal]));
+  process.on('error', (error) => errors.push(error));
+  return { process, ...scripted, exits, errors };
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+describe('RemoteClaudeProcess', () => {
+  it('starts with the spawn frame, synchronously, and carries no command', () => {
+    const { sent, process } = newProcess();
+    expect(sent[0]).toEqual({
+      type: 'spawn',
+      cwd: '/node/work',
+      args: ['--print'],
+      env: { DISABLE_AUTO_COMPACT: '1' },
+      cliVersion: '9.9.9',
+      turnId: 't-1',
+    });
+    expect(process.remote).toBe(true);
+    expect(process.pid).toBeUndefined();
+    expect(process.exitCode).toBeNull();
+    expect(process.killed).toBe(false);
+  });
+
+  it('sends stdin as ordered frames of bounded size, then stdin EOF', async () => {
+    const { sent, process } = newProcess();
+    const big = Buffer.alloc(150 * 1024, 7);
+    process.stdin.write('hello\n');
+    process.stdin.write(big);
+    process.stdin.end();
+    await flush();
+    const stdin = sent.filter((f) => f.type === 'stdin') as Array<{ data: string }>;
+    for (const frame of stdin) expect(Buffer.from(frame.data, 'base64').length).toBeLessThanOrEqual(64 * 1024);
+    expect(Buffer.concat(stdin.map((f) => Buffer.from(f.data, 'base64')))).toEqual(Buffer.concat([Buffer.from('hello\n'), big]));
+    expect(sent[sent.length - 1]).toEqual({ type: 'stdin-end' });
+  });
+
+  it('delivers stdout frames in order and ends stdout on exit', async () => {
+    const { process, deliver } = newProcess();
+    const chunks: string[] = [];
+    process.stdout.on('data', (chunk: Buffer) => chunks.push(chunk.toString()));
+    const ended = new Promise((resolve) => process.stdout.once('end', resolve));
+    deliver({ type: 'stdout', data: b64('{"a":1}\n') });
+    deliver({ type: 'stdout', data: b64('{"b":2}\n') });
+    deliver({ type: 'exit', code: 0, signal: null });
+    await ended;
+    expect(chunks.join('')).toBe('{"a":1}\n{"b":2}\n');
+  });
+
+  it('asks the node to pause stdout once its buffer is full, and to resume when it is read', async () => {
+    const { process, deliver, sent } = newProcess();
+    const chunk = b64(Buffer.alloc(40 * 1024, 1));
+    for (let i = 0; i < 6; i += 1) deliver({ type: 'stdout', data: chunk });
+    const flows = () => sent.filter((f) => f.type === 'flow');
+    expect(flows()).toEqual([{ type: 'flow', state: 'pause' }]);
+    let read = 0;
+    process.stdout.on('data', (buffer: Buffer) => {
+      read += buffer.length;
+    });
+    await flush();
+    expect(read).toBe(6 * 40 * 1024);
+    expect(flows()).toEqual([
+      { type: 'flow', state: 'pause' },
+      { type: 'flow', state: 'resume' },
+    ]);
+  });
+
+  it('always consumes stderr, even while stdout is held back, and decodes UTF-8 split across frames', () => {
+    const seen: string[] = [];
+    const { deliver } = newProcess({ onStderr: (data) => seen.push(data) });
+    for (let i = 0; i < 8; i += 1) deliver({ type: 'stdout', data: b64(Buffer.alloc(64 * 1024, 2)) });
+    const megabyte = 'x'.repeat(1024 * 1024);
+    for (let i = 0; i < 10; i += 1) deliver({ type: 'stderr', data: b64(megabyte) });
+    const word = Buffer.from('한글');
+    deliver({ type: 'stderr', data: b64(word.subarray(0, 2)) });
+    deliver({ type: 'stderr', data: b64(word.subarray(2)) });
+    expect(seen.join('').length).toBe(10 * 1024 * 1024 + 2);
+    expect(seen.join('').endsWith('한글')).toBe(true);
+  });
+
+  it('reports exit exactly once, with the status the node gave, and closes its channel', async () => {
+    const { process, deliver, exits, closedLocally } = newProcess();
+    process.stdout.resume();
+    deliver({ type: 'exit', code: 0, signal: null });
+    deliver({ type: 'exit', code: 1, signal: null });
+    await flush();
+    expect(exits).toEqual([[0, null]]);
+    expect(process.exitCode).toBe(0);
+    expect(process.signalCode).toBeNull();
+    expect(closedLocally()).toBe(true);
+  });
+
+  it('reports a signal exit through signalCode', () => {
+    const { process, deliver, exits } = newProcess();
+    process.stdout.resume();
+    deliver({ type: 'exit', code: null, signal: 'SIGKILL' });
+    expect(exits).toEqual([[null, 'SIGKILL']]);
+    expect(process.exitCode).toBeNull();
+    expect(process.signalCode).toBe('SIGKILL');
+  });
+
+  it('reports a node error once, then the exit', () => {
+    const { deliver, errors, exits } = newProcess();
+    deliver({ type: 'error', message: 'working directory /x does not exist on this node' });
+    deliver({ type: 'error', message: 'second' });
+    deliver({ type: 'exit', code: null, signal: null });
+    expect(errors.map((e) => e.message)).toEqual(['working directory /x does not exist on this node']);
+    expect(exits).toHaveLength(1);
+  });
+
+  it('kill sends a kill frame and marks the process killed; after exit it is a no-op', () => {
+    const { process, deliver, sent } = newProcess();
+    expect(process.kill('SIGTERM')).toBe(true);
+    expect(process.killed).toBe(true);
+    expect(sent[sent.length - 1]).toEqual({ type: 'kill', signal: 'SIGTERM' });
+    process.stdout.resume();
+    deliver({ type: 'exit', code: 143, signal: null });
+    const count = sent.length;
+    expect(process.kill('SIGKILL')).toBe(false);
+    expect(sent.length).toBe(count);
+  });
+
+  it('the SDK’s forwarded abort kills the remote CLI with SIGTERM, like a local spawn({ signal })', () => {
+    const controller = new AbortController();
+    const { sent } = newProcess({ signal: controller.signal });
+    controller.abort();
+    expect(sent[sent.length - 1]).toEqual({ type: 'kill', signal: 'SIGTERM' });
+  });
+
+  it('an abort after the exit sends nothing', () => {
+    const controller = new AbortController();
+    const { sent, deliver, process } = newProcess({ signal: controller.signal });
+    process.stdout.resume();
+    deliver({ type: 'exit', code: 0, signal: null });
+    const count = sent.length;
+    controller.abort();
+    expect(sent.length).toBe(count);
+  });
+
+  it('a channel lost before the exit ends the process: one error naming the channel, then one exit', () => {
+    const { process, drop, errors, exits } = newProcess();
+    drop('connection reset');
+    drop('again');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toMatch(/channel/i);
+    expect(errors[0].message).toContain('connection reset');
+    expect(exits).toEqual([[null, null]]);
+    expect(process.kill('SIGTERM')).toBe(false);
+  });
+
+  it('a channel that closes after the exit is not an error', () => {
+    const { process, deliver, drop, errors, exits } = newProcess();
+    process.stdout.resume();
+    deliver({ type: 'exit', code: 0, signal: null });
+    drop();
+    expect(errors).toEqual([]);
+    expect(exits).toEqual([[0, null]]);
+  });
+
+  it('a frame that only the main side may send is a protocol error: the process fails closed', () => {
+    const { deliver, errors, exits, closedLocally } = newProcess();
+    deliver({ type: 'kill', signal: 'SIGKILL' });
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toMatch(/protocol/i);
+    expect(exits).toHaveLength(1);
+    expect(closedLocally()).toBe(true);
+  });
+
+  it('stdin written after the exit fails on the stream and sends nothing', async () => {
+    const { process, deliver, sent } = newProcess();
+    process.stdout.resume();
+    deliver({ type: 'exit', code: 0, signal: null });
+    const count = sent.length;
+    const failed = new Promise<Error>((resolve) => process.stdin.once('error', resolve));
+    process.stdin.write('late\n');
+    expect((await failed).message).toMatch(/exited/i);
+    expect(sent.length).toBe(count);
+  });
+});
+
+describe('createRemoteProcessFactory', () => {
+  it('opens one channel per spawn and sends only the wire env, the args, the cwd and the pinned CLI version', () => {
+    const scripted = scriptedChannel();
+    const openChannel = vi.fn(() => scripted.channel);
+    const spawn = createRemoteProcessFactory({ openChannel, cliVersion: '2.1.321' });
+    const options: SpawnOptions = {
+      command: '/main/only/claude',
+      args: ['--output-format', 'stream-json'],
+      cwd: '/node/work',
+      env: {
+        PATH: '/usr/bin',
+        HOME: '/main/home',
+        CLAUDE_CODE_OAUTH_TOKEN: 'secret',
+        SOMA_CONFIG_DIR: '/main/config',
+        DISABLE_AUTO_COMPACT: '1',
+        CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
+        UNSET: undefined,
+      },
+      signal: new AbortController().signal,
+    };
+    const child = spawn(options);
+    expect(openChannel).toHaveBeenCalledTimes(1);
+    expect(child.remote).toBe(true);
+    const frame = scripted.sent[0] as Extract<Frame, { type: 'spawn' }>;
+    expect(frame.type).toBe('spawn');
+    expect(frame.cwd).toBe('/node/work');
+    expect(frame.args).toEqual(['--output-format', 'stream-json']);
+    expect(frame.cliVersion).toBe('2.1.321');
+    expect(frame.env).toEqual({ DISABLE_AUTO_COMPACT: '1', CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' });
+    expect(JSON.stringify(scripted.sent)).not.toContain('/main/only/claude');
+    expect(frame.turnId).toMatch(/\S/);
+    const second = scriptedChannel();
+    openChannel.mockReturnValueOnce(second.channel);
+    spawn(options);
+    expect((second.sent[0] as { turnId: string }).turnId).not.toBe(frame.turnId);
+  });
+
+  it('hands stderr to the given sink', () => {
+    const scripted = scriptedChannel();
+    const spawn = createRemoteProcessFactory({ openChannel: () => scripted.channel, cliVersion: '2.1.321' });
+    const seen: string[] = [];
+    spawn({ command: 'claude', args: [], cwd: '/w', env: {}, signal: new AbortController().signal }, (data) => seen.push(data));
+    scripted.deliver({ type: 'stderr', data: b64('boom\n') });
+    expect(seen).toEqual(['boom\n']);
+  });
+});
