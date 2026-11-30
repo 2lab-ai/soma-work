@@ -218,7 +218,8 @@ export type SessionSweep = 'ended' | 'cleared' | 'reused' | 'blind';
 /**
  * End everything of the turn a record names, by the executor's own judgment (`turn-end`). `ended`: something of it
  * still ran, and nothing does now; `cleared`: nothing of it ran any more; `reused`: the recorded pid is another process
- * now, and nothing of the turn ran; `blind`: a lookup failed, or something outlived SIGKILL — not confirmed.
+ * now, and nothing of the turn ran; `blind`: a lookup failed, or something was still there at the cleanup deadline —
+ * not confirmed.
  */
 export async function sweepCliSession(
   record: CliProcessRecord,
@@ -262,7 +263,8 @@ export async function sweepCliSession(
     });
     if (end === 'none') return sessionIsOurs ? 'cleared' : 'reused';
     if (end === 'ended') return 'ended';
-    if (end === 'left') options.onError?.(`a process of CLI pid ${record.pid}'s turn outlived SIGKILL`);
+    if (end === 'left')
+      options.onError?.(`a process of CLI pid ${record.pid}'s turn was still there at the cleanup deadline`);
     return 'blind';
   } catch (error) {
     options.onError?.((error as Error).message);
@@ -288,7 +290,7 @@ export async function sweepOrphanClis(
     readonly graceMs: number;
     readonly exclude?: ReadonlySet<string>;
     readonly hooks?: ProcessHooks;
-    /** Why a turn could not be confirmed gone (a process list that failed, a process that outlived SIGKILL). */
+    /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
     readonly onError?: (message: string) => void;
     /**
      * Called with a record whose turn is confirmed gone, before the record is removed — to keep the turn's result

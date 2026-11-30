@@ -7,13 +7,16 @@
  *
  * The turn's processes: the members of the session its CLI leads (its pid is the session id), every descendant noted
  * while the CLI ran that is still the same process (pid and start time, not a zombie; this needs the process list),
- * and every same-user process that holds the turn marker ({@link TURN_MARKER_ENV}) — wherever it went. Ending them:
- * SIGTERM to the set, the grace, then SIGKILL to the set read again (a grace of 0: SIGKILL at once). Confirmed only
- * when {@link MIN_CONFIRMATION_SCANS} complete reads in a row find the whole set empty — before any signal as after
- * one; a wait covers at least that many scans at the speed measured on this node. A lookup that fails does not stop
- * the rest: the turn is "blind" (never confirmed), what the other lookups found still gets the signals, and so does
- * the CLI's process group when the caller can name it — its members cannot be watched then, so the grace is waited out
- * in full before SIGKILL, and the answer comes right after it.
+ * and every same-user process that holds the turn marker ({@link TURN_MARKER_ENV}) — wherever it went. Ending them
+ * is a loop of scans, each reading the whole set again: whatever a scan finds — first or late, a replacement included
+ * — becomes a target (identity: pid and start time) that gets SIGTERM, then SIGKILL after the grace (at least
+ * `killGraceMs`, and at least {@link MIN_CONFIRMATION_SCANS} scans at the speed measured on this node; a grace of 0:
+ * SIGKILL at once); each signal goes only to a target that is still the same process, read again right before it.
+ * Confirmed once {@link MIN_CONFIRMATION_SCANS} complete scans in a row find nothing and no target is left — before any
+ * signal as after one. Not confirmed at the deadline (what is still found then gets SIGKILL), or when a lookup fails:
+ * the turn is "blind", what the other lookups found still gets the signals, and so does the CLI's process group when
+ * the caller can name it (its members cannot be watched then) — once everything known has had its grace and SIGKILL,
+ * the answer comes.
  */
 import { IncompleteScanError, type ProcessRow } from './process-tree';
 
@@ -24,12 +27,15 @@ import { IncompleteScanError, type ProcessRow } from './process-tree';
  */
 export const TURN_MARKER_ENV = 'SOMA_NODE_TURN';
 /**
- * The fewest full scans each confirmation wait covers (after SIGTERM, after SIGKILL), however slow a scan is on a
- * loaded node: a wait is max(its base time, this many times the slowest scan so far).
+ * How many complete, empty scans in a row confirm that nothing of a turn is left; also the fewest scans a SIGTERM
+ * grace covers, however slow a scan is on a loaded node (a grace is max(`killGraceMs`, this many slowest scans)).
  */
 export const MIN_CONFIRMATION_SCANS = 3;
-/** How long a turn's processes get between SIGKILL and the confirmation that none is left (ms). */
-export const DEFAULT_KILL_WAIT_MS = 2_000;
+/**
+ * The longest ending a turn's processes may take (ms): what is still found then gets SIGKILL, and the turn is not
+ * confirmed.
+ */
+export const DEFAULT_CLEANUP_DEADLINE_MS = 20_000;
 const POLL_MS = 100;
 
 /** A turn, as both paths name it. */
@@ -63,7 +69,11 @@ export interface TurnLookups {
 export async function turnProcesses(
   turn: TurnIdentity,
   lookups: TurnLookups,
-): Promise<{ readonly found: number[]; readonly failures: string[] }> {
+): Promise<{
+  readonly found: number[];
+  readonly failures: string[];
+  readonly rows: readonly ProcessRow[] | undefined;
+}> {
   const [members, rows, marked] = await Promise.allSettled([
     turn.sid === undefined ? Promise.resolve([]) : lookups.listSession(turn.sid),
     lookups.listProcesses(),
@@ -86,13 +96,13 @@ export async function turnProcesses(
     }
   }
   all.delete(process.pid);
-  return { found: [...all], failures };
+  return { found: [...all], failures, rows: rows.status === 'fulfilled' ? rows.value : undefined };
 }
 
 /**
  * How a turn's end came out: `none` — nothing of it ran any more; `ended` — something did, and nothing does now (both
- * confirmed: the whole set was read as empty); `left` — something outlived SIGKILL; `blind` — a lookup failed (what
- * could be seen was still ended). Only `none` and `ended` confirm.
+ * confirmed: the whole set was read as empty); `left` — something was still found at the deadline (it got SIGKILL);
+ * `blind` — a lookup failed (what could be seen was still ended). Only `none` and `ended` confirm.
  */
 export type TurnEnd = 'none' | 'ended' | 'left' | 'blind';
 
@@ -102,69 +112,114 @@ export async function endTurnProcesses(
   lookups: TurnLookups,
   options: {
     readonly killGraceMs: number;
-    readonly killWaitMs?: number;
+    /** The longest it may take (ms). Default {@link DEFAULT_CLEANUP_DEADLINE_MS}. */
+    readonly deadlineMs?: number;
     readonly onBlind?: (reason: string) => void;
   },
 ): Promise<TurnEnd> {
   const sleep = lookups.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const deadline = Date.now() + (options.deadlineMs ?? DEFAULT_CLEANUP_DEADLINE_MS);
   let slowestScanMs = 0;
   let blind = false;
-  const scan = async (): Promise<number[]> => {
-    const started = Date.now();
-    const { found, failures } = await turnProcesses(turn, lookups);
-    slowestScanMs = Math.max(slowestScanMs, Date.now() - started);
-    if (failures.length > 0 && !blind) {
-      blind = true;
-      options.onBlind?.(failures.join('; '));
+  const fail = (reason: string) => {
+    if (blind) return;
+    blind = true;
+    options.onBlind?.(reason);
+  };
+  /** What is being ended: pid → its start time (when known) and when it was first signalled. */
+  const targets = new Map<number, { started?: string; termAt?: number }>();
+  let signalled = false;
+  let groupTermAt: number | undefined;
+  const grace = () => Math.max(options.killGraceMs, MIN_CONFIRMATION_SCANS * slowestScanMs);
+  /** A grace of 0 asks for no grace: the first signal is SIGKILL. */
+  const first: NodeJS.Signals = options.killGraceMs > 0 ? 'SIGTERM' : 'SIGKILL';
+  const isSame = (target: { started?: string }, row: ProcessRow | undefined) =>
+    row !== undefined && !row.state.startsWith('Z') && (target.started === undefined || target.started === row.started);
+  /** Signals the targets that are still the same processes (read again now); drops the ones that are not. */
+  const signalTargets = async (pids: readonly number[], signal: NodeJS.Signals): Promise<number[]> => {
+    if (pids.length === 0) return [];
+    let rows: readonly ProcessRow[] | undefined;
+    try {
+      rows = await lookups.listProcesses();
+    } catch (error) {
+      // Their identity cannot be checked now: they were read a moment ago, so they are signalled anyway.
+      fail((error as Error).message);
     }
-    return found;
+    const out: number[] = [];
+    for (const target of pids) {
+      const known = targets.get(target);
+      if (!known) continue;
+      if (rows) {
+        const row = rows.find((r) => r.pid === target);
+        if (!isSame(known, row)) {
+          targets.delete(target);
+          continue;
+        }
+        known.started ??= row?.started;
+      }
+      out.push(target);
+    }
+    if (out.length > 0) {
+      signalled = true;
+      lookups.signal(out, signal);
+    }
+    return out;
   };
-  const signalSet = (pids: readonly number[], signal: NodeJS.Signals) => {
-    lookups.signal(pids, signal);
-    if (blind) lookups.signalGroup?.(signal);
-  };
-  const pause = () => sleep(POLL_MS);
-  /**
-   * After a signal: reads until MIN_CONFIRMATION_SCANS complete reads in a row find nothing (confirmed — one read is
-   * not atomic: a process can be handed off between its listing and its inspection), or until the wait is over — at
-   * least `baseMs` and that many scans at the speed measured — with the last read not empty (what it found). Blind,
-   * no read counts as empty, so the whole wait is given.
-   */
-  const settle = async (baseMs: number): Promise<{ readonly confirmed: boolean; readonly left: number[] }> => {
+  let emptyInARow = 0;
+  for (;;) {
     const begun = Date.now();
-    let scans = 0;
-    let emptyInARow = 0;
-    for (;;) {
-      const left = await scan();
-      scans += 1;
-      emptyInARow = left.length === 0 && !blind ? emptyInARow + 1 : 0;
-      if (emptyInARow >= MIN_CONFIRMATION_SCANS) return { confirmed: true, left };
-      const over =
-        scans >= MIN_CONFIRMATION_SCANS &&
-        Date.now() - begun >= Math.max(baseMs, MIN_CONFIRMATION_SCANS * slowestScanMs);
-      if (over && emptyInARow === 0) return { confirmed: false, left };
-      await pause();
+    const { found, failures, rows } = await turnProcesses(turn, lookups);
+    slowestScanMs = Math.max(slowestScanMs, Date.now() - begun);
+    if (failures.length > 0) fail(failures.join('; '));
+    // A target this scan's list shows gone (or as another program) is done with.
+    if (rows) {
+      for (const [target, known] of targets) {
+        if (
+          !isSame(
+            known,
+            rows.find((r) => r.pid === target),
+          )
+        )
+          targets.delete(target);
+      }
     }
-  };
-  // Before any signal, too: MIN_CONFIRMATION_SCANS empty reads in a row confirm; the first that finds something (or
-  // cannot read a source) starts the ending.
-  let left: number[] = [];
-  let quiet = true;
-  for (let read = 0; quiet && read < MIN_CONFIRMATION_SCANS; read += 1) {
-    if (read > 0) await pause();
-    left = await scan();
-    quiet = left.length === 0 && !blind;
+    for (const target of found) {
+      if (!targets.has(target)) targets.set(target, { started: rows?.find((r) => r.pid === target)?.started });
+    }
+    // One scan is not atomic (a process can be handed off between its listing and its inspection): only
+    // MIN_CONFIRMATION_SCANS complete, empty scans in a row confirm.
+    emptyInARow = found.length === 0 && targets.size === 0 && !blind ? emptyInARow + 1 : 0;
+    if (emptyInARow >= MIN_CONFIRMATION_SCANS) return signalled ? 'ended' : 'none';
+    const now = Date.now();
+    if (now >= deadline) {
+      await signalTargets([...targets.keys()], 'SIGKILL');
+      if (blind) lookups.signalGroup?.('SIGKILL');
+      return blind ? 'blind' : 'left';
+    }
+    const due = [...targets].filter(([, known]) => known.termAt !== undefined && now - known.termAt >= grace());
+    await signalTargets(
+      due.map(([target]) => target),
+      'SIGKILL',
+    );
+    const fresh = [...targets].filter(([, known]) => known.termAt === undefined).map(([target]) => target);
+    for (const target of await signalTargets(fresh, first)) {
+      const known = targets.get(target);
+      if (known) known.termAt = now;
+    }
+    if (blind) {
+      if (groupTermAt === undefined) {
+        groupTermAt = now;
+        lookups.signalGroup?.(first);
+      } else if (now - groupTermAt >= grace()) {
+        lookups.signalGroup?.('SIGKILL');
+        // A source that cannot be read never confirms: once all that is known has had its grace and SIGKILL, waiting
+        // longer would only delay the answer.
+        const allKilled = [...targets.values()].every(
+          (known) => known.termAt !== undefined && now - known.termAt >= grace(),
+        );
+        if (allKilled) return 'blind';
+      }
+    }
+    await sleep(POLL_MS);
   }
-  if (quiet) return 'none';
-  if (options.killGraceMs > 0) {
-    signalSet(left, 'SIGTERM');
-    const afterTerm = await settle(options.killGraceMs);
-    if (afterTerm.confirmed) return 'ended';
-    // The set as read at the end of the grace (settle's last read) is what gets SIGKILL.
-    left = afterTerm.left;
-  }
-  signalSet(left, 'SIGKILL');
-  // A source that cannot be read never confirms: waiting on it after SIGKILL would only delay the answer.
-  if (blind) return 'blind';
-  return (await settle(options.killWaitMs ?? DEFAULT_KILL_WAIT_MS)).confirmed ? 'ended' : 'left';
 }
