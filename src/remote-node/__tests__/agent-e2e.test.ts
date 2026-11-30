@@ -200,4 +200,41 @@ describe('install → online → delete → revoked, with the real routes and th
     expect(fs.existsSync(path.join(custom, 'bin', 'soma-agent.mjs'))).toBe(true);
     expect(main.services.registry.active().map((n) => n.name)).toEqual(['e2e-custom']);
   }, 180_000);
+  it('an agent home whose run/ is a link to a folder outside it: the install fails and leaves that folder and the link as they were (RN-2a round 5, #1547 R5)', async () => {
+    const issued = main.services.tokens.issue('U_OWNER');
+    if (!issued.ok) throw new Error('rate limited');
+    const linkHome = path.join(root, 'home-with-link');
+    const agentHome = path.join(linkHome, '.soma-agent');
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(agentHome, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'agent.lock'), 'not the agent’s\n');
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s\n');
+    fs.symlinkSync(outside, path.join(agentHome, 'run'));
+    const run = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
+      const child = spawn(
+        '/bin/bash',
+        ['-c', `curl -fsSL '${main.url}/agent/install.sh' | bash -s -- --token '${issued.token}' --name e2e-link`],
+        { env: { ...env(), HOME: linkHome }, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let stderr = '';
+      child.stderr.on('data', (d) => {
+        stderr += d;
+      });
+      child.stdout.resume();
+      const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+      child.on('close', (status) => {
+        clearTimeout(timer);
+        resolve({ status, stderr });
+      });
+    });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/link/);
+    expect(fs.readlinkSync(path.join(agentHome, 'run'))).toBe(outside);
+    expect(fs.readdirSync(outside).sort()).toEqual(['agent.lock', 'keep.txt']);
+    expect(fs.readFileSync(path.join(outside, 'agent.lock'), 'utf8')).toBe('not the agent’s\n');
+    expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('someone else’s\n');
+    expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(false);
+    expect(fs.existsSync(path.join(linkHome, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist'))).toBe(false);
+  }, 180_000);
 });
