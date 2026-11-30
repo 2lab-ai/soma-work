@@ -791,6 +791,47 @@ describe('turn-ended and live turns (C6)', () => {
     }
   });
 
+  it('review round 2: turn-ended {cleared: true} BEFORE the data connection is lost — the unconfirmed exit that follows holds nothing', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const asked = main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'turn-early' });
+    const frame = (await peer.next('open-channel')) as OpenChannelFrame;
+    const data = new WebSocket(wsUrl(`/agent/channel/${frame.channelId}`), {
+      headers: { authorization: `Bearer ${frame.token}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      data.once('open', () => resolve());
+      data.once('error', reject);
+    });
+    const channel = await asked;
+    const child = unconfirmedRemoteChild('turn-early');
+    registry.track(child, { sessionKey: SESSION });
+
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-early', cleared: true });
+    await settled(peer);
+    // Then the data connection goes without an exit: the CLI's end reaches the main side unconfirmed.
+    const lost = new Promise<void>((resolve) => channel.onClose(() => resolve()));
+    data.terminate();
+    await lost;
+    child.finish(null, null);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+
+    // The node re-sends its report after the release: acked, nothing changes.
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-early', cleared: true });
+    await settled(peer);
+    expect(peer.frames.filter((f) => f.type === 'turn-ended-ack')).toHaveLength(2);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+
+  it('review round 2: the other order — the data connection lost first, turn-ended {cleared: true} after — releases too', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    await heldTurn(peer, node, 'turn-late');
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-late', cleared: true });
+    await settled(peer);
+    expect(registry.hasLiveChildFor(SESSION)).toBe(false);
+  });
+
   it('turn-ended before hello is a protocol error', async () => {
     const node = addNode();
     const peer = await open();
@@ -1280,6 +1321,53 @@ describe('review round 1 (PR #1547) — close reasons, held turns, turn-ended-ac
     expect(main.services.hub.isOnline(node.id)).toBe(true);
     // The repeats hold no place: a new turn still opens.
     turn(node, second.socket, 'next');
+  });
+
+  it('review round 2: a turn confirmed while its data connection is open keeps its place until that connection is gone', async () => {
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 60_000 },
+      limits: { maxUnconfirmedTurnsPerNode: 1 },
+      onTurnCleared: (sessionKey, turnId) => {
+        cleared.push([sessionKey, turnId]);
+      },
+    });
+    const node = addNode();
+    const { socket, say } = drive(node);
+    const running = turn(node, socket, 'running');
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'running', cleared: true });
+    expect(cleared).toEqual([[SESSION, 'running']]);
+    await expect(
+      main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'next' }),
+    ).rejects.toThrow(/too many turns/);
+    running.drop();
+    turn(node, socket, 'next');
+    // Released once, whatever came after.
+    expect(cleared).toEqual([[SESSION, 'running']]);
+  });
+
+  it('review round 2 (fable P2): a second channel for the same turn that expires unused does not forget the turn the first one runs', async () => {
+    await main.close();
+    let clock = Date.now();
+    main = await startRoutesServer({
+      dataDir,
+      now: () => clock,
+      hub: { pingIntervalMs: 60_000 },
+      onTurnCleared: (sessionKey, turnId) => {
+        cleared.push([sessionKey, turnId]);
+      },
+    });
+    const node = addNode();
+    const { socket, say } = drive(node);
+    const first = turn(node, socket, 'twice');
+    main.services.hub.openChannel(node.id, { ...TURN, sessionKey: SESSION, turnId: 'twice' }).catch(() => undefined);
+    const second = JSON.parse(socket.sent[socket.sent.length - 1]) as OpenChannelFrame;
+    clock += 60_000;
+    expect(main.services.hub.claimChannel(second.channelId, `Bearer ${second.token}`)).toEqual({ refused: 'expired' });
+    first.drop(); // the turn that ran is held
+    say({ type: 'turn-ended', sessionKey: SESSION, turnId: 'twice', cleared: true });
+    expect(cleared).toEqual([[SESSION, 'twice']]);
   });
 
   it('the caps are .prd/42 §3’s numbers', () => {

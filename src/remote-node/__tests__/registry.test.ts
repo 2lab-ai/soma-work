@@ -62,7 +62,8 @@ describe('remote node registry', () => {
     const fresh = new RemoteNodeRegistry({ dataDir, now: () => now });
     expect(fresh.get(node.id)?.publicKey).toBe('');
     expect(fs.readFileSync(path.join(dataDir, REMOTE_NODES_FILE), 'utf8')).not.toContain(KEY);
-    expect(registry.revoke(node.id)).toBeUndefined();
+    // Again: the row as it is (a retried delete makes sure the .bak holds it too), unchanged.
+    expect(registry.revoke(node.id)).toEqual(revoked);
     expect(registry.revoke('node_missing')).toBeUndefined();
     expect(registry.active()).toEqual([]);
   });
@@ -104,6 +105,58 @@ describe('remote node registry', () => {
       publicKey: '',
       revokedAt: expect.any(String),
     });
+  });
+
+  /** Make the `n`-th registry write from now fail before it touches the disk; `also` runs first (review round 2). */
+  function failWrite(n: number, also: () => void = () => undefined) {
+    const target = registry as unknown as { save(state: unknown): void };
+    const real = target.save.bind(target);
+    let calls = 0;
+    return vi.spyOn(target, 'save').mockImplementation((state: unknown) => {
+      calls += 1;
+      if (calls === n) {
+        also();
+        throw new Error('atomic-json: failed to write: ENOSPC');
+      }
+      real(state);
+    });
+  }
+
+  it('the .bak refresh after a delete fails: the stale .bak goes, so a damaged live file never brings the key back (review round 2, #1547)', () => {
+    const node = registry.add(NODE);
+    registry.touch(node.id);
+    const spy = failWrite(2);
+    registry.revoke(node.id);
+    spy.mockRestore();
+    const bak = path.join(dataDir, `${REMOTE_NODES_FILE}.bak`);
+    if (fs.existsSync(bak)) expect(fs.readFileSync(bak, 'utf8')).not.toContain(KEY);
+    fs.writeFileSync(path.join(dataDir, REMOTE_NODES_FILE), 'garbage');
+    let after: unknown;
+    try {
+      after = new RemoteNodeRegistry({ dataDir }).get(node.id);
+    } catch {
+      after = 'refused';
+    }
+    expect(after === 'refused' || (after as { publicKey?: string })?.publicKey === '').toBe(true);
+  });
+
+  it('…and when the stale .bak cannot be removed either, the delete fails — the live file still holds it', () => {
+    const node = registry.add(NODE);
+    registry.touch(node.id);
+    const spy = failWrite(2, () => fs.chmodSync(dataDir, 0o500));
+    try {
+      expect(() => registry.revoke(node.id)).toThrow();
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+      spy.mockRestore();
+    }
+    expect(new RemoteNodeRegistry({ dataDir }).get(node.id)).toMatchObject({
+      publicKey: '',
+      revokedAt: expect.any(String),
+    });
+    // A retried delete makes the .bak right.
+    expect(registry.revoke(node.id)).toMatchObject({ publicKey: '' });
+    expect(fs.readFileSync(path.join(dataDir, `${REMOTE_NODES_FILE}.bak`), 'utf8')).not.toContain(KEY);
   });
 
   it('a damaged live file falls back to the .bak; both damaged refuses instead of reporting no nodes', () => {
