@@ -199,6 +199,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   /** When this turn's CLI was started (ms): a process older than that cannot be the turn's. */
   let cliStartedAt = 0;
   let heldByBacklog = false;
+  /** The SIGKILL a lost channel schedules after the grace; cancelled once the cleanup confirmed nothing is left. */
+  let lostChannelKill: ReturnType<typeof setTimeout> | undefined;
 
   const emit = (event: NodeExecutorEvent) => {
     try {
@@ -332,10 +334,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   /**
    * After the CLI exits: end everything of the turn and confirm nothing of it is left — the judgment the node agent's
-   * recovery uses too (`turn-end.ts`). A lookup that fails or times out, or a process that outlives SIGKILL, means "not
-   * confirmed"; a lookup that fails does not stop the rest: what the other lookups found still gets SIGTERM, the grace
-   * and SIGKILL, and so does the CLI's process group (its members cannot be watched then, so the grace is waited out
-   * in full).
+   * recovery uses too (`turn-end.ts`): confirmed only when MIN_CONFIRMATION_SCANS complete reads in a row find the whole
+   * set empty, before any signal as after one. A lookup that fails or times out, or a process that outlives SIGKILL,
+   * means "not confirmed"; a lookup that fails does not stop the rest: what the other lookups found still gets SIGTERM,
+   * the grace and SIGKILL, and so does the CLI's process group (its members cannot be watched then, so the grace is
+   * waited out in full; the exit goes out right after the SIGKILL).
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
@@ -501,6 +504,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       }, PIPE_CLOSE_WAIT_MS);
       void Promise.all([pipesDone, cleared]).then(([, confirmed]) => {
         clearTimeout(closeWait);
+        // Nothing of the turn is left: a lost channel's pending SIGKILL would only find the old session id, which
+        // the OS may have given to another program by then.
+        if (confirmed) clearTimeout(lostChannelKill);
         sendExit(exitStatus.code, exitStatus.signal, confirmed);
       });
     });
@@ -571,7 +577,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     emit({ type: 'channel-lost', pid, reason: info.reason });
     signalTree('SIGTERM');
     void signalSession('SIGTERM');
-    setTimeout(() => {
+    lostChannelKill = setTimeout(() => {
       // Still running → the whole tree; already gone → only the noted descendants that still run as the same program.
       // The session gets its SIGKILL either way (the exit handler also ends whatever is left once the CLI is gone).
       signalTree('SIGKILL');

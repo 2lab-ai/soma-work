@@ -4,10 +4,13 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyEnvironmentScan,
+  isTrustedAppBundle,
   markedProcesses,
   parseProcArgs,
+  procArgsVerdict,
   processInspectionProblem,
   sessionMembers,
+  verifiedAppBundles,
 } from '../process-tree';
 
 const me = 501;
@@ -65,33 +68,166 @@ describe('classifyEnvironmentScan (macOS marker scan)', () => {
 });
 
 describe('classifyEnvironmentScan: an app the user launched (macOS)', () => {
+  const home = '/Users/u';
+  const trustAll = (bundle: string) => bundle.length > 0;
+
   it.each([
-    ['in /Applications', '40 NOENV /Applications/Mail Helper.app/Contents/MacOS/Mail Helper', undefined],
-    ['in ~/Applications', '41 NOENV /Users/u/Applications/Tool.app/Contents/MacOS/Tool', undefined],
-    ['nested in another bundle', '42 NOENV /opt/x/Outer.app/Contents/Frameworks/In.app/Contents/MacOS/In', undefined],
-    ['unreadable, judged by its path', '43 ERR 1', '/Applications/Editor.app/Contents/MacOS/Editor'],
-  ])('an unreadable app bundle whose parent is launchd is skipped as user-launched — %s', (_label, line, path) => {
+    [
+      'in /Applications',
+      '40 NOENV /Applications/Mail Helper.app/Contents/MacOS/Mail Helper',
+      undefined,
+      '/Applications/Mail Helper.app',
+    ],
+    [
+      'in ~/Applications',
+      '42 NOENV /Users/u/Applications/Tool.app/Contents/MacOS/Tool',
+      undefined,
+      '/Users/u/Applications/Tool.app',
+    ],
+    [
+      'a helper bundle inside an app',
+      '43 NOENV /Applications/A.app/Contents/Frameworks/A Helper.app/Contents/MacOS/A Helper',
+      undefined,
+      '/Applications/A.app/Contents/Frameworks/A Helper.app',
+    ],
+    [
+      'unreadable, judged by its path',
+      '44 ERR 1',
+      '/Applications/Editor.app/Contents/MacOS/Editor',
+      '/Applications/Editor.app',
+    ],
+  ])('an unreadable process of an app bundle whose signature verifies is skipped as user-launched — %s', (_label, line, path, bundle) => {
     const pid = Number(line.split(' ')[0]);
-    expect(classifyEnvironmentScan([line], [{ ...row(pid), path }], { uid: me, since: turnStart })).toEqual([]);
+    const asked: string[] = [];
+    const trustedApp = (b: string) => {
+      asked.push(b);
+      return true;
+    };
+    expect(
+      classifyEnvironmentScan([line], [{ ...row(pid), path }], { uid: me, since: turnStart, home, trustedApp }),
+    ).toEqual([]);
+    expect(asked).toEqual([bundle]);
   });
 
-  it('an orphaned unreadable process outside an app bundle still makes the scan incomplete', () => {
+  it('/System/Applications (sealed system volume) is an Apple program before any signature check', () => {
+    const asked: string[] = [];
+    const line = '41 NOENV /System/Applications/Notes.app/Contents/MacOS/Notes';
+    expect(
+      classifyEnvironmentScan([line], [row(41)], {
+        uid: me,
+        since: turnStart,
+        home,
+        trustedApp: (b) => asked.push(b) > 0,
+      }),
+    ).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it('a bundle-shaped path alone is not enough: unverified (or no verifier), the scan is incomplete', () => {
+    const line = '45 NOENV /Applications/X.app/Contents/MacOS/x';
+    expect(() => classifyEnvironmentScan([line], [row(45)], { uid: me, since: turnStart, home })).toThrow(/incomplete/);
     expect(() =>
-      classifyEnvironmentScan(['44 NOENV /Applications/tools/daemon'], [row(44)], { uid: me, since: turnStart }),
+      classifyEnvironmentScan([line], [row(45)], { uid: me, since: turnStart, home, trustedApp: () => false }),
     ).toThrow(/incomplete/);
+  });
+
+  it.each([
+    ['outside the Applications folders', '46 NOENV /tmp/work/X.app/Contents/MacOS/x'],
+    ['climbing out of them', '47 NOENV /Applications/../tmp/X.app/Contents/MacOS/x'],
+    ['not the bundle executable', '48 NOENV /Applications/X.app/Contents/Resources/tool'],
+    ['not a bundle at all', '49 NOENV /Applications/tools/daemon'],
+  ])('a verified signature does not excuse a process %s', (_label, line) => {
+    const pid = Number(line.split(' ')[0]);
     expect(() =>
-      classifyEnvironmentScan(['45 NOENV /opt/Thing.app/bin/daemon'], [row(45)], { uid: me, since: turnStart }),
+      classifyEnvironmentScan([line], [row(pid)], { uid: me, since: turnStart, home, trustedApp: trustAll }),
     ).toThrow(/incomplete/);
   });
 
   it('is a macOS rule: on Linux an unreadable process at such a path is not excused', () => {
     expect(() =>
-      classifyEnvironmentScan(['46 ERR 13'], [{ ...row(46), path: '/opt/A.app/Contents/MacOS/A' }], {
+      classifyEnvironmentScan(['50 ERR 13'], [{ ...row(50), path: '/Applications/A.app/Contents/MacOS/A' }], {
         uid: me,
         since: turnStart,
         platform: 'linux',
+        home,
+        trustedApp: trustAll,
       }),
     ).toThrow(/incomplete/);
+  });
+});
+
+describe.runIf(process.platform === 'darwin')('isTrustedAppBundle (codesign on the bundle)', () => {
+  it('a fake bundle around a copied signed binary fails — bare, with an Info.plist, and ad-hoc signed as a whole', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rn1-fake-app-'));
+    try {
+      const bundle = path.join(root, 'Fake.app');
+      fs.mkdirSync(path.join(bundle, 'Contents', 'MacOS'), { recursive: true });
+      fs.copyFileSync('/bin/ls', path.join(bundle, 'Contents', 'MacOS', 'ls'));
+      expect(await isTrustedAppBundle(bundle)).toBe(false);
+      fs.writeFileSync(
+        path.join(bundle, 'Contents', 'Info.plist'),
+        '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>ls</string><key>CFBundleIdentifier</key><string>x.fake</string></dict></plist>',
+      );
+      fs.utimesSync(bundle, new Date(), new Date(Date.now() + 1_000));
+      expect(await isTrustedAppBundle(bundle)).toBe(false);
+      execFileSync('/usr/bin/codesign', ['-f', '-s', '-', '-o', 'runtime', '--deep', bundle], { stdio: 'ignore' });
+      fs.utimesSync(bundle, new Date(), new Date(Date.now() + 2_000));
+      expect(await isTrustedAppBundle(bundle)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('verifiedAppBundles: only bundles whose check passes, for unreadable same-user orphans of the turn', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn1-home-')));
+    try {
+      const fake = path.join(root, 'Applications', 'Fake.app');
+      fs.mkdirSync(path.join(fake, 'Contents', 'MacOS'), { recursive: true });
+      fs.copyFileSync('/bin/ls', path.join(fake, 'Contents', 'MacOS', 'ls'));
+      const calculator = '/System/Applications/Calculator.app';
+      const lines = [`80 NOENV ${fake}/Contents/MacOS/ls`, `81 NOENV ${calculator}/Contents/MacOS/Calculator`];
+      const verified = await verifiedAppBundles(lines, [row(80), row(81)], {
+        uid: me,
+        since: turnStart,
+        home: root,
+        deadline: Date.now() + 30_000,
+      });
+      expect(verified.has(fake)).toBe(false);
+      expect(verified.has(calculator)).toBe(fs.existsSync(calculator));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.runIf(fs.existsSync('/System/Applications/Calculator.app'))(
+    "an Apple-signed app's bundle verifies",
+    async () => {
+      expect(await isTrustedAppBundle('/System/Applications/Calculator.app')).toBe(true);
+    },
+    60_000,
+  );
+});
+
+describe('procArgsVerdict (KERN_PROCARGS2 against the marker)', () => {
+  const needle = 'SOMA_NODE_TURN=abc';
+  const buffer = (argc: number, rest: string) => Buffer.concat([Buffer.from([argc, 0, 0, 0]), Buffer.from(rest)]);
+
+  it('an empty argv[0] does not make the marker look like an argument', () => {
+    expect(procArgsVerdict(buffer(1, '/opt/d\0\0\0\0\0SOMA_NODE_TURN=abc\0A=1\0\0'), needle)).toEqual({
+      exec: '/opt/d',
+      verdict: 'HAS',
+    });
+  });
+
+  it('the marker anywhere after the executable counts (argv or env); only the exact token does', () => {
+    expect(procArgsVerdict(buffer(2, '/opt/d\0\0d\0SOMA_NODE_TURN=abc\0A=1\0'), needle).verdict).toBe('HAS');
+    expect(procArgsVerdict(buffer(1, '/opt/d\0\0d\0SOMA_NODE_TURN=abcd\0A=1\0'), needle).verdict).toBe('NO');
+    expect(procArgsVerdict(buffer(1, '/opt/d\0\0d\0XSOMA_NODE_TURN=abc\0A=1\0'), needle).verdict).toBe('NO');
+  });
+
+  it('a buffer whose environment the kernel withheld is NOENV', () => {
+    expect(procArgsVerdict(buffer(2, '/opt/d\0\0\0d\0x\0'), needle)).toEqual({ exec: '/opt/d', verdict: 'NOENV' });
   });
 });
 
@@ -129,6 +265,28 @@ async function environmentVisible(pid: number, needle: string): Promise<boolean>
 }
 
 describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('markedProcesses on a real child', () => {
+  it('finds the marker in a child whose argv[0] is empty', async () => {
+    const { spawn } = await import('node:child_process');
+    const turnStartedAt = Date.now();
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {
+      argv0: '',
+      stdio: 'ignore',
+      // The marker first: an argument walk that took the empty argv[0] for padding would take the marker for it.
+      env: { SOMA_NODE_TURN: 'empty-argv0-marker', ...process.env },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const found = await markedProcesses('SOMA_NODE_TURN', 'empty-argv0-marker', { since: turnStartedAt });
+      if (await environmentVisible(child.pid as number, 'SOMA_NODE_TURN=empty-argv0-marker')) {
+        expect(found).toContain(child.pid);
+      } else {
+        expect(found).not.toContain(child.pid);
+      }
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }, 30_000);
+
   it('finds the marker in a child that was given an empty argument', async () => {
     const { spawn } = await import('node:child_process');
     const turnStartedAt = Date.now();

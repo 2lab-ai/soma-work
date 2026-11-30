@@ -8,12 +8,12 @@
  * The turn's processes: the members of the session its CLI leads (its pid is the session id), every descendant noted
  * while the CLI ran that is still the same process (pid and start time, not a zombie; this needs the process list),
  * and every same-user process that holds the turn marker ({@link TURN_MARKER_ENV}) — wherever it went. Ending them:
- * SIGTERM to the set, the grace, then SIGKILL to the set read again (a grace of 0: SIGKILL at once), and a
- * confirmation that reads the whole set again — only an empty read confirms, and a wait covers at least
- * {@link MIN_CONFIRMATION_SCANS} full scans at the speed measured on this node. A lookup that fails does not stop the
- * rest: the turn is "blind" (never confirmed), what the other lookups found still gets the signals, and so does the
- * CLI's process group when the caller can name it — its members cannot be watched then, so the grace is waited out in
- * full before SIGKILL.
+ * SIGTERM to the set, the grace, then SIGKILL to the set read again (a grace of 0: SIGKILL at once). Confirmed only
+ * when {@link MIN_CONFIRMATION_SCANS} complete reads in a row find the whole set empty — before any signal as after
+ * one; a wait covers at least that many scans at the speed measured on this node. A lookup that fails does not stop
+ * the rest: the turn is "blind" (never confirmed), what the other lookups found still gets the signals, and so does
+ * the CLI's process group when the caller can name it — its members cannot be watched then, so the grace is waited out
+ * in full before SIGKILL, and the answer comes right after it.
  */
 import type { ProcessRow } from './process-tree';
 
@@ -121,36 +121,48 @@ export async function endTurnProcesses(
     lookups.signal(pids, signal);
     if (blind) lookups.signalGroup?.(signal);
   };
-  // Waits long enough for MIN_CONFIRMATION_SCANS scans at the speed measured; only an empty read confirms.
-  const settle = async (baseMs: number): Promise<number[]> => {
+  const pause = () => sleep(POLL_MS);
+  /**
+   * After a signal: reads until MIN_CONFIRMATION_SCANS complete reads in a row find nothing (confirmed — one read is
+   * not atomic: a process can be handed off between its listing and its inspection), or until the wait is over — at
+   * least `baseMs` and that many scans at the speed measured — with the last read not empty (what it found). Blind,
+   * no read counts as empty, so the whole wait is given.
+   */
+  const settle = async (baseMs: number): Promise<{ readonly confirmed: boolean; readonly left: number[] }> => {
     const begun = Date.now();
-    let left = await scan();
-    let scans = 1;
-    while (
-      left.length > 0 &&
-      (Date.now() - begun < Math.max(baseMs, MIN_CONFIRMATION_SCANS * slowestScanMs) || scans < MIN_CONFIRMATION_SCANS)
-    ) {
-      await sleep(POLL_MS);
-      left = await scan();
+    let scans = 0;
+    let emptyInARow = 0;
+    for (;;) {
+      const left = await scan();
       scans += 1;
+      emptyInARow = left.length === 0 && !blind ? emptyInARow + 1 : 0;
+      if (emptyInARow >= MIN_CONFIRMATION_SCANS) return { confirmed: true, left };
+      const over =
+        scans >= MIN_CONFIRMATION_SCANS &&
+        Date.now() - begun >= Math.max(baseMs, MIN_CONFIRMATION_SCANS * slowestScanMs);
+      if (over && emptyInARow === 0) return { confirmed: false, left };
+      await pause();
     }
-    return left;
   };
-  let left = await scan();
-  if (left.length === 0 && !blind) return 'none';
+  // Before any signal, too: MIN_CONFIRMATION_SCANS empty reads in a row confirm; the first that finds something (or
+  // cannot read a source) starts the ending.
+  let left: number[] = [];
+  let quiet = true;
+  for (let read = 0; quiet && read < MIN_CONFIRMATION_SCANS; read += 1) {
+    if (read > 0) await pause();
+    left = await scan();
+    quiet = left.length === 0 && !blind;
+  }
+  if (quiet) return 'none';
   if (options.killGraceMs > 0) {
-    const termAt = Date.now();
     signalSet(left, 'SIGTERM');
-    left = await settle(options.killGraceMs);
-    if (left.length === 0 && !blind) return 'ended';
-    if (blind) {
-      // The members cannot all be watched, so the whole grace is given — and the set read again — before SIGKILL.
-      await sleep(Math.max(termAt + options.killGraceMs - Date.now(), 0));
-      left = await scan();
-    }
+    const afterTerm = await settle(options.killGraceMs);
+    if (afterTerm.confirmed) return 'ended';
+    // The set as read at the end of the grace (settle's last read) is what gets SIGKILL.
+    left = afterTerm.left;
   }
   signalSet(left, 'SIGKILL');
-  left = await settle(options.killWaitMs ?? DEFAULT_KILL_WAIT_MS);
+  // A source that cannot be read never confirms: waiting on it after SIGKILL would only delay the answer.
   if (blind) return 'blind';
-  return left.length === 0 ? 'ended' : 'left';
+  return (await settle(options.killWaitMs ?? DEFAULT_KILL_WAIT_MS)).confirmed ? 'ended' : 'left';
 }
