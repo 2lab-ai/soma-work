@@ -15,6 +15,14 @@ vi.mock('../remote-node/git-credentials', async (importOriginal) => {
   loaded.add('git-credentials');
   return importOriginal();
 });
+// No GitHub App on this host (its config removed): revoking a token must not need it (review round 2 of #1549, P1 ④).
+const app = vi.hoisted(() => ({ asked: 0 }));
+vi.mock('../github-auth', () => ({
+  getGitHubAppAuth: () => {
+    app.asked += 1;
+    return null;
+  },
+}));
 
 import { NODE_GIT_TOKEN_LEDGER_FILE, sweepNodeGitTokensAtStart } from '../remote-node-git-sweep';
 import { getRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
@@ -62,6 +70,39 @@ describe('the start’s git-token sweep (P1 ④, review round 1 of #1549)', () =
     ]);
     const after = JSON.parse(fs.readFileSync(path.join(dataDir, NODE_GIT_TOKEN_LEDGER_FILE), 'utf8'));
     expect(after.entries.map((e: { state: string }) => e.state)).toEqual(['revoked', 'revoked']);
+  });
+
+  // Review round 2 of #1549 (P1 ④): `DELETE /installation/token` is authenticated by the token itself — the sweep and
+  // its retries revoke with only what the ledger holds, after the App's configuration is gone.
+  it('with no GitHub App configured, the default sweep still revokes the ledger’s tokens (by the tokens alone)', async () => {
+    writeLedger([entry(1, Date.now() - 60_000)]);
+    const calls: Array<{ url: string; method: string; authorization: string | null }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        calls.push({
+          url: String(url),
+          method: init?.method ?? 'GET',
+          authorization: new Headers(init?.headers).get('authorization'),
+        });
+        return new Response(null, { status: 204 });
+      }),
+    );
+    try {
+      expect(await sweepNodeGitTokensAtStart(dataDir)).toEqual({ revoked: 1, pending: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(calls).toEqual([
+      {
+        url: 'https://api.github.com/installation/token',
+        method: 'DELETE',
+        authorization: 'Bearer ghs_left_live_by_a_previous_run_1',
+      },
+    ]);
+    expect(app.asked).toBe(0);
+    const after = JSON.parse(fs.readFileSync(path.join(dataDir, NODE_GIT_TOKEN_LEDGER_FILE), 'utf8'));
+    expect(after.entries[0].state).toBe('revoked');
   });
 
   it('only a .bak left (a damaged or lost live file): it still sweeps', async () => {
