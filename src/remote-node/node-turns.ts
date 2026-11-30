@@ -58,6 +58,19 @@ function stringValues(value: unknown): Record<string, string> {
   );
 }
 
+/** `Bearer <credential>` and the like: a header value's credential, which may appear on its own. */
+const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*\s+(\S.*)$/;
+
+/**
+ * #1532 — what a relayed server's config carries that must never reach the node: every value of its `env` and its
+ * `headers` (the wire guard skips the ones too short to search for), and a header's credential after its scheme.
+ */
+export function relayedValues(config: Readonly<Record<string, unknown>>): string[] {
+  const headers = Object.values(stringValues(config.headers));
+  const credentials = headers.flatMap((value) => AUTH_SCHEME.exec(value)?.[1] ?? []);
+  return [...new Set([...Object.values(stringValues(config.env)), ...headers, ...credentials])];
+}
+
 const logger = new Logger('RemoteNodeTurns');
 
 export interface NodeTurnsOptions {
@@ -130,10 +143,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             ...(request.permissionPromptToolName ? { permissionPromptTool: request.permissionPromptToolName } : {}),
           })
         : {};
-      // What the relayed servers carry stays here: the wire guard refuses a spawn frame with any of it.
-      const relayedSecrets = mcpSplit.relays.flatMap((relay) =>
-        secretValuesOf({ ...stringValues(relay.config.env), ...stringValues(relay.config.headers) }),
-      );
+      // What the relayed servers carry stays here: the wire guard refuses a spawn frame — env, args, `--mcp-config` —
+      // with any of it. Every value, whatever its name: a header's (`Authorization`, `Cookie` …) and, of one that names
+      // an auth scheme, its credential alone; every env value the main side fills (a context, a key under any name).
+      const relayedSecrets = mcpSplit.relays.flatMap((relay) => relayedValues(relay.config));
       const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
       const turnTokens = new Map<string, string>();
 
@@ -159,6 +172,16 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           });
           const reply = (frame: RpcFrame) => split.sendTurnFrame(frame);
           const serveRpc = async (call: RpcCallFrame) => {
+            // A node asks the main side for one thing only: a git token. `file-read` goes the other way.
+            if (call.method !== 'git-credential') {
+              reply({
+                ch: 'rpc',
+                type: 'fail',
+                id: call.id,
+                message: `${call.method} is not a call the main host answers`,
+              });
+              return;
+            }
             if (!options.tokens.check(call.token, binding).ok) {
               reply({ ch: 'rpc', type: 'fail', id: call.id, message: 'this turn token does not open this turn' });
               return;

@@ -269,10 +269,11 @@ describe('a turn that ends while a relayed call waits (review round 1, P1)', () 
       endTurn(ep);
       file.open({ n: 1 });
       expect(ran(await answer)).toBe(false);
-      ep.close();
+      // Whatever ended it, nothing of the turn is left running — without a further close.
       await new Promise((r) => setTimeout(r, 10));
       expect(calls).toHaveLength(0);
-      expect(connects - closes).toBe(0);
+      // No server is started for a call whose turn is over.
+      expect(connects).toBe(0);
     });
 
     it(`while the real server starts — ${ending}: the server runs nothing and the new client is closed`, async () => {
@@ -296,12 +297,43 @@ describe('a turn that ends while a relayed call waits (review round 1, P1)', () 
       endTurn(ep);
       started.open(fakeServer);
       expect(ran(await answer)).toBe(false);
-      ep.close();
+      // Whatever ended it, nothing of the turn is left running — without a further close.
       await new Promise((r) => setTimeout(r, 10));
       expect(calls).toHaveLength(0);
       expect(closes).toBe(connects);
     });
   }
+
+  it('tools/list while the real server starts and the turn ends: no list, and the new client is closed', async () => {
+    const started = gate<RelayedServerClient>();
+    let listed = 0;
+    const ep = createMcpRelayEndpoint({
+      binding: BINDING,
+      relays: new Map([[RELAY.relayId, RELAY]]),
+      clearance,
+      policy: policy(),
+      tokens,
+      send: (frame) => Boolean(sent.push(frame)),
+      connect: () => {
+        connects += 1;
+        return started.promise;
+      },
+    });
+    const answer = request(ep, { id: 903, method: 'tools/list' });
+    for (let i = 0; i < 200 && connects === 0; i += 1) await new Promise((r) => setTimeout(r, 2));
+    clearance.end();
+    started.open({
+      ...fakeServer,
+      listTools: async () => {
+        listed += 1;
+        return fakeServer.listTools();
+      },
+    });
+    expect(((await answer)?.error as { message: string }).message).toMatch(/turn has ended/);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(listed).toBe(0);
+    expect(closes).toBe(1);
+  });
 
   it('after the turn, no request starts a real server', async () => {
     const ep = endpoint();

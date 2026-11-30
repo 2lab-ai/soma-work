@@ -243,7 +243,8 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
       [
         'an Authorization header value in the CLI’s env',
         (_s, env) => {
-          env.SOMETHING_ELSE = SERVER_SECRETS.bearer;
+          // A key the wire env lets through (the guard reads the env as it goes).
+          env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT = SERVER_SECRETS.bearer;
         },
       ],
     ];

@@ -10,15 +10,16 @@
  * - the proxy's `soma-agent` on the turn's PATH runs the agent's own program.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import * as fs from 'node:fs';
+import fsModule, * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fromWireData, type RpcFrame, type TurnChannelFrame } from '@soma/remote-node/frames';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseArgs } from '../args';
 import { runMcpRelay } from '../mcp-relay';
-import { readTurnFile } from '../turn-files';
+import { pinTurnFolder, readTurnFile, TurnFileRefusedError } from '../turn-files';
 import { RELAY_PROGRAM, startTurnProxy, TURN_BIN_DIR, type TurnProxy } from '../turn-proxy';
 
 const TOKEN = 'swtt_turn_token_for_relay_tests_0123456789';
@@ -279,14 +280,140 @@ describe('the file bridge, on the node (V4b.4)', () => {
     }
   });
 
+  it('a swap between the look and the open is caught: the file opened must be the regular file at that place now', async () => {
+    const work = path.join(root, 'race');
+    fs.mkdirSync(path.join(work, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'mine');
+    const elsewhere = path.join(root, 'race-elsewhere');
+    fs.mkdirSync(path.join(elsewhere, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'out', 'a.txt'), 'not yours');
+    const folder = pinTurnFolder(work);
+    const asked = { path: path.join(work, 'out', 'a.txt'), offset: '0', length: '100' };
+    const outToLink = () => {
+      fs.renameSync(path.join(work, 'out'), path.join(work, 'out.real'));
+      fs.symlinkSync(path.join(elsewhere, 'out'), path.join(work, 'out'));
+    };
+    const linkToOut = () => {
+      fs.unlinkSync(path.join(work, 'out'));
+      fs.renameSync(path.join(work, 'out.real'), path.join(work, 'out'));
+    };
+    /** `readTurnFile` with `race` run right before its open (and `after` right after it). */
+    const raced = (race: () => void, after: () => void = () => undefined) => {
+      const open = fs.openSync;
+      const spy = vi.spyOn(fsModule, 'openSync').mockImplementation(((...args: Parameters<typeof fs.openSync>) => {
+        race();
+        try {
+          return open(...args);
+        } finally {
+          after();
+        }
+      }) as typeof fs.openSync);
+      syncBuiltinESMExports();
+      try {
+        return readTurnFile(folder, asked);
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    };
+    expect(fromWireData(readTurnFile(folder, asked).data).toString()).toBe('mine');
+    // A folder on the way became a link out just before the open.
+    expect(() => raced(outToLink)).toThrow(TurnFileRefusedError);
+    linkToOut();
+    // … and was put back right after it: the file opened is not the one there now.
+    expect(() => raced(outToLink, linkToOut)).toThrow(/changed while it was opened/);
+    // The file became a FIFO with no writer just before the open: refused at once, nothing waits.
+    const file = path.join(work, 'out', 'a.txt');
+    const rescue = spawn('sh', ['-c', 'sleep 2; : > "$1"', 'sh', file], { stdio: 'ignore' });
+    try {
+      const started = Date.now();
+      expect(() =>
+        raced(() => {
+          fs.renameSync(file, `${file}.real`);
+          expect(spawnSync('mkfifo', [file]).status).toBe(0);
+        }),
+      ).toThrow(TurnFileRefusedError);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      rescue.kill('SIGKILL');
+    }
+    // The file became a link to a FIFO a writer waits on, just before the open: the link is not followed, so the
+    // writer is never let in.
+    fs.rmSync(file);
+    fs.renameSync(`${file}.real`, file);
+    const pipe = path.join(root, 'race-pipe');
+    expect(spawnSync('mkfifo', [pipe]).status).toBe(0);
+    const marker = path.join(root, 'race-writer-got-in');
+    const writer = spawn('sh', ['-c', ': > "$1" && echo in > "$2"', 'sh', pipe, marker], { stdio: 'ignore' });
+    try {
+      await new Promise((r) => setTimeout(r, 400));
+      expect(() =>
+        raced(() => {
+          fs.renameSync(file, `${file}.real`);
+          fs.symlinkSync(pipe, file);
+        }),
+      ).toThrow(TurnFileRefusedError);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      writer.kill('SIGKILL');
+    }
+  }, 20_000);
+
+  it('a FIFO is never opened: a writer waiting on it keeps waiting', async () => {
+    const work = path.join(root, 'fifo-writer');
+    fs.mkdirSync(work);
+    const fifo = path.join(work, 'pipe');
+    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+    const marker = path.join(root, 'writer-got-in');
+    // The writer waits in its open until a reader opens the FIFO.
+    const writer = spawn('sh', ['-c', ': > "$1" && echo in > "$2"', 'sh', fifo, marker], { stdio: 'ignore' });
+    try {
+      await new Promise((r) => setTimeout(r, 400));
+      expect(() => readTurnFile(pinTurnFolder(work), { path: fifo, offset: '0', length: '1' })).toThrow(
+        /not a regular file/,
+      );
+      await new Promise((r) => setTimeout(r, 400));
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      writer.kill('SIGKILL');
+    }
+  });
+
+  it('a turn whose folder cannot be fixed at its start gets no file at all', () => {
+    const { handle, sent } = mainSide(() => undefined, path.join(root, 'never-made'));
+    handle.deliver({
+      ch: 'rpc',
+      type: 'call',
+      id: 1,
+      method: 'file-read',
+      token: TOKEN,
+      params: { path: path.join(root, 'never-made', 'f'), offset: '0', length: '1' },
+    });
+    expect(sent.find((f): f is RpcFrame => f.ch === 'rpc' && f.id === 1)).toMatchObject({
+      type: 'fail',
+      message: expect.stringMatching(/no folder/),
+    });
+  });
+
   it('readTurnFile refuses what is not a regular file inside the folder', () => {
     const work = path.join(root, 'w2');
     fs.mkdirSync(work);
     fs.writeFileSync(path.join(work, 'f'), 'x');
-    expect(readTurnFile(work, { path: path.join(work, 'f'), offset: '0', length: '1' }).data).toBe('eA==');
-    expect(() => readTurnFile(work, { path: 'f', offset: '0', length: '1' })).toThrow(/absolute/);
-    expect(() => readTurnFile(work, { path: work, offset: '0', length: '1' })).toThrow(/not inside/);
-    expect(() => readTurnFile(work, { path: path.join(work, 'missing'), offset: '0', length: '1' })).toThrow(/no such/);
-    expect(() => readTurnFile(work, { path: path.join(work, 'f'), offset: '-1', length: '1' })).toThrow(/offset/);
+    const folder = pinTurnFolder(work);
+    expect(readTurnFile(folder, { path: path.join(work, 'f'), offset: '0', length: '1' }).data).toBe('eA==');
+    expect(() => readTurnFile(folder, { path: 'f', offset: '0', length: '1' })).toThrow(/absolute/);
+    expect(() => readTurnFile(folder, { path: work, offset: '0', length: '1' })).toThrow(/not inside/);
+    expect(() => readTurnFile(folder, { path: path.join(work, 'missing'), offset: '0', length: '1' })).toThrow(
+      /no such/,
+    );
+    expect(() => readTurnFile(folder, { path: path.join(work, 'f'), offset: '-1', length: '1' })).toThrow(/offset/);
+    // A FIFO is refused before it is opened (an open would wait for a writer).
+    expect(spawnSync('mkfifo', [path.join(work, 'pipe')]).status).toBe(0);
+    expect(() => readTurnFile(folder, { path: path.join(work, 'pipe'), offset: '0', length: '1' })).toThrow(
+      /not a regular file/,
+    );
+    // A folder that is not one cannot be the turn's.
+    expect(() => pinTurnFolder(path.join(work, 'f'))).toThrow(/not a folder/);
   });
 });

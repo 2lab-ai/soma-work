@@ -39,7 +39,7 @@ import {
   toWireData,
 } from '@soma/remote-node/frames';
 import { MCP_RELAY_ROUTE } from './mcp-relay';
-import { readTurnFile } from './turn-files';
+import { pinTurnFolder, readTurnFile, type TurnFolder } from './turn-files';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
 /**
@@ -156,7 +156,8 @@ interface PendingCall {
 interface Turn {
   readonly token: string;
   readonly link: TurnLink;
-  readonly workDir?: string;
+  /** The turn's folder as it was when the turn started (#1532) — none: the file bridge reads nothing for it. */
+  readonly folder?: TurnFolder;
   nextId: number;
   readonly exchanges: Map<number, Exchange>;
   readonly calls: Map<number, PendingCall>;
@@ -444,9 +445,9 @@ export async function startTurnProxy(options: {
     const fail = (message: string) => turn.link.send({ ch: 'rpc', type: 'fail', id: frame.id, message });
     if (frame.method !== 'file-read') return fail(`${frame.method} is not a call this node answers`);
     if (frame.token !== turn.token) return fail('this turn token does not open this turn');
-    if (!turn.workDir) return fail('this turn has no folder');
+    if (!turn.folder) return fail('this turn has no folder');
     try {
-      turn.link.send({ ch: 'rpc', type: 'result', id: frame.id, result: readTurnFile(turn.workDir, frame.params) });
+      turn.link.send({ ch: 'rpc', type: 'result', id: frame.id, result: readTurnFile(turn.folder, frame.params) });
     } catch (error) {
       fail((error as Error).message);
     }
@@ -459,10 +460,21 @@ export async function startTurnProxy(options: {
     addTurn(token, link, scope) {
       const previous = turns.get(token);
       if (previous) endTurn(previous);
+      // The folder is fixed now, at the turn's start: what it is later (a link, another folder) does not move it.
+      let folder: TurnFolder | undefined;
+      if (scope) {
+        try {
+          folder = pinTurnFolder(scope.workDir);
+        } catch (error) {
+          log(
+            `turn folder ${scope.workDir} could not be fixed (${(error as Error).message}); the file bridge reads nothing`,
+          );
+        }
+      }
       const turn: Turn = {
         token,
         link,
-        ...(scope ? { workDir: scope.workDir } : {}),
+        ...(folder ? { folder } : {}),
         nextId: 0,
         exchanges: new Map(),
         calls: new Map(),

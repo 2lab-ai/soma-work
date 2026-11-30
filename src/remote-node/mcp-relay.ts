@@ -16,13 +16,16 @@
  *   anything else              method not found
  *
  * Every frame must carry the turn's token (the node's relay read it from the CLI's env) and name a relay of this turn:
- * a call presented on another turn's connection, or after the turn, reaches nothing. Nothing here makes an allow.
+ * a call presented on another turn's connection, or after the turn, reaches nothing. A call waits (for the node's file,
+ * for its server to start): the turn is looked at again after every wait, and a call whose turn ended meanwhile runs
+ * nothing — the servers it started are closed. An answer too large for one `mcp` frame is not sent: the node gets an
+ * error instead (a tool error for `tools/call`). Nothing here makes an allow.
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { McpRequestFrame, McpResponseFrame } from '@soma/remote-node/frames';
+import { MAX_MCP_MESSAGE, type McpRequestFrame, type McpResponseFrame } from '@soma/remote-node/frames';
 import type { NodeTurnPolicy } from '../agent-runtime/node-placement';
 import { Logger } from '../logger';
 import type { NodeMcpRelay } from '../mcp-config-builder';
@@ -81,9 +84,24 @@ function rpcResult(id: JsonRpcId, result: unknown): string {
   return JSON.stringify({ jsonrpc: '2.0', id, result });
 }
 
-/** A tool error the model reads (the call ran nothing). */
+/** A tool error the model reads. */
 function refusal(text: string): Record<string, unknown> {
   return { content: [{ type: 'text', text }], isError: true };
+}
+
+/** What a call whose turn ended while it waited answers (it ran nothing). */
+export const TURN_ENDED_MESSAGE = 'Blocked: the turn ended before the call could run — it ran nothing.';
+
+/**
+ * `text` when one `mcp` frame can carry it (at most {@link MAX_MCP_MESSAGE} bytes — the node refuses a longer message,
+ * and with it the turn's connection); otherwise an error the node can take: a tool error for `tools/call` (the call did
+ * run — its result is what cannot come back), a JSON-RPC error for anything else.
+ */
+function withinFrame(id: JsonRpcId, method: string, text: string): string {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes <= MAX_MCP_MESSAGE) return text;
+  const note = `the answer is too large to relay to the node (${bytes} bytes, over ${MAX_MCP_MESSAGE})`;
+  return method === 'tools/call' ? rpcResult(id, refusal(`The call ran, but ${note}.`)) : rpcError(id, -32603, note);
 }
 
 export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRelayEndpoint {
@@ -91,6 +109,31 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
   const clients = new Map<string, Promise<RelayedServerClient>>();
   let closed = false;
 
+  /** This end is closed, or the turn's records ended: nothing may run or start any more. */
+  const turnOver = (): boolean => closed || !clearance.alive;
+
+  /** Close every real server of the turn — one still starting is closed when it is up. */
+  const closeAll = (): void => {
+    closed = true;
+    for (const client of clients.values()) {
+      void client
+        .then(
+          (c) => c.close(),
+          () => undefined,
+        )
+        .catch(() => undefined);
+    }
+    clients.clear();
+  };
+
+  /** True — and every server closed — when the turn is over (looked at after each wait). */
+  const endedMeanwhile = (): boolean => {
+    if (!turnOver()) return false;
+    closeAll();
+    return true;
+  };
+
+  /** The relay's real server, started on first use — only ever right after a look at the turn (nothing in between). */
   const clientOf = (relay: NodeMcpRelay): Promise<RelayedServerClient> => {
     let client = clients.get(relay.relayId);
     if (!client) {
@@ -124,7 +167,11 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
         return refusal(`Blocked: ${(error as Error).message}`);
       }
     }
+    // Each wait (the node's file coming over, the server starting) may outlive the turn: the call goes on, and at last
+    // runs, only if the turn is still live after it.
+    if (endedMeanwhile()) return refusal(TURN_ENDED_MESSAGE);
     const client = await clientOf(relay);
+    if (endedMeanwhile()) return refusal(TURN_ENDED_MESSAGE);
     return client.callTool(name, callArgs);
   };
 
@@ -145,6 +192,15 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
     const relay = options.relays.get(frame.relayId);
     if (!relay) return rpcError(id, -32002, 'no such relay in this turn');
     const params = isObject(message.params) ? message.params : {};
+    return withinFrame(id, method, await respond(id, method, params, relay));
+  };
+
+  const respond = async (
+    id: JsonRpcId,
+    method: string,
+    params: Record<string, unknown>,
+    relay: NodeMcpRelay,
+  ): Promise<string> => {
     if (method === 'tools/call') {
       try {
         return rpcResult(id, await callTool(relay, params));
@@ -152,7 +208,7 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
         return rpcError(id, -32603, `the main host could not run the call: ${(error as Error)?.message ?? 'error'}`);
       }
     }
-    if (closed || !clearance.alive) return rpcError(id, -32003, 'the turn has ended');
+    if (turnOver()) return rpcError(id, -32003, 'the turn has ended');
     switch (method) {
       case 'initialize': {
         const asked = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
@@ -166,7 +222,9 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
         return rpcResult(id, {});
       case 'tools/list': {
         try {
-          const tools = await (await clientOf(relay)).listTools();
+          const client = await clientOf(relay);
+          if (endedMeanwhile()) return rpcError(id, -32003, 'the turn has ended');
+          const tools = await client.listTools();
           const usable = tools.filter(
             (tool) => options.policy(`mcp__${relay.server}__${tool.name}`, {}, { at: 'hook' }).decision !== 'deny',
           );
@@ -201,16 +259,7 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
     },
     close() {
       if (closed) return;
-      closed = true;
-      for (const client of clients.values()) {
-        void client
-          .then(
-            (c) => c.close(),
-            () => undefined,
-          )
-          .catch(() => undefined);
-      }
-      clients.clear();
+      closeAll();
     },
   };
 }
