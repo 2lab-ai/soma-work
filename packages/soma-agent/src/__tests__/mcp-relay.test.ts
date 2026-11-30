@@ -201,7 +201,7 @@ describe('the file bridge, on the node (V4b.4)', () => {
     ).toBe('fail');
   });
 
-  it('the folder is the one the turn started in: swapped for a link (or another folder) mid-turn, it is refused (review round 1, P1)', async () => {
+  it('reads only from the folder the turn started in, wherever it is now: its path taken by a link or another folder reads nothing of theirs (review rounds 1–3, P1)', async () => {
     const work = path.join(root, 'session');
     fs.mkdirSync(path.join(work, 'out'), { recursive: true });
     fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'mine');
@@ -211,7 +211,7 @@ describe('the file bridge, on the node (V4b.4)', () => {
     fs.writeFileSync(path.join(elsewhere, 'secret.txt'), 'not yours');
     const { handle, sent } = mainSide(() => undefined, work);
     let id = 0;
-    const ask = (file: string) => {
+    const ask = async (file: string) => {
       id += 1;
       handle.deliver({
         ch: 'rpc',
@@ -221,25 +221,27 @@ describe('the file bridge, on the node (V4b.4)', () => {
         token: TOKEN,
         params: { path: file, offset: '0', length: '100' },
       });
-      return answerOf(sent, id);
+      const frame = await answerOf(sent, id);
+      return frame.type === 'result' ? fromWireData(frame.result.data).toString() : 'refused';
     };
-    expect((await ask(path.join(work, 'out', 'a.txt'))).type).toBe('result');
-    // The session folder becomes a link to a folder outside it.
+    expect(await ask(path.join(work, 'out', 'a.txt'))).toBe('mine');
+    // The session folder moves away and a link to a folder outside takes its path: what is read is still the turn's own
+    // folder (by its identity, wherever it is), never the outside one.
     fs.renameSync(work, path.join(root, 'session.moved'));
     fs.symlinkSync(elsewhere, work);
-    expect((await ask(path.join(work, 'out', 'a.txt'))).type).toBe('fail');
-    expect((await ask(path.join(work, 'secret.txt'))).type).toBe('fail');
-    // … or another real folder at the same path.
+    expect(await ask(path.join(work, 'out', 'a.txt'))).toBe('mine');
+    expect(await ask(path.join(work, 'secret.txt'))).toBe('refused');
+    // … or another real folder takes its path (and is put back between any two looks): the same.
     fs.unlinkSync(work);
     fs.cpSync(elsewhere, work, { recursive: true });
-    expect((await ask(path.join(work, 'out', 'a.txt'))).type).toBe('fail');
-    // A folder inside it that becomes a link out.
+    expect(await ask(path.join(work, 'out', 'a.txt'))).toBe('mine');
+    expect(await ask(path.join(work, 'secret.txt'))).toBe('refused');
+    // A folder inside it that becomes a link out: no link is followed on the way down.
     fs.rmSync(work, { recursive: true });
     fs.renameSync(path.join(root, 'session.moved'), work);
-    expect((await ask(path.join(work, 'out', 'a.txt'))).type).toBe('result');
     fs.renameSync(path.join(work, 'out'), path.join(work, 'out.moved'));
     fs.symlinkSync(path.join(elsewhere, 'out'), path.join(work, 'out'));
-    expect((await ask(path.join(work, 'out', 'a.txt'))).type).toBe('fail');
+    expect(await ask(path.join(work, 'out', 'a.txt'))).toBe('refused');
   });
 
   it('a FIFO with no writer is refused at once — the agent never waits on it (review round 1, P1)', {
