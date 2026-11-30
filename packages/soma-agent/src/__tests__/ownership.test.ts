@@ -14,7 +14,7 @@ import { CliCacheError, createCliCache } from '../cli-cache';
 import type { NodeCredentials } from '../credentials';
 import { EXIT_FAILURE } from '../exit-codes';
 import { installService, type RunCommand, ServiceError, uninstallService } from '../launchd';
-import { AgentHomeError, claimAgentHome } from '../ownership';
+import { AgentHomeError, claimAgentHome, ownedPathProblem, requireAgentHome } from '../ownership';
 import { agentPaths } from '../paths';
 import { RegistrationError, registerNode } from '../register';
 
@@ -218,6 +218,21 @@ describe('the agent home', { timeout: 30_000 }, () => {
     }
     expect(second).toBeInstanceOf(RegistrationError);
     expect(requests).toBe(1);
+  });
+
+  it('an agent path not of its kind — `run` a file, `credentials.json` a folder — is refused, and a home of its own passes', () => {
+    const paths = agentPaths(path.join(root, 'kinds'));
+    fs.mkdirSync(paths.home, { mode: 0o700 });
+    claimAgentHome(paths, true);
+    fs.mkdirSync(paths.run);
+    expect(ownedPathProblem(paths)).toBeUndefined();
+    fs.rmdirSync(paths.run);
+    fs.writeFileSync(paths.run, 'not a folder');
+    expect(ownedPathProblem(paths)).toMatch(/is not a folder/);
+    expect(() => requireAgentHome(paths)).toThrow(AgentHomeError);
+    fs.rmSync(paths.run);
+    fs.mkdirSync(paths.credentials);
+    expect(ownedPathProblem(paths)).toMatch(/is not a file/);
   });
 
   it('a claim is exclusive: a second claim on the same home is refused, and the first stays its own', () => {

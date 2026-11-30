@@ -64,6 +64,7 @@ import {
   createCliProcessLedger,
   newRunId,
   processStartTime,
+  SWEEP_KILL_GRACE_MS,
   sweepOrphanClis,
 } from './cli-processes';
 import { deleteCredentials, type NodeCredentials } from './credentials';
@@ -99,7 +100,7 @@ export const DEFAULT_AGENT_TIMING: AgentTiming = {
   pingIntervalMs: 15_000,
   deadAfterMs: 45_000,
   controlLossGraceMs: CONTROL_LOSS_GRACE_MS,
-  killGraceMs: 3_000,
+  killGraceMs: SWEEP_KILL_GRACE_MS,
   orphanRetryMs: 30_000,
 };
 

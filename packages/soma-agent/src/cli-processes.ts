@@ -231,12 +231,14 @@ export async function sweepCliSession(
   try {
     // The pid names the CLI's session (and its process group) only while it is not another process — a pid is not
     // reused while it names one. Without a process list that cannot be told: the session and group are left out, and
-    // the turn's judgment (whose own list fails too) makes it blind.
+    // whatever the judgment then sees, the turn is not confirmed (a failed lookup is never read as pid reuse).
     let rows: ProcessRow[] | undefined;
+    let listFailure = '';
     try {
       rows = await listProcesses();
-    } catch {
+    } catch (error) {
       rows = undefined;
+      listFailure = (error as Error)?.message ?? String(error);
     }
     const leader = rows?.find((row) => row.pid === record.pid && !row.state?.startsWith('Z'));
     const sessionIsOurs = rows !== undefined && (!leader || leader.started === record.startedAt);
@@ -261,6 +263,14 @@ export async function sweepCliSession(
       killGraceMs: options.graceMs,
       onBlind: (reason) => options.onError?.(reason),
     });
+    if (rows === undefined) {
+      // Its session was never read (its identity unverified): what is left in it — a child without the marker — was
+      // not seen. Kept for a sweep that can read the list.
+      options.onError?.(
+        `cannot tell whether CLI pid ${record.pid}'s session is still its turn's (the process list failed: ${listFailure}); kept`,
+      );
+      return 'blind';
+    }
     if (end === 'none') return sessionIsOurs ? 'cleared' : 'reused';
     if (end === 'ended') return 'ended';
     if (end === 'left')
@@ -271,6 +281,9 @@ export async function sweepCliSession(
     return 'blind';
   }
 }
+
+/** SIGTERM → SIGKILL grace the agent and uninstall give a recorded turn's processes (ms). */
+export const SWEEP_KILL_GRACE_MS = 3_000;
 
 export interface SweepResult {
   /** Runs whose turn still had processes, now ended. */
@@ -505,6 +518,11 @@ export function acquireAgentLock(runDir: string, options: AgentLockOptions = {})
   }
   const ownerState = options.ownerState ?? lockOwnerState;
   makeDir(runDir, 0o700);
+  // The lock goes in the run folder itself, never through a link to somewhere else.
+  const run = fs.lstatSync(runDir);
+  if (run.isSymbolicLink() || !run.isDirectory()) {
+    throw new AgentLockError(-1, `${runDir} is not a folder of its own (a link?): no lock is taken there`);
+  }
   const lock = path.join(runDir, LOCK);
   const succession = (key: string) => path.join(runDir, `${LOCK}.succ-${key}`);
   const mine = JSON.stringify({ ...self, token: randomBytes(12).toString('hex') });
