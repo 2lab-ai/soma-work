@@ -21,6 +21,7 @@ soma-work (Slack multi-tenant AI Assistant) 아키텍처 문서. 2026-06-10 기�
 | Claude Child Registry | Agent SDK 자식 프로세스 소유, 종료 시 bounded TERM→KILL 회수. 원격 자식(노드에서 도는 CLI)은 pid 없이 `remote: true`로 세션·턴에 묶여 같은 정리를 받는다 | `src/agent-runtime/claude-child-process-registry.ts` |
 | Remote CLI (RN-1, 아직 배선 없음) | 노드에서 도는 Claude Code CLI를 SDK `SpawnedProcess`로 — 프레임 채널(WebSocket) 위 stdio·kill·exit, env 허용 목록, spawn 프레임 전체 검사(자격증명이면 안 보냄). 노드 쪽 실행기는 자기 CLI·자기 env·이미 있는 cwd만 쓴다 | `src/agent-runtime/remote/`, `packages/remote-node/` |
 | Node agent (RN-2a, 메인 쪽 라우트는 RN-2b) | 사용자 기계의 `soma-agent`: `register`(로컬 Ed25519 키쌍, 공개키만 `POST /api/agent/register`, 자격 `~/.soma-agent/credentials.json` 0600) → 바깥으로만 거는 control WebSocket `/agent/connect`(challenge → `nodeId|nonce|ts` 서명 auth → hello → ping/pong, 끊기면 1 s→60 s 지터 백오프) → `open-channel`마다 data WebSocket `/agent/channel/<id>`(1회용 토큰)에서 RN-1 실행기로 CLI 하나. CLI는 `~/.soma-agent/cli/<sdkVersion>/claude` 캐시(npm 플랫폼 패키지, sha512 integrity · `--version` 확인, 동시 요청 1회 다운로드). control이 끊기면 유예 뒤 실행 중 CLI 종료, `revoked`면 CLI 종료 · 자격 삭제 · 종료 코드 3, 기동 때 이전 에이전트가 남긴 CLI(pid + 시작 시각 기록)를 끝냄. launchd 사용자 에이전트 `ai.2lab.soma-agent`(sudo 없음, 자격 파일이 있는 동안 KeepAlive) | `packages/soma-agent/`, `packages/remote-node/src/{control-frames,node-auth}.ts` |
+| Node registration (RN-2b, `remoteNodes.registration`) | 메인 쪽: `config.json` `remoteNodes {registration, publicUrl}`(기본 꺼짐 — 꺼지면 아래 라우트·명령·탭이 없고 `src/remote-node/`가 로드되지 않음, `web-server.ts`·`agent-install-handler.ts`의 지연 import만). Slack `agent install` → 그 사용자에 묶인 1회용 토큰(1시간, 해시만, 사람당 시간당 5개) 한 줄. `GET /agent/install.sh`(publicUrl · 번들 sha256을 박은 bash 3.2 스크립트) · `GET /agent/bundle/<sha256>.mjs`(그 해시로만) · `POST /api/agent/register`(토큰 원자적 소비, 노드 주인 = 토큰 주인, 주소당 속도 제한) · WS `/agent/connect`(challenge → `verifyNodeAuth` → hello → ping/pong, 두 번째 연결이 앞 연결을 끊음, `revoked`는 삭제된 행에만) · WS `/agent/channel/<id>`(Bearer 1회용 채널 토큰 — 노드·control 세대·세션·턴·채널에 묶임, 30 s, 같은 세대 control이 살아 있을 때만) · `GET`/`DELETE /api/remote-nodes`(설정 노드 탭, 내 노드 / 관리자 모드 전체, 삭제 = 키 폐기 + 연결 즉시 종료 + `revoked`). control이 끝나면 세대가 넘어가 미사용 토큰·data 연결(턴)이 즉시 끝남. 상한: 인증 대기 연결 · 노드당 미사용 토큰 · 노드당 data 연결. 원격 스폰 배선은 아직 없음(RN-4a/RN-5) | `src/remote-nodes-config.ts`, `src/remote-node/{registration-tokens,registry,hub,routes,install-script,agent-bundle,audit,services}.ts`, `src/slack/commands/agent-install-handler.ts`, `src/conversation/settings-nodes-tab.ts` |
 | A2T Service | 음성→텍스트 (Python worker — faster-whisper, Apple Silicon에서는 mlx-whisper). 음성 메모용 1개 + 받아쓰기(서버 위스퍼)용 1개 | `services/a2t/worker.py`, `src/a2t/` |
 | 브라우저 위스퍼 | 브라우저 Web Worker에서 transformers.js Whisper(WebGPU/WebAssembly) + 같은 `DictationStream` 소스(`dictationStreamSource()`) | `src/conversation/dictation-browser-client.ts` |
 | 받아쓰기 스트림 | 브라우저 마이크(16 kHz) → `/ws/dictation` → `DictationStream`(0.5초마다 재전사, 연속 두 가설이 일치하는 앞부분 확정, 쉬면 구간 확정) → 글자 | `src/conversation/dictation-routes.ts`, `src/a2t/dictation-stream.ts`, `src/conversation/dictation-server-client.ts` |
@@ -67,7 +68,8 @@ soma-work (Slack multi-tenant AI Assistant) 아키텍처 문서. 2026-06-10 기�
 `scripts/deploy/stage-bundle.sh`가 만드는 불변 트리를 두 소비자가 공유한다: 레거시 플릿 배포
 (rsync 후 노드에서 `npm ci --omit=dev`)와 패키지 설치(런타임 루트). 런타임 루트 기준 고정 경로는
 `dist/cli/index.js`(실행 비트) · `dist/run-with-rotating-logs.js` · `dist/index.js` ·
-`config.default.json` · `.system.prompt.example` · `infra/slack/slack-app-manifest.json`.
+`config.default.json` · `.system.prompt.example` · `infra/slack/slack-app-manifest.json` ·
+`dist/agent/soma-agent.mjs`(노드 에이전트 단일 파일 — `npm run build:agent`, `GET /agent/bundle/<sha256>.mjs`가 내준다, #1529).
 
 계약의 실행 가능한 진술은 `scripts/smoke/setup-package.js`다 — staged 트리를 외부 소비자처럼
 구동하고, 하드링크 사본에서 asset을 하나씩 제거해 실패를 확인한다. `scripts/smoke/deploy-bundle.js`는
@@ -349,6 +351,9 @@ updates inside its terminal-cleanup boundary, including setup failures.
 | `session-lifecycle.json` (+`.bak`) | 세션 수명 정책 — Sleeping 전환·Archive 전환·대시보드 Archive 표시 기간 (`src/session-lifecycle-policy.ts`, 대시보드 admin `PUT /api/dashboard/lifecycle`) |
 | `user-task-queue.json` (+`.bak`) | 유저 작업 큐의 대기열 — 사람마다 한도(기본 1, 관리자 무제한)를 넘은 요청(원문 이벤트, 요청이 낸 작업 키)과 먼저 진행으로 멈춘 작업(`resume`), 줄 순서대로. `records` = 줄에서 떠난 내역(시작 · 취소 · 같은 작업 거절, 최근 200). `admitted` = 시작돼 턴으로 가는 중(재시작하면 다시 대기). 게이트는 `SlackHandler.handleMessage` 유휴 디스패치 직전, 재생·이어하기·틱은 `src/user-task-queue/host.ts` |
 | `user-task-limits.json` (+`.bak`) | 관리자가 정한 사람별 동시 작업 한도(1~10 또는 `unlimited`) — 대시보드 설정 작업 큐 탭의 노브(`PUT /api/settings/task-limits/:userId`) |
+| `remote-nodes.json` (+`.bak`) | 원격 실행 노드 등록부(#1529) — id · 주인(등록 토큰의 Slack 사용자) · 이름 · OS · 코어 · 메모리 · 작업 루트 · 공개키(Ed25519) · 만든 때 · 마지막 접속 · 삭제 때(삭제하면 공개키를 비우고 행은 남김). `src/remote-node/registry.ts`, 모델 쓰기 거부 |
+| `remote-node-tokens.json` (+`.bak`) | 노드 등록 토큰 — SHA-256 · 주인 · 만든 때 · 만료 · 쓴 때(원문 없음, 24시간 뒤 지움). `src/remote-node/registration-tokens.ts`, 모델 쓰기 거부 |
+| `remote-node-audit.jsonl` | 노드 감사 원장 — 토큰 발급 · 등록 · 등록 거절 · 삭제 · 인증 거절(값 없음, O_APPEND · fsync). `src/remote-node/audit.ts`, 모델 쓰기 거부 |
 | `last-command-channels.json` (+`.bak`) | 유저별 마지막 명령 채널 — 대시보드 새 작업의 기본 채널 (`src/last-command-channel-store.ts`, 비-synthetic 채널 메시지마다 기록) |
 
 외부 스토어(선택, MCP 경유): ClickHouse(메트릭), MongoDB, Redis, MySQL.
