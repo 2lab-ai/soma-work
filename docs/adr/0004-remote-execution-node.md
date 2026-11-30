@@ -153,7 +153,10 @@ switches, both off by default, gate the feature; with them off the remote code i
   time), and every same-user process carrying the turn's marker env (`SOMA_NODE_TURN`). Only when the whole set is
   read as empty does the exit say `cleared`; otherwise the main host keeps the session held until the node confirms.
   A process that drops the marker and changes session escapes this — macOS has no cgroups, and it withholds the
-  environment of Apple's own programs, so a marked system binary that left the session is not found either. Linux
+  environment of Apple's own programs (and of hardened apps), so a marked system binary that left the session is not
+  found either. An unreadable environment is skipped only for an Apple program (`/bin`, `/sbin`, `/usr/bin`,
+  `/usr/sbin`, `/usr/libexec`, `/System`), a process older than the turn, or one with a live parent other than launchd;
+  a same-user orphan from during the turn that stays unreadable makes the exit `cleared: false`. Zombies count as gone. Linux
   nodes (epic 3) close this with cgroups.
 - A turn's background processes (a dev server, a watcher) do not outlive the turn on a node: they are ended with it.
 - Linux nodes, shared nodes, automatic placement and moving sessions between nodes are not decided here.

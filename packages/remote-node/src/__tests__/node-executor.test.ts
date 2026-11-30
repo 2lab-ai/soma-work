@@ -216,6 +216,7 @@ function serve(
     findMarked?: (name: string, value: string) => Promise<number[]>;
     backlogHighBytes?: number;
     backlogTimeoutMs?: number;
+    backlogHardBytes?: number;
   } = {},
 ): Session {
   const { main, node } = channelPair();
@@ -243,6 +244,7 @@ function serve(
     findMarked: overrides.findMarked,
     backlogHighBytes: overrides.backlogHighBytes,
     backlogTimeoutMs: overrides.backlogTimeoutMs,
+    backlogHardBytes: overrides.backlogHardBytes,
     onEvent: (event) => {
       events.push(event);
       if (event.type === 'spawned') started.add(event.pid);
@@ -749,7 +751,11 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   });
 
   it('a stderr-only flood over the send backlog bound fails the turn too', async () => {
-    const session = serve('stderrFlood', { backlogHighBytes: 1024 * 1024, backlogTimeoutMs: 300 });
+    const session = serve('stderrFlood', {
+      backlogHighBytes: 1024 * 1024,
+      backlogTimeoutMs: 300,
+      backlogHardBytes: 64 * 1024 * 1024,
+    });
     session.main.send(spawnFrame(dir));
     await until(() => session.received.some((f) => f.type === 'stderr'), 10_000, 'first stderr');
     session.node.bufferedAmount = 8 * 1024 * 1024;
@@ -758,7 +764,11 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   });
 
   it('holds the CLI’s stdout while its own send backlog is over the bound, resumes below it', async () => {
-    const session = serve('flood', { backlogHighBytes: 1024 * 1024, backlogTimeoutMs: 60_000 });
+    const session = serve('flood', {
+      backlogHighBytes: 1024 * 1024,
+      backlogTimeoutMs: 60_000,
+      backlogHardBytes: 64 * 1024 * 1024,
+    });
     session.main.send(spawnFrame(dir));
     await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
     session.node.bufferedAmount = 8 * 1024 * 1024;
@@ -773,7 +783,11 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   });
 
   it('a send backlog that stays over the bound too long fails the turn', async () => {
-    const session = serve('flood', { backlogHighBytes: 1024 * 1024, backlogTimeoutMs: 300 });
+    const session = serve('flood', {
+      backlogHighBytes: 1024 * 1024,
+      backlogTimeoutMs: 300,
+      backlogHardBytes: 64 * 1024 * 1024,
+    });
     session.main.send(spawnFrame(dir));
     await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
     session.node.bufferedAmount = 8 * 1024 * 1024;

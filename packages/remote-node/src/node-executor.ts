@@ -49,6 +49,8 @@ export const DEFAULT_WATCH_MS = 250;
 const STDIN_FAILURE_GRACE_MS = 500;
 /** Default send backlog (bytes queued on the channel) above which the CLI's stdout is held. */
 export const DEFAULT_BACKLOG_HIGH_BYTES = 8 * 1024 * 1024;
+/** The hard cap on the send backlog, as a multiple of the high bound: past it the turn fails at once. */
+export const DEFAULT_BACKLOG_HARD_FACTOR = 2;
 /** Default time the backlog may stay above the bound before the turn fails (ms). */
 export const DEFAULT_BACKLOG_TIMEOUT_MS = 60_000;
 /**
@@ -87,6 +89,8 @@ export interface NodeExecutorConfig {
   readonly backlogHighBytes?: number;
   /** Fail the turn when the backlog stays above the bound this long (ms). */
   readonly backlogTimeoutMs?: number;
+  /** Fail the turn at once — no more is queued — when the backlog passes this (bytes). Default 2× the high bound. */
+  readonly backlogHardBytes?: number;
   readonly onEvent?: (event: NodeExecutorEvent) => void;
 }
 
@@ -180,6 +184,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   let pausedByMain = false;
   /** This turn's marker value (see {@link TURN_MARKER_ENV}). */
   let marker: string | undefined;
+  /** When this turn's CLI was started (ms): a process older than that cannot be the turn's. */
+  let cliStartedAt = 0;
   let heldByBacklog = false;
 
   const emit = (event: NodeExecutorEvent) => {
@@ -190,8 +196,19 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     }
   };
 
+  const backlogHard =
+    config.backlogHardBytes ?? (config.backlogHighBytes ?? DEFAULT_BACKLOG_HIGH_BYTES) * DEFAULT_BACKLOG_HARD_FACTOR;
+  let overCap = false;
   const sendData = (type: 'stdout' | 'stderr', chunk: Buffer) => {
     for (let at = 0; at < chunk.length; at += MAX_FRAME_DATA_BYTES) {
+      if (overCap) return; // Still read (the pipes must drain), no longer queued.
+      if ((channel.bufferedAmount ?? 0) > backlogHard) {
+        // A peer that does not read: stop queueing now, end the turn, and let the main side fail it on the close.
+        overCap = true;
+        channel.close(`send backlog over the hard cap of ${backlogHard} bytes`);
+        signalTree('SIGKILL');
+        return;
+      }
       channel.send({ type, data: toWireData(chunk.subarray(at, at + MAX_FRAME_DATA_BYTES)) });
     }
   };
@@ -285,7 +302,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   const listSession = config.listSession ?? ((sid: number) => sessionMembers(sid));
   const listProcesses = config.listProcesses ?? processTableAsync;
-  const findMarked = config.findMarked ?? ((name: string, value: string) => markedProcesses(name, value));
+  const findMarked =
+    config.findMarked ?? ((name: string, value: string) => markedProcesses(name, value, { since: cliStartedAt }));
 
   /** Signal every process of the CLI's session (it leads one: its pid is the session id). False when unreadable. */
   const signalSession = async (signal: NodeJS.Signals): Promise<boolean> => {
@@ -312,7 +330,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     ]);
     const all = new Set<number>([...members, ...marked]);
     for (const [p, started] of noted) {
-      if (rows.some((row) => row.pid === p && row.started === started)) all.add(p);
+      if (rows.some((row) => row.pid === p && row.started === started && !row.state.startsWith('Z'))) all.add(p);
     }
     all.delete(process.pid);
     return [...all];
@@ -376,6 +394,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: frame.cwd });
 
     marker = randomBytes(16).toString('hex');
+    cliStartedAt = Date.now();
     const env = { ...config.baseEnv, ...dropForbiddenEnv(frame.env), [TURN_MARKER_ENV]: marker };
     let proc: ChildProcess;
     try {

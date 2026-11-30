@@ -38,6 +38,15 @@ describe('classifyEnvironmentScan (macOS marker scan)', () => {
     ).toEqual([]);
   });
 
+  it('an unreadable process is judged by its executable path too (an Apple program that errs is skipped)', () => {
+    expect(
+      classifyEnvironmentScan(['50 ERR 22'], [{ ...row(50), path: '/usr/libexec/xpcproxy' }], {
+        uid: me,
+        since: turnStart,
+      }),
+    ).toEqual([]);
+  });
+
   it('a same-user orphan started during the turn whose environment cannot be read makes the scan incomplete', () => {
     expect(() =>
       classifyEnvironmentScan(['40 NOENV /opt/tool/daemon'], [row(40)], { uid: me, since: turnStart }),
