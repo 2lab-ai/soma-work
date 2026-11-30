@@ -685,7 +685,6 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       await markedProcesses('SOMA_NODE_TURN', 'visibility-probe', { since: Date.now() - 60_000 }).catch(() => [])
     ).includes(probe.pid as number);
     probe.kill('SIGKILL');
-    console.log(`[rn1-diag] node runtime environment visible to the marker scan: ${visible}`);
     const session = serve('setsidDaemon', { watchMs: 60_000 });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');

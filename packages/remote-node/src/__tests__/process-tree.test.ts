@@ -118,12 +118,12 @@ const NO_SYSCALL = 'echo "The syscall function is unimplemented at -e line 1." >
 describe.runIf(process.platform === 'darwin')("the Perl a macOS node runs is Apple's /usr/bin/perl", () => {
   it('with a Perl that has no syscall first on PATH, session ids, the marker scan and the capability check still work', async () => {
     const { spawn, execFileSync } = await import('node:child_process');
+    // Shown only when the check fails: every perl on PATH and whether it was built with syscall.
     const which = execFileSync(
       '/bin/sh',
       ['-c', 'for p in $(which -a perl); do echo "$p $("$p" -V:d_syscall 2>&1)"; done; true'],
       { encoding: 'utf8' },
     ).trim();
-    console.log(`[rn1-diag] which -a perl, with d_syscall: ${which.replace(/\n/g, ' | ')}`);
     const fake = fakePerl(NO_SYSCALL);
     const saved = process.env.PATH;
     process.env.PATH = `${fake.dir}${path.delimiter}${saved ?? ''}`;
