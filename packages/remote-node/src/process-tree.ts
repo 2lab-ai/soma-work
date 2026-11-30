@@ -393,8 +393,10 @@ export function canReadEnvironments(): boolean {
         timeout: SESSION_LIST_TIMEOUT_MS,
         maxBuffer: 1 << 26,
       });
-      // The probe reads this very process: any answer but a withheld environment (NOENV) or an error will do.
-      environmentsReadable = /^\d+ (HAS|NO)$/.test(darwinScanLine(out.trim(), 'REMOTE_NODE_ENV_PROBE=1'));
+      // The mechanism is what is checked: sysctl KERN_PROCARGS2 answers for this very process and parses. Whether
+      // this process shows its environment (a hardened-runtime node does not) is a per-process matter (NOENV),
+      // judged by the scan's rules, never a reason to refuse the node.
+      environmentsReadable = /^\d+ (HAS|NO|NOENV)/.test(darwinScanLine(out.trim(), 'REMOTE_NODE_ENV_PROBE=1'));
     }
   } catch {
     environmentsReadable = false;
