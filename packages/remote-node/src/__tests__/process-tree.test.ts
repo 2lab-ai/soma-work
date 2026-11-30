@@ -96,3 +96,40 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')('m
     }
   }, 30_000);
 });
+
+describe.runIf(process.platform === 'darwin')('capability probe diagnostics (CI log)', () => {
+  it('prints what the probe sees on this machine', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { canReadEnvironments } = await import('../process-tree');
+    let codesign = 'n/a';
+    try {
+      codesign = execFileSync('codesign', ['-dv', '--verbose=4', process.execPath], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      codesign = String((error as { stderr?: string }).stderr ?? error)
+        .split('\n')
+        .filter((l) => /flags|Runtime/.test(l))
+        .join(' ');
+    }
+    let perl = '';
+    try {
+      perl = execFileSync(
+        'perl',
+        [
+          '-e',
+          'my $mib = pack("i3", 1, 49, $ARGV[0] + 0); my $size = pack("Q", 0); my $r = syscall(202, $mib, 3, 0, $size, 0, 0); print "r=$r errno=", ($! + 0), " size=", unpack("Q", $size), "\\n";',
+          String(process.pid),
+        ],
+        { encoding: 'utf8' },
+      ).trim();
+    } catch (error) {
+      perl = `perl failed: ${(error as Error).message}`;
+    }
+    console.log(
+      `[rn1-diag] canReadEnvironments=${canReadEnvironments()} perl-sysctl: ${perl} codesign: ${codesign.replace(/\s+/g, ' ').slice(0, 300)}`,
+    );
+    expect(true).toBe(true);
+  });
+});
