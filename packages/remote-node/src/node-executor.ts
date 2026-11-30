@@ -26,12 +26,16 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from './channel';
 import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from './frames';
-import { descendantPids, processTable, signalGroup, signalPids } from './process-tree';
+import { descendantPids, type ProcessRow, processTable, signalGroup, signalPids } from './process-tree';
 import { dropForbiddenEnv } from './wire-env';
 import { inspectSpawnFrame } from './wire-guard';
 
 /** Default time a CLI tree gets between SIGTERM and SIGKILL when its channel is lost (ms). */
 export const DEFAULT_KILL_GRACE_MS = 3_000;
+/** Default interval at which a running CLI's descendants are noted (ms). */
+export const DEFAULT_WATCH_MS = 1_000;
+/** How long a CLI that broke its own stdin is given to exit before the channel fails (ms). */
+const STDIN_FAILURE_GRACE_MS = 500;
 /** How long after the CLI's exit its pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
 const PIPE_CLOSE_WAIT_MS = 2_000;
 
@@ -42,6 +46,8 @@ export interface NodeExecutorConfig {
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
   readonly killGraceMs?: number;
+  /** How often a running CLI's descendants are noted (ms). Default {@link DEFAULT_WATCH_MS}. */
+  readonly watchMs?: number;
   readonly onEvent?: (event: NodeExecutorEvent) => void;
 }
 
@@ -49,7 +55,9 @@ export type NodeExecutorEvent =
   | { readonly type: 'spawned'; readonly pid: number; readonly turnId: string; readonly cwd: string }
   | { readonly type: 'refused'; readonly turnId?: string; readonly reason: string }
   | { readonly type: 'exited'; readonly pid: number; readonly code: number | null; readonly signal: string | null }
-  | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string };
+  | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string }
+  /** `ps` failed while cleaning up: escaped descendants may survive (the CLI and its group were still signalled). */
+  | { readonly type: 'cleanup-blind'; readonly pid: number; readonly reason: string };
 
 function workingDirectoryProblem(cwd: string): string | undefined {
   if (!cwd || !path.isAbsolute(cwd)) return `working directory ${JSON.stringify(cwd)} is not an absolute path`;
@@ -92,23 +100,39 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     channel.close('refused');
   };
 
-  /** The CLI's descendants seen so far (pid → command line), to end the ones that outlive it. */
+  /** The CLI's descendants seen so far (pid → start time), to end the ones that outlive it. */
   const noted = new Map<number, string>();
+
+  /** The process table, or undefined (reported) when `ps` fails mid-turn — cleanup then signals what it still can. */
+  const table = (): ProcessRow[] | undefined => {
+    try {
+      return processTable();
+    } catch (error) {
+      if (pid !== undefined) emit({ type: 'cleanup-blind', pid, reason: (error as Error).message });
+      return undefined;
+    }
+  };
 
   /** Note the CLI's current descendants (while it runs, the parent links still lead to them). */
   const noteDescendants = () => {
     if (pid === undefined || exited) return;
-    const table = processTable();
-    for (const descendant of descendantPids(pid, table)) {
-      noted.set(descendant, table.find((row) => row.pid === descendant)?.command ?? '');
+    const rows = table();
+    if (!rows) return;
+    for (const descendant of descendantPids(pid, rows)) {
+      const row = rows.find((r) => r.pid === descendant);
+      if (row) noted.set(descendant, row.started);
     }
   };
 
-  /** Signal the noted descendants that still run as the same program (a pid the OS gave to another is left alone). */
+  /**
+   * Signal the noted descendants that are still the same processes (same pid, same start time — an exec keeps both,
+   * a pid the OS gave to another program does not).
+   */
   const signalNotedSurvivors = (signal: NodeJS.Signals) => {
     if (noted.size === 0) return;
-    const table = processTable();
-    const same = [...noted].filter(([p, command]) => table.some((row) => row.pid === p && row.command === command));
+    const rows = table();
+    if (!rows) return;
+    const same = [...noted].filter(([p, started]) => rows.some((row) => row.pid === p && row.started === started));
     signalPids(
       same.map(([p]) => p),
       signal,
@@ -139,6 +163,15 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   };
 
   const start = (frame: SpawnFrame) => {
+    // Without a process list, what a CLI starts outside its group could not be ended: take no work rather than leak it.
+    try {
+      processTable();
+    } catch (error) {
+      return refuse(
+        `this node cannot list its processes, so it could not clean up after the CLI: ${(error as Error).message}`,
+        frame.turnId,
+      );
+    }
     // Forbidden env keys are dropped below; a credential inside the arguments cannot be dropped, so the spawn is refused.
     const carried = inspectSpawnFrame({ cwd: frame.cwd, args: frame.args, env: {} });
     if (carried.length > 0) return refuse(`refused: the spawn frame carries ${carried.join(', ')}`, frame.turnId);
@@ -175,14 +208,27 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (pid === undefined) return;
     emit({ type: 'spawned', pid, turnId: frame.turnId, cwd: frame.cwd });
 
-    proc.stdin?.on('error', () => {
-      // EPIPE once the CLI has exited: its exit is reported on its own.
+    // A CLI that broke its own stdin while still running would leave every later control answer undelivered: unless it
+    // exits right away (EPIPE on the way out is ordinary), the channel fails and the CLI tree is ended.
+    let stdinFailed = false;
+    proc.stdin?.on('error', (error) => {
+      if (stdinFailed || exited) return;
+      stdinFailed = true;
+      setTimeout(() => {
+        if (exited) return;
+        channel.send({ type: 'error', message: `the CLI's stdin failed while it still runs: ${error.message}` });
+        signalTree('SIGKILL');
+      }, STDIN_FAILURE_GRACE_MS);
     });
+    // While the CLI runs, note its descendants now and then: one that leaves its process group is still found later.
+    const watch = setInterval(noteDescendants, config.watchMs ?? DEFAULT_WATCH_MS);
+    watch.unref?.();
     proc.stdout?.on('data', (chunk: Buffer) => sendData('stdout', chunk));
     proc.stderr?.on('data', (chunk: Buffer) => sendData('stderr', chunk));
 
     let closeWait: ReturnType<typeof setTimeout> | undefined;
     proc.once('exit', (code, signal) => {
+      clearInterval(watch);
       exited = true;
       // Whatever the CLI left in its group, or started elsewhere and was noted, is an orphan now.
       if (pid !== undefined) signalGroup(pid, 'SIGKILL');

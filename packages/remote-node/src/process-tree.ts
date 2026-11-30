@@ -8,22 +8,46 @@ import { execFileSync } from 'node:child_process';
 export interface ProcessRow {
   readonly pid: number;
   readonly ppid: number;
+  /** When the process started (`ps` lstart): with the pid, its identity — an exec keeps it, a reused pid does not. */
+  readonly started: string;
   readonly command: string;
 }
 
-/** Every process the node can see, with its parent and command line. */
+/** `ps` could not be run or read: without it a CLI's escaped children cannot be found. */
+export class ProcessListError extends Error {
+  constructor(cause: string) {
+    super(`cannot list processes with ps: ${cause}`);
+    this.name = 'ProcessListError';
+  }
+}
+
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s*(.*)$/;
+
+/** Every process the node can see, with its parent, start time and command line. Throws {@link ProcessListError}. */
 export function processTable(): ProcessRow[] {
   let out: string;
   try {
-    out = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 1 << 26 });
-  } catch {
-    return [];
+    out = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,lstart=,command='], {
+      encoding: 'utf8',
+      maxBuffer: 1 << 26,
+      env: { ...process.env, LC_ALL: 'C' },
+    });
+  } catch (error) {
+    throw new ProcessListError((error as Error).message);
   }
   const rows: ProcessRow[] = [];
   for (const line of out.split('\n')) {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s?(.*)$/);
-    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] ?? '' });
+    const match = line.match(ROW);
+    if (match) {
+      rows.push({
+        pid: Number(match[1]),
+        ppid: Number(match[2]),
+        started: match[3].replace(/\s+/g, ' '),
+        command: match[4] ?? '',
+      });
+    }
   }
+  if (rows.length === 0) throw new ProcessListError('no rows in its output');
   return rows;
 }
 

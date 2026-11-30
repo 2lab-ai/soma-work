@@ -91,6 +91,8 @@ export async function startLoopbackNode(options: LoopbackNodeOptions): Promise<L
     },
     freeze() {
       frozen = true;
+      // A hung node sends nothing at all — not even the heartbeat its own channel would.
+      for (const client of server.clients) client.ping = () => {};
     },
     close: () =>
       new Promise<void>((resolve) => {

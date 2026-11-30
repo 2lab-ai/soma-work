@@ -3,9 +3,10 @@
  * main side creates the process synchronously, as the SDK requires) and with a server-side socket that is already
  * open (the node side).
  *
- * Liveness: this end pings every third of `deadAfterMs` and counts any frame or pong from the peer as a sign of life.
- * Hearing nothing for `deadAfterMs` — a peer that hung, a route that died without a close, a connect that never
- * completes — closes the channel from this end, so whoever waits on it learns within that bound.
+ * Liveness: this end pings every third of `deadAfterMs` and counts as a sign of life any frame, pong or ping from the
+ * peer, and its own send backlog shrinking (on a slow link pings and pongs queue behind bulk data). Nothing of that for
+ * `deadAfterMs` — a peer that hung, a route that died without a close, a connect that never completes — closes the
+ * channel from this end, so whoever waits on it learns within that bound.
  */
 import type { ChannelClose, FrameChannel } from './channel';
 import { decodeFrame, encodeFrame, type Frame } from './frames';
@@ -19,6 +20,8 @@ const OPEN = 1;
 /** The part of a `ws` WebSocket this channel uses (kept structural: the package depends on no npm module). */
 export interface WebSocketLike {
   readonly readyState: number;
+  /** Bytes queued to send and not yet on the network (`ws` has it). */
+  readonly bufferedAmount?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   terminate?(): void;
@@ -47,6 +50,7 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
   const pending: string[] = [];
   let closed = false;
   let lastHeard = Date.now();
+  let lastBacklog = 0;
 
   const finish = (info: ChannelClose) => {
     if (closed) return;
@@ -89,6 +93,9 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
   const heartbeat = setInterval(
     () => {
       if (closed) return;
+      const backlog = socket.bufferedAmount ?? 0;
+      if (backlog < lastBacklog) lastHeard = Date.now();
+      lastBacklog = backlog;
       if (Date.now() - lastHeard > deadAfterMs) {
         shutdown(`liveness: no answer from the peer for ${deadAfterMs} ms`, true);
         return;
@@ -122,6 +129,9 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
     for (const listener of frameListeners) listener(frame);
   });
   socket.on('pong', () => {
+    lastHeard = Date.now();
+  });
+  socket.on('ping', () => {
     lastHeard = Date.now();
   });
   socket.on('close', (code: number, reason: unknown) => {
