@@ -238,7 +238,13 @@ beforeAll(async () => {
   const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
   const issued = main.services.tokens.issue(OWNER);
   if (!issued.ok) throw new Error('rate limited');
-  credentials = await registerNode({ url: main.url, token: issued.token, paths, userHome: nodeHome, name: 'rn4c-node' });
+  credentials = await registerNode({
+    url: main.url,
+    token: issued.token,
+    paths,
+    userHome: nodeHome,
+    name: 'rn4c-node',
+  });
   await installLocalCli({
     dir: paths.cliCache,
     sdkVersion: SDK_VERSION,

@@ -482,7 +482,10 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       const session = serve('envDump', { workRoot: root });
       session.main.send(spawnFrame(sent));
       await until(session.closed, 5_000, 'close');
-      expect(session.received.map((f) => f.type), sent).toEqual(['error', 'exit']);
+      expect(
+        session.received.map((f) => f.type),
+        sent,
+      ).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/working directory/i);
       expect(session.events.map((e) => e.type)).toEqual(['refused']);
     }

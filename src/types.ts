@@ -521,6 +521,12 @@ export interface ConversationSession {
    */
   nodePlacement?: NodePlacement;
   /**
+   * #1533 (V4c.2) — the Slack uploads the next turn of a node card brings: the bot's copy, its place in the card's folder
+   * on the node, its size (`placeUploadsOnNode`). Set by the pipeline as it builds the prompt; the turn's options hand
+   * them to the node-turn port and clear them. Runtime-only — NOT persisted.
+   */
+  nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
+  /**
    * `attempt_id` of the incident attempt whose run the HOST observed finish
    * (completion path only — never the model, message text, or a command).
    * The ingress requires it to equal the currently owning attempt before it

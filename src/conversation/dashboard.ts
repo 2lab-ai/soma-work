@@ -69,6 +69,7 @@ import {
   stopAdminApprovalWatch,
 } from '../admin-approvals';
 import { isAdminUser } from '../admin-utils';
+import { type NodeCardFeature, nodeCardUnsupported } from '../agent-runtime/node-placement';
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '../auth/llmux-tiers';
 import { config } from '../config';
@@ -1137,6 +1138,18 @@ function resolveSelfActionKeyAndOwner(
       : requireSessionOwner(request, reply, originalKey);
   if (!allowed) return null;
   return { wireKey, originalKey };
+}
+
+/**
+ * #1533 (R21) — a card placed on a remote node cannot use `feature` here yet (it reads this host's processes or
+ * transcript, which a node card's are not): answer 409 `node_card_unsupported` with "노드 카드에서는 아직 지원 안 함 —
+ * …". True when it answered.
+ */
+function refuseNodeCard(reply: any, sessionKey: string, feature: NodeCardFeature): boolean {
+  const text = nodeCardUnsupported(_getSessionsFn?.()?.get(sessionKey), feature);
+  if (!text) return false;
+  reply.status(409).send({ error: text, code: 'node_card_unsupported' });
+  return true;
 }
 
 // ── Task star + revive targets (SSOT 2026-10-30) ───────────────────
@@ -5157,6 +5170,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
+      if (refuseNodeCard(reply, originalKey, 'processes')) return;
       if (!_processSource) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
@@ -5198,6 +5212,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
+      if (refuseNodeCard(reply, originalKey, 'processes')) return;
       const rawPid = request.params.pid ?? '';
       const pid = /^[1-9]\d{0,9}$/.test(rawPid) ? Number(rawPid) : Number.NaN;
       const startToken = request.query?.start;
@@ -5250,6 +5265,7 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
+      if (refuseNodeCard(reply, resolved.originalKey, 'processes')) return;
       if (!_processSource) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
@@ -6235,6 +6251,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
+      if (refuseNodeCard(reply, resolved.originalKey, 'rollback')) return;
       if (!_rollbackHandler) {
         reply.status(501).send({ error: 'Rollback handler not configured' });
         return;
@@ -6291,6 +6308,7 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
+      if (refuseNodeCard(reply, resolved.originalKey, 'rollback')) return;
       if (!_rollbackHandler) {
         reply.status(501).send({ error: 'Rollback handler not configured' });
         return;

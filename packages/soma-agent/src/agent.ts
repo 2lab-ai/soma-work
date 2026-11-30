@@ -42,6 +42,10 @@
  *   ride the turn's data connection as `api` and `rpc` frames. The token opens nothing once the connection is gone.
  *   Its relayed MCP servers (`soma-agent mcp-relay`, #1532) reach the main side the same way (`mcp` frames), and the
  *   main side's file bridge reads files of the turn's folder only (`rpc` `file-read`).
+ * - the node profile (#1533): before the CLI starts, the turn's plugin bundles (by content hash — its cache, or fetched
+ *   with `rpc` `profile-read` and checked), an empty project config root of its own and the turn's uploads are made
+ *   here (`node-profile.ts`); the CLI's arguments get the node's paths for them. A profile that cannot be made refuses
+ *   the spawn.
  */
 
 import * as fs from 'node:fs';
@@ -55,7 +59,7 @@ import {
   type OpenChannelFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
-import { type Frame, isTurnChannelFrame } from '@soma/remote-node/frames';
+import { type Frame, fromWireData, isTurnChannelFrame, type RpcFrame } from '@soma/remote-node/frames';
 import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
 import type { NodeExecutorEvent } from '@soma/remote-node/node-executor';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
@@ -76,6 +80,7 @@ import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED } from './exit-codes';
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
+import { materializeProfile } from './node-profile';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import type { AgentPaths } from './paths';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
@@ -117,6 +122,13 @@ export const MAX_WAITING_FRAME_BYTES = 16 * 1024 * 1024;
 /** … and frames. */
 export const MAX_WAITING_FRAMES = 1024;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+/** #1533 — how long one `profile-read` answer may take (a piece of a plugin bundle or an upload). */
+const PROFILE_READ_TIMEOUT_MS = 60_000;
+/**
+ * #1533 — the profile's call ids start here: the turn proxy numbers its git calls from 1 on the same connection, and an
+ * answer goes to the caller that owns its id.
+ */
+const PROFILE_CALL_FIRST_ID = 0x40000000;
 /** On stop, how long past the kill grace the agent waits for its CLIs' exits before ending what is left by pid. */
 const STOP_BACKSTOP_MS = 5_000;
 /** The launch gate, in the run folder: holds a CLI's exec until the agent has recorded the process. */
@@ -531,10 +543,41 @@ export function startAgent(options: AgentOptions): RunningAgent {
     };
     /** The turn as the loopback proxy serves it (from its spawn's turn token on). */
     let proxied: TurnHandle | undefined;
+    /** #1533 — the node profile's own `profile-read` calls, made before the CLI starts: their answers, by id. */
+    const profileCalls = new Map<number, { settle: (frame: RpcFrame | undefined) => void }>();
+    let nextProfileCall = PROFILE_CALL_FIRST_ID;
+    const profileRead = (
+      token: string | undefined,
+      kind: 'plugin' | 'upload',
+      id: string,
+      offset: number,
+      length: number,
+    ) =>
+      new Promise<{ size: number; data: Buffer }>((resolve, reject) => {
+        if (!token) return reject(new Error('the spawn frame names a profile but no turn token to fetch it with'));
+        const callId = nextProfileCall++;
+        const timer = setTimeout(() => settle(undefined), PROFILE_READ_TIMEOUT_MS);
+        timer.unref?.();
+        const settle = (answer: RpcFrame | undefined) => {
+          clearTimeout(timer);
+          profileCalls.delete(callId);
+          if (!answer) return reject(new Error(`the main host did not answer for ${kind} ${id.slice(0, 12)}`));
+          if (answer.type === 'fail') return reject(new Error(answer.message));
+          if (answer.type !== 'result') return reject(new Error('unexpected answer'));
+          resolve({ size: Number(answer.result.size), data: fromWireData(answer.result.data ?? '') });
+        };
+        profileCalls.set(callId, { settle });
+        const params = { kind, id, offset: String(offset), length: String(length) };
+        const sent = inner.send({ ch: 'rpc', type: 'call', id: callId, method: 'profile-read', token, params });
+        if (!sent) settle(undefined);
+      });
     inner.onFrame((received) => {
-      // The turn's other channels (`api` · `rpc`, C11): the main side's answers go to the proxy, never to the CLI.
+      // The turn's other channels (`api` · `rpc`, C11): the main side's answers go to the proxy, never to the CLI —
+      // or (#1533) to the profile being made, when they answer one of its calls.
       if (isTurnChannelFrame(received)) {
-        proxied?.deliver(received);
+        if (received.ch === 'rpc' && received.type !== 'call' && profileCalls.has(received.id)) {
+          profileCalls.get(received.id)?.settle(received);
+        } else proxied?.deliver(received);
         return;
       }
       if (attached) {
@@ -553,6 +596,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     inner.onClose((info) => {
       proxied?.end();
+      for (const call of [...profileCalls.values()]) call.settle(undefined);
       channels.delete(inner);
       waiting.length = 0;
       writeState();
@@ -693,6 +737,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
         return proxied.env(env);
       },
       workRoot: credentials.workRoot,
+      // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here.
+      materialize: (spawn, cwd) =>
+        materializeProfile({
+          profile: spawn.profile,
+          folder: cwd,
+          pluginsDir: paths.plugins,
+          projectConfigDir: paths.projectConfig,
+          read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
+          log: (line) => log(`channel ${frame.channelId}: ${line}`),
+        }),
       listSession: hooks.listSession,
       findMarked: hooks.findMarked,
       killGraceMs: timing.killGraceMs,

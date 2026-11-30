@@ -17,10 +17,16 @@ export interface ProcessedFile {
   permalink?: string;
   /** The bot could not fetch the file: over the download cap, or the download failed. `path` is ''. */
   unavailable?: 'too_large' | 'download_failed';
+  /** #1533 — a node card's upload: its place in the card's folder on the node (the prompt names it). */
+  nodePath?: string;
 }
 
 export interface ConversationSession {
   channelId: string;
+  /** #1531 — the card runs on a remote node: its folder there (the main host's `NodePlacement`). */
+  nodePlacement?: { readonly nodeId: string; readonly workDir: string };
+  /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
+  nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */
   codeChanges?: import('./code-changes-context').CodeChangesContextInput;
   threadTs?: string;

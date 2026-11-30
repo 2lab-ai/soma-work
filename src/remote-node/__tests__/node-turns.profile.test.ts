@@ -179,9 +179,9 @@ describe('node turns — the node profile (main side)', () => {
     expect(fromWireData(result.data).equals(packPluginBundle(dirA).bytes)).toBe(true);
     expect(Number(result.size)).toBe(packPluginBundle(dirA).bytes.length);
     // Another turn's token, or a bundle this turn was not given: refused.
-    expect((await profileRead(turn, 'swtt_wrong', { kind: 'plugin', id: hash, offset: '0', length: '1' }, 2)).type).toBe(
-      'fail',
-    );
+    expect(
+      (await profileRead(turn, 'swtt_wrong', { kind: 'plugin', id: hash, offset: '0', length: '1' }, 2)).type,
+    ).toBe('fail');
     expect(
       (await profileRead(turn, token, { kind: 'plugin', id: 'b'.repeat(64), offset: '0', length: '1' }, 3)).type,
     ).toBe('fail');
@@ -201,7 +201,9 @@ describe('node turns — the node profile (main side)', () => {
   it('V4c.2: an upload is offered to the turn by id, placed in its folder, and read from the main copy', async () => {
     const file = path.join(dir, 'slack-file-1-shot.png');
     fs.writeFileSync(file, 'PNG!');
-    const { spawn, turn } = await start({ uploads: [{ source: file, target: 'uploads/slack-file-1-shot.png', size: 4 }] });
+    const { spawn, turn } = await start({
+      uploads: [{ source: file, target: 'uploads/slack-file-1-shot.png', size: 4 }],
+    });
     const [offer] = spawn.profile?.uploads ?? [];
     expect(offer).toMatchObject({ path: 'uploads/slack-file-1-shot.png', size: 4 });
     expect(JSON.stringify(spawn)).not.toContain(dir);

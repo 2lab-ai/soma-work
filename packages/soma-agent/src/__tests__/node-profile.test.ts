@@ -40,7 +40,11 @@ function node(name: string) {
   const home = path.join(dir, name);
   const folder = path.join(home, 'soma-work', 'session-1');
   fs.mkdirSync(folder, { recursive: true });
-  return { pluginsDir: path.join(home, '.soma-agent', 'plugins'), projectConfigDir: path.join(home, '.soma-agent', 'project-config'), folder };
+  return {
+    pluginsDir: path.join(home, '.soma-agent', 'plugins'),
+    projectConfigDir: path.join(home, '.soma-agent', 'project-config'),
+    folder,
+  };
 }
 
 describe('materializeProfile', () => {

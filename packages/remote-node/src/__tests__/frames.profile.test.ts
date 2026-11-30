@@ -25,7 +25,10 @@ describe('the node profile on the wire', () => {
     ['an extra field', { plugins: [], uploads: [], dir: '/x' }],
     ['an upload out of the folder', { plugins: [], uploads: [{ id: 'upload_0001', path: '../x', size: 1 }] }],
     ['an absolute upload path', { plugins: [], uploads: [{ id: 'upload_0001', path: '/etc/x', size: 1 }] }],
-    ['an upload over the cap', { plugins: [], uploads: [{ id: 'upload_0001', path: 'a', size: MAX_PROFILE_FILE_BYTES + 1 }] }],
+    [
+      'an upload over the cap',
+      { plugins: [], uploads: [{ id: 'upload_0001', path: 'a', size: MAX_PROFILE_FILE_BYTES + 1 }] },
+    ],
     ['a bad upload id', { plugins: [], uploads: [{ id: 'x', path: 'a', size: 1 }] }],
     [
       'two uploads to one place',

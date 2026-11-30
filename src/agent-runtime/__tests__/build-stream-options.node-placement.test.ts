@@ -6,7 +6,7 @@
  * - a placed card on a host without the port (every production host until RN-5) does not run at all — never locally;
  * - a placed card with the port runs on the node: the node's folder (relative to its work root, #1533), the env the
  *   port cut (no main credential), the port's remote spawner, and only the options that mean something there — no MCP
- *   server (RN-4b relays its own), no plugin path, no system prompt, no main path; the node's sandbox profile (RN-4c,
+ *   server (RN-4b relays its own), no plugin path, no main path; the system prompt and the node's sandbox profile (RN-4c,
  *   `build-stream-options.node-profile.test.ts`); the policy hook refuses Write, Edit and NotebookEdit (R15);
  * - the main host makes no folder for it.
  */
@@ -51,7 +51,7 @@ function makeDeps(overrides: Partial<BuildStreamOptionsDeps> = {}): BuildStreamO
     buildModelCommandContext: () => undefined,
     mcpConfigBuilder: { buildConfig: vi.fn(async () => makeMcpConfig()) },
     compactHookBuilder: undefined,
-    promptBuilder: { buildSystemPrompt: vi.fn(() => 'SYSTEM PROMPT /main/data') },
+    promptBuilder: { buildSystemPrompt: vi.fn(() => 'SYSTEM PROMPT') },
     sessionRegistry: {
       getSessionKey: vi.fn(() => 'work:C123:1700000000.0002'),
       isDangerousRuleDisabled: vi.fn(() => false),
@@ -218,7 +218,8 @@ describe('buildStreamOptions — a card placed on a node', () => {
     expect(options.plugins).toEqual([]);
     expect(options.settingSources).toEqual(['project']);
     expect(options.sandbox?.enabled).toBe(true);
-    expect(options.systemPrompt).toBeUndefined();
+    // #1533 (RN-4a deviation 3): the system prompt goes too — on the CLI's stdin, not as a path.
+    expect(options.systemPrompt).toBe('SYSTEM PROMPT');
     expect(options.additionalDirectories).toBeUndefined();
     expect((options as { projectConfigRoot?: unknown }).projectConfigRoot).toBeUndefined();
     expect(options.permissionPromptToolName).toBeUndefined();

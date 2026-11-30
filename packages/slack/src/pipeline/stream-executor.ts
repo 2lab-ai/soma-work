@@ -1764,12 +1764,19 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           command: trimmedText.split(/\s/)[0],
         });
       } else {
+        // #1533 (V4c.2) — a node card's uploads go to its folder on the node, and the prompt names them (and the cwd)
+        // there; the node fetches them from the bot's copies before the turn's CLI starts.
+        const placement = session.nodePlacement;
+        const placed = placement
+          ? this.deps.fileHandler.placeUploadsOnNode(processedFiles, placement.workDir)
+          : undefined;
+        if (placed) session.nodeUploads = placed.uploads;
         finalPrompt = await this.preparePrompt(
           text,
-          processedFiles,
+          placed ? placed.files : processedFiles,
           userName,
           user,
-          workingDirectory,
+          placement ? placement.workDir : workingDirectory,
           threadTs,
           params.mentionTs,
           session.codeChanges,

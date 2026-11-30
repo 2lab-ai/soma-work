@@ -6,7 +6,11 @@
  * - the executable: its own copy for the requested `cliVersion` (`resolveCli`); the main side sends no command;
  * - the env: its own configuration (`baseEnv`: LLM endpoint and key, home, config dir, PATH) plus the session settings
  *   from the frame, minus every forbidden key (`wire-env.ts`) — whatever the main side put there;
- * - the folder: the `cwd` must already exist here; a missing one is refused, never created;
+ * - the folder: relative to its work root (#1533), joined to it; its real path must lie below the root (an existing one
+ *   outside, or reached through a link out of it, is refused), and a missing one is made there. Without a work root
+ *   only an existing absolute folder is taken;
+ * - the profile (#1533): what its own preparation adds to the arguments before the CLI starts (`materialize` — its
+ *   plugin copies, its project config root, the turn's uploads); a frame asking for one where there is none is refused;
  * - the arguments: a credential inside them (an MCP server's env or headers in `--mcp-config`, the env in
  *   `--settings`) refuses the spawn — the main side should never have sent it (`wire-guard.ts`).
  *
@@ -26,7 +30,14 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from './channel';
-import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from './frames';
+import {
+  type Frame,
+  fromWireData,
+  isNodeRelativePath,
+  MAX_FRAME_DATA_BYTES,
+  type SpawnFrame,
+  toWireData,
+} from './frames';
 import {
   DARWIN_PERL,
   descendantPids,
@@ -58,6 +69,8 @@ export const DEFAULT_BACKLOG_HIGH_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_BACKLOG_HARD_FACTOR = 2;
 /** Default time the backlog may stay above the bound before the turn fails (ms). */
 export const DEFAULT_BACKLOG_TIMEOUT_MS = 60_000;
+/** The most frames held while a turn's profile is made (#1533) — the SDK sends a few before the CLI answers. */
+const MAX_HELD_FRAMES = 4096;
 /** How long after the cleanup the CLI's pipes may stay open (a child holding them) before the exit is sent anyway (ms). */
 const PIPE_CLOSE_WAIT_MS = 2_000;
 
@@ -74,6 +87,13 @@ export interface NodeExecutorConfig {
     frame: SpawnFrame,
     env: Readonly<Record<string, string>>,
   ) => Readonly<Record<string, string | undefined>>;
+  /**
+   * #1533 — the node profile: called with the spawn frame and the turn's folder (made, its real path) before the CLI
+   * starts; resolves with what the CLI's arguments get after the frame's (the node's plugin copies, its project config
+   * root). Frames that arrive meanwhile wait, in order. A rejection refuses the spawn. Without it, a frame that asks
+   * for a profile is refused.
+   */
+  readonly materialize?: (frame: SpawnFrame, cwd: string) => Promise<readonly string[]>;
   /** This node's executable for a Claude Code version, or undefined when it has none. */
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
@@ -83,9 +103,9 @@ export interface NodeExecutorConfig {
   /** How often a running CLI's descendants are noted (ms). Default {@link DEFAULT_WATCH_MS}. */
   readonly watchMs?: number;
   /**
-   * Where this node keeps its working folders. A missing working folder inside it is made (0700) before the CLI
-   * starts; outside it — or reached through a link out of it — a missing one is refused. Without a root, a missing
-   * folder is always refused.
+   * Where this node keeps its working folders. A spawn's folder is relative to it (#1533); the folder's real path must
+   * lie below it, and a missing one is made there (0700) before the CLI starts. Outside it — or reached through a link
+   * out of it — a folder is refused. Without a root, only an existing absolute folder is taken.
    */
   readonly workRoot?: string;
   /** The live members of a session (default: the OS's own session ids — see `sessionMembers`). Tests replace it. */
@@ -152,33 +172,61 @@ function processAccessProblem(perl: string): string | undefined {
 }
 
 function isWithin(root: string, target: string): boolean {
-  return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  return target === root || isBelow(root, target);
+}
+
+function isBelow(root: string, target: string): boolean {
+  return target !== root && target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
 /**
- * The working folder, ready to use, or why not. A missing one is made inside `workRoot` only: the target must lie in
- * the root as written and as resolved through links (its nearest existing ancestor's real path).
+ * The working folder, ready to use — its real path — or why not. With a work root, `cwd` is relative to it (an absolute
+ * one is taken as written): the folder must lie below the root as written and, once links are followed, as it really
+ * is; a missing one is made there (its nearest existing ancestor checked first). #1533 (carried from #1545 b): an
+ * EXISTING folder is held to the root too — before, only a missing one was. Without a root, only an existing absolute
+ * folder is taken.
  */
-function prepareWorkingDirectory(cwd: string, workRoot: string | undefined): { problem?: string; created?: boolean } {
-  if (!cwd || !path.isAbsolute(cwd))
-    return { problem: `working directory ${JSON.stringify(cwd)} is not an absolute path` };
-  let stat: fs.Stats | undefined;
-  try {
-    stat = fs.statSync(cwd);
-  } catch {
-    stat = undefined;
+function prepareWorkingDirectory(
+  cwd: string,
+  workRoot: string | undefined,
+): { problem: string } | { path: string; created: boolean } {
+  if (!cwd) return { problem: 'working directory "" is not a folder' };
+  if (!workRoot) {
+    if (!path.isAbsolute(cwd))
+      return { problem: `working directory ${JSON.stringify(cwd)} is relative, and this node has no work root` };
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(cwd);
+    } catch {
+      return { problem: `working directory ${cwd} does not exist on this node` };
+    }
+    return stat.isDirectory()
+      ? { path: cwd, created: false }
+      : { problem: `working directory ${cwd} is not a directory` };
   }
-  if (stat) return stat.isDirectory() ? {} : { problem: `working directory ${cwd} is not a directory` };
-  if (!workRoot) return { problem: `working directory ${cwd} does not exist on this node` };
+  if (!path.isAbsolute(cwd) && !isNodeRelativePath(cwd))
+    return { problem: `working directory ${JSON.stringify(cwd)} does not stay inside this node's work root` };
   let root: string;
   try {
     root = fs.realpathSync(workRoot);
   } catch {
-    return { problem: `working directory ${cwd} does not exist, and this node's work root is missing` };
+    return { problem: `working directory ${cwd}: this node's work root is missing` };
   }
-  const target = path.resolve(cwd);
-  if (!isWithin(path.resolve(workRoot), target) && !isWithin(root, target)) {
-    return { problem: `working directory ${cwd} does not exist and is outside this node's work root` };
+  const target = path.isAbsolute(cwd) ? path.resolve(cwd) : path.resolve(root, cwd);
+  // Strictly below the root, as written: the root itself is every card's folder, not one card's.
+  if (!isBelow(path.resolve(workRoot), target) && !isBelow(root, target)) {
+    return { problem: `working directory ${cwd} is outside this node's work root` };
+  }
+  if (fs.existsSync(target)) {
+    let real: string;
+    try {
+      real = fs.realpathSync(target);
+    } catch {
+      return { problem: `working directory ${cwd} could not be resolved on this node` };
+    }
+    if (!isBelow(root, real)) return { problem: `working directory ${cwd} leads out of this node's work root` };
+    if (!fs.statSync(real).isDirectory()) return { problem: `working directory ${cwd} is not a directory` };
+    return { path: real, created: false };
   }
   let ancestor = path.dirname(target);
   while (!fs.existsSync(ancestor) && ancestor !== path.dirname(ancestor)) ancestor = path.dirname(ancestor);
@@ -191,10 +239,10 @@ function prepareWorkingDirectory(cwd: string, workRoot: string | undefined): { p
   if (!isWithin(root, real)) return { problem: `working directory ${cwd} would lead out of this node's work root` };
   try {
     fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+    return { path: fs.realpathSync(target), created: true };
   } catch (error) {
     return { problem: `working directory ${cwd} could not be made: ${(error as Error).message}` };
   }
-  return { created: true };
 }
 
 /** Serve one CLI process over `channel`. The channel's first frame must be `spawn`. */
@@ -202,6 +250,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   const killGraceMs = config.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const cleanupDeadlineMs = config.cleanupDeadlineMs ?? DEFAULT_CLEANUP_DEADLINE_MS;
   let started = false;
+  /** #1533 — the profile is being made: frames wait in {@link held} until the CLI starts. */
+  let preparing = false;
+  const held: Frame[] = [];
   let child: ChildProcess | undefined;
   let pid: number | undefined;
   let exited = false;
@@ -408,9 +459,36 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     const executable = config.resolveCli(frame.cliVersion);
     if (!executable) return refuse(`this node has no Claude Code CLI version ${frame.cliVersion}`, frame.turnId);
     const folder = prepareWorkingDirectory(frame.cwd, config.workRoot);
-    if (folder.problem) return refuse(folder.problem, frame.turnId);
-    if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: frame.cwd });
+    if ('problem' in folder) return refuse(folder.problem, frame.turnId);
+    if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: folder.path });
+    // From here on the frame names the folder as it is on this node.
+    const placed: SpawnFrame = { ...frame, cwd: folder.path };
+    const materialize = config.materialize;
+    if (!materialize) {
+      if (frame.profile !== undefined)
+        return refuse('this node cannot make the turn profile the main side asked for', frame.turnId);
+      return launch(placed, executable, []);
+    }
+    // The profile first (#1533): what arrives meanwhile waits, and a failure refuses the spawn.
+    preparing = true;
+    materialize(frame, folder.path).then(
+      (extra) =>
+        guarded(() => {
+          preparing = false;
+          if (channel.isClosed) return;
+          launch(placed, executable, extra);
+          for (const next of held.splice(0)) deliver(next);
+        }),
+      (error: Error) => {
+        preparing = false;
+        held.length = 0;
+        if (channel.isClosed) return;
+        refuse(`this node could not make the turn's profile: ${error?.message ?? String(error)}`, frame.turnId);
+      },
+    );
+  };
 
+  const launch = (frame: SpawnFrame, executable: string, extraArgs: readonly string[]) => {
     const settled = { ...config.baseEnv, ...dropForbiddenEnv(frame.env) };
     let turnEnv: Readonly<Record<string, string | undefined>> = {};
     try {
@@ -428,7 +506,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     env[TURN_MARKER_ENV] = marker;
     let proc: ChildProcess;
     try {
-      proc = spawn(executable, [...frame.args], {
+      proc = spawn(executable, [...frame.args, ...extraArgs], {
         cwd: frame.cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -558,6 +636,25 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       start(frame);
       return;
     }
+    if (preparing) {
+      // The CLI is not started yet (its profile is being made): a kill ends the turn now; anything else waits.
+      if (frame.type === 'kill') {
+        held.length = 0;
+        refuse('the main side ended the turn before its CLI started');
+        return;
+      }
+      if (held.length >= MAX_HELD_FRAMES) {
+        held.length = 0;
+        refuse('too much input arrived before the CLI could start');
+        return;
+      }
+      held.push(frame);
+      return;
+    }
+    deliver(frame);
+  };
+
+  const deliver = (frame: Frame) => {
     const proc = child;
     if (!proc || exitSent) return;
     switch (frame.type) {
@@ -596,16 +693,17 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     }
   };
 
-  channel.onFrame((frame: Frame) => {
+  /** Nothing one channel sends may take the node agent (and every other channel's CLI) down: this one fails. */
+  const guarded = (step: () => void) => {
     try {
-      onFrame(frame);
+      step();
     } catch (error) {
-      // Nothing one channel sends may take the node agent (and every other channel's CLI) down: this one fails.
       channel.send({ type: 'error', message: `node executor failed: ${(error as Error).message}` });
       if (pid === undefined) channel.send({ type: 'exit', code: null, signal: null, cleared: true });
       channel.close('executor error');
     }
-  });
+  };
+  channel.onFrame((frame: Frame) => guarded(() => onFrame(frame)));
 
   channel.onClose((info) => {
     if (pid === undefined || exited) return;

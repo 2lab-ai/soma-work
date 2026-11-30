@@ -106,6 +106,8 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
   });
   const nodeTurns = createNodeTurns({
     hub,
+    // #1533 — the node's row: its work root (the card's folder goes relative to it) and the owner's sandbox switch.
+    nodes: (id) => registry.get(id),
     tokens: turnTokens,
     git: gitCredentials,
     ...(options.llmModels ? { models: options.llmModels } : {}),

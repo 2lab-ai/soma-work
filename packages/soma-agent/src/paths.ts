@@ -10,6 +10,10 @@
  *                      its CLI's pid + start time + turn marker), the turn results the main side has not acknowledged
  *                      (`ended-*.json`), the launch gate, the one-agent lock, and the turn proxy's git helper and
  *                      gh wrapper (`proxy-bin/`, #1531 — not `turn-*`: that prefix is the records')
+ *   plugins/<hash>/    the plugin bundles node turns ran with, by content hash (#1533 — kept while they hash to it)
+ *   project-config/    the CLI's project config root of every node turn (#1533): empty, so the project settings, MCP
+ *                      config and `.claude` trees a turn's folder holds are not loaded (the CLI would run their hooks
+ *                      outside the sandbox)
  *   logs/              launchd's stdout/stderr
  *   owned.json         the marker that makes the folder the agent's own (`ownership.ts`) — written by register
  *
@@ -25,6 +29,10 @@ export interface AgentPaths {
   readonly cliCache: string;
   readonly run: string;
   readonly logs: string;
+  /** #1533 — the plugin bundle cache. */
+  readonly plugins: string;
+  /** #1533 — the node turns' project config root. */
+  readonly projectConfig: string;
 }
 
 export function agentPaths(home: string): AgentPaths {
@@ -36,6 +44,8 @@ export function agentPaths(home: string): AgentPaths {
     cliCache: path.join(home, 'cli'),
     run: path.join(home, 'run'),
     logs: path.join(home, 'logs'),
+    plugins: path.join(home, 'plugins'),
+    projectConfig: path.join(home, 'project-config'),
   };
 }
 

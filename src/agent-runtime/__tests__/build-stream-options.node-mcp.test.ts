@@ -83,7 +83,14 @@ function fakePort(servers: Record<string, unknown>) {
   const port: NodeTurnsPort = {
     prepare: (request) => {
       requests.push(request);
-      return { env: {}, factory: (() => undefined) as never, mcpServers: servers, clearances };
+      return {
+        env: {},
+        factory: (() => undefined) as never,
+        mcpServers: servers,
+        clearances,
+        cwd: 's1',
+        sandbox: 'on',
+      };
     },
   };
   return { port, clearances, requests };

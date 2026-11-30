@@ -12,6 +12,7 @@
  * "rollback the migration" is an instruction for the model, not this command.
  */
 
+import { nodeCardUnsupported } from '../../agent-runtime/node-placement';
 import { getConversation } from '../../conversation/recorder';
 import {
   activeChainFilter,
@@ -49,6 +50,12 @@ export class RollbackHandler implements CommandHandler {
     const session = this.deps.claudeHandler.getSession(channel, threadTs);
     if (!session) {
       await post('💡 이 스레드에는 되돌릴 대화가 없습니다.');
+      return { handled: true };
+    }
+    // #1533 (R21) — a node card's transcript is on its node: rollback is not there yet (RN-8), and says so.
+    const onNode = nodeCardUnsupported(session, 'rollback');
+    if (onNode) {
+      await post(`💡 ${onNode}`);
       return { handled: true };
     }
     const arg = (ctx.text.trim().match(ROLLBACK_RE)?.[1] ?? '').toLowerCase();

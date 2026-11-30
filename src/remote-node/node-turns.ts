@@ -16,6 +16,11 @@
  *      requests are aborted (the node told), its clearance records go, its relayed servers close, its file copies are
  *      removed, its git tokens are revoked through GitHub. Later signals are no-ops.
  *
+ * The node profile (#1533): the card's folder goes relative to the node's work root (its registry row — no node path on
+ * the wire), the plugins the turn runs with by content hash and the turn's uploads by id (`spawn.profile`); their bytes
+ * are served to that turn only (`rpc` `profile-read`, the turn token checked); the sandbox is the node's default unless
+ * the owner switched it off and the turn is the owner's own (D3 · R16).
+ *
  * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own and those it
  * fills an env or a header of are relayed (the node gets `soma-agent mcp-relay <relayId>`), in-process servers are
  * gated (`sdk-mcp-gate.ts`), the rest go as they are — and every call that reaches the main side is judged by the
@@ -25,13 +30,28 @@
  * port to the options builder before RN-5 (`node-placement.no-dispatch.test.ts`).
  */
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import type { RpcCallFrame, RpcFrame, RpcMethod } from '@soma/remote-node/frames';
+import {
+  isNodeRelativePath,
+  MAX_FRAME_DATA_BYTES,
+  MAX_PROFILE_FILE_BYTES,
+  type RpcCallFrame,
+  type RpcFrame,
+  type RpcMethod,
+  type SpawnProfile,
+  toWireData,
+} from '@soma/remote-node/frames';
+import { PluginBundleError, packPluginBundle } from '@soma/remote-node/plugin-bundle';
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { mainPathsOf, secretValuesOf } from '@soma/remote-node/wire-guard';
-import type { NodeTurnRequest, NodeTurnsPort, PreparedNodeTurn } from '../agent-runtime/node-placement';
+import {
+  type NodeTurnRequest,
+  type NodeTurnsPort,
+  NodeTurnUnavailableError,
+  type PreparedNodeTurn,
+} from '../agent-runtime/node-placement';
 import { createRemoteProcessFactory } from '../agent-runtime/remote/remote-claude-process';
 import { buildRemoteQueryEnv } from '../auth/query-env-builder';
 import { Logger } from '../logger';
@@ -73,8 +93,46 @@ export function relayedValues(config: Readonly<Record<string, unknown>>): string
 
 const logger = new Logger('RemoteNodeTurns');
 
+/** #1533 — what the port reads of a node's registry row: its owner, its work root, the owner's sandbox switch. */
+export interface NodeRow {
+  readonly owner: string;
+  readonly workRoot: string;
+  readonly revokedAt?: string;
+  readonly sandboxOff?: boolean;
+}
+
+/**
+ * #1533 (carried from #1545 a) — the card's folder relative to the node's work root, or a refusal: a folder that is not
+ * strictly below the root (or the root itself) does not start.
+ */
+export function nodeRelativeFolder(workRoot: string, workDir: string): string {
+  const relative = path.posix.relative(path.posix.normalize(workRoot), path.posix.normalize(workDir));
+  if (!path.posix.isAbsolute(workRoot) || !isNodeRelativePath(relative)) {
+    throw new NodeTurnUnavailableError('카드 폴더가 노드의 작업 루트 안에 있지 않습니다');
+  }
+  return relative;
+}
+
+/** A piece of `bytes` as a `profile-read` answer. */
+function piece(bytes: Buffer, params: Readonly<Record<string, string>>): Record<string, string> {
+  const offset = Number(params.offset);
+  const length = Number(params.length);
+  if (
+    !/^\d+$/.test(params.offset ?? '') ||
+    !/^\d+$/.test(params.length ?? '') ||
+    !Number.isSafeInteger(offset) ||
+    length > MAX_FRAME_DATA_BYTES
+  ) {
+    throw new Error('offset and length must be whole numbers, the length at most one frame');
+  }
+  const data = bytes.subarray(offset, offset + length);
+  return { size: String(bytes.length), data: toWireData(data), eof: offset + data.length >= bytes.length ? '1' : '0' };
+}
+
 export interface NodeTurnsOptions {
   readonly hub: { openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel> };
+  /** #1533 — the node's registry row (`RemoteNodeRegistry.get`): a node not there, or deleted, runs no turn. */
+  readonly nodes: (nodeId: string) => NodeRow | undefined;
   readonly tokens: TurnTokens;
   readonly git: GitCredentials;
   /** The Claude Code version the SDK pins (default: the SDK's manifest). */
@@ -98,7 +156,7 @@ let pinned: { sdkVersion: string; cliVersion: string } | undefined;
 function pinnedVersions(): { sdkVersion: string; cliVersion: string } {
   if (!pinned) {
     const dir = path.dirname(require.resolve('@anthropic-ai/claude-agent-sdk'));
-    const version = (file: string) => String(JSON.parse(readFileSync(path.join(dir, file), 'utf8')).version);
+    const version = (file: string) => String(JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).version);
     pinned = { sdkVersion: version('package.json'), cliVersion: version('manifest.json') };
   }
   return pinned;
@@ -124,6 +182,37 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
   return {
     prepare(request: NodeTurnRequest): PreparedNodeTurn {
       const { placement, sessionKey } = request;
+      // #1533 — the node as registered: the card's folder goes relative to its work root, and its owner's sandbox
+      // switch applies to the owner's own turns only (D3 · R16).
+      const row = options.nodes(placement.nodeId);
+      if (!row || row.revokedAt !== undefined) throw new NodeTurnUnavailableError('배치된 노드가 등록부에 없습니다');
+      const cwd = nodeRelativeFolder(row.workRoot, placement.workDir);
+      const sandbox: 'on' | 'off' =
+        row.sandboxOff === true && request.speaker !== undefined && request.speaker === row.owner ? 'off' : 'on';
+      // #1533 — the profile: the plugins by content hash (their bytes kept here for this turn's `profile-read`), the
+      // uploads by an id of this turn. A plugin that cannot be bundled refuses the turn — never one without it.
+      const bundles = new Map<string, Buffer>();
+      for (const dir of request.pluginDirs ?? []) {
+        try {
+          const bundle = packPluginBundle(dir);
+          bundles.set(bundle.hash, bundle.bytes);
+        } catch (error) {
+          const reason = error instanceof PluginBundleError ? error.message : (error as Error)?.message;
+          logger.warn('A plugin of a node turn could not be bundled', { nodeId: placement.nodeId, reason });
+          throw new NodeTurnUnavailableError('플러그인을 노드에 보낼 묶음으로 만들 수 없습니다');
+        }
+      }
+      const uploads = new Map<string, { source: string; size: number }>();
+      const offered: SpawnProfile['uploads'][number][] = [];
+      for (const upload of request.uploads ?? []) {
+        if (!isNodeRelativePath(upload.target) || upload.size > MAX_PROFILE_FILE_BYTES) {
+          throw new NodeTurnUnavailableError('업로드를 노드의 카드 폴더에 둘 수 없습니다');
+        }
+        const id = `upload_${randomBytes(9).toString('base64url')}`;
+        uploads.set(id, { source: upload.source, size: upload.size });
+        offered.push({ id, path: upload.target, size: upload.size });
+      }
+      const profile: SpawnProfile = { plugins: [...bundles.keys()], uploads: offered };
       const { env, upstream } = buildRemoteQueryEnv(request.mainEnv, isForbiddenWireEnvKey);
       const models = [...new Set([...(request.model ? [request.model] : []), ...catalog()])];
       const { sdkVersion, cliVersion } = versions();
@@ -152,6 +241,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
 
       const factory = createRemoteProcessFactory({
         cliVersion,
+        cwd,
+        profile,
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
         secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers), ...relayedSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
@@ -171,8 +262,35 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             ...(options.fetch ? { fetch: options.fetch } : {}),
           });
           const reply = (frame: RpcFrame) => split.sendTurnFrame(frame);
+          /** #1533 — a piece of what this turn's profile offers: a plugin bundle (by hash) or an upload (by id). */
+          const serveProfile = (call: RpcCallFrame) => {
+            const fail = (message: string) => reply({ ch: 'rpc', type: 'fail', id: call.id, message });
+            if (!options.tokens.check(call.token, binding).ok) return fail('this turn token does not open this turn');
+            const { kind, id } = call.params;
+            try {
+              if (kind === 'plugin') {
+                const bytes = id === undefined ? undefined : bundles.get(id);
+                if (!bytes) return fail('this turn was given no such plugin bundle');
+                return reply({ ch: 'rpc', type: 'result', id: call.id, result: piece(bytes, call.params) });
+              }
+              if (kind === 'upload') {
+                const upload = id === undefined ? undefined : uploads.get(id);
+                if (!upload) return fail('this turn was given no such upload');
+                const bytes = fs.readFileSync(upload.source);
+                if (bytes.length !== upload.size) return fail('the upload changed since it was offered');
+                return reply({ ch: 'rpc', type: 'result', id: call.id, result: piece(bytes, call.params) });
+              }
+              return fail('profile-read reads a plugin or an upload');
+            } catch (error) {
+              return fail(`the main host could not read it: ${(error as Error)?.message ?? 'error'}`);
+            }
+          };
           const serveRpc = async (call: RpcCallFrame) => {
-            // A node asks the main side for one thing only: a git token. `file-read` goes the other way.
+            // A node asks the main side for a git token and (#1533) for its profile. `file-read` goes the other way.
+            if (call.method === 'profile-read') {
+              serveProfile(call);
+              return;
+            }
             if (call.method !== 'git-credential') {
               reply({
                 ch: 'rpc',
@@ -309,7 +427,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           return split.stdio;
         },
       });
-      return { env, factory, mcpServers, clearances: clearance };
+      return { env, factory, mcpServers, clearances: clearance, cwd, sandbox };
     },
     endTurn(binding: TurnBinding): boolean {
       const end = live.get(bindingKey(binding));

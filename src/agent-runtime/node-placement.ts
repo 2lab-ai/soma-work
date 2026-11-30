@@ -37,6 +37,26 @@ export interface NodeTurnRequest {
    * mode, the grants) and `nodeTurn.stage` set. The node endpoints decide nothing themselves; they ask this.
    */
   readonly policy?: NodeTurnPolicy;
+  /**
+   * #1533 — who speaks in this turn (the Slack user): the node owner's sandbox switch applies to the owner's own turns
+   * only — anyone else's (an admin's instruction, D4) runs with the default profile (R16).
+   */
+  readonly speaker?: string;
+  /**
+   * #1533 — the plugin folders the ordinary assembly runs with, on this host (environment plugins left out): the port
+   * bundles them by content hash, and the node runs its own copies — no path of these reaches the node.
+   */
+  readonly pluginDirs?: readonly string[];
+  /** #1533 (V4c.2) — the Slack uploads this turn brings: the node puts them in the card's folder before the CLI starts. */
+  readonly uploads?: readonly NodeUpload[];
+}
+
+/** #1533 — one upload of a node turn: the bot's copy here, its place in the card's folder on the node, its size. */
+export interface NodeUpload {
+  readonly source: string;
+  /** Relative to the card's folder (`uploads/<name>`). */
+  readonly target: string;
+  readonly size: number;
 }
 
 /** #1532 — `evaluateToolPolicy` for one call of a node turn, at a node stage. */
@@ -68,6 +88,16 @@ export interface PreparedNodeTurn {
   readonly mcpServers: Record<string, unknown>;
   /** #1532 — where the turn's policy hook records its clearances. */
   readonly clearances: NodeTurnClearances;
+  /**
+   * #1533 — the card's folder relative to the node's work root (carried from #1545 a): the spawn's `cwd`. No node path
+   * crosses, so a main side whose HOME is spelled like the node's has nothing its main-path guard would refuse.
+   */
+  readonly cwd: string;
+  /**
+   * #1533 (D3) — the node's SDK sandbox for this turn: `on` (writes held to the card's folder) unless the node's owner
+   * switched it off and this is the owner's own turn.
+   */
+  readonly sandbox: 'on' | 'off';
 }
 
 /** The main side's node-turn services, as the options builder sees them (`src/remote-node/node-turns.ts`). */
@@ -121,4 +151,31 @@ export function assertNodeTurnTenantEnv(
   if (!exact) {
     throw new NodeTurnUnavailableError('인증 모드가 바뀌어 카드 주인의 llmux 테넌트로 노드 턴을 계량할 수 없습니다');
   }
+}
+
+/**
+ * #1533 (R21) — what a node card cannot do yet, and the step that brings it: said where it is asked for (the dashboard's
+ * routes, the Slack commands), never silently broken. Every entry reads this host's own processes, transcript or disk,
+ * which a node card's are not.
+ */
+export const NODE_CARD_UNSUPPORTED = {
+  processes: { label: '프로세스 보기 · 일시정지', by: 'RN-6' },
+  'code-changes': { label: '코드 변경 · PR 연결 · 파일 보기', by: 'RN-7' },
+  rollback: { label: '문맥 되감기', by: 'RN-8' },
+  summary: { label: '요약 다시 만들기', by: 'RN-8' },
+  checkout: { label: '기존 체크아웃 고르기', by: 'RN-9' },
+} as const;
+export type NodeCardFeature = keyof typeof NODE_CARD_UNSUPPORTED;
+
+/** The one sentence a node card's unsupported feature is answered with. */
+export const NODE_CARD_UNSUPPORTED_TEXT = '노드 카드에서는 아직 지원 안 함';
+
+/** For a card placed on a node, what to answer for `feature` (`노드 카드에서는 아직 지원 안 함 — …`); else undefined. */
+export function nodeCardUnsupported(
+  session: { readonly nodePlacement?: unknown } | null | undefined,
+  feature: NodeCardFeature,
+): string | undefined {
+  if (session?.nodePlacement === undefined || session.nodePlacement === null) return undefined;
+  const { label, by } = NODE_CARD_UNSUPPORTED[feature];
+  return `${NODE_CARD_UNSUPPORTED_TEXT} — ${label} (${by})`;
 }

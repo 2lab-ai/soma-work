@@ -62,6 +62,9 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
       factory: (() => undefined) as never,
       mcpServers: {},
       clearances: { clear: () => undefined, pend: () => undefined },
+      // #1533 — the folder relative to the node's work root, as the port gives it.
+      cwd: 'soma-work/session-revived',
+      sandbox: 'on' as const,
     }));
     const { options } = await buildStreamOptions(
       {
@@ -75,7 +78,7 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
     );
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(prepare.mock.calls[0][0]).toMatchObject({ sessionKey: key, placement: PLACEMENT });
-    expect(options.cwd).toBe(PLACEMENT.workDir);
+    expect(options.cwd).toBe('soma-work/session-revived');
   });
 
   it('a damaged placement is archived as it was (the revived card still refuses to run on the main host)', () => {
