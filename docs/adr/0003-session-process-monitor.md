@@ -161,6 +161,31 @@ same snapshot, and work will be placed by each node's free CPU and memory.
    a session says its `cpuCapPercent` and whether the cap is `throttling`. Research: [2026-11-24 task CPU
    cap](../misc/research/2026-11-24-task-cpu-cap.md).
 
+10. **What a task leaves behind is soma-work's (2026-12-01, #1555).** A person's instruction started those processes,
+   so soma-work accounts for them after the task too. Before this, the sampler kept counting an orphan only in memory:
+   a restart (every deploy) forgot it, and once the card closed nothing showed it — a VM CLI or a dev server kept a
+   core busy unseen.
+   - **Recorded** (`leftovers.ts`). Every sample records every task process but the live Claude Code, with the task's
+     owner and title, in `DATA_DIR/process-leftovers.json` (atomic, `.bak`, at most every 10 s, also on shutdown). At
+     start the record is handed back to the sampler (`TreeSampler.adopt`), which checks each one's start time as it
+     checks any memory: a pid reused since is dropped with its children. A closed card's owner and title stay with its
+     leftovers.
+   - **Found** (`stray-scan.ts`, every minute and when the node view asks). A process with PID 1 for a parent, of the
+     daemon's user, whose working folder is under `{BASE_DIRECTORY}/{userId}/` (macOS's `/private/tmp` counts as
+     `/tmp`) and that no tree holds, is adopted under the live task that works in that session folder, else under
+     `stray:<userId>/<folder>` with the folder's owner. Its start time is read again after the folder (a reused pid is
+     never taken). The macOS folder read is `lsof -b`: a stalled mount once held 350 pids for 20 s; with `-b` they answer
+     in about a second.
+   - **A leftover**: every process of a task whose Claude Code is gone or whose card is gone (a lingering CLI included);
+     while the task runs, an orphan and everything under it.
+   - **Seen and killed** (`node-process-routes.ts`). The node view lists every task's processes with the leftover flag,
+     busiest first. An admin reads every task; anyone else their own plus one nameless total. A process's detail is its
+     owner's or an admin's. Killing (one, or 전체 정리 for every leftover the caller may kill) takes the owner, an admin
+     in admin mode or the viewer token. Each process is checked in a fresh sample and again right before every signal
+     (`terminateMany`). They all get `SIGTERM` + `SIGCONT` at once, and after 3 s any still there as that process get
+     `SIGKILL` — one wait for all. A live task's own Claude Code is refused (`root`: its 중지 stops it and the task can
+     be resumed). A zombie is refused, since no signal reaches it.
+
 ## Consequences
 
 - One sample costs two `ps` runs (plus `vm_stat` on macOS) every 5 seconds, and only while a tracked root or a
@@ -175,6 +200,12 @@ same snapshot, and work will be placed by each node's free CPU and memory.
   life.
 - The working directory costs one `lsof` (macOS) or one `readlink` per pid (Linux) every 15 seconds per process, and
   nothing for the unattributed group. The detail read costs a handful of `ps`/`lsof` runs per click.
+- The folder scan costs one `ps -A` every minute, plus one `lsof -b` over the daemon user's PID-1 children (about a
+  second for 350 on macOS) and one start-time read for the matches. A second soma-work instance on the same host with
+  the same `BASE_DIRECTORY` sees the same strays. Both are soma-work and the folder names the same owner, so either
+  may clean them up.
+- On Linux a subreaper (`systemd --user`) can adopt an orphan instead of PID 1. The recorded processes are still found
+  after a restart, but a stray under a subreaper is not.
 
 ## Evidence
 

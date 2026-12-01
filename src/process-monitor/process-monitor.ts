@@ -15,6 +15,7 @@ import type {
   ProcessRelative,
   ProcessSample,
   ProcessState,
+  ProcessTerminateResult,
   SessionProcessDetail,
 } from './types';
 
@@ -52,6 +53,19 @@ export interface ProcessInspectInput {
   readonly pid: number;
   /** The start time the caller saw for this pid: a pid the OS has since reused is refused (`stale`). */
   readonly startToken: string;
+}
+
+/** #1555 — one process to kill (the main node view's 종료 and 전체 정리). */
+export interface ProcessTerminateInput {
+  readonly sessionKey: string;
+  readonly pid: number;
+  /** The start time the caller saw for this pid: a pid the OS has since reused is refused (`stale`). */
+  readonly startToken: string;
+  /**
+   * The task's own Claude Code may be killed too — its task is no longer on the board (a closed card's lingering CLI).
+   * A live task's Claude Code is refused (`root`): its 중지 stops it, and the task can be resumed.
+   */
+  readonly allowRoot?: boolean;
 }
 
 export interface ProcessControlInput {
@@ -92,9 +106,16 @@ export interface ProcessMonitorDeps {
   /** Several live start times in one read (the CPU cap's release and shutdown); default: one `ps`. */
   readonly liveStartTokens?: (pids: readonly number[]) => Map<number, string | null> | undefined;
   readonly logger?: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void };
+  /** Waits between a kill's checks (tests resolve at once). */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 const DEFAULT_INTERVAL_MS = 5_000;
+/** How long a `SIGTERM` gets before `SIGKILL` (a dev server flushing, a VM CLI saving its state). */
+export const TERMINATE_GRACE_MS = 3_000;
+/** How long `SIGKILL` gets to take effect before the answer says the process is still there. */
+const KILL_SETTLE_MS = 1_000;
+const TERMINATE_POLL_MS = 250;
 
 /** Runs ps synchronously; throws like `execFileSync` (with `status`, `stdout`, `stderr`) when it fails. */
 export type RunPsSync = (args: string[]) => string;
@@ -472,6 +493,152 @@ export class LocalProcessMonitor implements ProcessHost {
       this.deps.logger?.warn('process sample after control failed', { error: String(err) });
     }
     return { ok: true, pid: input.pid, state };
+  }
+
+  /**
+   * #1555 — take processes back from the leftover record or the folder scan: each is remembered under its task's key
+   * and checked by the next sample (a pid that now started at another time is dropped).
+   */
+  adopt(
+    entries: ReadonlyArray<{ sessionKey: string; pid: number; startToken: string; depth: number; ppid: number }>,
+  ): void {
+    for (const e of entries) this.sampler.adopt(e.sessionKey, e.pid, e);
+  }
+
+  /** #1555 — whether the last sample counts this pid under any task (the folder scan leaves those alone). */
+  tracks(pid: number): boolean {
+    return !!this.snapshot?.sessions.some((s) => s.processes.some((p) => p.pid === pid));
+  }
+
+  /** #1555 — kill one process soma-work started (see {@link terminateMany}). */
+  async terminate(input: ProcessTerminateInput): Promise<ProcessTerminateResult> {
+    const [result] = await this.terminateMany([input]);
+    return result;
+  }
+
+  /**
+   * #1555 — kill processes soma-work started: the main node view's 종료 (one) and 전체 정리 (every leftover the caller
+   * may kill). Each must be in its task's tree in a sample taken now and have started when the caller says, and its
+   * live start time is read again right before every signal — a pid the OS reused is never signalled. A live task's
+   * Claude Code is refused unless `allowRoot` (its 중지 is the way), a zombie too (no signal reaches it).
+   *
+   * Every one gets `SIGTERM` (and `SIGCONT`, so a paused or cap-held one wakes to act on it) at once; after
+   * {@link TERMINATE_GRACE_MS} each still there as that process gets `SIGKILL`. One wait for all, so cleaning up ten
+   * takes as long as one. What this monitor paused or its CPU cap holds is forgotten.
+   */
+  async terminateMany(inputs: readonly ProcessTerminateInput[]): Promise<ProcessTerminateResult[]> {
+    if (this.platform === 'win32') return inputs.map(() => ({ ok: false, reason: 'unsupported' }));
+    const results: ProcessTerminateResult[] = inputs.map(() => ({ ok: false, reason: 'not-found' }));
+    if (inputs.length === 0) return results;
+    const snapshot = await this.fresh(0);
+    const sent: Array<{ i: number; input: ProcessTerminateInput }> = [];
+    inputs.forEach((input, i) => {
+      const proc = snapshot.sessions
+        .find((s) => s.sessionKey === input.sessionKey)
+        ?.processes.find((p) => p.pid === input.pid);
+      if (!proc) return;
+      if (proc.startToken !== input.startToken) {
+        results[i] = { ok: false, reason: 'stale' };
+        return;
+      }
+      if (proc.role === 'root' && !input.allowRoot) {
+        results[i] = { ok: false, reason: 'root' };
+        return;
+      }
+      if (proc.state === 'zombie') {
+        results[i] = { ok: false, reason: 'zombie' };
+        return;
+      }
+      const live = this.liveStartToken(input.pid);
+      if (live === undefined) {
+        results[i] = { ok: false, reason: 'denied' };
+        return;
+      }
+      if (live !== input.startToken) {
+        results[i] =
+          live === null ? { ok: true, pid: input.pid, signal: 'SIGTERM', gone: true } : { ok: false, reason: 'stale' };
+        return;
+      }
+      try {
+        this.kill(input.pid, 'SIGTERM');
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        results[i] =
+          code === 'ESRCH'
+            ? { ok: true, pid: input.pid, signal: 'SIGTERM', gone: true }
+            : { ok: false, reason: 'denied' };
+        return;
+      }
+      try {
+        this.kill(input.pid, 'SIGCONT');
+      } catch {
+        // Gone already, or not ours to wake: the TERM stands.
+      }
+      this.throttler.forget(input.sessionKey, input.pid);
+      const mine = this.paused.get(input.sessionKey);
+      if (mine?.get(input.pid)?.startToken === input.startToken) {
+        mine.delete(input.pid);
+        if (mine.size === 0) this.paused.delete(input.sessionKey);
+      }
+      results[i] = { ok: true, pid: input.pid, signal: 'SIGTERM', gone: false };
+      sent.push({ i, input });
+    });
+
+    const stillThere = (list: typeof sent): typeof sent => {
+      if (list.length === 0) return list;
+      const live = this.liveStartTokens(list.map((x) => x.input.pid));
+      // An unreadable identity counts as still there: the next step reads it again before any signal.
+      return list.filter((x) => {
+        const now = live?.get(x.input.pid);
+        return now === undefined || now === x.input.startToken;
+      });
+    };
+    const waitGone = async (list: typeof sent, ms: number): Promise<typeof sent> => {
+      let left = stillThere(list);
+      for (let waited = 0; left.length > 0 && waited < ms; waited += TERMINATE_POLL_MS) {
+        await this.pause(TERMINATE_POLL_MS);
+        left = stillThere(left);
+      }
+      return left;
+    };
+
+    let left = await waitGone(sent, TERMINATE_GRACE_MS);
+    for (const x of sent)
+      if (!left.includes(x)) results[x.i] = { ok: true, pid: x.input.pid, signal: 'SIGTERM', gone: true };
+    const killed: typeof sent = [];
+    for (const x of left) {
+      // Read again right before the stronger signal: the pid may have been reused during the grace period.
+      const live = this.liveStartToken(x.input.pid);
+      if (live === null || (live !== undefined && live !== x.input.startToken)) {
+        results[x.i] = { ok: true, pid: x.input.pid, signal: 'SIGTERM', gone: true };
+        continue;
+      }
+      if (live === undefined) continue; // unknown: report it as still there after TERM
+      try {
+        this.kill(x.input.pid, 'SIGKILL');
+        killed.push(x);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ESRCH')
+          results[x.i] = { ok: true, pid: x.input.pid, signal: 'SIGTERM', gone: true };
+      }
+    }
+    left = await waitGone(killed, KILL_SETTLE_MS);
+    for (const x of killed) results[x.i] = { ok: true, pid: x.input.pid, signal: 'SIGKILL', gone: !left.includes(x) };
+    this.deps.logger?.info('terminated processes', {
+      results: inputs.map((input, i) => ({ sessionKey: input.sessionKey, pid: input.pid, ...results[i] })),
+    });
+    if (sent.length > 0) {
+      try {
+        await this.sample();
+      } catch (err) {
+        this.deps.logger?.warn('process sample after terminate failed', { error: String(err) });
+      }
+    }
+    return results;
+  }
+
+  private pause(ms: number): Promise<void> {
+    return this.deps.sleep ? this.deps.sleep(ms) : new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   /**

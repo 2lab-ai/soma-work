@@ -249,6 +249,20 @@ export class TreeSampler {
     return { sessions, unattributed };
   }
 
+  /**
+   * Take a process this sampler has not seen under `owner` (#1555): one the leftover record kept across a restart, or a
+   * stray the folder scan found. It is remembered as if it had been seen, and the next sample checks it like any other
+   * memory — a pid that now started at another time is a reused pid and is dropped with its children. A pid already
+   * remembered or claimed by a live tree is left as it is.
+   */
+  adopt(owner: string, pid: number, seen: { startToken: string; depth: number; ppid: number }): void {
+    if (!owner || !Number.isSafeInteger(pid) || pid <= 1 || !seen.startToken) return;
+    for (const m of this.remembered.values()) if (m.has(pid)) return;
+    const memory = this.remembered.get(owner) ?? new Map<number, Remembered>();
+    memory.set(pid, { startToken: seen.startToken, depth: Math.max(0, seen.depth), ppid: seen.ppid });
+    this.remembered.set(owner, memory);
+  }
+
   /** Whether this process (pid and start time) is remembered under any owner — seen, or carried over a missing row. */
   rememberedAnywhere(pid: number, startToken: string): boolean {
     for (const m of this.remembered.values()) if (m.get(pid)?.startToken === startToken) return true;

@@ -37,6 +37,7 @@ import { registerDisplayLang } from './display-lang-web';
 import { removeHeartbeat, startHeartbeatLoop } from './instance-registry';
 import { registerMailboxRoutes } from './mailbox-routes';
 import { registerMemoryRoutes } from './memory-routes';
+import { registerNodeProcessRoutes } from './node-process-routes';
 import {
   type AuthContext,
   exceedsAbsoluteSessionLifetime,
@@ -776,6 +777,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   registerUserTaskLimitsRoutes(server, authMiddleware, csrfMiddleware);
   // The work workers (process-monitor nodes) — the settings page 작업 워커 tab: an admin names each one.
   registerWorkersRoutes(server, authMiddleware, csrfMiddleware);
+  // #1555 — the main node view: every process soma-work started, the leftovers a task left behind, kill · cleanup.
+  registerNodeProcessRoutes(server, authMiddleware, csrfMiddleware);
 
   // Health check
   server.get('/health', async (_request, reply) => {
