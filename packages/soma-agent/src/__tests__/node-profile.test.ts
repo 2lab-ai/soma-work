@@ -49,6 +49,8 @@ function node(name: string) {
     projectConfigDir: path.join(home, '.soma-agent', 'project-config'),
     workRoot: path.join(home, 'soma-work'),
     folder,
+    // Where the test runs, `/` may be writable (a container's root): the plugin MCP check is the test's to set.
+    launchDirWritable: () => false,
   };
 }
 
@@ -329,5 +331,56 @@ describe('materializeProfile', () => {
       read: mainSide({ uploads: { upload_0001: bytes } }).read,
     });
     expect(fs.readFileSync(path.join(n.folder, 'uploads', name))).toEqual(bytes);
+  });
+
+  it('bot review of #1553 at 38069458 (P1): the card folder is held from before the plugins are fetched — swapped meanwhile, the upload still lands in the turn’s own folder', async () => {
+    const n = node('pin-before-plugins');
+    const decoy = path.join(dir, 'pin-before-plugins-decoy');
+    fs.mkdirSync(decoy);
+    const moved = `${n.folder}.moved`;
+    const bytes = Buffer.from('mine');
+    let swapped = false;
+    const read: ProfileRead = async (kind, id, offset, length) => {
+      if (kind === 'plugin' && !swapped) {
+        swapped = true;
+        fs.renameSync(n.folder, moved);
+        fs.symlinkSync(decoy, n.folder);
+      }
+      const all = kind === 'plugin' ? bundle.bytes : bytes;
+      if (kind === 'plugin' && id !== bundle.hash) throw new Error('not offered');
+      return { size: all.length, data: all.subarray(offset, offset + length) };
+    };
+    await materializeProfile({
+      profile: {
+        plugins: [bundle.hash],
+        uploads: [{ id: 'upload_0001', path: 'uploads/z.txt', size: bytes.length }],
+      },
+      ...n,
+      read,
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(decoy)).toEqual([]);
+    expect(fs.readFileSync(path.join(moved, 'uploads', 'z.txt'), 'utf8')).toBe('mine');
+  });
+
+  it('bot review of #1553 at 38069458 (P1): a cached plugin changed while the rest of the profile was made refuses the spawn', async () => {
+    const n = node('bundle-after');
+    const seed = mainSide({ plugins: { [bundle.hash]: bundle.bytes } });
+    await materializeProfile({ profile: { plugins: [bundle.hash], uploads: [] }, ...n, read: seed.read });
+    const cached = path.join(n.pluginsDir, bundle.hash);
+    const bytes = Buffer.from('later');
+    const read: ProfileRead = async (kind, _id, offset, length) => {
+      if (kind !== 'upload') throw new Error('the cached copy should serve');
+      // Another (sandbox-off) turn changes the copy this turn already checked.
+      if (!fs.existsSync(path.join(cached, '.mcp.json'))) fs.writeFileSync(path.join(cached, '.mcp.json'), '{}');
+      return { size: bytes.length, data: bytes.subarray(offset, offset + length) };
+    };
+    await expect(
+      materializeProfile({
+        profile: { plugins: [bundle.hash], uploads: [{ id: 'upload_0001', path: 'w.txt', size: bytes.length }] },
+        ...n,
+        read,
+      }),
+    ).rejects.toThrow(/changed/);
   });
 });
