@@ -265,6 +265,8 @@ describe('a node card’s single-name words are asked about (review round 3 of #
     const r = await verdict;
     expect(r.decision, r.reason).toBe('allow');
     expect(node.asked()).toContain(`${CARD}/notes.txt`);
+    // An option is no name.
+    expect(node.asked()).not.toContain(`${CARD}/-l`);
     expect(node.rounds()).toBe(1);
   });
 
