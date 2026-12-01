@@ -128,6 +128,7 @@ import { setInstructionProgressListener } from './conversation/instruction-progr
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
 import { createNewTaskProvider, createSlackSteerUploader } from './conversation/new-task-provider';
+import { setNodeProcessSource } from './conversation/node-process-routes';
 import { setProjectRepoSource } from './conversation/project-memory-routes';
 import { effectiveViewerUrl } from './conversation/public-url';
 import { createSessionWorkLogAppender } from './conversation/session-work-log';
@@ -187,8 +188,12 @@ import { getPhoneCallStore } from './phone/store-instance';
 import { acquirePidLock, releasePidLock } from './pid-lock';
 import { BUNDLED_PLUGINS } from './plugin/bundled';
 import { PluginManager } from './plugin/plugin-manager';
-import { startProcessMonitor } from './process-monitor';
+import { runReadOnly, startProcessMonitor } from './process-monitor';
 import { setActiveCpuLimits, UserCpuLimits } from './process-monitor/cpu-limits';
+import { createCwdReader } from './process-monitor/cwd-reader';
+import { findTaskOfFolder, LeftoverKeeper } from './process-monitor/leftover-keeper';
+import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
+import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
@@ -940,6 +945,46 @@ async function start() {
       // the task card's node badge shows the nickname (src/process-monitor/worker-nicknames.ts).
       setActiveWorkerNicknames(new WorkerNicknames(DATA_DIR));
       setWorkerNodeSource(monitor);
+      // #1555 — what a task leaves behind is soma-work's to account for: every task process is recorded (with its
+      // owner and title) so a restart finds it again and a closed card's leftovers still show; a process that lost its
+      // parent while working in a task folder ({BASE_DIRECTORY}/{userId}/…) is found by a scan every minute. The main
+      // node view lists them by task and kills them (src/conversation/node-process-routes.ts).
+      const registry = claudeHandler.getSessionRegistry();
+      const leftovers = new LeftoverBook({
+        file: path.join(DATA_DIR, LEFTOVERS_FILE),
+        lookup: (key) => {
+          const s = registry.getSessionByKey(key);
+          return s?.ownerId ? { ownerId: s.ownerId, ownerName: s.ownerName, title: s.title } : undefined;
+        },
+      });
+      const cwdReader = createCwdReader(process.platform, runReadOnly);
+      const baseDirs = taskBaseDirs(config.baseDirectory);
+      const keeper = new LeftoverKeeper({
+        monitor,
+        book: leftovers,
+        scan:
+          cwdReader && baseDirs.length > 0 && typeof process.getuid === 'function'
+            ? { runPs: (args) => runReadOnly('ps', args), readCwds: cwdReader, baseDirs, uid: process.getuid() }
+            : undefined,
+        // The task that worked in a stray's session folder: a live one, else a closed one the archive kept (90 days).
+        taskOfFolder: (ownerId, folder) =>
+          findTaskOfFolder(
+            ownerId,
+            folder,
+            [...claudeHandler.getAllSessions()].map(([sessionKey, s]) => ({ ...s, sessionKey })),
+            getArchiveStore().listRecent(90 * 24 * 60 * 60 * 1000),
+          ),
+        logger,
+      });
+      keeper.start();
+      getClaudeChildProcessRegistry().onShutdown?.(() => leftovers.flush());
+      setNodeProcessSource({
+        fresh: (maxAgeMs) => monitor.fresh(maxAgeMs),
+        terminateMany: (inputs) => monitor.terminateMany(inputs),
+        inspect: (input) => monitor.inspect(input),
+        book: leftovers,
+        scanNow: () => keeper.scanNow(),
+      });
     }
 
     // user-memory-store, user-settings-store, AND user-skill-store mutate
