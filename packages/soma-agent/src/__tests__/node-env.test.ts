@@ -298,9 +298,13 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
   });
 
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
-  // card's): the system folders instead.
+  // card's): the system folders instead — those that pass the same rule (bot review at 112fd9b1; on macOS `/usr/sbin`
+  // holds a link through a folder nobody may look into, so it goes).
   it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {
-    expect(runnablePath('/tmp/node-tools:.:', ['/tmp'])).toBe('/usr/bin:/bin:/usr/sbin:/sbin');
-    expect(runnablePath('', ['/tmp'])).toBe('/usr/bin:/bin:/usr/sbin:/sbin');
+    for (const given of ['/tmp/node-tools:.:', '']) {
+      const fallback = runnablePath(given, ['/tmp']) ?? '';
+      expect(fallback.split(':').slice(0, 2)).toEqual(['/usr/bin', '/bin']);
+      for (const entry of fallback.split(':')) expect(['/usr/bin', '/bin', '/usr/sbin', '/sbin']).toContain(entry);
+    }
   });
 });
