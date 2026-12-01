@@ -230,6 +230,11 @@ export interface MessageEvent {
      */
     nodeRun?: string;
     /**
+     * #1535 (review round 2 of #1571) — the request of a node card that fell back to main before its first node turn,
+     * handed back by the line (a replay with its admission). Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    mainFallback?: boolean;
+    /**
      * True only for goal auto-continuation injections. Such a turn must
      * NEVER supersede a live request: if the slot is busy when this event
      * reaches concurrency control, the continuation is dropped (the active

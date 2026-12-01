@@ -53,6 +53,12 @@ export interface UserTaskEntry extends UserTaskThread {
    * node is still the person's and online, else tells the thread and gates it as a main request.
    */
   node?: string;
+  /**
+   * #1535 (review round 2 of #1571) — when its replay took the admission (or, for a new card planned onto the default
+   * node, its gate held it): the node card's first request stays in the line until its node turn starts (`started`)
+   * or the run ends, or comes back as a main request when the card falls back to main — so no restart loses it.
+   */
+  taken?: number;
 }
 
 export interface UserTaskLedger {
@@ -154,7 +160,7 @@ export function recoverAfterRestart(ledger: UserTaskLedger): UserTaskLedger {
     ...ledger,
     entries: ledger.entries.map((e) => {
       if (e.state !== 'admitted') return e;
-      const { admittedAt: _dropped, ...rest } = e;
+      const { admittedAt: _dropped, taken: _taken, ...rest } = e;
       return { ...rest, state: 'waiting' as const };
     }),
   };
@@ -180,6 +186,7 @@ export function parseLedger(raw: unknown): UserTaskLedger {
     if (entry.keys !== undefined && (!Array.isArray(entry.keys) || !entry.keys.every((k) => typeof k === 'string'))) {
       throw new Error('entry keys is not a list of keys');
     }
+    if (entry.taken !== undefined && typeof entry.taken !== 'number') throw new Error('entry taken is not a time');
     if (entry.node !== undefined && (typeof entry.node !== 'string' || !entry.node)) {
       throw new Error('entry node is not a node id');
     }

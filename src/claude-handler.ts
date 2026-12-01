@@ -106,7 +106,7 @@ import { withBundledPlugins } from './plugin/bundled';
 import type { SdkPluginPath } from './plugin/types';
 import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
-import { fallBackToMain, pinNodePlacement } from './remote-node-placement';
+import { fallBackToMain, nodeRunStarted, pinNodePlacement, takeNodeOfflineBeforeSpawn } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
 import {
@@ -1878,7 +1878,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // #1535 (review round 1 of #1571, V3.4) — the node went offline before the card's first node turn and nothing
         // was sent to it: the card is a main card now; the host gates the request this turn carried again as a main
         // request (the main limit) — it is not lost, and this turn does not run here.
-        if (dispatch.notStarted && session && fallBackToMain(session)) {
+        if (dispatch.notStarted && session && fallBackToMain(session, sessionKey)) {
           this.logger.info('Node offline before the card’s first node turn — the card falls back to main', {
             sessionKey,
           });
@@ -1886,6 +1886,8 @@ export class ClaudeHandler implements TurnSteeringPort {
         }
         throw new NodeTurnUnavailableError(dispatch.reason);
       }
+      // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
+      if (dispatch.kind === 'node' && sessionKey) takeNodeOfflineBeforeSpawn(sessionKey);
       const llmuxTenant =
         session?.nodePlacement !== undefined
           ? await nodeCardTenantKey(session.ownerId)
@@ -2486,6 +2488,8 @@ export class ClaudeHandler implements TurnSteeringPort {
               if (dispatch.kind === 'node' && pinNodePlacement(session)) {
                 this.logger.info('Node card pinned to its node', { sessionKey });
                 this.sessionRegistry.saveSessions();
+                // Review round 2 of #1571 — it started on its node: the line lets its first request go.
+                if (sessionKey) nodeRunStarted(sessionKey);
               }
               this.logger.info('Session initialized', {
                 sessionId: message.session_id,
@@ -2765,6 +2769,16 @@ export class ClaudeHandler implements TurnSteeringPort {
           yield result;
         }
       } catch (error) {
+        // #1535 (review round 2 of #1571, V3.4) — the hub found the node offline at the channel, before anything was
+        // sent (the port noted it): nothing ran there — the card falls back to main as at the dispatch gate.
+        if (dispatch.kind === 'node' && session && sessionKey && takeNodeOfflineBeforeSpawn(sessionKey)) {
+          if (fallBackToMain(session, sessionKey)) {
+            this.logger.info('Node offline at the channel before the spawn — the card falls back to main', {
+              sessionKey,
+            });
+            this.sessionRegistry.saveSessions();
+          }
+        }
         // Attach stderr content to error so downstream handlers can inspect it
         // (e.g., rate limit messages appear in stderr, not in error.message)
         const stderrContent = getStderrBuffer();

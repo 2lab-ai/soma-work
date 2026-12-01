@@ -211,34 +211,73 @@ export function pinIfRanOnNode(session: { nodePlacement?: NodePlacement; session
   return hasRunOnNode(session) ? pinNodePlacement(session) : false;
 }
 
-/** Cards the dispatch gate sent back to main before their first node turn, with the node they were on — by object. */
-const fellBackToMain = new WeakMap<object, string>();
+/**
+ * Review round 2 of #1571 — the host's line for a node card's first request (the per-user task queue, installed by the
+ * ingress with its planner): it holds the request from its gate until the card's first node turn starts (`started`),
+ * and takes it back as a main request when the card falls back to main (`handOff` — persisted before the placement
+ * goes); `mainCard` gives the card its main session folder once it is a main card.
+ */
+export interface NodeRunLine {
+  handOff(session: object, sessionKey: string): boolean;
+  started(sessionKey: string): void;
+  mainCard?(session: object, sessionKey: string): void;
+}
+
+let line: NodeRunLine | undefined;
+
+/** Install the host's line (the ingress, with its planner); undefined with either switch off. */
+export function setNodeRunLine(next: NodeRunLine | undefined): void {
+  line = next;
+}
 
 /**
- * Review round 1 of #1571 (V3.4) — the dispatch gate found the card's node offline before anything went to it: the card
- * never ran there (not pinned, no node CLI session — no spawn was sent), so it is a main card now. Its placement is
- * dropped and the card is marked for the host, which gates the request it carried again as a main request (the main
- * limit applies) and gives the card its main session folder. A card that ran on its node is never moved (R17): false.
+ * V3.4 — the card's node is offline before anything went to it (the dispatch gate's `notStarted`, or the hub refusing
+ * the channel before the spawn frame — `takeNodeOfflineBeforeSpawn`): the card never ran there, so it is a main card
+ * now. The request it carried is handed to the line first (review round 2 of #1571: persisted, so a restart finds it
+ * — or, before this, the card still placed and its request still held), then the placement is dropped and the card
+ * gets its main folder. A card that ran on its node is never moved (R17): false.
  */
-export function fallBackToMain(session: { nodePlacement?: unknown; sessionId?: string }): boolean {
+export function fallBackToMain(session: { nodePlacement?: unknown; sessionId?: string }, sessionKey?: string): boolean {
   const placement = session.nodePlacement as { nodeId?: unknown } | null | undefined;
   if (!placement || hasRunOnNode(session)) return false;
+  if (sessionKey) {
+    try {
+      line?.handOff(session, sessionKey);
+    } catch {
+      // The line could not take it: the card still falls back (its request is as a failed turn's).
+    }
+  }
   session.nodePlacement = undefined;
-  fellBackToMain.set(session, typeof placement.nodeId === 'string' ? placement.nodeId : '');
+  if (sessionKey) {
+    try {
+      line?.mainCard?.(session, sessionKey);
+    } catch {
+      // No main folder: the card works in its owner's folder.
+    }
+  }
   return true;
 }
 
-/** The node the card fell back to main from ({@link fallBackToMain}) — once; undefined when it did not. */
-export function takeMainFallbackNode(session: object | undefined): string | undefined {
-  if (!session) return undefined;
-  const nodeId = fellBackToMain.get(session);
-  fellBackToMain.delete(session);
-  return nodeId;
+/** The card's first node turn opened its CLI on the node: the line lets its request go. */
+export function nodeRunStarted(sessionKey: string): void {
+  try {
+    line?.started(sessionKey);
+  } catch {
+    // A line that cannot hear it lets the request go at the run's end.
+  }
 }
 
-/** The card fell back to main ({@link fallBackToMain}) — once. */
-export function takeMainFallback(session: object | undefined): boolean {
-  return takeMainFallbackNode(session) !== undefined;
+/** Turns whose node the hub found offline before anything was sent (by session key, until the claude handler reads it). */
+const offlineBeforeSpawn = new Set<string>();
+
+/** Review round 2 of #1571 — the hub refused this session's channel as offline before the spawn frame was sent. */
+export function noteNodeOfflineBeforeSpawn(sessionKey: string): void {
+  offlineBeforeSpawn.add(sessionKey);
+}
+
+/** Whether {@link noteNodeOfflineBeforeSpawn} was said of this session since it was last read — once. */
+export function takeNodeOfflineBeforeSpawn(sessionKey: string): boolean {
+  return offlineBeforeSpawn.delete(sessionKey);
 }
 
 /**

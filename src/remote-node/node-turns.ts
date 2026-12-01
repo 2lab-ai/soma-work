@@ -71,6 +71,7 @@ import {
   splitNodeMcpServers,
 } from '../mcp-config-builder';
 import { modelCatalog } from '../model-catalog';
+import { noteNodeOfflineBeforeSpawn } from '../remote-node-placement';
 import { CallClearance } from './call-clearance';
 import { FileBridge, withUploadRoot } from './file-bridge';
 import { GitCredentialRefusedError, type GitCredentials } from './git-credentials';
@@ -425,7 +426,14 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
               throw new Error('the placed node is no longer the card owner’s');
             }
-            return options.hub.openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion });
+            // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
+            // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
+            return options.hub
+              .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
+              .catch((error: unknown) => {
+                if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
+                throw error;
+              });
           });
           const channel = deferredChannel(opened);
           const split = splitTurnChannel(channel);

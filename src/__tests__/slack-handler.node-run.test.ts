@@ -211,7 +211,9 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     startWithContinuation.mockImplementationOnce(() => node.promise);
     const second = handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
     await tick();
-    expect(ledger.entries).toEqual([]);
+    // Nothing waits; the line holds the node card's request until its node turn starts (review round 2 of #1571).
+    const held = [expect.objectContaining({ sessionKey: 'C123:200.0', node: NODE, taken: expect.any(Number) })];
+    expect(ledger.entries).toEqual(held);
     expect(startWithContinuation).toHaveBeenCalledTimes(2);
     const planned = initialize.mock.calls.find(([e]) => e.thread_ts === '200.0')?.[0];
     expect(planned?.routeContext?.nodeRun).toBe(NODE);
@@ -224,10 +226,12 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await main.settle();
     installPlanner(undefined);
     await handler.handleMessage(message('300.0', { ts: '300.01' }), vi.fn());
-    expect(ledger.entries).toEqual([]);
+    expect(ledger.entries).toEqual(held);
     expect(startWithContinuation).toHaveBeenCalledTimes(3);
     node.resolve({ hasPendingChoice: false });
     await second;
+    // Its run ended: the line lets it go.
+    expect(ledger.entries).toEqual([]);
   });
 
   it('V3.4 — the default node offline: a main card — it waits for the main slot, and the thread is told', async () => {

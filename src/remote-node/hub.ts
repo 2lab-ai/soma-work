@@ -168,9 +168,15 @@ export interface ChannelClaim {
 export type ClaimRefusal = 'unknown' | 'bad-token' | 'expired' | 'stale-generation' | 'node-offline' | 'too-many';
 
 export class HubRefusedError extends Error {
-  constructor(message: string) {
+  /**
+   * #1535 (review round 2 of #1571) — refused because the node is not online, before anything was sent to it (no
+   * `open-channel`, no spawn frame): nothing of the turn ran there. A cap or any other refusal is not this.
+   */
+  readonly offline: boolean;
+  constructor(message: string, options: { readonly offline?: boolean } = {}) {
     super(message);
     this.name = 'HubRefusedError';
+    this.offline = options.offline === true;
   }
 }
 
@@ -561,7 +567,7 @@ export class RemoteNodeHub {
     const state = this.nodes.get(nodeId);
     const control = state?.control;
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
-      return Promise.reject(new HubRefusedError(`node ${nodeId} is not online`));
+      return Promise.reject(new HubRefusedError(`node ${nodeId} is not online`, { offline: true }));
     }
     if (state.pending.size >= this.limits.maxPendingChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} has too many unused channel tokens`));
