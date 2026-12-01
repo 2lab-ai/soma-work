@@ -147,8 +147,29 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     fs.symlinkSync(path.join(work, 'git'), path.join(linked, 'git'));
     fs.writeFileSync(path.join(plain, 'tool'), '#!/bin/sh\n', { mode: 0o755 });
     fs.symlinkSync('/usr/bin/true', path.join(plain, 'true-link'));
+    // Bot review at f3af6e14 (P1): a link whose target is not there yet — a turn could make it there.
+    const dangling = path.join(root, 'dangling-bin');
+    fs.mkdirSync(dangling);
+    fs.symlinkSync(path.join(work, 'tools', 'not-yet', 'git'), path.join(dangling, 'git'));
+    // … and one through a dangling link of a folder.
+    const chained = path.join(root, 'chained-bin');
+    fs.mkdirSync(chained);
+    fs.symlinkSync(path.join(root, 'later-link', 'git'), path.join(chained, 'git'));
+    fs.symlinkSync(path.join(work, 'later'), path.join(root, 'later-link'));
+    // Bot review at 1c1eb4b4 (P1): a link chain through the work root to a safe place (a turn could replace the link in
+    // the middle), and a link that never resolves (a cycle in the work root).
+    const through = path.join(root, 'through-bin');
+    fs.mkdirSync(through);
+    fs.symlinkSync('/usr/bin/true', path.join(work, 'git-link'));
+    fs.symlinkSync(path.join(work, 'git-link'), path.join(through, 'git'));
+    const cyclic = path.join(root, 'cyclic-bin');
+    fs.mkdirSync(cyclic);
+    fs.symlinkSync(path.join(work, 'loop'), path.join(work, 'loop'));
+    fs.symlinkSync(path.join(work, 'loop'), path.join(cyclic, 'git'));
     try {
-      expect(runnablePath([linked, plain, '/usr/bin'].join(':'), [work])).toBe([plain, '/usr/bin'].join(':'));
+      expect(runnablePath([linked, plain, dangling, chained, through, cyclic, '/usr/bin'].join(':'), [work])).toBe(
+        [plain, '/usr/bin'].join(':'),
+      );
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

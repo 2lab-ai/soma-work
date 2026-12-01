@@ -140,7 +140,9 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
     return names.some((name) => {
       const entry = path.join(folder, name);
       try {
-        return fs.lstatSync(entry).isSymbolicLink() && writes(fs.realpathSync(entry));
+        if (!fs.lstatSync(entry).isSymbolicLink()) return false;
+        const places = resolutionPlaces(entry);
+        return places === undefined || places.some(writes);
       } catch {
         return false;
       }
@@ -156,6 +158,54 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
     );
   // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in.
   return kept.length > 0 ? kept.join(path.delimiter) : SYSTEM_PATH;
+}
+
+/**
+ * Bot reviews of #1564 at f3af6e14 · 1c1eb4b4 (P1) — every place a path's resolution passes through, name by name: each
+ * link met on the way (wherever it sits — a turn could replace a link in a folder it writes) and where it lands, the
+ * target there or not (a turn could put it in place). Undefined when it does not resolve (a cycle, a chain past 40
+ * links, a link that cannot be read): a place nobody can name.
+ */
+export function resolutionPlaces(p: string): string[] | undefined {
+  const places: string[] = [];
+  let pending = path.resolve(p).split('/').filter(Boolean);
+  let at = '/';
+  let links = 0;
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    if (name === '.') continue;
+    if (name === '..') {
+      at = path.dirname(at);
+      continue;
+    }
+    const next = path.join(at, name);
+    let isLink: boolean;
+    try {
+      isLink = fs.lstatSync(next).isSymbolicLink();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+      // Not there (yet): where it would be.
+      places.push(path.join(next, ...pending));
+      return places;
+    }
+    if (!isLink) {
+      at = next;
+      continue;
+    }
+    places.push(next);
+    if (++links > 40) return undefined;
+    let target: string;
+    try {
+      target = fs.readlinkSync(next);
+    } catch {
+      return undefined;
+    }
+    if (path.isAbsolute(target)) at = '/';
+    pending = [...target.split('/').filter(Boolean), ...pending];
+  }
+  places.push(at);
+  return places;
 }
 
 /** The system's own program folders: the CLI's PATH when none of the configured ones may be run from. */
