@@ -397,4 +397,21 @@ describe('node paths are not main paths', () => {
     expect(inspect(settings(['/Users/owner/soma-work-secrets']))).toEqual(['args[1]: a main-side path']);
     expect(inspect(['--add-dir', '/Users/owner'])).toEqual(['args[1]: a main-side path']);
   });
+
+  // Bot review of #1564 at 112fd9b1 (P1) · earlier P2s: only the node's path as a whole value is the node's — a path
+  // below it, one climbing out of it, a sibling spelled with a space after it, and one it only ends are main paths still.
+  it('only the whole node path is taken out: below it, out of it by `..`, a spaced sibling, a longer one ending in it', () => {
+    expect(inspect(['--add-dir', '/Users/owner/soma-work/tools/server'])).toEqual(['args[1]: a main-side path']);
+    expect(inspect(['--add-dir', '/Users/owner/soma-work/../.aws'])).toEqual(['args[1]: a main-side path']);
+    expect(inspect(settings(['/Users/owner/soma-work copy/private']))).toEqual(['args[1]: a main-side path']);
+    expect(inspect(settings(['/Users/owner/soma-work/main/.env']))).toEqual(['args[1]: a main-side path']);
+    expect(
+      inspectSpawnFrame(
+        { cwd: 'card-1', args: ['--add-dir', '/srv/work/config'], env: {} },
+        { mainPaths: ['/srv/work'], nodePaths: ['/work'] },
+      ),
+    ).toEqual(['args[1]: a main-side path']);
+    // The whole value still is the node's.
+    expect(inspect(['--add-dir', '/Users/owner/soma-work'])).toEqual([]);
+  });
 });

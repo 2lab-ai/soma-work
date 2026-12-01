@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AGENT_ENV_ALLOWLIST, nodeCliEnv, readNodeConfig, runnablePath } from '../node-env';
+import { AGENT_ENV_ALLOWLIST, NodeConfigError, nodeCliEnv, readNodeConfig, runnablePath } from '../node-env';
 import { agentPaths } from '../paths';
 
 const dirs: string[] = [];
@@ -274,6 +274,25 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
       expect(runnablePath([listed, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
     } finally {
       fs.chmodSync(listed, 0o755);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Bot review of #1564 at 112fd9b1 (P1): the system folders the PATH falls back to are judged by the same rule — one
+  // holding a program linked into the work root is not handed back; none safe, no PATH at all (the agent does not start).
+  it('the fallback system folders are judged too: an unsafe one is left out, none safe refuses', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-fallback-')));
+    const work = path.join(root, 'soma-work');
+    fs.mkdirSync(work);
+    const linked = path.join(root, 'sys-linked');
+    const plain = path.join(root, 'sys-plain');
+    fs.mkdirSync(linked);
+    fs.mkdirSync(plain);
+    fs.symlinkSync(path.join(work, 'git'), path.join(linked, 'git'));
+    try {
+      expect(runnablePath(`${work}/bin`, [work], [linked, plain].join(':'))).toBe(plain);
+      expect(() => runnablePath(`${work}/bin`, [work], linked)).toThrow(NodeConfigError);
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
