@@ -320,13 +320,8 @@ async function main() {
       );
       await page.screenshot({ path: path.join(OUT, `${theme.tag}-folded.png`) });
 
-      // A4 — open it
-      await page.evaluate(() => {
-        const head = document
-          .getElementById('kanban')
-          ?.shadowRoot?.querySelector<HTMLElement>('.ib-group[data-group="await-archive"] > .ib-group-head');
-        head?.click();
-      });
+      // A4 — open it (Playwright's CSS locators pierce the element's open shadow root)
+      await page.locator('#kanban .ib-group[data-group="await-archive"] > .ib-group-head').click();
       await sleep(900);
       const open = await probe(page);
       console.log(`probe (open) ${JSON.stringify({ expanded: open.expanded, drawn: open.drawn })}`);
@@ -338,24 +333,9 @@ async function main() {
         `${theme.tag} A4 a click opens it: both cards drawn in the group`,
       );
       await page.screenshot({ path: path.join(OUT, `${theme.tag}-open.png`) });
-      const waitingBox = await page.evaluate(() => {
-        const r = document
-          .getElementById('kanban')
-          ?.shadowRoot?.querySelector('section.ib-col[data-col="waiting"]')
-          ?.getBoundingClientRect();
-        return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
-      });
-      if (waitingBox) {
-        await page.screenshot({
-          path: path.join(OUT, `${theme.tag}-open-column.png`),
-          clip: {
-            x: Math.max(0, waitingBox.x - 8),
-            y: Math.max(0, waitingBox.y - 8),
-            width: waitingBox.width + 16,
-            height: Math.min(waitingBox.height + 16, 1000),
-          },
-        });
-      }
+      await page
+        .locator('#kanban section.ib-col[data-col="waiting"]')
+        .screenshot({ path: path.join(OUT, `${theme.tag}-open-column.png`) });
 
       // A5 — a reload folds it again
       await page.reload();
