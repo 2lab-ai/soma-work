@@ -16,10 +16,14 @@
  *   (`taskCpuCap`). Policy limits only — the resource caps (frames, connections) are the hub's, unchanged.
  * - V3.4 / R17: the node offline before the card's first node turn → the card is a main card (placement dropped, the
  *   thread told, the main limit applies) — at the ingress plan, or at the dispatch gate when nothing was sent to the
- *   node yet ({@link fallBackToMain}: the host gates the request it carried again as a main request). A node card has
+ *   node yet ({@link fallBackToMain}: only once the line took its request back as a main request). A node card has
  *   no main session folder (ADR 0004 §8); it gets one when it falls back (`mainFallback`). Once the first node turn
  *   opened the CLI there the card is pinned ({@link pinNodePlacement}): offline, its turn is refused
  *   (`resolveNodeDispatch`) — never rerun on the main host.
+ * - Review round 3 of #1571: a turn that may be its card's first on the node holds its request in the line
+ *   (`firstNodeTurn`), whose one persisted state for it (`nodeRequest`: taken → started | handedToMain | let go) the plan
+ *   reads — a request carried to a card that already ran on its node is not run again (`alreadyStarted`), and a request
+ *   handed back to main wins over a placement a restart left behind (`handedToMain`).
  *
  * Pure but for what is injected: nothing here loads the remote code (the directory is the services' view, installed by
  * the daemon behind the switch).
@@ -212,10 +216,11 @@ export function pinIfRanOnNode(session: { nodePlacement?: NodePlacement; session
 }
 
 /**
- * Review round 2 of #1571 — the host's line for a node card's first request (the per-user task queue, installed by the
- * ingress with its planner): it holds the request from its gate until the card's first node turn starts (`started`),
- * and takes it back as a main request when the card falls back to main (`handOff` — persisted before the placement
- * goes); `mainCard` gives the card its main session folder once it is a main card.
+ * Review rounds 2–3 of #1571 — the host's line for a node card's first request (the per-user task queue, installed by
+ * the ingress with its planner): it holds the request from its gate; hears that its node turn started (`started` —
+ * persisted before the pin is saved); takes it back as a main request when the card falls back to main (`handOff` —
+ * true only when it took one, persisted before the placement goes); `mainCard` gives the card its main session folder
+ * once it is a main card.
  */
 export interface NodeRunLine {
   handOff(session: object, sessionKey: string): boolean;
@@ -232,38 +237,51 @@ export function setNodeRunLine(next: NodeRunLine | undefined): void {
 
 /**
  * V3.4 — the card's node is offline before anything went to it (the dispatch gate's `notStarted`, or the hub refusing
- * the channel before the spawn frame — `takeNodeOfflineBeforeSpawn`): the card never ran there, so it is a main card
- * now. The request it carried is handed to the line first (review round 2 of #1571: persisted, so a restart finds it
- * — or, before this, the card still placed and its request still held), then the placement is dropped and the card
- * gets its main folder. A card that ran on its node is never moved (R17): false.
+ * the channel before the spawn frame — `takeNodeOfflineBeforeSpawn`): the card never ran there. Its request is handed
+ * to the line first (review round 2 of #1571: persisted, so a restart finds it — or, before this, the card still
+ * placed and its request still held); only when the line took it (review round 3) is the placement dropped and the
+ * card given its main folder: true. Nothing taken (nothing held for the card, the line failing, no line): the card
+ * keeps its placement and the turn's error says the request did not run (`nodeOfflineFallbackText`) — false. A card
+ * that ran on its node is never moved (R17): false.
  */
 export function fallBackToMain(session: { nodePlacement?: unknown; sessionId?: string }, sessionKey?: string): boolean {
   const placement = session.nodePlacement as { nodeId?: unknown } | null | undefined;
-  if (!placement || hasRunOnNode(session)) return false;
-  if (sessionKey) {
-    try {
-      line?.handOff(session, sessionKey);
-    } catch {
-      // The line could not take it: the card still falls back (its request is as a failed turn's).
-    }
+  if (!placement || hasRunOnNode(session) || !sessionKey || !line) return false;
+  let handed = false;
+  try {
+    handed = line.handOff(session, sessionKey) === true;
+  } catch {
+    handed = false;
   }
+  if (!handed) return false;
   session.nodePlacement = undefined;
-  if (sessionKey) {
-    try {
-      line?.mainCard?.(session, sessionKey);
-    } catch {
-      // No main folder: the card works in its owner's folder.
-    }
+  try {
+    line.mainCard?.(session, sessionKey);
+  } catch {
+    // No main folder: the card works in its owner's folder.
   }
   return true;
 }
 
-/** The card's first node turn opened its CLI on the node: the line lets its request go. */
+/**
+ * The words of a node card's turn refused because its node is offline before its first node turn (V3.4), by what became
+ * of its request (fable review of #1571, round 3): handed back to the line as a main request, or not.
+ */
+export function nodeOfflineFallbackText(handed: boolean): string {
+  return handed
+    ? '노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 이 요청은 내 작업 대기열 맨 앞에서 메인 작업 한도를 기다리고, 자리가 나면 메인에서 한 번 시작합니다'
+    : '노드가 오프라인이라 이 요청은 실행하지 않았습니다 — 메인으로 넘기지 못했습니다. 다시 보내 주세요 (노드가 꺼져 있는 동안 보낸 요청은 메인 카드로 돕니다)';
+}
+
+/**
+ * The card's node turn opened its CLI on the node: the line hears it first (its request `started`, persisted — review
+ * round 3 of #1571), before the caller saves the pin.
+ */
 export function nodeRunStarted(sessionKey: string): void {
   try {
     line?.started(sessionKey);
   } catch {
-    // A line that cannot hear it lets the request go at the run's end.
+    // A line that cannot hear it: the pinned card still never runs the request again (`alreadyStarted`).
   }
 }
 
@@ -328,6 +346,11 @@ export interface TurnPlanInput<E extends PlanEvent> {
   readonly event: E;
   /** A replay the task queue admitted (its run location was decided when it entered the line). */
   readonly admitted: boolean;
+  /**
+   * Review round 3 of #1571 — the line handed a request of this card back to main (it is on its way, or this is it —
+   * `routeContext.mainFallback`): the card is a main card, whatever placement a restart left behind.
+   */
+  readonly handedToMain?: boolean;
 }
 
 export interface TurnPlan<E extends PlanEvent> {
@@ -347,6 +370,17 @@ export interface TurnPlan<E extends PlanEvent> {
    * dropped, the card is a main card now — the host gives it its main session folder (a node card has none).
    */
   readonly mainFallback?: boolean;
+  /**
+   * Review round 3 of #1571 — this turn may be its card's first on this node (a new card planned there, a placed card
+   * not yet pinned — `agent place`'s too): the line holds its request until its node turn starts, it is handed back to
+   * main, or its run ends.
+   */
+  readonly firstNodeTurn?: string;
+  /**
+   * Review round 3 of #1571 — a node request the line tried again (a carried node) reached a card that already ran on
+   * its node: that request's node turn started — it is not run a second time.
+   */
+  readonly alreadyStarted?: true;
 }
 
 export interface NodeRunPlanner {
@@ -416,7 +450,24 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       const carried = typeof input.event.routeContext?.nodeRun === 'string' && !!input.event.routeContext.nodeRun;
       const placement = input.session?.nodePlacement;
       if (placement !== undefined && placement !== null) {
-        if (hasRunOnNode(input.session)) return { event: input.event, offLimit: true };
+        if (hasRunOnNode(input.session)) {
+          // Review round 3 of #1571 — a request carried here is the one whose node turn pinned the card (a restart cut
+          // the line's word of it): not again.
+          return carried
+            ? { event: input.event, offLimit: true, alreadyStarted: true }
+            : { event: input.event, offLimit: true };
+        }
+        // Review round 3 of #1571 — the line handed the card's request back to main (a restart may have kept the
+        // placement): the hand-off wins — the card is a main card, what is left of the placement goes (told already).
+        if (input.handedToMain) {
+          if (input.session) input.session.nodePlacement = undefined;
+          try {
+            deps.save();
+          } catch {
+            // The placement is gone from memory either way; the next save keeps it gone.
+          }
+          return { ...main, mainFallback: true, ...(carried ? { claimLost: true } : {}) };
+        }
         // Before its first node turn the node is offline: the card is a main card now (V3.4).
         if (!directory.isOnline(placement.nodeId)) {
           const name = (() => {
@@ -435,7 +486,7 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
           say(input.event, offlineNoticeText(name));
           return { ...main, mainFallback: true, ...(carried ? { claimLost: true } : {}) };
         }
-        return { event: input.event, offLimit: true };
+        return { event: input.event, offLimit: true, firstNodeTurn: placement.nodeId };
       }
       // A card that exists already ran (or runs) where it is: its location is not chosen again. A carried node had a
       // node-only admission (no main slot): it is gated again as a main request (fable review of #1571, P2).
@@ -451,7 +502,7 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       if (typeof chosen === 'string' && chosen) {
         // 내 맥에서 실행 (the replay of the entry it claimed): checked again, here.
         const { node, online } = usable(directory, input.userId, chosen);
-        if (node && online) return { event, offLimit: true };
+        if (node && online) return { event, offLimit: true, firstNodeTurn: node.id };
         say(event, offlineNoticeText(node?.name ?? chosen));
         return { ...main, claimLost: true };
       }
@@ -476,7 +527,7 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
         say(event, offlineNoticeText(node.name));
         return main;
       }
-      return { event: withNodeRun(event, node.id), offLimit: true };
+      return { event: withNodeRun(event, node.id), offLimit: true, firstNodeTurn: node.id };
     },
 
     placeNewCard(session, sessionKey, nodeId) {

@@ -19,6 +19,20 @@ import { isLineRecord, personQueueId } from 'somalib/work-queue/line';
 
 export type UserTaskKind = 'request' | 'resume';
 export type UserTaskState = 'waiting' | 'admitted';
+/**
+ * #1535 (review round 3 of #1571) — where a node card's request is between its gate and its node turn, as the line keeps
+ * it (persisted): `taken` (held to be sent to the node — an admitted entry, no slot, no expiry) → `started` (its node
+ * turn surely started: written before the card is pinned) | `handedToMain` (handed back as a waiting main request — its
+ * card's placement yields to it). Let go (it did not start and the person was told, or its message lives elsewhere now)
+ * is no entry at all.
+ */
+export type NodeRequestState = 'taken' | 'started' | 'handedToMain';
+const NODE_REQUEST_STATES: readonly NodeRequestState[] = ['taken', 'started', 'handedToMain'];
+
+/** The line holds the entry for its node turn (`taken` or `started`): no slot, no expiry, one admission taken already. */
+export function heldForNode(e: Pick<UserTaskEntry, 'nodeRequest'>): boolean {
+  return e.nodeRequest === 'taken' || e.nodeRequest === 'started';
+}
 
 export interface UserTaskThread {
   sessionKey: string;
@@ -54,11 +68,11 @@ export interface UserTaskEntry extends UserTaskThread {
    */
   node?: string;
   /**
-   * #1535 (review round 2 of #1571) — when its replay took the admission (or, for a new card planned onto the default
-   * node, its gate held it): the node card's first request stays in the line until its node turn starts (`started`)
-   * or the run ends, or comes back as a main request when the card falls back to main — so no restart loses it.
+   * #1535 (review rounds 2–3 of #1571) — a node card's request in the line's one state for it ({@link NodeRequestState}):
+   * held from its replay's admission (or, for a turn that may be its card's first on the node, from its gate) until its
+   * node turn starts, it comes back as a main request, or its run ends — so no restart loses it or runs it twice.
    */
-  taken?: number;
+  nodeRequest?: NodeRequestState;
 }
 
 export interface UserTaskLedger {
@@ -153,15 +167,19 @@ export function update(ledger: UserTaskLedger, id: string, patch: Partial<UserTa
 /**
  * After a restart nothing admitted can still be on its way (the process that started it is gone): it waits again,
  * where it stood — one sent to its owner's node keeps that node (#1535, review round 1 of #1571): the line starts it
- * there again, once, outside the limit.
+ * there again, once, outside the limit. A node request does one thing per state (review round 3 of #1571): `started`
+ * — its node turn ran, it is never entered again (it leaves); `taken` — no sign it started, tried once more as it was
+ * sent; `handedToMain` — a waiting main request, as it stood.
  */
 export function recoverAfterRestart(ledger: UserTaskLedger): UserTaskLedger {
   return {
     ...ledger,
-    entries: ledger.entries.map((e) => {
-      if (e.state !== 'admitted') return e;
-      const { admittedAt: _dropped, taken: _taken, ...rest } = e;
-      return { ...rest, state: 'waiting' as const };
+    entries: ledger.entries.flatMap((e) => {
+      if (e.state !== 'admitted') return [e];
+      if (e.nodeRequest === 'started') return [];
+      const { admittedAt: _dropped, ...rest } = e;
+      if (rest.nodeRequest === 'taken') delete rest.nodeRequest;
+      return [{ ...rest, state: 'waiting' as const }];
     }),
   };
 }
@@ -186,7 +204,9 @@ export function parseLedger(raw: unknown): UserTaskLedger {
     if (entry.keys !== undefined && (!Array.isArray(entry.keys) || !entry.keys.every((k) => typeof k === 'string'))) {
       throw new Error('entry keys is not a list of keys');
     }
-    if (entry.taken !== undefined && typeof entry.taken !== 'number') throw new Error('entry taken is not a time');
+    if (entry.nodeRequest !== undefined && !NODE_REQUEST_STATES.includes(entry.nodeRequest)) {
+      throw new Error('entry node request state unknown');
+    }
     if (entry.node !== undefined && (typeof entry.node !== 'string' || !entry.node)) {
       throw new Error('entry node is not a node id');
     }

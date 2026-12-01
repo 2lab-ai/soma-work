@@ -45,6 +45,7 @@ import {
   append,
   emptyLedger,
   findEntry,
+  heldForNode,
   lineItemOf,
   positionOf,
   putFirst,
@@ -210,8 +211,14 @@ export interface UserQueueView {
 
 /** What the ingress needs of the queue (`SlackHandler.handleMessage`). */
 export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'dropSession'> &
-  // #1535 (review round 2 of #1571) — a node card's first request held by the line (optional: a port without it holds none).
-  Partial<Pick<UserTaskQueue, 'holdForNode' | 'releaseNodeHold' | 'handOffToMain' | 'hasWaiting'>>;
+  // #1535 (review rounds 2–3 of #1571) — a node card's request held by the line, in its one state (optional: a port
+  // without them holds none).
+  Partial<
+    Pick<
+      UserTaskQueue,
+      'entry' | 'holdForNode' | 'nodeRequestStarted' | 'handOffToMain' | 'releaseNodeRequest' | 'handedToMain'
+    >
+  >;
 
 export type StopOutcome = 'stopped' | 'pending' | 'gone';
 
@@ -352,24 +359,23 @@ export class UserTaskQueue {
    */
   takeAdmission(entryId: string, sessionKey: string): boolean {
     const entry = findEntry(this.ledger, entryId);
-    if (!entry || entry.state !== 'admitted' || entry.sessionKey !== sessionKey || entry.taken !== undefined) {
-      return false;
-    }
-    // #1535 (review round 2 of #1571) — a request sent to a node stays held until its node turn starts or it comes
-    // back as a main request: the line, not the process, keeps it.
-    this.commit(entry.node ? update(this.ledger, entryId, { taken: this.now() }) : remove(this.ledger, entryId));
+    if (!entry || entry.state !== 'admitted' || entry.sessionKey !== sessionKey || heldForNode(entry)) return false;
+    // #1535 (review round 2 of #1571) — a request sent to a node stays held (`taken`) until its node turn starts, it
+    // comes back as a main request or its run ends: the line, not the process, keeps it.
+    this.commit(entry.node ? update(this.ledger, entryId, { nodeRequest: 'taken' }) : remove(this.ledger, entryId));
     this.rememberLeft(entry);
     return true;
   }
 
   /**
-   * #1535 (review round 2 of #1571) — a new card the gate planned onto its owner's default node: its request is held
-   * like a claimed one (`taken`, holding no slot) until its node turn starts.
+   * #1535 (review rounds 2–3 of #1571) — a turn the gate planned as its card's first on the node (a new card on its
+   * owner's default node, a placed card not yet pinned): its request is held like a claimed one (`taken`, holding no
+   * slot) until its node turn starts. Its entry's id.
    */
   holdForNode(
     input: Pick<GateInput, 'userId' | 'sessionKey' | 'channel' | 'threadTs' | 'text' | 'message'>,
     nodeId: string,
-  ): void {
+  ): string {
     const now = this.now();
     const entry: UserTaskEntry = {
       id: this.newId(),
@@ -383,19 +389,33 @@ export class UserTaskQueue {
       state: 'admitted',
       admittedAt: now,
       node: nodeId,
-      taken: now,
+      nodeRequest: 'taken',
       message: JSON.parse(JSON.stringify(input.message)) as Record<string, unknown>,
     };
     this.commit(append(this.ledger, entry));
+    return entry.id;
   }
 
-  /** The node card's first node turn started (or its run ended): the requests held for these threads are let go. */
-  releaseNodeHold(sessionKeys: readonly string[]): void {
-    const held = this.ledger.entries.filter((e) => e.taken !== undefined && sessionKeys.includes(e.sessionKey));
+  /**
+   * Review round 3 of #1571 — the node turn of the request held for these threads surely started (its CLI opened on the
+   * node): `started`, persisted before the card is pinned — from here a restart never enters it again.
+   */
+  nodeRequestStarted(sessionKeys: readonly string[]): void {
+    const held = this.ledger.entries.filter((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
     if (held.length === 0) return;
     let next = this.ledger;
-    for (const e of held) next = remove(next, e.id);
+    for (const e of held) next = update(next, e.id, { nodeRequest: 'started' });
     this.commit(next);
+  }
+
+  /**
+   * Review round 3 of #1571 — the run of a held node request is over, or it never went (the person was told, or its
+   * message lives elsewhere now): a `taken` or `started` entry leaves. Never one handed back to main (a main request now).
+   */
+  releaseNodeRequest(entryId: string): void {
+    const entry = findEntry(this.ledger, entryId);
+    if (!entry || !heldForNode(entry)) return;
+    this.commit(remove(this.ledger, entryId));
   }
 
   /**
@@ -408,22 +428,26 @@ export class UserTaskQueue {
     to: { readonly sessionKey: string; readonly channel: string; readonly threadTs: string },
     rewrite: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m,
   ): boolean {
-    const held = this.ledger.entries.find((e) => e.taken !== undefined && sessionKeys.includes(e.sessionKey));
+    const held = this.ledger.entries.find((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
     if (!held?.message) return false;
-    const { node: _node, taken: _taken, admittedAt: _admitted, ...rest } = held;
+    const { node: _node, admittedAt: _admitted, ...rest } = held;
     const main: UserTaskEntry = {
       ...rest,
       ...to,
       state: 'waiting',
+      nodeRequest: 'handedToMain',
       message: JSON.parse(JSON.stringify(rewrite(held.message))) as Record<string, unknown>,
     };
     this.commit(putFirst(this.ledger, main));
     return true;
   }
 
-  /** An entry of this thread waits in the line (a follow-up of the thread does not go ahead of it). */
-  hasWaiting(sessionKey: string): boolean {
-    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.state === 'waiting');
+  /**
+   * Review round 3 of #1571 — a request of these threads was handed back to main and is on its way: its card is a main card
+   * (the plan drops a placement a restart left behind), and the thread's follow-ups do not go ahead of it.
+   */
+  handedToMain(sessionKeys: readonly string[]): boolean {
+    return this.ledger.entries.some((e) => e.nodeRequest === 'handedToMain' && sessionKeys.includes(e.sessionKey));
   }
 
   /** Start what may start: for one person, or for everyone who waits. */
@@ -881,9 +905,9 @@ export class UserTaskQueue {
   private expireAdmissions(): void {
     const cutoff = this.now() - ADMISSION_TTL_MS;
     for (const [key, r] of this.hostReservations) if (r.at < cutoff) this.hostReservations.delete(key);
-    // A held node request (`taken`) is not an admission on its way: it waits for its node turn, not for a slot.
+    // A held node request (`taken`, `started`) is not an admission on its way: it waits for its node turn, not a slot.
     const stale = this.ledger.entries.filter(
-      (e) => e.state === 'admitted' && e.taken === undefined && (e.admittedAt ?? 0) < cutoff,
+      (e) => e.state === 'admitted' && !heldForNode(e) && (e.admittedAt ?? 0) < cutoff,
     );
     if (stale.length === 0) return;
     let next = this.ledger;

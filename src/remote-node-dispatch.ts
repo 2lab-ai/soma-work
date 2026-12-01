@@ -10,7 +10,8 @@
  *   surfaces on, `userNodeDirectory()`) likewise; a placement anyone else made, or one naming no maker, is `refused`;
  * - the node offline (the user surfaces on, so its state is known) → `refused`: a node card is not run on the main host
  *   instead — a pinned card waits for its node (R17); one before its first node turn (nothing sent to the node:
- *   `notStarted`) goes back to main and its request is gated again there (V3.4, the claude handler's fallback).
+ *   `notStarted`) goes back to main once the line took its request back as a main request (V3.4, the claude handler's
+ *   fallback, which also words the turn's error by that outcome — `nodeOfflineFallbackText`).
  *
  * What the port then checks itself at the spawn: the placed node's owner is the session's (V5.5), and a turn someone
  * other than the owner speaks in gets the default sandbox, a notice to the owner and a record (V5.6) — an admin's
@@ -65,7 +66,8 @@ export type NodeDispatch =
       readonly reason: string;
       /**
        * Review round 1 of #1571 (V3.4) — certain that nothing ran on the node: its card never ran there (not pinned, no
-       * node CLI session) and nothing was sent to it. The card may fall back to main (`fallBackToMain`).
+       * node CLI session) and nothing was sent to it. The card may fall back to main (`fallBackToMain`); what the person
+       * reads then says what became of the request (review round 3), not `reason`.
        */
       readonly notStarted?: true;
     };
@@ -107,11 +109,11 @@ export async function resolveNodeDispatch(
           '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요',
       };
     }
-    // Review round 1 of #1571 (V3.4) — before the card's first node turn nothing went to the node: the card goes back
-    // to main and its request is gated again there (the main limit), not lost.
+    // Review round 1 of #1571 (V3.4) — before the card's first node turn nothing went to the node: the card may go back
+    // to main — if the line takes its request back (the claude handler); the words are then the outcome's (round 3).
     return {
       kind: 'refused',
-      reason: '노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 이 요청은 메인 작업 한도로 다시 줄을 섭니다',
+      reason: '노드가 오프라인입니다 — 이 카드는 아직 노드에서 돈 적이 없습니다',
       notStarted: true,
     };
   }
