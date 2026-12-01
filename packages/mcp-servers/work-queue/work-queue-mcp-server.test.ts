@@ -37,6 +37,7 @@ describe('work-queue MCP tools', () => {
       'queue_enter',
       'queue_done',
       'queue_cancel',
+      'queue_progress',
     ]);
     const enter = WORK_QUEUE_TOOLS.find((t) => t.name === 'queue_enter');
     expect(enter?.inputSchema.required).toEqual(['queue', 'keys']);
@@ -197,5 +198,74 @@ describe('readPinnedQueuesFromConfigFile', () => {
     fs.writeFileSync(file, '{ broken');
     fs.utimesSync(file, new Date(), new Date(Date.now() + 5_000));
     expect(pinned()).toEqual(['qa-dev2']);
+  });
+});
+
+describe('Lane threads — the deploy a QA batch covers, and its progress', () => {
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const DEPLOY = {
+    repo: 'acme/app',
+    target: 'deploy/staging',
+    before: '89abcde',
+    after: SHA,
+    version: '1.4.2',
+  };
+
+  it('queue_enter and queue_try take a structured deploy (the host opens one thread per batch from it)', () => {
+    for (const name of ['queue_enter', 'queue_try']) {
+      const tool = WORK_QUEUE_TOOLS.find((t) => t.name === name);
+      expect(Object.keys(tool?.inputSchema.properties ?? {})).toContain('deploy');
+    }
+    const r = tools('1.1').call('queue_enter', { queue: 'qa-staging', keys: ['ABC-1'], deploy: DEPLOY });
+    expect(r).toMatchObject({ ok: true, status: 'running' });
+    expect(store.read().entries[0].deploy).toEqual(DEPLOY);
+  });
+
+  it('a deploy that is not one is refused with a fix-it answer', () => {
+    const r = tools('1.1').call('queue_enter', { queue: 'qa-staging', keys: ['ABC-1'], deploy: { repo: 'o/r' } });
+    expect(r).toMatchObject({ ok: false, code: 'INVALID_DEPLOY' });
+    expect(store.read().entries).toHaveLength(0);
+  });
+
+  it('queue_progress: the holder reports totals, issue statuses and the report link; others are refused', () => {
+    const tool = WORK_QUEUE_TOOLS.find((t) => t.name === 'queue_progress');
+    expect(tool?.inputSchema.required).toEqual(['entry']);
+    const a = tools('1.1');
+    a.call('queue_enter', { queue: 'qa-staging', keys: ['ABC-1', 'ABC-2'], deploy: DEPLOY });
+    const id = store.read().entries[0].id;
+    expect(tools('2.2').call('queue_progress', { entry: id, total: 2 })).toMatchObject({
+      ok: false,
+      code: 'NOT_HOLDER',
+    });
+    expect(
+      a.call('queue_progress', { entry: id, total: 2, cases: 9, issues: [{ key: 'ABC-1', status: 'running' }] }),
+    ).toMatchObject({ ok: true, progress: { total: 2, cases: 9 } });
+    expect(a.call('queue_progress', { entry: id, report: 'https://reports.example/r.html' })).toMatchObject({
+      ok: true,
+      progress: { total: 2, cases: 9, report: 'https://reports.example/r.html' },
+    });
+    expect(a.call('queue_progress', { entry: id, issues: [{ key: 'ABC-1', status: 'nope' }] })).toMatchObject({
+      ok: false,
+      code: 'INVALID_PROGRESS',
+    });
+    expect(a.call('queue_progress', { total: 1 })).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+  });
+});
+
+describe('Lane threads — queue_progress names the lane thread the host keeps', () => {
+  it('answers `thread` once the host has one for the entry', () => {
+    const t = createWorkQueueTools({
+      store,
+      pinned: () => [],
+      context: { user: 'U1', channel: 'C1', threadTs: '1.1' },
+      now: () => 1_000,
+      threadOf: (entry, run) =>
+        entry === 'wq-1' && run === '1000:C1:1.1' ? { channel: 'C0QATHRD01', ts: '1796050000.000001' } : undefined,
+    });
+    t.call('queue_enter', { queue: 'qa-staging', keys: ['ABC-1'] });
+    expect(t.call('queue_progress', { entry: 'wq-1', total: 1 })).toMatchObject({
+      ok: true,
+      thread: { channel: 'C0QATHRD01', ts: '1796050000.000001' },
+    });
   });
 });

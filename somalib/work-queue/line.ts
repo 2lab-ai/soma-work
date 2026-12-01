@@ -10,6 +10,7 @@
  * Pure: plain data in, plain data out. The lane ledger (`ledger.ts`, shared between processes in SQLite) and the
  * per-person queue (`src/user-task-queue`, in the host) keep their own entries and use these rules on them.
  */
+import type { WorkQueueDeploy, WorkQueueProgress } from './run';
 
 export interface LineHolder {
   user: string;
@@ -86,6 +87,11 @@ export interface LineRecord {
   endedAt: number;
   end: LineEnd;
   reason?: string;
+  /** A lane entry's deploy and last progress, kept for its channel thread's close. */
+  deploy?: WorkQueueDeploy;
+  progress?: WorkQueueProgress;
+  /** When the lane entry's thread learned it runs (its enter answer or the host's wake). */
+  notifiedAt?: number;
 }
 
 /** Records kept per ledger (newest last). */

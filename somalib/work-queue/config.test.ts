@@ -2,7 +2,13 @@
  * Lane names and `config.json#workQueues` (.prd/36 v2 D11): lanes need no configuration; the config only pins them.
  */
 import { describe, expect, it } from 'vitest';
-import { isQueueName, normalizeQueueName, parseWorkQueuesConfig } from './config';
+import {
+  isQueueName,
+  normalizeQueueName,
+  parseLaneThreadsConfig,
+  parseWorkQueuesConfig,
+  readLaneThreadsFromConfigFile,
+} from './config';
 
 describe('normalizeQueueName', () => {
   it('keeps a lane name as its one spelling: lower case, trimmed', () => {
@@ -57,5 +63,79 @@ describe('parseWorkQueuesConfig — the lanes a host pins', () => {
 
   it('anything else pins nothing, with a warning', () => {
     expect(parseWorkQueuesConfig('deploy')).toEqual({ queues: [], warnings: [expect.stringMatching(/workQueues/)] });
+  });
+});
+
+describe('parseLaneThreadsConfig — config.json#workQueueThreads', () => {
+  it('reads a channel per lane, the group to mention at a run start, and where Jira keys link', () => {
+    expect(
+      parseLaneThreadsConfig({
+        'qa-staging': {
+          channel: 'C0QATHRD01',
+          mention: '<!subteam^S0QAGROUP1|qa-team>',
+          browse: 'https://tracker.example/browse',
+        },
+      }),
+    ).toEqual({
+      threads: {
+        'qa-staging': {
+          channel: 'C0QATHRD01',
+          mention: '<!subteam^S0QAGROUP1|qa-team>',
+          browse: 'https://tracker.example/browse',
+        },
+      },
+      warnings: [],
+    });
+  });
+
+  it('a lane name is read in its one spelling; mention and browse are optional', () => {
+    expect(parseLaneThreadsConfig({ 'QA:staging': { channel: 'C0QATHRD01' } }).threads).toEqual({
+      'qa-staging': { channel: 'C0QATHRD01' },
+    });
+  });
+
+  it('skips with a warning what is not a channel id, a mention, or an https link — never posts raw markup', () => {
+    const r = parseLaneThreadsConfig({
+      'qa-staging': { channel: '#qa' },
+      'qa-preview': { channel: 'C0PREVIEW1', mention: '@qa-team' },
+      'qa-x': { channel: 'C0X000001', browse: 'javascript:x' },
+    });
+    expect(r.threads).toEqual({ 'qa-preview': { channel: 'C0PREVIEW1' }, 'qa-x': { channel: 'C0X000001' } });
+    expect(r.warnings).toHaveLength(3);
+  });
+
+  it('nothing configured = no lane posts a thread', () => {
+    expect(parseLaneThreadsConfig(undefined)).toEqual({ threads: {}, warnings: [] });
+    expect(parseLaneThreadsConfig([]).warnings).toHaveLength(1);
+  });
+});
+
+describe('parseLaneThreadsConfig — allow', () => {
+  it('keeps Slack user ids and environment users, and warns about the rest', () => {
+    const r = parseLaneThreadsConfig({
+      'qa-staging': { channel: 'C0QATHRD01', allow: ['U0AAAAAAA', 'env:qa-env', 'bob'] },
+    });
+    expect(r.threads['qa-staging'].allow).toEqual(['U0AAAAAAA', 'env:qa-env']);
+    expect(r.warnings).toHaveLength(1);
+  });
+});
+
+describe('readLaneThreadsFromConfigFile — a config it cannot read is not an empty one', () => {
+  it('before any good read an unreadable file throws (the lane threads skip that look); after one it keeps the last', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-threads-config-'));
+    const file = path.join(dir, 'config.json');
+    const read = readLaneThreadsFromConfigFile(file);
+    expect(read()).toEqual({});
+    fs.writeFileSync(file, '{broken');
+    expect(() => read()).toThrow();
+    fs.writeFileSync(file, JSON.stringify({ workQueueThreads: { 'qa-staging': { channel: 'C0QATHRD01' } } }));
+    expect(read()).toEqual({ 'qa-staging': { channel: 'C0QATHRD01' } });
+    fs.writeFileSync(file, '{broken again');
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+    expect(read()).toEqual({ 'qa-staging': { channel: 'C0QATHRD01' } });
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

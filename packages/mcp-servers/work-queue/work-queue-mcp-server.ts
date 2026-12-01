@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
 /**
- * work-queue MCP server (.prd/36 v2 §4.1, .prd/37 §3) — the one way a model lines up for a lane.
+ * work-queue MCP server (.prd/36 v2 §4.1, .prd/37 §3) — the one way a model lines up for a lane. A deploy batch names
+ * its deploy at enter and reports its progress (`queue_progress`), from which the host keeps the lane's channel
+ * thread.
  *
  * A lane is named by the work that uses it (`qa-dev2`, `deploy-stage0`) and exists from its first entry: nothing is
  * configured first (`config.json#workQueues` only pins lanes so they show while empty). The server knows nothing about
@@ -20,14 +22,22 @@ import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 import { normalizeQueueName, readPinnedQueuesFromConfigFile } from '@soma/process-shared/work-queue/config.js';
 import {
+  LANE_THREADS_FILE,
+  type LaneThreadRef,
+  laneRunKey,
+  readLaneThreadRef,
+} from '@soma/process-shared/work-queue/lane-thread-file.js';
+import {
   briefOf,
   endEntry,
   enterQueue,
   entriesOfHolder,
   queuePosition,
   queueViews,
+  setProgress,
   type WorkQueueHolder,
 } from '@soma/process-shared/work-queue/ledger.js';
+import { RUN_ISSUE_STATUSES } from '@soma/process-shared/work-queue/run.js';
 import { WORK_QUEUE_FILE, WorkQueueStore, workQueueStoreAvailable } from '@soma/process-shared/work-queue/store.js';
 
 const logger = new StderrLogger('WorkQueueMCP');
@@ -62,6 +72,23 @@ const ENTER_PROPS = {
     description: 'The work this entry is for: Jira keys or GitHub owner/repo#number. At least one.',
   },
   note: { type: 'string', description: 'One line for people reading the queue (what runs).' },
+  deploy: {
+    type: 'object',
+    description:
+      'The deploy this batch covers, when the work is a deploy or the QA of one: {repo: "owner/name", target: the ' +
+      'branch deployed to (e.g. "deploy/staging"), after: the deployed commit, before?: the previous deploy commit, ' +
+      'version?: e.g. "1.4.2"}. A lane the host posts threads for opens one channel thread per entry from it ' +
+      '(never from the note). Leave it out for work that is not a deploy batch.',
+    properties: {
+      repo: { type: 'string' },
+      target: { type: 'string' },
+      after: { type: 'string' },
+      before: { type: 'string' },
+      version: { type: 'string' },
+    },
+    required: ['repo', 'target', 'after'],
+    additionalProperties: false,
+  },
 };
 
 export const WORK_QUEUE_TOOLS: WorkQueueToolDefinition[] = [
@@ -99,10 +126,15 @@ export const WORK_QUEUE_TOOLS: WorkQueueToolDefinition[] = [
     name: 'queue_done',
     description:
       'The work of your running entry ended (passed or failed): free the lane. The next waiting entry starts at once ' +
-      'and its thread is woken. Call it as soon as the work ends — a turn that ends holding the lane gets it taken back.',
+      'and its thread is woken. Call it as soon as the work ends — a turn that ends holding the lane gets it taken back. ' +
+      'When the run did not finish its work (stopped at a precondition, incomplete, failed), say why in `reason`: the ' +
+      "lane's channel thread closes with it.",
     inputSchema: {
       type: 'object',
-      properties: { entry: { type: 'string', description: 'Your entry id (wq-…).' } },
+      properties: {
+        entry: { type: 'string', description: 'Your entry id (wq-…).' },
+        reason: { type: 'string', description: 'Why the run ended without finishing, in one line.' },
+      },
       required: ['entry'],
       additionalProperties: false,
     },
@@ -122,6 +154,47 @@ export const WORK_QUEUE_TOOLS: WorkQueueToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'queue_progress',
+    description:
+      "Report how far your entry's run got, so its channel thread (on lanes that have one) stays current: started = " +
+      'true when the QA work really starts, total = ' +
+      "issues it checks, cases = test cases planned, issues = each issue's status " +
+      `(${RUN_ISSUE_STATUSES.join(' · ')}), report = the http(s) link of the live or final report. Send only what ` +
+      'changed — fields you leave out keep their value; an issue you name takes its new status. Call it after you ' +
+      'plan the run, after each issue, and when the report is up. Only the thread holding the entry reports. The ' +
+      'answer names the channel thread the host keeps for the entry (`thread`: channel, ts) once there is one — a ' +
+      'producer that can post to that channel replies there rather than opening a second root.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        entry: { type: 'string', description: 'Your entry id (wq-…).' },
+        started: {
+          type: 'boolean',
+          description:
+            'true once the QA work really starts, while your entry runs (holds the lane) — the QA group is called ' +
+            'then, once. Sent while the entry still waits, it is not a start; an issue you put `running` also starts.',
+        },
+        total: { type: 'integer', minimum: 0 },
+        cases: { type: 'integer', minimum: 0 },
+        issues: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string' },
+              status: { type: 'string', enum: [...RUN_ISSUE_STATUSES] },
+            },
+            required: ['key', 'status'],
+            additionalProperties: false,
+          },
+        },
+        report: { type: 'string', description: 'http(s) link of the live or final report.' },
+      },
+      required: ['entry'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export interface WorkQueueToolsDeps {
@@ -133,6 +206,9 @@ export interface WorkQueueToolsDeps {
   now: () => number;
   /** False when this runtime cannot keep the ledger (no `node:sqlite`): the queue is off. Default: available. */
   available?: () => boolean;
+  /** The channel thread the host keeps for an entry. Default: none. */
+  /** The host's channel thread for this run (`run` = `laneRunKey` of the entry) — never another run's. */
+  threadOf?: (entry: string, run: string) => LaneThreadRef | undefined;
 }
 
 /** Every answer: JSON with `ok`, and `next` — what the model does now, in one line. */
@@ -172,7 +248,11 @@ export function createWorkQueueTools(deps: WorkQueueToolsDeps): {
       return fail('INVALID_ARGS', '`queue` is required (e.g. "qa-dev2").');
     }
     const result = deps.store.mutate((ledger) =>
-      enterQueue(ledger, { queue: args.queue as string, keys: args.keys, holder, note: args.note, mode }, deps.now()),
+      enterQueue(
+        ledger,
+        { queue: args.queue as string, keys: args.keys, holder, note: args.note, mode, deploy: args.deploy },
+        deps.now(),
+      ),
     );
     if (!result.ok) {
       const next =
@@ -245,6 +325,26 @@ export function createWorkQueueTools(deps: WorkQueueToolsDeps): {
     };
   };
 
+  const progress = (args: Record<string, unknown>, holder: WorkQueueHolder): WorkQueueAnswer => {
+    const id = entryArg(args);
+    if (!id) return fail('INVALID_ARGS', '`entry` is required (the wq-… id queue_enter returned).');
+    const { entry: _entry, ...update } = args;
+    const result = deps.store.mutate((ledger) =>
+      setProgress(ledger, { id, actor: holder, progress: update }, deps.now()),
+    );
+    if (!result.ok) {
+      return {
+        ...result,
+        next:
+          result.code === 'INVALID_PROGRESS'
+            ? 'Fix the report and send it again.'
+            : 'Report on your own running entry.',
+      };
+    }
+    const thread = deps.threadOf?.(result.entry.id, laneRunKey(result.entry));
+    return { ok: true, entry: result.entry.id, progress: result.progress, ...(thread ? { thread } : {}) };
+  };
+
   return {
     call(name, args) {
       if (deps.available && !deps.available()) {
@@ -262,6 +362,7 @@ export function createWorkQueueTools(deps: WorkQueueToolsDeps): {
       if (name === 'queue_enter') return enter(args, holder, 'wait');
       if (name === 'queue_try') return enter(args, holder, 'try');
       if (name === 'queue_done' || name === 'queue_cancel') return end(name, args, holder);
+      if (name === 'queue_progress') return progress(args, holder);
       throw new Error(`Unknown tool: ${name}`);
     },
   };
@@ -291,6 +392,7 @@ class WorkQueueMcpServer extends BaseMcpServer {
       context: parseContext(process.env.SOMA_WORK_QUEUE_CONTEXT),
       now: () => Date.now(),
       available: workQueueStoreAvailable,
+      threadOf: (entry, run) => readLaneThreadRef(path.join(dataDir, LANE_THREADS_FILE), entry, run),
     });
   }
 

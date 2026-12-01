@@ -1,0 +1,881 @@
+/**
+ * Lane threads — every QA batch of a configured lane gets one channel thread, kept by the host.
+ *
+ * All QA runs line up in a lane (`qa-staging`), so the lane is the one place that sees every run start, wait and end —
+ * whichever skill runs it and however it ends. A producer names the deploy its batch covers when it enters
+ * (`deploy`, structured — the note is never parsed) and reports progress (`queue_progress`). From the ledger the host
+ * keeps one root per entry in the lane's channel (`config.json#workQueueThreads`):
+ *
+ * - **line-up** → the root at once: `<KST> - <target> QA <ver> (<sha7>) · QA 대기 (대기열 n번째)`, N issues, each issue
+ *   with its status, the run's own thread link. A turn the lane granted but the producer has not taken up yet reads
+ *   `QA 준비 중`.
+ * - **really starts** (the producer said `started`, or its thread took the turn) → `QA 진행 중` and one reply that
+ *   mentions the QA group — once, never before the work starts.
+ * - **progress** → `총 N 건 / 총 M 케이스 진행중`, each issue's status, the report link.
+ * - **every end** → by what the run reported, not by how the lane was freed: all passed `QA 완료`, failures
+ *   `QA 완료 — 실패 n`, unfinished issues `QA 미완` (with the producer's reason), never ran `QA 미실행`, given back
+ *   `QA 중단`, nothing reported `QA 종료`; one result reply. An entry that entered and ended between two looks still
+ *   gets its closed root, so no batch is invisible.
+ *
+ * Who may open a thread: the host's admins, environment users and the lane's `allow` list (`mayAnnounce`) — a
+ * channel announcement with a group mention is not something any session that can line up may make.
+ *
+ * Delivery is at-most-once per message, by intent: before a root or a reply goes out the host stores that it is about
+ * to send it; after a crash between the send and the save it looks the message up in Slack (`findOwn`, by the
+ * `[wq-…]` marker every message carries) instead of sending again. The thread map lives in
+ * `DATA_DIR/work-queue-threads.json` (atomic, `.bak`); an unreadable file stops all posting until it reads again (it is
+ * never replaced by an empty one), a refused save keeps new roots from going out until it saves. A closed thread is
+ * forgotten only after its record left the ledger, so the same record never gets a second root; an open thread whose
+ * record left the ledger is closed as `기록 없음`. A Slack error that will not pass (deleted root, archived channel)
+ * closes the thread instead of retrying forever. Only this host's bot writes these messages.
+ */
+
+import { randomBytes } from 'node:crypto';
+import { type ChatPostMessageArguments, LogLevel, WebClient, type WebClientOptions } from '@slack/web-api';
+import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import type { LaneThreadConfig } from 'somalib/work-queue/config';
+import { laneRunKey } from 'somalib/work-queue/lane-thread-file';
+import type { WorkQueueEntry, WorkQueueLedger } from 'somalib/work-queue/ledger';
+import { queuePosition } from 'somalib/work-queue/ledger';
+import type { LineRecord } from 'somalib/work-queue/line';
+import type { RunIssueStatus, WorkQueueDeploy, WorkQueueProgress } from 'somalib/work-queue/run';
+import { Logger } from '../logger';
+
+export interface LaneThreadSlack {
+  /** A channel message (`threadTs` = a reply). Throws when Slack refuses. */
+  post(channel: string, text: string, threadTs?: string): Promise<{ ts?: string }>;
+  /** Edit our own message. Throws when Slack refuses. */
+  update(channel: string, ts: string, text: string): Promise<void>;
+  /** The link to a message; null when it cannot be read. */
+  permalink(channel: string, ts: string): Promise<string | null>;
+  /**
+   * Our own message holding `marker`: a channel message since `oldestMs`, or (with `threadTs`) a reply in that
+   * thread. Its ts when found, undefined when not; throws when Slack cannot be read.
+   */
+  findOwn(channel: string, marker: string, opts: { threadTs?: string; oldestMs: number }): Promise<string | undefined>;
+}
+
+export type LaneThreadPhase = 'opening' | 'waiting' | 'running' | 'closed';
+
+export interface LaneThreadRecord {
+  queue: string;
+  channel: string;
+  /** The root; absent while `opening` (the post is on its way or its answer was lost). */
+  ts?: string;
+  /** `<KST> - <target> QA <ver> (<sha7>)`, for a close without a record. */
+  header: string;
+  /** Random per thread: with the entry id it makes the messages' mark unique across hosts and ledgers. */
+  nonce?: string;
+  /**
+   * The entry id the marks carry, when the thread is kept under another key: a new ledger reused its id for another
+   * run, so the old thread moved aside to be closed under its own marks.
+   */
+  entry?: string;
+  /** The run it belongs to ({@link laneRunKey}): an entry id reused by a new ledger is another run. */
+  run?: string;
+  phase: LaneThreadPhase;
+  /** The start reply is about to go / went out. */
+  startIntent?: boolean;
+  /** The start is handled: its reply went out, or it never will (a root opened for a run that had already ended). */
+  started: boolean;
+  /** The result reply is about to go / went out. */
+  resultIntent?: boolean;
+  resulted: boolean;
+  /** The root text Slack last accepted. */
+  text: string;
+  /** The run's own thread (where the producer works and reports). */
+  runLink?: string;
+  openedAt: number;
+  updatedAt: number;
+}
+
+export interface LaneThreadState {
+  version: 1;
+  /** When lane threads first ran on this host. */
+  since: number;
+  /**
+   * Since when each lane is configured here (reset when it leaves the config): its records that ended before are
+   * history, not batches to show.
+   */
+  lanes?: Record<string, number>;
+  threads: Record<string, LaneThreadRecord>;
+}
+
+export interface LaneThreadStore {
+  /** The stored state; undefined when there is none yet. Throws when it exists but cannot be read. */
+  load(): LaneThreadState | undefined;
+  save(state: LaneThreadState): void;
+}
+
+export interface LaneThreadsDeps {
+  config: () => Readonly<Record<string, LaneThreadConfig>>;
+  slack: LaneThreadSlack;
+  store: LaneThreadStore;
+  /** May this holder open a lane's channel thread (besides the lane's `allow`)? Absent: only the lane's `allow`. */
+  mayAnnounce?: (user: string, lane: LaneThreadConfig) => boolean;
+  now?: () => number;
+}
+
+/** Records and closed threads older than this are history: never a new root, and the closed map entry may go. */
+export const LANE_THREAD_KEEP_MS = 14 * 24 * 60 * 60_000;
+
+/** Slack errors that will not pass by retrying: the thread is closed instead. */
+const PERMANENT_SLACK_ERRORS = new Set([
+  'message_not_found',
+  'thread_not_found',
+  'channel_not_found',
+  'is_archived',
+  'not_in_channel',
+  'cant_update_message',
+  'edit_window_closed',
+  'msg_too_long',
+]);
+
+function slackError(error: unknown): string | undefined {
+  const e = error as { data?: { error?: unknown }; code?: unknown } | null;
+  const code = e?.data?.error;
+  return typeof code === 'string' ? code : undefined;
+}
+
+const STATUS_KO: Record<RunIssueStatus, string> = {
+  waiting: '대기',
+  running: '진행 중',
+  passed: '통과',
+  failed: '실패',
+  blocked: '막힘',
+  skipped: '보류',
+};
+
+const RELEASE_KO: Record<string, string> = {
+  'holder-idle': '세션이 일을 하지 않음',
+  'holder-asking': '사람 답을 오래 기다림',
+  'holder-stuck': '턴이 너무 오래 멈춰 있음',
+  'holder-gone': '세션이 사라짐',
+  'wake-expired': '차례를 알리지 못함',
+};
+
+/** `YYYY-MM-DD HH:MM KST`. */
+export function kstStamp(ms: number): string {
+  const d = new Date(ms + 9 * 60 * 60_000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} KST`;
+}
+
+/** `19분 15초`, `1시간 2분`. */
+export function durationKo(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return m ? `${h}시간 ${m}분` : `${h}시간`;
+  if (m > 0) return sec ? `${m}분 ${sec}초` : `${m}분`;
+  return `${sec}초`;
+}
+
+/** A key as a link: a Jira key under `browse`, a GitHub key on github.com, else the bare key. */
+function keyLink(key: string, browse: string | undefined): string {
+  const gh = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([0-9]+)$/.exec(key);
+  if (gh) return `<https://github.com/${gh[1]}/${gh[2]}/issues/${gh[3]}|${key}>`;
+  return browse ? `<${browse}/${key}|${key}>` : key;
+}
+
+/** Free text from a producer or a reason, as plain words on one line: no links, mentions or formatting marks. */
+function plain(text: string | undefined, max = 200): string {
+  return (text ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[<>|*_`~]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+/** A report link as stored, checked again before it becomes a Slack link. */
+function reportLink(v: RunView): string | undefined {
+  const r = v.progress?.report;
+  return r && /^https?:\/\/[^\s<>|]{1,500}$/.test(r) ? r : undefined;
+}
+
+/** A host reason (`holder-idle`, `admin:<id>`) in words; a producer's reason as plain text. */
+function reasonText(end: LineRecord['end'] | undefined, reason: string | undefined): string {
+  if (!reason) return '';
+  if (end === 'released' || end === 'cancelled') {
+    if (reason.startsWith('admin:')) return '관리자가 차례를 끝냄';
+    if (end === 'released' && RELEASE_KO[reason]) return RELEASE_KO[reason];
+  }
+  return plain(reason);
+}
+
+/**
+ * The run's mark in every message (`[wq-1 a1b2c3]` root, `[wq-1 a1b2c3 start]`, `[wq-1 a1b2c3 result]`) — ASCII,
+ * never translated; the nonce keeps it unique across hosts whose ledgers both have a `wq-1`.
+ */
+function marker(id: string, nonce: string | undefined, kind?: 'start' | 'result'): string {
+  const base = nonce ? `${id} ${nonce}` : id;
+  return kind ? `[${base} ${kind}]` : `[${base}]`;
+}
+
+/** What one entry (or its record) looks like to the thread. */
+interface RunView {
+  id: string;
+  queue: string;
+  deploy: WorkQueueDeploy;
+  keys: string[];
+  progress?: WorkQueueProgress;
+  enteredAt: number;
+  /** When the lane granted it. */
+  grantedAt?: number;
+  /** When its thread learned it runs (the enter answer, or the host's wake). */
+  notifiedAt?: number;
+  holder: { user: string; channel: string; threadTs: string };
+  /** Live: waiting/running with its place. Ended: how. */
+  live?: { state: 'waiting' | 'running'; position: number };
+  ended?: { end: LineRecord['end']; endedAt: number; reason?: string };
+}
+
+/**
+ * The QA work really started — only the producer's evidence (`started: true`, or an issue really worked on). The
+ * lane granting the turn, or the thread taking it, is not a start: a run can still stop before any QA.
+ */
+function startedAt(v: RunView): number | undefined {
+  return v.progress?.startedAt;
+}
+
+function issuesOf(v: RunView): Array<{ key: string; status: RunIssueStatus }> {
+  const reported = v.progress?.issues ?? [];
+  const keys = v.keys.filter((k) => !reported.some((i) => i.key === k));
+  return [...reported, ...keys.map((key) => ({ key, status: 'waiting' as const }))];
+}
+
+function count(issues: Array<{ status: RunIssueStatus }>, s: RunIssueStatus): number {
+  return issues.filter((i) => i.status === s).length;
+}
+
+/** How many issues the batch holds — the larger of its reported total and the issues named. One count everywhere. */
+function batchSize(v: RunView, issues: Array<unknown>): number {
+  return Math.max(v.progress?.total ?? 0, issues.length);
+}
+
+/** Issues the batch holds by its reported total that no report named — never counted as passed. */
+function unreported(v: RunView, issues: Array<unknown>): number {
+  return batchSize(v, issues) - issues.length;
+}
+
+/** An issue some run really finished QA on (a skip or a wait is not one). */
+function hasOutcome(issues: Array<{ status: RunIssueStatus }>): boolean {
+  return issues.some((i) => i.status === 'passed' || i.status === 'failed' || i.status === 'blocked');
+}
+
+function tally(issues: Array<{ status: RunIssueStatus }>): string {
+  const order: RunIssueStatus[] = ['passed', 'failed', 'blocked', 'skipped', 'running', 'waiting'];
+  return order
+    .map((s) => [s, count(issues, s)] as const)
+    .filter(([, n]) => n > 0)
+    .map(([s, n]) => `${STATUS_KO[s]} ${n}`)
+    .join(' · ');
+}
+
+function phaseOf(v: RunView): { emoji: string; label: string; closed: boolean } {
+  if (v.live?.state === 'waiting') {
+    return { emoji: ':hourglass_flowing_sand:', label: `QA 대기 (대기열 ${v.live.position}번째)`, closed: false };
+  }
+  if (v.live?.state === 'running') {
+    return startedAt(v) !== undefined
+      ? { emoji: ':arrows_counterclockwise:', label: 'QA 진행 중', closed: false }
+      : { emoji: ':hourglass_flowing_sand:', label: 'QA 준비 중 (차례 받음)', closed: false };
+  }
+  const e = v.ended;
+  const start = startedAt(v);
+  const took = e && start !== undefined ? ` · ${durationKo(e.endedAt - start)}` : '';
+  const issues = issuesOf(v);
+  if (start === undefined) {
+    // This run never started its own QA. A producer that never reported at all is not called a failure or a success.
+    if (e?.end === 'released') return { emoji: ':no_entry_sign:', label: 'QA 중단 (시작 전)', closed: true };
+    if (e?.end === 'done' && !v.progress && !e.reason) {
+      return { emoji: ':ballot_box_with_check:', label: 'QA 종료 (진행 보고 없음)', closed: true };
+    }
+    // Outcomes it reported from an earlier run (a resume) are still the batch's result; without any, nothing ran.
+    if (!hasOutcome(issues)) return { emoji: ':no_entry_sign:', label: 'QA 미실행', closed: true };
+  }
+  if (e?.end === 'cancelled') return { emoji: ':no_entry_sign:', label: `QA 취소${took}`, closed: true };
+  if (e?.end === 'released') return { emoji: ':warning:', label: `QA 중단${took}`, closed: true };
+  // done: what the run reported decides, not how the lane was freed. Green only when every issue of the batch —
+  // as many as its reported total — passed.
+  const open = count(issues, 'waiting') + count(issues, 'running') + unreported(v, issues);
+  if (open > 0 || e?.reason) return { emoji: ':warning:', label: `QA 미완${took}`, closed: true };
+  const failed = count(issues, 'failed');
+  const blocked = count(issues, 'blocked');
+  const skipped = count(issues, 'skipped');
+  if (failed > 0) return { emoji: ':x:', label: `QA 완료 — 실패 ${failed}${took}`, closed: true };
+  if (blocked > 0) return { emoji: ':warning:', label: `QA 완료 — 막힘 ${blocked}${took}`, closed: true };
+  if (skipped > 0) return { emoji: ':warning:', label: `QA 완료 — 보류 ${skipped}${took}`, closed: true };
+  return { emoji: ':white_check_mark:', label: `QA 완료${took}`, closed: true };
+}
+
+export function headerOf(v: Pick<RunView, 'deploy' | 'enteredAt'>): string {
+  const version = v.deploy.version ? `${v.deploy.version} ` : '';
+  return `${kstStamp(v.enteredAt)} - ${v.deploy.target} QA ${version}(${v.deploy.after.slice(0, 7)})`;
+}
+
+/** The root message of a run's thread. */
+export function renderRoot(
+  v: RunView,
+  config: Pick<LaneThreadConfig, 'browse'>,
+  runLink: string | undefined,
+  nonce: string | undefined,
+): string {
+  const phase = phaseOf(v);
+  const issues = issuesOf(v);
+  const total = batchSize(v, issues);
+  const cases = v.progress?.cases;
+  const lines: string[] = [`${phase.emoji} *${headerOf(v)}* · ${phase.label}`];
+  const caseText = cases !== undefined ? `총 ${cases} 케이스` : '케이스 집계 중';
+  if (phase.closed) {
+    const missing = unreported(v, issues);
+    const summary = [tally(issues), missing > 0 ? `미보고 ${missing}` : ''].filter(Boolean).join(' · ');
+    lines.push(`총 ${total} 건 / ${caseText} — ${summary || '결과 없음'}`);
+  } else if (v.live?.state === 'running' && startedAt(v) !== undefined) {
+    lines.push(`총 ${total} 건 / ${caseText}${cases !== undefined ? ' 진행중...' : ''}`);
+  } else {
+    lines.push(`총 ${total} 건 / ${caseText} · 대기`);
+  }
+  for (const i of issues) lines.push(`• ${keyLink(i.key, config.browse)} — ${STATUS_KO[i.status]}`);
+  const links: string[] = [];
+  const report = reportLink(v);
+  if (report) links.push(`<${report}|최종 QA 리포트>`);
+  if (runLink) links.push(`<${runLink}|실행 스레드>`);
+  const range = v.deploy.before ? ` ${v.deploy.before.slice(0, 7)}..${v.deploy.after.slice(0, 7)}` : '';
+  links.push(`${marker(v.id, nonce)} ${v.deploy.repo}${range}`);
+  lines.push(links.join(' · '));
+  return lines.join('\n');
+}
+
+function startText(v: RunView, mention: string | undefined, nonce: string | undefined): string {
+  const issues = issuesOf(v);
+  const total = batchSize(v, issues);
+  const cases = v.progress?.cases !== undefined ? `총 ${v.progress.cases} 케이스` : '케이스 집계 중';
+  return `${mention ? `${mention} ` : ''}QA 시작 ${marker(v.id, nonce, 'start')} — ${headerOf(v)}. 총 ${total} 건 / ${cases}. 진행 상황은 이 스레드의 첫 메시지에서 갱신됩니다.`;
+}
+
+function resultText(v: RunView, nonce: string | undefined): string {
+  const issues = issuesOf(v);
+  const e = v.ended;
+  const link = reportLink(v);
+  const report = link ? ` · <${link}|최종 QA 리포트>` : '';
+  const why = reasonText(e?.end, e?.reason);
+  const finished = issues.filter((i) => i.status !== 'waiting' && i.status !== 'running');
+  // Out of the whole batch, as the root counts it.
+  const all = batchSize(v, issues);
+  return (
+    `*결과* ${marker(v.id, nonce, 'result')} — ${phaseOf(v).label}${why ? `: ${why}` : ''}. ` +
+    `끝난 이슈 ${finished.length}/${all}: ${tally(finished) || '없음'}${report}`
+  );
+}
+
+function viewOfEntry(ledger: WorkQueueLedger, e: WorkQueueEntry): RunView | undefined {
+  if (!e.deploy) return undefined;
+  return {
+    id: e.id,
+    queue: e.queue,
+    deploy: e.deploy,
+    keys: [...e.keys],
+    progress: e.progress,
+    enteredAt: e.enteredAt,
+    grantedAt: e.grantedAt,
+    notifiedAt: e.notifiedAt,
+    holder: { ...e.holder },
+    live: { state: e.state, position: queuePosition(ledger, e) },
+  };
+}
+
+function viewOfRecord(r: LineRecord): RunView | undefined {
+  if (!r.deploy) return undefined;
+  return {
+    id: r.id,
+    queue: r.queue,
+    deploy: r.deploy,
+    keys: [...r.keys],
+    progress: r.progress,
+    enteredAt: r.enteredAt,
+    grantedAt: r.startedAt,
+    notifiedAt: r.notifiedAt,
+    holder: { ...r.holder },
+    ended: { end: r.end, endedAt: r.endedAt, reason: r.reason },
+  };
+}
+
+class PostingBlocked extends Error {}
+
+export class LaneThreads {
+  private readonly logger = new Logger('LaneThreads');
+  private readonly now: () => number;
+  private state: LaneThreadState | undefined;
+  /** The last save was refused: nothing goes to Slack until a save goes through. */
+  private dirty = false;
+  private running: Promise<void> | undefined;
+  private pending: WorkQueueLedger | undefined;
+  private readonly refused = new Set<string>();
+
+  constructor(private readonly deps: LaneThreadsDeps) {
+    this.now = deps.now ?? Date.now;
+  }
+
+  /**
+   * Bring every configured lane's threads in line with `ledger` (a ledger the host really read — never its empty
+   * starting value). One sync at a time: a call while one runs waits for it and then runs once with the latest
+   * ledger. Never rejects.
+   */
+  sync(ledger: WorkQueueLedger): Promise<void> {
+    this.pending = ledger;
+    if (!this.running) {
+      this.running = (async () => {
+        try {
+          while (this.pending) {
+            const next = this.pending;
+            this.pending = undefined;
+            try {
+              await this.syncOnce(next);
+            } catch (error) {
+              this.logger.warn('Lane threads sync failed', { error: (error as Error)?.message ?? String(error) });
+            }
+          }
+        } finally {
+          this.running = undefined;
+        }
+      })();
+    }
+    return this.running;
+  }
+
+  /** The state, or undefined while the stored one cannot be read (nothing is posted then — never a fresh map). */
+  private loadState(): LaneThreadState | undefined {
+    if (this.state) return this.state;
+    let loaded: LaneThreadState | undefined;
+    try {
+      loaded = this.deps.store.load();
+    } catch (error) {
+      this.logger.warn('Lane threads unreadable — posting paused until it reads', {
+        error: (error as Error)?.message ?? String(error),
+      });
+      return undefined;
+    }
+    this.state = loaded ?? { version: 1, since: this.now(), lanes: {}, threads: {} };
+    if (!loaded) this.save();
+    return this.state;
+  }
+
+  /** Save; false (and `dirty`) when the store refused. */
+  private save(): boolean {
+    if (!this.state) return false;
+    try {
+      this.deps.store.save(this.state);
+      this.dirty = false;
+      return true;
+    } catch (error) {
+      this.dirty = true;
+      this.logger.warn('Lane threads not saved — Slack waits until it saves', {
+        error: (error as Error)?.message ?? String(error),
+      });
+      return false;
+    }
+  }
+
+  /** Record that a message is about to go out; refuse to send it when that cannot be stored. */
+  private intend(): void {
+    if (!this.save()) throw new PostingBlocked('the thread map cannot be saved');
+  }
+
+  private async syncOnce(ledger: WorkQueueLedger): Promise<void> {
+    let config: Readonly<Record<string, LaneThreadConfig>>;
+    try {
+      config = this.deps.config();
+    } catch {
+      return;
+    }
+    const state = this.loadState();
+    if (!state) return;
+    // A map Slack is ahead of is not kept: nothing goes out until it saves again.
+    if (this.dirty && !this.save()) return;
+    const now = this.now();
+    state.lanes ??= {};
+    const lanes = state.lanes;
+    // A lane shows the batches that end from the moment it is configured here — never its backlog, and never what
+    // ended while it was switched off.
+    let changed = false;
+    for (const lane of Object.keys(lanes)) {
+      if (!config[lane]) {
+        delete lanes[lane];
+        changed = true;
+      }
+    }
+    for (const lane of Object.keys(config)) {
+      if (lanes[lane] === undefined) {
+        lanes[lane] = now;
+        changed = true;
+      }
+    }
+    if (changed && !this.save()) return;
+    const inLedger = new Set<string>();
+    for (const e of ledger.entries) {
+      inLedger.add(e.id);
+      const view = viewOfEntry(ledger, e);
+      if (!view) continue;
+      const t = this.threadOf(view);
+      if (t === null || t?.phase === 'closed') continue;
+      await this.keep(view, config[e.queue], t);
+    }
+    for (const r of ledger.records) {
+      if (inLedger.has(r.id)) continue;
+      inLedger.add(r.id);
+      const view = viewOfRecord(r);
+      if (!view) continue;
+      const t = this.threadOf(view);
+      if (t === null || t?.phase === 'closed') continue;
+      // A batch that ended before its lane was configured here, or long ago, is history: no root for it.
+      const since = Math.max(lanes[r.queue] ?? now, now - LANE_THREAD_KEEP_MS);
+      if (!t && r.endedAt < since) continue;
+      await this.keep(view, config[r.queue], t);
+    }
+    // A ledger that never held anything (a fresh file) says nothing about the threads already open.
+    if (ledger.seq > 0 || ledger.records.length > 0) await this.closeOrphans(inLedger);
+    this.forgetOld(inLedger);
+  }
+
+  /**
+   * The thread kept for this run. One kept under its id that is not proven to be this run (a new ledger counts from
+   * wq-1 again: when it lined up and the thread it runs in differ — {@link laneRunKey}; a record with no run key proves
+   * nothing) moves aside, to be closed under its own marks as an orphan, and this run gets its own — through the
+   * announce check like any new thread. Null while that move cannot be stored (nothing goes out for it then).
+   */
+  private threadOf(v: RunView): LaneThreadRecord | undefined | null {
+    const state = this.state;
+    if (!state) return null;
+    const t = state.threads[v.id];
+    if (!t || t.run === laneRunKey(v)) return t;
+    state.threads[`${v.id}@${t.openedAt}`] = { ...t, entry: t.entry ?? v.id };
+    delete state.threads[v.id];
+    if (!this.save()) return null;
+    this.logger.info('Lane thread of another run moved aside — the ledger reused its id', { entry: v.id });
+    return undefined;
+  }
+
+  /** Post, update and reply for one run until its thread matches it. Stops at the first refusal (tried again later). */
+  private async keep(
+    v: RunView,
+    lane: LaneThreadConfig | undefined,
+    existing: LaneThreadRecord | undefined,
+  ): Promise<void> {
+    const state = this.state;
+    if (!state) return;
+    // A lane taken out of the config opens no new thread; one already open is still kept and closed.
+    if (!existing && !lane) return;
+    let t = existing;
+    try {
+      if (!t) {
+        if (!lane || !this.allowed(v, lane)) return;
+        t = {
+          queue: v.queue,
+          channel: lane.channel,
+          header: headerOf(v),
+          run: laneRunKey(v),
+          nonce: randomBytes(3).toString('hex'),
+          phase: 'opening',
+          // A root opened for a run that had already ended announces nothing — the call would come after the fact.
+          // Stored with the opening intent, so a lost answer and a restart do not bring the call back.
+          started: !!v.ended,
+          resulted: false,
+          text: '',
+          openedAt: this.now(),
+          updatedAt: this.now(),
+        };
+        state.threads[v.id] = t;
+        this.intend();
+        const runLink = await this.runLink(v);
+        if (runLink) t.runLink = runLink;
+        const text = renderRoot(v, { browse: lane.browse }, t.runLink, t.nonce);
+        const posted = await this.deps.slack.post(t.channel, text);
+        if (!posted.ts) throw new Error('Slack gave no ts');
+        t.ts = posted.ts;
+        t.text = text;
+        t.phase = v.live?.state ?? 'running';
+        t.updatedAt = this.now();
+        this.save();
+        this.logger.info('Lane thread opened', { entry: v.id, queue: v.queue, channel: t.channel, ts: t.ts });
+      } else if (!t.ts) {
+        // The post's answer was lost (a crash or a timeout): find it before posting again.
+        const found = await this.deps.slack.findOwn(t.channel, marker(v.id, t.nonce), {
+          oldestMs: t.openedAt - 60_000,
+        });
+        t.runLink ??= await this.runLink(v);
+        if (found) {
+          t.ts = found;
+        } else {
+          // First posted now: when the run already ended, this is a root opened after the fact — no call, stored
+          // with the post intent (a root found here was posted while it ran, and its start is still told).
+          if (v.ended) t.started = true;
+          this.intend();
+          const text = renderRoot(v, { browse: lane?.browse }, t.runLink, t.nonce);
+          const posted = await this.deps.slack.post(t.channel, text);
+          if (!posted.ts) throw new Error('Slack gave no ts');
+          t.ts = posted.ts;
+          t.text = text;
+        }
+        t.phase = v.live?.state ?? 'running';
+        t.updatedAt = this.now();
+        this.save();
+      }
+      const ts = t.ts as string;
+      const text = renderRoot(v, { browse: lane?.browse }, t.runLink, t.nonce);
+      if (text !== t.text) {
+        await this.deps.slack.update(t.channel, ts, text);
+        t.text = text;
+        t.updatedAt = this.now();
+        this.save();
+      }
+      if (startedAt(v) !== undefined && !t.started && v.live?.state !== 'waiting') {
+        await this.sendOnce(t, v.id, 'start', startText(v, lane?.mention, t.nonce));
+        t.started = true;
+        if (v.live) t.phase = 'running';
+        t.updatedAt = this.now();
+        this.save();
+      }
+      if (v.ended && !t.resulted) {
+        await this.sendOnce(t, v.id, 'result', resultText(v, t.nonce));
+        t.resulted = true;
+        t.phase = 'closed';
+        t.updatedAt = this.now();
+        this.save();
+        this.logger.info('Lane thread closed', { entry: v.id, queue: v.queue, end: v.ended.end });
+      }
+    } catch (error) {
+      this.failed(v.id, t, error);
+    }
+  }
+
+  /**
+   * One reply, once: when an earlier attempt may have reached Slack (its intent is stored), look for it first; else
+   * store the intent and send.
+   */
+  private async sendOnce(t: LaneThreadRecord, id: string, kind: 'start' | 'result', text: string): Promise<void> {
+    const intent = kind === 'start' ? 'startIntent' : 'resultIntent';
+    if (t[intent]) {
+      const found = await this.deps.slack.findOwn(t.channel, marker(id, t.nonce, kind), {
+        threadTs: t.ts,
+        oldestMs: t.openedAt,
+      });
+      if (found) return;
+    }
+    t[intent] = true;
+    this.intend();
+    await this.deps.slack.post(t.channel, text, t.ts);
+  }
+
+  /** A refused call: a lasting Slack error closes the thread; anything else is tried again later. */
+  private failed(id: string, t: LaneThreadRecord | undefined, error: unknown): void {
+    const code = slackError(error);
+    if (t && code && PERMANENT_SLACK_ERRORS.has(code)) {
+      t.phase = 'closed';
+      t.resulted = true;
+      t.updatedAt = this.now();
+      this.save();
+      this.logger.warn('Lane thread given up — Slack will not take it', { entry: id, error: code });
+      return;
+    }
+    this.logger.warn('Lane thread not brought up to date — tried again later', {
+      entry: id,
+      error: code ?? (error as Error)?.message ?? String(error),
+    });
+  }
+
+  /** Only the host's admins and environment users (`mayAnnounce`) and the lane's `allow` open a channel thread. */
+  private allowed(v: RunView, lane: LaneThreadConfig): boolean {
+    const user = v.holder.user;
+    if (lane.allow?.includes(user)) return true;
+    let ok = false;
+    try {
+      ok = this.deps.mayAnnounce ? this.deps.mayAnnounce(user, lane) : false;
+    } catch {
+      ok = false;
+    }
+    if (!ok && !this.refused.has(v.id)) {
+      this.refused.add(v.id);
+      this.logger.info('Lane thread not opened — the holder may not announce in this lane', { entry: v.id, user });
+    }
+    return ok;
+  }
+
+  /** An open thread whose entry and record both left the ledger is closed as 기록 없음 (a 200-record rotation, a forget). */
+  private async closeOrphans(inLedger: Set<string>): Promise<void> {
+    const state = this.state;
+    if (!state) return;
+    for (const [key, t] of Object.entries(state.threads)) {
+      if (t.phase === 'closed' || inLedger.has(key)) continue;
+      const id = t.entry ?? key;
+      try {
+        if (!t.ts) {
+          // Its post never confirmed and nothing is left to show: look once, else let it go.
+          const found = await this.deps.slack.findOwn(t.channel, marker(id, t.nonce), {
+            oldestMs: t.openedAt - 60_000,
+          });
+          if (!found) {
+            delete state.threads[key];
+            this.save();
+            continue;
+          }
+          t.ts = found;
+        }
+        const text = `:grey_question: *${t.header}* · QA 종료 (기록 없음)\n${t.text.split('\n').slice(1).join('\n')}`;
+        if (text !== t.text) {
+          await this.deps.slack.update(t.channel, t.ts, text);
+          t.text = text;
+        }
+        if (!t.resulted) {
+          await this.sendOnce(
+            t,
+            id,
+            'result',
+            `*결과* ${marker(id, t.nonce, 'result')} — 작업 큐에 이 실행의 기록이 남아 있지 않아 닫습니다. 결과는 실행 스레드를 보세요.`,
+          );
+          t.resulted = true;
+        }
+        t.phase = 'closed';
+        t.updatedAt = this.now();
+        this.save();
+      } catch (error) {
+        this.failed(id, t, error);
+      }
+    }
+  }
+
+  /** The link to the run's own thread — a real per-run link (no generic page passes for the report). */
+  private async runLink(v: RunView): Promise<string | undefined> {
+    try {
+      const link = await this.deps.slack.permalink(v.holder.channel, v.holder.threadTs);
+      return link && /^https:\/\/[^\s<>|]+$/.test(link) ? link : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Closed threads go once their record left the ledger and they are old — never while the record could be re-read. */
+  private forgetOld(inLedger: Set<string>): void {
+    const state = this.state;
+    if (!state) return;
+    const cut = this.now() - LANE_THREAD_KEEP_MS;
+    let changed = false;
+    for (const [id, t] of Object.entries(state.threads)) {
+      if (t.phase === 'closed' && t.updatedAt < cut && !inLedger.has(id)) {
+        delete state.threads[id];
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+}
+
+/**
+ * The Web client lane posts go through. It never sends again on its own: a POST whose answer was lost may have landed,
+ * and only the stored intent and `findOwn` decide whether to send it again. A rate-limited call is refused at once
+ * (Slack took nothing) and tried on the next look; a call that hangs gives up after 30 seconds (the intent covers it).
+ */
+export function laneThreadPostClient(token: string, extra: Pick<WebClientOptions, 'adapter'> = {}): WebClient {
+  return new WebClient(token, {
+    retryConfig: { retries: 0 },
+    rejectRateLimitedCalls: true,
+    timeout: 30_000,
+    logLevel: LogLevel.ERROR,
+    ...extra,
+  });
+}
+
+/** `post` over a Web client: the text as is, in the thread when given, without unfurls. */
+export function slackLanePost(client: {
+  chat: { postMessage(args: ChatPostMessageArguments): Promise<{ ts?: string }> };
+}): LaneThreadSlack['post'] {
+  return async (channel, text, threadTs) => {
+    const r = await client.chat.postMessage({
+      channel,
+      text,
+      ...(threadTs ? { thread_ts: threadTs } : {}),
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    return { ts: r.ts };
+  };
+}
+
+/**
+ * `findOwn` over a Slack Web client: our own bot's message (by `auth.test`'s bot id or user id) holding `marker`,
+ * read page by page to the end — a channel's history since `oldestMs`, or every reply of `threadTs`. Not found only
+ * once every page was read; any refusal throws (the caller tries again later).
+ */
+export function slackFindOwn(client: SlackReadClient): LaneThreadSlack['findOwn'] {
+  let me: { botId?: string; userId?: string } | undefined;
+  return async (channel, marker, { threadTs, oldestMs }) => {
+    if (!me) {
+      const r = await client.auth.test();
+      me = { botId: r.bot_id, userId: r.user_id };
+    }
+    const own = (m: SlackPageMessage) =>
+      (!!me?.botId && m.bot_id === me.botId) || (!!me?.userId && m.user === me.userId);
+    let cursor: string | undefined;
+    do {
+      const page = threadTs
+        ? await client.conversations.replies({ channel, ts: threadTs, limit: 200, ...(cursor ? { cursor } : {}) })
+        : await client.conversations.history({
+            channel,
+            oldest: (oldestMs / 1000).toFixed(6),
+            limit: 200,
+            ...(cursor ? { cursor } : {}),
+          });
+      const hit = (page.messages ?? []).find((m) => typeof m.text === 'string' && m.text.includes(marker) && own(m));
+      if (hit?.ts) return hit.ts;
+      cursor = page.response_metadata?.next_cursor || undefined;
+    } while (cursor);
+    return undefined;
+  };
+}
+
+/** The part of a Slack Web client `slackFindOwn` reads (method shapes, so the real client fits). */
+export interface SlackReadClient {
+  auth: { test(): Promise<{ bot_id?: string; user_id?: string }> };
+  conversations: {
+    history(args: { channel: string; oldest: string; limit: number; cursor?: string }): Promise<SlackPage>;
+    replies(args: { channel: string; ts: string; limit: number; cursor?: string }): Promise<SlackPage>;
+  };
+}
+
+interface SlackPageMessage {
+  ts?: string;
+  text?: string;
+  bot_id?: string;
+  user?: string;
+}
+interface SlackPage {
+  messages?: SlackPageMessage[];
+  response_metadata?: { next_cursor?: string };
+}
+
+/** The stored threads, `DATA_DIR/work-queue-threads.json` (atomic write, `.bak` fallback — rules/config.md 3–4). */
+export { LANE_THREADS_FILE } from 'somalib/work-queue/lane-thread-file';
+
+function parseLaneThreadState(raw: unknown): LaneThreadState {
+  const s = raw as LaneThreadState | null;
+  if (!s || s.version !== 1 || !Number.isFinite(s.since) || !s.threads || typeof s.threads !== 'object') {
+    throw new Error('work-queue-threads: not a v1 state');
+  }
+  for (const t of Object.values(s.threads)) {
+    if (!t || typeof t.channel !== 'string' || typeof t.header !== 'string' || typeof t.text !== 'string') {
+      throw new Error('work-queue-threads: a thread of the wrong shape');
+    }
+  }
+  return s;
+}
+
+/** The file store: undefined when neither the file nor its `.bak` exists; throws when they exist but cannot be read. */
+export function laneThreadFileStore(file: string, warn: (message: string) => void): LaneThreadStore {
+  return {
+    load: () => readJsonWithBackup(file, parseLaneThreadState, { warn }),
+    save: (state) => atomicWriteJson(file, state, { warn }),
+  };
+}
