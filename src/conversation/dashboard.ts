@@ -13492,6 +13492,25 @@ function viewLand() {
   var hosts = document.querySelectorAll('ui-agent-inbox');
   for (var i = 0; i < hosts.length; i++) if (hosts[i]._ibPlan) viewStill(hosts[i]);
 }
+// Out of view without a word: some browsers stop painting a window that is covered, on another desktop or on a screen
+// that is off and still call the page visible (Chrome on Linux Wayland: KDE does not mark a covered window suspended),
+// so no visibilitychange comes. The page keeps taking pushes; what they started shows up all at once when painting
+// resumes. Once a second the page asks for a frame (viewProbe); one that comes VIEW_UNPAINTED_MS late or later means the
+// page was not painted meanwhile, and that frame is a return like any other (viewLeave, viewReturn) — before it is painted.
+var VIEW_UNPAINTED_MS = 1500;
+var _viewProbeAt = 0; // when the frame now asked for was asked for (0: none out)
+function viewProbe() {
+  if (_viewProbeAt || document.hidden) return;
+  _viewProbeAt = performance.now();
+  requestAnimationFrame(function() {
+    var waited = performance.now() - _viewProbeAt;
+    _viewProbeAt = 0;
+    if (waited < VIEW_UNPAINTED_MS || document.hidden || _viewAway) return;
+    viewLeave();
+    viewReturn();
+  });
+}
+setInterval(viewProbe, 1000);
 document.addEventListener('visibilitychange', function() { if (document.hidden) viewLeave(); else viewReturn(); });
 document.addEventListener('freeze', viewLeave);
 document.addEventListener('resume', viewReturn);
