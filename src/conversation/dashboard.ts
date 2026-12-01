@@ -27440,7 +27440,7 @@ function capLlmTileHtml(v) {
     var tone = g.state === 'empty' ? 'empty' : g.state === 'low' ? 'low' : '';
     return capRowHtml(g.label || g.group, pct, Math.round(pct) + '%', tone);
   }).join('');
-  var more = (v.groups || []).length > 4 ? '<span class="cap-tile-note">외 ' + ((v.groups || []).length - 4) + '개</span>' : '';
+  var more = (v.groups || []).length > 4 ? '<span class="cap-tile-note">+' + ((v.groups || []).length - 4) + '</span>' : '';
   return head + '<span class="cap-rows">' + (rows || '<span class="cap-tile-note">계정 없음</span>') + '</span>' + more;
 }
 // Pure: the main node tile — its CPU and memory in use, soma-work's tasks and processes on it, and its leftovers

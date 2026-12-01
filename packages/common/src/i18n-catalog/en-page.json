@@ -2182,7 +2182,6 @@
   "<p class=\"pp-legend\">CPU 100% = 코어 1개 · <span class=\"pp-cpu is-busy\" style=\"--pp-fill:40%\"><span class=\"pp-v\">10%+</span></span> 바쁨 · <span class=\"pp-cpu is-hot\" style=\"--pp-fill:100%\"><span class=\"pp-v\">▲ 100%+</span><span class=\"pp-cores\">코어 수</span></span> 코어 1개 넘김": "<p class=\"pp-legend\">CPU 100% = 1 core · <span class=\"pp-cpu is-busy\" style=\"--pp-fill:40%\"><span class=\"pp-v\">10%+</span></span> busy · <span class=\"pp-cpu is-hot\" style=\"--pp-fill:100%\"><span class=\"pp-v\">▲ 100%+</span><span class=\"pp-cores\">cores</span></span> over one core",
   "<span class=\"cap-tile-head\"><span class=\"cap-tile-title\">LLM 가용량</span><span class=\"cap-tile-sub\">llmux · 이번 주</span></span>": "<span class=\"cap-tile-head\"><span class=\"cap-tile-title\">LLM capacity</span><span class=\"cap-tile-sub\">llmux · this week</span></span>",
   "<span class=\"cap-tile-note\">불러오는 중…</span>": "<span class=\"cap-tile-note\">Loading…</span>",
-  "<span class=\"cap-tile-note\">외 ": "<span class=\"cap-tile-note\">+",
   "<span class=\"cap-tile-note\">계정 없음</span>": "<span class=\"cap-tile-note\">No accounts</span>",
   "<span class=\"cap-tile-head\"><span class=\"cap-tile-title\">메인 노드 가용량</span><span class=\"cap-tile-sub\">": "<span class=\"cap-tile-head\"><span class=\"cap-tile-title\">Main node capacity</span><span class=\"cap-tile-sub\">",
   "메모리": "Memory",

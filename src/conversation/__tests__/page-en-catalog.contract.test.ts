@@ -243,10 +243,13 @@ describe('dates and times in the page’s locale (#1569)', () => {
     expect(en.formatTaskTime(new Date(2026, 11, 1, 15, 4).getTime())).not.toMatch(HANGUL);
   });
 
-  it('a Korean page keeps its words', () => {
-    const ko = load('ko');
-    expect(ko.pageLocale()).toBe('ko-KR');
-    const now = new Date(2026, 11, 1, 12).getTime();
-    expect(ko.formatTaskTime(new Date(2026, 11, 1, 15, 4).getTime())).toMatch(/오후/);
-  });
+  it('each page writes times in its own locale (whatever words this runtime's ICU has for it)
+  ', () => {
+  const at = new Date(2026, 11, 1, 15, 4).getTime();
+  const opts = { hour: '2-digit', minute: '2-digit' } as const;
+  const ko = load('ko');
+  expect(ko.pageLocale()).toBe('ko-KR');
+  expect(ko.formatTaskTime(at)).toBe(new Date(at).toLocaleTimeString('ko-KR', opts));
+  expect(load('en').formatTaskTime(at)).toBe(new Date(at).toLocaleTimeString('en-US', opts));
 });
+})
