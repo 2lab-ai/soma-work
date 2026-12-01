@@ -156,8 +156,18 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     fs.mkdirSync(chained);
     fs.symlinkSync(path.join(root, 'later-link', 'git'), path.join(chained, 'git'));
     fs.symlinkSync(path.join(work, 'later'), path.join(root, 'later-link'));
+    // Bot review at 1c1eb4b4 (P1): a link chain through the work root to a safe place (a turn could replace the link in
+    // the middle), and a link that never resolves (a cycle in the work root).
+    const through = path.join(root, 'through-bin');
+    fs.mkdirSync(through);
+    fs.symlinkSync('/usr/bin/true', path.join(work, 'git-link'));
+    fs.symlinkSync(path.join(work, 'git-link'), path.join(through, 'git'));
+    const cyclic = path.join(root, 'cyclic-bin');
+    fs.mkdirSync(cyclic);
+    fs.symlinkSync(path.join(work, 'loop'), path.join(work, 'loop'));
+    fs.symlinkSync(path.join(work, 'loop'), path.join(cyclic, 'git'));
     try {
-      expect(runnablePath([linked, plain, dangling, chained, '/usr/bin'].join(':'), [work])).toBe(
+      expect(runnablePath([linked, plain, dangling, chained, through, cyclic, '/usr/bin'].join(':'), [work])).toBe(
         [plain, '/usr/bin'].join(':'),
       );
     } finally {
