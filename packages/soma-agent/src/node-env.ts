@@ -111,7 +111,8 @@ export const TURN_TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp'];
  * outside the sandbox (its own git, its hooks' and MCP servers' programs), so a program planted on its PATH would run
  * there and read the agent's key. Kept: absolute entries neither inside nor above a `writable` root, as written and as
  * the file system resolves them (a link into the work root is the work root). Dropped: relative and empty entries (the
- * folder the CLI stands in — the card's), and the rest. Read once, when the agent starts. Undefined stays undefined.
+ * folder the CLI stands in — the card's), and the rest; none kept, the system folders. Read once, when the agent
+ * starts. Undefined stays undefined.
  */
 export function runnablePath(pathEnv: string | undefined, writable: readonly string[]): string | undefined {
   if (pathEnv === undefined) return undefined;
@@ -125,12 +126,16 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
   };
   const roots = writable.flatMap(spellings);
   const within = (p: string, root: string) => p === root || p.startsWith(root === '/' ? '/' : `${root}/`);
-  return pathEnv
+  const kept = pathEnv
     .split(path.delimiter)
     .filter(
       (entry) =>
         path.isAbsolute(entry) &&
         spellings(entry).every((p) => roots.every((root) => !within(p, root) && !within(root, p))),
-    )
-    .join(path.delimiter);
+    );
+  // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in.
+  return kept.length > 0 ? kept.join(path.delimiter) : SYSTEM_PATH;
 }
+
+/** The system's own program folders: the CLI's PATH when none of the configured ones may be run from. */
+const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
