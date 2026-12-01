@@ -314,7 +314,7 @@ async function main() {
         );
       }
       check(
-        awaitingKeys.every((k) => !shut.doneCards.includes(k)) && (!sleepKey || shut.doneCards.includes(sleepKey)),
+        awaitingKeys.every((k) => !shut.doneCards.includes(k)) && !!sleepKey && shut.doneCards.includes(sleepKey),
         `${theme.tag} A3 완료 keeps the asleep card with nothing to answer, not the two that wait`,
         { done: shut.doneCards },
       );

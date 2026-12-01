@@ -971,7 +971,7 @@ describe('Wiring — the board draws the filtered view; the tools follow every r
     expect(now('')).toBe(f);
     expect(now('U2')).toEqual({ ...f, users: [] });
     const counts = load<{ boardHiddenCounts(c: unknown, a: boolean, s: boolean): Record<string, number> }>(
-      ['boardHiddenCounts'],
+      ['boardHiddenCounts', 'awaitArchiveSplit'],
       [],
     ).boardHiddenCounts;
     const hidden = {

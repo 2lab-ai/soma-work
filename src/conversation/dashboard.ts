@@ -21339,10 +21339,12 @@ function boardHiddenCounts(cards, archives, sleeping) {
     }).length;
   };
   // 응답 대기 아카이브 (Z 2026-12-01): a closed card still waiting on an answer is drawn under 응답 필요, whatever the toggles.
-  var closed = cards.closed || [];
-  var awaiting = closed.filter(function(s) { return s && s.awaitingArchive === true; }).length;
-  var rest = closed.filter(function(s) { return !(s && s.awaitingArchive === true); });
-  return { waiting: shown(cards.waiting) + awaiting, working: shown(cards.working), done: shown(cards.idle) + shown(rest) };
+  var aw = awaitArchiveSplit(cards.closed);
+  return {
+    waiting: shown(cards.waiting) + aw.awaiting.length,
+    working: shown(cards.working),
+    done: shown(cards.idle) + shown(aw.closed),
+  };
 }
 function wireBoardTools() {
   ['bf-menu', 'bs-menu'].forEach(function(id) {
