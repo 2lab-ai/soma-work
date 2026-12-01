@@ -1152,9 +1152,9 @@ export async function buildStreamOptions(
   if (nodePlacement && deps.nodeTurns) {
     const sessionKey = processOwner?.sessionKey ?? execCtx?.sessionKey;
     if (!sessionKey) throw new NodeTurnUnavailableError('세션 키 없이 노드 턴을 시작할 수 없습니다');
-    // #1533 — the turn's uploads go to the node once (this turn's spawn fetches them), then the session holds none.
+    // #1533 — the turn's uploads go to the node once (this turn's spawn fetches them), then the session holds none —
+    // once the turn is prepared (bot review of #1553): a turn refused before that keeps them for the next try.
     const uploads = session?.nodeUploads ?? [];
-    if (session) delete session.nodeUploads;
     // #1533 — the plugins by their paths here: the port bundles them by content hash, the node runs its own copies.
     // Environment plugins stay on the main host — their skills are granted per person here (step 6b).
     const envRegistry = deps.getEnvSkillRegistry?.() ?? envSkillRegistry(undefined, PLUGINS_DIR, CONFIG_FILE);
@@ -1177,7 +1177,7 @@ export async function buildStreamOptions(
     }
     const pluginDirs = launchers.plugins.map((plugin) => plugin.path);
     const mcpOffPluginDirs = launchers.plugins.filter((plugin) => plugin.skipMcpDiscovery).map((plugin) => plugin.path);
-    return nodeTurnOptions(options, {
+    const prepared = nodeTurnOptions(options, {
       placement: nodePlacement,
       port: deps.nodeTurns,
       sessionKey,
@@ -1195,6 +1195,8 @@ export async function buildStreamOptions(
       uploads,
       networkOff: networkDisabled,
     });
+    if (session) delete session.nodeUploads;
+    return prepared;
   }
 
   // Project settings, the project MCP config and the `.claude` config trees come from an empty host directory no
