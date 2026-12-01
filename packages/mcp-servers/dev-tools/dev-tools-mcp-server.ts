@@ -7,12 +7,10 @@
  * sandbox reaches), so `gh` runs here, as the bot and only as the bot:
  *
  *   1. the argv check (`classifyGhArgv`, the same one the tool policy uses) — a refused argv spawns nothing;
- *   2. the identity — what the host set for this server: `SOMA_DEV_TOOLS_GH_CONFIG_DIR` (the bot-owned dir whose
- *      `hosts.yml` holds the live App token, checked on every call), or the marker
- *      `SOMA_DEV_TOOLS_IDENTITY=agent-github-token`, under which the inherited `GITHUB_TOKEN` is the bot's own (the
- *      host passes the agent environment, which carries exactly the bot's token there when it serves no dir). The
- *      token never goes in this server's own config: the SDK puts that config on the CLI's command line. Without the
- *      marker the inherited `GITHUB_TOKEN` is never read; `GH_TOKEN`, `GH_CONFIG_DIR` and a HOME login never are;
+ *   2. the identity — one source: the bot-owned config dir the host names in `SOMA_DEV_TOOLS_GH_CONFIG_DIR` (its
+ *      `hosts.yml` holds the bot's token and is checked on every call). This process also inherits the agent's
+ *      environment, where the operator's claude.env may set `GITHUB_TOKEN`, `GH_TOKEN` or `GH_CONFIG_DIR` to anyone's,
+ *      so none of those — nor a HOME login — is ever read, and no token variable reaches gh;
  *   3. gh itself — an absolute path, an argv (no shell), stdin closed, a fresh empty private directory as cwd and HOME
  *      (removed afterwards), an environment built from scratch, a time limit, capped and scrubbed output.
  */
@@ -38,13 +36,7 @@ const SCRUB_MARGIN = 4096;
 /** The one answer when the host gave this server no bot identity: gh never runs as anyone else. */
 export const NO_BOT_IDENTITY = 'no bot GitHub identity';
 
-/**
- * `SOMA_DEV_TOOLS_IDENTITY` value with which the host says: the inherited `GITHUB_TOKEN` is the bot's own. A constant,
- * not a secret (`src/mcp-config-builder.ts` writes the same literal).
- */
-export const AGENT_GITHUB_TOKEN_MARKER = 'agent-github-token';
-
-/** The token forms `writeAgentGhHosts` accepts: one safe word. */
+/** The token forms the host writes into hosts.yml (`writeGhHostsFile`): one safe word. */
 const SAFE_TOKEN = /^[A-Za-z0-9_.-]+$/;
 
 export const GH_TOOL: ToolDefinition & {
@@ -110,13 +102,13 @@ export function resolveGhBin(env: NodeJS.ProcessEnv): GhBin {
 
 // ── identity ──────────────────────────────────────────────
 
-export type GhIdentity = { kind: 'config-dir'; dir: string } | { kind: 'token'; token: string };
+/** The bot's gh config dir: gh reads the token from its `hosts.yml`. */
+export type GhIdentity = { dir: string };
 
 /**
- * The bot identity the host gave this server, read on every call (the App token in `hosts.yml` is rewritten hourly and
- * the host may stop serving it). A config dir must be absolute and hold a regular `hosts.yml` (not a symlink); with
- * one, nothing else is read. Else, only under {@link AGENT_GITHUB_TOKEN_MARKER}, the inherited `GITHUB_TOKEN`, which
- * must be one safe word. Anything else — and no variable at all — is {@link NO_BOT_IDENTITY}.
+ * The bot identity the host gave this server, read on every call (the token in `hosts.yml` is rewritten on refresh and
+ * the host may stop serving it): `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute, holding a regular `hosts.yml` (not a
+ * symlink). Anything else — and no variable at all — is {@link NO_BOT_IDENTITY}. No token variable is ever read.
  */
 export function resolveGhIdentity(
   env: NodeJS.ProcessEnv,
@@ -129,12 +121,26 @@ export function resolveGhIdentity(
     } catch {
       return { ok: false, reason: NO_BOT_IDENTITY };
     }
-    return { ok: true, identity: { kind: 'config-dir', dir } };
+    return { ok: true, identity: { dir } };
   }
-  if (env.SOMA_DEV_TOOLS_IDENTITY !== AGENT_GITHUB_TOKEN_MARKER) return { ok: false, reason: NO_BOT_IDENTITY };
-  const token = env.GITHUB_TOKEN;
-  if (token !== undefined && SAFE_TOKEN.test(token)) return { ok: true, identity: { kind: 'token', token } };
   return { ok: false, reason: NO_BOT_IDENTITY };
+}
+
+/**
+ * The token in `<dir>/hosts.yml`, read without following a symlink — only to scrub it literally from gh's output (a
+ * PAT may have no known token shape). Undefined when it cannot be read.
+ */
+function hostsToken(dir: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(path.join(dir, 'hosts.yml'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const token = /oauth_token:[ \t]*(\S+)/.exec(fs.readFileSync(fd, 'utf8').slice(0, 65_536))?.[1];
+    return token !== undefined && SAFE_TOKEN.test(token) ? token : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }
 
 // ── environment ───────────────────────────────────────────
@@ -157,15 +163,14 @@ const PASS_THROUGH = [
 ] as const;
 
 /**
- * gh's whole environment, built from scratch. `home` is the call's private directory: HOME, and GH_CONFIG_DIR too when
- * the identity is a token (so no config of anyone's is found). No prompt, pager, browser, editor or update check.
+ * gh's whole environment, built from scratch: GH_CONFIG_DIR is the bot's dir and no token variable is set (gh would
+ * prefer one over hosts.yml). `home` is the call's private directory. No prompt, pager, browser, editor or update check.
  */
 export function buildGhEnv(env: NodeJS.ProcessEnv, identity: GhIdentity, home: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (env.PATH !== undefined) out.PATH = env.PATH;
   out.HOME = home;
-  out.GH_CONFIG_DIR = identity.kind === 'config-dir' ? identity.dir : home;
-  if (identity.kind === 'token') out.GITHUB_TOKEN = identity.token;
+  out.GH_CONFIG_DIR = identity.dir;
   Object.assign(out, {
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
@@ -205,7 +210,7 @@ const TOKEN_SHAPES: readonly RegExp[] = [
 /** Shorter "tokens" are not GitHub tokens, and scrubbing them literally would blank ordinary words. */
 const LITERAL_TOKEN_MIN = 8;
 
-/** Scrubs token shapes, and the literal bot token when this call has one (a PAT setup may use any safe word). */
+/** Scrubs token shapes, and the literal bot token when known (a PAT setup may use any safe word). */
 export function scrubGhOutput(text: string, token?: string): string {
   let out = text;
   if (token !== undefined && token.length >= LITERAL_TOKEN_MIN) out = out.split(token).join(REDACTED);
@@ -252,7 +257,7 @@ export interface RunGhOptions {
  */
 export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
   const { maxChars } = options;
-  const token = options.identity.kind === 'token' ? options.identity.token : undefined;
+  const token = hostsToken(options.identity.dir);
   const stdout = new Capture(maxChars + SCRUB_MARGIN);
   const stderr = new Capture(maxChars + SCRUB_MARGIN);
   const finish = (exitCode: number | null, error?: string): GhRunResult => {

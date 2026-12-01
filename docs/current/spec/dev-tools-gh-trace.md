@@ -31,9 +31,8 @@ Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permis
 2. **Input.** `args`: an array of 1–100 strings, each at most 65 536 characters, no NUL. Anything else is refused
    (`argv-invalid`), a missing `args` included.
 3. **Layer flow.** The server's `gh` handler calls `classifyGhArgv(args)` again (a refusal returns `isError` with the
-   reason and spawns nothing), resolves the identity on every call (the bot App config dir the host passes as
-   `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute and holding a regular `hosts.yml` → else the inherited `GITHUB_TOKEN`, only
-   when the host marks it the bot's with `SOMA_DEV_TOOLS_IDENTITY=agent-github-token` → else refuse), then spawns the
+   reason and spawns nothing), resolves the identity on every call (one source: the bot-owned config dir the host
+   passes as `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute and holding a regular `hosts.yml` → else refuse), then spawns the
    absolute `gh` with the argv and no shell: stdin closed, a fresh empty private temp directory as cwd
    and `HOME`, an environment built from an allowlist, a 120 s timeout, each stream capped at 200 000 characters. gh
    calls GitHub GraphQL as the bot App.
@@ -57,12 +56,21 @@ server refuses the same argv before spawning. Merging stays on the existing merg
 `{"args":["issue","create","-R","o/r","--body-file","/etc/passwd"]}`: `--body-file` is never allowed (a file path the bot
 would read outside the sandbox). Denied at step 1b and in the server; nothing is spawned.
 
-## S4 — no bot identity (identity)
+## S4 — the identity is the bot's config dir, and only that (identity)
 
-Neither `SOMA_DEV_TOOLS_GH_CONFIG_DIR` nor the bot-token marker is set, while the OS user's `HOME` holds a personal
-`~/.config/gh/hosts.yml`: the call fails with the fixed `no bot GitHub identity` error and gh is never spawned. The
-server never falls back to the OS user's gh login, an inherited `GH_TOKEN` or `GH_CONFIG_DIR`, or an unmarked
-`GITHUB_TOKEN`; gh's environment is built from scratch, so `GH_HOST` and enterprise tokens never reach it.
+The host names one directory in the server's own `env`: the served App dir (`getAgentGhConfigDir()`, its `hosts.yml`
+rewritten on every token refresh), or — in a PAT setup with no App dir — `DATA_DIR/dev-tools-gh`, where the builder
+writes the daemon's own `GITHUB_TOKEN` into a `hosts.yml` (the symlink-hardened writer `writeGhHostsFile`, file 0600,
+dir 0700, rewritten only when it changed; a failed write offers no dev-tools that turn). The token is read in the daemon,
+never from the agent environment: there the operator's `config.json#claude.env` may set `GITHUB_TOKEN` to someone else's
+(layer 2 overrides layer 1b), and the server inherits that environment. No model session reads `DATA_DIR`. The server
+config carries a path, never a token (the SDK puts it on the CLI's command line). Proof:
+`src/__tests__/dev-tools-gh-identity.e2e.test.ts` (an operator `GITHUB_TOKEN` in the agent env; gh still uses the bot's).
+
+Without that variable — even with the OS user's `HOME` holding a personal `~/.config/gh/hosts.yml` and an inherited
+`GITHUB_TOKEN`, `GH_TOKEN` or `GH_CONFIG_DIR` — the call fails with the fixed `no bot GitHub identity` error and gh is
+never spawned. gh's environment is built from scratch with no token variable (gh would prefer one over `hosts.yml`), so
+`GH_HOST` and enterprise tokens never reach it either.
 
 ## Also held
 

@@ -63,6 +63,8 @@ const INSTEAD = {
     "a workflow dispatch can't be undone, so run it where the permission prompt asks first (a Bash gh in an admin session)",
   release:
     "a release change can't be undone, so run it where the permission prompt asks first (a Bash gh in an admin session)",
+  rerun:
+    're-running a run can redeploy, so run it where the permission prompt asks first (a Bash gh in an admin session)',
   merge: 'merge through the existing merge path (the PR merge tool or an admin session)',
   createPr: 'open the PR with mcp__github__create_pull_request',
 } as const;
@@ -587,11 +589,7 @@ export const GH_COMMAND_TABLE: Readonly<Record<string, Readonly<Record<string, G
       ...OUTPUT,
     ]),
     watch: spec('read', 'repo', ONE_NUMBER, [f('compact', undefined, null), f('interval', 'i', V.seconds)]),
-    rerun: spec('write', 'repo', { min: 0, max: 1, value: V.number }, [
-      f('failed', undefined, null),
-      f('debug', 'd', null),
-      f('job', 'j', V.number),
-    ]),
+    // `run rerun` is refused (NEVER_SUBCOMMANDS): re-running a past deploy or release run redeploys.
     cancel: spec('write', 'repo', ONE_NUMBER, []),
   },
   workflow: {
@@ -743,7 +741,13 @@ const NEVER_SUBCOMMANDS = new Map<string, Map<string, string>>([
       ),
     ).set('deploy-key', NOT_HERE('repo', 'deploy-key', ': keys never pass through this tool')),
   ],
-  ['run', new Map([['download', NOT_HERE('run', 'download', ': it writes files; read logs with gh run view --log')]])],
+  [
+    'run',
+    new Map([
+      ['download', NOT_HERE('run', 'download', ': it writes files; read logs with gh run view --log')],
+      ['rerun', NOT_HERE('run', 'rerun', `: ${INSTEAD.rerun}`)],
+    ]),
+  ],
   [
     'release',
     new Map(
@@ -828,12 +832,26 @@ const NAME_POSITIONS = new Map<string, readonly number[]>([
   ['enterprises', [1]],
 ]);
 
+// Under repos/{owner}/{repo}/, segments that start user data rather than an API area. Everything
+// after one of these is a file path or a ref (a ref may span segments: `feature/x`), and no
+// credential endpoint lives below them.
+const REPO_DATA_TAIL = new Set(['contents', 'branches', 'commits', 'compare', 'tags', 'readme']);
+// The same after `git/`: git/ref, git/refs, git/matching-refs, git/trees (a tree may be named by ref).
+const REPO_GIT_DATA_TAIL = new Set(['ref', 'refs', 'matching-refs', 'trees']);
+// One segment after these is a name (`labels/{name}`, `environments/{name}`, `variables/{name}`);
+// what follows it is an API area again (`environments/{name}/secrets` stays refused).
+const REPO_NAME_AFTER = new Set(['labels', 'environments', 'variables']);
+
 function credentialSegment(segments: readonly string[]): string | null {
   const lower = segments.map((segment) => segment.toLowerCase());
   if (lower[0] === 'user') return segments[0];
-  const names = NAME_POSITIONS.get(lower[0]) ?? [];
+  const names = new Set(NAME_POSITIONS.get(lower[0]) ?? []);
   for (const [i, segment] of lower.entries()) {
-    if (!names.includes(i) && CREDENTIAL_SEGMENTS.has(segment)) return segments[i];
+    if (names.has(i)) continue;
+    if (CREDENTIAL_SEGMENTS.has(segment)) return segments[i];
+    if (lower[0] !== 'repos' || i < 3) continue;
+    if (REPO_DATA_TAIL.has(segment) || (lower[i - 1] === 'git' && REPO_GIT_DATA_TAIL.has(segment))) return null;
+    if (REPO_NAME_AFTER.has(segment)) names.add(i + 1);
   }
   return null;
 }
@@ -941,6 +959,15 @@ function restAlternative(method: string, segments: readonly string[]): string | 
   if (area === 'dispatches' || (area === 'actions' && segments[4] === 'workflows' && segments[6] === 'dispatches')) {
     return INSTEAD.dispatch;
   }
+  // actions/runs/{id}/rerun, actions/runs/{id}/rerun-failed-jobs, actions/jobs/{id}/rerun, and the
+  // check-suite / check-run rerequest that re-runs a workflow the same way.
+  const last = segments[segments.length - 1];
+  if (
+    (area === 'actions' && (segments[4] === 'runs' || segments[4] === 'jobs') && last.startsWith('rerun')) ||
+    ((area === 'check-suites' || area === 'check-runs') && last === 'rerequest')
+  ) {
+    return INSTEAD.rerun;
+  }
   if (area === 'releases') return INSTEAD.release;
   return null;
 }
@@ -1022,13 +1049,15 @@ export const GH_GRAPHQL_MUTATIONS: readonly string[] = deepFreeze([
 
 const MUTATION_SET = new Set(GH_GRAPHQL_MUTATIONS);
 // GitHub's GraphQL schema has no workflow-dispatch or release mutation; merges and PR creation have
-// their own paths. enqueuePullRequest puts a PR in the merge queue, which merges it.
+// their own paths. enqueuePullRequest puts a PR in the merge queue, which merges it;
+// rerequestCheckSuite re-runs the suite's workflow like `gh run rerun`.
 const MUTATION_ALTERNATIVES = new Map<string, string>([
   ['mergePullRequest', INSTEAD.merge],
   ['enablePullRequestAutoMerge', INSTEAD.merge],
   ['mergeBranch', INSTEAD.merge],
   ['enqueuePullRequest', INSTEAD.merge],
   ['createPullRequest', INSTEAD.createPr],
+  ['rerequestCheckSuite', INSTEAD.rerun],
 ]);
 
 /** The parts of graphql-js's DocumentNode this file reads. */
@@ -1047,6 +1076,21 @@ function classifyGraphql(endpoint: string, flags: Map<string, string[]>): GhArgv
   const method = flags.get('method')?.[0];
   if (method !== undefined && method !== 'POST') {
     return deny('graphql-request-invalid', 'gh api graphql is always a POST: drop -X or use -X POST.');
+  }
+  // gh sends `query` and `operationName` as the request itself and nests every other field under
+  // `variables`. A bracketed spelling (`query[]`, `operationName[x]`) would put a second, unchecked
+  // value under the same top-level key, so only the plain names are accepted (parseArgs already
+  // refuses a plain name given twice).
+  const allFields = [...(flags.get('raw-field') ?? []), ...(flags.get('field') ?? [])];
+  const bracketed = allFields.map(fieldKey).find((key) => {
+    const base = fieldBase(key);
+    return (base === 'query' || base === 'operationName') && key !== base;
+  });
+  if (bracketed !== undefined) {
+    return deny(
+      'graphql-request-invalid',
+      `Write query and operationName as plain fields, each at most once, not ${show(bracketed)}.`,
+    );
   }
   if ((flags.get('field') ?? []).some((field) => fieldKey(field) === 'query')) {
     return deny('graphql-request-invalid', 'Pass the GraphQL query with -f query=…, not -F.');

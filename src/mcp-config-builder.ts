@@ -22,7 +22,7 @@ import { substituteEnvVars } from './config-env-substitution';
 import { getArtifactStore } from './conversation/artifacts';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from './env-paths';
 import { isEnvironmentUser } from './env-users';
-import { getAgentGhConfigDir } from './github/agent-gh-config';
+import { getAgentGhConfigDir, writeGhHostsFile } from './github/agent-gh-config';
 import { NATIVE_BYPASS_TOOLS } from './hooks/bypass-permission-guard';
 import {
   type InternalMcpServerCommand,
@@ -433,24 +433,38 @@ export class McpConfigBuilder {
   }
 
   /**
-   * The dev-tools server (`gh` as the bot), or none when the bot has no GitHub identity — in the order agent shells
-   * get it (query-env-builder layer 1b). The served App config dir first (its hosts.yml is rewritten on every token
-   * refresh), passed under the server's own name: the agent environment the server inherits has a GH_CONFIG_DIR the
-   * operator's claude.env may override. Else the bot's own GITHUB_TOKEN — but never the token itself: the SDK puts
-   * every server config on the CLI's command line (`--mcp-config`). The constant marker tells the server that the
-   * GITHUB_TOKEN it inherits through the process environment (layer 1b) is the bot's; GH_TOKEN there may be anyone's.
+   * The dev-tools server (`gh` as the bot), or none when the bot has no GitHub identity. The server has one identity
+   * source: a bot-owned config dir, named in its own `env` (spread over the agent environment it inherits, where the
+   * operator's claude.env may set GITHUB_TOKEN, GH_TOKEN or GH_CONFIG_DIR to anyone's — so it reads none of those).
+   * The dir is the served App dir when there is one (rewritten on every token refresh), else {@link devToolsGhDir}.
+   * Only a path goes in the config: the SDK puts every server config on the CLI's command line (`--mcp-config`).
    */
   private buildDevToolsServer(): { command: string; args: string[]; env: Record<string, string> } | undefined {
-    const configDir = getAgentGhConfigDir();
-    const identity: Record<string, string> | undefined = configDir
-      ? { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir }
-      : process.env.GITHUB_TOKEN
-        ? // The literal of the server's AGENT_GITHUB_TOKEN_MARKER (packages/mcp-servers/dev-tools).
-          { SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token' }
-        : undefined;
-    if (!identity) return undefined;
+    const configDir = getAgentGhConfigDir() ?? this.devToolsGhDir();
+    if (!configDir) return undefined;
     const command = this.getInternalServerCommand('dev-tools');
-    return { command: command.command, args: command.args, env: identity };
+    return { command: command.command, args: command.args, env: { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir } };
+  }
+
+  /**
+   * Without a served App dir (a PAT setup), the daemon's own GITHUB_TOKEN — this process's, which claude.env never
+   * touches — written to a bot-owned `hosts.yml` under `DATA_DIR/dev-tools-gh`, rewritten only when it changed. No model
+   * session reads it: DATA_DIR is closed to every sandbox (`denyRead`, docs/current/spec/07-permission-system.md) and
+   * to the file tools. It is not served to agent shells: they keep what buildQueryEnv gives them. A write that fails
+   * (a planted symlink, a malformed token) offers no dev-tools this turn.
+   */
+  private devToolsGhDir(): string | undefined {
+    const token = process.env.GITHUB_TOKEN;
+    if (!token) return undefined;
+    try {
+      return writeGhHostsFile(path.join(DATA_DIR, 'dev-tools-gh'), token, { onlyIfChanged: true });
+    } catch (error) {
+      // The writer's messages name paths, never the token.
+      this.logger.warn('dev-tools: could not write the bot gh config; gh is not offered this turn', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
   }
 
   /** The user-action server: stateless — it validates and inspects; the host stores and shows the record. */

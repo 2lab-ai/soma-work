@@ -127,7 +127,6 @@ describe('gh-argv: the allowlist is exactly spec decision 5', () => {
     'issue edit',
     'issue close',
     'issue reopen',
-    'run rerun',
     'run cancel',
     'label create',
     'label edit',
@@ -335,7 +334,6 @@ describe('gh-argv: one allowed row per subcommand', () => {
     [['issue', 'edit', '3', ...R, '--remove-label', 'triage'], 'write'],
     [['issue', 'close', '3', ...R, '--reason', 'not planned'], 'write'],
     [['issue', 'reopen', '3', ...R], 'write'],
-    [['run', 'rerun', '123456789', ...R, '--failed'], 'write'],
     [['run', 'cancel', '123456789', ...R], 'write'],
     [['label', 'create', 'bug', ...R, '--color', 'd73a4a', '--description', 'Something is broken'], 'write'],
     [['label', 'edit', 'bug', ...R, '--name', 'defect'], 'write'],
@@ -419,6 +417,9 @@ describe('gh-argv: commands that are never allowed', () => {
     [['issue', 'lock', '3', ...R], 'deny:subcommand-not-allowed'],
     [['issue', 'unlock', '3', ...R], 'deny:subcommand-not-allowed'],
     [['issue', 'develop', '3', ...R], 'deny:subcommand-not-allowed'],
+    [['run', 'rerun', '123456789', ...R], 'deny:subcommand-not-allowed'],
+    [['run', 'rerun', '123456789', ...R, '--failed'], 'deny:subcommand-not-allowed'],
+    [['run', 'rerun', ...R, '--job', '987654'], 'deny:subcommand-not-allowed'],
     // gh 2.104.0 top-level commands outside the allowlist
     [['agent-task', 'list'], 'deny:command-not-allowed'],
     [['co', '1'], 'deny:command-not-allowed'],
@@ -750,6 +751,65 @@ describe('gh-argv: gh api REST', () => {
     check(['api', 'users/app/keys'], 'deny:api-credential-path');
   });
 
+  it('file paths, refs and names under repos/{o}/{r}/ are user data, not credential segments', () => {
+    const reads = [
+      // everything after contents is a file path
+      'repos/a/b/contents/src/app/main.ts',
+      'repos/a/b/contents/hooks/x',
+      'repos/a/b/contents/secrets/keys/tokens.md?ref=main',
+      // the ref after branches, commits, compare, tags, git/ref(s), git/matching-refs, git/trees (may span segments)
+      'repos/a/b/branches/keys',
+      'repos/a/b/branches/release/app/protection',
+      'repos/a/b/commits/app',
+      'repos/a/b/commits/hooks/status',
+      'repos/a/b/compare/keys',
+      'repos/a/b/tags/app',
+      'repos/a/b/releases/tags/app',
+      'repos/a/b/git/ref/heads/app',
+      'repos/a/b/git/refs/heads/feature/hooks',
+      'repos/a/b/git/matching-refs/heads/secrets',
+      'repos/a/b/git/trees/app?recursive=1',
+      'repos/a/b/readme/app',
+      // the one name after labels, environments, variables
+      'repos/a/b/labels/app',
+      'repos/a/b/issues/1/labels/keys',
+      'repos/a/b/environments/app',
+      'repos/a/b/environments/app/variables',
+      'repos/a/b/actions/variables/APP',
+      'repos/a/b/environments/prod/variables/tokens',
+    ];
+    for (const path of reads) {
+      check(['api', path], 'read');
+      check(['api', '-X', 'GET', path], 'read');
+    }
+    const refused = [
+      'repos/a/b/hooks',
+      'repos/a/b/hooks/1/deliveries',
+      'repos/a/b/actions/secrets',
+      'repos/a/b/environments/prod/secrets',
+      'repos/a/b/environments/app/secrets/public-key',
+      'repos/a/b/keys',
+      'repos/a/b/installation',
+      'repos/a/b/codespaces',
+      'repos/a/b/secret-scanning/alerts',
+      'repos/a/b/labels/app/hooks',
+      'repos/a/b/git/blobs/hooks',
+      'orgs/a/hooks',
+      'orgs/a/actions/variables/app',
+      'users/a/keys',
+    ];
+    for (const path of refused) check(['api', path], 'deny:api-credential-path');
+  });
+
+  it('a label named like a credential area still matches the label write rows', () => {
+    check(['api', '-X', 'DELETE', 'repos/acme/widgets/issues/3/labels/app'], 'write');
+    check(['api', '-X', 'DELETE', 'repos/acme/widgets/issues/3/labels/hooks'], 'write');
+    check(
+      ['api', '-X', 'PUT', 'repos/acme/widgets/contents/app/x.ts', '-f', 'message=m'],
+      'deny:api-rest-write-not-allowlisted',
+    );
+  });
+
   const C = 'repos/acme/widgets/compare';
   const A = '0123456789abcdef0123456789abcdef01234567';
   const B = 'fedcba9876543210fedcba9876543210fedcba98';
@@ -1039,7 +1099,8 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
     "a release change can't be undone, so run it where the permission prompt asks first (a Bash gh in an admin session)";
   const MERGE = 'merge through the existing merge path (the PR merge tool or an admin session)';
   const CREATE_PR = 'open the PR with mcp__github__create_pull_request';
-  const ALL = [DISPATCH, RELEASE, MERGE, CREATE_PR];
+  const RERUN = 'can redeploy, so run it where the permission prompt asks first (a Bash gh in an admin session)';
+  const ALL = [DISPATCH, RELEASE, MERGE, CREATE_PR, RERUN];
   const mutation = (field: string) => [
     'api',
     'graphql',
@@ -1115,6 +1176,37 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
     expect(reasonOf(['api', '-X', 'POST', 'repos/acme/widgets/pulls', '-f', 'title=x'])).not.toMatch(/-X GET/);
   });
 
+  it('re-running a run: the command, REST and GraphQL, while run cancel stays a write', () => {
+    const exact = `gh run rerun is not available here: re-running a run ${RERUN}.`;
+    expect(reasonOf(['run', 'rerun', '123456789', ...R])).toBe(exact);
+    expect(reasonOf(['run', 'rerun', '123456789', ...R, '--failed'])).toBe(exact);
+    expect(reasonOf(['run', 'rerun', ...R, '--job', '987654', '--debug'])).toBe(exact);
+    expectOnly(['run', 'rerun', '123456789', ...R], RERUN);
+    for (const path of [
+      'repos/acme/widgets/actions/runs/123456789/rerun',
+      'repos/acme/widgets/actions/runs/123456789/rerun-failed-jobs',
+      'repos/acme/widgets/actions/jobs/987654/rerun',
+      'repos/acme/widgets/check-suites/55/rerequest',
+      'repos/acme/widgets/check-runs/66/rerequest',
+    ]) {
+      check(['api', '-X', 'POST', path], 'deny:api-rest-write-not-allowlisted');
+      expect(reasonOf(['api', '-X', 'POST', path])).toMatch(/re-running a run can redeploy/);
+      expectOnly(['api', '-X', 'POST', path], RERUN);
+      expectOnly(['api', path, '-F', 'enable_debug_logging=true'], RERUN);
+    }
+    expectOnly(
+      [
+        'api',
+        'graphql',
+        '-f',
+        'query=mutation{rerequestCheckSuite(input:{repositoryId:"R",checkSuiteId:"S"}){clientMutationId}}',
+      ],
+      RERUN,
+    );
+    check(['run', 'cancel', '123456789', ...R], 'write');
+    check(['run', 'view', '123456789', ...R], 'read');
+  });
+
   it('refusals without one place to go name none of these', () => {
     for (const args of [
       ['workflow', 'enable', 'ci.yml', ...R],
@@ -1135,6 +1227,45 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
 
 describe('gh-argv: gh api graphql', () => {
   const gql = (query: string, ...rest: string[]) => ['api', 'graphql', '-f', `query=${query}`, ...rest];
+
+  it('query and operationName are plain fields: a bracketed second query never rides along', () => {
+    const smuggled = 'mutation{deleteRef(input:{refId:"x"}){clientMutationId}}';
+    const rows: string[][] = [
+      ['api', 'graphql', '-f', 'query=query{viewer{login}}', '-f', `query[]=${smuggled}`],
+      ['api', 'graphql', '-f', 'query=query{viewer{login}}', '-F', `query[]=${smuggled}`],
+      ['api', 'graphql', '-f', 'query=query{viewer{login}}', '-f', `query[x]=${smuggled}`],
+      ['api', 'graphql', '-f', `query[]=${smuggled}`],
+      ['api', 'graphql', '-f', 'query[]=query{viewer{login}}'],
+      ['api', 'graphql', '-f', 'query=query A{viewer{login}}', '-f', 'operationName[]=A'],
+      ['api', 'graphql', '-f', 'query=query A{viewer{login}}', '-f', 'operationName[x]=A'],
+      ['api', 'graphql', '-f', 'query=query A{viewer{login}}', '-F', 'operationName[]=A'],
+    ];
+    for (const args of rows) {
+      check(args, 'deny:graphql-request-invalid');
+      expect(reasonOf(args)).toMatch(/query and operationName/);
+    }
+    // Repeating the plain names is still a duplicate.
+    check(
+      ['api', 'graphql', '-f', 'query=query A{a}', '-f', 'operationName=A', '-F', 'operationName=A'],
+      'deny:flag-duplicate',
+    );
+    // Other names are GraphQL variables (gh nests them under "variables"), including look-alikes.
+    check(gql('query($variables:String){viewer{login}}', '-f', 'variables=x'), 'read');
+    check(gql('{viewer{login}}', '-f', 'queryText=x', '-f', 'Query=y', '-f', 'operationNames[]=z'), 'read');
+    check(gql('query A{viewer{login}}', '-f', 'operationName=A'), 'read');
+    // S1 is unchanged.
+    check(
+      [
+        'api',
+        'graphql',
+        '-f',
+        'query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}',
+        '-f',
+        'id=PRRT_x',
+      ],
+      'write',
+    );
+  });
 
   it('a query-only document is a read', () => {
     check(gql('{viewer{login}}'), 'read');

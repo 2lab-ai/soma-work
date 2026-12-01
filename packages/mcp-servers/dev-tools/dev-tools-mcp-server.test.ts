@@ -1,10 +1,11 @@
 /**
  * The dev-tools MCP server's `gh` tool: the argv check runs before anything is spawned, gh runs only as the bot (the
- * served config dir in SOMA_DEV_TOOLS_GH_CONFIG_DIR, or — only under the host's SOMA_DEV_TOOLS_IDENTITY marker — the
- * inherited GITHUB_TOKEN; never GH_TOKEN, another GitHub variable or a HOME login), in an empty private directory with
- * an environment built from scratch, and what it prints comes back scrubbed and capped.
+ * one identity source is the bot-owned config dir the host names in SOMA_DEV_TOOLS_GH_CONFIG_DIR — never an inherited
+ * GITHUB_TOKEN, GH_TOKEN, GH_CONFIG_DIR or a HOME login), in an empty private directory with an environment built from
+ * scratch, and what it prints comes back scrubbed and capped.
  *
- * gh itself is a fake: a node script that reports its argv, cwd, stdin and environment as JSON.
+ * gh itself is a fake: a node script that reports its argv, cwd, stdin and environment as JSON, and the sha256 of the
+ * token gh would use (GH_TOKEN, else GITHUB_TOKEN, else the oauth_token in $GH_CONFIG_DIR/hosts.yml — gh's order).
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -15,7 +16,6 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  AGENT_GITHUB_TOKEN_MARKER,
   buildGhEnv,
   createGhTool,
   DEV_TOOLS_GH_MAX_CHARS,
@@ -103,10 +103,17 @@ const report = {
   cwdMode: fs.statSync(cwd).mode & 0o777,
   homeReal: process.env.HOME ? fs.realpathSync(process.env.HOME) : null,
   env: { ...process.env },
-  // The token gh got, comparable after the server scrubs it from the output.
-  tokenSha: process.env.GITHUB_TOKEN
-    ? require('node:crypto').createHash('sha256').update(process.env.GITHUB_TOKEN).digest('hex')
-    : null,
+  // The token gh would use, comparable after the server scrubs tokens from the output.
+  tokenSha: (() => {
+    let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+    if (!token && process.env.GH_CONFIG_DIR) {
+      try {
+        const hosts = fs.readFileSync(require('node:path').join(process.env.GH_CONFIG_DIR, 'hosts.yml'), 'utf8');
+        token = (/oauth_token:\\s*(\\S+)/.exec(hosts) || [])[1];
+      } catch {}
+    }
+    return token ? require('node:crypto').createHash('sha256').update(token).digest('hex') : null;
+  })(),
   stdin,
 };
 ${behavior}
@@ -121,10 +128,10 @@ function spawned(): number {
 }
 
 /** A bot config dir the host serves: a regular hosts.yml in an absolute directory. */
-function botConfigDir(): string {
+function botConfigDir(token = APP_TOKEN): string {
   const dir = path.join(root, 'bot-gh');
-  fs.mkdirSync(dir, { mode: 0o700 });
-  fs.writeFileSync(path.join(dir, 'hosts.yml'), `github.com:\n    oauth_token: ${APP_TOKEN}\n`, { mode: 0o600 });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'hosts.yml'), `github.com:\n    oauth_token: ${token}\n`, { mode: 0o600 });
   return dir;
 }
 
@@ -157,12 +164,9 @@ function pollutedEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   };
 }
 
-/**
- * A server environment in the host's token case: the marker in the server's own env, and the agent environment it
- * inherits carrying the bot's GITHUB_TOKEN (query-env-builder layer 1b) next to someone else's GH_TOKEN.
- */
-function botTokenEnv(token = APP_TOKEN, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return pollutedEnv({ GITHUB_TOKEN: token, SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token', ...extra });
+/** The server's environment as the host starts it: the bot config dir, inside a polluted inherited environment. */
+function botEnv(token = APP_TOKEN, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir(token), ...extra });
 }
 
 function tool(env: NodeJS.ProcessEnv, bin: string, overrides: { timeoutMs?: number; maxChars?: number } = {}) {
@@ -246,11 +250,7 @@ describe('dev-tools gh: refused argv never spawns gh', () => {
 });
 
 describe('dev-tools gh: identity fails closed', () => {
-  it('the token marker is the constant the host writes', () => {
-    expect(AGENT_GITHUB_TOKEN_MARKER).toBe('agent-github-token');
-  });
-
-  it('without the host marker an inherited GITHUB_TOKEN is never used, nor GH_TOKEN, GH_CONFIG_DIR or a HOME login', async () => {
+  it('an inherited GITHUB_TOKEN alone is never used, nor GH_TOKEN, GH_CONFIG_DIR or a HOME login', async () => {
     const bin = fakeGh();
     const env = pollutedEnv({ GITHUB_TOKEN: APP_TOKEN });
     expect(resolveGhIdentity(env)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
@@ -260,26 +260,15 @@ describe('dev-tools gh: identity fails closed', () => {
     expect(spawned()).toBe(0);
   });
 
-  it('the marker with no inherited GITHUB_TOKEN fails closed: GH_TOKEN is never the fallback', async () => {
+  it('the retired token channels are ignored: the identity marker and SOMA_DEV_TOOLS_GITHUB_TOKEN', async () => {
     const bin = fakeGh();
-    const env = botTokenEnv();
-    delete env.GITHUB_TOKEN;
-    expect(env.GH_TOKEN).toBe(PERSONAL);
-    expect(resolveGhIdentity(env)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
-    expect(text(await tool(env, bin).call({ args: VIEW }))).toBe(NO_BOT_IDENTITY);
-    expect(spawned()).toBe(0);
-  });
-
-  it('only the exact marker value counts, and a token in the server env itself is not an identity', async () => {
-    const bin = fakeGh();
-    for (const marker of ['', '1', 'true', 'agent-github-token ', 'AGENT-GITHUB-TOKEN', 'github-token']) {
-      const env = botTokenEnv(APP_TOKEN, { SOMA_DEV_TOOLS_IDENTITY: marker });
+    for (const env of [
+      pollutedEnv({ GITHUB_TOKEN: APP_TOKEN, SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token' }),
+      pollutedEnv({ SOMA_DEV_TOOLS_GITHUB_TOKEN: APP_TOKEN }),
+    ]) {
       expect(resolveGhIdentity(env)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
+      expect(text(await tool(env, bin).call({ args: VIEW }))).toBe(NO_BOT_IDENTITY);
     }
-    // The v1 channel that put the token itself in the server's config (and so on the CLI command line) is gone.
-    const legacy = pollutedEnv({ SOMA_DEV_TOOLS_GITHUB_TOKEN: APP_TOKEN });
-    expect(resolveGhIdentity(legacy)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
-    expect(text(await tool(legacy, bin).call({ args: VIEW }))).toBe(NO_BOT_IDENTITY);
     expect(spawned()).toBe(0);
   });
 
@@ -298,16 +287,6 @@ describe('dev-tools gh: identity fails closed', () => {
       const result = await tool(env, bin).call({ args: VIEW });
       expect(result.isError).toBe(true);
       expect(text(result)).toBe(NO_BOT_IDENTITY);
-    }
-    expect(spawned()).toBe(0);
-  });
-
-  it('refuses an inherited GITHUB_TOKEN that is not one safe word, marker or not', async () => {
-    const bin = fakeGh();
-    for (const token of ['', ' ', `${APP_TOKEN} x`, `${APP_TOKEN}\n`, 'a:b', 'tok$en']) {
-      const env = botTokenEnv(token);
-      expect(resolveGhIdentity(env)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
-      expect(text(await tool(env, bin).call({ args: VIEW }))).toBe(NO_BOT_IDENTITY);
     }
     expect(spawned()).toBe(0);
   });
@@ -331,7 +310,7 @@ describe('dev-tools gh: the process', () => {
     const dir = botConfigDir();
     const env = pollutedEnv({
       SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir,
-      // The served dir wins: with it, no token goes to gh even under the token marker.
+      // Retired: ignored, so the inherited GITHUB_TOKEN stays out of gh's environment.
       SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token',
       LANG: 'en_US.UTF-8',
       LC_ALL: 'en_US.UTF-8',
@@ -382,36 +361,20 @@ describe('dev-tools gh: the process', () => {
       expect(r.env).not.toHaveProperty(inherited);
     }
     expect(r.env.HOME).not.toBe(env.HOME);
-    expect(r.tokenSha).toBeNull();
+    // gh's own token resolution lands on the bot's hosts.yml: no token variable is set to outrank it.
+    expect(r.tokenSha).toBe(sha256(APP_TOKEN));
     expect(JSON.stringify(r.env)).not.toContain(PERSONAL);
     expect(JSON.stringify(r.env)).not.toContain(OAUTH);
   });
 
-  it('token identity (marker + inherited GITHUB_TOKEN): gh gets that token, and GH_CONFIG_DIR is the private dir', async () => {
-    const bin = fakeGh();
-    const result = await tool(botTokenEnv(), bin).call({ args: VIEW });
-    expect(result.isError).toBe(false);
-    // The fake prints its env, so the bot token itself is scrubbed from what comes back; its hash is not.
-    const r = report(result);
-    expect(r.tokenSha).toBe(sha256(APP_TOKEN));
-    expect(r.env.GITHUB_TOKEN).toBe('<redacted>');
-    expect(r.env).not.toHaveProperty('GH_TOKEN');
-    expect(r.env.GH_CONFIG_DIR).toBe(r.env.HOME);
-    expect(r.homeReal).toBe(r.cwd);
-    expect(childEnvKeys(r.env)).toEqual([...FIXED_KEYS, 'GITHUB_TOKEN'].sort());
-    expect(fs.existsSync(r.cwd)).toBe(false);
-  });
-
   it('buildGhEnv passes exactly the fixed keys, the identity and the listed locale, proxy and CA variables', () => {
-    const configDir: GhIdentity = { kind: 'config-dir', dir: '/srv/bot-gh' };
-    const token: GhIdentity = { kind: 'token', token: APP_TOKEN };
+    const identity: GhIdentity = { dir: '/srv/bot-gh' };
     const env = pollutedEnv({ LANG: 'C.UTF-8', http_proxy: 'http://p.example.test', ALL_PROXY: 'socks5://s.test' });
-    const a = buildGhEnv(env, configDir, '/tmp/x');
+    const a = buildGhEnv(env, identity, '/tmp/x');
     expect(Object.keys(a).sort()).toEqual([...FIXED_KEYS, 'ALL_PROXY', 'LANG', 'http_proxy'].sort());
     expect(a).toMatchObject({ HOME: '/tmp/x', GH_CONFIG_DIR: '/srv/bot-gh' });
-    const b = buildGhEnv(env, token, '/tmp/y');
-    expect(b).toMatchObject({ HOME: '/tmp/y', GH_CONFIG_DIR: '/tmp/y', GITHUB_TOKEN: APP_TOKEN });
-    expect(buildGhEnv({}, configDir, '/tmp/z')).not.toHaveProperty('PATH');
+    expect(a).not.toHaveProperty('GITHUB_TOKEN');
+    expect(buildGhEnv({}, identity, '/tmp/z')).not.toHaveProperty('PATH');
   });
 
   it('scrubs token shapes and the bot token from stdout and stderr', async () => {
@@ -419,7 +382,7 @@ describe('dev-tools gh: the process', () => {
     const bin = fakeGh(
       `process.stdout.write(${JSON.stringify(`out ${leak}`)}); process.stderr.write(${JSON.stringify(`err ${leak}`)});`,
     );
-    const result = await tool(botTokenEnv(), bin).call({ args: VIEW });
+    const result = await tool(botEnv(), bin).call({ args: VIEW });
     const p = payload(result);
     for (const stream of [p.stdout, p.stderr]) {
       for (const secret of [APP_TOKEN, PAT, OAUTH, 'a1B2c3D4']) expect(stream).not.toContain(secret);
@@ -431,7 +394,7 @@ describe('dev-tools gh: the process', () => {
   it('scrubs a bot token that is not token-shaped (a PAT setup may carry any safe word)', async () => {
     const odd = 'not-a-known-shape.0123456789abcdef';
     const bin = fakeGh(`process.stdout.write(${JSON.stringify(`token=${odd}`)});`);
-    const p = payload(await tool(botTokenEnv(odd), bin).call({ args: VIEW }));
+    const p = payload(await tool(botEnv(odd), bin).call({ args: VIEW }));
     expect(p.stdout).toBe('token=<redacted>');
   });
 
@@ -554,9 +517,11 @@ describe('dev-tools MCP server process', () => {
     return client;
   }
 
-  it('lists only gh and, under the host marker, runs it with the inherited GITHUB_TOKEN and nothing else', async () => {
+  it('lists only gh and runs it with the bot config dir, never the inherited GitHub variables', async () => {
     const bin = fakeGh();
-    const client = await connect(botTokenEnv(APP_TOKEN, { SOMA_GH_BIN: bin, NODE_OPTIONS: '' }));
+    const client = await connect(
+      botEnv(APP_TOKEN, { SOMA_GH_BIN: bin, NODE_OPTIONS: '', SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token' }),
+    );
     const listed = await client.listTools(undefined, { timeout: 10_000 });
     expect(listed.tools.map((t) => t.name)).toEqual(['gh']);
     const result = (await client.callTool({ name: 'gh', arguments: { args: VIEW } }, undefined, {
@@ -566,18 +531,19 @@ describe('dev-tools MCP server process', () => {
     const r = report(result);
     expect(r.argv).toEqual(VIEW);
     expect(r.tokenSha).toBe(sha256(APP_TOKEN));
-    expect(r.env.GITHUB_TOKEN).toBe('<redacted>');
+    expect(r.env).not.toHaveProperty('GITHUB_TOKEN');
     expect(r.env).not.toHaveProperty('GH_TOKEN');
-    expect(r.env.GH_CONFIG_DIR).toBe(r.env.HOME);
+    expect(r.env.GH_CONFIG_DIR).toBe(path.join(root, 'bot-gh'));
     expect(JSON.stringify(r)).not.toContain(OAUTH);
     expect(JSON.stringify(r)).not.toContain(PERSONAL);
   }, 20_000);
 
-  it('without the host marker or dir the live server refuses before gh runs, inherited GITHUB_TOKEN or not', async () => {
+  it('without the config dir the live server refuses before gh runs, whatever token variables it inherits', async () => {
     const bin = fakeGh();
     const client = await connect(
       pollutedEnv({
         GITHUB_TOKEN: APP_TOKEN,
+        SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token',
         SOMA_DEV_TOOLS_GITHUB_TOKEN: APP_TOKEN,
         SOMA_GH_BIN: bin,
         NODE_OPTIONS: '',
