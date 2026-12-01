@@ -425,6 +425,26 @@ describe('materializeProfile', () => {
     }
   });
 
+  // Bot review at fb541cc1 (P1): a program spelled through a link and `..` is where the OS goes — `/opt/jump/../agent`
+  // with `jump` a link into the work root is the work root's `agent`, not `/opt/agent` read lexically.
+  it('review round 4 of #1564: an agent program spelled through a link into the work root and `..` stands for /', () => {
+    const n = node('spelled-through-work');
+    const home = path.join(dir, 'spelled-through-work');
+    fs.mkdirSync(path.join(n.workRoot, 'sub'));
+    fs.mkdirSync(path.join(n.workRoot, 'agent'));
+    fs.writeFileSync(path.join(n.workRoot, 'agent', 'cli.js'), '');
+    // Where the spelling reads lexically, a harmless copy.
+    fs.mkdirSync(path.join(home, 'opt', 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'opt', 'agent', 'cli.js'), '');
+    fs.symlinkSync(path.join(n.workRoot, 'sub'), path.join(home, 'opt', 'jump'));
+    const program = `${home}/opt/jump/../agent/cli.js`;
+    // The OS's own resolution (`realpath(3)`) — Node's `fs.realpathSync` collapses `..` first.
+    expect(fs.realpathSync.native(program)).toBe(path.join(n.workRoot, 'agent', 'cli.js'));
+    const folders = programFolders({}, ['/usr/bin/node', program], [n.workRoot]);
+    expect(folders).toContain('/');
+    expect(folders).toContain(path.join(n.workRoot, 'agent'));
+  });
+
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
     const n = node('home-inside-work');
     const inside = path.join(n.workRoot, '.soma-agent');
