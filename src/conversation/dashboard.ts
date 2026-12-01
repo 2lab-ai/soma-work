@@ -8589,6 +8589,13 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .nd-empty, .nd-note { margin: 6px 0; font-size: 12px; color: var(--text-tertiary); }
 .nd-note.is-warn { color: var(--st-fail-text); }
 @media (max-width: 839px) { .nd-table .nd-c-task, .nd-table .nd-c-owner, .nd-table .nd-c-st { display: none; } }
+/* A phone (360px): the fixed columns shrink so the name keeps about a third of the row. */
+@media (max-width: 599px) {
+  .node-detail { padding: 10px; }
+  .nd-table { font-size: 12px; }
+  .nd-table th, .nd-table td { padding: 4px 3px; }
+  .nd-table .nd-c-pid { width: 48px; } .nd-table .nd-c-cpu { width: 56px; } .nd-table .nd-c-mem { width: 56px; } .nd-table .nd-c-act { width: 54px; }
+}
 @media (forced-colors: active) { .cap-meter > i { background: CanvasText; } .cap-tile[aria-expanded="true"] { outline: 2px solid Highlight; } }
 .cron-cards { display: flex; flex-direction: column; gap: 8px; position: relative; }
 .cron-cards:empty, .cron-cards:has(> .cron-inbox.is-empty) { display: none; }
@@ -27489,7 +27496,7 @@ function toggleCapTile(which) {
 // One read at a time, each with a deadline: a stalled read must not pile up polls that take every connection the
 // browser gives this origin — the kill and cleanup POSTs would queue behind them. A scan asked for meanwhile runs next.
 var _nodeViewLoading = false;
-var _nodeViewScanWanted = false;
+var _nodeViewScanWanted = false; // a scan asked for while hidden or while a read was out: the next read scans
 var _nodeViewError = ''; // why the last read failed, in words ('' when it worked): the tile and the view say so
 function nodeViewErrorText(status) {
   if (status === 403 || status === 401) return '볼 권한이 없어요';
@@ -27499,11 +27506,10 @@ function nodeViewErrorText(status) {
   return '서버 오류 (' + status + ')';
 }
 async function loadNodeView(scan) {
-  if (document.hidden) return;
-  if (_nodeViewLoading) {
-    if (scan) _nodeViewScanWanted = true;
-    return;
-  }
+  if (scan) _nodeViewScanWanted = true;
+  if (document.hidden || _nodeViewLoading) return;
+  scan = _nodeViewScanWanted;
+  _nodeViewScanWanted = false;
   _nodeViewLoading = true;
   var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
@@ -27522,10 +27528,7 @@ async function loadNodeView(scan) {
     _nodeViewLoading = false;
   }
   paintCapTiles();
-  if (_nodeViewScanWanted) {
-    _nodeViewScanWanted = false;
-    loadNodeView(true);
-  }
+  if (_nodeViewScanWanted) loadNodeView(false);
 }
 
 // ── The main node's wide view (#1557) ──

@@ -374,17 +374,27 @@ describe('the actions — confirmation, deadline, token (#1563 review)', () => {
   it('a stalled request gives the controls back: it rejects at its deadline, says so, and repaints unbusy', async () => {
     vi.useFakeTimers();
     const api = load({ replies: ['hang'] });
+    // The viewer token's view: every leftover is killable, so 종료 and 전체 정리 are drawn.
+    api.__set('_nodeView', view({ userId: '', admin: true }));
+    const el = (globalThis as unknown as { document: any }).document.getElementById('node-detail');
+    const controls = () =>
+      [...el.querySelectorAll('[data-nd="kill"], [data-nd="cleanup"]')] as Array<{ disabled: boolean }>;
+    api.__get('paintNodeDetail')();
+    expect(controls().length).toBeGreaterThan(1);
+    expect(controls().every((b) => !b.disabled)).toBe(true);
     await api.ndAct(kill);
     const done = api.ndAct(kill);
     expect(api.__get('_nd').busy).toBe(true);
+    expect(controls().every((b) => b.disabled)).toBe(true);
     await vi.advanceTimersByTimeAsync(api.__get('ND_POST_TIMEOUT_MS'));
     await done;
     expect(api.__get('_nd').busy).toBe(false);
     expect(log.some(([k, v]) => k === 'toast' && (v as { title: string }).title === '요청을 보내지 못했어요')).toBe(
       true,
     );
-    const html = (globalThis as unknown as { document: any }).document.getElementById('node-detail').innerHTML;
-    expect(html).not.toContain('disabled');
+    // Back at once — before any further read of the list (loadNodeView is a stub here).
+    expect(controls().length).toBeGreaterThan(1);
+    expect(controls().every((b) => !b.disabled)).toBe(true);
   });
 
   it('a 403 refreshes the token and sends once more with the new one; a second 403 is reported', async () => {
@@ -428,13 +438,13 @@ describe('the actions — confirmation, deadline, token (#1563 review)', () => {
 
 describe('loadNodeView and the node snapshot route (#1563 review)', () => {
   type Res = { ok: boolean; status: number; json: () => Promise<unknown> };
-  function loader(answer: (url: string) => Promise<Res>) {
+  function loader(answer: (url: string, init?: { signal?: AbortSignal }) => Promise<Res>) {
     const calls: string[] = [];
     let painted = 0;
     const inject: Record<string, unknown> = {
-      fetch: (url: string) => {
+      fetch: (url: string, init?: { signal?: AbortSignal }) => {
         calls.push(url);
-        return answer(url);
+        return answer(url, init);
       },
       paintCapTiles: () => painted++,
       paintProcDetail: () => {},
@@ -477,6 +487,53 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     expect(calls).toEqual(['/api/dashboard/nodes/local/processes', '/api/dashboard/nodes/local/processes?scan=1']);
   });
 
+  it('a read that stalls (answer or body) is cut at its deadline, says so, and lets the next read through', async () => {
+    vi.useFakeTimers();
+    const aborted = (signal?: AbortSignal) =>
+      new Promise<never>((_, reject) =>
+        signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))),
+      );
+    let mode: 'answer' | 'body' | 'ok' = 'answer';
+    const { api, calls } = loader((_url, init) => {
+      if (mode === 'answer') return aborted(init?.signal);
+      if (mode === 'body') return Promise.resolve({ ok: true, status: 200, json: () => aborted(init?.signal) });
+      return ok({ node: { nodeId: 'n' } });
+    });
+    for (const m of ['answer', 'body'] as const) {
+      mode = m;
+      const read = api.loadNodeView(false);
+      await api.loadNodeView(false); // a poll while it is out: dropped
+      await vi.advanceTimersByTimeAsync(api.get('PROCS_CONTROL_TIMEOUT_MS'));
+      await read;
+      expect(api.get('_nodeViewError')).toBe('응답이 없어요');
+      expect(api.get('_nodeViewLoading')).toBe(false);
+    }
+    expect(calls).toHaveLength(2);
+    mode = 'ok';
+    await api.loadNodeView(false);
+    expect(calls).toHaveLength(3);
+    expect(api.get('_nodeViewError')).toBe('');
+    vi.useRealTimers();
+  });
+
+  it('a scan asked for while the tab is hidden is kept for the first visible read', async () => {
+    const doc = (globalThis as unknown as { document: object }).document;
+    let hidden = true;
+    Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
+    try {
+      const { api, calls } = loader(() => ok({ node: { nodeId: 'n' } }));
+      await api.loadNodeView(true); // a node view restored open in a background tab
+      expect(calls).toEqual([]);
+      hidden = false;
+      await api.loadNodeView(false); // the visibility handler's read, or a poll
+      expect(calls).toEqual(['/api/dashboard/nodes/local/processes?scan=1']);
+      await api.loadNodeView(false);
+      expect(calls[1]).toBe('/api/dashboard/nodes/local/processes');
+    } finally {
+      Reflect.deleteProperty(doc, 'hidden');
+    }
+  });
+
   it('a failed read is said in words and painted; the last view stays', async () => {
     let status = 200;
     const { api, painted } = loader(() =>
@@ -500,5 +557,21 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     const url =
       '/api/dashboard/nodes/local/processes/700/detail?session=stray%3AUE%2Fsession_9_z&start=Mon%20Nov%2030%2009%3A00%3A00%202026';
     expect(calls).toEqual([url, url]);
+  });
+});
+
+describe('the phone layout (#1563 review)', () => {
+  it('at 360px the fixed columns leave the process name about a third of the row', () => {
+    const at = TEMPLATE.indexOf('@media (max-width: 599px) {\n  .node-detail');
+    expect(at).toBeGreaterThan(-1);
+    const rule = TEMPLATE.slice(at, TEMPLATE.indexOf('\n}', at));
+    const width = (col: string) => Number(rule.match(new RegExp(`\\.nd-c-${col} \\{ width: (\\d+)px; \\}`))?.[1]);
+    const fixed = ['pid', 'cpu', 'mem', 'act'].map(width);
+    expect(fixed.every((w) => w > 0)).toBe(true);
+    // 360 − 2×10 padding − 2×1 border = 338; the 839px rule already hides 상태, 작업 카드, 오너.
+    const left = 338 - fixed.reduce((a, b) => a + b, 0);
+    expect(left).toBeGreaterThanOrEqual(110);
+    expect(rule).toContain('.node-detail { padding: 10px; }');
+    expect(TEMPLATE).toContain('.nd-table .nd-c-task, .nd-table .nd-c-owner, .nd-table .nd-c-st { display: none; }');
   });
 });
