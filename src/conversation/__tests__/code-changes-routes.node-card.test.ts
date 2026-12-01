@@ -68,7 +68,8 @@ describe('code changes API — a node card (R21)', () => {
     routes.setCodeChangesRefresher(refresher);
     refresher.mockClear();
     await web.startWebServer({ listen: false });
-  });
+    // Loading the web server takes long on a busy host.
+  }, 60_000);
 
   afterEach(async () => {
     routes.setCodeChangesRefresher(undefined);

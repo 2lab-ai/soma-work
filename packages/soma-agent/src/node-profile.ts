@@ -361,31 +361,40 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
     throw new NodeProfileError(
       `${MCP_LAUNCH_DIR} is writable by the agent, so a plugin's MCP server could not start safely`,
     );
-  const args: string[] = [];
-  for (const hash of profile.plugins) {
-    args.push(noMcp.has(hash) ? '--plugin-dir-no-mcp' : '--plugin-dir', await ensureBundle(input, hash));
-  }
-  if (profile.uploads.length > 0) {
-    const folderFd = pinFolder(input.folder);
-    try {
-      for (const upload of profile.uploads) await placeUpload(input, folderFd, upload);
-    } finally {
-      fs.closeSync(folderFd);
+  // The card folder is held now, before anything is awaited (bot review of #1553): it is the folder the executor
+  // checked in this same step, and the uploads go into it whatever its path names by the time their bytes arrive.
+  const folderFd = profile.uploads.length > 0 ? pinFolder(input.folder) : undefined;
+  try {
+    const args: string[] = [];
+    const copies: Array<{ hash: string; dir: string }> = [];
+    for (const hash of profile.plugins) {
+      const dir = await ensureBundle(input, hash);
+      copies.push({ hash, dir });
+      args.push(noMcp.has(hash) ? '--plugin-dir-no-mcp' : '--plugin-dir', dir);
     }
+    if (folderFd !== undefined) for (const upload of profile.uploads) await placeUpload(input, folderFd, upload);
+    // The copies were checked before the uploads were awaited: checked again now, with nothing awaited between here
+    // and the CLI's start — one another turn changed meanwhile is not the bundle this turn was given.
+    for (const { hash, dir } of copies) {
+      if (!holdsBundle(dir, hash))
+        throw new NodeProfileError(`plugin ${hash.slice(0, 12)} changed while the turn's profile was made`);
+    }
+    const root = makeProjectConfigRoot(input);
+    args.push('--project-config-root', root);
+    let released = false;
+    return {
+      args,
+      release: () => {
+        if (released) return;
+        released = true;
+        try {
+          fs.rmSync(root, { recursive: true, force: true });
+        } catch {
+          // Gone already, or not ours to remove any more.
+        }
+      },
+    };
+  } finally {
+    if (folderFd !== undefined) fs.closeSync(folderFd);
   }
-  const root = makeProjectConfigRoot(input);
-  args.push('--project-config-root', root);
-  let released = false;
-  return {
-    args,
-    release: () => {
-      if (released) return;
-      released = true;
-      try {
-        fs.rmSync(root, { recursive: true, force: true });
-      } catch {
-        // Gone already, or not ours to remove any more.
-      }
-    },
-  };
 }
