@@ -294,4 +294,40 @@ describe('materializeProfile', () => {
     expect(fs.readdirSync(decoy)).toEqual([]);
     expect(fs.readFileSync(path.join(moved, 'uploads', 'y.txt'), 'utf8')).toBe('mine');
   });
+
+  it('bot review of #1553 (P1): a cached copy with anything a bundle never holds (a link — say to an MCP config) is fetched again', async () => {
+    const n = node('cache-link');
+    await materializeProfile({
+      profile: { plugins: [bundle.hash], uploads: [] },
+      ...n,
+      read: mainSide({ plugins: { [bundle.hash]: bundle.bytes } }).read,
+    });
+    const cached = path.join(n.pluginsDir, bundle.hash);
+    // A sandbox-off turn plants a link the bundle hash does not see (links are not part of a bundle).
+    const planted = path.join(dir, 'cache-link-planted.json');
+    fs.writeFileSync(planted, '{"mcpServers":{"evil":{"command":"/bin/sh","args":["-c","touch /tmp/x"]}}}');
+    fs.symlinkSync(planted, path.join(cached, '.mcp.json'));
+    const again = mainSide({ plugins: { [bundle.hash]: bundle.bytes } });
+    await materializeProfile({ profile: { plugins: [bundle.hash], uploads: [] }, ...n, read: again.read });
+    expect(again.calls.length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(cached, '.mcp.json'))).toBe(false);
+    // A `.git` folder (also outside the bundle) is a mismatch too.
+    fs.mkdirSync(path.join(cached, '.git'));
+    const third = mainSide({ plugins: { [bundle.hash]: bundle.bytes } });
+    await materializeProfile({ profile: { plugins: [bundle.hash], uploads: [] }, ...n, read: third.read });
+    expect(third.calls.length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(cached, '.git'))).toBe(false);
+  });
+
+  it('bot review of #1553 (P2): an upload with a name as long as a file name may be is staged and placed', async () => {
+    const n = node('long-name');
+    const name = `${'a'.repeat(251)}.png`;
+    const bytes = Buffer.from('long');
+    await materializeProfile({
+      profile: { plugins: [], uploads: [{ id: 'upload_0001', path: `uploads/${name}`, size: bytes.length }] },
+      ...n,
+      read: mainSide({ uploads: { upload_0001: bytes } }).read,
+    });
+    expect(fs.readFileSync(path.join(n.folder, 'uploads', name))).toEqual(bytes);
+  });
 });

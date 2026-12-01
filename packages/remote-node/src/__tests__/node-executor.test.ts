@@ -532,6 +532,30 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.events.map((e) => e.type)).toEqual(['created-cwd', 'refused']);
   });
 
+  // Bot review of #1553 at 96549cbd (P1): the folder checked before the profile is made must still be that folder when
+  // the CLI starts — the profile is made asynchronously, and the folder can be swapped meanwhile.
+  it.each([
+    ['a link out of the work root', 'link'],
+    ['another folder', 'folder'],
+  ])('the card folder replaced by %s while the profile is made: the spawn is refused, nothing started', async (_what, how) => {
+    const root = fs.mkdtempSync(path.join(dir, 'root-'));
+    const outside = fs.mkdtempSync(path.join(dir, 'outside-'));
+    const session = serve('envDump', {
+      workRoot: root,
+      materialize: async (_frame, cwd) => {
+        fs.renameSync(cwd, `${cwd}.moved`);
+        if (how === 'link') fs.symlinkSync(outside, cwd);
+        else fs.mkdirSync(cwd);
+        return [];
+      },
+    });
+    session.main.send(spawnFrame('s-swap', { profile: { plugins: [], uploads: [] } }));
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((session.received[0] as { message: string }).message).toMatch(/working directory/i);
+    expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+  });
+
   it('a spawn frame with a profile is refused by a node that cannot make one', async () => {
     const root = fs.mkdtempSync(path.join(dir, 'root-'));
     const session = serve('envDump', { workRoot: root });
