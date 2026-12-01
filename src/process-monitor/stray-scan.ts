@@ -86,7 +86,8 @@ export async function scanStrays(deps: StrayScanDeps): Promise<StrayProcess[]> {
   const rows = parseStrayPs(await deps.runPs(['-A', '-o', 'pid=,ppid=,uid=,lstart=']));
   const candidates = rows.filter((r) => r.ppid === 1 && r.uid === deps.uid && r.pid > 1 && !deps.tracked(r.pid));
   if (candidates.length === 0) return [];
-  const cwds = await deps.readCwds(candidates.map((r) => r.pid)).catch(() => new Map<number, string>());
+  // A failed read is the scan's failure, not zero matches: it reaches the keeper, which logs it.
+  const cwds = await deps.readCwds(candidates.map((r) => r.pid));
   const matched: Array<(typeof candidates)[number] & { cwd: string; ownerId: string; folder: string }> = [];
   for (const r of candidates) {
     const cwd = cwds.get(r.pid);
@@ -99,16 +100,7 @@ export async function scanStrays(deps: StrayScanDeps): Promise<StrayProcess[]> {
   const after = parseStarts(
     await deps.runPs(['-o', 'pid=,lstart=', '-p', matched.map((m) => m.pid).join(',')]).catch(() => ''),
   );
-  return matched
-    .filter((m) => after.get(m.pid) === m.startToken)
-    .map((m) => ({
-      pid: m.pid,
-      ppid: m.ppid,
-      startToken: m.startToken,
-      cwd: m.cwd,
-      ownerId: m.ownerId,
-      folder: m.folder,
-    }));
+  return matched.filter((m) => after.get(m.pid) === m.startToken).map(({ uid: _uid, ...m }) => m);
 }
 
 /** The key a stray is kept under when no task the daemon knows ran in its folder. */

@@ -5,7 +5,7 @@
  * restart (every deploy) forgot them, and once the card closed nothing showed them while they kept using CPU and
  * memory — a VM CLI or a dev server, sometimes a whole core. This book
  *
- * - records every process of every task's tree but the task's own Claude Code (what a restart could leave behind),
+ * - records every process of every task's tree but a live task's own Claude Code (what a restart could leave behind),
  *   with the task's owner and title, in `DATA_DIR/process-leftovers.json` (atomic, `.bak` — `rules/config.md`);
  * - on start hands them back to the sampler, which checks each one's start time (a pid reused since is dropped);
  * - keeps the owner and title of a task whose card closed, so its leftovers still say whose they are;
@@ -72,23 +72,25 @@ function parseFile(raw: unknown): LeftoverFile {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an object');
   const { version, sessions, entries } = raw as { version?: unknown; sessions?: unknown; entries?: unknown };
   if (version !== 1) throw new Error(`unknown version ${String(version)}`);
+  // A record without its two containers is damaged, not empty: throwing lets the reader try the backup.
+  if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions))
+    throw new Error('sessions is not an object');
+  if (!Array.isArray(entries)) throw new Error('entries is not a list');
   const cleanSessions: Record<string, LeftoverMeta> = {};
-  if (sessions && typeof sessions === 'object' && !Array.isArray(sessions)) {
-    for (const [key, v] of Object.entries(sessions as Record<string, unknown>)) {
-      if (!key || !v || typeof v !== 'object') continue;
-      const m = v as Record<string, unknown>;
-      const ownerId = str(m.ownerId);
-      if (!ownerId) continue;
-      cleanSessions[key] = {
-        ownerId,
-        ...(str(m.ownerName) ? { ownerName: str(m.ownerName) } : {}),
-        ...(str(m.title) ? { title: str(m.title) } : {}),
-        ...(m.stray === true ? { stray: true } : {}),
-      };
-    }
+  for (const [key, v] of Object.entries(sessions as Record<string, unknown>)) {
+    if (!key || !v || typeof v !== 'object') continue;
+    const m = v as Record<string, unknown>;
+    const ownerId = str(m.ownerId);
+    if (!ownerId) continue;
+    cleanSessions[key] = {
+      ownerId,
+      ...(str(m.ownerName) ? { ownerName: str(m.ownerName) } : {}),
+      ...(str(m.title) ? { title: str(m.title) } : {}),
+      ...(m.stray === true ? { stray: true } : {}),
+    };
   }
   const cleanEntries: LeftoverEntry[] = [];
-  for (const v of Array.isArray(entries) ? entries : []) {
+  for (const v of entries) {
     if (!v || typeof v !== 'object') continue;
     const e = v as Record<string, unknown>;
     const pid = Number(e.pid);
@@ -150,6 +152,8 @@ export class LeftoverBook {
   private readonly strays = new Map<string, number>();
   private entries: LeftoverEntry[] = [];
   private signature = '';
+  /** The record on disk is behind memory (a change not written yet, or a write that failed). */
+  private dirty = false;
   private timer: unknown = null;
   private writable = true;
   private readonly now: () => number;
@@ -187,31 +191,33 @@ export class LeftoverBook {
     return this.opts.lookup(sessionKey) !== undefined;
   }
 
-  /** A process the folder scan found: kept under its task (or a stray key) with the folder's owner. */
+  /**
+   * A process the folder scan found: kept under its task (or a stray key) with the folder's owner. A live task's owner
+   * is kept too — its card may close before the next sample shows the process.
+   */
   noteStray(sessionKey: string, meta: LeftoverMeta): void {
-    if (this.opts.lookup(sessionKey)) return;
     if (!this.sessions.has(sessionKey)) this.sessions.set(sessionKey, meta);
     this.strays.set(sessionKey, this.now());
   }
 
   /**
-   * After every sample: every task process but the live Claude Code is recorded (what a restart could leave), with
-   * its task's owner and title. A task with nothing left is forgotten.
+   * After every sample: every task process but a live task's Claude Code is recorded (what a restart could leave),
+   * with its task's owner and title — a closed card's lingering Claude Code is a leftover like the rest. A task with
+   * nothing left is forgotten.
    */
   noteSample(snapshot: NodeProcessSnapshot): void {
     const entries: LeftoverEntry[] = [];
     const sessions = new Map<string, LeftoverMeta>();
     for (const s of snapshot.sessions) {
-      const meta = this.opts.lookup(s.sessionKey) ?? this.sessions.get(s.sessionKey);
+      const liveMeta = this.opts.lookup(s.sessionKey);
+      const meta = liveMeta ?? this.sessions.get(s.sessionKey);
       if (!meta) continue; // no owner known: nothing a person could act on
-      let kept = 0;
       for (const p of s.processes) {
-        if (p.role === 'root') continue;
+        if (p.role === 'root' && liveMeta) continue;
         if (entries.length >= MAX_ENTRIES) break;
         entries.push({ sessionKey: s.sessionKey, pid: p.pid, startToken: p.startToken, depth: p.depth, ppid: p.ppid });
-        kept++;
       }
-      if (kept > 0 || s.processes.length > 0) sessions.set(s.sessionKey, meta);
+      if (s.processes.length > 0) sessions.set(s.sessionKey, meta);
       this.strays.delete(s.sessionKey);
     }
     // A stray noted since the sample began has no processes in it yet: its owner waits for the next sample.
@@ -223,9 +229,12 @@ export class LeftoverBook {
     this.entries = entries;
     this.sessions = sessions;
     const signature = this.signatureOf();
-    if (signature === this.signature) return;
-    this.signature = signature;
-    this.scheduleSave();
+    if (signature !== this.signature) {
+      this.signature = signature;
+      this.dirty = true;
+    }
+    // A write that failed is tried again on a later sample even when nothing changed since.
+    if (this.dirty) this.scheduleSave();
   }
 
   /** Write now (the daemon is going away). */
@@ -298,7 +307,7 @@ export class LeftoverBook {
   }
 
   private scheduleSave(): void {
-    if (!this.opts.file || this.timer !== null) return;
+    if (!this.opts.file || !this.writable || this.timer !== null) return;
     const set = this.opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms).unref?.());
     this.timer = set(() => {
       this.timer = null;
@@ -316,21 +325,11 @@ export class LeftoverBook {
     };
     try {
       atomicWriteJson(this.opts.file, data, { warn });
+      this.dirty = false;
     } catch (error) {
       logger.warn('Process leftover record could not be written', {
         error: (error as Error)?.message ?? String(error),
       });
     }
   }
-}
-
-let active: LeftoverBook | undefined;
-
-/** The daemon's leftover book (set once at boot); the main node view's routes read it. */
-export function setActiveLeftovers(next: LeftoverBook | undefined): void {
-  active = next;
-}
-
-export function getActiveLeftovers(): LeftoverBook | undefined {
-  return active;
 }

@@ -191,8 +191,8 @@ import { PluginManager } from './plugin/plugin-manager';
 import { runReadOnly, startProcessMonitor } from './process-monitor';
 import { setActiveCpuLimits, UserCpuLimits } from './process-monitor/cpu-limits';
 import { createCwdReader } from './process-monitor/cwd-reader';
-import { findTaskOfFolder, LeftoverKeeper, setActiveLeftoverKeeper } from './process-monitor/leftover-keeper';
-import { LEFTOVERS_FILE, LeftoverBook, setActiveLeftovers } from './process-monitor/leftovers';
+import { findTaskOfFolder, LeftoverKeeper } from './process-monitor/leftover-keeper';
+import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
 import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
@@ -957,7 +957,6 @@ async function start() {
           return s?.ownerId ? { ownerId: s.ownerId, ownerName: s.ownerName, title: s.title } : undefined;
         },
       });
-      setActiveLeftovers(leftovers);
       const cwdReader = createCwdReader(process.platform, runReadOnly);
       const baseDirs = taskBaseDirs(config.baseDirectory);
       const keeper = new LeftoverKeeper({
@@ -978,7 +977,6 @@ async function start() {
         logger,
       });
       keeper.start();
-      setActiveLeftoverKeeper(keeper);
       getClaudeChildProcessRegistry().onShutdown?.(() => leftovers.flush());
       setNodeProcessSource({
         fresh: (maxAgeMs) => monitor.fresh(maxAgeMs),

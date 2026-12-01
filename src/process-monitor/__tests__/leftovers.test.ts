@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -150,14 +150,80 @@ describe('LeftoverBook (#1555)', () => {
     expect(next.isLive('A')).toBe(false);
   });
 
-  it('the same processes again write nothing; a task with nothing left is forgotten', () => {
-    const { b, timers } = book(live, '/nonexistent/never-written.json');
+  it('the same processes again, after the first write, write nothing', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'leftovers-same-')), 'process-leftovers.json');
+    const { b, timers } = book(live, file);
     const s = snapshot(session('A', [proc(200, 100, 'root'), proc(300, 200, 'child')]));
+    b.noteSample(s);
+    timers[0]();
+    expect(existsSync(file)).toBe(true);
     b.noteSample(s);
     b.noteSample(s);
     expect(timers).toHaveLength(1);
+  });
+
+  it('a closed task with nothing left is forgotten, owner and all', () => {
+    const lookup: Record<string, LeftoverMeta> = { ...live };
+    const { b } = book(lookup);
+    b.noteSample(snapshot(session('A', [proc(200, 100, 'root'), proc(300, 200, 'child')])));
+    Reflect.deleteProperty(lookup, 'A'); // the card closed
+    expect(b.metaOf('A')).toEqual(live.A); // kept while its processes run
     b.noteSample(snapshot());
-    expect(b.metaOf('Z')).toBeUndefined();
+    expect(b.metaOf('A')).toBeUndefined();
+  });
+
+  it('a closed card’s lingering Claude Code is recorded too (the live one is not)', () => {
+    const lookup: Record<string, LeftoverMeta> = { ...live };
+    const file = join(mkdtempSync(join(tmpdir(), 'leftovers-root-')), 'process-leftovers.json');
+    const { b, timers } = book(lookup, file);
+    const tree = snapshot(session('A', [proc(200, 100, 'root'), proc(300, 200, 'child')]));
+    b.noteSample(tree);
+    timers[0]();
+    expect(JSON.parse(readFileSync(file, 'utf8')).entries.map((e: { pid: number }) => e.pid)).toEqual([300]);
+    Reflect.deleteProperty(lookup, 'A'); // the card closed, its Claude Code lingers
+    b.noteSample(tree);
+    timers[1]();
+    expect(JSON.parse(readFileSync(file, 'utf8')).entries.map((e: { pid: number }) => e.pid)).toEqual([200, 300]);
+  });
+
+  it('a write that failed is tried again on a later sample though nothing changed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'leftovers-retry-'));
+    const blocker = join(dir, 'sub');
+    writeFileSync(blocker, 'a file where the folder should be'); // every write fails (ENOTDIR)
+    const file = join(blocker, 'process-leftovers.json');
+    const { b, timers } = book(live, file);
+    const s = snapshot(session('A', [proc(200, 100, 'root'), proc(300, 200, 'child')]));
+    b.noteSample(s);
+    timers[0]();
+    expect(existsSync(file)).toBe(false);
+    renameSync(blocker, join(dir, 'moved-away')); // the storage recovers
+    mkdirSync(blocker);
+    b.noteSample(s);
+    expect(timers).toHaveLength(2);
+    timers[1]();
+    expect(JSON.parse(readFileSync(file, 'utf8')).entries.map((e: { pid: number }) => e.pid)).toEqual([300]);
+    b.noteSample(s);
+    expect(timers).toHaveLength(2); // written: nothing more to do
+  });
+
+  it('a record missing its lists is damaged, not empty: the backup is read instead', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'leftovers-bak-')), 'process-leftovers.json');
+    const good = {
+      version: 1,
+      savedAt: 1,
+      sessions: { OLD: { ownerId: 'U1', title: '닫힌 작업' } },
+      entries: [{ sessionKey: 'OLD', pid: 321, startToken: 's', depth: 2, ppid: 300 }],
+    };
+    writeFileSync(`${file}.bak`, JSON.stringify(good));
+    for (const bad of [
+      { version: 1, savedAt: 2, sessions: {}, entries: {} },
+      { version: 1, savedAt: 2, entries: [] },
+    ]) {
+      writeFileSync(file, JSON.stringify(bad));
+      const { b } = book({}, file);
+      expect(b.load().map((e) => [e.sessionKey, e.pid])).toEqual([['OLD', 321]]);
+      expect(b.metaOf('OLD')).toEqual(good.sessions.OLD);
+    }
   });
 
   it('an unreadable record is never overwritten', () => {
@@ -309,6 +375,85 @@ describe('LeftoverKeeper (#1555)', () => {
     now += 5_000;
     expect(await keeper.scanNow()).toBe(0);
     keeper.stop();
+  });
+
+  it('a stray keeps its owner across a sample that began before its adoption, and in the record', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'keeper-race-')), 'process-leftovers.json');
+    const lookup: Record<string, LeftoverMeta> = { ...live };
+    const { monitor, emit } = fakeMonitor();
+    let now = 100_000;
+    const b = new LeftoverBook({
+      file,
+      lookup: (k) => lookup[k],
+      now: () => now,
+      setTimer: () => 0,
+      clearTimer: () => {},
+    });
+    const keeper = new LeftoverKeeper({
+      monitor,
+      book: b,
+      now: () => now,
+      scan: {
+        runPs: async (args) =>
+          args[0] === '-A'
+            ? '  900     1   501 Mon Nov 30 09:00:00 2026\n  901     1   501 Mon Nov 30 09:00:00 2026'
+            : '  900 Mon Nov 30 09:00:00 2026\n  901 Mon Nov 30 09:00:00 2026',
+        readCwds: async () =>
+          new Map([
+            [900, '/tmp/UA1/session_1_a'],
+            [901, '/tmp/UB2/session_9_z'],
+          ]),
+        baseDirs: ['/tmp'],
+        uid: 501,
+      },
+      // 900 works in idle live task A's folder: no sample has shown A yet.
+      taskOfFolder: (ownerId, folder) =>
+        ownerId === 'UA1' && folder === 'session_1_a' ? { sessionKey: 'A', meta: live.A } : undefined,
+    });
+    keeper.start();
+    await keeper.scanNow(true);
+    const stray = strayKey('UB2', 'session_9_z');
+    // A sample that began before the adoption shows neither; A's card closes meanwhile.
+    now += 2_000;
+    emit(snapshot());
+    Reflect.deleteProperty(lookup, 'A');
+    now += 2_000;
+    const after = snapshot(session('A', [proc(900, 1, 'orphan')]), session(stray, [proc(901, 1, 'orphan')]));
+    emit(after);
+    expect(b.view(after).tasks.map((t) => [t.sessionKey, t.ownerId, t.stray])).toEqual([
+      ['A', 'U1', false],
+      [stray, 'UB2', true],
+    ]);
+    keeper.stop(); // writes the record
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    expect(saved.sessions.A).toEqual(live.A);
+    expect(saved.sessions[stray]).toEqual({ ownerId: 'UB2', title: 'session_9_z', stray: true });
+    const { b: next } = book({}, file);
+    expect(next.load().map((e) => [e.sessionKey, e.pid])).toEqual([
+      ['A', 900],
+      [stray, 901],
+    ]);
+  });
+
+  it('a scan whose folder read fails as a whole is logged, not taken for zero matches', async () => {
+    const { monitor } = fakeMonitor();
+    const warnings: string[] = [];
+    const keeper = new LeftoverKeeper({
+      monitor,
+      book: new LeftoverBook({ file: null, lookup: () => undefined }),
+      scan: {
+        runPs: async () => '  900     1   501 Mon Nov 30 09:00:00 2026',
+        readCwds: async () => {
+          throw new Error('lsof timed out');
+        },
+        baseDirs: ['/tmp'],
+        uid: 501,
+      },
+      taskOfFolder: () => undefined,
+      logger: { info: () => {}, warn: (msg, meta) => warnings.push(`${msg} ${JSON.stringify(meta)}`) },
+    });
+    expect(await keeper.scanNow(true)).toBe(0);
+    expect(warnings.join('\n')).toContain('lsof timed out');
   });
 });
 

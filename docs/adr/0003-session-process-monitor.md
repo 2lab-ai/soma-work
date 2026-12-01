@@ -165,8 +165,10 @@ same snapshot, and work will be placed by each node's free CPU and memory.
    so soma-work accounts for them after the task too. Before this, the sampler kept counting an orphan only in memory:
    a restart (every deploy) forgot it, and once the card closed nothing showed it — a VM CLI or a dev server kept a
    core busy unseen.
-   - **Recorded** (`leftovers.ts`). Every sample records every task process but the live Claude Code, with the task's
-     owner and title, in `DATA_DIR/process-leftovers.json` (atomic, `.bak`, at most every 10 s, also on shutdown). At
+   - **Recorded** (`leftovers.ts`). Every sample records every task process but a live task's Claude Code (a closed
+     card's lingering one is recorded), with the task's owner and title, in `DATA_DIR/process-leftovers.json` (atomic,
+     `.bak`, at most every 10 s, also on shutdown; a failed write is tried again on a later sample, and a record missing
+     its lists is damaged, so the `.bak` is read). At
      start the record is handed back to the sampler (`TreeSampler.adopt`), which checks each one's start time as it
      checks any memory: a pid reused since is dropped with its children. A closed card's owner and title stay with its
      leftovers.
@@ -182,8 +184,9 @@ same snapshot, and work will be placed by each node's free CPU and memory.
      busiest first. An admin reads every task; anyone else their own plus one nameless total. A process's detail is its
      owner's or an admin's. Killing (one, or 전체 정리 for every leftover the caller may kill) takes the owner, an admin
      in admin mode or the viewer token. Each process is checked in a fresh sample and again right before every signal
-     (`terminateMany`). They all get `SIGTERM` + `SIGCONT` at once, and after 3 s any still there as that process get
-     `SIGKILL` — one wait for all. A live task's own Claude Code is refused (`root`: its 중지 stops it and the task can
+     (`terminateMany`). They all get `SIGCONT` then `SIGTERM` at once (the wake first, right after the identity read —
+     a wake sent after the TERM could reach a process that took the pid), and after 3 s any still there as that process
+     get `SIGKILL` — one wait for all. A live task's own Claude Code is refused (`root`: its 중지 stops it and the task can
      be resumed). A zombie is refused, since no signal reaches it.
 
 ## Consequences

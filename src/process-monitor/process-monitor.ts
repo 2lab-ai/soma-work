@@ -522,7 +522,7 @@ export class LocalProcessMonitor implements ProcessHost {
    * live start time is read again right before every signal — a pid the OS reused is never signalled. A live task's
    * Claude Code is refused unless `allowRoot` (its 중지 is the way), a zombie too (no signal reaches it).
    *
-   * Every one gets `SIGTERM` (and `SIGCONT`, so a paused or cap-held one wakes to act on it) at once; after
+   * Every one gets `SIGCONT` (so a paused or cap-held one wakes to act on what follows) then `SIGTERM` at once; after
    * {@link TERMINATE_GRACE_MS} each still there as that process gets `SIGKILL`. One wait for all, so cleaning up ten
    * takes as long as one. What this monitor paused or its CPU cap holds is forgotten.
    */
@@ -559,6 +559,13 @@ export class LocalProcessMonitor implements ProcessHost {
           live === null ? { ok: true, pid: input.pid, signal: 'SIGTERM', gone: true } : { ok: false, reason: 'stale' };
         return;
       }
+      // Wake first, right after the identity read: a SIGCONT sent after the TERM could reach a process that took the
+      // pid once the target exited. A paused or cap-held process acts on the TERM that follows.
+      try {
+        this.kill(input.pid, 'SIGCONT');
+      } catch {
+        // Gone already, or not ours to wake: the TERM below says which.
+      }
       try {
         this.kill(input.pid, 'SIGTERM');
       } catch (err) {
@@ -568,11 +575,6 @@ export class LocalProcessMonitor implements ProcessHost {
             ? { ok: true, pid: input.pid, signal: 'SIGTERM', gone: true }
             : { ok: false, reason: 'denied' };
         return;
-      }
-      try {
-        this.kill(input.pid, 'SIGCONT');
-      } catch {
-        // Gone already, or not ours to wake: the TERM stands.
       }
       this.throttler.forget(input.sessionKey, input.pid);
       const mine = this.paused.get(input.sessionKey);

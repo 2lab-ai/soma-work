@@ -103,16 +103,6 @@ export class LeftoverKeeper {
   }
 }
 
-let active: LeftoverKeeper | undefined;
-
-export function setActiveLeftoverKeeper(next: LeftoverKeeper | undefined): void {
-  active = next;
-}
-
-export function getActiveLeftoverKeeper(): LeftoverKeeper | undefined {
-  return active;
-}
-
 /** What the folder match reads of a task: a live session's or an archived one's. */
 export interface FolderTask {
   readonly sessionKey: string;

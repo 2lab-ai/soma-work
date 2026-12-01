@@ -17,7 +17,15 @@ const capacity: NodeCapacity = {
  * soma 100 → claude 200 (task A) → bash 300; 400 was A's (its parent exited, PID 1 took it); 450 (zombie) under 300.
  * `stubborn` pids ignore SIGTERM; SIGKILL always lands.
  */
-function setup(opts: { stubborn?: number[]; platform?: string } = {}) {
+function setup(
+  opts: {
+    stubborn?: number[];
+    platform?: string;
+    /** The live identity reads, controlled apart from the process list (a pid reused between them). */
+    liveStartToken?: (pid: number) => string | null | undefined;
+    liveStartTokens?: (pids: readonly number[]) => Map<number, string | null> | undefined;
+  } = {},
+) {
   const ps = new FakePs()
     .set(1, { ppid: 0, args: '/sbin/launchd' })
     .set(100, { ppid: 1, args: 'node soma' })
@@ -37,7 +45,10 @@ function setup(opts: { stubborn?: number[]; platform?: string } = {}) {
       if (!ps.procs.has(pid)) throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
       if (signal === 'SIGKILL' || (signal === 'SIGTERM' && !stubborn.has(pid))) ps.remove(pid);
     },
-    liveStartToken: (pid) => (ps.procs.has(pid) ? (ps.procs.get(pid)?.start ?? 'Mon Nov 23 10:00:00 2026') : null),
+    liveStartToken:
+      opts.liveStartToken ??
+      ((pid) => (ps.procs.has(pid) ? (ps.procs.get(pid)?.start ?? 'Mon Nov 23 10:00:00 2026') : null)),
+    ...(opts.liveStartTokens ? { liveStartTokens: opts.liveStartTokens } : {}),
     platform: opts.platform ?? 'darwin',
     readCapacity: async () => capacity,
     readThrottle: async () => new Map(),
@@ -53,13 +64,13 @@ function setup(opts: { stubborn?: number[]; platform?: string } = {}) {
 const START = 'Mon Nov 23 10:00:00 2026';
 
 describe('LocalProcessMonitor.terminate (#1555)', () => {
-  it('SIGTERM (and SIGCONT, so a paused one acts on it) — gone without SIGKILL', async () => {
+  it('SIGCONT (so a paused one acts on what follows), then SIGTERM — gone without SIGKILL', async () => {
     const { monitor, signals, ps } = setup();
     await monitor.sample();
     ps.reparent(400, 1);
     const r = await monitor.terminate({ sessionKey: 'A', pid: 400, startToken: START });
     expect(r).toEqual({ ok: true, pid: 400, signal: 'SIGTERM', gone: true });
-    expect(signals.filter(([pid]) => pid === 400).map(([, s]) => s)).toEqual(['SIGTERM', 'SIGCONT']);
+    expect(signals.filter(([pid]) => pid === 400).map(([, s]) => s)).toEqual(['SIGCONT', 'SIGTERM']);
   });
 
   it('one still there after the grace period gets SIGKILL', async () => {
@@ -67,7 +78,7 @@ describe('LocalProcessMonitor.terminate (#1555)', () => {
     await monitor.sample();
     const r = await monitor.terminate({ sessionKey: 'A', pid: 400, startToken: START });
     expect(r).toEqual({ ok: true, pid: 400, signal: 'SIGKILL', gone: true });
-    expect(signals.filter(([pid]) => pid === 400).map(([, s]) => s)).toEqual(['SIGTERM', 'SIGCONT', 'SIGKILL']);
+    expect(signals.filter(([pid]) => pid === 400).map(([, s]) => s)).toEqual(['SIGCONT', 'SIGTERM', 'SIGKILL']);
     // The grace period was waited out in polls (3 s).
     expect(sleeps.reduce((n, ms) => n + ms, 0)).toBeGreaterThanOrEqual(3_000);
   });
@@ -121,6 +132,41 @@ describe('LocalProcessMonitor.terminate (#1555)', () => {
     // The fresh sample already sees the new start: stale, no signal.
     expect(r).toEqual({ ok: false, reason: 'stale' });
     expect(signals).toEqual([]);
+  });
+
+  it('a pid reused between the sample and the first signal is never signalled', async () => {
+    // The fresh list still shows 400 as it was; the read right before the first signal sees another program.
+    const { monitor, signals } = setup({
+      liveStartToken: (pid) => (pid === 400 ? 'Wed Nov 25 09:00:00 2026' : START),
+    });
+    await monitor.sample();
+    expect(await monitor.terminate({ sessionKey: 'A', pid: 400, startToken: START })).toEqual({
+      ok: false,
+      reason: 'stale',
+    });
+    expect(signals).toEqual([]);
+  });
+
+  it('a pid reused during the grace period gets no SIGKILL', async () => {
+    // 400 ignores SIGTERM and the polls see it there; the read right before SIGKILL sees another program.
+    let reads = 0;
+    const { monitor, signals } = setup({
+      stubborn: [400],
+      liveStartToken: (pid) => {
+        if (pid !== 400) return START;
+        reads++;
+        return reads === 1 ? START : 'Wed Nov 25 09:00:00 2026';
+      },
+      liveStartTokens: (pids) => new Map(pids.map((pid) => [pid, START])),
+    });
+    await monitor.sample();
+    expect(await monitor.terminate({ sessionKey: 'A', pid: 400, startToken: START })).toEqual({
+      ok: true,
+      pid: 400,
+      signal: 'SIGTERM',
+      gone: true,
+    });
+    expect(signals.filter(([pid]) => pid === 400).map(([, s]) => s)).toEqual(['SIGCONT', 'SIGTERM']);
   });
 
   it('answers unsupported on Windows', async () => {
