@@ -441,6 +441,39 @@ describe('ClaudeHandler streaming-input turn (user-steering WU1)', () => {
     expect(fake.received.map((m) => (m as { uuid?: unknown }).uuid)).not.toContain('u-early');
   });
 
+  /**
+   * #1533 (review R4 of #1553) — who the running turn runs as: the person its options were built for (the main MCP
+   * policy's user, a node card's speaker), or null when nobody known said it (`slackContext.actorUnknown`, set on node
+   * cards only); undefined while no turn runs. The host lets only that same person's words join a node card's turn.
+   */
+  it('liveTurnSpeaker: the person the running turn runs as; null when nobody known said it; undefined with none', async () => {
+    const handler = newHandler();
+    expect(handler.liveTurnSpeaker(SESSION_KEY)).toBeUndefined();
+    const known = handler
+      .streamQuery('hello there', undefined, undefined, undefined, TEST_SLACK_CONTEXT, SESSION_KEY)
+      [Symbol.asyncIterator]();
+    await known.next();
+    expect(handler.liveTurnSpeaker(SESSION_KEY)).toBe('U_TEST');
+    fake.releaseSteerGate();
+    for (;;) if ((await known.next()).done) break;
+    expect(handler.liveTurnSpeaker(SESSION_KEY)).toBeUndefined();
+
+    const unknown = handler
+      .streamQuery(
+        'hello there',
+        undefined,
+        undefined,
+        undefined,
+        { ...(TEST_SLACK_CONTEXT as object), actorUnknown: true } as never,
+        SESSION_KEY,
+      )
+      [Symbol.asyncIterator]();
+    await unknown.next();
+    expect(handler.liveTurnSpeaker(SESSION_KEY)).toBeNull();
+    fake.releaseSteerGate();
+    for (;;) if ((await unknown.next()).done) break;
+  });
+
   it('steerTurn is false for an unknown session key', () => {
     const handler = newHandler();
     expect(handler.steerTurn('nobody', { uuid: 'u-1', text: 'x' })).toBe(false);

@@ -144,6 +144,8 @@ describe('SlackHandler — follow-up queue host', () => {
       setSteerSignals: vi.fn(),
       setHoldReleaseGate: vi.fn(),
       requestHoldRelease: vi.fn(),
+      // #1533 (review R4 of #1553) — who the running CLI turn runs as: the owner, whose turn `startBusyTurn` starts.
+      liveTurnSpeaker: vi.fn(() => 'U_OWNER'),
     };
 
     const store = {
@@ -4509,6 +4511,77 @@ describe('SlackHandler — follow-up queue host', () => {
         await handler.handleMessage(message({ ts: '333.444', ...over }), say());
         expect(items()[0].state).toBe('queued');
         expect(claudeHandler.requestHoldRelease).toHaveBeenCalledWith(SESSION_KEY);
+        expect(gate(SESSION_KEY)).toBe(true);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    /**
+     * #1533 (review R4 of #1553): the CLI turn running on a node card has the powers of the person it runs as — the
+     * main MCP policy's user and admin bit are captured when its options are built, the node's sandbox goes by its
+     * speaker (`ClaudeHandler.liveTurnSpeaker`). So only that same person's words join it: the owner's words wait for
+     * the next turn when an admin started the running one (or nobody known did), and an admin's wait when the owner
+     * did. The next turn runs them once, as their own sender.
+     */
+    it.each([
+      ['an admin started it: the owner’s words', 'U_ADMIN', 'U_OWNER'],
+      ['nobody known started it: the owner’s words', null, 'U_OWNER'],
+      ['the owner started it: an admin’s words', 'U_OWNER', 'U_ADMIN'],
+    ])('a running node card turn — %s wait for the next turn and run there once, as their sender', async (_what, running, sender) => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => running);
+      vi.spyOn(handlerAny, 'authorizeFollowupInterrupt').mockReturnValue({ allowed: true });
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', user: sender, text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+        expect(steerTurn).not.toHaveBeenCalled();
+        const drained = startWithContinuation.mock.calls.slice(1).map((call: any[]) => String(call[0]));
+        expect(drained).toHaveLength(1);
+        expect(drained[0]).toContain('이것도 같이 봐줘');
+        expect(createAgentSession.mock.calls[1][2].user).toBe(sender);
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card turn the owner started: the owner’s words still join it', async () => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_OWNER');
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('any other card: the owner’s words join a turn an admin started, as before #1533 (golden)', async () => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_ADMIN');
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      await settle();
+    });
+
+    it('a running node card turn an admin started, held for background work: the owner’s waiting words end the hold', async () => {
+      withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_ADMIN');
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        const gate = claudeHandler.setHoldReleaseGate.mock.calls[0][0] as (key: string) => boolean;
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(items()[0].state).toBe('queued');
         expect(gate(SESSION_KEY)).toBe(true);
         await settle();
       } finally {
