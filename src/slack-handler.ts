@@ -2959,6 +2959,8 @@ export class SlackHandler {
         // `{}` for claudeHandler, so this method may be missing in
         // mocks. Real ClaudeHandler always exports it (claude-handler.ts:374).
         const fullSession = this.claudeHandler.getSessionByKey?.(sessionResult.sessionKey);
+        // 재개 대기 — a person's word in this boot: the startup goal pass does not hold what they resumed.
+        if (this.recovery.heldAfterUncleanExit) this.recovery.personActed.add(sessionResult.sessionKey);
         if (fullSession?.resumeHeldAt !== undefined) {
           // 재개 대기 ends with the person's word: this turn carries the follow-ups the restart cut (steered in as it
           // opens; the rest drain at its end).
@@ -9447,7 +9449,11 @@ export class SlackHandler {
         });
         continue;
       }
-      if (this.recovery.heldAfterUncleanExit && this.recovery.bootPhase === 'recovering') {
+      if (
+        this.recovery.heldAfterUncleanExit &&
+        this.recovery.bootPhase === 'recovering' &&
+        !this.recovery.personActed.has(sessionKey)
+      ) {
         // 재개 대기 (2026-12-01): after an unclean end the loop drives nothing on its own. A goal asking its owner
         // (cap · stall) already waits for them — its question stays open, as it is, and their answer drives it.
         if (phaseOf(session.goal)?.kind === 'asking') {

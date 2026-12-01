@@ -18,6 +18,11 @@ export interface BootRecoveryDeps {
   hostRebooted: boolean;
   /** `settleHostBootRecovery(DATA_DIR)` — called only after a reboot, only when every pass ran. */
   settleRebootRecovery(): void;
+  /**
+   * A save that throws when it fails (`saveSessionsOrThrow`): the passes save through a call that only logs, so a
+   * full disk could leave the holds unsaved while the small reboot record is written. Settled only if this holds.
+   */
+  confirmSessionsSaved(): void;
   timing(label: string): void;
   logger: { warn(message: string, ...args: unknown[]): void };
 }
@@ -61,6 +66,13 @@ export async function runBootRecovery(handler: BootRecoveryHandler, deps: BootRe
     } catch (error) {
       logger.warn('Sending restart-cut follow-ups failed (non-critical)', error);
     }
-    if (deps.hostRebooted && passesRan) deps.settleRebootRecovery();
+    if (deps.hostRebooted && passesRan) {
+      try {
+        deps.confirmSessionsSaved();
+        deps.settleRebootRecovery();
+      } catch (error) {
+        logger.warn('Sessions not saved — the reboot stays pending, the next start holds again', error);
+      }
+    }
   }
 }

@@ -26,6 +26,8 @@ export class RestartRecovery {
   readonly told = new Set<string>();
   /** Held sessions not told yet by the pass that held them (follow-ups, epic wakes): told at the boot's last pass. */
   readonly toTell = new Set<string>();
+  /** Sessions a person wrote in during this held boot: the startup goal pass leaves what they resumed alone. */
+  readonly personActed = new Set<string>();
   private phase: BootPhase = 'recovering';
 
   get bootPhase(): BootPhase {

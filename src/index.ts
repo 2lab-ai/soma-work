@@ -2781,6 +2781,7 @@ async function start() {
     void runBootRecovery(slackHandler, {
       hostRebooted,
       settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
+      confirmSessionsSaved: () => claudeHandler.saveSessionsOrThrow(),
       timing,
       logger,
     });

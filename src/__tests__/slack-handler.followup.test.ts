@@ -10308,6 +10308,8 @@ describe('SlackHandler — follow-up queue host', () => {
         await resume.started;
         for (let i = 0; i < 4; i++) await tick();
         expect(registrySession.resumeHeldAt).toBeUndefined();
+        // Recorded for the startup goal pass, which then leaves the session's goal to the person's turn.
+        expect((booted as any).recovery.personActed.has(SESSION_KEY)).toBe(true);
 
         await booted.notifyCrashRecovery();
         booted.drainRestartRequeuedFollowups();

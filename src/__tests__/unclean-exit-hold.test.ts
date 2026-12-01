@@ -322,6 +322,20 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
     expect(reader.getSession('C1', 'ts-held')?.resumeHeldAt).toBe(1_234);
   });
 
+  it('a goal whose session a person wrote in before the startup goal pass is not stopped by it', async () => {
+    writePreviousRun({ graceful: false });
+    const b = boot({ hostRebooted: true });
+    b.handler.loadSavedSessions({ hostRebooted: true });
+    await b.handler.notifyCrashRecovery();
+    // The owner's message ran (and finished) before the goal pass: as the person-message path records it.
+    (b.handler as any).recovery.personActed.add(b.key('ts-goal'));
+
+    b.handler.resumeActiveGoals();
+
+    expect(b.registry.getSessionByKey(b.key('ts-goal'))?.goal?.phase?.kind).not.toBe('stopped');
+    expect(b.goalKick).toHaveBeenCalledWith(b.key('ts-goal'), { cause: 'kick' });
+  });
+
   it('a goal already asking its owner (cap) is left asking: not stopped, not kicked, no second message', async () => {
     writePreviousRun({ graceful: false });
     const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));

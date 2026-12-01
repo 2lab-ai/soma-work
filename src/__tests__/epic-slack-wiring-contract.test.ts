@@ -72,7 +72,7 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
     expect(source).toMatch(/timing\('PID lock acquired'\);[\s\S]{0,400}const hostRebooted = noteHostBoot\(DATA_DIR\);/);
     expect(source).toMatch(/slackHandler\.loadSavedSessions\(\{ hostRebooted \}\)/);
     expect(source).toMatch(
-      /runBootRecovery\(slackHandler, \{\s*hostRebooted,\s*settleRebootRecovery: \(\) => settleHostBootRecovery\(DATA_DIR\),/,
+      /runBootRecovery\(slackHandler, \{\s*hostRebooted,\s*settleRebootRecovery: \(\) => settleHostBootRecovery\(DATA_DIR\),\s*confirmSessionsSaved: \(\) => claudeHandler\.saveSessionsOrThrow\(\),/,
     );
     expect(source.match(/settleHostBootRecovery\(/g)).toHaveLength(1);
   });

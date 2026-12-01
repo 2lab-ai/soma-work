@@ -45,6 +45,7 @@ function handler(over: Partial<Record<string, () => unknown>> = {}) {
 const deps = (hostRebooted: boolean) => ({
   hostRebooted,
   settleRebootRecovery: () => settleHostBootRecovery(DIR),
+  confirmSessionsSaved: () => {},
   timing: () => {},
   logger: { warn: () => {} },
 });
@@ -87,6 +88,21 @@ describe('boot recovery', () => {
     await runBootRecovery(h, deps(true));
 
     expect(h.drainRestartRequeuedFollowups).toHaveBeenCalledTimes(1);
+    expect(noteHostBoot(DIR, LATER_BOOT)).toBe(true);
+  });
+
+  it('the passes ran but the sessions cannot be saved (a full disk): the reboot stays pending', async () => {
+    noteHostBoot(DIR, BOOT);
+    expect(noteHostBoot(DIR, LATER_BOOT)).toBe(true);
+    const { h } = handler();
+
+    await runBootRecovery(h, {
+      ...deps(true),
+      confirmSessionsSaved: () => {
+        throw new Error('ENOSPC');
+      },
+    });
+
     expect(noteHostBoot(DIR, LATER_BOOT)).toBe(true);
   });
 
