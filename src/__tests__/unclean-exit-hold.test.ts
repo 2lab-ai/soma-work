@@ -25,6 +25,7 @@ vi.mock(import('../env-paths'), async (importOriginal) => {
   return { ...actual, DATA_DIR: '/tmp/soma-work-unclean-exit-hold-test' };
 });
 
+import { reopenStoppedGoal } from '@soma/slack/goal/machine';
 import { phaseOf } from '@soma/slack/goal/read';
 import { SessionRegistry } from '../session-registry';
 import { resetGoalContinuationOnUserMessage } from '../slack/goal-continuation';
@@ -569,6 +570,49 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
 
     expect(b.chainEnds).toEqual([]);
     expect(b.registry.getSessionByKey(b.key('ts-epic'))?.resumeHeldAt).toBeUndefined();
+  });
+
+  it('a held child reopened by `goal resume` (no person message) and stopped by a graceful deploy does not hold its epic', async () => {
+    // The boot holds a cut child with a goal; its end at boot holds the epic (the existing behaviour, asserted first).
+    writePreviousRun({ graceful: false, epic: true });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    Object.assign(
+      saved.find((s: any) => s.threadTs === 'ts-cut'),
+      {
+        parentTaskId: 'task-epic',
+        planNodeId: 'n1',
+        goal: activeGoal(),
+      },
+    );
+    const epicRec = saved.find((s: any) => s.threadTs === 'ts-epic');
+    epicRec.epicEvents = undefined;
+    epicRec.activityState = 'idle';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot({ hostRebooted: true });
+    await runBoot(b);
+    const epic = b.registry.getSessionByKey(b.key('ts-epic'))!;
+    const child = b.registry.getSessionByKey(b.key('ts-cut'))!;
+    expect(epic.resumeHeldAt).toBeTypeOf('number');
+    expect(child.goal?.phase).toMatchObject({ kind: 'stopped', why: 'unclean-exit' });
+
+    // A person writes in the epic's thread (its hold ends); in the child, `goal resume` reopens the goal — a command,
+    // not a message, so the child's own hold marker stays.
+    epic.resumeHeldAt = undefined;
+    reopenStoppedGoal(child.goal);
+    expect(child.resumeHeldAt).toBeTypeOf('number');
+
+    // The goal loop's turn runs; a graceful deploy's clearAll stops it: `interrupted` · `shutdown`.
+    (b.handler as any).noteChainSettled(b.key('ts-cut'), { result: 'interrupted', reason: 'shutdown' });
+
+    expect(epic.resumeHeldAt).toBeUndefined();
+    b.registry.saveSessions();
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    for (const rec of onDisk) rec.shutdownNotificationSent = true;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(onDisk));
+    const next = boot({ hostRebooted: false });
+    await runBoot(next);
+    expect(next.epicWake).toHaveBeenCalledWith(next.key('ts-epic'));
+    expect(texts(next.postMessage).filter((p: any) => p.ts === 'ts-epic' && p.text.includes(HELD))).toHaveLength(0);
   });
 
   it('a graceful deploy of a held boot stopping a running child is an ordinary end: the epic is not held', async () => {

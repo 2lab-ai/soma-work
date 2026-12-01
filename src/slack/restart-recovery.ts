@@ -28,6 +28,8 @@ export class RestartRecovery {
   readonly toTell = new Set<string>();
   /** Sessions a person wrote in during this held boot: the startup goal pass leaves what they resumed alone. */
   readonly personActed = new Set<string>();
+  /** Held children whose cut-turn end the boot is reporting right now (one call): only that end holds the epic. */
+  readonly heldChildCutEnding = new Set<string>();
   private phase: BootPhase = 'recovering';
 
   get bootPhase(): BootPhase {

@@ -1636,8 +1636,8 @@ async function start() {
           try {
             // 재개 대기 (2026-12-01): a child's turn the boot held after an unclean exit tells its epic it stopped,
             // without waking it — a wake would start the epic's turn with no person. The epic is held with it: the
-            // event stays pending until a person writes in the epic's thread. Only that end: a later stop of a
-            // child a person resumed (a graceful deploy) is an ordinary end (`isHeldChildCutEnd`).
+            // event stays pending until a person writes in the epic's thread. Only the end the boot itself reports
+            // (`isHeldChildCutEnd`): a later stop of a resumed child (a graceful deploy) is an ordinary end.
             const hold = slackHandler.isHeldChildCutEnd(key, end);
             epicRegistry.recordSessionChainEnd(key, end, hold ? { hold: true } : {});
           } catch (error) {

@@ -8821,17 +8821,15 @@ export class SlackHandler {
   }
 
   /**
-   * The chain end of a child's cut turn this boot held (재개 대기): the boot holds, the end is the restart cut's
-   * (`interrupted` · `shutdown`), and the child still waits for a person (`resumeHeldAt`). Its epic records it held,
-   * without a wake. Not a later stop of a child a person resumed — a graceful deploy's `clearAll` also ends a running
-   * turn `interrupted` · `shutdown`, and holding its epic then parked it across the deploy (re-review 2026-12-01).
+   * The chain end the boot itself emits for a child's cut turn it held (재개 대기, `noteHeldChildCut`): its epic
+   * records it held, without a wake. Only that one end — the key is in `heldChildCutEnding` only while the boot
+   * reports it (the listener runs inside that call). Any later end reads the same (`interrupted` · `shutdown` from a
+   * graceful deploy's `clearAll`) whatever resumed the child — a person's message, `goal resume`, a goal-loop or host
+   * turn — and holding its epic then parked it across the deploy (re-review 2026-12-01).
    */
   isHeldChildCutEnd(sessionKey: string, end: { outcome: string; reason?: string }): boolean {
     return (
-      this.recovery.heldAfterUncleanExit &&
-      end.outcome === 'interrupted' &&
-      end.reason === 'shutdown' &&
-      typeof this.claudeHandler.getSessionByKey?.(sessionKey)?.resumeHeldAt === 'number'
+      this.recovery.heldChildCutEnding.has(sessionKey) && end.outcome === 'interrupted' && end.reason === 'shutdown'
     );
   }
 
@@ -9027,7 +9025,13 @@ export class SlackHandler {
     if (!live?.parentTaskId || live.kind === 'epic') return;
     // A person resumed the child while its notice was being posted: it runs again — no interrupted end.
     if (typeof live.resumeHeldAt !== 'number' || this.occupancy.driven(sessionKey)) return;
-    this.noteChainSettled(sessionKey, { result: 'interrupted', reason: 'shutdown' });
+    // The listener (index.ts) decides the epic's hold inside this call (`isHeldChildCutEnd`): marked for it alone.
+    this.recovery.heldChildCutEnding.add(sessionKey);
+    try {
+      this.noteChainSettled(sessionKey, { result: 'interrupted', reason: 'shutdown' });
+    } finally {
+      this.recovery.heldChildCutEnding.delete(sessionKey);
+    }
     // That end held the epic too: its thread is told, at the boot's last pass, how it goes on.
     for (const [key, s] of this.claudeHandler.getAllSessions?.() ?? []) {
       if (s.kind === 'epic' && s.taskId === live.parentTaskId) this.recovery.toTell.add(key);
