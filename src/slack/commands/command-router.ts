@@ -6,6 +6,7 @@ import { getActiveUserTaskQueue } from '../../user-task-queue/active';
 import { AdminHandler } from './admin-handler';
 import { AgentInstallHandler } from './agent-install-handler';
 import { AgentPlaceHandler } from './agent-place-handler';
+import { AgentReleaseHandler } from './agent-release-handler';
 import { AuthHandler } from './auth-handler';
 import { AutoCompactHandler } from './autocompact-handler';
 import { AutoskillHandler } from './autoskill-handler';
@@ -109,6 +110,8 @@ setCommandRouterProviders({
             save: () => claudeHandler.saveSessions(),
           },
         }),
+        // `agent release` (#1546): an admin frees this thread's session a node never confirmed — only while dispatch is on.
+        new AgentReleaseHandler({ keyOf: (channel, threadTs) => claudeHandler.getSessionKey(channel, threadTs) }),
         // `node` (#1535, RN-3): my nodes, 내 맥에서 실행 for this thread's waiting card, my default run location, my node's
         // sandbox switch — only while both remote-node switches are on.
         new NodeHandler({

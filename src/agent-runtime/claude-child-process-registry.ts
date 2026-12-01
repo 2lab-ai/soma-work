@@ -280,6 +280,30 @@ export class ClaudeChildProcessRegistry {
     return false;
   }
 
+  /** #1546 — the turns whose unconfirmed remote exits hold `sessionKey` now. */
+  heldTurnsOf(sessionKey: string): string[] {
+    const turns: string[] = [];
+    for (const hold of this.held.values()) if (hold.sessionKey === sessionKey) turns.push(hold.turnId ?? 'unknown');
+    return turns;
+  }
+
+  /**
+   * #1546 (carried into RN-3) — a person releases `sessionKey`'s holds by hand (`agent release`, an admin, recorded):
+   * unconfirmed remote exits a node may never confirm (a node gone for good, a turn it can only report `cleared:false`).
+   * The turns released. The node keeps its record and retries its report; a later confirmation of a released turn finds
+   * no hold and is a no-op. Whoever waits for the session is woken.
+   */
+  releaseHeldSession(sessionKey: string): string[] {
+    const released: string[] = [];
+    for (const [child, hold] of this.held) {
+      if (hold.sessionKey !== sessionKey) continue;
+      this.held.delete(child);
+      released.push(hold.turnId ?? 'unknown');
+    }
+    if (released.length > 0) this.notifyChange();
+    return released;
+  }
+
   /** Keep it while the session has a remote child registered (else there is no exit it could be for). */
   private keepEarlyConfirmation(sessionKey: string, turnId: string): void {
     if (!this.hasRemoteChildFor(sessionKey)) return;

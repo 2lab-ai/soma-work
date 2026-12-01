@@ -8,6 +8,7 @@
  *   cards keep their limit, and a node card is never the task 먼저 진행 stops.
  */
 import { describe, expect, it } from 'vitest';
+import { replayEvent } from '../host';
 import { recoverAfterRestart, type UserTaskEntry, type UserTaskLedger } from '../ledger';
 import { type GateInput, type RunningTask, UserTaskQueue, type UserTaskQueueDeps } from '../user-task-queue';
 
@@ -191,5 +192,35 @@ describe('V3.3 (D5) — a personal node card is outside the limit; the main card
     const h = harness({ running: [mainTask] });
     expect(h.queue.gate(input('2.0')).action).toBe('queued');
     expect(h.queue.gate(input('3.0', { offLimit: false })).action).toBe('queued');
+  });
+});
+
+describe('V3.1 — the replay of a card sent to the node', () => {
+  const entry = (over: Partial<UserTaskEntry> = {}): UserTaskEntry => ({
+    id: 'e1',
+    userId: OWNER,
+    kind: 'request',
+    sessionKey: 'C1:2.0',
+    channel: 'C1',
+    threadTs: '2.0',
+    preview: 'x',
+    enqueuedAt: 1,
+    state: 'admitted',
+    message: { user: OWNER, channel: 'C1', ts: '2.01', routeContext: { verbatimPrompt: true } },
+    ...over,
+  });
+
+  it('carries the node its owner sent it to (the ingress checks it again, the initializer places it)', () => {
+    const replay = replayEvent(entry({ node: 'node_mine' })) as { routeContext: Record<string, unknown> };
+    expect(replay.routeContext).toEqual({ verbatimPrompt: true, userTaskEntryId: 'e1', nodeRun: 'node_mine' });
+  });
+
+  it('a node named in the stored message is never trusted; a main replay names none', () => {
+    const stored = entry({
+      message: { user: OWNER, channel: 'C1', ts: '2.01', routeContext: { nodeRun: 'node_theirs' } },
+    });
+    expect((replayEvent(stored) as { routeContext: Record<string, unknown> }).routeContext).toEqual({
+      userTaskEntryId: 'e1',
+    });
   });
 });

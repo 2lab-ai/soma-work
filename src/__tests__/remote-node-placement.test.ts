@@ -206,6 +206,23 @@ describe('V3.2 — the default run location: a new card runs on the node from it
     expect(other.nodePlacement).toBeUndefined();
   });
 
+  it('the node a claimed card names is checked again at the gate: someone else’s or offline → main, told', () => {
+    const base = { sessionKey: 'C1535:10.0', userId: OWNER, session: undefined, admitted: true };
+    const theirs = plannerOf(directory());
+    const planTheirs = theirs.planner.plan({ ...base, event: event({ routeContext: { nodeRun: THEIRS.id } }) });
+    expect(planTheirs.offLimit).toBe(false);
+    expect(planTheirs.event.routeContext?.nodeRun).toBeUndefined();
+    expect(theirs.notices).toHaveLength(1);
+    const offline = plannerOf(directory(new Set()));
+    const planOffline = offline.planner.plan({ ...base, event: event({ routeContext: { nodeRun: MINE.id } }) });
+    expect(planOffline.offLimit).toBe(false);
+    expect(planOffline.event.routeContext?.nodeRun).toBeUndefined();
+    expect(offline.notices[0].text).toContain('오프라인');
+    // Mine and online: it goes, outside the limit, the replay's own words kept.
+    const ok = plannerOf(directory()).planner.plan({ ...base, event: event({ routeContext: { nodeRun: MINE.id } }) });
+    expect(ok).toMatchObject({ offLimit: true, event: { routeContext: { nodeRun: MINE.id } } });
+  });
+
   it('no default, an existing main card, an epic child, an incident, a queued replay: no plan (golden)', () => {
     const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
     const base = { sessionKey: 'C1535:10.0', userId: OWNER, admitted: false };

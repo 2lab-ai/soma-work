@@ -213,6 +213,8 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       'src/remote-node-git-sweep.ts',
       'src/slack/commands/agent-install-handler.ts',
       'src/slack/commands/agent-place-handler.ts',
+      // #1546 — `agent release` records in the audit ledger, with dispatch on.
+      'src/slack/commands/agent-release-handler.ts',
     ]);
     // Each loader reads a switch before it loads anything (#1534: the dispatch gate and `agent place` read dispatch;
     // #1535: the daemon's boot reads it before it installs the user surfaces)…
