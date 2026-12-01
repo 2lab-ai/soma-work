@@ -9941,6 +9941,7 @@ export class SlackHandler {
   setUserTaskQueue(queue: UserTaskGatePort | undefined, onChainSettled?: (sessionKey: string) => void): void {
     this.userTaskQueue = queue;
     this.userTaskChainSettled = onChainSettled;
+    this.installNodeRunLine();
     // Bot review of #1571 at 75b7c8df — a node card whose node turn started before a restart is pinned from the line's
     // word now (the sessions are loaded first, at boot), before any of its messages is planned.
     this.pinFromStartedNodeRequests();
@@ -9970,13 +9971,26 @@ export class SlackHandler {
    */
   setNodeRunPlanner(planner: NodeRunPlanner | undefined): void {
     this.nodeRunPlanner = planner;
-    // Review round 2 of #1571 — the line a node card's first request is held in and handed back to (the task queue).
+    this.installNodeRunLine();
+  }
+
+  /**
+   * Review round 2 of #1571 — the line a node card's first request is held in and handed back to (the task queue).
+   * Review round 5: its record of a turn's start is installed with the task queue alone — a request handed back to main
+   * before a switch went off is tracked to its end; a card falls back to main (`handOff`, `mainCard`) only with the
+   * planner (both switches on), so no switch off ever starts anything new on a node. Nothing held: nothing is written.
+   */
+  private installNodeRunLine(): void {
+    const planner = this.nodeRunPlanner;
     setNodeRunLine(
-      planner
+      planner || this.userTaskQueue
         ? {
-            handOff: (session, key) => this.handOffHeldRequest(key, undefined, session as ConversationSession),
+            handOff: (session, key) =>
+              planner ? this.handOffHeldRequest(key, undefined, session as ConversationSession) : false,
             started: (key) => this.nodeRequestStarted(key),
-            mainCard: (session, key) => this.giveMainFolder(session as ConversationSession, key),
+            ...(planner
+              ? { mainCard: (session: object, key: string) => this.giveMainFolder(session as ConversationSession, key) }
+              : {}),
           }
         : undefined,
     );
