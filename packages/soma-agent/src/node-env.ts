@@ -189,8 +189,8 @@ export function runnablePath(
 
 /**
  * Bot reviews of #1564 at f3af6e14 · 1c1eb4b4 (P1) — every place a path's resolution passes through, name by name: each
- * link met on the way (wherever it sits — a turn could replace a link in a folder it writes) and where it lands, the
- * target there or not (a turn could put it in place). Undefined when it does not resolve (a cycle, a chain past 40
+ * link met on the way (wherever it sits — a turn could replace a link in a folder it writes) and where it lands.
+ * Undefined when it cannot be followed to its end (a name not there, any error on a name, a cycle, a chain past 40
  * links, a link that cannot be read): a place nobody can name. Bot review at fb541cc1 (P1) — the path as written, as the
  * OS walks it: a `..` is applied after the step before it (`/opt/jump/../x` with `jump` a link is the link's `../x`), not
  * collapsed first.
@@ -211,12 +211,11 @@ export function resolutionPlaces(p: string, options: { readonly everyStep?: bool
     let isLink: boolean;
     try {
       isLink = fs.lstatSync(next).isSymbolicLink();
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
-      // Not there (yet): where it would be.
-      places.push(path.join(next, ...pending));
-      return places;
+    } catch {
+      // Astra after review round 5 of #1564 (P1): not followed to its end — a name not there (yet), or any error — is a
+      // place nobody can name: what comes after (a `..`) lands wherever that name later turns out to be (the work root
+      // not made yet when the agent starts).
+      return undefined;
     }
     if (!isLink) {
       // Bot review at 007934b6 (P1): every folder on the way, when asked — a turn could swap one it writes for a link.

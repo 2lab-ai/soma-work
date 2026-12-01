@@ -263,6 +263,10 @@ describe('materializeProfile', () => {
     const n = node('programs');
     const home = path.join(dir, 'programs');
     const agentHome = path.dirname(n.pluginsDir);
+    // The agent's Node.js: there (a program that cannot be followed to its end stands for `/`).
+    const nodeBin = path.join(dir, 'opt-node', 'bin');
+    fs.mkdirSync(nodeBin, { recursive: true });
+    fs.writeFileSync(path.join(nodeBin, 'node'), '');
     const folders = programFolders(
       {
         HOME: home,
@@ -271,7 +275,7 @@ describe('materializeProfile', () => {
         ),
         CLAUDE_CONFIG_DIR: path.join(home, 'claude-config'),
       },
-      ['/opt/node/bin/node'],
+      [path.join(nodeBin, 'node')],
     );
     // Each PATH folder (relative ones name nothing), the home's entry holding one below it (`~/n/bin` → `~/n`: its
     // programs are links into `lib/`), the agent's Node.js folder, the CLI's settings folder.
@@ -281,7 +285,7 @@ describe('materializeProfile', () => {
       path.join(home, 'bin'),
       '/usr/bin',
       n.workRoot,
-      '/opt/node/bin',
+      nodeBin,
       path.join(home, 'claude-config'),
     ]);
     // Bot review at 718a1319 (P1): a program folder that holds the work root or the turn's folder (a turn writes there)
@@ -306,7 +310,7 @@ describe('materializeProfile', () => {
     const settings = JSON.parse(
       fs.readFileSync(path.join(after(made.args, '--project-config-root'), '.claude', 'settings.json'), 'utf8'),
     );
-    for (const folder of [path.join(home, 'n'), path.join(home, 'bin'), '/usr/bin', '/opt/node/bin']) {
+    for (const folder of [path.join(home, 'n'), path.join(home, 'bin'), '/usr/bin', nodeBin]) {
       expect(settings.permissions.deny).toEqual(expect.arrayContaining([`Edit(/${folder})`, `Edit(/${folder}/**)`]));
     }
     expect(settings.permissions.deny).toEqual(
@@ -339,7 +343,9 @@ describe('materializeProfile', () => {
   it('review round 3 of #1564: the agent script is a program folder — inside the work root it refuses the spawn', async () => {
     const n = node('script-inside-work');
     const script = path.join(n.workRoot, 'agent', 'dist', 'cli.js');
-    const folders = programFolders({ HOME: path.join(dir, 'script-inside-work') }, ['/usr/bin/node', script]);
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, '');
+    const folders = programFolders({ HOME: path.join(dir, 'script-inside-work') }, ['/usr/bin/env', script]);
     expect(folders).toEqual(expect.arrayContaining(['/usr/bin', path.dirname(script)]));
     await expect(
       materializeProfile({
@@ -361,7 +367,7 @@ describe('materializeProfile', () => {
     const outsideBin = path.join(dir, 'script-linked-into-work', 'opt-agent');
     fs.mkdirSync(outsideBin);
     fs.symlinkSync(target, path.join(outsideBin, 'cli.js'));
-    const folders = programFolders({}, ['/usr/bin/node', path.join(outsideBin, 'cli.js')]);
+    const folders = programFolders({}, ['/usr/bin/env', path.join(outsideBin, 'cli.js')]);
     expect(folders).toEqual(expect.arrayContaining([outsideBin, path.dirname(target)]));
     await expect(
       materializeProfile({
@@ -383,7 +389,7 @@ describe('materializeProfile', () => {
     fs.writeFileSync(path.join(home, 'tools', 'cli.js'), '');
     fs.mkdirSync(path.join(home, 'opt-agent'));
     fs.symlinkSync(`${n.workRoot}/p/../../tools/cli.js`, path.join(home, 'opt-agent', 'cli.js'));
-    const folders = programFolders({}, ['/usr/bin/node', path.join(home, 'opt-agent', 'cli.js')], [n.workRoot]);
+    const folders = programFolders({}, ['/usr/bin/env', path.join(home, 'opt-agent', 'cli.js')], [n.workRoot]);
     await expect(
       materializeProfile({
         profile: { plugins: [], uploads: [] },
@@ -440,7 +446,7 @@ describe('materializeProfile', () => {
     const program = `${home}/opt/jump/../agent/cli.js`;
     // The OS's own resolution (`realpath(3)`) — Node's `fs.realpathSync` collapses `..` first.
     expect(fs.realpathSync.native(program)).toBe(path.join(n.workRoot, 'agent', 'cli.js'));
-    const folders = programFolders({}, ['/usr/bin/node', program], [n.workRoot]);
+    const folders = programFolders({}, ['/usr/bin/env', program], [n.workRoot]);
     expect(folders).toContain('/');
     expect(folders).toContain(path.join(n.workRoot, 'agent'));
   });
@@ -459,7 +465,19 @@ describe('materializeProfile', () => {
     const program = `${home}/jump/../soma-work/agent/cli.js`;
     expect(fs.realpathSync.native(program)).toBe(path.join(home, 'safe', 'soma-work', 'agent', 'cli.js'));
     expect(path.resolve(program)).toBe(path.join(n.workRoot, 'agent', 'cli.js'));
-    expect(programFolders({}, ['/usr/bin/node', program], [n.workRoot])).toContain('/');
+    expect(programFolders({}, ['/usr/bin/env', program], [n.workRoot])).toContain('/');
+  });
+
+  // Astra after review round 5 of #1564 (P1): the work root missing at the agent's start — an entry point whose
+  // resolution cannot be followed to its end stands for `/` (refused), not for where it would land lexically.
+  it('work root missing at agent start: an agent program that cannot be followed to its end stands for /', () => {
+    const home = path.join(dir, 'missing-work-root');
+    const work = path.join(home, 'soma-work');
+    fs.mkdirSync(path.join(home, 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'agent', 'cli.js'), '');
+    fs.symlinkSync(`${work}/x/../../agent/cli.js`, path.join(home, 'cli-link.js'));
+    expect(fs.existsSync(work)).toBe(false);
+    expect(programFolders({}, ['/usr/bin/env', path.join(home, 'cli-link.js')], [work])).toContain('/');
   });
 
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
