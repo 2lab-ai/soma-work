@@ -296,14 +296,12 @@ describe('materializeProfile', () => {
       }),
     ).rejects.toThrow(/holds the work root or the turn's folder/);
     expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
-    const lines: string[] = [];
     const made = await materializeProfile({
       profile: { plugins: [], uploads: [] },
       ...n,
       agentHome: agentHomeOf(agentPaths(agentHome)),
       programFolders: folders.filter((folder) => folder !== n.workRoot),
       read: mainSide({}).read,
-      log: (line) => lines.push(line),
     });
     const settings = JSON.parse(
       fs.readFileSync(path.join(after(made.args, '--project-config-root'), '.claude', 'settings.json'), 'utf8'),
