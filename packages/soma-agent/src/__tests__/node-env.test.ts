@@ -199,6 +199,24 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     }
   });
 
+  // Bot review at 007934b6 (P1): a program link whose target climbs through a folder of the work root (`work/p/../..`) —
+  // a turn could swap that folder for a link — takes its folder off the PATH, though where it lands now is safe.
+  it('drops a PATH folder holding a program link that passes through the work root on its way', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-through-')));
+    const work = path.join(root, 'home', 'work');
+    fs.mkdirSync(path.join(work, 'p'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'home', 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'home', 'tools', 'git'), '#!/bin/sh\n', { mode: 0o755 });
+    const bin = path.join(root, 'home', 'bin');
+    fs.mkdirSync(bin);
+    fs.symlinkSync(path.join(work, 'p', '..', '..', 'tools', 'git'), path.join(bin, 'git'));
+    try {
+      expect(runnablePath([bin, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
   // card's): the system folders instead.
   it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {

@@ -374,6 +374,27 @@ describe('materializeProfile', () => {
     ).rejects.toThrow(/inside the work root/);
   });
 
+  // Bot review at 007934b6 (P1): an entry point whose link climbs through a folder of the work root — refused.
+  it('review round 3 of #1564: an agent script linked through the work root refuses the spawn', async () => {
+    const n = node('script-through-work');
+    const home = path.join(dir, 'script-through-work');
+    fs.mkdirSync(path.join(n.workRoot, 'p'), { recursive: true });
+    fs.mkdirSync(path.join(home, 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'tools', 'cli.js'), '');
+    fs.mkdirSync(path.join(home, 'opt-agent'));
+    fs.symlinkSync(path.join(n.workRoot, 'p', '..', '..', 'tools', 'cli.js'), path.join(home, 'opt-agent', 'cli.js'));
+    const folders = programFolders({}, ['/usr/bin/node', path.join(home, 'opt-agent', 'cli.js')], n.workRoot);
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(NodeProfileError);
+  });
+
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
     const n = node('home-inside-work');
     const inside = path.join(n.workRoot, '.soma-agent');
