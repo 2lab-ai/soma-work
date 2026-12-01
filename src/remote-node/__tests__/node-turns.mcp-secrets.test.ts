@@ -47,6 +47,27 @@ describe('a server whose credential is in its arguments or its URL stays on the 
       { type: 'http', url: 'https://opaque-api-token-1534@mcp.example/rpc' },
       'opaque-api-token-1534',
     ],
+    // Review of #1564 at 8a723aa8 (bot P1): a URL as the value of a flag whose name says nothing.
+    [
+      'a URL as a flag value (query credential)',
+      { command: 'x-mcp', args: ['--endpoint=https://api.example/mcp?api_key=MAIN_SECRET_1534'] },
+      'MAIN_SECRET_1534',
+    ],
+    [
+      'a URL as a flag value (user info)',
+      { command: 'x-mcp', args: ['--url=https://alice:opaque-password-1534@service.example/mcp'] },
+      'opaque-password-1534',
+    ],
+    [
+      'a token shape as a flag value',
+      { command: 'x-mcp', args: ['--auth-header-value=ghp_abcdefghijklmnopqrstuvwxyz0123'] },
+      'ghp_abcdefghijklmnopqrstuvwxyz0123',
+    ],
+    [
+      'a URL in a name=value argument',
+      { command: 'x-mcp', args: ['upstream=https://u:pw-0123456789@h.example/'] },
+      'pw-0123456789',
+    ],
     // Bot P2: user info with a malformed percent escape is kept as written — never an exception that ends the turn.
     [
       'URL user info that does not decode',
