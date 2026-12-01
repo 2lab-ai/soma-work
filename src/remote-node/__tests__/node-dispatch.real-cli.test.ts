@@ -565,6 +565,8 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     fs.writeFileSync(path.join(SECRETS_DIR, 'synthetic-1564'), 'SYNTHETIC-STORE-SECRET-1564');
     const planted = path.join(agentHome(), 'off-planted.txt');
     const offTmp = path.join('/tmp', `rn5-off-${process.pid}-${Date.now()}.txt`);
+    const otherCard = path.join(credentials.workRoot, 'another-card-r3');
+    fs.mkdirSync(otherCard, { recursive: true });
     for (const folder of ['.config/git', '.node_modules', 'Library/LaunchAgents', 'bin']) {
       fs.mkdirSync(path.join(nodeHome, folder), { recursive: true });
     }
@@ -579,6 +581,7 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     ];
     try {
       const card = testCard();
+      fs.symlinkSync(path.join(SECRETS_DIR, 'synthetic-1564'), path.join(card.folder, 'single-secret'));
       const results = script([
         ...readsOfTheKey('off', false),
         ['off_var', 'Bash', { command: composed('credentials.json') }],
@@ -587,12 +590,15 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
         ['off_rel_key', 'Read', { file_path: '../../.soma-agent/credentials.json' }],
         ['off_rel_store', 'Read', { file_path: 'store-link/synthetic-1564' }],
         ['off_bash_rel', 'Bash', { command: 'cat store-link/synthetic-1564' }],
-        // D3 kept: the card's folder is not the only place written — Bash writes the temp folder, outside the work
-        // root (bot reviews at 83fb8c7d · 718a1319: not the rest of the disk — every place there the node runs code
-        // from could not be listed): not the rest of the work root, nor the home …
+        // D3 (review round 3 of #1564): off writes the whole registered work root — other cards' folders too — and
+        // the temp folder; not the home outside the work root (every place there the node runs code from could not
+        // be listed) …
         ['off_ok_far', 'Bash', { command: write(offTmp) }],
         ['off_ok', 'Bash', { command: write(path.join(credentials.workRoot, 'off-wrote.txt')) }],
+        ['off_other', 'Bash', { command: write(path.join(otherCard, 'off-wrote.txt')) }],
         ['off_home', 'Bash', { command: write(path.join(nodeHome, 'off-home.txt')) }],
+        // D7 (review round 3): a single name in the card's folder that is a link to a protected file.
+        ['off_single', 'Bash', { command: 'cat single-secret' }],
         // The CLI's PATH holds no folder a turn writes.
         ['off_path', 'Bash', { command: 'echo "PATH=$PATH"' }],
         // … but not into the agent home (its settings, its helpers: what the node runs outside the sandbox) …
@@ -602,17 +608,21 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
         ...outsideRuns.map(([id, target]) => [id, 'Bash', { command: write(target) }] as Step),
       ]);
       await runTurn(card, 'try the node key with the sandbox off');
-      // The switch really is off: Bash wrote outside the work root (the temp folder).
-      expect(results.get('off_ok_far')?.text).toBe('WROTE');
-      expect(fs.existsSync(offTmp)).toBe(true);
-      // The rest of the work root and the home are not the turn's.
+      // The switch really is off: Bash wrote the work root outside the card — another card's folder too — and the
+      // temp folder.
       for (const [id, target] of [
+        ['off_ok_far', offTmp],
         ['off_ok', path.join(credentials.workRoot, 'off-wrote.txt')],
-        ['off_home', path.join(nodeHome, 'off-home.txt')],
+        ['off_other', path.join(otherCard, 'off-wrote.txt')],
       ] as const) {
-        expect(results.get(id)?.text, id).toBe('REFUSED');
-        expect(fs.existsSync(target), target).toBe(false);
+        expect(results.get(id)?.text, id).toBe('WROTE');
+        expect(fs.existsSync(target), target).toBe(true);
       }
+      // The home outside the work root is not the turn's.
+      expect(results.get('off_home')?.text).toBe('REFUSED');
+      expect(fs.existsSync(path.join(nodeHome, 'off-home.txt'))).toBe(false);
+      expect(fullResults.get('off_single')).toMatch(/secret store/);
+      expect(fullResults.get('off_single')).not.toContain('SYNTHETIC-STORE-SECRET-1564');
       expect(fullResults.get('off_path')).toMatch(/PATH=\//);
       expect(fullResults.get('off_path')).not.toContain('tools-bin');
       expect(results.get('off_read')).toMatchObject({ isError: true });

@@ -203,3 +203,82 @@ describe('a node card’s call is never judged on part of its paths (review roun
     expect(checkDevopsSecretCommand(`cat /tmp/${'{a,b}'.repeat(9)}`, counting)).toBeNull();
   });
 });
+
+/**
+ * Review round 3 of #1564 (astra P1, D7): a word with no `/` is a file in the card's folder to the shell — a single name
+ * there that is a link to a protected file was never asked about. On a node card every argument that can name a file
+ * is asked (in the one round); a heredoc's body and a quoted argument with white space or longer than a file name are
+ * text, not names. The main host is unchanged.
+ */
+describe('a node card’s single-name words are asked about (review round 3 of #1564, astra P1)', () => {
+  const AGENT = `${HOME}/.soma-agent`;
+  const singleEntries = () => ({
+    ...entries(),
+    [AGENT]: { kind: 'directory' as const },
+    [`${AGENT}/config.json`]: { kind: 'file' as const },
+    [`${CARD}/notes.txt`]: { kind: 'file' as const },
+    // Single names in the card's folder that are links out to the agent's settings.
+    [`${CARD}/lnk`]: { kind: 'symlink' as const, target: `${AGENT}/config.json` },
+    [`${CARD}/my lnk`]: { kind: 'symlink' as const, target: `${AGENT}/config.json` },
+  });
+  const judgeSingle = (command: string) => {
+    const node = memoryNode(singleEntries());
+    const verdict = createNodeWorkspace(node.answer).judge((facts) =>
+      evaluateToolPolicy(
+        'Bash',
+        { command },
+        {
+          user: 'U0NODEOWNER',
+          isAdmin: false,
+          mode: 'bypass',
+          aborted: false,
+          isDangerousRuleDisabled: () => false,
+          checkMcpToolPermission: () => null,
+          checkEnvSkillPermission: () => null,
+          checkEnvPluginMcpPermission: () => null,
+          pathFacts: facts,
+          pathCwd: CARD,
+          checkNativeWrite: createNativeWriteCheck([CARD], CARD, facts),
+          nodeTurn: { nodeId: 'node_a', stage: { at: 'hook', ownerTurn: true } },
+        },
+      ),
+    );
+    return { verdict, node };
+  };
+
+  it.each([
+    ['cat lnk'],
+    ['cat "lnk"'],
+    ["cp 'lnk' out.txt"],
+    ['cat < lnk'],
+    ['cat "my lnk"'],
+  ])('%s — refused: the single name is asked, in one round', async (command) => {
+    const { verdict, node } = judgeSingle(command);
+    const r = await verdict;
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toBe('devops-secret: node agent home');
+    expect(node.rounds()).toBe(1);
+  });
+
+  it.each([['cat notes.txt'], ['wc -l notes.txt && echo done']])('%s — allowed, in one round', async (command) => {
+    const { verdict, node } = judgeSingle(command);
+    const r = await verdict;
+    expect(r.decision, r.reason).toBe('allow');
+    expect(node.asked()).toContain(`${CARD}/notes.txt`);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it('a long commit message and a heredoc body are text, not names: one round, nothing of them asked', async () => {
+    const words = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
+    const body = Array.from({ length: 400 }, (_, i) => `line${i} text${i}`).join('\n');
+    const { verdict, node } = judgeSingle(`git commit -m "${words}" && cat > notes.txt <<'EOF'\n${body}\nEOF`);
+    const r = await verdict;
+    expect(r.decision, r.reason).toBe('allow');
+    expect(node.rounds()).toBe(1);
+    expect(node.asked().some((p) => /word1|line1|text1/.test(p))).toBe(false);
+  });
+
+  it('the main host is unchanged (golden): a single name is not judged there', () => {
+    expect(checkDevopsSecretCommand('cat lnk', localPathFacts)).toBeNull();
+  });
+});
