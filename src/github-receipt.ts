@@ -111,7 +111,12 @@ function maskQuotes(text: string): string {
   return out;
 }
 
-/** The complete literal that starts at `at` in `text` (`"…"` without `$`/backtick/backslash, `'…'`, or a bare word). */
+/**
+ * The complete literal that starts at `at` in `text`: `'…'`, a bare word, or `"…"` read as the shell reads it — a
+ * backslash before `"`, `\`, `$` or a backtick is that character, one before a newline is deleted, one before anything
+ * else is a backslash. An unescaped `$` or backtick expands (a variable, a command), so that value names nothing; so does
+ * an unclosed quote.
+ */
 function literalAt(text: string, at: number): string | undefined {
   const c = text[at];
   if (c === "'") {
@@ -119,10 +124,26 @@ function literalAt(text: string, at: number): string | undefined {
     return end > at ? text.slice(at + 1, end) : undefined;
   }
   if (c === '"') {
-    const end = text.indexOf('"', at + 1);
-    if (end < 0) return undefined;
-    const v = text.slice(at + 1, end);
-    return /[`$\\]/.test(v) ? undefined : v;
+    let v = '';
+    for (let i = at + 1; i < text.length; i++) {
+      const d = text[i];
+      if (d === '"') return v;
+      if (d === '$' || d === '`') return undefined;
+      if (d === '\\' && i + 1 < text.length) {
+        const next = text[i + 1];
+        if (next === '\n') {
+          i++;
+          continue;
+        }
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          v += next;
+          i++;
+          continue;
+        }
+      }
+      v += d;
+    }
+    return undefined;
   }
   const m = text.slice(at).match(/^[^\s;&|<>()]+/);
   return m && !/["'`$\\]/.test(m[0]) ? m[0] : undefined;

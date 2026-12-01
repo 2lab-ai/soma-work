@@ -28,6 +28,7 @@
  * SDK-agnostic: this file imports only the pure guard primitives (no SDK type).
  */
 
+import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
 import { bypassBashPermissionDecision, isCrossUserAccess, isSshCommand } from '../../dangerous-command-filter';
 import { NATIVE_BYPASS_TOOLS } from '../../hooks/bypass-permission-guard';
 import { handlePrIssuePrecondition } from '../../hooks/pr-issue-guard';
@@ -43,6 +44,12 @@ import { NATIVE_WRITE_TOOLS, type NativeWriteCheck } from './native-write-bounda
 import type { PermissionMode } from './permission-mode';
 
 const PR_CREATE_MCP_TOOL = 'mcp__github__create_pull_request';
+
+/**
+ * The dev-tools MCP server's `gh` tool (`packages/mcp-servers/dev-tools`, input `{ args: string[] }`): gh run as the
+ * bot outside the sandbox. Step 1b checks its argv with the classifier the server runs again before it spawns gh.
+ */
+export const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
 
 /**
  * `classify` is the auto-mode-only outcome: the static layer flagged a
@@ -197,8 +204,12 @@ const SECRET_STORE_DENY_MESSAGE =
 const APPROVAL_RECORD_DENY_MESSAGE =
   'Blocked: approval and grant records are written only by the bot (the approval buttons and the dashboard), never by a model. Ask for the approval instead of editing the record.';
 
-/** The message step 1b gives the model for a reason of `checkDevopsSecretForTool`. */
-function devopsSecretDenyMessage(reason: string): string {
+/**
+ * The message step 1b gives the model for a reason of `checkDevopsSecretForTool`. A dev-tools gh reason is the
+ * classifier's own sentence (what is refused, and what to use instead), so it is passed on.
+ */
+function devopsSecretDenyMessage(toolName: string, reason: string): string {
+  if (toolName === DEV_TOOLS_GH_TOOL) return `Blocked: ${reason}`;
   if (reason === 'secret store path') return SECRET_STORE_DENY_MESSAGE;
   if (reason === 'approval record') return APPROVAL_RECORD_DENY_MESSAGE;
   return DEVOPS_SECRET_DENY_MESSAGE;
@@ -239,11 +250,17 @@ export const PLAN_PENDING_DENY_MESSAGE =
 
 /**
  * Devops-secret check dispatch — Bash→command, Read/Edit/Write→file_path, Grep→path,
- * Glob→pattern+path; any other tool → null. Defense in depth: the real boundary is the devops
- * broker's separate OS user, not this check.
+ * Glob→pattern+path, the dev-tools gh tool→args; any other tool → null. Defense in depth: the real
+ * boundary is the devops broker's separate OS user, not this check; for dev-tools gh, the server
+ * refuses the same argv itself.
  */
 function checkDevopsSecretForTool(toolName: string, input: Record<string, unknown>): string | null {
   switch (toolName) {
+    case DEV_TOOLS_GH_TOOL: {
+      // A missing or non-array `args` is refused too. `ok`, not the reason's truthiness, decides.
+      const verdict = classifyGhArgv(input.args);
+      return verdict.ok ? null : verdict.reason;
+    }
     case 'Bash':
       return checkDevopsSecretCommand(asStr(input.command));
     case 'Read':
@@ -301,14 +318,15 @@ export function evaluateToolPolicy(
     return { decision: 'deny', reason: 'abort-guard: session aborted' };
   }
 
-  // 1b. devops-secret (every mode, admins too): stored GitHub/keychain credentials and the devops
-  //     broker's paths. Not a dangerous-command rule, which auto mode classifies and bypass allows.
+  // 1b. devops-secret (every mode, admins too): stored GitHub/keychain credentials, the devops
+  //     broker's paths, and a dev-tools gh argv its classifier refuses (gh runs as the bot, outside
+  //     the sandbox). Not a dangerous-command rule, which auto mode classifies and bypass allows.
   const devopsSecret = checkDevopsSecretForTool(toolName, input);
   if (devopsSecret !== null) {
     return {
       decision: 'deny',
       reason: `devops-secret: ${devopsSecret}`,
-      denyMessage: devopsSecretDenyMessage(devopsSecret),
+      denyMessage: devopsSecretDenyMessage(toolName, devopsSecret),
     };
   }
 
