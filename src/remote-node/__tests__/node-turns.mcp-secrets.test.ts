@@ -18,13 +18,41 @@ function split(config: Record<string, unknown>) {
 
 describe('a server whose credential is in its arguments or its URL stays on the main side (#1552)', () => {
   it.each([
-    ['a flag and its value', { command: 'npx', args: ['-y', 'some-mcp', '--api-key', 'sk-live-1234567890'] }, 'sk-live-1234567890'],
+    [
+      'a flag and its value',
+      { command: 'npx', args: ['-y', 'some-mcp', '--api-key', 'sk-live-1234567890'] },
+      'sk-live-1234567890',
+    ],
     ['flag=value', { command: 'npx', args: ['some-mcp', '--token=abcdef1234567890'] }, 'abcdef1234567890'],
     ['a password flag', { command: 'db-mcp', args: ['--password', 'hunter2hunter2'] }, 'hunter2hunter2'],
-    ['a known token shape', { command: 'gh-mcp', args: ['ghp_abcdefghijklmnopqrstuvwxyz0123456789'] }, 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'],
-    ['a URL query credential', { type: 'http', url: 'https://api.example.com/mcp?access_token=XYZsecret12345' }, 'XYZsecret12345'],
+    [
+      'a known token shape',
+      { command: 'gh-mcp', args: ['ghp_abcdefghijklmnopqrstuvwxyz0123456789'] },
+      'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+    ],
+    [
+      'a URL query credential',
+      { type: 'http', url: 'https://api.example.com/mcp?access_token=XYZsecret12345' },
+      'XYZsecret12345',
+    ],
     ['URL user info', { type: 'sse', url: 'https://user:pass1234567@mcp.example.com/sse' }, 'pass1234567'],
-    ['a URL in an argument', { command: 'proxy-mcp', args: ['--upstream', 'https://x.example.com/?key=k-0123456789ab'] }, 'k-0123456789ab'],
+    [
+      'a URL in an argument',
+      { command: 'proxy-mcp', args: ['--upstream', 'https://x.example.com/?key=k-0123456789ab'] },
+      'k-0123456789ab',
+    ],
+    // Review of #1564 (bot P1): a URL whose user part alone is the credential.
+    [
+      'URL user info without a password',
+      { type: 'http', url: 'https://opaque-api-token-1534@mcp.example/rpc' },
+      'opaque-api-token-1534',
+    ],
+    // Bot P2: user info with a malformed percent escape is kept as written — never an exception that ends the turn.
+    [
+      'URL user info that does not decode',
+      { command: 'x-mcp', args: ['https://user:50%off-secret@example.com/mcp'] },
+      '50%off-secret',
+    ],
   ])('%s', (_label, config, secret) => {
     const { relayed, values } = split(config);
     expect(relayed).toBe(true);
@@ -32,7 +60,10 @@ describe('a server whose credential is in its arguments or its URL stays on the 
   });
 
   it.each([
-    ['a plain stdio server', { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/U0X/work'] }],
+    [
+      'a plain stdio server',
+      { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/U0X/work'] },
+    ],
     ['a URL with nothing secret', { type: 'http', url: 'https://mcp.example.com/mcp?region=eu' }],
     ['a flag that only names a key file path', { command: 'x-mcp', args: ['--config', '/etc/x.json', '--verbose'] }],
   ])('%s still goes to the node as it is', (_label, config) => {

@@ -27,11 +27,16 @@ function alive(pid: number): boolean {
   }
 }
 
-/** A stand-in `codesign` that writes its pid and then hangs. */
+/**
+ * A stand-in `codesign` that ignores SIGTERM, writes its pid and then hangs (review of #1564: a verifier that shrugs off
+ * an ordinary kill must still be gone — only SIGKILL ends it).
+ */
 function hangingVerifier(): { program: string; pidFile: string } {
   const pidFile = path.join(dir, 'verifier.pid');
   const program = path.join(dir, 'codesign');
-  fs.writeFileSync(program, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
+  fs.writeFileSync(program, `#!/bin/sh\ntrap '' TERM\necho $$ > '${pidFile}'\nwhile :; do sleep 1; done\n`, {
+    mode: 0o755,
+  });
   return { program, pidFile };
 }
 

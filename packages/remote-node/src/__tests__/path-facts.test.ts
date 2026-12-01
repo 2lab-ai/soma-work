@@ -100,6 +100,18 @@ describe('path-facts on the wire (#1534)', () => {
     // A symbolic link without its target, a real path that is not absolute: incomplete too.
     const linkNoTarget = JSON.stringify({ ...fact(), lstat: { kind: 'symlink', nlink: 1 } });
     expect(() => decodePathFactsAnswer({ ...full, p0: linkNoTarget }, query)).toThrow(PathFactsError);
+    // Review of #1564 (bot P2): each mandatory fact checked on its own — a bad link count, a missing or relative
+    // loose real path — in an answer otherwise well formed.
+    for (const bad of [
+      { ...fact(), stat: { kind: 'file', nlink: -1 } },
+      { ...fact(), stat: { kind: 'file', nlink: 1.5 } },
+      { lstat: fact().lstat, stat: fact().stat, real: fact().real },
+      { ...fact(), realLoose: 'relative/path' },
+    ]) {
+      expect(() => decodePathFactsAnswer({ ...full, p0: JSON.stringify(bad) }, query), JSON.stringify(bad)).toThrow(
+        PathFactsError,
+      );
+    }
     // …and a link target on an entry that is not a link (a node making a folder look like a link to somewhere).
     const targetNoLink = JSON.stringify({ ...fact(), link: '/elsewhere' });
     expect(() => decodePathFactsAnswer({ ...full, p0: targetNoLink }, query)).toThrow(PathFactsError);
