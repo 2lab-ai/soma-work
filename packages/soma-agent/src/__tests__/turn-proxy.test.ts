@@ -304,14 +304,21 @@ describe('a request the proxy cannot make sense of ends that request, never the 
       exited = code;
     });
     try {
+      let out = '';
+      host.stdout.on('data', (chunk) => {
+        out += chunk;
+      });
       const url = await new Promise<string>((resolve, reject) => {
-        let out = '';
-        host.stdout.on('data', (chunk) => {
-          out += chunk;
-          const line = out.split('\n')[0];
-          if (out.includes('\n')) resolve(line);
+        const poll = setInterval(() => {
+          if (out.includes('\n')) {
+            clearInterval(poll);
+            resolve(out.split('\n')[0]);
+          }
+        }, 5);
+        host.on('exit', (code) => {
+          clearInterval(poll);
+          reject(new Error(`the proxy host exited (${code})`));
         });
-        host.on('exit', (code) => reject(new Error(`the proxy host exited (${code})`)));
       });
       // Without a live turn's token the relay route says so first; with one, a bad escape is the client's error.
       expect(await post(url, '/mcp-relay/%', undefined)).toBe(401);
@@ -334,8 +341,16 @@ describe('a request the proxy cannot make sense of ends that request, never the 
       // An answer the proxy cannot use: that request ends (a 5xx, or its connection), not the process.
       for (const route of ['/mcp-relay/relay_abcdefgh1234', '/git-credential']) {
         const status = await post(url, route, MALFORMED, '{"jsonrpc":"2.0","id":1,"method":"ping"}');
-        expect(status === 500 || typeof status === 'string', `${route}: ${status}`).toBe(true);
+        expect(status === 500 || status === 'ECONNRESET', `${route}: ${status}`).toBe(true);
       }
+      // The asynchronous answers to the main side's file-read calls met a throwing send — a result and a refusal:
+      // they end there, not in an unhandled rejection that ends the process.
+      for (let i = 0; i < 2000 && !(out.includes('send result') && out.includes('send fail')); i += 1) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(out).toContain('send result');
+      expect(out).toContain('send fail');
+      await new Promise((r) => setTimeout(r, 300));
       // The process is alive and another turn is served.
       expect(exited).toBeUndefined();
       expect(
