@@ -42,6 +42,7 @@ import {
   type PermissionLevel,
 } from './mcp-tool-permission-config';
 import { isSafePathSegment, normalizeTmpPath } from './path-utils';
+import { launchedFrom, launchFrom, MCP_LAUNCH_DIR } from './sandbox/mcp-launch-dir';
 import { sandboxOffFor } from './sandbox/sandbox-state';
 import { userUploadsDir } from './sandbox/tenant-read-boundary';
 import { attachesEpicServer, buildEpicServer, EPIC_SERVER } from './task-turn/epic-server';
@@ -100,9 +101,14 @@ export interface NodeMcpRelay {
 
 /** #1532 — a node card's MCP servers, split by where they run. */
 export interface NodeMcpServers {
-  /** What the node CLI's config gets: in-process (SDK) servers, the relays, and servers that carry nothing of ours. */
+  /**
+   * What the node CLI's config gets: in-process (SDK) servers, the relays, and servers that carry nothing of ours —
+   * every stdio one started from `/` (review round 4 of #1564).
+   */
   readonly servers: Record<string, unknown>;
   readonly relays: NodeMcpRelay[];
+  /** Review round 4 of #1564 — the stdio servers that could not be made to start from `/`: not given to the node. */
+  readonly turnedOff: readonly string[];
 }
 
 function hasEntries(value: unknown): boolean {
@@ -197,7 +203,12 @@ export function carriesArgumentCredentials(config: Readonly<Record<string, unkno
  * (`argumentCredentials`) stay on the main side: the node CLI gets
  * `soma-agent mcp-relay <relayId>` in their place, so nothing of theirs crosses the wire. In-process (SDK) servers stay
  * — their calls come back to the main side as control messages, and the node-turn port gates them. A server with
- * neither (an external server the node can start itself) goes to the node as it is.
+ * neither (an external server the node can start itself) goes to the node.
+ *
+ * Review round 4 of #1564 — the node's CLI starts every stdio server outside the sandbox: each one the node gets (an
+ * external server, a relay) starts from `/` (`launchedFrom`), as on the main host, not from the card's folder the turn
+ * writes. A stdio server that cannot be wrapped (`args` not a list of strings, a command that is not a string) does not
+ * go at all ({@link NodeMcpServers.turnedOff}).
  */
 export function splitNodeMcpServers(
   servers: Readonly<Record<string, unknown>>,
@@ -205,6 +216,7 @@ export function splitNodeMcpServers(
 ): NodeMcpServers {
   const out: Record<string, unknown> = {};
   const relays: NodeMcpRelay[] = [];
+  const turnedOff: string[] = [];
   for (const [name, config] of Object.entries(servers)) {
     const fields = (typeof config === 'object' && config !== null ? config : {}) as Record<string, unknown>;
     if (fields.type === 'sdk') {
@@ -219,12 +231,18 @@ export function splitNodeMcpServers(
     ) {
       const relayId = newRelayId();
       relays.push({ relayId, server: name, config: fields });
-      out[name] = { type: 'stdio', command: NODE_MCP_RELAY_COMMAND, args: [NODE_MCP_RELAY_SUBCOMMAND, relayId] };
+      out[name] = launchFrom(MCP_LAUNCH_DIR, {
+        type: 'stdio',
+        command: NODE_MCP_RELAY_COMMAND,
+        args: [NODE_MCP_RELAY_SUBCOMMAND, relayId],
+      });
       continue;
     }
-    out[name] = config;
+    const launched = launchedFrom(MCP_LAUNCH_DIR, config);
+    if (launched === undefined) turnedOff.push(name);
+    else out[name] = launched;
   }
-  return { servers: out, relays };
+  return { servers: out, relays, turnedOff };
 }
 
 /** True when the bot was mentioned inside an existing thread (not at the root). */

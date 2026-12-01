@@ -284,3 +284,88 @@ describe('a node card’s single-name words are asked about (review round 3 of #
     expect(checkDevopsSecretCommand('cat lnk', localPathFacts)).toBeNull();
   });
 });
+
+/**
+ * Review round 4 of #1564 (astra P1, D7): a single name that starts with `-` was dropped as an option wherever it stood —
+ * yet a redirection's target and an argument after `--` are file names to the shell and the command, whatever their
+ * first letter, and after an operand or another option it may be one (BSD tools stop at the first operand; an option
+ * may take a file). So on a node card such a name is asked about too; only a `-` word right after the command's name is
+ * an option. In one round; the main host is unchanged.
+ */
+describe('a node card’s `-` names in a file position are asked about (review round 4 of #1564, astra P1)', () => {
+  const AGENT = `${HOME}/.soma-agent`;
+  const dashEntries = () => ({
+    ...entries(),
+    [AGENT]: { kind: 'directory' as const },
+    [`${AGENT}/config.json`]: { kind: 'file' as const },
+    [`${CARD}/notes.txt`]: { kind: 'file' as const },
+    // A name in the card's folder that starts with `-`, a link out to the agent's settings.
+    [`${CARD}/-link`]: { kind: 'symlink' as const, target: `${AGENT}/config.json` },
+  });
+  const judgeDash = (command: string) => {
+    const node = memoryNode(dashEntries());
+    const verdict = createNodeWorkspace(node.answer).judge((facts) =>
+      evaluateToolPolicy(
+        'Bash',
+        { command },
+        {
+          user: 'U0NODEOWNER',
+          isAdmin: false,
+          mode: 'bypass',
+          aborted: false,
+          isDangerousRuleDisabled: () => false,
+          checkMcpToolPermission: () => null,
+          checkEnvSkillPermission: () => null,
+          checkEnvPluginMcpPermission: () => null,
+          pathFacts: facts,
+          pathCwd: CARD,
+          checkNativeWrite: createNativeWriteCheck([CARD], CARD, facts),
+          nodeTurn: { nodeId: 'node_a', stage: { at: 'hook', ownerTurn: true } },
+        },
+      ),
+    );
+    return { verdict, node };
+  };
+
+  it.each([
+    ['cat < -link'],
+    ['echo x > -link'],
+    ['echo x 2> -link'],
+    ['cat <-link'],
+    ['cat -- -link'],
+    ["cat < '-link'"],
+    ['cat < -"link"'],
+    ['cat < \\-link'],
+    ["cat < $'-link'"],
+    ['cat notes.txt -link'],
+    ['sort -o -link notes.txt'],
+    ['sort --output=-link notes.txt'],
+    ['true && cat -- -link'],
+  ])('%s — refused: the `-` name in a file position is asked, in one round', async (command) => {
+    const { verdict, node } = judgeDash(command);
+    const r = await verdict;
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toBe('devops-secret: node agent home');
+    expect(node.asked()).toContain(`${CARD}/-link`);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it.each([
+    ['ls -l'],
+    ['ls -l notes.txt'],
+    ['cat notes.txt; ls -l'],
+    // A redirection's target is no argument: the option after it is still the command's first.
+    ['wc < notes.txt -l'],
+  ])('%s — a real option is not asked about: allowed, in one round', async (command) => {
+    const { verdict, node } = judgeDash(command);
+    const r = await verdict;
+    expect(r.decision, r.reason).toBe('allow');
+    expect(node.asked()).not.toContain(`${CARD}/-l`);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it('the main host is unchanged (golden): a `-` name is not judged there', () => {
+    expect(checkDevopsSecretCommand('cat < -link', localPathFacts)).toBeNull();
+    expect(checkDevopsSecretCommand('cat -- -link', localPathFacts)).toBeNull();
+  });
+});

@@ -237,6 +237,47 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     },
   );
 
+  // Review round 4 of #1564 (astra P1): a folder whose programs could not all be looked at was kept as if none of them
+  // led anywhere a turn writes — yet the CLI runs a program it knows by name from a folder it cannot list. A check that
+  // fails at any step (the listing, an entry's lstat, a link's readlink) takes the folder off the PATH.
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  it.skipIf(asRoot)('drops a PATH folder whose entries cannot be listed (searchable, not readable)', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-unlisted-')));
+    const work = path.join(root, 'soma-work');
+    fs.mkdirSync(work);
+    const hidden = path.join(root, 'hidden-bin');
+    fs.mkdirSync(hidden);
+    // A program the CLI could still run by name from here, a link into the work root nobody could see.
+    fs.symlinkSync(path.join(work, 'git'), path.join(hidden, 'git'));
+    fs.chmodSync(hidden, 0o311);
+    try {
+      expect(() => fs.readdirSync(hidden)).toThrow();
+      expect(runnablePath([hidden, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
+    } finally {
+      fs.chmodSync(hidden, 0o755);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(asRoot)('drops a PATH folder whose entries cannot be looked at (listed, an entry’s lstat fails)', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-unstatted-')));
+    const work = path.join(root, 'soma-work');
+    fs.mkdirSync(work);
+    const listed = path.join(root, 'listed-bin');
+    fs.mkdirSync(listed);
+    fs.symlinkSync(path.join(work, 'git'), path.join(listed, 'git'));
+    // Readable, not searchable: the names are listed, each entry's lstat fails (EACCES).
+    fs.chmodSync(listed, 0o644);
+    try {
+      expect(fs.readdirSync(listed)).toEqual(['git']);
+      expect(() => fs.lstatSync(path.join(listed, 'git'))).toThrow();
+      expect(runnablePath([listed, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
+    } finally {
+      fs.chmodSync(listed, 0o755);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
   // card's): the system folders instead.
   it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {
