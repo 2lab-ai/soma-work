@@ -27,6 +27,7 @@ export type GhArgvDenyCode =
   | 'header-not-allowed'
   | 'repo-required'
   | 'repo-host-not-allowed'
+  | 'target-required'
   | 'positional-count'
   | 'positional-invalid'
   | 'api-path-invalid'
@@ -65,6 +66,8 @@ const INSTEAD = {
     "a release change can't be undone, so run it where the permission prompt asks first (a Bash gh in an admin session)",
   rerun:
     're-running a run can redeploy, so run it where the permission prompt asks first (a Bash gh in an admin session)',
+  cancel:
+    'cancelling a run can leave a deploy half done, so run it where the permission prompt asks first (a Bash gh in an admin session)',
   merge: 'merge through the existing merge path (the PR merge tool or an admin session)',
   createPr: 'open the PR with mcp__github__create_pull_request',
 } as const;
@@ -149,13 +152,68 @@ function checkLimit(value: string): Check {
   return OK;
 }
 
-// go-gh pkg/jq compiles every expression with gojq.WithEnvironLoader(os.Environ): `$ENV` and `env`
-// would read the token out of gh's environment and print it. Checked on the raw text: string
-// interpolation `"\(env)"` is code, so literals are not skipped.
+// go-gh pkg/jq compiles every expression with gojq.WithEnvironLoader(os.Environ): the `env` builtin
+// and `$ENV` would read the token out of gh's environment and print it. A small lexer finds them as
+// code: text inside a string literal does not count, but `\(…)` inside a string is code again, and
+// `.env` is a field access. Whatever the lexer cannot follow is refused (a `#` comment, an
+// unterminated string or interpolation), so it never reads code as text.
+function jqEnvRead(source: string): string | null {
+  type Context = { kind: 'code'; depth: number; interpolation: boolean } | { kind: 'string' };
+  const stack: Context[] = [{ kind: 'code', depth: 0, interpolation: false }];
+  const IDENT_RE = /[A-Za-z_][A-Za-z0-9_]*/y;
+  let i = 0;
+  while (i < source.length) {
+    const top = stack[stack.length - 1];
+    const ch = source[i];
+    if (top.kind === 'string') {
+      if (ch === '\\' && source[i + 1] === '(') {
+        stack.push({ kind: 'code', depth: 0, interpolation: true });
+        i += 2;
+      } else if (ch === '\\') {
+        i += 2;
+      } else {
+        if (ch === '"') stack.pop();
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      stack.push({ kind: 'string' });
+      i += 1;
+    } else if (ch === '#') {
+      return 'may not hold a # comment';
+    } else if (ch === '(') {
+      top.depth += 1;
+      i += 1;
+    } else if (ch === ')') {
+      if (top.depth === 0 && top.interpolation) stack.pop();
+      else top.depth -= 1;
+      i += 1;
+    } else if (ch === '$') {
+      let j = i + 1;
+      while (j < source.length && /\s/.test(source[j])) j += 1;
+      IDENT_RE.lastIndex = j;
+      const name = IDENT_RE.exec(source)?.[0] ?? '';
+      if (name === 'ENV') return 'may not read the environment ($ENV)';
+      i = j + name.length;
+    } else if (/[A-Za-z_]/.test(ch)) {
+      IDENT_RE.lastIndex = i;
+      const name = IDENT_RE.exec(source)?.[0] ?? ch;
+      // `.env` and `.a.env` are field accesses; `..env`, `. env` and `x::env` are not.
+      const fieldAccess = source[i - 1] === '.' && source[i - 2] !== '.';
+      if (name === 'env' && !fieldAccess) return 'may not read the environment (env)';
+      i += name.length;
+    } else {
+      i += 1;
+    }
+  }
+  return stack.length === 1 ? null : 'has an unterminated string or \\( interpolation';
+}
+
 function checkJq(value: string): Check {
   if (value.length === 0 || value.length > MAX_JQ) return invalid(`must be a jq expression of 1-${MAX_JQ} characters`);
-  if (/\$ENV\b|\benv\b/.test(value)) return invalid('may not read the environment ($ENV, env)');
-  return OK;
+  const problem = jqEnvRead(value);
+  return problem === null ? OK : invalid(problem);
 }
 
 function checkBranch(value: string): Check {
@@ -256,24 +314,26 @@ function fieldBase(key: string): string {
   return bracket < 0 ? key : key.slice(0, bracket);
 }
 
-// gh reads `@path` / `@-` from disk or stdin for -F; every field value starting with @ is refused,
-// for -f too, so a reader never has to know which of the two flags was used.
+// -f/--raw-field values are sent as text: gh 2.104.0 parses them with isMagic=false
+// (pkg/cmd/api/fields.go parseFields), so `@alice` stays `@alice`.
 function rawField(value: string): Check {
   const eq = value.indexOf('=');
   if (eq < 1 || !FIELD_KEY_RE.test(value.slice(0, eq))) return invalid('must be key=value (key, key[] or key[sub])');
-  if (value.slice(eq + 1).startsWith('@')) {
-    return {
-      ok: false,
-      code: 'field-file-not-allowed',
-      reason: 'may not start a value with @ (gh would read a file or stdin): pass the value inline',
-    };
-  }
   return OK;
 }
 
+// -F/--field values go through magicFieldValue, which reads `@path` / `@-` from disk or stdin and
+// fills {owner}/{repo}/{branch} placeholders; both are refused.
 function typedField(value: string): Check {
   const shape = rawField(value);
   if (!shape.ok) return shape;
+  if (value.slice(value.indexOf('=') + 1).startsWith('@')) {
+    return {
+      ok: false,
+      code: 'field-file-not-allowed',
+      reason: 'may not start a value with @ (gh would read a file or stdin): send text that starts with @ with -f',
+    };
+  }
   if (PLACEHOLDER_RE.test(value.slice(value.indexOf('=') + 1))) {
     return invalid('may not use {owner}/:owner placeholders: there is no local repository');
   }
@@ -394,6 +454,8 @@ export interface GhSubcommandSpec {
   scope: GhScope;
   positionals: { min: number; max: number; value: ValueCheck };
   flags: readonly GhFlagSpec[];
+  /** Exactly one of a positional or this boolean flag set to true; with neither, gh falls back to local git. */
+  positionalOrFlag?: { flag: string; reason: string };
 }
 
 function f(long: string, short: string | undefined, value: ValueCheck | null): GhFlagSpec {
@@ -589,8 +651,8 @@ export const GH_COMMAND_TABLE: Readonly<Record<string, Readonly<Record<string, G
       ...OUTPUT,
     ]),
     watch: spec('read', 'repo', ONE_NUMBER, [f('compact', undefined, null), f('interval', 'i', V.seconds)]),
-    // `run rerun` is refused (NEVER_SUBCOMMANDS): re-running a past deploy or release run redeploys.
-    cancel: spec('write', 'repo', ONE_NUMBER, []),
+    // `run rerun` and `run cancel` are refused (NEVER_SUBCOMMANDS): re-running a past deploy run
+    // redeploys, and cancelling one mid-way can leave a half deploy.
   },
   workflow: {
     view: spec('read', 'repo', { min: 1, max: 1, value: V.workflow }, [f('ref', 'r', V.branch), f('yaml', 'y', null)]),
@@ -692,7 +754,15 @@ export const GH_COMMAND_TABLE: Readonly<Record<string, Readonly<Record<string, G
   ruleset: {
     list: spec('read', 'repo-or-org', NO_POSITIONAL, [LIMIT_FLAG, f('parents', 'p', null), f('org', 'o', V.owner)]),
     view: spec('read', 'repo-or-org', ONE_NUMBER, [f('parents', 'p', null), f('org', 'o', V.owner)]),
-    check: spec('read', 'repo', { min: 0, max: 1, value: V.branch }, [f('default', undefined, null)]),
+    // gh ruleset/check: with neither a branch nor --default it runs `git` for the current branch.
+    check: {
+      ...spec('read', 'repo', { min: 0, max: 1, value: V.branch }, [f('default', undefined, null)]),
+      positionalOrFlag: {
+        flag: 'default',
+        reason:
+          'gh ruleset check needs exactly one of a branch name or --default: without either gh asks local git, and there is no checkout.',
+      },
+    },
   },
   // gh's -e (--env) short is refused everywhere; --env stays.
   variable: {
@@ -746,6 +816,7 @@ const NEVER_SUBCOMMANDS = new Map<string, Map<string, string>>([
     new Map([
       ['download', NOT_HERE('run', 'download', ': it writes files; read logs with gh run view --log')],
       ['rerun', NOT_HERE('run', 'rerun', `: ${INSTEAD.rerun}`)],
+      ['cancel', NOT_HERE('run', 'cancel', `: ${INSTEAD.cancel}`)],
     ]),
   ],
   [
@@ -967,6 +1038,10 @@ function restAlternative(method: string, segments: readonly string[]): string | 
     ((area === 'check-suites' || area === 'check-runs') && last === 'rerequest')
   ) {
     return INSTEAD.rerun;
+  }
+  // actions/runs/{id}/cancel and actions/runs/{id}/force-cancel.
+  if (area === 'actions' && segments[4] === 'runs' && (last === 'cancel' || last === 'force-cancel')) {
+    return INSTEAD.cancel;
   }
   if (area === 'releases') return INSTEAD.release;
   return null;
@@ -1324,6 +1399,10 @@ function classify(args: unknown): GhArgvResult {
       const code = check.code === 'repo-host-not-allowed' ? check.code : 'positional-invalid';
       return deny(code, `${where} argument ${show(positional)} ${check.reason}.`);
     }
+  }
+  if (sub.positionalOrFlag !== undefined) {
+    const flagSet = parsed.flags.get(sub.positionalOrFlag.flag)?.[0] === 'true';
+    if (positionals.length > 0 === flagSet) return deny('target-required', sub.positionalOrFlag.reason);
   }
   const problem = scopeProblem(sub.scope, parsed.flags, where);
   if (problem !== null) return deny('repo-required', problem);

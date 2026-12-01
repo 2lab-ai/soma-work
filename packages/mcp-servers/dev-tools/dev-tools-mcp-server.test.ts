@@ -13,10 +13,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { classifyGhArgv, GH_ARGV_GH_VERSION } from '@soma/process-shared/dev-tools/gh-argv.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildGhEnv,
+  checkGhVersion,
   createGhTool,
   DEV_TOOLS_GH_MAX_CHARS,
   DEV_TOOLS_GH_TIMEOUT_MS,
@@ -88,7 +89,7 @@ function fakeGh(behavior = 'process.stdout.write(JSON.stringify(report));'): str
     bin,
     `#!${process.execPath}
 const fs = require('node:fs');
-fs.appendFileSync(${JSON.stringify(marker)}, 'spawned\\n');
+fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 let stdin;
 try {
   stdin = { isCharacterDevice: fs.fstatSync(0).isCharacterDevice(), data: fs.readFileSync(0, 'utf8') };
@@ -123,8 +124,19 @@ ${behavior}
   return bin;
 }
 
+/** The argv of every gh run so far. */
+function runs(): string[][] {
+  if (!fs.existsSync(marker)) return [];
+  return fs
+    .readFileSync(marker, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as string[]);
+}
+
+/** How many times gh ran for a tool call (the server's one startup `--version` probe not counted). */
 function spawned(): number {
-  return fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean).length : 0;
+  return runs().filter((argv) => !(argv.length === 1 && argv[0] === '--version')).length;
 }
 
 /** A bot config dir the host serves: a regular hosts.yml in an absolute directory. */
@@ -213,7 +225,15 @@ describe('dev-tools gh tool definition', () => {
     expect(GH_TOOL.description).toMatch(/outside the sandbox/);
     expect(GH_TOOL.description).toMatch(/as the bot/);
     expect(GH_TOOL.description).toContain('-R owner/name');
-    expect(GH_TOOL.description).toMatch(/Refused/);
+    expect(GH_TOOL.description).toMatch(/refused/);
+    // The sets the classifier holds today: run rerun and run cancel are refused, never listed as writes.
+    const writes = /Writes: ([^.]*)\./.exec(GH_TOOL.description)?.[1] ?? '';
+    expect(writes).toContain('pr comment/review/edit/close/reopen/ready');
+    expect(writes).toContain('issue create/comment/edit/close/reopen');
+    expect(writes).not.toMatch(/\brun\b/);
+    expect(GH_TOOL.description).toMatch(/refused[^.]*run rerun\/cancel/);
+    expect(GH_TOOL.description).toContain('file inputs are refused');
+    expect(GH_TOOL.description).toMatch(/-f key=value[^.;]*may start with @/);
     expect(DEV_TOOLS_GH_TIMEOUT_MS).toBe(120_000);
     expect(DEV_TOOLS_GH_MAX_CHARS).toBe(200_000);
   });
@@ -467,6 +487,67 @@ describe('dev-tools gh: the process', () => {
   });
 });
 
+describe('dev-tools gh: version drift', () => {
+  function versionGh(stdout: string, extra = ''): string {
+    return fakeGh(`${extra}if (process.argv[2] === '--version') process.stdout.write(${JSON.stringify(stdout)});`);
+  }
+
+  it('runs `gh --version` once and warns with both versions when gh is not the one the check was written for', async () => {
+    const bin = versionGh('gh version 9.8.7 (2030-01-02)\nhttps://github.com/cli/cli/releases/tag/v9.8.7\n');
+    const warn = vi.fn();
+    const found = await checkGhVersion({ bin, env: pollutedEnv(), tmpRoot: root, warn });
+    expect(found).toBe('9.8.7');
+    expect(runs()).toEqual([['--version']]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][1]).toEqual({ found: '9.8.7', expected: GH_ARGV_GH_VERSION });
+  });
+
+  it('is silent when gh is the expected version', async () => {
+    const bin = versionGh(`gh version ${GH_ARGV_GH_VERSION} (2026-11-12)\n`);
+    const warn = vi.fn();
+    expect(await checkGhVersion({ bin, env: pollutedEnv(), tmpRoot: root, warn })).toBe(GH_ARGV_GH_VERSION);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('an unreadable version (no match, a hang past the limit) warns with the expected version only, and never throws', async () => {
+    const warn = vi.fn();
+    expect(await checkGhVersion({ bin: versionGh('something else\n'), env: pollutedEnv(), tmpRoot: root, warn })).toBe(
+      undefined,
+    );
+    const started = Date.now();
+    const slow = versionGh('', 'setTimeout(() => {}, 30000);');
+    expect(await checkGhVersion({ bin: slow, env: pollutedEnv(), tmpRoot: root, warn, timeoutMs: 500 })).toBe(
+      undefined,
+    );
+    expect(Date.now() - started).toBeLessThan(8_000);
+    expect(await checkGhVersion({ bin: path.join(root, 'no-gh'), env: {}, tmpRoot: root, warn })).toBe(undefined);
+    expect(warn).toHaveBeenCalledTimes(3);
+    for (const call of warn.mock.calls) expect(call[1]).toEqual({ expected: GH_ARGV_GH_VERSION });
+  });
+
+  it('the probe runs gh with no identity: an empty private config dir, no token variable, nothing inherited', async () => {
+    const reportFile = path.join(root, 'probe-report.json');
+    const bin = fakeGh(
+      `fs.writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify(report));` +
+        `process.stdout.write('gh version ${GH_ARGV_GH_VERSION}\\n');`,
+    );
+    const warn = vi.fn();
+    const botDir = botConfigDir();
+    const env = pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botDir });
+    expect(await checkGhVersion({ bin, env, tmpRoot: root, warn })).toBe(GH_ARGV_GH_VERSION);
+    const r = JSON.parse(fs.readFileSync(reportFile, 'utf8')) as Report;
+    expect(r.argv).toEqual(['--version']);
+    expect(r.cwdEntries).toEqual([]);
+    expect(r.homeReal).toBe(r.cwd);
+    expect(fs.realpathSync(path.dirname(r.cwd))).toBe(root);
+    expect(r.env.GH_CONFIG_DIR).toBe(r.env.HOME);
+    expect(r.env.GH_CONFIG_DIR).not.toBe(botDir);
+    expect(r.tokenSha).toBeNull();
+    expect(childEnvKeys(r.env)).toEqual(FIXED_KEYS);
+    expect(fs.existsSync(r.cwd)).toBe(false);
+  });
+});
+
 describe('dev-tools gh: the gh binary', () => {
   it('SOMA_GH_BIN must be an absolute executable; else gh is looked up on the absolute PATH entries', () => {
     const bin = fakeGh();
@@ -503,13 +584,18 @@ describe('dev-tools MCP server process', () => {
     await Promise.allSettled(transports.splice(0).map((transport) => transport.close()));
   });
 
+  let stderr = '';
   async function connect(env: NodeJS.ProcessEnv): Promise<Client> {
+    stderr = '';
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ['--import', 'tsx', wrapper],
       cwd: path.resolve(__dirname, '../../..'),
       env: { ...env, MCP_ENTRYPOINT_TARGET: 'dev-tools' } as Record<string, string>,
       stderr: 'pipe',
+    });
+    transport.stderr?.on('data', (chunk) => {
+      stderr += chunk.toString();
     });
     transports.push(transport);
     const client = new Client({ name: 'dev-tools-entrypoint-test', version: '1.0.0' });
@@ -555,5 +641,21 @@ describe('dev-tools MCP server process', () => {
     expect(result.isError).toBe(true);
     expect(text(result)).toBe(NO_BOT_IDENTITY);
     expect(spawned()).toBe(0);
+  }, 20_000);
+
+  it('at startup the live server runs `gh --version` once and warns when gh drifted, without blocking calls', async () => {
+    const bin = fakeGh(
+      `if (process.argv[2] === '--version') { process.stdout.write('gh version 9.8.7 (2030-01-02)\\n'); process.exit(0); }` +
+        'process.stdout.write(JSON.stringify(report));',
+    );
+    const client = await connect(botEnv(APP_TOKEN, { SOMA_GH_BIN: bin, NODE_OPTIONS: '' }));
+    const result = (await client.callTool({ name: 'gh', arguments: { args: VIEW } }, undefined, {
+      timeout: 10_000,
+    })) as { content: Array<{ type: string; text?: string }>; isError?: boolean };
+    expect(result.isError).toBe(false);
+    await vi.waitFor(() => expect(stderr).toContain('9.8.7'), { timeout: 10_000 });
+    expect(stderr).toContain(GH_ARGV_GH_VERSION);
+    expect(stderr).not.toContain(APP_TOKEN);
+    expect(runs().filter((argv) => argv[0] === '--version')).toHaveLength(1);
   }, 20_000);
 });

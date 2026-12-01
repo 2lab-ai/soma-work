@@ -127,7 +127,6 @@ describe('gh-argv: the allowlist is exactly spec decision 5', () => {
     'issue edit',
     'issue close',
     'issue reopen',
-    'run cancel',
     'label create',
     'label edit',
   ];
@@ -334,7 +333,6 @@ describe('gh-argv: one allowed row per subcommand', () => {
     [['issue', 'edit', '3', ...R, '--remove-label', 'triage'], 'write'],
     [['issue', 'close', '3', ...R, '--reason', 'not planned'], 'write'],
     [['issue', 'reopen', '3', ...R], 'write'],
-    [['run', 'cancel', '123456789', ...R], 'write'],
     [['label', 'create', 'bug', ...R, '--color', 'd73a4a', '--description', 'Something is broken'], 'write'],
     [['label', 'edit', 'bug', ...R, '--name', 'defect'], 'write'],
   ];
@@ -418,6 +416,7 @@ describe('gh-argv: commands that are never allowed', () => {
     [['issue', 'unlock', '3', ...R], 'deny:subcommand-not-allowed'],
     [['issue', 'develop', '3', ...R], 'deny:subcommand-not-allowed'],
     [['run', 'rerun', '123456789', ...R], 'deny:subcommand-not-allowed'],
+    [['run', 'cancel', '123456789', ...R], 'deny:subcommand-not-allowed'],
     [['run', 'rerun', '123456789', ...R, '--failed'], 'deny:subcommand-not-allowed'],
     [['run', 'rerun', ...R, '--job', '987654'], 'deny:subcommand-not-allowed'],
     // gh 2.104.0 top-level commands outside the allowlist
@@ -497,13 +496,9 @@ describe('gh-argv: flags and values that are never allowed', () => {
     ['api -F k=@-', ['api', 'repos/acme/widgets/issues', '-F', 'k=@-'], 'deny:field-file-not-allowed'],
     ['api --field k=@x', ['api', 'repos/acme/widgets/issues', '--field', 'k=@x'], 'deny:field-file-not-allowed'],
     ['api --field=k=@x', ['api', 'repos/acme/widgets/issues', '--field=k=@x'], 'deny:field-file-not-allowed'],
-    ['api -f k=@x', ['api', 'repos/acme/widgets/issues/1/comments', '-f', 'body=@x'], 'deny:field-file-not-allowed'],
-    [
-      'api --raw-field k=@x',
-      ['api', 'repos/acme/widgets/issues/1/comments', '--raw-field', 'body=@x'],
-      'deny:field-file-not-allowed',
-    ],
-    ['graphql query=@file', ['api', 'graphql', '-f', 'query=@query.graphql'], 'deny:field-file-not-allowed'],
+    ['api -F body=@x', ['api', 'repos/acme/widgets/issues/1/comments', '-F', 'body=@x'], 'deny:field-file-not-allowed'],
+    // -f sends `@query.graphql` as the literal query text, which does not parse.
+    ['graphql query=@file', ['api', 'graphql', '-f', 'query=@query.graphql'], 'deny:graphql-parse-error'],
     [
       'graphql variable @',
       ['api', 'graphql', '-f', 'query={viewer{login}}', '-F', 'x=@f'],
@@ -536,7 +531,7 @@ describe('gh-argv: flags and values that are never allowed', () => {
     ['pr close --delete-branch', ['pr', 'close', '1', ...R, '--delete-branch'], 'deny:flag-not-allowed'],
     ['pr checks --watch', ['pr', 'checks', '1', ...R, '--watch'], 'deny:flag-not-allowed'],
     ['run watch --exit-status', ['run', 'watch', '1', ...R, '--exit-status'], 'deny:flag-not-allowed'],
-    ['run cancel --force', ['run', 'cancel', '1', ...R, '--force'], 'deny:flag-not-allowed'],
+    ['run cancel --force', ['run', 'cancel', '1', ...R, '--force'], 'deny:subcommand-not-allowed'],
     ['pr comment --edit-last', ['pr', 'comment', '1', ...R, '--edit-last', '--body', 'x'], 'deny:flag-not-allowed'],
     ['pr comment --delete-last', ['pr', 'comment', '1', ...R, '--delete-last'], 'deny:flag-not-allowed'],
     ['api --verbose', ['api', 'user', '--verbose'], 'deny:flag-not-allowed'],
@@ -554,7 +549,7 @@ describe('gh-argv: flags and values that are never allowed', () => {
     expect(reasonOf(['api', 'repos/acme/widgets/issues', '--input', 'b.json'])).toMatch(/-f key=value/);
     expect(reasonOf(['pr', 'list', ...R, '--template', '{{.}}'])).toMatch(/--jq/);
     expect(reasonOf(['run', 'list', ...R, '-w', 'ci.yml'])).toMatch(/long flag/);
-    expect(reasonOf(['api', 'repos/acme/widgets/issues', '-F', 'k=@x'])).toMatch(/inline/);
+    expect(reasonOf(['api', 'repos/acme/widgets/issues', '-F', 'k=@x'])).toMatch(/with -f/);
     expect(reasonOf(['pr', 'list', '-R', 'github.com/acme/widgets'])).toMatch(/owner\/name/);
   });
 });
@@ -642,6 +637,114 @@ describe('gh-argv: argument schema', () => {
     check(['pr', 'comment', '1', ...R, '--body', 'line 1\n\tline 2\r\n'], 'write');
     check(['pr', 'comment', '1', ...R, '--body', '확인 부탁 \u{1F680} \u{1F468}\u200D\u{1F469}'], 'write');
     check(['issue', 'create', ...R, '--title', '로그인 오류 \u{1F468}\u200D\u{1F469}'], 'write');
+  });
+  it('ruleset check needs exactly one of a branch or --default (without either gh runs git)', () => {
+    check(['ruleset', 'check', 'main', ...R], 'read');
+    check(['ruleset', 'check', ...R, '--default'], 'read');
+    check(['ruleset', 'check', ...R, '--default=true'], 'read');
+    check(['ruleset', 'check', 'main', ...R, '--default=false'], 'read');
+    for (const args of [
+      ['ruleset', 'check', ...R],
+      ['ruleset', 'check', ...R, '--default=false'],
+      ['ruleset', 'check', 'main', ...R, '--default'],
+    ]) {
+      check(args, 'deny:target-required');
+      const reason = reasonOf(args);
+      expect(reason).toMatch(/branch/);
+      expect(reason).toMatch(/--default/);
+    }
+  });
+});
+
+// ── jq filters ───────────────────────────────────────────
+
+describe('gh-argv: --jq may not read the environment, and only the builtins count', () => {
+  // go-gh pkg/jq compiles every filter with gojq.WithEnvironLoader(os.Environ): the `env` builtin and
+  // `$ENV` would print gh's environment, token included.
+  const jq = (filter: string) => ['api', 'repos/acme/widgets', '--jq', filter];
+
+  it.each([
+    'env',
+    'env.GITHUB_TOKEN',
+    'env | .GITHUB_TOKEN',
+    'env|.GITHUB_TOKEN|@base64',
+    '$ENV',
+    '$ENV.GITHUB_TOKEN',
+    '$ ENV.GITHUB_TOKEN',
+    '"\\(env)"',
+    '"\\(env.GITHUB_TOKEN)"',
+    '"a \\("b" + (env | tostring)) c"',
+    '@sh "\\($ENV.GITHUB_TOKEN)"',
+    '[env]',
+    '{x: env}',
+    '{$ENV}',
+    '.a | env',
+    '. env',
+    '..env',
+    'foo::env',
+    'def f: env; f',
+    '.x # env would be a comment',
+    // A comment ends at the line break; a lexer that read its quote as a string would hide `env`.
+    '.x # "\nenv # "',
+    '"unterminated',
+    '"\\(env',
+  ])('refused: %s', (filter) => {
+    check(jq(filter), 'deny:flag-value-invalid');
+  });
+
+  it.each([
+    '.env',
+    '.config.env',
+    '.[0].env',
+    '.["env"]',
+    'test("env")',
+    'select(.name == "env")',
+    '.environment',
+    '[.[] | .env]',
+    '. as $env | $env',
+    '"\\(.env) and \\(.name)"',
+    '"a\\\\(env)"',
+    '"say \\"env\\""',
+    'map(select(.key | startswith("ENV")))',
+    '{total: .total_count, n: (.workflow_runs|length)}',
+    '.commit.message|split("\\n")[0]',
+  ])('allowed: %s', (filter) => {
+    check(jq(filter), 'read');
+  });
+});
+
+// ── raw fields ───────────────────────────────────────────
+
+describe('gh-argv: -f values are text, -F values may read a file', () => {
+  // gh 2.104.0 pkg/cmd/api/fields.go: RawFields are parsed with isMagic=false, and only
+  // magicFieldValue (typed -F fields) reads `@path` through ReadUserFile.
+  it('a -f value may start with @, for REST and GraphQL', () => {
+    check(['api', 'repos/acme/widgets/issues/1/comments', '-f', 'body=@alice thanks'], 'write');
+    check(['api', 'repos/acme/widgets/issues/1/comments', '--raw-field', 'body=@x'], 'write');
+    check(['api', 'repos/acme/widgets/issues/1/comments', '--raw-field=body=@-'], 'write');
+    check(['api', '-X', 'GET', 'repos/acme/widgets/issues', '-f', 'creator=@me'], 'read');
+    check(
+      [
+        'api',
+        'graphql',
+        '-f',
+        'query=mutation($b:String!){addComment(input:{subjectId:"I",body:$b}){clientMutationId}}',
+        '-f',
+        'b=@alice',
+      ],
+      'write',
+    );
+  });
+
+  it('a -F value starting with @ is still refused, and says -f is the way to send it as text', () => {
+    for (const args of [
+      ['api', 'repos/acme/widgets/issues/1/comments', '-F', 'body=@x'],
+      ['api', 'repos/acme/widgets/issues/1/comments', '--field', 'body=@alice thanks'],
+      ['api', 'graphql', '-f', 'query={viewer{login}}', '-F', 'b=@alice'],
+    ]) {
+      check(args, 'deny:field-file-not-allowed');
+      expect(reasonOf(args)).toMatch(/-f/);
+    }
   });
 });
 
@@ -1100,7 +1203,9 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
   const MERGE = 'merge through the existing merge path (the PR merge tool or an admin session)';
   const CREATE_PR = 'open the PR with mcp__github__create_pull_request';
   const RERUN = 'can redeploy, so run it where the permission prompt asks first (a Bash gh in an admin session)';
-  const ALL = [DISPATCH, RELEASE, MERGE, CREATE_PR, RERUN];
+  const CANCEL =
+    'can leave a deploy half done, so run it where the permission prompt asks first (a Bash gh in an admin session)';
+  const ALL = [DISPATCH, RELEASE, MERGE, CREATE_PR, RERUN, CANCEL];
   const mutation = (field: string) => [
     'api',
     'graphql',
@@ -1176,7 +1281,7 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
     expect(reasonOf(['api', '-X', 'POST', 'repos/acme/widgets/pulls', '-f', 'title=x'])).not.toMatch(/-X GET/);
   });
 
-  it('re-running a run: the command, REST and GraphQL, while run cancel stays a write', () => {
+  it('re-running a run: the command, REST and GraphQL', () => {
     const exact = `gh run rerun is not available here: re-running a run ${RERUN}.`;
     expect(reasonOf(['run', 'rerun', '123456789', ...R])).toBe(exact);
     expect(reasonOf(['run', 'rerun', '123456789', ...R, '--failed'])).toBe(exact);
@@ -1203,8 +1308,25 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
       ],
       RERUN,
     );
-    check(['run', 'cancel', '123456789', ...R], 'write');
     check(['run', 'view', '123456789', ...R], 'read');
+  });
+
+  it('cancelling a run: the command and REST', () => {
+    const exact = `gh run cancel is not available here: cancelling a run ${CANCEL}.`;
+    expect(reasonOf(['run', 'cancel', '123456789', ...R])).toBe(exact);
+    expect(reasonOf(['run', 'cancel', '123456789', ...R, '--force'])).toBe(exact);
+    expectOnly(['run', 'cancel', '123456789', ...R], CANCEL);
+    for (const path of [
+      'repos/acme/widgets/actions/runs/123456789/cancel',
+      'repos/acme/widgets/actions/runs/123456789/force-cancel',
+    ]) {
+      check(['api', '-X', 'POST', path], 'deny:api-rest-write-not-allowlisted');
+      expect(reasonOf(['api', '-X', 'POST', path])).toMatch(/cancelling a run can leave a deploy half done/);
+      expectOnly(['api', '-X', 'POST', path], CANCEL);
+    }
+    check(['run', 'view', '123456789', ...R], 'read');
+    check(['run', 'watch', '123456789', ...R], 'read');
+    check(['api', 'repos/acme/widgets/actions/runs/123456789'], 'read');
   });
 
   it('refusals without one place to go name none of these', () => {

@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
+import { classifyGhArgv, GH_ARGV_GH_VERSION } from '@soma/process-shared/dev-tools/gh-argv.js';
 import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
@@ -45,13 +45,17 @@ export const GH_TOOL: ToolDefinition & {
   name: 'gh',
   description:
     'Run the GitHub CLI (gh) as the bot, outside the sandbox — use it when gh in your own shell fails. Pass the ' +
-    'same arguments you would type after `gh` in a shell, as an argv array without the leading `gh` (e.g. ' +
-    '["pr","view","12","-R","octo-org/app"]); no shell runs, so quote nothing. There is no checkout, so every ' +
-    'repository command needs -R owner/name. Refused, with a reply that says what to use instead: auth, config, ' +
-    'extensions, aliases, secrets, keys, gists, codespaces, repo writes, pr create/merge, workflow run, release ' +
-    'writes, --web, file or stdin input (@file, -, --body-file, --input), and any gh api write or GraphQL mutation ' +
-    'outside the allowlist (review threads, comments, reviews, reactions, labels and reviewers are on it). Returns ' +
-    '{exitCode, stdout, stderr, truncated}; a non-zero exit is an error result.',
+    'arguments you would type after `gh`, as an argv array without `gh` itself (e.g. ' +
+    '["pr","view","12","-R","octo-org/app"]); no shell runs, so quote nothing. There is no checkout: every ' +
+    'repository command needs -R owner/name. Reads: views and lists of pr, issue, repo, run, workflow, release, ' +
+    'label, cache, ruleset and variable, search, and gh api GET outside credential areas. Writes: pr ' +
+    'comment/review/edit/close/reopen/ready, issue create/comment/edit/close/reopen, label create/edit, and the ' +
+    'allowlisted gh api REST writes and GraphQL mutations (review threads, comments, reviews, reactions, labels, ' +
+    'reviewers). Everything else is refused, with a reply that says what to use instead — among them auth, config, ' +
+    'secrets, keys, gists, codespaces, repo writes, pr create/merge, run rerun/cancel, workflow run, release writes ' +
+    'and --web. A -f key=value value is literal text (it may start with @); file inputs are refused (-F key=@file, ' +
+    '--body-file, --input, - for stdin). Returns {exitCode, stdout, stderr, truncated}; a non-zero exit is an error ' +
+    'result.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -165,12 +169,13 @@ const PASS_THROUGH = [
 /**
  * gh's whole environment, built from scratch: GH_CONFIG_DIR is the bot's dir and no token variable is set (gh would
  * prefer one over hosts.yml). `home` is the call's private directory. No prompt, pager, browser, editor or update check.
+ * `identity` null (the startup version probe only) points GH_CONFIG_DIR at `home`, an empty dir: gh runs as no one.
  */
-export function buildGhEnv(env: NodeJS.ProcessEnv, identity: GhIdentity, home: string): Record<string, string> {
+export function buildGhEnv(env: NodeJS.ProcessEnv, identity: GhIdentity | null, home: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (env.PATH !== undefined) out.PATH = env.PATH;
   out.HOME = home;
-  out.GH_CONFIG_DIR = identity.dir;
+  out.GH_CONFIG_DIR = identity ? identity.dir : home;
   Object.assign(out, {
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
@@ -242,7 +247,8 @@ export interface GhRunResult {
 export interface RunGhOptions {
   bin: string;
   args: readonly string[];
-  identity: GhIdentity;
+  /** null only for the startup version probe (see {@link buildGhEnv}). */
+  identity: GhIdentity | null;
   /** This server's environment; only what {@link buildGhEnv} picks reaches gh. */
   env: NodeJS.ProcessEnv;
   /** Where the call's private directory is made. */
@@ -257,7 +263,7 @@ export interface RunGhOptions {
  */
 export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
   const { maxChars } = options;
-  const token = hostsToken(options.identity.dir);
+  const token = options.identity ? hostsToken(options.identity.dir) : undefined;
   const stdout = new Capture(maxChars + SCRUB_MARGIN);
   const stderr = new Capture(maxChars + SCRUB_MARGIN);
   const finish = (exitCode: number | null, error?: string): GhRunResult => {
@@ -372,11 +378,60 @@ export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<
   };
 }
 
+// ── gh version ────────────────────────────────────────────
+
+/** The startup `gh --version` is killed after this long. */
+const VERSION_TIMEOUT_MS = 5_000;
+
+export interface GhVersionCheck {
+  bin: string;
+  /** This server's environment; only what {@link buildGhEnv} picks reaches gh. */
+  env: NodeJS.ProcessEnv;
+  tmpRoot?: string;
+  timeoutMs?: number;
+  warn: (message: string, data: Record<string, string>) => void;
+}
+
+/**
+ * Runs `gh --version` once (no shell, no identity, the same private-dir executor as a call) and warns when gh is not
+ * the version the argv check's flag tables were read from ({@link GH_ARGV_GH_VERSION}): a newer gh may add a flag
+ * the tables do not know (refused) or change one they do. Only the two version strings are logged. Never throws and
+ * never blocks a call: the server starts it and does not wait. Returns the version found, if one was read.
+ */
+export async function checkGhVersion(check: GhVersionCheck): Promise<string | undefined> {
+  const result = await runGh({
+    bin: check.bin,
+    args: ['--version'],
+    identity: null,
+    env: check.env,
+    tmpRoot: check.tmpRoot ?? os.tmpdir(),
+    timeoutMs: check.timeoutMs ?? VERSION_TIMEOUT_MS,
+    maxChars: 4096,
+  });
+  const found = result.exitCode === 0 ? /^gh version (\d+\.\d+\.\d+)\b/m.exec(result.stdout)?.[1] : undefined;
+  if (found === undefined) {
+    check.warn('could not read the gh version; the argv check was written for another', {
+      expected: GH_ARGV_GH_VERSION,
+    });
+  } else if (found !== GH_ARGV_GH_VERSION) {
+    check.warn('gh is not the version the argv check was written for', { found, expected: GH_ARGV_GH_VERSION });
+  }
+  return found;
+}
+
 class DevToolsMcpServer extends BaseMcpServer {
-  private readonly gh = createGhTool({ env: process.env, ghBin: resolveGhBin(process.env) });
+  private readonly ghBin = resolveGhBin(process.env);
+  private readonly gh = createGhTool({ env: process.env, ghBin: this.ghBin });
 
   constructor() {
     super('dev-tools');
+    if (this.ghBin.ok) {
+      void checkGhVersion({
+        bin: this.ghBin.path,
+        env: process.env,
+        warn: (message, data) => logger.warn(message, data),
+      }).catch(() => undefined);
+    }
   }
 
   defineTools(): ToolDefinition[] {

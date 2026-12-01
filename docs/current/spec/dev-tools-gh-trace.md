@@ -72,6 +72,28 @@ Without that variable — even with the OS user's `HOME` holding a personal `~/.
 never spawned. gh's environment is built from scratch with no token variable (gh would prefer one over `hosts.yml`), so
 `GH_HOST` and enterprise tokens never reach it either.
 
+## S5 — refused runs, bracketed GraphQL fields, repository data paths (argv)
+
+- `["run","rerun","42","-R","acme/widgets"]` and `["run","cancel","42","-R","acme/widgets"]` are refused: re-running a
+  past deploy or release run redeploys it (the REST `actions/runs/{id}/rerun…`, `actions/jobs/{id}/rerun` and GraphQL
+  `rerequestCheckSuite` are refused for the same reason), and cancelling a run mid-deploy can leave a half-done deploy.
+  Both stay where the permission prompt asks first (a Bash gh in an admin session).
+- `gh api graphql` takes `query` and `operationName` as plain fields, each at most once. A bracketed spelling
+  (`query[]=…`, `operationName[x]=…`) would send a second document the check never parsed, so it is refused.
+- Under `repos/{owner}/{repo}/`, the file path or ref after `contents`, `branches`, `commits`, `compare`, `tags`,
+  `readme`, `git/ref(s)`, `git/matching-refs` or `git/trees`, the owner and repository names, and the one name after
+  `labels`, `environments` or `variables` are data, not API areas: a file named `keys` or a repository named `app` is
+  read, while `environments/{name}/secrets` stays refused.
+- File inputs are refused (`-F key=@file`, `--body-file`, `--input`, `-` for stdin); a `-f key=value` value is literal.
+
+## S6 — gh version drift (startup)
+
+When the server starts it runs `<gh> --version` once, through the same executor as a call but with no identity (an
+empty private config dir), no shell and a 5 s limit, and does not wait for it. If the version is not
+`GH_ARGV_GH_VERSION` — the gh whose `--help` the flag tables were read from — or cannot be read, it logs a warning
+naming only the two versions. Calls are never blocked: a flag a newer gh adds is already refused by the allowlist; a
+flag it changes needs the tables re-read.
+
 ## Also held
 
 - Plan mode (step 6c): `mcp__dev-tools__gh` is not in `PLAN_READ_MCP_TOOLS`, so a turn whose plan is not started is
