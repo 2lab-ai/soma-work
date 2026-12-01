@@ -5,7 +5,7 @@ vi.mock('../slack/autoskill-fire', () => ({
 }));
 
 import { getMetricsEmitter } from '../metrics/event-emitter';
-import { createNodeRunPlanner, fallBackToMain, type UserNodeDirectory } from '../remote-node-placement';
+import { createNodeRunPlanner, fallBackToMain, nodeRunStarted, type UserNodeDirectory } from '../remote-node-placement';
 import { SlackHandler } from '../slack-handler';
 import { userSettingsStore } from '../user-settings-store';
 import { replayEvent } from '../user-task-queue/host';
@@ -620,6 +620,33 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await main.settle();
   });
 
+  // Review round 3 of #1571 (astra P1 1): the claude handler tells the line the node turn started before it saves the pin
+  // (`nodeRunStarted`): the ledger says `started` — a restart from there never enters the request again, even had the
+  // pin's save not gone through.
+  it('review round 3 (P1 1) — the node turn started: the ledger says so, and a restart from there runs it 0 times', async () => {
+    placeOnPlan();
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    let atStart: UserTaskLedger | undefined;
+    startWithContinuation.mockImplementationOnce(async () => {
+      nodeRunStarted('C123:200.0');
+      atStart = structuredClone(ledger);
+      return { hasPendingChoice: false };
+    });
+    await waitingThenClaimed('200.0');
+    await vi.waitFor(() => expect(atStart).toBeDefined());
+    await slotFree('C123:200.0');
+    expect(atStart!.entries).toEqual([expect.objectContaining({ nodeRequest: 'started' })]);
+    expect(sessions.get('C123:200.0').nodePlacement?.pinnedAt).toBeUndefined();
+    const after = restartFrom(atStart!);
+    after.queue.release(OWNER);
+    await tick();
+    await tick();
+    expect(runsOf('200.01')).toBe(1);
+    expect(after.queue.snapshot().entries).toEqual([]);
+    await main.settle();
+  });
+
   // Review round 3 of #1571 (astra P1 2): the fallback's hand-off was saved, the process died before the sessions were
   // saved (the card still carries its placement), and the node is online again. The hand-off wins: the request runs once,
   // as a main request under the main limit — no node spawn — and a message sent to the thread meanwhile does not go to
@@ -715,6 +742,20 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
   // ends its hold. Told to send it again → let go (a restart runs it 0 times); kept elsewhere (the thread's follow-up
   // queue, a shutdown park, the owner's approval) → let go by the line, so the restart runs it only from there.
   describe('review round 3 (P1 4) — no held request outlives a way out that did not dispatch it', () => {
+    /** The line still holds a node request (`taken`) — read at the moment the message is handed elsewhere. */
+    const heldNow = () => ledger.entries.filter((e) => e.nodeRequest === 'taken').length;
+    /** The follow-up queue stores the message: how many held requests the line had at that moment. */
+    function heldWhenStored(): number[] {
+      const seen: number[] = [];
+      const fq = handlerAny.followupQueue;
+      const enqueue = fq.enqueue.bind(fq);
+      vi.spyOn(fq, 'enqueue').mockImplementation((...args: any[]) => {
+        seen.push(heldNow());
+        return enqueue(...args);
+      });
+      return seen;
+    }
+
     async function afterRestartRuns(saved: UserTaskLedger, ts: string): Promise<number> {
       const before = runsOf(ts);
       const after = restartFrom(saved);
@@ -732,12 +773,15 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
         status: 'failed',
         detail: 'queue transaction failed',
       }));
+      const atNotice: number[] = [];
+      handlerAny.slackApi.postSystemMessage.mockImplementation(async (_c: string, text: string) => {
+        if (text.includes('다시 보내주세요')) atNotice.push(heldNow());
+        return { ts: 'm' };
+      });
       await waitingThenClaimed('200.0');
-      await vi.waitFor(() =>
-        expect(handlerAny.slackApi.postSystemMessage.mock.calls.map((c: any[]) => c[1]).join('\n')).toContain(
-          '다시 보내주세요',
-        ),
-      );
+      await vi.waitFor(() => expect(atNotice).toHaveLength(1));
+      // Let go before the person is told to send it again.
+      expect(atNotice).toEqual([0]);
       await tick();
       expect(ledger.entries).toEqual([]);
       expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
@@ -763,8 +807,11 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
         status: 'busy',
         detail: 'a dispatch is already in flight',
       }));
+      const stored = heldWhenStored();
       await waitingThenClaimed('200.0');
       await vi.waitFor(() => expect(handlerAny.followupQueue.list('C123:200.0')).toHaveLength(1));
+      // One owner at every moment: the line had let go when the follow-up queue took it.
+      expect(stored).toEqual([0]);
       await tick();
       expect(ledger.entries).toEqual([]);
       expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
@@ -779,9 +826,11 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       vi.spyOn(handlerAny, 'ownerApprovalHold').mockImplementation((e: any) =>
         e.routeContext?.userTaskEntryId ? { owner: OWNER } : undefined,
       );
-      vi.spyOn(handlerAny, 'holdForOwnerApproval').mockImplementation(async (e: any) => void held.push(e));
+      vi.spyOn(handlerAny, 'holdForOwnerApproval').mockImplementation(async (e: any) => void held.push([e, heldNow()]));
       await waitingThenClaimed('200.0');
       await vi.waitFor(() => expect(held).toHaveLength(1));
+      // Let go before the approval took it.
+      expect(held[0][1]).toBe(0);
       await tick();
       expect(ledger.entries).toEqual([]);
       expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
@@ -794,8 +843,10 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       await handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
       const entryId = ledger.entries[0].id;
       handlerAny.followupShutdownPreparing = true;
+      const stored = heldWhenStored();
       expect(queue.runOnNode(entryId, OWNER, NODE).ok).toBe(true);
       await vi.waitFor(() => expect(handlerAny.followupQueue.list('C123:200.0')).toHaveLength(1));
+      expect(stored).toEqual([0]);
       await tick();
       expect(ledger.entries).toEqual([]);
       handlerAny.followupShutdownPreparing = false;
