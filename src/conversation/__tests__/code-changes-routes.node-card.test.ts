@@ -127,8 +127,8 @@ describe('code changes API — a node card (R21)', () => {
       routes.conversationCardFinder({
         sessions: () => (state.live ? [['work:C1:1.1', card]] : []),
         sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
-        latestArchive: (key) =>
-          state.archived && key === 'work:C1:1.1'
+        archiveOf: (key, conversationId) =>
+          state.archived && key === 'work:C1:1.1' && conversationId === 'conv-1'
             ? { conversationId: 'conv-1', nodePlacement: NODE_CARD.nodePlacement }
             : null,
       }),
@@ -149,7 +149,8 @@ describe('code changes API — a node card (R21)', () => {
       routes.conversationCardFinder({
         sessions: () => [['work:C1:1.1', { conversationId: 'conv-1' }]],
         sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
-        latestArchive: () => ({ conversationId: 'conv-0', nodePlacement: NODE_CARD.nodePlacement }),
+        archiveOf: (_key, conversationId) =>
+          conversationId === 'conv-0' ? { conversationId: 'conv-0', nodePlacement: NODE_CARD.nodePlacement } : null,
       }),
     );
     const res = await web.injectWebServer({
@@ -173,7 +174,11 @@ describe('code changes API — a node card (R21)', () => {
       const now = vi.spyOn(Date, 'now');
       try {
         now.mockReturnValue(1_700_000_000_000);
-        store.archive({ ...base, conversationId: 'conv-a', ...NODE_CARD } as any, 'work:C1:1.1', 'terminated');
+        store.archive(
+          { ...base, conversationId: 'conv-a', nodePlacement: NODE_CARD.nodePlacement } as any,
+          'work:C1:1.1',
+          'terminated',
+        );
         now.mockReturnValue(1_700_000_001_000);
         store.archive({ ...base, conversationId: 'conv-b' } as any, 'work:C1:1.1', 'terminated');
       } finally {
@@ -184,9 +189,7 @@ describe('code changes API — a node card (R21)', () => {
           sessions: () => [],
           sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
           archiveOf: (sessionKey, conversationId) => store.latestOfConversation(sessionKey, conversationId),
-          // RED only (the wiring at 8357fabf): the thread's newest archive.
-          latestArchive: (sessionKey) => store.latest(sessionKey),
-        } as any),
+        }),
       );
     }
 

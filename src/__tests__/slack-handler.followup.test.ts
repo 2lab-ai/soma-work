@@ -3859,6 +3859,49 @@ describe('SlackHandler — follow-up queue host', () => {
       });
 
       /**
+       * #1533 (review R3 of #1553): a node card's rows waiting for the run's input to open keep their own line (#962).
+       * The owner's words sent after a refused one join that line — they do not wait for the next turn — and an
+       * attachment sent after them, which waits for the next turn, does not hold them back.
+       */
+      it('a node card: words wait for the open behind a refused one; a later attachment does not hold them', async () => {
+        const steerTurn = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+        try {
+          const turn = turnStillSettingUp();
+          await tick();
+          await handler.handleMessage(message({ ts: '333.444', text: '먼저 이것' }), say());
+          await handler.handleMessage(message({ ts: '333.555', text: '그리고 이것' }), say());
+          await handler.handleMessage(
+            message({
+              ts: '333.666',
+              text: '이 사진 봐줘',
+              files: [
+                { id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' },
+              ],
+            }),
+            say(),
+          );
+          const row = (ts: string) => items().find((item: any) => item.message.ts === ts);
+          expect(steerTurn).toHaveBeenCalledTimes(1);
+
+          reachModel(turn.epoch());
+          for (let i = 0; i < 6; i++) await tick();
+
+          expect(steerTurn.mock.calls.slice(1).map((call: any[]) => call[1].text)).toEqual([
+            '먼저 이것',
+            '그리고 이것',
+          ]);
+          expect(row('333.444').state).toBe('steered');
+          expect(row('333.555').state).toBe('steered');
+          expect(row('333.666').state).toBe('queued');
+          await turn.release();
+        } finally {
+          delete registrySession.nodePlacement;
+        }
+      });
+
+      /**
        * 2026-11-12: a steer is also refused while a `result` the CLI already
        * sent waits for the host to process it. When that result does not end
        * the turn (a held turn, a result for something else), the turn's input
