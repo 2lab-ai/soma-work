@@ -1,0 +1,22 @@
+import { describe, expect, it } from 'vitest';
+import { withoutHostOnlyFields } from '../event-router';
+
+/**
+ * #1535 (RN-3) — `routeContext.nodeRun` names the node a new card's first turn runs on (the person's own, chosen by 내 맥에서
+ * 실행 or their default run location, checked by the host at the gate). Only the host sets it: a Slack event claiming
+ * it is not trusted — the router drops it before the pipeline sees the event.
+ */
+describe('withoutHostOnlyFields — nodeRun', () => {
+  it('drops the node a Slack event names for its own first turn, keeping the rest of its route context', () => {
+    const event = {
+      user: 'U1',
+      channel: 'C1',
+      ts: '1.1',
+      text: 'hi',
+      routeContext: { nodeRun: 'node_theirs', verbatimPrompt: true },
+    };
+    const clean = withoutHostOnlyFields(event) as Record<string, any>;
+    expect(clean.routeContext).toEqual({ verbatimPrompt: true });
+    expect(event.routeContext.nodeRun).toBe('node_theirs');
+  });
+});

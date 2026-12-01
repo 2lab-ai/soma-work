@@ -1,0 +1,384 @@
+/**
+ * #1535 (RN-3, .prd/42 §7 · §8, R17 · D5 · D4) — the user's own placements: where a card's first turn runs, decided
+ * once before it (`planTurn`, at the ingress gate) and applied to the new session (`placeNewCard`, the session
+ * initializer's step before the first turn).
+ *
+ * - V3.2: a person whose default run location is their own node starts a new card there from its first turn — outside
+ *   the task-queue limit (D5);
+ * - V3.4: the node offline before the first turn → the card runs on the main host, the thread is told, the main limit
+ *   applies; a card already pinned to its node (its first node turn ran) stays there, offline or not — never on the
+ *   main host instead;
+ * - only one's own card, only one's own node (D4's cost, R16): nobody — an admin neither — places someone else's card,
+ *   or anyone's card on someone else's personal node;
+ * - with either switch off nothing of this exists (`userNodeDirectory()` is undefined).
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assertNodePlacement } from '../agent-runtime/node-placement';
+import {
+  createNodeRunPlanner,
+  isPinnedPlacement,
+  nodeFolderName,
+  ownNodePlacement,
+  pinNodePlacement,
+  runWaitingCardOnNode,
+  setDefaultRunLocation,
+  setNodeSandbox,
+  setUserNodeDirectory,
+  type UserNode,
+  type UserNodeDirectory,
+  userNodeDirectory,
+} from '../remote-node-placement';
+import { parseRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
+import type { NodePlacement } from '../types';
+import { UserTaskQueue } from '../user-task-queue/user-task-queue';
+
+const OWNER = 'U0OWNER1535';
+const OTHER = 'U0OTHER1535';
+const ADMIN = 'U0ADMIN1535';
+
+const MINE: UserNode = { id: 'node_mine', owner: OWNER, name: 'owner-mac', workRoot: '/Users/owner/soma-work' };
+const SECOND: UserNode = { id: 'node_two', owner: OWNER, name: 'owner-mini', workRoot: '/Users/owner/soma-work' };
+const THEIRS: UserNode = { id: 'node_theirs', owner: OTHER, name: 'other-mac', workRoot: '/Users/other/soma-work' };
+const GONE: UserNode = { ...MINE, id: 'node_gone', revokedAt: '2026-11-30T00:00:00.000Z' };
+
+function directory(online: Set<string> = new Set([MINE.id, SECOND.id, THEIRS.id])): UserNodeDirectory & {
+  sandbox: Map<string, boolean>;
+} {
+  const nodes = [MINE, SECOND, THEIRS, GONE];
+  const sandbox = new Map<string, boolean>();
+  return {
+    sandbox,
+    get: (id) => {
+      const n = nodes.find((x) => x.id === id);
+      return n && sandbox.get(id) ? { ...n, sandboxOff: true } : n;
+    },
+    ownedBy: (user) => nodes.filter((n) => n.owner === user && n.revokedAt === undefined),
+    isOnline: (id) => online.has(id),
+    setSandbox: (id, user, off) => {
+      const n = nodes.find((x) => x.id === id);
+      if (!n || n.revokedAt !== undefined) throw new Error('no such node');
+      if (n.owner !== user) throw new Error("only the node's owner changes its sandbox");
+      sandbox.set(id, off);
+      return off ? { ...n, sandboxOff: true } : n;
+    },
+  };
+}
+
+function bothOn(): void {
+  setRemoteNodesConfig(
+    parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+  );
+}
+
+afterEach(() => {
+  setRemoteNodesConfig({ registration: false });
+  setUserNodeDirectory(undefined);
+});
+
+function plannerOf(dir: UserNodeDirectory, defaults: Record<string, string> = {}) {
+  const notices: Array<{ channel: string; threadTs: string; text: string }> = [];
+  const save = vi.fn();
+  const planner = createNodeRunPlanner({
+    directory: () => dir,
+    defaults: {
+      get: (user) => defaults[user],
+      set: (user, nodeId) => {
+        if (nodeId) defaults[user] = nodeId;
+        else delete defaults[user];
+      },
+    },
+    notify: (channel, threadTs, text) => notices.push({ channel, threadTs, text }),
+    save,
+  });
+  return { planner, notices, save };
+}
+
+const event = (over: Record<string, unknown> = {}) => ({
+  user: OWNER,
+  channel: 'C1535',
+  ts: '10.01',
+  thread_ts: '10.0',
+  text: 'build it',
+  ...over,
+});
+
+describe('the switches (fixed design 1)', () => {
+  it('the user surfaces exist only with registration and dispatch both on', () => {
+    setUserNodeDirectory(directory());
+    expect(userNodeDirectory()).toBeUndefined();
+    setRemoteNodesConfig(parseRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example.com' }));
+    expect(userNodeDirectory()).toBeUndefined();
+    setRemoteNodesConfig(parseRemoteNodesConfig({ dispatch: true }));
+    expect(userNodeDirectory()).toBeUndefined();
+    bothOn();
+    expect(userNodeDirectory()).toBeDefined();
+  });
+});
+
+describe('own card, own node only (V3.5 · R16)', () => {
+  it('places one’s own card on one’s own node, in the card’s folder under its work root', () => {
+    const result = ownNodePlacement(directory(), {
+      userId: OWNER,
+      cardOwner: OWNER,
+      sessionKey: 'C1535:10.0',
+      nodeId: MINE.id,
+    });
+    expect(result).toEqual({
+      ok: true,
+      node: MINE,
+      placement: {
+        nodeId: MINE.id,
+        workDir: `/Users/owner/soma-work/${nodeFolderName('C1535:10.0')}`,
+        placedBy: OWNER,
+      },
+    });
+  });
+
+  it('refuses someone else’s card, someone else’s node and a deleted node — for an admin as well', () => {
+    const dir = directory();
+    const of = (userId: string, cardOwner: string, nodeId: string) =>
+      ownNodePlacement(dir, { userId, cardOwner, sessionKey: 'C1535:10.0', nodeId });
+    expect(of(OWNER, OTHER, MINE.id)).toMatchObject({ ok: false });
+    expect(of(OWNER, OWNER, THEIRS.id)).toMatchObject({ ok: false });
+    expect(of(OWNER, OWNER, GONE.id)).toMatchObject({ ok: false });
+    expect(of(OWNER, OWNER, 'node_nowhere')).toMatchObject({ ok: false });
+    // An admin: not someone else's card onto someone else's personal node, nor their own card onto it.
+    expect(of(ADMIN, OTHER, THEIRS.id)).toMatchObject({ ok: false });
+    expect(of(ADMIN, ADMIN, THEIRS.id)).toMatchObject({ ok: false });
+    expect(of(ADMIN, OTHER, MINE.id)).toMatchObject({ ok: false });
+  });
+});
+
+describe('pinned (R17)', () => {
+  it('the first node turn pins the placement, once', () => {
+    const session: { nodePlacement?: NodePlacement } = {
+      nodePlacement: { nodeId: MINE.id, workDir: '/Users/owner/soma-work/x', placedBy: OWNER },
+    };
+    expect(isPinnedPlacement(session.nodePlacement)).toBe(false);
+    expect(pinNodePlacement(session, 5)).toBe(true);
+    expect(session.nodePlacement).toMatchObject({ pinnedAt: 5 });
+    expect(isPinnedPlacement(session.nodePlacement)).toBe(true);
+    expect(pinNodePlacement(session, 9)).toBe(false);
+    expect(session.nodePlacement?.pinnedAt).toBe(5);
+    const local: { nodePlacement?: NodePlacement } = {};
+    expect(pinNodePlacement(local, 5)).toBe(false);
+    expect(local.nodePlacement).toBeUndefined();
+  });
+
+  it('the pin survives the placement check (a restore keeps it); a damaged one does not start', () => {
+    expect(assertNodePlacement({ nodeId: 'node_a', workDir: '/w/x', placedBy: OWNER, pinnedAt: 5 })).toEqual({
+      nodeId: 'node_a',
+      workDir: '/w/x',
+      placedBy: OWNER,
+      pinnedAt: 5,
+    });
+    expect(() => assertNodePlacement({ nodeId: 'node_a', workDir: '/w/x', pinnedAt: 'yes' })).toThrow();
+  });
+});
+
+describe('V3.2 — the default run location: a new card runs on the node from its first turn', () => {
+  it('a new card of a person whose default is their online node: planned there, outside the limit', () => {
+    const { planner, notices } = plannerOf(directory(), { [OWNER]: MINE.id });
+    const plan = planner.plan({
+      sessionKey: 'C1535:10.0',
+      userId: OWNER,
+      session: undefined,
+      event: event(),
+      admitted: false,
+    });
+    expect(plan.offLimit).toBe(true);
+    expect(plan.event.routeContext).toMatchObject({ nodeRun: MINE.id });
+    expect(notices).toEqual([]);
+  });
+
+  it('the initializer’s step places the new card on that node before its first turn', () => {
+    const { planner } = plannerOf(directory());
+    const session: { ownerId: string; nodePlacement?: NodePlacement } = { ownerId: OWNER };
+    expect(planner.placeNewCard(session, 'C1535:10.0', MINE.id)).toBe(true);
+    expect(session.nodePlacement).toEqual({
+      nodeId: MINE.id,
+      workDir: `/Users/owner/soma-work/${nodeFolderName('C1535:10.0')}`,
+      placedBy: OWNER,
+    });
+    // Someone else's node (a forged or stale plan): not placed — the card stays on the main host.
+    const other: { ownerId: string; nodePlacement?: NodePlacement } = { ownerId: OWNER };
+    expect(planner.placeNewCard(other, 'C1535:11.0', THEIRS.id)).toBe(false);
+    expect(other.nodePlacement).toBeUndefined();
+  });
+
+  it('no default, an existing main card, an epic child, an incident, a queued replay: no plan (golden)', () => {
+    const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
+    const base = { sessionKey: 'C1535:10.0', userId: OWNER, admitted: false };
+    const none = plannerOf(directory()).planner.plan({ ...base, session: undefined, event: event() });
+    expect(none).toMatchObject({ offLimit: false });
+    expect(none.event.routeContext).toBeUndefined();
+    for (const plan of [
+      planner.plan({ ...base, session: { ownerId: OWNER }, event: event() }),
+      planner.plan({ ...base, session: undefined, event: event({ epicChild: { taskId: 't' } }) }),
+      planner.plan({ ...base, session: undefined, event: event({ workingDirectoryOverride: '/tmp/x' }) }),
+      planner.plan({ ...base, session: undefined, event: event({ routeContext: { incidentRequest: { id: 1 } } }) }),
+      planner.plan({ ...base, session: undefined, event: event(), admitted: true }),
+    ]) {
+      expect(plan.offLimit).toBe(false);
+      expect((plan.event.routeContext as { nodeRun?: string } | undefined)?.nodeRun).toBeUndefined();
+    }
+  });
+});
+
+describe('V3.4 — offline before the first turn: main + notice + main limit; a pinned card never reruns on main', () => {
+  it('a new card whose default node is offline runs on main, and the thread is told', () => {
+    const { planner, notices } = plannerOf(directory(new Set()), { [OWNER]: MINE.id });
+    const plan = planner.plan({
+      sessionKey: 'C1535:10.0',
+      userId: OWNER,
+      session: undefined,
+      event: event(),
+      admitted: false,
+    });
+    expect(plan.offLimit).toBe(false);
+    expect((plan.event.routeContext as { nodeRun?: string } | undefined)?.nodeRun).toBeUndefined();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ channel: 'C1535', threadTs: '10.0' });
+    expect(notices[0].text).toContain('오프라인');
+    expect(notices[0].text).toContain('메인');
+  });
+
+  it('a placed card whose node is offline before its first node turn goes back to main', () => {
+    const { planner, notices, save } = plannerOf(directory(new Set()));
+    const session = {
+      ownerId: OWNER,
+      nodePlacement: { nodeId: MINE.id, workDir: '/Users/owner/soma-work/x', placedBy: OWNER } as NodePlacement,
+    };
+    const plan = planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: event(), admitted: false });
+    expect(plan.offLimit).toBe(false);
+    expect(session.nodePlacement).toBeUndefined();
+    expect(save).toHaveBeenCalled();
+    expect(notices.map((n) => n.text).join('\n')).toContain('오프라인');
+  });
+
+  it('a pinned card keeps its node offline or not, outside the limit (its turn fails there, never on main)', () => {
+    const { planner, notices } = plannerOf(directory(new Set()));
+    const placement: NodePlacement = { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER, pinnedAt: 1 };
+    const session = { ownerId: OWNER, nodePlacement: placement };
+    const plan = planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: event(), admitted: false });
+    expect(plan.offLimit).toBe(true);
+    expect(session.nodePlacement).toBe(placement);
+    expect(notices).toEqual([]);
+  });
+
+  it('an online node card is outside the limit (D5), placed or pinned', () => {
+    const { planner } = plannerOf(directory());
+    for (const pinnedAt of [undefined, 3]) {
+      const session = {
+        ownerId: OWNER,
+        nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER, ...(pinnedAt ? { pinnedAt } : {}) },
+      };
+      expect(planner.plan({ sessionKey: 'k', userId: OWNER, session, event: event(), admitted: false }).offLimit).toBe(
+        true,
+      );
+      expect(planner.isNodeCard(session)).toBe(true);
+    }
+    expect(planner.isNodeCard({ ownerId: OWNER })).toBe(false);
+    expect(planner.isNodeCard(undefined)).toBe(false);
+  });
+});
+
+describe('V3.1 — 내 맥에서 실행: the waiting card leaves the line and starts on the node once', () => {
+  function line() {
+    const started: Array<{ id: string; node?: string }> = [];
+    const queue = new UserTaskQueue({
+      store: { load: () => undefined, save: () => undefined },
+      limitFor: () => 1,
+      runningTasks: () => [{ sessionKey: 'C1535:1.0', channel: 'C1535', threadTs: '1.0', title: 'running' }],
+      start: (entry) => started.push({ id: entry.id, ...(entry.node ? { node: entry.node } : {}) }),
+      interrupt: () => 'stopped',
+      newId: () => 'e1',
+    });
+    const gated = queue.gate({
+      userId: OWNER,
+      sessionKey: 'C1535:10.0',
+      channel: 'C1535',
+      threadTs: '10.0',
+      text: 'build it',
+      message: event(),
+      continuation: 'none',
+      admitted: false,
+    });
+    expect(gated.action).toBe('queued');
+    return { queue, started };
+  }
+
+  it('claims the entry for the owner’s online node; a second click finds it gone', () => {
+    const { queue, started } = line();
+    const dir = directory();
+    const claim = () =>
+      runWaitingCardOnNode({ directory: dir, queue, entryId: 'e1', by: OWNER, cardStarted: () => false });
+    expect(claim()).toMatchObject({ ok: true, node: { id: MINE.id } });
+    expect(claim()).toMatchObject({ ok: false });
+    expect(started).toEqual([{ id: 'e1', node: MINE.id }]);
+  });
+
+  it('refuses someone else’s card (an admin’s click included), an offline node, a card that already started', () => {
+    const { queue, started } = line();
+    const dir = directory(new Set([THEIRS.id]));
+    const claim = (by: string, nodeRef?: string, cardStarted = false) =>
+      runWaitingCardOnNode({ directory: dir, queue, entryId: 'e1', by, nodeRef, cardStarted: () => cardStarted });
+    expect(claim(ADMIN)).toMatchObject({ ok: false, status: 403 });
+    expect(claim(OTHER, THEIRS.id)).toMatchObject({ ok: false, status: 403 });
+    expect(claim(OWNER, THEIRS.id)).toMatchObject({ ok: false });
+    expect(claim(OWNER, MINE.id)).toMatchObject({ ok: false, status: 409 });
+    expect(claim(OWNER, MINE.id, true)).toMatchObject({ ok: false, status: 409 });
+    expect(started).toEqual([]);
+  });
+
+  it('with two nodes the person names one; with one it is taken', () => {
+    const { queue } = line();
+    const dir = directory();
+    expect(
+      runWaitingCardOnNode({ directory: dir, queue, entryId: 'e1', by: OWNER, cardStarted: () => false }),
+    ).toMatchObject({ ok: true });
+    const two = line();
+    expect(
+      runWaitingCardOnNode({
+        directory: dir,
+        queue: two.queue,
+        entryId: 'e1',
+        by: OWNER,
+        nodeRef: 'owner-mini',
+        cardStarted: () => false,
+      }),
+    ).toMatchObject({ ok: true, node: { id: SECOND.id } });
+  });
+});
+
+describe('the default run location and the sandbox switch', () => {
+  it('a default is one’s own live node, or the main host', () => {
+    const dir = directory();
+    const saved: Record<string, string> = {};
+    const defaults = {
+      get: (u: string) => saved[u],
+      set: (u: string, id: string | undefined) => {
+        if (id) saved[u] = id;
+        else delete saved[u];
+      },
+    };
+    expect(setDefaultRunLocation(dir, defaults, OWNER, 'owner-mac')).toMatchObject({ ok: true });
+    expect(saved[OWNER]).toBe(MINE.id);
+    expect(setDefaultRunLocation(dir, defaults, OWNER, THEIRS.id)).toMatchObject({ ok: false });
+    expect(setDefaultRunLocation(dir, defaults, OWNER, GONE.id)).toMatchObject({ ok: false });
+    expect(saved[OWNER]).toBe(MINE.id);
+    expect(setDefaultRunLocation(dir, defaults, OWNER, null)).toMatchObject({ ok: true });
+    expect(saved[OWNER]).toBeUndefined();
+  });
+
+  it('only the node’s owner switches its sandbox — an admin neither', () => {
+    const dir = directory();
+    expect(setNodeSandbox(dir, OWNER, MINE.id, true)).toMatchObject({ ok: true });
+    expect(dir.sandbox.get(MINE.id)).toBe(true);
+    expect(setNodeSandbox(dir, ADMIN, MINE.id, false)).toMatchObject({ ok: false });
+    expect(setNodeSandbox(dir, OTHER, MINE.id, false)).toMatchObject({ ok: false });
+    expect(dir.sandbox.get(MINE.id)).toBe(true);
+    expect(setNodeSandbox(dir, OWNER, MINE.id, false)).toMatchObject({ ok: true });
+    expect(dir.sandbox.get(MINE.id)).toBe(false);
+  });
+});

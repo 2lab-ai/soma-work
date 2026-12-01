@@ -1,0 +1,182 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../user-settings-store', () => ({
+  userSettingsStore: {
+    getUserSettings: vi.fn().mockReturnValue({
+      userId: 'U123',
+      accepted: true,
+      defaultDirectory: '',
+      bypassPermission: false,
+      persona: 'default',
+      defaultModel: 'claude-opus-4-7',
+      lastUpdated: new Date().toISOString(),
+    }),
+    createPendingUser: vi.fn(),
+    getModelDisplayName: vi.fn().mockReturnValue('Opus 4.7'),
+    getUserSessionTheme: vi.fn().mockReturnValue('D'),
+  },
+  DEFAULT_MODEL: 'claude-opus-4-8[1m]',
+}));
+
+vi.mock('../../../admin-utils', () => ({
+  isAdminUser: vi.fn().mockReturnValue(false),
+  getAdminUsers: vi.fn().mockReturnValue(new Set(['U_ADMIN1'])),
+}));
+
+vi.mock('../../../conversation', () => ({
+  createConversation: vi.fn().mockReturnValue('conv-123'),
+  getConversationUrl: vi.fn().mockReturnValue('http://localhost:3000/conversations/conv-123'),
+}));
+
+vi.mock('../../../channel-registry', () => ({
+  checkRepoChannelMatch: vi.fn().mockReturnValue({
+    correct: true,
+    suggestedChannels: [],
+    reason: 'match',
+  }),
+  getChannel: vi.fn().mockReturnValue(null),
+  getAllChannels: vi.fn().mockReturnValue([]),
+}));
+
+vi.mock('../../../dispatch-service', () => ({
+  getDispatchService: vi.fn().mockReturnValue({
+    dispatch: vi.fn().mockResolvedValue({
+      workflow: 'default',
+      title: 'Test',
+    }),
+    getModel: vi.fn().mockReturnValue('test-model'),
+    isReady: vi.fn().mockReturnValue(true),
+  }),
+}));
+
+import { SessionInitializer } from '../session-initializer';
+
+/**
+ * #1535 (RN-3, V3.2 · R17) — the placement is decided before the first turn: a new card whose ingress plan names the
+ * person's node (`routeContext.nodeRun`, set only by the host's gate) is handed to the host's placing step right after
+ * the session is made — before anything can start the turn. No plan, or a card that already exists: never (golden).
+ */
+describe('SessionInitializer — a new card placed on its node before its first turn', () => {
+  let sessionInitializer: SessionInitializer;
+  let mockClaudeHandler: any;
+  let sessionRef: any;
+  let placeNewCardOnNode: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionRef = undefined;
+    placeNewCardOnNode = vi.fn((session: any, _key: string, nodeId: string) => {
+      session.nodePlacement = { nodeId, workDir: '/Users/u/soma-work/x', placedBy: session.ownerId };
+      return true;
+    });
+
+    mockClaudeHandler = {
+      getSessionKey: vi.fn().mockReturnValue('C001:thread001'),
+      getSession: vi.fn().mockReturnValue(null),
+      createSession: vi.fn().mockImplementation((_u: string, _n: string, channel: string, threadTs: string) => {
+        sessionRef = {
+          ownerId: 'U123',
+          ownerName: 'Test User',
+          userId: 'U123',
+          channelId: channel,
+          threadTs,
+          isActive: true,
+          lastActivity: new Date(),
+          activityState: 'idle',
+        };
+        return sessionRef;
+      }),
+      isSleeping: vi.fn().mockReturnValue(false),
+      wakeFromSleep: vi.fn(),
+      needsDispatch: vi.fn().mockReturnValue(true),
+      transitionToMain: vi.fn().mockReturnValue(true),
+      setSessionLinks: vi.fn(),
+      canInterrupt: vi.fn().mockReturnValue(false),
+      updateInitiator: vi.fn(),
+      terminateSession: vi.fn(),
+      addSourceWorkingDir: vi.fn().mockReturnValue(true),
+      setActivityState: vi.fn(),
+    };
+
+    sessionInitializer = new SessionInitializer({
+      claudeHandler: mockClaudeHandler,
+      slackApi: {
+        getUserName: vi.fn().mockResolvedValue('Test User'),
+        postMessage: vi.fn().mockResolvedValue({ ts: 'msg123' }),
+        getPermalink: vi.fn().mockResolvedValue('https://workspace.slack.com/archives/C001/p1'),
+        postEphemeral: vi.fn().mockResolvedValue({ ts: 'eph123' }),
+        addReaction: vi.fn().mockResolvedValue(undefined),
+        removeReaction: vi.fn().mockResolvedValue(undefined),
+        updateMessage: vi.fn().mockResolvedValue(undefined),
+        deleteThreadBotMessages: vi.fn().mockResolvedValue(undefined),
+      } as any,
+      messageValidator: {
+        validateWorkingDirectory: vi.fn().mockReturnValue({ valid: true, workingDirectory: '/tmp/U123' }),
+      } as any,
+      workingDirManager: { createSessionBaseDir: vi.fn().mockReturnValue('/tmp/U123/session_1_0') } as any,
+      reactionManager: {
+        setOriginalMessage: vi.fn(),
+        clearSessionLifecycleEmojis: vi.fn().mockResolvedValue(undefined),
+        getCurrentReaction: vi.fn().mockReturnValue(null),
+        cleanup: vi.fn(),
+      } as any,
+      contextWindowManager: { setOriginalMessage: vi.fn().mockResolvedValue(undefined) } as any,
+      requestCoordinator: {
+        isRequestActive: vi.fn().mockReturnValue(false),
+        setController: vi.fn(),
+        abortSession: vi.fn(),
+      } as any,
+      assistantStatusManager: {
+        setStatus: vi.fn().mockResolvedValue(undefined),
+        setTitle: vi.fn().mockResolvedValue(undefined),
+        clearStatus: vi.fn().mockResolvedValue(undefined),
+        bumpEpoch: vi.fn().mockReturnValue(1),
+        getToolStatusText: vi.fn().mockReturnValue('running...'),
+        buildBashStatus: vi.fn().mockReturnValue('is running commands...'),
+        registerBackgroundBashActive: vi.fn().mockReturnValue(() => {}),
+        isEnabled: vi.fn().mockReturnValue(true),
+      } as any,
+      placeNewCardOnNode,
+    });
+  });
+
+  const event = (routeContext?: Record<string, unknown>) => ({
+    user: 'U123',
+    channel: 'C001',
+    thread_ts: undefined,
+    ts: 'thread001',
+    text: 'hello',
+    ...(routeContext ? { routeContext } : {}),
+  });
+
+  it('a new card with the host’s plan is placed on that node before its turn is dispatched', async () => {
+    await sessionInitializer.initialize(event({ nodeRun: 'node_mine' }) as any, '/tmp/U123');
+    expect(placeNewCardOnNode).toHaveBeenCalledTimes(1);
+    expect(placeNewCardOnNode).toHaveBeenCalledWith(sessionRef, 'C001:thread001', 'node_mine');
+    expect(sessionRef.nodePlacement).toMatchObject({ nodeId: 'node_mine' });
+    const placedAt = placeNewCardOnNode.mock.invocationCallOrder[0];
+    const dispatchedAt = mockClaudeHandler.transitionToMain.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY;
+    expect(placedAt).toBeLessThan(dispatchedAt);
+  });
+
+  it('golden: a new card with no plan is not placed', async () => {
+    await sessionInitializer.initialize(event() as any, '/tmp/U123');
+    expect(placeNewCardOnNode).not.toHaveBeenCalled();
+    expect(sessionRef.nodePlacement).toBeUndefined();
+  });
+
+  it('an existing card is never placed by a plan (its first turn already ran)', async () => {
+    mockClaudeHandler.getSession.mockReturnValue({
+      ownerId: 'U123',
+      userId: 'U123',
+      channelId: 'C001',
+      threadTs: 'thread001',
+      isActive: true,
+      lastActivity: new Date(),
+      activityState: 'idle',
+    });
+    mockClaudeHandler.needsDispatch.mockReturnValue(false);
+    await sessionInitializer.initialize(event({ nodeRun: 'node_mine' }) as any, '/tmp/U123');
+    expect(placeNewCardOnNode).not.toHaveBeenCalled();
+  });
+});
