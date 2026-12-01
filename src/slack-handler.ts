@@ -9070,6 +9070,11 @@ export class SlackHandler {
     }
   }
 
+  /** The pause between two restart notices (Slack pacing; skipped for a record that posts nothing). */
+  private paceCrashRecovery(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
+  }
+
   async notifyCrashRecovery(): Promise<number> {
     // First, and whether or not anything else was recovered: an incident
     // attempt can owe Eagle a result without a crash record.
@@ -9095,8 +9100,9 @@ export class SlackHandler {
     let notified = 0;
     let autoResumed = 0;
     let retriesSuperseded = 0;
-    for (let i = 0; i < recovered.length; i++) {
-      const session = recovered[i];
+    /** A restart notice went out in this pass: the next one waits `CRASH_RECOVERY_DELAY_MS` (Slack pacing). */
+    let posted = false;
+    for (const session of recovered) {
       // Use the authoritative auto-resume decision captured at shutdown
       // (`wasWorkingAtShutdown`, surfaced as `shouldAutoResume` by
       // `loadSessions`) instead of the persisted `activityState`, which can
@@ -9130,6 +9136,28 @@ export class SlackHandler {
         continue;
       }
       if (isWorking) this.recovery.cut.add(session.sessionKey);
+      // #351: an idle session whose error auto-retry is still pending is
+      // resumed by resumePendingErrorRetries — say when, instead of asking the
+      // user to retry by hand. Not after an unclean end: that pass re-arms nothing.
+      const retryInMinutes =
+        isWorking || this.recovery.heldAfterUncleanExit
+          ? undefined
+          : this.pendingRetryNoticeMinutes(session.sessionKey);
+      // A restart notice only where someone must know or act (2026-12-01): a cut turn resumed, a session held for
+      // a person, a retry that will continue. Since the shutdown save lands, every session with a model session is a
+      // recovery record — a busy host posted "다시 시도해주세요" into ~200–290 idle threads on each deploy, 2 s
+      // apart, and its working sessions resumed 5–7 minutes late. Nothing pending: no post, no pause, nothing told.
+      if (!isWorking && !held && retryInMinutes === undefined) continue;
+      // Paced between posts only — a record with nothing to say waits for nothing — and BEFORE the checks below, so
+      // they see a person's message that landed during the pause. One pause per post: a record the checks then skip
+      // leaves nothing owed for the next.
+      if (posted) {
+        await this.paceCrashRecovery();
+        posted = false;
+      }
+      // A retry cancelled meanwhile (a person's turn replaced it) promises nothing any more.
+      const retryNow = retryInMinutes === undefined ? undefined : this.pendingRetryNoticeMinutes(session.sessionKey);
+      if (!isWorking && !held && retryNow === undefined) continue;
       // This notice is the session's one restart notice: a later pass that holds it (goal, retry) does not post again.
       this.recovery.told.add(session.sessionKey);
       // A person resumed it while the notices before it were posting (the app takes messages meanwhile): their turn
@@ -9145,14 +9173,14 @@ export class SlackHandler {
         });
         continue;
       }
-
-      // #351: an idle session whose error auto-retry is still pending is
-      // resumed by resumePendingErrorRetries — say when, instead of asking the
-      // user to retry by hand. Not after an unclean end: that pass re-arms nothing.
-      const retryInMinutes =
-        isWorking || this.recovery.heldAfterUncleanExit
-          ? undefined
-          : this.pendingRetryNoticeMinutes(session.sessionKey);
+      // Likewise a cut turn a person's message already took over: their turn carries it — no notice, no second resume.
+      if (isWorking && this.occupancy.driven(session.sessionKey)) {
+        this.logger.info('Cut turn already taken over by a person — no restart notice, no resume', {
+          sessionKey: session.sessionKey,
+        });
+        continue;
+      }
+      posted = true;
 
       // Post notification message and capture its ts for use as synthetic event anchor
       let notificationTs: string | undefined;
@@ -9161,9 +9189,7 @@ export class SlackHandler {
           ? SlackHandler.RESUME_HELD_NOTICE
           : isWorking
             ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
-            : retryInMinutes !== undefined
-              ? `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryInMinutes}분 후 이어서 진행합니다.`
-              : `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 다시 시도해주세요.`;
+            : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
 
         const result = await this.app.client.chat.postMessage({
           channel: session.channelId,
@@ -9183,9 +9209,6 @@ export class SlackHandler {
         // (review #872 — on the task path the load recorded it interrupted).
         if (isWorking) this.noteChainSettled(session.sessionKey, { result: 'interrupted', reason: 'shutdown' });
         if (session.resumeHeld === true) this.noteHeldChildCut(session.sessionKey);
-        if (i < recovered.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
-        }
         continue;
       }
       if (session.resumeHeld === true) this.noteHeldChildCut(session.sessionKey);
@@ -9255,11 +9278,6 @@ export class SlackHandler {
             this.handBackFailedRestartResume(session.sessionKey);
           });
         autoResumed++;
-      }
-
-      // Delay between sessions to avoid overwhelming the system
-      if (i < recovered.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
       }
     }
 

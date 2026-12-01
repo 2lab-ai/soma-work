@@ -1340,33 +1340,39 @@ export class SessionUiManager {
     };
   }
 
-  /** The posting half of {@link notifyShutdown}: tell each stamped session, bounded at 5 s. */
+  /**
+   * The posting half of {@link notifyShutdown}: tell each session that was WORKING at the stamp, bounded at 5 s.
+   * Every session with a model session is stamped (the next boot reads a graceful stop from them); only a cut turn
+   * is worth a message — a busy host posted into ~290 idle threads on each deploy (2026-12-01).
+   */
   async postShutdownNotices(stamped: ShutdownStamp[]): Promise<void> {
     const shutdownText = `🔄 *서버 재시작 중*\n\n서버가 재시작됩니다. 잠시 후 다시 대화를 이어갈 수 있습니다.\n세션이 저장되었으므로 서버 재시작 후에도 대화 내용이 유지됩니다.`;
-    const notifyPromises = stamped.map(async ({ key, session, wasWorking }) => {
-      try {
-        await this.slackApi.postMessage(session.channelId, shutdownText, {
-          threadTs: session.threadTs,
-        });
-        this.logger.debug('Sent shutdown notification', {
-          sessionKey: key,
-          channel: session.channelId,
-          wasWorking,
-        });
-      } catch (error) {
-        // Channel inaccessible (deleted, restricted, etc.). Clear
-        // the optimistic stamp so loadSessions doesn't send a
-        // restart message the user can't see, and so auto-resume
-        // doesn't fire into a dead channel.
-        session.shutdownNotificationSent = false;
-        session.shutdownNotifiedAt = undefined;
-        session.wasWorkingAtShutdown = false;
-        this.logger.error('Failed to send shutdown notification', {
-          sessionKey: key,
-          error,
-        });
-      }
-    });
+    const notifyPromises = stamped
+      .filter((s) => s.wasWorking)
+      .map(async ({ key, session, wasWorking }) => {
+        try {
+          await this.slackApi.postMessage(session.channelId, shutdownText, {
+            threadTs: session.threadTs,
+          });
+          this.logger.debug('Sent shutdown notification', {
+            sessionKey: key,
+            channel: session.channelId,
+            wasWorking,
+          });
+        } catch (error) {
+          // Channel inaccessible (deleted, restricted, etc.). Clear
+          // the optimistic stamp so loadSessions doesn't send a
+          // restart message the user can't see, and so auto-resume
+          // doesn't fire into a dead channel.
+          session.shutdownNotificationSent = false;
+          session.shutdownNotifiedAt = undefined;
+          session.wasWorkingAtShutdown = false;
+          this.logger.error('Failed to send shutdown notification', {
+            sessionKey: key,
+            error,
+          });
+        }
+      });
 
     if (notifyPromises.length > 0) {
       this.logger.info(`Sending shutdown notifications to ${notifyPromises.length} sessions`);

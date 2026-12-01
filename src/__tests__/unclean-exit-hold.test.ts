@@ -699,6 +699,177 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
   });
 });
 
+describe('restart notices only where someone must know or act (2026-12-01)', () => {
+  /**
+   * Since the shutdown save lands, every session with a model session is stamped and comes back as a recovery
+   * record. A busy dev host then posted a restart notice into every one of them, 2 s apart: 289/289 in 665.8 s on one
+   * deploy, 184/184 in 427.6 s on the next — and its 7 working sessions resumed 5–7 minutes late.
+   */
+  function addIdleStamped(n: number): void {
+    const registry = new SessionRegistry();
+    registry.loadSessions({ autoResumeAfterUncleanExit: true });
+    for (let i = 0; i < n; i++) {
+      const s = registry.createSession('U1', 'U1', 'C1', `ts-idle-${i}`);
+      s.sessionId = `sess-idle-${i}`;
+    }
+    registry.saveSessions();
+  }
+  const stampAll = () => {
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    for (const rec of saved) {
+      rec.shutdownNotificationSent = true;
+      rec.shutdownNotifiedAt = Date.now();
+      rec.wasWorkingAtShutdown = rec.threadTs === 'ts-cut';
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+  };
+
+  it('a graceful boot posts to the working session and the pending retry only; idle threads get nothing, no pause', async () => {
+    writePreviousRun({ graceful: false });
+    addIdleStamped(8);
+    stampAll();
+    const b = boot({ hostRebooted: false });
+    const pace = vi.spyOn(b.handler as any, 'paceCrashRecovery');
+
+    await runBoot(b);
+
+    const posted = texts(b.postMessage)
+      .map((p: any) => p.ts)
+      .sort();
+    expect(posted).toEqual(['ts-cut', 'ts-retry']);
+    expect(b.handleMessage).toHaveBeenCalledTimes(1); // the working session still resumes
+    expect(pace).toHaveBeenCalledTimes(1); // between the two posts only — never for a silent record
+    // Detection is untouched: the stamps were read (a graceful stop) and consumed.
+    expect(b.handler.isResumeHeldAfterUncleanExit()).toBe(false);
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    expect(onDisk.filter((r: any) => r.shutdownNotificationSent === true)).toHaveLength(0);
+  });
+
+  /** Two cut turns: ts-cut and ts-cut2 (working at the stop). */
+  function twoCutTurns(graceful: boolean): void {
+    writePreviousRun({ graceful: false });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const second = { ...saved.find((r: any) => r.threadTs === 'ts-cut') };
+    Object.assign(second, { threadTs: 'ts-cut2', key: undefined, sessionId: 'sess-cut2', taskId: undefined });
+    delete second.pendingRetryAt;
+    saved.push(second);
+    for (const rec of saved) {
+      if (rec.threadTs === 'ts-retry') {
+        delete rec.pendingRetryAt;
+        delete rec.pendingRetrySessionId;
+      }
+      if (graceful) {
+        rec.shutdownNotificationSent = true;
+        rec.wasWorkingAtShutdown = rec.threadTs === 'ts-cut' || rec.threadTs === 'ts-cut2';
+      }
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+  }
+
+  it('a person who takes over the next cut turn during the pause gets no notice and no second resume', async () => {
+    twoCutTurns(true);
+    const b = boot({ hostRebooted: false });
+    // The person's message lands during the pause before the second notice: their turn holds the session.
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
+      (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
+    });
+
+    await runBoot(b);
+
+    expect(texts(b.postMessage).map((p: any) => p.ts)).toEqual(['ts-cut']);
+    expect(b.handleMessage).toHaveBeenCalledTimes(1);
+    expect(b.handleMessage.mock.calls[0][0]).toMatchObject({ thread_ts: 'ts-cut' });
+  });
+
+  it('a pending retry cancelled during the pause gets no retry notice; a skip costs the next record no pause', async () => {
+    // Three records that would post: ts-cut (working), ts-cut2 (working), ts-retry (pending retry).
+    twoCutTurns(true);
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    Object.assign(
+      saved.find((r: any) => r.threadTs === 'ts-retry'),
+      {
+        pendingRetryAt: Date.now() + 60_000,
+        pendingRetrySessionId: 'sess-retry',
+      },
+    );
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot({ hostRebooted: false });
+    let pauses = 0;
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
+      pauses++;
+      if (pauses === 1) {
+        // During the first pause: a person takes over ts-cut2, and the retry is cancelled (their turn replaced it).
+        (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
+        const retry = b.registry.getSessionByKey(b.key('ts-retry'))!;
+        retry.pendingRetryAt = undefined;
+        retry.pendingRetrySessionId = undefined;
+      }
+    });
+
+    await runBoot(b);
+
+    expect(texts(b.postMessage).map((p: any) => p.ts)).toEqual(['ts-cut']);
+    // ts-cut2 used the one pause after ts-cut's post; ts-retry owed none.
+    expect(pauses).toBe(1);
+  });
+
+  it('a held session a person resumes during the pause gets no hold notice', async () => {
+    twoCutTurns(false);
+    const b = boot({ hostRebooted: true });
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
+      // As the person's message does: the hold ends.
+      const second = b.registry.getSessionByKey(b.key('ts-cut2'));
+      if (second) second.resumeHeldAt = undefined;
+    });
+
+    await runBoot(b);
+
+    const cutNotices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-cut' || p.ts === 'ts-cut2');
+    expect(cutNotices.map((p: any) => p.ts)).toEqual(['ts-cut']);
+  });
+
+  it('a held boot still tells every held record (재개 대기), idle threads with nothing held get nothing', async () => {
+    writePreviousRun({ graceful: false });
+    addIdleStamped(5);
+    const b = boot({ hostRebooted: true });
+
+    await runBoot(b);
+
+    expect(b.handler.isResumeHeldAfterUncleanExit()).toBe(true);
+    const posted = texts(b.postMessage);
+    expect(posted.map((p: any) => p.ts).sort()).toEqual(['ts-cut', 'ts-goal', 'ts-retry']);
+    for (const p of posted) expect(p.text).toContain(HELD);
+  });
+
+  it('the shutdown stamps every session but posts only to the ones working at the stamp', async () => {
+    const registry = new SessionRegistry();
+    for (let i = 0; i < 5; i++) {
+      const s = registry.createSession('U1', 'U1', 'C1', `ts-${i}`);
+      s.sessionId = `sess-${i}`;
+      if (i < 2) s.activityState = 'working';
+    }
+    registry.saveSessions();
+    const postMessage = vi.fn().mockResolvedValue({ ok: true, ts: '1.1' });
+    const handler = new SlackHandler(
+      { client: { chat: { postMessage } }, assistant: vi.fn() } as any,
+      {
+        getAllSessions: () => registry.getAllSessions(),
+        getSessionByKey: (k: string) => registry.getSessionByKey(k),
+        saveSessions: () => registry.saveSessions(),
+      } as any,
+      {} as any,
+    );
+
+    handler.stampShutdownAndSave();
+    await handler.notifyShutdown();
+    registry.saveSessions();
+
+    expect(postMessage.mock.calls.map((c: any[]) => c[0].thread_ts).sort()).toEqual(['ts-0', 'ts-1']);
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    expect(onDisk.filter((r: any) => r.shutdownNotificationSent === true)).toHaveLength(5); // detection unchanged
+  });
+});
+
 describe('the shutdown handler stamps and saves first of all', () => {
   function stopWorld() {
     const registry = new SessionRegistry();
@@ -758,6 +929,7 @@ describe('the graceful stop saves its stamps before its posts', () => {
     for (const ts of ['ts-a', 'ts-b']) {
       const s = registry.createSession('U1', 'U1', 'C1', ts);
       s.sessionId = `sess-${ts}`;
+      s.activityState = 'working'; // a shutdown notice goes to a session working at the stamp
     }
     registry.saveSessions();
     const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
