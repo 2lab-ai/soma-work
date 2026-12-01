@@ -563,6 +563,13 @@ export interface KanbanSession {
    */
   goalBoard?: GoalBoardPlace;
   /**
+   * Z 2026-12-01 — a 응답 필요 card that time took off the live board with its question still open: asleep (SLEEPING)
+   * while it waits on its owner — a question, a prompt, a plan, or a goal that asks — or archived by that sleep's
+   * expiry while it waited. The board files it under 응답 필요 in the folded 응답 대기 아카이브 group, not among the
+   * finished work in 완료. A session its owner closed is not one. Absent otherwise.
+   */
+  awaitingArchive?: true;
+  /**
    * .prd/36 D8 — where the session stands with the host: its work-queue entry waits (`queued` — the card is tinted
    * apart, 큐 대기), it holds a running entry (`running`), or an environment hand-off it asked for runs (`env`). The
    * board puts an idle one in `working`, never DONE or NEEDS YOU. Absent otherwise.
@@ -3209,6 +3216,13 @@ function sessionToKanban(key: string, s: any): KanbanSession {
   ];
   // #917 — a follow-up its last Executive Summary left (an own issue/PR not complete) is no ask by itself: the
   // host asks the follow-up question (src/slack/follow-up-question.ts), and that question is what waits.
+  // A turn blocked on a permission prompt waits for its user (projection only — the session's own activityState is
+  // untouched). A plan waiting for its owner (plan mode) waits too. Nothing waits without a question (#917).
+  const activityState = asks.length > 0 || planAsks(s) ? 'waiting' : s.activityState || 'idle';
+  // Z 2026-12-01 — asleep while it waits on its owner: the 응답 대기 아카이브 group, not 완료.
+  const awaitingArchive =
+    s.state === 'SLEEPING' &&
+    (activityState === 'waiting' || !!s.actionPanel?.pendingQuestion || goalBoard?.col === 'waiting');
   return {
     // #814 Wire-format key includes the local instance prefix so sibling
     // instances can never collide on the client cache.
@@ -3229,10 +3243,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
     ...cardWhereOf(s),
     privateTask: isPrivateTask(s.channelId),
     ...liveCardClocks(s),
-    // A turn blocked on a permission prompt waits for its user (projection
-    // only — the session's own activityState is untouched).
-    // A plan waiting for its owner (plan mode) waits too. Nothing waits without a question (#917).
-    activityState: asks.length > 0 || planAsks(s) ? 'waiting' : s.activityState || 'idle',
+    activityState,
     sessionState: s.state || 'MAIN',
     terminated: s.terminated === true,
     trashed: s.trashed === true,
@@ -3329,6 +3340,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
       : {}),
     ...(autoResume ? { autoResume } : {}),
     ...(goalBoard ? { goalBoard } : {}),
+    ...(awaitingArchive ? { awaitingArchive: true as const } : {}),
     ...(queueWait ? { queueWait } : {}),
     ...(userQueue ? { userQueue } : {}),
     ...(instructionStages.length ? { instructionStages } : {}),
@@ -3454,6 +3466,11 @@ function archivedToKanban(archived: ArchivedSession): KanbanSession {
     activityState: 'idle', // Archived sessions are not active
     sessionState: archived.archiveReason === 'sleep_expired' ? 'SLEEPING' : 'TERMINATED',
     terminated: true,
+    // Z 2026-12-01 — its sleep ran out while it still waited on its owner: the 응답 대기 아카이브 group, not 완료.
+    // A session its owner closed (`terminated`) is theirs, not a question left behind.
+    ...(archived.archiveReason === 'sleep_expired' && archived.finalActivityState === 'waiting'
+      ? { awaitingArchive: true as const }
+      : {}),
     // E4 ⑧ — a closed epic or child keeps its relation: it stays in CLOSED, tagged (D1, D10 b).
     ...(archived.kind === 'epic' ? { kind: 'epic' as const } : {}),
     ...(archived.parentTaskId
@@ -8259,6 +8276,11 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 /* The summary's ctx % in amber: the light theme's darker yellow keeps it at 4.5:1. */
 :root { --cw-warn: var(--st-wait); }
 [data-theme="light"] { --cw-warn: var(--yellow); }
+/* 응답 대기 아카이브 (Z 2026-12-01): the folded group under 응답 필요 in dark yellow, read inherited inside the board
+   element's shadow root (awaitArchivePaint). Dark: the yellow 70% toward black (≈ #ac8d0a, 5.5:1 on the column);
+   light: its yellow (#a16207, 4.3:1 on the grey column — short of 4.5) 85% toward black (≈ #895306, 5.4:1). */
+:root { --await-archive: color-mix(in srgb, var(--yellow) 70%, #000); }
+[data-theme="light"] { --await-archive: color-mix(in srgb, var(--yellow) 85%, #000); }
 /* ── 컨텍스트 (.prd/affectui/re-context-window.md D5–D19): @2lab.ai/ui <ui-context-window>
    in its token wrapper, first in 세션 정보's open body, at the panel's 560px measure. ── */
 .cw-slot > ui-context-window { display: block; max-width: 560px; }
@@ -9516,6 +9538,8 @@ var STRINGS = {
   // 완료 · …) match: the column heads, the finish-day heads, the status words the page sets, the two toggles.
   // #1072 — the column's one-line hint: its order is not the board's sort (longest wait first).
   boardNeedsHead: '응답 필요 · 오래 기다린 순',
+  // Z 2026-12-01 — the folded group under 응답 필요: cards time took off the board with a question still open.
+  boardAwaitArchive: '응답 대기 아카이브',
   boardRunning: '실행 중',
   boardDone: '완료',
   today: '오늘',
@@ -13546,6 +13570,47 @@ function planDoneColumn(idle, closed, o) {
   return { done: done, archivedCount: archivedCount, sleepingCount: sleepingCount };
 }
 
+// ── 응답 대기 아카이브 (Z 2026-12-01) ──
+// "질문이 있는데 시간이 지나서 아카이브 되는 것들은 응답 필요 밑에 어두운 노란색으로 그 밑에 응답 대기 아카이브를 별도로
+// 만들어서 거기에 리스트 추가해줘. 완료된 이슈랑 섞으면 찾기가 힘들어짐. (디폴트로 접혀 있는 아카이브)"
+// A closed card the server marks awaitingArchive — asleep with its question open, or archived by that sleep's expiry —
+// leaves 완료 for one disclosure group ('await-archive') at the foot of 응답 필요, folded until the reader opens it (the
+// reader's choice lasts for the page, as a DONE day's does: _doneGroupOpen, by the group's id). It is every such card,
+// whatever the 휴면 / 보관함 toggles say: the group itself is what keeps them out of the way.
+// Pure: the closed cards split — the ones that wait on an answer (in the order given) and the rest.
+function awaitArchiveSplit(closed) {
+  var awaiting = [], rest = [];
+  (closed || []).forEach(function(s) {
+    if (s && s.awaitingArchive === true) awaiting.push(s);
+    else rest.push(s);
+  });
+  return { awaiting: awaiting, closed: rest };
+}
+// The group's dark yellow, in the board element's shadow root (the page's sheets do not reach there; the colour itself
+// is --await-archive on :root, which inherits in): its head, a faint wash and a hairline round the group. One
+// <style data-await-archive> beside the element's own <style>, outside the part it re-renders, written once.
+function awaitArchivePaint(host) {
+  var root = host && host.shadowRoot;
+  if (!root || root.querySelector('style[data-await-archive]')) return;
+  var g = '.ib-group[data-group="await-archive"]';
+  var el = document.createElement('style');
+  el.setAttribute('data-await-archive', '');
+  el.textContent = [
+    g + ' { border-radius: 10px; background: color-mix(in srgb, var(--await-archive) 7%, transparent);' +
+      ' box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--await-archive) 40%, transparent); }',
+    g + ' > .ib-group-head { color: var(--await-archive); }',
+    g + ' > .ib-group-head .ib-chev, ' + g + ' > .ib-group-head .ib-count { color: inherit; }',
+    g + ' > .ib-group-head:hover { background: color-mix(in srgb, var(--await-archive) 14%, transparent); }',
+    g + ' > .ib-group-cards { padding: 0 4px 4px; }',
+  ].join(' ');
+  root.appendChild(el);
+}
+// The first board render usually runs before the element is defined (its module still loading): no shadow root then,
+// so the sheet is written once it is (as the card finish's is) — a render later finds it there.
+if (window.customElements && typeof customElements.whenDefined === 'function') {
+  customElements.whenDefined('ui-agent-inbox').then(function() { awaitArchivePaint(document.getElementById('kanban')); });
+}
+
 // ── DONE by finish day (SSOT 2026-10-22 T11/T12) ──
 // Each DONE card sits under the day its work finished (s.doneAt — the server's
 // finish time; else its last activity), in the viewer's calendar: Today, 어제,
@@ -13863,7 +13928,10 @@ function renderBoard(board, partial) {
       ? uqSplitWaiting(board.userQueue || [], rest.waiting || [], _bf && _bf.users)
       : { line: [], needs: rest.waiting || [] };
   if (typeof uqReset === 'function') uqReset(uq.line);
-  var plan = planDoneColumn(rest.idle || [], rest.closed || [], {
+  // 응답 대기 아카이브 (Z 2026-12-01): a closed card still waiting on an answer leaves 완료 for its folded group under
+  // 응답 필요; 완료 and its 휴면 / 보관함 counts see the rest.
+  var aw = typeof awaitArchiveSplit === 'function' ? awaitArchiveSplit(rest.closed || []) : { awaiting: [], closed: rest.closed || [] };
+  var plan = planDoneColumn(rest.idle || [], aw.closed, {
     showArchives: showArchives,
     showSleeping: showSleeping,
     revealKey: _revealedKey,
@@ -13902,6 +13970,16 @@ function renderBoard(board, partial) {
     var needsKeys = pending.waiting.concat(keys(uq.needs, 'waiting', kb));
     // The 대기큐 line is drawn in the 작업 큐 section's 개인별 큐 tab (paintWorkQueues below), not in 응답 필요.
     var waitingCol = { id: 'waiting', label: BOARD_LABELS.waiting, emptyText: filteredEmpty('waiting'), keys: needsKeys };
+    if (aw.awaiting.length) {
+      // Folded by default; a closed group's cards are counted, not drawn, until it opens (as a DONE day's).
+      var awOpen = _doneGroupOpen['await-archive'] === true;
+      waitingCol.groups = [{
+        id: 'await-archive',
+        label: STRINGS.boardAwaitArchive,
+        open: awOpen,
+        keys: place(aw.awaiting.map(function(s) { return { s: s, col: 'closed' }; }), kb, awOpen),
+      }];
+    }
     kb._ibPlan = {
       cols: [
         waitingCol,
@@ -13933,6 +14011,7 @@ function renderBoard(board, partial) {
       },
     };
     inboxPaint(kb);
+    if (typeof awaitArchivePaint === 'function') awaitArchivePaint(kb);
     // The phone dock's 보드 badge: the same count the board announces — only for a certified board (a partial one,
     // painted under a failed first load, would publish an incomplete count as the truth).
     if (typeof syncDockNeeds === 'function') syncDockNeeds(partial ? 0 : kb.data.announce.needs);
