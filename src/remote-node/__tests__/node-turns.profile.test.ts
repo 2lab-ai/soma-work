@@ -187,8 +187,13 @@ describe('node turns — the node profile (main side)', () => {
 
   it('review R1 of #1553: only the owner’s own turn is the owner’s — a turn with no known speaker is not (P2: its network too)', () => {
     const ownerTurn = (speaker: string | undefined) =>
-      nodeTurns().prepare({ sessionOwner: OWNER, sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV, speaker })
-        .ownerTurn;
+      nodeTurns().prepare({
+        sessionOwner: OWNER,
+        sessionKey: SESSION,
+        placement: PLACEMENT,
+        mainEnv: MAIN_ENV,
+        speaker,
+      }).ownerTurn;
     expect(ownerTurn(OWNER)).toBe(true);
     expect(ownerTurn(ADMIN)).toBe(false);
     expect(ownerTurn(undefined)).toBe(false);
