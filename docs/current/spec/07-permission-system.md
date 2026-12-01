@@ -475,6 +475,9 @@ this.app.action('deny_tool', async ({ ack, body, respond }) => {
 - 샌드박스(`build-stream-options.ts`)는 모든 모델 세션에 같은 경로를 OS 수준으로 건다: `denyRead: [SECRETS_DIR, …자격 파일]`,
   `denyWrite: [SECRETS_DIR, …승인 기록]`, `failIfUnavailable: true`(샌드박스가 뜨지 못하면 명령을 실행하지 않는다.
   예외는 `.env`의 `SOMA_SANDBOX_ALLOW_UNAVAILABLE=true` — `src/config.ts` `getSandboxAllowUnavailable`).
+- gh TLS(`enableWeakerNetworkIsolation` — macOS trustd 조회, gh 같은 Go 도구의 인증서 확인)는 어드민 프로필만 켜고, 호스트
+  `.env`에 `SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION=1`(또는 `true`)이 있으면 그 호스트의 모든 샌드박스 세션에 켜진다 — 그때는 어느
+  세션이든 봇으로 `gh`를 써 GitHub에 닿는다(`src/config.ts` `getSandboxWeakerNetworkIsolation`, 네트워크 허용 목록·파일 규칙은 그대로).
 
 ### 6a-2. 어드민도 샌드박스 안 (env-access WU2, #1210)
 

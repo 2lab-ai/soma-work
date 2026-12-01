@@ -179,6 +179,16 @@ export function getSandboxAllowUnavailable(): boolean {
 }
 
 /**
+ * Typed accessor for `SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION` — the ONLY read of that variable (`rules/config.md`).
+ * Default `false`: only the admin profile sets the sandbox's `enableWeakerNetworkIsolation` (macOS trustd lookups, so
+ * `gh` and other Go tools can check TLS certificates). `1`/`true` sets it for every sandboxed session of the host —
+ * then any of them can reach GitHub with `gh` as the bot. Read once per turn, so a change applies to the next turn.
+ */
+export function getSandboxWeakerNetworkIsolation(): boolean {
+  return parseBool(process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION, false);
+}
+
+/**
  * Whether an admin's `sandbox off` takes effect on this host (env-access WU2, #1210). Default false:
  * every model session, admins included, runs sandboxed — admins with the admin profile — so it reads
  * only its work area and the code it runs. Only the host's operator turns it on, in
