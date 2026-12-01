@@ -9149,8 +9149,15 @@ export class SlackHandler {
       // apart, and its working sessions resumed 5–7 minutes late. Nothing pending: no post, no pause, nothing told.
       if (!isWorking && !held && retryInMinutes === undefined) continue;
       // Paced between posts only — a record with nothing to say waits for nothing — and BEFORE the checks below, so
-      // they see a person's message that landed during the pause.
-      if (posted) await this.paceCrashRecovery();
+      // they see a person's message that landed during the pause. One pause per post: a record the checks then skip
+      // leaves nothing owed for the next.
+      if (posted) {
+        await this.paceCrashRecovery();
+        posted = false;
+      }
+      // A retry cancelled meanwhile (a person's turn replaced it) promises nothing any more.
+      const retryNow = retryInMinutes === undefined ? undefined : this.pendingRetryNoticeMinutes(session.sessionKey);
+      if (!isWorking && !held && retryNow === undefined) continue;
       // This notice is the session's one restart notice: a later pass that holds it (goal, retry) does not post again.
       this.recovery.told.add(session.sessionKey);
       // A person resumed it while the notices before it were posting (the app takes messages meanwhile): their turn
@@ -9182,7 +9189,7 @@ export class SlackHandler {
           ? SlackHandler.RESUME_HELD_NOTICE
           : isWorking
             ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
-            : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryInMinutes}분 후 이어서 진행합니다.`;
+            : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
 
         const result = await this.app.client.chat.postMessage({
           channel: session.channelId,

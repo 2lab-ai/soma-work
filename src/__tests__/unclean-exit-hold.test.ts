@@ -781,6 +781,38 @@ describe('restart notices only where someone must know or act (2026-12-01)', () 
     expect(b.handleMessage.mock.calls[0][0]).toMatchObject({ thread_ts: 'ts-cut' });
   });
 
+  it('a pending retry cancelled during the pause gets no retry notice; a skip costs the next record no pause', async () => {
+    // Three records that would post: ts-cut (working), ts-cut2 (working), ts-retry (pending retry).
+    twoCutTurns(true);
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    Object.assign(
+      saved.find((r: any) => r.threadTs === 'ts-retry'),
+      {
+        pendingRetryAt: Date.now() + 60_000,
+        pendingRetrySessionId: 'sess-retry',
+      },
+    );
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot({ hostRebooted: false });
+    let pauses = 0;
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
+      pauses++;
+      if (pauses === 1) {
+        // During the first pause: a person takes over ts-cut2, and the retry is cancelled (their turn replaced it).
+        (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
+        const retry = b.registry.getSessionByKey(b.key('ts-retry'))!;
+        retry.pendingRetryAt = undefined;
+        retry.pendingRetrySessionId = undefined;
+      }
+    });
+
+    await runBoot(b);
+
+    expect(texts(b.postMessage).map((p: any) => p.ts)).toEqual(['ts-cut']);
+    // ts-cut2 used the one pause after ts-cut's post; ts-retry owed none.
+    expect(pauses).toBe(1);
+  });
+
   it('a held session a person resumes during the pause gets no hold notice', async () => {
     twoCutTurns(false);
     const b = boot({ hostRebooted: true });
