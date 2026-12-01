@@ -44,9 +44,9 @@ describe('remoteNodes.dispatch (V5.4)', () => {
     expect(alone.dispatch).toBe(false);
     expect(warnings.join('\n')).toMatch(/dispatch.*registration/);
     expect(parseRemoteNodesConfig({ registration: true, publicUrl: 'https://s.example.com' }).dispatch).toBe(false);
-    expect(parseRemoteNodesConfig({ registration: true, dispatch: 'yes', publicUrl: 'https://s.example.com' }).dispatch).toBe(
-      false,
-    );
+    expect(
+      parseRemoteNodesConfig({ registration: true, dispatch: 'yes', publicUrl: 'https://s.example.com' }).dispatch,
+    ).toBe(false);
   });
 
   it('off: a placed card gets no port, and the remote code is not loaded to say so', async () => {

@@ -178,7 +178,13 @@ describe('V5.6 — a turn someone else speaks in (an admin’s instruction)', ()
       }),
     ]);
     expect(records).toEqual([
-      expect.objectContaining({ speaker: ADMIN, owner: OWNER, nodeId: 'node_a', sessionKey: SESSION, ownerTurn: false }),
+      expect.objectContaining({
+        speaker: ADMIN,
+        owner: OWNER,
+        nodeId: 'node_a',
+        sessionKey: SESSION,
+        ownerTurn: false,
+      }),
     ]);
   });
 
@@ -207,7 +213,13 @@ describe('V5.6 — a turn someone else speaks in (an admin’s instruction)', ()
       },
     });
     expect(() =>
-      turns.prepare({ sessionKey: SESSION, placement: placement(), mainEnv: MAIN_ENV, speaker: ADMIN, sessionOwner: OWNER }),
+      turns.prepare({
+        sessionKey: SESSION,
+        placement: placement(),
+        mainEnv: MAIN_ENV,
+        speaker: ADMIN,
+        sessionOwner: OWNER,
+      }),
     ).toThrow(NodeTurnUnavailableError);
   });
 

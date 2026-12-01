@@ -40,7 +40,9 @@ function ctx(over: Partial<ToolPolicyContext> = {}): ToolPolicyContext {
 /** The node's write boundary as the hook builds it: inside the card's folder, null; else a reason. */
 const boundary = (toolName: string, input: Record<string, unknown>) => {
   const target = String(input.file_path ?? input.notebook_path ?? '');
-  return target.startsWith(`${CARD}/`) ? null : `${toolName} to ${target} lands outside the session's writable directories (${CARD})`;
+  return target.startsWith(`${CARD}/`)
+    ? null
+    : `${toolName} to ${target} lands outside the session's writable directories (${CARD})`;
 };
 
 describe('a node card’s native writes are decided by the node write boundary (D7)', () => {
@@ -50,7 +52,11 @@ describe('a node card’s native writes are decided by the node write boundary (
     ['NotebookEdit', { notebook_path: `${CARD}/n.ipynb`, cell_id: 'c1', new_source: 'x' }],
   ];
   const onNode = (over: Partial<ToolPolicyContext> = {}) =>
-    ctx({ nodeTurn: { nodeId: 'node_a', stage: { at: 'hook', ownerTurn: true } }, checkNativeWrite: boundary, ...over });
+    ctx({
+      nodeTurn: { nodeId: 'node_a', stage: { at: 'hook', ownerTurn: true } },
+      checkNativeWrite: boundary,
+      ...over,
+    });
 
   it('inside the card’s folder: the mode decides (bypass and auto allow, legacy asks the person)', () => {
     for (const [tool, input] of WRITES) {
@@ -65,7 +71,11 @@ describe('a node card’s native writes are decided by the node write boundary (
   it('outside it: refused in every mode, admins too, with the boundary’s reason', () => {
     for (const mode of ['bypass', 'auto', 'legacy'] as const) {
       for (const isAdmin of [false, true]) {
-        const r = evaluateToolPolicy('Write', { file_path: '/Users/owner/.zshrc', content: 'x' }, onNode({ mode, isAdmin }));
+        const r = evaluateToolPolicy(
+          'Write',
+          { file_path: '/Users/owner/.zshrc', content: 'x' },
+          onNode({ mode, isAdmin }),
+        );
         expect(r.decision, `${mode}/${isAdmin}`).toBe('deny');
         expect(r.reason).toMatch(/^write-boundary: .*lands outside/);
         expect(r.denyMessage).toMatch(/lands outside/);
@@ -111,7 +121,9 @@ describe('the node card’s MCP explicit allow list (#1534 comment)', () => {
     }
     // Nothing that sends, changes, runs a command or reaches a host.
     for (const name of NODE_CARD_MCP_ALLOW) {
-      expect(name).not.toMatch(/send|create|delete|update|run|exec|query|enter|done|cancel|try|request|revoke|login|phone|gh_/);
+      expect(name).not.toMatch(
+        /send|create|delete|update|run|exec|query|enter|done|cancel|try|request|revoke|login|phone|gh_/,
+      );
     }
   });
 

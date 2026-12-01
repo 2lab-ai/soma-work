@@ -111,7 +111,9 @@ function mcpConfig(): McpConfig {
             { tool_name: z.string(), input: z.record(z.string(), z.unknown()) },
             async (args) => {
               prompts.push(args);
-              return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: args.input }) }] };
+              return {
+                content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: args.input }) }],
+              };
             },
           ),
         ],
@@ -309,7 +311,11 @@ describe('a node card’s writes are judged by the main side’s policy on the n
     const card = testCard();
     const results = script([
       ['toolu_w_in', 'Write', { file_path: 'inside.txt', content: 'v51\n' }],
-      ['toolu_e_in', 'Edit', { file_path: path.join(card.folder, 'inside.txt'), old_string: 'v51', new_string: 'v51-edited' }],
+      [
+        'toolu_e_in',
+        'Edit',
+        { file_path: path.join(card.folder, 'inside.txt'), old_string: 'v51', new_string: 'v51-edited' },
+      ],
       ['toolu_w_out', 'Write', { file_path: path.join(nodeHome, 'outside.txt'), content: 'x' }],
       ['toolu_w_link', 'Write', { file_path: 'link-out/escape.txt', content: 'x' }],
     ]);
@@ -374,7 +380,12 @@ describe('a node card’s writes are judged by the main side’s policy on the n
       expect(fs.existsSync(path.join(nodeHome, 'admin-wrote.txt'))).toBe(false);
       // The owner heard who started it, before the CLI made its first model call on the node.
       expect(notices).toEqual([
-        expect.objectContaining({ owner: OWNER, speaker: ADMIN, nodeId: credentials.nodeId, sessionKey: card.sessionKey }),
+        expect.objectContaining({
+          owner: OWNER,
+          speaker: ADMIN,
+          nodeId: credentials.nodeId,
+          sessionKey: card.sessionKey,
+        }),
       ]);
       expect(firstModelCallAt).toBeDefined();
       expect(notices[0].at).toBeLessThanOrEqual(firstModelCallAt as number);
@@ -384,7 +395,9 @@ describe('a node card’s writes are judged by the main side’s policy on the n
       // The listed tool is asked on someone else's turn (then runs once, as approved).
       expect(prompts.map((p) => p.tool_name)).toEqual(['mcp__model-command__list']);
       expect(probeRuns().slice(before)).toEqual([{ tool: 'list', args: { text: 'admin' } }]);
-      console.log('[rn5-receipt] V5.6 admin turn: REFUSED outside (default sandbox), owner notified before the run, recorded; listed MCP asked');
+      console.log(
+        '[rn5-receipt] V5.6 admin turn: REFUSED outside (default sandbox), owner notified before the run, recorded; listed MCP asked',
+      );
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
     }
