@@ -9,7 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONTEXT_MARK, registerPageCatalog, scanPage, segmentContext, translatePage } from '@soma/common/i18n-page';
+import { registerPageCatalog, scanPage, translatePage } from '@soma/common/i18n-page';
 import { describe, expect, it } from 'vitest';
 import { renderDashboardPage } from '../dashboard';
 import { renderSettingsPage } from '../settings-page';
@@ -27,17 +27,14 @@ const DATA: Array<(key: string) => boolean> = [
   (k) => k === '[재시작 후 자동 재개]',
 ];
 
-/** Strings with no English where they sit — the translator's own lookup: the entry for this context, else the plain key. */
+/**
+ * The Korean an English user would still read: the page run through the translator, then scanned again. A string with
+ * no entry where it sits, or an entry whose value is still Korean, both stay — data the page matches on is skipped.
+ */
 function uncovered(page: string): string[] {
   const out = new Set<string>();
-  for (const seg of scanPage(page)) {
-    if (seg.skip) continue;
-    if (
-      CATALOG[`${seg.key}${CONTEXT_MARK}${segmentContext(page, seg)}`] !== undefined ||
-      CATALOG[seg.key] !== undefined
-    )
-      continue;
-    if (DATA.some((isData) => isData(seg.key))) continue;
+  for (const seg of scanPage(translatePage(page, 'en'))) {
+    if (seg.skip || DATA.some((isData) => isData(seg.key))) continue;
     out.add(seg.key);
   }
   return [...out];
@@ -226,17 +223,19 @@ describe('the capacity row and the main node view in English (#1569)', () => {
 });
 
 describe('dates and times in the page’s locale (#1569)', () => {
-  const load = (locale: string) =>
+  // The page's own resolver: <html lang> → pageDisplayLang → pageLocale.
+  const load = (lang: string) =>
     enClient(
-      ['dayKeyOf', 'doneDayLabel', 'formatTaskTime'],
+      ['pageDisplayLang', 'pageLocale', 'dayKeyOf', 'doneDayLabel', 'formatTaskTime'],
       [],
     )({
       STRINGS: { today: 'Today', yesterday: 'Yesterday' },
-      pageLocale: () => locale,
+      document: { documentElement: { lang } },
     });
 
   it('an English page: "Thu, Oct 29", the year when it is not this one, times without 오전 · 오후', () => {
-    const en = load('en-US');
+    const en = load('en');
+    expect(en.pageLocale()).toBe('en-US');
     const now = new Date(2026, 11, 1, 12).getTime();
     expect(en.doneDayLabel('2026-10-29', now)).toBe('Thu, Oct 29');
     expect(en.doneDayLabel('2025-12-15', now)).toBe('Mon, Dec 15, 2025');
@@ -245,7 +244,8 @@ describe('dates and times in the page’s locale (#1569)', () => {
   });
 
   it('a Korean page keeps its words', () => {
-    const ko = load('ko-KR');
+    const ko = load('ko');
+    expect(ko.pageLocale()).toBe('ko-KR');
     const now = new Date(2026, 11, 1, 12).getTime();
     expect(ko.formatTaskTime(new Date(2026, 11, 1, 15, 4).getTime())).toMatch(/오후/);
   });
