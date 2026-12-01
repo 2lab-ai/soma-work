@@ -475,9 +475,6 @@ function commandReaches(unquoted: string, facts: PathFactsHost, cwd?: string): '
 /** The longest name a file system gives one entry (`NAME_MAX`): a longer argument is no file's name. */
 const MAX_FILE_NAME = 255;
 
-/** A heredoc's operator and its delimiter (`<<EOF`, `<<-'EOF'`, `<< "EOF"`). */
-const HEREDOC_RE = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g;
-
 /**
  * One shell argument piece: single-quoted, double-quoted, or a run of anything but white space, operators and quotes —
  * a backslash keeps the character after it in the run (`\-x`, `a\ b`; review round 4 of #1564).
@@ -504,6 +501,103 @@ interface ShellWord {
   dollar: boolean;
 }
 
+/** One argument piece as the shell reads it: quotes taken off, a backslash dropped (a line continuation as a whole). */
+function pieceText(match: RegExpMatchArray): string {
+  return (
+    match[1] ??
+    match[2]?.replace(/\\([$`"\\])/g, '$1') ??
+    (match[3] ?? '').replace(/\\\n/g, '').replace(/\\([\s\S])/g, '$1')
+  );
+}
+
+/** A heredoc operator ending the text between two arguments: `<<` (not the here-string `<<<`), then only blanks. */
+const HEREDOC_OPERATOR_RE = /(?<!<)<<([ \t]*)$/;
+
+/** A heredoc opened on the line being read: the line that ends its body, and whether its lines lose leading tabs. */
+interface OpenHeredoc {
+  readonly delimiter: string;
+  readonly tabs: boolean;
+}
+
+/** Where the text after `open`'s bodies starts (each body ends at its delimiter's line); undefined when one never ends. */
+function afterHeredocBodies(command: string, at: number, open: readonly OpenHeredoc[]): number | undefined {
+  let cursor = at;
+  for (const { delimiter, tabs } of open) {
+    for (;;) {
+      if (cursor >= command.length) return undefined;
+      const newline = command.indexOf('\n', cursor);
+      const line = command.slice(cursor, newline === -1 ? command.length : newline);
+      cursor = newline === -1 ? command.length : newline + 1;
+      if ((tabs ? line.replace(/^\t+/, '') : line) === delimiter) break;
+    }
+  }
+  return cursor;
+}
+
+/**
+ * Review round 5 of #1564 (astra P1) — `command` with each heredoc's body left out, a heredoc being a real operator
+ * only: `<<` / `<<-` between two arguments as the shell tokenizes them — not inside quotes (`echo "<<EOF"` prints it), not
+ * after a backslash, not in a comment, not in `((…))` arithmetic (a shift) — with its delimiter word on the same line
+ * (quotes and backslashes taken off) and a line that ends the body. When any of that cannot be told, nothing more is
+ * left out: the lines are checked as commands.
+ */
+function withoutHeredocBodies(command: string): string {
+  const re = new RegExp(SHELL_ARGUMENT_RE.source, 'g');
+  const open: OpenHeredoc[] = [];
+  let kept = '';
+  let from = 0;
+  let end = 0;
+  let arithmetic = 0;
+  /** The delimiter word being read after an operator (pieces joined), and whether that operator is `<<-`. */
+  let reading: { text: string; tabs: boolean } | undefined;
+  for (;;) {
+    re.lastIndex = end;
+    const match = re.exec(command);
+    const start = match ? match.index : command.length;
+    const gap = command.slice(end, start);
+    if (reading && (gap !== '' || !match)) {
+      // `<<- EOF`: the dash was the operator's, the word comes after the blanks.
+      const dashOnly = reading.tabs && reading.text === '' && match && /^[ \t]+$/.test(gap);
+      if (!dashOnly) {
+        if (reading.text !== '') open.push({ delimiter: reading.text, tabs: reading.tabs });
+        reading = undefined;
+      }
+    }
+    const newline = gap.indexOf('\n');
+    if (newline !== -1 && open.length > 0) {
+      const bodyStart = end + newline + 1;
+      const after = afterHeredocBodies(command, bodyStart, open);
+      if (after === undefined) break;
+      kept += command.slice(from, bodyStart);
+      from = after;
+      end = after;
+      open.length = 0;
+      continue;
+    }
+    if (!match) break;
+    for (const paren of gap.matchAll(/\(\(|\)\)/g)) {
+      arithmetic = paren[0] === '((' ? arithmetic + 1 : Math.max(0, arithmetic - 1);
+    }
+    const operator = gap !== '' && arithmetic === 0 ? HEREDOC_OPERATOR_RE.exec(gap) : null;
+    const bare = match[3];
+    if (!operator && !reading && (gap !== '' || start === 0) && bare?.startsWith('#')) {
+      // A comment: nothing in it is an operator, to the end of its line.
+      const lineEnd = command.indexOf('\n', start);
+      end = lineEnd === -1 ? command.length : lineEnd;
+      continue;
+    }
+    let piece = pieceText(match);
+    if (operator) {
+      const tabs = operator[1] === '' && bare?.startsWith('-') === true;
+      if (tabs) piece = piece.slice(1);
+      reading = { text: '', tabs };
+    }
+    if (reading) reading.text += piece;
+    end = start + match[0].length;
+  }
+  return kept + command.slice(from);
+}
+
 /** The arguments of a shell string (a heredoc's body left out): its pieces joined as the shell joins them, unquoted. */
 function shellWords(text: string): ShellWord[] {
   const words: ShellWord[] = [];
@@ -515,10 +609,7 @@ function shellWords(text: string): ShellWord[] {
     end = (match.index ?? 0) + match[0].length;
     const bare = match[3];
     const quoted = bare === undefined;
-    const piece =
-      match[1] ??
-      match[2]?.replace(/\\([$`"\\])/g, '$1') ??
-      (bare ?? '').replace(/\\\n/g, '').replace(/\\([\s\S])/g, '$1');
+    const piece = pieceText(match);
     if (current !== undefined && gap === '') {
       if (quoted && current.dollar) current.text = current.text.slice(0, -1);
       current.text += piece;
@@ -544,8 +635,9 @@ function shellWords(text: string): ShellWord[] {
 
 /**
  * Review round 3 of #1564 (D7) — the arguments of a shell string that name a single entry of the folder it runs in (no
- * `/`): bare, quoted (white space and all), after a redirection. Not text: a heredoc's body, an option, and an argument
- * longer than any file name (a commit message). An `=` value counts too. When in doubt, a name.
+ * `/`): bare, quoted (white space and all), after a redirection. Not text: a heredoc's body (a real one only — review
+ * round 5, `withoutHeredocBodies`), an option, and an argument longer than any file name (a commit message). An `=` value
+ * counts too. When in doubt, a name.
  *
  * Review round 4 of #1564 (astra P1) — an option is a `-` word right after the command's name, nothing else: a
  * redirection's target, an argument after `--`, after an operand (BSD tools stop at the first) or after another option
@@ -553,19 +645,8 @@ function shellWords(text: string): ShellWord[] {
  * reads it: its pieces joined (`-"x"`), a backslash dropped (`\-x`), `$'…'` unquoted.
  */
 function singleNameArguments(command: string): string[] {
-  const lines = command.split('\n');
-  const kept: string[] = [];
-  let waiting: string[] = [];
-  for (const line of lines) {
-    if (waiting.length > 0) {
-      if (line.replace(/^\t+/, '') === waiting[0]) waiting = waiting.slice(1);
-      continue;
-    }
-    kept.push(line);
-    for (const match of line.matchAll(HEREDOC_RE)) waiting.push(match[2]);
-  }
   const names = new Set<string>();
-  for (const word of shellWords(kept.join('\n'))) {
+  for (const word of shellWords(withoutHeredocBodies(command))) {
     const option = !word.redirect && word.place === 1 && word.text.startsWith('-');
     const eq = word.text.indexOf('=');
     const candidates = option ? [] : [word.text];
