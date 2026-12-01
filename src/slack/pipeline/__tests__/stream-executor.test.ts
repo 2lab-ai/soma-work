@@ -7264,6 +7264,8 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
   async function overflow(user: string, extra: Record<string, unknown> = {}, nodeCard = true) {
     vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com');
     const deps = createPtlDeps();
+    // A node card's prompt names its uploads on the node (none here).
+    deps.fileHandler.placeUploadsOnNode = vi.fn((files: unknown[]) => ({ files, uploads: [] }));
     const executor = new StreamExecutor(deps);
     const session = {
       sessionId: 'sess_ptl_r2',

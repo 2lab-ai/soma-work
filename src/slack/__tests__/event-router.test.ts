@@ -128,12 +128,12 @@ describe('EventRouter', () => {
         expect.objectContaining({ user: 'U_ADMIN', routeContext: { admittedReplay: 'a'.repeat(64) } }),
         expect.any(Function),
       );
-      mockMessageHandler.mockClear();
+      vi.mocked(mockMessageHandler).mockClear();
       await router.dispatchPendingUserMessage(
         { channel: 'C123', threadTs: '111.222', user: 'U1', ts: '111.337' },
         '평범',
       );
-      expect(mockMessageHandler.mock.calls[0][0]).not.toHaveProperty('routeContext');
+      expect(vi.mocked(mockMessageHandler).mock.calls[0][0]).not.toHaveProperty('routeContext');
     });
 
     it('#1533 (review R1 of #1553): replays a turn with no known speaker as one — routeContext.actorUnknown', async () => {

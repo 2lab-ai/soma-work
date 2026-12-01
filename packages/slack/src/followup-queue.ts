@@ -395,6 +395,18 @@ function withEditAdminMode(message: MessageEvent, adminMode: boolean): MessageEv
   return Object.keys(next).length > 0 ? { ...rest, routeContext: next } : rest;
 }
 
+/**
+ * #1533 (review R2 of #1553) — the host's admission of a node card's replay covers its words only: edited words are new
+ * words, which go through the owner-approval gate (the gate also binds the admission to the words it was made for).
+ */
+function withoutAdmittedReplay(message: MessageEvent): MessageEvent {
+  const route = message.routeContext as Record<string, unknown> | undefined;
+  if (!route || !('admittedReplay' in route)) return message;
+  const { admittedReplay: _admitted, ...rest } = route;
+  const { routeContext: _route, ...others } = message;
+  return Object.keys(rest).length > 0 ? ({ ...others, routeContext: rest } as MessageEvent) : (others as MessageEvent);
+}
+
 function storableMessage(message: MessageEvent): MessageEvent {
   const copy = cloneJson(message);
   if (copy.files !== undefined) copy.files = storableFiles(copy.files);
@@ -901,7 +913,9 @@ export class FollowupQueue {
   ): FollowupOpResult {
     return this.mutate(sessionKey, itemId, expectedEpoch, (item) => {
       if (item.state !== 'queued') return 'invalid-state';
-      item.message = withEditAdminMode({ ...item.message, text }, opts.adminModeInstruction === true);
+      item.message = withoutAdmittedReplay(
+        withEditAdminMode({ ...item.message, text }, opts.adminModeInstruction === true),
+      );
       this.enter(item, 'queued', '편집됨');
       return undefined;
     });

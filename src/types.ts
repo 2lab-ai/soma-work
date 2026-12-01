@@ -932,6 +932,8 @@ export interface ConversationSession {
     verbatimPrompt?: boolean;
     /** #1533 — nobody known said the overflowed turn (`routeContext.actorUnknown`): its replay says so too. */
     actorUnknown?: boolean;
+    /** #1533 — a node card's replay admitted for exactly its words (`@soma/slack/replay-admission`). */
+    admittedReplay?: string;
   } | null;
   // Wall-clock ms of the last transcript empty-text-block repair attempt
   // (proactive at fallback-compact arming, or reactive on a content-shaped

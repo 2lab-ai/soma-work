@@ -217,11 +217,12 @@ export interface MessageEvent {
      */
     actorUnknown?: boolean;
     /**
-     * #1533 (review R1 of #1553) — set only by the host on the emergency /compact replay of an overflowed turn
-     * (`dispatchPendingUserMessage` without `compactRedispatch`): a turn the owner-approval gate already let through,
-     * replayed as the person who sent it. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     * #1533 (review R1 · R2 of #1553) — set only by the host on a node card's emergency /compact replay of an overflowed
+     * turn: a turn the owner-approval gate already let through, replayed as the person who sent it. The admission of
+     * that very message (`replay-admission.ts`: its session, sender, ts and words) — edited words admit nothing.
+     * Host-only (`HOST_ONLY_ROUTE_FIELDS`).
      */
-    admittedReplay?: boolean;
+    admittedReplay?: string;
     /**
      * True only for goal auto-continuation injections. Such a turn must
      * NEVER supersede a live request: if the slot is busy when this event
