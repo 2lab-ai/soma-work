@@ -459,6 +459,12 @@ export interface ConversationSession {
    * synthetic auto-resume turn.
    */
   wasWorkingAtShutdown?: boolean;
+  /**
+   * 재개 대기 (2026-12-01) — a boot after an unclean exit held the follow-ups the restart cut in this session for
+   * its person: set then, kept across later restarts (a graceful one included, which would otherwise send them at
+   * boot), cleared by the person's next message, whose turn carries them.
+   */
+  heldRestartFollowupsAt?: number;
   actionPanel?: ActionPanelState;
   // Log verbosity bitmask (controls which output types are shown in Slack)
   logVerbosity?: number;

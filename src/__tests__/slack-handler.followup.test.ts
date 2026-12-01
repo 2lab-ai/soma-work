@@ -10226,9 +10226,58 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(steerTurn).toHaveBeenCalledTimes(1);
         expect(steerTurn.mock.calls[0][1].text).toBe(STEER_TEXT);
         expect(rowOf(booted).state).toBe('steered');
+        // Their word ended the hold: a later restart treats the session as any other.
+        expect(registrySession.heldRestartFollowupsAt).toBeUndefined();
         resume.release();
         await handled;
         for (let i = 0; i < 6; i++) await tick();
+      });
+
+      it('stays held through a later graceful restart until the person writes', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const first = bootFrom(snapshot, [], undefined, { uncleanExit: true });
+        first.booted.drainRestartRequeuedFollowups();
+        expect(registrySession.heldRestartFollowupsAt).toBeTypeOf('number');
+
+        // A deploy before the person replies: the graceful stop, then a graceful boot.
+        first.booted.prepareFollowupShutdown();
+        const afterStop = JSON.parse(
+          JSON.stringify((first.booted as any).getFollowupQueue().snapshot()),
+        ) as FollowupQueueSnapshot;
+        const { booted, postMessage } = bootFrom(afterStop, [], undefined, { uncleanExit: false });
+        const drain = vi.spyOn(booted as any, 'runFollowupDrainLoop');
+        const turnsBefore = createAgentSession.mock.calls.length;
+
+        expect(booted.drainRestartRequeuedFollowups()).toBe(0);
+        expect(booted.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
+        for (let i = 0; i < 4; i++) await tick();
+
+        expect(drain).not.toHaveBeenCalled();
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(rowOf(booted).state).toBe('queued');
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(1);
+      });
+
+      it('a held cut turn and its held follow-ups get one notice between them', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const heldRecord = {
+          sessionKey: SESSION_KEY,
+          channelId: CHANNEL,
+          threadTs: THREAD_TS,
+          ownerId: 'U_OWNER',
+          activityState: 'working',
+          shouldAutoResume: false,
+          resumeHeld: true,
+        };
+        const { booted, postMessage } = bootFrom(snapshot, [heldRecord], undefined, { uncleanExit: true });
+        const turnsBefore = createAgentSession.mock.calls.length;
+
+        await booted.notifyCrashRecovery();
+        booted.drainRestartRequeuedFollowups();
+        for (let i = 0; i < 4; i++) await tick();
+
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(1);
       });
 
       it('is left for its owner when a person stopped the work', async () => {

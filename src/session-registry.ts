@@ -315,6 +315,8 @@ interface SerializedSession {
   shutdownNotificationSent?: boolean;
   shutdownNotifiedAt?: number;
   wasWorkingAtShutdown?: boolean;
+  /** 재개 대기 — see ConversationSession. */
+  heldRestartFollowupsAt?: number;
   // Error auto-retry (#351): due time, owning run, budget and error context of
   // a pending retry, so a restart can re-arm it. The timer handle is runtime-only.
   pendingRetryAt?: number;
@@ -3987,6 +3989,7 @@ export class SessionRegistry {
             shutdownNotificationSent: session.shutdownNotificationSent,
             shutdownNotifiedAt: session.shutdownNotifiedAt,
             wasWorkingAtShutdown: session.wasWorkingAtShutdown,
+            heldRestartFollowupsAt: session.heldRestartFollowupsAt,
             // Pending error auto-retry (#351): the timer dies with the process,
             // so its due time, budget and context are what startup re-arms from.
             pendingRetryAt: session.pendingRetryAt,
@@ -4553,6 +4556,7 @@ export class SessionRegistry {
           shutdownNotificationSent: serialized.shutdownNotificationSent,
           shutdownNotifiedAt: serialized.shutdownNotifiedAt,
           wasWorkingAtShutdown: serialized.wasWorkingAtShutdown,
+          heldRestartFollowupsAt: finiteStamp(serialized.heldRestartFollowupsAt),
           pendingRetryAt: restoredRetryAt,
           pendingRetrySessionId:
             restoredRetryAt !== undefined && typeof serialized.pendingRetrySessionId === 'string'

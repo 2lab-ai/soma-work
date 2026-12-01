@@ -1620,6 +1620,7 @@ export class SlackHandler {
       const working = typeof r.shouldAutoResume === 'boolean' ? r.shouldAutoResume : r.activityState === 'working';
       if (working) autoResumed.add(r.sessionKey);
     }
+    let heldNow = false;
     for (const snapshot of queue.snapshot().sessions) {
       const cut = snapshot.items.filter((item) => isRestartCutUndelivered(item, now));
       if (cut.length === 0) continue;
@@ -1663,11 +1664,16 @@ export class SlackHandler {
         }
       }
       if (requeuedIds.length === 0) continue;
-      if (this.recovery.heldAfterUncleanExit) {
+      if (this.recovery.heldAfterUncleanExit || typeof live.heldRestartFollowupsAt === 'number') {
         // 재개 대기 (2026-12-01): no boot drain and no later check runs them. The person's message that resumes the
-        // session is its resume turn — it gets them, as a resume turn would (below); the boot tells the thread.
+        // session is its resume turn — it gets them, as a resume turn would (below); the boot tells the thread. The
+        // hold is saved on the session: a later restart, a graceful one too, keeps it until that message.
         for (const itemId of requeuedIds) {
           this.waitForTurnOpen(sessionKey, { rowKey: sessionKey, itemId, what: 'Restart-cut follow-up' });
+        }
+        if (live.heldRestartFollowupsAt === undefined) {
+          live.heldRestartFollowupsAt = now;
+          heldNow = true;
         }
         this.recovery.heldFollowups.add(sessionKey);
         continue;
@@ -1687,6 +1693,7 @@ export class SlackHandler {
       }
       if (!resumes) this.followupRestartKick.add(sessionKey);
     }
+    if (heldNow) this.claudeHandler.saveSessions?.();
   }
 
   /**
@@ -2946,6 +2953,12 @@ export class SlackHandler {
         // `{}` for claudeHandler, so this method may be missing in
         // mocks. Real ClaudeHandler always exports it (claude-handler.ts:374).
         const fullSession = this.claudeHandler.getSessionByKey?.(sessionResult.sessionKey);
+        if (fullSession?.heldRestartFollowupsAt !== undefined) {
+          // 재개 대기 ends with the person's word: this turn carries the follow-ups the restart cut (steered in as it
+          // opens; the rest drain at its end).
+          fullSession.heldRestartFollowupsAt = undefined;
+          this.claudeHandler.saveSessions?.();
+        }
         if (fullSession?.goal) {
           // #745: the answer to the stall question said "roll back to the first
           // failure" — this very turn runs from there. Read before the reset,
@@ -9338,9 +9351,14 @@ export class SlackHandler {
         continue;
       }
       if (this.recovery.heldAfterUncleanExit) {
-        // 재개 대기 (2026-12-01): after an unclean end the loop drives nothing on its own. Recorded
-        // stopped(unclean-exit) — kept across a later restart, 응답 필요 on the card — until a person's message or
-        // `goal resume` opens it again (.prd/39 D8).
+        // 재개 대기 (2026-12-01): after an unclean end the loop drives nothing on its own. A goal asking its owner
+        // (cap · stall) already waits for them — its question stays open, as it is, and their answer drives it.
+        if (phaseOf(session.goal)?.kind === 'asking') {
+          this.logger.info('Goal left asking its owner after an unclean exit — not kicked', { sessionKey });
+          continue;
+        }
+        // Any other is recorded stopped(unclean-exit) — kept across a later restart, 응답 필요 on the card — until a
+        // person's message or `goal resume` opens it again (.prd/39 D8).
         stopGoal(session.goal, 'unclean-exit');
         heldGoals++;
         this.logger.info('Goal not resumed after an unclean exit — it waits for a person (재개 대기)', { sessionKey });

@@ -24,6 +24,7 @@ vi.mock(import('../env-paths'), async (importOriginal) => {
   return { ...actual, DATA_DIR: '/tmp/soma-work-unclean-exit-hold-test' };
 });
 
+import { phaseOf } from '@soma/slack/goal/read';
 import { SessionRegistry } from '../session-registry';
 import { resetGoalContinuationOnUserMessage } from '../slack/goal-continuation';
 import { SlackHandler } from '../slack-handler';
@@ -231,6 +232,24 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
 
     expect(session.goal?.phase).toBeUndefined(); // running again: no longer stopped
     expect(session.goal?.continuationCount).toBe(0);
+  });
+
+  it('a goal already asking its owner (cap) is left asking: not stopped, not kicked, no second message', async () => {
+    writePreviousRun({ graceful: false });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const goalRecord = saved.find((s: any) => s.threadTs === 'ts-goal');
+    goalRecord.goal.capDmPendingAt = Date.now() - 60_000;
+    goalRecord.goal.capDecisionId = 'cap-1';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot();
+
+    await runBoot(b);
+
+    const goal = b.registry.getSessionByKey(b.key('ts-goal'))?.goal;
+    expect(phaseOf(goal)).toMatchObject({ kind: 'asking', ask: { kind: 'cap', roundId: 'cap-1' } });
+    expect(goal?.phase?.kind).not.toBe('stopped');
+    expect(b.goalKick).not.toHaveBeenCalled();
+    expect(texts(b.postMessage).map((p: any) => p.ts)).not.toContain('ts-goal');
   });
 
   it('SOMA_CRASH_AUTORESUME=1: the cut turn, the goal and the retry start as before', async () => {
