@@ -517,13 +517,22 @@ export async function startTurnProxy(options: {
 
   /** #1532 — the main side's own `rpc` call on a turn's connection: a piece of a file of the turn's folder. */
   const answerCall = (turn: Turn, frame: RpcCallFrame) => {
-    const fail = (message: string) => turn.link.send({ ch: 'rpc', type: 'fail', id: frame.id, message });
+    // The answer goes out now or after the read: a send that throws ends that answer, never the agent (an exception
+    // in a promise callback is an unhandled rejection, which ends the process).
+    const reply = (out: RpcFrame): void => {
+      try {
+        turn.link.send(out);
+      } catch (error) {
+        log(`turn proxy: a file-read answer could not be sent: ${(error as Error)?.message ?? String(error)}`);
+      }
+    };
+    const fail = (message: string) => reply({ ch: 'rpc', type: 'fail', id: frame.id, message });
     if (frame.method !== 'file-read') return fail(`${frame.method} is not a call this node answers`);
     if (frame.token !== turn.token) return fail('this turn token does not open this turn');
     if (!turn.folder) return fail('this turn has no folder');
-    // Asynchronous: telling where the opened file lies may start a helper (macOS) — the agent's loop goes on meanwhile.
+    // Asynchronous: the read is a helper process (`readAnchored`) — the agent's loop goes on meanwhile.
     void readTurnFile(turn.folder, frame.params).then(
-      (result) => turn.link.send({ ch: 'rpc', type: 'result', id: frame.id, result }),
+      (result) => reply({ ch: 'rpc', type: 'result', id: frame.id, result }),
       (error: Error) => fail(error.message),
     );
   };
