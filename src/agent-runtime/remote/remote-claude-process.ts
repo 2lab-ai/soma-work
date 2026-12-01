@@ -294,6 +294,8 @@ export interface RemoteSpawnTarget {
    */
   readonly secretValues?: readonly string[];
   readonly mainPaths?: readonly string[];
+  /** Review round 3 of #1564 — the node's own paths (its registered work root): never taken for main ones. */
+  readonly nodePaths?: readonly string[];
   readonly killExitDeadlineMs?: number;
   readonly maxBufferedStdout?: number;
 }
@@ -316,7 +318,7 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
     };
     const secretValues = [...secretValuesOf(options.env), ...(target.secretValues ?? [])];
     const mainPaths = [...mainPathsOf(options.env), ...(target.mainPaths ?? [])];
-    const findings = inspectSpawnFrame(frame, { secretValues, mainPaths });
+    const findings = inspectSpawnFrame(frame, { secretValues, mainPaths, nodePaths: target.nodePaths ?? [] });
     // Before any channel is opened: the SDK's spawn hook throwing fails the turn, and the node never hears of it.
     if (findings.length > 0) throw new RemoteSpawnRefusedError(findings);
     const turnToken = target.turnToken?.(turnId);
