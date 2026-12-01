@@ -1504,8 +1504,10 @@ const NODE_TURN_OPTION_KEYS = [
  * Review round 2 of #1564 — the owner's switch (`sandboxOff`, D3 "the owner can turn it off") turns off the card
  * folder as the only place written and the network allowlist, not the OS layer: on the owner's sandbox-off turn the
  * commands still run in the sandbox, reach every domain, read nothing the default profile denies — the node key stays
- * unreadable however a command spells its path — and write the card's folder and the temp folder
- * ({@link NODE_SANDBOX_OFF_WRITE}). Not the rest of the disk (bot reviews at 83fb8c7d · 718a1319): the node runs code
+ * unreadable however a command spells its path — and write the card's folder, the node's whole registered work root
+ * (review round 3 of #1564: D3 "writes held to the work root, the owner can turn it off" — other cards' folders too;
+ * the node runs nothing from there: `runnablePath`, `node-profile.ts`) and the temp folder ({@link
+ * NODE_SANDBOX_OFF_WRITE}). Not the rest of the disk (bot reviews at 83fb8c7d · 718a1319): the node runs code
  * outside the sandbox from places there — its CLI's own git, plugin hooks and MCP servers by PATH, the agent, links from
  * those into the home, settings they read — that no list could name all of; a program planted in one reads the key. No
  * command leaves the sandbox: `allowUnsandboxedCommands: false` ignores `dangerouslyDisableSandbox`, nothing is
@@ -1516,8 +1518,8 @@ const NODE_TURN_OPTION_KEYS = [
 function nodeSandboxProfile(options: {
   /** The owner's own turn with the owner's sandbox switch off (the port's `sandbox: 'off'`). */
   readonly ownerSwitchOff: boolean;
-  /** The card's folder relative to the node's work root (the port's): the work root is that many steps up. */
-  readonly cardFolder: string;
+  /** The node's registered work root (the port's — a node path), written by the owner's sandbox-off turn. */
+  readonly workRoot?: string;
   /** The speaker's network allowlist switch, on the node owner's own turn only. */
   readonly networkOff: boolean;
 }): NonNullable<Options['sandbox']> {
@@ -1528,7 +1530,9 @@ function nodeSandboxProfile(options: {
     allowUnsandboxedCommands: false,
     enableWeakerNetworkIsolation: true,
     filesystem: {
-      ...(options.ownerSwitchOff ? { allowWrite: [workRootFrom(options.cardFolder), ...NODE_SANDBOX_OFF_WRITE] } : {}),
+      ...(options.ownerSwitchOff
+        ? { allowWrite: [...(options.workRoot ? [options.workRoot] : []), ...NODE_SANDBOX_OFF_WRITE] }
+        : {}),
       denyRead: credentialPaths('~'),
     },
     network: {
@@ -1552,16 +1556,6 @@ const NODE_TURN_PROXY_HOST = '127.0.0.1';
  * `packages/soma-agent/src/node-env.ts`, names the same; the CLI's PATH there holds none of it).
  */
 const NODE_SANDBOX_OFF_WRITE = ['/tmp', '/private/tmp'] as const;
-
-/**
- * Review round 3 of #1564 (D3) — the node's registered work root as the card's folder sees it: `..` per step of the
- * card's folder below it (the port's relative folder). No node path goes into the frame: a main side whose HOME is
- * spelled like the node's refuses none (`wire-guard.ts`). The CLI resolves it from the folder it runs in.
- */
-function workRootFrom(cardFolder: string): string {
-  const steps = cardFolder.split('/').filter((part) => part !== '' && part !== '.');
-  return steps.map(() => '..').join('/') || '.';
-}
 
 /**
  * A node turn's options: the card's folder relative to the node's work root (#1533 — the port's), the env the port cut
@@ -1636,7 +1630,7 @@ function nodeTurnOptions(
   // turn is sandboxed; the owner's switch (the port says when it applies) frees the writes and the network only.
   options.sandbox = nodeSandboxProfile({
     ownerSwitchOff: prepared.sandbox === 'off',
-    cardFolder: prepared.cwd,
+    ...(prepared.workRoot ? { workRoot: prepared.workRoot } : {}),
     networkOff: args.networkOff && prepared.ownerTurn,
   });
   const from = ordinary as Record<string, unknown>;

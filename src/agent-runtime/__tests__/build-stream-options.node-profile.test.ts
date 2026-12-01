@@ -78,6 +78,7 @@ function port(sandbox: 'on' | 'off', ownerTurn = true) {
       mcpServers: {},
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
+      workRoot: '/Users/owner/soma-work',
       sandbox,
       workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     }),
@@ -191,10 +192,10 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
       allowUnsandboxedCommands: false,
     });
     expect(options.sandbox?.excludedCommands).toBeUndefined();
-    // Review round 3 of #1564 (D3): the card's folder (the CLI's own default), the node's whole registered work root —
-    // named from the card's folder (`..` per step of the port's relative folder: no node path in the frame, so a main
-    // side whose HOME is spelled like the node's refuses nothing) — and the temp folder; not the rest of the disk.
-    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['..', ...TURN_TEMP_ROOTS]);
+    // Review round 3 of #1564 (D3): the card's folder (the CLI's own default), the node's whole registered work root
+    // (the port's, a node path — named relative to the card's folder the CLI did not take it: measured) and the temp
+    // folder; not the rest of the disk.
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['/Users/owner/soma-work', ...TURN_TEMP_ROOTS]);
     expect(TURN_TEMP_ROOTS).toEqual(['/tmp', '/private/tmp']);
     expect(options.sandbox?.filesystem?.denyWrite).toBeUndefined();
     expect(options.sandbox?.filesystem?.disabled).toBeUndefined();

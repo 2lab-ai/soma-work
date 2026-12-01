@@ -629,7 +629,17 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           return split.stdio;
         },
       });
-      return { env, factory, mcpServers, clearances: clearance, cwd, sandbox, ownerTurn, workspace };
+      return {
+        env,
+        factory,
+        mcpServers,
+        clearances: clearance,
+        cwd,
+        workRoot: row.workRoot,
+        sandbox,
+        ownerTurn,
+        workspace,
+      };
     },
     endTurn(binding: TurnBinding): boolean {
       const end = live.get(bindingKey(binding));

@@ -119,6 +119,11 @@ export interface PreparedNodeTurn {
    */
   readonly cwd: string;
   /**
+   * Review round 3 of #1564 (D3) — the node's registered work root (its path there): what an owner's sandbox-off turn
+   * writes besides its card's folder and the temp folder. Absent: the card's folder and the temp folder only.
+   */
+  readonly workRoot?: string;
+  /**
    * #1533 (D3) — the node's SDK sandbox for this turn: `on` (writes held to the card's folder) unless the node's owner
    * switched it off and this is the owner's own turn.
    */
