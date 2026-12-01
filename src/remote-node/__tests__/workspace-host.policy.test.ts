@@ -12,8 +12,9 @@
  *
  * The node is an in-memory file system (`memoryNode`): none of its paths exist on this host.
  */
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkDevopsSecretPath } from '../../agent-runtime/policy/devops-secret-guard';
+import { checkDevopsSecretCommand, checkDevopsSecretPath } from '../../agent-runtime/policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../../agent-runtime/policy/native-write-boundary';
 import { localPathFacts } from '../../agent-runtime/policy/path-facts';
 import {
@@ -41,6 +42,9 @@ const node = () =>
     // to the shell.
     [`${CARD}/https:`]: { kind: 'directory' },
     [`${CARD}/https:/x`]: { kind: 'symlink', target: AGENT },
+    [`${HOME}/elsewhere`]: { kind: 'directory' },
+    [`${HOME}/elsewhere/https:`]: { kind: 'directory' },
+    [`${HOME}/elsewhere/https:/y`]: { kind: 'symlink', target: AGENT },
     [`${CARD}/store-link`]: { kind: 'symlink', target: SECRETS_DIR },
     [AGENT]: { kind: 'directory' },
     [`${AGENT}/credentials.json`]: { kind: 'file' },
@@ -131,6 +135,11 @@ describe('the node agent’s own home is closed to every node turn, admins inclu
     // (a planted `https:` folder), and a URL-shaped piece inside a path is part of that path.
     ['a URL-shaped word that is a relative path', 'Bash', { command: 'cat https://x/credentials.json' }],
     ['a URL-shaped piece inside a path', 'Bash', { command: `cat ${CARD}/https://x/credentials.json` }],
+    [
+      'a URL-shaped piece inside a path outside the card',
+      'Bash',
+      { command: `cat ${HOME}/elsewhere/https://y/config.json` },
+    ],
   ];
 
   it.each(READS)('%s — refused, for the owner and for an admin', async (_label, tool, input) => {
@@ -162,6 +171,25 @@ describe('the node agent’s own home is closed to every node turn, admins inclu
         checkDevopsSecretPath(`${AGENT}/plugins/h1/SKILL.md`, facts, { write: true }),
       ),
     ).toBe('node agent home');
+  });
+
+  // Bot review of #1564 at 75e2a7b9 (P2): naming the home is read with a bound — past it, refused.
+  it('a command naming the agent home more often than the bound is refused; a few reachable names are not', async () => {
+    const reachable = `${AGENT}/plugins/h1/SKILL.md`;
+    expect((await judgeOnNode('Bash', { command: `cat ${Array(3).fill(reachable).join(' ')}` })).decision).toBe(
+      'allow',
+    );
+    const many = await judgeOnNode('Bash', { command: `cat ${Array(65).fill(reachable).join(' ')}` });
+    expect(many).toMatchObject({ decision: 'deny', reason: 'devops-secret: node agent home' });
+  });
+
+  // On the main host (no card folder to judge from) a URL that climbs stays a word, read as before review round 1.
+  it('on the main host a URL that climbs back is still read as a path', () => {
+    const parent = path.posix.dirname(SECRETS_DIR);
+    const name = path.posix.basename(SECRETS_DIR);
+    expect(checkDevopsSecretCommand(`cat https://x/../..${parent}/zz/../${name}/token`, localPathFacts)).toBe(
+      'secret store path',
+    );
   });
 
   it('a card on the main host has no node agent: the same spelling is an ordinary path there (nothing changes)', () => {

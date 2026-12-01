@@ -345,12 +345,17 @@ function namesAgentHome(lower: string, roots: AgentHomeRoots): boolean {
     const name = posixPath.basename(home);
     if (name.startsWith('.') && name.length > 2) names.add(name);
   }
-  // Where the rest of a word leads from the home: normalised below a stand-in for it.
+  // Where the rest of a word leads from the home: normalised below a stand-in for it. Bounded (bot review at 75e2a7b9):
+  // the rest is read no further than any openable path, and a string naming the home more often than that is refused.
   const anchor = '/0/1/2/3/agent-home';
+  const restOfWord = new RegExp(`[^\\s;&|()\`<>'"]{0,${MAX_OPENABLE_PATH}}`, 'y');
+  let named = 0;
   for (const name of names) {
     const pattern = new RegExp(`(?:^|[^\\w.-])${escapeRegExp(name)}(?![\\w.-])`, 'g');
     for (const match of lower.matchAll(pattern)) {
-      const rest = /^[^\s;&|()`<>'"]*/.exec(lower.slice((match.index ?? 0) + match[0].length))?.[0] ?? '';
+      if (++named > MAX_LINK_RESOLVED_WORDS) return true;
+      restOfWord.lastIndex = (match.index ?? 0) + match[0].length;
+      const rest = restOfWord.exec(lower)?.[0] ?? '';
       // The home itself, or something run into it that is not a path step (`.soma-agent+…`): named.
       if (!rest.startsWith('/')) return true;
       const landed = posixPath.normalize(`${anchor}${rest}`);
@@ -384,17 +389,24 @@ const SHELL_PIECE_SPLIT_RE = /[=:,@]/;
 /**
  * A network URL (`https://host/…`, a git or object-store URL) in an unquoted shell string (whose `//` is collapsed):
  * the host's path, not one the command opens here (review round 1 of #1564 — a PR body's links were read as paths). A
- * `file:` URL is not one. It ends where the shell's word does — at a space, an operator or a redirection (bot review at
+ * `file:` URL is not one. It starts a word (or an option's `=` / `,` value) — inside a path it is part of that path (bot
+ * review at 75e2a7b9) — and ends where the shell's word does: at a space, an operator or a redirection (bot review at
  * 282f2e99: `https://x;cat<path` is two words, the second judged).
  */
-const NETWORK_URL_RE = /\b(?:https?|wss?|ftps?|git|s3|gs):\/{1,2}[^\s/.;&|()`<>][^\s;&|()`<>]*/gi;
+const NETWORK_URL_RE = /(?<=^|[\s;&|()`<>=,])(?:https?|wss?|ftps?|git|s3|gs):\/{1,2}[^\s/.;&|()`<>][^\s;&|()`<>]*/gi;
 
 /**
- * The network URLs of an unquoted shell string taken out, each a word break — but not one that climbs (`/..`): to the
- * shell that is a relative path (`https:` a folder), opened from the current one.
+ * An unquoted shell string's network URLs taken out (each a word break), and the URLs. A URL that climbs (`/..`) stays
+ * a word too: to the shell it is a relative path (`https:` a folder) — on a node card every URL-shaped word is also
+ * judged as one ({@link commandReaches}).
  */
-function withoutNetworkUrls(unquoted: string): string {
-  return unquoted.replace(NETWORK_URL_RE, (url) => (/\/\.\.(?:\/|$)/.test(url) ? url : ' '));
+function splitNetworkUrls(unquoted: string): { readonly rest: string; readonly urls: readonly string[] } {
+  const urls: string[] = [];
+  const rest = unquoted.replace(NETWORK_URL_RE, (url) => {
+    urls.push(url);
+    return /\/\.\.(?:\/|$)/.test(url) ? url : ' ';
+  });
+  return { rest, urls };
 }
 
 /** A word's home prefix as the shell expands it: `~`, `$HOME`, `${HOME}`. */
@@ -410,15 +422,27 @@ const MAX_LINK_RESOLVED_WORDS = 64;
  * A path word of an unquoted shell string that reaches the secret store — or (review round 1 of #1564) a node agent's
  * home — the way the OS reads it: the word and its pieces, `{a,b}` expanded, `~` and `$HOME` expanded, `.` and `..`
  * collapsed, through links, any case; on a node card a relative word from the card's folder (`cwd`). A network URL is
- * no path. A command that changes directory first (`cd <cfg> && cat secrets/x`) or a shell wildcard (`<cfg>/sec*\/x`)
- * is past a lexical check — the sandbox `denyRead` holds there.
+ * no absolute path (`//host/…` is not `/host/…`); on a node card it is judged as the relative path the shell would open
+ * from the card's folder (a folder named `https:` there is a folder — bot review at 75e2a7b9). A command that changes
+ * directory first (`cd <cfg> && cat secrets/x`) or a shell wildcard (`<cfg>/sec*\/x`) is past a lexical check — the
+ * sandbox `denyRead` holds there.
  */
 function commandReaches(unquoted: string, facts: PathFactsHost, cwd?: string): 'store' | 'agent' | null {
   const roots = storeRoots(facts);
   const agent = agentHomeRoots(facts);
   const seen = new Set<string>();
   const seenPieces = new Set<string>();
-  for (const word of withoutNetworkUrls(unquoted).split(SHELL_WORD_SPLIT_RE)) {
+  const { rest, urls } = splitNetworkUrls(unquoted);
+  if (cwd !== undefined) {
+    for (const url of urls) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      const resolveLinks = seen.size <= MAX_LINK_RESOLVED_WORDS;
+      if (isSecretStorePath(url, false, facts, roots, resolveLinks, cwd)) return 'store';
+      if (isAgentHomePath(url, false, facts, { cwd, resolveLinks }, agent)) return 'agent';
+    }
+  }
+  for (const word of rest.split(SHELL_WORD_SPLIT_RE)) {
     if (!word.includes('/')) continue;
     for (const piece of [word, ...word.split(SHELL_PIECE_SPLIT_RE)]) {
       if (!piece.includes('/') || seenPieces.has(piece)) continue;

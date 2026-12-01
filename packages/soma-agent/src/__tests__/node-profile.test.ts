@@ -225,6 +225,34 @@ describe('materializeProfile', () => {
     expect(fs.existsSync(root)).toBe(false);
   });
 
+  // Bot review of #1564 at 75e2a7b9 (P2): an agent home reached through a link — its configured and its real spelling
+  // differ — is closed by both, and its turn's root goes with the turn.
+  it('review round 1 of #1564: a linked agent home is closed by both spellings', async () => {
+    const n = node('linked-home');
+    const realHome = path.join(dir, 'linked-home', 'real-agent-home');
+    fs.mkdirSync(realHome, { recursive: true });
+    const linked = path.join(dir, 'linked-home', 'agent-home-link');
+    fs.symlinkSync(realHome, linked);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(linked)),
+      read: mainSide({}).read,
+    });
+    const root = after(made.args, '--project-config-root');
+    const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+    expect(settings.sandbox.filesystem.denyRead).toEqual([linked, realHome]);
+    expect(settings.sandbox.filesystem.allowRead).toEqual(
+      expect.arrayContaining([path.join(linked, 'plugins'), path.join(realHome, 'plugins')]),
+    );
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining([`Read(/${linked}/*.json)`, `Read(/${realHome}/*.json)`, `Edit(/${realHome}/**)`]),
+    );
+    made.release();
+
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
   it('review R1 of #1553: a project MCP config above the root, a root that is a link or inside the work root: the spawn is refused', async () => {
     const read = mainSide({}).read;
     const planted = node('mcp-above');
