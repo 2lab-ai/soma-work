@@ -20009,10 +20009,10 @@ function repaintPanelControlsFor(key) {
 var GOAL_STATUS_LABELS = { active: '진행 중', paused: '일시정지', complete: '완료' };
 var GOAL_STATUS_TONE = { active: 'run', paused: 'wait', complete: 'done' };
 // .prd/39 S3 — the slot goal's phase as the chip names it (server KanbanGoal current.phase, GoalCardPhase): 'kind' or 'kind:why'.
-var GOAL_PHASE_LABELS = { opening: '시작 중', running: '진행 중', retrying: '판정 재시도', 'asking:cap': '계속할까요?', 'asking:stall': '답을 기다림', stopped: '멈춤', 'stopped:judge-failed': '멈춤 · 판정 실패', 'stopped:start-failed': '멈춤 · 시작 실패', 'stopped:resume-failed': '멈춤 · 재개 실패', hold: '일시정지' };
+var GOAL_PHASE_LABELS = { opening: '시작 중', running: '진행 중', retrying: '판정 재시도', 'asking:cap': '계속할까요?', 'asking:stall': '답을 기다림', stopped: '멈춤', 'stopped:judge-failed': '멈춤 · 판정 실패', 'stopped:start-failed': '멈춤 · 시작 실패', 'stopped:resume-failed': '멈춤 · 재개 실패', 'stopped:unclean-exit': '멈춤 · 비정상 종료', hold: '일시정지' };
 var GOAL_PHASE_TONE = { opening: 'run', running: 'run', retrying: 'wait', asking: 'wait', stopped: 'wait', hold: 'wait' };
 // .prd/39 S6 — why the goal placed a card the board's rules left in DONE (server KanbanSession.goalBoard.why).
-var GOAL_BOARD_LABELS = { turn: '턴 시작 중', resume: '재시작 뒤 이어서 시작', driven: '목표 이어가는 중', cap: '목표 이어하기 한도 — 계속할까요?', stall: '목표가 같은 이유로 막힘 — 답을 기다림', 'judge-failed': '목표 멈춤 — 완료 판정 실패', 'start-failed': '목표 멈춤 — 이어하기 시작 실패', 'resume-failed': '목표 멈춤 — 재개 실패' };
+var GOAL_BOARD_LABELS = { turn: '턴 시작 중', resume: '재시작 뒤 이어서 시작', driven: '목표 이어가는 중', cap: '목표 이어하기 한도 — 계속할까요?', stall: '목표가 같은 이유로 막힘 — 답을 기다림', 'judge-failed': '목표 멈춤 — 완료 판정 실패', 'start-failed': '목표 멈춤 — 이어하기 시작 실패', 'resume-failed': '목표 멈춤 — 재개 실패', 'unclean-exit': '목표 멈춤 — 비정상 종료 뒤 재개 대기' };
 // The goal mark (P7): the 2lab icon set's target glyph, not the bullseye emoji.
 var GOAL_SVG = '<i data-ui-icon="target"></i>';
 var GOAL_VIA_LABELS = { user: '직접 완료', 'eval-model': '평가 모델 완료' };

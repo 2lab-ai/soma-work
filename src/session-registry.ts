@@ -616,11 +616,27 @@ export interface CrashRecoveredSession {
    */
   shouldAutoResume: boolean;
   /**
+   * The previous process ended without its graceful shutdown and this session's
+   * cut turn would have been resumed: it is not (`shouldAutoResume` is false) —
+   * it waits for a person (재개 대기), and `notifyCrashRecovery` tells its thread
+   * so. Absent otherwise. See {@link SessionRegistry.isResumeHeldAfterUncleanExit}.
+   */
+  resumeHeld?: true;
+  /**
    * #966 — the subagents this restart stopped (the session's registry, read
    * before the load marked them `unknown`), named in the restart resume so the
    * model can `SendMessage` each one. Absent when none.
    */
   stoppedAgents?: StoppedAgentRef[];
+}
+
+/** How the last load reads the previous process's end. */
+export interface LoadSessionsOptions {
+  /**
+   * `SOMA_CRASH_AUTORESUME` — after an unclean end, resume the cut turns as after a
+   * graceful restart (the behaviour before 2026-12-01). Default false: they wait.
+   */
+  autoResumeAfterUncleanExit?: boolean;
 }
 
 /** An incident attempt the restart left owing Eagle a result (posted by SlackHandler.notifyCrashRecovery). */
@@ -756,6 +772,7 @@ export class SessionRegistry {
   private expiryCallbacks?: SessionExpiryCallbacks;
   private beforeSessionDelete?: BeforeSessionDeleteCallback;
   private _crashRecoveredSessions: CrashRecoveredSession[] = [];
+  private _resumeHeldAfterUncleanExit = false;
   private _incidentResultsOwed: IncidentResultOwed[] = [];
 
   /**
@@ -3822,6 +3839,17 @@ export class SessionRegistry {
     this._crashRecoveredSessions = [];
   }
 
+  /**
+   * Decided by the last `loadSessions()`, over the whole file: the previous process ended without its graceful
+   * shutdown (no session carries `shutdownNotificationSent` — `notifyShutdown` stamps every session that has a
+   * model session id before the final save, so its absence means that path never ran: a kill, a crash, a
+   * watchdog exit, a host panic, a power loss) and the operator did not opt back into auto-resume. While true the
+   * boot starts no turn on its own: every session it would have started waits for a person (재개 대기).
+   */
+  isResumeHeldAfterUncleanExit(): boolean {
+    return this._resumeHeldAfterUncleanExit;
+  }
+
   /** Incident attempts the last load found owing Eagle a result. Taken once: the list is emptied. */
   takeIncidentResultsOwed(): IncidentResultOwed[] {
     const owed = this._incidentResultsOwed;
@@ -4371,9 +4399,10 @@ export class SessionRegistry {
     this.addCarriedRaw(tornSidecar);
   }
 
-  loadSessions(): number {
+  loadSessions(opts: LoadSessionsOptions = {}): number {
     this.sweepOrphanSaveTempFiles();
     this.loadSafeguardTombstones();
+    this._resumeHeldAfterUncleanExit = false;
     try {
       if (!fs.existsSync(SESSIONS_FILE)) {
         this.logger.debug('No sessions file found');
@@ -4399,6 +4428,20 @@ export class SessionRegistry {
       const epicTreeExempt = exemptEpicTreeTaskIds(Array.isArray(sessionsArray) ? sessionsArray : []);
       this._crashRecoveredSessions = [];
       this._incidentResultsOwed = [];
+      // 2026-12-01 — a host panicked from builds its sessions ran; after each reboot the boot resumed the same
+      // sessions and the builds panicked it again. Without the graceful shutdown's stamp on any session the previous
+      // process ended uncleanly: nothing is resumed on its own, each session waits for a person.
+      const anySession = Array.isArray(sessionsArray) && sessionsArray.length > 0;
+      const gracefulStop = anySession && sessionsArray.some((s) => s?.shutdownNotificationSent === true);
+      const holdResume = anySession && !gracefulStop && opts.autoResumeAfterUncleanExit !== true;
+      this._resumeHeldAfterUncleanExit = holdResume;
+      if (anySession && !gracefulStop) {
+        this.logger.warn(
+          holdResume
+            ? 'Previous process ended without a graceful shutdown — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
+            : 'Previous process ended without a graceful shutdown — SOMA_CRASH_AUTORESUME is on: cut turns resume',
+        );
+      }
 
       for (const serialized of sessionsArray) {
         const lastActivity = new Date(serialized.lastActivity);
@@ -4791,6 +4834,10 @@ export class SessionRegistry {
         //   (uncaughtException path saves but doesn't notify). Fall back to
         //   the persisted `activityState`: if non-idle, the session was
         //   actively processing and the user is still waiting for output.
+        //   When the whole file carries no marker (`holdResume`), the previous
+        //   process ended uncleanly: the cut turn is not resumed — it waits for
+        //   a person (`resumeHeld`, 재개 대기). In a graceful boot a record the
+        //   shutdown could not reach still resumes as before.
         // A session that went to sleep while the process was down is not resumed:
         // it still gets the restart notice it was promised (symmetry), never an auto-resume.
         if (serialized.shutdownNotificationSent) {
@@ -4808,6 +4855,8 @@ export class SessionRegistry {
             ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
           });
         } else if (!sleptOnLoad && serialized.activityState && serialized.activityState !== 'idle') {
+          const cutTurn = serialized.activityState === 'working' && !stoppedByPerson;
+          const held = cutTurn && holdResume;
           this._crashRecoveredSessions.push({
             channelId: serialized.channelId,
             threadTs: serialized.threadTs,
@@ -4817,7 +4866,8 @@ export class SessionRegistry {
             sessionKey: derivedKey,
             title: serialized.title,
             workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot = serialized.activityState === 'working' && !stoppedByPerson),
+            shouldAutoResume: (resumeOnBoot = cutTurn && !held),
+            ...(held ? { resumeHeld: true as const } : {}),
             ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
           });
         }

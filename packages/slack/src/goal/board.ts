@@ -6,7 +6,7 @@
  *
  *   2. a turn holds the session (S1 `turnHeld`), or a restart cut it and its resume has not run (S5) → 진행 중
  *   3. the slot's active goal asks the owner (cap · stall), or the loop stopped it on its own
- *      (judge-failed · start-failed · resume-failed)                                                → 응답 필요
+ *      (judge-failed · start-failed · resume-failed · unclean-exit)                                 → 응답 필요
  *   4. the slot's active goal is opening · retrying · running and someone drives it (S1 `driven`: a run on the slot,
  *      the loop judging or injecting, a drive deferred until the slot frees)                        → 진행 중
  *   5. anything else stays DONE — a hold reads as 일시정지, a person's stop as 멈춤 ({@link goalCardPhase}).

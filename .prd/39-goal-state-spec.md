@@ -116,6 +116,7 @@ GoalPhase =
       why = 'judge-failed'     판정 호출 재시도 소진
           | 'start-failed'     이어하기가 시작하지 못함
           | 'resume-failed'    자동 재개가 같은 실패를 반복(#948)
+          | 'unclean-exit'     직전 프로세스가 정상 종료 경로 없이 끝났다(강제 종료 · 크래시 · 호스트 패닉) — 부팅이 굴리지 않고 사람을 기다린다(2026-12-01)
           | 'person-stopped'   사람이 턴을 멈췄다(`user-stop` · `user-interrupted`) — 사람의 말이 마지막 말
 ```
 
@@ -127,6 +128,7 @@ GoalPhase =
           판정: 같은 실패 ──▶ asking(stall)         ▼
           판정: 다음 이어하기가 필요한데 한도 소진 ──▶ asking(cap)     stopped(judge-failed)
           이어하기 시작 실패 ──▶ stopped(start-failed)     자동 재개 반복 실패 ──▶ stopped(resume-failed)
+          비정상 종료 뒤 부팅(`SOMA_CRASH_AUTORESUME` 꺼짐) ──▶ stopped(unclean-exit)
           사람의 멈춤(user-stop · user-interrupted) ──▶ stopped(person-stopped)
  (종료 중단 `shutdown`은 단계를 바꾸지 않는다 — 재시작 복구가 끊긴 턴으로 이어받는다. 턴 교체 `supersede`도 바꾸지 않는다 — 새 턴의
   끝이 구동한다. 세션 닫기 `session-close`는 세션이 끝나므로 구동할 것이 없다. 이 셋은 "이번 구동만 건너뜀"이다.)
@@ -201,7 +203,7 @@ RecoveryRecord = { raw: { activityState, wasWorkingAtShutdown, personStopped }, 
 
 1. 기존 규칙: 에픽 상태 → 사용자 작업 큐 대기 → 수면 · 종료 → 열린 질문 · 권한 · 승인(응답 필요) → 레인 대기(작업 큐 칸)
 2. `turnHeld` 또는 재개 대기(S5 `pending`) → 진행 중
-3. 슬롯의 active goal이 `asking` 또는 `stopped`(판정 실패 · 시작 실패 · 재개 실패) → 응답 필요(+ 이유). `stopped(person-stopped)`는 5로 간다
+3. 슬롯의 active goal이 `asking` 또는 `stopped`(판정 실패 · 시작 실패 · 재개 실패 · 비정상 종료) → 응답 필요(+ 이유). `stopped(person-stopped)`는 5로 간다
 4. 슬롯의 active goal이 `opening` · `retrying` · `running`이고 `driven`(판정 · 주입 · 미뤄 둔 다음 일 포함) → 진행 중
 5. 그 밖 → 한가함. hold는 일시정지 칩, `stopped(person-stopped)`는 멈춤 칩.
 
@@ -229,7 +231,7 @@ RecoveryRecord = { raw: { activityState, wasWorkingAtShutdown, personStopped }, 
 | D5 | 완료된 goal은 슬롯에서 내려가 히스토리에만 있다. 표면("최근 완료")은 **같은 PR**에서 히스토리를 읽게 바뀐다 | 이중 저장(X13)과 이중 집계를 없앤다 |
 | D6 | "슬롯의 paused"는 **hold** `{why}` 하나의 뜻이고 만드는 길도 하나(`holdCurrentGoal`)다. 첫 턴 취소는 `hold(opening-cancelled)` → 삭제의 두 단계를 유지한다: 다음 goal의 첫 턴 승인이 실패하거나 중간에 죽어도 취소된 goal은 hold로 남아 다시 돌지 않는다 | 만드는 곳마다 필드가 달랐다(38 §2.3). 취소 안전장치는 지금 계약을 그대로 이름 붙인 것 |
 | D7 | 한도 소진 = `asking(cap)`(S3 규칙). `goal max n`: `asking(cap)`이고 n > 카운터면 질문을 닫고(DM 재작성) `running` + 구동; `running`이고 n ≤ 카운터면 `running` 그대로 — 다음 판정이 이어하기를 원할 때 묻는다 | X5 · X16. #581에서 시도했다 되돌린 명시 상태를 단계로 다시 둔다 |
-| D8 | 재시도 소진 · 이어하기 시작 실패 · 자동 재개 반복 실패 · 사람의 멈춤(`user-stop` · `user-interrupted`만)은 `stopped{why}`로 저장한다. 앞의 셋은 카드에 응답 필요 + 이유로, 사람의 멈춤은 한가함 + 멈춤 칩으로 보인다(사람이 스스로 멈춘 일로 응답 필요를 띄우지 않는다). 사람의 말 · `goal resume`이 다시 연다. 종료 · 턴 교체 · 세션 닫기 중단은 단계를 바꾸지 않는다 | X7 · X18. 지금은 알림이나 메모리 집합만 남고 goal은 active였다 |
+| D8 | 재시도 소진 · 이어하기 시작 실패 · 자동 재개 반복 실패 · 비정상 종료 뒤 부팅(2026-12-01) · 사람의 멈춤(`user-stop` · `user-interrupted`만)은 `stopped{why}`로 저장한다. 앞의 넷은 카드에 응답 필요 + 이유로, 사람의 멈춤은 한가함 + 멈춤 칩으로 보인다(사람이 스스로 멈춘 일로 응답 필요를 띄우지 않는다). 사람의 말 · `goal resume`이 다시 연다. 종료 · 턴 교체 · 세션 닫기 중단은 단계를 바꾸지 않는다 | X7 · X18. 지금은 알림이나 메모리 집합만 남고 goal은 active였다 |
 | D9 | goal을 바꾸는 표면은 모두 `commitGoalChange` 하나로 끝난다: 에폭 · 프롬프트 무효화 · 저장 · 대시보드 방송 · 효과 · 구동 의무. 단 cap 답처럼 저장 전에 지켜야 할 순서가 있는 전이는 그 순서를 전이가 선언한다(저널 → 결정 저장 → DM 재작성, 저장 실패면 질문 복원) | 같은 일을 하는 사본 4개(38 인벤토리 D)를 합친다. X5 · X9. cap 답의 2단계 약속은 일반 순서로 바꾸지 않는다 |
 | D10 | 되돌리기(스냅샷 복원)는 은퇴한 질문을 되살리지 않는다 — 모든 되돌리기가 같은 함수를 쓴다 | X8. 지금은 일시정지 되돌리기만 그렇다 |
 | D11 | `/new` · `/renew`는 슬롯 · 대기열 · 선반을 비운다(히스토리는 남긴다). 보관은 대기열도 담는다. 봇 스레드 이동은 대기열 · 선반 · 히스토리를 옮기고, 열린 질문은 닫고 에폭을 올린다 | X10 · X11 · X12 |
