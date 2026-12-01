@@ -37,6 +37,10 @@ const node = () =>
     [CARD]: { kind: 'directory' },
     [`${CARD}/notes.txt`]: { kind: 'file' },
     [`${CARD}/home-link`]: { kind: 'symlink', target: AGENT },
+    // A folder named like a URL's scheme, with a link in it (bot review at 75e2a7b9): `https://x/…` is a relative path
+    // to the shell.
+    [`${CARD}/https:`]: { kind: 'directory' },
+    [`${CARD}/https:/x`]: { kind: 'symlink', target: AGENT },
     [`${CARD}/store-link`]: { kind: 'symlink', target: SECRETS_DIR },
     [AGENT]: { kind: 'directory' },
     [`${AGENT}/credentials.json`]: { kind: 'file' },
@@ -123,6 +127,10 @@ describe('the node agent’s own home is closed to every node turn, admins inclu
     ['a path after a URL and a pipe', 'Bash', { command: 'echo https://example.com/a|cat - home-link/config.json' }],
     ['a redirection right after a URL', 'Bash', { command: 'echo https://example.com/a>/tmp/x<home-link/config.json' }],
     ['a “URL” that climbs back into the folder', 'Bash', { command: 'cat https://x/../../home-link/credentials.json' }],
+    // Bot review of #1564 at 75e2a7b9 (P1): a URL-shaped word is the relative path the shell opens from the card's folder
+    // (a planted `https:` folder), and a URL-shaped piece inside a path is part of that path.
+    ['a URL-shaped word that is a relative path', 'Bash', { command: 'cat https://x/credentials.json' }],
+    ['a URL-shaped piece inside a path', 'Bash', { command: `cat ${CARD}/https://x/credentials.json` }],
   ];
 
   it.each(READS)('%s — refused, for the owner and for an admin', async (_label, tool, input) => {
