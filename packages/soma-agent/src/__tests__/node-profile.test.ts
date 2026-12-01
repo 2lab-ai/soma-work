@@ -462,6 +462,18 @@ describe('materializeProfile', () => {
     expect(programFolders({}, ['/usr/bin/node', program], [n.workRoot])).toContain('/');
   });
 
+  // Astra after review round 5 of #1564 (P1): the work root missing at the agent's start — an entry point whose
+  // resolution cannot be followed to its end stands for `/` (refused), not for where it would land lexically.
+  it('work root missing at agent start: an agent program that cannot be followed to its end stands for /', () => {
+    const home = path.join(dir, 'missing-work-root');
+    const work = path.join(home, 'soma-work');
+    fs.mkdirSync(path.join(home, 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'agent', 'cli.js'), '');
+    fs.symlinkSync(`${work}/x/../../agent/cli.js`, path.join(home, 'cli-link.js'));
+    expect(fs.existsSync(work)).toBe(false);
+    expect(programFolders({}, ['/usr/bin/node', path.join(home, 'cli-link.js')], [work])).toContain('/');
+  });
+
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
     const n = node('home-inside-work');
     const inside = path.join(n.workRoot, '.soma-agent');

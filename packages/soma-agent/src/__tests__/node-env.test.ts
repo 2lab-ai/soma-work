@@ -297,6 +297,26 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     }
   });
 
+  // Astra after review round 5 of #1564 (P1): a resolution cannot be followed past a name that is not there — with the
+  // work root not made yet at the agent's start, `<work>/x/../../bin/tool` was taken for `<home>/bin/tool`, and the
+  // PATH (fixed then) kept a program that later resolves through the work root. Not followed to its end: dropped.
+  it('work root missing at agent start: a PATH program whose resolution cannot be followed to its end leaves the PATH', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-missing-')));
+    const home = path.join(root, 'home');
+    const work = path.join(home, 'soma-work');
+    fs.mkdirSync(path.join(home, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'bin', 'tool'), '#!/bin/sh\n', { mode: 0o755 });
+    const bin = path.join(root, 'path-bin');
+    fs.mkdirSync(bin);
+    fs.symlinkSync(`${work}/x/../../bin/tool`, path.join(bin, 'tool'));
+    try {
+      expect(fs.existsSync(work)).toBe(false);
+      expect(runnablePath([bin, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
   // card's): the system folders instead — those that pass the same rule (bot review at 112fd9b1; on macOS `/usr/sbin`
   // holds a link through a folder nobody may look into, so it goes).
