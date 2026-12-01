@@ -254,7 +254,8 @@ describe('the actions (#1557)', () => {
   beforeEach(() => {
     log.length = 0;
     store.clear();
-    document.body.innerHTML = '<div id="node-detail"></div>';
+    (globalThis as unknown as { document: { body: { innerHTML: string } } }).document.body.innerHTML =
+      '<div id="node-detail"></div>';
   });
 
   it('종료 takes two presses, then posts the pid with its task and start time (CSRF on)', async () => {

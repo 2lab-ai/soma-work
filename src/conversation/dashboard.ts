@@ -8557,7 +8557,7 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .cap-meter.is-low { --cap-c: var(--st-wait); }
 .cap-meter.is-empty, .cap-meter.is-hot { --cap-c: var(--st-fail); }
 .cap-tile-note { margin-top: auto; font-size: 12px; color: var(--text-tertiary); }
-.cap-tile-note.is-warn { color: var(--st-fail-text, var(--st-fail)); font-weight: 600; }
+.cap-tile-note.is-warn { color: var(--st-fail-text); font-weight: 600; }
 .cap-detail { margin-top: 10px; }
 /* The main node's wide view (#1557): the node's figures and 전체 정리, the leftover processes, then every soma-work
    process btop-style — by process (busiest first) or by task card (each with its owner). The 프로세스 tab's badges. */
@@ -8587,7 +8587,7 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .nd-group .nd-sum { font-weight: 400; color: var(--text-tertiary); margin-left: 6px; }
 .nd-indent { display: inline-block; }
 .nd-empty, .nd-note { margin: 6px 0; font-size: 12px; color: var(--text-tertiary); }
-.nd-note.is-warn { color: var(--st-fail-text, var(--st-fail)); }
+.nd-note.is-warn { color: var(--st-fail-text); }
 @media (max-width: 839px) { .nd-table .nd-c-task, .nd-table .nd-c-owner, .nd-table .nd-c-st { display: none; } }
 @media (forced-colors: active) { .cap-meter > i { background: CanvasText; } .cap-tile[aria-expanded="true"] { outline: 2px solid Highlight; } }
 .cron-cards { display: flex; flex-direction: column; gap: 8px; position: relative; }
