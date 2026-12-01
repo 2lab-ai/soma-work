@@ -94,6 +94,31 @@ describe('the user’s own placement (RN-3)', () => {
   });
 });
 
+// Review round 1 of #1571 (astra P1 2): the gate let the card through with its node online; at the dispatch the node is
+// offline. Before anything went to the node (not pinned, no node CLI session, no spawn sent) the gate says so —
+// `notStarted` — and the card falls back to main (the host gates its request again); a card that ran there never does.
+describe('the node offline at the dispatch: started for certain or not', () => {
+  it('a card that never ran on its node: refused, and known not started', async () => {
+    bothOn();
+    setUserNodeDirectory(directory(false));
+    const load = vi.fn(async () => PORT);
+    const decision = await resolveNodeDispatch(card(OWNER), { load });
+    expect(decision).toMatchObject({ kind: 'refused', notStarted: true });
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('a pinned card, or one with its node CLI session: refused, and never marked not started', async () => {
+    bothOn();
+    setUserNodeDirectory(directory(false));
+    const load = vi.fn(async () => PORT);
+    for (const session of [card(OWNER, { pinnedAt: 5 }), { ...card(OWNER), sessionId: 'node-cli-session-1' }]) {
+      const decision = await resolveNodeDispatch(session, { load });
+      expect(decision.kind).toBe('refused');
+      expect((decision as { notStarted?: boolean }).notStarted).toBeUndefined();
+    }
+  });
+});
+
 describe('bot review of #1571 (P1) — a placement from before the pin', () => {
   it('a card whose node turn already ran (its node CLI session) is told it stays on its node', async () => {
     bothOn();

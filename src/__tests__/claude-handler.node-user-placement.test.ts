@@ -42,7 +42,7 @@ import { resetAdminUsersCache } from '../admin-utils';
 import { NodeTurnUnavailableError } from '../agent-runtime/node-placement';
 import { ClaudeHandler } from '../claude-handler';
 import type { McpManager } from '../mcp-manager';
-import { setUserNodeDirectory, type UserNodeDirectory } from '../remote-node-placement';
+import { setUserNodeDirectory, takeMainFallback, type UserNodeDirectory } from '../remote-node-placement';
 import { setRemoteNodesConfig } from '../remote-nodes-config';
 import type { ConversationSession } from '../types';
 
@@ -137,6 +137,30 @@ describe('a user’s own node card in the Claude handler', () => {
     expect(error?.message).toContain('오프라인');
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
     expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  // Review round 1 of #1571 (astra P1 2): the node went offline between the gate and the spawn, before the card's first
+  // node turn — nothing was sent to the node. The card is a main card now (its placement dropped, saved) and marked for
+  // the host to gate its request again as main; the turn itself does not run here. A pinned card is never moved.
+  it('V3.4 — offline at the dispatch before the first node turn: the card falls back to main, marked for re-entry', async () => {
+    online = false;
+    const session = card();
+    const error = await runTurn(session, OWNER);
+    expect(error).toBeInstanceOf(NodeTurnUnavailableError);
+    expect(error?.message).toContain('메인');
+    expect(session.nodePlacement).toBeUndefined();
+    expect(takeMainFallback(session)).toBe(true);
+    expect(buildStreamOptionsMock).not.toHaveBeenCalled();
+    expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  it('V3.4 — a pinned card offline at the dispatch keeps its node and is not marked (no main rerun)', async () => {
+    online = false;
+    const session = card();
+    session.nodePlacement = { ...(session.nodePlacement as NonNullable<typeof session.nodePlacement>), pinnedAt: 1 };
+    await runTurn(session, OWNER);
+    expect(session.nodePlacement?.pinnedAt).toBe(1);
+    expect(takeMainFallback(session)).toBe(false);
   });
 
   it('golden: a main card is neither placed nor pinned by its turn', async () => {

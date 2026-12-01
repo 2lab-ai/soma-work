@@ -5,7 +5,7 @@ vi.mock('../slack/autoskill-fire', () => ({
 }));
 
 import { getMetricsEmitter } from '../metrics/event-emitter';
-import { createNodeRunPlanner, type UserNodeDirectory } from '../remote-node-placement';
+import { createNodeRunPlanner, fallBackToMain, type UserNodeDirectory } from '../remote-node-placement';
 import { SlackHandler } from '../slack-handler';
 import { userSettingsStore } from '../user-settings-store';
 import { replayEvent } from '../user-task-queue/host';
@@ -65,6 +65,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
   let online: boolean;
   let notices: string[];
   let queue: UserTaskQueue;
+  let sessionFor: (threadTs: string) => any;
 
   const keyOf = (channel: string, threadTs?: string) => `${channel}:${threadTs}`;
   const directory: UserNodeDirectory = {
@@ -87,7 +88,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     notices = [];
 
     sessions = new Map();
-    const sessionFor = (threadTs: string) => {
+    sessionFor = (threadTs: string) => {
       const key = keyOf(CHANNEL, threadTs);
       let s = sessions.get(key);
       if (!s) {
@@ -144,6 +145,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     handlerAny.sessionInitializer = {
       validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp/work' }),
       initialize,
+      giveMainFolder: vi.fn().mockReturnValue(true),
     };
     handlerAny.threadPanel = {
       create: vi.fn().mockResolvedValue(undefined),
@@ -257,6 +259,186 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     expect(ledger.entries).toHaveLength(1);
     expect(ledger.entries[0]).toMatchObject({ sessionKey: 'C123:200.0', state: 'waiting' });
     expect(ledger.entries[0].node).toBeUndefined();
+    expect(notices.join('\n')).toContain('오프라인');
+    await main.settle();
+  });
+
+  /** The session initializer's step as the host wires it: a new card the gate planned onto the node is placed there. */
+  function placeOnPlan(): void {
+    initialize.mockImplementation(async (event: any) => {
+      const threadTs = event.thread_ts || event.ts;
+      const existed = sessions.has(keyOf(CHANNEL, threadTs));
+      const session = sessionFor(threadTs);
+      const nodeRun = event.routeContext?.nodeRun;
+      if (!existed && nodeRun) {
+        session.nodePlacement = { nodeId: nodeRun, workDir: `/Users/owner/soma-work/${threadTs}`, placedBy: OWNER };
+      }
+      return {
+        session,
+        sessionKey: keyOf(CHANNEL, threadTs),
+        isNewSession: !existed,
+        userName: 'Owner',
+        workingDirectory: '/tmp/work',
+        abortController: new AbortController(),
+        halted: false,
+      };
+    });
+  }
+
+  // Review round 1 of #1571 (astra P1 2, V3.4): 내 맥에서 실행 took the request out of the line with the node online, the
+  // gate let it through as a node card — and the node went offline before the spawn. Nothing was sent to the node
+  // (the dispatch gate's `notStarted`: the claude handler drops the placement and marks the card — stood in here by
+  // `fallBackToMain`). The request is not lost: the host gates it again as a main request, once — the main limit
+  // applies (it waits behind the main task) — and the card gets its main folder. A pinned card is never rerun.
+  it('V3.4 — offline between the gate and the spawn: the same request goes through the main gate once', async () => {
+    placeOnPlan();
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    await handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
+    expect(ledger.entries).toHaveLength(1);
+    const entryId = ledger.entries[0].id;
+    // The node card's turn: at its dispatch the node is gone — the claude handler's fallback.
+    startWithContinuation.mockImplementationOnce(async () => {
+      online = false;
+      expect(fallBackToMain(sessions.get('C123:200.0'))).toBe(true);
+      return { hasPendingChoice: false };
+    });
+    expect(queue.runOnNode(entryId, OWNER, NODE).ok).toBe(true);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(ledger.entries[0]?.state).toBe('waiting'));
+    await tick();
+    // Not run on the main host past the limit: the same message waits in the line for the main slot.
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+    expect(ledger.entries[0]).toMatchObject({ sessionKey: 'C123:200.0', state: 'waiting' });
+    expect((ledger.entries[0].message as any).ts).toBe('200.01');
+    expect((ledger.entries[0].message as any).routeContext?.nodeRun).toBeUndefined();
+    expect(ledger.entries[0].node).toBeUndefined();
+    expect(sessions.get('C123:200.0').nodePlacement).toBeUndefined();
+    // The card is a main card now: its main session folder is made, once.
+    expect(handlerAny.sessionInitializer.giveMainFolder).toHaveBeenCalledTimes(1);
+    expect(handlerAny.sessionInitializer.giveMainFolder.mock.calls[0][0]).toBe(sessions.get('C123:200.0'));
+
+    // The main task ends: the request starts on the main host, once.
+    await main.settle();
+    queue.release(OWNER);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(3));
+    await tick();
+    expect(ledger.entries).toEqual([]);
+    const last = initialize.mock.calls[initialize.mock.calls.length - 1][0];
+    expect([last.thread_ts, last.ts, last.routeContext?.nodeRun]).toEqual(['200.0', '200.01', undefined]);
+    await tick();
+    expect(startWithContinuation).toHaveBeenCalledTimes(3);
+  });
+
+  it('V3.4 — a pinned card refused at its dispatch is never rerun on the main host', async () => {
+    placeOnPlan();
+    installPlanner(undefined);
+    sessions.set('C123:300.0', {
+      ownerId: OWNER,
+      channelId: CHANNEL,
+      threadTs: '300.0',
+      threadRootTs: '300.0',
+      title: 'pinned',
+      nodePlacement: { nodeId: NODE, workDir: '/Users/owner/soma-work/300', placedBy: OWNER, pinnedAt: 1 },
+    });
+    // The claude handler refuses it (its node is offline) and marks nothing: it stays on its node.
+    startWithContinuation.mockImplementationOnce(async () => {
+      online = false;
+      expect(fallBackToMain(sessions.get('C123:300.0'))).toBe(false);
+      return { hasPendingChoice: false };
+    });
+    await handler.handleMessage(message('300.0', { ts: '300.01' }), vi.fn());
+    await tick();
+    await tick();
+    expect(startWithContinuation).toHaveBeenCalledTimes(1);
+    expect(ledger.entries).toEqual([]);
+    expect(sessions.get('C123:300.0').nodePlacement?.pinnedAt).toBe(1);
+    expect(handlerAny.sessionInitializer.giveMainFolder).not.toHaveBeenCalled();
+  });
+
+  // astra P1 6: the other point where a node card becomes a main card — its next message finds the node offline before
+  // its first node turn (the ingress plan drops the placement): its main folder is made then. A node card that stays
+  // one gets none.
+  it('V3.4 — a placed card whose node is offline at its next message gets its main folder; one online gets none', async () => {
+    installPlanner(undefined);
+    sessions.set('C123:400.0', {
+      ownerId: OWNER,
+      channelId: CHANNEL,
+      threadTs: '400.0',
+      threadRootTs: '400.0',
+      title: 'placed',
+      nodePlacement: { nodeId: NODE, workDir: '/Users/owner/soma-work/400', placedBy: OWNER },
+    });
+    await handler.handleMessage(message('400.0', { ts: '400.02' }), vi.fn());
+    expect(handlerAny.sessionInitializer.giveMainFolder).not.toHaveBeenCalled();
+    online = false;
+    await handler.handleMessage(message('400.0', { ts: '400.03' }), vi.fn());
+    expect(sessions.get('C123:400.0').nodePlacement).toBeUndefined();
+    expect(handlerAny.sessionInitializer.giveMainFolder).toHaveBeenCalledTimes(1);
+    expect(handlerAny.sessionInitializer.giveMainFolder.mock.calls[0]).toEqual([
+      sessions.get('C123:400.0'),
+      'C123:400.0',
+    ]);
+  });
+
+  // astra P1 3: a card sent to the node whose replay a restart cut is tried on that node again, once — the ingress
+  // checks the node is still the owner's and online: online, it runs there (outside the limit); offline, the thread is
+  // told and it is gated as a main request.
+  it('after a restart the card sent to my node starts there, outside the limit; its node offline → main + notice', async () => {
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    const cut = (threadTs: string, id: string) => ({
+      id,
+      userId: OWNER,
+      kind: 'request' as const,
+      sessionKey: `C123:${threadTs}`,
+      channel: CHANNEL,
+      threadTs,
+      preview: 'x',
+      enqueuedAt: 1,
+      state: 'admitted' as const,
+      admittedAt: 2,
+      node: NODE,
+      message: message(threadTs, { ts: `${threadTs}1` }),
+    });
+    let restarted: UserTaskLedger = { version: 1, entries: [cut('200.0', 'n1')] };
+    const after = new UserTaskQueue({
+      store: { load: () => restarted, save: (l) => (restarted = l) },
+      limitFor: () => 1,
+      runningTasks: (u) => handler.runningTasksOf(u),
+      start: (entry) => {
+        void handler.handleMessage(replayEvent(entry) as any, vi.fn().mockResolvedValue({ ts: 'x' }));
+      },
+      interrupt: () => 'stopped' as const,
+    });
+    handler.setUserTaskQueue(after);
+    const node = deferred<any>();
+    startWithContinuation.mockImplementationOnce(() => node.promise);
+    after.release(OWNER);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+    const planned = initialize.mock.calls.find(([e]) => e.thread_ts === '200.0')?.[0];
+    expect(planned?.routeContext?.nodeRun).toBe(NODE);
+    expect(restarted.entries).toEqual([]);
+    node.resolve({ hasPendingChoice: false });
+
+    // The same after a restart with the node gone: told, and it waits for the main slot as a main request.
+    online = false;
+    restarted = { version: 1, entries: [cut('500.0', 'n2')] };
+    const again = new UserTaskQueue({
+      store: { load: () => restarted, save: (l) => (restarted = l) },
+      limitFor: () => 1,
+      runningTasks: (u) => handler.runningTasksOf(u),
+      start: (entry) => {
+        void handler.handleMessage(replayEvent(entry) as any, vi.fn().mockResolvedValue({ ts: 'x' }));
+      },
+      interrupt: () => 'stopped' as const,
+    });
+    handler.setUserTaskQueue(again);
+    again.release(OWNER);
+    await vi.waitFor(() => expect(restarted.entries.some((e) => e.state === 'waiting')).toBe(true));
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+    expect(restarted.entries[0]).toMatchObject({ sessionKey: 'C123:500.0', state: 'waiting' });
+    expect(restarted.entries[0].node).toBeUndefined();
     expect(notices.join('\n')).toContain('오프라인');
     await main.settle();
   });

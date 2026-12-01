@@ -136,28 +136,47 @@ describe('V3.1 — runOnNode', () => {
     expect(h.started[1].node).toBeUndefined();
   });
 
-  it('after a restart a node admission that never arrived waits again as a main request', () => {
-    const recovered = recoverAfterRestart({
-      version: 1,
-      entries: [
-        {
-          id: 'e1',
-          userId: OWNER,
-          kind: 'request',
-          sessionKey: 'C1:2.0',
-          channel: 'C1',
-          threadTs: '2.0',
-          preview: 'x',
-          enqueuedAt: 1,
-          state: 'admitted',
-          admittedAt: 2,
-          node: 'node_mine',
-          message: { channel: 'C1' },
-        },
-      ],
-    });
+  // Review round 1 of #1571 (astra P1 3): the person's choice of their node survives a restart. Their entry is tried on
+  // that node again, once, outside the limit (its replay carries the node; the ingress checks the node is still theirs
+  // and online — offline, the thread is told and it is gated as a main request, `slack-handler.node-run.test.ts`).
+  const cutByRestart = (): UserTaskLedger => ({
+    version: 1,
+    entries: [
+      {
+        id: 'e1',
+        userId: OWNER,
+        kind: 'request',
+        sessionKey: 'C1:2.0',
+        channel: 'C1',
+        threadTs: '2.0',
+        preview: 'x',
+        enqueuedAt: 1,
+        state: 'admitted',
+        admittedAt: 2,
+        node: 'node_mine',
+        message: { user: OWNER, channel: 'C1', ts: '2.01', thread_ts: '2.0', text: 'x' },
+      },
+    ],
+  });
+
+  it('after a restart a node admission that never arrived keeps its node', () => {
+    const recovered = recoverAfterRestart(cutByRestart());
     expect(recovered.entries[0].state).toBe('waiting');
-    expect(recovered.entries[0].node).toBeUndefined();
+    expect(recovered.entries[0].node).toBe('node_mine');
+  });
+
+  it('after a restart it starts on its node once, outside the limit — a main task holding the only slot or not', () => {
+    const h = harness({ running: [mainTask], ledger: cutByRestart() });
+    h.queue.release(OWNER);
+    expect(h.started.map((e) => [e.id, e.node])).toEqual([['e1', 'node_mine']]);
+    expect(h.notices).toContain('started:e1:node');
+    expect((replayEvent(h.started[0]).routeContext as { nodeRun?: string }).nodeRun).toBe('node_mine');
+    // It holds no slot on its way, and it starts once.
+    expect(h.queue.hasFreeSlot(OWNER, 'C1:3.0')).toBe(false);
+    h.running.length = 0;
+    expect(h.queue.hasFreeSlot(OWNER, 'C1:3.0')).toBe(true);
+    h.queue.release(OWNER);
+    expect(h.started).toHaveLength(1);
   });
 });
 

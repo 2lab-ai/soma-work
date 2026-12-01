@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertNodePlacement } from '../agent-runtime/node-placement';
 import {
   createNodeRunPlanner,
+  fallBackToMain,
   hasRunOnNode,
   isPinnedPlacement,
   nodeFolderName,
@@ -25,6 +26,7 @@ import {
   setDefaultRunLocation,
   setNodeSandbox,
   setUserNodeDirectory,
+  takeMainFallback,
   type UserNode,
   type UserNodeDirectory,
   userNodeDirectory,
@@ -358,6 +360,97 @@ describe('V3.4 — offline before the first turn: main + notice + main limit; a 
     }
     expect(planner.isNodeCard({ ownerId: OWNER })).toBe(false);
     expect(planner.isNodeCard(undefined)).toBe(false);
+  });
+
+  // Review round 1 of #1571 (astra P1 6): the card is a main card now — its main session folder is made (the plan says
+  // so; a node card had none). A carried node (the host's own re-entry of the request) is gated again as main.
+  it('the placement dropped at the gate: the plan says the card fell back to main (its main folder is due)', () => {
+    const { planner } = plannerOf(directory(new Set()));
+    const session = {
+      ownerId: OWNER,
+      nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER } as NodePlacement,
+    };
+    const plan = planner.plan({ sessionKey: 'k', userId: OWNER, session, event: event(), admitted: false });
+    expect(plan).toMatchObject({ offLimit: false, mainFallback: true });
+    expect(plan.claimLost).toBeFalsy();
+    const again = {
+      ownerId: OWNER,
+      nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER } as NodePlacement,
+    };
+    const carried = planner.plan({
+      sessionKey: 'k',
+      userId: OWNER,
+      session: again,
+      event: event({ routeContext: { nodeRun: MINE.id } }),
+      admitted: false,
+    });
+    expect(carried).toMatchObject({ offLimit: false, mainFallback: true, claimLost: true });
+    expect((carried.event.routeContext as { nodeRun?: string }).nodeRun).toBeUndefined();
+    // A node card that stays a node card makes no main folder.
+    const online = plannerOf(directory()).planner.plan({
+      sessionKey: 'k',
+      userId: OWNER,
+      session: { ownerId: OWNER, nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER } },
+      event: event(),
+      admitted: false,
+    });
+    expect(online.mainFallback).toBeFalsy();
+  });
+});
+
+// Review round 1 of #1571 (fable P2): a replay that carries a node (`routeContext.nodeRun`, host-only) to a thread whose
+// card exists already (and is no node card) had a node-only admission — no main slot. It is gated again as a main
+// request (`claimLost`), never run as admitted on the main host past the owner's limit.
+describe('a carried node reaching a card that exists already', () => {
+  it('loses its claim: no node, not off the limit, gated again', () => {
+    const { planner } = plannerOf(directory());
+    const plan = planner.plan({
+      sessionKey: 'C1535:10.0',
+      userId: OWNER,
+      session: { ownerId: OWNER },
+      event: event({ routeContext: { nodeRun: MINE.id, userTaskEntryId: 'e1' } }),
+      admitted: true,
+    });
+    expect(plan.offLimit).toBe(false);
+    expect(plan.claimLost).toBe(true);
+    expect((plan.event.routeContext as { nodeRun?: string }).nodeRun).toBeUndefined();
+    // golden: an existing card's ordinary message (no carried node) is not touched.
+    const plain = planner.plan({
+      sessionKey: 'C1535:10.0',
+      userId: OWNER,
+      session: { ownerId: OWNER },
+      event: event(),
+      admitted: false,
+    });
+    expect(plain).toEqual({ event: event(), offLimit: false });
+  });
+});
+
+// Review round 1 of #1571 (astra P1 2): the dispatch gate found the node offline before anything went to it (the card
+// not pinned, no node CLI session — no spawn was sent): the card is a main card now and its request is gated again as
+// main by the host. A card that already ran on its node is never moved (R17).
+describe('fallBackToMain — the dispatch gate’s fallback before a first node turn', () => {
+  it('drops a placement whose card never ran on its node, once, and marks it for the host to re-enter', () => {
+    const session: { nodePlacement?: NodePlacement; sessionId?: string } = {
+      nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER },
+    };
+    expect(takeMainFallback(session)).toBe(false);
+    expect(fallBackToMain(session)).toBe(true);
+    expect(session.nodePlacement).toBeUndefined();
+    expect(takeMainFallback(session)).toBe(true);
+    expect(takeMainFallback(session)).toBe(false);
+    expect(fallBackToMain(session)).toBe(false);
+  });
+
+  it('never moves a card that ran on its node: pinned, or a placement from before the pin with its node CLI session', () => {
+    const pinned = { nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER, pinnedAt: 1 } };
+    const legacy = { nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER }, sessionId: 'node-cli' };
+    for (const session of [pinned, legacy]) {
+      const before = session.nodePlacement;
+      expect(fallBackToMain(session)).toBe(false);
+      expect(session.nodePlacement).toBe(before);
+      expect(takeMainFallback(session)).toBe(false);
+    }
   });
 });
 

@@ -52,6 +52,7 @@ describe('Dashboard — 내 맥에서 실행 (V3.1)', () => {
   let dashboard: any;
   let startedNodes: Array<string | undefined>;
   let queue: any;
+  const sockets: any[] = [];
 
   async function start(on: boolean) {
     vi.resetModules();
@@ -103,6 +104,7 @@ describe('Dashboard — 내 맥에서 실행 (V3.1)', () => {
   }
 
   afterEach(async () => {
+    for (const ws of sockets.splice(0)) ws.terminate();
     const { setActiveUserTaskQueue } = await import('../../user-task-queue/active');
     setActiveUserTaskQueue(undefined);
     const placement = await import('../../remote-node-placement');
@@ -121,8 +123,8 @@ describe('Dashboard — 내 맥에서 실행 (V3.1)', () => {
     return { cookie, csrf: me.csrfToken as string };
   }
 
-  async function boardLine() {
-    const res = await web.injectWebServer({ method: 'GET', url: '/api/dashboard/sessions', headers: AUTH_HEADER });
+  async function boardLine(headers: Record<string, string> = AUTH_HEADER) {
+    const res = await web.injectWebServer({ method: 'GET', url: '/api/dashboard/sessions', headers });
     expect(res.statusCode).toBe(200);
     return JSON.parse(res.body).board.userQueue as any[];
   }
@@ -137,9 +139,9 @@ describe('Dashboard — 내 맥에서 실행 (V3.1)', () => {
 
   it('on: the waiting card carries its owner’s nodes; the owner’s click starts it on the node, once', async () => {
     await start(true);
-    const line = await boardLine();
-    expect(line[0]).toMatchObject({ entryId: 'q1', nodes: [{ id: 'node_mine', name: 'owner-mac', online: true }] });
     const owner = await signIn('U1');
+    const line = await boardLine({ cookie: owner.cookie });
+    expect(line[0]).toMatchObject({ entryId: 'q1', nodes: [{ id: 'node_mine', name: 'owner-mac', online: true }] });
     const first = await runOnNode({ cookie: owner.cookie, 'x-csrf-token': owner.csrf });
     expect(first.statusCode).toBe(200);
     expect(startedNodes).toEqual(['node_mine']);
@@ -156,6 +158,50 @@ describe('Dashboard — 내 맥에서 실행 (V3.1)', () => {
     const viewer = await runOnNode(AUTH_HEADER);
     expect(viewer.statusCode).toBe(403);
     expect(startedNodes).toEqual([]);
+  }, 60_000);
+
+  /** The queue column of the first board a dashboard socket gets, and of the next push. */
+  async function socketLines(headers: Record<string, string>): Promise<any[][]> {
+    const messages: any[] = [];
+    const ws = await web.injectWebServerWS('/ws/dashboard', { headers }, (socket: any) => {
+      socket.on('message', (data: any) => messages.push(JSON.parse(data.toString())));
+    });
+    sockets.push(ws);
+    const updates = () => messages.filter((m) => m.type === 'session_update');
+    await vi.waitFor(() => expect(updates().length).toBeGreaterThan(0));
+    const before = updates().length;
+    dashboard.broadcastSessionUpdate();
+    await vi.waitFor(() => expect(updates().length).toBeGreaterThan(before));
+    return updates().map((m) => m.board.userQueue ?? []);
+  }
+
+  // Review round 1 of #1571 (astra P1 4): the card is public (its channel is), so everyone may see it — but its
+  // owner's personal node list (ids, names, online) is the owner's alone: the server leaves it out for anyone else, an
+  // admin and the viewer token too, on the board and on every socket push.
+  it('on: the nodes on a public waiting card go to its owner only — over HTTP and over the socket', async () => {
+    await start(true);
+    const owner = await signIn('U1');
+    const other = await signIn('U2');
+    const admin = await signIn('U_ADMIN');
+    expect((await boardLine({ cookie: owner.cookie }))[0].nodes).toHaveLength(1);
+    for (const headers of [{ cookie: other.cookie }, { cookie: admin.cookie }, AUTH_HEADER]) {
+      const line = await boardLine(headers);
+      expect(line[0]).toMatchObject({ entryId: 'q1', privateTask: false });
+      expect(line[0].nodes).toBeUndefined();
+      expect(JSON.stringify(line)).not.toContain('node_mine');
+    }
+    // Sockets of the owner and of the others are open together (each push is serialised once per kind of viewer).
+    const ownerPushes = socketLines({ cookie: owner.cookie });
+    const otherPushes = socketLines({ cookie: other.cookie });
+    const adminPushes = socketLines({ cookie: admin.cookie });
+    for (const lines of await Promise.all([otherPushes, adminPushes])) {
+      for (const line of lines) {
+        expect(line[0]?.entryId).toBe('q1');
+        expect(JSON.stringify(line)).not.toContain('node_mine');
+      }
+    }
+    for (const line of await ownerPushes)
+      expect(line[0].nodes).toEqual([{ id: 'node_mine', name: 'owner-mac', online: true }]);
   }, 60_000);
 
   it('a switch off: no nodes on the board, no such action', async () => {

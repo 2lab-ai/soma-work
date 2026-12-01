@@ -164,6 +164,44 @@ describe('SessionInitializer — a new card placed on its node before its first 
     expect(placedAt).toBeLessThan(dispatchedAt);
   });
 
+  // Review round 1 of #1571 (astra P1 6, ADR 0004 §8 · .prd/42 §2): a node card's folder is on its node — the main host
+  // makes none for it. It gets its main session folder only when it becomes a main card (its node offline before its
+  // first node turn: the ingress plan, or the dispatch gate's fallback), as a new main card does.
+  it('a card placed on its node gets no main session folder; it gets one when it falls back to main', async () => {
+    const workingDirManager = (sessionInitializer as any).deps.workingDirManager;
+    await sessionInitializer.initialize(event({ nodeRun: 'node_mine' }) as any, '/tmp/U123');
+    expect(placeNewCardOnNode).toHaveBeenCalledTimes(1);
+    expect(workingDirManager.createSessionBaseDir).not.toHaveBeenCalled();
+    expect(mockClaudeHandler.addSourceWorkingDir).not.toHaveBeenCalled();
+    const placedSession = placeNewCardOnNode.mock.calls[0][0];
+    expect(placedSession.sessionWorkingDir).toBeUndefined();
+    expect(sessionRef.sessionWorkingDir).toBeUndefined();
+
+    // Its node went offline before its first node turn: the placement is dropped and the card is a main card now.
+    sessionRef.nodePlacement = undefined;
+    expect(sessionInitializer.giveMainFolder(sessionRef, 'C001:bot-thread')).toBe(true);
+    expect(workingDirManager.createSessionBaseDir).toHaveBeenCalledTimes(1);
+    expect(workingDirManager.createSessionBaseDir).toHaveBeenCalledWith('U123');
+    expect(sessionRef.sessionWorkingDir).toBe('/tmp/U123/session_1_0');
+    expect(mockClaudeHandler.addSourceWorkingDir).toHaveBeenCalledWith(
+      sessionRef.channelId,
+      sessionRef.threadTs,
+      '/tmp/U123/session_1_0',
+    );
+    // Once: a card that has its folder keeps it; a card still placed on its node gets none.
+    expect(sessionInitializer.giveMainFolder(sessionRef, 'C001:bot-thread')).toBe(true);
+    expect(workingDirManager.createSessionBaseDir).toHaveBeenCalledTimes(1);
+    expect(sessionInitializer.giveMainFolder(placedSession, 'C001:thread001')).toBe(false);
+    expect(workingDirManager.createSessionBaseDir).toHaveBeenCalledTimes(1);
+  });
+
+  it('golden: a new main card gets its main session folder as before', async () => {
+    const workingDirManager = (sessionInitializer as any).deps.workingDirManager;
+    await sessionInitializer.initialize(event() as any, '/tmp/U123');
+    expect(workingDirManager.createSessionBaseDir).toHaveBeenCalledTimes(1);
+    expect(mockClaudeHandler.addSourceWorkingDir).toHaveBeenCalledWith('C001', 'thread001', '/tmp/U123/session_1_0');
+  });
+
   it('bot review of #1571 (P1): a planned card that cannot be placed is not started on the main host', async () => {
     // The gate admitted it outside the limit as a node card; on the main host it would run past the owner's limit.
     placeNewCardOnNode.mockReturnValueOnce(false);
