@@ -20,13 +20,11 @@
  * Exit codes: 0 written · 1 usage, input or plain-words error.
  */
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { mask } from '../../qa-report/scripts/mask.mjs';
 import { techTokens } from './plain.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const TEMPLATE = resolve(HERE, '..', 'template.html');
+const TEMPLATE = new URL('../template.html', import.meta.url);
 
 const LIMITS = { title: 80, sentence: 200, heading: 80, detail: 600, checks: 5, todo: 5, details: 6 };
 
@@ -118,6 +116,18 @@ const len = (s) => [...s].length;
 // `|` would end a Slack link label early; quotes, brackets and spaces would break out of an attribute.
 const isHttp = (u) => typeof u === 'string' && /^https?:\/\/[^\s"'<>|]+$/.test(u);
 
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):?(\d{2}))$/;
+/**
+ * The literal date and time are a real calendar moment. Date.parse alone is not enough: it rolls 2026-02-30 over to
+ * March 2 and 24:00 into the next day, so a typo would be published as a different day.
+ */
+function isRealTime(match) {
+  const [y, mo, d, h, mi, s, oh, om] = match.slice(1).map((v) => Number(v ?? 0));
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= days && h < 24 && mi < 60 && s < 60 && oh < 24 && om < 60;
+}
+
 /** Structural checks; returns problems as lines. */
 function validate(n) {
   const p = [];
@@ -125,7 +135,10 @@ function validate(n) {
   if (!m) return ['meta: required object'];
   if (m.lang !== undefined && !(m.lang in WORDS)) p.push(`meta.lang: "${m.lang}" — use "ko" or "en" (absent = en)`);
   if (!isText(m.env) || len(m.env) > 40) p.push('meta.env: required, a short environment name people know');
-  if (!isText(m.deployedAt) || !/(Z|[+-]\d{2}:?\d{2})$/.test(m.deployedAt) || Number.isNaN(Date.parse(m.deployedAt)))
+  const iso = isText(m.deployedAt) ? ISO_TIME.exec(m.deployedAt) : null;
+  if (iso && !isRealTime(iso))
+    p.push('meta.deployedAt: not a real date and time (month 1–12, a day that month has, hour under 24, minutes and seconds under 60)');
+  else if (!iso || Number.isNaN(Date.parse(m.deployedAt)))
     p.push('meta.deployedAt: required ISO time with its zone (…Z or …+09:00)');
   if (!isText(m.timeZone)) p.push('meta.timeZone: required IANA time zone of the readers (e.g. Asia/Seoul)');
   else

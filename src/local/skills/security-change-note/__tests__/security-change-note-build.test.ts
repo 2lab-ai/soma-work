@@ -350,9 +350,22 @@ describe('security-change-note build.mjs — the build refuses technical tokens 
   it('allowWords exempts a product name from the identifier rule only — never a PR number, time or code', () => {
     expect(build(note({ affects: 'GitHub 화면은 그대로입니다.' })).run.status).toBe(1);
     expect(build(note({ affects: 'GitHub 화면은 그대로입니다.', allowWords: ['GitHub'] })).run.status).toBe(0);
-    expect(build(note({ affects: 'GitHub #12 화면은 그대로입니다.', allowWords: ['GitHub', '#12'] })).run.status).toBe(
-      1,
+    expect(build(note({ affects: 'iPhone 앱은 그대로입니다.' })).run.status).toBe(1);
+    expect(build(note({ affects: 'iPhone 앱은 그대로입니다.', allowWords: ['iPhone'] })).run.status).toBe(0);
+    // a listed word that another rule refuses is still refused by that rule
+    const utc = build(note({ affects: 'UTC 기준 오전부터 영향이 있습니다.', allowWords: ['UTC'] }));
+    expect(utc.run.status).toBe(1);
+    expect(utc.run.stderr).toMatch(/affects: utc-time at character 1 — /);
+    const code = build(
+      note({ after: 'InvalidTokenException이 더 나지 않습니다.', allowWords: ['InvalidTokenException'] }),
     );
+    expect(code.run.status).toBe(1);
+    expect(code.run.stderr).toMatch(/after: error-code at character 1 — /);
+    expect(code.run.stderr).not.toMatch(/after: identifier/);
+    // an entry that is not a word never reaches the token check: the allowWords schema refuses it first
+    const notWord = build(note({ affects: 'GitHub #12 화면은 그대로입니다.', allowWords: ['GitHub', '#12'] }));
+    expect(notWord.run.status).toBe(1);
+    expect(notWord.run.stderr).toContain('allowWords: ');
   });
 
   it('plain English that only looks like SQL passes', () => {
@@ -422,6 +435,11 @@ describe('security-change-note build.mjs — the build refuses technical tokens 
     expect(build(note(), out).run.status).toBe(0);
     expect(build(note({ title: '두 번째 빌드의 제목입니다' }), out).run.status).toBe(0);
     expect(readFileSync(out, 'utf8')).toContain('<h1>두 번째 빌드의 제목입니다</h1>');
+    // the Slack texts beside it are the second build's too
+    const slack = JSON.parse(readFileSync(join(where, 'note.slack.json'), 'utf8'));
+    expect(slack.header.split('\n')[1]).toBe('*두 번째 빌드의 제목입니다*');
+    expect(slack.fileComment.startsWith('두 번째 빌드의 제목입니다 · ')).toBe(true);
+    expect(JSON.stringify(slack)).not.toContain(note().title as string);
     expect(readdirSync(where).sort()).toEqual(['note.html', 'note.slack.json']);
   });
 
@@ -463,6 +481,26 @@ describe('security-change-note build.mjs — input contract', { timeout: 30_000 
     ]) {
       expect(build(note(over as Partial<Note>)).run.status, JSON.stringify(over)).toBe(1);
     }
+  });
+
+  it('refuses a deploy time that is not a real date and time — Date.parse would roll it over to another day', () => {
+    for (const deployedAt of [
+      '2026-02-30T05:20:00Z',
+      '2026-02-29T05:20:00Z',
+      '2026-04-31T05:20:00Z',
+      '2026-13-01T05:20:00Z',
+      '2026-03-10T24:00:00Z',
+      '2026-03-10T05:60:00Z',
+      '2026-03-10T05:20:60Z',
+    ]) {
+      const { run } = build(note({}, { deployedAt }));
+      expect(run.status, deployedAt).toBe(1);
+      expect(run.stderr, deployedAt).toContain('meta.deployedAt: not a real date and time');
+    }
+    // a leap day is real
+    const leap = build(note({}, { deployedAt: '2028-02-29T05:20:00Z' }));
+    expect(leap.run.status, leap.run.stderr).toBe(0);
+    expect(JSON.parse(leap.run.stdout).header).toContain(' · 2월 29일 (화) 오후 2:20 GMT+9 · ');
   });
 
   it('refuses a title longer than a first screen can hold', () => {
