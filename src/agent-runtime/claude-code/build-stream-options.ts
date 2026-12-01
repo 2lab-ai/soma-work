@@ -1516,6 +1516,8 @@ const NODE_TURN_OPTION_KEYS = [
 function nodeSandboxProfile(options: {
   /** The owner's own turn with the owner's sandbox switch off (the port's `sandbox: 'off'`). */
   readonly ownerSwitchOff: boolean;
+  /** The card's folder relative to the node's work root (the port's): the work root is that many steps up. */
+  readonly cardFolder: string;
   /** The speaker's network allowlist switch, on the node owner's own turn only. */
   readonly networkOff: boolean;
 }): NonNullable<Options['sandbox']> {
@@ -1526,7 +1528,7 @@ function nodeSandboxProfile(options: {
     allowUnsandboxedCommands: false,
     enableWeakerNetworkIsolation: true,
     filesystem: {
-      ...(options.ownerSwitchOff ? { allowWrite: [...NODE_SANDBOX_OFF_WRITE] } : {}),
+      ...(options.ownerSwitchOff ? { allowWrite: [workRootFrom(options.cardFolder), ...NODE_SANDBOX_OFF_WRITE] } : {}),
       denyRead: credentialPaths('~'),
     },
     network: {
@@ -1550,6 +1552,16 @@ const NODE_TURN_PROXY_HOST = '127.0.0.1';
  * `packages/soma-agent/src/node-env.ts`, names the same; the CLI's PATH there holds none of it).
  */
 const NODE_SANDBOX_OFF_WRITE = ['/tmp', '/private/tmp'] as const;
+
+/**
+ * Review round 3 of #1564 (D3) — the node's registered work root as the card's folder sees it: `..` per step of the
+ * card's folder below it (the port's relative folder). No node path goes into the frame: a main side whose HOME is
+ * spelled like the node's refuses none (`wire-guard.ts`). The CLI resolves it from the folder it runs in.
+ */
+function workRootFrom(cardFolder: string): string {
+  const steps = cardFolder.split('/').filter((part) => part !== '' && part !== '.');
+  return steps.map(() => '..').join('/') || '.';
+}
 
 /**
  * A node turn's options: the card's folder relative to the node's work root (#1533 — the port's), the env the port cut
@@ -1624,6 +1636,7 @@ function nodeTurnOptions(
   // turn is sandboxed; the owner's switch (the port says when it applies) frees the writes and the network only.
   options.sandbox = nodeSandboxProfile({
     ownerSwitchOff: prepared.sandbox === 'off',
+    cardFolder: prepared.cwd,
     networkOff: args.networkOff && prepared.ownerTurn,
   });
   const from = ordinary as Record<string, unknown>;
