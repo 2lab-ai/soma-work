@@ -4378,6 +4378,102 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     /**
+     * #1533 (review R3 of #1553): a running node card keeps its line in the order it was sent. A message the running
+     * turn does not take (its files go to the card's folder on the node before a turn's CLI starts) waits for the next
+     * turn — and the owner's words sent after it wait behind it instead of joining the running turn ahead of it. The
+     * next boundary runs them in that order, each once.
+     */
+    it('a running node card: the owner’s words sent after a waiting attachment wait behind it, and run after it', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(
+          message({
+            ts: '333.444',
+            text: '이 사진 봐줘',
+            files: [{ id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' }],
+          }),
+          say(),
+        );
+        await handler.handleMessage(message({ ts: '333.555', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items().map((item: any) => [item.message.ts, item.state])).toEqual([
+          ['333.444', 'queued'],
+          ['333.555', 'queued'],
+        ]);
+        await settle();
+        // The boundary: the attachment's turn, then the words sent after it — each once, nothing pushed in between.
+        expect(steerTurn).not.toHaveBeenCalled();
+        const drained = startWithContinuation.mock.calls.slice(1).map((call: any[]) => String(call[0]));
+        expect(drained).toHaveLength(2);
+        expect(drained[0]).toContain('이 사진 봐줘');
+        expect(drained[1]).toContain('이것도 같이 봐줘');
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card: the owner’s words sent after a waiting command wait behind it too', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '$autoz 이거 해줘' }), say());
+        await handler.handleMessage(message({ ts: '333.555', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items().map((item: any) => [item.message.ts, item.state])).toEqual([
+          ['333.444', 'queued'],
+          ['333.555', 'queued'],
+        ]);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('any other card: a plain message still joins the running turn past a queued command (as before #1533)', async () => {
+      const steerTurn = withLiveTurn();
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: '$autoz 이거 해줘' }), say());
+      await handler.handleMessage(message({ ts: '333.555', text: '이것도 같이 봐줘' }), say());
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      expect(steerTurn.mock.calls[0][1]).toMatchObject({ text: '이것도 같이 봐줘' });
+      await settle();
+    });
+
+    /**
+     * #1533 (review R3 of #1553): what a running node card does not take waits for the next turn, so a turn held open
+     * only for background work ends its hold for it — the same rule as a command waiting at the head of the line
+     * (#1472). Its gate says yes for such a row.
+     */
+    it.each([
+      [
+        'an attachment',
+        {
+          text: '이 사진 봐줘',
+          files: [{ id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' }],
+        },
+      ],
+      ['a send nobody known made', { text: '대시보드에서 온 지시', routeContext: { actorUnknown: true } }],
+    ])('a running node card held for background work: %s waiting for the next turn ends the hold', async (_what, over) => {
+      withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        const gate = claudeHandler.setHoldReleaseGate.mock.calls[0][0] as (key: string) => boolean;
+        expect(gate(SESSION_KEY)).toBe(false);
+        await handler.handleMessage(message({ ts: '333.444', ...over }), say());
+        expect(items()[0].state).toBe('queued');
+        expect(claudeHandler.requestHoldRelease).toHaveBeenCalledWith(SESSION_KEY);
+        expect(gate(SESSION_KEY)).toBe(true);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    /**
      * #891 — the compaction can begin while the attachments download (a
      * prompt-too-long fallback `/compact` re-enters under the same slot): the
      * check is read after those awaits, right before the synchronous push.
