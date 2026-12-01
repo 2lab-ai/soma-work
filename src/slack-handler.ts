@@ -6004,14 +6004,17 @@ export class SlackHandler {
       // - it carries attachments (review R1 of #1553): they go to the card's folder on the node, which a turn gets only
       //   before its CLI starts (`session.nodeUploads`) — pushed now, the prompt would name this host's copies;
       // - nobody known sent it (review R2: `routeContext.actorUnknown` — a dashboard send with no signed-in actor runs
-      //   as the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs.
+      //   as the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs;
+      // - the running turn is not the owner's own (#1534 `ownerTurn` — an admin's instruction, a turn nobody known
+      //   said): the owner's words would run with that turn's powers (an admin's), not the owner's.
       const nodeCard = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
       if (
         nodeCard?.nodePlacement &&
         (event.files?.length ||
           event.routeContext?.actorUnknown === true ||
           !event.user ||
-          event.user !== nodeCard.ownerId)
+          event.user !== nodeCard.ownerId ||
+          nodeCard.nodeTurnOwnerTurn !== true)
       ) {
         this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
         return 'queued';

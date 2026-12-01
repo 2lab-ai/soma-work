@@ -75,7 +75,11 @@ describe('a server whose credential is in its arguments or its URL stays on the 
       '50%off-secret',
     ],
     // Review round 1 of #1564 (astra P1): a credential flag's value is its value whatever it starts with — `-` too.
-    ['a credential flag=value whose value starts with -', { command: 'x-mcp', args: ['--token=-abcSECRET1534xyz'] }, '-abcSECRET1534xyz'],
+    [
+      'a credential flag=value whose value starts with -',
+      { command: 'x-mcp', args: ['--token=-abcSECRET1534xyz'] },
+      '-abcSECRET1534xyz',
+    ],
     [
       'a credential flag whose next argument starts with -',
       { command: 'x-mcp', args: ['--api-key', '-k3yS3CRET-1534', '--port', '8080'] },

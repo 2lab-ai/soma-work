@@ -100,6 +100,7 @@ describe('a node card’s native writes are decided by the node write boundary (
       realpathLoose: unknown,
       gitRepository: () => ({ repository: 'no' }),
       homedir: () => '/Users/owner',
+      agentHome: () => ({ home: ['/Users/owner/.soma-agent'], reachable: [] }),
     };
     // Facts the node did not give: the read is refused rather than judged on this host.
     const r = evaluateToolPolicy('Read', { file_path: `${CARD}/store/token` }, onNode({ pathFacts: facts }));

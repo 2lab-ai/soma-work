@@ -162,11 +162,12 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   루트 기준 상대 경로**로 바꾸고(노드가 루트에 붙이고 실제 경로가 루트 아래인 폴더만 받는다 — 메인과 노드의 HOME 문자열이 같아도
   메인 경로 검사가 거절하지 않게, #1545 a · b) `spawn.profile {plugins: [번들 해시], uploads: [{id, path, size}]}`과 노드 → 메인
   `rpc` `profile-read`(`{kind: plugin | upload, id, offset, length}` → `{size, data, eof}`, 그 턴이 받은 것만)를 더했다.
-  RN-5(#1534)가 메인 → 노드 `rpc` `path-facts`를 더했다: `{p0…p29: 절대 경로, git?: 폴더, home?: 1}` →
+  RN-5(#1534)가 메인 → 노드 `rpc` `path-facts`를 더했다: `{p0…p28: 절대 경로, git?: 폴더, home?: 1, agent?: 1}` →
   같은 키에 경로마다 `{lstat, stat, link?, real, realLoose}`(각각 값 또는 `{error: 코드}`) · `git` `{repository: yes | no |
-  unknown, …}` · `home`(그 턴의 CLI가 `~`로 쓰는 HOME). 노드는 사실만 답하고(`packages/remote-node/src/path-facts.ts`가 두 쪽의
-  모양, 노드 `packages/soma-agent/src/path-facts.ts`), 판단은 메인의 쓰기 경계 · 비밀 경로 검사가 한다(§4). 물은 것 하나라도 빠지거나
-  모양이 다르거나 묻지 않은 것이 오면 불완전 = 거절.
+  unknown, …}` · `home`(그 턴의 CLI가 `~`로 쓰는 HOME) · `agent` `{home: [설정 철자, 실제 경로], reachable: [턴이 읽는 폴더]}`(리뷰
+  1라운드 — 에이전트 홈과 그 안에서 턴이 읽어야 하는 폴더: 플러그인 사본 · CLI 폴더 · git helper. 노드가 자기 배치를 말한다). 노드는
+  사실만 답하고(`packages/remote-node/src/path-facts.ts`가 두 쪽의 모양, 노드 `packages/soma-agent/src/path-facts.ts`), 판단은 메인의
+  쓰기 경계 · 비밀 경로 검사가 한다(§4). 물은 것 하나라도 빠지거나 모양이 다르거나 묻지 않은 것이 오면 불완전 = 거절.
   `seq`는 RN-10의 재접속 이어 붙이기가 쓴다 (그 전까지 단절 = 턴 실패).
 
 control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 표이고, 시험(`control-frames.doc.test.ts`)이 이 표를 글자
@@ -250,7 +251,7 @@ stdout 적체 중 그 채널 응답 시간 한도를 시험한다.
 
 | 통로 | 노드가 할 수 있는 위조 | 메인 끝의 강제 | 결정 |
 |---|---|---|---|
-| 네이티브 도구(Bash · Write · Edit · Read) | 무엇이든 — 소유자 기계 안에서 | 메인에 효과가 없으므로 강제 대상이 아니다. 협조하는 CLI에는 훅이 걸린다(RN-5 전 쓰기 거절, RN-5(#1534)부터 노드의 경로 사실로 메인 쓰기 경계 · 비밀 경로가 판단 — 루트 = 노드의 카드 폴더, 어드민 · 샌드박스 꺼짐에도) | R3 · R15 · D7 |
+| 네이티브 도구(Bash · Write · Edit · Read) | 무엇이든 — 소유자 기계 안에서 | 메인에 효과가 없으므로 강제 대상이 아니다. 협조하는 CLI에는 훅이 걸린다(RN-5 전 쓰기 거절, RN-5(#1534)부터 노드의 경로 사실로 메인 쓰기 경계 · 비밀 경로가 판단 — 루트 = 노드의 카드 폴더, 어드민 · 샌드박스 꺼짐에도, 상대 경로는 카드 폴더에서. 노드 에이전트 홈(키 · 설정)은 모든 노드 턴에 닫힘 — 1b, 어드민 포함, 샌드박스와 무관; 턴이 읽는 폴더(플러그인 사본 · CLI · git helper)만 읽기 허용. OS 층: 노드가 턴의 프로젝트 설정에 그 홈의 `denyRead` + 예외 `allowRead`, 메인이 노드 홈의 로그인 파일(`~/` 자격 경로 — 메인 호스트와 같게, D4)을 `denyRead` · deny 규칙으로) | R3 · R15 · D7 · D4 |
 | 훅 콜백(`hook_callback`) | 훅을 건너뛰거나 다른 입력으로 부르기 | 통과 기록은 정책 allow와 사람의 승인만 만든다. 훅을 건너뛴 호출은 기록이 없어 종단 판정이 deny | R4 |
 | MCP 중계(`mcp`) | 아무 `tools/call`, 같은 호출 재생 | `evaluateToolPolicy`의 노드 카드 판정을 집행 · 기록 1회 소비(§4.1) · 세션 · 사용자 귀속 · 세션별 `tools/list` · 턴이 살아 있을 때만 | R4 · R6 |
 | 메인 안 SDK MCP(`mcp_message`) | 위조한 제어 메시지, 아무 도구에 대한 권한 프롬프트 | 같은 §4.1. `permission-prompt`는 승인 대기 기록이 있을 때만 사람에게 묻는다 | R5 |
@@ -319,12 +320,12 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
   |---|---|
   | `mcp__slack-mcp__get_thread_messages` | 카드 자신의 스레드를 읽는다 — 읽기만, 발화자의 스레드 |
   | `mcp__model-command__list` | 쓸 수 있는 모델 명령 목록 — 읽기만, 실행(`run`)은 목록 밖 |
-  | `mcp__cron__cron_list` · `mcp__cron__cron_history` | 그 사람의 크론 잡과 실행 내역 — 읽기만, 만들기 · 고치기 · 지우기는 목록 밖 |
-  | `mcp__work-queue__queue_list` | 작업 큐 보기 — 읽기만, 줄 서기 · 끝내기 · 취소는 목록 밖 |
+  | `mcp__cron__cron_history` | 그 사람의 크론 잡 실행 내역 — 읽기만(발화자 것만, 어드민도), 만들기 · 고치기 · 지우기는 목록 밖 |
   | `mcp__mcp-tool-permission__check_permission` | 그 사람의 도구 권한 조회 — 읽기만, 요청 · 회수는 목록 밖 |
 
   빼는 기준: 무엇을 보내거나(`send_*`) 바꾸거나(`*_create` · `*_update` · `queue_*`) 명령을 돌리거나(`model-command__run`) 호스트에
-  닿거나(server-tools 전부) 메인 쪽 비밀을 쓰는(`gh_read` · `gh_pr`) 도구, 그리고 파일을 내려받는 `download_thread_file`. 목록을 늘리는
+  닿거나(server-tools 전부) 메인 쪽 비밀을 쓰는(`gh_read` · `gh_pr`) 도구, 파일을 내려받는 `download_thread_file`, 그리고 발화자 자신의
+  데이터만 돌려주지 않는 도구 — `cron_list`(어드민이면 모든 사용자의 잡) · `queue_list`(호스트 전체 큐)는 리뷰 1라운드(#1564)에서 뺐다. 목록을 늘리는
   PR은 이 표와 Lean · 벡터 · `tool-policy.node-write.test.ts`를 함께 고친다. 시험: `node-dispatch.real-cli.test.ts`(주인 턴의 목록 도구
   승인 없이 정확히 1회 · 같은 호출이 관리자 턴이면 ask · 목록 밖 ask) · `tool-policy.node-write.test.ts` · `ProofsNodeCard.lean`
   (`hook_list_allows` · `hook_other_turn_ignores_list` · `hook_allow_source`).
@@ -442,7 +443,8 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | CLI 버전을 받지 못함 · 체크섬 불일치 | spawn error → 턴 실패 | 기존 캐시 유지 | "노드 CLI 준비 실패" | R18 |
 | CLI를 받는 중 노드 에이전트가 죽음 | data 연결이 `exit` 없이 끊겨 그 세션을 붙든다 | 다음 에이전트가 기동 때 디스크의 `preparing` 턴을 `turn-ended {cleared: true}`로 보냄(CLI 실행 0회) → 세션 풀림 | 턴 오류 | R12 |
 | `options.cwd`를 노드가 만들지 못함 | spawn error → 턴 실패 | — | 턴 오류 | R13 |
-| 경로 사실 RPC 시간 초과 · 불완전 | 그 호출만 거절(라운드당 10 s, 최대 6라운드 — `PATH_FACTS_TIMEOUT_MS` · `MAX_PATH_FACTS_ROUNDS`), 턴은 계속 | — | 도구 거절 메시지(`NODE_PATH_FACTS_DENY_MESSAGE` 또는 쓰기 경계의 사유) | D7 |
+| 경로 사실 RPC 시간 초과 · 불완전 | 그 호출만 거절(라운드당 10 s, 최대 6라운드 — `PATH_FACTS_TIMEOUT_MS` · `MAX_PATH_FACTS_ROUNDS`; 한 판정이 필요한 경로를 모두 한 라운드에 묻는다 — 링크를 따라가는 단계마다 한 라운드 더), 턴은 계속 | — | 도구 거절 메시지(`NODE_PATH_FACTS_DENY_MESSAGE` 또는 쓰기 경계의 사유) | D7 |
+| 한 호출이 한 라운드 상한보다 많은 경로를 지칭 | 그 호출만 거절(`MAX_PATH_FACTS_PER_ROUND` 232, 일부만 보고 판단하지 않음), 턴은 계속 | — | `NODE_PATH_FACTS_LIMIT_DENY_MESSAGE`(나눠서 다시) | D7 |
 | 관리자 턴인데 노드 주인에게 알리지 못함 · 턴 기록을 남기지 못함 | 스폰을 보내지 않음(기록 실패는 시작 전 거절) | — | 시작 실패 | R16 |
 | 중계 · SDK MCP 호출에 통과 기록 없음(정책 allow도 사람 승인도 없음) | `evaluateToolPolicy`가 deny, 종단이 집행 — 그 호출만 거절, 턴은 계속 | — | 도구 오류 | R4 · R5 |
 | RN-5 전 Write · Edit · NotebookEdit | 훅 deny, 턴은 계속 | — | 도구 거절 | R15 |

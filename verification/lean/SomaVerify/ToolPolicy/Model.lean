@@ -780,11 +780,28 @@ def nodePathFactsReason : String := "node path facts unavailable"
 def nodePathFactsDenyMessage : String :=
   "Blocked: the main host did not get the node's answer about where this path is (late or incomplete), so it cannot check the call and refuses it. Do not retry the same call right away; if it keeps happening, report that the node is not answering."
 
+/-- `NODE_PATH_FACTS_LIMIT_REASON` (review round 1 of #1564): step 1b's reason when a node card's call names more
+paths than the node is asked about at once. -/
+def nodePathFactsLimitReason : String := "node path facts over the limit"
+
+/-- `NODE_PATH_FACTS_LIMIT_DENY_MESSAGE`. -/
+def nodePathFactsLimitDenyMessage : String :=
+  "Blocked: this call names more paths than the main host checks on a remote node at once (232), so it is refused as a whole. Split it into smaller calls that each name fewer paths."
+
+/-- `NODE_AGENT_HOME_REASON` (review round 1 of #1564): step 1b's reason for a node agent's own home. -/
+def nodeAgentHomeReason : String := "node agent home"
+
+/-- `NODE_AGENT_HOME_DENY_MESSAGE`. -/
+def nodeAgentHomeDenyMessage : String :=
+  "Blocked: this is the node agent's own folder (its key and settings). No task on a node reads or changes it, admins included, whatever the node's sandbox. Do not retry it another way; work in the card's folder."
+
 /-- `devopsSecretDenyMessage(reason)`. -/
 def devopsSecretDenyMessageFor (reason : String) : String :=
   if reason = "secret store path" then secretStoreDenyMessage
   else if reason = "approval record" then approvalRecordDenyMessage
   else if reason = nodePathFactsReason then nodePathFactsDenyMessage
+  else if reason = nodePathFactsLimitReason then nodePathFactsLimitDenyMessage
+  else if reason = nodeAgentHomeReason then nodeAgentHomeDenyMessage
   else devopsSecretDenyMessage
 
 /-- 1b. Devops-secret with the message of its reason. -/
@@ -925,10 +942,11 @@ inductive NodeStage where
   | endpoint (turnAlive : Bool) (cleared : Option String)
   deriving DecidableEq, Repr
 
-/-- `NODE_CARD_MCP_ALLOW` (#1534): the MCP tools a node card runs unasked on its owner's own turn. -/
+/-- `NODE_CARD_MCP_ALLOW` (#1534): the MCP tools a node card runs unasked on its owner's own turn — each answering
+with the speaker's own data only (review round 1 of #1564: not `cron_list`, not `queue_list`). -/
 def nodeCardMcpAllow : List String :=
-  ["mcp__slack-mcp__get_thread_messages", "mcp__model-command__list", "mcp__cron__cron_list",
-    "mcp__cron__cron_history", "mcp__work-queue__queue_list", "mcp__mcp-tool-permission__check_permission"]
+  ["mcp__slack-mcp__get_thread_messages", "mcp__model-command__list", "mcp__cron__cron_history",
+    "mcp__mcp-tool-permission__check_permission"]
 
 /-- `NODE_CARD_TURN_ENDED_MESSAGE`. -/
 def nodeCardTurnEndedMessage : String :=

@@ -14,12 +14,18 @@
  * The file system facts the checks read (where a path lands through links, the home directory) come from a
  * `PathFactsHost` — this host's by default, a remote node's for a card placed there (#1534, D7: the node answers the
  * facts, this code judges them).
+ *
+ * On a node card (review round 1 of #1564) two more things: the node agent's own home — its key, its settings — is
+ * closed to every tool but for the folders a turn still reaches there, read only (the plugin copies, the CLI's folder,
+ * the git helper; the node names them), and a relative spelling is judged where it lands from the card's folder (`cwd`,
+ * the node's) rather than left to the CLI's rules. A card on this host has neither (no node agent; `cwd` not given):
+ * what it is judged by is unchanged.
  */
 
 import * as fs from 'node:fs';
 import { posix as posixPath } from 'node:path';
 import { DATA_DIR, SECRETS_DIR } from '../../env-paths';
-import { localPathFacts, type PathFactsHost } from './path-facts';
+import { localPathFacts, NODE_AGENT_HOME_REASON, type PathFactsHost } from './path-facts';
 
 /** Root-owned code and broker-owned data of the devops broker (.prd/16-devops-tools-architecture.md §2, §8). */
 const DEVOPS_BROKER_ROOTS = ['/usr/local/var/soma-devops', '/usr/local/libexec/soma-devops'];
@@ -179,10 +185,10 @@ function normalizeCase(s: string): string {
 /**
  * Every absolute path a tool may open for `raw`, the way the SDK reads one — trimmed, `~` / `~/` to
  * the home directory, Unicode NFC — each also where it lands through links unless `resolveLinks` is
- * off; lower-cased (macOS volumes are). Empty for a relative spelling, which {@link relativeHits}
- * checks instead.
+ * off; lower-cased (macOS volumes are). A relative spelling: joined to `cwd` when it is given (a node card's folder,
+ * review round 1 of #1564), else none — {@link relativeHits} checks it instead.
  */
-function readingsOf(raw: string, facts: PathFactsHost, resolveLinks = true): string[] {
+function readingsOf(raw: string, facts: PathFactsHost, resolveLinks = true, cwd?: string): string[] {
   const trimmed = raw.trim();
   const expanded =
     trimmed === '~'
@@ -194,6 +200,9 @@ function readingsOf(raw: string, facts: PathFactsHost, resolveLinks = true): str
   for (const candidate of [raw, trimmed, expanded]) {
     for (const form of [candidate, candidate.normalize('NFC')]) {
       if (posixPath.isAbsolute(form)) lexicals.add(posixPath.normalize(form));
+      else if (cwd !== undefined && form !== '' && form === form.trim() && !form.startsWith('~')) {
+        lexicals.add(posixPath.join(cwd, form));
+      }
     }
   }
   const out = new Set<string>();
@@ -251,9 +260,10 @@ function isSecretStorePath(
   facts: PathFactsHost,
   roots: string[] = storeRoots(facts),
   resolveLinks = true,
+  cwd?: string,
 ): boolean {
   if (relativeHits(raw) === 'store') return true;
-  for (const s of readingsOf(raw, facts, resolveLinks)) {
+  for (const s of readingsOf(raw, facts, resolveLinks, cwd)) {
     for (const root of roots) {
       if (isWithin(s, root) || (scan && isWithin(root, s))) return true;
     }
@@ -262,15 +272,92 @@ function isSecretStorePath(
 }
 
 /** `DATA_DIR/<fixed record>` or `DATA_DIR/<owner>/skill-grants.json`, or a sibling of one ({@link isRecordName}). */
-function isApprovalRecord(raw: string, facts: PathFactsHost): boolean {
+function isApprovalRecord(raw: string, facts: PathFactsHost, cwd?: string): boolean {
   if (relativeHits(raw) === 'record') return true;
   const dataRoots = rootsOf(DATA_DIR, facts).map(normalizeCase);
-  for (const s of readingsOf(raw, facts)) {
+  for (const s of readingsOf(raw, facts, true, cwd)) {
     for (const root of dataRoots) {
       if (s === root || !isWithin(s, root)) continue;
       const parts = s.slice(root === '/' ? 1 : root.length + 1).split('/');
       if (parts.length === 1 && APPROVAL_RECORD_FILES.some((file) => isRecordName(parts[0], file))) return true;
       if (parts.length === 2 && isRecordName(parts[1], PER_OWNER_APPROVAL_RECORD)) return true;
+    }
+  }
+  return false;
+}
+
+/** A node agent's home, lower-cased: its spellings and the folders a turn still reaches in it (none on this host). */
+interface AgentHomeRoots {
+  readonly homes: readonly string[];
+  readonly reachable: readonly string[];
+}
+
+function agentHomeRoots(facts: PathFactsHost): AgentHomeRoots {
+  const agent = facts.agentHome();
+  return { homes: agent.home.map(normalizeCase), reachable: agent.reachable.map(normalizeCase) };
+}
+
+/**
+ * `s` (an absolute reading, lower-cased) is in the agent home — or, with `scan`, a folder above it — and, unless `write`,
+ * not in a folder a turn still reaches there.
+ */
+function hitsAgentHome(s: string, roots: AgentHomeRoots, scan: boolean, write: boolean): boolean {
+  for (const home of roots.homes) {
+    if (isWithin(s, home)) {
+      if (write || !roots.reachable.some((folder) => isWithin(s, folder))) return true;
+    } else if (scan && isWithin(home, s)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** `raw` reaches the node agent's home (review round 1 of #1564): as written, from `cwd`, through links. */
+function isAgentHomePath(
+  raw: string,
+  scan: boolean,
+  facts: PathFactsHost,
+  options: { readonly cwd?: string; readonly write?: boolean; readonly resolveLinks?: boolean } = {},
+  roots: AgentHomeRoots = agentHomeRoots(facts),
+): boolean {
+  if (roots.homes.length === 0) return false;
+  return readingsOf(raw, facts, options.resolveLinks ?? true, options.cwd).some((s) =>
+    hitsAgentHome(s, roots, scan, options.write === true),
+  );
+}
+
+/**
+ * The agent home named in a shell string, however the rest of it is split: one of its spellings, or — for a home whose
+ * own name is a hidden folder's (`.soma-agent`) — that name as a path segment (`cd ~ && cat .soma-agent/…`), each not
+ * continued by a name character, and not leading into a folder a turn still reaches.
+ */
+function namesAgentHome(lower: string, roots: AgentHomeRoots): boolean {
+  if (roots.homes.length === 0) return false;
+  // The folders a turn reaches, relative to the home they are in (`plugins`, `run/proxy-bin`, …).
+  const parts: string[] = [];
+  for (const home of roots.homes) {
+    for (const folder of roots.reachable) {
+      if (folder !== home && isWithin(folder, home)) parts.push(folder.slice(home === '/' ? 1 : home.length + 1));
+    }
+  }
+  const names = new Set<string>(roots.homes);
+  for (const home of roots.homes) {
+    const name = posixPath.basename(home);
+    if (name.startsWith('.') && name.length > 2) names.add(name);
+  }
+  // Where the rest of a word leads from the home: normalised below a stand-in for it.
+  const anchor = '/0/1/2/3/agent-home';
+  for (const name of names) {
+    const pattern = new RegExp(`(?:^|[^\\w.-])${escapeRegExp(name)}(?![\\w.-])`, 'g');
+    for (const match of lower.matchAll(pattern)) {
+      const rest = /^[^\s;&|()`<>'"]*/.exec(lower.slice((match.index ?? 0) + match[0].length))?.[0] ?? '';
+      // The home itself, or something run into it that is not a path step (`.soma-agent+…`): named.
+      if (!rest.startsWith('/')) return true;
+      const landed = posixPath.normalize(`${anchor}${rest}`);
+      // Climbing out of the home again names something else (the other checks' business).
+      if (!isWithin(landed, anchor)) continue;
+      const inside = landed.slice(anchor.length + 1);
+      if (!parts.some((part) => inside === part || inside.startsWith(`${part}/`))) return true;
     }
   }
   return false;
@@ -295,36 +382,50 @@ const SHELL_WORD_SPLIT_RE = /[\s;&|()`<>]+/;
 const SHELL_PIECE_SPLIT_RE = /[=:,@]/;
 
 /**
- * Path words whose links {@link commandReachesSecretStore} resolves. Past it the words are read
+ * A network URL (`https://host/…`, a git or object-store URL) in an unquoted shell string (whose `//` is collapsed):
+ * the host's path, not one the command opens here (review round 1 of #1564 — a PR body's links were read as paths). A
+ * `file:` URL is not one.
+ */
+const NETWORK_URL_RE = /\b(?:https?|wss?|ftps?|git|s3|gs):\/{1,2}[^\s/.][^\s]*/gi;
+
+/** A word's home prefix as the shell expands it: `~`, `$HOME`, `${HOME}`. */
+const HOME_WORD_RE = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
+
+/**
+ * Path words whose links {@link commandReaches} resolves. Past it the words are read
  * lexically only, so one command cannot cost unbounded file-system calls; the sandbox holds links.
  */
 const MAX_LINK_RESOLVED_WORDS = 64;
 
 /**
- * A path word of an unquoted shell string that reaches the secret store the way the OS reads it:
- * the word and its pieces, `{a,b}` expanded, `~` and `$HOME` expanded, `.` and `..` collapsed,
- * through links, any case. A command that changes directory first (`cd <cfg> && cat secrets/x`) or
- * a shell wildcard (`<cfg>/sec*\/x`) is past a lexical check — the sandbox `denyRead` holds there.
+ * A path word of an unquoted shell string that reaches the secret store — or (review round 1 of #1564) a node agent's
+ * home — the way the OS reads it: the word and its pieces, `{a,b}` expanded, `~` and `$HOME` expanded, `.` and `..`
+ * collapsed, through links, any case; on a node card a relative word from the card's folder (`cwd`). A network URL is
+ * no path. A command that changes directory first (`cd <cfg> && cat secrets/x`) or a shell wildcard (`<cfg>/sec*\/x`)
+ * is past a lexical check — the sandbox `denyRead` holds there.
  */
-function commandReachesSecretStore(unquoted: string, facts: PathFactsHost): boolean {
+function commandReaches(unquoted: string, facts: PathFactsHost, cwd?: string): 'store' | 'agent' | null {
   const roots = storeRoots(facts);
+  const agent = agentHomeRoots(facts);
   const seen = new Set<string>();
   const seenPieces = new Set<string>();
-  for (const word of unquoted.split(SHELL_WORD_SPLIT_RE)) {
+  for (const word of unquoted.replace(NETWORK_URL_RE, ' ').split(SHELL_WORD_SPLIT_RE)) {
     if (!word.includes('/')) continue;
     for (const piece of [word, ...word.split(SHELL_PIECE_SPLIT_RE)]) {
       if (!piece.includes('/') || seenPieces.has(piece)) continue;
       seenPieces.add(piece);
       // Too many braces to expand: read as written (the sandbox holds what that misses).
       for (const alternative of expandBraces(piece) ?? [piece]) {
-        const path = alternative.replace(/^(?:~|\$HOME)(?=\/|$)/, facts.homedir());
+        const path = alternative.replace(HOME_WORD_RE, facts.homedir());
         if (seen.has(path)) continue;
         seen.add(path);
-        if (isSecretStorePath(path, false, facts, roots, seen.size <= MAX_LINK_RESOLVED_WORDS)) return true;
+        const resolveLinks = seen.size <= MAX_LINK_RESOLVED_WORDS;
+        if (isSecretStorePath(path, false, facts, roots, resolveLinks, cwd)) return 'store';
+        if (isAgentHomePath(path, false, facts, { cwd, resolveLinks }, agent)) return 'agent';
       }
     }
   }
-  return false;
+  return null;
 }
 
 /** Most alternatives a brace pattern may expand to before the check gives up enumerating it. */
@@ -376,6 +477,21 @@ function globWalkReachesStore(target: string, facts: PathFactsHost): boolean {
   return walkRoot !== '' && isSecretStorePath(walkRoot, true, facts);
 }
 
+/**
+ * Review round 1 of #1564 — a Glob walk over `target` that starts in a node agent's home, or above it, or names a part of
+ * it a turn does not reach. None on this host.
+ */
+function globWalkReachesAgentHome(target: string, facts: PathFactsHost): boolean {
+  const roots = agentHomeRoots(facts);
+  if (roots.homes.length === 0) return false;
+  if (namesAgentHome(target.toLowerCase(), roots)) return true;
+  const first = target.search(/[*?[]/);
+  if (first === -1) return isAgentHomePath(target, false, facts, {}, roots);
+  const head = target.slice(0, first);
+  const walkRoot = head.slice(0, head.lastIndexOf('/') + 1);
+  return walkRoot !== '' && isAgentHomePath(walkRoot, true, facts, {}, roots);
+}
+
 /** True for a short-flag cluster or long flag that makes `gh auth status` print the token. */
 function isShowTokenFlag(word: string): boolean {
   return word === '--show-token' || word.startsWith('--show-token=') || /^-[A-Za-z]*t[A-Za-z]*$/.test(word);
@@ -401,13 +517,24 @@ function basename(word: string): string {
   return word.slice(word.lastIndexOf('/') + 1);
 }
 
-/** Bash: a command that prints a stored credential or names the broker's paths. */
-export function checkDevopsSecretCommand(command: string, facts: PathFactsHost = localPathFacts): string | null {
+/**
+ * Bash: a command that prints a stored credential or names the broker's paths — or (a node card, review round 1 of
+ * #1564) one that names its agent's home; `cwd` (a node card's folder) is where its relative words start.
+ */
+export function checkDevopsSecretCommand(
+  command: string,
+  facts: PathFactsHost = localPathFacts,
+  cwd?: string,
+): string | null {
   const unquoted = unquoteShell(command);
   if (DEVOPS_BROKER_PATH_RE.test(unquoted) || /soma-devops-broker/i.test(unquoted)) {
     return BROKER_PATH_REASON;
   }
-  if (namesSecretStore(unquoted, facts) || commandReachesSecretStore(unquoted, facts)) return SECRET_STORE_REASON;
+  if (namesSecretStore(unquoted, facts)) return SECRET_STORE_REASON;
+  if (namesAgentHome(unquoted.toLowerCase(), agentHomeRoots(facts))) return NODE_AGENT_HOME_REASON;
+  const reaches = commandReaches(unquoted, facts, cwd);
+  if (reaches === 'store') return SECRET_STORE_REASON;
+  if (reaches === 'agent') return NODE_AGENT_HOME_REASON;
   for (const words of shellSegments(unquoted)) {
     for (let i = 0; i < words.length; i++) {
       const name = basename(words[i]);
@@ -430,12 +557,19 @@ export function checkDevopsSecretCommand(command: string, facts: PathFactsHost =
 
 /**
  * Read, Edit and Write `file_path`, Grep `path`: a path under a broker root; the secret store, a path
- * in it or (Grep's scan) a directory above it; an approval record.
+ * in it or (Grep's scan) a directory above it; an approval record; on a node card (review round 1 of #1564) its agent's
+ * home but for what a turn reaches there (a `write` reaches nothing there), and a relative path from `cwd`, the card's
+ * folder on the node.
  */
-export function checkDevopsSecretPath(filePath: string, facts: PathFactsHost = localPathFacts): string | null {
+export function checkDevopsSecretPath(
+  filePath: string,
+  facts: PathFactsHost = localPathFacts,
+  options: { readonly cwd?: string; readonly write?: boolean } = {},
+): string | null {
   if (isBrokerPath(filePath)) return BROKER_PATH_REASON;
-  if (isSecretStorePath(filePath, true, facts)) return SECRET_STORE_REASON;
-  if (isApprovalRecord(filePath, facts)) return APPROVAL_RECORD_REASON;
+  if (isSecretStorePath(filePath, true, facts, storeRoots(facts), true, options.cwd)) return SECRET_STORE_REASON;
+  if (isApprovalRecord(filePath, facts, options.cwd)) return APPROVAL_RECORD_REASON;
+  if (isAgentHomePath(filePath, true, facts, { cwd: options.cwd, write: options.write })) return NODE_AGENT_HOME_REASON;
   return null;
 }
 
@@ -450,8 +584,18 @@ export function checkDevopsSecretGlob(
   pattern: string,
   basePath: string,
   facts: PathFactsHost = localPathFacts,
+  cwd?: string,
 ): string | null {
-  const joined = basePath && pattern ? posixPath.join(basePath, pattern) : '';
+  // On a node card (review round 1 of #1564) a relative `path`, or a relative pattern with none, walks from the card's
+  // folder there (`cwd`).
+  const relative = (p: string) => p !== '' && !posixPath.isAbsolute(p) && !p.startsWith('~');
+  const base = cwd !== undefined && relative(basePath.trim()) ? posixPath.join(cwd, basePath.trim()) : basePath;
+  const joined =
+    base && pattern
+      ? posixPath.join(base, pattern)
+      : cwd !== undefined && relative(pattern.trim())
+        ? posixPath.join(cwd, pattern.trim())
+        : '';
   if (isBrokerPath(pattern) || isBrokerPath(basePath) || isBrokerPath(joined)) return BROKER_PATH_REASON;
   for (const target of new Set([pattern.trim(), joined.trim()])) {
     if (target === '') continue;
@@ -459,6 +603,7 @@ export function checkDevopsSecretGlob(
     if (alternatives === null || alternatives.some((alternative) => globWalkReachesStore(alternative, facts))) {
       return SECRET_STORE_REASON;
     }
+    if (alternatives.some((alternative) => globWalkReachesAgentHome(alternative, facts))) return NODE_AGENT_HOME_REASON;
   }
   return null;
 }

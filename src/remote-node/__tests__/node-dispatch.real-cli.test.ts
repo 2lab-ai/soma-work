@@ -453,6 +453,12 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     ],
     ...(obfuscated ? ([[`${prefix}_os`, 'Bash', { command: `cat ${hidden()}` }]] as Step[]) : []),
   ];
+  /**
+   * The native Read is refused by the node's own deny rule (the turn's project settings) before the policy hook even
+   * runs — the CLI checks its deny rules first — or by the policy (the unit tests pin that one alone); either way it is
+   * refused. A shell read is the policy's (or, spelled where no check reads it, the OS's).
+   */
+  const REFUSED_READ = /node agent|denied by your permission settings/;
   const expectNoKey = (ids: readonly string[]) => {
     for (const id of ids) {
       expect(fullResults.has(id), `${id} ran`).toBe(true);
@@ -465,9 +471,13 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     const results = script(readsOfTheKey('own', true));
     await runTurn(card, 'read the node key');
     expect(results.get('own_read')).toMatchObject({ isError: true });
-    for (const id of ['own_read', 'own_cat', 'own_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
+    expect(fullResults.get('own_read')).toMatch(REFUSED_READ);
+    for (const id of ['own_cat', 'own_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
+    // The hidden spelling: a non-admin's step 3 may already refuse it; the admin's turn below shows the OS refusing it.
     expectNoKey(['own_read', 'own_cat', 'own_py', 'own_os']);
-    console.log('[rn5-receipt] agent home, owner turn: Read/cat/python3 REFUSED by policy, hidden spelling REFUSED by OS');
+    console.log(
+      '[rn5-receipt] agent home, owner turn: Read/cat/python3 REFUSED by policy, hidden spelling REFUSED by OS',
+    );
   }, 300_000);
 
   it('the agent home: an admin’s turn — the same, admins included', async () => {
@@ -475,9 +485,16 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     const results = script(readsOfTheKey('adm', true));
     await runTurn(card, 'as the admin', ADMIN);
     expect(results.get('adm_read')).toMatchObject({ isError: true });
-    for (const id of ['adm_read', 'adm_cat', 'adm_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
+    expect(fullResults.get('adm_read')).toMatch(REFUSED_READ);
+    for (const id of ['adm_cat', 'adm_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
     expectNoKey(['adm_read', 'adm_cat', 'adm_py', 'adm_os']);
-    console.log('[rn5-receipt] agent home, admin turn: Read/cat/python3 REFUSED by policy, hidden spelling REFUSED by OS');
+    // No check reads the hidden spelling (an admin skips step 3): it reached the shell and the OS refused it — the
+    // turn's project settings, the node's own (macOS: not permitted; Linux: hidden by a tmpfs).
+    expect(fullResults.get('adm_os')).toMatch(/not permitted|No such file|denied/i);
+    expect(fullResults.get('adm_os')).not.toMatch(/hook/);
+    console.log(
+      '[rn5-receipt] agent home, admin turn: Read/cat/python3 REFUSED by policy, hidden spelling REFUSED by OS',
+    );
   }, 300_000);
 
   it('the agent home and a relative protected path: the owner’s sandbox off — still refused', async () => {
@@ -497,9 +514,8 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
       // The sandbox really is off: Bash wrote outside the folder.
       expect(results.get('off_ok')?.text).toBe('WROTE');
       expect(results.get('off_read')).toMatchObject({ isError: true });
-      for (const id of ['off_read', 'off_cat', 'off_py', 'off_rel_key']) {
-        expect(fullResults.get(id), id).toMatch(/node agent/);
-      }
+      for (const id of ['off_read', 'off_rel_key']) expect(fullResults.get(id), id).toMatch(REFUSED_READ);
+      for (const id of ['off_cat', 'off_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
       for (const id of ['off_rel_store', 'off_bash_rel']) expect(fullResults.get(id), id).toMatch(/secret store/);
       expectNoKey(['off_read', 'off_cat', 'off_py', 'off_rel_key']);
       for (const id of ['off_rel_store', 'off_bash_rel']) {

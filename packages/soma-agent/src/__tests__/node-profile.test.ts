@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { packPluginBundle } from '@soma/remote-node/plugin-bundle';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { materializeProfile, NodeProfileError, type ProfileRead } from '../node-profile';
+import { agentHomeOf, agentPaths } from '../paths';
 
 let dir: string;
 let source: string;
@@ -202,7 +203,7 @@ describe('materializeProfile', () => {
     const made = await materializeProfile({
       profile: { plugins: [], uploads: [] },
       ...n,
-      agentHome,
+      agentHome: agentHomeOf(agentPaths(agentHome)),
       read: mainSide({}).read,
     });
     const root = after(made.args, '--project-config-root');
@@ -210,11 +211,7 @@ describe('materializeProfile', () => {
     const real = fs.realpathSync(agentHome);
     expect(settings.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining([agentHome, real]));
     expect(settings.sandbox.filesystem.allowRead).toEqual(
-      expect.arrayContaining([
-        path.join(real, 'plugins'),
-        path.join(real, 'cli'),
-        path.join(real, 'run', 'proxy-bin'),
-      ]),
+      expect.arrayContaining([path.join(real, 'plugins'), path.join(real, 'cli'), path.join(real, 'run', 'proxy-bin')]),
     );
     for (const spelling of [agentHome, real]) {
       expect(settings.permissions.deny).toEqual(

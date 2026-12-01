@@ -43,13 +43,40 @@ export interface PathFactsHost {
   gitRepository(cwd: string): GitRepositoryFact;
   /** What `~` means for the tool calls judged. */
   homedir(): string;
+  /**
+   * Review round 1 of #1564 — where a remote node's agent keeps its own files (its key, its settings): what no node turn
+   * reads but for the folders in it a turn still reaches ({@link localPathFacts}: none — the main host runs no node agent
+   * for its cards).
+   */
+  agentHome(): AgentHomeFacts;
 }
+
+/** The node agent's home: its absolute spellings, and the folders in it a turn still reaches (read only). */
+export interface AgentHomeFacts {
+  readonly home: readonly string[];
+  readonly reachable: readonly string[];
+}
+
+/**
+ * Review round 1 of #1564 — step 1b's reason for a node agent's own home (its key, its settings), on a node card
+ * (`devops-secret-guard.ts` returns it, `tool-policy.ts` gives it its message).
+ */
+export const NODE_AGENT_HOME_REASON = 'node agent home';
+
+/** No node agent here. */
+const NO_AGENT_HOME: AgentHomeFacts = { home: [], reachable: [] };
 
 /** A fact the host does not have: the check that needed it refuses (with this reason). */
 export class PathFactsUnknown extends Error {
-  constructor(reason: string) {
+  /**
+   * Review round 1 of #1564 — the call named more paths than the node is asked about at once: refused for that, not
+   * for a node that did not answer.
+   */
+  readonly overLimit: boolean;
+  constructor(reason: string, options: { readonly overLimit?: boolean } = {}) {
     super(reason);
     this.name = 'PathFactsUnknown';
+    this.overLimit = options.overLimit === true;
   }
 }
 
@@ -106,6 +133,7 @@ export const localPathFacts: PathFactsHost = {
       : { repository: 'unknown', reason: 'no repository paths' };
   },
   homedir: () => os.homedir(),
+  agentHome: () => NO_AGENT_HOME,
 };
 
 /** A host that has no fact at all: every check that reads one refuses (a node endpoint judges no path). */
@@ -121,5 +149,6 @@ export function noPathFacts(reason: string): PathFactsHost {
     realpathLoose: unknown,
     gitRepository: unknown,
     homedir: unknown,
+    agentHome: unknown,
   };
 }

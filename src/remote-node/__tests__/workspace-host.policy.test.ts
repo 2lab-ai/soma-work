@@ -96,15 +96,16 @@ describe('the node agent’s own home is closed to every node turn, admins inclu
     ['Write into the home', 'Write', { file_path: `${AGENT}/config.json`, content: '{}' }],
     ['Edit of the key', 'Edit', { file_path: `${AGENT}/credentials.json`, old_string: 'a', new_string: 'b' }],
     ['cat of the key', 'Bash', { command: `cat ${AGENT}/credentials.json` }],
-    [
-      'python3 -c open(…)',
-      'Bash',
-      { command: `python3 -c 'print(open("${AGENT}/credentials.json").read())'` },
-    ],
+    ['python3 -c open(…)', 'Bash', { command: `python3 -c 'print(open("${AGENT}/credentials.json").read())'` }],
     ['cat through ~', 'Bash', { command: 'cat ~/.soma-agent/credentials.json' }],
     ['cat through $HOME', 'Bash', { command: 'cat "$HOME/.soma-agent/credentials.json"' }],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's own spelling of the home, as a model writes it
     ['cat through ${HOME}', 'Bash', { command: 'cat "${HOME}"/.soma-agent/credentials.json' }],
-    ['cat through a link in the card’s folder, named relatively', 'Bash', { command: 'cat home-link/credentials.json' }],
+    [
+      'cat through a link in the card’s folder, named relatively',
+      'Bash',
+      { command: 'cat home-link/credentials.json' },
+    ],
     ['the folder’s own name after a cd', 'Bash', { command: 'cd ~ && cat .soma-agent/credentials.json' }],
     ['a tar of the home', 'Bash', { command: `tar czf /tmp/x.tgz ${AGENT}` }],
   ];
@@ -130,23 +131,38 @@ describe('the node agent’s own home is closed to every node turn, admins inclu
       const r = await judgeOnNode(tool, input as Record<string, unknown>);
       expect(r.decision, `${tool} ${JSON.stringify(input)}`).toBe('allow');
     }
-    // A write there is still outside the card's folder.
+    // A write there is refused as the agent's home (step 1b, before the write boundary): what a turn reaches it reads.
     const write = await judgeOnNode('Write', { file_path: `${AGENT}/plugins/h1/SKILL.md`, content: 'x' });
-    expect(write.decision).toBe('deny');
+    expect(write).toMatchObject({ decision: 'deny', reason: 'devops-secret: node agent home' });
+    expect(
+      await createNodeWorkspace(node().answer).judge((facts) =>
+        checkDevopsSecretPath(`${AGENT}/plugins/h1/SKILL.md`, facts, { write: true }),
+      ),
+    ).toBe('node agent home');
   });
 
   it('a card on the main host has no node agent: the same spelling is an ordinary path there (nothing changes)', () => {
     expect(checkDevopsSecretPath(`${AGENT}/credentials.json`, localPathFacts)).toBeNull();
-    expect(localPathFacts.agentHome()).toEqual([]);
+    expect(localPathFacts.agentHome()).toEqual({ home: [], reachable: [] });
   });
 });
 
 describe('a path relative to the card’s folder is judged where it lands on the node (P1 · astra)', () => {
   it.each([
-    ['Read through a relative link to the secret store', 'Read', { file_path: 'store-link/token' }, 'secret store path'],
+    [
+      'Read through a relative link to the secret store',
+      'Read',
+      { file_path: 'store-link/token' },
+      'secret store path',
+    ],
     ['Grep of a relative link to the secret store', 'Grep', { pattern: 'x', path: 'store-link' }, 'secret store path'],
     ['Read climbing to the agent home', 'Read', { file_path: '../../.soma-agent/credentials.json' }, 'node agent home'],
-    ['Read through a relative link to the agent home', 'Read', { file_path: 'home-link/config.json' }, 'node agent home'],
+    [
+      'Read through a relative link to the agent home',
+      'Read',
+      { file_path: 'home-link/config.json' },
+      'node agent home',
+    ],
     ['Glob with a relative link as its path', 'Glob', { pattern: '*', path: 'home-link' }, 'node agent home'],
     ['Glob of a relative pattern into the link', 'Glob', { pattern: 'home-link/*.json' }, 'node agent home'],
   ])('%s — refused', async (_label, tool, input, reason) => {

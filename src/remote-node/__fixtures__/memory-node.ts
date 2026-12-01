@@ -14,7 +14,10 @@ import {
   type PathFactsQuery,
 } from '@soma/remote-node/path-facts';
 
-export type MemoryEntry = { kind: 'directory' } | { kind: 'file'; nlink?: number } | { kind: 'symlink'; target: string };
+export type MemoryEntry =
+  | { kind: 'directory' }
+  | { kind: 'file'; nlink?: number }
+  | { kind: 'symlink'; target: string };
 
 export interface MemoryNode {
   readonly answer: (params: Readonly<Record<string, string>>) => Promise<Record<string, string>>;
@@ -79,12 +82,19 @@ export function memoryNode(
     const query = decodePathFactsQuery(params);
     calls.push(query);
     const realAgentHome = resolve(agentHome);
+    const spellings = [...new Set([agentHome, ...(typeof realAgentHome === 'string' ? [realAgentHome] : [])])];
     return encodePathFactsAnswer(query, {
       paths: query.paths.map(factOf),
       ...(query.git !== undefined ? { git: { repository: 'no' as const } } : {}),
       ...(query.home ? { home } : {}),
+      // As the agent names it: its home, and what a turn reaches in it (`turnReachable`).
       ...(query.agent
-        ? { agent: [...new Set([agentHome, ...(typeof realAgentHome === 'string' ? [realAgentHome] : [])])] }
+        ? {
+            agent: {
+              home: spellings,
+              reachable: spellings.flatMap((h) => ['plugins', 'cli', 'run/proxy-bin'].map((part) => `${h}/${part}`)),
+            },
+          }
         : {}),
     });
   };
