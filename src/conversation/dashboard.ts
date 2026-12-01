@@ -8528,6 +8528,77 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .cron-lane { margin-bottom: 12px; }
 .capacity-host[hidden], .cron-lane[hidden] { display: none; }
 .capacity-host > ui-agent-queue, .cron-lane > ui-agent-queue { display: block; min-width: 0; }
+/* The capacity row (#1556): LLM 가용량 · 메인 노드 · 기타 노드 as three tiles, laid out like the board's three
+   columns (one column under 840px); a tile is a button that opens its wide view under the row — one at a time. */
+.cap-row { margin-bottom: 18px; }
+.cap-row[hidden], .cap-tile[hidden], .cap-detail[hidden] { display: none; }
+.cap-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 839px) { .cap-tiles { grid-template-columns: minmax(0, 1fr); } }
+.cap-tile {
+  display: flex; flex-direction: column; gap: 8px; min-height: 132px; min-width: 0; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+  transition: border-color var(--dur-fast, 120ms) ease, box-shadow var(--dur-fast, 120ms) ease;
+}
+.cap-tile:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--border)); }
+.cap-tile:focus-visible { outline: 2px solid var(--border-focus, var(--accent)); outline-offset: 2px; }
+.cap-tile[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.cap-tile.is-empty { border-style: dashed; cursor: default; color: var(--text-tertiary); background: transparent; }
+.cap-tile.is-warn { border-color: color-mix(in srgb, var(--st-fail) 55%, var(--border)); }
+.cap-tile-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.cap-tile-title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cap-tile-sub { font-size: 12px; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cap-rows { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cap-r { display: grid; grid-template-columns: minmax(0, 7em) minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 12px; }
+.cap-r-name { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cap-r-v { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cap-meter { --cap-c: var(--accent); height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--text) 10%, transparent); }
+.cap-meter > i { display: block; height: 100%; width: var(--cap-v, 0%); background: var(--cap-c); border-radius: inherit; }
+.cap-meter.is-low { --cap-c: var(--st-wait); }
+.cap-meter.is-empty, .cap-meter.is-hot { --cap-c: var(--st-fail); }
+.cap-tile-note { margin-top: auto; font-size: 12px; color: var(--text-tertiary); }
+.cap-tile-note.is-warn { color: var(--st-fail-text); font-weight: 600; }
+.cap-detail { margin-top: 10px; }
+/* The main node's wide view (#1557): the node's figures and 전체 정리, the leftover processes, then every soma-work
+   process btop-style — by process (busiest first) or by task card (each with its owner). The 프로세스 tab's badges. */
+.node-detail { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 12px 14px; }
+.nd-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.nd-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-secondary); }
+.nd-facts b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.nd-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.nd-sec { margin-top: 14px; }
+.nd-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.nd-sec-title { margin: 0; font-size: 13px; font-weight: 600; }
+.nd-sec-title .nd-sum { margin-left: 6px; font-weight: 400; color: var(--text-tertiary); }
+.nd-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.nd-seg > button { font: inherit; font-size: 12px; padding: 4px 10px; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.nd-seg > button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); font-weight: 600; }
+.nd-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.nd-table th { text-align: left; font-weight: 500; color: var(--text-tertiary); padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.nd-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.nd-table .nd-c-pid { width: 64px; } .nd-table .nd-c-cpu { width: 120px; } .nd-table .nd-c-mem { width: 84px; }
+.nd-table .nd-c-st { width: 52px; } .nd-table .nd-c-task { width: 22%; } .nd-table .nd-c-owner { width: 84px; } .nd-table .nd-c-act { width: 64px; text-align: right; }
+.nd-row { cursor: pointer; }
+.nd-row:hover td { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.nd-row.is-left td:first-child { box-shadow: inset 3px 0 0 var(--st-fail); }
+.nd-cmd { color: var(--text-tertiary); }
+.nd-open { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; }
+.nd-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.nd-task-closed { margin-left: 4px; font-size: 11px; color: var(--text-tertiary); }
+.nd-group td { background: color-mix(in srgb, var(--text) 5%, transparent); font-weight: 600; }
+.nd-group .nd-sum { font-weight: 400; color: var(--text-tertiary); margin-left: 6px; }
+.nd-indent { display: inline-block; }
+.nd-empty, .nd-note { margin: 6px 0; font-size: 12px; color: var(--text-tertiary); }
+.nd-note.is-warn { color: var(--st-fail-text); }
+@media (max-width: 839px) { .nd-table .nd-c-task, .nd-table .nd-c-owner, .nd-table .nd-c-st { display: none; } }
+/* A phone (360px): the fixed columns shrink so the name keeps about a third of the row. */
+@media (max-width: 599px) {
+  .node-detail { padding: 10px; }
+  .nd-table { font-size: 12px; }
+  .nd-table th, .nd-table td { padding: 4px 3px; }
+  .nd-table .nd-c-pid { width: 48px; } .nd-table .nd-c-cpu { width: 56px; } .nd-table .nd-c-mem { width: 56px; } .nd-table .nd-c-act { width: 54px; }
+}
+@media (forced-colors: active) { .cap-meter > i { background: CanvasText; } .cap-tile[aria-expanded="true"] { outline: 2px solid Highlight; } }
 .cron-cards { display: flex; flex-direction: column; gap: 8px; position: relative; }
 .cron-cards:empty, .cron-cards:has(> .cron-inbox.is-empty) { display: none; }
 /* A cron job's runs (C-05) — @2lab.ai/ui <ui-drawer mode="sheet">: the element draws the sheet, its scrim, the
@@ -8996,7 +9067,20 @@ ${INSTRUCTION_HISTORY_CSS}
          own 펼치기 / 접기 sits in its head row), drawn with the dashboard tokens through its
          token wrapper (.ui-tok). Hidden until loaded, and on a deployment that does not
          route through llmux. -->
-    <div class="capacity-host ui-tok" id="capacity" hidden><ui-agent-queue id="capacity-aq" lang="ko"></ui-agent-queue></div>
+    <!-- The capacity row (#1556): LLM 가용량 · 메인 노드 · 기타 노드 as tiles like the board's three columns; a tile opens
+         its wide view under the row (one at a time, the choice kept on this device). The LLM view is the capacity
+         element unfolded; the main node's is #node-detail (#1557); other nodes have none yet. -->
+    <section class="cap-row ui-tok" id="cap-row" aria-label="가용량">
+      <div class="cap-tiles">
+        <button type="button" class="cap-tile" id="cap-tile-llm" data-cap="llm" aria-expanded="false" aria-controls="cap-detail" hidden></button>
+        <button type="button" class="cap-tile" id="cap-tile-node" data-cap="node" aria-expanded="false" aria-controls="cap-detail" hidden></button>
+        <div class="cap-tile is-empty" id="cap-tile-other" aria-label="기타 노드 가용량 — 연결된 노드 없음"></div>
+      </div>
+      <div class="cap-detail" id="cap-detail" hidden>
+        <div class="capacity-host" id="capacity" hidden><ui-agent-queue id="capacity-aq" lang="ko"></ui-agent-queue></div>
+        <div class="node-detail" id="node-detail" hidden></div>
+      </div>
+    </section>
 
     <!-- Agent inbox (.prd/10 §3.1) — the board, right under the stats strip. -->
     <!-- The board and the CRON lane's cards are @2lab.ai/ui <ui-agent-inbox> elements: the token
@@ -13408,6 +13492,25 @@ function viewLand() {
   var hosts = document.querySelectorAll('ui-agent-inbox');
   for (var i = 0; i < hosts.length; i++) if (hosts[i]._ibPlan) viewStill(hosts[i]);
 }
+// Out of view without a word: some browsers stop painting a window that is covered, on another desktop or on a screen
+// that is off and still call the page visible (Chrome on Linux Wayland: KDE does not mark a covered window suspended),
+// so no visibilitychange comes. The page keeps taking pushes; what they started shows up all at once when painting
+// resumes. Once a second the page asks for a frame (viewProbe); one that comes VIEW_UNPAINTED_MS late or later means the
+// page was not painted meanwhile, and that frame is a return like any other (viewLeave, viewReturn) — before it is painted.
+var VIEW_UNPAINTED_MS = 1500;
+var _viewProbeAt = 0; // when the frame now asked for was asked for (0: none out)
+function viewProbe() {
+  if (_viewProbeAt || document.hidden) return;
+  _viewProbeAt = performance.now();
+  requestAnimationFrame(function() {
+    var waited = performance.now() - _viewProbeAt;
+    _viewProbeAt = 0;
+    if (waited < VIEW_UNPAINTED_MS || document.hidden || _viewAway) return;
+    viewLeave();
+    viewReturn();
+  });
+}
+setInterval(viewProbe, 1000);
 document.addEventListener('visibilitychange', function() { if (document.hidden) viewLeave(); else viewReturn(); });
 document.addEventListener('freeze', viewLeave);
 document.addEventListener('resume', viewReturn);
@@ -17779,17 +17882,21 @@ function panelProcsHtml(state, canControl) {
 // footer says when). 다시 찍기 reads again on purpose. Owner and admins only (GET …/processes/:pid/detail).
 var _procDetail = { key: '', pid: 0, start: '', status: 0, body: null, seq: 0 };
 // key: the task the process is in — the tab's, or (다시 찍기) the snapshot's own, which the tab may have moved off since.
-function procsOpenDetail(pid, start, key) {
+// via 'node' (#1557): the main node view's row — read through the node route, which knows a closed card's leftovers.
+function procsOpenDetail(pid, start, key, via) {
   key = key || _procs.key;
   if (!key || !pid || !start) return;
   var seq = _procDetail.seq + 1;
-  _procDetail = { key: key, pid: pid, start: start, status: 0, body: null, seq: seq };
+  _procDetail = { key: key, pid: pid, start: start, status: 0, body: null, seq: seq, via: via || '' };
   paintProcDetail();
   var dlg = document.getElementById('proc-detail-dialog');
   if (dlg && typeof dlg.show === 'function' && !dlg.hasAttribute('open')) dlg.show();
   var ctrl = new AbortController();
   var timer = setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS);
-  fetch('/api/dashboard/session/' + encodeURIComponent(key) + '/processes/' + pid + '/detail?start=' + encodeURIComponent(start), { signal: ctrl.signal })
+  var detailUrl = via === 'node'
+    ? '/api/dashboard/nodes/local/processes/' + pid + '/detail?session=' + encodeURIComponent(key) + '&start=' + encodeURIComponent(start)
+    : '/api/dashboard/session/' + encodeURIComponent(key) + '/processes/' + pid + '/detail?start=' + encodeURIComponent(start);
+  fetch(detailUrl, { signal: ctrl.signal })
     .then(function(r) {
       // Headers can arrive before the timeout and the body after it: an aborted body read is no answer, not a 200.
       return r.json().then(function(j) { return { status: r.status, body: j }; }, function() {
@@ -17806,7 +17913,7 @@ function procsOpenDetail(pid, start, key) {
     });
 }
 function procDetailRetake() {
-  if (_procDetail.pid) procsOpenDetail(_procDetail.pid, _procDetail.start, _procDetail.key);
+  if (_procDetail.pid) procsOpenDetail(_procDetail.pid, _procDetail.start, _procDetail.key, _procDetail.via);
 }
 function closeProcDetail() {
   var dlg = document.getElementById('proc-detail-dialog');
@@ -27304,12 +27411,375 @@ function capData(v) {
 function paintCapacity() {
   var el = document.getElementById('capacity');
   if (!el || !_capacityView || document.hidden) return;
-  // A deployment that does not route through llmux shows no section at all.
+  // A deployment that does not route through llmux shows no LLM tile at all.
   var off = !_capacityView.available && /^auth mode/.test(_capacityView.reason || '');
-  el.hidden = off;
-  if (off) return;
-  _capFoldApplied = !secIsOpen('capacity');
-  aqPaint(document.getElementById('capacity-aq'), capData(_capacityView));
+  paintCapTiles();
+  // The capacity element is the LLM tile's wide view (#1556): drawn unfolded, and only while that tile is open.
+  el.hidden = off || capOpenTile() !== 'llm';
+  if (el.hidden) return;
+  _capFoldApplied = false;
+  var d = capData(_capacityView);
+  d.collapsible = false;
+  d.collapsed = { capacity: false };
+  aqPaint(document.getElementById('capacity-aq'), d);
+}
+
+// ── The capacity row (#1556) — LLM 가용량 · 메인 노드 · 기타 노드 ──
+var _capOpen = null;  // 'llm' | 'node' | '' — the open tile (this device's choice, kept in localStorage)
+var _nodeView = null; // the main node view (GET /api/dashboard/nodes/local/processes, #1555)
+function capOpenTile() {
+  if (_capOpen === null) {
+    try { _capOpen = localStorage.getItem('soma-cap-open') || ''; } catch (_e) { _capOpen = ''; }
+  }
+  return _capOpen === 'llm' || _capOpen === 'node' ? _capOpen : '';
+}
+// Pure: one meter row — a name, a bar filled to v% (its tone from the level), the value in words.
+function capRowHtml(name, v, text, tone) {
+  var w = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  return '<span class="cap-r"><span class="cap-r-name">' + esc(name) + '</span>'
+    + '<span class="cap-meter' + (tone ? ' is-' + tone : '') + '" style="--cap-v:' + w + '%" aria-hidden="true"><i></i></span>'
+    + '<span class="cap-r-v">' + esc(text) + '</span></span>';
+}
+// Pure: the LLM tile — each provider's share left this week (llmux; the capacity view's groups), the most next.
+function capLlmTileHtml(v) {
+  var head = '<span class="cap-tile-head"><span class="cap-tile-title">LLM 가용량</span><span class="cap-tile-sub">llmux · 이번 주</span></span>';
+  if (!v) return head + '<span class="cap-tile-note">불러오는 중…</span>';
+  if (!v.available) return head + '<span class="cap-tile-note is-warn">' + esc(v.reason || '알 수 없는 오류') + '</span>';
+  var rows = (v.groups || []).slice(0, 4).map(function(g) {
+    var total = Number(g.total) || 0;
+    var pct = total > 0 ? (Math.max(0, Number(g.week) || 0) / total) * 100 : 0;
+    var tone = g.state === 'empty' ? 'empty' : g.state === 'low' ? 'low' : '';
+    return capRowHtml(g.label || g.group, pct, Math.round(pct) + '%', tone);
+  }).join('');
+  var more = (v.groups || []).length > 4 ? '<span class="cap-tile-note">외 ' + ((v.groups || []).length - 4) + '개</span>' : '';
+  return head + '<span class="cap-rows">' + (rows || '<span class="cap-tile-note">계정 없음</span>') + '</span>' + more;
+}
+// Pure: the main node tile — its CPU and memory in use, soma-work's tasks and processes on it, and its leftovers
+// (processes a task left behind; red while they use CPU).
+function capNodeTileHtml(nv, err) {
+  var name = nv && nv.node ? (nv.node.name || nv.node.nodeId || '') : '';
+  var head = '<span class="cap-tile-head"><span class="cap-tile-title">메인 노드 가용량</span><span class="cap-tile-sub">' + esc(name) + '</span></span>';
+  if (!nv || !nv.node) return head + (err ? '<span class="cap-tile-note is-warn">' + esc(err) + '</span>' : '<span class="cap-tile-note">불러오는 중…</span>');
+  var n = nv.node;
+  var cpu = Number(n.cpuBusyPercent);
+  var total = Number(n.totalMemBytes) || 0;
+  var used = total > 0 ? total - (Number(n.availableMemBytes) || 0) : 0;
+  var memPct = total > 0 ? (used / total) * 100 : 0;
+  var tasks = (nv.tasks || []).length + (nv.others ? nv.others.tasks : 0);
+  var procs = (nv.totals ? nv.totals.processCount : 0) + (nv.others ? nv.others.processCount : 0);
+  var left = nv.leftovers || { processCount: 0, cpuPercent: 0 };
+  var rows = capRowHtml('CPU', isFinite(cpu) ? cpu : 0, isFinite(cpu) ? Math.round(cpu) + '% · ' + n.cpuCount + '코어' : '—', cpu >= 90 ? 'hot' : cpu >= 70 ? 'low' : '')
+    + capRowHtml('메모리', memPct, procBytesText(used) + ' / ' + procBytesText(total), memPct >= 90 ? 'hot' : memPct >= 75 ? 'low' : '');
+  // A failed read leaves the last figures up, marked as such.
+  var note = err
+    ? '<span class="cap-tile-note is-warn">지난 값 · ' + esc(err) + '</span>'
+    : left.processCount > 0
+      ? '<span class="cap-tile-note' + (left.cpuPercent >= 10 ? ' is-warn' : '') + '">떨어져 나온 프로세스 ' + left.processCount + '개 · CPU ' + procCpuText(left.cpuPercent) + '</span>'
+      : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
+  return head + '<span class="cap-rows">' + rows + '</span>' + note;
+}
+// Pure: the other nodes' tile — none is connected yet (remote nodes, ADR 0004).
+function capOtherTileHtml() {
+  return '<span class="cap-tile-head"><span class="cap-tile-title">기타 노드 가용량</span></span><span class="cap-tile-note">연결된 노드 없음</span>';
+}
+function paintCapTiles() {
+  var llm = document.getElementById('cap-tile-llm');
+  var node = document.getElementById('cap-tile-node');
+  var other = document.getElementById('cap-tile-other');
+  var detail = document.getElementById('cap-detail');
+  if (!llm || !node || !detail) return;
+  var llmOff = !!_capacityView && !_capacityView.available && /^auth mode/.test(_capacityView.reason || '');
+  llm.hidden = llmOff;
+  if (!llmOff) llm.innerHTML = capLlmTileHtml(_capacityView);
+  node.hidden = false;
+  node.innerHTML = capNodeTileHtml(_nodeView, typeof _nodeViewError === 'string' ? _nodeViewError : '');
+  node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
+  if (other) other.innerHTML = capOtherTileHtml();
+  var open = capOpenTile();
+  if (open === 'llm' && llmOff) open = '';
+  llm.setAttribute('aria-expanded', open === 'llm' ? 'true' : 'false');
+  node.setAttribute('aria-expanded', open === 'node' ? 'true' : 'false');
+  detail.hidden = !open;
+  var nd = document.getElementById('node-detail');
+  if (nd) nd.hidden = open !== 'node';
+  if (open === 'node' && typeof paintNodeDetail === 'function') paintNodeDetail();
+}
+// A tile's press: open its wide view under the row, or close it when it is the open one (one open at a time).
+function toggleCapTile(which) {
+  var next = capOpenTile() === which ? '' : which;
+  layoutBeforeChange();
+  _capOpen = next;
+  try { localStorage.setItem('soma-cap-open', next); } catch (_e) {}
+  paintCapTiles();
+  paintCapacity();
+  if (next === 'node') loadNodeView(true);
+}
+// One read at a time, each with a deadline: a stalled read must not pile up polls that take every connection the
+// browser gives this origin — the kill and cleanup POSTs would queue behind them. A scan asked for meanwhile runs next.
+var _nodeViewLoading = false;
+var _nodeViewScanWanted = false; // a scan asked for while hidden or while a read was out: the next read scans
+var _nodeViewScanRetry = false; // a scan whose read failed: the next scheduled read scans again (not at once)
+var _nodeViewError = ''; // why the last read failed, in words ('' when it worked): the tile and the view say so
+function nodeViewErrorText(status) {
+  if (status === 403 || status === 401) return '볼 권한이 없어요';
+  if (status === 503) return '프로세스 모니터가 꺼져 있어요';
+  if (status === -1) return '응답이 없어요';
+  if (status === 0) return '연결하지 못했어요';
+  return '서버 오류 (' + status + ')';
+}
+async function loadNodeView(scan) {
+  if (scan) _nodeViewScanWanted = true;
+  if (document.hidden || _nodeViewLoading) return;
+  scan = _nodeViewScanWanted || _nodeViewScanRetry;
+  _nodeViewScanWanted = false;
+  _nodeViewScanRetry = false;
+  _nodeViewLoading = true;
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
+  try {
+    var res = await fetch('/api/dashboard/nodes/local/processes' + (scan ? '?scan=1' : ''), ctrl ? { signal: ctrl.signal } : undefined);
+    if (res.ok) {
+      var got = await res.json();
+      // Only a view of the route's shape replaces the last good one; anything else is a failed read.
+      if (got && got.node && Array.isArray(got.tasks)) {
+        _nodeView = got;
+        _nodeViewError = '';
+      } else {
+        _nodeViewError = '서버 답을 알아볼 수 없어요';
+        _nodeViewScanRetry = scan;
+      }
+    } else {
+      _nodeViewError = nodeViewErrorText(res.status);
+      _nodeViewScanRetry = scan;
+      if (ctrl) ctrl.abort(); // its body is not read: cancel it, so the connection is free before the next poll
+    }
+  } catch (e) {
+    _nodeViewError = nodeViewErrorText(ctrl && ctrl.signal.aborted ? -1 : 0);
+    _nodeViewScanRetry = scan;
+  } finally {
+    if (timer) clearTimeout(timer);
+    _nodeViewLoading = false;
+  }
+  paintCapTiles();
+  if (_nodeViewScanWanted) loadNodeView(false);
+}
+
+// ── The main node's wide view (#1557) ──
+// view: 'proc' (every process, busiest first — btop) | 'card' (by task card, with its owner); sort: 'cpu' | 'mem'.
+// armed: the press that waits for its confirmation ('cleanup' or 'kill:<key>:<pid>'), until armedUntil.
+var _nd = { view: '', sort: '', armed: '', armedUntil: 0, busy: false };
+function ndPrefs() {
+  if (!_nd.view) {
+    try { _nd.view = localStorage.getItem('soma-nd-view') === 'card' ? 'card' : 'proc'; } catch (_e) { _nd.view = 'proc'; }
+    try { _nd.sort = localStorage.getItem('soma-nd-sort') === 'mem' ? 'mem' : 'cpu'; } catch (_e) { _nd.sort = 'cpu'; }
+  }
+  return _nd;
+}
+// Pure: whether this viewer may kill in this task — its owner, an admin in 관리자 모드, the viewer token (the server
+// checks again). A live task's own Claude Code is never killed here: its 중지 stops it.
+function ndMayKill(viewer, task, p, adminMode) {
+  if (!viewer || !task) return false;
+  if (p && p.role === 'root' && task.live) return false;
+  if (p && p.state === 'zombie') return false;
+  if (viewer.userId && task.ownerId === viewer.userId) return true;
+  if (viewer.admin && !viewer.userId) return true;
+  return !!adminMode;
+}
+// Pure: a task's name for a row — its card's title, else its folder; a closed card says so.
+function ndTaskText(t) {
+  // A stray's key is stray:<userId>/<folder>: its folder after the first slash ('-': elsewhere in the owner's folder).
+  if (t.title) return t.title;
+  if (!t.stray) return '(제목 없음)';
+  var folder = String(t.sessionKey).split('/').slice(1).join('/');
+  return folder && folder !== '-' ? '작업 폴더 ' + folder : '작업 폴더 밖';
+}
+// Pure: one process row — name (with 떨어져 나옴 / Claude Code), PID, CPU, memory, state, task, owner, kill.
+function ndRowHtml(p, t, opts) {
+  var lv = procCpuLevel(p.cpuPercent);
+  var key = String(t.sessionKey);
+  // The confirmation is for this process (pid and start time): a pid reused within the 5 s is not armed.
+  var armedKey = 'kill:' + key + ':' + toNum(p.pid) + ':' + String(p.startToken);
+  // In the leftovers' own list every row is one: the mark is said by the list, not each row.
+  var role = p.role === 'root' ? '<span class="pp-role">Claude Code</span>' : p.leftover && !opts.leftList ? '<span class="pp-role" title="작업이 끝났거나 트리에서 떨어져 나온 프로세스">떨어져 나옴</span>' : '';
+  var indent = opts.indent ? '<span class="nd-indent" style="width:' + Math.min(8, toNum(p.depth)) * 12 + 'px"></span>' : '';
+  var cmd = p.command && p.command !== p.name ? ' <span class="nd-cmd" title="' + escAttr(p.command) + '">' + esc(p.command) + '</span>' : '';
+  var kill = opts.mayKill(t, p)
+    ? '<button type="button" class="ui-btn is-sm' + (opts.armed === armedKey ? ' is-danger' : '') + '" data-nd="kill" data-key="' + escAttr(key) + '" data-pid="' + toNum(p.pid) + '" data-start="' + escAttr(p.startToken) + '"'
+      + (opts.busy ? ' disabled' : '') + ' title="' + escAttr('PID ' + p.pid + ' 종료 — SIGTERM, 3초 뒤에도 있으면 SIGKILL') + '">' + (opts.armed === armedKey ? '정말 종료' : '종료') + '</button>'
+    : '';
+  return '<tr class="nd-row' + (p.leftover ? ' is-left' : '') + (lv ? ' is-' + lv : '') + '" data-nd="open" data-key="' + escAttr(key) + '" data-pid="' + toNum(p.pid) + '" data-start="' + escAttr(p.startToken) + '">'
+    // The name is the snapshot's button too, so a keyboard reaches it (Enter / Space); the row takes a pointer anywhere.
+    + '<td>' + indent + '<button type="button" class="nd-open" data-nd="open" data-key="' + escAttr(key) + '" data-pid="' + toNum(p.pid) + '" data-start="' + escAttr(p.startToken) + '" title="' + escAttr('PID ' + p.pid + ' 스냅샷 보기') + '">' + esc(p.name) + '</button>' + role + cmd + '</td>'
+    + '<td class="nd-c-pid">' + toNum(p.pid) + '</td>'
+    + '<td class="nd-c-cpu">' + procCpuCellHtml(p.cpuPercent) + '</td>'
+    + '<td class="nd-c-mem">' + procMemCellHtml(p.rssBytes, opts.maxRss) + '</td>'
+    + '<td class="nd-c-st">' + esc(PROC_STATE_LABEL[p.state] || p.state || '') + '</td>'
+    + (opts.taskCols ? '<td class="nd-c-task" title="' + escAttr(ndTaskText(t)) + '">' + esc(ndTaskText(t)) + (t.live ? '' : '<span class="nd-task-closed">닫힘</span>') + '</td>'
+      + '<td class="nd-c-owner">' + esc(t.ownerName || t.ownerId || '—') + '</td>' : '')
+    + '<td class="nd-c-act">' + kill + '</td></tr>';
+}
+function ndHeadRow(taskCols) {
+  return '<thead><tr><th>이름</th><th class="nd-c-pid">PID</th><th class="nd-c-cpu">CPU</th><th class="nd-c-mem">메모리</th><th class="nd-c-st">상태</th>'
+    + (taskCols ? '<th class="nd-c-task">작업 카드</th><th class="nd-c-owner">오너</th>' : '') + '<th class="nd-c-act"><span class="ui-sr-only">동작</span></th></tr></thead>';
+}
+// Pure: the whole view — the node's figures and 전체 정리, the leftovers, then every process by process or by card.
+function nodeDetailHtml(nv, st, adminMode, err) {
+  if (!nv || !nv.node) return err ? '<p class="nd-note is-warn">노드 정보를 읽지 못했어요: ' + esc(err) + '</p>' : '<p class="nd-empty">불러오는 중…</p>';
+  var n = nv.node;
+  var tasks = nv.tasks || [];
+  var viewer = nv.viewer || {};
+  var mayKill = function(t, p) { return ndMayKill(viewer, t, p, adminMode); };
+  var rows = [];
+  tasks.forEach(function(t) { (t.processes || []).forEach(function(p) { rows.push({ p: p, t: t }); }); });
+  var maxRss = rows.reduce(function(m, r) { return Math.max(m, toNum(r.p.rssBytes)); }, 0);
+  var by = st.sort === 'mem' ? function(a, b) { return toNum(b.p.rssBytes) - toNum(a.p.rssBytes); } : function(a, b) { return toNum(b.p.cpuPercent) - toNum(a.p.cpuPercent) || toNum(b.p.rssBytes) - toNum(a.p.rssBytes); };
+  var left = rows.filter(function(r) { return r.p.leftover; }).sort(by);
+  var killable = left.filter(function(r) { return mayKill(r.t, r.p); }).length;
+  var total = toNum(n.totalMemBytes);
+  var used = total > 0 ? total - toNum(n.availableMemBytes) : 0;
+  var cpu = Number(n.cpuBusyPercent);
+  var opts = { maxRss: maxRss, mayKill: mayKill, armed: st.armed, busy: st.busy, taskCols: true };
+  var html = '<div class="nd-head"><div class="nd-facts">'
+    + '<span>' + esc(n.name || n.nodeId || '') + '</span>'
+    + '<span>CPU <b>' + (isFinite(cpu) ? Math.round(cpu) + '%' : '—') + '</b> · ' + toNum(n.cpuCount) + '코어</span>'
+    + '<span>메모리 <b>' + procBytesText(used) + '</b> / ' + procBytesText(total) + '</span>'
+    + '<span>부하 <b>' + (Math.round(toNum(n.loadAvg1) * 10) / 10) + '</b></span>'
+    + '<span>soma-work 프로세스 <b>' + toNum(nv.totals && nv.totals.processCount) + '</b>개 · CPU <b>' + procCpuText(toNum(nv.totals && nv.totals.cpuPercent)) + '</b></span>'
+    + '</div><div class="nd-actions">'
+    + '<button type="button" class="ui-btn is-sm" data-nd="rescan" title="작업 폴더에서 부모를 잃은 프로세스를 지금 다시 찾아요">다시 찾기</button>'
+    + (killable > 0 ? '<button type="button" class="ui-btn is-sm is-danger" data-nd="cleanup"' + (st.busy ? ' disabled' : '') + '>'
+      + (st.armed === 'cleanup' ? '정말 ' + killable + '개 모두 종료' : '전체 정리 (' + killable + ')') + '</button>' : '')
+    + '</div></div>';
+  if (err) html += '<p class="nd-note is-warn">목록을 새로 읽지 못했어요 (' + esc(err) + ') — 지난 값이에요</p>';
+  if (st.armed === 'cleanup') html += '<p class="nd-note is-warn">한 번 더 누르면 떨어져 나온 프로세스 ' + killable + '개를 모두 종료해요 (SIGTERM, 3초 뒤에도 있으면 SIGKILL).</p>';
+  var lsum = nv.leftovers || { processCount: 0, cpuPercent: 0, rssBytes: 0 };
+  html += '<section class="nd-sec" aria-label="떨어져 나온 프로세스"><div class="nd-sec-head"><h3 class="nd-sec-title">떨어져 나온 프로세스<span class="nd-sum">'
+    + toNum(lsum.processCount) + '개 · CPU ' + procCpuText(toNum(lsum.cpuPercent)) + ' · 메모리 ' + procBytesText(toNum(lsum.rssBytes)) + '</span></h3></div>';
+  html += left.length
+    ? '<table class="nd-table">' + ndHeadRow(true) + '<tbody>' + left.map(function(r) { return ndRowHtml(r.p, r.t, { maxRss: maxRss, mayKill: mayKill, armed: st.armed, busy: st.busy, taskCols: true, leftList: true }); }).join('') + '</tbody></table>'
+    : '<p class="nd-empty">작업이 남긴 프로세스가 없어요.</p>';
+  html += '</section>';
+  html += '<section class="nd-sec" aria-label="전체 프로세스"><div class="nd-sec-head"><h3 class="nd-sec-title">전체 프로세스<span class="nd-sum">작업 ' + tasks.length + '개 · ' + rows.length + '개</span></h3>'
+    + '<span class="nd-seg" role="group" aria-label="보기"><button type="button" data-nd="view" data-v="proc" aria-pressed="' + (st.view !== 'card') + '">프로세스별</button><button type="button" data-nd="view" data-v="card" aria-pressed="' + (st.view === 'card') + '">작업 카드별</button></span>'
+    + '<span class="nd-seg" role="group" aria-label="정렬"><button type="button" data-nd="sort" data-v="cpu" aria-pressed="' + (st.sort !== 'mem') + '">CPU</button><button type="button" data-nd="sort" data-v="mem" aria-pressed="' + (st.sort === 'mem') + '">메모리</button></span></div>';
+  if (st.view === 'card') {
+    var groups = tasks.slice().sort(st.sort === 'mem' ? function(a, b) { return toNum(b.rssBytes) - toNum(a.rssBytes); } : function(a, b) { return toNum(b.cpuPercent) - toNum(a.cpuPercent); });
+    var gopts = { maxRss: maxRss, mayKill: mayKill, armed: st.armed, busy: st.busy, taskCols: false, indent: true };
+    html += '<table class="nd-table">' + ndHeadRow(false) + '<tbody>' + groups.map(function(t) {
+      // Five columns plus the 상태 column's own cell: the grid stays the header's when a narrow screen hides 상태.
+      return '<tr class="nd-group"><td colspan="5">' + esc(ndTaskText(t)) + (t.live ? '' : '<span class="nd-task-closed">닫힘</span>')
+        + '<span class="nd-sum">' + esc(t.ownerName || t.ownerId || '—') + ' · ' + toNum(t.processCount) + '개 · CPU ' + procCpuText(toNum(t.cpuPercent)) + ' · ' + procBytesText(toNum(t.rssBytes))
+        + (toNum(t.leftoverCount) ? ' · 떨어져 나옴 ' + toNum(t.leftoverCount) + '개' : '') + '</span></td><td class="nd-c-st"></td></tr>'
+        + (t.processes || []).map(function(p) { return ndRowHtml(p, t, gopts); }).join('');
+    }).join('') + '</tbody></table>';
+  } else {
+    html += rows.length
+      ? '<table class="nd-table">' + ndHeadRow(true) + '<tbody>' + rows.slice().sort(by).map(function(r) { return ndRowHtml(r.p, r.t, opts); }).join('') + '</tbody></table>'
+      : '<p class="nd-empty">soma-work가 띄운 프로세스가 없어요.</p>';
+  }
+  if (nv.others && nv.others.tasks) {
+    html += '<p class="nd-note">다른 사람 작업 ' + toNum(nv.others.tasks) + '개 · 프로세스 ' + toNum(nv.others.processCount) + '개 · CPU ' + procCpuText(toNum(nv.others.cpuPercent)) + ' · ' + procBytesText(toNum(nv.others.rssBytes)) + ' (관리자만 자세히 봐요)</p>';
+  }
+  if (nv.unattributed && nv.unattributed.processCount) {
+    html += '<p class="nd-note">작업 없는 Claude Code(제목·분류 등) ' + toNum(nv.unattributed.processCount) + '개 · CPU ' + procCpuText(toNum(nv.unattributed.cpuPercent)) + '</p>';
+  }
+  return html + '</section>';
+}
+function paintNodeDetail() {
+  var el = document.getElementById('node-detail');
+  if (!el || el.hidden) return;
+  if (_nd.armed && Date.now() > _nd.armedUntil) _nd.armed = '';
+  var adminMode = typeof viewerAdminMode === 'function' ? viewerAdminMode() : false;
+  writePanelPart(el, nodeDetailHtml(_nodeView, ndPrefs(), adminMode, typeof _nodeViewError === 'string' ? _nodeViewError : ''));
+}
+// A POST to the node routes with the page's CSRF token (refreshed and sent once more on a 403, as the 프로세스 tab does).
+// One deadline (ND_POST_TIMEOUT_MS) covers the whole exchange — both sends, the token refresh and the body: a request
+// that stalls rejects, so the buttons it disabled come back (ndAct's finally).
+var ND_POST_TIMEOUT_MS = 30000;
+function ndPost(url, body) {
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  var send = function() {
+    var headers = { 'Content-Type': 'application/json' };
+    if (_csrfToken) headers['X-CSRF-Token'] = _csrfToken;
+    return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body || {}), signal: ctrl ? ctrl.signal : undefined });
+  };
+  var exchange = (async function() {
+    var res = await send();
+    if (res.status === 403) {
+      // The refused answer's body is not read: cancel it, so its connection is free for the retry.
+      try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(function() {}); } catch (_) {}
+      await refreshCsrfToken();
+      res = await send();
+    }
+    var j = null;
+    try { j = await res.json(); } catch (_) {}
+    return { status: res.status, body: j };
+  })();
+  return new Promise(function(resolve, reject) {
+    var timer = setTimeout(function() {
+      if (ctrl) ctrl.abort();
+      reject(new Error('node control timed out'));
+    }, ND_POST_TIMEOUT_MS);
+    exchange.then(function(r) { clearTimeout(timer); resolve(r); }, function(e) { clearTimeout(timer); reject(e); });
+  });
+}
+// Pure: why a kill did not happen, in the reader's words.
+function ndKillFailText(status, code) {
+  if (code === 'root') return '진행 중인 작업의 Claude Code예요 — 그 작업의 중지를 쓰세요';
+  if (code === 'zombie') return '이미 끝나 부모가 거두기만 기다려요 — 신호가 닿지 않아요';
+  if (code === 'stale' || status === 409) return '그 사이 이 PID가 다른 프로세스가 됐어요 — 목록에서 다시 골라 주세요';
+  if (code === 'not-found' || status === 404) return '이미 끝났어요';
+  if (status === 403) return '작업 오너나 관리자 모드의 관리자만 종료할 수 있어요';
+  if (code === 'denied') return '프로세스를 확인하지 못했거나 신호를 보낼 수 없어요';
+  if (status === 200) return '서버 답을 알아볼 수 없어요 — 목록을 다시 읽어 지금 상태를 보여 줘요';
+  return '서버 오류 (' + status + ')';
+}
+async function ndAct(btn) {
+  var act = btn.getAttribute('data-nd');
+  var st = ndPrefs();
+  if (act === 'view' || act === 'sort') {
+    var v = btn.getAttribute('data-v');
+    if (act === 'view') { st.view = v === 'card' ? 'card' : 'proc'; try { localStorage.setItem('soma-nd-view', st.view); } catch (_e) {} }
+    else { st.sort = v === 'mem' ? 'mem' : 'cpu'; try { localStorage.setItem('soma-nd-sort', st.sort); } catch (_e) {} }
+    paintNodeDetail();
+    return;
+  }
+  if (act === 'rescan') { loadNodeView(true); return; }
+  if (act === 'open') {
+    procsOpenDetail(toNum(btn.getAttribute('data-pid')), btn.getAttribute('data-start'), btn.getAttribute('data-key'), 'node');
+    return;
+  }
+  if (st.busy) return;
+  var armKey = act === 'cleanup' ? 'cleanup' : 'kill:' + btn.getAttribute('data-key') + ':' + btn.getAttribute('data-pid') + ':' + btn.getAttribute('data-start');
+  // Two presses: the first arms (the button says what follows), the second within 5 s does it.
+  if (st.armed !== armKey || Date.now() > st.armedUntil) {
+    st.armed = armKey;
+    st.armedUntil = Date.now() + 5000;
+    paintNodeDetail();
+    return;
+  }
+  st.armed = '';
+  st.busy = true;
+  paintNodeDetail();
+  try {
+    if (act === 'cleanup') {
+      var r = await ndPost('/api/dashboard/nodes/local/leftovers/cleanup', {});
+      // Success only on the answer the route gives (ok and the counts); anything else is a failure, said as one.
+      if (r.status === 200 && r.body && r.body.ok === true && typeof r.body.killed === 'number') dashToast({ title: '떨어져 나온 프로세스를 정리했어요', description: r.body.killed + '개 종료' + (r.body.remaining ? ' · ' + r.body.remaining + '개는 남았어요' : ''), tone: r.body.remaining ? 'warning' : 'success' });
+      else dashToast({ title: '정리하지 못했어요', description: ndKillFailText(r.status, r.body && r.body.code), tone: 'danger' });
+    } else {
+      var pid = toNum(btn.getAttribute('data-pid'));
+      var k = await ndPost('/api/dashboard/nodes/local/processes/' + pid + '/kill', { sessionKey: btn.getAttribute('data-key'), startToken: btn.getAttribute('data-start') });
+      if (k.status === 200 && k.body && k.body.ok === true && typeof k.body.gone === 'boolean') dashToast({ title: k.body.gone ? '프로세스를 종료했어요' : '종료 신호를 보냈지만 아직 남아 있어요', description: 'PID ' + pid + (k.body.signal === 'SIGKILL' ? ' · SIGKILL' : ''), tone: k.body.gone ? 'success' : 'warning' });
+      else dashToast({ title: '종료하지 못했어요', description: ndKillFailText(k.status, k.body && k.body.code), tone: 'danger' });
+    }
+  } catch (_) {
+    dashToast({ title: '요청을 보내지 못했어요', description: '목록을 다시 읽어 지금 상태를 보여 줘요', tone: 'danger' });
+  } finally {
+    st.busy = false;
+    paintNodeDetail(); // the controls come back now, whatever the next read does
+    loadNodeView(false);
+  }
 }
 async function loadCapacity() {
   if (document.hidden) return;
@@ -31307,18 +31777,31 @@ setInterval(loadSessions, 30000);
 // its countdowns itself). A hidden tab polls nothing and catches up when shown.
 loadCronJobs();
 loadCapacity();
+// A node view restored open (this device's choice) looks for strays as opening it does.
+loadNodeView(capOpenTile() === 'node');
 setInterval(loadCronJobs, 60000);
 setInterval(loadCapacity, 60000);
+// The main node tile (#1556): every 10 s; every 3 s while its wide view is open (the 프로세스 tab's cadence).
+setInterval(function() { if (capOpenTile() !== 'node') loadNodeView(false); }, 10000);
+setInterval(function() { if (capOpenTile() === 'node') loadNodeView(false); }, 3000);
+document.addEventListener('click', function(e) {
+  var tile = e.target && e.target.closest ? e.target.closest('.cap-tile[data-cap]') : null;
+  if (tile) { toggleCapTile(tile.getAttribute('data-cap')); return; }
+  // The main node view (#1557): a button acts; a row (not its button) opens the process's snapshot.
+  var nd = e.target && e.target.closest ? e.target.closest('#node-detail [data-nd]') : null;
+  if (nd) ndAct(nd);
+});
 setInterval(function() { paintCapacity(); paintSaveModeChip(); }, 30000);
 document.addEventListener('visibilitychange', function() {
-  if (!document.hidden) { loadCapacity(); loadCronJobs(); }
+  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); }
 });
 // The capacity section sits above the board, outside #inbox: no observer sees the
 // board move when it appears, folds or changes height, so the shift cache learns it
 // here. (Its element sizes its own forecast on its own width — a docked session panel
 // narrows the page without a window resize, SSOT 2026-10-24.)
 (function initCapacityResize() {
-  var cap = document.getElementById('capacity');
+  // The whole capacity row (#1556): its tiles and the wide view a tile opens under them.
+  var cap = document.getElementById('cap-row');
   if (!cap || typeof ResizeObserver === 'undefined') return;
   var lastH = -1;
   new ResizeObserver(function(entries) {

@@ -21,6 +21,9 @@
  *       enters
  *   H7  a held turn the chat draws in a frame callback that runs after the page's own landing loop in the first frame
  *       back: sampled after it, in that same frame and every frame after, nothing enters
+ *   H8  in view, the browser stops painting and says nothing (no visibilitychange — a covered window on Linux Wayland):
+ *       frames are held and nothing animates; pushes keep coming (a card moves, three chat turns). When painting
+ *       resumes, nothing that started meanwhile plays — the page lands where things are now
  *
  * Run from the repo root (keeps state out of the checkout):
  *   SOMA_CONFIG_DIR=$TMP/cfg SOMA_INSTANCE_DIR=$TMP/inst CONVERSATION_VIEWER_TOKEN=t npx tsx scripts/screenshot-hidden-replay.ts [outDir]
@@ -129,6 +132,13 @@ const PAGE_HELPERS = [
   // Where each card is drawn now: its column (the <section> it sits in).
   'window.__cols = function () { var h = document.getElementById("kanban"); var r = h && h.shadowRoot; var out = {}; if (!r) return out; r.querySelectorAll("li.ib-card[data-card]").forEach(function (li) { var sec = li.closest("section"); out[li.getAttribute("data-card")] = sec ? sec.getAttribute("data-col") || sec.id || "?" : "?"; }); return out; };',
   'window.__name = function (f) { return f; };',
+  // Painting stops without a word (H8): frame callbacks are held until __unstall hands them all to the next frame.
+  'window.__held = null;',
+  'var __raf = window.requestAnimationFrame.bind(window), __caf = window.cancelAnimationFrame.bind(window);',
+  'window.requestAnimationFrame = function (f) { if (window.__held) { window.__held.push(f); return -window.__held.length; } return __raf(f); };',
+  'window.cancelAnimationFrame = function (id) { if (id < 0) { if (window.__held) window.__held[-id - 1] = null; return; } __caf(id); };',
+  'window.__stall = function () { window.__held = []; };',
+  'window.__unstall = function () { var q = window.__held || []; window.__held = null; __raf(function (t) { q.forEach(function (f) { if (f) f(t); }); }); };',
   'window.__conv = function () { return document.querySelector("ui-conversation"); };',
   'window.__turns = function () { var c = window.__conv(); var r = c && c.shadowRoot; return r ? r.querySelectorAll("[data-item]").length : -1; };',
   // The panel's rows: the chat's turns, or the work log's entries.
@@ -176,7 +186,11 @@ function check(ok: boolean, what: string, detail?: unknown) {
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 const anims = (page: Page) => page.evaluate(() => (window as any).__anims as number);
 const resetAnims = (page: Page) => page.evaluate(() => ((window as any).__anims = 0));
-const push = (page: Page, msg: unknown) => page.evaluate((m) => (window as any).__push(m), msg);
+// A board pushed is the server's board now: the 30 s poll (it fires mid-run) answers it, not an older one.
+const push = (page: Page, msg: any) => {
+  if (msg?.type === 'session_update') POLL = msg.board;
+  return page.evaluate((m) => (window as any).__push(m), msg);
+};
 const cols = (page: Page) => page.evaluate(() => (window as any).__cols() as Record<string, string>);
 const where = (c: Record<string, string>) => KEYS.map((k) => c[k] ?? '-').join(' ');
 
@@ -370,6 +384,41 @@ async function run() {
       after: rows7b,
     });
     check(late.max === 0, 'H7 the turn drawn in a late frame callback lands without an entrance', late);
+
+    // H8 — in view, the browser stops painting and says nothing: no frames, no animation time passes. Meanwhile a card
+    // moves and three turns come in. Then painting resumes.
+    await sleep(1_500);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Animation.enable');
+    const rows8 = await page.evaluate(() => (window as any).__rows(false) as number);
+    await page.evaluate(() => (window as any).__stall());
+    await cdp.send('Animation.setPlaybackRate', { playbackRate: 0 });
+    await push(page, { type: 'session_update', board: board('nwiw', 430_000) });
+    for (const t of [turn(80), turn(81), turn(82)]) {
+      await sleep(300);
+      await push(page, { type: 'conversation_update', conversationId: cid, turn: t });
+    }
+    await sleep(1_800);
+    await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 });
+    const resumed = await page.evaluate(() => {
+      (window as any).__unstall(); // the first frame back runs every held frame callback
+      // The sampler's first look is a frame callback asked for after them, so it runs in that same first frame — before
+      // anything is painted, as the page itself sees it.
+      return new Promise((res) => requestAnimationFrame(() => res((window as any).__sample(700))));
+    });
+    await sleep(400);
+    const rows8b = await page.evaluate(() => (window as any).__rows(false) as number);
+    const cols8 = where(await cols(page));
+    await page.screenshot({ path: path.join(OUT, 'h8-after-unpainted.png') });
+    check(
+      rows8b >= rows8 + 3 && cols8 === 'waiting working done working',
+      'H8 the turns and the card move are on screen',
+      {
+        rows: [rows8, rows8b],
+        cols: cols8,
+      },
+    );
+    check(resumed.max === 0, 'H8 painting resumes: nothing that started meanwhile plays', resumed);
   } finally {
     await browser.close();
   }
