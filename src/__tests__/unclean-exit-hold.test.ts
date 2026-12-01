@@ -699,6 +699,94 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
   });
 });
 
+describe('restart notices only where someone must know or act (2026-12-01)', () => {
+  /**
+   * Since the shutdown save lands, every session with a model session is stamped and comes back as a recovery
+   * record. A busy dev host then posted a restart notice into every one of them, 2 s apart: 289/289 in 665.8 s on one
+   * deploy, 184/184 in 427.6 s on the next — and its 7 working sessions resumed 5–7 minutes late.
+   */
+  function addIdleStamped(n: number): void {
+    const registry = new SessionRegistry();
+    registry.loadSessions({ autoResumeAfterUncleanExit: true });
+    for (let i = 0; i < n; i++) {
+      const s = registry.createSession('U1', 'U1', 'C1', `ts-idle-${i}`);
+      s.sessionId = `sess-idle-${i}`;
+    }
+    registry.saveSessions();
+  }
+  const stampAll = () => {
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    for (const rec of saved) {
+      rec.shutdownNotificationSent = true;
+      rec.shutdownNotifiedAt = Date.now();
+      rec.wasWorkingAtShutdown = rec.threadTs === 'ts-cut';
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+  };
+
+  it('a graceful boot posts to the working session and the pending retry only; idle threads get nothing, no pause', async () => {
+    writePreviousRun({ graceful: false });
+    addIdleStamped(8);
+    stampAll();
+    const b = boot({ hostRebooted: false });
+    const pace = vi.spyOn(b.handler as any, 'paceCrashRecovery');
+
+    await runBoot(b);
+
+    const posted = texts(b.postMessage)
+      .map((p: any) => p.ts)
+      .sort();
+    expect(posted).toEqual(['ts-cut', 'ts-retry']);
+    expect(b.handleMessage).toHaveBeenCalledTimes(1); // the working session still resumes
+    expect(pace).toHaveBeenCalledTimes(1); // between the two posts only — never for a silent record
+    // Detection is untouched: the stamps were read (a graceful stop) and consumed.
+    expect(b.handler.isResumeHeldAfterUncleanExit()).toBe(false);
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    expect(onDisk.filter((r: any) => r.shutdownNotificationSent === true)).toHaveLength(0);
+  });
+
+  it('a held boot still tells every held record (재개 대기), idle threads with nothing held get nothing', async () => {
+    writePreviousRun({ graceful: false });
+    addIdleStamped(5);
+    const b = boot({ hostRebooted: true });
+
+    await runBoot(b);
+
+    expect(b.handler.isResumeHeldAfterUncleanExit()).toBe(true);
+    const posted = texts(b.postMessage);
+    expect(posted.map((p: any) => p.ts).sort()).toEqual(['ts-cut', 'ts-goal', 'ts-retry']);
+    for (const p of posted) expect(p.text).toContain(HELD);
+  });
+
+  it('the shutdown stamps every session but posts only to the ones working at the stamp', async () => {
+    const registry = new SessionRegistry();
+    for (let i = 0; i < 5; i++) {
+      const s = registry.createSession('U1', 'U1', 'C1', `ts-${i}`);
+      s.sessionId = `sess-${i}`;
+      if (i < 2) s.activityState = 'working';
+    }
+    registry.saveSessions();
+    const postMessage = vi.fn().mockResolvedValue({ ok: true, ts: '1.1' });
+    const handler = new SlackHandler(
+      { client: { chat: { postMessage } }, assistant: vi.fn() } as any,
+      {
+        getAllSessions: () => registry.getAllSessions(),
+        getSessionByKey: (k: string) => registry.getSessionByKey(k),
+        saveSessions: () => registry.saveSessions(),
+      } as any,
+      {} as any,
+    );
+
+    handler.stampShutdownAndSave();
+    await handler.notifyShutdown();
+    registry.saveSessions();
+
+    expect(postMessage.mock.calls.map((c: any[]) => c[0].thread_ts).sort()).toEqual(['ts-0', 'ts-1']);
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    expect(onDisk.filter((r: any) => r.shutdownNotificationSent === true)).toHaveLength(5); // detection unchanged
+  });
+});
+
 describe('the shutdown handler stamps and saves first of all', () => {
   function stopWorld() {
     const registry = new SessionRegistry();
@@ -758,6 +846,7 @@ describe('the graceful stop saves its stamps before its posts', () => {
     for (const ts of ['ts-a', 'ts-b']) {
       const s = registry.createSession('U1', 'U1', 'C1', ts);
       s.sessionId = `sess-${ts}`;
+      s.activityState = 'working'; // a shutdown notice goes to a session working at the stamp
     }
     registry.saveSessions();
     const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
