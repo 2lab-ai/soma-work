@@ -531,14 +531,54 @@ describe('Lane threads — what an entry runs for: the deploy it covers and its 
     expect(again.ledger.entries[0].progress?.issues?.find((i) => i.key === 'ABC-50')?.status).toBe('failed');
   });
 
-  it('a stored ledger with deploy and progress reads back as it was', () => {
-    const l = enterQueue(
+  it('a stored ledger with deploy and progress reads back as it was — on a live entry and on an ended record', () => {
+    let l = enterQueue(
       emptyLedger(),
       { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
       1_000,
     ).ledger;
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          total: 1,
+          cases: 3,
+          issues: [{ key: 'ABC-1', status: 'failed' }],
+          report: 'https://reports.example/r.html',
+        },
+      },
+      2_000,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-2'], holder: B, deploy: DEPLOY }, 4_000).ledger;
+    l = setProgress(
+      l,
+      { id: 'wq-2', actor: B, progress: { total: 1, issues: [{ key: 'ABC-2', status: 'running' }] } },
+      5_000,
+    ).ledger;
     const again = parseWorkQueueLedger(JSON.parse(JSON.stringify(l)));
+    const record = again.records.find((r) => r.id === 'wq-1');
+    expect(record?.deploy).toEqual(DEPLOY);
+    expect(record?.progress).toEqual({
+      total: 1,
+      cases: 3,
+      issues: [{ key: 'ABC-1', status: 'failed' }],
+      report: 'https://reports.example/r.html',
+      startedAt: 2_000,
+      updatedAt: 2_000,
+    });
+    expect(again.entries).toHaveLength(1);
     expect(again.entries[0].deploy).toEqual(DEPLOY);
+    expect(again.entries[0].progress).toEqual({
+      total: 1,
+      issues: [{ key: 'ABC-2', status: 'running' }],
+      startedAt: 5_000,
+      updatedAt: 5_000,
+    });
+    expect(again).toEqual(l);
   });
 });
 

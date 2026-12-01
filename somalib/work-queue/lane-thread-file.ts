@@ -27,10 +27,11 @@ export function laneRunKey(e: { enteredAt: number; holder: { channel: string; th
  */
 export function readLaneThreadRef(file: string, entry: string, run: string): LaneThreadRef | undefined {
   try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as {
-      threads?: Record<string, { channel?: unknown; ts?: unknown; run?: unknown }>;
-    };
-    const t = raw?.threads?.[entry];
+    type Stored = { channel?: unknown; ts?: unknown; run?: unknown };
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { threads?: Record<string, Stored> };
+    const threads = raw?.threads;
+    // Its own record only: an entry named like an Object member finds nothing inherited.
+    const t = threads ? (Object.getOwnPropertyDescriptor(threads, entry)?.value as Stored | undefined) : undefined;
     if (t && t.run === run && typeof t.channel === 'string' && typeof t.ts === 'string') {
       return { channel: t.channel, ts: t.ts };
     }

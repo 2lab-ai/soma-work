@@ -76,6 +76,8 @@ function harness(
     update: number;
     find: number;
     lostAnswer: number;
+    /** Edits Slack makes but whose answer is lost. */
+    updateLostAnswer: number;
     updateError?: string;
     /** An error the next call of that op throws (then cleared) — a 429, say. */
     next: Partial<Record<'post' | 'update', unknown>>;
@@ -84,6 +86,7 @@ function harness(
     update: 0,
     find: 0,
     lostAnswer: 0,
+    updateLostAnswer: 0,
     next: {},
   };
   /** Every call made, counted before any failure — what Slack was asked, not what it took. */
@@ -127,6 +130,13 @@ function harness(
         throw new Error('slack down');
       }
       calls.push({ op: 'update', channel, ts, text });
+      // Slack keeps the edit: the message reads the new text from now on.
+      const message = posted.find((p) => p.channel === channel && p.ts === ts);
+      if (message) message.text = text;
+      if (fail.updateLostAnswer > 0) {
+        fail.updateLostAnswer--;
+        throw new Error('timeout');
+      }
     },
     permalink: async (channel, ts) => {
       attempts.permalink++;
@@ -1021,6 +1031,145 @@ describe('laneThreadFileStore — a stored map of the wrong kind is unreadable',
   });
 });
 
+describe('LaneThreads — a lane named like an Object member is only a name', () => {
+  it('a run in lane "constructor" or "__proto__" that no config names opens nothing, and the stored state reads back', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-threads-own-'));
+    try {
+      const store = laneThreadFileStore(path.join(dir, 'work-queue-threads.json'), () => {});
+      const h = harness();
+      const threads = new LaneThreads({
+        config: () => ({ ...CONFIG }),
+        slack: h.slack,
+        store,
+        now: () => T0,
+        mayAnnounce: () => true,
+      });
+      const base = enter(emptyLedger(), A, ['ABC-1'], T0);
+      for (const queue of ['constructor', '__proto__']) {
+        await threads.sync({ ...base, entries: base.entries.map((e) => ({ ...e, queue })) });
+      }
+      expect(h.attempts).toEqual({ post: 0, update: 0, permalink: 0, findOwn: 0 });
+      const state = store.load();
+      expect(Object.keys(state?.threads ?? {})).toEqual([]);
+      expect(Object.keys(state?.lanes ?? {})).toEqual(['qa-staging']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a lane configured as "constructor" is kept like any other: switched on when configured, one root per run', async () => {
+    const h = harness({ config: { constructor: { channel: 'C0X000001' } } });
+    await h.threads.sync(emptyLedger());
+    expect(h.saved()?.lanes).toEqual({ constructor: T0 });
+    const r = enterQueue(emptyLedger(), { queue: 'constructor', keys: ['ABC-1'], holder: A, deploy: DEPLOY }, T0);
+    await h.threads.sync(r.ledger);
+    expect(h.posted.filter((p) => !p.threadTs)).toEqual([expect.objectContaining({ channel: 'C0X000001' })]);
+  });
+});
+
+describe('laneThreadFileStore — a thread record of the wrong shape is unreadable', () => {
+  const good = {
+    queue: 'qa-staging',
+    channel: 'C0QATHRD01',
+    header: 'h',
+    nonce: 'abc123',
+    run: '1:C1:1.1',
+    phase: 'opening',
+    started: false,
+    resulted: false,
+    text: '',
+    openedAt: T0,
+    updatedAt: T0,
+  };
+  const stateWith = (patch: Record<string, unknown>) => ({
+    version: 1,
+    since: T0,
+    lanes: { 'qa-staging': T0 },
+    threads: { 'wq-1': { ...good, ...patch } },
+  });
+
+  it('a well-formed record reads', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-threads-shape-'));
+    try {
+      const file = path.join(dir, 'work-queue-threads.json');
+      fs.writeFileSync(
+        file,
+        JSON.stringify(stateWith({ ts: '1.2', startIntent: true, runLink: 'https://x.example/r' })),
+      );
+      expect(laneThreadFileStore(file, () => {}).load()?.threads['wq-1']).toMatchObject({ ts: '1.2' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('missing or non-numeric times, an unknown phase, or a field of the wrong type fall back to the backup, else pause', async () => {
+    const bad: Array<Record<string, unknown>> = [
+      { openedAt: undefined },
+      { openedAt: 'x' },
+      { updatedAt: null },
+      { phase: 'lost' },
+      { ts: 5 },
+      { nonce: 7 },
+      { run: 1 },
+      { entry: {} },
+      { runLink: 3 },
+      { queue: undefined },
+      { started: undefined },
+      { resulted: 'no' },
+      { startIntent: 'yes' },
+      { resultIntent: 1 },
+    ];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-threads-shape-'));
+    try {
+      const file = path.join(dir, 'work-queue-threads.json');
+      const backup = { version: 1, since: T0, lanes: {}, threads: {} };
+      for (const malformed of [...bad.map(stateWith), { ...stateWith({}), lanes: { 'qa-staging': 'x' } }]) {
+        fs.writeFileSync(file, JSON.stringify(malformed));
+        fs.writeFileSync(`${file}.bak`, JSON.stringify(backup));
+        const store = laneThreadFileStore(file, () => {});
+        expect(store.load()).toEqual(backup);
+        // A save never makes the malformed file the backup.
+        store.save({ version: 1, since: T0, lanes: {}, threads: {} });
+        expect(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8'))).toEqual(backup);
+        fs.writeFileSync(file, JSON.stringify(malformed));
+        fs.rmSync(`${file}.bak`);
+        expect(() => store.load()).toThrow();
+        const h = harness();
+        const threads = new LaneThreads({ config: () => CONFIG, slack: h.slack, store, now: () => T0 });
+        await threads.sync(enter(emptyLedger(), A, ['ABC-1'], T0));
+        expect(h.attempts).toEqual({ post: 0, update: 0, permalink: 0, findOwn: 0 });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('LaneThreads — an unconfirmed root whose run left the ledger', () => {
+  it('is found, its ts kept before the edit, its mark kept in the edit — so a lost edit answer and a restart still close it once', async () => {
+    const h = harness();
+    const l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    h.fail.lostAnswer = 1;
+    await h.threads.sync(l);
+    expect(h.posted).toHaveLength(1);
+    const root = h.posted[0];
+    expect(h.saved()?.threads['wq-1']).toMatchObject({ phase: 'opening', text: '' });
+    expect(h.saved()?.threads['wq-1'].ts).toBeUndefined();
+    // The run left the ledger (rotated out): its root is an orphan now.
+    const gone = { ...l, entries: [], records: [] };
+    h.fail.updateLostAnswer = 1;
+    await h.threads.sync(gone);
+    expect(h.saved()?.threads['wq-1'].ts).toBe(root.ts);
+    expect(root.text).toContain('기록 없음');
+    expect(root.text).toMatch(/\[wq-1 [0-9a-f]{6}\]/);
+    await h.make().sync(gone);
+    const results = h.posted.filter((p) => p.threadTs === root.ts && /\[wq-1 [0-9a-f]{6} result\]/.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(h.saved()?.threads['wq-1']).toMatchObject({ phase: 'closed', resulted: true });
+    expect(root.text).toMatch(/\[wq-1 [0-9a-f]{6}\]/);
+  });
+});
+
 describe('laneThreadPostClient', () => {
   it('never sends a lane post twice on its own: a lost answer is left to the stored intent and findOwn', async () => {
     let calls = 0;
@@ -1099,6 +1248,35 @@ describe('slackFindOwn', () => {
     expect(await find('C1', '[wq-1 abc123]', { oldestMs: 0 })).toBe('3');
     expect(asked).toEqual([undefined, 'c2', 'c3']);
     expect(await find('C1', '[wq-1 abc123 result]', { threadTs: '3', oldestMs: 0 })).toBeUndefined();
+  });
+
+  it("reads every page of a thread's replies, by cursor, under the same parent — and only our own bot's", async () => {
+    const pages: Record<string, { messages: object[]; response_metadata?: { next_cursor: string } }> = {
+      '': {
+        messages: [
+          { ts: '3', text: 'root [wq-1 abc123]', bot_id: 'BME' },
+          { ts: '3.1', text: '[wq-1 abc123 result] copy', bot_id: 'BOTHER' },
+        ],
+        response_metadata: { next_cursor: 'r2' },
+      },
+      r2: { messages: [{ ts: '3.2', text: '*결과* [wq-1 abc123 result] — done', bot_id: 'BME' }] },
+    };
+    const asked: Array<{ ts: string; cursor?: string }> = [];
+    const client = {
+      auth: { test: async () => ({ bot_id: 'BME', user_id: 'UME' }) },
+      conversations: {
+        history: async () => ({ messages: [] }),
+        replies: async (args: { ts: string; cursor?: string }) => {
+          asked.push({ ts: args.ts, cursor: args.cursor });
+          return pages[args.cursor ?? ''] ?? { messages: [] };
+        },
+      },
+    };
+    expect(await slackFindOwn(client)('C1', '[wq-1 abc123 result]', { threadTs: '3', oldestMs: 0 })).toBe('3.2');
+    expect(asked).toEqual([
+      { ts: '3', cursor: undefined },
+      { ts: '3', cursor: 'r2' },
+    ]);
   });
 
   it('a page Slack refuses is not "not found": it throws', async () => {

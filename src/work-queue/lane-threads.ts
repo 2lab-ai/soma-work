@@ -149,6 +149,19 @@ function retryAfterMs(error: unknown): number | undefined {
 /** A Slack call not made: Slack asked us to wait and the wait has not passed. Tried again on a later look. */
 class SlackWaiting extends Error {}
 
+/**
+ * The value `map` holds under `key` itself — never one it inherits. Lane names and entry ids come from outside, and a
+ * lane named `constructor` must not find `Object`.
+ */
+function own<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.getOwnPropertyDescriptor(map, key)?.value as T | undefined;
+}
+
+/** A map keyed by outside names, with no prototype: `__proto__` or `constructor` is a key like any other. */
+function dict<T>(from?: Readonly<Record<string, T>>): Record<string, T> {
+  return Object.assign(Object.create(null) as Record<string, T>, from);
+}
+
 const STATUS_KO: Record<RunIssueStatus, string> = {
   waiting: '대기',
   running: '진행 중',
@@ -496,7 +509,9 @@ export class LaneThreads {
       });
       return undefined;
     }
-    this.state = loaded ?? { version: 1, since: this.now(), lanes: {}, threads: {} };
+    this.state = loaded
+      ? { ...loaded, lanes: dict(loaded.lanes), threads: dict(loaded.threads) }
+      : { version: 1, since: this.now(), lanes: dict(), threads: dict() };
     if (!loaded) this.save();
     return this.state;
   }
@@ -534,19 +549,19 @@ export class LaneThreads {
     // A map Slack is ahead of is not kept: nothing goes out until it saves again.
     if (this.dirty && !this.save()) return;
     const now = this.now();
-    state.lanes ??= {};
+    state.lanes ??= dict();
     const lanes = state.lanes;
     // A lane shows the batches that end from the moment it is configured here — never its backlog, and never what
     // ended while it was switched off.
     let changed = false;
     for (const lane of Object.keys(lanes)) {
-      if (!config[lane]) {
+      if (!own(config, lane)) {
         delete lanes[lane];
         changed = true;
       }
     }
     for (const lane of Object.keys(config)) {
-      if (lanes[lane] === undefined) {
+      if (own(lanes, lane) === undefined) {
         lanes[lane] = now;
         changed = true;
       }
@@ -559,7 +574,7 @@ export class LaneThreads {
       const t = this.threadOf(e.id, laneRunKey(e));
       const view = viewOfEntry(ledger, e);
       if (!view || t === null || t?.phase === 'closed') continue;
-      await this.keep(view, config[e.queue], t);
+      await this.keep(view, own(config, e.queue), t);
     }
     for (const r of ledger.records) {
       if (inLedger.has(r.id)) continue;
@@ -568,9 +583,9 @@ export class LaneThreads {
       const view = viewOfRecord(r);
       if (!view || t === null || t?.phase === 'closed') continue;
       // A batch that ended before its lane was configured here, or long ago, is history: no root for it.
-      const since = Math.max(lanes[r.queue] ?? now, now - LANE_THREAD_KEEP_MS);
+      const since = Math.max(own(lanes, r.queue) ?? now, now - LANE_THREAD_KEEP_MS);
       if (!t && r.endedAt < since) continue;
-      await this.keep(view, config[r.queue], t);
+      await this.keep(view, own(config, r.queue), t);
     }
     // A ledger that never held anything (a fresh file) says nothing about the threads already open.
     if (ledger.seq > 0 || ledger.records.length > 0) await this.closeOrphans(inLedger);
@@ -588,7 +603,7 @@ export class LaneThreads {
   private threadOf(id: string, run: string): LaneThreadRecord | undefined | null {
     const state = this.state;
     if (!state) return null;
-    const t = state.threads[id];
+    const t = own(state.threads, id);
     if (!t || t.run === run) return t;
     state.threads[`${id}@${t.openedAt}`] = { ...t, entry: t.entry ?? id };
     delete state.threads[id];
@@ -764,9 +779,16 @@ export class LaneThreads {
             this.save();
             continue;
           }
+          // Kept before the edit goes out: if its answer is lost, a restart edits this root again, not hunts for it.
           t.ts = found;
+          t.updatedAt = this.now();
+          this.intend();
         }
-        const text = `:grey_question: *${t.header}* · QA 종료 (기록 없음)\n${t.text.split('\n').slice(1).join('\n')}`;
+        // The mark stays in the root (one never confirmed has no stored text): it is how a later look finds it.
+        const mark = marker(id, t.nonce);
+        const rest = t.text.split('\n').slice(1).join('\n');
+        const body = rest.includes(mark) ? rest : [rest, mark].filter(Boolean).join('\n');
+        const text = `:grey_question: *${t.header}* · QA 종료 (기록 없음)\n${body}`;
         if (text !== t.text) {
           await this.slack.update(t.channel, t.ts, text);
           t.text = text;
@@ -902,18 +924,52 @@ interface SlackPage {
 /** The stored threads, `DATA_DIR/work-queue-threads.json` (atomic write, `.bak` fallback — rules/config.md 3–4). */
 export { LANE_THREADS_FILE } from 'somalib/work-queue/lane-thread-file';
 
+const PHASES: readonly LaneThreadPhase[] = ['opening', 'waiting', 'running', 'closed'];
+
+/** A map stored as a list is not one: what is set on it as a property is lost on the next save. */
+function isMap(x: unknown): x is Record<string, unknown> {
+  return !!x && typeof x === 'object' && !Array.isArray(x);
+}
+
+/**
+ * Every field a thread record is read by, of its type — a record missing its `openedAt` would look Slack up from
+ * `NaN` forever. A file with one bad record is unreadable as a whole (the `.bak`, else posting pauses).
+ */
+function isThreadRecord(x: unknown): x is LaneThreadRecord {
+  if (!isMap(x)) return false;
+  const text = (v: unknown) => typeof v === 'string';
+  const maybeText = (v: unknown) => v === undefined || typeof v === 'string';
+  const maybeFlag = (v: unknown) => v === undefined || typeof v === 'boolean';
+  return (
+    text(x.queue) &&
+    text(x.channel) &&
+    text(x.header) &&
+    text(x.text) &&
+    PHASES.includes(x.phase as LaneThreadPhase) &&
+    typeof x.started === 'boolean' &&
+    typeof x.resulted === 'boolean' &&
+    Number.isFinite(x.openedAt) &&
+    Number.isFinite(x.updatedAt) &&
+    maybeText(x.ts) &&
+    maybeText(x.nonce) &&
+    maybeText(x.entry) &&
+    maybeText(x.run) &&
+    maybeText(x.runLink) &&
+    maybeFlag(x.startIntent) &&
+    maybeFlag(x.resultIntent)
+  );
+}
+
 function parseLaneThreadState(raw: unknown): LaneThreadState {
   const s = raw as LaneThreadState | null;
-  // A map stored as a list is not one: what is set on it as a property is lost on the next save.
-  const isMap = (x: unknown) => !!x && typeof x === 'object' && !Array.isArray(x);
   if (!s || s.version !== 1 || !Number.isFinite(s.since) || !isMap(s.threads)) {
     throw new Error('work-queue-threads: not a v1 state');
   }
-  if (s.lanes !== undefined && !isMap(s.lanes)) throw new Error('work-queue-threads: lanes is not a map');
-  for (const t of Object.values(s.threads)) {
-    if (!t || typeof t.channel !== 'string' || typeof t.header !== 'string' || typeof t.text !== 'string') {
-      throw new Error('work-queue-threads: a thread of the wrong shape');
-    }
+  if (s.lanes !== undefined && (!isMap(s.lanes) || !Object.values(s.lanes).every((at) => Number.isFinite(at)))) {
+    throw new Error('work-queue-threads: lanes is not a map of times');
+  }
+  if (!Object.values(s.threads).every(isThreadRecord)) {
+    throw new Error('work-queue-threads: a thread of the wrong shape');
   }
   return s;
 }
@@ -922,6 +978,7 @@ function parseLaneThreadState(raw: unknown): LaneThreadState {
 export function laneThreadFileStore(file: string, warn: (message: string) => void): LaneThreadStore {
   return {
     load: () => readJsonWithBackup(file, parseLaneThreadState, { warn }),
-    save: (state) => atomicWriteJson(file, state, { warn }),
+    // A live file that does not read never becomes the backup — it would replace the one good generation.
+    save: (state) => atomicWriteJson(file, state, { warn, validatePrevious: (raw) => !!parseLaneThreadState(raw) }),
   };
 }
