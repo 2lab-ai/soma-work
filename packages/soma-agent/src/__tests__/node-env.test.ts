@@ -218,6 +218,25 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     }
   });
 
+  // Bot review at 0c20ced4 (P1): macOS names are case-blind — a link spelled `SOMA-WORK` is the work root.
+  it.skipIf(process.platform !== 'darwin')(
+    'a program link into the work root spelled in another case is the work root',
+    () => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-case-')));
+      const work = path.join(root, 'soma-work');
+      fs.mkdirSync(work);
+      fs.writeFileSync(path.join(work, 'git'), '#!/bin/sh\n', { mode: 0o755 });
+      const bin = path.join(root, 'bin');
+      fs.mkdirSync(bin);
+      fs.symlinkSync(path.join(root, 'SOMA-WORK', 'git'), path.join(bin, 'git'));
+      try {
+        expect(runnablePath([bin, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
   // card's): the system folders instead.
   it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {

@@ -383,7 +383,7 @@ describe('materializeProfile', () => {
     fs.writeFileSync(path.join(home, 'tools', 'cli.js'), '');
     fs.mkdirSync(path.join(home, 'opt-agent'));
     fs.symlinkSync(`${n.workRoot}/p/../../tools/cli.js`, path.join(home, 'opt-agent', 'cli.js'));
-    const folders = programFolders({}, ['/usr/bin/node', path.join(home, 'opt-agent', 'cli.js')], n.workRoot);
+    const folders = programFolders({}, ['/usr/bin/node', path.join(home, 'opt-agent', 'cli.js')], [n.workRoot]);
     await expect(
       materializeProfile({
         profile: { plugins: [], uploads: [] },
@@ -408,6 +408,21 @@ describe('materializeProfile', () => {
         read: mainSide({}).read,
       }),
     ).rejects.toThrow(/inside the work root or the temp folder/);
+  });
+
+  // Bot review at 0c20ced4 (P1): every turn-writable root, the temp folder too — an entry point linked through it.
+  it('review round 3 of #1564: an agent program linked through the temp folder refuses the spawn', async () => {
+    const hop = fs.mkdtempSync(path.join('/tmp', 'rn5-hop-'));
+    fs.mkdirSync(path.join(hop, 'p'));
+    const home = path.join(dir, 'program-through-temp');
+    fs.mkdirSync(home, { recursive: true });
+    const link = path.join(home, 'node-link');
+    fs.symlinkSync(`${hop}/p/../../../usr/bin/true`, link);
+    try {
+      expect(programFolders({}, [link], [path.join(home, 'soma-work'), '/tmp', '/private/tmp'])).toContain('/');
+    } finally {
+      fs.rmSync(hop, { recursive: true, force: true });
+    }
   });
 
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
