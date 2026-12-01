@@ -115,7 +115,7 @@ describe('the tiles (#1556)', () => {
       ...CAPACITY,
       groups: Array.from({ length: 6 }, (_, i) => ({ group: `g${i}`, label: `G${i}`, total: 1, week: 1, state: 'ok' })),
     };
-    expect(capLlmTileHtml(many)).toContain('외 2개');
+    expect(capLlmTileHtml(many)).toContain('<span class="cap-tile-note">+2</span>');
   });
 
   it('main node: CPU and memory in use, tasks and processes; leftovers instead, red while they use CPU', () => {
