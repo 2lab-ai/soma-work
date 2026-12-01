@@ -173,9 +173,34 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect(options.sandbox?.network?.allowLocalBinding).toBe(true);
   });
 
-  it('the owner’s switch (as the port applies it) turns the sandbox off for that turn', async () => {
+  it('the owner’s switch (as the port applies it) frees that turn’s writes and network — its commands stay in the sandbox (review round 2 of #1564)', async () => {
     const { options } = await build(port('off'));
-    expect(options.sandbox).toBeUndefined();
+    // D3 turns off the write root (and the network allowlist), not the OS layer: the sandbox stays on, so what it
+    // denies reading — the node home's logins here, the agent home by the node's own project settings — no command
+    // reads, however it spells the path. No command leaves it: `dangerouslyDisableSandbox` is ignored, none excluded.
+    expect(options.sandbox).toMatchObject({
+      enabled: true,
+      autoAllowBashIfSandboxed: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+    });
+    expect(options.sandbox?.excludedCommands).toBeUndefined();
+    // The owner's files: the node home and the temp folders — not the toolchain outside the home, and not what code
+    // outside the sandbox runs or trusts in it (hidden entries: startup files, git / npm / CLI settings, caches; the
+    // Library: launch agents, user site packages). The node adds its own home and program folders.
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['~', '/tmp', '/private/tmp', '/private/var/folders']);
+    expect(options.sandbox?.filesystem?.denyWrite).toEqual(['~/.*', '~/.*/**', '~/Library', '~/Library/**']);
+    expect(options.sandbox?.filesystem?.disabled).toBeUndefined();
+    expect(options.sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
+    for (const entry of options.sandbox?.filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);
+    // Every domain (the allowlist is off with the sandbox), the node's loopback turn proxy included.
+    expect(options.sandbox?.network?.allowedDomains).toEqual(['*']);
+    expect(options.sandbox?.network?.strictAllowlist).toBeUndefined();
+    expect(options.sandbox?.network?.allowLocalBinding).toBe(true);
+    expect(options.sandbox?.network?.allowAllUnixSockets).toBeUndefined();
+    // No main path in it.
+    const { filesystem, ...rest } = options.sandbox ?? {};
+    expect(JSON.stringify(rest)).not.toContain('/');
     // Review round 1 of #1564: the node home's logins stay closed to the file tools.
     expect(options.settings).toEqual({ permissions: { deny: expect.arrayContaining(['Read(~/.aws/**)']) } });
   });

@@ -7,8 +7,9 @@
  * names more paths than one round carries is refused with words that say so.
  */
 import { describe, expect, it } from 'vitest';
-import { checkDevopsSecretPath } from '../../agent-runtime/policy/devops-secret-guard';
+import { checkDevopsSecretCommand, checkDevopsSecretPath } from '../../agent-runtime/policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../../agent-runtime/policy/native-write-boundary';
+import { localPathFacts, type PathFactsHost } from '../../agent-runtime/policy/path-facts';
 import {
   evaluateToolPolicy,
   NODE_PATH_FACTS_LIMIT_DENY_MESSAGE,
@@ -112,5 +113,93 @@ describe('a call that names many paths asks the node once (fable P1)', () => {
     expect(r.denyMessage).toBe(NODE_PATH_FACTS_LIMIT_DENY_MESSAGE);
     expect(r.denyMessage).toContain(String(MAX_PATH_FACTS_PER_ROUND));
     expect(node.calls).toHaveLength(0);
+  });
+});
+
+/**
+ * Review round 2 of #1564 (astra P1) — past 64 path words (`MAX_LINK_RESOLVED_WORDS`) a shell string's words were read
+ * lexically only: on a node card where such a word really lands was never asked, so a link to the agent home named
+ * after 64 other paths was allowed. On a node card every word's facts are asked (one round's bound holds: past it the
+ * call is refused as a whole), and a brace pattern too large to enumerate is refused; nothing is allowed unchecked.
+ * The main host (no node) keeps its bound.
+ */
+describe('a node card’s call is never judged on part of its paths (review round 2 of #1564, astra P1)', () => {
+  const AGENT = `${HOME}/.soma-agent`;
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `${CARD}/f${i}.txt`);
+  const nodeEntries = (n: number) => ({
+    ...entries(),
+    ...Object.fromEntries(many(n).map((p) => [p, { kind: 'file' as const }])),
+    [AGENT]: { kind: 'directory' as const },
+    [`${AGENT}/config.json`]: { kind: 'file' as const },
+    // A link in the card's folder to the agent home: only where it lands says so.
+    [`${CARD}/lnk`]: { kind: 'symlink' as const, target: AGENT },
+  });
+  const judgeOn = (n: number, command: string) => {
+    const node = memoryNode(nodeEntries(n));
+    const verdict = createNodeWorkspace(node.answer).judge((facts) =>
+      evaluateToolPolicy(
+        'Bash',
+        { command },
+        {
+          user: 'U0NODEOWNER',
+          isAdmin: false,
+          mode: 'bypass',
+          aborted: false,
+          isDangerousRuleDisabled: () => false,
+          checkMcpToolPermission: () => null,
+          checkEnvSkillPermission: () => null,
+          checkEnvPluginMcpPermission: () => null,
+          pathFacts: facts,
+          pathCwd: CARD,
+          checkNativeWrite: createNativeWriteCheck([CARD], CARD, facts),
+          nodeTurn: { nodeId: 'node_a', stage: { at: 'hook', ownerTurn: true } },
+        },
+      ),
+    );
+    return { verdict, node };
+  };
+
+  it.each([
+    63, 64, 65, 100,
+  ])('%i files of the folder, then a link to the agent home — refused: every path asked, in one round', async (n) => {
+    const { verdict, node } = judgeOn(n, `cat ${many(n).join(' ')} ${CARD}/lnk/config.json`);
+    const r = await verdict;
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toBe('devops-secret: node agent home');
+    expect(node.asked()).toContain(`${CARD}/lnk/config.json`);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it.each([64, 100])('%i files of the folder and nothing else — allowed, every one asked, in one round', async (n) => {
+    const { verdict, node } = judgeOn(n, `cat ${many(n).join(' ')}`);
+    const r = await verdict;
+    expect(r.decision, r.reason).toBe('allow');
+    for (const p of many(n)) expect(node.asked()).toContain(p);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it('a brace pattern too large to enumerate is refused on a node card, saying so', async () => {
+    const pattern = `${CARD}/${'{a,b}'.repeat(9)}`;
+    const { verdict } = judgeOn(0, `cat ${pattern}`);
+    const r = await verdict;
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toBe('devops-secret: node path facts over the limit');
+    expect(r.denyMessage).toBe(NODE_PATH_FACTS_LIMIT_DENY_MESSAGE);
+  });
+
+  it('the main host keeps its bound (golden): past 64 path words no link is resolved, and nothing is refused for it', () => {
+    const resolved: string[] = [];
+    const counting: PathFactsHost = {
+      ...localPathFacts,
+      realpathLoose: (p) => {
+        resolved.push(p);
+        return localPathFacts.realpathLoose(p);
+      },
+    };
+    const words = Array.from({ length: 70 }, (_, i) => `/nonexistent-1564-r2/w${i}`);
+    expect(checkDevopsSecretCommand(`cat ${words.join(' ')}`, counting)).toBeNull();
+    for (const word of words.slice(0, 64)) expect(resolved).toContain(word);
+    for (const word of words.slice(64)) expect(resolved).not.toContain(word);
+    expect(checkDevopsSecretCommand(`cat /tmp/${'{a,b}'.repeat(9)}`, counting)).toBeNull();
   });
 });

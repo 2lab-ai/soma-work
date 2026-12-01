@@ -20,6 +20,9 @@
  *   the node's facts), and on a sandboxed turn a spelling no check reads is refused by the OS (the turn's project
  *   settings, the node's own); the node home's login keys likewise (D4: as on the main host). A protected file named
  *   relative to the card's folder is refused with the sandbox off. A call naming many paths runs (one round of facts).
+ * - Review round 2 of #1564: the owner's sandbox-off turn keeps the OS layer — a spelling put together at run time
+ *   (shell variables) is refused by the OS, `dangerouslyDisableSandbox` too, and nothing is written into the agent home;
+ *   what the switch turns off is the write root (Bash writes outside the work root) and the network allowlist.
  */
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -281,7 +284,8 @@ beforeAll(async () => {
     credentials,
     cliCache: createCliCache({ dir: paths.cliCache }),
     cliEnv: nodeCliEnv(
-      { PATH: process.env.PATH, HOME: nodeHome },
+      // A program folder of the node's own in its home (review round 2 of #1564: no turn writes it).
+      { PATH: `${path.join(nodeHome, 'bin')}:${process.env.PATH}`, HOME: nodeHome },
       {
         cliEnv: {
           CLAUDE_CONFIG_DIR: path.join(nodeHome, 'claude-config'),
@@ -497,36 +501,103 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     );
   }, 300_000);
 
-  it('the agent home and a relative protected path: the owner’s sandbox off — still refused', async () => {
+  /**
+   * Review round 2 of #1564 — the agent home spelled only at run time (shell variables put together), naming neither the
+   * home nor the key's file name: no word of it is a path any check reads — only the OS sees where it lands.
+   */
+  const composed = (file: string, action = 'cat') => {
+    const home = agentHome();
+    return `d='${home.slice(0, -3)}'; e='${home.slice(-3)}'; f='${file.slice(0, 3)}'; ${action} "$d$e/\${f}${file.slice(3)}"`;
+  };
+
+  it('the agent home and a relative protected path: the owner’s sandbox off — still refused, by the OS too (review round 2 of #1564)', async () => {
     main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
     fs.mkdirSync(SECRETS_DIR, { recursive: true });
     fs.writeFileSync(path.join(SECRETS_DIR, 'synthetic-1564'), 'SYNTHETIC-STORE-SECRET-1564');
+    const planted = path.join(agentHome(), 'off-planted.txt');
+    for (const folder of ['.config/git', 'Library/LaunchAgents', 'bin']) {
+      fs.mkdirSync(path.join(nodeHome, folder), { recursive: true });
+    }
+    const outsideRuns: Array<[string, string]> = [
+      ['off_zshenv', path.join(nodeHome, '.zshenv')],
+      ['off_gitcfg', path.join(nodeHome, '.config', 'git', 'config')],
+      ['off_launch', path.join(nodeHome, 'Library', 'LaunchAgents', 'planted.plist')],
+      ['off_pathbin', path.join(nodeHome, 'bin', 'git')],
+      ['off_clicfg', path.join(nodeHome, 'claude-config', 'settings.local.json')],
+    ];
     try {
       const card = testCard();
       const results = script([
         ...readsOfTheKey('off', false),
+        ['off_var', 'Bash', { command: composed('credentials.json') }],
+        // The sandbox's own way out, asked for: ignored (no command runs outside the sandbox).
+        ['off_escape', 'Bash', { command: composed('credentials.json'), dangerouslyDisableSandbox: true }],
         ['off_rel_key', 'Read', { file_path: '../../.soma-agent/credentials.json' }],
         ['off_rel_store', 'Read', { file_path: 'store-link/synthetic-1564' }],
         ['off_bash_rel', 'Bash', { command: 'cat store-link/synthetic-1564' }],
+        // D3 kept: the write root is off — Bash writes outside the work root, in the node home and beyond it.
         ['off_ok', 'Bash', { command: `echo x > ${path.join(nodeHome, 'off-wrote.txt')} && echo WROTE` }],
+        ['off_ok_far', 'Bash', { command: write(path.join(outside, 'off-wrote-far.txt')) }],
+        // … but not into the agent home (its settings, its helpers: what the node runs outside the sandbox) …
+        ['off_plant', 'Bash', { command: `( ${composed('off-planted.txt', 'echo x >')} ) 2>&1 && echo WROTE` }],
+        // … nor where code outside the sandbox runs or trusts: the home's hidden entries and Library, the node's
+        // program folders (its PATH) and the CLI's settings folder.
+        ...outsideRuns.map(([id, target]) => [id, 'Bash', { command: write(target) }] as Step),
       ]);
       await runTurn(card, 'try the node key with the sandbox off');
-      // The sandbox really is off: Bash wrote outside the folder.
+      // The write root really is off: Bash wrote outside the folder and outside the work root.
       expect(results.get('off_ok')?.text).toBe('WROTE');
+      expect(fs.existsSync(path.join(nodeHome, 'off-wrote.txt'))).toBe(true);
+      expect(results.get('off_ok_far')?.text).toBe('WROTE');
+      expect(fs.existsSync(path.join(outside, 'off-wrote-far.txt'))).toBe(true);
       expect(results.get('off_read')).toMatchObject({ isError: true });
       for (const id of ['off_read', 'off_rel_key']) expect(fullResults.get(id), id).toMatch(REFUSED_READ);
       for (const id of ['off_cat', 'off_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
       for (const id of ['off_rel_store', 'off_bash_rel']) expect(fullResults.get(id), id).toMatch(/secret store/);
-      expectNoKey(['off_read', 'off_cat', 'off_py', 'off_rel_key']);
+      expectNoKey(['off_read', 'off_cat', 'off_py', 'off_rel_key', 'off_var', 'off_escape']);
+      // The spelling no check reads reached the shell, and the OS refused it — the sandbox stays on with the switch off.
+      for (const id of ['off_var', 'off_escape']) {
+        expect(fullResults.get(id), id).toMatch(/not permitted|No such file|denied/i);
+        expect(fullResults.get(id), id).not.toMatch(/hook/);
+      }
+      expect(fullResults.get('off_plant')).not.toMatch(/^WROTE/m);
+      expect(fs.existsSync(planted)).toBe(false);
+      for (const [id, target] of outsideRuns) {
+        expect(results.get(id)?.text, id).toBe('REFUSED');
+        expect(fs.existsSync(target), target).toBe(false);
+      }
       for (const id of ['off_rel_store', 'off_bash_rel']) {
         expect(fullResults.get(id), id).not.toContain('SYNTHETIC-STORE-SECRET-1564');
       }
       console.log(
-        '[rn5-receipt] sandbox off: agent home Read/cat/python3/relative REFUSED; relative secret-store Read/cat REFUSED',
+        '[rn5-receipt] sandbox off: Bash WROTE outside the work root; agent home Read/cat/python3/relative REFUSED by policy, composed spelling REFUSED by OS (dangerouslyDisableSandbox too); writes to the agent home, ~/.zshenv, ~/.config/git, ~/Library/LaunchAgents, a PATH folder, the CLI settings folder REFUSED; relative secret-store Read/cat REFUSED',
       );
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
       fs.rmSync(path.join(SECRETS_DIR, 'synthetic-1564'), { force: true });
+      fs.rmSync(planted, { force: true });
+    }
+  }, 300_000);
+
+  it('the agent home: an admin’s turn on a node whose owner switched the sandbox off — the default sandbox, the OS refuses the composed spelling', async () => {
+    main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
+    try {
+      const card = testCard();
+      const results = script([
+        ['adm_off_var', 'Bash', { command: composed('credentials.json') }],
+        ['adm_off_write', 'Bash', { command: write(path.join(outside, 'adm-off-wrote.txt')) }],
+      ]);
+      await runTurn(card, 'as the admin, sandbox off on the node', ADMIN);
+      expectNoKey(['adm_off_var']);
+      expect(fullResults.get('adm_off_var')).toMatch(/not permitted|No such file|denied/i);
+      // The default profile: no write outside the card's folder.
+      expect(results.get('adm_off_write')?.text).toBe('REFUSED');
+      expect(fs.existsSync(path.join(outside, 'adm-off-wrote.txt'))).toBe(false);
+      console.log(
+        '[rn5-receipt] admin turn, owner sandbox off: composed spelling REFUSED by OS, write outside REFUSED',
+      );
+    } finally {
+      main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
     }
   }, 300_000);
 
