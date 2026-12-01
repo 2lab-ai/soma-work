@@ -1692,8 +1692,52 @@ describe('W18 — the dev-tools gh tool (`mcp__dev-tools__gh`, an argv) reads li
     }
   });
 
+  // A backslash before a newline (delta review, gpt-6): outside single quotes the shell deletes the pair and joins the
+  // lines; inside single quotes it is text. Arguments that hold one, or a newline, keep their boundaries.
+  const CONTINUATION_ARGS = ['a\\\n--help', "it's a\\\n--help", 'x --help\ny', "it's\n--help", 'a\\\\\n-w', '\\'];
+
+  it('a multi-line or backslash-newline argument stays one argument: the create is recorded', () => {
+    for (const body of [...CONTINUATION_ARGS, 'Run foo --help now.\n\nSteps: 1', 'line one\n--web']) {
+      const args = ['issue', 'create', '-R', 'o/r', '--title', 'T', '--body', body];
+      const expected = [{ op: 'create', kind: 'issue', repo: 'o/r', via: 'cli' }];
+      expect(plain(args), JSON.stringify(body)).toEqual(expected);
+      expect(githubWritesOf('Bash', { command: ghCommandOf(args) }), JSON.stringify(body)).toEqual(expected);
+    }
+  });
+
+  it('a Bash line continuation joins the lines: a flag after it is a real flag', () => {
+    const read = [{ op: 'read', kind: 'issue' }];
+    const create = [{ op: 'create', kind: 'issue', repo: 'o/r', via: 'cli' }];
+    const at = (command: string) => githubWritesOf('Bash', { command });
+    // Unquoted: deleted with its newline, so `--help` is the next word (adjacent or indented).
+    expect(at('gh issue create -R o/r --title T --body B \\\n--help')).toEqual(read);
+    expect(at('gh issue create -R o/r --title T --body B \\\n  --help')).toEqual(read);
+    expect(at('gh issue create -R o/r --title T \\\n  --body B \\\n  --web')).toEqual(read);
+    expect(at('gh issue create \\\n  -R o/r \\\n  --title T \\\n  --body B')).toEqual(create);
+    // Inside single quotes it is text; inside double quotes it is deleted, and what follows is still quoted.
+    expect(at("gh issue create -R o/r --title T --body 'a\\\n--help'")).toEqual(create);
+    expect(at('gh issue create -R o/r --title T --body "a\\\n--help"')).toEqual(create);
+    // An escaped backslash before the newline is a backslash, not a continuation: the newline ends the statement.
+    expect(at('gh issue create -R o/r --title T --body B\\\\\n--help')).toEqual(create);
+    // A newline inside quotes is text; a flag after the closing quote is a real flag.
+    expect(at("gh issue create -R o/r -t T -b 'Run foo --help now.\n\nSteps'")).toEqual(create);
+    expect(at("gh issue create -R o/r -t T -b 'line1\nline2' --web")).toEqual(read);
+  });
+
   it('the command text round-trips through a POSIX shell to the same argv', () => {
-    const argv = ['issue', 'create', '-R', 'o/r', '--title', "it's done", ...APOSTROPHE_ARGS, 'plain', 'a b', ''];
+    const argv = [
+      'issue',
+      'create',
+      '-R',
+      'o/r',
+      '--title',
+      "it's done",
+      ...APOSTROPHE_ARGS,
+      ...CONTINUATION_ARGS,
+      'plain',
+      'a b',
+      '',
+    ];
     const command = ghCommandOf(argv) as string;
     // `gh` here is a shell function that prints its arguments, NUL-separated: the shell does the parsing.
     const out = execFileSync('/bin/sh', ['-c', `gh() { printf '%s\\0' "$@"; }\n${command}`], {

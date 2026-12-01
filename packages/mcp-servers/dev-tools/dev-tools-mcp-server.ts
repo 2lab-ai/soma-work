@@ -115,26 +115,27 @@ const HOSTS_MAX_BYTES = 65_536;
 /**
  * The github.com token of a gh `hosts.yml`, read the way the host writes it: one top-level `github.com:` block holding
  * exactly one `oauth_token: <token>` among its direct children, the token one safe word. A nested block (gh's
- * `users: {name: {oauth_token}}`) is not a direct child and is skipped. Anything else — no such block or key, an
- * empty, quoted or two-word token, two tokens, two blocks — is no token: gh would then ask the OS keyring, which
- * HOME and GH_CONFIG_DIR do not isolate, and might run as whoever is logged in there.
+ * `users: {name: {oauth_token}}`) is not a direct child and is skipped. Every other top-level line — another host, a
+ * quoted or flow-style key, a comment, a document marker — and tab indentation is unsupported syntax and fails closed,
+ * as does no such block or key, an empty, quoted or two-word token, two tokens or two blocks: gh would then ask the OS
+ * keyring, which HOME and GH_CONFIG_DIR do not isolate, and might run as whoever is logged in there.
  */
 export function botTokenFromHosts(text: string): string | undefined {
   let blocks = 0;
-  let inBlock = false;
   let childIndent: string | undefined;
   const tokens: string[] = [];
   for (const raw of text.split('\n')) {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
-    const indent = /^[ \t]*/.exec(line)?.[0] ?? '';
+    if (line.trim() === '') continue;
+    const indent = /^ */.exec(line)?.[0] ?? '';
+    if (line[indent.length] === '\t') return undefined;
     if (indent === '') {
-      inBlock = line === 'github.com:';
-      if (inBlock) blocks++;
+      if (line !== 'github.com:') return undefined;
+      blocks++;
       childIndent = undefined;
       continue;
     }
-    if (!inBlock) continue;
+    if (blocks === 0) return undefined;
     childIndent ??= indent;
     if (indent !== childIndent) continue;
     const value = /^oauth_token:(.*)$/.exec(line.slice(indent.length))?.[1];
@@ -145,22 +146,44 @@ export function botTokenFromHosts(text: string): string | undefined {
 }
 
 /**
+ * Opens `file` read-only, without following a link and without blocking (a FIFO swapped in after `lstat` opens at once
+ * instead of waiting for a writer), and returns the descriptor only when the open file is regular, at most
+ * {@link HOSTS_MAX_BYTES}, and the very file `seen` describes (same device and inode); otherwise closes it and returns
+ * undefined. Throws only what `open` throws (a link, a missing file).
+ */
+export function openSeenRegularFile(file: string, seen: { dev: number; ino: number }): number | undefined {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  const opened = fs.fstatSync(fd);
+  if (opened.isFile() && opened.size <= HOSTS_MAX_BYTES && opened.dev === seen.dev && opened.ino === seen.ino) {
+    return fd;
+  }
+  fs.closeSync(fd);
+  return undefined;
+}
+
+/**
  * The bot identity the host gave this server, read on every call (the token in `hosts.yml` is rewritten on refresh and
- * the host may stop serving it): `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute, holding a regular `hosts.yml` (opened
- * without following a symlink) with an explicit github.com token ({@link botTokenFromHosts}). Anything else — and no
- * variable at all — is {@link NO_BOT_IDENTITY}. No token variable is ever read.
+ * the host may stop serving it): `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute, holding a regular `hosts.yml` with an
+ * explicit github.com token ({@link botTokenFromHosts}). Anything else — and no variable at all — is
+ * {@link NO_BOT_IDENTITY}. No token variable is ever read.
+ *
+ * The file is checked before it is opened: a FIFO (or device) at that name would block a plain open forever, and this
+ * runs on the event loop. So `lstat` first (a regular file, not a link), then {@link openSeenRegularFile}.
  */
 export function resolveGhIdentity(
   env: NodeJS.ProcessEnv,
 ): { ok: true; identity: GhIdentity } | { ok: false; reason: string } {
   const dir = env.SOMA_DEV_TOOLS_GH_CONFIG_DIR;
   if (dir === undefined || !path.isAbsolute(dir)) return { ok: false, reason: NO_BOT_IDENTITY };
+  const file = path.join(dir, 'hosts.yml');
   let fd: number | undefined;
   try {
-    fd = fs.openSync(path.join(dir, 'hosts.yml'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > HOSTS_MAX_BYTES) return { ok: false, reason: NO_BOT_IDENTITY };
-    const token = botTokenFromHosts(fs.readFileSync(fd, 'utf8'));
+    const seen = fs.lstatSync(file);
+    if (!seen.isFile() || seen.size > HOSTS_MAX_BYTES) return { ok: false, reason: NO_BOT_IDENTITY };
+    fd = openSeenRegularFile(file, seen);
+    if (fd === undefined) return { ok: false, reason: NO_BOT_IDENTITY };
+    const text = fs.readFileSync(fd, 'utf8');
+    const token = text.length > HOSTS_MAX_BYTES ? undefined : botTokenFromHosts(text);
     return token === undefined ? { ok: false, reason: NO_BOT_IDENTITY } : { ok: true, identity: { dir, token } };
   } catch {
     return { ok: false, reason: NO_BOT_IDENTITY };

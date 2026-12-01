@@ -7,6 +7,7 @@
  * gh itself is a fake: a node script that reports its argv, cwd, stdin and environment as JSON, and the sha256 of the
  * token gh would use (GH_TOKEN, else GITHUB_TOKEN, else the oauth_token in $GH_CONFIG_DIR/hosts.yml — gh's order).
  */
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,6 +25,7 @@ import {
   GH_TOOL,
   type GhIdentity,
   NO_BOT_IDENTITY,
+  openSeenRegularFile,
   resolveGhBin,
   resolveGhIdentity,
 } from './dev-tools-mcp-server';
@@ -334,6 +336,21 @@ describe('dev-tools gh: identity fails closed', () => {
         `github.com:\n    oauth_token: ${APP_TOKEN}\ngithub.com:\n    user: x\n`,
       ],
       ['binary garbage', '\u0000\u0001github.com\u0000'],
+      // Any top-level line but exactly `github.com:` is unsupported syntax: a reader could see another github.com key.
+      [
+        "a quoted 'github.com': block before the token block",
+        `'github.com':\n    user: x\ngithub.com:\n    oauth_token: ${APP_TOKEN}\n`,
+      ],
+      ['a double-quoted "github.com": block', `"github.com":\n    oauth_token: ${APP_TOKEN}\n`],
+      ['flow style', `github.com: {oauth_token: ${APP_TOKEN}}\n`],
+      [
+        'another host next to github.com',
+        `github.com:\n    oauth_token: ${APP_TOKEN}\nghe.example.test:\n    user: x\n`,
+      ],
+      ['a top-level comment', `# written by hand\ngithub.com:\n    oauth_token: ${APP_TOKEN}\n`],
+      ['a document marker', `---\ngithub.com:\n    oauth_token: ${APP_TOKEN}\n`],
+      ['trailing space on the host line', `github.com: \n    oauth_token: ${APP_TOKEN}\n`],
+      ['tab indentation', `github.com:\n\toauth_token: ${APP_TOKEN}\n`],
     ];
     for (const [label, content] of variants) {
       const dir = botConfigDir();
@@ -349,6 +366,55 @@ describe('dev-tools gh: identity fails closed', () => {
     fs.chmodSync(path.join(dir, 'hosts.yml'), 0o600);
     expect(spawned()).toBe(0);
   });
+
+  it('a FIFO named hosts.yml is refused at once, never opened blocking (checked in a child process with a time limit)', () => {
+    const dir = botConfigDir();
+    const hosts = path.join(dir, 'hosts.yml');
+    fs.rmSync(hosts);
+    expect(spawnSync('mkfifo', [hosts]).status).toBe(0);
+    expect(fs.lstatSync(hosts).isFIFO()).toBe(true);
+    // A blocking open of a FIFO with no writer never returns: run the check where a hang is a timeout, not a stuck run.
+    const script =
+      `const m = require(${JSON.stringify(path.join(__dirname, 'dev-tools-mcp-server.ts'))});` +
+      `process.stdout.write(JSON.stringify(m.resolveGhIdentity({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: ${JSON.stringify(dir)} })));`;
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], {
+      cwd: path.resolve(__dirname, '../../..'),
+      env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    expect(child.signal, child.stderr).toBeNull();
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
+  }, 15_000);
+
+  it('the open after lstat refuses a swapped file: a FIFO opens without blocking and is refused, another inode too', () => {
+    const dir = botConfigDir();
+    const hosts = path.join(dir, 'hosts.yml');
+    const seen = fs.lstatSync(hosts);
+    // The same file as lstat saw: opened.
+    const fd = openSeenRegularFile(hosts, seen);
+    expect(fd).toEqual(expect.any(Number));
+    if (fd !== undefined) fs.closeSync(fd);
+    // Swapped for another regular file (a new inode): refused.
+    fs.rmSync(hosts);
+    fs.writeFileSync(hosts, `github.com:\n    oauth_token: ${APP_TOKEN}\n`);
+    expect(openSeenRegularFile(hosts, seen)).toBeUndefined();
+    // Swapped for a FIFO after lstat: the open must not wait for a writer (child process, so a hang is a timeout).
+    fs.rmSync(hosts);
+    expect(spawnSync('mkfifo', [hosts]).status).toBe(0);
+    const script =
+      `const m = require(${JSON.stringify(path.join(__dirname, 'dev-tools-mcp-server.ts'))});` +
+      `process.stdout.write(String(m.openSeenRegularFile(${JSON.stringify(hosts)}, ${JSON.stringify({ dev: seen.dev, ino: seen.ino })})));`;
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], {
+      cwd: path.resolve(__dirname, '../../..'),
+      env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    expect(child.signal, child.stderr).toBeNull();
+    expect(child.stdout).toBe('undefined');
+  }, 15_000);
 
   it('accepts the shape the host writes, and a gh-migrated file whose nested users block holds its own token', () => {
     const dir = botConfigDir();

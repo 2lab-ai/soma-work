@@ -745,7 +745,8 @@ function shellStatements(command: string, depth: number, out: Statement[] = [], 
 
 // ── Reading a request ────────────────────────────────────────────────────────────────────────────────────────────────
 
-const GH_CLI = /^[({]*(?:[^\s/]*\/)*gh\s+(pr|issue)\s+(create|merge|close)\b([^\n]*)/;
+// The whole statement, newlines inside quotes included (a multi-line body): a flag after its closing quote is a flag.
+const GH_CLI = /^[({]*(?:[^\s/]*\/)*gh\s+(pr|issue)\s+(create|merge|close)\b([\s\S]*)/;
 const REPO_FLAG =
   /(?:^|\s)(?:-R|--repo)(?:\s+|=)['"]?(?:https:\/\/)?(?:github\.com\/)?([\w.-]+\/[\w.-]+?)(?:\.git)?['"]?(?=\s|$)/;
 const ISSUE_OR_PR_URL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)/;
@@ -760,15 +761,53 @@ function ghCliRead(command: string): GitHubWrite | undefined {
   return { op: 'read', kind: m[1] === 'pr' ? 'pr' : 'issue', ...(repo ? { repo } : {}) };
 }
 
+/**
+ * A statement with its line continuations joined, as the shell reads it: a backslash-newline outside single quotes and
+ * `$'…'` is deleted, unquoted and inside double quotes alike (POSIX 2.2.1, 2.2.3). Every other character stays, an
+ * escaped one with its backslash; a newline inside quotes stays text.
+ */
+function joinContinuations(text: string): string {
+  let out = '';
+  let quote: '"' | "'" | 'a' | '' = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote === "'") {
+      if (c === "'") quote = '';
+      out += c;
+      continue;
+    }
+    if (c === '\\') {
+      const next = text[i + 1] ?? '';
+      i++;
+      if (next !== '\n' || quote === 'a') out += c + next;
+      continue;
+    }
+    if (quote === '') {
+      if (c === '$' && text[i + 1] === "'") {
+        quote = 'a';
+        out += "$'";
+        i++;
+        continue;
+      }
+      if (c === "'" || c === '"') quote = c;
+    } else if (c === (quote === 'a' ? "'" : '"')) {
+      quote = '';
+    }
+    out += c;
+  }
+  return out;
+}
+
 /** `gh pr|issue create|merge|close …`, read from the command word on. */
 function ghCliWrite(command: string): GitHubWrite | undefined {
-  const m = command.match(GH_CLI);
+  const m = joinContinuations(command).match(GH_CLI);
   if (!m) return undefined;
   // `--help` / `-h` prints help, `--dry-run` prints what it would create (the body verbatim), `--web` / `-w` opens a
   // browser: nothing is written.
   // Read outside quotes: `--title "add a --dry-run flag"` is a title, not the flag (fable-zhuge, round 18). A character
-  // escaped outside quotes is text too: `'it'\''s --help'` is one word, not `--help` (PR #1574 review).
-  const unquoted = (m[3] ?? '').replace(/"(?:[^"\\]|\\.)*"|'[^']*'|\\[\s\S]/g, '""');
+  // escaped outside quotes is text too: `'it'\''s --help'` is one word, not `--help` (PR #1574 review). A quote left
+  // open (a statement cut at its head) runs to the end: what follows it is inside it.
+  const unquoted = (m[3] ?? '').replace(/"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]/g, '""');
   if (/(?:^|\s)(?:--help|-h|--dry-run|--web|-w)(?==|\s|$)/.test(unquoted))
     return { op: 'read', kind: m[1] === 'pr' ? 'pr' : 'issue' };
   const kind = m[1] === 'pr' ? 'pr' : 'issue';
