@@ -335,6 +335,8 @@ describe('a node card’s `-` names in a file position are asked about (review r
     ['cat -- -link'],
     ["cat < '-link'"],
     ['cat < -"link"'],
+    ['cat < \\-link'],
+    ["cat < $'-link'"],
     ['cat notes.txt -link'],
     ['sort -o -link notes.txt'],
     ['true && cat -- -link'],
