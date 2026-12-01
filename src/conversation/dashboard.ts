@@ -8577,7 +8577,7 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .nd-table th { text-align: left; font-weight: 500; color: var(--text-tertiary); padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .nd-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .nd-table .nd-c-pid { width: 64px; } .nd-table .nd-c-cpu { width: 120px; } .nd-table .nd-c-mem { width: 84px; }
-.nd-table .nd-c-st { width: 52px; } .nd-table .nd-c-task { width: 22%; } .nd-table .nd-c-owner { width: 84px; } .nd-table .nd-c-act { width: 64px; text-align: right; }
+.nd-table .nd-c-st { width: 68px; } .nd-table .nd-c-task { width: 22%; } .nd-table .nd-c-owner { width: 84px; } .nd-table .nd-c-act { width: 64px; text-align: right; }
 .nd-row { cursor: pointer; }
 .nd-row:hover td { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .nd-row.is-left td:first-child { box-shadow: inset 3px 0 0 var(--st-fail); }
@@ -10424,7 +10424,7 @@ function formatDuration(ms) {
 
 function formatTaskTime(ts) {
   if (!ts) return '';
-  return new Date(ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  return new Date(ts).toLocaleTimeString(typeof pageLocale === 'function' ? pageLocale() : 'ko-KR', { hour: '2-digit', minute: '2-digit' });
 }
 
 // ── 입력 필요 — @2lab.ai/ui <ui-approval-card> (affectUI review batch 1) ──
@@ -13556,6 +13556,12 @@ function doneDayLabel(key, now) {
   if (key === dayKeyOf(y.getTime())) return STRINGS.yesterday;
   var parts = key.split('-');
   var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (typeof pageLocale === 'function' && pageLocale() === 'en-US') {
+    // English: "Thu, Oct 29", with the year when it is not this one ("Mon, Dec 15, 2025").
+    var enOpts = { weekday: 'short', month: 'short', day: 'numeric' };
+    if (d.getFullYear() !== new Date(now).getFullYear()) enOpts.year = 'numeric';
+    return d.toLocaleDateString('en-US', enOpts);
+  }
   // One shape with or without the year: Chrome's ko-KR drops the weekday's parentheses once the year is shown
   // ("10월 29일 (목)" beside "2025년 12월 15일 월").
   var label = d.getMonth() + 1 + '월 ' + d.getDate() + '일 (' + d.toLocaleDateString('ko-KR', { weekday: 'short' }) + ')';
@@ -16005,6 +16011,8 @@ async function toggleViewMode() {
 // one Slack's lang ko|en changes) and the soma_lang cookie (a session with no Slack user has only the cookie), then
 // reloads the page in the new language.
 function pageDisplayLang() { return document.documentElement.lang === 'en' ? 'en' : 'ko'; }
+// The locale dates and times are written in: the page's language (an English page never shows 오후 or (목)).
+function pageLocale() { return pageDisplayLang() === 'en' ? 'en-US' : 'ko-KR'; }
 // One button: it shows the page's language (CSS on <html lang>), and a press switches to the other one.
 function paintLangToggle() {
   var b = document.getElementById('lang-toggle');
@@ -24812,7 +24820,7 @@ function cpFacts(st) {
   if (st.phase === 'done' && toNum(c.durationMs) > 0) f.push(['걸린 시간', formatDuration(c.durationMs)]);
   f.push(['예상 시간', formatDuration(st.est) + (st.estKnown ? ' (직전 압축 기준)' : ' (기본값)')]);
   if (c.trigger) f.push(['SDK 트리거', c.trigger]);
-  if (c.endedAt) f.push(['끝난 시각', new Date(toNum(c.endedAt)).toLocaleString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })]);
+  if (c.endedAt) f.push(['끝난 시각', new Date(toNum(c.endedAt)).toLocaleString(typeof pageLocale === 'function' ? pageLocale() : 'ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })]);
   return f;
 }
 function sysFactsHtml(facts) {
