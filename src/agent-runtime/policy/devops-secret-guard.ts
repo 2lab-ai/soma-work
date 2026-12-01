@@ -384,9 +384,18 @@ const SHELL_PIECE_SPLIT_RE = /[=:,@]/;
 /**
  * A network URL (`https://host/…`, a git or object-store URL) in an unquoted shell string (whose `//` is collapsed):
  * the host's path, not one the command opens here (review round 1 of #1564 — a PR body's links were read as paths). A
- * `file:` URL is not one.
+ * `file:` URL is not one. It ends where the shell's word does — at a space, an operator or a redirection (bot review at
+ * 282f2e99: `https://x;cat<path` is two words, the second judged).
  */
-const NETWORK_URL_RE = /\b(?:https?|wss?|ftps?|git|s3|gs):\/{1,2}[^\s/.][^\s]*/gi;
+const NETWORK_URL_RE = /\b(?:https?|wss?|ftps?|git|s3|gs):\/{1,2}[^\s/.;&|()`<>][^\s;&|()`<>]*/gi;
+
+/**
+ * The network URLs of an unquoted shell string taken out, each a word break — but not one that climbs (`/..`): to the
+ * shell that is a relative path (`https:` a folder), opened from the current one.
+ */
+function withoutNetworkUrls(unquoted: string): string {
+  return unquoted.replace(NETWORK_URL_RE, (url) => (/\/\.\.(?:\/|$)/.test(url) ? url : ' '));
+}
 
 /** A word's home prefix as the shell expands it: `~`, `$HOME`, `${HOME}`. */
 const HOME_WORD_RE = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
@@ -409,7 +418,7 @@ function commandReaches(unquoted: string, facts: PathFactsHost, cwd?: string): '
   const agent = agentHomeRoots(facts);
   const seen = new Set<string>();
   const seenPieces = new Set<string>();
-  for (const word of unquoted.replace(NETWORK_URL_RE, ' ').split(SHELL_WORD_SPLIT_RE)) {
+  for (const word of withoutNetworkUrls(unquoted).split(SHELL_WORD_SPLIT_RE)) {
     if (!word.includes('/')) continue;
     for (const piece of [word, ...word.split(SHELL_PIECE_SPLIT_RE)]) {
       if (!piece.includes('/') || seenPieces.has(piece)) continue;
