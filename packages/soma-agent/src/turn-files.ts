@@ -4,14 +4,13 @@
  * connection. This node answers only for a regular file inside the turn's folder, one piece of at most
  * {@link MAX_FRAME_DATA_BYTES} at a time, with the file's size, so the main side can hold the whole file to its cap.
  *
- * "Inside the turn's folder" is fixed when the turn starts ({@link pinTurnFolder}): the folder's real path and its
- * identity (device, inode). A path asked for later is resolved on this disk (links followed) and must lead below that
- * real path. Before the open, the path is looked at without following its last link: only a regular file is opened
- * (a FIFO, a device, a socket never is — opening one can wait forever, and this runs on the agent's one thread), and
- * then not blocking, not following a link. After the open, the OS says where the opened file lies
- * ({@link openFilePath} — of the open descriptor, not of a path looked at again step by step, which a parent swapped
- * between two steps can fool): that place must be below the pinned folder, hold the very file opened, and the folder
- * must still be the one the turn started in. Anything else — or not being able to tell — is a refusal.
+ * "The turn's folder" is the folder itself, held open from the turn's start ({@link pinTurnFolder}) — not its path:
+ * every read starts from that open folder, wherever it is now, and goes down one step at a time, each step opened
+ * relative to the one before and never through a link (a helper process does it, {@link readAnchored}: Node has no
+ * `openat`/`fchdir`). So a path whose folder was moved away and replaced (by a link, or by another folder, even put back
+ * between two looks) reads only what is in the turn's own folder, and a link anywhere on the way down is refused.
+ * Only a regular file is opened (a FIFO, a device, a socket never is — opening one can wait forever), not blocking,
+ * and it must still be one once open. Anything else — or not being able to tell — is a refusal.
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -25,51 +24,118 @@ export class TurnFileRefusedError extends Error {
   }
 }
 
-/** A turn's folder as it was when the turn started: its real path and its identity. */
+/** A turn's folder, held open for the turn's life: the paths a file of it is asked by, and the open folder itself. */
 export interface TurnFolder {
+  /** The folder's path as the turn was given it, and its real path: an asked path must be below one of them. */
+  readonly given: string;
   readonly path: string;
-  readonly dev: number;
-  readonly ino: number;
+  /** The folder, open: every read starts from it, wherever it is now. */
+  readonly fd: number;
 }
 
-/** Fix the turn's folder now (the turn's start): its real path and its identity. Throws when it is not a folder. */
+/** Hold the turn's folder open now (the turn's start). Throws when it is not a folder. Release it at the turn's end. */
 export function pinTurnFolder(workDir: string): TurnFolder {
   const real = fs.realpathSync.native(workDir);
-  const stat = fs.lstatSync(real);
-  if (!stat.isDirectory()) throw new TurnFileRefusedError('the task folder is not a folder');
-  return { path: real, dev: stat.dev, ino: stat.ino };
+  let fd: number;
+  try {
+    fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  } catch {
+    throw new TurnFileRefusedError('the task folder is not a folder');
+  }
+  return { given: path.resolve(workDir), path: real, fd };
 }
 
-/** Apple's perl: macOS gives Node no `fcntl`, and `F_GETPATH` (50) is how it tells an open descriptor's path. */
-const DARWIN_PERL = '/usr/bin/perl';
-const F_GETPATH_SCRIPT =
-  'open(my $fh, "<&=3") or exit 2; my $buf = "\\0" x 1024; fcntl($fh, 50, $buf) or exit 3; $buf =~ s/\\0.*\\z//s; print $buf;';
-/** How long telling an open file's path may take before the read is refused. */
-export const OPEN_FILE_PATH_TIMEOUT_MS = 10_000;
+/** The turn is over: its folder is not held any more. */
+export function releaseTurnFolder(folder: TurnFolder): void {
+  try {
+    fs.closeSync(folder.fd);
+  } catch {
+    // Already closed.
+  }
+}
 
+/** The program that reads from the open folder: Apple's (and every Linux's) perl, which has `fchdir`. */
+const PERL = '/usr/bin/perl';
 /**
- * Where the OS says the open file `fd` lies now: Linux `/proc/self/fd/<fd>`, macOS `fcntl(F_GETPATH)` (through Apple's
- * perl, the descriptor handed to it as its fd 3). Rejects on any other system, and on any failure.
+ * Read `length` bytes at `offset` of the file `parts` names below the folder open as fd 3: change into that open folder
+ * (`fchdir`), then into each folder step opened relative to the last with `O_DIRECTORY|O_NOFOLLOW`; the last step must
+ * be a regular file by `lstat` before it is opened (`O_NOFOLLOW|O_NONBLOCK`) and by `fstat` after. Prints the file's
+ * size, a newline, and the bytes. Each refusal is its own exit code.
  */
-export function openFilePath(fd: number): Promise<string> {
-  if (process.platform === 'linux') return Promise.resolve(fs.readlinkSync(`/proc/self/fd/${fd}`));
-  if (process.platform !== 'darwin')
-    return Promise.reject(new Error(`no way to tell an open file's path on ${process.platform}`));
+const ANCHORED_READ = `use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK O_DIRECTORY S_ISREG);
+my ($offset, $length, @parts) = @ARGV;
+open(my $root, '<&=', 3) or exit 10;
+chdir($root) or exit 10;
+my $last = pop @parts;
+defined $last or exit 13;
+for my $p (@parts) {
+  sysopen(my $d, $p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit 12;
+  chdir($d) or exit 12;
+  close($d);
+}
+my @l = lstat($last) or exit 13;
+S_ISREG($l[2]) or exit 14;
+sysopen(my $f, $last, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 15;
+my @s = stat($f) or exit 15;
+S_ISREG($s[2]) or exit 14;
+my $size = $s[7];
+my $want = $size - $offset;
+$want = $length if $want > $length;
+$want = 0 if $want < 0;
+my $buf = '';
+if ($want > 0) {
+  sysseek($f, $offset, 0) or exit 16;
+  while (length($buf) < $want) {
+    my $n = sysread($f, $buf, $want - length($buf), length($buf));
+    exit 16 unless defined $n;
+    last if $n == 0;
+  }
+}
+binmode(STDOUT);
+print STDOUT $size, "\\n", $buf;
+exit 0;
+`;
+const REFUSALS: Readonly<Record<number, string>> = {
+  10: 'the task folder could not be reached',
+  12: 'the path leaves the task folder',
+  13: 'no such file in the task folder',
+  14: 'not a regular file',
+  15: 'the file could not be opened',
+  16: 'the file could not be read',
+};
+/** How long one read may take before it is refused. */
+export const ANCHORED_READ_TIMEOUT_MS = 10_000;
+
+/** One piece of the file `parts` names below the open folder `fd`: its size and the bytes (see {@link ANCHORED_READ}). */
+export function readAnchored(
+  fd: number,
+  parts: readonly string[],
+  offset: number,
+  length: number,
+): Promise<{ size: number; data: Buffer }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(DARWIN_PERL, ['-e', F_GETPATH_SCRIPT], { stdio: ['ignore', 'pipe', 'ignore', fd] });
+    const child = spawn(PERL, ['-e', ANCHORED_READ, '--', String(offset), String(length), ...parts], {
+      stdio: ['ignore', 'pipe', 'ignore', fd],
+    });
     const chunks: Buffer[] = [];
-    const timer = setTimeout(() => child.kill('SIGKILL'), OPEN_FILE_PATH_TIMEOUT_MS);
+    const timer = setTimeout(() => child.kill('SIGKILL'), ANCHORED_READ_TIMEOUT_MS);
     timer.unref?.();
     child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk));
-    child.on('error', (error) => {
+    child.on('error', () => {
       clearTimeout(timer);
-      reject(error);
+      reject(new TurnFileRefusedError('the task folder could not be read on this node'));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      const where = Buffer.concat(chunks).toString('utf8');
-      if (code === 0 && path.isAbsolute(where)) resolve(where);
-      else reject(new Error(`F_GETPATH failed (${code})`));
+      const out = Buffer.concat(chunks);
+      const newline = out.indexOf(0x0a);
+      const size = newline > 0 ? Number(out.subarray(0, newline).toString('ascii')) : Number.NaN;
+      if (code !== 0 || !Number.isSafeInteger(size) || size < 0) {
+        reject(new TurnFileRefusedError(REFUSALS[code ?? -1] ?? 'the file could not be read'));
+        return;
+      }
+      resolve({ size, data: out.subarray(newline + 1) });
     });
   });
 }
@@ -82,31 +148,13 @@ function count(value: string | undefined, what: string, max: number): number {
   return n;
 }
 
-/** `candidate` is below `root` (both real paths). */
-function below(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
-}
-
-/**
- * The open file `fd` (`stat` its `fstat`) lies below the pinned folder by the OS's own account, is the file at that
- * place, and the folder is the one the turn started in — or a refusal.
- */
-async function assertOpenedInside(folder: TurnFolder, fd: number, stat: fs.Stats): Promise<void> {
-  let where: string;
-  let there: fs.Stats;
-  let top: fs.Stats;
-  try {
-    where = fs.realpathSync.native(await openFilePath(fd));
-    there = fs.statSync(where);
-    top = fs.lstatSync(folder.path);
-  } catch {
-    throw new TurnFileRefusedError('where the opened file lies could not be told');
+/** The steps from the turn's folder to `asked` (absolute, normalised), below its given or its real path — or a refusal. */
+function stepsBelow(folder: TurnFolder, asked: string): string[] {
+  for (const root of new Set([folder.given, folder.path])) {
+    const relative = path.relative(root, asked);
+    if (relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)) return relative.split(path.sep);
   }
-  if (!below(folder.path, where)) throw new TurnFileRefusedError('the opened file is not inside the task folder');
-  if (there.dev !== stat.dev || there.ino !== stat.ino || top.dev !== folder.dev || top.ino !== folder.ino) {
-    throw new TurnFileRefusedError('the file changed while it was opened');
-  }
+  throw new TurnFileRefusedError('the file is not inside the task folder');
 }
 
 /** One piece of the file `params.path` names inside `folder`: its size, the piece (base64), and whether it is the last. */
@@ -115,38 +163,15 @@ export async function readTurnFile(
   params: Readonly<Record<string, string>>,
 ): Promise<{ size: string; data: string; eof: string }> {
   const asked = params.path;
-  if (typeof asked !== 'string' || !path.isAbsolute(asked)) throw new TurnFileRefusedError('the path must be absolute');
+  if (typeof asked !== 'string' || !path.isAbsolute(asked) || asked.includes('\0')) {
+    throw new TurnFileRefusedError('the path must be absolute');
+  }
   const offset = count(params.offset, 'offset', Number.MAX_SAFE_INTEGER);
   const length = count(params.length, 'length', MAX_FRAME_DATA_BYTES);
-  let real: string;
-  let before: fs.Stats;
-  try {
-    real = fs.realpathSync.native(asked);
-    before = fs.lstatSync(real);
-  } catch {
-    throw new TurnFileRefusedError('no such file in the task folder');
-  }
-  if (!below(folder.path, real)) throw new TurnFileRefusedError('the file is not inside the task folder');
-  if (!before.isFile()) throw new TurnFileRefusedError('not a regular file');
-  // Not blocking, not following a link: what is there now may have changed since the look above.
-  let fd: number;
-  try {
-    fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  } catch {
-    throw new TurnFileRefusedError('the file could not be opened');
-  }
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) throw new TurnFileRefusedError('not a regular file');
-    await assertOpenedInside(folder, fd, stat);
-    const piece = Buffer.alloc(Math.max(0, Math.min(length, stat.size - offset)));
-    const read = piece.length > 0 ? fs.readSync(fd, piece, 0, piece.length, offset) : 0;
-    return {
-      size: String(stat.size),
-      data: toWireData(piece.subarray(0, read)),
-      eof: offset + read >= stat.size ? '1' : '0',
-    };
-  } finally {
-    fs.closeSync(fd);
-  }
+  const { size, data } = await readAnchored(folder.fd, stepsBelow(folder, path.normalize(asked)), offset, length);
+  return {
+    size: String(size),
+    data: toWireData(data),
+    eof: offset + data.length >= size ? '1' : '0',
+  };
 }

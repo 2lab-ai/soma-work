@@ -10,16 +10,15 @@
  * - the proxy's `soma-agent` on the turn's PATH runs the agent's own program.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import fsModule, * as fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fromWireData, type RpcFrame, type TurnChannelFrame } from '@soma/remote-node/frames';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseArgs } from '../args';
 import { runMcpRelay } from '../mcp-relay';
-import { pinTurnFolder, readTurnFile, TurnFileRefusedError } from '../turn-files';
+import { pinTurnFolder, readTurnFile, releaseTurnFolder, TurnFileRefusedError } from '../turn-files';
 import { RELAY_PROGRAM, startTurnProxy, TURN_BIN_DIR, type TurnProxy } from '../turn-proxy';
 
 const TOKEN = 'swtt_turn_token_for_relay_tests_0123456789';
@@ -298,178 +297,80 @@ describe('the file bridge, on the node (V4b.4)', () => {
     }
   });
 
-  it('a swap between the look and the open is caught: the file opened must be the regular file at that place now', async () => {
-    const work = path.join(root, 'race');
-    fs.mkdirSync(path.join(work, 'out'), { recursive: true });
-    fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'mine');
-    const elsewhere = path.join(root, 'race-elsewhere');
-    fs.mkdirSync(path.join(elsewhere, 'out'), { recursive: true });
-    fs.writeFileSync(path.join(elsewhere, 'out', 'a.txt'), 'not yours');
+  it('goes down from the open folder one step at a time: a nested file is read; a link on the way — a folder step, the file, a link to a FIFO a writer waits on — is refused and lets nobody in (review rounds 2–3, P1)', async () => {
+    const work = path.join(root, 'steps');
+    fs.mkdirSync(path.join(work, 'a', 'b', 'c'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'a', 'b', 'c', 'deep.txt'), 'nested');
+    const elsewhere = path.join(root, 'steps-elsewhere');
+    fs.mkdirSync(path.join(elsewhere, 'c'), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'c', 'deep.txt'), 'not yours');
     const folder = pinTurnFolder(work);
-    const asked = { path: path.join(work, 'out', 'a.txt'), offset: '0', length: '100' };
-    const outToLink = () => {
-      fs.renameSync(path.join(work, 'out'), path.join(work, 'out.real'));
-      fs.symlinkSync(path.join(elsewhere, 'out'), path.join(work, 'out'));
-    };
-    const linkToOut = () => {
-      fs.unlinkSync(path.join(work, 'out'));
-      fs.renameSync(path.join(work, 'out.real'), path.join(work, 'out'));
-    };
-    /** `readTurnFile` with `race` run right before its open (and `after` right after it). */
-    const raced = (race: () => void, after: () => void = () => undefined) => {
-      const open = fs.openSync;
-      const spy = vi.spyOn(fsModule, 'openSync').mockImplementation(((...args: Parameters<typeof fs.openSync>) => {
-        race();
-        try {
-          return open(...args);
-        } finally {
-          after();
-        }
-      }) as typeof fs.openSync);
-      syncBuiltinESMExports();
+    try {
+      const read = (file: string) => readTurnFile(folder, { path: file, offset: '0', length: '100' });
+      expect(fromWireData((await read(path.join(work, 'a', 'b', 'c', 'deep.txt'))).data).toString()).toBe('nested');
+      // A piece in the middle, and the last one.
+      const piece = await readTurnFile(folder, {
+        path: path.join(work, 'a', 'b', 'c', 'deep.txt'),
+        offset: '2',
+        length: '3',
+      });
+      expect(piece).toMatchObject({ size: '6', eof: '0' });
+      expect(fromWireData(piece.data).toString()).toBe('ste');
+      // A folder step that is a link out.
+      fs.renameSync(path.join(work, 'a', 'b'), path.join(work, 'a', 'b.real'));
+      fs.symlinkSync(elsewhere, path.join(work, 'a', 'b'));
+      await expect(read(path.join(work, 'a', 'b', 'c', 'deep.txt'))).rejects.toThrow(/leaves the task folder/);
+      fs.unlinkSync(path.join(work, 'a', 'b'));
+      fs.renameSync(path.join(work, 'a', 'b.real'), path.join(work, 'a', 'b'));
+      // The file itself a link — to a file outside, or to a FIFO a writer waits on (which must keep waiting).
+      fs.symlinkSync(path.join(elsewhere, 'c', 'deep.txt'), path.join(work, 'link.txt'));
+      await expect(read(path.join(work, 'link.txt'))).rejects.toThrow(/not a regular file/);
+      const pipe = path.join(root, 'steps-pipe');
+      expect(spawnSync('mkfifo', [pipe]).status).toBe(0);
+      fs.symlinkSync(pipe, path.join(work, 'pipe-link'));
+      const marker = path.join(root, 'steps-writer-got-in');
+      const writer = spawn('sh', ['-c', ': > "$1" && echo in > "$2"', 'sh', pipe, marker], { stdio: 'ignore' });
       try {
-        return readTurnFile(folder, asked);
+        await new Promise((r) => setTimeout(r, 400));
+        await expect(read(path.join(work, 'pipe-link'))).rejects.toThrow(TurnFileRefusedError);
+        await new Promise((r) => setTimeout(r, 400));
+        expect(fs.existsSync(marker)).toBe(false);
       } finally {
-        spy.mockRestore();
-        syncBuiltinESMExports();
+        writer.kill('SIGKILL');
       }
-    };
-    expect(fromWireData((await readTurnFile(folder, asked)).data).toString()).toBe('mine');
-    // A folder on the way became a link out just before the open.
-    await expect(raced(outToLink)).rejects.toThrow(TurnFileRefusedError);
-    linkToOut();
-    // … and was put back right after it: the file opened lies outside, by the OS's account of the open descriptor.
-    await expect(raced(outToLink, linkToOut)).rejects.toThrow(/not inside the task folder/);
-    // The file became a FIFO with no writer just before the open: refused at once, nothing waits.
-    const file = path.join(work, 'out', 'a.txt');
-    const rescue = spawn('sh', ['-c', 'sleep 2; : > "$1"', 'sh', file], { stdio: 'ignore' });
-    try {
-      const started = Date.now();
-      await expect(
-        raced(() => {
-          fs.renameSync(file, `${file}.real`);
-          expect(spawnSync('mkfifo', [file]).status).toBe(0);
-        }),
-      ).rejects.toThrow(TurnFileRefusedError);
-      expect(Date.now() - started).toBeLessThan(1_000);
     } finally {
-      rescue.kill('SIGKILL');
-    }
-    // The file became a link to a FIFO a writer waits on, just before the open: the link is not followed, so the
-    // writer is never let in.
-    fs.rmSync(file);
-    fs.renameSync(`${file}.real`, file);
-    const pipe = path.join(root, 'race-pipe');
-    expect(spawnSync('mkfifo', [pipe]).status).toBe(0);
-    const marker = path.join(root, 'race-writer-got-in');
-    const writer = spawn('sh', ['-c', ': > "$1" && echo in > "$2"', 'sh', pipe, marker], { stdio: 'ignore' });
-    try {
-      await new Promise((r) => setTimeout(r, 400));
-      await expect(
-        raced(() => {
-          fs.renameSync(file, `${file}.real`);
-          fs.symlinkSync(pipe, file);
-        }),
-      ).rejects.toThrow(TurnFileRefusedError);
-      await new Promise((r) => setTimeout(r, 400));
-      expect(fs.existsSync(marker)).toBe(false);
-    } finally {
-      writer.kill('SIGKILL');
+      releaseTurnFolder(folder);
     }
   }, 20_000);
 
-  it('the file opened must lie under the pinned folder by the OS’s own account: a parent swapped between the steps of the last check is refused; a nested file is read (review round 2, P1)', async () => {
-    const work = path.join(root, 'walk');
-    fs.mkdirSync(path.join(work, 'a', 'b', 'c'), { recursive: true });
-    fs.writeFileSync(path.join(work, 'a', 'b', 'c', 'deep.txt'), 'nested');
-    fs.mkdirSync(path.join(work, 'out'));
-    fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'mine');
-    const elsewhere = path.join(root, 'walk-elsewhere');
-    fs.mkdirSync(path.join(elsewhere, 'out'), { recursive: true });
-    fs.writeFileSync(path.join(elsewhere, 'out', 'a.txt'), 'not yours');
-    const folder = pinTurnFolder(work);
-    const read = (file: string) =>
-      Promise.resolve().then(() => readTurnFile(folder, { path: file, offset: '0', length: '100' }));
-    // A normal nested file.
-    expect(fromWireData((await read(path.join(work, 'a', 'b', 'c', 'deep.txt'))).data).toString()).toBe('nested');
-
-    const out = path.join(work, 'out');
-    const toLink = () => {
-      fs.renameSync(out, `${out}.real`);
-      fs.symlinkSync(path.join(elsewhere, 'out'), out);
-    };
-    const back = () => {
-      fs.unlinkSync(out);
-      fs.renameSync(`${out}.real`, out);
-    };
-    // The open goes through `out` swapped for a link out (and put back at once); then, while the steps are looked at
-    // one by one, `out` is swapped again right after its own step — so a step-by-step look ends on the file outside.
-    const open = fs.openSync;
-    const lstat = fs.lstatSync;
-    let opened = false;
-    let swappedAgain = false;
-    const openSpy = vi.spyOn(fsModule, 'openSync').mockImplementation(((...args: Parameters<typeof fs.openSync>) => {
-      toLink();
-      try {
-        return open(...args);
-      } finally {
-        back();
-        opened = true;
-      }
-    }) as typeof fs.openSync);
-    const lstatSpy = vi.spyOn(fsModule, 'lstatSync').mockImplementation(((...args: Parameters<typeof fs.lstatSync>) => {
-      const stat = lstat(...args);
-      if (opened && !swappedAgain && String(args[0]) === out) {
-        swappedAgain = true;
-        toLink();
-      }
-      return stat;
-    }) as typeof fs.lstatSync);
-    syncBuiltinESMExports();
-    let answer: unknown;
-    let refused: unknown;
-    try {
-      answer = await read(path.join(out, 'a.txt'));
-    } catch (error) {
-      refused = error;
-    } finally {
-      openSpy.mockRestore();
-      lstatSpy.mockRestore();
-      syncBuiltinESMExports();
-      if (swappedAgain) back();
-    }
-    expect(answer).toBeUndefined();
-    expect(refused).toBeInstanceOf(TurnFileRefusedError);
-    // Put right, the same file is read.
-    expect(fromWireData((await read(path.join(out, 'a.txt'))).data).toString()).toBe('mine');
-  });
-
-  it('the place the OS names must hold the very file opened: replaced right after it is named, the read is refused', async () => {
-    const work = path.join(root, 'named');
+  it('the turn’s folder is held open for the turn and let go at its end; a file is asked by the folder’s given path or its real one', async () => {
+    const work = path.join(root, 'held');
     fs.mkdirSync(work);
-    const file = path.join(work, 'a.txt');
-    fs.writeFileSync(file, 'first');
-    const folder = pinTurnFolder(work);
-    const stat = fs.statSync;
-    let swapped = false;
-    const spy = vi.spyOn(fsModule, 'statSync').mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
-      if (!swapped && String(args[0]).endsWith(`${path.sep}named${path.sep}a.txt`)) {
-        swapped = true;
-        fs.renameSync(file, `${file}.old`);
-        fs.writeFileSync(file, 'second');
-      }
-      return stat(...args);
-    }) as typeof fs.statSync);
-    syncBuiltinESMExports();
-    try {
-      await expect(readTurnFile(folder, { path: file, offset: '0', length: '100' })).rejects.toThrow(
-        /changed while it was opened/,
-      );
-    } finally {
-      spy.mockRestore();
-      syncBuiltinESMExports();
+    fs.writeFileSync(path.join(work, 'f.txt'), 'held');
+    // The turn is given the folder by a path through a link: both that path and the real one name its files.
+    fs.symlinkSync(work, path.join(root, 'alias'));
+    const folder = pinTurnFolder(path.join(root, 'alias'));
+    expect(fs.fstatSync(folder.fd).isDirectory()).toBe(true);
+    for (const asked of [path.join(root, 'alias', 'f.txt'), path.join(work, 'f.txt')]) {
+      expect(
+        fromWireData((await readTurnFile(folder, { path: asked, offset: '0', length: '10' })).data).toString(),
+      ).toBe('held');
     }
-    expect(swapped).toBe(true);
+    releaseTurnFolder(folder);
+    expect(() => fs.fstatSync(folder.fd)).toThrow(/EBADF/);
+    // Through the proxy: the turn holds one descriptor, and its end lets it go.
+    const openCount = () => fs.readdirSync('/dev/fd').length;
+    const before = openCount();
+    const handle = proxy.addTurn(
+      'swtt_held_turn_token_0123456789abcdef',
+      { send: () => true, isClosed: false },
+      {
+        workDir: work,
+      },
+    );
+    expect(openCount()).toBe(before + 1);
+    handle.end();
+    expect(openCount()).toBe(before);
   });
 
   it('a FIFO is never opened: a writer waiting on it keeps waiting', async () => {

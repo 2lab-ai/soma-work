@@ -39,7 +39,7 @@ import {
   toWireData,
 } from '@soma/remote-node/frames';
 import { MCP_RELAY_ROUTE } from './mcp-relay';
-import { pinTurnFolder, readTurnFile, type TurnFolder } from './turn-files';
+import { pinTurnFolder, readTurnFile, releaseTurnFolder, type TurnFolder } from './turn-files';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
 /**
@@ -156,7 +156,7 @@ interface PendingCall {
 interface Turn {
   readonly token: string;
   readonly link: TurnLink;
-  /** The turn's folder as it was when the turn started (#1532) — none: the file bridge reads nothing for it. */
+  /** The turn's folder, held open from the turn's start (#1532) — none: the file bridge reads nothing for it. */
   readonly folder?: TurnFolder;
   nextId: number;
   readonly exchanges: Map<number, Exchange>;
@@ -217,6 +217,16 @@ function apiError(res: http.ServerResponse, status: number, message: string): vo
   res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message } }));
 }
 
+/** Whether `url` is well-formed percent-encoding (a malformed escape makes `decodeURIComponent` throw). */
+function wellFormedUrl(url: string): boolean {
+  try {
+    decodeURIComponent(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function startTurnProxy(options: {
   readonly runDir: string;
   readonly log?: (line: string) => void;
@@ -224,6 +234,30 @@ export async function startTurnProxy(options: {
   readonly selfCommand?: readonly string[];
 }): Promise<TurnProxy> {
   const log = options.log ?? (() => undefined);
+  /**
+   * #1532 — a request handler's own failure ends that request (a 500, or the connection if the answer had begun),
+   * never the agent: an exception out of a request listener, an event listener or a promise callback is the process's,
+   * and the agent has no handler for it — every turn on the node would end with it.
+   */
+  const failed = (res: http.ServerResponse, error: unknown): void => {
+    log(`turn proxy: a request failed: ${(error as Error)?.message ?? String(error)}`);
+    if (res.headersSent || res.writableEnded) {
+      res.destroy();
+      return;
+    }
+    res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('the turn proxy could not handle the request\n');
+  };
+  /** `listener`, which cannot throw past the request it serves. */
+  const guarded =
+    <A extends unknown[]>(res: http.ServerResponse, listener: (...args: A) => void) =>
+    (...args: A): void => {
+      try {
+        listener(...args);
+      } catch (error) {
+        failed(res, error);
+      }
+    };
   const binDir = path.join(options.runDir, TURN_BIN_DIR);
   fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
   const helperPath = path.join(binDir, GIT_HELPER_NAME);
@@ -260,43 +294,52 @@ export async function startTurnProxy(options: {
     /** No more of the request goes to the main side (it was all sent, refused, or the client left). */
     let done = false;
     let bytes = 0;
-    res.on('close', () => {
-      // Still open on the main side (no `end` or `abort` from it): the client went away before the answer was done.
-      if (turn.exchanges.delete(id)) {
-        done = true;
-        turn.link.send({ ch: 'api', type: 'abort', id, message: 'the client went away' });
-      }
-    });
+    res.on(
+      'close',
+      guarded(res, () => {
+        // Still open on the main side (no `end` or `abort` from it): the client went away before the answer was done.
+        if (turn.exchanges.delete(id)) {
+          done = true;
+          turn.link.send({ ch: 'api', type: 'abort', id, message: 'the client went away' });
+        }
+      }),
+    );
     if (!turn.link.send({ ch: 'api', type: 'request', id, method: method as ApiMethod, path: url, headers })) {
       done = true;
       turn.exchanges.delete(id);
       return apiError(res, 502, 'the turn’s connection to the main host is closed');
     }
-    req.on('data', (chunk: Buffer) => {
-      if (done) return;
-      bytes += chunk.length;
-      if (bytes > MAX_TURN_REQUEST_BYTES) {
+    req.on(
+      'data',
+      guarded(res, (chunk: Buffer) => {
+        if (done) return;
+        bytes += chunk.length;
+        if (bytes > MAX_TURN_REQUEST_BYTES) {
+          done = true;
+          turn.exchanges.delete(id);
+          turn.link.send({ ch: 'api', type: 'abort', id, message: 'request body too large' });
+          apiError(res, 413, `request body over ${MAX_TURN_REQUEST_BYTES} bytes`);
+          req.resume();
+          return;
+        }
+        for (let at = 0; at < chunk.length; at += MAX_FRAME_DATA_BYTES) {
+          turn.link.send({
+            ch: 'api',
+            type: 'body',
+            id,
+            data: toWireData(chunk.subarray(at, at + MAX_FRAME_DATA_BYTES)),
+          });
+        }
+      }),
+    );
+    req.on(
+      'end',
+      guarded(res, () => {
+        if (done) return;
         done = true;
-        turn.exchanges.delete(id);
-        turn.link.send({ ch: 'api', type: 'abort', id, message: 'request body too large' });
-        apiError(res, 413, `request body over ${MAX_TURN_REQUEST_BYTES} bytes`);
-        req.resume();
-        return;
-      }
-      for (let at = 0; at < chunk.length; at += MAX_FRAME_DATA_BYTES) {
-        turn.link.send({
-          ch: 'api',
-          type: 'body',
-          id,
-          data: toWireData(chunk.subarray(at, at + MAX_FRAME_DATA_BYTES)),
-        });
-      }
-    });
-    req.on('end', () => {
-      if (done) return;
-      done = true;
-      turn.link.send({ ch: 'api', type: 'end', id });
-    });
+        turn.link.send({ ch: 'api', type: 'end', id });
+      }),
+    );
   };
 
   const gitCredential = (turnTokens: string[], req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -308,50 +351,55 @@ export async function startTurnProxy(options: {
       if (bytes > MAX_GIT_REQUEST_BYTES) tooLarge = true;
       else chunks.push(chunk);
     });
-    req.on('end', () => {
-      if (tooLarge) return plain(res, 413, 'request too large');
-      const fields = new Map<string, string>();
-      for (const line of Buffer.concat(chunks).toString('utf8').split('\n')) {
-        const at = line.indexOf('=');
-        if (at > 0 && !fields.has(line.slice(0, at))) fields.set(line.slice(0, at), line.slice(at + 1));
-      }
-      const presented = [...turnTokens, ...(fields.has('token') ? [fields.get('token') as string] : [])];
-      const turn = liveTurn(presented);
-      if (!turn) return plain(res, 401, 'no live turn for this token');
-      const params: Record<string, string> = {};
-      for (const key of GIT_FIELDS) {
-        const value = fields.get(key);
-        if (value !== undefined) params[key] = value;
-      }
-      const id = ++turn.nextId;
-      const answered = new Promise<RpcFrame | undefined>((resolve) => {
-        const timer = setTimeout(() => {
-          turn.calls.delete(id);
-          resolve(undefined);
-        }, RPC_TIMEOUT_MS);
-        timer.unref?.();
-        turn.calls.set(id, { resolve, timer });
-      });
-      if (!turn.link.send({ ch: 'rpc', type: 'call', id, method: 'git-credential', token: turn.token, params })) {
-        const pending = turn.calls.get(id);
-        if (pending) clearTimeout(pending.timer);
-        turn.calls.delete(id);
-        return plain(res, 502, 'the turn’s connection to the main host is closed');
-      }
-      void answered.then((frame) => {
-        if (!frame) return plain(res, 504, 'the main host did not answer');
-        if (frame.type === 'fail') return plain(res, 403, frame.message);
-        if (frame.type !== 'result') return plain(res, 502, 'unexpected answer');
-        const { username, password } = frame.result;
-        const expiry = frame.result.password_expiry_utc;
-        // git reads `key=value` lines: a value with a line break would add lines of the main side's choosing.
-        if (!username || !password || [username, password, expiry ?? ''].some((v) => /[\r\n\0]/.test(v))) {
-          return plain(res, 502, 'unusable answer');
+    req.on(
+      'end',
+      guarded(res, () => {
+        if (tooLarge) return plain(res, 413, 'request too large');
+        const fields = new Map<string, string>();
+        for (const line of Buffer.concat(chunks).toString('utf8').split('\n')) {
+          const at = line.indexOf('=');
+          if (at > 0 && !fields.has(line.slice(0, at))) fields.set(line.slice(0, at), line.slice(at + 1));
         }
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-        res.end(`username=${username}\npassword=${password}\n${expiry ? `password_expiry_utc=${expiry}\n` : ''}`);
-      });
-    });
+        const presented = [...turnTokens, ...(fields.has('token') ? [fields.get('token') as string] : [])];
+        const turn = liveTurn(presented);
+        if (!turn) return plain(res, 401, 'no live turn for this token');
+        const params: Record<string, string> = {};
+        for (const key of GIT_FIELDS) {
+          const value = fields.get(key);
+          if (value !== undefined) params[key] = value;
+        }
+        const id = ++turn.nextId;
+        const answered = new Promise<RpcFrame | undefined>((resolve) => {
+          const timer = setTimeout(() => {
+            turn.calls.delete(id);
+            resolve(undefined);
+          }, RPC_TIMEOUT_MS);
+          timer.unref?.();
+          turn.calls.set(id, { resolve, timer });
+        });
+        if (!turn.link.send({ ch: 'rpc', type: 'call', id, method: 'git-credential', token: turn.token, params })) {
+          const pending = turn.calls.get(id);
+          if (pending) clearTimeout(pending.timer);
+          turn.calls.delete(id);
+          return plain(res, 502, 'the turn’s connection to the main host is closed');
+        }
+        void answered.then(
+          guarded(res, (frame: RpcFrame | undefined) => {
+            if (!frame) return plain(res, 504, 'the main host did not answer');
+            if (frame.type === 'fail') return plain(res, 403, frame.message);
+            if (frame.type !== 'result') return plain(res, 502, 'unexpected answer');
+            const { username, password } = frame.result;
+            const expiry = frame.result.password_expiry_utc;
+            // git reads `key=value` lines: a value with a line break would add lines of the main side's choosing.
+            if (!username || !password || [username, password, expiry ?? ''].some((v) => /[\r\n\0]/.test(v))) {
+              return plain(res, 502, 'unusable answer');
+            }
+            res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end(`username=${username}\npassword=${password}\n${expiry ? `password_expiry_utc=${expiry}\n` : ''}`);
+          }),
+        );
+      }),
+    );
   };
 
   /** #1532 — one JSON-RPC message of a relayed MCP server, to the main side and its answer back. */
@@ -364,42 +412,62 @@ export async function startTurnProxy(options: {
       if (bytes > MAX_MCP_MESSAGE) tooLarge = true;
       else chunks.push(chunk);
     });
-    req.on('end', () => {
-      if (tooLarge) return plain(res, 413, 'message too large');
-      const message = Buffer.concat(chunks).toString('utf8');
-      if (message.length === 0) return plain(res, 400, 'empty message');
-      const id = ++turn.nextId;
-      const answered = new Promise<McpResponseFrame | undefined>((resolve) => turn.relayed.set(id, resolve));
-      if (!turn.link.send({ ch: 'mcp', type: 'request', id, relayId, token: turn.token, message })) {
-        turn.relayed.delete(id);
-        return plain(res, 502, 'the turn’s connection to the main host is closed');
-      }
-      res.on('close', () => turn.relayed.delete(id));
-      void answered.then((frame) => {
-        if (!frame) return plain(res, 502, 'the turn ended');
-        if (frame.message === undefined) {
-          res.writeHead(204);
-          res.end();
-          return;
+    req.on(
+      'end',
+      guarded(res, () => {
+        if (tooLarge) return plain(res, 413, 'message too large');
+        const message = Buffer.concat(chunks).toString('utf8');
+        if (message.length === 0) return plain(res, 400, 'empty message');
+        const id = ++turn.nextId;
+        const answered = new Promise<McpResponseFrame | undefined>((resolve) => turn.relayed.set(id, resolve));
+        if (!turn.link.send({ ch: 'mcp', type: 'request', id, relayId, token: turn.token, message })) {
+          turn.relayed.delete(id);
+          return plain(res, 502, 'the turn’s connection to the main host is closed');
         }
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(frame.message);
-      });
-    });
+        res.on('close', () => turn.relayed.delete(id));
+        void answered.then(
+          guarded(res, (frame: McpResponseFrame | undefined) => {
+            if (!frame) return plain(res, 502, 'the turn ended');
+            if (frame.message === undefined) {
+              res.writeHead(204);
+              res.end();
+              return;
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(frame.message);
+          }),
+        );
+      }),
+    );
   };
 
-  const server = http.createServer((req, res) => {
+  const route = (req: http.IncomingMessage, res: http.ServerResponse): void => {
+    // A request's stream error (the client went away mid-body) is that request's alone.
+    req.on('error', () => undefined);
     const tokens = presentedTokens(req);
-    if (req.method === 'POST' && (req.url === '/git-credential' || req.url?.startsWith('/git-credential?'))) {
+    const url = req.url ?? '';
+    if (req.method === 'POST' && (url === '/git-credential' || url.startsWith('/git-credential?'))) {
+      // The turn token may be in the body: the URL is looked at first.
+      if (!wellFormedUrl(url)) {
+        req.resume();
+        plain(res, 400, 'malformed URL');
+        return;
+      }
       gitCredential(tokens, req, res);
       return;
     }
-    if (req.method === 'POST' && req.url?.startsWith(MCP_RELAY_ROUTE)) {
-      const relayId = decodeURIComponent(req.url.slice(MCP_RELAY_ROUTE.length));
+    if (req.method === 'POST' && url.startsWith(MCP_RELAY_ROUTE)) {
       const turn = liveTurn(tokens);
-      if (!turn || !RELAY_ID.test(relayId)) {
+      if (!turn) {
         req.resume();
-        plain(res, turn ? 404 : 401, turn ? 'no such relay' : 'no live turn for this token');
+        plain(res, 401, 'no live turn for this token');
+        return;
+      }
+      const raw = url.slice(MCP_RELAY_ROUTE.length);
+      const relayId = wellFormedUrl(raw) ? decodeURIComponent(raw) : undefined;
+      if (relayId === undefined || !RELAY_ID.test(relayId)) {
+        req.resume();
+        plain(res, relayId === undefined ? 400 : 404, relayId === undefined ? 'malformed URL' : 'no such relay');
         return;
       }
       relayMcp(relayId, turn, req, res);
@@ -411,8 +479,14 @@ export async function startTurnProxy(options: {
       apiError(res, 401, 'no live turn for this token');
       return;
     }
+    if (!wellFormedUrl(url)) {
+      req.resume();
+      apiError(res, 400, 'malformed URL');
+      return;
+    }
     forwardApi(turn, req, res);
-  });
+  };
+  const server = http.createServer((req, res) => guarded(res, route)(req, res));
   server.on('clientError', (_error, socket) => socket.destroy());
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -429,6 +503,7 @@ export async function startTurnProxy(options: {
     if (turn.ended) return;
     turn.ended = true;
     if (turns.get(turn.token) === turn) turns.delete(turn.token);
+    if (turn.folder) releaseTurnFolder(turn.folder);
     for (const exchange of turn.exchanges.values()) apiError(exchange.res, 502, 'the turn ended');
     turn.exchanges.clear();
     for (const call of turn.calls.values()) {

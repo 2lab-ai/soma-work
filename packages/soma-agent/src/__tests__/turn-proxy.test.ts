@@ -270,6 +270,8 @@ describe('a request the proxy cannot make sense of ends that request, never the 
   const QUIET = 'swtt_quiet_turn_token_0123456789abcdef';
   const ANSWERING = 'swtt_answering_turn_token_0123456789abcdef';
   const THROWING = 'swtt_throwing_turn_token_0123456789abcdef';
+  const LATE = 'swtt_late_throwing_turn_token_0123456789abcdef';
+  const MALFORMED = 'swtt_malformed_answers_turn_token_0123456789abcdef';
 
   /** POST `pathAndQuery` (sent as written — no client-side encoding) with `token`; the status, or the error's code. */
   function post(url: string, pathAndQuery: string, token: string | undefined, body = '{}'): Promise<number | string> {
@@ -316,10 +318,23 @@ describe('a request the proxy cannot make sense of ends that request, never the 
       for (const route of ['/mcp-relay/%', '/mcp-relay/%E0%A4%A', '/git-credential?%', '/v1/messages?beta=%']) {
         expect(await post(url, route, QUIET), route).toBe(400);
       }
-      // A connection that throws on send: that request fails, on every route that sends.
-      for (const route of ['/v1/messages', '/mcp-relay/relay_abcdefgh1234']) {
-        const status = await post(url, route, THROWING, '{"jsonrpc":"2.0","id":1,"method":"ping"}');
-        expect(typeof status === 'number' && status >= 500 && status < 600, `${route}: ${status}`).toBe(true);
+      // A connection that throws on send — on the first frame, or after it: that request fails, on every route.
+      for (const [token, route] of [
+        [THROWING, '/v1/messages'],
+        [THROWING, '/mcp-relay/relay_abcdefgh1234'],
+        [THROWING, '/git-credential'],
+        [LATE, '/v1/messages'],
+      ] as const) {
+        const status = await post(url, route, token, '{"jsonrpc":"2.0","id":1,"method":"ping"}');
+        expect(typeof status === 'number' && status >= 500 && status < 600, `${token} ${route}: ${status}`).toBe(true);
+      }
+      // … and with no body at all, so the request's end is what sends next.
+      const bodiless = await post(url, '/v1/messages', LATE, '');
+      expect(typeof bodiless === 'number' && bodiless >= 500 && bodiless < 600, `bodiless: ${bodiless}`).toBe(true);
+      // An answer the proxy cannot use: that request ends (a 5xx, or its connection), not the process.
+      for (const route of ['/mcp-relay/relay_abcdefgh1234', '/git-credential']) {
+        const status = await post(url, route, MALFORMED, '{"jsonrpc":"2.0","id":1,"method":"ping"}');
+        expect(status === 500 || typeof status === 'string', `${route}: ${status}`).toBe(true);
       }
       // The process is alive and another turn is served.
       expect(exited).toBeUndefined();
