@@ -4367,6 +4367,8 @@ describe('SlackHandler — follow-up queue host', () => {
     it('a node card’s message without files still steers', async () => {
       const steerTurn = withLiveTurn();
       registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      // The running turn is the owner's own (the node-turn port's `ownerTurn`, set as it was prepared).
+      registrySession.nodeTurnOwnerTurn = true;
       try {
         const { settle } = await startBusyTurn();
         await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
@@ -4374,6 +4376,31 @@ describe('SlackHandler — follow-up queue host', () => {
         await settle();
       } finally {
         delete registrySession.nodePlacement;
+        delete registrySession.nodeTurnOwnerTurn;
+      }
+    });
+
+    /**
+     * #1534 (merge of RN-4c review round 2 with RN-5's `ownerTurn`): the turn running on a node card may be someone
+     * else's — an admin's instruction (D4), or one nobody known said. The owner's words pushed into it would run with
+     * that turn's powers (an admin's: step 3 skipped), not the owner's: they wait for the next turn, the owner's own.
+     */
+    it.each([
+      ['an admin’s turn', false],
+      ['a turn not known to be the owner’s', undefined],
+    ])('a running node card, %s: the owner’s words wait for the next turn', async (_label, running) => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      registrySession.nodeTurnOwnerTurn = running;
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '내 말도 넣어줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+        delete registrySession.nodeTurnOwnerTurn;
       }
     });
 

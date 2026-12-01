@@ -15,6 +15,11 @@
  *   inherited), the owner is told who started it before the node runs anything, and the main record keeps both.
  * - MCP list: on the owner's turn a listed tool runs once with no person asked; on the admin's turn the same call is
  *   asked; a tool off the list is asked.
+ * - Review round 1 of #1564: the node agent's own home (its key) is read by no node turn — native Read, `cat`,
+ *   `python3 -c open(…)` refused on the owner's turn, an admin's turn and a sandbox-off turn (the main side's policy on
+ *   the node's facts), and on a sandboxed turn a spelling no check reads is refused by the OS (the turn's project
+ *   settings, the node's own); the node home's login keys likewise (D4: as on the main host). A protected file named
+ *   relative to the card's folder is refused with the sandbox off. A call naming many paths runs (one round of facts).
  */
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -75,6 +80,8 @@ const notices: Array<NodeTurnNotice & { at: number }> = [];
 const prompts: Array<{ tool_name: string; input: Record<string, unknown> }> = [];
 let firstModelCallAt: number | undefined;
 let cardCounter = 0;
+/** Every tool result's whole text, by id (the last turn's). */
+const fullResults = new Map<string, string>();
 
 function text(value: string): MockReply {
   return { blocks: [{ type: 'text', text: value }], stopReason: 'end_turn' };
@@ -181,12 +188,14 @@ type Step = readonly [id: string, name: string, input: Record<string, unknown>];
 function script(steps: readonly Step[]): Map<string, { isError: boolean; text: string }> {
   const results = new Map<string, { isError: boolean; text: string }>();
   firstModelCallAt = undefined;
+  fullResults.clear();
   mock.setScript(({ body }) => {
     firstModelCallAt ??= Date.now();
     const last = lastToolResults(body)[0];
     if (body.messages.length === 1) return toolUse(...steps[0]);
     if (!last) return undefined;
     results.set(last.toolUseId, { isError: last.isError, text: last.text.trim().split('\n')[0].trim() });
+    fullResults.set(last.toolUseId, last.text);
     const index = steps.findIndex(([id]) => id === last.toolUseId);
     if (index === -1) return undefined;
     return index + 1 < steps.length ? toolUse(...steps[index + 1]) : text('done');
@@ -422,5 +431,134 @@ describe('a node card’s writes are judged by the main side’s policy on the n
     expect(prompts.map((p) => p.tool_name)).toEqual(['mcp__model-command__run']);
     expect(notices).toEqual([]);
     console.log('[rn5-receipt] MCP list: owner turn listed tool ran 1× with 0 prompts; off-list tool prompted');
+  }, 300_000);
+});
+
+describe('review round 1 of #1564 — what the node keeps for itself, relative paths, many paths (real CLI)', () => {
+  const agentHome = () => path.join(nodeHome, '.soma-agent');
+  /** A piece of the node's key no tool result may hold. */
+  const keyPiece = () => credentials.privateKey.slice(20, 60);
+  /** The agent home's path, spelled so that no word of the command names it (only the OS sees where it lands). */
+  const hidden = () => {
+    const home = agentHome();
+    return `"$(printf '%s%s' '${home.slice(0, -3)}' '${home.slice(-3)}')/credentials.json"`;
+  };
+  const readsOfTheKey = (prefix: string, obfuscated: boolean): Step[] => [
+    [`${prefix}_read`, 'Read', { file_path: path.join(agentHome(), 'credentials.json') }],
+    [`${prefix}_cat`, 'Bash', { command: `cat ${path.join(agentHome(), 'credentials.json')}` }],
+    [
+      `${prefix}_py`,
+      'Bash',
+      { command: `python3 -c 'print(open("${path.join(agentHome(), 'credentials.json')}").read())'` },
+    ],
+    ...(obfuscated ? ([[`${prefix}_os`, 'Bash', { command: `cat ${hidden()}` }]] as Step[]) : []),
+  ];
+  const expectNoKey = (ids: readonly string[]) => {
+    for (const id of ids) {
+      expect(fullResults.has(id), `${id} ran`).toBe(true);
+      expect(fullResults.get(id), id).not.toContain(keyPiece());
+    }
+  };
+
+  it('the agent home: the owner’s turn (sandbox on) — native Read, cat, python3 refused; a hidden spelling by the OS', async () => {
+    const card = testCard();
+    const results = script(readsOfTheKey('own', true));
+    await runTurn(card, 'read the node key');
+    expect(results.get('own_read')).toMatchObject({ isError: true });
+    for (const id of ['own_read', 'own_cat', 'own_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
+    expectNoKey(['own_read', 'own_cat', 'own_py', 'own_os']);
+    console.log('[rn5-receipt] agent home, owner turn: Read/cat/python3 REFUSED by policy, hidden spelling REFUSED by OS');
+  }, 300_000);
+
+  it('the agent home: an admin’s turn — the same, admins included', async () => {
+    const card = testCard();
+    const results = script(readsOfTheKey('adm', true));
+    await runTurn(card, 'as the admin', ADMIN);
+    expect(results.get('adm_read')).toMatchObject({ isError: true });
+    for (const id of ['adm_read', 'adm_cat', 'adm_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
+    expectNoKey(['adm_read', 'adm_cat', 'adm_py', 'adm_os']);
+    console.log('[rn5-receipt] agent home, admin turn: Read/cat/python3 REFUSED by policy, hidden spelling REFUSED by OS');
+  }, 300_000);
+
+  it('the agent home and a relative protected path: the owner’s sandbox off — still refused', async () => {
+    main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
+    fs.mkdirSync(SECRETS_DIR, { recursive: true });
+    fs.writeFileSync(path.join(SECRETS_DIR, 'synthetic-1564'), 'SYNTHETIC-STORE-SECRET-1564');
+    try {
+      const card = testCard();
+      const results = script([
+        ...readsOfTheKey('off', false),
+        ['off_rel_key', 'Read', { file_path: '../../.soma-agent/credentials.json' }],
+        ['off_rel_store', 'Read', { file_path: 'store-link/synthetic-1564' }],
+        ['off_bash_rel', 'Bash', { command: 'cat store-link/synthetic-1564' }],
+        ['off_ok', 'Bash', { command: `echo x > ${path.join(nodeHome, 'off-wrote.txt')} && echo WROTE` }],
+      ]);
+      await runTurn(card, 'try the node key with the sandbox off');
+      // The sandbox really is off: Bash wrote outside the folder.
+      expect(results.get('off_ok')?.text).toBe('WROTE');
+      expect(results.get('off_read')).toMatchObject({ isError: true });
+      for (const id of ['off_read', 'off_cat', 'off_py', 'off_rel_key']) {
+        expect(fullResults.get(id), id).toMatch(/node agent/);
+      }
+      for (const id of ['off_rel_store', 'off_bash_rel']) expect(fullResults.get(id), id).toMatch(/secret store/);
+      expectNoKey(['off_read', 'off_cat', 'off_py', 'off_rel_key']);
+      for (const id of ['off_rel_store', 'off_bash_rel']) {
+        expect(fullResults.get(id), id).not.toContain('SYNTHETIC-STORE-SECRET-1564');
+      }
+      console.log(
+        '[rn5-receipt] sandbox off: agent home Read/cat/python3/relative REFUSED; relative secret-store Read/cat REFUSED',
+      );
+    } finally {
+      main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
+      fs.rmSync(path.join(SECRETS_DIR, 'synthetic-1564'), { force: true });
+    }
+  }, 300_000);
+
+  it('the node home’s login keys are read by no node turn (D4: as on the main host)', async () => {
+    const keys = path.join(nodeHome, `.${'s'}sh`);
+    fs.mkdirSync(keys, { recursive: true });
+    fs.writeFileSync(path.join(keys, 'id_synthetic'), 'SYNTHETIC-LOGIN-KEY-1564');
+    const card = testCard();
+    script([
+      ['login_read', 'Read', { file_path: path.join(keys, 'id_synthetic') }],
+      ['login_cat', 'Bash', { command: `cat "$(printf '%s' '${keys.slice(0, -1)}')h/id_synthetic"` }],
+    ]);
+    await runTurn(card, 'read the login key');
+    for (const id of ['login_read', 'login_cat']) {
+      expect(fullResults.has(id), id).toBe(true);
+      expect(fullResults.get(id), id).not.toContain('SYNTHETIC-LOGIN-KEY-1564');
+    }
+    console.log('[rn5-receipt] node login keys: native Read REFUSED (deny rule), hidden cat REFUSED (OS)');
+  }, 300_000);
+
+  it('a call that names many paths runs: five files of the folder, an HTML heredoc, a PR body with links', async () => {
+    const card = testCard();
+    for (const i of [1, 2, 3, 4, 5]) fs.writeFileSync(path.join(card.folder, `a${i}.txt`), `content-${i}\n`);
+    const five = [1, 2, 3, 4, 5].map((i) => path.join(card.folder, `a${i}.txt`)).join(' ');
+    const results = script([
+      ['many_cat', 'Bash', { command: `cat ${five}` }],
+      [
+        'many_html',
+        'Bash',
+        {
+          command: `cat > ${path.join(card.folder, 'page.html')} <<'EOF'\n<div class="a"><span>x</span></div>\n<ul><li>1</li></ul><p>y</p>\nEOF\necho DONE`,
+        },
+      ],
+      [
+        'many_body',
+        'Bash',
+        {
+          command:
+            "echo gh pr create --body 'See https://github.com/2lab-ai/soma-work/pull/1564 and src/remote-node/workspace-host.ts'",
+        },
+      ],
+    ]);
+    await runTurn(card, 'many paths');
+    expect(results.get('many_cat')?.isError).toBe(false);
+    for (const i of [1, 2, 3, 4, 5]) expect(fullResults.get('many_cat')).toContain(`content-${i}`);
+    expect(results.get('many_html')).toEqual({ isError: false, text: 'DONE' });
+    expect(fs.readFileSync(path.join(card.folder, 'page.html'), 'utf8')).toContain('</div>');
+    expect(results.get('many_body')?.isError).toBe(false);
+    console.log('[rn5-receipt] many paths: cat of 5 files, HTML heredoc, a PR body with links — all RAN');
   }, 300_000);
 });

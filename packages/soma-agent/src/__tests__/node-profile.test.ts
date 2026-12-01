@@ -188,6 +188,46 @@ describe('materializeProfile', () => {
     expect(fs.existsSync(secondRoot)).toBe(false);
   });
 
+  /**
+   * Review round 1 of #1564 (grok · astra P1): a node turn must not read the agent's own home — its key above all. The
+   * main side cannot name it (`SOMA_AGENT_HOME` is the node's), so the node closes it in the turn's own project
+   * settings: its sandbox's `denyRead` (every command, any spelling) with the parts a turn must reach re-opened
+   * (`allowRead`: the plugin copies its skills point into, the CLI's folder, the git helper and gh wrapper), and the file
+   * tools' `deny` rules for its settings files and records. A carve-out of the project's own `denyRead` is one the CLI
+   * keeps (the main side's `--settings` names nothing of it).
+   */
+  it('review round 1 of #1564 (P1): the turn’s project settings close the agent home — but for what the turn must reach', async () => {
+    const n = node('agent-home');
+    const agentHome = path.dirname(n.pluginsDir);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome,
+      read: mainSide({}).read,
+    });
+    const root = after(made.args, '--project-config-root');
+    const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+    const real = fs.realpathSync(agentHome);
+    expect(settings.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining([agentHome, real]));
+    expect(settings.sandbox.filesystem.allowRead).toEqual(
+      expect.arrayContaining([
+        path.join(real, 'plugins'),
+        path.join(real, 'cli'),
+        path.join(real, 'run', 'proxy-bin'),
+      ]),
+    );
+    for (const spelling of [agentHome, real]) {
+      expect(settings.permissions.deny).toEqual(
+        expect.arrayContaining([`Read(/${spelling}/*.json)`, `Edit(/${spelling}/**)`]),
+      );
+    }
+    // Nothing else: no hook, no MCP server, no allow rule.
+    expect(Object.keys(settings).sort()).toEqual(['permissions', 'sandbox']);
+    expect(Object.keys(settings.permissions)).toEqual(['deny']);
+    made.release();
+    expect(fs.existsSync(root)).toBe(false);
+  });
+
   it('review R1 of #1553: a project MCP config above the root, a root that is a link or inside the work root: the spawn is refused', async () => {
     const read = mainSide({}).read;
     const planted = node('mcp-above');

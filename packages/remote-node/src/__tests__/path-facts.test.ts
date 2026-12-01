@@ -120,4 +120,26 @@ describe('path-facts on the wire (#1534)', () => {
     // An answer about a path it was not asked: refused rather than taken.
     expect(() => decodePathFactsAnswer({ ...full, p2: JSON.stringify(fact()) }, query)).toThrow(PathFactsError);
   });
+
+  // Review round 1 of #1564 (P1): the node's own home (its key) — where the main side keeps every node turn out of.
+  it('the agent home: asked with `agent`, answered as its absolute spellings (one or two), strictly', () => {
+    const query = { paths: ['/a'], agent: true };
+    expect(decodePathFactsQuery(encodePathFactsQuery(query))).toEqual(query);
+    const full = encodePathFactsAnswer(query, {
+      paths: [fact()],
+      agent: ['/Users/owner/.soma-agent', '/private/Users/owner/.soma-agent'],
+    });
+    expect(decodePathFactsAnswer(full, query).agent).toEqual([
+      '/Users/owner/.soma-agent',
+      '/private/Users/owner/.soma-agent',
+    ]);
+    // Asked and not answered, answered and not asked, or not a list of absolute paths: incomplete.
+    const { agent: _, ...withoutAgent } = full;
+    expect(() => decodePathFactsAnswer(withoutAgent, query)).toThrow(PathFactsError);
+    expect(() => decodePathFactsAnswer(full, { paths: ['/a'] })).toThrow(PathFactsError);
+    for (const bad of ['[]', '["relative"]', '"/x"', '["/a","/b","/c"]', 'not json', '[1]']) {
+      expect(() => decodePathFactsAnswer({ ...full, agent: bad }, query), bad).toThrow(PathFactsError);
+    }
+    expect(() => decodePathFactsQuery({ agent: '2' })).toThrow(PathFactsError);
+  });
 });

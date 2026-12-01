@@ -162,4 +162,64 @@ describe('agent place (V5.4: admin placements only)', () => {
     expect(fresh.nodePlacement).toBeUndefined();
     expect(saves).toBe(0);
   });
+
+  /**
+   * Review round 1 of #1564 (fable P3): the card's state was checked before the node services were loaded (a lazy
+   * import, awaited) and the placement written after — a turn that started in between ran on the main host while the
+   * card was placed under it. What the placement depends on is read again right before it is written.
+   */
+  it('a turn that starts while the node services load: the card is not placed', async () => {
+    const mine = node(ADMIN);
+    const card = session(ADMIN);
+    const racing = new AgentPlaceHandler({
+      services: async () => {
+        // The card starts a turn meanwhile.
+        (card as { activityState?: string }).activityState = 'working';
+        return services;
+      },
+      sessions: {
+        get: (channel, threadTs) => sessions.get(`${channel}:${threadTs}`),
+        keyOf: (channel, threadTs) => `work:${channel}:${threadTs}`,
+        save: () => {
+          saves += 1;
+        },
+      },
+    });
+    const c = ctx(ADMIN, `agent place ${mine.id}`);
+    await racing.execute(c);
+    expect(card.nodePlacement).toBeUndefined();
+    expect(card.sessionId).toBe('main-cli-session-1');
+    expect(saves).toBe(0);
+    expect(replyOf(c)).toMatch(/턴이 도는 중/);
+  });
+
+  it('a card placed (or taken over by someone else) while the node services load: nothing is written over it', async () => {
+    const mine = node(ADMIN);
+    for (const change of [
+      (card: ConversationSession) => {
+        card.nodePlacement = { nodeId: 'node_other', workDir: '/Users/x/soma-work/b', placedBy: ADMIN };
+      },
+      (card: ConversationSession) => {
+        card.ownerId = OTHER_ADMIN;
+      },
+    ]) {
+      const card = session(ADMIN);
+      const racing = new AgentPlaceHandler({
+        services: async () => {
+          change(card);
+          return services;
+        },
+        sessions: {
+          get: (channel, threadTs) => sessions.get(`${channel}:${threadTs}`),
+          keyOf: (channel, threadTs) => `work:${channel}:${threadTs}`,
+          save: () => {
+            saves += 1;
+          },
+        },
+      });
+      await racing.execute(ctx(ADMIN, `agent place ${mine.id}`));
+      expect(card.nodePlacement?.nodeId).not.toBe(mine.id);
+    }
+    expect(saves).toBe(0);
+  });
 });

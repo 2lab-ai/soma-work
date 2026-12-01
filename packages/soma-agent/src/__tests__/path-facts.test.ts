@@ -71,6 +71,27 @@ describe('the node’s path facts (#1534)', () => {
     expect(none.git).toEqual({ repository: 'no' });
   });
 
+  // Review round 1 of #1564 (P1): the main side keeps every node turn out of the agent's own home, wherever it is
+  // (`SOMA_AGENT_HOME`): the node names it — as configured and as the file system spells it.
+  it('answers where the agent keeps its own files (its home), both spellings', async () => {
+    const agentHome = path.join(root, 'agent-home');
+    fs.mkdirSync(path.join(root, 'real-agent-home'));
+    fs.symlinkSync(path.join(root, 'real-agent-home'), agentHome);
+    const query = { paths: [] as string[], agent: true };
+    const answer = decodePathFactsAnswer(
+      await answerPathFacts(encodePathFactsQuery(query), { home: root, agentHome }),
+      query,
+    );
+    expect(answer.agent).toEqual([agentHome, path.join(root, 'real-agent-home')]);
+    // Not there (yet): the configured spelling alone.
+    const missing = path.join(root, 'none');
+    const alone = decodePathFactsAnswer(
+      await answerPathFacts(encodePathFactsQuery(query), { home: root, agentHome: missing }),
+      query,
+    );
+    expect(alone.agent).toEqual([missing]);
+  });
+
   it('the turn proxy answers a path-facts call of the turn’s own token, and refuses another token', async () => {
     const proxy: TurnProxy = await startTurnProxy({ runDir: path.join(root, 'run'), home: root, log: () => undefined });
     try {
