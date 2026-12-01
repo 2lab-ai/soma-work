@@ -2250,6 +2250,9 @@ export class SessionRegistry {
     session.activityStateChangedAt = Date.now();
     // New work: a person's earlier stop no longer speaks for this session (Z 2026-11-23).
     if (state === 'working') clearPersonStop(session);
+    // A run opened, by any path (a person's message, `goal resume`, the goal loop, a host turn): the 재개 대기 hold
+    // is over — saved, so a later boot neither holds its follow-ups nor skips it in the epic scan.
+    const holdEnded = state === 'working' && this.endResumeHold(session);
 
     this.logger.debug('Activity state changed', {
       channelId,
@@ -2264,8 +2267,9 @@ export class SessionRegistry {
       /* fire-and-forget */
     }
 
-    // Persist on idle and on entering or leaving waiting (#1072) — working starts every turn.
-    if (state === 'waiting' || (leftWaiting && state !== 'idle')) this.saveSessions();
+    // Persist on idle and on entering or leaving waiting (#1072) — working starts every turn (not saved by itself,
+    // except when it ended a 재개 대기 hold).
+    if (state === 'waiting' || (leftWaiting && state !== 'idle') || holdEnded) this.saveSessions();
     // #1292 — a session waiting on its user's answer runs no turn either: the cron fires queued behind its
     // last turn run now. Only those: the goal loop (the post-drain hook below) still waits for the answer.
     if (state === 'waiting') this.drainOnIdleCallbacks(this.getSessionKey(channelId, threadTs));
@@ -2282,6 +2286,13 @@ export class SessionRegistry {
     }
   }
 
+  /** 재개 대기 — a run opened in the session: its hold marker goes. Returns whether there was one (save it). */
+  private endResumeHold(session: ConversationSession): boolean {
+    if (typeof session.resumeHeldAt !== 'number') return false;
+    session.resumeHeldAt = undefined;
+    return true;
+  }
+
   /**
    * Set activity state by session key
    */
@@ -2296,6 +2307,7 @@ export class SessionRegistry {
     session.activityState = state;
     session.activityStateChangedAt = Date.now();
     if (state === 'working') clearPersonStop(session); // new work (see setActivityState)
+    if (state === 'working' && this.endResumeHold(session)) this.saveSessions(); // a run opened (see setActivityState)
     this.logger.debug('Activity state changed', { sessionKey, state });
 
     // Notify dashboard WebSocket clients (was missing — caused stale dashboard state)
