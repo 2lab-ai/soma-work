@@ -44,6 +44,7 @@ import {
   markedProcesses,
   type ProcessRow,
   processInspectionProblem,
+  processListingProblem,
   processTable,
   processTableAsync,
   SESSION_LIST_TIMEOUT_MS,
@@ -162,13 +163,14 @@ function onPath(program: string): boolean {
 }
 
 /**
- * Why this node cannot see its processes, their sessions and environments, or undefined when it can: `ps` on PATH,
- * then the reads themselves run on this process (Apple's `/usr/bin/perl` on macOS, `/proc` on Linux — see
+ * Why this node cannot see its processes, their sessions and environments, or undefined when it can: `ps` on PATH and
+ * its listing run and parsed (#1545 b), then the reads themselves run on this process (Apple's `/usr/bin/perl` on macOS, `/proc` on Linux — see
  * `processInspectionProblem`).
  */
 function processAccessProblem(perl: string): string | undefined {
   if (!onPath('ps')) return 'ps is not on PATH';
-  return processInspectionProblem(perl);
+  // #1545 (b) — the very listing the cleanup takes must run and parse, not only a `ps` be found.
+  return processListingProblem() ?? processInspectionProblem(perl);
 }
 
 function isWithin(root: string, target: string): boolean {

@@ -58,6 +58,7 @@ function nodeTurns() {
     tokens,
     git,
     nodes: (id) => rows[id],
+    notifyOwner: async () => undefined,
     cliVersion: '2.1.321',
     sdkVersion: '0.3.1',
     models: () => ['claude-sonnet-4-5'],
@@ -95,6 +96,7 @@ function plugin(name: string): string {
 
 async function start(extra: Record<string, unknown> = {}) {
   const prepared = nodeTurns().prepare({
+    sessionOwner: OWNER,
     sessionKey: SESSION,
     placement: PLACEMENT,
     mainEnv: MAIN_ENV,
@@ -138,26 +140,43 @@ describe('node turns — the node profile (main side)', () => {
   it('a placement outside the node’s work root, or on a node not in the registry, does not start', () => {
     expect(() =>
       nodeTurns().prepare({
+        sessionOwner: OWNER,
         sessionKey: SESSION,
         placement: { ...PLACEMENT, workDir: `${SHARED_HOME}/elsewhere/session-1` },
         mainEnv: MAIN_ENV,
       }),
     ).toThrow(NodeTurnUnavailableError);
     expect(() =>
-      nodeTurns().prepare({ sessionKey: SESSION, placement: { ...PLACEMENT, workDir: WORK_ROOT }, mainEnv: MAIN_ENV }),
+      nodeTurns().prepare({
+        sessionOwner: OWNER,
+        sessionKey: SESSION,
+        placement: { ...PLACEMENT, workDir: WORK_ROOT },
+        mainEnv: MAIN_ENV,
+      }),
     ).toThrow(NodeTurnUnavailableError);
     expect(() =>
-      nodeTurns().prepare({ sessionKey: SESSION, placement: { ...PLACEMENT, nodeId: 'node_x' }, mainEnv: MAIN_ENV }),
+      nodeTurns().prepare({
+        sessionOwner: OWNER,
+        sessionKey: SESSION,
+        placement: { ...PLACEMENT, nodeId: 'node_x' },
+        mainEnv: MAIN_ENV,
+      }),
     ).toThrow(NodeTurnUnavailableError);
     rows.node_a = { ...rows.node_a, revokedAt: '2026-12-01T00:00:00Z' };
-    expect(() => nodeTurns().prepare({ sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV })).toThrow(
-      NodeTurnUnavailableError,
-    );
+    expect(() =>
+      nodeTurns().prepare({ sessionOwner: OWNER, sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV }),
+    ).toThrow(NodeTurnUnavailableError);
   });
 
   it('D3 · R16: the sandbox is on, off only for the owner’s own turn when the owner switched it off', () => {
     const sandbox = (speaker: string | undefined) =>
-      nodeTurns().prepare({ sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV, speaker }).sandbox;
+      nodeTurns().prepare({
+        sessionOwner: OWNER,
+        sessionKey: SESSION,
+        placement: PLACEMENT,
+        mainEnv: MAIN_ENV,
+        speaker,
+      }).sandbox;
     expect(sandbox(OWNER)).toBe('on');
     rows.node_a = { ...rows.node_a, sandboxOff: true };
     expect(sandbox(OWNER)).toBe('off');
@@ -190,6 +209,7 @@ describe('node turns — the node profile (main side)', () => {
   it('a plugin that cannot be bundled refuses the turn — never a turn without its plugins', () => {
     expect(() =>
       nodeTurns().prepare({
+        sessionOwner: OWNER,
         sessionKey: SESSION,
         placement: PLACEMENT,
         mainEnv: MAIN_ENV,

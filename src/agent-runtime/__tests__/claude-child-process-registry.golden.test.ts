@@ -192,7 +192,7 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     expect(offenders).toEqual([]);
   });
 
-  it('the main side of remote nodes (src/remote-node) is loaded only behind the registration switch (#1529)', () => {
+  it('the main side of remote nodes (src/remote-node) is loaded only behind the switches (#1529, #1534)', () => {
     const loaders: string[] = [];
     const staticImports: string[] = [];
     for (const file of productionFiles) {
@@ -207,13 +207,15 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     expect(staticImports).toEqual([]);
     expect(loaders.sort()).toEqual([
       'src/conversation/web-server.ts',
+      'src/remote-node-dispatch.ts',
       'src/remote-node-git-sweep.ts',
       'src/slack/commands/agent-install-handler.ts',
+      'src/slack/commands/agent-place-handler.ts',
     ]);
-    // Each loader reads the switch before it loads anything…
+    // Each loader reads a switch before it loads anything (#1534: the dispatch gate and `agent place` read dispatch)…
     for (const file of loaders.filter((f) => f !== 'src/remote-node-git-sweep.ts')) {
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
-      expect(source, file).toMatch(/getRemoteNodesConfig\(\)|isNodeRegistrationOn\(\)/);
+      expect(source, file).toMatch(/getRemoteNodesConfig\(\)|isNodeRegistrationOn\(\)|isNodeDispatchOn\(\)/);
     }
     // …but the start's git-token sweep, which must run whatever the switch says (review round 1 of #1549): it loads the
     // ledger's code only once a ledger is on disk — a host that never ran a node turn loads nothing.

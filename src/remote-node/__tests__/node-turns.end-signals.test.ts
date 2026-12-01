@@ -176,6 +176,9 @@ async function runningTurn(): Promise<RunningTurn> {
   const { nodeId, peer } = await onlineNode();
   const prepared = main.services.nodeTurns.prepare({
     sessionKey: SESSION,
+    // #1534 — the owner's own card and turn (V5.5 · V5.6).
+    sessionOwner: 'U_OWNER',
+    speaker: 'U_OWNER',
     placement: { nodeId, workDir: '/Users/test/soma-work/s1', repo: 'owner/repo' },
     mainEnv: { PATH: '/usr/bin:/bin', ANTHROPIC_BASE_URL: upstreamUrl, ANTHROPIC_API_KEY: 'owner-tenant-key-1549' },
     model: MODEL,

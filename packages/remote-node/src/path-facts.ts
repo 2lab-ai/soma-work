@@ -1,0 +1,263 @@
+/**
+ * #1534 (RN-5, D7, .prd/42 §3 · §4) — the shape of `rpc` `path-facts` (main → node, on the turn's data connection): the
+ * main side asks a node for facts about paths on the node, and the node answers facts only — the judgment is the main
+ * side's (`native-write-boundary.ts`, `devops-secret-guard.ts`, run on these facts by `src/remote-node/workspace-host.ts`).
+ *
+ *   query  `p0` … `p<n>` = absolute paths (at most {@link PATH_FACTS_MAX_PATHS}), `git` = a folder whose git repository
+ *          is asked, `home` = `1` when the home directory the turn's CLI expands `~` with is asked;
+ *   answer the same keys: for each path, its {@link PathFact} as JSON; for `git`, a {@link GitFact} as JSON; for `home`,
+ *          the absolute path.
+ *
+ * Strict both ways (one module for both sides — rules/packaging.md): a query that is not absolute paths within the
+ * bounds is refused, and an answer that leaves any asked fact out, adds one nobody asked, or carries one of the wrong
+ * shape is incomplete — the main side refuses the write it was judging (V5.2).
+ */
+
+/** The most paths one `path-facts` call asks about (two more entries: `git`, `home`; an rpc carries 32). */
+export const PATH_FACTS_MAX_PATHS = 30;
+/** The longest path asked about: longer than any path the OS opens (`PATH_MAX` is 1024 on macOS, 4096 on Linux). */
+export const PATH_FACTS_MAX_PATH = 4096;
+
+export type EntryKind = 'file' | 'directory' | 'symlink' | 'other';
+/** A file system error, by its code (`ENOENT`, `EACCES`, `ELOOP`, …). */
+export interface FactError {
+  readonly error: string;
+}
+export interface EntryFact {
+  readonly kind: EntryKind;
+  readonly nlink: number;
+}
+
+/** What the node's file system says about one path. */
+export interface PathFact {
+  /** The entry itself (`lstat`): a link is a link. */
+  readonly lstat: EntryFact | FactError;
+  /** What it leads to (`stat`, links followed). */
+  readonly stat: EntryFact | FactError;
+  /** A link's target as written (`readlink`) — present exactly when `lstat` says it is a link. */
+  readonly link?: string | FactError;
+  /** `realpath(3)`: every link followed, the file system's own spelling. */
+  readonly real: string | FactError;
+  /** The JavaScript `fs.realpathSync` answer (links followed, the spelling as asked) — what the secret-path check uses. */
+  readonly realLoose: string | FactError;
+}
+
+/** The git repository a folder is in: its top and its common directory (`git rev-parse`), none, or not known. */
+export type GitFact =
+  | { readonly repository: 'yes'; readonly top: string; readonly common: string }
+  | { readonly repository: 'no' }
+  | { readonly repository: 'unknown'; readonly reason: string };
+
+export interface PathFactsQuery {
+  readonly paths: readonly string[];
+  readonly git?: string;
+  readonly home?: boolean;
+}
+
+export interface PathFactsAnswer {
+  readonly paths: ReadonlyMap<string, PathFact>;
+  readonly git?: GitFact;
+  readonly home?: string;
+}
+
+/** A query or an answer that is not what the wire allows: refused (a query) or incomplete (an answer). */
+export class PathFactsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PathFactsError';
+  }
+}
+
+const CODE = /^[A-Z][A-Z0-9_]{0,31}$/;
+const KINDS: readonly string[] = ['file', 'directory', 'symlink', 'other'];
+const PATH_KEY = /^p(\d{1,2})$/;
+
+function isAbsolutePath(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.startsWith('/') && value.length <= PATH_FACTS_MAX_PATH && !value.includes('\0')
+  );
+}
+
+function checkedPath(value: unknown, what: string): string {
+  if (!isAbsolutePath(value)) throw new PathFactsError(`${what} is not an absolute path within the bounds`);
+  return value;
+}
+
+/** The query as `rpc` call params. Throws {@link PathFactsError} for a query the node would refuse. */
+export function encodePathFactsQuery(query: PathFactsQuery): Record<string, string> {
+  if (query.paths.length > PATH_FACTS_MAX_PATHS) {
+    throw new PathFactsError(`a path-facts call asks about at most ${PATH_FACTS_MAX_PATHS} paths`);
+  }
+  const params: Record<string, string> = {};
+  query.paths.forEach((p, i) => {
+    params[`p${i}`] = checkedPath(p, `path ${i}`);
+  });
+  if (query.git !== undefined) params.git = checkedPath(query.git, 'the git folder');
+  if (query.home) params.home = '1';
+  if (Object.keys(params).length === 0) throw new PathFactsError('a path-facts call asks about nothing');
+  return params;
+}
+
+/** The node's reading of a call's params. Throws {@link PathFactsError} for anything but a well-formed query. */
+export function decodePathFactsQuery(params: Readonly<Record<string, string>>): PathFactsQuery {
+  const paths: string[] = [];
+  let git: string | undefined;
+  let home = false;
+  const indexes: number[] = [];
+  for (const [key, value] of Object.entries(params)) {
+    const match = PATH_KEY.exec(key);
+    if (match) {
+      indexes.push(Number(match[1]));
+      continue;
+    }
+    if (key === 'git') git = checkedPath(value, 'the git folder');
+    else if (key === 'home') {
+      if (value !== '1') throw new PathFactsError('home must be 1');
+      home = true;
+    } else throw new PathFactsError(`${key} is not a path-facts question`);
+  }
+  indexes.sort((a, b) => a - b);
+  if (indexes.length > PATH_FACTS_MAX_PATHS || indexes.some((n, i) => n !== i)) {
+    throw new PathFactsError('the paths of a path-facts call are p0 … p<n>, in order, at most 30');
+  }
+  for (const i of indexes) paths.push(checkedPath(params[`p${i}`], `path ${i}`));
+  if (paths.length === 0 && git === undefined && !home)
+    throw new PathFactsError('a path-facts call asks about nothing');
+  return { paths, ...(git !== undefined ? { git } : {}), ...(home ? { home } : {}) };
+}
+
+/** The node's answer as `rpc` result entries, one per question of `query` (`facts.paths` in the query's order). */
+export function encodePathFactsAnswer(
+  query: PathFactsQuery,
+  facts: { readonly paths: readonly PathFact[]; readonly git?: GitFact; readonly home?: string },
+): Record<string, string> {
+  if (facts.paths.length !== query.paths.length) throw new PathFactsError('one fact per path asked');
+  const out: Record<string, string> = {};
+  facts.paths.forEach((fact, i) => {
+    out[`p${i}`] = JSON.stringify(fact);
+  });
+  if (query.git !== undefined) {
+    if (!facts.git) throw new PathFactsError('the git question has no answer');
+    out.git = JSON.stringify(facts.git);
+  }
+  if (query.home) {
+    if (facts.home === undefined) throw new PathFactsError('the home question has no answer');
+    out.home = facts.home;
+  }
+  return out;
+}
+
+function parseJson(text: string | undefined, what: string): Record<string, unknown> {
+  if (text === undefined) throw new PathFactsError(`the answer is incomplete: ${what} is missing`);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new PathFactsError(`the answer is incomplete: ${what} is not JSON`);
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new PathFactsError(`the answer is incomplete: ${what} is not an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function factError(value: unknown): FactError | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const keys = Object.keys(value);
+  const code = (value as { error?: unknown }).error;
+  return keys.length === 1 && typeof code === 'string' && CODE.test(code) ? { error: code } : undefined;
+}
+
+function entryFact(value: unknown, what: string): EntryFact | FactError {
+  const failed = factError(value);
+  if (failed) return failed;
+  const entry = value as { kind?: unknown; nlink?: unknown } | null;
+  if (
+    typeof entry !== 'object' ||
+    entry === null ||
+    Object.keys(entry).length !== 2 ||
+    typeof entry.kind !== 'string' ||
+    !KINDS.includes(entry.kind) ||
+    typeof entry.nlink !== 'number' ||
+    !Number.isSafeInteger(entry.nlink) ||
+    entry.nlink < 0
+  ) {
+    throw new PathFactsError(`the answer is incomplete: ${what} is malformed`);
+  }
+  return { kind: entry.kind as EntryKind, nlink: entry.nlink };
+}
+
+function pathOrError(value: unknown, what: string, absolute: boolean): string | FactError {
+  const failed = factError(value);
+  if (failed) return failed;
+  if (typeof value !== 'string' || value.length === 0 || value.length > PATH_FACTS_MAX_PATH || value.includes('\0')) {
+    throw new PathFactsError(`the answer is incomplete: ${what} is malformed`);
+  }
+  if (absolute && !value.startsWith('/')) throw new PathFactsError(`the answer is incomplete: ${what} is not absolute`);
+  return value;
+}
+
+function decodePathFact(text: string | undefined, what: string): PathFact {
+  const raw = parseJson(text, what);
+  for (const key of Object.keys(raw)) {
+    if (!['lstat', 'stat', 'link', 'real', 'realLoose'].includes(key)) {
+      throw new PathFactsError(`the answer is incomplete: ${what} carries ${key}`);
+    }
+  }
+  const lstat = entryFact(raw.lstat, `${what}.lstat`);
+  const stat = entryFact(raw.stat, `${what}.stat`);
+  const isLink = 'kind' in lstat && lstat.kind === 'symlink';
+  if (isLink !== (raw.link !== undefined)) {
+    throw new PathFactsError(`the answer is incomplete: ${what} has a link target exactly when it is a link`);
+  }
+  return {
+    lstat,
+    stat,
+    ...(isLink ? { link: pathOrError(raw.link, `${what}.link`, false) } : {}),
+    real: pathOrError(raw.real, `${what}.real`, true),
+    realLoose: pathOrError(raw.realLoose, `${what}.realLoose`, true),
+  };
+}
+
+function decodeGitFact(text: string | undefined): GitFact {
+  const raw = parseJson(text, 'git');
+  if (raw.repository === 'no' && Object.keys(raw).length === 1) return { repository: 'no' };
+  if (raw.repository === 'unknown' && typeof raw.reason === 'string' && Object.keys(raw).length === 2) {
+    return { repository: 'unknown', reason: raw.reason.slice(0, 512) };
+  }
+  if (raw.repository === 'yes' && Object.keys(raw).length === 3) {
+    return {
+      repository: 'yes',
+      top: checkedPath(raw.top, 'the answer’s git top'),
+      common: checkedPath(raw.common, 'the answer’s git common directory'),
+    };
+  }
+  throw new PathFactsError('the answer is incomplete: git is malformed');
+}
+
+/**
+ * The main side's reading of the node's answer to `query`. Throws {@link PathFactsError} when it is incomplete: a
+ * question without its answer, an answer to a question not asked, or a fact of the wrong shape (V5.2).
+ */
+export function decodePathFactsAnswer(
+  result: Readonly<Record<string, string>>,
+  query: PathFactsQuery,
+): PathFactsAnswer {
+  const expected = new Set<string>(query.paths.map((_, i) => `p${i}`));
+  if (query.git !== undefined) expected.add('git');
+  if (query.home) expected.add('home');
+  for (const key of Object.keys(result)) {
+    if (!expected.has(key)) throw new PathFactsError(`the answer is incomplete: ${key} was not asked`);
+  }
+  const paths = new Map<string, PathFact>();
+  query.paths.forEach((p, i) => {
+    paths.set(p, decodePathFact(result[`p${i}`], `path ${i}`));
+  });
+  const git = query.git !== undefined ? decodeGitFact(result.git) : undefined;
+  let home: string | undefined;
+  if (query.home) {
+    if (result.home === undefined) throw new PathFactsError('the answer is incomplete: home is missing');
+    home = checkedPath(result.home, 'the answer’s home');
+  }
+  return { paths, ...(git ? { git } : {}), ...(home !== undefined ? { home } : {}) };
+}

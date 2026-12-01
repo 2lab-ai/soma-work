@@ -1,0 +1,79 @@
+/**
+ * The dispatch gate (#1534, RN-5, .prd/42 §7, R2 · V5.4): whether a card's turn goes to its real node. The one place
+ * production hands the options builder the node-turn port (`node-placement.no-dispatch.test.ts` holds it to here).
+ *
+ * - no placement → `local`: the card runs here as it always did (golden — nothing of the remote code is loaded);
+ * - a placement, with `remoteNodes.dispatch` off (or registration off) → `refused`: the card does not start, never on
+ *   the main host instead, and the remote code is not loaded to say so;
+ * - a placement an admin made (`placedBy`, `agent place`), with dispatch on → `node`, with the services' port (loaded
+ *   lazily); a placement anyone else made, or one naming no maker, is `refused` — the user's own placements are RN-3.
+ *
+ * What the port then checks itself at the spawn: the placed node's owner is the session's (V5.5), and a turn someone
+ * other than the owner speaks in gets the default sandbox, a notice to the owner and a record (V5.6).
+ */
+import { isAdminUser } from './admin-utils';
+import type { NodeTurnsPort } from './agent-runtime/node-placement';
+import { isNodeDispatchOn } from './remote-nodes-config';
+
+/** #1534 (V5.6) — what the owner of a node hears before a turn someone else started reaches it. */
+export interface NodeOwnerNotice {
+  readonly owner: string;
+  readonly speaker: string;
+  readonly nodeId: string;
+  readonly nodeName?: string;
+  readonly sessionKey: string;
+  readonly thread?: { readonly channel: string; readonly threadTs?: string };
+}
+
+let ownerNotifier: ((notice: NodeOwnerNotice) => Promise<void>) | undefined;
+
+/** Install how the daemon tells a node's owner (a Slack DM; boot, once — only with dispatch on). */
+export function setNodeOwnerNotifier(notify: ((notice: NodeOwnerNotice) => Promise<void>) | undefined): void {
+  ownerNotifier = notify;
+}
+
+/** Tell the node's owner; rejects when no way to tell them is installed (the turn then does not reach the node). */
+export function notifyNodeOwner(notice: NodeOwnerNotice): Promise<void> {
+  if (!ownerNotifier) return Promise.reject(new Error('no way to tell a node’s owner is installed on this host'));
+  return ownerNotifier(notice);
+}
+
+/** The words the owner reads (Slack mrkdwn). */
+export function nodeOwnerNoticeText(notice: NodeOwnerNotice): string {
+  const where = notice.thread
+    ? `<#${notice.thread.channel}>${notice.thread.threadTs ? ` 스레드 \`${notice.thread.threadTs}\`` : ''}`
+    : `세션 \`${notice.sessionKey}\``;
+  return (
+    `🔔 <@${notice.speaker}>님이 당신의 노드 *${notice.nodeName ?? notice.nodeId}*에서 카드 턴을 시작합니다 (${where}). ` +
+    '이 턴은 노드의 기본 샌드박스로 돌고, 당신의 샌드박스 끄기는 적용되지 않습니다.'
+  );
+}
+
+export type NodeDispatch =
+  | { readonly kind: 'local' }
+  | { readonly kind: 'node'; readonly port: NodeTurnsPort }
+  | { readonly kind: 'refused'; readonly reason: string };
+
+async function servicesPort(): Promise<NodeTurnsPort> {
+  const { getRemoteNodeServices } = await import('./remote-node/services');
+  return getRemoteNodeServices().nodeTurns;
+}
+
+/** Where this session's next turn runs. `load` stands in for the services in tests. */
+export async function resolveNodeDispatch(
+  session: { readonly nodePlacement?: unknown; readonly ownerId?: string } | undefined,
+  options: { readonly load?: () => Promise<NodeTurnsPort> } = {},
+): Promise<NodeDispatch> {
+  if (session?.nodePlacement === undefined || session.nodePlacement === null) return { kind: 'local' };
+  if (!isNodeDispatchOn()) {
+    return {
+      kind: 'refused',
+      reason: '이 호스트는 노드로 턴을 보내지 않습니다 (config.json remoteNodes.dispatch 꺼짐)',
+    };
+  }
+  const placedBy = (session.nodePlacement as { placedBy?: unknown }).placedBy;
+  if (typeof placedBy !== 'string' || !isAdminUser(placedBy)) {
+    return { kind: 'refused', reason: '어드민이 배치한 카드만 노드에서 실행합니다 (사용자 배치는 아직 없음)' };
+  }
+  return { kind: 'node', port: await (options.load ?? servicesPort)() };
+}

@@ -102,10 +102,16 @@ describe('the node workspace: the main side’s write boundary on the node’s f
   });
 
   it('this host’s own file system plays no part: the node’s paths do not exist here', async () => {
-    // Judged on this host, the card's folder does not even exist: the write would be judged on a missing tree.
-    expect(createNativeWriteCheck([CARD], CARD, localPathFacts)('Write', { file_path: `${CARD}/out-link/x` })).toMatch(
-      /outside|nothing of|cannot/,
-    );
+    // Judged on this host's file system, where none of the node's paths exist, the link is not seen and the write
+    // through it passes — only the node's facts show it leaves the folder.
+    expect(
+      createNativeWriteCheck([CARD], CARD, localPathFacts)('Write', { file_path: `${CARD}/out-link/x` }),
+    ).toBeNull();
+    expect(
+      await createNodeWorkspace(node().answer).judge((facts) =>
+        createNativeWriteCheck([CARD], CARD, facts)('Write', { file_path: `${CARD}/out-link/x` }),
+      ),
+    ).toMatch(/lands outside/);
     const { answer, calls } = node();
     expect(
       await createNodeWorkspace(answer).judge((facts) =>

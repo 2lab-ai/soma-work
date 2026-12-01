@@ -14,6 +14,7 @@ import { DEV_DOMAIN_ALLOWLIST } from '../../sandbox/dev-domain-allowlist';
 import type { ConversationSession } from '../../types';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
 import type { NodeTurnRequest, NodeTurnsPort, PreparedNodeTurn } from '../node-placement';
+import { localPathFacts, type PathFactsHost } from '../policy/path-facts';
 
 const USER = 'U0PROFILE1';
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'node-profile-opts-'));
@@ -68,6 +69,8 @@ function port(sandbox: 'on' | 'off') {
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
       sandbox,
+      ownerTurn: true,
+      workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     }),
   );
   return { prepare };

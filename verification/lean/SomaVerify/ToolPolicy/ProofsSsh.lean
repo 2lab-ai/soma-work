@@ -9,8 +9,8 @@ combination of primitive values.
 
 * Step 1b decides as before: its new form returns a value exactly when the old one does
   (`devopsGuardFor_eq_none_iff`), always a deny with the reason as before and the message of that
-  reason (`devopsGuardFor_reason`), the old message for every reason but the secret store's and the
-  approval records' (`devopsGuardFor_of_other`).
+  reason (`devopsGuardFor_reason`), the old message for every reason but the secret store's, the
+  approval records' and (#1534) the node's missing path facts' (`devopsGuardFor_of_other`).
 * The ssh ban fires exactly on a Bash call whose command is ssh (`sshGuardAll_eq_none_iff`), and
   then, unless the session was aborted or step 1b fired first, the result is the ban, for admins
   and in incident sessions too (`ssh_denied_for_everyone`).
@@ -39,12 +39,13 @@ theorem devopsGuardFor_reason {i : Input} {reason : String}
              denyMessage := some (devopsSecretDenyMessageFor reason) } := by
   simp [devopsGuardFor, h]
 
-/-- For a reason other than `secret store path` and `approval record` the new step 1b is the old. -/
+/-- For a reason other than `secret store path`, `approval record` and (#1534) the node's missing path facts the new
+step 1b is the old. -/
 theorem devopsGuardFor_of_other {i : Input} {reason : String}
     (h : checkDevopsSecretForTool i.toolName i.prims.devopsSecret = some reason)
-    (hs : reason ≠ "secret store path") (ha : reason ≠ "approval record") :
+    (hs : reason ≠ "secret store path") (ha : reason ≠ "approval record") (hn : reason ≠ nodePathFactsReason) :
     devopsGuardFor i = devopsGuard i := by
-  simp [devopsGuardFor, devopsGuard, h, devopsSecretDenyMessageFor, hs, ha]
+  simp [devopsGuardFor, devopsGuard, h, devopsSecretDenyMessageFor, hs, ha, hn]
 
 /-! ## The ssh ban for everyone -/
 

@@ -11,12 +11,15 @@
  * §1, §2): no model reaches the store with any tool, and no model handles an approval or grant
  * record with a file tool. For sandboxed Bash the OS `denyRead`/`denyWrite` of the same paths
  * (`build-stream-options.ts`) is the boundary; these checks are the boundary for the native tools.
+ * The file system facts the checks read (where a path lands through links, the home directory) come from a
+ * `PathFactsHost` — this host's by default, a remote node's for a card placed there (#1534, D7: the node answers the
+ * facts, this code judges them).
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import { posix as posixPath } from 'node:path';
 import { DATA_DIR, SECRETS_DIR } from '../../env-paths';
+import { localPathFacts, type PathFactsHost } from './path-facts';
 
 /** Root-owned code and broker-owned data of the devops broker (.prd/16-devops-tools-architecture.md §2, §8). */
 const DEVOPS_BROKER_ROOTS = ['/usr/local/var/soma-devops', '/usr/local/libexec/soma-devops'];
@@ -105,8 +108,8 @@ export function approvalRecordPaths(dataDir: string = DATA_DIR): string[] {
  */
 export function secretStoreDenyRules(secretsDir: string = SECRETS_DIR, dataDir: string = DATA_DIR): string[] {
   const rule = (tool: string, p: string) => `${tool}(/${p})`;
-  const stores = rootsOf(secretsDir);
-  const records = rootsOf(dataDir).flatMap((root) => [
+  const stores = rootsOf(secretsDir, localPathFacts);
+  const records = rootsOf(dataDir, localPathFacts).flatMap((root) => [
     ...APPROVAL_RECORD_FILES.map((file) => posixPath.join(root, file)),
     posixPath.join(root, '*', PER_OWNER_APPROVAL_RECORD),
   ]);
@@ -131,9 +134,9 @@ export function secretStoreDenyRules(secretsDir: string = SECRETS_DIR, dataDir: 
  * `p` as written and as the OS resolves it — through its deepest existing ancestor when it does not
  * exist yet (on macOS `/var/…` is `/private/var/…`) — the spellings a root is known by.
  */
-function rootsOf(p: string): string[] {
+function rootsOf(p: string, facts: PathFactsHost): string[] {
   const lexical = posixPath.normalize(p);
-  return [...new Set([lexical, landing(lexical)])];
+  return [...new Set([lexical, landing(lexical, facts)])];
 }
 
 /** Longer than any path the OS opens (`PATH_MAX` is 1024 on macOS, 4096 on Linux). */
@@ -144,24 +147,23 @@ const MAX_OPENABLE_PATH = 4096;
  * missing names. A dangling symbolic link on the way is followed to where it points (a write through
  * it creates its target). Lexical when nothing resolves, or when `p` is too long to open at all.
  */
-function landing(p: string, depth = 0): string {
+function landing(p: string, facts: PathFactsHost, depth = 0): string {
   if (p.length > MAX_OPENABLE_PATH) return p;
   const missing: string[] = [];
   let current = p;
   for (;;) {
-    try {
-      const real = fs.realpathSync(current);
-      return missing.length ? posixPath.join(real, ...missing.reverse()) : real;
-    } catch {
-      // Not there: maybe a dangling link, else go up.
-    }
-    try {
-      if (depth < 40 && fs.lstatSync(current).isSymbolicLink()) {
-        const target = posixPath.resolve(posixPath.dirname(current), fs.readlinkSync(current));
-        return landing(missing.length ? posixPath.join(target, ...[...missing].reverse()) : target, depth + 1);
+    const real = facts.realpathLoose(current);
+    if (real.ok) return missing.length ? posixPath.join(real.value, ...missing.reverse()) : real.value;
+    // Not there: maybe a dangling link, else go up.
+    if (depth < 40) {
+      const own = facts.lstat(current);
+      if (own.ok && own.value.kind === 'symlink') {
+        const link = facts.readlink(current);
+        if (link.ok) {
+          const target = posixPath.resolve(posixPath.dirname(current), link.value);
+          return landing(missing.length ? posixPath.join(target, ...[...missing].reverse()) : target, facts, depth + 1);
+        }
       }
-    } catch {
-      // Not there either.
     }
     const parent = posixPath.dirname(current);
     if (parent === current) return p;
@@ -180,13 +182,13 @@ function normalizeCase(s: string): string {
  * off; lower-cased (macOS volumes are). Empty for a relative spelling, which {@link relativeHits}
  * checks instead.
  */
-function readingsOf(raw: string, resolveLinks = true): string[] {
+function readingsOf(raw: string, facts: PathFactsHost, resolveLinks = true): string[] {
   const trimmed = raw.trim();
   const expanded =
     trimmed === '~'
-      ? os.homedir()
+      ? facts.homedir()
       : trimmed.startsWith('~/')
-        ? posixPath.join(os.homedir(), trimmed.slice(2))
+        ? posixPath.join(facts.homedir(), trimmed.slice(2))
         : trimmed;
   const lexicals = new Set<string>();
   for (const candidate of [raw, trimmed, expanded]) {
@@ -197,7 +199,7 @@ function readingsOf(raw: string, resolveLinks = true): string[] {
   const out = new Set<string>();
   for (const lexical of lexicals) {
     out.add(normalizeCase(lexical));
-    if (resolveLinks) out.add(normalizeCase(landing(lexical)));
+    if (resolveLinks) out.add(normalizeCase(landing(lexical, facts)));
   }
   return [...out];
 }
@@ -235,17 +237,23 @@ function relativeHits(raw: string): 'store' | 'record' | null {
 }
 
 /** The spellings of the secret store, lower-cased, resolved now (it may not exist yet). */
-function storeRoots(): string[] {
-  return rootsOf(SECRETS_DIR).map(normalizeCase);
+function storeRoots(facts: PathFactsHost): string[] {
+  return rootsOf(SECRETS_DIR, facts).map(normalizeCase);
 }
 
 /**
  * True when `raw` is the secret store or inside it, or — with `scan`, which reaches everything below
  * it — a directory above it.
  */
-function isSecretStorePath(raw: string, scan: boolean, roots: string[] = storeRoots(), resolveLinks = true): boolean {
+function isSecretStorePath(
+  raw: string,
+  scan: boolean,
+  facts: PathFactsHost,
+  roots: string[] = storeRoots(facts),
+  resolveLinks = true,
+): boolean {
   if (relativeHits(raw) === 'store') return true;
-  for (const s of readingsOf(raw, resolveLinks)) {
+  for (const s of readingsOf(raw, facts, resolveLinks)) {
     for (const root of roots) {
       if (isWithin(s, root) || (scan && isWithin(root, s))) return true;
     }
@@ -254,10 +262,10 @@ function isSecretStorePath(raw: string, scan: boolean, roots: string[] = storeRo
 }
 
 /** `DATA_DIR/<fixed record>` or `DATA_DIR/<owner>/skill-grants.json`, or a sibling of one ({@link isRecordName}). */
-function isApprovalRecord(raw: string): boolean {
+function isApprovalRecord(raw: string, facts: PathFactsHost): boolean {
   if (relativeHits(raw) === 'record') return true;
-  const dataRoots = rootsOf(DATA_DIR).map(normalizeCase);
-  for (const s of readingsOf(raw)) {
+  const dataRoots = rootsOf(DATA_DIR, facts).map(normalizeCase);
+  for (const s of readingsOf(raw, facts)) {
     for (const root of dataRoots) {
       if (s === root || !isWithin(s, root)) continue;
       const parts = s.slice(root === '/' ? 1 : root.length + 1).split('/');
@@ -273,9 +281,9 @@ function escapeRegExp(text: string): string {
 }
 
 /** The secret store named in a string (lower-cased match), not continued by another name character. */
-function namesSecretStore(text: string): boolean {
+function namesSecretStore(text: string, facts: PathFactsHost): boolean {
   const lower = text.toLowerCase();
-  return rootsOf(SECRETS_DIR)
+  return rootsOf(SECRETS_DIR, facts)
     .map(normalizeCase)
     .some((root) => new RegExp(`${escapeRegExp(root)}(?![\\w.-])`).test(lower));
 }
@@ -298,8 +306,8 @@ const MAX_LINK_RESOLVED_WORDS = 64;
  * through links, any case. A command that changes directory first (`cd <cfg> && cat secrets/x`) or
  * a shell wildcard (`<cfg>/sec*\/x`) is past a lexical check — the sandbox `denyRead` holds there.
  */
-function commandReachesSecretStore(unquoted: string): boolean {
-  const roots = storeRoots();
+function commandReachesSecretStore(unquoted: string, facts: PathFactsHost): boolean {
+  const roots = storeRoots(facts);
   const seen = new Set<string>();
   const seenPieces = new Set<string>();
   for (const word of unquoted.split(SHELL_WORD_SPLIT_RE)) {
@@ -309,10 +317,10 @@ function commandReachesSecretStore(unquoted: string): boolean {
       seenPieces.add(piece);
       // Too many braces to expand: read as written (the sandbox holds what that misses).
       for (const alternative of expandBraces(piece) ?? [piece]) {
-        const path = alternative.replace(/^(?:~|\$HOME)(?=\/|$)/, os.homedir());
+        const path = alternative.replace(/^(?:~|\$HOME)(?=\/|$)/, facts.homedir());
         if (seen.has(path)) continue;
         seen.add(path);
-        if (isSecretStorePath(path, false, roots, seen.size <= MAX_LINK_RESOLVED_WORDS)) return true;
+        if (isSecretStorePath(path, false, facts, roots, seen.size <= MAX_LINK_RESOLVED_WORDS)) return true;
       }
     }
   }
@@ -359,13 +367,13 @@ function expandBraces(pattern: string): string[] | null {
  * directory above the first segment with a wildcard (`/cfg/sec*\/x` walks `/cfg/`) and reaches
  * everything below it.
  */
-function globWalkReachesStore(target: string): boolean {
-  if (namesSecretStore(target)) return true;
+function globWalkReachesStore(target: string, facts: PathFactsHost): boolean {
+  if (namesSecretStore(target, facts)) return true;
   const first = target.search(/[*?[]/);
-  if (first === -1) return isSecretStorePath(target, false);
+  if (first === -1) return isSecretStorePath(target, false, facts);
   const head = target.slice(0, first);
   const walkRoot = head.slice(0, head.lastIndexOf('/') + 1);
-  return walkRoot !== '' && isSecretStorePath(walkRoot, true);
+  return walkRoot !== '' && isSecretStorePath(walkRoot, true, facts);
 }
 
 /** True for a short-flag cluster or long flag that makes `gh auth status` print the token. */
@@ -394,12 +402,12 @@ function basename(word: string): string {
 }
 
 /** Bash: a command that prints a stored credential or names the broker's paths. */
-export function checkDevopsSecretCommand(command: string): string | null {
+export function checkDevopsSecretCommand(command: string, facts: PathFactsHost = localPathFacts): string | null {
   const unquoted = unquoteShell(command);
   if (DEVOPS_BROKER_PATH_RE.test(unquoted) || /soma-devops-broker/i.test(unquoted)) {
     return BROKER_PATH_REASON;
   }
-  if (namesSecretStore(unquoted) || commandReachesSecretStore(unquoted)) return SECRET_STORE_REASON;
+  if (namesSecretStore(unquoted, facts) || commandReachesSecretStore(unquoted, facts)) return SECRET_STORE_REASON;
   for (const words of shellSegments(unquoted)) {
     for (let i = 0; i < words.length; i++) {
       const name = basename(words[i]);
@@ -424,10 +432,10 @@ export function checkDevopsSecretCommand(command: string): string | null {
  * Read, Edit and Write `file_path`, Grep `path`: a path under a broker root; the secret store, a path
  * in it or (Grep's scan) a directory above it; an approval record.
  */
-export function checkDevopsSecretPath(filePath: string): string | null {
+export function checkDevopsSecretPath(filePath: string, facts: PathFactsHost = localPathFacts): string | null {
   if (isBrokerPath(filePath)) return BROKER_PATH_REASON;
-  if (isSecretStorePath(filePath, true)) return SECRET_STORE_REASON;
-  if (isApprovalRecord(filePath)) return APPROVAL_RECORD_REASON;
+  if (isSecretStorePath(filePath, true, facts)) return SECRET_STORE_REASON;
+  if (isApprovalRecord(filePath, facts)) return APPROVAL_RECORD_REASON;
   return null;
 }
 
@@ -438,13 +446,19 @@ export function checkDevopsSecretPath(filePath: string): string | null {
  * `path` (`**\/*.ts`) walks the session's directory, which this check cannot see — the CLI deny
  * rules hold there.
  */
-export function checkDevopsSecretGlob(pattern: string, basePath: string): string | null {
+export function checkDevopsSecretGlob(
+  pattern: string,
+  basePath: string,
+  facts: PathFactsHost = localPathFacts,
+): string | null {
   const joined = basePath && pattern ? posixPath.join(basePath, pattern) : '';
   if (isBrokerPath(pattern) || isBrokerPath(basePath) || isBrokerPath(joined)) return BROKER_PATH_REASON;
   for (const target of new Set([pattern.trim(), joined.trim()])) {
     if (target === '') continue;
     const alternatives = expandBraces(target);
-    if (alternatives === null || alternatives.some(globWalkReachesStore)) return SECRET_STORE_REASON;
+    if (alternatives === null || alternatives.some((alternative) => globWalkReachesStore(alternative, facts))) {
+      return SECRET_STORE_REASON;
+    }
   }
   return null;
 }

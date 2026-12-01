@@ -18,6 +18,7 @@ import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import type { ConversationSession } from '../../types';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
 import { type NodeTurnsPort, NodeTurnUnavailableError } from '../node-placement';
+import { localPathFacts, noPathFacts, type PathFactsHost } from '../policy/path-facts';
 
 const USER = 'U0PLACED01';
 const WORK_DIR = `/tmp/${USER}/session_node_placement_test`;
@@ -91,6 +92,8 @@ function fakePort() {
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
       sandbox: 'on' as const,
+      ownerTurn: true,
+      workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     })),
   };
   return { port, factory };
@@ -243,7 +246,7 @@ describe('buildStreamOptions — a card placed on a node', () => {
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
-  it('its policy hook refuses Write, Edit and NotebookEdit, and lets a read through', async () => {
+  it('its policy hook judges Write, Edit and NotebookEdit by the node write boundary (#1534, D7), and lets a read through', async () => {
     const { port } = fakePort();
     const { options } = await buildStreamOptions(
       {
@@ -258,17 +261,55 @@ describe('buildStreamOptions — a card placed on a node', () => {
     const hook = entries[0].hooks[0];
     const call = (tool_name: string, tool_input: Record<string, unknown>) =>
       hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: PLACEMENT.workDir });
+    // The port's workspace answers with this host's file system, where the node's folder is a path that does not
+    // exist: inside it, the writers pass; outside it, the boundary refuses them.
     for (const [tool, input] of [
       ['Write', { file_path: `${PLACEMENT.workDir}/a.txt`, content: 'x' }],
       ['Edit', { file_path: `${PLACEMENT.workDir}/a.txt`, old_string: 'a', new_string: 'b' }],
       ['NotebookEdit', { notebook_path: `${PLACEMENT.workDir}/n.ipynb`, cell_id: 'c', new_source: 'x' }],
     ] as const) {
-      const out = await call(tool, input);
+      expect((await call(tool, input)).hookSpecificOutput?.permissionDecision, tool).toBe('allow');
+      const outside = {
+        ...input,
+        [tool === 'NotebookEdit' ? 'notebook_path' : 'file_path']: '/Users/owner/elsewhere.txt',
+      };
+      const out = await call(tool, outside);
       expect(out.hookSpecificOutput?.permissionDecision, tool).toBe('deny');
-      expect(out.hookSpecificOutput?.permissionDecisionReason, tool).toMatch(/node/i);
+      expect(out.hookSpecificOutput?.permissionDecisionReason, tool).toMatch(/lands outside/);
     }
     expect(
       (await call('Read', { file_path: `${PLACEMENT.workDir}/a.txt` })).hookSpecificOutput?.permissionDecision,
     ).toBe('allow');
+  });
+
+  it('without the node’s path facts (no answer), its policy hook refuses the writers', async () => {
+    const { port } = fakePort();
+    port.prepare.mockImplementation(() => ({
+      env: { DISABLE_AUTO_COMPACT: '1' },
+      factory: (() => {
+        throw new Error('the test does not spawn');
+      }) as never,
+      mcpServers: {},
+      clearances: { clear: vi.fn(), pend: vi.fn() },
+      cwd: 's1',
+      sandbox: 'on' as const,
+      ownerTurn: true,
+      workspace: {
+        judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(noPathFacts('the node did not answer')),
+      },
+    }));
+    const { options } = await buildStreamOptions(
+      { queryEnv: { ...MAIN_ENV }, session: session({ nodePlacement: PLACEMENT }), slackContext },
+      makeDeps({ nodeTurns: port }),
+    );
+    const hook = ((options.hooks?.PreToolUse ?? []) as Array<{ hooks: Hook[] }>)[0].hooks[0];
+    const out = await hook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Write',
+      tool_input: { file_path: `${PLACEMENT.workDir}/a.txt`, content: 'x' },
+      cwd: PLACEMENT.workDir,
+    });
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(out.hookSpecificOutput?.permissionDecisionReason).toMatch(/the node's answer/);
   });
 });

@@ -97,10 +97,12 @@ import {
   type NodeTurnPolicy,
   type NodeTurnsPort,
   NodeTurnUnavailableError,
+  type NodeTurnWorkspace,
   type NodeUpload,
 } from '../node-placement';
 import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
+import { noPathFacts, type PathFactsHost } from '../policy/path-facts';
 import { permissionAdviceBoard } from '../policy/permission-advice';
 import { checkPlanPendingCall } from '../policy/plan-pending-guard';
 import type { SafetyClassifier, SafetyVerdict } from '../policy/safety-classifier';
@@ -247,8 +249,11 @@ export interface EnvSkillDenial {
   threadTs?: string;
 }
 
-/** #1532 — where the PreToolUse hook judges a node card's calls. */
+/** #1532 — where the PreToolUse hook judges a node card's calls (#1534: on a turn not the node owner's). */
 const NODE_HOOK_STAGE: NodeTurnStage = { at: 'hook' };
+
+/** #1534 — the path facts of a node card's call before the node can be asked: none (every path check refuses). */
+const NO_NODE_FACTS: PathFactsHost = noPathFacts('the node turn is not connected yet');
 
 /** The reason prefix step 6b of `evaluateToolPolicy` denies with (`env-skill: <plugin:skill>`). */
 const ENV_SKILL_REASON_PREFIX = 'env-skill: ';
@@ -334,6 +339,9 @@ export async function buildStreamOptions(
   // the node-turn port when the turn is prepared, before the CLI starts — so before the hook ever runs).
   let nodeTurnPolicy: NodeTurnPolicy | undefined;
   let nodeClearances: NodeTurnClearances | undefined;
+  // #1534 — what the port prepared for the turn (before the CLI starts, so before the hook runs): whether the speaker is
+  // the node's owner (the MCP list applies on their turns only) and where the node's path facts come from (D7).
+  let nodePrepared: { readonly ownerTurn: boolean; readonly workspace: NodeTurnWorkspace } | undefined;
 
   // SDK 0.3 child-process env, set BEFORE the incident branch on purpose: both
   // flags remove behaviour rather than grant capability, and the incident path
@@ -497,7 +505,13 @@ export async function buildStreamOptions(
 
     // #1532 — the policy context of one call: the hook's, and (on a node card) a node endpoint's. One context, one
     // function: the endpoints decide nothing themselves (rules/permission.md).
-    const policyContext = (hookCwd: string, nodeStage: NodeTurnStage): ToolPolicyContext => ({
+    // #1534 (D7) — on a node card the path checks read the node's facts (`facts`, the turn's workspace), and the native
+    // writers are held to the card's folder on the node — for admins too, whatever the node's sandbox (D3 off ≠ D7 off).
+    const policyContext = (
+      hookCwd: string,
+      nodeStage: NodeTurnStage,
+      facts: PathFactsHost = NO_NODE_FACTS,
+    ): ToolPolicyContext => ({
       // The /tmp root the cross-user guard holds the turn to: the speaker's.
       user: policyUser,
       isAdmin: policyIsAdmin,
@@ -536,7 +550,11 @@ export async function buildStreamOptions(
         }
         return denied;
       },
-      ...(nativeWriteRoots ? { checkNativeWrite: createNativeWriteCheck(nativeWriteRoots, hookCwd) } : {}),
+      ...(nodePlacement
+        ? { checkNativeWrite: createNativeWriteCheck([nodePlacement.workDir], hookCwd, facts), pathFacts: facts }
+        : nativeWriteRoots
+          ? { checkNativeWrite: createNativeWriteCheck(nativeWriteRoots, hookCwd) }
+          : {}),
       checkEnvSkillPermission: (tool, toolInput) =>
         envRegistry
           ? checkEnvSkillAccess(tool, toolInput, policyUser, envSkillScope, envRegistry, workingDirectory)
@@ -544,15 +562,19 @@ export async function buildStreamOptions(
       checkEnvPluginMcpPermission: (tool) =>
         checkEnvPluginMcpAccess(tool, policyUser, envSkillScope, getEnvMcpRegistry()),
       ...(planPending ? { checkPlanPending: checkPlanPendingCall } : {}),
-      // #1531 (R15): the node-turn case of the policy — Write, Edit and NotebookEdit are refused until RN-5.
+      // #1531 (R15): the node-turn case of the policy (the native writers refused without the node's boundary).
       // #1532 (R4 · R5): and where the call is judged — the hook here, a node endpoint for the port.
       ...(nodePlacement ? { nodeTurn: { nodeId: nodePlacement.nodeId, stage: nodeStage } } : {}),
     });
     if (nodePlacement) {
-      // The node endpoints' policy (#1532): the turn's own context at the stage the endpoint gives.
+      // The node endpoints' policy (#1532): the turn's own context at the stage the endpoint gives. An endpoint judges
+      // MCP calls only — no path fact is asked there (any such check refuses).
       nodeTurnPolicy = (tool, toolInput, stage) =>
-        evaluateToolPolicy(tool, toolInput, policyContext(workingDirectory || process.cwd(), stage));
+        evaluateToolPolicy(tool, toolInput, policyContext(nodePlacement.workDir, stage));
     }
+    /** #1534 — the hook's stage: on a node card, whether the speaker is the node's owner (the MCP list is theirs only). */
+    const hookStage = (): NodeTurnStage =>
+      nodePrepared?.ownerTurn === true ? { at: 'hook', ownerTurn: true } : NODE_HOOK_STAGE;
 
     const policyHook = async (
       input: HookInput,
@@ -562,11 +584,18 @@ export async function buildStreamOptions(
       const toolName = (input as { tool_name?: string }).tool_name || '';
       const toolInput = (input as { tool_input?: Record<string, unknown> }).tool_input;
       // The session's directory now (a worktree switch moves it): relative targets and
-      // the repository of a new worktree are resolved from it, as the SDK does.
-      const hookCwd = (input as { cwd?: string }).cwd || workingDirectory || process.cwd();
-      const ctx = policyContext(hookCwd, NODE_HOOK_STAGE);
-
-      const result = evaluateToolPolicy(toolName, toolInput, ctx);
+      // the repository of a new worktree are resolved from it, as the SDK does. On a node card: the node's.
+      const hookCwd =
+        (input as { cwd?: string }).cwd || (nodePlacement ? nodePlacement.workDir : workingDirectory || process.cwd());
+      // #1534 (D7) — a node card's call is judged on the node's path facts, asked over the turn's connection; without
+      // them (the turn not prepared) every path check refuses.
+      const result = nodePlacement
+        ? nodePrepared
+          ? await nodePrepared.workspace.judge((facts) =>
+              evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, hookStage(), facts)),
+            )
+          : evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, hookStage()))
+        : evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, NODE_HOOK_STAGE));
       // #1532 (R4) — on a node card the hook records what the policy (or the guardian) allowed, and what it puts to
       // the person; the node endpoints run an MCP call only against such a record (or a policy allow). Without the
       // records (the turn not prepared) nothing could run there: the call is denied.
@@ -1174,7 +1203,12 @@ export async function buildStreamOptions(
       onClearances: (clearances) => {
         nodeClearances = clearances;
       },
+      onPrepared: (prepared) => {
+        nodePrepared = prepared;
+      },
       ...(contextUser ? { speaker: contextUser } : {}),
+      ...(session?.ownerId ? { sessionOwner: session.ownerId } : {}),
+      ...(slackContext ? { thread: { channel: slackContext.channel, threadTs: slackContext.threadTs } } : {}),
       pluginDirs,
       uploads,
       networkOff: networkDisabled,
@@ -1485,6 +1519,12 @@ function nodeTurnOptions(
     readonly policy?: NodeTurnPolicy;
     /** #1532 — where the hook finds the turn's clearance records. */
     readonly onClearances: (clearances: NodeTurnClearances) => void;
+    /** #1534 — where the hook finds whether the turn is the node owner's and the node's path facts. */
+    readonly onPrepared: (prepared: { readonly ownerTurn: boolean; readonly workspace: NodeTurnWorkspace }) => void;
+    /** #1534 (V5.5) — the session's owner: the port checks the node is theirs. */
+    readonly sessionOwner?: string;
+    /** #1534 (V5.6) — the turn's Slack thread, for the owner's notice. */
+    readonly thread?: { readonly channel: string; readonly threadTs?: string };
     /** #1533 — the turn's speaker (the owner's sandbox switch is the owner's turns only). */
     readonly speaker?: string;
     /** #1533 — the plugin folders here, environment plugins left out. */
@@ -1503,10 +1543,13 @@ function nodeTurnOptions(
     ...(ordinary.permissionPromptToolName ? { permissionPromptToolName: ordinary.permissionPromptToolName } : {}),
     ...(args.policy ? { policy: args.policy } : {}),
     ...(args.speaker ? { speaker: args.speaker } : {}),
+    ...(args.sessionOwner ? { sessionOwner: args.sessionOwner } : {}),
+    ...(args.thread ? { thread: args.thread } : {}),
     pluginDirs: args.pluginDirs,
     uploads: args.uploads,
   });
   args.onClearances(prepared.clearances);
+  args.onPrepared({ ownerTurn: prepared.ownerTurn, workspace: prepared.workspace });
   // Project settings from the root the node makes (its `--project-config-root`): CLAUDE.md still from the folder.
   const options: Options = { settingSources: ['project'], plugins: [], env: prepared.env, cwd: prepared.cwd };
   if (prepared.sandbox === 'on') options.sandbox = nodeSandboxProfile(args.networkOff);
@@ -1528,6 +1571,7 @@ function nodeTurnOptions(
     sessionKey: args.sessionKey,
     model: options.model,
     sandbox: prepared.sandbox,
+    ownerTurn: prepared.ownerTurn,
     plugins: args.pluginDirs.length,
     uploads: args.uploads.length,
   });

@@ -21,13 +21,21 @@
  * are served to that turn only (`rpc` `profile-read`, the turn token checked); the sandbox is the node's default unless
  * the owner switched it off and the turn is the owner's own (D3 · R16).
  *
- * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own and those it
- * fills an env or a header of are relayed (the node gets `soma-agent mcp-relay <relayId>`), in-process servers are
- * gated (`sdk-mcp-gate.ts`), the rest go as they are — and every call that reaches the main side is judged by the
- * turn's policy at the endpoint stage, against the turn's clearance records (`call-clearance.ts`), which its hook writes.
+ * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own, those it
+ * fills an env or a header of, and (#1552) those whose arguments or URL carry a credential are relayed (the node gets
+ * `soma-agent mcp-relay <relayId>`), in-process servers are gated (`sdk-mcp-gate.ts`), the rest go as they are — and
+ * every call that reaches the main side is judged by the turn's policy at the endpoint stage, against the turn's
+ * clearance records (`call-clearance.ts`), which its hook writes.
  *
- * Loaded only by the services (behind the registration switch) and the test harness; nothing in production hands the
- * port to the options builder before RN-5 (`node-placement.no-dispatch.test.ts`).
+ * Before the node gets the turn (#1534, RN-5): the placed node's owner must be the session's owner — checked when the
+ * turn is prepared and again at the spawn (V5.5); every turn is recorded with its speaker and node (`record`); a turn
+ * someone other than the owner speaks in (an admin's instruction, D4) runs with the default sandbox and the owner is
+ * told who started it before the spawn goes out — no notice, no spawn (V5.6). The turn's path facts for the write
+ * boundary and the secret paths are asked of the node on the turn's connection (`rpc` `path-facts`,
+ * `workspace-host.ts`, D7).
+ *
+ * Loaded only by the services (behind the switches) and the test harness; production hands the port to the options
+ * builder only through the dispatch gate (`src/remote-node-dispatch.ts`, `node-placement.no-dispatch.test.ts`).
  */
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -55,7 +63,12 @@ import {
 import { createRemoteProcessFactory } from '../agent-runtime/remote/remote-claude-process';
 import { buildRemoteQueryEnv } from '../auth/query-env-builder';
 import { Logger } from '../logger';
-import { BUILDER_NON_SECRET_ENV_NAMES, type NodeMcpServers, splitNodeMcpServers } from '../mcp-config-builder';
+import {
+  argumentCredentials,
+  BUILDER_NON_SECRET_ENV_NAMES,
+  type NodeMcpServers,
+  splitNodeMcpServers,
+} from '../mcp-config-builder';
 import { modelCatalog } from '../model-catalog';
 import { CallClearance } from './call-clearance';
 import { FileBridge, withUploadRoot } from './file-bridge';
@@ -66,6 +79,7 @@ import { type ConnectRelayedServer, connectRelayedServer, createMcpRelayEndpoint
 import { gateSdkMcpServers } from './sdk-mcp-gate';
 import { deferredChannel, splitTurnChannel } from './turn-channel';
 import type { TurnBinding, TurnTokens } from './turn-tokens';
+import { createNodeWorkspace, type PathFactsCall } from './workspace-host';
 
 /** How long the main side waits for the node's answer to one of its own `rpc` calls (a file piece). */
 export const NODE_RPC_TIMEOUT_MS = 60_000;
@@ -95,7 +109,8 @@ export function relayedValues(config: Readonly<Record<string, unknown>>): string
   const env = Object.entries(stringValues(config.env))
     .filter(([name]) => !BUILDER_NON_SECRET_ENV_NAMES.has(name))
     .map(([, value]) => value);
-  return [...new Set([...env, ...headers, ...credentials])];
+  // #1552 — and the credentials its arguments or URL carry (why such a server is relayed at all).
+  return [...new Set([...env, ...headers, ...credentials, ...argumentCredentials(config)])];
 }
 
 const logger = new Logger('RemoteNodeTurns');
@@ -106,6 +121,28 @@ export interface NodeRow {
   readonly workRoot: string;
   readonly revokedAt?: string;
   readonly sandboxOff?: boolean;
+  /** #1534 — the node's name, for the owner's notice. */
+  readonly name?: string;
+}
+
+/** #1534 (V5.6) — what the node's owner is told before a turn someone else started reaches their node. */
+export interface NodeTurnNotice {
+  readonly owner: string;
+  readonly speaker: string;
+  readonly nodeId: string;
+  readonly nodeName?: string;
+  readonly sessionKey: string;
+  readonly thread?: { readonly channel: string; readonly threadTs?: string };
+}
+
+/** #1534 — the main side's record of a node turn: who spoke, on whose node, which session. */
+export interface NodeTurnRecord {
+  readonly speaker: string;
+  readonly owner: string;
+  readonly nodeId: string;
+  readonly sessionKey: string;
+  /** The speaker is the node's owner (false: an admin's instruction, D4). */
+  readonly ownerTurn: boolean;
 }
 
 /**
@@ -151,6 +188,13 @@ export interface NodeTurnsOptions {
   readonly fetch?: typeof fetch;
   /** #1532 — how a relay starts its real server, given the turn's main env (default: the MCP SDK's client). */
   readonly connectRelay?: (mainEnv: Readonly<Record<string, string | undefined>>) => ConnectRelayedServer;
+  /**
+   * #1534 (V5.6) — tell the node's owner, before the spawn goes out, who started a turn on their node. Resolves once
+   * told; a rejection (or no notifier at all) keeps the turn off the node.
+   */
+  readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
+  /** #1534 — keep the record of a node turn (throws when it cannot: the turn does not start). Absent: not recorded. */
+  readonly record?: (record: NodeTurnRecord) => void;
 }
 
 let pinned: { sdkVersion: string; cliVersion: string } | undefined;
@@ -193,9 +237,13 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       // switch applies to the owner's own turns only (D3 · R16).
       const row = options.nodes(placement.nodeId);
       if (!row || row.revokedAt !== undefined) throw new NodeTurnUnavailableError('배치된 노드가 등록부에 없습니다');
+      // #1534 (V5.5) — the node's owner must be the session's: never someone else's card on a personal node.
+      if (request.sessionOwner === undefined || request.sessionOwner !== row.owner) {
+        throw new NodeTurnUnavailableError('카드 주인과 배치된 노드의 주인이 다릅니다');
+      }
       const cwd = nodeRelativeFolder(row.workRoot, placement.workDir);
-      const sandbox: 'on' | 'off' =
-        row.sandboxOff === true && request.speaker !== undefined && request.speaker === row.owner ? 'off' : 'on';
+      const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
+      const sandbox: 'on' | 'off' = row.sandboxOff === true && ownerTurn ? 'off' : 'on';
       // #1533 — the profile: the plugins by content hash (their bytes kept here for this turn's `profile-read`), the
       // uploads by an id of this turn. A plugin that cannot be bundled refuses the turn — never one without it.
       const bundles = new Map<string, Buffer>();
@@ -245,6 +293,50 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
       const turnTokens = new Map<string, string>();
 
+      // #1534 — the record (every turn: who spoke, on whose node) before anything goes out; one that cannot be kept
+      // keeps the turn off the node.
+      const speaker = request.speaker ?? '';
+      try {
+        options.record?.({ speaker, owner: row.owner, nodeId: placement.nodeId, sessionKey, ownerTurn });
+      } catch (error) {
+        logger.error('A node turn could not be recorded — not started', {
+          nodeId: placement.nodeId,
+          sessionKey,
+          error: (error as Error)?.message,
+        });
+        throw new NodeTurnUnavailableError('노드 턴 기록을 남기지 못해 시작하지 않습니다');
+      }
+      // #1534 (V5.6) — someone else's turn: the owner is told who started it before the spawn goes out.
+      let admitted: Promise<void> = Promise.resolve();
+      if (!ownerTurn) {
+        if (!options.notifyOwner) throw new NodeTurnUnavailableError('노드 주인에게 알릴 길이 없어 시작하지 않습니다');
+        const notice: NodeTurnNotice = {
+          owner: row.owner,
+          speaker,
+          nodeId: placement.nodeId,
+          ...(row.name ? { nodeName: row.name } : {}),
+          sessionKey,
+          ...(request.thread ? { thread: request.thread } : {}),
+        };
+        admitted = options.notifyOwner(notice).catch((error: Error) => {
+          logger.warn('The node’s owner could not be told of a turn someone else started — not started', {
+            nodeId: placement.nodeId,
+            sessionKey,
+            error: error?.message,
+          });
+          throw new Error('the node’s owner could not be told who started this turn');
+        });
+        // Rejections are read by each spawn; none is left unhandled when no spawn comes.
+        admitted.catch(() => undefined);
+      }
+      /** #1534 — the turn's own `rpc` calls to the node (the live spawn's), for its path facts. */
+      let callLive:
+        | ((method: RpcMethod, params: Record<string, string>) => Promise<Readonly<Record<string, string>>>)
+        | undefined;
+      const askNode: PathFactsCall = (params) =>
+        callLive ? callLive('path-facts', params) : Promise.reject(new Error('the turn has no connection to its node'));
+      const workspace = createNodeWorkspace(askNode);
+
       const factory = createRemoteProcessFactory({
         cliVersion,
         cwd,
@@ -259,9 +351,15 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
         },
         openChannel: (turnId) => {
           const binding = bindingOf(turnId);
-          const channel = deferredChannel(
-            options.hub.openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion }),
-          );
+          // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
+          const opened = admitted.then(() => {
+            const now = options.nodes(placement.nodeId);
+            if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
+              throw new Error('the placed node is no longer the card owner’s');
+            }
+            return options.hub.openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion });
+          });
+          const channel = deferredChannel(opened);
           const split = splitTurnChannel(channel);
           const api = createApiEndpoint({ binding, upstream, models }, (frame) => split.sendTurnFrame(frame), {
             tokens: options.tokens,
@@ -376,6 +474,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             if (frame.type === 'result') call.resolve(frame.result);
             else call.reject(new Error(frame.message));
           };
+          callLive = callNode;
           const files = new FileBridge({
             workDir: placement.workDir,
             alive: () => clearance.alive && !channel.isClosed,
@@ -418,6 +517,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               call.reject(new Error('the turn ended'));
             }
             calls.clear();
+            if (callLive === callNode) callLive = undefined;
             api.close();
             void options.git
               .revokeTurn(binding)
@@ -433,7 +533,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           return split.stdio;
         },
       });
-      return { env, factory, mcpServers, clearances: clearance, cwd, sandbox };
+      return { env, factory, mcpServers, clearances: clearance, cwd, sandbox, ownerTurn, workspace };
     },
     endTurn(binding: TurnBinding): boolean {
       const end = live.get(bindingKey(binding));

@@ -773,10 +773,18 @@ def secretStoreDenyMessage : String :=
 def approvalRecordDenyMessage : String :=
   "Blocked: approval and grant records are written only by the bot (the approval buttons and the dashboard), never by a model. Ask for the approval instead of editing the record."
 
+/-- `NODE_PATH_FACTS_REASON` (#1534): step 1b's reason when a remote node's path facts are missing. -/
+def nodePathFactsReason : String := "node path facts unavailable"
+
+/-- `NODE_PATH_FACTS_DENY_MESSAGE` (#1534). -/
+def nodePathFactsDenyMessage : String :=
+  "Blocked: the main host did not get the node's answer about where this path is (late or incomplete), so it cannot check the call and refuses it. Do not retry the same call right away; if it keeps happening, report that the node is not answering."
+
 /-- `devopsSecretDenyMessage(reason)`. -/
 def devopsSecretDenyMessageFor (reason : String) : String :=
   if reason = "secret store path" then secretStoreDenyMessage
   else if reason = "approval record" then approvalRecordDenyMessage
+  else if reason = nodePathFactsReason then nodePathFactsDenyMessage
   else devopsSecretDenyMessage
 
 /-- 1b. Devops-secret with the message of its reason. -/
@@ -821,13 +829,15 @@ def evaluateToolPolicySsh (nativeWrite : Option (Option String)) (plan : Option 
   | some r => r
   | none => evaluateToolPolicyMcp nativeWrite plan incident i
 
-/-! ## Node turns (#1531, step 0)
+/-! ## Node turns (#1531, step 0; #1534 RN-5)
 
-A turn placed on a remote execution node carries `ctx.nodeTurn` (`{ nodeId }`); until the node's
-write boundary exists (RN-5), the native file writers `NODE_TURN_REFUSED_TOOLS` are refused there,
-in every mode, for admins too, before any other step:
-`if (ctx.nodeTurn && NODE_TURN_REFUSED_TOOLS.includes(toolName))`. The TS puts the step before the
-abort guard, which fires for Bash only, so no input reaches both.
+A turn placed on a remote execution node carries `ctx.nodeTurn` (`{ nodeId }`); without the node's
+write boundary (`ctx.checkNativeWrite` undefined — #1534 sets it to the boundary judged on the node's
+facts), the native file writers `NODE_TURN_REFUSED_TOOLS` are refused there, in every mode, for admins
+too, before any other step:
+`if (ctx.nodeTurn && !ctx.checkNativeWrite && NODE_TURN_REFUSED_TOOLS.includes(toolName))`. With the
+boundary, step 3b decides them as for any session. The TS puts the step before the abort guard,
+which fires for Bash only, so no input reaches both.
 
 `evaluateToolPolicySsh` above is the function for a turn not on a node and keeps its name, so every
 theorem about it stands. `evaluateToolPolicyNode` is the TS function now: step 0, then
@@ -839,24 +849,25 @@ def nodeTurnRefusedTools : List String := ["Write", "Edit", "NotebookEdit"]
 
 /-- `NODE_TURN_WRITE_DENY_MESSAGE`. -/
 def nodeTurnWriteDenyMessage : String :=
-  "Blocked: this task runs on a remote node, where Write, Edit and NotebookEdit are not available yet. Read files with Read, Grep and Glob; change them with shell commands in the task folder (Bash), or report that the change waits until node file writes are supported. Do not retry the tool."
+  "Blocked: this task runs on a remote node, and the main host could not check where this file change would land on that node, so Write, Edit and NotebookEdit are refused for this turn. Do not retry the tool; report that the file change could not be made."
 
-/-- 0. Node turn: on a node, a refused writer is denied with the node and the tool in its reason. -/
-def nodeTurnGuard (node : Option String) (i : Input) : Option Result :=
-  match node with
-  | some nodeId =>
+/-- 0. Node turn: on a node without the write boundary, a refused writer is denied with the node and
+the tool in its reason. `nativeWrite` is `ctx.checkNativeWrite` (`none`: undefined). -/
+def nodeTurnGuard (node : Option String) (nativeWrite : Option (Option String)) (i : Input) : Option Result :=
+  match node, nativeWrite with
+  | some nodeId, none =>
     if nodeTurnRefusedTools.contains i.toolName then
       some { decision := .deny,
              reason := "node-turn: " ++ i.toolName ++ " on node " ++ nodeId ++
-               " waits for the node write boundary (RN-5)",
+               " has no write boundary for the node's files",
              denyMessage := some nodeTurnWriteDenyMessage }
     else none
-  | none => none
+  | _, _ => none
 
 /-- `evaluateToolPolicy`, all of it: step 0, then the steps of `evaluateToolPolicySsh`. -/
 def evaluateToolPolicyNode (node : Option String) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) : Result :=
-  match nodeTurnGuard node i with
+  match nodeTurnGuard node nativeWrite i with
   | some r => r
   | none => evaluateToolPolicySsh nativeWrite plan incident i
 
@@ -867,7 +878,9 @@ def evaluateToolPolicyNode (node : Option String) (nativeWrite : Option (Option 
 (`evaluateNodeCard` in the TS): the tiers' result `r` (what `evaluateToolPolicyNode` decides) is
 narrowed by where the call is judged.
 
-* `hook`: a `pass` is an `ask` — a decision the TS type gained for this — and the rest is `r`.
+* `hook ownerTurn`: a `pass` is an `ask` — a decision the TS type gained for this — unless (#1534) the
+  speaker is the node's owner (`ownerTurn`) and the tool is on `NODE_CARD_MCP_ALLOW`, then an
+  `allow`; the rest is `r`.
 * `endpoint alive cleared`: `cleared` is what the clearance lookup (`stage.cleared(toolName,
   input)`) returns. The turn over: deny. The tiers' deny: `r`. A record: an allow that names it (the
   result's `clearance`). The tiers' allow: `r`. Anything else: deny.
@@ -905,11 +918,17 @@ def Result.toCard (r : Result) : CardResult :=
   { decision := r.decision.toCard, reason := r.reason, denyMessage := r.denyMessage,
     matchedRuleIds := r.matchedRuleIds }
 
-/-- `NodeTurnStage`: the hook, or an endpoint with the turn's liveness and what its lookup returns. -/
+/-- `NodeTurnStage`: the hook (with #1534's `ownerTurn`: the speaker is the node's owner), or an
+endpoint with the turn's liveness and what its lookup returns. -/
 inductive NodeStage where
-  | hook
+  | hook (ownerTurn : Bool)
   | endpoint (turnAlive : Bool) (cleared : Option String)
   deriving DecidableEq, Repr
+
+/-- `NODE_CARD_MCP_ALLOW` (#1534): the MCP tools a node card runs unasked on its owner's own turn. -/
+def nodeCardMcpAllow : List String :=
+  ["mcp__slack-mcp__get_thread_messages", "mcp__model-command__list", "mcp__cron__cron_list",
+    "mcp__cron__cron_history", "mcp__work-queue__queue_list", "mcp__mcp-tool-permission__check_permission"]
 
 /-- `NODE_CARD_TURN_ENDED_MESSAGE`. -/
 def nodeCardTurnEndedMessage : String :=
@@ -929,10 +948,14 @@ def decisionWord : Decision → String
 /-- `evaluateNodeCard(toolName, input, nodeId, stage, result)`. -/
 def nodeCard (toolName nodeId : String) (stage : NodeStage) (r : Result) : CardResult :=
   match stage with
-  | .hook =>
+  | .hook ownerTurn =>
     if r.decision = .pass then
-      { decision := .ask,
-        reason := "node-card: " ++ toolName ++ " has no policy allow on node " ++ nodeId ++ "; ask the person" }
+      if ownerTurn = true ∧ toolName ∈ nodeCardMcpAllow then
+        { decision := .allow,
+          reason := "node-card: " ++ toolName ++ " on node " ++ nodeId ++ " is on the node owner’s list" }
+      else
+        { decision := .ask,
+          reason := "node-card: " ++ toolName ++ " has no policy allow on node " ++ nodeId ++ "; ask the person" }
     else r.toCard
   | .endpoint turnAlive cleared =>
     if turnAlive = false then

@@ -11,16 +11,21 @@ and every stage — the hook, or an endpoint with any liveness and any lookup re
 * Without a node or without a stage the result is the tiers' (`evaluateToolPolicyCard_none`,
   `evaluateToolPolicyCard_nostage`): every earlier theorem stands for it.
 * At the hook a `pass` is an `ask`, and nothing else changes (`hook_pass_is_ask`,
-  `hook_keeps_others`); a `pass` never leaves the hook (`hook_never_passes`).
+  `hook_keeps_others`); a `pass` never leaves the hook (`hook_never_passes`). #1534: on the node
+  owner's own turn a `pass` of a tool of `NODE_CARD_MCP_ALLOW` is an `allow` (`hook_list_allows`);
+  on anyone else's turn the list changes nothing (`hook_other_turn_ignores_list`).
 * At an endpoint the decision is an allow or a deny (`endpoint_allow_or_deny`); the turn over denies
   (`endpoint_turn_ended`); the tiers' deny wins over a record (`endpoint_tiers_deny`); a record makes
   an allow that names it — even when the tiers allow (`endpoint_record_first`); without a record only
   the tiers' allow is an allow (`endpoint_no_record`).
 * No allow outside the policy (rules/permission.md check 1): every endpoint allow is the tiers'
   allow, unchanged and naming no record, or names the very record the lookup returned
-  (`endpoint_allow_source`); the hook allows only what the tiers allow (`hook_allow_is_tiers`).
-* Step 0 holds at every stage: on a node, Write, Edit and NotebookEdit are denied
-  (`card_refuses_writers`).
+  (`endpoint_allow_source`); the hook allows only what the tiers allow, or — on the node owner's own
+  turn — a listed MCP tool the tiers pass (`hook_allow_source`); on anyone else's turn exactly what
+  the tiers allow (`hook_allow_is_tiers`). The list allows nothing at an endpoint (the endpoint
+  theorems hold for every tool).
+* Step 0 holds at every stage: on a node without the write boundary, Write, Edit and NotebookEdit
+  are denied (`card_refuses_writers`).
 -/
 
 namespace SomaVerify.ToolPolicy
@@ -61,29 +66,56 @@ theorem Decision.toCard_eq_pass (d : Decision) : d.toCard = .pass ↔ d = .pass 
 
 /-! ## The hook -/
 
-/-- At the hook, the tiers' `pass` is an `ask`. -/
-theorem hook_pass_is_ask (t n : String) (r : Result) (h : r.decision = .pass) :
-    nodeCard t n .hook r =
+/-- At the hook, the tiers' `pass` is an `ask` — unless the owner's own turn calls a listed tool. -/
+theorem hook_pass_is_ask (t n : String) (o : Bool) (r : Result) (h : r.decision = .pass)
+    (hl : ¬(o = true ∧ t ∈ nodeCardMcpAllow)) :
+    nodeCard t n (.hook o) r =
       { decision := .ask, reason := "node-card: " ++ t ++ " has no policy allow on node " ++ n ++ "; ask the person" } := by
+  simp [nodeCard, h, hl]
+
+/-- #1534 — on the node owner's own turn, a listed tool the tiers pass is allowed (no person asked). -/
+theorem hook_list_allows (t n : String) (r : Result) (h : r.decision = .pass) (hl : t ∈ nodeCardMcpAllow) :
+    nodeCard t n (.hook true) r =
+      { decision := .allow, reason := "node-card: " ++ t ++ " on node " ++ n ++ " is on the node owner’s list" } := by
+  simp [nodeCard, h, hl]
+
+/-- #1534 — on anyone else's turn (an admin's instruction), the list changes nothing: a `pass` is asked. -/
+theorem hook_other_turn_ignores_list (t n : String) (r : Result) (h : r.decision = .pass) :
+    (nodeCard t n (.hook false) r).decision = .ask := by
   simp [nodeCard, h]
 
 /-- At the hook, any other decision of the tiers stands as it is. -/
-theorem hook_keeps_others (t n : String) (r : Result) (h : r.decision ≠ .pass) : nodeCard t n .hook r = r.toCard := by
+theorem hook_keeps_others (t n : String) (o : Bool) (r : Result) (h : r.decision ≠ .pass) :
+    nodeCard t n (.hook o) r = r.toCard := by
   simp [nodeCard, h]
 
 /-- A `pass` never leaves the hook of a node card — in legacy, auto and bypass alike (the mode is in `r`). -/
-theorem hook_never_passes (t n : String) (r : Result) : (nodeCard t n .hook r).decision ≠ .pass := by
+theorem hook_never_passes (t n : String) (o : Bool) (r : Result) : (nodeCard t n (.hook o) r).decision ≠ .pass := by
   by_cases h : r.decision = .pass
-  · simp [nodeCard, h]
-  · rw [hook_keeps_others t n r h, toCard_decision]
+  · by_cases hl : o = true ∧ t ∈ nodeCardMcpAllow
+    · simp [nodeCard, h, hl]
+    · simp [nodeCard, h, hl]
+  · rw [hook_keeps_others t n o r h, toCard_decision]
     exact fun e => h ((Decision.toCard_eq_pass _).mp e)
 
-/-- The hook allows exactly what the tiers allow. -/
+/-- On anyone else's turn, the hook allows exactly what the tiers allow. -/
 theorem hook_allow_is_tiers (t n : String) (r : Result) :
-    (nodeCard t n .hook r).decision = .allow ↔ r.decision = .allow := by
+    (nodeCard t n (.hook false) r).decision = .allow ↔ r.decision = .allow := by
   by_cases h : r.decision = .pass
   · simp [nodeCard, h]
-  · rw [hook_keeps_others t n r h, toCard_decision, Decision.toCard_eq_allow]
+  · rw [hook_keeps_others t n false r h, toCard_decision, Decision.toCard_eq_allow]
+
+/-- No allow outside the policy at the hook (rules/permission.md check 1): an allow there is the tiers' allow, or
+#1534's list on the node owner's own turn for a call the tiers pass. -/
+theorem hook_allow_source (t n : String) (o : Bool) (r : Result)
+    (h : (nodeCard t n (.hook o) r).decision = .allow) :
+    r.decision = .allow ∨ (r.decision = .pass ∧ o = true ∧ t ∈ nodeCardMcpAllow) := by
+  by_cases hp : r.decision = .pass
+  · by_cases hl : o = true ∧ t ∈ nodeCardMcpAllow
+    · exact Or.inr ⟨hp, hl⟩
+    · simp [nodeCard, hp, hl] at h
+  · rw [hook_keeps_others t n o r hp, toCard_decision, Decision.toCard_eq_allow] at h
+    exact Or.inl h
 
 /-! ## An endpoint -/
 
@@ -145,18 +177,19 @@ theorem endpoint_allow_source (t n : String) (alive : Bool) (cleared : Option St
         · exact Or.inr ⟨rfl, ha, by simp [nodeCard, ha]⟩
         · simp [nodeCard, hd, ha] at h
 
-/-- Step 0 at every stage: on a node with a stage, Write, Edit and NotebookEdit are denied. -/
-theorem card_refuses_writers (n : String) (s : NodeStage) (nativeWrite : Option (Option String))
+/-- Step 0 at every stage: on a node with a stage and without the write boundary, Write, Edit and NotebookEdit are
+denied. -/
+theorem card_refuses_writers (n : String) (s : NodeStage)
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input)
     (h : i.toolName = "Write" ∨ i.toolName = "Edit" ∨ i.toolName = "NotebookEdit") :
-    (evaluateToolPolicyCard (some n) (some s) nativeWrite plan incident i).decision = .deny := by
-  have hd := node_refuses_each n nativeWrite plan incident i h
+    (evaluateToolPolicyCard (some n) (some s) none plan incident i).decision = .deny := by
+  have hd := node_refuses_each n plan incident i h
   rw [evaluateToolPolicyCard_some]
   cases s with
-  | hook =>
-    have hp : (evaluateToolPolicyNode (some n) nativeWrite plan incident i).decision ≠ .pass := by
+  | hook o =>
+    have hp : (evaluateToolPolicyNode (some n) none plan incident i).decision ≠ .pass := by
       rw [hd]; decide
-    rw [hook_keeps_others _ _ _ hp, toCard_decision, hd]; rfl
+    rw [hook_keeps_others _ _ _ _ hp, toCard_decision, hd]; rfl
   | endpoint alive cleared =>
     cases alive with
     | false => simp [nodeCard]

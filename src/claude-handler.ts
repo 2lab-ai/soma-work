@@ -105,6 +105,7 @@ import {
 import { withBundledPlugins } from './plugin/bundled';
 import type { SdkPluginPath } from './plugin/types';
 import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
+import { resolveNodeDispatch } from './remote-node-dispatch';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
 import {
@@ -1863,6 +1864,10 @@ export class ClaudeHandler implements TurnSteeringPort {
       // issuance cannot pair this key with a different daemon's URL.
       // #1531 — a node card's calls are metered to the card's owner, whoever spoke this turn (R7), and never to the
       // shared key: no owner, or no key of the owner's, and the turn does not start (review round 1 of #1549).
+      // #1534 (V5.4) — the dispatch gate: a placed card's turn goes to its node only with `remoteNodes.dispatch` on and
+      // an admin's placement; otherwise it does not start (never here instead). No placement: local, as always.
+      const dispatch = await resolveNodeDispatch(session);
+      if (dispatch.kind === 'refused') throw new NodeTurnUnavailableError(dispatch.reason);
       const llmuxTenant =
         session?.nodePlacement !== undefined
           ? await nodeCardTenantKey(session.ownerId)
@@ -1900,6 +1905,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           // unconditionally would be harmless, but keeping them absent makes the
           // ordinary path provably unchanged.
           ...(incident ? { getIncidentEvidenceConfig, onIncidentEvidence: incident.onEvidence } : {}),
+          ...(dispatch.kind === 'node' ? { nodeTurns: dispatch.port } : {}),
         },
       );
 

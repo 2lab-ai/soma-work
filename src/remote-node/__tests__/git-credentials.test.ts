@@ -239,6 +239,7 @@ describe('GitCredentials', () => {
   it('a token the ledger cannot keep never leaves: it is revoked at once and the request refused', async () => {
     const git = credentials();
     await git.issue(TURN, REQUEST);
+    now += 3_540_000; // near its expiry: the next request needs a new token (#1550 reuses one with time left)
     // The data directory can no longer be written (a full disk, a read-only mount).
     fs.chmodSync(dataDir, 0o500);
     try {

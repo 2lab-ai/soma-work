@@ -10,6 +10,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../agent-runtime/claude-code/build-stream-options';
 import type { NodeTurnsPort } from '../agent-runtime/node-placement';
+import { localPathFacts, type PathFactsHost } from '../agent-runtime/policy/path-facts';
 import type { McpConfig, SlackContext } from '../mcp-config-builder';
 import { getArchiveStore } from '../session-archive';
 import { SessionRegistry } from '../session-registry';
@@ -65,6 +66,8 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
       // #1533 — the folder relative to the node's work root, as the port gives it.
       cwd: 'soma-work/session-revived',
       sandbox: 'on' as const,
+      ownerTurn: true,
+      workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     }));
     const { options } = await buildStreamOptions(
       {

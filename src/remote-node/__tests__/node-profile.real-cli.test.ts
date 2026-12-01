@@ -232,6 +232,8 @@ beforeAll(async () => {
       async revoke() {},
     },
     llmModels: () => [MODEL],
+    // #1534 (V5.6) — an admin's turn reaches the node once the owner is told.
+    notifyOwner: async () => undefined,
   });
   const resolveBinary = PLATFORM_BINARIES[`${process.platform}-${process.arch}`];
   if (!resolveBinary) throw new Error(`no pinned Claude Code binary for ${process.platform}-${process.arch}`);

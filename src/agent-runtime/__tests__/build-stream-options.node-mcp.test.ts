@@ -16,6 +16,7 @@ import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import type { ConversationSession } from '../../types';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
 import type { NodeTurnRequest, NodeTurnsPort } from '../node-placement';
+import { localPathFacts, type PathFactsHost } from '../policy/path-facts';
 
 const USER = 'U0NODEMCP01';
 const WORK_DIR = `/tmp/${USER}/session_node_mcp_test`;
@@ -77,7 +78,7 @@ function session(over: Partial<ConversationSession> = {}): ConversationSession {
   } as ConversationSession;
 }
 
-function fakePort(servers: Record<string, unknown>) {
+function fakePort(servers: Record<string, unknown>, ownerTurn = true) {
   const clearances = { clear: vi.fn(), pend: vi.fn() };
   const requests: NodeTurnRequest[] = [];
   const port: NodeTurnsPort = {
@@ -90,6 +91,8 @@ function fakePort(servers: Record<string, unknown>) {
         clearances,
         cwd: 's1',
         sandbox: 'on',
+        ownerTurn,
+        workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
       };
     },
   };
@@ -109,8 +112,9 @@ async function placed(
   mode: 'auto' | 'bypass' | 'legacy',
   servers: Record<string, unknown>,
   deps: Partial<BuildStreamOptionsDeps> = {},
+  ownerTurn = true,
 ) {
-  const fake = fakePort(servers);
+  const fake = fakePort(servers, ownerTurn);
   const { options } = await buildStreamOptions(
     {
       queryEnv: { ...MAIN_ENV },
@@ -158,6 +162,26 @@ describe('buildStreamOptions — a node card’s MCP goes through the node-turn 
     expect(policy('mcp__slack-mcp__send_file', {}, { at: 'hook' }).decision).toBe('ask');
     // Step 0 still holds at every stage.
     expect(policy('Write', { file_path: '/x', content: '' }, endpoint('rec')).decision).toBe('deny');
+  });
+});
+
+describe('buildStreamOptions — the node card’s MCP list at the hook (#1534)', () => {
+  it('on the node owner’s turn a listed tool is allowed and recorded as a clearance; on anyone else’s it is asked', async () => {
+    const owners = await placed('bypass', {});
+    const out = await hookOf(owners.options)('mcp__model-command__list', {});
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('allow');
+    expect(owners.clearances.clear).toHaveBeenCalledWith('mcp__model-command__list', {});
+    const admins = await placed('bypass', {}, {}, false);
+    const asked = await hookOf(admins.options)('mcp__model-command__list', {});
+    expect(asked.hookSpecificOutput?.permissionDecision).toBe('ask');
+    expect(admins.clearances.pend).toHaveBeenCalledWith('mcp__model-command__list', {});
+    expect(admins.clearances.clear).not.toHaveBeenCalled();
+  });
+
+  it('the turn’s session owner and thread go to the port (V5.5 · V5.6)', async () => {
+    const { requests } = await placed('bypass', {});
+    expect(requests[0].sessionOwner).toBe(session({}).ownerId);
+    expect(requests[0].thread).toEqual({ channel: slackContext.channel, threadTs: slackContext.threadTs });
   });
 });
 

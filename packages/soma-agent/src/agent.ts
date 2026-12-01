@@ -297,6 +297,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       runDir: paths.run,
       log,
       ...(options.selfCommand ? { selfCommand: options.selfCommand } : {}),
+      // #1534 — `path-facts` answers the home the turns' CLIs expand `~` with: their env's.
+      ...(options.cliEnv.HOME ? { home: options.cliEnv.HOME } : {}),
     }).catch((error: Error) => {
       turnProxy = undefined;
       throw error;

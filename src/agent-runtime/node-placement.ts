@@ -5,13 +5,16 @@
  * - `ConversationSession.nodePlacement` names the node, its folder for the card, and the session's repository (what the
  *   node's git token is held to). Kept from the moment it is set and restored as it was (session-registry); any present
  *   value makes the card a node card — a damaged one does not start rather than run on the main host.
- * - Until RN-5 opens dispatch, only the test harness sets a placement and only the test harness hands the options
- *   builder a {@link NodeTurnsPort} (`node-placement.no-dispatch.test.ts`). A placed card on a host without the port
- *   does not start ({@link NodeTurnUnavailableError}) — never on the main host.
+ * - RN-5 (#1534) opens dispatch: `agent place` (an admin's own card on the admin's own node, while
+ *   `remoteNodes.dispatch` is on) writes a placement that names its maker (`placedBy`), and the Claude handler hands the
+ *   options builder the {@link NodeTurnsPort} only for an admin's placement with the switch on
+ *   (`src/remote-node-dispatch.ts`; `node-placement.no-dispatch.test.ts` holds both to those places). A placed card on a
+ *   host without the port does not start ({@link NodeTurnUnavailableError}) — never on the main host.
  */
 import * as path from 'node:path';
 import type { NodePlacement } from '../types';
 import type { RemoteClaudeProcessFactory } from './claude-child-process-registry';
+import type { PathFactsHost } from './policy/path-facts';
 import type { NodeTurnStage, ToolPolicyResult } from './policy/tool-policy';
 
 export type { NodePlacement };
@@ -49,6 +52,22 @@ export interface NodeTurnRequest {
   readonly pluginDirs?: readonly string[];
   /** #1533 (V4c.2) — the Slack uploads this turn brings: the node puts them in the card's folder before the CLI starts. */
   readonly uploads?: readonly NodeUpload[];
+  /**
+   * #1534 (V5.5) — the session's owner: the placed node's owner must be the same person, at every spawn, or the turn does
+   * not start. Absent: does not start.
+   */
+  readonly sessionOwner?: string;
+  /** #1534 (V5.6) — the turn's Slack thread, named in the owner's notice of a turn someone else started. */
+  readonly thread?: { readonly channel: string; readonly threadTs?: string };
+}
+
+/**
+ * #1534 (D7) — the node's path facts for one turn: `judge` runs a judgment (the policy of one call) on facts the node
+ * answers over the turn's connection, asking for what it lacks round by round; a fact the node does not give in time,
+ * or gives incompletely, refuses (`src/remote-node/workspace-host.ts`).
+ */
+export interface NodeTurnWorkspace {
+  judge<T>(judge: (facts: PathFactsHost) => T): Promise<T>;
 }
 
 /** #1533 — one upload of a node turn: the bot's copy here, its place in the card's folder on the node, its size. */
@@ -98,6 +117,14 @@ export interface PreparedNodeTurn {
    * switched it off and this is the owner's own turn.
    */
   readonly sandbox: 'on' | 'off';
+  /**
+   * #1534 — the turn's speaker is the node's owner. Anyone else's turn (an admin's instruction, D4) gets the default
+   * sandbox, a notice to the owner before the node runs anything, a record — and no explicit MCP allow
+   * (`NODE_CARD_MCP_ALLOW` is the owner's turns only).
+   */
+  readonly ownerTurn: boolean;
+  /** #1534 (D7) — where the turn's hook gets the node's path facts for the write boundary and the secret paths. */
+  readonly workspace: NodeTurnWorkspace;
 }
 
 /** The main side's node-turn services, as the options builder sees them (`src/remote-node/node-turns.ts`). */
@@ -115,6 +142,7 @@ export class NodeTurnUnavailableError extends Error {
 
 const NODE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SLACK_ID = /^[A-Za-z0-9_:-]{1,64}$/;
 
 /** The placement, checked; throws {@link NodeTurnUnavailableError} for a damaged one. */
 export function assertNodePlacement(candidate: unknown): NodePlacement {
@@ -129,7 +157,15 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   if (p.repo !== undefined && (typeof p.repo !== 'string' || !REPO.test(p.repo))) {
     throw new NodeTurnUnavailableError('배치 기록의 저장소가 손상됨');
   }
-  return { nodeId: p.nodeId, workDir: p.workDir, ...(p.repo !== undefined ? { repo: p.repo as string } : {}) };
+  if (p.placedBy !== undefined && (typeof p.placedBy !== 'string' || !SLACK_ID.test(p.placedBy))) {
+    throw new NodeTurnUnavailableError('배치 기록의 배치한 사람이 손상됨');
+  }
+  return {
+    nodeId: p.nodeId,
+    workDir: p.workDir,
+    ...(p.repo !== undefined ? { repo: p.repo as string } : {}),
+    ...(p.placedBy !== undefined ? { placedBy: p.placedBy as string } : {}),
+  };
 }
 
 /**

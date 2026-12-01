@@ -92,6 +92,7 @@ function nodeTurns() {
   return createNodeTurns({
     // #1533 â€” the node's registry row: its owner and work root (the card's folder goes relative to it).
     nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
+    notifyOwner: async () => undefined,
     hub: {
       openChannel: (): Promise<FrameChannel> => {
         const { main, node } = channelPair();
@@ -154,6 +155,7 @@ describe('the spawn frameâ€™s secrets: every relayed env value but the builderâ€
     expect(JSON.stringify((servers.filesystem as { args: string[] }).args)).toContain(USER);
 
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: `work:C0123ABCD:1700000000.000100`,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -168,6 +170,7 @@ describe('the spawn frameâ€™s secrets: every relayed env value but the builderâ€
 
     // The same turn with a real Authorization header value copied into another server's args: refused, no channel.
     const again = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: `work:C0123ABCD:1700000000.000100`,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -190,6 +193,7 @@ describe('the spawn frameâ€™s secrets: every relayed env value but the builderâ€
     const servers = await builtServers();
     for (const [name, value] of Object.entries(DB_ENV)) {
       const prepared = nodeTurns().prepare({
+        sessionOwner: 'U0OWNER',
         sessionKey: `work:C0123ABCD:1700000000.000100`,
         placement: PLACEMENT,
         mainEnv: MAIN_ENV,

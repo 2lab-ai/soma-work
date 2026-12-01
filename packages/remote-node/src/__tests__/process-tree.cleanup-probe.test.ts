@@ -48,7 +48,10 @@ describe('a signature check is cancelled at the scan deadline (#1545 b)', () => 
     const { program, pidFile } = hangingVerifier();
     const controller = new AbortController();
     const started = Date.now();
-    const verdict = isTrustedAppBundle('/Applications/X.app', 'anchor apple generic', { program, signal: controller.signal });
+    const verdict = isTrustedAppBundle('/Applications/X.app', 'anchor apple generic', {
+      program,
+      signal: controller.signal,
+    });
     await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '');
     const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     expect(alive(pid)).toBe(true);
@@ -56,7 +59,7 @@ describe('a signature check is cancelled at the scan deadline (#1545 b)', () => 
     expect(await verdict).toBe(false);
     expect(Date.now() - started).toBeLessThan(10_000);
     await until(() => !alive(pid));
-  });
+  }, 20_000);
 
   it('verifiedAppBundles stops the checks still running at its deadline', async () => {
     const { program, pidFile } = hangingVerifier();
@@ -65,18 +68,20 @@ describe('a signature check is cancelled at the scan deadline (#1545 b)', () => 
     const since = Date.now() - 1_000;
     const row = { pid: 4242, ppid: 1, uid, state: 'S', started: new Date().toISOString(), path: '' };
     const lines = ['4242 NOENV /Applications/Hanging.app/Contents/MacOS/Hanging'];
-    const trusted = await verifiedAppBundles(lines, [row], {
+    const pending = verifiedAppBundles(lines, [row], {
       uid,
       since,
       home,
-      deadline: Date.now() + 300,
+      deadline: Date.now() + 3_000,
       verifier: program,
     });
-    expect(trusted.size).toBe(0);
-    await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '');
+    // The verifier is running (it hangs: it would run its 30 s past the scan without the cancel).
+    await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '', 3_000);
     const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    const trusted = await pending;
+    expect(trusted.size).toBe(0);
     await until(() => !alive(pid));
-  });
+  }, 20_000);
 });
 
 describe('the node runs the process listing it needs before it takes work (#1545 b)', () => {

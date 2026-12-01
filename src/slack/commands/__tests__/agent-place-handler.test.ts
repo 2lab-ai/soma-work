@@ -70,7 +70,10 @@ function ctx(user: string, text: string): CommandContext {
   return { user, channel: 'C1', threadTs: '1.1', text, say: vi.fn().mockResolvedValue({ ts: '2.2' }) };
 }
 
-const replyOf = (c: CommandContext) => String((c.say as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0]?.text ?? '');
+const replyOf = (c: CommandContext) => {
+  const calls = (c.say as ReturnType<typeof vi.fn>).mock.calls;
+  return String(calls[calls.length - 1]?.[0]?.text ?? '');
+};
 
 beforeEach(() => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-place-'));

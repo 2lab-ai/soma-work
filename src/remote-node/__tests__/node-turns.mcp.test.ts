@@ -99,6 +99,7 @@ function nodeTurns() {
   return createNodeTurns({
     // #1533 — the node's registry row: its owner and work root (the card's folder goes relative to it).
     nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
+    notifyOwner: async () => undefined,
     hub: {
       openChannel: (_nodeId: string, request: { sessionKey: string; turnId: string }): Promise<FrameChannel> => {
         const { main, node } = channelPair();
@@ -158,6 +159,7 @@ async function waitFor<T>(probe: () => T | undefined | false, what: string, ms =
 describe('a node turn’s MCP servers (V4b.3)', () => {
   it('relays the main side’s servers, keeps in-process ones (gated), and passes on only what carries nothing of ours', () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -181,6 +183,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
 
   it('the spawn frame — env and --mcp-config — holds no forbidden key and no main secret value', async () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -208,6 +211,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
 
   it('the wire guard knows the relayed servers’ values: a frame that carried one is not sent', () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -259,6 +263,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
         headers: { Cookie: 'session=cookie-SECRET-1532-05' },
       };
       const prepared = nodeTurns().prepare({
+        sessionOwner: 'U0OWNER',
         sessionKey: SESSION,
         placement: PLACEMENT,
         mainEnv: MAIN_ENV,
@@ -279,6 +284,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
       headers: { Cookie: 'session=cookie-SECRET-1532-05' },
     };
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -292,6 +298,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
 
   it('without the turn’s policy no MCP server reaches the node', () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -304,6 +311,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
 describe('a node turn’s relay and file bridge on the data connection (V4b.1 · V4b.4 wiring)', () => {
   async function startTurn() {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,

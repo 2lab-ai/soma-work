@@ -192,9 +192,11 @@ import { setActiveCpuLimits, UserCpuLimits } from './process-monitor/cpu-limits'
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
+import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import {
   getRemoteNodesConfig,
+  isNodeDispatchOn,
   isNodeRegistrationOn,
   parseRemoteNodesConfig,
   setRemoteNodesConfig,
@@ -704,6 +706,14 @@ async function start() {
     // do not exist and no remote-node code is loaded. Read once; a change needs a restart.
     setRemoteNodesConfig(parseRemoteNodesConfig(appConfig.remoteNodes, (message) => logger.warn(message)));
     if (isNodeRegistrationOn()) timing(`Remote node registration on (nodes dial ${getRemoteNodesConfig().publicUrl})`);
+    // #1534 (RN-5) — dispatch: an admin's placed cards run on their nodes. A turn someone other than the node's owner
+    // speaks in reaches the node only once the owner got this DM (V5.6).
+    if (isNodeDispatchOn()) {
+      setNodeOwnerNotifier(async (notice) => {
+        await app.client.chat.postMessage({ channel: notice.owner, text: nodeOwnerNoticeText(notice) });
+      });
+      timing('Remote node dispatch on (admin placements only)');
+    }
     // Node turns' GitHub tokens a previous run left usable are revoked now, whatever the switch says (#1531): no turn
     // outlives a restart. Only the ledger is read — with none on disk nothing of the remote code is loaded.
     void sweepNodeGitTokensAtStart(DATA_DIR).then(

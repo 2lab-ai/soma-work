@@ -109,9 +109,57 @@ function hasEntries(value: unknown): boolean {
   return typeof value === 'object' && value !== null && Object.keys(value).length > 0;
 }
 
+/** A word naming a credential, in a flag or a URL query name. */
+const CREDENTIAL_WORD =
+  /(?:token|secret|passw(?:or)?d|passwd|pwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|auth|credential|signature|session[-_]?id|client[-_]?secret|bearer|\bkey\b|[-_]key$|^key)/i;
+/** Values that look like a credential by their shape alone (GitHub, Slack, OpenAI-style, AWS access key ids, JWTs). */
+const CREDENTIAL_SHAPE =
+  /^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abpors]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})$/;
+
+/** The credentials a URL carries: its user info and the values of query names that name a credential. */
+function urlCredentials(text: string): string[] {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  if (url.password) out.push(decodeURIComponent(url.password));
+  if (url.username && url.password) out.push(decodeURIComponent(url.username));
+  for (const [name, value] of url.searchParams) {
+    if (value && (CREDENTIAL_WORD.test(name) || CREDENTIAL_SHAPE.test(value))) out.push(value);
+  }
+  return out;
+}
+
 /**
- * #1532 (R6, .prd/42 §2) — a node card's MCP config. soma-work's own stdio servers and every server whose `env` or
- * `headers` the main side fills (a token, a context) stay on the main side: the node CLI gets
+ * #1552 — the credentials an MCP server's arguments or URL carry: a flag that names one and its value
+ * (`--api-key x`, `--token=x`), a value shaped like a known token, a URL's user info or credential query values (in its
+ * `url` or in an argument). A server with any of them stays on the main side (relayed) like one whose `env` or
+ * `headers` the main side fills, and the values join what the wire guard refuses in a spawn frame (`relayedValues`).
+ */
+export function argumentCredentials(config: Readonly<Record<string, unknown>>): string[] {
+  const out: string[] = [];
+  if (typeof config.url === 'string') out.push(...urlCredentials(config.url));
+  const args = Array.isArray(config.args) ? config.args.filter((a): a is string => typeof a === 'string') : [];
+  args.forEach((arg, i) => {
+    const flag = /^--?([A-Za-z0-9][A-Za-z0-9_.-]*)(?:=(.*))?$/s.exec(arg);
+    if (flag && CREDENTIAL_WORD.test(flag[1])) {
+      const value = flag[2] ?? args[i + 1];
+      if (value !== undefined && value !== '' && !value.startsWith('-')) out.push(value);
+      return;
+    }
+    if (CREDENTIAL_SHAPE.test(arg)) out.push(arg);
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg)) out.push(...urlCredentials(arg));
+  });
+  return [...new Set(out)];
+}
+
+/**
+ * #1532 (R6, .prd/42 §2) — a node card's MCP config. soma-work's own stdio servers, every server whose `env` or
+ * `headers` the main side fills (a token, a context) and (#1552) every server whose arguments or URL carry a credential
+ * (`argumentCredentials`) stay on the main side: the node CLI gets
  * `soma-agent mcp-relay <relayId>` in their place, so nothing of theirs crosses the wire. In-process (SDK) servers stay
  * — their calls come back to the main side as control messages, and the node-turn port gates them. A server with
  * neither (an external server the node can start itself) goes to the node as it is.
@@ -128,7 +176,12 @@ export function splitNodeMcpServers(
       out[name] = config;
       continue;
     }
-    if (isInternalMcpServerName(name) || hasEntries(fields.env) || hasEntries(fields.headers)) {
+    if (
+      isInternalMcpServerName(name) ||
+      hasEntries(fields.env) ||
+      hasEntries(fields.headers) ||
+      argumentCredentials(fields).length > 0
+    ) {
       const relayId = newRelayId();
       relays.push({ relayId, server: name, config: fields });
       out[name] = { type: 'stdio', command: NODE_MCP_RELAY_COMMAND, args: [NODE_MCP_RELAY_SUBCOMMAND, relayId] };
