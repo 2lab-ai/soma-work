@@ -126,7 +126,7 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
     }
   };
   const roots = writable.flatMap(spellings);
-  const within = (p: string, root: string) => p === root || p.startsWith(root === '/' ? '/' : `${root}/`);
+  const within = (p: string, root: string) => pathWithin(p, root);
   const writes = (p: string) => roots.some((root) => within(p, root));
   // Review round 3 of #1564 — a program that is a link into a writable root is one a turn could replace (an owner's
   // sandbox-off turn writes the whole work root): its folder goes too.
@@ -141,7 +141,7 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
       const entry = path.join(folder, name);
       try {
         if (!fs.lstatSync(entry).isSymbolicLink()) return false;
-        const places = resolutionPlaces(entry);
+        const places = resolutionPlaces(entry, { everyStep: true });
         return places === undefined || places.some(writes);
       } catch {
         return false;
@@ -173,7 +173,7 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
  * target there or not (a turn could put it in place). Undefined when it does not resolve (a cycle, a chain past 40
  * links, a link that cannot be read): a place nobody can name.
  */
-export function resolutionPlaces(p: string): string[] | undefined {
+export function resolutionPlaces(p: string, options: { readonly everyStep?: boolean } = {}): string[] | undefined {
   const places: string[] = [];
   let pending = path.resolve(p).split('/').filter(Boolean);
   let at = '/';
@@ -197,6 +197,8 @@ export function resolutionPlaces(p: string): string[] | undefined {
       return places;
     }
     if (!isLink) {
+      // Bot review at 007934b6 (P1): every folder on the way, when asked — a turn could swap one it writes for a link.
+      if (options.everyStep) places.push(next);
       at = next;
       continue;
     }
@@ -213,6 +215,15 @@ export function resolutionPlaces(p: string): string[] | undefined {
   }
   places.push(at);
   return places;
+}
+
+/**
+ * `p` is `root` or below it — on macOS case-blind, as its file systems are (bot review at 0c20ced4: a link spelled
+ * `SOMA-WORK` reaches `soma-work`).
+ */
+export function pathWithin(p: string, root: string): boolean {
+  const [a, b] = process.platform === 'darwin' ? [p.toLowerCase(), root.toLowerCase()] : [p, root];
+  return a === b || a.startsWith(b === '/' ? '/' : `${b}/`);
 }
 
 /** The system's own program folders: the CLI's PATH when none of the configured ones may be run from. */

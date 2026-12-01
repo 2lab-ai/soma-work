@@ -199,6 +199,44 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     }
   });
 
+  // Bot review at 007934b6 (P1): a program link whose target climbs through a folder of the work root (`work/p/../..`) —
+  // a turn could swap that folder for a link — takes its folder off the PATH, though where it lands now is safe.
+  it('drops a PATH folder holding a program link that passes through the work root on its way', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-through-')));
+    const work = path.join(root, 'home', 'work');
+    fs.mkdirSync(path.join(work, 'p'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'home', 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'home', 'tools', 'git'), '#!/bin/sh\n', { mode: 0o755 });
+    const bin = path.join(root, 'home', 'bin');
+    fs.mkdirSync(bin);
+    // Written as is (not normalised): the link itself climbs through `work/p`.
+    fs.symlinkSync(`${work}/p/../../tools/git`, path.join(bin, 'git'));
+    try {
+      expect(runnablePath([bin, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Bot review at 0c20ced4 (P1): macOS names are case-blind — a link spelled `SOMA-WORK` is the work root.
+  it.skipIf(process.platform !== 'darwin')(
+    'a program link into the work root spelled in another case is the work root',
+    () => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-case-')));
+      const work = path.join(root, 'soma-work');
+      fs.mkdirSync(work);
+      fs.writeFileSync(path.join(work, 'git'), '#!/bin/sh\n', { mode: 0o755 });
+      const bin = path.join(root, 'bin');
+      fs.mkdirSync(bin);
+      fs.symlinkSync(path.join(root, 'SOMA-WORK', 'git'), path.join(bin, 'git'));
+      try {
+        expect(runnablePath([bin, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
   // card's): the system folders instead.
   it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {

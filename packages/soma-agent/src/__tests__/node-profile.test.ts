@@ -374,6 +374,57 @@ describe('materializeProfile', () => {
     ).rejects.toThrow(/inside the work root/);
   });
 
+  // Bot review at 007934b6 (P1): an entry point whose link climbs through a folder of the work root — refused.
+  it('review round 3 of #1564: an agent script linked through the work root refuses the spawn', async () => {
+    const n = node('script-through-work');
+    const home = path.join(dir, 'script-through-work');
+    fs.mkdirSync(path.join(n.workRoot, 'p'), { recursive: true });
+    fs.mkdirSync(path.join(home, 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'tools', 'cli.js'), '');
+    fs.mkdirSync(path.join(home, 'opt-agent'));
+    fs.symlinkSync(`${n.workRoot}/p/../../tools/cli.js`, path.join(home, 'opt-agent', 'cli.js'));
+    const folders = programFolders({}, ['/usr/bin/node', path.join(home, 'opt-agent', 'cli.js')], [n.workRoot]);
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(NodeProfileError);
+  });
+
+  // Bot review at a6cac007 (P1): an owner's sandbox-off turn writes the temp folder too — a program installed there (an
+  // agent run from `/tmp/agent/dist/cli.js`, its `node_modules` beside it) refuses the spawn.
+  it('review round 3 of #1564: a program folder inside the temp folder refuses the spawn', async () => {
+    const n = node('inside-temp');
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: [`/tmp/agent-${process.pid}/dist`],
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root or the temp folder/);
+  });
+
+  // Bot review at 0c20ced4 (P1): every turn-writable root, the temp folder too — an entry point linked through it.
+  it('review round 3 of #1564: an agent program linked through the temp folder refuses the spawn', async () => {
+    const hop = fs.mkdtempSync(path.join('/tmp', 'rn5-hop-'));
+    fs.mkdirSync(path.join(hop, 'p'));
+    const home = path.join(dir, 'program-through-temp');
+    fs.mkdirSync(home, { recursive: true });
+    const link = path.join(home, 'node-link');
+    fs.symlinkSync(`${hop}/p/../../../usr/bin/true`, link);
+    try {
+      expect(programFolders({}, [link], [path.join(home, 'soma-work'), '/tmp', '/private/tmp'])).toContain('/');
+    } finally {
+      fs.rmSync(hop, { recursive: true, force: true });
+    }
+  });
+
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
     const n = node('home-inside-work');
     const inside = path.join(n.workRoot, '.soma-agent');
