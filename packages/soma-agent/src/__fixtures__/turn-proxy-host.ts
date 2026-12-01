@@ -4,9 +4,13 @@
  * `swtt_quiet_…` (its connection takes every frame and never answers), `swtt_answering_…` (its `mcp` requests are
  * answered at once), `swtt_throwing_…` (its connection throws on every send), `swtt_late_…` (it takes a request's first
  * frame and throws on the rest) and `swtt_malformed_…` (it answers with frames no decoder would pass: an `mcp` message
- * that is not text, an `rpc` result with nothing in it) — prints the proxy's URL as its first line, and runs until it
- * is killed.
+ * that is not text, an `rpc` result with nothing in it) — and `swtt_file_throwing_…`, a turn with a folder whose
+ * connection throws on every send: right after start the host itself delivers it two `file-read` calls (a file that
+ * is there, one that is not), so both of their asynchronous answers meet a throwing send; each send it sees is written
+ * as `send <type>` on stdout. It prints the proxy's URL as its first line and runs until it is killed.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { startTurnProxy } from '../turn-proxy';
 
 export const QUIET = 'swtt_quiet_turn_token_0123456789abcdef';
@@ -14,6 +18,7 @@ export const ANSWERING = 'swtt_answering_turn_token_0123456789abcdef';
 export const THROWING = 'swtt_throwing_turn_token_0123456789abcdef';
 export const LATE = 'swtt_late_throwing_turn_token_0123456789abcdef';
 export const MALFORMED = 'swtt_malformed_answers_turn_token_0123456789abcdef';
+export const FILE_THROWING = 'swtt_file_throwing_turn_token_0123456789abcdef';
 
 async function main(): Promise<void> {
   const runDir = process.argv[2];
@@ -63,6 +68,33 @@ async function main(): Promise<void> {
     isClosed: false,
   });
   process.stdout.write(`${proxy.url}\n`);
+  const folder = path.join(runDir, 'file-turn');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'there.txt'), 'there');
+  const fileTurn = proxy.addTurn(
+    FILE_THROWING,
+    {
+      send(frame) {
+        process.stdout.write(`send ${frame.type}\n`);
+        throw new Error('this connection throws on every send');
+      },
+      isClosed: false,
+    },
+    { workDir: folder },
+  );
+  for (const [id, file] of [
+    [1, 'there.txt'],
+    [2, 'missing.txt'],
+  ] as const) {
+    fileTurn.deliver({
+      ch: 'rpc',
+      type: 'call',
+      id,
+      method: 'file-read',
+      token: FILE_THROWING,
+      params: { path: path.join(folder, file), offset: '0', length: '10' },
+    });
+  }
 }
 
 if (process.argv[1]?.endsWith('turn-proxy-host.ts')) {
