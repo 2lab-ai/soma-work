@@ -63,6 +63,8 @@ export interface RemoteClaudeProcessOptions {
   readonly secretValues?: readonly string[];
   /** The main side's own locations and LLM endpoint: none may appear anywhere in the spawn frame. */
   readonly mainPaths?: readonly string[];
+  /** Review round 3 of #1564 — the node's own paths (its registered work root): never taken for main ones. */
+  readonly nodePaths?: readonly string[];
   /** Default {@link DEFAULT_KILL_EXIT_DEADLINE_MS}. */
   readonly killExitDeadlineMs?: number;
   /** Default {@link DEFAULT_MAX_BUFFERED_STDOUT}. */
@@ -132,6 +134,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     const findings = inspectSpawnFrame(options.spawn, {
       secretValues: options.secretValues,
       mainPaths: options.mainPaths,
+      nodePaths: options.nodePaths ?? [],
     });
     if (findings.length > 0) {
       // Nothing was sent and nothing will be: close the channel now, fail once the SDK has its listeners on.
@@ -328,6 +331,7 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
       spawn,
       secretValues,
       mainPaths,
+      nodePaths: target.nodePaths ?? [],
       signal: options.signal,
       onStderr,
       killExitDeadlineMs: target.killExitDeadlineMs,
