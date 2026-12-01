@@ -1087,6 +1087,20 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     nodeRunStarted('C123:100.0');
     expect(saves).toBe(0);
     expect(plain.snapshot().entries).toEqual([]);
+    // Nor does a switch off ever make a card fall back to main (no planner: nothing is handed, the placement stays).
+    plain.holdForNode(
+      { userId: OWNER, sessionKey: 'C123:100.0', channel: CHANNEL, threadTs: '100.0', message: message('100.0') },
+      NODE,
+    );
+    const card = {
+      ownerId: OWNER,
+      channelId: CHANNEL,
+      threadTs: '100.0',
+      nodePlacement: { nodeId: NODE, workDir: '/Users/owner/soma-work/100', placedBy: OWNER },
+    };
+    expect(fallBackToMain(card, 'C123:100.0')).toBe(false);
+    expect(card.nodePlacement).toBeDefined();
+    expect(plain.snapshot().entries).toEqual([expect.objectContaining({ nodeRequest: 'taken' })]);
   });
 
   // Review round 3 of #1571 (fable P2): with the switches off nothing of the node fallback exists — a thread's own
