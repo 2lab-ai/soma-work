@@ -837,7 +837,8 @@ describe('merged views — trinity code review R4 follow-ups', () => {
     // <ui-agent-queue> observes its own width (ResizeObserver) and re-lays its timeline out;
     // the page only learns the section's new height for the shift cache.
     const body = iife('initCapacityResize');
-    expect(body).toContain("getElementById('capacity')");
+    // #1556: the whole capacity row — its tiles and the wide view a tile opens under them.
+    expect(body).toContain("getElementById('cap-row')");
     expect(body).toContain('new ResizeObserver(');
     expect(body).toContain('contentRect.height');
     expect(body).toContain('scheduleLayoutRefresh(40)');
