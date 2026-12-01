@@ -55,7 +55,7 @@ import {
 import { createRemoteProcessFactory } from '../agent-runtime/remote/remote-claude-process';
 import { buildRemoteQueryEnv } from '../auth/query-env-builder';
 import { Logger } from '../logger';
-import { type NodeMcpServers, splitNodeMcpServers } from '../mcp-config-builder';
+import { BUILDER_NON_SECRET_ENV_NAMES, type NodeMcpServers, splitNodeMcpServers } from '../mcp-config-builder';
 import { modelCatalog } from '../model-catalog';
 import { CallClearance } from './call-clearance';
 import { FileBridge, withUploadRoot } from './file-bridge';
@@ -82,17 +82,20 @@ function stringValues(value: unknown): Record<string, string> {
 const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*\s+(\S.*)$/;
 
 /**
- * #1532 — the credentials a relayed server's config carries, which must never reach the node: every value of its
- * `headers` (a header on an MCP server is how it is authenticated) and a header's credential after its scheme, and the
- * values of its `env` whose NAME is a credential's by the wire guard's own name rules (`secretValuesOf`). Not every env
- * value: the builder puts identifiers and paths there too (server-tools' `SOMA_REQUESTER` is the speaker's Slack id,
- * which is also in the filesystem server's `/tmp/<id>`) — searched for as secrets, they refused every Slack turn.
- * The builder's env names that are not a credential's are listed in `node-turns.mcp-builder.test.ts`.
+ * #1532 — what of a relayed server's config must never reach the node (the wire guard refuses a spawn frame — env,
+ * args, `--mcp-config` — with any of it): every value of its `headers` (a header on an MCP server is how it is
+ * authenticated) and a header's credential after its scheme, and every value of its `env` — deny by default, a
+ * credential under any name (`DATABASE_URL` with its password, an unknown name) included — except under the names the
+ * builder emits for identifiers, paths and contexts (`BUILDER_NON_SECRET_ENV_NAMES`): searched for as secrets, the
+ * speaker's id (server-tools' `SOMA_REQUESTER`, also in `/tmp/<id>`) refused every Slack node turn.
  */
 export function relayedValues(config: Readonly<Record<string, unknown>>): string[] {
   const headers = Object.values(stringValues(config.headers));
   const credentials = headers.flatMap((value) => AUTH_SCHEME.exec(value)?.[1] ?? []);
-  return [...new Set([...secretValuesOf(stringValues(config.env)), ...headers, ...credentials])];
+  const env = Object.entries(stringValues(config.env))
+    .filter(([name]) => !BUILDER_NON_SECRET_ENV_NAMES.has(name))
+    .map(([, value]) => value);
+  return [...new Set([...env, ...headers, ...credentials])];
 }
 
 const logger = new Logger('RemoteNodeTurns');
@@ -237,7 +240,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           })
         : {};
       // The relayed servers' credentials stay here: the wire guard refuses a spawn frame — env, args, `--mcp-config` —
-      // with any of them (`relayedValues`: header values, credential-named env values).
+      // with any of them (`relayedValues`: header values, every env value but the builder's identifiers).
       const relayedSecrets = mcpSplit.relays.flatMap((relay) => relayedValues(relay.config));
       const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
       const turnTokens = new Map<string, string>();

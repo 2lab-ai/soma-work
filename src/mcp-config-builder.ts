@@ -57,6 +57,37 @@ const NATIVE_INTERACTIVE_TOOLS = ['AskUserQuestion'];
  */
 const NATIVE_CRON_TOOLS = ['CronCreate', 'CronDelete', 'CronList'];
 
+/**
+ * #1532 — the env names this builder fills with identifiers, paths and contexts — never a credential. Of a node
+ * card's relayed servers, every other env value is a secret of the spawn frame (deny by default: a credential under any
+ * name — `DATABASE_URL`, an unknown one — is searched for and refused, `relayedValues` in `remote-node/node-turns.ts`).
+ * A new env name the builder emits for something that is not a credential goes here, or every Slack node turn whose
+ * frame happens to carry that value (server-tools' `SOMA_REQUESTER` is the speaker's id, also in `/tmp/<id>`) is
+ * refused. `node-turns.mcp-builder.test.ts` holds the builder's output to this list.
+ */
+export const BUILDER_NON_SECRET_ENV_NAMES: ReadonlySet<string> = new Set([
+  'ADMIN_USERS',
+  'SLACK_CONTEXT',
+  'SLACK_MCP_CONTEXT',
+  'SOMA_AGENT_CONFIGS',
+  'SOMA_ARTIFACT_INDEX',
+  'SOMA_AUDIT_DIR',
+  'SOMA_COMMAND_CONTEXT',
+  'SOMA_CONFIG_FILE',
+  'SOMA_CRON_CONTEXT',
+  'SOMA_DATA_DIR',
+  'SOMA_DISPLAY_LANG',
+  'SOMA_DOWNLOAD_DIR',
+  'SOMA_PHONE_CONTEXT',
+  'SOMA_PHONE_DIR',
+  'SOMA_REQUESTER',
+  'SOMA_SECRETS_DIR',
+  'SOMA_UPLOAD_EXTRA_ROOTS',
+  'SOMA_UPLOAD_ROOTS',
+  'SOMA_WORK_QUEUE_CONTEXT',
+  'SSH_AUTH_SOCK',
+]);
+
 /** #1532 — one MCP server of a node card that runs on the main side, reached through a relay. */
 export interface NodeMcpRelay {
   /** The id the node CLI's config names it by (`soma-agent mcp-relay <relayId>`). */
