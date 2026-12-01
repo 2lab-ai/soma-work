@@ -284,10 +284,9 @@ describe('buildStreamOptions — a card placed on a node', () => {
 
   /**
    * Review round 1 of #1564: the hook judges a path relative to the card's folder where it lands on the node (astra P1 —
-   * `ctx.pathCwd`), the node agent's home closed for every speaker (grok · astra P1), and the session knows whose turn
-   * runs (the steer gate of the slack handler reads it).
+   * `ctx.pathCwd`), the node agent's home closed for every speaker (grok · astra P1).
    */
-  it('its policy hook judges a relative path from the card’s folder on the node; the session knows whose turn runs', async () => {
+  it('its policy hook judges a relative path from the card’s folder on the node, for every speaker', async () => {
     for (const ownerTurn of [true, false]) {
       const { port } = fakePort();
       const agentHomeFacts: PathFactsHost = {
@@ -311,7 +310,6 @@ describe('buildStreamOptions — a card placed on a node', () => {
         { queryEnv: { ...MAIN_ENV }, session: card, slackContext },
         makeDeps({ nodeTurns: port }),
       );
-      expect(card.nodeTurnOwnerTurn).toBe(ownerTurn);
       const hook = ((options.hooks?.PreToolUse ?? []) as Array<{ hooks: Hook[] }>)[0].hooks[0];
       const out = await hook({
         hook_event_name: 'PreToolUse',
@@ -322,16 +320,6 @@ describe('buildStreamOptions — a card placed on a node', () => {
       expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
       expect(out.hookSpecificOutput?.permissionDecisionReason).toMatch(/node agent/);
     }
-    // A turn the port refused leaves no speaker's mark behind.
-    const refused = session({ nodePlacement: PLACEMENT, nodeTurnOwnerTurn: true });
-    const { port } = fakePort();
-    port.prepare.mockImplementation(() => {
-      throw new NodeTurnUnavailableError('refused');
-    });
-    await expect(
-      buildStreamOptions({ queryEnv: { ...MAIN_ENV }, session: refused, slackContext }, makeDeps({ nodeTurns: port })),
-    ).rejects.toThrow('refused');
-    expect(refused.nodeTurnOwnerTurn).toBeUndefined();
   });
 
   it('without the node’s path facts (no answer), its policy hook refuses the writers', async () => {

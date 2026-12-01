@@ -144,6 +144,8 @@ describe('SlackHandler — follow-up queue host', () => {
       setSteerSignals: vi.fn(),
       setHoldReleaseGate: vi.fn(),
       requestHoldRelease: vi.fn(),
+      // #1533 (review R4 of #1553) — who the running CLI turn runs as: the owner, whose turn `startBusyTurn` starts.
+      liveTurnSpeaker: vi.fn(() => 'U_OWNER'),
     };
 
     const store = {
@@ -3866,9 +3868,10 @@ describe('SlackHandler — follow-up queue host', () => {
       it('a node card: words wait for the open behind a refused one; a later attachment does not hold them', async () => {
         const steerTurn = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
         claudeHandler.steerTurn = steerTurn;
+        // Review R4 — no CLI turn runs before the open: nobody to compare the speaker with, the push is refused.
+        let opened = false;
+        claudeHandler.liveTurnSpeaker = vi.fn(() => (opened ? 'U_OWNER' : undefined));
         registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
-        // #1534 — the running turn is the owner's own (the node-turn port marks it as it prepares the turn).
-        registrySession.nodeTurnOwnerTurn = true;
         try {
           const turn = turnStillSettingUp();
           await tick();
@@ -3887,6 +3890,7 @@ describe('SlackHandler — follow-up queue host', () => {
           const row = (ts: string) => items().find((item: any) => item.message.ts === ts);
           expect(steerTurn).toHaveBeenCalledTimes(1);
 
+          opened = true;
           reachModel(turn.epoch());
           for (let i = 0; i < 6; i++) await tick();
 
@@ -3900,7 +3904,6 @@ describe('SlackHandler — follow-up queue host', () => {
           await turn.release();
         } finally {
           delete registrySession.nodePlacement;
-          delete registrySession.nodeTurnOwnerTurn;
         }
       });
 
@@ -4413,8 +4416,6 @@ describe('SlackHandler — follow-up queue host', () => {
     it('a node card’s message without files still steers', async () => {
       const steerTurn = withLiveTurn();
       registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
-      // The running turn is the owner's own (the node-turn port's `ownerTurn`, set as it was prepared).
-      registrySession.nodeTurnOwnerTurn = true;
       try {
         const { settle } = await startBusyTurn();
         await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
@@ -4422,31 +4423,6 @@ describe('SlackHandler — follow-up queue host', () => {
         await settle();
       } finally {
         delete registrySession.nodePlacement;
-        delete registrySession.nodeTurnOwnerTurn;
-      }
-    });
-
-    /**
-     * #1534 (merge of RN-4c review round 2 with RN-5's `ownerTurn`): the turn running on a node card may be someone
-     * else's — an admin's instruction (D4), or one nobody known said. The owner's words pushed into it would run with
-     * that turn's powers (an admin's: step 3 skipped), not the owner's: they wait for the next turn, the owner's own.
-     */
-    it.each([
-      ['an admin’s turn', false],
-      ['a turn not known to be the owner’s', undefined],
-    ])('a running node card, %s: the owner’s words wait for the next turn', async (_label, running) => {
-      const steerTurn = withLiveTurn();
-      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
-      registrySession.nodeTurnOwnerTurn = running;
-      try {
-        const { settle } = await startBusyTurn();
-        await handler.handleMessage(message({ ts: '333.444', text: '내 말도 넣어줘' }), say());
-        expect(steerTurn).not.toHaveBeenCalled();
-        expect(items()[0].state).toBe('queued');
-        await settle();
-      } finally {
-        delete registrySession.nodePlacement;
-        delete registrySession.nodeTurnOwnerTurn;
       }
     });
 
@@ -4539,6 +4515,92 @@ describe('SlackHandler — follow-up queue host', () => {
         await handler.handleMessage(message({ ts: '333.444', ...over }), say());
         expect(items()[0].state).toBe('queued');
         expect(claudeHandler.requestHoldRelease).toHaveBeenCalledWith(SESSION_KEY);
+        expect(gate(SESSION_KEY)).toBe(true);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    /**
+     * #1533 (review R4 of #1553): the CLI turn running on a node card has the powers of the person it runs as — the
+     * main MCP policy's user and admin bit are captured when its options are built, the node's sandbox goes by its
+     * speaker (`ClaudeHandler.liveTurnSpeaker`). So only that same person's words join it: the owner's words wait for
+     * the next turn when an admin started the running one (or nobody known did), and an admin's wait when the owner
+     * did. The next turn runs them once, as their own sender.
+     */
+    it.each([
+      ['an admin started it: the owner’s words', 'U_ADMIN', 'U_OWNER'],
+      ['nobody known started it: the owner’s words', null, 'U_OWNER'],
+      ['the owner started it: an admin’s words', 'U_OWNER', 'U_ADMIN'],
+    ])('a running node card turn — %s wait for the next turn and run there once, as their sender', async (_what, running, sender) => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => running);
+      vi.spyOn(handlerAny, 'authorizeFollowupInterrupt').mockReturnValue({ allowed: true });
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', user: sender, text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+        expect(steerTurn).not.toHaveBeenCalled();
+        const drained = startWithContinuation.mock.calls.slice(1).map((call: any[]) => String(call[0]));
+        expect(drained).toHaveLength(1);
+        expect(drained[0]).toContain('이것도 같이 봐줘');
+        expect(createAgentSession.mock.calls[1][2].user).toBe(sender);
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card turn the owner started: the owner’s words still join it', async () => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_OWNER');
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card whose handler cannot say whom its turn runs as: the owner’s words wait (fail closed)', async () => {
+      const steerTurn = withLiveTurn();
+      delete claudeHandler.liveTurnSpeaker;
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('any other card: the owner’s words join a turn an admin started, as before #1533 (golden)', async () => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_ADMIN');
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      await settle();
+    });
+
+    it('a running node card turn an admin started, held for background work: the owner’s waiting words end the hold', async () => {
+      withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_ADMIN');
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        const gate = claudeHandler.setHoldReleaseGate.mock.calls[0][0] as (key: string) => boolean;
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(items()[0].state).toBe('queued');
         expect(gate(SESSION_KEY)).toBe(true);
         await settle();
       } finally {

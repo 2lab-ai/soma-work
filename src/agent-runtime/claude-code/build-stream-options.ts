@@ -1186,8 +1186,6 @@ export async function buildStreamOptions(
     // #1533 — the turn's uploads go to the node once (this turn's spawn fetches them), then the session holds none —
     // once the turn is prepared (bot review of #1553): a turn refused before that keeps them for the next try.
     const uploads = session?.nodeUploads ?? [];
-    // #1534 — whose turn this is, known once the port prepared it (a refused turn leaves none: nothing joins it).
-    if (session) delete session.nodeTurnOwnerTurn;
     // #1533 — the plugins by their paths here: the port bundles them by content hash, the node runs its own copies.
     // Environment plugins stay on the main host — their skills are granted per person here (step 6b).
     const envRegistry = deps.getEnvSkillRegistry?.() ?? envSkillRegistry(undefined, PLUGINS_DIR, CONFIG_FILE);
@@ -1222,7 +1220,6 @@ export async function buildStreamOptions(
       },
       onPrepared: (prepared) => {
         nodePrepared = prepared;
-        if (session) session.nodeTurnOwnerTurn = prepared.ownerTurn;
       },
       // Review R1 of #1553 — a turn nobody known said (a host turn, a send with no signed-in actor) names no speaker:
       // the owner's sandbox-off switch never applies to it (#1534: it is not the owner's turn — notice and record).
