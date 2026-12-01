@@ -745,6 +745,57 @@ describe('restart notices only where someone must know or act (2026-12-01)', () 
     expect(onDisk.filter((r: any) => r.shutdownNotificationSent === true)).toHaveLength(0);
   });
 
+  /** Two cut turns: ts-cut and ts-cut2 (working at the stop). */
+  function twoCutTurns(graceful: boolean): void {
+    writePreviousRun({ graceful: false });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const second = { ...saved.find((r: any) => r.threadTs === 'ts-cut') };
+    Object.assign(second, { threadTs: 'ts-cut2', key: undefined, sessionId: 'sess-cut2', taskId: undefined });
+    delete second.pendingRetryAt;
+    saved.push(second);
+    for (const rec of saved) {
+      if (rec.threadTs === 'ts-retry') {
+        delete rec.pendingRetryAt;
+        delete rec.pendingRetrySessionId;
+      }
+      if (graceful) {
+        rec.shutdownNotificationSent = true;
+        rec.wasWorkingAtShutdown = rec.threadTs === 'ts-cut' || rec.threadTs === 'ts-cut2';
+      }
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+  }
+
+  it('a person who takes over the next cut turn during the pause gets no notice and no second resume', async () => {
+    twoCutTurns(true);
+    const b = boot({ hostRebooted: false });
+    // The person's message lands during the pause before the second notice: their turn holds the session.
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
+      (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
+    });
+
+    await runBoot(b);
+
+    expect(texts(b.postMessage).map((p: any) => p.ts)).toEqual(['ts-cut']);
+    expect(b.handleMessage).toHaveBeenCalledTimes(1);
+    expect(b.handleMessage.mock.calls[0][0]).toMatchObject({ thread_ts: 'ts-cut' });
+  });
+
+  it('a held session a person resumes during the pause gets no hold notice', async () => {
+    twoCutTurns(false);
+    const b = boot({ hostRebooted: true });
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
+      // As the person's message does: the hold ends.
+      const second = b.registry.getSessionByKey(b.key('ts-cut2'));
+      if (second) second.resumeHeldAt = undefined;
+    });
+
+    await runBoot(b);
+
+    const cutNotices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-cut' || p.ts === 'ts-cut2');
+    expect(cutNotices.map((p: any) => p.ts)).toEqual(['ts-cut']);
+  });
+
   it('a held boot still tells every held record (재개 대기), idle threads with nothing held get nothing', async () => {
     writePreviousRun({ graceful: false });
     addIdleStamped(5);

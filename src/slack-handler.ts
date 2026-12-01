@@ -9148,6 +9148,9 @@ export class SlackHandler {
       // recovery record — a busy host posted "다시 시도해주세요" into ~200–290 idle threads on each deploy, 2 s
       // apart, and its working sessions resumed 5–7 minutes late. Nothing pending: no post, no pause, nothing told.
       if (!isWorking && !held && retryInMinutes === undefined) continue;
+      // Paced between posts only — a record with nothing to say waits for nothing — and BEFORE the checks below, so
+      // they see a person's message that landed during the pause.
+      if (posted) await this.paceCrashRecovery();
       // This notice is the session's one restart notice: a later pass that holds it (goal, retry) does not post again.
       this.recovery.told.add(session.sessionKey);
       // A person resumed it while the notices before it were posting (the app takes messages meanwhile): their turn
@@ -9163,9 +9166,13 @@ export class SlackHandler {
         });
         continue;
       }
-
-      // Paced between posts only: a record with nothing to say waits for nothing.
-      if (posted) await this.paceCrashRecovery();
+      // Likewise a cut turn a person's message already took over: their turn carries it — no notice, no second resume.
+      if (isWorking && this.occupancy.driven(session.sessionKey)) {
+        this.logger.info('Cut turn already taken over by a person — no restart notice, no resume', {
+          sessionKey: session.sessionKey,
+        });
+        continue;
+      }
       posted = true;
 
       // Post notification message and capture its ts for use as synthetic event anchor
