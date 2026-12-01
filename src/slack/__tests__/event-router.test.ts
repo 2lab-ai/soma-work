@@ -119,6 +119,17 @@ describe('EventRouter', () => {
       );
     });
 
+    it('#1533 (review R1 of #1553): the emergency /compact replay (no compactRedispatch) runs as its sender, marked an admitted turn — the owner is not asked again', async () => {
+      await router.dispatchPendingUserMessage(
+        { channel: 'C123', threadTs: '111.222', user: 'U_ADMIN', ts: '111.336' },
+        '관리자 지시',
+      );
+      expect(mockMessageHandler).toHaveBeenCalledWith(
+        expect.objectContaining({ user: 'U_ADMIN', routeContext: { admittedReplay: true } }),
+        expect.any(Function),
+      );
+    });
+
     it('#1533 (review R1 of #1553): replays a turn with no known speaker as one — routeContext.actorUnknown', async () => {
       await router.dispatchPendingUserMessage(
         { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.334', actorUnknown: true },

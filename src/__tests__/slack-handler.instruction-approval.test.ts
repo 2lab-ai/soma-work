@@ -363,6 +363,17 @@ describe('SlackHandler — someone else’s instruction waits for the owner (#76
     });
   });
 
+  // #1533 (review R1 of #1553): the emergency /compact replay now runs as the person who sent the overflowed turn —
+  // a turn the gate already let through, which the host marks so; it is not held for the owner a second time.
+  it('the host’s replay of an admitted turn (routeContext.admittedReplay) runs as its sender, not held again', async () => {
+    await handler.handleMessage(
+      message({ user: 'U_OTHER', ts: '301.5', text: '관리자 지시', routeContext: { admittedReplay: true } } as any),
+      say,
+    );
+    expect(approvals.pendingFor(SESSION_KEY)).toEqual([]);
+    expect(startWithContinuation).toHaveBeenCalledTimes(1);
+  });
+
   it('a host turn (synthetic) and a top-level message are not held', async () => {
     await handler.handleMessage(message({ user: 'U_OTHER', ts: '301.0', synthetic: true }), say);
     expect(approvals.pendingFor(SESSION_KEY)).toEqual([]);
