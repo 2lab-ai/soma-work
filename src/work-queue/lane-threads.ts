@@ -27,7 +27,8 @@
  * never replaced by an empty one), a refused save keeps new roots from going out until it saves. A closed thread is
  * forgotten only after its record left the ledger, so the same record never gets a second root; an open thread whose
  * record left the ledger is closed as `기록 없음`. A Slack error that will not pass (deleted root, archived channel)
- * closes the thread instead of retrying forever. Only this host's bot writes these messages.
+ * closes the thread instead of retrying forever. When Slack asks to wait (a 429 with Retry-After), no lane-thread call
+ * goes out — for any run — until that wait has passed. Only this host's bot writes these messages.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -137,6 +138,17 @@ function slackError(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+/** How long Slack asked us to wait (its Retry-After, in seconds, on a refused 429) in ms; undefined when it did not. */
+function retryAfterMs(error: unknown): number | undefined {
+  const e = error as { code?: unknown; retryAfter?: unknown } | null;
+  if (e?.code !== 'slack_webapi_rate_limited_error') return undefined;
+  const seconds = Number(e.retryAfter);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
+}
+
+/** A Slack call not made: Slack asked us to wait and the wait has not passed. Tried again on a later look. */
+class SlackWaiting extends Error {}
+
 const STATUS_KO: Record<RunIssueStatus, string> = {
   waiting: '대기',
   running: '진행 중',
@@ -223,10 +235,6 @@ interface RunView {
   keys: string[];
   progress?: WorkQueueProgress;
   enteredAt: number;
-  /** When the lane granted it. */
-  grantedAt?: number;
-  /** When its thread learned it runs (the enter answer, or the host's wake). */
-  notifiedAt?: number;
   holder: { user: string; channel: string; threadTs: string };
   /** Live: waiting/running with its place. Ended: how. */
   live?: { state: 'waiting' | 'running'; position: number };
@@ -381,8 +389,6 @@ function viewOfEntry(ledger: WorkQueueLedger, e: WorkQueueEntry): RunView | unde
     keys: [...e.keys],
     progress: e.progress,
     enteredAt: e.enteredAt,
-    grantedAt: e.grantedAt,
-    notifiedAt: e.notifiedAt,
     holder: { ...e.holder },
     live: { state: e.state, position: queuePosition(ledger, e) },
   };
@@ -397,8 +403,6 @@ function viewOfRecord(r: LineRecord): RunView | undefined {
     keys: [...r.keys],
     progress: r.progress,
     enteredAt: r.enteredAt,
-    grantedAt: r.startedAt,
-    notifiedAt: r.notifiedAt,
     holder: { ...r.holder },
     ended: { end: r.end, endedAt: r.endedAt, reason: r.reason },
   };
@@ -415,9 +419,42 @@ export class LaneThreads {
   private running: Promise<void> | undefined;
   private pending: WorkQueueLedger | undefined;
   private readonly refused = new Set<string>();
+  /** Slack asked to wait until then (Retry-After): no lane-thread call before it, for any run. */
+  private slackWaitUntil = 0;
+  /** Every Slack call goes through {@link call}: none while Slack's wait runs. */
+  private readonly slack: LaneThreadSlack;
 
   constructor(private readonly deps: LaneThreadsDeps) {
     this.now = deps.now ?? Date.now;
+    const s = deps.slack;
+    this.slack = {
+      post: (channel, text, threadTs) => this.call(() => s.post(channel, text, threadTs)),
+      update: (channel, ts, text) => this.call(() => s.update(channel, ts, text)),
+      permalink: (channel, ts) => this.call(() => s.permalink(channel, ts)),
+      findOwn: (channel, mark, opts) => this.call(() => s.findOwn(channel, mark, opts)),
+    };
+  }
+
+  /** Slack asked to wait and the wait has not passed. */
+  private slackWaits(): boolean {
+    return this.now() < this.slackWaitUntil;
+  }
+
+  /** One Slack call — not made while Slack's wait runs; a 429 that names a wait starts one. */
+  private async call<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.slackWaits()) throw new SlackWaiting('Slack asked to wait');
+    try {
+      return await fn();
+    } catch (error) {
+      const wait = retryAfterMs(error);
+      if (wait !== undefined) {
+        this.slackWaitUntil = Math.max(this.slackWaitUntil, this.now() + wait);
+        this.logger.warn('Lane threads: Slack asked to wait — no lane-thread call until then', {
+          retryAfterMs: wait,
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -518,19 +555,18 @@ export class LaneThreads {
     const inLedger = new Set<string>();
     for (const e of ledger.entries) {
       inLedger.add(e.id);
+      // Every entry, deploy or not: a thread kept under its id for another run moves aside (closed below).
+      const t = this.threadOf(e.id, laneRunKey(e));
       const view = viewOfEntry(ledger, e);
-      if (!view) continue;
-      const t = this.threadOf(view);
-      if (t === null || t?.phase === 'closed') continue;
+      if (!view || t === null || t?.phase === 'closed') continue;
       await this.keep(view, config[e.queue], t);
     }
     for (const r of ledger.records) {
       if (inLedger.has(r.id)) continue;
       inLedger.add(r.id);
+      const t = this.threadOf(r.id, laneRunKey(r));
       const view = viewOfRecord(r);
-      if (!view) continue;
-      const t = this.threadOf(view);
-      if (t === null || t?.phase === 'closed') continue;
+      if (!view || t === null || t?.phase === 'closed') continue;
       // A batch that ended before its lane was configured here, or long ago, is history: no root for it.
       const since = Math.max(lanes[r.queue] ?? now, now - LANE_THREAD_KEEP_MS);
       if (!t && r.endedAt < since) continue;
@@ -542,20 +578,22 @@ export class LaneThreads {
   }
 
   /**
-   * The thread kept for this run. One kept under its id that is not proven to be this run (a new ledger counts from
-   * wq-1 again: when it lined up and the thread it runs in differ — {@link laneRunKey}; a record with no run key proves
-   * nothing) moves aside, to be closed under its own marks as an orphan, and this run gets its own — through the
-   * announce check like any new thread. Null while that move cannot be stored (nothing goes out for it then).
+   * The thread kept for run `run` of entry `id`. One kept under the id that is not proven to be this run (a new ledger
+   * counts from wq-1 again: when it lined up and the thread it runs in differ — {@link laneRunKey}; a record with no
+   * run key proves nothing) moves aside, to be closed under its own marks as an orphan, and this run gets its own —
+   * through the announce check like any new thread. Asked for every entry and record, with or without a deploy, so an
+   * id reused by a run that gets no thread still closes the old one. Null while that move cannot be stored (nothing
+   * goes out for it then).
    */
-  private threadOf(v: RunView): LaneThreadRecord | undefined | null {
+  private threadOf(id: string, run: string): LaneThreadRecord | undefined | null {
     const state = this.state;
     if (!state) return null;
-    const t = state.threads[v.id];
-    if (!t || t.run === laneRunKey(v)) return t;
-    state.threads[`${v.id}@${t.openedAt}`] = { ...t, entry: t.entry ?? v.id };
-    delete state.threads[v.id];
+    const t = state.threads[id];
+    if (!t || t.run === run) return t;
+    state.threads[`${id}@${t.openedAt}`] = { ...t, entry: t.entry ?? id };
+    delete state.threads[id];
     if (!this.save()) return null;
-    this.logger.info('Lane thread of another run moved aside — the ledger reused its id', { entry: v.id });
+    this.logger.info('Lane thread of another run moved aside — the ledger reused its id', { entry: id });
     return undefined;
   }
 
@@ -567,6 +605,8 @@ export class LaneThreads {
   ): Promise<void> {
     const state = this.state;
     if (!state) return;
+    // Slack asked to wait: no record, no intent, no call until the wait has passed.
+    if (this.slackWaits()) return;
     // A lane taken out of the config opens no new thread; one already open is still kept and closed.
     if (!existing && !lane) return;
     let t = existing;
@@ -593,7 +633,7 @@ export class LaneThreads {
         const runLink = await this.runLink(v);
         if (runLink) t.runLink = runLink;
         const text = renderRoot(v, { browse: lane.browse }, t.runLink, t.nonce);
-        const posted = await this.deps.slack.post(t.channel, text);
+        const posted = await this.slack.post(t.channel, text);
         if (!posted.ts) throw new Error('Slack gave no ts');
         t.ts = posted.ts;
         t.text = text;
@@ -603,7 +643,7 @@ export class LaneThreads {
         this.logger.info('Lane thread opened', { entry: v.id, queue: v.queue, channel: t.channel, ts: t.ts });
       } else if (!t.ts) {
         // The post's answer was lost (a crash or a timeout): find it before posting again.
-        const found = await this.deps.slack.findOwn(t.channel, marker(v.id, t.nonce), {
+        const found = await this.slack.findOwn(t.channel, marker(v.id, t.nonce), {
           oldestMs: t.openedAt - 60_000,
         });
         t.runLink ??= await this.runLink(v);
@@ -615,7 +655,7 @@ export class LaneThreads {
           if (v.ended) t.started = true;
           this.intend();
           const text = renderRoot(v, { browse: lane?.browse }, t.runLink, t.nonce);
-          const posted = await this.deps.slack.post(t.channel, text);
+          const posted = await this.slack.post(t.channel, text);
           if (!posted.ts) throw new Error('Slack gave no ts');
           t.ts = posted.ts;
           t.text = text;
@@ -627,7 +667,7 @@ export class LaneThreads {
       const ts = t.ts as string;
       const text = renderRoot(v, { browse: lane?.browse }, t.runLink, t.nonce);
       if (text !== t.text) {
-        await this.deps.slack.update(t.channel, ts, text);
+        await this.slack.update(t.channel, ts, text);
         t.text = text;
         t.updatedAt = this.now();
         this.save();
@@ -659,7 +699,7 @@ export class LaneThreads {
   private async sendOnce(t: LaneThreadRecord, id: string, kind: 'start' | 'result', text: string): Promise<void> {
     const intent = kind === 'start' ? 'startIntent' : 'resultIntent';
     if (t[intent]) {
-      const found = await this.deps.slack.findOwn(t.channel, marker(id, t.nonce, kind), {
+      const found = await this.slack.findOwn(t.channel, marker(id, t.nonce, kind), {
         threadTs: t.ts,
         oldestMs: t.openedAt,
       });
@@ -667,11 +707,12 @@ export class LaneThreads {
     }
     t[intent] = true;
     this.intend();
-    await this.deps.slack.post(t.channel, text, t.ts);
+    await this.slack.post(t.channel, text, t.ts);
   }
 
   /** A refused call: a lasting Slack error closes the thread; anything else is tried again later. */
   private failed(id: string, t: LaneThreadRecord | undefined, error: unknown): void {
+    if (error instanceof SlackWaiting) return;
     const code = slackError(error);
     if (t && code && PERMANENT_SLACK_ERRORS.has(code)) {
       t.phase = 'closed';
@@ -710,11 +751,12 @@ export class LaneThreads {
     if (!state) return;
     for (const [key, t] of Object.entries(state.threads)) {
       if (t.phase === 'closed' || inLedger.has(key)) continue;
+      if (this.slackWaits()) return;
       const id = t.entry ?? key;
       try {
         if (!t.ts) {
           // Its post never confirmed and nothing is left to show: look once, else let it go.
-          const found = await this.deps.slack.findOwn(t.channel, marker(id, t.nonce), {
+          const found = await this.slack.findOwn(t.channel, marker(id, t.nonce), {
             oldestMs: t.openedAt - 60_000,
           });
           if (!found) {
@@ -726,7 +768,7 @@ export class LaneThreads {
         }
         const text = `:grey_question: *${t.header}* · QA 종료 (기록 없음)\n${t.text.split('\n').slice(1).join('\n')}`;
         if (text !== t.text) {
-          await this.deps.slack.update(t.channel, t.ts, text);
+          await this.slack.update(t.channel, t.ts, text);
           t.text = text;
         }
         if (!t.resulted) {
@@ -750,7 +792,7 @@ export class LaneThreads {
   /** The link to the run's own thread — a real per-run link (no generic page passes for the report). */
   private async runLink(v: RunView): Promise<string | undefined> {
     try {
-      const link = await this.deps.slack.permalink(v.holder.channel, v.holder.threadTs);
+      const link = await this.slack.permalink(v.holder.channel, v.holder.threadTs);
       return link && /^https:\/\/[^\s<>|]+$/.test(link) ? link : undefined;
     } catch {
       return undefined;
@@ -776,7 +818,8 @@ export class LaneThreads {
 /**
  * The Web client lane posts go through. It never sends again on its own: a POST whose answer was lost may have landed,
  * and only the stored intent and `findOwn` decide whether to send it again. A rate-limited call is refused at once
- * (Slack took nothing) and tried on the next look; a call that hangs gives up after 30 seconds (the intent covers it).
+ * (Slack took nothing) with Slack's Retry-After, which {@link LaneThreads} waits out before any further call; a call
+ * that hangs gives up after 30 seconds (the intent covers it).
  */
 export function laneThreadPostClient(token: string, extra: Pick<WebClientOptions, 'adapter'> = {}): WebClient {
   return new WebClient(token, {
@@ -861,9 +904,12 @@ export { LANE_THREADS_FILE } from 'somalib/work-queue/lane-thread-file';
 
 function parseLaneThreadState(raw: unknown): LaneThreadState {
   const s = raw as LaneThreadState | null;
-  if (!s || s.version !== 1 || !Number.isFinite(s.since) || !s.threads || typeof s.threads !== 'object') {
+  // A map stored as a list is not one: what is set on it as a property is lost on the next save.
+  const isMap = (x: unknown) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (!s || s.version !== 1 || !Number.isFinite(s.since) || !isMap(s.threads)) {
     throw new Error('work-queue-threads: not a v1 state');
   }
+  if (s.lanes !== undefined && !isMap(s.lanes)) throw new Error('work-queue-threads: lanes is not a map');
   for (const t of Object.values(s.threads)) {
     if (!t || typeof t.channel !== 'string' || typeof t.header !== 'string' || typeof t.text !== 'string') {
       throw new Error('work-queue-threads: a thread of the wrong shape');

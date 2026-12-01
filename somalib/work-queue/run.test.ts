@@ -125,6 +125,13 @@ describe('mergeProgress', () => {
     });
   });
 
+  it("never drops a key: the cap is the ledger's to refuse, not the merge's to cut", () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => ({ key: `ABC-${i + 1}`, status: 'passed' as const }));
+    const next = mergeProgress({ issues: fifty }, { issues: [{ key: 'ABC-51', status: 'failed' }] }, 1, true);
+    expect(next.issues).toHaveLength(51);
+    expect(next.issues?.[50]).toEqual({ key: 'ABC-51', status: 'failed' });
+  });
+
   it('a key named for the first time is added at the end', () => {
     expect(mergeProgress(undefined, { issues: [{ key: 'ABC-3', status: 'running' }] }, 1, true).issues).toEqual([
       { key: 'ABC-3', status: 'running' },

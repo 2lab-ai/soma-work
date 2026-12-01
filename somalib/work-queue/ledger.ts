@@ -34,7 +34,14 @@ import {
   splitKeys,
   waitingPlace,
 } from './line';
-import { mergeProgress, parseRunDeploy, parseRunProgress, type WorkQueueDeploy, type WorkQueueProgress } from './run';
+import {
+  mergeProgress,
+  parseRunDeploy,
+  parseRunProgress,
+  RUN_ISSUES_MAX,
+  type WorkQueueDeploy,
+  type WorkQueueProgress,
+} from './run';
 
 export type WorkQueueHolder = LineHolder;
 export type WorkQueueState = LineState;
@@ -366,7 +373,6 @@ function recordOf(entry: WorkQueueEntry, end: WorkQueueEnd, now: number, reason?
     ...(reason ? { reason } : {}),
     ...(entry.deploy ? { deploy: { ...entry.deploy } } : {}),
     ...(entry.progress ? { progress: { ...entry.progress } } : {}),
-    ...(entry.notifiedAt !== undefined ? { notifiedAt: entry.notifiedAt } : {}),
   };
 }
 
@@ -479,12 +485,18 @@ export function forgetQueue(
 
 export type ProgressResult =
   | { ok: true; entry: WorkQueueEntry; progress: WorkQueueProgress }
-  | { ok: false; code: 'INVALID_PROGRESS' | 'UNKNOWN_ENTRY' | 'NOT_HOLDER' | 'ALREADY_ENDED'; message: string };
+  | {
+      ok: false;
+      code: 'INVALID_PROGRESS' | 'TOO_MANY_ISSUES' | 'UNKNOWN_ENTRY' | 'NOT_HOLDER' | 'ALREADY_ENDED';
+      message: string;
+    };
 
 /**
  * The holder reports how far its run got: totals, each issue's status, the report link. Merged into the
  * entry's progress (`mergeProgress`); only the holder's thread may report, and only while the entry is in line.
- * A waiting entry's report is kept, but only a running entry (one that holds the lane) can start.
+ * A waiting entry's report is kept, but only a running entry (one that holds the lane) can start. A report that would
+ * take the run past {@link RUN_ISSUES_MAX} issues is refused whole (`TOO_MANY_ISSUES`) — no key is ever dropped, so a
+ * later failure can never vanish from the batch.
  */
 export function setProgress(
   ledger: WorkQueueLedger,
@@ -511,6 +523,17 @@ export function setProgress(
   const parsed = parseRunProgress(req.progress);
   if (!parsed.ok) return { ledger, result: { ok: false, code: 'INVALID_PROGRESS', message: parsed.message } };
   const progress = mergeProgress(entry.progress, parsed.progress, now, entry.state === 'running');
+  const listed = progress.issues?.length ?? 0;
+  if (listed > RUN_ISSUES_MAX) {
+    return {
+      ledger,
+      result: {
+        ok: false,
+        code: 'TOO_MANY_ISSUES',
+        message: `A run lists at most ${RUN_ISSUES_MAX} issues; this report would make it ${listed}. Nothing was kept.`,
+      },
+    };
+  }
   const updated: WorkQueueEntry = { ...entry, progress };
   const entries = [...ledger.entries];
   entries[at] = updated;

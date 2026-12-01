@@ -104,6 +104,21 @@ describe('parseLaneThreadsConfig — config.json#workQueueThreads', () => {
     expect(r.warnings).toHaveLength(3);
   });
 
+  it('a channel-wide mention cannot notify from a thread reply: <!here>, <!channel>, <!everyone> are left out, saying why', () => {
+    const r = parseLaneThreadsConfig({
+      'qa-staging': { channel: 'C0QATHRD01', mention: '<!here>' },
+      'qa-preview': { channel: 'C0PREVIEW1', mention: '<!channel>' },
+      'qa-x': { channel: 'C0X000001', mention: '<!everyone>' },
+    });
+    expect(r.threads).toEqual({
+      'qa-staging': { channel: 'C0QATHRD01' },
+      'qa-preview': { channel: 'C0PREVIEW1' },
+      'qa-x': { channel: 'C0X000001' },
+    });
+    expect(r.warnings).toHaveLength(3);
+    for (const w of r.warnings) expect(w).toMatch(/thread reply/);
+  });
+
   it('nothing configured = no lane posts a thread', () => {
     expect(parseLaneThreadsConfig(undefined)).toEqual({ threads: {}, warnings: [] });
     expect(parseLaneThreadsConfig([]).warnings).toHaveLength(1);

@@ -511,6 +511,26 @@ describe('Lane threads — what an entry runs for: the deploy it covers and its 
     expect(l.entries[0].progress?.startedAt).toBe(4_000);
   });
 
+  it('a report that would list more than 50 issues for the run is refused whole — no key is ever dropped', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    const id = l.entries[0].id;
+    const fifty = Array.from({ length: 50 }, (_, i) => ({ key: `ABC-${i + 1}`, status: 'passed' as const }));
+    l = setProgress(l, { id, actor: A, progress: { total: 51, issues: fifty } }, 2_000).ledger;
+    expect(l.entries[0].progress?.issues).toHaveLength(50);
+    const over = setProgress(l, { id, actor: A, progress: { issues: [{ key: 'ABC-51', status: 'failed' }] } }, 3_000);
+    expect(over.result).toMatchObject({ ok: false, code: 'TOO_MANY_ISSUES' });
+    expect(over.ledger).toBe(l);
+    // At the cap, a key the run already lists still takes its new status.
+    const again = setProgress(l, { id, actor: A, progress: { issues: [{ key: 'ABC-50', status: 'failed' }] } }, 3_000);
+    expect(again.result).toMatchObject({ ok: true });
+    expect(again.ledger.entries[0].progress?.issues).toHaveLength(50);
+    expect(again.ledger.entries[0].progress?.issues?.find((i) => i.key === 'ABC-50')?.status).toBe('failed');
+  });
+
   it('a stored ledger with deploy and progress reads back as it was', () => {
     const l = enterQueue(
       emptyLedger(),

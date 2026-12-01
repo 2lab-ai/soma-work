@@ -90,8 +90,6 @@ export interface LineRecord {
   /** A lane entry's deploy and last progress, kept for its channel thread's close. */
   deploy?: WorkQueueDeploy;
   progress?: WorkQueueProgress;
-  /** When the lane entry's thread learned it runs (its enter answer or the host's wake). */
-  notifiedAt?: number;
 }
 
 /** Records kept per ledger (newest last). */

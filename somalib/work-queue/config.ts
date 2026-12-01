@@ -112,8 +112,9 @@ export function readPinnedQueuesFromConfigFile(
  * Where a lane's QA batches get their channel thread, `config.json#workQueueThreads`:
  * `{ "qa-staging": { "channel": "C0QATHRD01", "mention": "<!subteam^S…|qa-team>", "browse": "https://…/browse" } }`.
  * - `channel` — a channel id; the host's bot posts the root there (it must be a member).
- * - `mention` — who is called once when a run really starts: a user group `<!subteam^S…>` (optionally `|name`), a
- *   user `<@U…>`, `<!here>` or `<!channel>`. Absent: the start reply goes without one.
+ * - `mention` — who is called once when a run really starts: a user group `<!subteam^S…>` (optionally `|name`) or a
+ *   user `<@U…>`. The call is a thread reply, where `<!here>`, `<!channel>` and `<!everyone>` notify nobody — they are
+ *   left out with a warning. Absent: the start reply goes without one.
  * - `browse` — where a Jira key links (`<browse>/<KEY>`); GitHub keys always link to github.com.
  * - `allow` — who may open the lane's channel thread besides the host's admins and environment users (`env:<name>`):
  *   Slack user ids (`U…`/`W…`) or `env:<name>`. Anyone else can still line up; their entry just gets no thread.
@@ -127,7 +128,9 @@ export interface LaneThreadConfig {
 }
 
 const CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
-const MENTION_RE = /^(<!subteam\^S[A-Z0-9]{6,20}(\|[A-Za-z0-9._-]{1,40})?>|<@[UW][A-Z0-9]{6,20}>|<!here>|<!channel>)$/;
+const MENTION_RE = /^(<!subteam\^S[A-Z0-9]{6,20}(\|[A-Za-z0-9._-]{1,40})?>|<@[UW][A-Z0-9]{6,20}>)$/;
+/** Channel-wide mentions: they notify nobody from a thread reply, where the start call goes. */
+const CHANNEL_WIDE_RE = /^<!(here|channel|everyone)(\|[^>]*)?>$/;
 const BROWSE_RE = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~/-]*)?$/;
 const PRODUCER_RE = /^([UW][A-Z0-9]{6,20}|env:[a-z0-9][a-z0-9._-]{0,47})$/;
 
@@ -159,7 +162,11 @@ export function parseLaneThreadsConfig(raw: unknown): {
     if (v.mention !== undefined) {
       const mention = typeof v.mention === 'string' ? v.mention.trim() : '';
       if (MENTION_RE.test(mention)) entry.mention = mention;
-      else warnings.push(`${where}.mention: write <!subteam^S…>, <@U…>, <!here> or <!channel> — left out`);
+      else if (CHANNEL_WIDE_RE.test(mention)) {
+        warnings.push(
+          `${where}.mention: ${mention} notifies nobody from a thread reply — left out (write <!subteam^S…> or <@U…>)`,
+        );
+      } else warnings.push(`${where}.mention: write <!subteam^S…> or <@U…> — left out`);
     }
     if (v.browse !== undefined) {
       const browse = typeof v.browse === 'string' ? v.browse.trim().replace(/\/+$/, '') : '';

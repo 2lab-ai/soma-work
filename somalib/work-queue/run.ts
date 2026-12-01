@@ -146,7 +146,8 @@ export function parseRunProgress(raw: unknown): Parsed<RunProgressUpdate, 'progr
 
 /**
  * The progress after one more report: the fields it names replace the old ones, and the issues it names take their
- * new status in place (a key named for the first time goes last). Capped at {@link RUN_ISSUES_MAX} issues.
+ * new status in place (a key named for the first time goes last). Never drops a key — a report that would take the
+ * run past {@link RUN_ISSUES_MAX} issues is refused by the ledger (`setProgress`), not cut here.
  *
  * `held`: the entry holds its lane. Only then can the report be the start of the QA work (`startedAt`) — a run still
  * waiting for its turn has not begun, whatever it says.
@@ -173,7 +174,7 @@ export function mergeProgress(
       if (at >= 0) issues[at] = { ...i };
       else issues.push({ ...i });
     }
-    next.issues = issues.slice(0, RUN_ISSUES_MAX);
+    next.issues = issues;
   }
   next.updatedAt = now;
   return next;

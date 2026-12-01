@@ -4,6 +4,9 @@
  * the producer's progress (N issues / M cases, each issue's status, the report link), and closed on every way an entry
  * ends — done, cancelled (before it ran: 미실행), given back. The thread ts is stored, so a restart keeps updating it.
  */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   emptyLedger,
   endEntry,
@@ -18,6 +21,7 @@ import {
   type LaneThreadSlack,
   type LaneThreadState,
   LaneThreads,
+  laneThreadFileStore,
   laneThreadPostClient,
   slackFindOwn,
   slackLanePost,
@@ -47,6 +51,14 @@ function lastOf<T>(xs: T[]): T {
   return xs[xs.length - 1];
 }
 
+/** A refused call as the lane post client rejects a 429 (`rejectRateLimitedCalls`): Slack asks for `seconds`. */
+function rateLimited(seconds: number): Error {
+  return Object.assign(new Error(`A rate-limit has been reached, you may retry this request in ${seconds} seconds`), {
+    code: 'slack_webapi_rate_limited_error',
+    retryAfter: seconds,
+  });
+}
+
 type Call =
   | { op: 'post'; channel: string; text: string; threadTs?: string }
   | { op: 'update'; channel: string; ts: string; text: string };
@@ -59,16 +71,35 @@ function harness(
 ) {
   const calls: Call[] = [];
   let seq = 0;
-  const fail: { post: number; update: number; find: number; lostAnswer: number; updateError?: string } = {
+  const fail: {
+    post: number;
+    update: number;
+    find: number;
+    lostAnswer: number;
+    updateError?: string;
+    /** An error the next call of that op throws (then cleared) — a 429, say. */
+    next: Partial<Record<'post' | 'update', unknown>>;
+  } = {
     post: 0,
     update: 0,
     find: 0,
     lostAnswer: 0,
+    next: {},
+  };
+  /** Every call made, counted before any failure — what Slack was asked, not what it took. */
+  const attempts = { post: 0, update: 0, permalink: 0, findOwn: 0 };
+  const thrownOnce = (op: 'post' | 'update') => {
+    const error = fail.next[op];
+    if (error === undefined) return;
+    delete fail.next[op];
+    throw error;
   };
   /** Every message Slack took, even one whose answer was lost. */
   const posted: Array<{ channel: string; text: string; threadTs?: string; ts: string }> = [];
   const slack: LaneThreadSlack = {
     post: async (channel, text, threadTs) => {
+      attempts.post++;
+      thrownOnce('post');
       if (fail.post > 0) {
         fail.post--;
         throw new Error('slack down');
@@ -84,6 +115,8 @@ function harness(
       return { ts };
     },
     update: async (channel, ts, text) => {
+      attempts.update++;
+      thrownOnce('update');
       if (fail.updateError) {
         throw Object.assign(new Error(`An API error occurred: ${fail.updateError}`), {
           data: { error: fail.updateError },
@@ -95,8 +128,12 @@ function harness(
       }
       calls.push({ op: 'update', channel, ts, text });
     },
-    permalink: async (channel, ts) => `https://example.slack.com/archives/${channel}/p${ts.replace('.', '')}`,
+    permalink: async (channel, ts) => {
+      attempts.permalink++;
+      return `https://example.slack.com/archives/${channel}/p${ts.replace('.', '')}`;
+    },
     findOwn: async (channel, marker, opts) => {
+      attempts.findOwn++;
       if (fail.find > 0) {
         fail.find--;
         throw new Error('slack down');
@@ -135,7 +172,7 @@ function harness(
       now: () => clock.now,
       mayAnnounce: opts.mayAnnounce ?? (() => true),
     });
-  return { calls, fail, storeFail, clock, cfg, posted, make, threads: make(), saved: () => saved };
+  return { calls, attempts, fail, storeFail, clock, cfg, posted, slack, make, threads: make(), saved: () => saved };
 }
 
 function enter(l: WorkQueueLedger, holder: WorkQueueHolder, keys: string[], now: number, deploy: unknown = DEPLOY) {
@@ -516,9 +553,11 @@ describe('LaneThreads — no second root, no endless open thread', () => {
     await h.threads.sync(l);
     l = setProgress(l, { id: 'wq-1', actor: A, progress: { cases: 2 } }, T0 + 1).ledger;
     h.fail.updateError = 'message_not_found';
+    const before = h.attempts.update;
     await h.threads.sync(l);
     await h.threads.sync(l);
-    expect(h.calls.filter((c) => c.op === 'update')).toHaveLength(0);
+    await h.threads.sync(l);
+    expect(h.attempts.update - before).toBe(1);
     expect(h.saved()?.threads['wq-1']).toMatchObject({ phase: 'closed' });
   });
 });
@@ -735,28 +774,41 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     const h = harness();
     await h.threads.sync(emptyLedger());
     const lanes = { ...h.saved()?.lanes };
+    const slackCalls: string[] = [];
+    let saves = 0;
     const threads = new LaneThreads({
       config: () => {
         throw new Error('config.json unreadable');
       },
       slack: {
         post: async () => {
-          throw new Error('no post expected');
+          slackCalls.push('post');
+          return { ts: '1.1' };
         },
-        update: async () => {},
-        permalink: async () => null,
-        findOwn: async () => undefined,
+        update: async () => {
+          slackCalls.push('update');
+        },
+        permalink: async () => {
+          slackCalls.push('permalink');
+          return null;
+        },
+        findOwn: async () => {
+          slackCalls.push('findOwn');
+          return undefined;
+        },
       },
       store: {
         load: () => JSON.parse(JSON.stringify(h.saved())),
         save: () => {
-          throw new Error('no save expected');
+          saves++;
         },
       },
       now: () => T0 + 60_000,
       mayAnnounce: () => true,
     });
     await threads.sync(enter(emptyLedger(), A, ['ABC-1'], T0 + 1));
+    expect(slackCalls).toEqual([]);
+    expect(saves).toBe(0);
     expect(h.saved()?.lanes).toEqual(lanes);
   });
 
@@ -853,6 +905,122 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
   });
 });
 
+describe('LaneThreads — Slack asked to wait (Retry-After)', () => {
+  it('no lane-thread call of any kind until the wait passes — not for this run, not for the next; then one root each', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    l = enter(l, B, ['ABC-2'], T0);
+    h.fail.next.post = rateLimited(120);
+    await h.threads.sync(l);
+    expect(h.attempts.post).toBe(1);
+    const waited = { ...h.attempts };
+    for (const at of [30_000, 60_000, 119_000]) {
+      h.clock.now = T0 + at;
+      await h.threads.sync(l);
+    }
+    expect(h.attempts).toEqual(waited);
+    expect(h.posted).toEqual([]);
+    h.clock.now = T0 + 120_000;
+    await h.threads.sync(l);
+    const roots = h.posted.filter((p) => !p.threadTs);
+    expect(roots).toHaveLength(2);
+    expect(roots.filter((p) => p.text.includes('ABC-1'))).toHaveLength(1);
+    expect(roots.filter((p) => p.text.includes('ABC-2'))).toHaveLength(1);
+  });
+
+  it('a start reply Slack refused with a wait goes out once, after the wait — one mention', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    await h.threads.sync(l);
+    l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1).ledger;
+    h.fail.next.post = rateLimited(30);
+    await h.threads.sync(l);
+    const waited = { ...h.attempts };
+    h.clock.now = T0 + 10_000;
+    await h.threads.sync(l);
+    expect(h.attempts).toEqual(waited);
+    h.clock.now = T0 + 31_000;
+    await h.threads.sync(l);
+    expect(h.posted.filter((p) => p.text.includes('subteam'))).toHaveLength(1);
+  });
+
+  it('an update Slack refused with a wait is not tried again before it passes', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    await h.threads.sync(l);
+    l = setProgress(l, { id: 'wq-1', actor: A, progress: { cases: 4 } }, T0 + 1).ledger;
+    h.fail.next.update = rateLimited(45);
+    await h.threads.sync(l);
+    h.clock.now = T0 + 44_000;
+    await h.threads.sync(l);
+    expect(h.attempts.update).toBe(1);
+    h.clock.now = T0 + 45_000;
+    await h.threads.sync(l);
+    expect(h.attempts.update).toBe(2);
+    expect(lastOf(h.calls).text).toContain('총 4 케이스');
+  });
+});
+
+describe('LaneThreads — a run is told by its run key, deploy or not', () => {
+  it('a new ledger whose wq-1 has no deploy still closes the open thread of the old wq-1 as 기록 없음', async () => {
+    const h = harness();
+    await h.threads.sync(enter(emptyLedger(), A, ['ABC-1'], T0));
+    h.clock.now = T0 + 3_600_000;
+    const fresh = enter(emptyLedger(), B, ['ABC-2'], T0 + 3_600_000, null);
+    await h.threads.sync(fresh);
+    const roots = h.posted.filter((p) => !p.threadTs);
+    expect(roots).toHaveLength(1);
+    expect(h.calls.some((c) => c.op === 'update' && c.ts === roots[0].ts && c.text.includes('기록 없음'))).toBe(true);
+    expect(
+      h.posted.filter((p) => p.threadTs === roots[0].ts && /\[wq-1 [0-9a-f]{6} result\]/.test(p.text)),
+    ).toHaveLength(1);
+  });
+
+  it('the same for an ended record without a deploy that reuses the id', async () => {
+    const h = harness();
+    await h.threads.sync(enter(emptyLedger(), A, ['ABC-1'], T0));
+    h.clock.now = T0 + 3_600_000;
+    let fresh = enter(emptyLedger(), B, ['ABC-2'], T0 + 3_600_000, null);
+    fresh = endEntry(fresh, { id: 'wq-1', end: 'done', actor: B }, T0 + 3_600_001).ledger;
+    expect(fresh.entries).toEqual([]);
+    await h.threads.sync(fresh);
+    const roots = h.posted.filter((p) => !p.threadTs);
+    expect(roots).toHaveLength(1);
+    expect(h.calls.some((c) => c.op === 'update' && c.ts === roots[0].ts && c.text.includes('기록 없음'))).toBe(true);
+    expect(h.saved()?.threads['wq-1']).toBeUndefined();
+  });
+});
+
+describe('laneThreadFileStore — a stored map of the wrong kind is unreadable', () => {
+  it('threads or lanes stored as a list are refused (no backup → posting pauses, the file is never replaced)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-threads-store-'));
+    try {
+      for (const bad of [
+        { version: 1, since: T0, threads: [] },
+        { version: 1, since: T0, lanes: [], threads: {} },
+      ]) {
+        const file = path.join(dir, 'work-queue-threads.json');
+        fs.writeFileSync(file, JSON.stringify(bad));
+        const store = laneThreadFileStore(file, () => {});
+        expect(() => store.load()).toThrow();
+        const h = harness();
+        const threads = new LaneThreads({
+          config: () => CONFIG,
+          slack: h.slack,
+          store,
+          now: () => T0,
+          mayAnnounce: () => true,
+        });
+        await threads.sync(enter(emptyLedger(), A, ['ABC-1'], T0));
+        expect(h.attempts).toEqual({ post: 0, update: 0, permalink: 0, findOwn: 0 });
+        expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(bad);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('laneThreadPostClient', () => {
   it('never sends a lane post twice on its own: a lost answer is left to the stored intent and findOwn', async () => {
     let calls = 0;
@@ -866,7 +1034,7 @@ describe('laneThreadPostClient', () => {
     expect(calls).toBe(1);
   });
 
-  it('a rate-limited post is refused at once (Slack took nothing) and tried on the next look', async () => {
+  it('a rate-limited post is refused at once (Slack took nothing), carrying the Retry-After the host waits out', async () => {
     let calls = 0;
     const client = laneThreadPostClient('xoxb-test', {
       adapter: async (config) => {
@@ -881,7 +1049,10 @@ describe('laneThreadPostClient', () => {
       },
     });
     const at = Date.now();
-    await expect(slackLanePost(client)('C0QATHRD01', 'hello')).rejects.toBeTruthy();
+    await expect(slackLanePost(client)('C0QATHRD01', 'hello')).rejects.toMatchObject({
+      code: 'slack_webapi_rate_limited_error',
+      retryAfter: 30,
+    });
     expect(calls).toBe(1);
     expect(Date.now() - at).toBeLessThan(5_000);
   });
@@ -905,22 +1076,28 @@ describe('laneThreadPostClient', () => {
 
 describe('slackFindOwn', () => {
   it("reads every page and only our own bot's messages", async () => {
-    const pages = [
-      { messages: [{ ts: '1', text: '[wq-1 abc123]', bot_id: 'BOTHER' }], response_metadata: { next_cursor: 'c2' } },
-      { messages: [{ ts: '2', text: 'x' }], response_metadata: { next_cursor: 'c3' } },
-      { messages: [{ ts: '3', text: 'root [wq-1 abc123] ok', bot_id: 'BME' }] },
-    ];
-    let i = 0;
+    const pages: Record<string, { messages: object[]; response_metadata?: { next_cursor: string } }> = {
+      '': {
+        messages: [{ ts: '1', text: '[wq-1 abc123]', bot_id: 'BOTHER' }],
+        response_metadata: { next_cursor: 'c2' },
+      },
+      c2: { messages: [{ ts: '2', text: 'x' }], response_metadata: { next_cursor: 'c3' } },
+      c3: { messages: [{ ts: '3', text: 'root [wq-1 abc123] ok', bot_id: 'BME' }] },
+    };
+    const asked: Array<string | undefined> = [];
     const client = {
       auth: { test: async () => ({ bot_id: 'BME', user_id: 'UME' }) },
       conversations: {
-        history: async () => pages[i++],
+        history: async (args: { cursor?: string }) => {
+          asked.push(args.cursor);
+          return pages[args.cursor ?? ''] ?? { messages: [] };
+        },
         replies: async () => ({ messages: [] }),
       },
     };
     const find = slackFindOwn(client);
     expect(await find('C1', '[wq-1 abc123]', { oldestMs: 0 })).toBe('3');
-    expect(i).toBe(3);
+    expect(asked).toEqual([undefined, 'c2', 'c3']);
     expect(await find('C1', '[wq-1 abc123 result]', { threadTs: '3', oldestMs: 0 })).toBeUndefined();
   });
 

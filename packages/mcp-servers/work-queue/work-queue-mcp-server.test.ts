@@ -250,6 +250,18 @@ describe('Lane threads — the deploy a QA batch covers, and its progress', () =
     });
     expect(a.call('queue_progress', { total: 1 })).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
   });
+
+  it('queue_progress refuses a report that would list more than 50 issues, and says what to do', () => {
+    const a = tools('1.1');
+    a.call('queue_enter', { queue: 'qa-staging', keys: ['ABC-1'], deploy: DEPLOY });
+    const id = store.read().entries[0].id;
+    const fifty = Array.from({ length: 50 }, (_, i) => ({ key: `ABC-${i + 1}`, status: 'passed' }));
+    expect(a.call('queue_progress', { entry: id, issues: fifty })).toMatchObject({ ok: true });
+    const r = a.call('queue_progress', { entry: id, issues: [{ key: 'ABC-51', status: 'failed' }] });
+    expect(r).toMatchObject({ ok: false, code: 'TOO_MANY_ISSUES' });
+    expect((r as { next?: string }).next).toMatch(/50/);
+    expect(store.read().entries[0].progress?.issues).toHaveLength(50);
+  });
 });
 
 describe('Lane threads — queue_progress names the lane thread the host keeps', () => {

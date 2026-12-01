@@ -37,7 +37,7 @@ import {
   setProgress,
   type WorkQueueHolder,
 } from '@soma/process-shared/work-queue/ledger.js';
-import { RUN_ISSUE_STATUSES } from '@soma/process-shared/work-queue/run.js';
+import { RUN_ISSUE_STATUSES, RUN_ISSUES_MAX } from '@soma/process-shared/work-queue/run.js';
 import { WORK_QUEUE_FILE, WorkQueueStore, workQueueStoreAvailable } from '@soma/process-shared/work-queue/store.js';
 
 const logger = new StderrLogger('WorkQueueMCP');
@@ -160,7 +160,8 @@ export const WORK_QUEUE_TOOLS: WorkQueueToolDefinition[] = [
       "Report how far your entry's run got, so its channel thread (on lanes that have one) stays current: started = " +
       'true when the QA work really starts, total = ' +
       "issues it checks, cases = test cases planned, issues = each issue's status " +
-      `(${RUN_ISSUE_STATUSES.join(' · ')}), report = the http(s) link of the live or final report. Send only what ` +
+      `(${RUN_ISSUE_STATUSES.join(' · ')}; at most ${RUN_ISSUES_MAX} issues per run), report = the http(s) link of ` +
+      'the live or final report. Send only what ' +
       'changed — fields you leave out keep their value; an issue you name takes its new status. Call it after you ' +
       'plan the run, after each issue, and when the report is up. Only the thread holding the entry reports. The ' +
       'answer names the channel thread the host keeps for the entry (`thread`: channel, ts) once there is one — a ' +
@@ -338,7 +339,9 @@ export function createWorkQueueTools(deps: WorkQueueToolsDeps): {
         next:
           result.code === 'INVALID_PROGRESS'
             ? 'Fix the report and send it again.'
-            : 'Report on your own running entry.',
+            : result.code === 'TOO_MANY_ISSUES'
+              ? `Nothing was kept: a run lists at most ${RUN_ISSUES_MAX} issues. Report only the issues of this batch.`
+              : 'Report on your own running entry.',
       };
     }
     const thread = deps.threadOf?.(result.entry.id, laneRunKey(result.entry));
