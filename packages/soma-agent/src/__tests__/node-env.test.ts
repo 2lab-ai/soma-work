@@ -99,11 +99,15 @@ describe('node CLI env', () => {
  * (as written or as it really is).
  */
 describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
+  // Every folder of the fixture in its own tree: the stand-in temp root is one of them, so where the OS keeps its temp
+  // folder (`/tmp` on Linux) changes nothing (bot review at 328de021).
   it('drops relative and empty entries, and folders inside or above a writable root (both spellings)', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-path-')));
     const work = path.join(root, 'home', 'soma-work');
+    const temp = path.join(root, 'temp');
     fs.mkdirSync(path.join(work, 'tools', 'bin'), { recursive: true });
     fs.mkdirSync(path.join(root, 'home', 'bin'), { recursive: true });
+    fs.mkdirSync(temp);
     fs.symlinkSync(path.join(work, 'tools', 'bin'), path.join(root, 'home', 'linked-bin'));
     // Standing where a relative entry lands nowhere writable: it is dropped for being relative, not for where it lands.
     const cwd = process.cwd();
@@ -117,11 +121,11 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
         path.join(root, 'home', 'linked-bin'),
         path.join(root, 'home'),
         '/',
-        '/tmp/x/bin',
+        path.join(temp, 'x', 'bin'),
         path.join(root, 'home', 'bin'),
         '/usr/bin',
       ];
-      expect(runnablePath(entries.join(':'), [work, '/tmp', '/private/tmp'])).toBe(
+      expect(runnablePath(entries.join(':'), [work, temp])).toBe(
         [path.join(root, 'home', 'bin'), '/usr/bin'].join(':'),
       );
       expect(runnablePath(undefined, [work])).toBeUndefined();
@@ -129,5 +133,12 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
       process.chdir(cwd);
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
+  // card's): the system folders instead.
+  it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {
+    expect(runnablePath('/tmp/node-tools:.:', ['/tmp'])).toBe('/usr/bin:/bin:/usr/sbin:/sbin');
+    expect(runnablePath('', ['/tmp'])).toBe('/usr/bin:/bin:/usr/sbin:/sbin');
   });
 });
