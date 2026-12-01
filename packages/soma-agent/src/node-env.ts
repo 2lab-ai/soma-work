@@ -174,11 +174,13 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
  * Bot reviews of #1564 at f3af6e14 · 1c1eb4b4 (P1) — every place a path's resolution passes through, name by name: each
  * link met on the way (wherever it sits — a turn could replace a link in a folder it writes) and where it lands, the
  * target there or not (a turn could put it in place). Undefined when it does not resolve (a cycle, a chain past 40
- * links, a link that cannot be read): a place nobody can name.
+ * links, a link that cannot be read): a place nobody can name. Bot review at fb541cc1 (P1) — the path as written, as the
+ * OS walks it: a `..` is applied after the step before it (`/opt/jump/../x` with `jump` a link is the link's `../x`), not
+ * collapsed first.
  */
 export function resolutionPlaces(p: string, options: { readonly everyStep?: boolean } = {}): string[] | undefined {
   const places: string[] = [];
-  let pending = path.resolve(p).split('/').filter(Boolean);
+  let pending = (path.isAbsolute(p) ? p : `${process.cwd()}/${p}`).split('/').filter(Boolean);
   let at = '/';
   let links = 0;
   while (pending.length > 0) {

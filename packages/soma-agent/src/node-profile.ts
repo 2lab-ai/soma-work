@@ -285,13 +285,17 @@ export function programFolders(
   for (const entry of (env.PATH ?? '').split(path.delimiter)) if (path.isAbsolute(entry)) add(entry);
   // Bot review of #1564 at 1c1eb4b4 — a program reached through links: the folder of each link on the way and of
   // where it lands; one that does not resolve is `/` (which holds the work root: the spawn is refused).
+  // Bot review at fb541cc1 (P1) — both readings of a spelling with `..`: as the OS walks it (the link's `..`) and as
+  // Node.js collapses a script's path first.
+  const roots = writable.flatMap((root) => [root, realOr(root)]);
   for (const program of programs) {
     if (!path.isAbsolute(program)) continue;
-    add(path.dirname(program));
-    for (const place of resolutionPlaces(program) ?? ['/.']) add(path.dirname(place));
-    const steps = resolutionPlaces(program, { everyStep: true }) ?? [];
-    const roots = writable.flatMap((root) => [root, realOr(root)]);
-    if (steps.some((step) => roots.some((root) => pathWithin(step, root)))) add('/');
+    for (const spelling of new Set([program, path.resolve(program)])) {
+      add(path.dirname(spelling));
+      for (const place of resolutionPlaces(spelling) ?? ['/.']) add(path.dirname(place));
+      const steps = resolutionPlaces(spelling, { everyStep: true }) ?? [];
+      if (steps.some((step) => roots.some((root) => pathWithin(step, root)))) add('/');
+    }
   }
   if (env.CLAUDE_CONFIG_DIR !== undefined && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) add(env.CLAUDE_CONFIG_DIR);
   return [...folders];
