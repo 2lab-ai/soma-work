@@ -91,14 +91,15 @@ describe('a call that names many paths asks the node once (fable P1)', () => {
     expect(node.rounds()).toBe(3);
   });
 
-  it('a URL is not a path: nothing of a link is asked about', async () => {
+  it('a URL is not an absolute path: nothing at `/github.com/…` is asked — only what the shell would open, from the card', async () => {
     const { verdict, node } = judge(
       "gh pr comment 1 --body 'https://github.com/2lab-ai/soma-work/pull/1564/files https://x.example/very/deep/path/a/b'",
     );
     expect((await verdict).decision).toBe('allow');
+    expect(node.rounds()).toBe(1);
     for (const asked of node.asked()) {
-      expect(asked).not.toMatch(/^\/(github\.com|x\.example)/);
-      expect(asked).not.toMatch(/^\/2lab-ai|\/very\/deep/);
+      expect(asked).not.toMatch(/^\/(github\.com|x\.example|2lab-ai)/);
+      if (/very\/deep|github\.com/.test(asked)) expect(asked.startsWith(`${CARD}/`), asked).toBe(true);
     }
   });
 
