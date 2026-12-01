@@ -64,6 +64,8 @@ interface Api {
 }
 
 const log: Array<[string, unknown]> = [];
+/** The abort signal of each POST the harness saw, in order. */
+const postSignals: Array<AbortSignal | undefined> = [];
 type Reply = { status: number; reply: unknown } | 'hang';
 function load(
   opts: {
@@ -92,8 +94,9 @@ function load(
       el.innerHTML = html;
     },
     viewerAdminMode: () => !!opts.adminMode,
-    fetch: (url: string, init: { body: string; headers: Record<string, string> }) => {
+    fetch: (url: string, init: { body: string; headers: Record<string, string>; signal?: AbortSignal }) => {
       log.push(['fetch', { url, body: JSON.parse(init.body), csrf: init.headers['X-CSRF-Token'] }]);
+      postSignals.push(init.signal);
       const r = opts.replies ? opts.replies[Math.min(n++, opts.replies.length - 1)] : undefined;
       if (r === 'hang') return new Promise(() => {});
       return Promise.resolve({
@@ -386,8 +389,11 @@ describe('the actions — confirmation, deadline, token (#1563 review)', () => {
     const done = api.ndAct(kill);
     expect(api.__get('_nd').busy).toBe(true);
     expect(controls().every((b) => b.disabled)).toBe(true);
+    const signal = postSignals[postSignals.length - 1];
+    expect(signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(api.__get('ND_POST_TIMEOUT_MS'));
     await done;
+    expect(signal?.aborted).toBe(true); // the stalled POST itself is cancelled, not only its wrapper
     expect(api.__get('_nd').busy).toBe(false);
     expect(log.some(([k, v]) => k === 'toast' && (v as { title: string }).title === '요청을 보내지 못했어요')).toBe(
       true,
@@ -433,6 +439,64 @@ describe('the actions — confirmation, deadline, token (#1563 review)', () => {
     expect(api.nodeDetailHtml(null, { view: 'proc', sort: 'cpu' }, false, '프로세스 모니터가 꺼져 있어요')).toContain(
       '노드 정보를 읽지 못했어요: 프로세스 모니터가 꺼져 있어요',
     );
+  });
+});
+
+describe('the rendered controls and the answers (#1563 review)', () => {
+  const doc = () => (globalThis as unknown as { document: any }).document;
+  beforeEach(() => {
+    log.length = 0;
+    store.clear();
+    doc().body.innerHTML = '<div id="node-detail"></div>';
+  });
+
+  it('종료 and 전체 정리 confirm on the drawn control: the first press shows what follows, the second sends', async () => {
+    const api = load({ reply: { ok: true, attempted: 1, killed: 1, remaining: 0, results: [] } });
+    api.__set('_nodeView', view({ userId: '', admin: true }));
+    api.__get('paintNodeDetail')();
+    const killBtn = () => doc().querySelector('#node-detail [data-nd="kill"][data-pid="400"]');
+    expect(killBtn().textContent).toBe('종료');
+    await api.ndAct(killBtn());
+    expect(killBtn().textContent).toBe('정말 종료');
+    expect(log.filter(([k]) => k === 'fetch')).toEqual([]);
+    await api.ndAct(killBtn());
+    expect(log.filter(([k]) => k === 'fetch')).toHaveLength(1);
+    log.length = 0;
+    const cleanup = () => doc().querySelector('#node-detail [data-nd="cleanup"]');
+    expect(cleanup().textContent).toMatch(/^전체 정리 \(\d+\)$/);
+    await api.ndAct(cleanup());
+    expect(cleanup().textContent).toMatch(/^정말 \d+개 모두 종료$/);
+    expect(doc().querySelector('#node-detail .nd-note.is-warn').textContent).toContain('한 번 더 누르면');
+    expect(log.filter(([k]) => k === 'fetch')).toEqual([]);
+    await api.ndAct(cleanup());
+    expect(log.filter(([k]) => k === 'fetch')).toHaveLength(1);
+  });
+
+  it('a 200 that is not the route’s answer is a failure, said as one', async () => {
+    const btn = (attrs: Record<string, string>) => ({ getAttribute: (n: string) => attrs[n] ?? null });
+    for (const [b, reply, title] of [
+      [btn({ 'data-nd': 'cleanup' }), {}, '정리하지 못했어요'],
+      [
+        btn({ 'data-nd': 'kill', 'data-key': 'A', 'data-pid': '400', 'data-start': 's400' }),
+        { ok: false, code: 'denied' },
+        '종료하지 못했어요',
+      ],
+      [
+        btn({ 'data-nd': 'kill', 'data-key': 'A', 'data-pid': '400', 'data-start': 's400' }),
+        { pid: 400 },
+        '종료하지 못했어요',
+      ],
+    ] as const) {
+      log.length = 0;
+      const api = load({ reply });
+      await api.ndAct(b);
+      await api.ndAct(b);
+      const toast = log.find(([k]) => k === 'toast')?.[1] as { title: string; tone: string; description: string };
+      expect(toast.title).toBe(title);
+      expect(toast.tone).toBe('danger');
+    }
+    const denied = log.find(([k]) => k === 'toast')?.[1] as { description: string };
+    expect(denied.description).toContain('서버 답을 알아볼 수 없어요');
   });
 });
 
@@ -534,15 +598,21 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     }
   });
 
-  it('a failed read is said in words and painted; the last view stays', async () => {
+  it('a failed read is said in words and painted; the last view stays; its unread body is cancelled', async () => {
     let status = 200;
-    const { api, painted } = loader(() =>
-      status === 200 ? ok({ node: { nodeId: 'n' } }) : Promise.resolve({ ok: false, status, json: async () => ({}) }),
-    );
+    const signals: Array<AbortSignal | undefined> = [];
+    const { api, painted } = loader((_url, init) => {
+      signals.push(init?.signal);
+      return status === 200
+        ? ok({ node: { nodeId: 'n' } })
+        : Promise.resolve({ ok: false, status, json: async () => ({}) });
+    });
     await api.loadNodeView(false);
     status = 503;
     await api.loadNodeView(false);
     expect(api.get('_nodeViewError')).toBe('프로세스 모니터가 꺼져 있어요');
+    expect(signals[1]?.aborted).toBe(true);
+    expect(signals[0]?.aborted).toBe(false);
     expect(api.get('_nodeView')).toEqual({ node: { nodeId: 'n' } });
     expect(painted()).toBe(2);
     status = 200;

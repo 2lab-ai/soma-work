@@ -27520,6 +27520,7 @@ async function loadNodeView(scan) {
       _nodeViewError = '';
     } else {
       _nodeViewError = nodeViewErrorText(res.status);
+      if (ctrl) ctrl.abort(); // its body is not read: cancel it, so the connection is free before the next poll
     }
   } catch (e) {
     _nodeViewError = nodeViewErrorText(ctrl && ctrl.signal.aborted ? -1 : 0);
@@ -27693,6 +27694,8 @@ function ndKillFailText(status, code) {
   if (code === 'stale' || status === 409) return '그 사이 이 PID가 다른 프로세스가 됐어요 — 목록에서 다시 골라 주세요';
   if (code === 'not-found' || status === 404) return '이미 끝났어요';
   if (status === 403) return '작업 오너나 관리자 모드의 관리자만 종료할 수 있어요';
+  if (code === 'denied') return '프로세스를 확인하지 못했거나 신호를 보낼 수 없어요';
+  if (status === 200) return '서버 답을 알아볼 수 없어요 — 목록을 다시 읽어 지금 상태를 보여 줘요';
   return '서버 오류 (' + status + ')';
 }
 async function ndAct(btn) {
@@ -27725,12 +27728,13 @@ async function ndAct(btn) {
   try {
     if (act === 'cleanup') {
       var r = await ndPost('/api/dashboard/nodes/local/leftovers/cleanup', {});
-      if (r.status === 200 && r.body) dashToast({ title: '떨어져 나온 프로세스를 정리했어요', description: r.body.killed + '개 종료' + (r.body.remaining ? ' · ' + r.body.remaining + '개는 남았어요' : ''), tone: r.body.remaining ? 'warning' : 'success' });
+      // Success only on the answer the route gives (ok and the counts); anything else is a failure, said as one.
+      if (r.status === 200 && r.body && r.body.ok === true && typeof r.body.killed === 'number') dashToast({ title: '떨어져 나온 프로세스를 정리했어요', description: r.body.killed + '개 종료' + (r.body.remaining ? ' · ' + r.body.remaining + '개는 남았어요' : ''), tone: r.body.remaining ? 'warning' : 'success' });
       else dashToast({ title: '정리하지 못했어요', description: ndKillFailText(r.status, r.body && r.body.code), tone: 'danger' });
     } else {
       var pid = toNum(btn.getAttribute('data-pid'));
       var k = await ndPost('/api/dashboard/nodes/local/processes/' + pid + '/kill', { sessionKey: btn.getAttribute('data-key'), startToken: btn.getAttribute('data-start') });
-      if (k.status === 200 && k.body) dashToast({ title: k.body.gone ? '프로세스를 종료했어요' : '종료 신호를 보냈지만 아직 남아 있어요', description: 'PID ' + pid + (k.body.signal === 'SIGKILL' ? ' · SIGKILL' : ''), tone: k.body.gone ? 'success' : 'warning' });
+      if (k.status === 200 && k.body && k.body.ok === true && typeof k.body.gone === 'boolean') dashToast({ title: k.body.gone ? '프로세스를 종료했어요' : '종료 신호를 보냈지만 아직 남아 있어요', description: 'PID ' + pid + (k.body.signal === 'SIGKILL' ? ' · SIGKILL' : ''), tone: k.body.gone ? 'success' : 'warning' });
       else dashToast({ title: '종료하지 못했어요', description: ndKillFailText(k.status, k.body && k.body.code), tone: 'danger' });
     }
   } catch (_) {
