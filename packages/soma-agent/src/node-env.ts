@@ -126,7 +126,7 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
     }
   };
   const roots = writable.flatMap(spellings);
-  const within = (p: string, root: string) => p === root || p.startsWith(root === '/' ? '/' : `${root}/`);
+  const within = (p: string, root: string) => pathWithin(p, root);
   const writes = (p: string) => roots.some((root) => within(p, root));
   // Review round 3 of #1564 — a program that is a link into a writable root is one a turn could replace (an owner's
   // sandbox-off turn writes the whole work root): its folder goes too.
@@ -215,6 +215,15 @@ export function resolutionPlaces(p: string, options: { readonly everyStep?: bool
   }
   places.push(at);
   return places;
+}
+
+/**
+ * `p` is `root` or below it — on macOS case-blind, as its file systems are (bot review at 0c20ced4: a link spelled
+ * `SOMA-WORK` reaches `soma-work`).
+ */
+export function pathWithin(p: string, root: string): boolean {
+  const [a, b] = process.platform === 'darwin' ? [p.toLowerCase(), root.toLowerCase()] : [p, root];
+  return a === b || a.startsWith(b === '/' ? '/' : `${b}/`);
 }
 
 /** The system's own program folders: the CLI's PATH when none of the configured ones may be run from. */

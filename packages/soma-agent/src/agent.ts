@@ -769,7 +769,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           programFolders: programFolders(
             cliEnv,
             [process.execPath, ...(options.selfCommand ?? [])],
-            credentials.workRoot,
+            [...(credentials.workRoot ? [credentials.workRoot] : []), ...TURN_TEMP_ROOTS],
           ),
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
