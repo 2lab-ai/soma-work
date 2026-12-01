@@ -93,9 +93,18 @@ const WORDS = {
   },
 };
 
+/** Thrown by fail() to stop the build; main() catches it and the process ends with exit code 1. */
+class Refusal extends Error {}
+
+/**
+ * Report the problems and stop. The process is not ended here: process.exit() right after a large write to a pipe
+ * drops whatever is still queued (a refusal over 64 KiB was cut off), so the exit code is set and the process ends on
+ * its own once stderr has flushed.
+ */
 function fail(lines) {
   process.stderr.write(`${[].concat(lines).map((l) => `security-change-note build: ${l}`).join('\n')}\n`);
-  process.exit(1);
+  process.exitCode = 1;
+  throw new Refusal();
 }
 
 function parseArgs(argv) {
@@ -133,7 +142,8 @@ function validate(n) {
   const p = [];
   const m = n.meta && typeof n.meta === 'object' && !Array.isArray(n.meta) ? n.meta : null;
   if (!m) return ['meta: required object'];
-  if (m.lang !== undefined && !(m.lang in WORDS)) p.push(`meta.lang: "${m.lang}" — use "ko" or "en" (absent = en)`);
+  // Validation runs before masking, so no message here repeats an input value: a pasted secret must not reach the log.
+  if (m.lang !== undefined && !(m.lang in WORDS)) p.push('meta.lang: use "ko" or "en" (absent = en)');
   if (!isText(m.env) || len(m.env) > 40) p.push('meta.env: required, a short environment name people know');
   const iso = isText(m.deployedAt) ? ISO_TIME.exec(m.deployedAt) : null;
   if (iso && !isRealTime(iso))
@@ -145,7 +155,7 @@ function validate(n) {
     try {
       new Intl.DateTimeFormat('en-US', { timeZone: m.timeZone });
     } catch {
-      p.push(`meta.timeZone: "${m.timeZone}" is not an IANA time zone`);
+      p.push('meta.timeZone: not an IANA time zone (e.g. Asia/Seoul)');
     }
   if (!['high', 'medium', 'low'].includes(m.severity)) p.push('meta.severity: one of high, medium, low');
   if (m.issue !== undefined) {
@@ -344,75 +354,83 @@ function renderHtml(n, W, time) {
     .replace('<!--NOTE_BODY-->', () => [exec, details, folded].filter(Boolean).join('\n'));
 }
 
-const args = parseArgs(process.argv);
-let input;
-try {
-  input = JSON.parse(readFileSync(args.input, 'utf8'));
-} catch (e) {
-  fail(`cannot read --input as JSON (${e.code || e.name})`);
-}
-if (!input || typeof input !== 'object' || Array.isArray(input)) fail('--input must be one JSON object (see SKILL.md Input)');
-
-const problems = validate(input);
-if (problems.length) fail(problems);
-
-// A refusal names the field, the rule, the position and the fix — never the token itself: a signed address or a
-// pasted secret can match several rules, and the log must not carry any part of it.
-const plain = [];
-for (const [field, text] of readerFields(input)) {
-  for (const t of techTokens(text, { allowWords: input.allowWords }))
-    plain.push(`${field}: ${t.rule} at character ${t.at} — ${t.fix}`);
-}
-if (plain.length) fail(plain);
-
-let note;
-let masked;
-try {
-  ({ value: note, count: masked } = mask(input));
-} catch (e) {
-  fail(`secret masking failed (${e.name}); nothing written`);
-}
-const W = WORDS[note.meta.lang === 'ko' ? 'ko' : 'en'];
-const time = when(note.meta, W);
-const slack = slackTexts(note, W, time);
-const html = renderHtml(note, W, time);
-
-const out = resolve(args.out);
-const slackPath = out.replace(/\.html$/, '.slack.json');
-// Write both files beside their targets, then move them into place. A target that exists but is not a file stops the
-// build before anything moves. If the second move fails, the first is undone (the earlier report is put back), and
-// only this run's temporary files are removed: an earlier note is never lost and half a note is never left.
-const tmp = (p) => `${p}.tmp-${process.pid}`;
-const bak = `${out}.bak-${process.pid}`;
-for (const p of [out, slackPath])
-  if (existsSync(p) && !statSync(p).isFile()) fail(`${p} exists and is not a file; nothing written`);
-let keptOld = false;
-let movedNew = false;
-try {
-  writeFileSync(tmp(out), html);
-  writeFileSync(tmp(slackPath), `${JSON.stringify(slack, null, 2)}\n`);
-  if (existsSync(out)) {
-    renameSync(out, bak);
-    keptOld = true;
-  }
-  renameSync(tmp(out), out);
-  movedNew = true;
-  renameSync(tmp(slackPath), slackPath);
-} catch (e) {
-  if (movedNew) rmSync(out, { force: true });
-  if (keptOld) renameSync(bak, out);
-  rmSync(tmp(out), { force: true });
-  rmSync(tmp(slackPath), { force: true });
-  fail(`cannot write the note (${e.code || e.name}); nothing written`);
-}
-// Both files are in place; a backup that cannot be removed is reported, never undone into a mismatched pair.
-if (keptOld) {
+function main() {
+  const args = parseArgs(process.argv);
+  let input;
   try {
-    rmSync(bak, { force: true });
+    input = JSON.parse(readFileSync(args.input, 'utf8'));
   } catch (e) {
-    process.stderr.write(`security-change-note build: warning: the earlier report stays at ${bak} (${e.code || e.name})\n`);
+    fail(`cannot read --input as JSON (${e.code || e.name})`);
   }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('--input must be one JSON object (see SKILL.md Input)');
+
+  const problems = validate(input);
+  if (problems.length) fail(problems);
+
+  // A refusal names the field, the rule, the position and the fix — never the token itself: a signed address or a
+  // pasted secret can match several rules, and the log must not carry any part of it.
+  const plain = [];
+  for (const [field, text] of readerFields(input)) {
+    for (const t of techTokens(text, { allowWords: input.allowWords }))
+      plain.push(`${field}: ${t.rule} at character ${t.at} — ${t.fix}`);
+  }
+  if (plain.length) fail(plain);
+
+  let note;
+  let masked;
+  try {
+    ({ value: note, count: masked } = mask(input));
+  } catch (e) {
+    fail(`secret masking failed (${e.name}); nothing written`);
+  }
+  const W = WORDS[note.meta.lang === 'ko' ? 'ko' : 'en'];
+  const time = when(note.meta, W);
+  const slack = slackTexts(note, W, time);
+  const html = renderHtml(note, W, time);
+
+  const out = resolve(args.out);
+  const slackPath = out.replace(/\.html$/, '.slack.json');
+  // Write both files beside their targets, then move them into place. A target that exists but is not a file stops the
+  // build before anything moves. If the second move fails, the first is undone (the earlier report is put back), and
+  // only this run's temporary files are removed: an earlier note is never lost and half a note is never left.
+  const tmp = (p) => `${p}.tmp-${process.pid}`;
+  const bak = `${out}.bak-${process.pid}`;
+  for (const p of [out, slackPath])
+    if (existsSync(p) && !statSync(p).isFile()) fail(`${p} exists and is not a file; nothing written`);
+  let keptOld = false;
+  let movedNew = false;
+  try {
+    writeFileSync(tmp(out), html);
+    writeFileSync(tmp(slackPath), `${JSON.stringify(slack, null, 2)}\n`);
+    if (existsSync(out)) {
+      renameSync(out, bak);
+      keptOld = true;
+    }
+    renameSync(tmp(out), out);
+    movedNew = true;
+    renameSync(tmp(slackPath), slackPath);
+  } catch (e) {
+    if (movedNew) rmSync(out, { force: true });
+    if (keptOld) renameSync(bak, out);
+    rmSync(tmp(out), { force: true });
+    rmSync(tmp(slackPath), { force: true });
+    fail(`cannot write the note (${e.code || e.name}); nothing written`);
+  }
+  // Both files are in place; a backup that cannot be removed is reported, never undone into a mismatched pair.
+  if (keptOld) {
+    try {
+      rmSync(bak, { force: true });
+    } catch (e) {
+      process.stderr.write(`security-change-note build: warning: the earlier report stays at ${bak} (${e.code || e.name})\n`);
+    }
+  }
+  process.stdout.write(
+    `${JSON.stringify({ html: out, slack: slackPath, ...slack, raw: (note.raw || []).length, links: (note.links || []).length, masked })}\n`,
+  );
 }
-process.stdout.write(
-  `${JSON.stringify({ html: out, slack: slackPath, ...slack, raw: (note.raw || []).length, links: (note.links || []).length, masked })}\n`,
-);
+
+try {
+  main();
+} catch (e) {
+  if (!(e instanceof Refusal)) throw e;
+}
