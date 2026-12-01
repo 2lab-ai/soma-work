@@ -43,9 +43,9 @@
  *   Its relayed MCP servers (`soma-agent mcp-relay`, #1532) reach the main side the same way (`mcp` frames), and the
  *   main side's file bridge reads files of the turn's folder only (`rpc` `file-read`).
  * - the node profile (#1533): before the CLI starts, the turn's plugin bundles (by content hash — its cache, or fetched
- *   with `rpc` `profile-read` and checked), an empty project config root of its own and the turn's uploads are made
- *   here (`node-profile.ts`); the CLI's arguments get the node's paths for them. A profile that cannot be made refuses
- *   the spawn.
+ *   with `rpc` `profile-read` and checked), an empty project config root of the turn's own (gone with its connection)
+ *   and the turn's uploads are made here (`node-profile.ts`); the CLI's arguments get the node's paths for them. A
+ *   profile that cannot be made refuses the spawn.
  */
 
 import * as fs from 'node:fs';
@@ -543,6 +543,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     };
     /** The turn as the loopback proxy serves it (from its spawn's turn token on). */
     let proxied: TurnHandle | undefined;
+    /** Review R1 of #1553 — the end of what the turn's profile made for it alone (its project config root). */
+    let releaseProfile: (() => void) | undefined;
     /** #1533 — the node profile's own `profile-read` calls, made before the CLI starts: their answers, by id. */
     const profileCalls = new Map<number, { settle: (frame: RpcFrame | undefined) => void }>();
     let nextProfileCall = PROFILE_CALL_FIRST_ID;
@@ -597,6 +599,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     inner.onClose((info) => {
       proxied?.end();
       for (const call of [...profileCalls.values()]) call.settle(undefined);
+      releaseProfile?.();
       channels.delete(inner);
       waiting.length = 0;
       writeState();
@@ -737,16 +740,22 @@ export function startAgent(options: AgentOptions): RunningAgent {
         return proxied.env(env);
       },
       workRoot: credentials.workRoot,
-      // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here.
-      materialize: (spawn, cwd) =>
-        materializeProfile({
+      // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here. The
+      // root is the turn's own and goes when its connection does (review R1 of #1553).
+      materialize: async (spawn, cwd) => {
+        const made = await materializeProfile({
           profile: spawn.profile,
           folder: cwd,
           pluginsDir: paths.plugins,
           projectConfigDir: paths.projectConfig,
+          ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
           log: (line) => log(`channel ${frame.channelId}: ${line}`),
-        }),
+        });
+        releaseProfile = made.release;
+        if (inner.isClosed) made.release();
+        return made.args;
+      },
       listSession: hooks.listSession,
       findMarked: hooks.findMarked,
       killGraceMs: timing.killGraceMs,

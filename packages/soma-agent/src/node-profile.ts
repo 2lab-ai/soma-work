@@ -6,14 +6,23 @@
  *   bytes are fetched from the main side (`profile-read`, the turn's token, on the turn's own connection), checked
  *   against the hash, unpacked and put in place. Bytes that do not match, or a fetch that fails, refuse the turn — a
  *   turn never runs without the plugins it was given;
- * - the project config root: `project-config/`, a folder of the agent's that the turn's folder cannot stand in for (the
- *   CLI would load `.claude/settings.json` hooks and `.mcp.json` servers from the folder the model writes, and run them
- *   outside the sandbox — #1242 on the main host);
- * - the uploads: each fetched into its place in the turn's folder — the place must stay in the folder (no step through a
- *   link, no link at the end), the bytes must be the size offered, and the file appears whole or not at all.
+ * - the project config root: a fresh folder of the turn's own under `project-config/` (removed at the turn's end), so
+ *   the CLI does not load `.claude/settings.json` hooks and `.mcp.json` servers from the folder the model writes and run
+ *   them outside the sandbox (#1242 on the main host) — and (review R1 of #1553) nothing a turn leaves in its root, a
+ *   sandbox-off turn's hooks included, reaches another turn. It is checked as the main host checks its own
+ *   (`src/sandbox/project-config-root.ts`): a plain folder holding nothing but the CLI's staging tree, outside the work
+ *   root, and no `.mcp.json` in any folder above it (the CLI would start its servers) — else the spawn is refused;
+ * - the plugins' MCP servers start from `/` (the main side wrapped them so in the bundle, review R1 of #1553): a `/` the
+ *   agent can write refuses a spawn that would start any; a bundle the main side could not wrap comes with its MCP off;
+ * - the uploads: each fetched, then written through the turn's folder held open — every step opened from the one
+ *   before without following a link, the file staged and renamed there (`ANCHORED_WRITE`) — so a folder swapped for a
+ *   link while the bytes arrive is refused; the bytes must be the size offered, and the file appears whole or not at
+ *   all.
  *
- * The CLI gets `--plugin-dir <copy>` per bundle and `--project-config-root <root>` after the frame's own arguments.
+ * The CLI gets `--plugin-dir <copy>` (or `--plugin-dir-no-mcp <copy>`) per bundle and `--project-config-root <root>`
+ * after the frame's own arguments.
  */
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -45,9 +54,21 @@ export interface MaterializeInput {
   /** The turn's folder (its real path, made by the executor). */
   readonly folder: string;
   readonly pluginsDir: string;
+  /** Where the turns' project config roots are made, one fresh folder each. */
   readonly projectConfigDir: string;
+  /** The node's work root: no project config root may lie inside it (a turn writes there). */
+  readonly workRoot?: string;
   readonly read: ProfileRead;
   readonly log?: (line: string) => void;
+  /** Whether the agent can write `/`, where the plugins' stdio MCP servers start (tests replace it). */
+  readonly launchDirWritable?: () => boolean;
+}
+
+/** What a turn's profile adds to the CLI's arguments, and the end of what it made for that turn alone. */
+export interface MaterializedProfile {
+  readonly args: string[];
+  /** The turn is over: its project config root goes. Idempotent; never throws. */
+  readonly release: () => void;
 }
 
 /** Everything `kind`/`id` holds, piece by piece, held to `cap` and to the size it says. */
@@ -110,61 +131,241 @@ async function ensureBundle(input: MaterializeInput, hash: string): Promise<stri
   return dir;
 }
 
+/** The CLI's staging folder for atomic writes, relative to a project config root: the only thing a root may hold. */
+const CLI_STAGING_DIR = ['.claude', '.cc-writes'] as const;
+/** The project MCP config the CLI looks for in the root and every folder above it. */
+const MCP_FILE = '.mcp.json';
+/** Where the plugins' stdio MCP servers start (the main side wrapped them so: `src/sandbox/mcp-launch-dir.ts`). */
+const MCP_LAUNCH_DIR = '/';
+
+function isWithin(target: string, root: string): boolean {
+  return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+/** What `root` holds apart from the CLI's staging folder (plain folders, no links), relative to it. */
+function foreignEntries(root: string): string[] {
+  const foreign: string[] = [];
+  let dir = root;
+  for (const [depth, allowed] of CLI_STAGING_DIR.entries()) {
+    const prefix = CLI_STAGING_DIR.slice(0, depth);
+    for (const name of fs.readdirSync(dir)) if (name !== allowed) foreign.push(path.join(...prefix, name));
+    const next = path.join(dir, allowed);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch {
+      break;
+    }
+    if (!stat.isDirectory()) {
+      foreign.push(path.join(...prefix, allowed));
+      break;
+    }
+    dir = next;
+  }
+  return foreign;
+}
+
 /**
- * Put one upload at its place in the folder: inside it (every step a real folder, looked at without following a link,
- * and nothing but a regular file at the end), whole, of its size. No CLI of the turn runs yet, so nothing of the turn
- * can change the steps in between.
+ * A fresh project config root for one turn, checked as the main host checks its own (review R1 of #1553): made under
+ * `projectConfigDir` (a plain folder, not a link), holding nothing but the CLI's staging tree, outside the work root and
+ * the turn's folder, and with no `.mcp.json` in any folder above it. Throws {@link NodeProfileError} otherwise.
+ */
+function makeProjectConfigRoot(input: MaterializeInput): string {
+  const parent = input.projectConfigDir;
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const parentStat = fs.lstatSync(parent);
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink())
+    throw new NodeProfileError('the project config folder is not a plain folder');
+  const realParent = fs.realpathSync(parent);
+  for (const writable of [input.workRoot, input.folder]) {
+    if (writable === undefined) continue;
+    let realWritable: string;
+    try {
+      realWritable = fs.realpathSync(writable);
+    } catch {
+      realWritable = path.resolve(writable);
+    }
+    if (isWithin(realParent, realWritable) || isWithin(path.resolve(parent), path.resolve(writable)))
+      throw new NodeProfileError('the project config folder lies inside a folder a turn writes');
+  }
+  // The CLI looks for a project MCP config in every folder above the root, up to /.
+  for (let dir = realParent; ; dir = path.dirname(dir)) {
+    let found = false;
+    try {
+      fs.lstatSync(path.join(dir, MCP_FILE));
+      found = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new NodeProfileError(`could not check for ${MCP_FILE}`);
+    }
+    if (found)
+      throw new NodeProfileError(
+        `a ${MCP_FILE} lies above the project config root, and the CLI would start its servers`,
+      );
+    if (path.dirname(dir) === dir) break;
+  }
+  const root = fs.mkdtempSync(path.join(realParent, 'turn-'));
+  const foreign = foreignEntries(root);
+  if (foreign.length > 0) {
+    fs.rmSync(root, { recursive: true, force: true });
+    throw new NodeProfileError(`the project config root holds ${foreign.join(', ')}`);
+  }
+  return root;
+}
+
+function launchDirWritable(): boolean {
+  try {
+    fs.accessSync(MCP_LAUNCH_DIR, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The turn's folder, held open: an upload is written from it, wherever it is now (`ANCHORED_WRITE`). */
+function pinFolder(folder: string): number {
+  try {
+    return fs.openSync(
+      fs.realpathSync(folder),
+      fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW,
+    );
+  } catch {
+    throw new NodeProfileError('the task folder is not a folder');
+  }
+}
+
+/** The program that writes from the open folder: Apple's (and every Linux's) perl, which has `fchdir` (`turn-files.ts`). */
+const PERL = '/usr/bin/perl';
+/**
+ * Write stdin (`size` bytes) to the file `parts` names below the folder open as fd 3: change into that open folder
+ * (`fchdir`), then into each folder step opened relative to the last with `O_DIRECTORY|O_NOFOLLOW` (a missing one made
+ * first, 0700); the last step, if there, must be a regular file by `lstat`; the bytes go to a new staged file
+ * (`O_CREAT|O_EXCL|O_NOFOLLOW`, 0600) in that folder, renamed onto the last step once whole. Each refusal is its own
+ * exit code; a staged file left by a failure is removed.
+ */
+const ANCHORED_WRITE = `use strict;
+use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_DIRECTORY S_ISREG);
+my ($size, $staged, @parts) = @ARGV;
+open(my $root, '<&=', 3) or exit 10;
+chdir($root) or exit 10;
+my $last = pop @parts;
+defined $last or exit 13;
+for my $p (@parts) {
+  if (!lstat($p)) { mkdir($p, 0700) or $!{EEXIST} or exit 11; }
+  sysopen(my $d, $p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit 12;
+  chdir($d) or exit 12;
+  close($d);
+}
+if (my @l = lstat($last)) { S_ISREG($l[2]) or exit 14; }
+sysopen(my $f, $staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 15;
+binmode(STDIN);
+my $total = 0;
+my $buf;
+while (1) {
+  my $n = sysread(STDIN, $buf, 65536);
+  if (!defined $n) { unlink($staged); exit 16; }
+  last if $n == 0;
+  my $off = 0;
+  while ($off < $n) {
+    my $w = syswrite($f, $buf, $n - $off, $off);
+    if (!defined $w) { unlink($staged); exit 16; }
+    $off += $w;
+  }
+  $total += $n;
+}
+if (!close($f)) { unlink($staged); exit 16; }
+if ($total != $size) { unlink($staged); exit 17; }
+if (!rename($staged, $last)) { unlink($staged); exit 18; }
+exit 0;
+`;
+const WRITE_REFUSALS: Readonly<Record<number, string>> = {
+  10: 'the task folder could not be reached',
+  11: 'a folder of its place could not be made',
+  12: 'its place leaves the task folder',
+  13: 'it has no place',
+  14: 'something else is there',
+  15: 'it could not be staged',
+  16: 'it could not be written',
+  17: 'not all of it arrived',
+  18: 'it could not be put in place',
+};
+
+/** Write `bytes` to `parts` below the open folder `fd` (see {@link ANCHORED_WRITE}); rejects with the refusal. */
+function writeAnchored(fd: number, parts: readonly string[], bytes: Buffer): Promise<void> {
+  const staged = `.${parts[parts.length - 1]}.incoming-${randomBytes(4).toString('hex')}`;
+  return new Promise((resolve, reject) => {
+    const child = spawn(PERL, ['-e', ANCHORED_WRITE, '--', String(bytes.length), staged, ...parts], {
+      stdio: ['pipe', 'ignore', 'ignore', fd],
+    });
+    child.on('error', () => reject(new NodeProfileError('the task folder could not be written on this node')));
+    child.stdin?.on('error', () => undefined);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new NodeProfileError(WRITE_REFUSALS[code ?? -1] ?? 'it could not be written'));
+    });
+    child.stdin?.end(bytes);
+  });
+}
+
+/**
+ * Put one upload at its place in the folder (review R1 of #1553): the bytes are fetched first, then written through the
+ * folder held open from before the fetch — every step opened from the one before, no link followed, nothing but a
+ * regular file at the end, whole, of its size. A folder moved or swapped for a link while the bytes arrive changes
+ * nothing: the write goes into the turn's own folder, or is refused.
  */
 async function placeUpload(
   input: MaterializeInput,
+  folderFd: number,
   upload: { readonly id: string; readonly path: string; readonly size: number },
 ): Promise<void> {
-  const folder = fs.realpathSync(input.folder);
-  const steps = upload.path.split('/');
-  let at = folder;
-  for (const step of steps.slice(0, -1)) {
-    at = path.join(at, step);
-    let stat: fs.Stats | undefined;
-    try {
-      stat = fs.lstatSync(at);
-    } catch {
-      stat = undefined;
-    }
-    if (!stat) fs.mkdirSync(at, { mode: 0o700 });
-    else if (!stat.isDirectory()) throw new NodeProfileError(`upload ${upload.path}: its place leaves the task folder`);
-  }
-  const target = path.join(at, steps[steps.length - 1]);
-  try {
-    if (!fs.lstatSync(target).isFile()) throw new NodeProfileError(`upload ${upload.path}: something else is there`);
-  } catch (error) {
-    if (error instanceof NodeProfileError) throw error;
-    // Nothing there yet.
-  }
   const bytes = await fetchAll(input.read, 'upload', upload.id, MAX_PROFILE_FILE_BYTES);
   if (bytes.length !== upload.size)
     throw new NodeProfileError(`upload ${upload.path}: ${bytes.length} bytes came, ${upload.size} were offered`);
-  const staged = path.join(at, `.${steps[steps.length - 1]}.incoming-${randomBytes(4).toString('hex')}`);
-  const fd = fs.openSync(
-    staged,
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
-    0o600,
-  );
   try {
-    fs.writeSync(fd, bytes);
-  } finally {
-    fs.closeSync(fd);
+    await writeAnchored(folderFd, upload.path.split('/'), bytes);
+  } catch (error) {
+    throw new NodeProfileError(`upload ${upload.path}: ${(error as Error).message}`);
   }
-  fs.renameSync(staged, target);
 }
 
-/** Make the profile; the arguments the CLI gets for it. Throws (the spawn is then refused) when it cannot be made. */
-export async function materializeProfile(input: MaterializeInput): Promise<string[]> {
+/**
+ * Make the profile: what the CLI's arguments get for it, and its release (the turn's project config root goes). Throws
+ * (the spawn is then refused) when it cannot be made — nothing it made is left behind then.
+ */
+export async function materializeProfile(input: MaterializeInput): Promise<MaterializedProfile> {
   const { profile } = input;
-  if (!profile) return [];
+  if (!profile) return { args: [], release: () => undefined };
+  const noMcp = new Set(profile.noMcp ?? []);
+  // The plugins' stdio MCP servers start from /: one the agent could write is no place to start them from.
+  if (profile.plugins.some((hash) => !noMcp.has(hash)) && (input.launchDirWritable ?? launchDirWritable)())
+    throw new NodeProfileError(
+      `${MCP_LAUNCH_DIR} is writable by the agent, so a plugin's MCP server could not start safely`,
+    );
   const args: string[] = [];
-  for (const hash of profile.plugins) args.push('--plugin-dir', await ensureBundle(input, hash));
-  fs.mkdirSync(input.projectConfigDir, { recursive: true, mode: 0o700 });
-  for (const upload of profile.uploads) await placeUpload(input, upload);
-  args.push('--project-config-root', input.projectConfigDir);
-  return args;
+  for (const hash of profile.plugins) {
+    args.push(noMcp.has(hash) ? '--plugin-dir-no-mcp' : '--plugin-dir', await ensureBundle(input, hash));
+  }
+  if (profile.uploads.length > 0) {
+    const folderFd = pinFolder(input.folder);
+    try {
+      for (const upload of profile.uploads) await placeUpload(input, folderFd, upload);
+    } finally {
+      fs.closeSync(folderFd);
+    }
+  }
+  const root = makeProjectConfigRoot(input);
+  args.push('--project-config-root', root);
+  let released = false;
+  return {
+    args,
+    release: () => {
+      if (released) return;
+      released = true;
+      try {
+        fs.rmSync(root, { recursive: true, force: true });
+      } catch {
+        // Gone already, or not ours to remove any more.
+      }
+    },
+  };
 }

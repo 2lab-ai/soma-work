@@ -39,7 +39,8 @@ export interface NodeTurnRequest {
   readonly policy?: NodeTurnPolicy;
   /**
    * #1533 — who speaks in this turn (the Slack user): the node owner's sandbox switch applies to the owner's own turns
-   * only — anyone else's (an admin's instruction, D4) runs with the default profile (R16).
+   * only — anyone else's (an admin's instruction, D4) runs with the default profile (R16). Absent when nobody known said
+   * the turn (a host turn, a send with no signed-in actor — review R1 of #1553): then it is nobody's own turn.
    */
   readonly speaker?: string;
   /**
@@ -47,6 +48,11 @@ export interface NodeTurnRequest {
    * bundles them by content hash, and the node runs its own copies — no path of these reaches the node.
    */
   readonly pluginDirs?: readonly string[];
+  /**
+   * Review R1 of #1553 — those of {@link pluginDirs} whose MCP servers stay off (their stdio servers could not be wrapped
+   * to start from `/`): the node loads them with `--plugin-dir-no-mcp`.
+   */
+  readonly mcpOffPluginDirs?: readonly string[];
   /** #1533 (V4c.2) — the Slack uploads this turn brings: the node puts them in the card's folder before the CLI starts. */
   readonly uploads?: readonly NodeUpload[];
 }
@@ -98,6 +104,11 @@ export interface PreparedNodeTurn {
    * switched it off and this is the owner's own turn.
    */
   readonly sandbox: 'on' | 'off';
+  /**
+   * Review R1 of #1553 — the turn is the node owner's own (its known speaker is the owner): only then do the speaker's
+   * own sandbox settings (the network switch) apply on the node; anyone else's turn gets the default profile (P2).
+   */
+  readonly ownerTurn: boolean;
 }
 
 /** The main side's node-turn services, as the options builder sees them (`src/remote-node/node-turns.ts`). */
@@ -155,15 +166,16 @@ export function assertNodeTurnTenantEnv(
 
 /**
  * #1533 (R21) — what a node card cannot do yet, and the step that brings it: said where it is asked for (the dashboard's
- * routes, the Slack commands), never silently broken. Every entry reads this host's own processes, transcript or disk,
- * which a node card's are not.
+ * routes and tabs, the Slack commands, the turn-end collect), never silently broken. Each entry reads this host's own
+ * processes, transcript or disk, which a node card's are not — and each has a surface here that would otherwise answer
+ * wrongly. (Re-summarizing a turn reads the main host's own record, which a node card's turns are in too: it works. The
+ * existing-checkout picker has no surface yet — RN-9 brings it with its own answer.) Each answer is one whole sentence,
+ * so the English catalog (`en-text.json`) has it as it is.
  */
 export const NODE_CARD_UNSUPPORTED = {
-  processes: { label: '프로세스 보기 · 일시정지', by: 'RN-6' },
-  'code-changes': { label: '코드 변경 · PR 연결 · 파일 보기', by: 'RN-7' },
-  rollback: { label: '문맥 되감기', by: 'RN-8' },
-  summary: { label: '요약 다시 만들기', by: 'RN-8' },
-  checkout: { label: '기존 체크아웃 고르기', by: 'RN-9' },
+  processes: { text: '노드 카드에서는 아직 지원 안 함 — 프로세스 보기 · 일시정지 (RN-6)', by: 'RN-6' },
+  'code-changes': { text: '노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)', by: 'RN-7' },
+  rollback: { text: '노드 카드에서는 아직 지원 안 함 — 문맥 되감기 (RN-8)', by: 'RN-8' },
 } as const;
 export type NodeCardFeature = keyof typeof NODE_CARD_UNSUPPORTED;
 
@@ -176,6 +188,5 @@ export function nodeCardUnsupported(
   feature: NodeCardFeature,
 ): string | undefined {
   if (session?.nodePlacement === undefined || session.nodePlacement === null) return undefined;
-  const { label, by } = NODE_CARD_UNSUPPORTED[feature];
-  return `${NODE_CARD_UNSUPPORTED_TEXT} — ${label} (${by})`;
+  return NODE_CARD_UNSUPPORTED[feature].text;
 }

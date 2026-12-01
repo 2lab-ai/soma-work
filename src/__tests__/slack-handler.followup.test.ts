@@ -4287,7 +4287,10 @@ describe('SlackHandler — follow-up queue host', () => {
      */
     it('a node card’s message with files is not steered: it waits for the next turn, files and all', async () => {
       const steerTurn = withLiveTurn();
-      processFiles.mockResolvedValue({ files: [{ name: 'shot.png', path: '/main/data/U1/shot.png' }], shouldContinue: true });
+      processFiles.mockResolvedValue({
+        files: [{ name: 'shot.png', path: '/main/data/U1/shot.png' }],
+        shouldContinue: true,
+      });
       const formatFilePrompt = vi.fn().mockResolvedValue('이 사진 봐줘\n\nUploaded files:\n/main/data/U1/shot.png');
       handlerAny.fileHandler = { formatFilePrompt, cleanupTempFiles: vi.fn().mockResolvedValue(undefined) };
       registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };

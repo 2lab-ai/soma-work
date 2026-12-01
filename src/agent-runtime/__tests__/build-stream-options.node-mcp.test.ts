@@ -90,6 +90,7 @@ function fakePort(servers: Record<string, unknown>) {
         clearances,
         cwd: 's1',
         sandbox: 'on',
+        ownerTurn: true,
       };
     },
   };

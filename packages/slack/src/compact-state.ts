@@ -35,6 +35,8 @@ export interface CompactDispatchPayload {
     hostTurn?: boolean;
     /** #785: a dashboard send's ref — the replayed message records it on its turn. */
     dashboardClientRef?: string;
+    /** #1533: nobody known said it (`routeContext.actorUnknown`) — the replay says so too. */
+    actorUnknown?: boolean;
   };
   text: string;
 }
@@ -69,6 +71,8 @@ export interface CompactStateSession {
     hostTurn?: boolean;
     /** #785: the dashboard send it was — the post-compact replay carries it on. */
     dashboardClientRef?: string;
+    /** #1533: nobody known said it — the replay says so too. */
+    actorUnknown?: boolean;
   } | null;
   /**
    * Deferred post-compact re-dispatch queue, in arrival order. Multiple
@@ -139,7 +143,9 @@ export function stashUserMessageDuringCompaction(
   // soma-work's prompt as the person's.
   // So does a dashboard send (#785, `dashboardClientRef`): its replay records the ref the panel
   // replaces its pending copy by — merged, that turn would hold other words, or the ref be lost.
-  if (ctx.verbatimPrompt || ctx.hostTurn || ctx.dashboardClientRef) {
+  // So does a turn nobody known said (#1533, `actorUnknown`): merged with the owner's own words, one of the two would
+  // run as the other (a node card's sandbox goes by who spoke).
+  if (ctx.verbatimPrompt || ctx.hostTurn || ctx.dashboardClientRef || ctx.actorUnknown) {
     queue.push({ ctx, text });
     return;
   }
@@ -149,7 +155,8 @@ export function stashUserMessageDuringCompaction(
     last.ctx.user === ctx.user &&
     !last.ctx.verbatimPrompt &&
     !last.ctx.hostTurn &&
-    !last.ctx.dashboardClientRef
+    !last.ctx.dashboardClientRef &&
+    !last.ctx.actorUnknown
   ) {
     last.text += `\n${text}`;
     return;
@@ -159,7 +166,8 @@ export function stashUserMessageDuringCompaction(
     session.pendingUserText &&
     session.pendingEventContext?.user === ctx.user &&
     !session.pendingEventContext.hostTurn &&
-    !session.pendingEventContext.dashboardClientRef
+    !session.pendingEventContext.dashboardClientRef &&
+    !session.pendingEventContext.actorUnknown
   ) {
     session.pendingUserText += `\n${text}`;
     return;

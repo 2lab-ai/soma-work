@@ -4,8 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import '@soma/common/i18n-en';
-import { runWithDisplayLang, translateText } from '@soma/common/i18n';
+import { registerDisplayCatalog, translateText } from '@soma/common/i18n';
 import { describe, expect, it } from 'vitest';
 import {
   NODE_CARD_UNSUPPORTED,
@@ -28,28 +27,31 @@ describe('features a node card does not have yet (R21)', () => {
     const text = nodeCardUnsupported(NODE_CARD, 'processes');
     expect(text).toContain(NODE_CARD_UNSUPPORTED_TEXT);
     expect(text).toContain('노드 카드에서는 아직 지원 안 함');
-    expect(text).toContain(NODE_CARD_UNSUPPORTED.processes.label);
+    expect(text).toBe(NODE_CARD_UNSUPPORTED.processes.text);
     expect(nodeCardUnsupported({}, 'processes')).toBeUndefined();
     expect(nodeCardUnsupported(undefined, 'rollback')).toBeUndefined();
   });
 
   it('every answer reads in English too — the dashboard’s 409, the Slack reply, the tabs’ own fallback (review R1 of #1553)', () => {
     const hangul = /[ㄱ-ㆎ가-힣]/;
+    const catalog = (name: string) =>
+      JSON.parse(
+        fs.readFileSync(
+          path.join(__dirname, '..', '..', '..', 'packages', 'common', 'src', 'i18n-catalog', name),
+          'utf8',
+        ),
+      ) as Record<string, string>;
+    registerDisplayCatalog('en', catalog('en-text.json'));
     for (const feature of Object.keys(NODE_CARD_UNSUPPORTED) as NodeCardFeature[]) {
       const text = nodeCardUnsupported(NODE_CARD, feature) as string;
-      const en = runWithDisplayLang('en', () => translateText(text));
+      const en = translateText(text, 'en');
       expect(en, text).not.toMatch(hangul);
       expect(en).toContain(NODE_CARD_UNSUPPORTED[feature].by);
     }
-    const slack = runWithDisplayLang('en', () => translateText(`💡 ${nodeCardUnsupported(NODE_CARD, 'rollback')}`));
+    const slack = translateText(`💡 ${nodeCardUnsupported(NODE_CARD, 'rollback')}`, 'en');
     expect(slack).not.toMatch(hangul);
     // The dashboard's tabs say it themselves when the server gave no sentence: the page catalog has that literal.
-    const page = JSON.parse(
-      fs.readFileSync(
-        path.join(__dirname, '..', '..', '..', 'packages', 'common', 'src', 'i18n-catalog', 'en-page.json'),
-        'utf8',
-      ),
-    ) as Record<string, string>;
+    const page = catalog('en-page.json');
     expect(page[NODE_CARD_UNSUPPORTED_TEXT]).toBeTruthy();
     expect(page[NODE_CARD_UNSUPPORTED_TEXT]).not.toMatch(hangul);
   });

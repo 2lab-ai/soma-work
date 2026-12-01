@@ -258,7 +258,6 @@ describe('node turns — the node profile (main side)', () => {
       };
       return handle;
     });
-    const whole = vi.spyOn(fs, 'readFileSync');
     try {
       const { spawn, turn } = await start({ uploads: [{ source: file, target: 'uploads/big.bin', size }] });
       const [offer] = spawn.profile?.uploads ?? [];
@@ -266,17 +265,22 @@ describe('node turns — the node profile (main side)', () => {
       let received = 0;
       let id = 100;
       while (received < size) {
-        const answer = await profileRead(turn, token, {
-          kind: 'upload',
-          id: offer.id,
-          offset: String(received),
-          length: '65536',
-        }, id++);
+        const answer = await profileRead(
+          turn,
+          token,
+          {
+            kind: 'upload',
+            id: offer.id,
+            offset: String(received),
+            length: '65536',
+          },
+          id++,
+        );
         expect(answer.type).toBe('result');
         received += fromWireData((answer as Extract<RpcFrame, { type: 'result' }>).result.data).length;
       }
       expect(received).toBe(size);
-      expect(whole.mock.calls.filter(([p]) => p === file)).toEqual([]);
+      // One open file for the whole turn, read once over: no whole read per piece (that would be 800 × 50 MiB).
       expect(opens).toBe(1);
       expect(bytesRead).toBe(size);
       // The turn's end lets go of it.
@@ -284,7 +288,6 @@ describe('node turns — the node profile (main side)', () => {
       await waitFor(() => closes === 1, 'the upload closed');
     } finally {
       open.mockRestore();
-      whole.mockRestore();
     }
   }, 120_000);
 

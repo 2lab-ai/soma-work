@@ -930,6 +930,8 @@ export interface ConversationSession {
     user: string;
     ts: string;
     verbatimPrompt?: boolean;
+    /** #1533 — nobody known said the overflowed turn (`routeContext.actorUnknown`): its replay says so too. */
+    actorUnknown?: boolean;
   } | null;
   // Wall-clock ms of the last transcript empty-text-block repair attempt
   // (proactive at fallback-compact arming, or reactive on a content-shaped
@@ -952,6 +954,8 @@ export interface ConversationSession {
     hostTurn?: boolean;
     /** #785: the dashboard send it was — the post-compact replay carries it on. */
     dashboardClientRef?: string;
+    /** #1533 — nobody known said it (`routeContext.actorUnknown`): the replay says so too. */
+    actorUnknown?: boolean;
   } | null;
   // Deferred post-compact re-dispatch queue (arrival order, one entry per
   // author burst). `postCompactCompleteIfNeeded` promotes
@@ -963,7 +967,15 @@ export interface ConversationSession {
   // control abort the still-running /compact process and lose the compaction
   // entirely (observed as `now ~85% ← was ~85%` immediate re-compact loops).
   compactPendingDispatches?: Array<{
-    ctx: { channel: string; threadTs: string; user: string; ts: string; verbatimPrompt?: boolean; hostTurn?: boolean };
+    ctx: {
+      channel: string;
+      threadTs: string;
+      user: string;
+      ts: string;
+      verbatimPrompt?: boolean;
+      hostTurn?: boolean;
+      actorUnknown?: boolean;
+    };
     text: string;
   }> | null;
   // Runtime-only exact-once guard while the queue is handed back to EventRouter.

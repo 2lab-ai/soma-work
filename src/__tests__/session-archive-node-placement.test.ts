@@ -65,6 +65,7 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
       // #1533 — the folder relative to the node's work root, as the port gives it.
       cwd: 'soma-work/session-revived',
       sandbox: 'on' as const,
+      ownerTurn: true,
     }));
     const { options } = await buildStreamOptions(
       {

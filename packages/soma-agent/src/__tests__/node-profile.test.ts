@@ -191,9 +191,9 @@ describe('materializeProfile', () => {
     const planted = node('mcp-above');
     fs.mkdirSync(planted.projectConfigDir, { recursive: true });
     fs.writeFileSync(path.join(planted.projectConfigDir, '.mcp.json'), '{"mcpServers":{}}');
-    await expect(
-      materializeProfile({ profile: { plugins: [], uploads: [] }, ...planted, read }),
-    ).rejects.toThrow(/\.mcp\.json/);
+    await expect(materializeProfile({ profile: { plugins: [], uploads: [] }, ...planted, read })).rejects.toThrow(
+      /\.mcp\.json/,
+    );
     expect(fs.readdirSync(planted.projectConfigDir)).toEqual(['.mcp.json']);
 
     const linked = node('root-link');

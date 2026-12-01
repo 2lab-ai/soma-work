@@ -112,7 +112,9 @@ async function build(
 
 /** A plugin folder (outside the plugin cache unless `inCache`), with the MCP servers given. */
 function pluginWith(name: string, servers: Record<string, unknown>, inCache = false): string {
-  const root = inCache ? path.join(PLUGINS_DIR, 'node-profile-test', name) : path.join(TMP_ROOT, 'plugins-outside-cache', name);
+  const root = inCache
+    ? path.join(PLUGINS_DIR, 'node-profile-test', name)
+    : path.join(TMP_ROOT, 'plugins-outside-cache', name);
   fs.mkdirSync(path.join(root, '.claude-plugin'), { recursive: true });
   fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name }));
   fs.writeFileSync(path.join(root, '.mcp.json'), JSON.stringify({ mcpServers: servers }));

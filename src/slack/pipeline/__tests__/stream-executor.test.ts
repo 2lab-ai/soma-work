@@ -7326,7 +7326,10 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
       actorUnknown: true,
     } as any);
 
-    expect(deps.claudeHandler.streamAgentEvents.mock.calls[0][4]).toMatchObject({ user: 'U_OWNER', actorUnknown: true });
+    expect(deps.claudeHandler.streamAgentEvents.mock.calls[0][4]).toMatchObject({
+      user: 'U_OWNER',
+      actorUnknown: true,
+    });
     expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_OWNER', actorUnknown: true });
   });
 
@@ -7335,7 +7338,13 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
     for (const extra of [{ hostTurn: true, isUserInput: true }, { isUserInput: false }]) {
       const deps = createPtlDeps();
       const executor = new StreamExecutor(deps);
-      const session = { sessionId: 's', ownerId: 'U_OWNER', logVerbosity: LOG_DETAIL, usage: {}, model: 'gpt-5.5' } as any;
+      const session = {
+        sessionId: 's',
+        ownerId: 'U_OWNER',
+        logVerbosity: LOG_DETAIL,
+        usage: {},
+        model: 'gpt-5.5',
+      } as any;
       await executor.execute({
         session,
         sessionKey: 'C555:t555',

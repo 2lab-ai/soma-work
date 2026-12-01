@@ -91,6 +91,7 @@ function fakePort() {
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
       sandbox: 'on' as const,
+      ownerTurn: true,
     })),
   };
   return { port, factory };

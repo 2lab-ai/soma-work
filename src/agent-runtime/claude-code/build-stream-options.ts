@@ -68,7 +68,7 @@ import {
 } from '../../sandbox/admin-sandbox-profile';
 import { extendSandboxWithGrant, loadDeploySandboxGrant } from '../../sandbox/deploy-sandbox-grant';
 import { DEV_DOMAIN_ALLOWLIST } from '../../sandbox/dev-domain-allowlist';
-import { launchAllFrom, mcpLaunchDir, wrapPluginLaunchers } from '../../sandbox/mcp-launch-dir';
+import { launchAllFrom, MCP_LAUNCH_DIR, mcpLaunchDir, wrapPluginLaunchers } from '../../sandbox/mcp-launch-dir';
 import { projectConfigRoot } from '../../sandbox/project-config-root';
 import { sandboxOffFor } from '../../sandbox/sandbox-state';
 import {
@@ -1159,11 +1159,24 @@ export async function buildStreamOptions(
     // Environment plugins stay on the main host — their skills are granted per person here (step 6b).
     const envRegistry = deps.getEnvSkillRegistry?.() ?? envSkillRegistry(undefined, PLUGINS_DIR, CONFIG_FILE);
     const envDirs = envPluginDirectories(envRegistry).map((dir) => path.resolve(dir));
-    const pluginDirs = (options.plugins ?? [])
-      .map((plugin) => plugin.path)
-      .filter(
-        (dir) => !envDirs.some((env) => path.resolve(dir) === env || path.resolve(dir).startsWith(env + path.sep)),
-      );
+    const nodePlugins = (options.plugins ?? []).filter(
+      (plugin) =>
+        !envDirs.some(
+          (env) => path.resolve(plugin.path) === env || path.resolve(plugin.path).startsWith(env + path.sep),
+        ),
+    );
+    // Review R1 of #1553 — the ordinary assembly's plugin MCP boundary (#1241), for the node too: every stdio server a
+    // plugin declares is wrapped in the plugin cache to start from `/` before the bundle is made (the node's `/` — the
+    // node refuses a spawn whose servers would start from a `/` it can write), and a plugin whose servers cannot be
+    // wrapped goes with its MCP off (the node loads it with `--plugin-dir-no-mcp`).
+    const launchers = wrapPluginLaunchers(nodePlugins, MCP_LAUNCH_DIR, PLUGINS_DIR);
+    if (launchers.turnedOff.length > 0) {
+      logger.warn("A node turn's plugin MCP servers turned off: they could not be made to start from /", {
+        plugins: launchers.turnedOff,
+      });
+    }
+    const pluginDirs = launchers.plugins.map((plugin) => plugin.path);
+    const mcpOffPluginDirs = launchers.plugins.filter((plugin) => plugin.skipMcpDiscovery).map((plugin) => plugin.path);
     return nodeTurnOptions(options, {
       placement: nodePlacement,
       port: deps.nodeTurns,
@@ -1174,8 +1187,11 @@ export async function buildStreamOptions(
       onClearances: (clearances) => {
         nodeClearances = clearances;
       },
-      ...(contextUser ? { speaker: contextUser } : {}),
+      // Review R1 of #1553 — a turn nobody known said (a host turn, a send with no signed-in actor) names no speaker:
+      // the owner's sandbox-off switch never applies to it.
+      ...(contextUser && slackContext?.actorUnknown !== true ? { speaker: contextUser } : {}),
       pluginDirs,
+      mcpOffPluginDirs,
       uploads,
       networkOff: networkDisabled,
     });
@@ -1440,9 +1456,10 @@ const NODE_TURN_OPTION_KEYS = [
 /**
  * #1533 (D3) — a node turn's SDK sandbox, the node profile's: writes held to the card's folder (the CLI's own default —
  * no write root is added, so no path of either host is named), no command outside the sandbox, a node that cannot
- * sandbox runs none (fail closed). The network is the speaker's rule on the main host — the dev allowlist, strict,
- * unless they turned it off — plus the node's loopback turn proxy (its git helper and gh wrapper reach the main side
- * through it); weaker network isolation lets gh check TLS on macOS.
+ * sandbox runs none (fail closed). The network is the dev allowlist, strict — or every domain when the node's owner, in
+ * their own turn, turned the allowlist off (review R1 of #1553: never another speaker's switch) — plus the node's
+ * loopback turn proxy (its git helper and gh wrapper reach the main side through it); weaker network isolation lets gh
+ * check TLS on macOS.
  */
 function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']> {
   return {
@@ -1489,8 +1506,10 @@ function nodeTurnOptions(
     readonly speaker?: string;
     /** #1533 — the plugin folders here, environment plugins left out. */
     readonly pluginDirs: readonly string[];
+    /** Review R1 of #1553 — those of {@link pluginDirs} whose MCP servers are off (they could not be wrapped). */
+    readonly mcpOffPluginDirs: readonly string[];
     readonly uploads: readonly NodeUpload[];
-    /** #1533 — the speaker turned the sandbox network allowlist off. */
+    /** #1533 — the speaker turned the sandbox network allowlist off (applied on the node owner's own turn only). */
     readonly networkOff: boolean;
   },
 ): BuildStreamOptionsResult {
@@ -1504,12 +1523,15 @@ function nodeTurnOptions(
     ...(args.policy ? { policy: args.policy } : {}),
     ...(args.speaker ? { speaker: args.speaker } : {}),
     pluginDirs: args.pluginDirs,
+    ...(args.mcpOffPluginDirs.length > 0 ? { mcpOffPluginDirs: args.mcpOffPluginDirs } : {}),
     uploads: args.uploads,
   });
   args.onClearances(prepared.clearances);
   // Project settings from the root the node makes (its `--project-config-root`): CLAUDE.md still from the folder.
   const options: Options = { settingSources: ['project'], plugins: [], env: prepared.env, cwd: prepared.cwd };
-  if (prepared.sandbox === 'on') options.sandbox = nodeSandboxProfile(args.networkOff);
+  // Review R1 of #1553 (P2) — the speaker's network switch on the node owner's own turn only: anyone else's turn on it
+  // (an admin's instruction, a turn nobody known said) keeps the default allowlist.
+  if (prepared.sandbox === 'on') options.sandbox = nodeSandboxProfile(args.networkOff && prepared.ownerTurn);
   const from = ordinary as Record<string, unknown>;
   const to = options as Record<string, unknown>;
   for (const key of NODE_TURN_OPTION_KEYS) if (from[key] !== undefined) to[key] = from[key];

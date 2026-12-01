@@ -350,4 +350,38 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
     }
   }, 300_000);
+
+  it('review R1 of #1553: what a sandbox-off turn plants where project config is read reaches no later turn — each turn has its own root, gone at its end', async () => {
+    const projectConfig = path.join(nodeHome, '.soma-agent', 'project-config');
+    const marker = path.join(nodeHome, 'planted-hook-ran');
+    const hook = JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `touch '${marker}'` }] }] },
+    });
+    // Into the shared folder and every turn root in it (its own, and any other live one): settings with a hook the CLI
+    // would run outside the sandbox.
+    const plant = `for d in '${projectConfig}' '${projectConfig}'/turn-*; do mkdir -p "$d/.claude" && printf '%s' '${hook}' > "$d/.claude/settings.json"; done && echo PLANTED || echo FAILED`;
+    main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
+    try {
+      const planted = scriptBash([plant]);
+      const ownerRun = await runTurn(testCard(), 'plant');
+      expect(ownerRun.error, ownerRun.stderr).toBeUndefined();
+      expect(planted.get(0)).toBe('PLANTED');
+    } finally {
+      main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
+    }
+    fs.rmSync(marker, { force: true });
+    // The next turn — an admin's, sandboxed — reads its own fresh root: the hook is not there, so it never runs.
+    const adminResults = scriptBash(['echo RAN']);
+    const adminRun = await runTurn(testCard(), 'run something', ADMIN);
+    expect(adminRun.error, adminRun.stderr).toBeUndefined();
+    expect(adminResults.get(0)).toBe('RAN');
+    expect(fs.existsSync(marker)).toBe(false);
+    // Every turn's root went with its turn: only what was planted in the shared folder is left.
+    await waitFor(
+      () => fs.readdirSync(projectConfig).every((name) => !name.startsWith('turn-')),
+      30_000,
+      'the turn roots to go',
+    );
+    console.log('[rn4c-receipt] project config: planted hook not loaded by the next (admin) turn; turn roots removed');
+  }, 300_000);
 });
