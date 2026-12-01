@@ -287,3 +287,44 @@ describe('review round 4 of #1571 — a handed request leaves the line when its 
     expect(after.queue.snapshot().entries).toEqual([]);
   });
 });
+
+// Review round 4 of #1571 (astra P1 1): the host prepares to shut down — a held request goes back in line, the line its
+// only owner; the line's release starts it on its node again (once per release), never into a main slot.
+describe('review round 4 of #1571 — a held request put back in line', () => {
+  it('waits again as it was sent (its node kept); a handed one as the handed main request', () => {
+    const h = claimedAndTaken();
+    expect(h.queue.putBackNodeRequest('e1')).toBe(true);
+    expect(h.saved().entries).toEqual([expect.objectContaining({ id: 'e1', state: 'waiting', node: 'node_mine' })]);
+    expect(h.saved().entries[0].nodeRequest).toBeUndefined();
+    expect(h.queue.putBackNodeRequest('e1')).toBe(false);
+  });
+
+  it('a release starts it on its node once — put back again meanwhile, it is not started into a main slot', () => {
+    let queue: UserTaskQueue | undefined = undefined;
+    const started: UserTaskEntry[] = [];
+    let saved: UserTaskLedger | undefined;
+    const running: RunningTask[] = [mainTask];
+    queue = new UserTaskQueue({
+      store: { load: () => saved, save: (l) => (saved = l) },
+      limitFor: () => 1,
+      runningTasks: () => running,
+      start: (entry) => {
+        started.push(entry);
+        // The replay meets the host preparing to shut down: its admission taken, it is put back in line.
+        queue?.takeAdmission(entry.id, entry.sessionKey);
+        queue?.putBackNodeRequest(entry.id);
+      },
+      interrupt: () => 'stopped',
+      now: () => 1_000,
+      newId: () => 'e1',
+    });
+    expect(queue.gate(request('2.0')).action).toBe('queued');
+    expect(queue.runOnNode('e1', OWNER, 'node_mine').ok).toBe(true);
+    expect(started).toHaveLength(1);
+    // The main slot is free: still nothing starts it as a main request.
+    running.length = 0;
+    queue.release(OWNER);
+    expect(started.map((e) => e.node)).toEqual(['node_mine', 'node_mine']);
+    expect(saved?.entries).toEqual([expect.objectContaining({ id: 'e1', state: 'waiting', node: 'node_mine' })]);
+  });
+});
