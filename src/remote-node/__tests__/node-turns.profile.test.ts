@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeTurnUnavailableError } from '../../agent-runtime/node-placement';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
-import { createNodeTurns, type NodeRow } from '../node-turns';
+import { createNodeTurns, type NodeRow, uploadIo } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
 const OWNER = 'U0NODEOWNER';
@@ -185,6 +185,25 @@ describe('node turns — the node profile (main side)', () => {
     expect(sandbox(undefined)).toBe('on');
   });
 
+  it('review R1 of #1553: only the owner’s own turn is the owner’s — a turn with no known speaker is not (P2: its network too)', () => {
+    const ownerTurn = (speaker: string | undefined) =>
+      nodeTurns().prepare({ sessionOwner: OWNER, sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV, speaker })
+        .ownerTurn;
+    expect(ownerTurn(OWNER)).toBe(true);
+    expect(ownerTurn(ADMIN)).toBe(false);
+    expect(ownerTurn(undefined)).toBe(false);
+  });
+
+  it('review R1 of #1553: a plugin whose MCP servers are off here is named so in the profile — the node loads it without them', async () => {
+    const dirA = plugin('alpha');
+    const dirB = plugin('beta');
+    const { spawn } = await start({ pluginDirs: [dirA, dirB], mcpOffPluginDirs: [dirB] });
+    const hashA = packPluginBundle(dirA).hash;
+    const hashB = packPluginBundle(dirB).hash;
+    expect(spawn.profile?.plugins).toEqual([hashA, hashB]);
+    expect(spawn.profile?.noMcp).toEqual([hashB]);
+  });
+
   it('the plugins go by content hash, their bytes to this turn only, and no main path crosses', async () => {
     const dirA = plugin('alpha');
     const hash = packPluginBundle(dirA).hash;
@@ -234,5 +253,80 @@ describe('node turns — the node profile (main side)', () => {
       length: '65536',
     });
     expect(fromWireData((answer as Extract<RpcFrame, { type: 'result' }>).result.data).toString()).toBe('PNG!');
+  });
+
+  it('review R1 of #1553: a 50 MiB upload is read once — piece by piece from one open file, no whole read per piece', async () => {
+    const size = 50 * 1024 * 1024;
+    const file = path.join(dir, 'slack-file-big.bin');
+    fs.writeFileSync(file, Buffer.alloc(size, 7));
+    let bytesRead = 0;
+    let opens = 0;
+    let closes = 0;
+    const { open: realOpen, read: realRead, close: realClose } = uploadIo;
+    const open = vi.spyOn(uploadIo, 'open').mockImplementation(async (...args) => {
+      opens++;
+      return realOpen(...args);
+    });
+    const read = vi.spyOn(uploadIo, 'read').mockImplementation(async (...args) => {
+      const n = await realRead(...args);
+      bytesRead += n;
+      return n;
+    });
+    const close = vi.spyOn(uploadIo, 'close').mockImplementation(async (fd) => {
+      closes++;
+      return realClose(fd);
+    });
+    try {
+      const { spawn, turn } = await start({ uploads: [{ source: file, target: 'uploads/big.bin', size }] });
+      const [offer] = spawn.profile?.uploads ?? [];
+      const token = spawn.turnToken as string;
+      let received = 0;
+      let id = 100;
+      while (received < size) {
+        const answer = await profileRead(
+          turn,
+          token,
+          {
+            kind: 'upload',
+            id: offer.id,
+            offset: String(received),
+            length: '65536',
+          },
+          id++,
+        );
+        expect(answer.type).toBe('result');
+        received += fromWireData((answer as Extract<RpcFrame, { type: 'result' }>).result.data).length;
+      }
+      expect(received).toBe(size);
+      // One open file for the whole turn, read once over: no whole read per piece (that would be 800 × 50 MiB).
+      expect(opens).toBe(1);
+      expect(bytesRead).toBe(size);
+      // The turn's end lets go of it.
+      turn.node.close('done');
+      await waitFor(() => closes === 1, 'the upload closed');
+    } finally {
+      open.mockRestore();
+      read.mockRestore();
+      close.mockRestore();
+    }
+  }, 120_000);
+
+  it('review R1 of #1553: a read that fails tells the node a code, never a main path', async () => {
+    const file = path.join(dir, 'slack-file-gone.png');
+    fs.writeFileSync(file, 'PNG!');
+    const { spawn, turn } = await start({ uploads: [{ source: file, target: 'uploads/gone.png', size: 4 }] });
+    fs.rmSync(file);
+    const [offer] = spawn.profile?.uploads ?? [];
+    const answer = await profileRead(turn, spawn.turnToken as string, {
+      kind: 'upload',
+      id: offer.id,
+      offset: '0',
+      length: '65536',
+    });
+    expect(answer.type).toBe('fail');
+    const message = (answer as Extract<RpcFrame, { type: 'fail' }>).message;
+    expect(message).not.toContain(dir);
+    expect(message).not.toContain('slack-file-gone');
+    expect(message).toMatch(/upload/);
   });
 });

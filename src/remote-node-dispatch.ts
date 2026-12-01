@@ -43,8 +43,10 @@ export function nodeOwnerNoticeText(notice: NodeOwnerNotice): string {
   const where = notice.thread
     ? `<#${notice.thread.channel}>${notice.thread.threadTs ? ` 스레드 \`${notice.thread.threadTs}\`` : ''}`
     : `세션 \`${notice.sessionKey}\``;
+  // A turn nobody known said (a host turn, a send with no signed-in actor) names no speaker.
+  const who = notice.speaker ? `<@${notice.speaker}>님이` : '발화자가 알려지지 않은 턴(호스트 턴)이';
   return (
-    `🔔 <@${notice.speaker}>님이 당신의 노드 *${notice.nodeName ?? notice.nodeId}*에서 카드 턴을 시작합니다 (${where}). ` +
+    `🔔 ${who} 당신의 노드 *${notice.nodeName ?? notice.nodeId}*에서 카드 턴을 시작합니다 (${where}). ` +
     '이 턴은 노드의 기본 샌드박스로 돌고, 당신의 샌드박스 끄기는 적용되지 않습니다.'
   );
 }

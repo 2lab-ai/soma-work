@@ -1096,6 +1096,7 @@ export class SlackHandler {
         ts: string;
         verbatimPrompt?: boolean;
         hostTurn?: boolean;
+        actorUnknown?: boolean;
       },
       text: string,
       opts?: { compactRedispatch?: boolean },
@@ -3311,6 +3312,8 @@ export class SlackHandler {
         sourceChannel,
         synthetic: event.synthetic,
         hostTurn: event.routeContext?.hostTurn === true,
+        // #1533 — nobody known said it (a dashboard send with no signed-in actor, the host's own injection).
+        actorUnknown: event.routeContext?.actorUnknown === true,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -3599,6 +3602,8 @@ export class SlackHandler {
       synthetic?: boolean;
       /** A post-compact replay of a host turn: recorded as soma-work's (routeContext.hostTurn). */
       hostTurn?: boolean;
+      /** #1533 — nobody known said this turn (`routeContext.actorUnknown`): a node card takes no owner's sandbox-off. */
+      actorUnknown?: boolean;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -3685,6 +3690,7 @@ export class SlackHandler {
       sourceChannel: context.sourceChannel,
       isUserInput: !context.synthetic,
       hostTurn: context.hostTurn === true,
+      actorUnknown: context.actorUnknown === true,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -5975,6 +5981,17 @@ export class SlackHandler {
           itemId: item.id,
           reason: authorized?.reason ?? 'message has no author',
         });
+        return 'queued';
+      }
+
+      // #1533 (review R1 of #1553) — a node card's attachments go to its folder on the node, which a turn gets only
+      // before its CLI starts (`session.nodeUploads`): pushed into the running turn, the prompt would name this host's
+      // copies, which the node does not have. The message waits for the next turn, whose options hand them over.
+      if (
+        event.files?.length &&
+        this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.nodePlacement
+      ) {
+        this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
         return 'queued';
       }
 

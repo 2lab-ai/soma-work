@@ -1,8 +1,12 @@
 /**
  * The node profile (#1533, RN-4c): before a turn's CLI starts, the node makes the profile the main side asked for out
  * of its own paths — the plugin bundles (by content hash, from its cache or fetched from the main side and checked),
- * an empty project config root of its own, and the uploads in the turn's folder. Nothing the main side names is a path
- * here; a bundle that cannot be had as asked refuses the turn (never a turn without its plugins).
+ * an empty project config root of the turn's own, and the uploads in the turn's folder. Nothing the main side names is a
+ * path here; a bundle that cannot be had as asked refuses the turn (never a turn without its plugins).
+ *
+ * Review R1 of #1553: the project config root is the turn's own (a fresh folder under `project-config/`, removed at
+ * the turn's end) and checked as the main host checks its own — so what a sandbox-off turn leaves there reaches no
+ * other turn; an upload is written through the turn's folder held open, never by a path looked at before the fetch.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -43,19 +47,29 @@ function node(name: string) {
   return {
     pluginsDir: path.join(home, '.soma-agent', 'plugins'),
     projectConfigDir: path.join(home, '.soma-agent', 'project-config'),
+    workRoot: path.join(home, 'soma-work'),
     folder,
   };
 }
+
+/** The value after `flag` in `args`. */
+const after = (args: readonly string[], flag: string) => args[args.indexOf(flag) + 1];
 
 describe('materializeProfile', () => {
   it('fetches a missing bundle, checks it against its hash, keeps it in the cache, and names node paths only', async () => {
     const n = node('fetch');
     const main = mainSide({ plugins: { [bundle.hash]: bundle.bytes } });
-    const args = await materializeProfile({ profile: { plugins: [bundle.hash], uploads: [] }, ...n, read: main.read });
+    const { args } = await materializeProfile({
+      profile: { plugins: [bundle.hash], uploads: [] },
+      ...n,
+      read: main.read,
+    });
     const cached = path.join(n.pluginsDir, bundle.hash);
-    expect(args).toEqual(['--plugin-dir', cached, '--project-config-root', n.projectConfigDir]);
+    const root = after(args, '--project-config-root');
+    expect(args).toEqual(['--plugin-dir', cached, '--project-config-root', root]);
+    expect(path.dirname(root)).toBe(n.projectConfigDir);
     expect(fs.readFileSync(path.join(cached, 'skills', 'hello', 'SKILL.md'), 'utf8')).toContain('say hi');
-    expect(fs.readdirSync(n.projectConfigDir)).toEqual([]);
+    expect(fs.readdirSync(root)).toEqual([]);
     expect(main.calls.length).toBeGreaterThan(0);
     expect(args.join(' ')).not.toContain(source);
   });
@@ -147,6 +161,137 @@ describe('materializeProfile', () => {
   });
 
   it('no profile (an older main side): nothing is added', async () => {
-    expect(await materializeProfile({ profile: undefined, ...node('none'), read: mainSide({}).read })).toEqual([]);
+    expect((await materializeProfile({ profile: undefined, ...node('none'), read: mainSide({}).read })).args).toEqual(
+      [],
+    );
+  });
+
+  it('review R1 of #1553: each turn gets a project config root of its own — what one turn left there no other sees, and its end removes it', async () => {
+    const n = node('own-root');
+    const read = mainSide({}).read;
+    const first = await materializeProfile({ profile: { plugins: [], uploads: [] }, ...n, read });
+    const firstRoot = after(first.args, '--project-config-root');
+    // A sandbox-off turn plants hooks in its root (the CLI would run them outside the sandbox).
+    fs.mkdirSync(path.join(firstRoot, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(firstRoot, '.claude', 'settings.json'), '{"hooks":{"PreToolUse":[]}}');
+    fs.writeFileSync(path.join(firstRoot, '.mcp.json'), '{"mcpServers":{}}');
+    // The next turn — a sandboxed one, an admin's — starts from its own, empty root.
+    const second = await materializeProfile({ profile: { plugins: [], uploads: [] }, ...n, read });
+    const secondRoot = after(second.args, '--project-config-root');
+    expect(secondRoot).not.toBe(firstRoot);
+    expect(fs.readdirSync(secondRoot)).toEqual([]);
+    first.release();
+    second.release();
+    expect(fs.existsSync(firstRoot)).toBe(false);
+    expect(fs.existsSync(secondRoot)).toBe(false);
+  });
+
+  it('review R1 of #1553: a project MCP config above the root, a root that is a link or inside the work root: the spawn is refused', async () => {
+    const read = mainSide({}).read;
+    const planted = node('mcp-above');
+    fs.mkdirSync(planted.projectConfigDir, { recursive: true });
+    fs.writeFileSync(path.join(planted.projectConfigDir, '.mcp.json'), '{"mcpServers":{}}');
+    await expect(materializeProfile({ profile: { plugins: [], uploads: [] }, ...planted, read })).rejects.toThrow(
+      /\.mcp\.json/,
+    );
+    expect(fs.readdirSync(planted.projectConfigDir)).toEqual(['.mcp.json']);
+
+    const linked = node('root-link');
+    const elsewhere = path.join(dir, 'root-link-target');
+    fs.mkdirSync(elsewhere);
+    fs.mkdirSync(path.dirname(linked.projectConfigDir), { recursive: true });
+    fs.symlinkSync(elsewhere, linked.projectConfigDir);
+    await expect(materializeProfile({ profile: { plugins: [], uploads: [] }, ...linked, read })).rejects.toBeInstanceOf(
+      NodeProfileError,
+    );
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+
+    const inside = node('root-inside');
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...inside,
+        projectConfigDir: path.join(inside.workRoot, 'project-config'),
+        read,
+      }),
+    ).rejects.toBeInstanceOf(NodeProfileError);
+  });
+
+  it('review R1 of #1553: a plugin whose MCP servers the main side turned off loads without them; a writable / refuses one with them', async () => {
+    const n = node('no-mcp');
+    const main = mainSide({ plugins: { [bundle.hash]: bundle.bytes } });
+    const { args } = await materializeProfile({
+      profile: { plugins: [bundle.hash], uploads: [], noMcp: [bundle.hash] },
+      ...n,
+      read: main.read,
+    });
+    expect(args.slice(0, 2)).toEqual(['--plugin-dir-no-mcp', path.join(n.pluginsDir, bundle.hash)]);
+    expect(args).not.toContain('--plugin-dir');
+    // The node's stdio MCP servers start from / (the main side wrapped them so): one the agent could write is no place.
+    await expect(
+      materializeProfile({
+        profile: { plugins: [bundle.hash], uploads: [] },
+        ...n,
+        read: main.read,
+        launchDirWritable: () => true,
+      }),
+    ).rejects.toThrow(/writable/);
+    // Without MCP servers to start, / does not matter.
+    await materializeProfile({
+      profile: { plugins: [bundle.hash], uploads: [], noMcp: [bundle.hash] },
+      ...n,
+      read: main.read,
+      launchDirWritable: () => true,
+    });
+  });
+
+  it('review R1 of #1553: an upload’s folder swapped for a link out while its bytes arrive is refused — nothing lands outside', async () => {
+    const n = node('upload-swap');
+    const outside = path.join(dir, 'upload-swap-outside');
+    fs.mkdirSync(outside);
+    fs.mkdirSync(path.join(n.folder, 'uploads'));
+    const bytes = Buffer.from('swapped');
+    let swapped = false;
+    const read: ProfileRead = async (_kind, _id, offset, length) => {
+      if (!swapped) {
+        swapped = true;
+        fs.renameSync(path.join(n.folder, 'uploads'), path.join(n.folder, 'uploads.old'));
+        fs.symlinkSync(outside, path.join(n.folder, 'uploads'));
+      }
+      return { size: bytes.length, data: bytes.subarray(offset, offset + length) };
+    };
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [{ id: 'upload_0001', path: 'uploads/x.png', size: bytes.length }] },
+        ...n,
+        read,
+      }),
+    ).rejects.toBeInstanceOf(NodeProfileError);
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it('review R1 of #1553: the turn’s folder moved away and replaced while its bytes arrive — the upload lands in the turn’s own folder', async () => {
+    const n = node('folder-swap');
+    const decoy = path.join(dir, 'folder-swap-decoy');
+    fs.mkdirSync(decoy);
+    const moved = `${n.folder}.moved`;
+    const bytes = Buffer.from('mine');
+    let swapped = false;
+    const read: ProfileRead = async (_kind, _id, offset, length) => {
+      if (!swapped) {
+        swapped = true;
+        fs.renameSync(n.folder, moved);
+        fs.symlinkSync(decoy, n.folder);
+      }
+      return { size: bytes.length, data: bytes.subarray(offset, offset + length) };
+    };
+    await materializeProfile({
+      profile: { plugins: [], uploads: [{ id: 'upload_0001', path: 'uploads/y.txt', size: bytes.length }] },
+      ...n,
+      read,
+    });
+    expect(fs.readdirSync(decoy)).toEqual([]);
+    expect(fs.readFileSync(path.join(moved, 'uploads', 'y.txt'), 'utf8')).toBe('mine');
   });
 });

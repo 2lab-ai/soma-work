@@ -45,6 +45,11 @@ export interface SpawnProfile {
   /** The plugin bundles, by the SHA-256 (hex) of their canonical bytes (`plugin-bundle.ts`). */
   readonly plugins: readonly string[];
   readonly uploads: readonly SpawnUpload[];
+  /**
+   * Review R1 of #1553 — those of {@link plugins} whose MCP servers stay off (the main side could not wrap their stdio
+   * servers to start from `/`): the node loads them with `--plugin-dir-no-mcp`. Absent: none.
+   */
+  readonly noMcp?: readonly string[];
 }
 
 export interface SpawnFrame {
@@ -435,13 +440,21 @@ function spawnProfile(raw: unknown): SpawnProfile {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
     throw new FrameProtocolError('spawn.profile must be an object');
   const value = raw as Fields;
-  only({ ...value, type: 'spawn.profile' }, ['type', 'plugins', 'uploads']);
-  const { plugins, uploads } = value;
+  only({ ...value, type: 'spawn.profile' }, ['type', 'plugins', 'uploads', 'noMcp']);
+  const { plugins, uploads, noMcp } = value;
   if (!Array.isArray(plugins) || plugins.length > MAX_PROFILE_PLUGINS)
     throw new FrameProtocolError(`spawn.profile.plugins must be a list of at most ${MAX_PROFILE_PLUGINS}`);
   if (!plugins.every((hash) => typeof hash === 'string' && PLUGIN_BUNDLE_HASH.test(hash)))
     throw new FrameProtocolError('spawn.profile.plugins must be bundle hashes');
   if (new Set(plugins).size !== plugins.length) throw new FrameProtocolError('spawn.profile.plugins repeats a bundle');
+  if (
+    noMcp !== undefined &&
+    (!Array.isArray(noMcp) ||
+      !noMcp.every((hash) => typeof hash === 'string' && plugins.includes(hash)) ||
+      new Set(noMcp).size !== noMcp.length)
+  ) {
+    throw new FrameProtocolError('spawn.profile.noMcp must name bundles of the profile, once each');
+  }
   if (!Array.isArray(uploads) || uploads.length > MAX_PROFILE_UPLOADS)
     throw new FrameProtocolError(`spawn.profile.uploads must be a list of at most ${MAX_PROFILE_UPLOADS}`);
   const places = new Set<string>();
@@ -462,7 +475,11 @@ function spawnProfile(raw: unknown): SpawnProfile {
     places.add(path);
     return { id, path, size };
   });
-  return { plugins: [...plugins] as string[], uploads: out };
+  return {
+    plugins: [...plugins] as string[],
+    uploads: out,
+    ...(noMcp === undefined ? {} : { noMcp: [...(noMcp as string[])] }),
+  };
 }
 
 function decodeRpcFrame(value: Fields): RpcFrame {

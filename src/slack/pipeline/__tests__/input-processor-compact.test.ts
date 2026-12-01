@@ -324,6 +324,12 @@ describe('auto-compact interception keeps a host turn a host turn', () => {
     expect(session.pendingEventContext?.dashboardClientRef).toBe('optimistic-1-ab');
   });
 
+  it('#1533 (review R1 of #1553): a turn with no known speaker is parked as one', async () => {
+    const { session, processor } = setup();
+    await processor.routeCommand(ev({ text: '대시보드 지시', routeContext: { actorUnknown: true } }), vi.fn() as any);
+    expect(session.pendingEventContext).toMatchObject({ user: 'U1', actorUnknown: true });
+  });
+
   it('a replayed host turn intercepted again stays one', async () => {
     const { session, processor } = setup();
     await processor.routeCommand(ev({ routeContext: { compactRedispatch: true, hostTurn: true } }), vi.fn() as any);

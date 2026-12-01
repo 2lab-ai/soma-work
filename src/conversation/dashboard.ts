@@ -17564,6 +17564,8 @@ function procsFetch(key, again) {
       var ok = res.status === 200 && res.body && typeof res.body === 'object';
       _procs.status = ok ? 200 : res.status === 200 ? -1 : res.status;
       _procs.body = ok ? res.body : null;
+      // #1533 (R21) — a node card's refusal: the server's sentence (in the reader's language), not "another instance".
+      _procs.refusal = !ok && res.status === 409 && res.body && res.body.code === 'node_card_unsupported' ? String(res.body.error || '노드 카드에서는 아직 지원 안 함') : '';
     }, function() {
       if (_procs.key !== key || _procs.pending !== mine) return;
       _procs.status = -1;
@@ -17609,7 +17611,7 @@ async function procsControl(op, pid, start) {
     var j = null;
     try { j = await res.json(); } catch (_) {}
     if (res.ok) dashToast({ title: op === 'resume' ? '프로세스를 재개했어요' : '프로세스를 일시중지했어요', description: 'PID ' + pid, tone: 'success' });
-    else dashToast({ title: op === 'resume' ? '재개하지 못했어요' : '일시중지하지 못했어요', description: procsFailText(res.status, j && j.code), tone: 'danger' });
+    else dashToast({ title: op === 'resume' ? '재개하지 못했어요' : '일시중지하지 못했어요', description: procsFailText(res.status, j && j.code, j && j.error), tone: 'danger' });
   } catch (_) {
     // No answer (or none in time): the outcome is unknown — the list is read again instead of repeating the request.
     dashToast({ title: '요청을 보내지 못했어요', description: '목록을 다시 읽어 지금 상태를 보여 줘요', tone: 'danger' });
@@ -17622,8 +17624,9 @@ async function procsControl(op, pid, start) {
     }
   }
 }
-// Pure: why a pause or resume was refused, in the reader's words.
-function procsFailText(status, code) {
+// Pure: why a pause or resume was refused, in the reader's words. message: the server's own sentence (a node card's).
+function procsFailText(status, code, message) {
+  if (code === 'node_card_unsupported') return message ? String(message) : '노드 카드에서는 아직 지원 안 함';
   if (code === 'stale' || status === 409) return '그 사이 프로세스가 바뀌었어요 — 목록을 새로 읽었어요';
   if (code === 'not-found' || status === 404) return '이 작업의 프로세스가 아니거나 이미 끝났어요';
   if (code === 'unsupported') return '이 노드에서는 일시중지를 쓸 수 없어요';
@@ -17717,6 +17720,7 @@ function procTreeRows(list, collapsed) {
 // opens the process's snapshot (owner and admins — the server checks again); a parent folds its subtree into totals.
 function panelProcsHtml(state, canControl) {
   var st = state || {};
+  if (st.status === 409 && st.refusal) return '<p class="pp-note">' + esc(st.refusal) + '</p>';
   if (st.status === 409) return '<p class="pp-note">다른 soma-work 인스턴스의 작업이에요 — 프로세스는 그 인스턴스 대시보드에서 보세요.</p>';
   if (st.status === 503) return '<p class="pp-note">이 노드에서 프로세스 모니터가 꺼져 있어요.</p>';
   if (st.status === -1 || (st.status && st.status !== 200)) return '<p class="pp-note">프로세스 목록을 읽지 못했어요 (' + (st.status === -1 ? '연결 오류' : st.status) + ') — 3초 뒤 다시 읽어요.</p>';
@@ -17820,6 +17824,7 @@ function procsOpenDetail(pid, start, key) {
       _procDetail.status = res.status;
       _procDetail.body = res.status === 200 && res.body && res.body.detail ? res.body.detail : null;
       _procDetail.code = res.body && res.body.code;
+      _procDetail.message = res.body && typeof res.body.error === 'string' ? res.body.error : '';
       paintProcDetail();
     });
 }
@@ -17844,8 +17849,9 @@ function procClockText(ms, withDate) {
   return withDate ? d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + time : time;
 }
 // Pure: why a process could not be opened, in the reader's words.
-function procDetailFailText(status, code) {
+function procDetailFailText(status, code, message) {
   if (status === -1) return '서버가 답하지 않았어요 — 다시 찍기로 다시 읽어요';
+  if (code === 'node_card_unsupported') return message ? String(message) : '노드 카드에서는 아직 지원 안 함';
   if (code === 'stale' || status === 409) return '그 사이 이 PID가 다른 프로세스가 됐어요 — 목록에서 다시 골라 주세요';
   if (code === 'not-found' || status === 404) return '이 작업의 프로세스가 아니거나 이미 끝났어요';
   if (code === 'unsupported' || status === 501) return '이 노드에서는 프로세스 상세를 읽을 수 없어요';
@@ -17868,7 +17874,7 @@ function procDetailHtml(state) {
   var st = state || {};
   if (!st.pid) return '';
   if (!st.status) return '<p class="pp-note">PID ' + toNum(st.pid) + '의 상세를 읽는 중…</p>';
-  if (st.status !== 200 || !st.body) return '<p class="pp-note">' + esc(procDetailFailText(st.status, st.code)) + '</p>';
+  if (st.status !== 200 || !st.body) return '<p class="pp-note">' + esc(procDetailFailText(st.status, st.code, st.message)) + '</p>';
   var d = st.body;
   var dash = '<span class="pi-muted">—</span>';
   var val = function(v) { return v === null || v === undefined || v === '' ? dash : esc(String(v)); };

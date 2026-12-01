@@ -394,6 +394,8 @@ export class SessionInitializer {
       ts,
       ...(verbatimReplay ? { verbatimPrompt: true } : {}),
       ...(hostReplay ? { hostTurn: true } : {}),
+      // #1533: a turn nobody known said stays so when it replays.
+      ...(event.routeContext?.actorUnknown === true ? { actorUnknown: true } : {}),
       // #785: a dashboard send that arrives mid-compaction is still that send when it replays.
       ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
         ? { dashboardClientRef: event.dashboardClientRef }

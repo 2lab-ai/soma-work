@@ -9,9 +9,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { PLUGINS_DIR } from '../../env-paths';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { DEV_DOMAIN_ALLOWLIST } from '../../sandbox/dev-domain-allowlist';
+import { MCP_LAUNCH_DIR } from '../../sandbox/mcp-launch-dir';
 import type { ConversationSession } from '../../types';
+import { userSettingsStore } from '../../user-settings-store';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
 import type { NodeTurnRequest, NodeTurnsPort, PreparedNodeTurn } from '../node-placement';
 import { localPathFacts, type PathFactsHost } from '../policy/path-facts';
@@ -58,9 +61,10 @@ function deps(port: NodeTurnsPort): BuildStreamOptionsDeps {
   };
 }
 
-function port(sandbox: 'on' | 'off') {
+function port(sandbox: 'on' | 'off', ownerTurn = true) {
   const prepare = vi.fn(
     (_request: NodeTurnRequest): PreparedNodeTurn => ({
+      ownerTurn,
       env: { DISABLE_AUTO_COMPACT: '1' },
       factory: (() => {
         throw new Error('no spawn here');
@@ -69,7 +73,6 @@ function port(sandbox: 'on' | 'off') {
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
       sandbox,
-      ownerTurn: true,
       workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     }),
   );
@@ -91,17 +94,33 @@ function session(over: Partial<ConversationSession> = {}): ConversationSession {
   } as ConversationSession;
 }
 
-async function build(p: ReturnType<typeof port>, s = session()) {
+async function build(
+  p: ReturnType<typeof port>,
+  s = session(),
+  context: SlackContext = slackContext,
+  plugins: Array<{ type: 'local'; path: string }> = PLUGINS,
+) {
   return buildStreamOptions(
     {
       queryEnv: { ...MAIN_ENV },
       session: s,
       workingDirectory: '/tmp/never-made-for-a-node-card',
-      slackContext,
+      slackContext: context,
       processOwner: { sessionKey: 'work:C123:1700000000.0003' },
     },
-    deps(p),
+    { ...deps(p), getEffectivePluginPaths: () => plugins },
   );
+}
+
+/** A plugin folder (outside the plugin cache unless `inCache`), with the MCP servers given. */
+function pluginWith(name: string, servers: Record<string, unknown>, inCache = false): string {
+  const root = inCache
+    ? path.join(PLUGINS_DIR, 'node-profile-test', name)
+    : path.join(TMP_ROOT, 'plugins-outside-cache', name);
+  fs.mkdirSync(path.join(root, '.claude-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name }));
+  fs.writeFileSync(path.join(root, '.mcp.json'), JSON.stringify({ mcpServers: servers }));
+  return root;
 }
 
 describe('buildStreamOptions — the node profile (V4c.1)', () => {
@@ -153,5 +172,50 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect((s as { nodeUploads?: unknown }).nodeUploads).toBeUndefined();
     await build(p, s);
     expect(p.prepare.mock.calls[1][0].uploads ?? []).toEqual([]);
+  });
+
+  it('review R1 of #1553: a turn whose speaker is not known (a host injection, a dashboard send with no signed-in actor) names no speaker — the port keeps the sandbox on', async () => {
+    const p = port('on');
+    await build(p, session(), { ...slackContext, actorUnknown: true } as SlackContext);
+    expect(p.prepare.mock.calls[0][0].speaker).toBeUndefined();
+  });
+
+  it('review R1 of #1553 (P2): a turn that is not the node owner’s keeps the default network allowlist, whatever its speaker set', async () => {
+    const off = vi.spyOn(userSettingsStore, 'getUserNetworkDisabled').mockReturnValue(true);
+    try {
+      const { options: admin } = await build(port('on', false));
+      expect(admin.sandbox?.network?.allowedDomains).toEqual([...DEV_DOMAIN_ALLOWLIST, '127.0.0.1']);
+      expect(admin.sandbox?.network?.strictAllowlist).toBe(true);
+      // The owner's own turn: the owner's network switch applies.
+      const { options: own } = await build(port('on', true));
+      expect(own.sandbox?.network?.allowedDomains).toEqual(['*']);
+    } finally {
+      off.mockRestore();
+    }
+  });
+
+  it('review R1 of #1553: the plugin MCP boundary holds on a node turn — a plugin whose stdio servers cannot be started from / has its MCP off', async () => {
+    const stdio = pluginWith('stdio-outside', { s: { command: 'npx', args: ['-y', 'some-server'] } });
+    const http = pluginWith('http-only', { h: { type: 'http', url: 'https://mcp.example/mcp' } });
+    const cached = pluginWith('stdio-cached', { c: { command: 'uvx', args: ['tool'] } }, true);
+    const p = port('on');
+    try {
+      await build(p, session(), slackContext, [
+        { type: 'local', path: stdio },
+        { type: 'local', path: http },
+        { type: 'local', path: cached },
+      ]);
+      const request = p.prepare.mock.calls[0][0];
+      expect(request.pluginDirs).toEqual([stdio, http, cached]);
+      // Outside the plugin cache its config cannot be wrapped: no server of it starts on the node.
+      expect(request.mcpOffPluginDirs).toEqual([stdio]);
+      // In the cache: wrapped to start from / (the node's) before it is bundled — the bytes the node gets say so.
+      const wrapped = JSON.parse(fs.readFileSync(path.join(cached, '.mcp.json'), 'utf8')).mcpServers.c;
+      expect(wrapped.command).toBe('/bin/sh');
+      expect(wrapped.args).toContain(MCP_LAUNCH_DIR);
+      expect(wrapped.args.slice(-2)).toEqual(['uvx', 'tool']);
+    } finally {
+      fs.rmSync(path.join(PLUGINS_DIR, 'node-profile-test'), { recursive: true, force: true });
+    }
   });
 });

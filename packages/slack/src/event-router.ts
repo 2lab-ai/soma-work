@@ -459,6 +459,8 @@ export class EventRouter {
       verbatimPrompt?: boolean;
       hostTurn?: boolean;
       dashboardClientRef?: string;
+      /** #1533 — nobody known said it: the replay says so too (`routeContext.actorUnknown`). */
+      actorUnknown?: boolean;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -470,6 +472,8 @@ export class EventRouter {
       ...(ctx.verbatimPrompt ? { verbatimPrompt: true } : {}),
       // A parked host turn: recorded as soma-work's (stream-executor origin).
       ...(ctx.hostTurn ? { hostTurn: true } : {}),
+      // #1533: a turn nobody known said — its replay is not the owner's own turn either.
+      ...(ctx.actorUnknown ? { actorUnknown: true } : {}),
     };
     const syntheticEvent = {
       type: 'message',

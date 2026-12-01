@@ -422,7 +422,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | RN-2b | `registration` | 등록 토큰 · `install.sh` · 등록 · 연결 · 노드 탭 · `agent install` | 어드민이 호스트 `config.json`에서 | 0 — 등록 ≠ 실행 | V2.x |
 | RN-4a | — | 배치 기록(시험 하네스 전용) · 스포너 분기 · 원격 정리 · LLM 프록시 · git helper · 발급 원장 · **노드 턴 Write · Edit · NotebookEdit 거절**(필수, R15) — 구현 #1531(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI: 실제 허브 · 라우트 · RN-2a 에이전트 · 고정 CLI) | 0 | V4a.x (V4a.6 필수) — `src/remote-node/__tests__/node-turn.real-cli.test.ts` 외 |
 | RN-4b | — | 중계 · `evaluateToolPolicy` 노드 카드 케이스 · 통과 기록 · SDK MCP 게이트 · 파일 다리 — 구현 #1532(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI) | 0 | V4b.x — `src/remote-node/__tests__/node-mcp.real-cli.test.ts` 외 |
-| RN-4c | — | 노드 프로필(플러그인 묶음 내용 해시 동기화 · 프로젝트 설정 루트 · 샌드박스 D3, 주인 스위치는 등록부 `sandboxOff` — 화면 · 명령은 RN-3) · 폴더(작업 루트 기준 상대 cwd, 실제 경로가 루트 안 — #1545 a · b) · 업로드 · 미지원 표시(`NODE_CARD_UNSUPPORTED`) — 구현 #1533(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI) | 0 | V4c.x — `src/remote-node/__tests__/node-profile.real-cli.test.ts` 외 |
+| RN-4c | — | 노드 프로필(플러그인 묶음 내용 해시 동기화 — 플러그인 MCP 서버는 메인이 `/`에서 뜨게 감싼 묶음, 못 감싸면 MCP 끔(`noMcp` → `--plugin-dir-no-mcp`) · **턴마다 새** 프로젝트 설정 루트(메인과 같은 검사, 턴 끝에 지움) · 샌드박스 D3, 주인 스위치는 등록부 `sandboxOff` — 화면 · 명령은 RN-3, 주인 자신이 말한 턴에만 — 행위자를 모르는 턴(호스트 턴 · 행위자 없는 대시보드 주입, `actorUnknown`)은 기본 켬, 네트워크 스위치도 주인 턴에만) · 폴더(작업 루트 기준 상대 cwd, 실제 경로가 루트 안 — #1545 a · b) · 업로드(노드는 연 폴더 fd 기준으로 쓰기, 메인은 턴당 한 번 연 파일에서 오프셋 읽기 · 노드에 경로 없는 오류 코드만, 실행 중 카드의 첨부는 다음 턴으로) · 미지원 표시(`NODE_CARD_UNSUPPORTED` — 프로세스 RN-6 · 변경점 RN-7 · 되감기 RN-8, 라우트 409 + 턴 끝 변경점 수집 건너뜀 + 대시보드 탭 문구 영/한) — 구현 #1533(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI) | 0 | V4c.x — `src/remote-node/__tests__/node-profile.real-cli.test.ts` 외 |
 | RN-5 | `dispatch` | 경로 사실 RPC · 노드 쓰기 판정 · **실노드로 턴을 보내는 경로(처음)** · 함께 필수: 스폰 시점 소유자 검사 · 관리자 턴 기본 샌드박스(sandbox-off 미상속) · 돌기 전 소유자 알림 · 지시자 · 노드 기록 — 구현 #1534(PR 리뷰 중): 배치는 어드민의 `agent place <node>`(자기 카드를 자기 노드에만, `placedBy`) · 디스패치 게이트 `src/remote-node-dispatch.ts` · 경로 사실 `src/remote-node/workspace-host.ts` · 노드 카드 MCP 명시 allow(§4.1) | 어드민(두 스위치를 켠 호스트) | 0 — 어드민 배치만 | V5.x (V5.5 · V5.6 필수) — `src/remote-node/__tests__/node-dispatch.real-cli.test.ts` · `workspace-host.test.ts` · `node-turns.dispatch.test.ts` · `src/__tests__/{remote-node-dispatch,claude-handler.node-dispatch}.test.ts` · `agent-place-handler.test.ts` 외 |
 | RN-3 | — | Slack `node` · `내 맥에서 실행` · 기본 실행 위치 · D5 면제 · D4(추가 차단 없음) | 사용자(두 스위치를 켠 호스트) | 사용자가 고를 때만 | V3.x |
 | M1 | dev 호스트에서 둘 다 켬 | 오너의 맥 등록 · 실측 | 오너 | — | VM.x |
@@ -494,7 +494,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | V4b.5 | `evaluateToolPolicy` 노드 카드 케이스: 훅 시점 `pass` → `ask`(legacy · auto · bypass 모두), 종단 시점 맞는 통과 기록이 있으면 정책이 `allow`여도 그 기록을 가리킨 `allow`, 없으면 정책 `allow`만 `allow`이고 나머지는 `deny`. 정책 밖에서 `allow`가 나지 않는다(`rules/permission.md` 검증 1) | 단위 | A24 | R4 | RN-4b |
 | V4c.1 | 노드 프로필의 경로가 노드 경로, 샌드박스 쓰기 = 작업 루트(기본 `~/soma-work/<세션>`), 소유자 끄기 스위치 동작(주인 자신의 턴만 — 관리자 턴은 기본 프로필) | 단위 + CI 실CLI | A28 | D3, D6 | RN-4c |
 | V4c.2 | Slack 업로드가 노드 세션 폴더로 가고 프롬프트에 노드 경로 | 단위 | A29 | D6 | RN-4c |
-| V4c.3 | 미지원 기능이 노드 카드에서 "아직 지원 안 함"으로 보인다 | 단위 | A30 | R21 | RN-4c |
+| V4c.3 | 미지원 기능이 노드 카드에서 "아직 지원 안 함"으로 보인다 — 대시보드 프로세스(목록 · 상세 · 일시정지) · 되감기 · 변경점(목록 · 파일) 라우트 409, 처리기 · 서비스 호출 0, 턴 끝 변경점 수집 안 함, 탭이 그 문장을 보여 줌(영/한), Slack `rollback`. 메인 기록만 읽는 요약 다시 만들기는 동작 | 단위 | A30 | R21 | RN-4c |
 | V5.1 | 작업 루트 안 쓰기 성공, 루트 밖 · 심볼릭 링크 경유 거절 — 실제 파일 결과로 | CI 실CLI | A32 | D7 | RN-5 |
 | V5.2 | 경로 사실 RPC 시간 초과 · 불완전 응답 = 거절 | 단위 | A33 | D7 | RN-5 |
 | V5.3 | 노드 샌드박스를 꺼도 메인 쓰기 경계 · 비밀 경로 거절이 그대로 | CI 실CLI | A34 | D3, D7 | RN-5 |

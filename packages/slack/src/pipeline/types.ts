@@ -211,6 +211,12 @@ export interface MessageEvent {
      */
     hostTurn?: boolean;
     /**
+     * #1533 (review R1 of #1553) — nobody known said this turn: a dashboard send with no signed-in actor or the host's
+     * own injection, run as the card's owner (`injectedRouteContext`). A node card's turn then takes no owner's
+     * sandbox-off switch. Only narrows (a Slack event carrying it only sandboxes itself); survives the replays.
+     */
+    actorUnknown?: boolean;
+    /**
      * True only for goal auto-continuation injections. Such a turn must
      * NEVER supersede a live request: if the slot is busy when this event
      * reaches concurrency control, the continuation is dropped (the active

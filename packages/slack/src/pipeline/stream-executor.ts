@@ -701,7 +701,15 @@ interface StreamExecutorDeps {
    * by the auto-compact interception path (AC3 end-to-end).
    */
   dispatchPendingUserMessage?: (
-    ctx: { channel: string; threadTs: string; user: string; ts: string; verbatimPrompt?: boolean; hostTurn?: boolean },
+    ctx: {
+      channel: string;
+      threadTs: string;
+      user: string;
+      ts: string;
+      verbatimPrompt?: boolean;
+      hostTurn?: boolean;
+      actorUnknown?: boolean;
+    },
     text: string,
     opts?: { compactRedispatch?: boolean },
   ) => Promise<void>;
@@ -788,6 +796,13 @@ interface StreamExecuteParams {
    * but the recorded origin: the turn is soma-work's, not the person's.
    */
   hostTurn?: boolean;
+  /**
+   * #1533 (review R1 of #1553) — nobody known said this turn (`routeContext.actorUnknown`: a dashboard send with no
+   * signed-in actor, the host's own injection — run as the card's owner). With `hostTurn` and a synthetic turn
+   * (`isUserInput: false`) the options hear it (`slackContext.actorUnknown`): a node card's turn then takes no owner's
+   * sandbox-off switch.
+   */
+  actorUnknown?: boolean;
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -1051,6 +1066,15 @@ interface RequestToolStats {
 /**
  * 스트림 처리 실행 및 정리
  */
+/**
+ * #1533 (review R1 of #1553) — nobody known said this turn: a host turn, a synthetic one (goal continuation, resume),
+ * or a send marked `actorUnknown` (no signed-in actor). Its `user` is the card's owner without the owner having said
+ * it, so a node card's turn takes no owner's sandbox-off switch for it.
+ */
+function actorUnknownOf(params: { isUserInput?: boolean; hostTurn?: boolean; actorUnknown?: boolean }): boolean {
+  return params.actorUnknown === true || params.hostTurn === true || params.isUserInput === false;
+}
+
 /** #1533 — where a node card's uploads go (`placeUploadsOnNode` of the bot's file handler). */
 export type PlaceUploadsOnNode = (
   files: ProcessedFile[],
@@ -2135,6 +2159,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         sourceChannel: params.sourceChannel,
         repos: channelInfo?.repos,
         confluenceUrl: channelInfo?.confluenceUrl,
+        // #1533 — `user` is who spoke only for a person's own message: a host turn, a synthetic one and a send with no
+        // known actor run as the owner without the owner having said them.
+        ...(actorUnknownOf(params) ? { actorUnknown: true } : {}),
       };
 
       // Create stream context — logVerbosity/showThinking are getters so mid-stream changes apply
@@ -3774,6 +3801,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // A goal objective must replay as the user's words — never re-parsed
         // as a command (`new …`) or an SDK slash command (`/clear …`).
         if (params.literalPrompt === true) (error as any).failedTurnLiteral = true;
+        // #1533 (review R1 of #1553) — and as the person who sent it: an admin's instruction on the owner's card stays
+        // the admin's (a node card's sandbox goes by who spoke), a turn nobody known said stays so.
+        (error as any).failedTurnUser = user;
+        if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
       }
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
@@ -5169,6 +5200,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // the boundary handler can re-dispatch it after compaction completes.
     const failedTurnText = typeof (error as any)?.failedTurnText === 'string' ? (error as any).failedTurnText : null;
     const failedTurnLiteral = (error as any)?.failedTurnLiteral === true;
+    // #1533 — who sent it (attached with the text): never the owner in their place.
+    const failedTurnUser =
+      typeof (error as any)?.failedTurnUser === 'string' && (error as any).failedTurnUser
+        ? ((error as any).failedTurnUser as string)
+        : null;
+    const failedTurnActorUnknown = (error as any)?.failedTurnActorUnknown === true || failedTurnUser === null;
 
     // Proactive transcript repair (field incident 2026-07-07, ccee16e0): the
     // `/compact` we are about to run replays the FULL transcript through the
@@ -5204,9 +5241,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       ? {
           channel,
           threadTs,
-          user: session.ownerId || '',
+          // #1533 — the overflowed turn's sender, not the owner: an admin's instruction replays as the admin's. A text
+          // whose sender was not attached replays as the owner's — marked so (no owner's sandbox-off on a node card).
+          user: failedTurnUser ?? (session.ownerId || ''),
           ts: `${Date.now() / 1000}`,
           ...(failedTurnLiteral ? { verbatimPrompt: true } : {}),
+          ...(failedTurnActorUnknown ? { actorUnknown: true } : {}),
         }
       : null;
     session.model = fallbackModel;
