@@ -106,7 +106,10 @@ export function resolveGhBin(env: NodeJS.ProcessEnv): GhBin {
 
 // ── identity ──────────────────────────────────────────────
 
-/** The bot's gh config dir, and the github.com token its `hosts.yml` holds (gh reads it there; also scrubbed). */
+/**
+ * The served bot config dir and the github.com token its `hosts.yml` held when it was checked. gh never reads that dir:
+ * each call pins this token in its own private dir ({@link runGh}); the token is also scrubbed from gh's output.
+ */
 export type GhIdentity = { dir: string; token: string };
 
 /** A hosts.yml the host writes is a few lines; anything this large is not one. */
@@ -212,15 +215,15 @@ const PASS_THROUGH = [
 ] as const;
 
 /**
- * gh's whole environment, built from scratch: GH_CONFIG_DIR is the bot's dir and no token variable is set (gh would
- * prefer one over hosts.yml). `home` is the call's private directory. No prompt, pager, browser, editor or update check.
- * `identity` null (the startup version probe only) points GH_CONFIG_DIR at `home`, an empty dir: gh runs as no one.
+ * gh's whole environment, built from scratch. `home` is the call's private directory: HOME and GH_CONFIG_DIR (where
+ * {@link runGh} pins the bot's hosts.yml; empty for the version probe). No token variable is set — gh would prefer one
+ * over hosts.yml. No prompt, pager, browser, editor or update check.
  */
-export function buildGhEnv(env: NodeJS.ProcessEnv, identity: GhIdentity | null, home: string): Record<string, string> {
+export function buildGhEnv(env: NodeJS.ProcessEnv, home: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (env.PATH !== undefined) out.PATH = env.PATH;
   out.HOME = home;
-  out.GH_CONFIG_DIR = identity ? identity.dir : home;
+  out.GH_CONFIG_DIR = home;
   Object.assign(out, {
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
@@ -292,7 +295,7 @@ export interface GhRunResult {
 export interface RunGhOptions {
   bin: string;
   args: readonly string[];
-  /** null only for the startup version probe (see {@link buildGhEnv}). Its token is scrubbed from the output. */
+  /** Its token is pinned in the call's dir and scrubbed from the output. null only for the startup version probe. */
   identity: GhIdentity | null;
   /** This server's environment; only what {@link buildGhEnv} picks reaches gh. */
   env: NodeJS.ProcessEnv;
@@ -302,6 +305,31 @@ export interface RunGhOptions {
   maxChars: number;
   /** Removes the call's private directory (a test makes it fail). */
   removeDir?: (dir: string) => void;
+  /** Told gh's pid once it is spawned (a test checks the killed process is gone). */
+  onSpawn?: (pid: number) => void;
+}
+
+/**
+ * gh's hosts.yml for `token`: the shape the host writes (`writeGhHostsFile` in src/github/agent-gh-config.ts), the
+ * only shape {@link botTokenFromHosts} accepts.
+ */
+function hostsYaml(token: string): string {
+  return `github.com:\n    oauth_token: ${token}\n    user: x-access-token\n    git_protocol: https\n`;
+}
+
+/** Writes the call's own `hosts.yml` into its fresh dir: a new file (O_EXCL, no link followed), 0600. */
+function pinHosts(dir: string, token: string): void {
+  const fd = fs.openSync(
+    path.join(dir, 'hosts.yml'),
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    fs.writeFileSync(fd, hostsYaml(token));
+    fs.fchmodSync(fd, 0o600);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function removeDirDefault(dir: string): void {
@@ -309,8 +337,10 @@ function removeDirDefault(dir: string): void {
 }
 
 /**
- * Runs gh once in a fresh empty 0700 directory (its cwd and HOME), removed when the call ends. No shell, stdin is
- * /dev/null. stdout and stderr are each scrubbed, then cut to `maxChars`. Never throws.
+ * Runs gh once in a fresh 0700 directory — its cwd, HOME and GH_CONFIG_DIR — removed when the call ends. With an
+ * identity the dir holds one file, a hosts.yml pinning the token that was checked, so gh never reads the served dir:
+ * a served file that lost its token after the check cannot send gh to the OS keyring. No shell, stdin is /dev/null.
+ * stdout and stderr are each scrubbed, then cut to `maxChars`. Never throws.
  */
 export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
   const { maxChars } = options;
@@ -334,6 +364,7 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
   try {
     dir = fs.mkdtempSync(path.join(options.tmpRoot, 'soma-dev-tools-gh-'));
     fs.chmodSync(dir, 0o700);
+    if (options.identity) pinHosts(dir, options.identity.token);
     const cwd = dir;
     return await new Promise<GhRunResult>((resolve) => {
       let settled = false;
@@ -347,11 +378,12 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
       };
       const child = spawn(options.bin, [...options.args], {
         cwd,
-        env: buildGhEnv(options.env, options.identity, cwd),
+        env: buildGhEnv(options.env, cwd),
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true,
       });
+      if (child.pid !== undefined) options.onSpawn?.(child.pid);
       child.stdout?.setEncoding('utf8');
       child.stderr?.setEncoding('utf8');
       child.stdout?.on('data', (chunk: string) => stdout.push(chunk));
@@ -402,6 +434,8 @@ export interface GhToolDeps {
   timeoutMs?: number;
   /** Removes a call's private directory (a test makes it fail). */
   removeDir?: (dir: string) => void;
+  /** Told gh's pid once it is spawned (a test checks the killed process is gone). */
+  onSpawn?: (pid: number) => void;
 }
 
 function errorResult(text: string): ToolResult {
@@ -431,6 +465,7 @@ export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<
         timeoutMs: deps.timeoutMs ?? DEV_TOOLS_GH_TIMEOUT_MS,
         maxChars: DEV_TOOLS_GH_MAX_CHARS,
         removeDir: deps.removeDir,
+        onSpawn: deps.onSpawn,
       });
       logger.info('gh ran', { kind: verdict.kind, summary: verdict.summary, exitCode: result.exitCode });
       return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.exitCode !== 0 };

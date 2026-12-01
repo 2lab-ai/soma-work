@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { classifyGhArgv, GH_ARGV_GH_VERSION } from '@soma/process-shared/dev-tools/gh-argv.js';
@@ -23,12 +24,15 @@ import {
   DEV_TOOLS_GH_MAX_CHARS,
   DEV_TOOLS_GH_TIMEOUT_MS,
   GH_TOOL,
-  type GhIdentity,
   NO_BOT_IDENTITY,
   openSeenRegularFile,
   resolveGhBin,
   resolveGhIdentity,
 } from './dev-tools-mcp-server';
+
+// Nearly every test starts real node processes (the fake gh, a child check, the server). On a loaded host one start can
+// take seconds, so the 5 s default would fail tests that are not slow; time limits that matter are asserted inside.
+vi.setConfig({ testTimeout: 45_000 });
 
 const join = (sep: string, ...parts: string[]) => parts.join(sep);
 // Token-shaped fixtures, assembled so no scanner reads them as real credentials.
@@ -77,6 +81,7 @@ interface Report {
   cwdMode: number;
   homeReal: string | null;
   env: Record<string, string>;
+  hosts: string | null;
   tokenSha: string | null;
   stdin: { isCharacterDevice?: boolean; data?: string; error?: string };
 }
@@ -85,19 +90,23 @@ interface Report {
  * Writes an executable fake gh. It appends one line to `marker` (so a test can tell it never ran), builds the
  * report, then runs `behavior` (default: print the report as JSON).
  */
-function fakeGh(behavior = 'process.stdout.write(JSON.stringify(report));'): string {
+function fakeGh(behavior = 'process.stdout.write(JSON.stringify(report));', before = ''): string {
   const bin = path.join(root, `gh-${Math.random().toString(36).slice(2)}`);
   fs.writeFileSync(
     bin,
     `#!${process.execPath}
 const fs = require('node:fs');
 fs.appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+// Load the CA store as a TLS client does at start (gh does; node 20 also does it eagerly): a bad
+// NODE_EXTRA_CA_CERTS prints its warning here on every node version, as it does in CI.
+require('node:tls').createSecureContext();
 let stdin;
 try {
   stdin = { isCharacterDevice: fs.fstatSync(0).isCharacterDevice(), data: fs.readFileSync(0, 'utf8') };
 } catch (error) {
   stdin = { error: String(error) };
 }
+${before}
 const cwd = process.cwd();
 const report = {
   argv: process.argv.slice(2),
@@ -106,6 +115,14 @@ const report = {
   cwdMode: fs.statSync(cwd).mode & 0o777,
   homeReal: process.env.HOME ? fs.realpathSync(process.env.HOME) : null,
   env: { ...process.env },
+  // The hosts.yml gh reads: the one in GH_CONFIG_DIR.
+  hosts: (() => {
+    try {
+      return fs.readFileSync(require('node:path').join(process.env.GH_CONFIG_DIR, 'hosts.yml'), 'utf8');
+    } catch {
+      return null;
+    }
+  })(),
   // The token gh would use, comparable after the server scrubs tokens from the output.
   tokenSha: (() => {
     let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
@@ -186,7 +203,7 @@ function botEnv(token = APP_TOKEN, extra: Record<string, string> = {}): NodeJS.P
 function tool(
   env: NodeJS.ProcessEnv,
   bin: string,
-  overrides: { timeoutMs?: number; removeDir?: (dir: string) => void } = {},
+  overrides: { timeoutMs?: number; removeDir?: (dir: string) => void; onSpawn?: (pid: number) => void } = {},
 ) {
   return createGhTool({ env, ghBin: { ok: true, path: bin }, tmpRoot: root, ...overrides });
 }
@@ -359,11 +376,21 @@ describe('dev-tools gh: identity fails closed', () => {
       expect(resolveGhIdentity(env), label).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
       expect(text(await tool(env, bin).call({ args: VIEW })), label).toBe(NO_BOT_IDENTITY);
     }
-    // Unreadable (no read permission for the owner).
+    expect(spawned()).toBe(0);
+  });
+
+  // root reads a mode-000 file, so the fixture means nothing there.
+  it.skipIf(process.geteuid?.() === 0)('an unreadable hosts.yml is no identity', async () => {
+    const bin = fakeGh();
     const dir = botConfigDir();
     fs.chmodSync(path.join(dir, 'hosts.yml'), 0o000);
-    expect(resolveGhIdentity({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir })).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
-    fs.chmodSync(path.join(dir, 'hosts.yml'), 0o600);
+    try {
+      const env = { ...pollutedEnv(), SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir };
+      expect(resolveGhIdentity(env)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
+      expect(text(await tool(env, bin).call({ args: VIEW }))).toBe(NO_BOT_IDENTITY);
+    } finally {
+      fs.chmodSync(path.join(dir, 'hosts.yml'), 0o600);
+    }
     expect(spawned()).toBe(0);
   });
 
@@ -381,12 +408,13 @@ describe('dev-tools gh: identity fails closed', () => {
       cwd: path.resolve(__dirname, '../../..'),
       env: { PATH: process.env.PATH, HOME: process.env.HOME },
       encoding: 'utf8',
-      timeout: 5_000,
+      // A blocking open never returns; a slow node start on a loaded host still finishes well inside this.
+      timeout: 30_000,
     });
     expect(child.signal, child.stderr).toBeNull();
     expect(child.status, child.stderr).toBe(0);
     expect(JSON.parse(child.stdout)).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
-  }, 15_000);
+  });
 
   it('the open after lstat refuses a swapped file: a FIFO opens without blocking and is refused, another inode too', () => {
     const dir = botConfigDir();
@@ -396,12 +424,20 @@ describe('dev-tools gh: identity fails closed', () => {
     const fd = openSeenRegularFile(hosts, seen);
     expect(fd).toEqual(expect.any(Number));
     if (fd !== undefined) fs.closeSync(fd);
-    // Swapped for another regular file (a new inode): refused.
-    fs.rmSync(hosts);
-    fs.writeFileSync(hosts, `github.com:\n    oauth_token: ${APP_TOKEN}\n`);
-    expect(openSeenRegularFile(hosts, seen)).toBeUndefined();
+    // Swapped for another regular file (a new inode): refused. The original is renamed aside and kept alive, so the
+    // filesystem cannot hand its inode to the replacement.
+    const original = path.join(dir, 'hosts.yml.original');
+    try {
+      fs.renameSync(hosts, original);
+      fs.writeFileSync(hosts, `github.com:\n    oauth_token: ${APP_TOKEN}\n`);
+      expect(fs.lstatSync(hosts).ino).not.toBe(seen.ino);
+      expect(fs.lstatSync(original).ino).toBe(seen.ino);
+      expect(openSeenRegularFile(hosts, seen)).toBeUndefined();
+    } finally {
+      fs.rmSync(hosts, { force: true });
+      fs.rmSync(original, { force: true });
+    }
     // Swapped for a FIFO after lstat: the open must not wait for a writer (child process, so a hang is a timeout).
-    fs.rmSync(hosts);
     expect(spawnSync('mkfifo', [hosts]).status).toBe(0);
     const script =
       `const m = require(${JSON.stringify(path.join(__dirname, 'dev-tools-mcp-server.ts'))});` +
@@ -410,11 +446,12 @@ describe('dev-tools gh: identity fails closed', () => {
       cwd: path.resolve(__dirname, '../../..'),
       env: { PATH: process.env.PATH, HOME: process.env.HOME },
       encoding: 'utf8',
-      timeout: 5_000,
+      // A blocking open never returns; a slow node start on a loaded host still finishes well inside this.
+      timeout: 30_000,
     });
     expect(child.signal, child.stderr).toBeNull();
     expect(child.stdout).toBe('undefined');
-  }, 15_000);
+  });
 
   it('accepts the shape the host writes, and a gh-migrated file whose nested users block holds its own token', () => {
     const dir = botConfigDir();
@@ -455,6 +492,9 @@ describe('dev-tools gh: the process', () => {
   it('config-dir identity: argv verbatim, empty private cwd = HOME removed afterwards, env from scratch', async () => {
     const bin = fakeGh();
     const dir = botConfigDir();
+    // Real files: gh (and a node fake) loads them, and a missing one prints a warning on stderr.
+    const caFile = path.join(root, 'extra-ca.pem');
+    fs.writeFileSync(caFile, tls.rootCertificates[0] as string);
     const env = pollutedEnv({
       SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir,
       // Retired: ignored, so the inherited GITHUB_TOKEN stays out of gh's environment.
@@ -464,8 +504,8 @@ describe('dev-tools gh: the process', () => {
       TZ: 'UTC',
       HTTPS_PROXY: 'http://proxy.example.test:3128',
       NO_PROXY: 'localhost',
-      SSL_CERT_FILE: '/etc/ssl/cert.pem',
-      NODE_EXTRA_CA_CERTS: '/etc/ssl/extra.pem',
+      SSL_CERT_FILE: caFile,
+      NODE_EXTRA_CA_CERTS: caFile,
     });
     const args = ['issue', 'comment', '7', '-R', 'acme/widgets', '--body', '$(touch pwned); echo "hi" | cat > y'];
     expect(classifyGhArgv(args).ok).toBe(true);
@@ -477,7 +517,8 @@ describe('dev-tools gh: the process', () => {
     expect(p.truncated).toBe(false);
     const r = report(result);
     expect(r.argv).toEqual(args);
-    expect(r.cwdEntries).toEqual([]);
+    // The call's own dir holds nothing but the pinned hosts.yml.
+    expect(r.cwdEntries).toEqual(['hosts.yml']);
     expect(r.cwdMode).toBe(0o700);
     expect(r.homeReal).toBe(r.cwd);
     expect(fs.existsSync(r.cwd)).toBe(false);
@@ -487,7 +528,6 @@ describe('dev-tools gh: the process', () => {
     );
     expect(r.env).toMatchObject({
       PATH: process.env.PATH,
-      GH_CONFIG_DIR: dir,
       GH_PROMPT_DISABLED: '1',
       GH_NO_UPDATE_NOTIFIER: '1',
       GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
@@ -503,25 +543,64 @@ describe('dev-tools gh: the process', () => {
       VISUAL: 'false',
       LANG: 'en_US.UTF-8',
       HTTPS_PROXY: 'http://proxy.example.test:3128',
+      SSL_CERT_FILE: caFile,
+      NODE_EXTRA_CA_CERTS: caFile,
     });
     for (const inherited of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) {
       expect(r.env).not.toHaveProperty(inherited);
     }
     expect(r.env.HOME).not.toBe(env.HOME);
-    // gh's own token resolution lands on the bot's hosts.yml: no token variable is set to outrank it.
+    // gh reads a hosts.yml pinned in the call's own dir, never the served one; no token variable outranks it.
+    expect(r.env.GH_CONFIG_DIR).toBe(r.env.HOME);
+    expect(r.env.GH_CONFIG_DIR).not.toBe(dir);
     expect(r.tokenSha).toBe(sha256(APP_TOKEN));
     expect(JSON.stringify(r.env)).not.toContain(PERSONAL);
     expect(JSON.stringify(r.env)).not.toContain(OAUTH);
   });
 
-  it('buildGhEnv passes exactly the fixed keys, the identity and the listed locale, proxy and CA variables', () => {
-    const identity: GhIdentity = { dir: '/srv/bot-gh' };
+  it('buildGhEnv passes exactly the fixed keys, the call dir as HOME and GH_CONFIG_DIR, and the listed variables', () => {
     const env = pollutedEnv({ LANG: 'C.UTF-8', http_proxy: 'http://p.example.test', ALL_PROXY: 'socks5://s.test' });
-    const a = buildGhEnv(env, identity, '/tmp/x');
+    const a = buildGhEnv(env, '/tmp/x');
     expect(Object.keys(a).sort()).toEqual([...FIXED_KEYS, 'ALL_PROXY', 'LANG', 'http_proxy'].sort());
-    expect(a).toMatchObject({ HOME: '/tmp/x', GH_CONFIG_DIR: '/srv/bot-gh' });
+    expect(a).toMatchObject({ HOME: '/tmp/x', GH_CONFIG_DIR: '/tmp/x' });
     expect(a).not.toHaveProperty('GITHUB_TOKEN');
-    expect(buildGhEnv({}, identity, '/tmp/z')).not.toHaveProperty('PATH');
+    expect(buildGhEnv({}, '/tmp/z')).not.toHaveProperty('PATH');
+  });
+
+  it('pins the validated token per call: a hosts.yml in the call dir (0600, the host shape) that goes with the dir', async () => {
+    const bin = fakeGh(
+      `report.hostsMode = fs.statSync(require('node:path').join(process.env.GH_CONFIG_DIR, 'hosts.yml')).mode & 0o777;` +
+        'process.stdout.write(JSON.stringify(report));',
+    );
+    const env = botEnv();
+    const r = report(await tool(env, bin).call({ args: VIEW })) as Report & { hostsMode: number };
+    expect(r.env.GH_CONFIG_DIR).toBe(r.env.HOME);
+    expect(fs.realpathSync(path.dirname(r.cwd))).toBe(root);
+    expect(r.env.GH_CONFIG_DIR).not.toBe(env.SOMA_DEV_TOOLS_GH_CONFIG_DIR);
+    // The host's shape; the token itself comes back scrubbed, so it is checked by hash.
+    expect(r.hosts).toBe(
+      'github.com:\n    oauth_token: <redacted>\n    user: x-access-token\n    git_protocol: https\n',
+    );
+    expect(r.tokenSha).toBe(sha256(APP_TOKEN));
+    expect(r.hostsMode).toBe(0o600);
+    expect(fs.existsSync(path.join(r.cwd, 'hosts.yml'))).toBe(false);
+    expect(fs.existsSync(r.cwd)).toBe(false);
+  });
+
+  it('the served hosts.yml losing its token after the check cannot reach gh: gh uses the validated token', async () => {
+    const env = botEnv();
+    const served = path.join(env.SOMA_DEV_TOOLS_GH_CONFIG_DIR as string, 'hosts.yml');
+    // The fake empties the served file first, then reads its config as gh would — the window between the server's
+    // check and gh's own read.
+    const bin = fakeGh(
+      undefined,
+      `fs.writeFileSync(${JSON.stringify(served)}, 'github.com:\\n    user: x-access-token\\n');`,
+    );
+    const r = report(await tool(env, bin).call({ args: VIEW }));
+    expect(fs.readFileSync(served, 'utf8')).not.toContain('oauth_token');
+    expect(r.tokenSha).toBe(sha256(APP_TOKEN));
+    expect(r.env).not.toHaveProperty('GITHUB_TOKEN');
+    expect(r.env).not.toHaveProperty('GH_TOKEN');
   });
 
   it('scrubs token shapes and the bot token from stdout and stderr', async () => {
@@ -603,18 +682,24 @@ describe('dev-tools gh: the process', () => {
   });
 
   it('kills gh at the timeout, reports it, and still removes the private dir', async () => {
-    const cwdFile = path.join(root, 'cwd-of-slow-gh');
-    const bin = fakeGh(`fs.writeFileSync(${JSON.stringify(cwdFile)}, cwd); setTimeout(() => {}, 30000);`);
+    const bin = fakeGh('setTimeout(() => {}, 120000);');
+    const pids: number[] = [];
     const started = Date.now();
     const result = await tool(botEnv(), bin, {
       timeoutMs: 1_500,
+      onSpawn: (pid) => pids.push(pid),
     }).call({ args: VIEW });
-    expect(Date.now() - started).toBeLessThan(8_000);
+    // Well under the fake's 120 s sleep: the limit, not gh, ended the call.
+    expect(Date.now() - started).toBeLessThan(30_000);
     expect(result.isError).toBe(true);
     const p = payload(result);
     expect(p.exitCode).toBeNull();
     expect(p.error).toMatch(/timed out/);
-    expect(fs.existsSync(fs.readFileSync(cwdFile, 'utf8'))).toBe(false);
+    // Read from the scratch root, not from the fake: on a loaded host it may be killed before it writes anything.
+    expect(fs.readdirSync(root).filter((name) => name.startsWith('soma-dev-tools-gh-'))).toEqual([]);
+    // The killed gh is gone (and reaped), not left running.
+    expect(pids).toHaveLength(1);
+    expect(() => process.kill(pids[0] as number, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
   });
 
   it('a scratch-dir cleanup that fails keeps the gh outcome (a done write must not look failed) and warns with the path', async () => {
@@ -655,7 +740,7 @@ describe('dev-tools gh: the process', () => {
     const second = call('2');
     const started = (n: string) => path.join(root, `started-${n}`);
     await vi.waitFor(() => expect(fs.existsSync(started('1')) && fs.existsSync(started('2'))).toBe(true), {
-      timeout: 10_000,
+      timeout: 30_000,
     });
     const a = JSON.parse(fs.readFileSync(started('1'), 'utf8')) as {
       cwd: string;
@@ -666,7 +751,7 @@ describe('dev-tools gh: the process', () => {
     const b = JSON.parse(fs.readFileSync(started('2'), 'utf8')) as typeof a;
     expect(a.cwd).not.toBe(b.cwd);
     for (const run of [a, b]) {
-      expect(run.entries).toEqual([]);
+      expect(run.entries).toEqual(['hosts.yml']);
       expect(run.mode).toBe(0o700);
       expect(run.home).toBe(run.cwd);
       expect(fs.existsSync(run.cwd)).toBe(true);
@@ -678,7 +763,7 @@ describe('dev-tools gh: the process', () => {
     fs.writeFileSync(path.join(root, 'go-2'), '');
     expect((await second).isError).toBe(false);
     expect(fs.existsSync(b.cwd)).toBe(false);
-  }, 20_000);
+  });
 
   it('a gh that cannot be started is an error result and leaves no private dir behind', async () => {
     const before = fs.readdirSync(root).sort();
@@ -721,11 +806,12 @@ describe('dev-tools gh: version drift', () => {
       undefined,
     );
     const started = Date.now();
-    const slow = versionGh('', 'setTimeout(() => {}, 30000);');
+    const slow = versionGh('', 'setTimeout(() => {}, 120000);');
     expect(await checkGhVersion({ bin: slow, env: pollutedEnv(), tmpRoot: root, warn, timeoutMs: 500 })).toBe(
       undefined,
     );
-    expect(Date.now() - started).toBeLessThan(8_000);
+    // Well under the fake's 120 s sleep: the limit, not gh, ended the check.
+    expect(Date.now() - started).toBeLessThan(30_000);
     expect(await checkGhVersion({ bin: path.join(root, 'no-gh'), env: {}, tmpRoot: root, warn })).toBe(undefined);
     expect(warn).toHaveBeenCalledTimes(3);
     for (const call of warn.mock.calls) expect(call[1]).toEqual({ expected: GH_ARGV_GH_VERSION });
@@ -805,7 +891,7 @@ describe('dev-tools MCP server process', () => {
     });
     transports.push(transport);
     const client = new Client({ name: 'dev-tools-entrypoint-test', version: '1.0.0' });
-    await client.connect(transport, { timeout: 10_000 });
+    await client.connect(transport, { timeout: 30_000 });
     return client;
   }
 
@@ -814,10 +900,10 @@ describe('dev-tools MCP server process', () => {
     const client = await connect(
       botEnv(APP_TOKEN, { SOMA_GH_BIN: bin, NODE_OPTIONS: '', SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token' }),
     );
-    const listed = await client.listTools(undefined, { timeout: 10_000 });
+    const listed = await client.listTools(undefined, { timeout: 30_000 });
     expect(listed.tools.map((t) => t.name)).toEqual(['gh']);
     const result = (await client.callTool({ name: 'gh', arguments: { args: VIEW } }, undefined, {
-      timeout: 10_000,
+      timeout: 30_000,
     })) as { content: Array<{ type: string; text?: string }>; isError?: boolean };
     expect(result.isError).toBe(false);
     const r = report(result);
@@ -825,10 +911,11 @@ describe('dev-tools MCP server process', () => {
     expect(r.tokenSha).toBe(sha256(APP_TOKEN));
     expect(r.env).not.toHaveProperty('GITHUB_TOKEN');
     expect(r.env).not.toHaveProperty('GH_TOKEN');
-    expect(r.env.GH_CONFIG_DIR).toBe(path.join(root, 'bot-gh'));
+    expect(r.env.GH_CONFIG_DIR).toBe(r.env.HOME);
+    expect(r.env.GH_CONFIG_DIR).not.toBe(path.join(root, 'bot-gh'));
     expect(JSON.stringify(r)).not.toContain(OAUTH);
     expect(JSON.stringify(r)).not.toContain(PERSONAL);
-  }, 20_000);
+  });
 
   it('without the config dir the live server refuses before gh runs, whatever token variables it inherits', async () => {
     const bin = fakeGh();
@@ -842,12 +929,12 @@ describe('dev-tools MCP server process', () => {
       }),
     );
     const result = (await client.callTool({ name: 'gh', arguments: { args: VIEW } }, undefined, {
-      timeout: 10_000,
+      timeout: 30_000,
     })) as { content: Array<{ type: string; text?: string }>; isError?: boolean };
     expect(result.isError).toBe(true);
     expect(text(result)).toBe(NO_BOT_IDENTITY);
     expect(spawned()).toBe(0);
-  }, 20_000);
+  });
 
   it('at startup the live server runs `gh --version` once and warns when gh drifted, without blocking calls', async () => {
     const bin = fakeGh(
@@ -856,12 +943,12 @@ describe('dev-tools MCP server process', () => {
     );
     const client = await connect(botEnv(APP_TOKEN, { SOMA_GH_BIN: bin, NODE_OPTIONS: '' }));
     const result = (await client.callTool({ name: 'gh', arguments: { args: VIEW } }, undefined, {
-      timeout: 10_000,
+      timeout: 30_000,
     })) as { content: Array<{ type: string; text?: string }>; isError?: boolean };
     expect(result.isError).toBe(false);
-    await vi.waitFor(() => expect(stderr).toContain('9.8.7'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(stderr).toContain('9.8.7'), { timeout: 30_000 });
     expect(stderr).toContain(GH_ARGV_GH_VERSION);
     expect(stderr).not.toContain(APP_TOKEN);
     expect(runs().filter((argv) => argv[0] === '--version')).toHaveLength(1);
-  }, 20_000);
+  });
 });

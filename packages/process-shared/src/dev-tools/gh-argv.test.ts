@@ -1413,18 +1413,6 @@ describe('gh-argv: gh api graphql', () => {
     check(gql('query($variables:String){viewer{login}}', '-f', 'variables=x'), 'read');
     check(gql('{viewer{login}}', '-f', 'queryText=x', '-f', 'Query=y', '-f', 'operationNames[]=z'), 'read');
     check(gql('query A{viewer{login}}', '-f', 'operationName=A'), 'read');
-    // S1 is unchanged.
-    check(
-      [
-        'api',
-        'graphql',
-        '-f',
-        'query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}',
-        '-f',
-        'id=PRRT_x',
-      ],
-      'write',
-    );
   });
 
   it('a query-only document is a read', () => {

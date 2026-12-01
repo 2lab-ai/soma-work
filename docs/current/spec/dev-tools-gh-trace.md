@@ -34,8 +34,10 @@ Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permis
    reason and spawns nothing), resolves the identity on every call (one source: the bot-owned config dir the host
    passes as `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute, whose regular `hosts.yml` holds one `github.com:` block with one
    `oauth_token: <safe word>` — without it gh would fall back to the OS keyring → else refuse), then spawns the
-   absolute `gh` with the argv and no shell: stdin closed, a fresh empty private temp directory as cwd
-   and `HOME`, an environment built from an allowlist, a 120 s timeout, each stream capped at 200 000 characters. gh
+   absolute `gh` with the argv and no shell: stdin closed, a fresh 0700 private temp directory as cwd, `HOME` and
+   `GH_CONFIG_DIR` holding only a new 0600 `hosts.yml` that pins the token just checked (gh never reads the served dir,
+   so a served file that loses its token after the check cannot send gh to the OS keyring), an environment built from
+   an allowlist, a 120 s timeout, each stream capped at 200 000 characters. gh
    calls GitHub GraphQL as the bot App.
 4. **Side effects.** The thread is resolved on GitHub, as the bot. The temp directory is removed. Nothing is written
    under the deployment.
