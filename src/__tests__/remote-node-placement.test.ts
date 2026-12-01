@@ -228,6 +228,46 @@ describe('V3.2 — the default run location: a new card runs on the node from it
     expect(ok.claimLost).toBeFalsy();
   });
 
+  it('bot review of #1571 (P1): a claimed card that may not run on a node (an epic child, a placed folder, an incident) loses its claim', () => {
+    const { planner } = plannerOf(directory());
+    const base = { sessionKey: 'C1535:10.0', userId: OWNER, session: undefined, admitted: true };
+    for (const extra of [
+      { epicChild: { taskId: 't' } },
+      { workingDirectoryOverride: '/tmp/x' },
+      { routeContext: { nodeRun: MINE.id, incidentRequest: { id: 1 } } },
+    ]) {
+      const ev = event({ routeContext: { nodeRun: MINE.id }, ...extra });
+      const plan = planner.plan({ ...base, event: ev });
+      expect(plan.offLimit).toBe(false);
+      expect(plan.claimLost).toBe(true);
+      expect(plan.event.routeContext?.nodeRun).toBeUndefined();
+    }
+  });
+
+  it('bot review of #1571 (P1): such a waiting card cannot be claimed for a node at all', () => {
+    const queue = new UserTaskQueue({
+      store: { load: () => undefined, save: () => undefined },
+      limitFor: () => 1,
+      runningTasks: () => [{ sessionKey: 'C1535:1.0', channel: 'C1535', threadTs: '1.0', title: 'running' }],
+      start: () => undefined,
+      interrupt: () => 'stopped',
+      newId: () => 'e1',
+    });
+    queue.gate({
+      userId: OWNER,
+      sessionKey: 'C1535:10.0',
+      channel: 'C1535',
+      threadTs: '10.0',
+      text: 'child',
+      message: event({ workingDirectoryOverride: '/tmp/x' }),
+      continuation: 'none',
+      admitted: false,
+    });
+    expect(
+      runWaitingCardOnNode({ directory: directory(), queue, entryId: 'e1', by: OWNER, cardStarted: () => false }),
+    ).toMatchObject({ ok: false, status: 409 });
+  });
+
   it('no default, an existing main card, an epic child, an incident, a queued replay: no plan (golden)', () => {
     const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
     const base = { sessionKey: 'C1535:10.0', userId: OWNER, admitted: false };

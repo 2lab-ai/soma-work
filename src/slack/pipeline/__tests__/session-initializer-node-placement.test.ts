@@ -164,6 +164,17 @@ describe('SessionInitializer — a new card placed on its node before its first 
     expect(placedAt).toBeLessThan(dispatchedAt);
   });
 
+  it('bot review of #1571 (P1): a planned card that cannot be placed is not started on the main host', async () => {
+    // The gate admitted it outside the limit as a node card; on the main host it would run past the owner's limit.
+    placeNewCardOnNode.mockReturnValueOnce(false);
+    const result = await sessionInitializer.initialize(event({ nodeRun: 'node_gone' }) as any, '/tmp/U123');
+    expect(result?.halted).toBe(true);
+    expect(mockClaudeHandler.terminateSession).toHaveBeenCalledWith('C001:thread001');
+    expect(mockClaudeHandler.transitionToMain).not.toHaveBeenCalled();
+    const posted = (sessionInitializer as any).deps.slackApi.postMessage.mock.calls.map((c: any[]) => String(c[1]));
+    expect(posted.join('\n')).toContain('시작하지 않았습니다');
+  });
+
   it('golden: a new card with no plan is not placed', async () => {
     await sessionInitializer.initialize(event() as any, '/tmp/U123');
     expect(placeNewCardOnNode).not.toHaveBeenCalled();
