@@ -766,7 +766,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
           // review round 2 — and keep every command off the folders this node runs programs from.
           agentHome: agentHomeOf(paths),
           // Bot review of #1564 at f3af6e14 — and the agent's own entry point (what a relayed MCP server starts).
-          programFolders: programFolders(cliEnv, [process.execPath, ...(options.selfCommand ?? [])]),
+          programFolders: programFolders(
+            cliEnv,
+            [process.execPath, ...(options.selfCommand ?? [])],
+            credentials.workRoot,
+          ),
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
           log: (line) => log(`channel ${frame.channelId}: ${line}`),

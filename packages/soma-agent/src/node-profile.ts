@@ -267,6 +267,8 @@ function makeProjectConfigRoot(input: MaterializeInput): string {
 export function programFolders(
   env: Readonly<Record<string, string | undefined>>,
   programs: readonly string[],
+  /** Bot review of #1564 at 007934b6 — a program whose resolution passes through it stands for `/` (refused). */
+  workRoot?: string,
 ): string[] {
   const home = env.HOME !== undefined && path.isAbsolute(env.HOME) ? path.resolve(env.HOME) : undefined;
   const folders = new Set<string>();
@@ -284,6 +286,8 @@ export function programFolders(
     if (!path.isAbsolute(program)) continue;
     add(path.dirname(program));
     for (const place of resolutionPlaces(program) ?? ['/.']) add(path.dirname(place));
+    const steps = resolutionPlaces(program, { everyStep: true }) ?? [];
+    if (workRoot !== undefined && steps.some((step) => isWithin(step, realOr(workRoot)))) add('/');
   }
   if (env.CLAUDE_CONFIG_DIR !== undefined && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) add(env.CLAUDE_CONFIG_DIR);
   return [...folders];
