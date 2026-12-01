@@ -56,12 +56,16 @@ export function mainPathsOf(env: Readonly<Record<string, string | undefined>>): 
  * `text` holds `path` as a path: not run into by a name character before it (the tail of a longer path), and followed
  * by its end, a `/`, or a character no path name would go on with.
  */
-/** `text` with each of `nodePaths` taken out where it stands as that whole path (not the start of a longer name). */
+/**
+ * `text` with each of `nodePaths` taken out where it is a whole value — the text itself, or a JSON string of it (bot
+ * review of #1564 at 112fd9b1: not a path below it, one climbing out of it, a sibling spelled with a space after it, or a
+ * longer path ending in it).
+ */
 function withoutNodePaths(text: string, nodePaths: readonly string[]): string {
   let out = text;
   for (const nodePath of nodePaths) {
     const escaped = nodePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(`${escaped}(?![A-Za-z0-9._~-])`, 'g'), '\u0000');
+    out = out.replace(new RegExp(`(?<=^|")${escaped}(?=$|")`, 'g'), '\u0000');
   }
   return out;
 }

@@ -283,6 +283,57 @@ describe('a node card’s single-name words are asked about (review round 3 of #
   it('the main host is unchanged (golden): a single name is not judged there', () => {
     expect(checkDevopsSecretCommand('cat lnk', localPathFacts)).toBeNull();
   });
+
+  // Review round 5 of #1564 (astra P1): `<<NAME` was looked for on each line before the shell's quoting — a first line
+  // that only prints it (`echo "<<EOF"`) dropped every line up to `EOF`, though the shell runs them. Only a real
+  // operator (unquoted, not a comment, not `((…))` arithmetic, a delimiter, a line that ends the body) leaves a body out.
+  it.each([
+    ['echo "<<EOF"\ncat lnk\nEOF'],
+    ["printf '%s\\n' 'x <<EOF'\ncat lnk\nEOF"],
+    ['echo \\<<EOF\ncat lnk\nEOF'],
+    ['# <<EOF\ncat lnk\nEOF'],
+    ['echo $((x<<y))\ncat lnk\ny'],
+  ])('%j — a printed `<<`: the lines after it are commands, asked and refused in one round', async (command) => {
+    const { verdict, node } = judgeSingle(command);
+    const r = await verdict;
+    expect(r.decision).toBe('deny');
+    expect(r.reason).toBe('devops-secret: node agent home');
+    expect(node.asked()).toContain(`${CARD}/lnk`);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it('a heredoc whose body never ends cannot be told from commands: its lines are asked about (refused here)', async () => {
+    const { verdict, node } = judgeSingle('cat <<EOF\ncat lnk\n');
+    const r = await verdict;
+    expect(r.decision).toBe('deny');
+    expect(node.asked()).toContain(`${CARD}/lnk`);
+  });
+
+  it('a printed `<<` before a plain file: asked and allowed, in one round', async () => {
+    const { verdict, node } = judgeSingle('echo "<<EOF"\ncat notes.txt\nEOF');
+    const r = await verdict;
+    expect(r.decision, r.reason).toBe('allow');
+    expect(node.asked()).toContain(`${CARD}/notes.txt`);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it.each([
+    ["cat > notes.txt <<'EOF'\ncat lnk\nEOF"],
+    ['cat > notes.txt <<-EOF\n\tcat lnk\n\tEOF'],
+    ['cat > notes.txt <<"EOF"\ncat lnk\nEOF'],
+    ['cat > notes.txt << EOF\ncat lnk\nEOF\necho done'],
+    ['cat > notes.txt <<- EOF\n\tcat lnk\n\tEOF'],
+  ])('%j — a real heredoc’s body is still text: not asked, allowed', async (command) => {
+    const { verdict, node } = judgeSingle(command);
+    const r = await verdict;
+    expect(r.decision, r.reason).toBe('allow');
+    expect(node.asked()).not.toContain(`${CARD}/lnk`);
+    expect(node.rounds()).toBe(1);
+  });
+
+  it('the main host is unchanged (golden): a printed `<<` changes nothing there', () => {
+    expect(checkDevopsSecretCommand('echo "<<EOF"\ncat lnk\nEOF', localPathFacts)).toBeNull();
+  });
 });
 
 /**

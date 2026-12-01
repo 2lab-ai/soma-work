@@ -425,6 +425,43 @@ describe('materializeProfile', () => {
     }
   });
 
+  // Bot review at fb541cc1 (P1): a program spelled through a link and `..` is where the OS goes — `/opt/jump/../agent`
+  // with `jump` a link into the work root is the work root's `agent`, not `/opt/agent` read lexically.
+  it('review round 4 of #1564: an agent program spelled through a link into the work root and `..` stands for /', () => {
+    const n = node('spelled-through-work');
+    const home = path.join(dir, 'spelled-through-work');
+    fs.mkdirSync(path.join(n.workRoot, 'sub'));
+    fs.mkdirSync(path.join(n.workRoot, 'agent'));
+    fs.writeFileSync(path.join(n.workRoot, 'agent', 'cli.js'), '');
+    // Where the spelling reads lexically, a harmless copy.
+    fs.mkdirSync(path.join(home, 'opt', 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'opt', 'agent', 'cli.js'), '');
+    fs.symlinkSync(path.join(n.workRoot, 'sub'), path.join(home, 'opt', 'jump'));
+    const program = `${home}/opt/jump/../agent/cli.js`;
+    // The OS's own resolution (`realpath(3)`) — Node's `fs.realpathSync` collapses `..` first.
+    expect(fs.realpathSync.native(program)).toBe(path.join(n.workRoot, 'agent', 'cli.js'));
+    const folders = programFolders({}, ['/usr/bin/node', program], [n.workRoot]);
+    expect(folders).toContain('/');
+    expect(folders).toContain(path.join(n.workRoot, 'agent'));
+  });
+
+  // … and as Node.js reads a script's path (`..` collapsed first): lexically inside the work root, though the OS's walk
+  // through the link lands on a harmless copy elsewhere.
+  it('review round 4 of #1564: an agent script whose collapsed spelling lies in the work root stands for /', () => {
+    const n = node('collapsed-into-work');
+    const home = path.join(dir, 'collapsed-into-work');
+    fs.mkdirSync(path.join(n.workRoot, 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(n.workRoot, 'agent', 'cli.js'), '');
+    fs.mkdirSync(path.join(home, 'safe', 'deep'), { recursive: true });
+    fs.mkdirSync(path.join(home, 'safe', 'soma-work', 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'safe', 'soma-work', 'agent', 'cli.js'), '');
+    fs.symlinkSync(path.join(home, 'safe', 'deep'), path.join(home, 'jump'));
+    const program = `${home}/jump/../soma-work/agent/cli.js`;
+    expect(fs.realpathSync.native(program)).toBe(path.join(home, 'safe', 'soma-work', 'agent', 'cli.js'));
+    expect(path.resolve(program)).toBe(path.join(n.workRoot, 'agent', 'cli.js'));
+    expect(programFolders({}, ['/usr/bin/node', program], [n.workRoot])).toContain('/');
+  });
+
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
     const n = node('home-inside-work');
     const inside = path.join(n.workRoot, '.soma-agent');

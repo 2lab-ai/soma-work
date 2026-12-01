@@ -114,9 +114,14 @@ export const TURN_TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp'];
  * folder is neither inside nor above a `writable` root and holds no program whose link resolves into one, or does not
  * resolve (`resolutionPlaces`) — every entry of it looked at (review round 4 of #1564: a folder that cannot be listed, or
  * an entry that cannot be, goes). Dropped: relative and empty entries (the folder the CLI stands in — the card's), those
- * that do not resolve, and the rest; none kept, the system folders. Undefined stays undefined.
+ * that do not resolve, and the rest; none kept, the system folders that pass the same rule (none: `NodeConfigError`).
+ * Undefined stays undefined.
  */
-export function runnablePath(pathEnv: string | undefined, writable: readonly string[]): string | undefined {
+export function runnablePath(
+  pathEnv: string | undefined,
+  writable: readonly string[],
+  systemPath: string = SYSTEM_PATH,
+): string | undefined {
   if (pathEnv === undefined) return undefined;
   const spellings = (p: string) => {
     const resolved = path.resolve(p);
@@ -153,32 +158,46 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
   };
   // Bot review at 38427036 (P1): each folder as the file system resolves it now — the CLI is handed that, so no link a
   // turn could make or swap later stays on its PATH; one that does not resolve goes.
-  const kept: string[] = [];
-  for (const entry of pathEnv.split(path.delimiter)) {
-    if (!path.isAbsolute(entry)) continue;
+  const safeReal = (entry: string): string | undefined => {
+    if (!path.isAbsolute(entry)) return undefined;
     let real: string;
     try {
       real = fs.realpathSync(entry);
     } catch {
-      continue;
+      return undefined;
     }
-    if (roots.some((root) => within(real, root) || within(root, real))) continue;
-    if (unsafeFolder(real) || kept.includes(real)) continue;
-    kept.push(real);
+    if (roots.some((root) => within(real, root) || within(root, real))) return undefined;
+    return unsafeFolder(real) ? undefined : real;
+  };
+  const kept: string[] = [];
+  for (const entry of pathEnv.split(path.delimiter)) {
+    const real = safeReal(entry);
+    if (real !== undefined && !kept.includes(real)) kept.push(real);
   }
-  // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in.
-  return kept.length > 0 ? kept.join(path.delimiter) : SYSTEM_PATH;
+  if (kept.length > 0) return kept.join(path.delimiter);
+  // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in. Bot
+  // review at 112fd9b1 (P1): the system folders instead, each judged by the same rule (handed over as the system names
+  // them); none safe, the agent does not start rather than give the CLI a folder a turn reaches.
+  const system = systemPath.split(path.delimiter).filter((entry) => safeReal(entry) !== undefined);
+  if (system.length === 0) {
+    throw new NodeConfigError(
+      'no folder of the PATH or of the system is safe to run programs from: each is or holds a way into a folder a turn writes',
+    );
+  }
+  return system.join(path.delimiter);
 }
 
 /**
  * Bot reviews of #1564 at f3af6e14 · 1c1eb4b4 (P1) — every place a path's resolution passes through, name by name: each
  * link met on the way (wherever it sits — a turn could replace a link in a folder it writes) and where it lands, the
  * target there or not (a turn could put it in place). Undefined when it does not resolve (a cycle, a chain past 40
- * links, a link that cannot be read): a place nobody can name.
+ * links, a link that cannot be read): a place nobody can name. Bot review at fb541cc1 (P1) — the path as written, as the
+ * OS walks it: a `..` is applied after the step before it (`/opt/jump/../x` with `jump` a link is the link's `../x`), not
+ * collapsed first.
  */
 export function resolutionPlaces(p: string, options: { readonly everyStep?: boolean } = {}): string[] | undefined {
   const places: string[] = [];
-  let pending = path.resolve(p).split('/').filter(Boolean);
+  let pending = (path.isAbsolute(p) ? p : `${process.cwd()}/${p}`).split('/').filter(Boolean);
   let at = '/';
   let links = 0;
   while (pending.length > 0) {
