@@ -232,6 +232,21 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
 
     expect(session.goal?.phase).toBeUndefined(); // running again: no longer stopped
     expect(session.goal?.continuationCount).toBe(0);
+    // A later goal pass in this process treats it as any other goal: not stopped again.
+    b.handler.resumeActiveGoals();
+    expect(session.goal?.phase).toBeUndefined();
+  });
+
+  it('the follow-up hold is saved with the session and read back', () => {
+    const writer = new SessionRegistry();
+    const held = writer.createSession('U1', 'U1', 'C1', 'ts-held');
+    held.sessionId = 'sess-held';
+    held.heldRestartFollowupsAt = 1_234;
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C1', 'ts-held')?.heldRestartFollowupsAt).toBe(1_234);
   });
 
   it('a goal already asking its owner (cap) is left asking: not stopped, not kicked, no second message', async () => {

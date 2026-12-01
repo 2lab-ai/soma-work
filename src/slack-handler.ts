@@ -8984,8 +8984,12 @@ export class SlackHandler {
         typeof session.shouldAutoResume === 'boolean' ? session.shouldAutoResume : session.activityState === 'working';
       // 재개 대기 (2026-12-01): the previous process ended uncleanly — this cut turn waits for a person. After such an
       // end every record gets the hold notice: it is the session's one notice, and a later pass may hold its goal,
-      // retry or follow-ups (`told` keeps them from posting a second).
-      const held = session.resumeHeld === true || this.recovery.heldAfterUncleanExit;
+      // retry or follow-ups (`told` keeps them from posting a second). So does a session whose follow-ups an earlier
+      // unclean boot held: a graceful restart since then keeps them held.
+      const held =
+        session.resumeHeld === true ||
+        this.recovery.heldAfterUncleanExit ||
+        typeof this.claudeHandler.getSessionByKey?.(session.sessionKey)?.heldRestartFollowupsAt === 'number';
       // An Eagle incident thread is bot-to-bot: no notice, no ordinary resume.
       // The load settled its attempt and publishOwedIncidentResults posted any
       // result owed, the safeguards-halted thread included.
@@ -9354,7 +9358,7 @@ export class SlackHandler {
         });
         continue;
       }
-      if (this.recovery.heldAfterUncleanExit) {
+      if (this.recovery.heldAfterUncleanExit && this.recovery.bootPhase === 'recovering') {
         // 재개 대기 (2026-12-01): after an unclean end the loop drives nothing on its own. A goal asking its owner
         // (cap · stall) already waits for them — its question stays open, as it is, and their answer drives it.
         if (phaseOf(session.goal)?.kind === 'asking') {

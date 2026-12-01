@@ -10244,10 +10244,20 @@ describe('SlackHandler — follow-up queue host', () => {
         const afterStop = JSON.parse(
           JSON.stringify((first.booted as any).getFollowupQueue().snapshot()),
         ) as FollowupQueueSnapshot;
-        const { booted, postMessage } = bootFrom(afterStop, [], undefined, { uncleanExit: false });
+        // The graceful stop stamped the session, so the boot has its restart record too.
+        const stamped = {
+          sessionKey: SESSION_KEY,
+          channelId: CHANNEL,
+          threadTs: THREAD_TS,
+          ownerId: 'U_OWNER',
+          activityState: 'idle',
+          shouldAutoResume: false,
+        };
+        const { booted, postMessage } = bootFrom(afterStop, [stamped], undefined, { uncleanExit: false });
         const drain = vi.spyOn(booted as any, 'runFollowupDrainLoop');
         const turnsBefore = createAgentSession.mock.calls.length;
 
+        await booted.notifyCrashRecovery();
         expect(booted.drainRestartRequeuedFollowups()).toBe(0);
         expect(booted.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
         for (let i = 0; i < 4; i++) await tick();
@@ -10255,7 +10265,10 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(drain).not.toHaveBeenCalled();
         expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
         expect(rowOf(booted).state).toBe('queued');
-        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(1);
+        // Its one restart notice is the hold notice, not the plain "다시 시도해주세요".
+        const notices = postMessage.mock.calls.map((c: any[]) => String(c[0]?.text));
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toContain('재개 대기');
       });
 
       it('a held cut turn and its held follow-ups get one notice between them', async () => {
