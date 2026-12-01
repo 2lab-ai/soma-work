@@ -47,7 +47,16 @@ vi.mock('../../session-archive', () => ({
 }));
 
 const AUTH_HEADER = { Authorization: `Bearer ${VIEWER_TOKEN}` };
-const CONVERSATION = { id: 'conv-1', ownerId: 'U_OWNER', title: 'W', createdAt: 1, updatedAt: 2, turns: [] };
+const CONVERSATION = {
+  id: 'conv-1',
+  channelId: 'C1',
+  threadTs: '1.1',
+  ownerId: 'U_OWNER',
+  title: 'W',
+  createdAt: 1,
+  updatedAt: 2,
+  turns: [],
+};
 const NODE_CARD = { conversationId: 'conv-1', nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' } };
 
 describe('code changes API — a node card (R21)', () => {
@@ -102,5 +111,50 @@ describe('code changes API — a node card (R21)', () => {
     expect(res.statusCode).toBe(200);
     expect(refresher).toHaveBeenCalledWith('conv-1');
     expect(read).toHaveBeenCalled();
+  });
+
+  // Review R2 of #1553: a node card closed (terminated) or archived is still a node card — its checkouts were never
+  // here, and nothing of this host answers for them after the close either.
+  it.each([
+    ['live', { live: true, terminated: false, archived: false }],
+    ['terminated, not yet archived', { live: true, terminated: true, archived: false }],
+    ['archived (no live session)', { live: false, terminated: false, archived: true }],
+  ])('a node card %s: 409, nothing of this host read', async (_what, state) => {
+    const card = { conversationId: 'conv-1', nodePlacement: NODE_CARD.nodePlacement, terminated: state.terminated };
+    routes.setCodeChangesSessionOf(
+      routes.conversationCardFinder({
+        sessions: () => (state.live ? [['work:C1:1.1', card]] : []),
+        sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
+        latestArchive: (key) =>
+          state.archived && key === 'work:C1:1.1'
+            ? { conversationId: 'conv-1', nodePlacement: NODE_CARD.nodePlacement }
+            : null,
+      }),
+    );
+    const res = await web.injectWebServer({
+      method: 'GET',
+      url: '/api/dashboard/session/conv-1/changes?refresh=1',
+      headers: AUTH_HEADER,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).code).toBe('node_card_unsupported');
+    expect(refresher).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('an archive of another conversation under the same thread, or a plain card’s, answers as before', async () => {
+    routes.setCodeChangesSessionOf(
+      routes.conversationCardFinder({
+        sessions: () => [['work:C1:1.1', { conversationId: 'conv-1' }]],
+        sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
+        latestArchive: () => ({ conversationId: 'conv-0', nodePlacement: NODE_CARD.nodePlacement }),
+      }),
+    );
+    const res = await web.injectWebServer({
+      method: 'GET',
+      url: '/api/dashboard/session/conv-1/changes',
+      headers: AUTH_HEADER,
+    });
+    expect(res.statusCode).toBe(200);
   });
 });

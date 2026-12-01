@@ -4320,6 +4320,50 @@ describe('SlackHandler — follow-up queue host', () => {
       }
     });
 
+    /**
+     * #1533 (review R2 of #1553): a running node card's turn has its speaker's sandbox. Input that would start its own
+     * turn with other powers — nobody known said it (a dashboard send with no signed-in actor), or someone other than
+     * the card's owner — does not join it: it waits for the next turn, which gets its own speaker's sandbox. So an idle
+     * card and a running one give the same input the same powers.
+     */
+    it('a running node card: a message nobody known sent waits for the next turn, and runs there as such', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(
+          message({ ts: '333.444', text: '대시보드에서 온 지시', routeContext: { actorUnknown: true } }),
+          say(),
+        );
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+        // The next turn: the same powers an idle card would give it.
+        expect(createAgentSession.mock.calls[1][2].actorUnknown).toBe(true);
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card: someone other than its owner waits too; on any other card they still steer', async () => {
+      const steerTurn = withLiveTurn();
+      vi.spyOn(handlerAny, 'authorizeFollowupInterrupt').mockReturnValue({ allowed: true });
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', user: 'U_ADMIN', text: '관리자 지시' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+      const again = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.555', user: 'U_ADMIN', text: '관리자 지시' }), say());
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      await again.settle();
+    });
+
     it('a node card’s message without files still steers', async () => {
       const steerTurn = withLiveTurn();
       registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
