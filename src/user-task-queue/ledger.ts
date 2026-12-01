@@ -27,6 +27,8 @@ export type UserTaskState = 'waiting' | 'admitted';
  * is no entry at all.
  */
 export type NodeRequestState = 'taken' | 'started' | 'handedToMain';
+// Review round 4 of #1571: a request handed back to main is the line's again (`taken`, no node) from its replay's
+// admission until its main turn opens (`started`) — the dispatch keeps the message only in memory until then.
 const NODE_REQUEST_STATES: readonly NodeRequestState[] = ['taken', 'started', 'handedToMain'];
 
 /** The line holds the entry for its node turn (`taken` or `started`): no slot, no expiry, one admission taken already. */
@@ -165,6 +167,19 @@ export function update(ledger: UserTaskLedger, id: string, patch: Partial<UserTa
 }
 
 /**
+ * Review round 4 of #1571 — a request the line held on its way to its turn (`taken`) is back in line: it waits again —
+ * on its node, or (no node: handed back to main) as the handed main request it is.
+ */
+export function backInLine(e: UserTaskEntry): UserTaskEntry {
+  const { admittedAt: _dropped, ...rest } = e;
+  if (rest.nodeRequest === 'taken') {
+    if (rest.node) delete rest.nodeRequest;
+    else rest.nodeRequest = 'handedToMain';
+  }
+  return { ...rest, state: 'waiting' };
+}
+
+/**
  * After a restart nothing admitted can still be on its way (the process that started it is gone): it waits again,
  * where it stood — one sent to its owner's node keeps that node (#1535, review round 1 of #1571): the line starts it
  * there again, once, outside the limit. A node request does one thing per state (review round 3 of #1571): `started`
@@ -178,9 +193,7 @@ export function recoverAfterRestart(ledger: UserTaskLedger): UserTaskLedger {
     entries: ledger.entries.flatMap((e) => {
       if (e.state !== 'admitted') return [e];
       if (e.nodeRequest === 'started') return [e];
-      const { admittedAt: _dropped, ...rest } = e;
-      if (rest.nodeRequest === 'taken') delete rest.nodeRequest;
-      return [{ ...rest, state: 'waiting' as const }];
+      return [backInLine(e)];
     }),
   };
 }

@@ -2502,8 +2502,21 @@ export class ClaudeHandler implements TurnSteeringPort {
                 if (sessionKey) nodeRunStarted(sessionKey);
                 if (pinNodePlacement(session)) {
                   this.logger.info('Node card pinned to its node', { sessionKey });
-                  this.sessionRegistry.saveSessions();
+                  // Review round 4 of #1571 — a save that says when it failed: the line's `started` then stays past
+                  // the run, and the card is pinned from it (the run's end, or the boot).
+                  try {
+                    this.sessionRegistry.saveSessionsOrThrow();
+                  } catch (error) {
+                    this.logger.warn('A node card’s pin did not reach the disk — the line keeps its word', {
+                      sessionKey,
+                      error: (error as Error)?.message ?? String(error),
+                    });
+                  }
                 }
+              } else if (dispatch.kind === 'local' && sessionKey) {
+                // Review round 4 of #1571 — a request handed back to main from a node card is the line's until its main
+                // turn opens: this is that moment (nothing held for the card: nothing happens).
+                nodeRunStarted(sessionKey);
               }
               this.logger.info('Session initialized', {
                 sessionId: message.session_id,

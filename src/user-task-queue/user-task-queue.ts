@@ -43,6 +43,7 @@ import {
 import {
   admittedOf,
   append,
+  backInLine,
   emptyLedger,
   findEntry,
   heldForNode,
@@ -222,6 +223,7 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       | 'startedNodeRequests'
       | 'handOffToMain'
       | 'releaseNodeRequest'
+      | 'putBackNodeRequest'
       | 'handedToMain'
     >
   >;
@@ -367,8 +369,10 @@ export class UserTaskQueue {
     const entry = findEntry(this.ledger, entryId);
     if (!entry || entry.state !== 'admitted' || entry.sessionKey !== sessionKey || heldForNode(entry)) return false;
     // #1535 (review round 2 of #1571) — a request sent to a node stays held (`taken`) until its node turn starts, it
-    // comes back as a main request or its run ends: the line, not the process, keeps it.
-    this.commit(entry.node ? update(this.ledger, entryId, { nodeRequest: 'taken' }) : remove(this.ledger, entryId));
+    // comes back as a main request or its run ends: the line, not the process, keeps it. Review round 4: so does one
+    // handed back to main, until its main turn opens.
+    const held = entry.node !== undefined || entry.nodeRequest === 'handedToMain';
+    this.commit(held ? update(this.ledger, entryId, { nodeRequest: 'taken' }) : remove(this.ledger, entryId));
     this.rememberLeft(entry);
     return true;
   }
@@ -424,6 +428,17 @@ export class UserTaskQueue {
     return this.ledger.entries.filter(
       (e) => e.nodeRequest === 'started' && (!sessionKeys || sessionKeys.includes(e.sessionKey)),
     );
+  }
+
+  /**
+   * Review round 4 of #1571 — a held request the ingress cannot send now (the host prepares to shut down): back in line
+   * as a restart would put it (`backInLine` — its node kept), the line its only owner. False when it holds no such entry.
+   */
+  putBackNodeRequest(entryId: string): boolean {
+    const entry = findEntry(this.ledger, entryId);
+    if (entry?.nodeRequest !== 'taken') return false;
+    this.commit({ ...this.ledger, entries: this.ledger.entries.map((e) => (e.id === entryId ? backInLine(e) : e)) });
+    return true;
   }
 
   /**
@@ -850,6 +865,9 @@ export class UserTaskQueue {
       const line = waitingOf(this.ledger, userId);
       let next: UserTaskEntry | undefined;
       for (const candidate of line) {
+        // A request sent to a node starts on its node (above), never into a main slot — one put back during a
+        // shutdown is not tried again here (review round 4 of #1571).
+        if (candidate.node) continue;
         if (limit !== UNLIMITED) {
           // Reservations of host events on their way hold their slots too.
           if (this.holdingElsewhere(userId, candidate.sessionKey) >= limit) return;

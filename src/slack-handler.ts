@@ -201,6 +201,7 @@ import { TodoManager } from './todo-manager';
 import { TurnNotifier } from './turn-notifier';
 import type { ConversationSession, SessionGoal, SessionGoalStall, SessionIncidentRequest } from './types';
 import { userSettingsStore } from './user-settings-store';
+import type { UserTaskEntry } from './user-task-queue/ledger';
 import type { GateInput, RunningTask, UserTaskGatePort } from './user-task-queue/user-task-queue';
 import { hostWaitFor, waitsOnHost } from './work-queue/host-wait';
 
@@ -2118,6 +2119,12 @@ export class SlackHandler {
     // turn the process is about to kill. The instruction itself is still
     // parked durably — see below.
     if (this.followupShutdownPreparing) {
+      // Review round 4 of #1571 — a held request stays the line's: back in line (its node kept), tried once after the
+      // restart. Parked in the follow-up queue, a session-less card's thread would be cancelled by the boot's reconcile.
+      if (this.putBackNodeRequest(nodeHold)) {
+        this.noteTurnAccepted(event.channel, event.ts);
+        return;
+      }
       this.letGoNodeRequest(nodeHold);
       await this.parkDuringShutdownPreparation(event);
       return;
@@ -9990,18 +9997,22 @@ export class SlackHandler {
    * pinned from that word, the sessions are saved, and only then the words go (a card gone: its word just goes). A
    * thread whose run is live keeps its word (that run lets it go). Never throws.
    */
-  private pinFromStartedNodeRequests(): void {
+  private pinFromStartedNodeRequests(only?: readonly UserTaskEntry[]): void {
     const queue = this.userTaskQueue;
     if (!queue || typeof queue.startedNodeRequests !== 'function') return;
     try {
-      const started = queue.startedNodeRequests().filter((e) => !this.isFollowupTurnBusy(e.sessionKey));
+      const started = only ?? queue.startedNodeRequests().filter((e) => !this.isFollowupTurnBusy(e.sessionKey));
       if (started.length === 0) return;
+      // Review round 4 of #1571 — every node card among them is saved now, pinned already in memory or not: its pin on
+      // disk is what the word gives way to (a card back on main has nothing to pin).
       let pinned = false;
       for (const entry of started) {
         const card = this.claudeHandler?.getSessionByKey?.(entry.sessionKey);
-        if (card?.nodePlacement && pinNodePlacement(card)) pinned = true;
+        if (!card?.nodePlacement) continue;
+        pinNodePlacement(card);
+        pinned = true;
       }
-      // The pins reach disk before the words go: a failed write keeps them for the next start.
+      // The pins reach disk before the words go: a failed write keeps them for the next try (the boot).
       if (pinned) {
         if (typeof this.claudeHandler.saveSessionsOrThrow === 'function') this.claudeHandler.saveSessionsOrThrow();
         else this.claudeHandler.saveSessions();
@@ -10128,15 +10139,38 @@ export class SlackHandler {
     }
   }
 
+  /** Review round 4 of #1571 — the held request goes back in line (the line keeps it); true when it did. */
+  private putBackNodeRequest(hold: NodeRequestHold): boolean {
+    const id = hold.id;
+    if (!id) return false;
+    try {
+      if (this.userTaskQueue?.putBackNodeRequest?.(id) !== true) return false;
+    } catch (error) {
+      this.logger.warn('A node card’s held request could not be put back in line', {
+        entryId: id,
+        error: (error as Error)?.message ?? String(error),
+      });
+      return false;
+    }
+    hold.id = undefined;
+    return true;
+  }
+
   /**
    * Review round 3 of #1571 — the ingress is done with a held node request without handing it to main: the line lets
-   * it go (`taken` or `started` — never one handed back to main), once.
+   * it go (`taken` or `started` — never one handed back to main), once. Review round 4: a `started` one goes only once
+   * its card's pin is on disk (`pinFromStartedNodeRequests` — a failed save keeps it for the boot).
    */
   private letGoNodeRequest(hold: NodeRequestHold): void {
     const id = hold.id;
     if (!id) return;
     hold.id = undefined;
     try {
+      const entry = this.userTaskQueue?.entry?.(id);
+      if (entry?.nodeRequest === 'started') {
+        this.pinFromStartedNodeRequests([entry]);
+        return;
+      }
       this.userTaskQueue?.releaseNodeRequest?.(id);
     } catch (error) {
       this.logger.warn('A node card’s held request could not be let go', {

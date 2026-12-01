@@ -241,8 +241,9 @@ describe('a user’s own node card in the Claude handler', () => {
     const order: string[] = [];
     const session = card();
     setNodeRunLine({ handOff: () => true, started: () => void order.push('started') });
+    // Review round 4 of #1571: the pin's save is the one that reports failure.
     const save = vi
-      .spyOn(SessionRegistry.prototype, 'saveSessions')
+      .spyOn(SessionRegistry.prototype, 'saveSessionsOrThrow')
       .mockImplementation(() => void order.push(session.nodePlacement?.pinnedAt ? 'saved pinned' : 'saved'));
     try {
       expect(await runTurn(session, OWNER)).toBeUndefined();

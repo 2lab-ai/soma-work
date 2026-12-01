@@ -637,7 +637,10 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await vi.waitFor(() => expect(atStart).toBeDefined());
     await slotFree('C123:200.0');
     expect(atStart!.entries).toEqual([expect.objectContaining({ nodeRequest: 'started' })]);
-    expect(sessions.get('C123:200.0').nodePlacement?.pinnedAt).toBeUndefined();
+    // The process died right after the line's word: no save of the pin reached the disk (review round 4: the run's end
+    // would have pinned and saved it before letting the word go).
+    const { pinnedAt: _lost, ...unpinned } = sessions.get('C123:200.0').nodePlacement;
+    sessions.get('C123:200.0').nodePlacement = unpinned;
     const after = restartFrom(atStart!);
     after.queue.release(OWNER);
     await tick();
