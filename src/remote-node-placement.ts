@@ -1,0 +1,446 @@
+/**
+ * The user's own placements (#1535, RN-3, .prd/42 §7 · §8, R17 · D4 · D5): where a person's card runs — the main host,
+ * or the person's own personal node. Only on a host with both switches on (`remoteNodes.registration` and
+ * `remoteNodes.dispatch`) and the node directory installed at boot (`setUserNodeDirectory`): otherwise
+ * {@link userNodeDirectory} is undefined and nothing here exists — no `node` command, no button, no plan (golden).
+ *
+ * - Own card, own node: a person places only their own card, only on their own live node — an admin neither places
+ *   someone else's card nor any card on someone else's personal node (D4's cost, R16). RN-5's `agent place` (an admin's
+ *   own card on the admin's own node) stays as it is.
+ * - Where a new card's first turn runs is decided once, at the ingress gate ({@link NodeRunPlanner.plan}): the node a
+ *   person chose for a waiting card (내 맥에서 실행 — `runWaitingCardOnNode`, the replay carries it) or their default
+ *   run location (`node default`, the settings page). The plan rides the event as `routeContext.nodeRun` (host-only —
+ *   a Slack event's is dropped at the door) and the session initializer places the new session before its first turn
+ *   ({@link NodeRunPlanner.placeNewCard}).
+ * - D5: a node card's turn is outside the person's task-queue limit and holds no slot (`offLimit`); no CPU cap on it
+ *   (`taskCpuCap`). Policy limits only — the resource caps (frames, connections) are the hub's, unchanged.
+ * - V3.4 / R17: the node offline before the card's first node turn → the card is a main card (placement dropped, the
+ *   thread told, the main limit applies). Once the first node turn opened the CLI there the card is pinned
+ *   ({@link pinNodePlacement}): offline, its turn is refused (`resolveNodeDispatch`) — never rerun on the main host.
+ *
+ * Pure but for what is injected: nothing here loads the remote code (the directory is the services' view, installed by
+ * the daemon behind the switch).
+ */
+import * as path from 'node:path';
+import { isNodeDispatchOn } from './remote-nodes-config';
+import type { NodePlacement } from './types';
+import type { UserTaskQueue } from './user-task-queue/user-task-queue';
+
+/** A registered node as the user surfaces see it (the registry's row, `src/remote-node/registry.ts`). */
+export interface UserNode {
+  readonly id: string;
+  readonly owner: string;
+  readonly name: string;
+  readonly workRoot: string;
+  readonly revokedAt?: string;
+  readonly sandboxOff?: true;
+}
+
+/** What the user surfaces read and change of the node services — synchronously (the ingress gate cannot await). */
+export interface UserNodeDirectory {
+  /** The node's row (a deleted one too), or undefined. May throw when the registry cannot be read. */
+  get(id: string): UserNode | undefined;
+  /** The person's live nodes, oldest first. May throw when the registry cannot be read. */
+  ownedBy(userId: string): UserNode[];
+  /** The node's control connection is up now. */
+  isOnline(id: string): boolean;
+  /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
+  setSandbox(id: string, userId: string, off: boolean): UserNode;
+}
+
+/** Where a person's default run location is kept: a node id, or nothing (the main host) — the user settings store. */
+export interface RunLocationDefaults {
+  get(userId: string): string | undefined;
+  set(userId: string, nodeId: string | undefined): void;
+}
+
+let installed: UserNodeDirectory | undefined;
+
+/** Install the daemon's node directory (boot, once — only with both switches on). */
+export function setUserNodeDirectory(next: UserNodeDirectory | undefined): void {
+  installed = next;
+}
+
+/** The node directory while the user surfaces are on (both switches, and installed); undefined otherwise. */
+export function userNodeDirectory(): UserNodeDirectory | undefined {
+  return isNodeDispatchOn() ? installed : undefined;
+}
+
+/** The card's folder name on the node: its session key, with every character a folder name may not hold replaced. */
+export function nodeFolderName(sessionKey: string): string {
+  return sessionKey.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120) || 'session';
+}
+
+export type OwnPlacement =
+  | { readonly ok: true; readonly placement: NodePlacement; readonly node: UserNode }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * `userId`'s own card on `userId`'s own live node: the placement (the card's folder under the node's work root, D6;
+ * `placedBy` the person). Anyone else's card, anyone else's node, a deleted or unknown node: refused.
+ */
+export function ownNodePlacement(
+  directory: UserNodeDirectory,
+  input: {
+    readonly userId: string;
+    readonly cardOwner: string | undefined;
+    readonly sessionKey: string;
+    readonly nodeId: string;
+  },
+): OwnPlacement {
+  if (!input.cardOwner || input.cardOwner !== input.userId) {
+    return {
+      ok: false,
+      reason: '🚫 자기 카드만 노드에 배치할 수 있습니다 — 남의 카드를 노드에 새로 배치하는 권한은 없습니다.',
+    };
+  }
+  let node: UserNode | undefined;
+  try {
+    node = directory.get(input.nodeId);
+  } catch {
+    return { ok: false, reason: '❌ 노드 등록부를 읽지 못했습니다. 잠시 뒤 다시 해 보세요.' };
+  }
+  if (!node || node.revokedAt !== undefined) {
+    return { ok: false, reason: `노드 \`${input.nodeId}\`가 등록부에 없습니다.` };
+  }
+  if (node.owner !== input.userId) {
+    return {
+      ok: false,
+      reason: '🚫 자기 노드에만 배치할 수 있습니다 — 남의 개인 노드에 카드를 새로 배치하는 권한은 없습니다.',
+    };
+  }
+  return {
+    ok: true,
+    node,
+    placement: {
+      nodeId: node.id,
+      workDir: path.posix.join(node.workRoot, nodeFolderName(input.sessionKey)),
+      placedBy: input.userId,
+    },
+  };
+}
+
+/**
+ * One of `userId`'s own live nodes by its id or name (case-insensitive); with no reference, the person's only node.
+ * Never anyone else's.
+ */
+export function findOwnNode(
+  directory: UserNodeDirectory,
+  userId: string,
+  ref: string | undefined,
+): { readonly ok: true; readonly node: UserNode } | { readonly ok: false; readonly reason: string } {
+  let mine: UserNode[];
+  try {
+    mine = directory.ownedBy(userId).filter((n) => n.owner === userId && n.revokedAt === undefined);
+  } catch {
+    return { ok: false, reason: '❌ 노드 등록부를 읽지 못했습니다. 잠시 뒤 다시 해 보세요.' };
+  }
+  if (mine.length === 0) {
+    return { ok: false, reason: '등록한 노드가 없습니다 — `agent install`로 내 맥을 노드로 등록하세요.' };
+  }
+  if (ref === undefined || ref === '') {
+    if (mine.length === 1) return { ok: true, node: mine[0] };
+    return {
+      ok: false,
+      reason: `노드가 ${mine.length}대입니다 — 이름을 붙여 주세요 (${mine.map((n) => `\`${n.name}\``).join(', ')}).`,
+    };
+  }
+  const wanted = ref.toLowerCase();
+  const node = mine.find((n) => n.id === ref) ?? mine.find((n) => n.name.toLowerCase() === wanted);
+  if (!node) return { ok: false, reason: `내 노드 중에 \`${ref}\`가 없습니다.` };
+  return { ok: true, node };
+}
+
+/** The person's first own node that is online now, else their first (oldest) one; never anyone else's. */
+function firstOwnNode(
+  directory: UserNodeDirectory,
+  userId: string,
+): { readonly ok: true; readonly node: UserNode } | { readonly ok: false; readonly reason: string } {
+  let mine: UserNode[];
+  try {
+    mine = directory.ownedBy(userId).filter((n) => n.owner === userId && n.revokedAt === undefined);
+  } catch {
+    return { ok: false, reason: '❌ 노드 등록부를 읽지 못했습니다. 잠시 뒤 다시 해 보세요.' };
+  }
+  const node = mine.find((n) => directory.isOnline(n.id)) ?? mine[0];
+  if (!node) return { ok: false, reason: '등록한 노드가 없습니다 — `agent install`로 내 맥을 노드로 등록하세요.' };
+  return { ok: true, node };
+}
+
+/** The placement is pinned: its first node turn opened the CLI on the node (R17). */
+export function isPinnedPlacement(placement: unknown): boolean {
+  return typeof (placement as { pinnedAt?: unknown } | null | undefined)?.pinnedAt === 'number';
+}
+
+/**
+ * The card's first node turn opened the CLI on its node (the node CLI's `system/init`): pin the card there, once. True
+ * when it was pinned now (the caller saves the session).
+ */
+export function pinNodePlacement(session: { nodePlacement?: NodePlacement }, now: number = Date.now()): boolean {
+  const placement = session.nodePlacement;
+  if (!placement || placement.pinnedAt !== undefined) return false;
+  session.nodePlacement = { ...placement, pinnedAt: now };
+  return true;
+}
+
+/** The parts of a message the plan reads (`MessageEvent`). */
+export interface PlanEvent {
+  readonly channel: string;
+  readonly ts: string;
+  readonly thread_ts?: string;
+  readonly epicChild?: unknown;
+  readonly workingDirectoryOverride?: string;
+  readonly routeContext?: { readonly nodeRun?: string; readonly incidentRequest?: unknown } & Record<string, unknown>;
+}
+
+export interface TurnPlanInput<E extends PlanEvent> {
+  readonly sessionKey: string;
+  /** Whose task the thread is (its session's owner, or the sender of a new thread's first message). */
+  readonly userId: string;
+  readonly session: { nodePlacement?: NodePlacement; ownerId?: string } | undefined;
+  readonly event: E;
+  /** A replay the task queue admitted (its run location was decided when it entered the line). */
+  readonly admitted: boolean;
+}
+
+export interface TurnPlan<E extends PlanEvent> {
+  /** The event to run (with `routeContext.nodeRun` when a new card's first turn goes to a node). */
+  readonly event: E & { readonly routeContext?: { readonly nodeRun?: string } };
+  /** The turn is a personal node card's: outside the person's task-queue limit, holding no slot (D5). */
+  readonly offLimit: boolean;
+}
+
+export interface NodeRunPlanner {
+  /** Where this turn runs, decided at the ingress gate, synchronously. */
+  plan<E extends PlanEvent>(input: TurnPlanInput<E>): TurnPlan<E>;
+  /**
+   * The session initializer's step before a new card's first turn: place it on the planned node — the owner's own card
+   * on the owner's own node, or not at all (the card then stays on the main host). True when placed.
+   */
+  placeNewCard(session: { nodePlacement?: unknown; ownerId?: string }, sessionKey: string, nodeId: string): boolean;
+  /** The session is a node card (its task runs outside the limit, D5). */
+  isNodeCard(session: { readonly nodePlacement?: unknown; readonly ownerId?: string } | undefined): boolean;
+}
+
+export interface NodeRunPlannerDeps {
+  /** The node directory, as the switches allow ({@link userNodeDirectory}). */
+  readonly directory: () => UserNodeDirectory | undefined;
+  readonly defaults: RunLocationDefaults;
+  /** Tell the thread (fire-and-forget: a notice that fails never touches the turn). */
+  readonly notify: (channel: string, threadTs: string, text: string) => void;
+  /** Persist the sessions (a placement dropped). */
+  readonly save: () => void;
+}
+
+/** The thread's words when its card runs on the main host because its node is offline before the first turn. */
+export function offlineNoticeText(nodeName: string): string {
+  return `⚠️ 노드 *${nodeName}*가 오프라인이라 이 카드는 메인에서 실행합니다 (메인의 작업 한도가 적용됩니다).`;
+}
+
+function withNodeRun<E extends PlanEvent>(event: E, nodeId: string | undefined): E {
+  const route = { ...(event.routeContext ?? {}) } as Record<string, unknown>;
+  if (nodeId === undefined) {
+    if (!('nodeRun' in route)) return event;
+    delete route.nodeRun;
+  } else {
+    route.nodeRun = nodeId;
+  }
+  return { ...event, routeContext: route } as E;
+}
+
+export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
+  const say = (event: PlanEvent, text: string) => {
+    try {
+      deps.notify(event.channel, event.thread_ts || event.ts, text);
+    } catch {
+      // A notice never touches the turn.
+    }
+  };
+  /** The person's own live node, and whether it is online — or why not. */
+  const usable = (directory: UserNodeDirectory, userId: string, nodeId: string) => {
+    let node: UserNode | undefined;
+    try {
+      node = directory.get(nodeId);
+    } catch {
+      node = undefined;
+    }
+    if (!node || node.revokedAt !== undefined || node.owner !== userId) return { node: undefined, online: false };
+    return { node, online: directory.isOnline(node.id) };
+  };
+
+  return {
+    plan<E extends PlanEvent>(input: TurnPlanInput<E>): TurnPlan<E> {
+      const directory = deps.directory();
+      const main = { event: withNodeRun(input.event, undefined), offLimit: false };
+      if (!directory) return { event: input.event, offLimit: false };
+      const placement = input.session?.nodePlacement;
+      if (placement !== undefined && placement !== null) {
+        if (isPinnedPlacement(placement)) return { event: input.event, offLimit: true };
+        // Before its first node turn the node is offline: the card is a main card now (V3.4).
+        if (!directory.isOnline(placement.nodeId)) {
+          const name = (() => {
+            try {
+              return directory.get(placement.nodeId)?.name ?? placement.nodeId;
+            } catch {
+              return placement.nodeId;
+            }
+          })();
+          if (input.session) input.session.nodePlacement = undefined;
+          try {
+            deps.save();
+          } catch {
+            // The placement is gone from memory either way; the next save keeps it gone.
+          }
+          say(input.event, offlineNoticeText(name));
+          return main;
+        }
+        return { event: input.event, offLimit: true };
+      }
+      // A card that exists already ran (or runs) where it is: its location is not chosen again.
+      if (input.session) return { event: input.event, offLimit: false };
+      // A new card's first turn. An epic's child works in its epic's folder, an incident runs restricted on the main
+      // host: neither goes to a node.
+      const event = input.event;
+      if (event.epicChild !== undefined || event.workingDirectoryOverride || event.routeContext?.incidentRequest) {
+        return main;
+      }
+      const chosen = event.routeContext?.nodeRun;
+      if (typeof chosen === 'string' && chosen) {
+        // 내 맥에서 실행 (the replay of the entry it claimed): checked again, here.
+        const { node, online } = usable(directory, input.userId, chosen);
+        if (node && online) return { event, offLimit: true };
+        say(event, offlineNoticeText(node?.name ?? chosen));
+        return main;
+      }
+      // A request that waited in the line was a main card when it lined up: it stays one.
+      if (input.admitted) return main;
+      let preferred: string | undefined;
+      try {
+        preferred = deps.defaults.get(input.userId);
+      } catch {
+        preferred = undefined;
+      }
+      if (!preferred) return main;
+      const { node, online } = usable(directory, input.userId, preferred);
+      if (!node) {
+        say(
+          event,
+          '⚠️ 기본 실행 위치로 정한 노드를 찾지 못해 이 카드는 메인에서 실행합니다 — `node default`로 다시 정하세요.',
+        );
+        return main;
+      }
+      if (!online) {
+        say(event, offlineNoticeText(node.name));
+        return main;
+      }
+      return { event: withNodeRun(event, node.id), offLimit: true };
+    },
+
+    placeNewCard(session, sessionKey, nodeId) {
+      const directory = deps.directory();
+      if (!directory || session.nodePlacement !== undefined) return false;
+      const own = ownNodePlacement(directory, {
+        userId: session.ownerId ?? '',
+        cardOwner: session.ownerId,
+        sessionKey,
+        nodeId,
+      });
+      if (!own.ok) return false;
+      session.nodePlacement = own.placement;
+      return true;
+    },
+
+    isNodeCard(session) {
+      return !!deps.directory() && session?.nodePlacement !== undefined && session?.nodePlacement !== null;
+    },
+  };
+}
+
+export type ClaimResult =
+  | { readonly ok: true; readonly node: UserNode }
+  | { readonly ok: false; readonly status: 403 | 404 | 409; readonly reason: string };
+
+/**
+ * 내 맥에서 실행 (V3.1): `by`'s own waiting card leaves their line and starts on `by`'s own online node — once
+ * (`UserTaskQueue.runOnNode` claims it atomically against the line's own release and a second click). Only a request
+ * whose card has not started (`cardStarted` — the thread has a session: its first turn ran on the main host, and it is
+ * not moved). Nobody else's card — an admin neither (R16).
+ */
+export function runWaitingCardOnNode(args: {
+  readonly directory: UserNodeDirectory;
+  readonly queue: Pick<UserTaskQueue, 'entry' | 'runOnNode'>;
+  readonly entryId: string;
+  readonly by: string;
+  readonly nodeRef?: string;
+  readonly cardStarted: (sessionKey: string) => boolean;
+}): ClaimResult {
+  const entry = args.queue.entry(args.entryId);
+  if (!entry) return { ok: false, status: 404, reason: '이 대기 항목은 이미 없습니다 — 시작했거나 취소됐습니다.' };
+  if (entry.userId !== args.by) {
+    return {
+      ok: false,
+      status: 403,
+      reason: '🚫 자기 카드만 내 노드에서 실행할 수 있습니다 — 남의 카드는 노드로 보낼 수 없습니다.',
+    };
+  }
+  if (entry.kind !== 'request' || entry.state !== 'waiting') {
+    return { ok: false, status: 409, reason: '이 카드는 더 이상 대기 중이 아닙니다 — 이미 시작했습니다.' };
+  }
+  if (args.cardStarted(entry.sessionKey)) {
+    return {
+      ok: false,
+      status: 409,
+      reason: '이 카드는 이미 메인에서 시작했습니다 — 실행 위치는 첫 턴 전에만 고릅니다.',
+    };
+  }
+  // A node named, or (none named) the person's first node that is online now — their only one, if they have one.
+  const found = args.nodeRef
+    ? findOwnNode(args.directory, args.by, args.nodeRef)
+    : firstOwnNode(args.directory, args.by);
+  if (!found.ok) return { ok: false, status: 404, reason: found.reason };
+  if (!args.directory.isOnline(found.node.id)) {
+    return { ok: false, status: 409, reason: `노드 *${found.node.name}*가 오프라인입니다 — 켜진 뒤 다시 해 보세요.` };
+  }
+  const claimed = args.queue.runOnNode(args.entryId, args.by, found.node.id);
+  if (!claimed.ok) {
+    return claimed.reason === 'forbidden'
+      ? { ok: false, status: 403, reason: '🚫 자기 카드만 내 노드에서 실행할 수 있습니다.' }
+      : claimed.reason === 'not-found'
+        ? { ok: false, status: 404, reason: '이 대기 항목은 이미 없습니다 — 시작했거나 취소됐습니다.' }
+        : { ok: false, status: 409, reason: '이 카드는 더 이상 대기 중이 아닙니다 — 이미 시작했습니다.' };
+  }
+  return { ok: true, node: found.node };
+}
+
+/** `userId`'s default run location: one of their own live nodes (by id or name), or the main host (`null`). */
+export function setDefaultRunLocation(
+  directory: UserNodeDirectory,
+  defaults: RunLocationDefaults,
+  userId: string,
+  ref: string | null,
+): { readonly ok: true; readonly node?: UserNode } | { readonly ok: false; readonly reason: string } {
+  if (ref === null) {
+    defaults.set(userId, undefined);
+    return { ok: true };
+  }
+  const found = findOwnNode(directory, userId, ref);
+  if (!found.ok) return found;
+  defaults.set(userId, found.node.id);
+  return { ok: true, node: found.node };
+}
+
+/** The node owner turns their node's sandbox off or on (RN-4c's switch); nobody else — an admin neither. */
+export function setNodeSandbox(
+  directory: UserNodeDirectory,
+  userId: string,
+  ref: string | undefined,
+  off: boolean,
+): { readonly ok: true; readonly node: UserNode } | { readonly ok: false; readonly reason: string } {
+  const found = findOwnNode(directory, userId, ref);
+  if (!found.ok) return found;
+  try {
+    return { ok: true, node: directory.setSandbox(found.node.id, userId, off) };
+  } catch {
+    return { ok: false, reason: '❌ 노드의 샌드박스 설정을 바꾸지 못했습니다. 잠시 뒤 다시 해 보세요.' };
+  }
+}

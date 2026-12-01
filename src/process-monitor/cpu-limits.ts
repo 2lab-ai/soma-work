@@ -105,6 +105,19 @@ export class UserCpuLimits {
   }
 }
 
+/**
+ * The cap on one session's task (`monitor.setCpuCaps`): its owner's — none for a card on its owner's personal node
+ * (#1535, D5: nothing of it runs here, and the node is its owner's to load), none without an owner (as before).
+ */
+export function taskCpuCap(
+  limits: Pick<UserCpuLimits, 'capFor'>,
+  session: { readonly ownerId?: string; readonly nodePlacement?: unknown } | undefined,
+): number | null {
+  if (!session?.ownerId) return null;
+  if (session.nodePlacement !== undefined && session.nodePlacement !== null) return null;
+  return limits.capFor(session.ownerId);
+}
+
 let active: UserCpuLimits | undefined;
 
 /** The daemon's limits (set once at boot); the settings routes and the monitor read the same instance. */

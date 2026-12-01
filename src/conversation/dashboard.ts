@@ -229,6 +229,7 @@ import { type HostWait, hostWaitFor } from '../work-queue/host-wait';
 import type { WorkLogEntry } from './work-log';
 import type { ProcessControlInput, ProcessInspectInput } from '../process-monitor/process-monitor';
 import { getActiveWorkerNicknames } from '../process-monitor/worker-nicknames';
+import { runWaitingCardOnNode, userNodeDirectory } from '../remote-node-placement';
 import type {
   NodeCapacity,
   NodeProcessSnapshot,
@@ -954,6 +955,11 @@ export interface KanbanUserQueueItem {
   ahead?: { title: string; count: number };
   slackThreadUrl?: string;
   privateTask: boolean;
+  /**
+   * #1535 (RN-3, V3.1) — a waiting request whose card has not started may run on its owner's node (내 맥에서 실행): the
+   * owner's live nodes. Only with both remote-node switches on; absent otherwise.
+   */
+  nodes?: Array<{ id: string; name: string; online: boolean }>;
 }
 
 export interface UserDayStats {
@@ -3900,6 +3906,10 @@ function userQueueItems(userId?: string): KanbanUserQueueItem[] {
       };
     };
     const line = view.waiting.filter((x) => x.state === 'waiting');
+    // #1535 (D5) — a card on the owner's own node holds no slot: the entry does not wait for it, 먼저 진행 never stops it.
+    const blocking = view.running.filter((t) => !t.offLimit);
+    // #1535 (V3.1) — 내 맥에서 실행: the owner's nodes, only with both remote-node switches on.
+    const nodes = ownerNodesOf(owner);
     const titleOf = (x: (typeof view.waiting)[number]) => {
       const s = sessions.get(x.sessionKey);
       return (s ? displayTitle(s) : '') || x.preview || '대기 중인 작업';
@@ -3909,10 +3919,10 @@ function userQueueItems(userId?: string): KanbanUserQueueItem[] {
       // a task runs. An entry that is itself private is shown to its owner and admins only.
       const entryPrivate = isPrivateTask(w.channel);
       // The task 먼저 진행 would stop, picked as `UserTaskQueue.bypass` picks it: the newest one without a guard.
-      const stops = view.running
+      const stops = blocking
         .filter((t) => !t.guard)
         .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]?.sessionKey;
-      const running = view.running.map((t) => ({
+      const running = blocking.map((t) => ({
         ...(!entryPrivate && t.channel !== w.channel && isPrivateTask(t.channel)
           ? // Its lane would tell what the private task deploys: only that it is guarded.
             { key: composeSessionKey(t.sessionKey), title: '비공개 작업', ...(t.guard ? { guard: '보호된 작업' } : {}) }
@@ -3946,10 +3956,30 @@ function userQueueItems(userId?: string): KanbanUserQueueItem[] {
         ...(ahead ? { ahead } : {}),
         slackThreadUrl: buildThreadPermalink(w.channel, w.threadTs) ?? undefined,
         privateTask: entryPrivate,
+        // A waiting request whose card has not started (no session in its thread) may run on its owner's node.
+        ...(nodes && w.kind === 'request' && w.state === 'waiting' && !sessions.has(w.sessionKey) ? { nodes } : {}),
       });
     }
   }
   return out;
+}
+
+/**
+ * #1535 (RN-3, V3.1) — the person's own live nodes (id, name, online) for the 대기큐 card's 내 맥에서 실행 button: only
+ * with both remote-node switches on (else undefined — the board carries no nodes), and only when they have one.
+ */
+function ownerNodesOf(userId: string): Array<{ id: string; name: string; online: boolean }> | undefined {
+  const directory = userNodeDirectory();
+  if (!directory) return undefined;
+  try {
+    const nodes = directory
+      .ownedBy(userId)
+      .filter((n) => n.owner === userId && n.revokedAt === undefined)
+      .map((n) => ({ id: n.id, name: n.name, online: directory.isOnline(n.id) }));
+    return nodes.length > 0 ? nodes : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A person's name as the board shows it: from one of their sessions, else their settings, else their id. */
@@ -5334,6 +5364,39 @@ export async function registerDashboardRoutes(
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
       const { entryId, action } = request.params;
+      // #1535 (RN-3, V3.1) — 내 맥에서 실행: only with both remote-node switches on (off, no such action).
+      const nodeDirectory = action === 'node' ? userNodeDirectory() : undefined;
+      if (nodeDirectory) {
+        const active = getActiveUserTaskQueue();
+        const entry = active?.queue.entry(entryId);
+        if (!active || !entry) {
+          reply.status(404).send({ error: 'This queue entry is gone — it started or was cancelled' });
+          return;
+        }
+        // The card's owner, signed in — never anyone else's card, an admin in admin mode neither (R16).
+        const by = signedInUserId(request);
+        if (!by || by !== entry.userId) {
+          reply.status(403).send({ error: '자기 카드만 내 노드에서 실행할 수 있습니다' });
+          return;
+        }
+        const nodeId = (request.body as { nodeId?: unknown } | null)?.nodeId;
+        const result = runWaitingCardOnNode({
+          directory: nodeDirectory,
+          queue: active.queue,
+          entryId,
+          by,
+          ...(typeof nodeId === 'string' && nodeId ? { nodeRef: nodeId } : {}),
+          cardStarted: (sessionKey) => getAllSessions().has(sessionKey),
+        });
+        if (!result.ok) {
+          reply.status(result.status).send({ error: result.reason });
+          return;
+        }
+        logger.info('Dashboard: a waiting card sent to its owner’s node', { entryId, by, nodeId: result.node.id });
+        broadcastSessionUpdate();
+        reply.send({ ok: true, node: { id: result.node.id, name: result.node.name } });
+        return;
+      }
       if (action !== 'bypass' && action !== 'cancel') {
         reply.status(404).send({ error: 'Unknown queue action' });
         return;
@@ -13676,6 +13739,16 @@ function uqCardOf(item, session) {
     var stopWhy = guarded ? '진행 중인 작업이 ' + guarded + '을(를) 잡고 있어 멈출 수 없습니다 — 끝나면 자동으로 시작' : false;
     card.primary = { id: 'uq-bypass', label: '먼저 진행', disabled: why || stopWhy };
     card.actions = [{ id: 'uq-cancel', label: '대기 취소', disabled: why }];
+    // #1535 (V3.1) — 내 맥에서 실행: the entry's owner only (an admin neither — the server refuses it too), one button per
+    // node of theirs the server listed (only with both remote-node switches on); an offline node says why it cannot.
+    var nodes = item.nodes && item.kind === 'request' && typeof viewerOwns === 'function' && viewerOwns(item) ? item.nodes : [];
+    nodes.forEach(function(n) {
+      card.actions.push({
+        id: 'uq-node:' + String(n.id),
+        label: nodes.length > 1 ? '내 맥에서 실행 · ' + String(n.name) : '내 맥에서 실행',
+        disabled: n.online ? false : '노드 ' + String(n.name) + '이(가) 오프라인입니다 — 켜진 뒤 다시 해 보세요',
+      });
+    });
   }
   return card;
 }
@@ -13715,6 +13788,29 @@ async function uqAct(item, action) {
     }
   } catch (_e) {
     dashToast({ title: label + '하지 못했어요', description: '네트워크 오류 — 다시 시도하세요', tone: 'warning' });
+  }
+}
+
+// #1535 (V3.1) — 내 맥에서 실행 from an entry's card: it leaves the line and starts on the owner's node, once (the
+// server claims it against the line's own release); the server's push repaints the line.
+async function uqRunOnNode(item, nodeId) {
+  if (!item || uqSibling(item)) return;
+  try {
+    var res = await acPost('/api/dashboard/user-queue/' + encodeURIComponent(String(item.entryId)) + '/node', JSON.stringify({ nodeId: String(nodeId) }));
+    if (res.ok) {
+      var data = {};
+      try { data = await res.json(); } catch (_e) {}
+      dashToast({
+        title: '내 노드에서 시작합니다',
+        description: (data && data.node && data.node.name ? String(data.node.name) + ' — ' : '') + '대기열에서 빠졌고, 노드 카드는 작업 한도에 들지 않습니다',
+        tone: 'success',
+      });
+    } else {
+      var st = await acRefusal(res);
+      dashToast({ title: '내 노드에서 시작하지 못했어요', description: st.message, tone: 'warning' });
+    }
+  } catch (_e) {
+    dashToast({ title: '내 노드에서 시작하지 못했어요', description: '네트워크 오류 — 다시 시도하세요', tone: 'warning' });
   }
 }
 
@@ -14311,7 +14407,7 @@ function wireInbox(host) {
   });
   // A file chip on the face opens the viewer (never the card). The chip is the
   // opener focus returns to.
-  // A 대기큐 entry's buttons: 먼저 진행 · 대기 취소.
+  // A 대기큐 entry's buttons: 먼저 진행 · 대기 취소 · (#1535) 내 맥에서 실행.
   host.addEventListener('ui-action', function(e) {
     if (e.target !== host || !e.detail) return;
     var item = typeof uqItemOf === 'function' ? uqItemOf(String(e.detail.cardId)) : null;
@@ -14319,6 +14415,7 @@ function wireInbox(host) {
     var act = String(e.detail.actionId || '');
     if (act === 'uq-bypass') uqAct(item, 'bypass');
     else if (act === 'uq-cancel') uqAct(item, 'cancel');
+    else if (act.indexOf('uq-node:') === 0) uqRunOnNode(item, act.slice('uq-node:'.length));
   });
   // The face's star (SSOT 2026-11-01): the same write as the open card's ☆ 즐겨찾기; the card does not toggle.
   host.addEventListener('ui-star', function(e) {

@@ -1,7 +1,8 @@
 /**
  * `agent place <node> [owner/repo]` (#1534, RN-5, .prd/42 §7 — V5.4 · V5.5 · D4's cost): an admin places their own card
- * on their own registered node, so its next turn runs there. The one way a card is placed on a real node before RN-3
- * brings the user's own placements (Slack `node`, "내 맥에서 실행").
+ * on their own registered node, so its next turn runs there — a card that already ran on the main host too (its
+ * conversation starts anew on the node). The user's own placements (#1535, RN-3 — Slack `node`, 내 맥에서 실행, the default
+ * run location) choose only before a card's first turn (`src/remote-node-placement.ts`).
  *
  * Only while `remoteNodes.dispatch` is on (off, the words are not a command), only by an admin, only in a thread whose
  * card the admin owns, onto a node the admin owns (never someone else's card onto a personal node — D4's cost), only a
@@ -15,6 +16,7 @@
 import * as path from 'node:path';
 import { isAdminUser } from '../../admin-utils';
 import { Logger } from '../../logger';
+import { nodeFolderName } from '../../remote-node-placement';
 import { isNodeDispatchOn } from '../../remote-nodes-config';
 import type { ConversationSession } from '../../types';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
@@ -47,11 +49,6 @@ export function isAgentPlaceCommand(text: string): boolean {
   return isNodeDispatchOn() && GRAMMAR.test((text ?? '').trim());
 }
 
-/** The card's folder name on the node: its session key, with every character a folder name may not hold replaced. */
-export function nodeFolderName(sessionKey: string): string {
-  return sessionKey.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120) || 'session';
-}
-
 async function sharedServices(): Promise<AgentPlaceServices> {
   const { getRemoteNodeServices } = await import('../../remote-node/services');
   return getRemoteNodeServices();
@@ -78,7 +75,9 @@ export class AgentPlaceHandler implements CommandHandler {
     if (!match || !isNodeDispatchOn()) return { handled: false };
     const [, nodeId, repo] = match;
     if (!isAdminUser(ctx.user)) {
-      await reply('🚫 카드를 노드에 배치하는 것은 지금은 어드민만 할 수 있습니다 (사용자 배치는 곧 열립니다).');
+      await reply(
+        '🚫 `agent place`는 어드민 명령입니다 — 내 카드를 내 노드에서 돌리려면 `node run`(대기 중인 카드)이나 `node default`(새 카드)를 쓰세요.',
+      );
       return { handled: true };
     }
     const session = this.sessions.get(ctx.channel, ctx.threadTs);

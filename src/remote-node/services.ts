@@ -19,6 +19,7 @@ import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { notifyNodeOwner } from '../remote-node-dispatch';
+import type { UserNodeDirectory } from '../remote-node-placement';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
@@ -47,6 +48,11 @@ export interface RemoteNodeServices {
   revokeNodeGitTokens(nodeId: string): Promise<RevokeOutcome>;
   /** Append to the audit ledger; a ledger that cannot be written is logged, never thrown to the caller. */
   audit(record: RemoteNodeAuditRecord): boolean;
+  /**
+   * #1535 (RN-3) — the nodes as the user surfaces see them (the registry and the hub, synchronously): the daemon installs
+   * it with both switches on (`setUserNodeDirectory`).
+   */
+  readonly userNodes: UserNodeDirectory;
 }
 
 export interface RemoteNodeServicesOptions {
@@ -140,6 +146,16 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     nodeTurns,
     revokeNodeGitTokens: (nodeId) => gitCredentials.revokeNode(nodeId),
     audit,
+    userNodes: {
+      get: (id) => registry.get(id),
+      ownedBy: (userId) =>
+        registry
+          .active()
+          .filter((n) => n.owner === userId)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)),
+      isOnline: (id) => hub.isOnline(id),
+      setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
+    },
   };
 }
 

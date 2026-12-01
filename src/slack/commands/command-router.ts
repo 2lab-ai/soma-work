@@ -1,6 +1,8 @@
 import { setCommandRouterProviders } from '@soma/slack/commands/command-router';
 import type { ClaudeHandler } from '../../claude-handler';
 import { getReportDeps } from '../../metrics';
+import { userSettingsStore } from '../../user-settings-store';
+import { getActiveUserTaskQueue } from '../../user-task-queue/active';
 import { AdminHandler } from './admin-handler';
 import { AgentInstallHandler } from './agent-install-handler';
 import { AgentPlaceHandler } from './agent-place-handler';
@@ -29,6 +31,7 @@ import { McpHandler } from './mcp-handler';
 import { MemoryHandler } from './memory-handler';
 import { ModelHandler } from './model-handler';
 import { NewHandler } from './new-handler';
+import { NodeHandler } from './node-handler';
 import { NotifyHandler } from './notify-handler';
 import { OnboardingHandler } from './onboarding-handler';
 import { PersonaHandler } from './persona-handler';
@@ -104,6 +107,19 @@ setCommandRouterProviders({
             get: (channel, threadTs) => claudeHandler.getSession(channel, threadTs),
             keyOf: (channel, threadTs) => claudeHandler.getSessionKey(channel, threadTs),
             save: () => claudeHandler.saveSessions(),
+          },
+        }),
+        // `node` (#1535, RN-3): my nodes, 내 맥에서 실행 for this thread's waiting card, my default run location, my node's
+        // sandbox switch — only while both remote-node switches are on.
+        new NodeHandler({
+          sessions: {
+            get: (channel, threadTs) => claudeHandler.getSession(channel, threadTs),
+            keyOf: (channel, threadTs) => claudeHandler.getSessionKey(channel, threadTs),
+          },
+          queue: () => getActiveUserTaskQueue()?.queue,
+          defaults: {
+            get: (userId) => userSettingsStore.getUserDefaultRunNode(userId),
+            set: (userId, nodeId) => userSettingsStore.setUserDefaultRunNode(userId, nodeId),
           },
         }),
         new MarketplaceHandler(deps as any),

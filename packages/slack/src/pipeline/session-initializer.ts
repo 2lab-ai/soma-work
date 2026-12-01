@@ -301,6 +301,12 @@ interface SessionInitializerDeps {
    * ignored and the session gets a fresh folder). Absent → no override is ever taken.
    */
   placedDirOf?(user: string, dir: string): string | undefined;
+  /**
+   * #1535 (RN-3, R17) — the host's step before a new card's first turn: place it on the node the ingress planned for it
+   * (`routeContext.nodeRun`, host-only) — the owner's own card on the owner's own node, or not at all (true when
+   * placed). Absent → no card is ever placed here.
+   */
+  placeNewCardOnNode?(session: ConversationSession, sessionKey: string, nodeId: string): boolean;
 }
 
 /**
@@ -477,6 +483,18 @@ export class SessionInitializer {
         sessionKey,
         incidentId: incidentRequest.incident_id,
         attemptId: incidentRequest.attempt_id,
+      });
+    }
+
+    // #1535 (RN-3, R17) — the placement is decided before the first turn: a new card the ingress planned onto its
+    // owner's node (`routeContext.nodeRun`, host-only — a Slack event's is dropped at the door) is placed there now,
+    // before anything can start its turn. An incident or an epic child is never planned there.
+    const nodeRun = event.routeContext?.nodeRun;
+    if (isNewSession && typeof nodeRun === 'string' && nodeRun && !session.incidentRequest && !event.epicChild) {
+      const placed = this.deps.placeNewCardOnNode?.(session, sessionKey, nodeRun) ?? false;
+      this.logger.info(placed ? 'New card placed on its owner’s node' : 'New card not placed on a node', {
+        sessionKey,
+        nodeId: nodeRun,
       });
     }
 
@@ -1471,6 +1489,8 @@ export class SessionInitializer {
     botSession.workingDirectory = session.workingDirectory;
     botSession.activityState = session.activityState;
     botSession.sessionWorkingDir = session.sessionWorkingDir;
+    // #1535 (RN-3) — a new card placed on its owner's node before its first turn goes on in its new thread on that node.
+    if (session.nodePlacement) botSession.nodePlacement = session.nodePlacement;
     // A safeguards halt travels with the work: the migrated session runs the
     // same blocked content, so it stays locked until an admin lifts it.
     if (session.safeguardHalt) botSession.safeguardHalt = { ...session.safeguardHalt };

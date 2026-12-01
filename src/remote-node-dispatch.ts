@@ -6,13 +6,19 @@
  * - a placement, with `remoteNodes.dispatch` off (or registration off) → `refused`: the card does not start, never on
  *   the main host instead, and the remote code is not loaded to say so;
  * - a placement an admin made (`placedBy`, `agent place`), with dispatch on → `node`, with the services' port (loaded
- *   lazily); a placement anyone else made, or one naming no maker, is `refused` — the user's own placements are RN-3.
+ *   lazily); (#1535, RN-3) one the card's owner made (`node run`, 내 맥에서 실행, the default run location — with the user
+ *   surfaces on, `userNodeDirectory()`) likewise; a placement anyone else made, or one naming no maker, is `refused`;
+ * - the node offline (the user surfaces on, so its state is known) → `refused`: a node card is not run on the main host
+ *   instead — a pinned card waits for its node (R17), one before its first node turn goes back to main at its next
+ *   message (the ingress plan, V3.4).
  *
  * What the port then checks itself at the spawn: the placed node's owner is the session's (V5.5), and a turn someone
- * other than the owner speaks in gets the default sandbox, a notice to the owner and a record (V5.6).
+ * other than the owner speaks in gets the default sandbox, a notice to the owner and a record (V5.6) — an admin's
+ * instruction is not blocked further (D4, V3.5).
  */
 import { isAdminUser } from './admin-utils';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
+import { isPinnedPlacement, userNodeDirectory } from './remote-node-placement';
 import { isNodeDispatchOn } from './remote-nodes-config';
 
 /** #1534 (V5.6) — what the owner of a node hears before a turn someone else started reaches it. */
@@ -73,9 +79,25 @@ export async function resolveNodeDispatch(
       reason: '이 호스트는 노드로 턴을 보내지 않습니다 (config.json remoteNodes.dispatch 꺼짐)',
     };
   }
-  const placedBy = (session.nodePlacement as { placedBy?: unknown }).placedBy;
-  if (typeof placedBy !== 'string' || !isAdminUser(placedBy)) {
-    return { kind: 'refused', reason: '어드민이 배치한 카드만 노드에서 실행합니다 (사용자 배치는 아직 없음)' };
+  const placement = session.nodePlacement as { placedBy?: unknown; nodeId?: unknown };
+  const placedBy = placement.placedBy;
+  const adminPlaced = typeof placedBy === 'string' && isAdminUser(placedBy);
+  // #1535 (RN-3) — the card's owner placed it (`node run`, 내 맥에서 실행, the default run location), with the user
+  // surfaces on. The port still checks the node's owner against the session's at every spawn (V5.5).
+  const directory = userNodeDirectory();
+  const ownerPlaced = !!directory && typeof placedBy === 'string' && placedBy === session.ownerId;
+  if (!adminPlaced && !ownerPlaced) {
+    return { kind: 'refused', reason: '카드 주인이나 어드민이 배치한 카드만 노드에서 실행합니다' };
+  }
+  // R17 · .prd/42 §8 — a node card needs its node: offline, the turn does not start (never on the main host instead).
+  // A card before its first node turn goes back to main at its next message (the ingress plan, V3.4); a pinned one stays.
+  if (directory && typeof placement.nodeId === 'string' && !directory.isOnline(placement.nodeId)) {
+    return {
+      kind: 'refused',
+      reason: isPinnedPlacement(placement)
+        ? '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요'
+        : '노드가 오프라인입니다 — 이 턴은 시작하지 않았습니다. 다시 보내면 메인에서 시작합니다',
+    };
   }
   return { kind: 'node', port: await (options.load ?? servicesPort)() };
 }

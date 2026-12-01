@@ -68,6 +68,7 @@ import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
+import type { NodeRunPlanner } from './remote-node-placement';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
 import {
@@ -935,6 +936,14 @@ export class SlackHandler {
         } catch {
           return undefined;
         }
+      },
+      // #1535 (RN-3) — a new card the ingress planned onto its owner's node is placed there before its first turn
+      // (the owner's own card on the owner's own node, or not at all — then it runs on the main host).
+      placeNewCardOnNode: (session, sessionKey, nodeId) => {
+        const placed = this.nodeRunPlanner?.placeNewCard(session, sessionKey, nodeId) ?? false;
+        if (!placed)
+          this.logger.warn('A new card planned onto a node was not placed — it runs on the main host', { sessionKey });
+        return placed;
       },
     });
 
@@ -2195,9 +2204,15 @@ export class SlackHandler {
       return;
     }
 
+    // #1535 (RN-3) — where this turn runs, decided once, before the gate: a card on its owner's own node is outside the
+    // task-queue limit (D5); a new card's first turn goes to the node its owner chose (`routeContext.nodeRun`, which the
+    // session initializer applies before the turn); a node offline before the first turn makes it a main card (V3.4).
+    // Synchronous, inside the fence. No planner (either switch off): nothing changes.
+    const nodeRun = this.planNodeRun(event, sessionKey, userTaskAdmitted);
+    event = nodeRun.event;
     // The per-user task queue: a person at their limit (another thread of theirs runs) does not start this one now —
     // it waits in their queue and the host starts it when a running task ends. Synchronous, inside the fence.
-    const userTask = this.gateUserTask(event, sessionKey, userTaskAdmitted);
+    const userTask = this.gateUserTask(event, sessionKey, userTaskAdmitted, nodeRun.offLimit);
     if (userTask === 'drop') {
       this.logger.info(
         'Turn dropped by the user task queue — its thread or cron job already waits, or a host event lost its slot',
@@ -2239,7 +2254,7 @@ export class SlackHandler {
     this.rememberInitialSay(sessionKey, say);
     const started = dispatcher.runInitial(sessionKey, event, this.captureFollowupContext(event));
     if (started.status === 'dispatched') {
-      this.noteUserTaskSlot(sessionKey, event);
+      this.noteUserTaskSlot(sessionKey, event, nodeRun.offLimit);
       // #1466 — its turn is dispatched: the session is set up next, then the prompt reaches the model (that run's
       // first SDK event — bound to its epoch, so a late event of another run never says the model has this one).
       noteInstructionStage(sessionKey, event.dashboardClientRef, 'starting', Date.now(), started.run.turnEpoch);
@@ -9769,8 +9784,54 @@ export class SlackHandler {
    */
   private readonly userTaskSlots = new Map<
     string,
-    { userId: string; channel: string; threadTs: string; startedAt: number }
+    // `offLimit` (#1535): the ingress plan said this turn is a personal node card's — it holds no slot (D5).
+    { userId: string; channel: string; threadTs: string; startedAt: number; offLimit?: true }
   >();
+
+  /**
+   * #1535 (RN-3) — where a turn runs (`src/remote-node-placement.ts`): installed at boot only with both remote-node
+   * switches on. Absent: nothing is planned, every turn runs as before (golden).
+   */
+  setNodeRunPlanner(planner: NodeRunPlanner | undefined): void {
+    this.nodeRunPlanner = planner;
+  }
+  private nodeRunPlanner?: NodeRunPlanner;
+
+  /**
+   * #1535 — this turn's run location, before the gate: a personal node card's turn is outside the limit (`offLimit`);
+   * a new card's first turn carries the node its owner chose (`routeContext.nodeRun`). A planner that fails plans
+   * nothing (the turn runs on the main host, gated as always) — and never sends anything to a node.
+   */
+  private planNodeRun(
+    event: MessageEvent,
+    sessionKey: string,
+    admitted: boolean,
+  ): { event: MessageEvent; offLimit: boolean } {
+    const planner = this.nodeRunPlanner;
+    if (!planner) return { event, offLimit: false };
+    const userId = this.userTaskOwnerOf(sessionKey, event);
+    if (!userId) return { event, offLimit: false };
+    try {
+      const session =
+        typeof this.claudeHandler?.getSessionByKey === 'function'
+          ? this.claudeHandler.getSessionByKey(sessionKey)
+          : undefined;
+      return planner.plan({ sessionKey, userId, session, event, admitted });
+    } catch (error) {
+      this.logger.error('Node run plan failed — the turn runs on the main host', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+      const { nodeRun: _dropped, ...route } = event.routeContext ?? {};
+      return { event: event.routeContext ? { ...event, routeContext: route } : event, offLimit: false };
+    }
+  }
+
+  /** #1535 — the session is a card on its owner's own node (its task holds no slot, D5). */
+  private isNodeCardTask(...sessions: Array<{ nodePlacement?: unknown } | undefined>): boolean {
+    const planner = this.nodeRunPlanner;
+    return !!planner && sessions.some((s) => planner.isNodeCard(s));
+  }
 
   /** Whose task a thread is: its session's owner, or — for a thread with no session yet — the sender. */
   private userTaskOwnerOf(sessionKey: string, event: MessageEvent): string | undefined {
@@ -9804,6 +9865,7 @@ export class SlackHandler {
     event: MessageEvent,
     sessionKey: string,
     admitted: boolean,
+    offLimit = false,
   ): 'run' | 'queued' | 'drop' | 'duplicate' | 'same-work' {
     const queue = this.userTaskQueue;
     if (!queue) return 'run';
@@ -9846,6 +9908,8 @@ export class SlackHandler {
         // person's typed reply while the question is open. Only that check: a Slack resend of it is still one
         // (round 9/10, astra).
         answersQuestion: event.questionAnswer === true || markAnswer,
+        // #1535 (D5) — a card on its owner's own node runs outside the limit.
+        ...(offLimit ? { offLimit: true } : {}),
       });
       if (result.action === 'same-work') {
         this.logger.info('User task queue: the same work is already running or waiting — not started', {
@@ -9908,7 +9972,7 @@ export class SlackHandler {
     return [...new Set([...(this.userTaskKeys.get(sessionKey) ?? []), ...fromLinks])];
   }
 
-  private noteUserTaskSlot(sessionKey: string, event: MessageEvent): void {
+  private noteUserTaskSlot(sessionKey: string, event: MessageEvent, offLimit = false): void {
     const userId = this.userTaskOwnerOf(sessionKey, event);
     if (!userId) return;
     if (!event.synthetic) this.noteUserTaskKeys(sessionKey, event.text);
@@ -9917,6 +9981,7 @@ export class SlackHandler {
       channel: event.channel,
       threadTs: event.thread_ts || event.ts,
       startedAt: Date.now(),
+      ...(offLimit ? { offLimit: true as const } : {}),
     });
   }
 
@@ -9973,6 +10038,8 @@ export class SlackHandler {
           ]),
         ],
         ...guardOf(channel, threadTs),
+        // #1535 (D5) — a card on its owner's own node holds no slot: planned so at its gate, or placed since.
+        ...(slot.offLimit || this.isNodeCardTask(sessionOf(canonical), sessionOf(key)) ? { offLimit: true } : {}),
       });
     }
     const sessions =
@@ -9991,6 +10058,7 @@ export class SlackHandler {
         startedAt: Number(s.activityStateChangedAt) || undefined,
         keys: this.userTaskKeysOf(key, s),
         ...guardOf(s.channelId, s.threadTs),
+        ...(this.isNodeCardTask(s) ? { offLimit: true } : {}),
       });
     }
     return out;

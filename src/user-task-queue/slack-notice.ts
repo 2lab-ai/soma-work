@@ -116,8 +116,18 @@ export function buildQueuedNotice(input: QueuedNoticeInput): SlackNotice {
   return { text, blocks };
 }
 
-/** Its turn came: `turn` — a running task ended; `bypass` — the person let it go first (`deferred` = what stopped). */
-export function buildStartedNotice(how: 'turn' | 'bypass', deferred?: NoticeTask): SlackNotice {
+/**
+ * Its turn came: `turn` — a running task ended; `bypass` — the person let it go first (`deferred` = what stopped);
+ * `node` — the person sent it to their own node (내 맥에서 실행, #1535).
+ */
+export function buildStartedNotice(how: 'turn' | 'bypass' | 'node', deferred?: NoticeTask): SlackNotice {
+  if (how === 'node') {
+    const text = '🖥️ 내 노드에서 시작했습니다 — 대기열에서 빠졌고, 노드 카드는 작업 한도에 들지 않습니다.';
+    return {
+      text,
+      blocks: [section('🖥️ *내 노드에서 시작했습니다* — 대기열에서 빠졌고, 노드 카드는 작업 한도에 들지 않습니다.')],
+    };
+  }
   if (how === 'bypass') {
     const what = deferred
       ? `진행 중이던 ${taskRef(deferred)} 작업은 뒤로 미뤘습니다`

@@ -9,7 +9,9 @@
  * What passes the gate:
  * - a replay that carries its admission (`takeAdmission` already took it);
  * - a host continuation of a task that already runs (goal loop, auto-resume, a host wake) — it is not a new task;
- * - anything while the person is under the limit and has nothing waiting (no jumping the line).
+ * - anything while the person is under the limit and has nothing waiting (no jumping the line);
+ * - (#1535, D5) a turn of a card on the person's own node (`offLimit`): a personal node card is outside the limit and
+ *   holds no slot — the main cards keep their limit. 내 맥에서 실행 (`runOnNode`) sends a waiting request there.
  *
  * A thread that has an entry waiting holds everything sent to it: a goal continuation is dropped (the waiting entry
  * carries the task on), anything else waits behind it.
@@ -78,6 +80,12 @@ export interface RunningTask extends UserTaskThread {
   guard?: string;
   /** The work keys the task registered (its requests' keys, its card's issue and PR). */
   keys?: string[];
+  /**
+   * #1535 (RN-3, D5) — a card on its owner's personal node: it runs outside the person's limit, so it holds no slot and
+   * is never the task 먼저 진행 stops to free one. It still counts as the person's work (the same-work check, its own
+   * thread's turn).
+   */
+  offLimit?: boolean;
 }
 
 export interface GateInput extends UserTaskThread {
@@ -107,6 +115,11 @@ export interface GateInput extends UserTaskThread {
    * is never refused as the same work another thread runs. A Slack resend of it is still a resend.
    */
   answersQuestion?: boolean;
+  /**
+   * #1535 (RN-3, D5) — the turn is a personal node card's (its owner's own node, the ingress plan): it runs outside the
+   * person's limit. A Slack redelivery is still a duplicate and the same work is still refused.
+   */
+  offLimit?: boolean;
 }
 
 export type GateResult =
@@ -130,8 +143,11 @@ export interface QueuedNoticeContext {
 export interface UserTaskQueueNotifier {
   /** The entry joined the line (a person's request, not a host continuation's). */
   queued(entry: UserTaskEntry, ctx: QueuedNoticeContext): void;
-  /** Its turn came: `turn` — a running task ended; `bypass` — the person let it go first. */
-  started(entry: UserTaskEntry, how: 'turn' | 'bypass'): void;
+  /**
+   * Its turn came: `turn` — a running task ended; `bypass` — the person let it go first; `node` — the person sent it to
+   * their own node (내 맥에서 실행, #1535).
+   */
+  started(entry: UserTaskEntry, how: 'turn' | 'bypass' | 'node'): void;
   /** It left the line: `person` — 대기 취소; `closed` — its thread's session was closed. */
   cancelled(entry: UserTaskEntry, why?: 'person' | 'closed'): void;
   /** `victim` was stopped so `first` could go first; it carries on after. */
@@ -289,6 +305,8 @@ export class UserTaskQueue {
         if (claimed.length > 0 && free.length === 0) return this.refuseSameWork(input, keys, claimed);
       }
     }
+    // #1535 (D5) — a personal node card is outside the limit: it neither waits for a slot nor takes one.
+    if (input.offLimit) return { action: 'run' };
     const limit = this.deps.limitFor(input.userId);
     if (limit === UNLIMITED) return { action: 'run' };
 
@@ -299,7 +317,7 @@ export class UserTaskQueue {
       return this.enqueue(
         input,
         limit,
-        this.othersRunning(input.userId, input.sessionKey),
+        this.slotHolders(input.userId, input.sessionKey),
         input.continuation === 'none',
       );
     }
@@ -311,7 +329,7 @@ export class UserTaskQueue {
       return { action: 'drop' };
     }
 
-    const running = this.othersRunning(input.userId, input.sessionKey);
+    const running = this.slotHolders(input.userId, input.sessionKey);
     const holding = this.holdingElsewhere(input.userId, input.sessionKey);
     if (holding < limit && waitingOf(this.ledger, input.userId).length === 0) return { action: 'run' };
     return this.enqueue(input, limit, running, true);
@@ -344,7 +362,7 @@ export class UserTaskQueue {
 
     this.expireAdmissions();
     const limit = this.deps.limitFor(entry.userId);
-    const running = this.othersRunning(entry.userId, entry.sessionKey);
+    const running = this.slotHolders(entry.userId, entry.sessionKey);
     const holding = this.holdingElsewhere(entry.userId, entry.sessionKey);
     if (holding < limit) {
       this.admitAndStart(entry, 'bypass', true);
@@ -416,6 +434,25 @@ export class UserTaskQueue {
       return;
     }
     this.release(this.ownerOf(pending));
+  }
+
+  /**
+   * #1535 (RN-3, V3.1) — 내 맥에서 실행: the person's waiting request leaves the line and starts now on their own node
+   * (`nodeId`, checked by the caller — own node, online), outside their limit. Synchronous check-and-set, so the line's
+   * own release and a second click in the same tick find it no longer waiting: it starts once. The owner only — an admin
+   * neither (R16: nobody sends someone else's card to a node).
+   */
+  runOnNode(entryId: string, by: string, nodeId: string): QueueActionResult {
+    const entry = findEntry(this.ledger, entryId);
+    if (!entry) return { ok: false, reason: 'not-found' };
+    if (entry.userId !== by) return { ok: false, reason: 'forbidden' };
+    if (entry.state !== 'waiting' || entry.kind !== 'request') return { ok: false, reason: 'not-waiting' };
+    const now = this.now();
+    const admitted: UserTaskEntry = { ...entry, state: 'admitted', admittedAt: now, node: nodeId };
+    const started = recordOf(entry, 'started', now, { reason: 'node', startedAt: now });
+    this.commit(this.withRecords(update(this.ledger, entry.id, admitted), started));
+    this.startAdmitted(admitted, 'node');
+    return { ok: true };
   }
 
   /** Take a waiting entry out of line. */
@@ -717,7 +754,7 @@ export class UserTaskQueue {
     this.startAdmitted(admitted, how);
   }
 
-  private startAdmitted(entry: UserTaskEntry, how: 'turn' | 'bypass'): void {
+  private startAdmitted(entry: UserTaskEntry, how: 'turn' | 'bypass' | 'node'): void {
     this.safe(() => this.deps.notify?.started(entry, how));
     try {
       this.deps.start(entry);
@@ -735,13 +772,18 @@ export class UserTaskQueue {
     return this.deps.runningTasks(userId).filter((t) => t.sessionKey !== sessionKey);
   }
 
+  /** What of the person runs in other threads and holds a slot: not a personal node card's task (#1535, D5). */
+  private slotHolders(userId: string, sessionKey: string): RunningTask[] {
+    return this.othersRunning(userId, sessionKey).filter((t) => !t.offLimit);
+  }
+
   /**
    * The slots the person's other threads hold: running, admitted on their way, or reserved by a host event — one per
    * thread, however many of these it is at once (a thread admitted and reserved holds one slot).
    */
   private holdingElsewhere(userId: string, sessionKey: string): number {
     const held = new Set<string>();
-    for (const t of this.othersRunning(userId, sessionKey)) held.add(t.sessionKey);
+    for (const t of this.slotHolders(userId, sessionKey)) held.add(t.sessionKey);
     for (const e of admittedOf(this.ledger, userId)) if (e.sessionKey !== sessionKey) held.add(e.sessionKey);
     for (const [key, r] of this.hostReservations) if (r.userId === userId && key !== sessionKey) held.add(key);
     return held.size;

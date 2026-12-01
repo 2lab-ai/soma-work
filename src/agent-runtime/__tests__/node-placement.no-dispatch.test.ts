@@ -87,11 +87,21 @@ describe('V4a.5 · V5.4 — only `agent place` places a card, only the dispatch 
     const writers = writersOf('nodePlacement');
     const files = [...new Set(writers.map((at) => at.slice(0, at.lastIndexOf(':'))))];
     expect(files.sort()).toEqual([
+      'packages/slack/src/pipeline/session-initializer.ts',
       'src/remote-node-placement.ts',
       'src/session-archive.ts',
       'src/session-registry.ts',
       'src/slack/commands/agent-place-handler.ts',
     ]);
+    // #1535 — the bot-thread migration only carries the placement of the session it moves (the card's work goes on in
+    // the bot's own thread): it makes none.
+    const initializerSource = fs
+      .readFileSync(path.join(REPO_ROOT, 'packages/slack/src/pipeline/session-initializer.ts'), 'utf8')
+      .split('\n');
+    for (const at of writers.filter((w) => w.startsWith('packages/slack/src/pipeline/session-initializer.ts:'))) {
+      const line = initializerSource[Number(at.slice(at.lastIndexOf(':') + 1)) - 1];
+      expect(line, at).toContain('= session.nodePlacement');
+    }
     // #1535 — the user placement module writes a placement only from its own-card-own-node rule, a pin of the one there,
     // or none (the node offline before the first turn): every write names one of those.
     const placementSource = fs.readFileSync(path.join(REPO_ROOT, 'src/remote-node-placement.ts'), 'utf8').split('\n');

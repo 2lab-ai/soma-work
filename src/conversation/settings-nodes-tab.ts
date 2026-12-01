@@ -5,6 +5,10 @@
  * Deleting drops the node's key and ends its connections at once; the agent on that machine deletes its credentials
  * and stops. A new node is added with `agent install` in Slack.
  *
+ * With `remoteNodes.dispatch` on too (#1535, RN-3 — the API then says `placement`): my default run location (메인 or one
+ * of my nodes — new cards start there from their first turn, V3.2) and, on each node of mine, its sandbox switch (the
+ * owner only — RN-4c's store; an admin in admin mode sees no switch on someone else's node, and the server refuses it).
+ *
  * Listed only while `remoteNodes.registration` is on (`settingsTabs`); the API (`src/remote-node/routes.ts`) exists only
  * then, too. Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
  */
@@ -31,6 +35,8 @@ export const NODES_TAB_CSS = `
 .nd-facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .nd-actions { display: flex; gap: 6px; justify-content: flex-end; }
 .nd-actions .btn { font-size: 13px; }
+.nd-place { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; margin-bottom: 12px; }
+.nd-place select { font-size: 14px; }
 `;
 
 export const NODES_CLIENT_JS = String.raw`
@@ -75,9 +81,15 @@ function ndRow(n) {
     + '<dt>메모리</dt><dd>' + esc(ndBytes(n.memBytes)) + '</dd>'
     + '<dt>작업 루트</dt><dd>' + esc(n.workRoot) + '</dd>'
     + '<dt>마지막 접속</dt><dd>' + esc(n.online ? '지금 연결됨' : ndWhen(n.lastSeen)) + '</dd>'
+    + (_nd && _nd.placement && n.mine ? '<dt>샌드박스</dt><dd>' + (n.sandboxOff ? '꺼짐 — 내가 말한 턴에만 (관리자가 시킨 턴은 켬)' : '켬') + '</dd>' : '')
     + '</dl>';
   var busy = !!_ndBusy[n.id];
-  var actions = '<div class="nd-actions"><button type="button" class="btn danger" data-node="' + id + '" onclick="ndDelete(this)"'
+  // #1535 — the sandbox switch, on my own nodes only (the server takes it from the owner alone).
+  var sandbox = _nd && _nd.placement && n.mine
+    ? '<button type="button" class="btn" data-node="' + id + '" data-off="' + (n.sandboxOff ? '0' : '1') + '" onclick="ndSandbox(this)"'
+      + (busy ? ' disabled' : '') + '>' + (n.sandboxOff ? '샌드박스 다시 켜기' : '샌드박스 끄기') + '</button>'
+    : '';
+  var actions = '<div class="nd-actions">' + sandbox + '<button type="button" class="btn danger" data-node="' + id + '" onclick="ndDelete(this)"'
     + (busy ? ' disabled' : '') + ' aria-label="' + escAttr(n.name + ' 노드 삭제') + '">' + (busy ? '삭제 중…' : '삭제') + '</button></div>';
   return '<li class="nd-row">' + head + facts + actions + '</li>';
 }
@@ -107,12 +119,73 @@ function renderNodes() {
     return !q || String(n.name || '').toLowerCase().indexOf(q) >= 0 || String(n.id || '').toLowerCase().indexOf(q) >= 0;
   });
   var online = all.filter(function(n) { return n.online; }).length;
-  el.innerHTML = groupCard(_nd.all ? '모든 노드' : '내 노드', all.length + '대 · 온라인 ' + online + '대 — 삭제하면 그 맥의 키가 폐기되고 연결이 바로 끊깁니다. 그 맥의 에이전트는 자격 파일을 지우고 멈춥니다.',
+  el.innerHTML = ndPlacementHtml() + groupCard(_nd.all ? '모든 노드' : '내 노드', all.length + '대 · 온라인 ' + online + '대 — 삭제하면 그 맥의 키가 폐기되고 연결이 바로 끊깁니다. 그 맥의 에이전트는 자격 파일을 지우고 멈춥니다.',
     nodes.length
       ? '<ul class="nd-rows">' + nodes.map(ndRow).join('') + '</ul>'
       : all.length
         ? '<p class="lock">찾는 이름의 노드가 없습니다.</p>'
         : '<p class="lock">등록한 노드가 없습니다 — Slack에서 <code>agent install</code>을 보내세요.</p>');
+}
+// #1535 — my default run location (only when the server says the user placements are on): 메인, or one of my nodes.
+function ndPlacementHtml() {
+  if (!_nd || !_nd.placement) return '';
+  var mine = (_nd.nodes || []).filter(function(n) { return n.mine; });
+  var current = _nd.placement.defaultNode || '';
+  var options = '<option value=""' + (current ? '' : ' selected') + '>메인</option>'
+    + mine.map(function(n) {
+      return '<option value="' + escAttr(n.id) + '"' + (n.id === current ? ' selected' : '') + '>' + esc(n.name) + (n.online ? '' : ' (오프라인)') + '</option>';
+    }).join('');
+  return '<div class="nd-place"><label for="nd-default">기본 실행 위치</label>'
+    + '<select id="nd-default" class="ui-input" onchange="ndSetDefault(this)"' + (mine.length ? '' : ' disabled') + '>' + options + '</select>'
+    + '<span class="lock">새 카드가 첫 턴부터 이 노드에서 돕니다 — 노드가 오프라인이면 메인에서 돌고 스레드에 알립니다.</span></div>';
+}
+async function ndSetDefault(sel) {
+  var nodeId = sel.value || null;
+  var r;
+  try {
+    r = await apiWrite('PUT', '/api/remote-nodes/default-location', { nodeId: nodeId });
+  } catch (_e) {
+    r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
+  }
+  if (!r.ok) {
+    ndStatus('기본 실행 위치를 바꾸지 못했습니다 — ' + r.error, true);
+    renderNodes();
+    return;
+  }
+  _nd.placement.defaultNode = nodeId;
+  renderNodes();
+  ndStatus(nodeId ? '기본 실행 위치를 이 노드로 정했습니다 — 새 카드가 첫 턴부터 노드에서 돕니다' : '기본 실행 위치를 메인으로 되돌렸습니다', false);
+}
+async function ndSandbox(btn) {
+  var nodeId = btn.getAttribute('data-node');
+  var off = btn.getAttribute('data-off') === '1';
+  if (!nodeId || _ndBusy[nodeId]) return;
+  if (off) {
+    var ok = await confirmDialog({
+      title: '이 노드의 샌드박스를 끌까요?',
+      body: '내가 말한 턴에만 적용됩니다 — 관리자가 시킨 턴은 기본 샌드박스로 돕니다. 메인의 쓰기 경계와 비밀 경로 검사는 그대로입니다.',
+      action: '샌드박스 끄기',
+    });
+    if (!ok) return;
+  }
+  _ndBusy[nodeId] = true;
+  renderNodes();
+  var r;
+  try {
+    r = await apiWrite('POST', '/api/remote-nodes/' + encodeURIComponent(nodeId) + '/sandbox', { off: off });
+  } catch (_e) {
+    r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
+  } finally {
+    delete _ndBusy[nodeId];
+  }
+  if (!r.ok) {
+    renderNodes();
+    ndStatus('샌드박스 설정을 바꾸지 못했습니다 — ' + r.error, true);
+    return;
+  }
+  (_nd.nodes || []).forEach(function(n) { if (n.id === nodeId) n.sandboxOff = off; });
+  renderNodes();
+  ndStatus(off ? '샌드박스를 껐습니다 — 내가 말한 턴에만 적용됩니다' : '샌드박스를 다시 켰습니다', false);
 }
 async function ndDelete(btn) {
   var nodeId = btn.getAttribute('data-node');

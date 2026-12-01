@@ -250,10 +250,17 @@ export interface NodePlacement {
   /** `owner/name` — the session's repository, the only one the node turn's git token opens. */
   readonly repo?: string;
   /**
-   * #1534 — who placed the card (the Slack id). With `remoteNodes.dispatch` on, only a placement an admin made goes to
-   * the node (RN-3 brings the user's own placements); a placement naming no one, or a non-admin, is refused.
+   * #1534 — who placed the card (the Slack id). With `remoteNodes.dispatch` on, a placement an admin made goes to the node
+   * (`agent place`), and (#1535, RN-3) one the card's owner made (`node run`, 내 맥에서 실행, the default run location);
+   * a placement naming no one, or anyone else, is refused.
    */
   readonly placedBy?: string;
+  /**
+   * #1535 (R17) — when the card's first node turn opened the CLI on the node (its conversation and folder are there now):
+   * from then on the card stays on that node — offline or not, it is never rerun on the main host. Absent: not yet (a
+   * placement before its first node turn goes back to main when the node is offline then, V3.4).
+   */
+  readonly pinnedAt?: number;
 }
 
 export interface ConversationSession {

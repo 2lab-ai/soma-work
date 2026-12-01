@@ -8,7 +8,8 @@
  * - `resume`  — a task that was stopped so another could go first (먼저 진행); a host turn carries it on.
  *
  * `waiting` entries stand in line. `admitted` ones were started and are on their way to their turn: they still hold
- * a place until the turn takes it (`take`), so a second release cannot start a task into the same free slot.
+ * a place until the turn takes it (`take`), so a second release cannot start a task into the same free slot — save one
+ * sent to its owner's node (`node`, #1535): a node card holds no slot (D5).
  *
  * It is a line like a lane's (`somalib/work-queue/line.ts`, .prd/36 v2): an entry names its work by keys, and what
  * leaves the line leaves a record — the person's queue history.
@@ -45,6 +46,12 @@ export interface UserTaskEntry extends UserTaskThread {
   bypass?: boolean;
   /** The work keys the request names (`keysInText`); absent on an entry saved before keys. */
   keys?: string[];
+  /**
+   * #1535 (RN-3, V3.1) — 내 맥에서 실행: the person sent this waiting card to their own node (its id). Admitted at once,
+   * outside their limit (it holds no slot, D5); its replay carries the node (`routeContext.nodeRun`). A restart drops it
+   * (the entry waits again as a main request).
+   */
+  node?: string;
 }
 
 export interface UserTaskLedger {
@@ -98,8 +105,9 @@ export function waitingOf(ledger: UserTaskLedger, userId: string): UserTaskEntry
   return ledger.entries.filter((e) => e.userId === userId && e.state === 'waiting');
 }
 
+/** The person's admitted entries that hold a slot: on their way to a main turn (not one sent to a node, #1535). */
 export function admittedOf(ledger: UserTaskLedger, userId: string): UserTaskEntry[] {
-  return ledger.entries.filter((e) => e.userId === userId && e.state === 'admitted');
+  return ledger.entries.filter((e) => e.userId === userId && e.state === 'admitted' && e.node === undefined);
 }
 
 /** 1-based place among the person's waiting entries; 0 when the entry does not wait. */
@@ -137,14 +145,14 @@ export function update(ledger: UserTaskLedger, id: string, patch: Partial<UserTa
 
 /**
  * After a restart nothing admitted can still be on its way (the process that started it is gone): it waits again,
- * where it stood.
+ * where it stood — as a main request (a node it was sent to is chosen again, #1535).
  */
 export function recoverAfterRestart(ledger: UserTaskLedger): UserTaskLedger {
   return {
     ...ledger,
     entries: ledger.entries.map((e) => {
       if (e.state !== 'admitted') return e;
-      const { admittedAt: _dropped, ...rest } = e;
+      const { admittedAt: _dropped, node: _node, ...rest } = e;
       return { ...rest, state: 'waiting' as const };
     }),
   };
@@ -169,6 +177,9 @@ export function parseLedger(raw: unknown): UserTaskLedger {
     if (entry.state !== 'waiting' && entry.state !== 'admitted') throw new Error('entry state unknown');
     if (entry.keys !== undefined && (!Array.isArray(entry.keys) || !entry.keys.every((k) => typeof k === 'string'))) {
       throw new Error('entry keys is not a list of keys');
+    }
+    if (entry.node !== undefined && (typeof entry.node !== 'string' || !entry.node)) {
+      throw new Error('entry node is not a node id');
     }
     // A request is replayed as it arrived: one without its message could never run.
     if (entry.kind === 'request') {

@@ -106,6 +106,7 @@ import { withBundledPlugins } from './plugin/bundled';
 import type { SdkPluginPath } from './plugin/types';
 import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
+import { pinNodePlacement } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
 import {
@@ -2461,6 +2462,11 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
+              // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
+              if (dispatch.kind === 'node' && pinNodePlacement(session)) {
+                this.logger.info('Node card pinned to its node', { sessionKey });
+                this.sessionRegistry.saveSessions();
+              }
               this.logger.info('Session initialized', {
                 sessionId: message.session_id,
                 model: message.model,

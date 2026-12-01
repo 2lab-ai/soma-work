@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 vi.mock('../../../user-settings-store', () => ({
   userSettingsStore: {
@@ -60,7 +60,7 @@ describe('SessionInitializer — a new card placed on its node before its first 
   let sessionInitializer: SessionInitializer;
   let mockClaudeHandler: any;
   let sessionRef: any;
-  let placeNewCardOnNode: ReturnType<typeof vi.fn>;
+  let placeNewCardOnNode: Mock<(session: any, key: string, nodeId: string) => boolean>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -152,7 +152,12 @@ describe('SessionInitializer — a new card placed on its node before its first 
   it('a new card with the host’s plan is placed on that node before its turn is dispatched', async () => {
     await sessionInitializer.initialize(event({ nodeRun: 'node_mine' }) as any, '/tmp/U123');
     expect(placeNewCardOnNode).toHaveBeenCalledTimes(1);
-    expect(placeNewCardOnNode).toHaveBeenCalledWith(sessionRef, 'C001:thread001', 'node_mine');
+    const [placedSession, placedKey, placedNode] = placeNewCardOnNode.mock.calls[0];
+    expect(placedSession).toBe(mockClaudeHandler.createSession.mock.results[0].value);
+    expect([placedKey, placedNode]).toEqual(['C001:thread001', 'node_mine']);
+    // The card goes on in the bot's own thread (the channel's bot-thread migration): placed there too.
+    expect(mockClaudeHandler.createSession).toHaveBeenCalledTimes(2);
+    expect(sessionRef).not.toBe(placedSession);
     expect(sessionRef.nodePlacement).toMatchObject({ nodeId: 'node_mine' });
     const placedAt = placeNewCardOnNode.mock.invocationCallOrder[0];
     const dispatchedAt = mockClaudeHandler.transitionToMain.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY;

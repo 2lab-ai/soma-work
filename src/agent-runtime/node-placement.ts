@@ -10,6 +10,9 @@
  *   options builder the {@link NodeTurnsPort} only for an admin's placement with the switch on
  *   (`src/remote-node-dispatch.ts`; `node-placement.no-dispatch.test.ts` holds both to those places). A placed card on a
  *   host without the port does not start ({@link NodeTurnUnavailableError}) — never on the main host.
+ * - RN-3 (#1535) opens the user's own placements (`src/remote-node-placement.ts` — a person's own card on their own
+ *   node, with both switches on), and the pin (`pinnedAt`): once the card's first node turn opened the CLI there, the
+ *   card stays on that node.
  */
 import * as path from 'node:path';
 import type { NodePlacement } from '../types';
@@ -167,11 +170,15 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   if (p.placedBy !== undefined && (typeof p.placedBy !== 'string' || !SLACK_ID.test(p.placedBy))) {
     throw new NodeTurnUnavailableError('배치 기록의 배치한 사람이 손상됨');
   }
+  if (p.pinnedAt !== undefined && (typeof p.pinnedAt !== 'number' || !Number.isFinite(p.pinnedAt))) {
+    throw new NodeTurnUnavailableError('배치 기록의 고정 시각이 손상됨');
+  }
   return {
     nodeId: p.nodeId,
     workDir: p.workDir,
     ...(p.repo !== undefined ? { repo: p.repo as string } : {}),
     ...(p.placedBy !== undefined ? { placedBy: p.placedBy as string } : {}),
+    ...(p.pinnedAt !== undefined ? { pinnedAt: p.pinnedAt as number } : {}),
   };
 }
 
