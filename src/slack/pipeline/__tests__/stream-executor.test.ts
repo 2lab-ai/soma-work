@@ -7253,6 +7253,109 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
     expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_TEST', verbatimPrompt: true });
   });
 
+  /**
+   * #1533 (review R1 of #1553): the overflowed turn is replayed after the emergency /compact as the person who sent it —
+   * an admin's instruction on the owner's card stays the admin's (a node card's sandbox goes by the speaker), never the
+   * owner's; a turn whose speaker was not known stays so.
+   */
+  it('the replay after the emergency /compact keeps the sender of the overflowed turn, not the card’s owner', async () => {
+    vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com');
+    const deps = createPtlDeps();
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const session = {
+      sessionId: 'sess_ptl_admin',
+      ownerId: 'U_OWNER',
+      logVerbosity: LOG_DETAIL,
+      usage: {},
+      terminated: false,
+      model: 'gpt-5.5',
+    } as any;
+
+    await executor.execute({
+      session,
+      sessionKey: 'C555:t555',
+      userName: 'admin',
+      workingDirectory: '/tmp/test',
+      abortController: new AbortController(),
+      processedFiles: [],
+      text: '관리자 지시',
+      channel: 'C555',
+      threadTs: 't555',
+      user: 'U_ADMIN',
+      say,
+      isUserInput: true,
+    } as any);
+
+    expect(session.fallbackCompactPendingUserText).toBe('관리자 지시');
+    expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_ADMIN' });
+    expect(session.fallbackCompactPendingEventContext.actorUnknown).toBeUndefined();
+    // The turn itself ran as its sender, a known one.
+    const slackContext = deps.claudeHandler.streamAgentEvents.mock.calls[0][4];
+    expect(slackContext).toMatchObject({ user: 'U_ADMIN' });
+    expect(slackContext.actorUnknown).toBeUndefined();
+  });
+
+  it('a turn whose speaker is not known (a host injection) says so to the options, and its replay keeps saying so', async () => {
+    vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com');
+    const deps = createPtlDeps();
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const session = {
+      sessionId: 'sess_ptl_unknown',
+      ownerId: 'U_OWNER',
+      logVerbosity: LOG_DETAIL,
+      usage: {},
+      terminated: false,
+      model: 'gpt-5.5',
+    } as any;
+
+    await executor.execute({
+      session,
+      sessionKey: 'C555:t555',
+      userName: 'owner',
+      workingDirectory: '/tmp/test',
+      abortController: new AbortController(),
+      processedFiles: [],
+      text: '대시보드에서 온 지시',
+      channel: 'C555',
+      threadTs: 't555',
+      user: 'U_OWNER',
+      say,
+      isUserInput: true,
+      actorUnknown: true,
+    } as any);
+
+    expect(deps.claudeHandler.streamAgentEvents.mock.calls[0][4]).toMatchObject({ user: 'U_OWNER', actorUnknown: true });
+    expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_OWNER', actorUnknown: true });
+  });
+
+  it('a host turn (and a synthetic one) has no known speaker either', async () => {
+    vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com');
+    for (const extra of [{ hostTurn: true, isUserInput: true }, { isUserInput: false }]) {
+      const deps = createPtlDeps();
+      const executor = new StreamExecutor(deps);
+      const session = { sessionId: 's', ownerId: 'U_OWNER', logVerbosity: LOG_DETAIL, usage: {}, model: 'gpt-5.5' } as any;
+      await executor.execute({
+        session,
+        sessionKey: 'C555:t555',
+        userName: 'owner',
+        workingDirectory: '/tmp/test',
+        abortController: new AbortController(),
+        processedFiles: [],
+        text: '이어서',
+        channel: 'C555',
+        threadTs: 't555',
+        user: 'U_OWNER',
+        say: vi.fn().mockResolvedValue({ ts: 'msg_ts' }),
+        ...extra,
+      } as any);
+      expect(deps.claudeHandler.streamAgentEvents.mock.calls[0][4], JSON.stringify(extra)).toMatchObject({
+        actorUnknown: true,
+      });
+    }
+  });
+
   it('does NOT misfire on long prose that merely mentions the phrase', () => {
     const prose =
       'The error "Prompt is too long" appears when the context window overflows. To handle it, the harness switches to a 1M model, compacts, and switches back — see stream-executor for details.';

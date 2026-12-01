@@ -4281,6 +4281,56 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     /**
+     * #1533 (RN-4c, review R1 of #1553): a node card's attachments go to its folder on the node, which a turn gets only
+     * before its CLI starts. Pushed into the running turn, the prompt would name this host's copies, which the node does
+     * not have: the message waits for the next turn instead (that turn's options hand the uploads to the node).
+     */
+    it('a node card’s message with files is not steered: it waits for the next turn, files and all', async () => {
+      const steerTurn = withLiveTurn();
+      processFiles.mockResolvedValue({ files: [{ name: 'shot.png', path: '/main/data/U1/shot.png' }], shouldContinue: true });
+      const formatFilePrompt = vi.fn().mockResolvedValue('이 사진 봐줘\n\nUploaded files:\n/main/data/U1/shot.png');
+      handlerAny.fileHandler = { formatFilePrompt, cleanupTempFiles: vi.fn().mockResolvedValue(undefined) };
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        processFiles.mockClear();
+        await handler.handleMessage(
+          message({
+            ts: '333.444',
+            text: '이 사진 봐줘',
+            files: [{ id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' }],
+          }),
+          say(),
+        );
+        expect(steerTurn).not.toHaveBeenCalled();
+        // Nothing of this host's copies went into a prompt: the files were not even fetched for the running turn.
+        expect(processFiles).not.toHaveBeenCalled();
+        expect(formatFilePrompt).not.toHaveBeenCalled();
+        const queued = items();
+        expect(queued).toHaveLength(1);
+        expect(queued[0].state).toBe('queued');
+        expect(queued[0].message.files).toHaveLength(1);
+        processFiles.mockResolvedValue({ files: [], shouldContinue: true });
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a node card’s message without files still steers', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    /**
      * #891 — the compaction can begin while the attachments download (a
      * prompt-too-long fallback `/compact` re-enters under the same slot): the
      * check is read after those awaits, right before the synchronous push.

@@ -19,10 +19,18 @@ describe('the node profile on the wire', () => {
     });
   });
 
+  it('review R1 of #1553: the profile may name bundles of it whose MCP servers stay off (`noMcp`, a subset)', () => {
+    const profile = { plugins: [HASH, 'b'.repeat(64)], uploads: [], noMcp: ['b'.repeat(64)] };
+    expect(decodeFrame(spawn({ profile }))).toMatchObject({ profile });
+  });
+
   it.each([
     ['a plugin that is not a hash', { plugins: ['abc'], uploads: [] }],
     ['the same plugin twice', { plugins: [HASH, HASH], uploads: [] }],
     ['an extra field', { plugins: [], uploads: [], dir: '/x' }],
+    ['noMcp naming a bundle it does not carry', { plugins: [HASH], uploads: [], noMcp: ['b'.repeat(64)] }],
+    ['noMcp naming a bundle twice', { plugins: [HASH], uploads: [], noMcp: [HASH, HASH] }],
+    ['noMcp that is not a list', { plugins: [HASH], uploads: [], noMcp: HASH }],
     ['an upload out of the folder', { plugins: [], uploads: [{ id: 'upload_0001', path: '../x', size: 1 }] }],
     ['an absolute upload path', { plugins: [], uploads: [{ id: 'upload_0001', path: '/etc/x', size: 1 }] }],
     [

@@ -1,6 +1,7 @@
 /**
- * V4c.3 (#1533, RN-4c, R21): the dashboard's process view and pause, and its context rollback, answer a node card with
- * "노드 카드에서는 아직 지원 안 함" (409 `node_card_unsupported`) — not with this host's processes or transcript.
+ * V4c.3 (#1533, RN-4c, R21): the dashboard's process view, detail and pause, and its context rollback, answer a node card
+ * with "노드 카드에서는 아직 지원 안 함" (409 `node_card_unsupported`) — not with this host's processes or transcript.
+ * Re-summarizing a turn is not refused: it reads the main host's own record, which a node card's turns are in too.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,6 +27,7 @@ vi.mock('../recorder', () => ({
   listConversations: vi.fn().mockResolvedValue([]),
   getConversation: vi.fn().mockResolvedValue(null),
   getTurnRawContent: vi.fn().mockResolvedValue(null),
+  resummarizeTurn: vi.fn().mockResolvedValue(true),
 }));
 vi.mock('../viewer', () => ({
   renderConversationListPage: vi.fn().mockReturnValue('<html></html>'),
@@ -57,6 +59,7 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
   let dashboard: any;
   const fresh = vi.fn();
   const control = vi.fn();
+  const inspect = vi.fn();
   const points = vi.fn();
   const request = vi.fn();
 
@@ -66,7 +69,7 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
     dashboard = await import('../dashboard');
     await web.startWebServer({ listen: false });
     dashboard.setDashboardSessionAccessor(() => new Map([['C1:t1', nodeCard()]]));
-    dashboard.setDashboardProcessSource({ fresh, control, inspect: vi.fn(), onSample: vi.fn(() => () => {}) });
+    dashboard.setDashboardProcessSource({ fresh, control, inspect, onSample: vi.fn(() => () => {}) });
     dashboard.setDashboardRollbackHandler({ points, request });
   });
   afterEach(async () => {
@@ -77,6 +80,7 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
 
   it.each([
     ['GET', `/api/dashboard/session/${KEY}/processes`, undefined],
+    ['GET', `/api/dashboard/session/${KEY}/processes/123/detail?start=s`, undefined],
     ['POST', `/api/dashboard/session/${KEY}/processes/123/pause`, { startToken: 's' }],
     ['GET', `/api/dashboard/session/${KEY}/rollback-points`, undefined],
     ['POST', `/api/dashboard/session/${KEY}/rollback`, { anchor: 'a', label: 'l', source: 'input' }],
@@ -88,7 +92,21 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
     expect(body.error).toContain('노드 카드에서는 아직 지원 안 함');
     expect(fresh).not.toHaveBeenCalled();
     expect(control).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
     expect(points).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('re-summarizing a node card’s turn runs: it reads the main host’s own record (review R1 of #1553)', async () => {
+    const recorder = await import('../recorder');
+    vi.mocked(recorder.getConversation).mockResolvedValue({ id: 'conv1', ownerId: 'U1', turns: [] } as never);
+    const res = await web.injectWebServer({
+      method: 'POST',
+      url: '/api/dashboard/session/conv1/resummarize/turn-1',
+      headers: AUTH_HEADER,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({ ok: true });
+    expect(recorder.resummarizeTurn).toHaveBeenCalledWith('conv1', 'turn-1');
   });
 });

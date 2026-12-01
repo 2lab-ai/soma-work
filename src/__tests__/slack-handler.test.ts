@@ -2701,6 +2701,22 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
     expect(plain.execute.mock.calls[0][0].hostTurn).toBeFalsy();
   });
 
+  it('#1533 (review R1 of #1553): a turn with no known speaker (routeContext.actorUnknown) reaches the executor as one', async () => {
+    const { handler, execute } = buildGoalHarness({ handled: false });
+    await handler.handleMessage(
+      { user: 'U123', channel: 'C123', ts: '111.226', text: '대시보드 지시', routeContext: { actorUnknown: true } } as any,
+      vi.fn().mockResolvedValue({ ts: 'msg126' }),
+    );
+    expect(execute.mock.calls[0][0].actorUnknown).toBe(true);
+
+    const plain = buildGoalHarness({ handled: false });
+    await plain.handler.handleMessage(
+      { user: 'U123', channel: 'C123', ts: '111.227', text: '슬랙에서 친 지시' } as any,
+      vi.fn().mockResolvedValue({ ts: 'msg127' }),
+    );
+    expect(plain.execute.mock.calls[0][0].actorUnknown).toBeFalsy();
+  });
+
   it("a dashboard send's ref (event.dashboardClientRef) reaches the executor; a plain message has none (#785)", async () => {
     const { handler, execute } = buildGoalHarness({ handled: false });
     await handler.handleMessage(

@@ -1,0 +1,105 @@
+/**
+ * V4c.3 (#1533, RN-4c, R21 — review R1 of #1553): a node card's 변경점 tab reads nothing of this host. Its checkouts are
+ * on its node, so the list and one file's layers answer 409 `node_card_unsupported` with "노드 카드에서는 아직 지원 안 함"
+ * — no refresh is asked for and the store is not read. Any other card is answered as before.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const VIEWER_TOKEN = 'test-token';
+const mockConfig = {
+  conversation: {
+    summaryModel: 'claude-haiku-4-20250414',
+    viewerHost: '127.0.0.1',
+    viewerPort: 0,
+    viewerUrl: '',
+    viewerToken: VIEWER_TOKEN,
+  },
+  oauth: {
+    google: { clientId: '', clientSecret: '' },
+    microsoft: { clientId: '', clientSecret: '' },
+    jwtSecret: '',
+    jwtExpiresIn: 604800,
+  },
+};
+const paths = vi.hoisted(() => ({ dataDir: '' }));
+
+vi.mock('../../config', () => ({ config: mockConfig }));
+vi.mock('../../env-paths', () => ({
+  IS_DEV: true,
+  get DATA_DIR() {
+    return paths.dataDir;
+  },
+}));
+vi.mock('../recorder', () => ({
+  listConversations: vi.fn().mockResolvedValue([]),
+  getConversation: vi.fn().mockResolvedValue(null),
+  getTurnRawContent: vi.fn().mockResolvedValue(null),
+}));
+vi.mock('../viewer', () => ({
+  renderConversationListPage: vi.fn().mockReturnValue('<html></html>'),
+  renderConversationViewPage: vi.fn().mockReturnValue('<html></html>'),
+}));
+vi.mock('../../session-archive', () => ({
+  getArchiveStore: () => ({ listRecent: vi.fn().mockReturnValue([]) }),
+}));
+
+const AUTH_HEADER = { Authorization: `Bearer ${VIEWER_TOKEN}` };
+const CONVERSATION = { id: 'conv-1', ownerId: 'U_OWNER', title: 'W', createdAt: 1, updatedAt: 2, turns: [] };
+const NODE_CARD = { conversationId: 'conv-1', nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' } };
+
+describe('code changes API — a node card (R21)', () => {
+  let web: typeof import('../web-server');
+  let routes: typeof import('../code-changes-routes');
+  let read: ReturnType<typeof vi.fn>;
+  const refresher = vi.fn(async () => true);
+
+  beforeEach(async () => {
+    vi.resetModules();
+    paths.dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-cc-node-'));
+    web = await import('../web-server');
+    routes = await import('../code-changes-routes');
+    const { getConversation } = await import('../recorder');
+    (getConversation as any).mockImplementation(async (id: string) => (id === 'conv-1' ? CONVERSATION : null));
+    const { getCodeChangesStore } = await import('../../code-changes/store');
+    read = vi.spyOn(getCodeChangesStore(), 'read') as unknown as ReturnType<typeof vi.fn>;
+    routes.setCodeChangesRefresher(refresher);
+    refresher.mockClear();
+    await web.startWebServer({ listen: false });
+  });
+
+  afterEach(async () => {
+    routes.setCodeChangesRefresher(undefined);
+    routes.setCodeChangesSessionOf(undefined);
+    await web.stopWebServer();
+    fs.rmSync(paths.dataDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['the list', '/api/dashboard/session/conv-1/changes?refresh=1'],
+    ['one file', '/api/dashboard/session/conv-1/changes/file?repo=acme%2Fweb&path=src%2Fa.ts'],
+  ])('%s: 409 "노드 카드에서는 아직 지원 안 함", nothing of this host read', async (_what, url) => {
+    routes.setCodeChangesSessionOf((cid) => (cid === 'conv-1' ? NODE_CARD : undefined));
+    const res = await web.injectWebServer({ method: 'GET', url, headers: AUTH_HEADER });
+    expect(res.statusCode).toBe(409);
+    const body = JSON.parse(res.body);
+    expect(body.code).toBe('node_card_unsupported');
+    expect(body.error).toContain('노드 카드에서는 아직 지원 안 함');
+    expect(refresher).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('any other card: answered as before (the refresh asked for, the store read)', async () => {
+    routes.setCodeChangesSessionOf((cid) => (cid === 'conv-1' ? { conversationId: 'conv-1' } : undefined));
+    const res = await web.injectWebServer({
+      method: 'GET',
+      url: '/api/dashboard/session/conv-1/changes?refresh=1',
+      headers: AUTH_HEADER,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(refresher).toHaveBeenCalledWith('conv-1');
+    expect(read).toHaveBeenCalled();
+  });
+});

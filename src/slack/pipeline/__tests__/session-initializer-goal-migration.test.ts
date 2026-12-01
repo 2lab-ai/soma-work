@@ -274,6 +274,32 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
     ]);
   });
 
+  it('#1533 (review R1 of #1553): re-parks a replayed turn with no known speaker as one', async () => {
+    const live = makeOriginalSession({ threadTs: '111.222', sessionId: 'sess-u', activityState: 'working' });
+    mockClaudeHandler.getSession.mockReturnValue(live);
+    (sessionInitializer as any).deps.requestCoordinator.isRequestActive.mockReturnValue(true);
+
+    const result = await sessionInitializer.initialize(
+      {
+        user: 'U123',
+        channel: 'C123',
+        thread_ts: '111.222',
+        ts: '111.337',
+        text: '대시보드 지시',
+        routeContext: { compactRedispatch: true, actorUnknown: true },
+      } as any,
+      '/test/dir',
+    );
+
+    expect(result.halted).toBe(true);
+    expect(live.compactPendingDispatches).toEqual([
+      {
+        ctx: { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.337', actorUnknown: true },
+        text: '대시보드 지시',
+      },
+    ]);
+  });
+
   it('does not claim the /compact turn marker for a verbatim objective that starts with /compact', async () => {
     const live = makeOriginalSession({ threadTs: '111.222', sessionId: 'sess-2' });
     mockClaudeHandler.getSession.mockReturnValue(live);
