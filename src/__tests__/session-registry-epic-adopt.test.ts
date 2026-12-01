@@ -127,18 +127,22 @@ describe('SessionRegistry.adoptEpicChild (#1020)', () => {
     expect(heard).toEqual([epicKey]);
   });
 
-  it('AD3b — a chain end recorded quietly (wake: false) is pending on the epic, and the epic is not woken', () => {
+  it('AD3b — a held chain end (hold) is pending on the epic, the epic is held (saved), and nothing is woken', () => {
     const reg = new SessionRegistry();
     const { epic, epicId } = epicIn(reg);
     const { key, taskId } = taskIn(reg, '1700000001.000100');
     reg.adoptEpicChild(epicId, taskId, 'login');
     const heard: string[] = [];
     reg.setEpicEventListener((k) => heard.push(k));
-    reg.recordSessionChainEnd(key, { outcome: 'interrupted', reason: 'shutdown', at: 1000 }, { wake: false });
+    reg.recordSessionChainEnd(key, { outcome: 'interrupted', reason: 'shutdown', at: 1000 }, { hold: true });
     expect(epic.epicEvents).toEqual([
       expect.objectContaining({ childTaskId: taskId, outcome: 'interrupted', state: 'pending' }),
     ]);
+    expect(epic.resumeHeldAt).toBe(1000);
     expect(heard).toEqual([]);
+    const after = new SessionRegistry();
+    after.loadSessions();
+    expect(after.getSessionByTaskId(epicId)?.resumeHeldAt).toBe(1000);
   });
 
   it('AD4 — the board shows the adopted child under its node', () => {

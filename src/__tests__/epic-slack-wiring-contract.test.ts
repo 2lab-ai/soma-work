@@ -55,15 +55,30 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
   it('W2 — a settled chain: a child records its end on its epic; an epic may wake', () => {
     const settled = section('slackHandler.setChainSettledListener((key, outcome) => {', '\n    });');
     expect(settled).toMatch(/const end = chainEndOf\(outcome\);/);
-    expect(settled).toMatch(/epicRegistry\.recordSessionChainEnd\(key, end, quiet \? \{ wake: false \} : \{\}\)/);
-    // 재개 대기 (2026-12-01): a child's cut turn the boot held tells its epic without waking it.
+    expect(settled).toMatch(/epicRegistry\.recordSessionChainEnd\(key, end, hold \? \{ hold: true \} : \{\}\)/);
+    // 재개 대기 (2026-12-01): a child's cut turn the boot held tells its epic without waking it, and holds the epic.
     expect(settled).toMatch(
-      /const quiet =\s*end\.outcome === 'interrupted' &&\s*end\.reason === 'shutdown' &&\s*slackHandler\.isResumeHeldAfterUncleanExit\(\);/,
+      /const hold =\s*end\.outcome === 'interrupted' && end\.reason === 'shutdown' && slackHandler\.isResumeHeldAfterUncleanExit\(\);/,
     );
     // An epic's chain end settles the wakes it ran (never one still being sent), then it may wake again.
     expect(settled).toMatch(/if \(session\.kind === 'epic'\) slackEpicWaker\.chainEnded\(key\);/);
     const waker = section('const slackEpicWaker = createSlackEpicWaker({', '\n    });');
     expect(waker).toMatch(/settle: \(key, keep\) => epicRegistry\.settleEpicWakes\(key, keep\)/);
+  });
+
+  it('W2b — after a host boot the reboot is settled only once the recovery passes ran (재개 대기, 2026-12-01)', () => {
+    const boot = section('let recoveryPassesRan = false;', 'Scan channels the bot is a member of');
+    // Set only after the goal pass and the retry pass both ran; settled last, in `.finally`, behind that flag.
+    expect(boot).toMatch(
+      /goalPassRan = true;[\s\S]*resumePendingErrorRetries\(\);[\s\S]*recoveryPassesRan = goalPassRan;/,
+    );
+    expect(boot).toMatch(
+      /\.finally\(\(\) => \{[\s\S]*if \(hostRebooted && recoveryPassesRan\) settleHostBootRecovery\(DATA_DIR\);/,
+    );
+    expect(source.match(/settleHostBootRecovery\(/g)).toHaveLength(1);
+    // Read (and recorded) under the PID lock, before anything else writes, and handed to the load.
+    expect(source).toMatch(/timing\('PID lock acquired'\);[\s\S]{0,400}const hostRebooted = noteHostBoot\(DATA_DIR\);/);
+    expect(source).toMatch(/slackHandler\.loadSavedSessions\(\{ hostRebooted \}\)/);
   });
 
   it('W3 — an event wakes the epic (the Slack path, the only one since #855); the boot scan wakes a Slack epic', () => {

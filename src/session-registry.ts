@@ -1571,8 +1571,12 @@ export class SessionRegistry {
   recordSessionChainEnd(
     sessionKey: string,
     end: { outcome: TurnOutcomeRecord['outcome']; reason?: string; at?: number },
-    /** `wake: false` — record the event on the epic without telling the epic listener (no wake now). */
-    opts: { wake?: boolean } = {},
+    /**
+     * `hold` (재개 대기, 2026-12-01) — a held child's cut turn: the event is recorded on the epic, the epic is marked
+     * held (`resumeHeldAt`, saved with it) and its listener is not told — no wake now, and the waker skips a held
+     * epic until a person writes in its thread.
+     */
+    opts: { hold?: boolean } = {},
   ): void {
     const session = this.sessions.get(normalizeSessionKey(sessionKey));
     if (!session || !session.parentTaskId || !session.taskId) return;
@@ -1595,12 +1599,17 @@ export class SessionRegistry {
       at,
     };
     const epicChange = this.addChainEndEvent(session, { key: turnId, outcome: end.outcome, turnId, at });
+    const heldBefore = epicChange?.epic.resumeHeldAt;
+    if (epicChange && opts.hold) epicChange.epic.resumeHeldAt ??= at;
     this.saveOrUndo(() => {
       session.lastTurnOutcome = previous;
-      if (epicChange) epicChange.epic.epicEvents = epicChange.before;
+      if (epicChange) {
+        epicChange.epic.epicEvents = epicChange.before;
+        epicChange.epic.resumeHeldAt = heldBefore;
+      }
     });
     const epicKey = epicChange ? this.keyOfSession(epicChange.epic) : undefined;
-    if (epicKey && opts.wake !== false) {
+    if (epicKey && !opts.hold) {
       try {
         this.epicEventListener?.(epicKey);
       } catch (err) {
@@ -4873,8 +4882,15 @@ export class SessionRegistry {
               !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped),
             ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
           });
-        } else if (!sleptOnLoad && serialized.activityState && serialized.activityState !== 'idle') {
-          const cutTurn = serialized.activityState === 'working' && !stoppedByPerson;
+        } else if (
+          !sleptOnLoad &&
+          ((serialized.activityState && serialized.activityState !== 'idle') ||
+            // A held boot that died after saving its holds and before telling them: this one tells them.
+            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
+        ) {
+          const cutTurn =
+            (serialized.activityState === 'working' && !stoppedByPerson) ||
+            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
           const held = cutTurn && holdResume;
           if (held) {
             // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
@@ -4887,7 +4903,7 @@ export class SessionRegistry {
             threadTs: serialized.threadTs,
             ownerId: serialized.ownerId || serialized.userId,
             ownerName: serialized.ownerName,
-            activityState: serialized.activityState,
+            activityState: serialized.activityState || 'idle',
             sessionKey: derivedKey,
             title: serialized.title,
             workflow: serialized.workflow,

@@ -10263,6 +10263,28 @@ describe('SlackHandler — follow-up queue host', () => {
         for (let i = 0; i < 6; i++) await tick();
       });
 
+      it('a person who resumes before the boot tells the hold gets no "not resumed" notice after their turn', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const steerTurn = vi.fn().mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        const { booted, postMessage } = bootFrom(snapshot, [], undefined, { uncleanExit: true });
+
+        // The app takes messages while the recovery passes still run: the person writes first.
+        const resume = holdNextTurn(booted, true);
+        const handled = booted.handleMessage(message({ ts: '555.888', text: '계속' }), say());
+        await resume.started;
+        for (let i = 0; i < 4; i++) await tick();
+        expect(steerTurn.mock.calls.map((c: any[]) => c[1].text)).toContain(STEER_TEXT);
+        expect(registrySession.resumeHeldAt).toBeUndefined();
+
+        booted.drainRestartRequeuedFollowups(); // the deferred notices, after the person's turn began
+        for (let i = 0; i < 4; i++) await tick();
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(0);
+        resume.release();
+        await handled;
+        for (let i = 0; i < 6; i++) await tick();
+      });
+
       it('stays held through a later graceful restart until the person writes', async () => {
         const { snapshot } = await steeredThenShutdown();
         const first = bootFrom(snapshot, [], undefined, { uncleanExit: true });

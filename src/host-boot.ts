@@ -11,8 +11,7 @@
  */
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { atomicWriteJson } from '@soma/common/atomic-write';
-import * as fs from 'fs';
+import { atomicWriteJson, loadJsonWithBackup } from '@soma/common/atomic-write';
 import { Logger } from './logger';
 
 export const HOST_BOOT_FILENAME = 'host-boot.json';
@@ -37,44 +36,52 @@ interface HostBootRecord {
   pendingRecovery?: boolean;
 }
 
-function readRecord(dataDir: string): HostBootRecord | undefined {
+function validateRecord(value: unknown): HostBootRecord {
+  const raw = value as { bootMs?: unknown; pendingRecovery?: unknown } | null;
+  if (typeof raw?.bootMs !== 'number' || !Number.isFinite(raw.bootMs)) throw new Error('bootMs is not a number');
+  return { bootMs: raw.bootMs, ...(raw.pendingRecovery === true ? { pendingRecovery: true } : {}) };
+}
+
+/** The record (or its `.bak`); `'none'` when neither file exists; `'unreadable'` when one exists and neither parses. */
+function readRecord(dataDir: string): HostBootRecord | 'none' | 'unreadable' {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(dataDir, HOST_BOOT_FILENAME), 'utf-8')) as {
-      bootMs?: unknown;
-      pendingRecovery?: unknown;
-    };
-    if (typeof raw?.bootMs !== 'number' || !Number.isFinite(raw.bootMs)) return undefined;
-    return { bootMs: raw.bootMs, ...(raw.pendingRecovery === true ? { pendingRecovery: true } : {}) };
-  } catch {
-    return undefined;
+    return loadJsonWithBackup(path.join(dataDir, HOST_BOOT_FILENAME), validateRecord) ?? 'none';
+  } catch (error) {
+    logger.warn('Host boot record unreadable — this start counts as a reboot', {
+      error: (error as Error)?.message ?? String(error),
+    });
+    return 'unreadable';
   }
 }
 
 function writeRecord(dataDir: string, record: HostBootRecord): void {
   try {
-    atomicWriteJson(path.join(dataDir, HOST_BOOT_FILENAME), { ...record, recordedAt: Date.now() });
+    atomicWriteJson(path.join(dataDir, HOST_BOOT_FILENAME), { ...record, recordedAt: Date.now() }, { backup: true });
   } catch (error) {
     // The next start compares with an older record (or none): at worst it misses one reboot.
     logger.warn('Host boot time could not be recorded', { error: (error as Error)?.message ?? String(error) });
   }
 }
 
-/** The boot time the previous process recorded, or undefined (none, unreadable, malformed). */
+/** The boot time the previous process recorded, or undefined (none, unreadable). */
 export function readRecordedHostBoot(dataDir: string): number | undefined {
-  return readRecord(dataDir)?.bootMs;
+  const record = readRecord(dataDir);
+  return typeof record === 'object' ? record.bootMs : undefined;
 }
 
 /**
  * At process start: read the previous process's record, then write this host's boot time. Returns whether the host
  * booted since that process started — or an earlier start on this boot found it so and has not settled
- * (`pendingRecovery`). `false` when there is no record to compare (a first start, or a host that ran a release from
- * before this file): unknown is not a reboot.
+ * (`pendingRecovery`). `false` when there is no record at all (a first start, or a host that ran a release from
+ * before this file). A record that exists but cannot be read, nor its `.bak`, counts as a reboot: a damaged record
+ * falls on the hold side, not the resume side.
  */
 export function noteHostBoot(dataDir: string, bootMs: number = currentHostBootMs()): boolean {
   const previous = readRecord(dataDir);
   const rebooted =
-    previous !== undefined &&
-    (Math.abs(bootMs - previous.bootMs) > HOST_BOOT_TOLERANCE_MS || previous.pendingRecovery === true);
+    previous === 'unreadable' ||
+    (previous !== 'none' &&
+      (Math.abs(bootMs - previous.bootMs) > HOST_BOOT_TOLERANCE_MS || previous.pendingRecovery === true));
   writeRecord(dataDir, { bootMs, ...(rebooted ? { pendingRecovery: true } : {}) });
   return rebooted;
 }
@@ -85,5 +92,5 @@ export function noteHostBoot(dataDir: string, bootMs: number = currentHostBootMs
  */
 export function settleHostBootRecovery(dataDir: string): void {
   const record = readRecord(dataDir);
-  if (record?.pendingRecovery) writeRecord(dataDir, { bootMs: record.bootMs });
+  if (typeof record === 'object' && record.pendingRecovery) writeRecord(dataDir, { bootMs: record.bootMs });
 }

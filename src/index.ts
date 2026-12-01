@@ -1628,10 +1628,11 @@ async function start() {
         if (end) {
           try {
             // 재개 대기 (2026-12-01): a child's turn the boot held after an unclean exit tells its epic it stopped,
-            // without waking it — a wake would start the epic's turn with no person. The event stays pending.
-            const quiet =
+            // without waking it — a wake would start the epic's turn with no person. The epic is held with it: the
+            // event stays pending until a person writes in the epic's thread.
+            const hold =
               end.outcome === 'interrupted' && end.reason === 'shutdown' && slackHandler.isResumeHeldAfterUncleanExit();
-            epicRegistry.recordSessionChainEnd(key, end, quiet ? { wake: false } : {});
+            epicRegistry.recordSessionChainEnd(key, end, hold ? { hold: true } : {});
           } catch (error) {
             logger.warn('Epic child: its chain end could not be recorded on its epic', {
               sessionKey: key,

@@ -426,6 +426,20 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
     expect(later.epicWake).not.toHaveBeenCalled();
   });
 
+  it('a held boot that died before telling its holds: the next start (reboot still pending) tells them', async () => {
+    writePreviousRun({ graceful: false });
+    // The first start after the reboot loaded and saved its holds, then died before `notifyCrashRecovery`.
+    new SessionRegistry().loadSessions({ hostRebooted: true });
+    const b = boot({ hostRebooted: true });
+
+    await runBoot(b);
+
+    expect(b.handleMessage).not.toHaveBeenCalled();
+    const cutNotices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-cut');
+    expect(cutNotices).toHaveLength(1);
+    expect(cutNotices[0].text).toContain(HELD);
+  });
+
   it('a held cut turn is saved idle at load: a later restart on a host that stayed up does not resume it', () => {
     writePreviousRun({ graceful: false });
     new SessionRegistry().loadSessions({ hostRebooted: true });

@@ -1708,7 +1708,11 @@ export class SlackHandler {
   drainRestartRequeuedFollowups(): number {
     // 재개 대기: the sessions the follow-up pass and the epic boot scan held are told now, once (after the crash
     // recovery's own notices, which dedupe them).
-    for (const sessionKey of this.recovery.toTell) this.noticeResumeHeld(sessionKey);
+    for (const sessionKey of this.recovery.toTell) {
+      // A person may have resumed it meanwhile (the app takes messages while these passes run): no "not resumed".
+      if (typeof this.claudeHandler.getSessionByKey?.(sessionKey)?.resumeHeldAt !== 'number') continue;
+      this.noticeResumeHeld(sessionKey);
+    }
     this.recovery.toTell.clear();
     const started = this.drainIdleRestartRequeued(this.followupRestartKick);
     this.followupRestartKick.clear();

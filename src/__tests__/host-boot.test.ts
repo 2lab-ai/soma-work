@@ -58,9 +58,16 @@ describe('host boot time across bot processes', () => {
     expect(noteHostBoot(DIR, next)).toBe(false);
   });
 
-  it('an unreadable record is no record: not a reboot', () => {
+  it('a damaged record falls back to its .bak', () => {
+    noteHostBoot(DIR, BOOT);
+    noteHostBoot(DIR, BOOT); // the second write keeps the first as .bak
     fs.writeFileSync(path.join(DIR, HOST_BOOT_FILENAME), '{not json');
     expect(noteHostBoot(DIR, BOOT)).toBe(false);
+  });
+
+  it('a record that exists but neither it nor its .bak can be read counts as a reboot (the hold side)', () => {
+    fs.writeFileSync(path.join(DIR, HOST_BOOT_FILENAME), '{not json');
+    expect(noteHostBoot(DIR, BOOT)).toBe(true);
     expect(readRecordedHostBoot(DIR)).toBe(BOOT);
   });
 });
