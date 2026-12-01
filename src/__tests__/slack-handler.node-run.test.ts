@@ -815,6 +815,14 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     expect(handlerAny.followupQueue.list('C123:100.0')).toHaveLength(1);
     expect(queue.bypass(waiting, OWNER).ok).toBe(true);
     expect(ledger.entries.some((e) => e.sessionKey === 'C123:100.0' && e.state === 'waiting')).toBe(true);
+    // Even a request of the thread handed back to main (a ledger from before the switch went off) holds nothing back.
+    queue.holdForNode(
+      { userId: OWNER, sessionKey: 'C123:100.0', channel: CHANNEL, threadTs: '100.0', message: message('100.0') },
+      NODE,
+    );
+    expect(queue.handOffToMain(['C123:100.0'], { sessionKey: 'C123:100.0', channel: CHANNEL, threadTs: '100.0' })).toBe(
+      true,
+    );
     await main.settle();
     await vi.waitFor(() => expect(initialize.mock.calls.some(([e]: any[]) => e.text === 'and this too')).toBe(true));
   });

@@ -180,6 +180,23 @@ describe('review round 3 of #1571 — one state per node request, and a restart 
     expect(after.started).toEqual([]);
   });
 
+  it('handed and admitted (its replay on the way): a restart puts it back in line still handed; it expires like any admission', () => {
+    const h = claimedAndTaken();
+    h.queue.handOffToMain(['C1:2.0'], { sessionKey: 'C1:2.0', channel: 'C1', threadTs: '2.0' });
+    h.running.length = 0;
+    h.queue.release(OWNER);
+    expect(h.saved().entries).toEqual([
+      expect.objectContaining({ id: 'e1', state: 'admitted', nodeRequest: 'handedToMain' }),
+    ]);
+    expect(recoverAfterRestart(h.saved()).entries).toEqual([
+      expect.objectContaining({ id: 'e1', state: 'waiting', nodeRequest: 'handedToMain' }),
+    ]);
+    // Its replay never came: it stops holding its place after the admission time, as any admission does.
+    h.clock.t += 10 * 60_000;
+    h.queue.release(OWNER);
+    expect(h.saved().entries).toEqual([]);
+  });
+
   it('let go: a taken or started request leaves; a handed one never does (it is a main request now)', () => {
     const taken = claimedAndTaken();
     taken.queue.releaseNodeRequest('e1');
