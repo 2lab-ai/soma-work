@@ -252,9 +252,46 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
     expect(texts(b.postMessage).map((p: any) => p.ts)).not.toContain('ts-goal');
   });
 
-  it('SOMA_CRASH_AUTORESUME=1: the cut turn, the goal and the retry start as before', async () => {
-    process.env.SOMA_CRASH_AUTORESUME = '1';
+  it('a session several passes hold (cut turn, goal, retry) gets one notice', async () => {
     writePreviousRun({ graceful: false });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const cut = saved.find((s: any) => s.threadTs === 'ts-cut');
+    cut.goal = activeGoal();
+    cut.pendingRetryAt = Date.now() + 60_000;
+    cut.pendingRetrySessionId = 'sess-cut';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot();
+
+    await runBoot(b);
+
+    expect(b.handleMessage).not.toHaveBeenCalled();
+    expect(b.goalKick).not.toHaveBeenCalled();
+    expect(b.scheduleErrorRetry).not.toHaveBeenCalled();
+    expect(b.registry.getSessionByKey(b.key('ts-cut'))?.goal?.phase).toMatchObject({ why: 'unclean-exit' });
+    expect(texts(b.postMessage).filter((p: any) => p.ts === 'ts-cut')).toHaveLength(1);
+  });
+
+  it('a record that was not working, whose goal a later pass holds, gets the hold notice — once', async () => {
+    writePreviousRun({ graceful: false });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    saved.find((s: any) => s.threadTs === 'ts-goal').activityState = 'waiting';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot();
+
+    await runBoot(b);
+
+    expect(b.goalKick).not.toHaveBeenCalled();
+    const notices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-goal');
+    expect(notices).toHaveLength(1);
+    expect(notices[0].text).toContain(HELD);
+  });
+
+  it.each([
+    ['SOMA_CRASH_AUTORESUME=1 after an unclean exit', false],
+    ['a graceful stop', true],
+  ])('%s: the cut turn, the goal and the retry start as before', async (_case, graceful) => {
+    if (!graceful) process.env.SOMA_CRASH_AUTORESUME = '1';
+    writePreviousRun({ graceful });
     const b = boot();
 
     await runBoot(b);
@@ -266,16 +303,20 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
     expect(texts(b.postMessage).some((p: any) => p.text.includes(HELD))).toBe(false);
   });
 
-  it('graceful stop: the cut turn, the goal and the retry start as before', async () => {
+  it('a graceful boot consumes the shutdown stamps on disk before the first resume starts', async () => {
     writePreviousRun({ graceful: true });
     const b = boot();
+    let stampsOnDiskAtResume: number | undefined;
+    b.handleMessage.mockImplementation(async () => {
+      stampsOnDiskAtResume ??= JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')).filter(
+        (s: any) => s.shutdownNotificationSent === true,
+      ).length;
+    });
 
     await runBoot(b);
 
     expect(b.handleMessage).toHaveBeenCalledTimes(1);
-    expect(b.handleMessage.mock.calls[0][0]).toMatchObject({ channel: 'C1', thread_ts: 'ts-cut' });
-    expect(b.goalKick).toHaveBeenCalledWith(b.key('ts-goal'), { cause: 'kick' });
-    expect(b.scheduleErrorRetry).toHaveBeenCalledTimes(1);
-    expect(texts(b.postMessage).some((p: any) => p.text.includes(HELD))).toBe(false);
+    // A crash during the resumed work now reads as unclean on the next boot.
+    expect(stampsOnDiskAtResume).toBe(0);
   });
 });

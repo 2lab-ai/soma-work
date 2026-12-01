@@ -8951,6 +8951,22 @@ export class SlackHandler {
     const recovered = this.claudeHandler.getCrashRecoveredSessions();
     if (recovered.length === 0) return 0;
 
+    // Consume the graceful shutdown's markers — on disk — BEFORE the first resume starts (the records above keep
+    // what they said). Cleared after the batch, a resumed workload that took the host down during it (2 s per
+    // session) left them on disk, and every later boot read a graceful stop and resumed it again (2026-12-01).
+    // Also: no replay of the restart notice on the NEXT restart.
+    let cleared = 0;
+    for (const r of recovered) {
+      const live = this.claudeHandler.getSessionByKey(r.sessionKey);
+      if (live?.shutdownNotificationSent) {
+        live.shutdownNotificationSent = false;
+        live.wasWorkingAtShutdown = false;
+        live.shutdownNotifiedAt = undefined;
+        cleared++;
+      }
+    }
+    if (cleared > 0) this.claudeHandler.saveSessions();
+
     let notified = 0;
     let autoResumed = 0;
     let retriesSuperseded = 0;
@@ -8966,8 +8982,10 @@ export class SlackHandler {
       // back to `activityState === 'working'`.
       const isWorking =
         typeof session.shouldAutoResume === 'boolean' ? session.shouldAutoResume : session.activityState === 'working';
-      // 재개 대기 (2026-12-01): the previous process ended uncleanly — this cut turn waits for a person.
-      const held = session.resumeHeld === true;
+      // 재개 대기 (2026-12-01): the previous process ended uncleanly — this cut turn waits for a person. After such an
+      // end every record gets the hold notice: it is the session's one notice, and a later pass may hold its goal,
+      // retry or follow-ups (`told` keeps them from posting a second).
+      const held = session.resumeHeld === true || this.recovery.heldAfterUncleanExit;
       // An Eagle incident thread is bot-to-bot: no notice, no ordinary resume.
       // The load settled its attempt and publishOwedIncidentResults posted any
       // result owed, the safeguards-halted thread included.
@@ -9100,23 +9118,9 @@ export class SlackHandler {
     }
 
     this.claudeHandler.clearCrashRecoveredSessions();
-    // Clear shutdown-recovery markers from live sessions so we don't replay
-    // the restart notification on the NEXT restart. We do this once, after
-    // the batch, instead of per-session, to keep the per-session loop hot.
-    let cleared = 0;
-    for (const r of recovered) {
-      const live = this.claudeHandler.getSessionByKey(r.sessionKey);
-      if (live?.shutdownNotificationSent) {
-        live.shutdownNotificationSent = false;
-        live.wasWorkingAtShutdown = false;
-        live.shutdownNotifiedAt = undefined;
-        cleared++;
-      }
-    }
-    if (cleared > 0 || retriesSuperseded > 0) {
-      // Persist the cleared markers (and superseded retry due times) so a fast
-      // follow-up restart (no new session activity in between) doesn't
-      // resurrect them.
+    if (retriesSuperseded > 0) {
+      // Persist the superseded retry due times so a fast follow-up restart
+      // (no new session activity in between) doesn't resurrect them.
       this.claudeHandler.saveSessions();
     }
     const heldCount = recovered.filter((r) => r.resumeHeld === true).length;
