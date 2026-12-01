@@ -41,7 +41,7 @@ import {
   packPluginBundle,
   unpackPluginBundle,
 } from '@soma/remote-node/plugin-bundle';
-import { resolutionPlaces } from './node-env';
+import { resolutionPlaces, TURN_TEMP_ROOTS } from './node-env';
 import type { AgentHome } from './paths';
 
 export class NodeProfileError extends Error {
@@ -301,15 +301,18 @@ export function programFolders(
  */
 function programFolderRules(input: MaterializeInput): string[] {
   const keep = [input.workRoot, input.folder].filter((p): p is string => p !== undefined).map((p) => realOr(p));
+  const writable = [...keep, ...TURN_TEMP_ROOTS.flatMap((p) => [p, realOr(p)])];
   const rules: string[] = [];
   for (const folder of input.programFolders ?? []) {
     for (const spelling of new Set([folder, realOr(folder)])) {
       if (keep.some((p) => isWithin(p, spelling))) {
         throw new NodeProfileError(`a folder this node runs programs from holds the work root or the turn's folder`);
       }
-      // Review round 3 of #1564 — an owner's sandbox-off turn writes the whole work root.
-      if (keep.some((p) => isWithin(spelling, p))) {
-        throw new NodeProfileError(`a folder this node runs programs from lies inside the work root`);
+      // Review round 3 of #1564 — an owner's sandbox-off turn writes the whole work root and the temp folder.
+      if (writable.some((p) => isWithin(spelling, p))) {
+        throw new NodeProfileError(
+          `a folder this node runs programs from lies inside the work root or the temp folder`,
+        );
       }
       rules.push(`Edit(/${spelling})`, `Edit(/${spelling}/**)`);
     }
