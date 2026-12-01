@@ -29,6 +29,7 @@ import { phaseOf } from '@soma/slack/goal/read';
 import { SessionRegistry } from '../session-registry';
 import { resetGoalContinuationOnUserMessage } from '../slack/goal-continuation';
 import { SlackHandler } from '../slack-handler';
+import { chainEndOf } from '../task-turn/epic-slack';
 import type { ConversationSession } from '../types';
 
 const SESSIONS_FILE = path.join(TEST_DIR, 'sessions.json');
@@ -145,7 +146,14 @@ function boot(opts: { hostRebooted?: boolean } = {}) {
   handler.setGoalTurnSettledHandler(goalKick);
   const epicWake = vi.fn();
   const chainEnds: Array<[string, unknown]> = [];
-  handler.setChainSettledListener((k, outcome) => chainEnds.push([k, outcome]));
+  // As index.ts wires it: a child records its end on its epic — held (no wake, the epic held) while the boot holds.
+  handler.setChainSettledListener((k, outcome) => {
+    chainEnds.push([k, outcome]);
+    const end = chainEndOf(outcome);
+    if (!end || !registry.getSessionByKey(k)?.parentTaskId) return;
+    const hold = end.outcome === 'interrupted' && end.reason === 'shutdown' && handler.isResumeHeldAfterUncleanExit();
+    registry.recordSessionChainEnd(k, end, hold ? { hold: true } : {});
+  });
   const key = (threadTs: string) => registry.getSessionKey('C1', threadTs);
   return {
     handler,
@@ -466,6 +474,33 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
 
     expect(b.chainEnds).toEqual([[b.key('ts-cut'), { result: 'interrupted', reason: 'shutdown' }]]);
     expect(b.handleMessage).not.toHaveBeenCalled();
+    expect(b.epicWake).not.toHaveBeenCalled();
+    // The child's end held its epic: the epic's thread is told how it goes on, once.
+    expect(b.registry.getSessionByKey(b.key('ts-epic'))?.resumeHeldAt).toBeTypeOf('number');
+    const epicNotices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-epic');
+    expect(epicNotices).toHaveLength(1);
+    expect(epicNotices[0].text).toContain(HELD);
+  });
+
+  it("an idle epic with nothing pending, held by its held child's end, is told in its own thread", async () => {
+    writePreviousRun({ graceful: false, epic: true });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    Object.assign(
+      saved.find((s: any) => s.threadTs === 'ts-cut'),
+      { parentTaskId: 'task-epic', planNodeId: 'n1' },
+    );
+    const epic = saved.find((s: any) => s.threadTs === 'ts-epic');
+    epic.epicEvents = undefined; // nothing pending at the boot scan: the scan neither wakes nor marks it
+    epic.activityState = 'idle';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot({ hostRebooted: true });
+
+    await runBoot(b);
+
+    expect(b.registry.getSessionByKey(b.key('ts-epic'))?.resumeHeldAt).toBeTypeOf('number');
+    const epicNotices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-epic');
+    expect(epicNotices).toHaveLength(1);
+    expect(epicNotices[0].text).toContain(HELD);
     expect(b.epicWake).not.toHaveBeenCalled();
   });
 

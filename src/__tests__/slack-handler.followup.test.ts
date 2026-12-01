@@ -10285,6 +10285,40 @@ describe('SlackHandler — follow-up queue host', () => {
         for (let i = 0; i < 6; i++) await tick();
       });
 
+      it('a held cut turn a person resumes before crash recovery reaches it: no hold notice, no interrupted end', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const steerTurn = vi.fn().mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        registrySession.resumeHeldAt = 1; // as the load marks a held cut turn
+        const heldRecord = {
+          sessionKey: SESSION_KEY,
+          channelId: CHANNEL,
+          threadTs: THREAD_TS,
+          ownerId: 'U_OWNER',
+          activityState: 'working',
+          shouldAutoResume: false,
+          resumeHeld: true,
+        };
+        const { booted, postMessage } = bootFrom(snapshot, [heldRecord], undefined, { uncleanExit: true });
+        const ends: unknown[] = [];
+        booted.setChainSettledListener((_k, outcome) => ends.push(outcome));
+
+        const resume = holdNextTurn(booted, true);
+        const handled = booted.handleMessage(message({ ts: '555.999', text: '계속' }), say());
+        await resume.started;
+        for (let i = 0; i < 4; i++) await tick();
+        expect(registrySession.resumeHeldAt).toBeUndefined();
+
+        await booted.notifyCrashRecovery();
+        booted.drainRestartRequeuedFollowups();
+        for (let i = 0; i < 4; i++) await tick();
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(0);
+        expect(ends).toEqual([]);
+        resume.release();
+        await handled;
+        for (let i = 0; i < 6; i++) await tick();
+      });
+
       it('stays held through a later graceful restart until the person writes', async () => {
         const { snapshot } = await steeredThenShutdown();
         const first = bootFrom(snapshot, [], undefined, { uncleanExit: true });

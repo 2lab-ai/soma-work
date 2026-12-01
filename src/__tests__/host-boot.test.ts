@@ -10,13 +10,13 @@ import {
   HOST_BOOT_FILENAME,
   HOST_BOOT_TOLERANCE_MS,
   noteHostBoot,
-  readRecordedHostBoot,
   settleHostBootRecovery,
 } from '../host-boot';
 
 // The atomic writer refuses a symlinked path component (macOS `/tmp`): the real path, as a DATA_DIR is.
 const DIR = path.join(fs.realpathSync('/tmp'), 'soma-work-host-boot-test');
 const BOOT = Date.parse('2026-12-01T13:13:00Z');
+const recorded = () => JSON.parse(fs.readFileSync(path.join(DIR, HOST_BOOT_FILENAME), 'utf8')).bootMs;
 
 beforeEach(() => {
   fs.rmSync(DIR, { recursive: true, force: true });
@@ -31,7 +31,7 @@ describe('host boot time across bot processes', () => {
 
   it('a first start (no record) is not a reboot, and records this boot', () => {
     expect(noteHostBoot(DIR, BOOT)).toBe(false);
-    expect(readRecordedHostBoot(DIR)).toBe(BOOT);
+    expect(recorded()).toBe(BOOT);
   });
 
   it('a restart on the same boot is not a reboot, within the clock tolerance', () => {
@@ -44,7 +44,7 @@ describe('host boot time across bot processes', () => {
     const next = BOOT + 60 * 60_000;
     expect(noteHostBoot(DIR, next)).toBe(true);
     settleHostBootRecovery(DIR);
-    expect(readRecordedHostBoot(DIR)).toBe(next);
+    expect(recorded()).toBe(next);
     expect(noteHostBoot(DIR, next)).toBe(false);
   });
 
@@ -68,6 +68,6 @@ describe('host boot time across bot processes', () => {
   it('a record that exists but neither it nor its .bak can be read counts as a reboot (the hold side)', () => {
     fs.writeFileSync(path.join(DIR, HOST_BOOT_FILENAME), '{not json');
     expect(noteHostBoot(DIR, BOOT)).toBe(true);
-    expect(readRecordedHostBoot(DIR)).toBe(BOOT);
+    expect(recorded()).toBe(BOOT);
   });
 });

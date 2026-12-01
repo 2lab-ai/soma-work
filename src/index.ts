@@ -223,6 +223,7 @@ import {
   type SessionPrWatch,
 } from './session-pr-watch';
 import { applySummaryTitle } from './session-title-policy';
+import { runBootRecovery } from './slack/boot-recovery';
 import { SkillForceHandler } from './slack/commands/skill-force-handler';
 import {
   displayLangMiddleware,
@@ -2775,56 +2776,14 @@ async function start() {
       logger.warn('Failed to install goal turn-settled driver (non-critical)', error);
     }
 
-    // Notify users whose sessions were interrupted by crash (non-blocking)
-    // 2026-12-01 — after a host boot: the reboot is settled only once every pass below ran (what they hold is
-    // saved). A start that dies first leaves it pending, and the next start on this boot holds again.
-    let recoveryPassesRan = false;
-    slackHandler
-      .notifyCrashRecovery()
-      .then((notified) => {
-        if (notified > 0) {
-          timing(`Crash recovery notifications sent (${notified} sessions)`);
-        }
-        // T1 — after the restart notices are posted, re-enter the goal loop
-        // for any session that still has an unfinished (active) goal so it is
-        // driven to completion across the restart. Runs after the goal loop
-        // controller is wired above and after crash recovery resumed the cut
-        // turns: a goal session whose turn it resumed is left to that turn
-        // (no double resume).
-        let goalPassRan = false;
-        try {
-          const resumed = slackHandler.resumeActiveGoals();
-          if (resumed > 0) timing(`Resumed ${resumed} active goal(s) after restart`);
-          goalPassRan = true;
-        } catch (error) {
-          logger.warn('Resuming active goals after restart failed (non-critical)', error);
-        }
-        // #351 — re-arm error auto-retries whose timer died with the previous
-        // process. Runs last so crash recovery and the goal loop have already
-        // claimed the sessions they resume (no double resume).
-        try {
-          const rearmed = slackHandler.resumePendingErrorRetries();
-          if (rearmed > 0) timing(`Re-armed ${rearmed} pending error auto-retry(ies) after restart`);
-          recoveryPassesRan = goalPassRan;
-        } catch (error) {
-          logger.warn('Re-arming pending error auto-retries failed (non-critical)', error);
-        }
-      })
-      .catch((error) => {
-        logger.warn('Crash recovery notifications failed (non-critical)', error);
-      })
-      .finally(() => {
-        // SSOT 2026-11-03 — a message the restart kept from running is sent now, in a session
-        // nothing above resumes (a resumed one sends it at its resume turn; later checks catch a
-        // resume that never came). In `.finally`, so a failed notice pass cannot skip it (#879 R1, fable P2).
-        try {
-          const drained = slackHandler.drainRestartRequeuedFollowups();
-          if (drained > 0) timing(`Sending follow-ups the restart kept from running (${drained} session(s))`);
-        } catch (error) {
-          logger.warn('Sending restart-cut follow-ups failed (non-critical)', error);
-        }
-        if (hostRebooted && recoveryPassesRan) settleHostBootRecovery(DATA_DIR);
-      });
+    // Notify users whose sessions were interrupted by crash, then the goal, retry and follow-up passes
+    // (non-blocking). After a host boot the reboot is settled only once those passes ran (src/slack/boot-recovery.ts).
+    void runBootRecovery(slackHandler, {
+      hostRebooted,
+      settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
+      timing,
+      logger,
+    });
 
     // Scan channels the bot is a member of (non-blocking)
     scanChannels(app.client)

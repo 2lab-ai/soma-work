@@ -66,19 +66,15 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
     expect(waker).toMatch(/settle: \(key, keep\) => epicRegistry\.settleEpicWakes\(key, keep\)/);
   });
 
-  it('W2b — after a host boot the reboot is settled only once the recovery passes ran (재개 대기, 2026-12-01)', () => {
-    const boot = section('let recoveryPassesRan = false;', 'Scan channels the bot is a member of');
-    // Set only after the goal pass and the retry pass both ran; settled last, in `.finally`, behind that flag.
-    expect(boot).toMatch(
-      /goalPassRan = true;[\s\S]*resumePendingErrorRetries\(\);[\s\S]*recoveryPassesRan = goalPassRan;/,
-    );
-    expect(boot).toMatch(
-      /\.finally\(\(\) => \{[\s\S]*if \(hostRebooted && recoveryPassesRan\) settleHostBootRecovery\(DATA_DIR\);/,
-    );
-    expect(source.match(/settleHostBootRecovery\(/g)).toHaveLength(1);
-    // Read (and recorded) under the PID lock, before anything else writes, and handed to the load.
+  it('W2b — after a host boot the reboot is settled through the boot recovery (재개 대기, 2026-12-01)', () => {
+    // Behaviour: src/__tests__/boot-recovery.test.ts. Here: the wiring — read under the PID lock, handed to the load
+    // and to the recovery, settled only there.
     expect(source).toMatch(/timing\('PID lock acquired'\);[\s\S]{0,400}const hostRebooted = noteHostBoot\(DATA_DIR\);/);
     expect(source).toMatch(/slackHandler\.loadSavedSessions\(\{ hostRebooted \}\)/);
+    expect(source).toMatch(
+      /runBootRecovery\(slackHandler, \{\s*hostRebooted,\s*settleRebootRecovery: \(\) => settleHostBootRecovery\(DATA_DIR\),/,
+    );
+    expect(source.match(/settleHostBootRecovery\(/g)).toHaveLength(1);
   });
 
   it('W3 — an event wakes the epic (the Slack path, the only one since #855); the boot scan wakes a Slack epic', () => {

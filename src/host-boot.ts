@@ -63,12 +63,6 @@ function writeRecord(dataDir: string, record: HostBootRecord): void {
   }
 }
 
-/** The boot time the previous process recorded, or undefined (none, unreadable). */
-export function readRecordedHostBoot(dataDir: string): number | undefined {
-  const record = readRecord(dataDir);
-  return typeof record === 'object' ? record.bootMs : undefined;
-}
-
 /**
  * At process start: read the previous process's record, then write this host's boot time. Returns whether the host
  * booted since that process started — or an earlier start on this boot found it so and has not settled

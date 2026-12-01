@@ -9009,6 +9009,10 @@ export class SlackHandler {
     const live = this.claudeHandler.getSessionByKey?.(sessionKey);
     if (!live?.parentTaskId || live.kind === 'epic') return;
     this.noteChainSettled(sessionKey, { result: 'interrupted', reason: 'shutdown' });
+    // That end held the epic too: its thread is told, at the boot's last pass, how it goes on.
+    for (const [key, s] of this.claudeHandler.getAllSessions?.() ?? []) {
+      if (s.kind === 'epic' && s.taskId === live.parentTaskId) this.recovery.toTell.add(key);
+    }
   }
 
   async notifyCrashRecovery(): Promise<number> {
@@ -9073,6 +9077,19 @@ export class SlackHandler {
       if (isWorking) this.recovery.cut.add(session.sessionKey);
       // This notice is the session's one restart notice: a later pass that holds it (goal, retry) does not post again.
       this.recovery.told.add(session.sessionKey);
+      // A person resumed it while the notices before it were posting (the app takes messages meanwhile): their turn
+      // runs or ran — no hold notice over it, and no interrupted end for a child that is running again.
+      if (
+        held &&
+        (this.occupancy.driven(session.sessionKey) ||
+          (session.resumeHeld === true &&
+            typeof this.claudeHandler.getSessionByKey?.(session.sessionKey)?.resumeHeldAt !== 'number'))
+      ) {
+        this.logger.info('Held session already resumed by a person — no hold notice', {
+          sessionKey: session.sessionKey,
+        });
+        continue;
+      }
 
       // #351: an idle session whose error auto-retry is still pending is
       // resumed by resumePendingErrorRetries — say when, instead of asking the
