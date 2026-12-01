@@ -1,0 +1,75 @@
+# dev-tools `gh` — vertical trace
+
+The `dev-tools` internal MCP server has one tool, `gh` (`mcp__dev-tools__gh`, input `{ "args": string[] }`). It runs the
+GitHub CLI with an argv, no shell, outside the sandbox, as the bot. A non-admin session needs it because its sandboxed
+`gh` fails TLS verification (`x509: OSStatus -26276`: only the admin sandbox profile sets `enableWeakerNetworkIsolation`;
+`api.github.com` is on the allowlist, so this is not a domain block), and resolving a review thread is GraphQL-only
+(`resolveReviewThread`), which neither server-tools `gh_pr` nor the default `github` MCP offers.
+
+Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permission-system.md) (row "dev-tools `gh`").
+
+## Pieces
+
+| Piece | Where |
+|---|---|
+| Argv classifier (allowlist; one sentence per refusal) | `packages/process-shared/src/dev-tools/gh-argv.ts` `classifyGhArgv` |
+| Policy step 1b (every mode, admins too) | `src/agent-runtime/policy/tool-policy.ts` `checkDevopsSecretForTool` (`DEV_TOOLS_GH_TOOL` arm), `devopsSecretDenyMessage` |
+| Server: refuse again, identity, run | `packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts` |
+| Registration (Slack context + bot GitHub identity) | `src/mcp-config-builder.ts`, `src/internal-mcp-server-resolver.ts` |
+| Link capture | `packages/slack/src/session-link-capture.ts` `githubWritesOf` (argv → quoted `gh …`), `githubEffectsOf` (reads `stdout` then `stderr`) |
+| Model-facing text | `src/prompt/workflows/deploy.prompt` (GitHub access), `src/local/skills/{deploy-qa,qa-issue,github-pr,zcheck}/SKILL.md` |
+
+## S1 — a non-admin session resolves a review thread (happy path)
+
+0. **Client surface.** The model in a non-admin Slack session calls
+   `mcp__dev-tools__gh {"args":["api","graphql","-f","query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}","-f","id=PRRT_x"]}`
+   (the recipe in `src/local/skills/github-pr/SKILL.md`, Workflow Actions Reference).
+1. **Entry.** The SDK `PreToolUse` hook (matcher `^mcp__`, `TOOL_POLICY_MATCHERS`) calls `evaluateToolPolicy`. Step 1b
+   calls `checkDevopsSecretForTool('mcp__dev-tools__gh', input)`, whose arm returns `null` when
+   `classifyGhArgv(input.args).ok` — here a `write` (`gh api graphql mutation resolveReviewThread`). No later step has an
+   opinion on an MCP tool with no grant gate, so the decision is `pass` (the SDK runs it).
+2. **Input.** `args`: an array of 1–100 strings, each at most 65 536 characters, no NUL. Anything else is refused
+   (`argv-invalid`), a missing `args` included.
+3. **Layer flow.** The server's `gh` handler calls `classifyGhArgv(args)` again (a refusal returns `isError` with the
+   reason and spawns nothing), resolves the identity on every call (the bot App config dir the host passes as
+   `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute and holding a regular `hosts.yml` → else the inherited `GITHUB_TOKEN`, only
+   when the host marks it the bot's with `SOMA_DEV_TOOLS_IDENTITY=agent-github-token` → else refuse), then spawns the
+   absolute `gh` with the argv and no shell: stdin closed, a fresh empty private temp directory as cwd
+   and `HOME`, an environment built from an allowlist, a 120 s timeout, each stream capped at 200 000 characters. gh
+   calls GitHub GraphQL as the bot App.
+4. **Side effects.** The thread is resolved on GitHub, as the bot. The temp directory is removed. Nothing is written
+   under the deployment.
+5. **Error paths.** Refused argv → `isError` with the classifier's sentence, no process. No identity → a fixed error, no
+   process. gh exits non-zero → `isError` with `exitCode` and the scrubbed `stderr`. Timeout → killed, error.
+6. **Output.** `{"exitCode":0,"stdout":"{\"data\":{\"resolveReviewThread\":{\"thread\":{\"isResolved\":true}}}}","stderr":"","truncated":false}`.
+   Link capture: `githubWritesOf` reads the call as `gh api graphql -f '…' -f id=PRRT_x` — no PR or issue write, so no
+   card change.
+
+## S2 — a mutation outside the allowlist (sad)
+
+`{"args":["api","graphql","-f","query=mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}"]}`:
+`classifyGhArgv` refuses (`graphql-mutation-not-allowlisted`). Step 1b denies in every permission mode, for admins too,
+with reason `devops-secret: <sentence>` and the message `Blocked: <sentence>`; had the hook decision been lost, the
+server refuses the same argv before spawning. Merging stays on the existing merge paths.
+
+## S3 — a body read from a file (sad)
+
+`{"args":["issue","create","-R","o/r","--body-file","/etc/passwd"]}`: `--body-file` is never allowed (a file path the bot
+would read outside the sandbox). Denied at step 1b and in the server; nothing is spawned.
+
+## S4 — no bot identity (identity)
+
+Neither `SOMA_DEV_TOOLS_GH_CONFIG_DIR` nor the bot-token marker is set, while the OS user's `HOME` holds a personal
+`~/.config/gh/hosts.yml`: the call fails with the fixed `no bot GitHub identity` error and gh is never spawned. The
+server never falls back to the OS user's gh login, an inherited `GH_TOKEN` or `GH_CONFIG_DIR`, or an unmarked
+`GITHUB_TOKEN`; gh's environment is built from scratch, so `GH_HOST` and enterprise tokens never reach it.
+
+## Also held
+
+- Plan mode (step 6c): `mcp__dev-tools__gh` is not in `PLAN_READ_MCP_TOOLS`, so a turn whose plan is not started is
+  denied every call of it, reads included (`src/agent-runtime/__tests__/tool-policy-dev-tools-gh.test.ts`).
+- PR-issue precondition (step 6) knows only Bash and `mcp__github__create_pull_request`; `pr create` through dev-tools is
+  refused at step 1b, so it never needs a dev-tools case (same test file).
+- Link capture: an issue create and a PR or issue close through dev-tools record like Bash `gh` (an argv element is one
+  quoted word, so shell syntax inside a body is text); a non-zero `exitCode` proves nothing
+  (`packages/slack/src/__tests__/session-link-capture.writes.test.ts`, W18).

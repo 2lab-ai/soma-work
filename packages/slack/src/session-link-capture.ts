@@ -184,6 +184,11 @@ export interface GitHubWrite {
   number?: number;
   /** `cli`: written by `gh pr|issue create|merge|close`, whose output is gh's own line or URL — never a projection. */
   via?: 'cli';
+  /**
+   * `dev-tools-gh`: made by the dev-tools MCP `gh` tool, whose result wraps gh's output in one JSON object
+   * `{exitCode, stdout, stderr, truncated}` — its effects are read from the two streams, as a Bash gh's from its output.
+   */
+  wrapper?: 'dev-tools-gh';
 }
 
 /** What a write did, proven by its result (onToolResult). */
@@ -1720,10 +1725,58 @@ function mcpWrite(toolName: string, input: Record<string, unknown>): GitHubWrite
   }
 }
 
+// The dev-tools MCP `gh` tool: gh run with an argv (`{ args: string[] }`, at most 100), no shell.
+const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
+const MAX_DEV_TOOLS_ARGS = 100;
+/** A word the shell reads back as itself: no quote, space, expansion, operator, glob or comment character. */
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/**
+ * A dev-tools `gh` argv as the command a shell would run: `gh`, then each argument one word (single-quoted unless
+ * plain); undefined when it is not 1-100 strings. Its writes are read from this text, and the GitHub receipt correlates
+ * them on it (`githubWriteInputOf`), as a Bash gh call's.
+ */
+export function ghCommandOf(args: unknown): string | undefined {
+  if (!Array.isArray(args) || args.length === 0 || args.length > MAX_DEV_TOOLS_ARGS) return undefined;
+  const words = ['gh'];
+  for (const arg of args) {
+    if (typeof arg !== 'string') return undefined;
+    words.push(PLAIN_WORD.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`);
+  }
+  return words.join(' ');
+}
+
+/**
+ * gh's output inside a dev-tools `gh` result: stdout, then stderr. A non-zero `exitCode` printed nothing that proves a
+ * write. A text that is not the wrapper object is gh's output as it is.
+ */
+function devToolsGhOutput(text: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return text;
+  const { exitCode, stdout, stderr } = parsed as Record<string, unknown>;
+  if (typeof stdout !== 'string' || typeof stderr !== 'string') return text;
+  if (exitCode !== 0) return '';
+  if (!stdout || !stderr) return stdout || stderr;
+  return stdout.endsWith('\n') ? `${stdout}${stderr}` : `${stdout}\n${stderr}`;
+}
+
 /** The GitHub PR and issue writes a tool call makes, read from its input alone. Pure; never throws. */
 export function githubWritesOf(toolName: unknown, input: unknown): GitHubWrite[] {
   if (typeof toolName !== 'string' || !input || typeof input !== 'object') return [];
   const fields = input as Record<string, unknown>;
+  if (toolName === DEV_TOOLS_GH_TOOL) {
+    // The writes of the same gh command in Bash; the marker tells githubEffectsOf how the result is shaped.
+    const command = ghCommandOf(fields.args);
+    if (command === undefined || command.length > 200_000) return [];
+    const out: GitHubWrite[] = [];
+    shellWrites(command, 0, out);
+    return out.slice(0, MAX_WRITES).map((w) => ({ ...w, wrapper: 'dev-tools-gh' as const }));
+  }
   if (toolName !== 'Bash') {
     const w = mcpWrite(toolName, fields);
     return w ? [w] : [];
@@ -1739,6 +1792,24 @@ export function githubWritesOf(toolName: unknown, input: unknown): GitHubWrite[]
   shellWrites(fields.command, 0, out);
   // A model-written command makes a handful; a bound keeps one pathological call cheap to prove.
   return out.slice(0, MAX_WRITES);
+}
+
+/**
+ * A write call's input as text, for the GitHub receipt's correlation (a title or head the call names): a Bash call's
+ * command, a dev-tools `gh` call's argv as its gh command (`ghCommandOf`), any other call's input as JSON. Never throws.
+ */
+export function githubWriteInputOf(toolName: unknown, input: unknown): string {
+  const fields = input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined;
+  if (toolName === DEV_TOOLS_GH_TOOL) {
+    const command = ghCommandOf(fields?.args);
+    if (command !== undefined) return command;
+  }
+  if (typeof fields?.command === 'string') return fields.command;
+  try {
+    return JSON.stringify(fields ?? {}) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 interface FoundObject {
@@ -2008,7 +2079,8 @@ export function githubEffectsOf(
     if (!r || r.isError || !r.toolUseId) continue;
     const ws = writes.get(r.toolUseId);
     if (!ws || ws.length === 0) continue;
-    const text = resultText(r.result);
+    const raw = resultText(r.result);
+    const text = ws.some((w) => w.wrapper === 'dev-tools-gh') ? devToolsGhOutput(raw) : raw;
     if (!text) continue;
     const idx = indexResult(text);
     for (const e of createEffects(ws, idx)) add({ ...e, toolUseId: r.toolUseId });

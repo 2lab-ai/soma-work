@@ -13,7 +13,13 @@
  *   W5  merge and close: proven by their own result; the target comes from the call
  */
 import { describe, expect, it } from 'vitest';
-import { type GitHubEffect, githubEffectsOf, githubWritesOf } from '../session-link-capture';
+import {
+  type GitHubEffect,
+  ghCommandOf,
+  githubEffectsOf,
+  githubWriteInputOf,
+  githubWritesOf,
+} from '../session-link-capture';
 import fixtures from './fixtures/github-write-leaks.json';
 
 interface Call {
@@ -1503,5 +1509,160 @@ describe('githubEffectsOf — merge and close', () => {
       ['close', 'issue', 'https://github.com/a/b/issues/30'],
       ['close', 'issue', 'https://github.com/a/b/issues/31'],
     ]);
+  });
+});
+
+describe('W18 — the dev-tools gh tool (`mcp__dev-tools__gh`, an argv) reads like gh in Bash', () => {
+  const DEV_TOOLS_GH = 'mcp__dev-tools__gh';
+  /** The dev-tools result: gh's two streams in one JSON object. */
+  const wrapped = (stdout: string, stderr = '', exitCode = 0) =>
+    JSON.stringify({ exitCode, stdout, stderr, truncated: false });
+  const devTools = (args: unknown, result: unknown, isError?: boolean): Call => ({
+    toolName: DEV_TOOLS_GH,
+    input: { args },
+    result,
+    isError,
+  });
+  /** The writes without the dev-tools marker, to compare with the Bash command's. */
+  const plain = (args: unknown) =>
+    githubWritesOf(DEV_TOOLS_GH, { args }).map(({ wrapper, ...w }) => {
+      expect(wrapper).toBe('dev-tools-gh');
+      return w;
+    });
+
+  it('reads the writes of the argv as the quoted `gh …` command', () => {
+    expect(plain(['issue', 'create', '-R', 'o/r', '--title', 'Bug', '--body', 'Steps'])).toEqual([
+      { op: 'create', kind: 'issue', repo: 'o/r', via: 'cli' },
+    ]);
+    expect(plain(['pr', 'close', '5', '-R', 'o/r'])).toEqual([
+      { op: 'close', kind: 'pr', repo: 'o/r', number: 5, via: 'cli' },
+    ]);
+    expect(plain(['issue', 'close', '7', '-R', 'o/r', '-r', 'completed'])).toEqual([
+      { op: 'close', kind: 'issue', repo: 'o/r', number: 7, via: 'cli' },
+    ]);
+    expect(plain(['api', '-X', 'PATCH', 'repos/o/r/issues/31', '-f', 'state=closed'])).toEqual(
+      githubWritesOf('Bash', { command: 'gh api -X PATCH repos/o/r/issues/31 -f state=closed' }),
+    );
+  });
+
+  it('a read writes nothing', () => {
+    const writes = plain(['pr', 'view', '5', '-R', 'o/r', '--json', 'url']);
+    expect(writes).toEqual(githubWritesOf('Bash', { command: 'gh pr view 5 -R o/r --json url' }));
+    expect(writes.filter((w) => w.op !== 'read')).toEqual([]);
+  });
+
+  it('an argument is one word: shell syntax inside it is text, never a second command', () => {
+    for (const body of [
+      'done; gh issue close 9 -R x/y',
+      'line one\ngh issue close 9 -R x/y',
+      '$(gh issue close 9 -R x/y)',
+      '`gh issue close 9 -R x/y`',
+      "it's | gh pr close 9 -R x/y && gh pr merge 9 -R x/y",
+      "'; gh issue close 9 -R x/y; echo '",
+      '# a comment',
+      '',
+    ]) {
+      expect(plain(['issue', 'create', '-R', 'o/r', '--title', 'T', '--body', body]), body).toEqual([
+        { op: 'create', kind: 'issue', repo: 'o/r', via: 'cli' },
+      ]);
+    }
+  });
+
+  it('garbage input records nothing and never throws', () => {
+    const hostile = {
+      toString() {
+        throw new Error('no');
+      },
+    };
+    for (const input of [
+      undefined,
+      null,
+      'gh issue create -R o/r',
+      {},
+      { args: 'issue create -R o/r' },
+      { args: null },
+      { args: [] },
+      { args: [1, 2] },
+      { args: ['issue', 'create', '-R', 'o/r', 7] },
+      { args: [hostile] },
+      { args: { 0: 'issue', 1: 'create', length: 2 } },
+      { args: Array.from({ length: 101 }, () => 'issue') },
+      { args: ['issue', 'create', '-R', 'o/r', '--body', 'x'.repeat(200_001)] },
+      { command: 'gh issue create -R o/r' },
+    ]) {
+      expect(() => githubWritesOf(DEV_TOOLS_GH, input)).not.toThrow();
+      expect(githubWritesOf(DEV_TOOLS_GH, input), JSON.stringify(input)?.slice(0, 80)).toEqual([]);
+    }
+  });
+
+  it('effects are read from the streams the result wraps (stdout, then stderr)', () => {
+    expect(
+      effectsOf(
+        devTools(
+          ['issue', 'create', '-R', 'o/r', '--title', 'Bug', '--body', 'x'],
+          wrapped('https://github.com/o/r/issues/34\n'),
+        ),
+        devTools(['pr', 'close', '5', '-R', 'o/r'], wrapped('', '✓ Closed pull request o/r#5 (feat: x)\n')),
+        devTools(
+          ['issue', 'close', '7', '-R', 'o/r'],
+          [{ type: 'text', text: wrapped('', '✓ Closed issue o/r#7 (bug)\n') }],
+        ),
+        devTools(
+          ['api', '-X', 'PATCH', 'repos/o/r/issues/31', '-f', 'state=closed'],
+          wrapped('{"number":31,"html_url":"https://github.com/o/r/issues/31","state":"closed"}'),
+        ),
+      ).map(short),
+    ).toEqual([
+      ['create', 'issue', 'https://github.com/o/r/issues/34'],
+      ['close', 'pr', 'https://github.com/o/r/pull/5'],
+      ['close', 'issue', 'https://github.com/o/r/issues/7'],
+      ['close', 'issue', 'https://github.com/o/r/issues/31'],
+    ]);
+  });
+
+  it('a result that is gh output as it is (not wrapped) is read as it is', () => {
+    expect(
+      effectsOf(
+        devTools(['issue', 'create', '-R', 'o/r', '--title', 'Bug', '--body', 'x'], 'https://github.com/o/r/issues/35'),
+      ).map(short),
+    ).toEqual([['create', 'issue', 'https://github.com/o/r/issues/35']]);
+  });
+
+  it('a failed gh, an error result, a read and a refusal record nothing', () => {
+    const create = ['issue', 'create', '-R', 'o/r', '--title', 'Bug', '--body', 'x'];
+    expect(
+      effectsOf(
+        // gh exited non-zero: whatever it printed proves nothing, even if the error flag was lost.
+        devTools(create, wrapped('https://github.com/o/r/issues/36\n', 'HTTP 500', 1)),
+        devTools(create, wrapped('https://github.com/o/r/issues/37\n', '', 1), true),
+        devTools(
+          ['pr', 'view', '5', '-R', 'o/r', '--json', 'url', '-q', '.url'],
+          wrapped('https://github.com/o/r/pull/5\n'),
+        ),
+        devTools(['pr', 'merge', '5', '-R', 'o/r'], 'gh pr merge is not available here', true),
+      ),
+    ).toEqual([]);
+  });
+
+  it('the receipt correlates the call on the gh command its argv is (title, head), as a Bash gh call', () => {
+    const args = ['pr', 'create', '-R', 'o/r', '--head', 'fix/x', '--title', "it's done"];
+    expect(ghCommandOf(args)).toBe("gh pr create -R o/r --head fix/x --title 'it'\\''s done'");
+    expect(githubWriteInputOf(DEV_TOOLS_GH, { args })).toBe(ghCommandOf(args));
+    expect(githubWriteInputOf('Bash', { command: 'gh issue create -t x' })).toBe('gh issue create -t x');
+    expect(githubWriteInputOf('mcp__github__create_issue', { owner: 'o', repo: 'r', title: 'x' })).toBe(
+      '{"owner":"o","repo":"r","title":"x"}',
+    );
+    for (const input of [undefined, null, 'x', {}, { args: [1] }, { args: 'issue create' }]) {
+      expect(() => githubWriteInputOf(DEV_TOOLS_GH, input)).not.toThrow();
+    }
+    expect(githubWriteInputOf(DEV_TOOLS_GH, { args: 'issue create' })).toBe('{"args":"issue create"}');
+  });
+
+  it('only the dev-tools gh call is unwrapped: a Bash result shaped like the wrapper stays text', () => {
+    expect(
+      effectsOf(
+        bash('gh issue create -R o/r -t x -b y > /dev/null; cat r.json', wrapped('https://github.com/o/r/issues/38\n')),
+      ),
+    ).toEqual([]);
   });
 });

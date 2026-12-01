@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { WebClient } from '@slack/web-api';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpManager } from '../mcp-manager';
 
 const { sharedStore } =
@@ -21,7 +21,13 @@ vi.mock('../env-paths', async (importOriginal) => {
   };
 });
 
+import { isAdminUser, resetAdminUsersCache } from '../admin-utils';
+import { clearAgentGhConfigDir, writeAgentGhHosts } from '../github/agent-gh-config';
 import { McpConfigBuilder } from '../mcp-config-builder';
+
+// Token-shaped fixtures, assembled so no scanner reads them as real credentials.
+const BOT_APP_TOKEN = ['ghs', 'e2eE2eE2'.repeat(5)].join('_');
+const SOMEONE_ELSES_TOKEN = ['gho', 'Pp7Qq6Rr'.repeat(4)].join('_');
 
 function createMockMcpManager(): McpManager {
   return {
@@ -492,6 +498,95 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
         secondServer?.instance?.close().catch(() => undefined),
       ]);
     }
+  });
+
+  describe('dev-tools: gh as the bot, outside the sandbox', () => {
+    const slack = { channel: 'C123', threadTs: '1700000000.000000', user: 'U123' };
+    const keys = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_CONFIG_DIR', 'ADMIN_USERS'] as const;
+    let saved: Record<string, string | undefined>;
+    let dirs: string[];
+
+    beforeEach(() => {
+      saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+      for (const key of keys) delete process.env[key];
+      process.env.ADMIN_USERS = 'UADMIN0001';
+      resetAdminUsersCache();
+      clearAgentGhConfigDir();
+      dirs = [];
+    });
+    afterEach(() => {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      resetAdminUsersCache();
+      clearAgentGhConfigDir();
+      for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    /** Serves a bot-owned hosts.yml the way the App token refresh does. */
+    async function serveBotGhConfig(): Promise<string> {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-tools-e2e-')));
+      dirs.push(dir);
+      await writeAgentGhHosts(dir, BOT_APP_TOKEN);
+      return dir;
+    }
+
+    /**
+     * The SDK hands every MCP server config to the CLI on its command line (`--mcp-config <json>`), where other
+     * processes can read it: no server's env or args may carry the GitHub token, or anything token-shaped.
+     */
+    function expectNoGithubTokenInServerConfigs(config: {
+      mcpServers?: Record<string, { env?: unknown; args?: unknown }>;
+    }): void {
+      for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
+        const visible = JSON.stringify({ env: server.env ?? {}, args: server.args ?? [] });
+        expect(visible, name).not.toContain(BOT_APP_TOKEN);
+        expect(visible, name).not.toMatch(/gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/);
+      }
+    }
+
+    it('a non-admin Slack turn gets dev-tools and mcp__dev-tools when the bot GitHub config dir is served', async () => {
+      const dir = await serveBotGhConfig();
+      // The served dir wins over the token, as it does for agent shells (query-env-builder).
+      process.env.GITHUB_TOKEN = BOT_APP_TOKEN;
+      process.env.GH_TOKEN = SOMEONE_ELSES_TOKEN;
+      expect(isAdminUser(slack.user)).toBe(false);
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+      const server = config.mcpServers?.['dev-tools'];
+      expect(server).toBeDefined();
+      expect(path.basename(executablePath(server))).toMatch(/^dev-tools-mcp-server\.(ts|js)$/);
+      expect(server.env).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir });
+      expect(config.allowedTools).toContain('mcp__dev-tools');
+      expectNoGithubTokenInServerConfigs(config);
+    });
+
+    it("without a served dir, the bot's own GITHUB_TOKEN is the identity: a constant marker, never the token", async () => {
+      process.env.GITHUB_TOKEN = BOT_APP_TOKEN;
+      process.env.GH_TOKEN = SOMEONE_ELSES_TOKEN;
+      process.env.GH_CONFIG_DIR = '/tmp/someone-elses-gh';
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+      // The server reads the token from the agent environment it inherits (query-env-builder layer 1b), which
+      // reaches it through the process environment, not the command line.
+      expect(config.mcpServers?.['dev-tools'].env).toEqual({ SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token' });
+      expect(config.allowedTools).toContain('mcp__dev-tools');
+      expectNoGithubTokenInServerConfigs(config);
+    });
+
+    it('no bot identity (only GH_TOKEN or GH_CONFIG_DIR, which may be anyone’s) registers no dev-tools', async () => {
+      process.env.GH_TOKEN = SOMEONE_ELSES_TOKEN;
+      process.env.GH_CONFIG_DIR = '/tmp/someone-elses-gh';
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+      expect(config.mcpServers?.['dev-tools']).toBeUndefined();
+      expect(config.allowedTools).not.toContain('mcp__dev-tools');
+    });
+
+    it('no Slack context registers no dev-tools, identity or not', async () => {
+      await serveBotGhConfig();
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig();
+      expect(config.mcpServers?.['dev-tools']).toBeUndefined();
+      expect(config.allowedTools).not.toContain('mcp__dev-tools');
+    });
   });
 
   it('does not register permission-prompt or its prompt tool without Slack context', async () => {

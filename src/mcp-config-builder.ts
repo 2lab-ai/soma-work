@@ -22,6 +22,7 @@ import { substituteEnvVars } from './config-env-substitution';
 import { getArtifactStore } from './conversation/artifacts';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from './env-paths';
 import { isEnvironmentUser } from './env-users';
+import { getAgentGhConfigDir } from './github/agent-gh-config';
 import { NATIVE_BYPASS_TOOLS } from './hooks/bypass-permission-guard';
 import {
   type InternalMcpServerCommand,
@@ -210,6 +211,10 @@ export class McpConfigBuilder {
       internalServers['user-action'] = { command, args };
       // .prd/36 — lanes (deploy, QA, …) are lined up by keys in one ledger; this thread is the holder.
       internalServers['work-queue'] = this.buildWorkQueueServer(slackContext);
+      // gh as the bot, outside the sandbox (a non-admin sandbox cannot run gh) — only while the bot has a GitHub
+      // identity to give it. Allowed below for every user, like the default `github` MCP, which also acts as the bot.
+      const devTools = this.buildDevToolsServer();
+      if (devTools) internalServers['dev-tools'] = devTools;
     }
 
     // slack-mcp on every Slack turn with a thread (hasSlackThread): its file and link tools feed 산출물.
@@ -311,6 +316,7 @@ export class McpConfigBuilder {
     config.allowedTools = this.buildAllowedTools(slackContext, userBypass, contextUser, !!executionContext);
     if (internalServers[EPIC_SERVER]) config.allowedTools.push(`mcp__${EPIC_SERVER}`);
     if (internalServers[PLAN_SERVER]) config.allowedTools.push(`mcp__${PLAN_SERVER}`);
+    if (internalServers['dev-tools']) config.allowedTools.push('mcp__dev-tools');
 
     this.logger.debug('Added MCP configuration', {
       serverCount: Object.keys(config.mcpServers ?? {}).length,
@@ -424,6 +430,27 @@ export class McpConfigBuilder {
         SOMA_CONFIG_FILE: CONFIG_FILE,
       },
     };
+  }
+
+  /**
+   * The dev-tools server (`gh` as the bot), or none when the bot has no GitHub identity — in the order agent shells
+   * get it (query-env-builder layer 1b). The served App config dir first (its hosts.yml is rewritten on every token
+   * refresh), passed under the server's own name: the agent environment the server inherits has a GH_CONFIG_DIR the
+   * operator's claude.env may override. Else the bot's own GITHUB_TOKEN — but never the token itself: the SDK puts
+   * every server config on the CLI's command line (`--mcp-config`). The constant marker tells the server that the
+   * GITHUB_TOKEN it inherits through the process environment (layer 1b) is the bot's; GH_TOKEN there may be anyone's.
+   */
+  private buildDevToolsServer(): { command: string; args: string[]; env: Record<string, string> } | undefined {
+    const configDir = getAgentGhConfigDir();
+    const identity: Record<string, string> | undefined = configDir
+      ? { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir }
+      : process.env.GITHUB_TOKEN
+        ? // The literal of the server's AGENT_GITHUB_TOKEN_MARKER (packages/mcp-servers/dev-tools).
+          { SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token' }
+        : undefined;
+    if (!identity) return undefined;
+    const command = this.getInternalServerCommand('dev-tools');
+    return { command: command.command, args: command.args, env: identity };
   }
 
   /** The user-action server: stateless — it validates and inspects; the host stores and shows the record. */

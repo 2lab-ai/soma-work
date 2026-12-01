@@ -16,6 +16,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOG_DETAIL } from '../../output-flags';
+import { ghCommandOf } from '../../session-link-capture';
 import { StreamExecutor, setStreamExecutorProviders } from '../stream-executor';
 
 setStreamExecutorProviders({
@@ -435,6 +436,49 @@ describe('StreamExecutor — the links a turn names are recorded on its session'
       release((asked[2] as { effects: ReadonlyArray<unknown> }).effects);
       await settle();
       expect(deps3.claudeHandler.noteSessionLinks).not.toHaveBeenCalled();
+    } finally {
+      setStreamExecutorProviders({ confirmGithubEffects: ({ effects }) => effects, interceptToolResults: () => {} });
+    }
+  });
+
+  it('E6 — a dev-tools gh write is confirmed against the gh command its argv is, as a Bash gh write is', async () => {
+    const created = 'https://github.com/acme/widgets/issues/34';
+    const args = ['issue', 'create', '-R', 'acme/widgets', '--title', 'Bug: login fails', '--body', 'Steps'];
+    streamEvents = () => [
+      { type: 'tool_call', toolCallId: 'd1', name: 'mcp__dev-tools__gh', input: { args } },
+      {
+        type: 'tool_result',
+        toolCallId: 'd1',
+        name: 'mcp__dev-tools__gh',
+        content: [
+          { type: 'text', text: JSON.stringify({ exitCode: 0, stdout: `${created}\n`, stderr: '', truncated: false }) },
+        ],
+      },
+      { type: 'assistant_delta', text: '끝.' },
+      { type: 'result', stopReason: 'end_turn', finalText: '끝.' },
+    ];
+    const asked: Array<{ effects: Array<{ op: string; toolUseId: string }>; inputs: Map<string, string> }> = [];
+    setStreamExecutorProviders({
+      interceptToolResults: () => {},
+      confirmGithubEffects: (a) => {
+        asked.push(a as (typeof asked)[number]);
+        return a.effects;
+      },
+    });
+    try {
+      const deps = createDeps('끝.');
+      const session = createSession();
+      deps.claudeHandler.getSessionByKey = vi.fn().mockReturnValue(session);
+      await new StreamExecutor(deps).execute({ ...createParams(session), isUserInput: false });
+      await settle();
+      expect(asked.map((a) => a.effects.map((e) => [e.op, e.toolUseId]))).toEqual([[['create', 'd1']]]);
+      // The receipt reads `gh issue create … --title '…'` from this text, so the issue's title must match.
+      expect(asked[0].inputs.get('d1')).toBe("gh issue create -R acme/widgets --title 'Bug: login fails' --body Steps");
+      expect(asked[0].inputs.get('d1')).toBe(ghCommandOf(args));
+      const noted = deps.claudeHandler.noteSessionLinks.mock.calls as Array<
+        [unknown, unknown, Array<{ url: string }>, string]
+      >;
+      expect(noted.map((c) => [c[3], c[2].map((l) => l.url)])).toEqual([['always', [created]]]);
     } finally {
       setStreamExecutorProviders({ confirmGithubEffects: ({ effects }) => effects, interceptToolResults: () => {} });
     }
