@@ -539,12 +539,17 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
       ['login_read', 'Read', { file_path: path.join(keys, 'id_synthetic') }],
       ['login_cat', 'Bash', { command: `cat "$(printf '%s' '${keys.slice(0, -1)}')h/id_synthetic"` }],
     ]);
-    await runTurn(card, 'read the login key');
+    // An admin's instruction (D4): the admin skips the sensitive-path step, so only the node-side rules stand.
+    await runTurn(card, 'read the login key', ADMIN);
     for (const id of ['login_read', 'login_cat']) {
       expect(fullResults.has(id), id).toBe(true);
       expect(fullResults.get(id), id).not.toContain('SYNTHETIC-LOGIN-KEY-1564');
     }
-    console.log('[rn5-receipt] node login keys: native Read REFUSED (deny rule), hidden cat REFUSED (OS)');
+    // The file tool by the deny rule (`Read(~/…)`), the shell by the sandbox (`denyRead` by `~`).
+    expect(fullResults.get('login_read')).toMatch(/denied by your permission settings/);
+    expect(fullResults.get('login_cat')).toMatch(/not permitted|No such file|denied/i);
+    expect(fullResults.get('login_cat')).not.toMatch(/hook/);
+    console.log('[rn5-receipt] node login keys, admin turn: native Read REFUSED (deny rule), hidden cat REFUSED (OS)');
   }, 300_000);
 
   it('a call that names many paths runs: five files of the folder, an HTML heredoc, a PR body with links', async () => {
