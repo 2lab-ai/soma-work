@@ -1016,6 +1016,79 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await main.settle();
   });
 
+  // Review round 5 of #1571 (astra P1): a request handed back to main before the dispatch switch went off is still tracked
+  // to its end — the main CLI's first open tells the line (`started`) whether or not the planner is installed, so a
+  // restart before its main turn ends does not run it again. New node placements stay off with the switch.
+  it.each([
+    ['off', false],
+    ['on', true],
+  ])('review round 5 (P1) — switch %s: a handed request whose main turn opened is not re-entered after a restart', async (_label, on) => {
+    if (on) installPlanner(undefined);
+    sessions.set('C123:700.0', {
+      ownerId: OWNER,
+      channelId: CHANNEL,
+      threadTs: '700.0',
+      threadRootTs: '700.0',
+      title: 'handed',
+    });
+    const handed: UserTaskLedger = {
+      version: 1,
+      entries: [
+        {
+          id: 'h1',
+          userId: OWNER,
+          kind: 'request',
+          sessionKey: 'C123:700.0',
+          channel: CHANNEL,
+          threadTs: '700.0',
+          preview: 'handed',
+          enqueuedAt: 1,
+          state: 'waiting',
+          nodeRequest: 'handedToMain',
+          message: message('700.0', { ts: '700.01', text: 'handed', routeContext: { mainFallback: true } }),
+        },
+      ],
+    };
+    let atStart: UserTaskLedger | undefined;
+    let boot: { queue: UserTaskQueue; ledger: () => UserTaskLedger } | undefined;
+    startWithContinuation.mockImplementationOnce(async () => {
+      // The claude handler at the main CLI's first `system/init`.
+      nodeRunStarted('C123:700.0');
+      atStart = structuredClone(boot!.ledger());
+      return { hasPendingChoice: false };
+    });
+    boot = restartFrom(handed);
+    boot.queue.release(OWNER);
+    await vi.waitFor(() => expect(atStart).toBeDefined());
+    await slotFree('C123:700.0');
+    expect(runsOf('700.01')).toBe(1);
+    expect(atStart!.entries).toEqual([expect.objectContaining({ id: 'h1', nodeRequest: 'started' })]);
+    // The run ended: let go.
+    expect(boot.ledger().entries).toEqual([]);
+
+    const after = restartFrom(atStart!);
+    after.queue.release(OWNER);
+    await tick();
+    await tick();
+    expect(runsOf('700.01')).toBe(1);
+    expect(after.queue.snapshot().entries).toEqual([]);
+  });
+
+  it('golden: switch off, nothing held — a main card’s turn opening its CLI writes nothing to the line', async () => {
+    let saves = 0;
+    const plain = new UserTaskQueue({
+      store: { load: () => undefined, save: () => void saves++ },
+      limitFor: () => 1,
+      runningTasks: (u) => handler.runningTasksOf(u),
+      start: () => undefined,
+      interrupt: () => 'stopped' as const,
+    });
+    handler.setUserTaskQueue(plain);
+    nodeRunStarted('C123:100.0');
+    expect(saves).toBe(0);
+    expect(plain.snapshot().entries).toEqual([]);
+  });
+
   // Review round 3 of #1571 (fable P2): with the switches off nothing of the node fallback exists — a thread's own
   // follow-ups drain after its run though the line has an entry of that thread waiting (here the resume entry 먼저 진행
   // left for it), as before this PR.
