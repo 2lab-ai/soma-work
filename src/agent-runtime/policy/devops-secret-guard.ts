@@ -472,6 +472,44 @@ function commandReaches(unquoted: string, facts: PathFactsHost, cwd?: string): '
   return null;
 }
 
+/** The longest name a file system gives one entry (`NAME_MAX`): a longer argument is no file's name. */
+const MAX_FILE_NAME = 255;
+
+/** A heredoc's operator and its delimiter (`<<EOF`, `<<-'EOF'`, `<< "EOF"`). */
+const HEREDOC_RE = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g;
+
+/** One shell argument piece: single-quoted, double-quoted, or a run of anything but white space and operators. */
+const SHELL_ARGUMENT_RE = /'([^']*)'|"((?:[^"\\]|\\.)*)"|([^\s;&|()<>`'"]+)/g;
+
+/**
+ * Review round 3 of #1564 (D7) — the arguments of a shell string that name a single entry of the folder it runs in (no
+ * `/`): bare, quoted (white space and all), after a redirection. Not text: a heredoc's body, an option (`-x`), and an
+ * argument longer than any file name (a commit message). An `=` value counts too. When in doubt, a name.
+ */
+function singleNameArguments(command: string): string[] {
+  const lines = command.split('\n');
+  const kept: string[] = [];
+  let waiting: string[] = [];
+  for (const line of lines) {
+    if (waiting.length > 0) {
+      if (line.replace(/^\t+/, '') === waiting[0]) waiting = waiting.slice(1);
+      continue;
+    }
+    kept.push(line);
+    for (const match of line.matchAll(HEREDOC_RE)) waiting.push(match[2]);
+  }
+  const names = new Set<string>();
+  for (const match of kept.join('\n').matchAll(SHELL_ARGUMENT_RE)) {
+    const argument = match[1] ?? match[2] ?? match[3] ?? '';
+    for (const name of [argument, argument.slice(argument.indexOf('=') + 1)]) {
+      if (name === '' || name.includes('/') || name.includes('\n') || name.startsWith('-')) continue;
+      if (name.length > MAX_FILE_NAME) continue;
+      names.add(name);
+    }
+  }
+  return [...names];
+}
+
 /** Most alternatives a brace pattern may expand to before the check gives up enumerating it. */
 const MAX_GLOB_ALTERNATIVES = 256;
 
@@ -579,6 +617,16 @@ export function checkDevopsSecretCommand(
   const reaches = commandReaches(unquoted, facts, cwd);
   if (reaches === 'store') return SECRET_STORE_REASON;
   if (reaches === 'agent') return NODE_AGENT_HOME_REASON;
+  // Review round 3 of #1564 (D7) — on a node card a single name is an entry of the card's folder: asked about too (a link
+  // there to a protected file). The main host leaves it to its CLI deny rules, as before.
+  if (cwd !== undefined) {
+    const roots = storeRoots(facts);
+    const agent = agentHomeRoots(facts);
+    for (const name of singleNameArguments(command)) {
+      if (isSecretStorePath(name, false, facts, roots, true, cwd)) return SECRET_STORE_REASON;
+      if (isAgentHomePath(name, false, facts, { cwd }, agent)) return NODE_AGENT_HOME_REASON;
+    }
+  }
   for (const words of shellSegments(unquoted)) {
     for (let i = 0; i < words.length; i++) {
       const name = basename(words[i]);

@@ -292,6 +292,10 @@ function programFolderRules(input: MaterializeInput): string[] {
       if (keep.some((p) => isWithin(p, spelling))) {
         throw new NodeProfileError(`a folder this node runs programs from holds the work root or the turn's folder`);
       }
+      // Review round 3 of #1564 — an owner's sandbox-off turn writes the whole work root.
+      if (keep.some((p) => isWithin(spelling, p))) {
+        throw new NodeProfileError(`a folder this node runs programs from lies inside the work root`);
+      }
       rules.push(`Edit(/${spelling})`, `Edit(/${spelling}/**)`);
     }
   }

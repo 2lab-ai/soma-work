@@ -316,6 +316,39 @@ describe('materializeProfile', () => {
     made.release();
   });
 
+  // Review round 3 of #1564: an owner's sandbox-off turn writes the whole work root — the CLI's settings folder or the
+  // agent's Node.js inside it is one a turn could rewrite: the spawn is refused.
+  it('review round 3 of #1564: a program folder inside the work root refuses the spawn', async () => {
+    const n = node('inside-work');
+    const settingsInside = path.join(n.workRoot, 'claude-config');
+    fs.mkdirSync(settingsInside, { recursive: true });
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: [settingsInside],
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root/);
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
+  it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
+    const n = node('home-inside-work');
+    const inside = path.join(n.workRoot, '.soma-agent');
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        pluginsDir: path.join(inside, 'plugins'),
+        projectConfigDir: path.join(inside, 'project-config'),
+        agentHome: agentHomeOf(agentPaths(inside)),
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(NodeProfileError);
+  });
+
   it('review round 2 of #1564: a program folder reached through a link is denied by both spellings', async () => {
     const n = node('linked-programs');
     const realBin = path.join(dir, 'linked-programs', 'tools', 'real-bin');

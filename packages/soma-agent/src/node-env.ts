@@ -110,7 +110,8 @@ export const TURN_TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp'];
  * Bot review of #1564 at 718a1319 (P1) — the CLI's PATH with no folder a turn can write: the CLI runs programs by name
  * outside the sandbox (its own git, its hooks' and MCP servers' programs), so a program planted on its PATH would run
  * there and read the agent's key. Kept: absolute entries neither inside nor above a `writable` root, as written and as
- * the file system resolves them (a link into the work root is the work root). Dropped: relative and empty entries (the
+ * the file system resolves them (a link into the work root is the work root), holding no program that is a link into
+ * one. Dropped: relative and empty entries (the
  * folder the CLI stands in — the card's), and the rest; none kept, the system folders. Read once, when the agent
  * starts. Undefined stays undefined.
  */
@@ -126,12 +127,32 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
   };
   const roots = writable.flatMap(spellings);
   const within = (p: string, root: string) => p === root || p.startsWith(root === '/' ? '/' : `${root}/`);
+  const writes = (p: string) => roots.some((root) => within(p, root));
+  // Review round 3 of #1564 — a program that is a link into a writable root is one a turn could replace (an owner's
+  // sandbox-off turn writes the whole work root): its folder goes too.
+  const linksIntoWritable = (folder: string) => {
+    let names: string[];
+    try {
+      names = fs.readdirSync(folder);
+    } catch {
+      return false;
+    }
+    return names.some((name) => {
+      const entry = path.join(folder, name);
+      try {
+        return fs.lstatSync(entry).isSymbolicLink() && writes(fs.realpathSync(entry));
+      } catch {
+        return false;
+      }
+    });
+  };
   const kept = pathEnv
     .split(path.delimiter)
     .filter(
       (entry) =>
         path.isAbsolute(entry) &&
-        spellings(entry).every((p) => roots.every((root) => !within(p, root) && !within(root, p))),
+        spellings(entry).every((p) => roots.every((root) => !within(p, root) && !within(root, p))) &&
+        !linksIntoWritable(entry),
     );
   // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in.
   return kept.length > 0 ? kept.join(path.delimiter) : SYSTEM_PATH;

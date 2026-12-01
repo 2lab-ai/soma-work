@@ -135,6 +135,25 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     }
   });
 
+  // Review round 3 of #1564: an owner's sandbox-off turn writes the whole work root, so a PATH program that is a link
+  // into it (or into the temp folder) is one a turn could replace: its folder leaves the CLI's PATH.
+  it('drops a PATH folder holding a program linked into a writable root', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-link-')));
+    const work = path.join(root, 'soma-work');
+    const linked = path.join(root, 'linked-bin');
+    const plain = path.join(root, 'plain-bin');
+    for (const folder of [work, linked, plain]) fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(work, 'git'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(work, 'git'), path.join(linked, 'git'));
+    fs.writeFileSync(path.join(plain, 'tool'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.symlinkSync('/usr/bin/true', path.join(plain, 'true-link'));
+    try {
+      expect(runnablePath([linked, plain, '/usr/bin'].join(':'), [work])).toBe([plain, '/usr/bin'].join(':'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
   // card's): the system folders instead.
   it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {
