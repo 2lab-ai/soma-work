@@ -151,7 +151,7 @@ function boot(opts: { hostRebooted?: boolean } = {}) {
     chainEnds.push([k, outcome]);
     const end = chainEndOf(outcome);
     if (!end || !registry.getSessionByKey(k)?.parentTaskId) return;
-    const hold = end.outcome === 'interrupted' && end.reason === 'shutdown' && handler.isResumeHeldAfterUncleanExit();
+    const hold = handler.isHeldChildCutEnd(k, end);
     registry.recordSessionChainEnd(k, end, hold ? { hold: true } : {});
   });
   const key = (threadTs: string) => registry.getSessionKey('C1', threadTs);
@@ -569,6 +569,40 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
 
     expect(b.chainEnds).toEqual([]);
     expect(b.registry.getSessionByKey(b.key('ts-epic'))?.resumeHeldAt).toBeUndefined();
+  });
+
+  it('a graceful deploy of a held boot stopping a running child is an ordinary end: the epic is not held', async () => {
+    // The boot held (ts-cut). An epic, nothing pending, with a child that was not held at boot (a person runs it).
+    writePreviousRun({ graceful: false, epic: true });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    const child = saved.find((s: any) => s.threadTs === 'ts-retry');
+    Object.assign(child, { parentTaskId: 'task-epic', planNodeId: 'n1' });
+    delete child.pendingRetryAt;
+    delete child.pendingRetrySessionId;
+    const epic = saved.find((s: any) => s.threadTs === 'ts-epic');
+    epic.epicEvents = undefined;
+    epic.activityState = 'idle';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot({ hostRebooted: true });
+    await runBoot(b);
+    expect(b.handler.isResumeHeldAfterUncleanExit()).toBe(true);
+
+    // The deploy's clearAll stops the child's running turn: `interrupted` · `shutdown`, as a cut turn's end reads.
+    (b.handler as any).noteChainSettled(b.key('ts-retry'), { result: 'interrupted', reason: 'shutdown' });
+
+    const live = b.registry.getSessionByKey(b.key('ts-epic'));
+    expect(live?.epicEvents).toEqual([expect.objectContaining({ outcome: 'interrupted', state: 'pending' })]);
+    expect(live?.resumeHeldAt).toBeUndefined();
+
+    // The graceful boot after the deploy: the epic wakes for its pending end, and no hold notice reaches its thread.
+    b.registry.saveSessions();
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    for (const rec of onDisk) rec.shutdownNotificationSent = true;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(onDisk));
+    const next = boot({ hostRebooted: false });
+    await runBoot(next);
+    expect(next.epicWake).toHaveBeenCalledWith(next.key('ts-epic'));
+    expect(texts(next.postMessage).filter((p: any) => p.ts === 'ts-epic' && p.text.includes(HELD))).toHaveLength(0);
   });
 
   it('a graceful boot has the shutdown stamps off disk before the first resume starts', async () => {

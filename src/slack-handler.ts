@@ -8821,6 +8821,21 @@ export class SlackHandler {
   }
 
   /**
+   * The chain end of a child's cut turn this boot held (재개 대기): the boot holds, the end is the restart cut's
+   * (`interrupted` · `shutdown`), and the child still waits for a person (`resumeHeldAt`). Its epic records it held,
+   * without a wake. Not a later stop of a child a person resumed — a graceful deploy's `clearAll` also ends a running
+   * turn `interrupted` · `shutdown`, and holding its epic then parked it across the deploy (re-review 2026-12-01).
+   */
+  isHeldChildCutEnd(sessionKey: string, end: { outcome: string; reason?: string }): boolean {
+    return (
+      this.recovery.heldAfterUncleanExit &&
+      end.outcome === 'interrupted' &&
+      end.reason === 'shutdown' &&
+      typeof this.claudeHandler.getSessionByKey?.(sessionKey)?.resumeHeldAt === 'number'
+    );
+  }
+
+  /**
    * E4 ⑥ (D7) — the boot scan: every top-level epic left with pending events is woken (`wake`). Not after an
    * unclean exit across a host boot: the load put the wakes that boot cut back to pending (`releaseCutEpicWakes`),
    * and a wake now would run the cut turn again with no person (2026-12-01). Such an epic is marked held

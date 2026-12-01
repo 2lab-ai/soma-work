@@ -56,10 +56,9 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
     const settled = section('slackHandler.setChainSettledListener((key, outcome) => {', '\n    });');
     expect(settled).toMatch(/const end = chainEndOf\(outcome\);/);
     expect(settled).toMatch(/epicRegistry\.recordSessionChainEnd\(key, end, hold \? \{ hold: true \} : \{\}\)/);
-    // 재개 대기 (2026-12-01): a child's cut turn the boot held tells its epic without waking it, and holds the epic.
-    expect(settled).toMatch(
-      /const hold =\s*end\.outcome === 'interrupted' && end\.reason === 'shutdown' && slackHandler\.isResumeHeldAfterUncleanExit\(\);/,
-    );
+    // 재개 대기 (2026-12-01): a child's cut turn the boot held tells its epic without waking it, and holds the epic —
+    // decided by the handler from the child's own hold (`isHeldChildCutEnd`), never from the boot flag alone.
+    expect(settled).toMatch(/const hold = slackHandler\.isHeldChildCutEnd\(key, end\);/);
     // An epic's chain end settles the wakes it ran (never one still being sent), then it may wake again.
     expect(settled).toMatch(/if \(session\.kind === 'epic'\) slackEpicWaker\.chainEnded\(key\);/);
     const waker = section('const slackEpicWaker = createSlackEpicWaker({', '\n    });');
@@ -70,11 +69,14 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
     // Behaviour: src/__tests__/boot-recovery.test.ts. Here: the wiring — read under the PID lock, handed to the load
     // and to the recovery, settled only there.
     expect(source).toMatch(/timing\('PID lock acquired'\);[\s\S]{0,400}const hostRebooted = noteHostBoot\(DATA_DIR\);/);
-    expect(source).toMatch(/slackHandler\.loadSavedSessions\(\{ hostRebooted \}\)/);
+    // Right after the load, a reboot it holds nothing for is settled (a graceful stop before a planned reboot).
+    expect(source).toMatch(
+      /slackHandler\.loadSavedSessions\(\{ hostRebooted \}\);[\s\S]{0,400}settleRebootUnlessHeld\(slackHandler, \{\s*hostRebooted,\s*settleRebootRecovery: \(\) => settleHostBootRecovery\(DATA_DIR\),\s*\}\);/,
+    );
     expect(source).toMatch(
       /runBootRecovery\(slackHandler, \{\s*hostRebooted,\s*settleRebootRecovery: \(\) => settleHostBootRecovery\(DATA_DIR\),\s*confirmSessionsSaved: \(\) => claudeHandler\.saveSessionsOrThrow\(\),/,
     );
-    expect(source.match(/settleHostBootRecovery\(/g)).toHaveLength(1);
+    expect(source.match(/settleHostBootRecovery\(/g)).toHaveLength(2);
   });
 
   it('W3 — an event wakes the epic (the Slack path, the only one since #855); the boot scan wakes a Slack epic', () => {

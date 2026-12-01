@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noteHostBoot, settleHostBootRecovery } from '../host-boot';
-import { runBootRecovery } from '../slack/boot-recovery';
+import { runBootRecovery, settleRebootUnlessHeld } from '../slack/boot-recovery';
 
 const DIR = path.join(fs.realpathSync('/tmp'), 'soma-work-boot-recovery-test');
 const BOOT = Date.parse('2026-12-01T13:13:00Z');
@@ -102,6 +102,25 @@ describe('boot recovery', () => {
         throw new Error('ENOSPC');
       },
     });
+
+    expect(noteHostBoot(DIR, LATER_BOOT)).toBe(true);
+  });
+
+  it('a reboot the load holds nothing for (graceful stop before it) is settled at load: a start that dies next does not hold', () => {
+    noteHostBoot(DIR, BOOT);
+    expect(noteHostBoot(DIR, LATER_BOOT)).toBe(true);
+
+    settleRebootUnlessHeld({ isResumeHeldAfterUncleanExit: () => false }, deps(true));
+
+    // That start died before its recovery passes: the next one on this boot resumes as an ordinary restart.
+    expect(noteHostBoot(DIR, LATER_BOOT)).toBe(false);
+  });
+
+  it('a reboot the load holds for stays pending at load (the passes settle it)', () => {
+    noteHostBoot(DIR, BOOT);
+    expect(noteHostBoot(DIR, LATER_BOOT)).toBe(true);
+
+    settleRebootUnlessHeld({ isResumeHeldAfterUncleanExit: () => true }, deps(true));
 
     expect(noteHostBoot(DIR, LATER_BOOT)).toBe(true);
   });

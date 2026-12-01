@@ -223,7 +223,7 @@ import {
   type SessionPrWatch,
 } from './session-pr-watch';
 import { applySummaryTitle } from './session-title-policy';
-import { runBootRecovery } from './slack/boot-recovery';
+import { runBootRecovery, settleRebootUnlessHeld } from './slack/boot-recovery';
 import { SkillForceHandler } from './slack/commands/skill-force-handler';
 import {
   displayLangMiddleware,
@@ -913,6 +913,12 @@ async function start() {
 
     // Load saved sessions from previous run
     const loadedSessions = slackHandler.loadSavedSessions({ hostRebooted });
+    // A reboot the load holds nothing for (a graceful stop before it, or SOMA_CRASH_AUTORESUME) is settled now: a
+    // start that dies before the recovery passes must not make the next one hold what this one would resume.
+    settleRebootUnlessHeld(slackHandler, {
+      hostRebooted,
+      settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
+    });
     timing(`Sessions loaded (${loadedSessions} restored)`);
     if (loadedSessions > 0) {
       logger.info(`Restored ${loadedSessions} sessions from previous run`);
@@ -1630,9 +1636,9 @@ async function start() {
           try {
             // 재개 대기 (2026-12-01): a child's turn the boot held after an unclean exit tells its epic it stopped,
             // without waking it — a wake would start the epic's turn with no person. The epic is held with it: the
-            // event stays pending until a person writes in the epic's thread.
-            const hold =
-              end.outcome === 'interrupted' && end.reason === 'shutdown' && slackHandler.isResumeHeldAfterUncleanExit();
+            // event stays pending until a person writes in the epic's thread. Only that end: a later stop of a
+            // child a person resumed (a graceful deploy) is an ordinary end (`isHeldChildCutEnd`).
+            const hold = slackHandler.isHeldChildCutEnd(key, end);
             epicRegistry.recordSessionChainEnd(key, end, hold ? { hold: true } : {});
           } catch (error) {
             logger.warn('Epic child: its chain end could not be recorded on its epic', {

@@ -76,3 +76,15 @@ export async function runBootRecovery(handler: BootRecoveryHandler, deps: BootRe
     }
   }
 }
+
+/**
+ * Right after the load: a reboot for which the load holds nothing — a graceful stop before it, or
+ * `SOMA_CRASH_AUTORESUME` — is settled at once. Left pending until the passes, a start that died in between made the
+ * next start on this boot hold everything a planned reboot should resume.
+ */
+export function settleRebootUnlessHeld(
+  handler: { isResumeHeldAfterUncleanExit(): boolean },
+  deps: Pick<BootRecoveryDeps, 'hostRebooted' | 'settleRebootRecovery'>,
+): void {
+  if (deps.hostRebooted && !handler.isResumeHeldAfterUncleanExit()) deps.settleRebootRecovery();
+}
