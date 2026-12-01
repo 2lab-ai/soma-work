@@ -872,22 +872,145 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
       await main.settle();
     });
 
-    it('parked while the host prepares to shut down: the park keeps it — the line lets go', async () => {
+    // Review round 4 of #1571 (astra P1 1): a card clicked onto the node while the host prepares to shut down has no
+    // session yet — parked in the thread's follow-up queue, the boot's reconcile would cancel it with every other
+    // session-less thread. The line keeps it instead (back in line, its node kept): after both stores come back (the
+    // follow-up queue from what it held, its boot reconcile run; the line from its ledger) it runs once, nothing cancelled.
+    it('clicked while the host prepares to shut down: the line keeps it — after the restart it runs once, nothing cancelled', async () => {
       const main = await startBusy('100.0');
       installPlanner(undefined);
       await handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
       const entryId = ledger.entries[0].id;
       handlerAny.followupShutdownPreparing = true;
-      const stored = heldWhenStored();
       expect(queue.runOnNode(entryId, OWNER, NODE).ok).toBe(true);
-      await vi.waitFor(() => expect(handlerAny.followupQueue.list('C123:200.0')).toHaveLength(1));
-      expect(stored).toEqual([0]);
+      await vi.waitFor(() => expect(ledger.entries[0]?.state).toBe('waiting'));
       await tick();
-      expect(ledger.entries).toEqual([]);
+      expect(ledger.entries).toEqual([expect.objectContaining({ id: entryId, state: 'waiting', node: NODE })]);
+      expect(handlerAny.followupQueue.list('C123:200.0')).toEqual([]);
       handlerAny.followupShutdownPreparing = false;
-      expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
       await main.settle();
+
+      const held = handlerAny.followupQueue.snapshot();
+      handlerAny.initializeFollowupQueue({ load: () => held, save: () => undefined, recoveryWarning: undefined });
+      handlerAny.reconcileFollowupSessions();
+      expect(handlerAny.followupQueue.list('C123:200.0').filter((i: any) => i.state === 'cancelled')).toEqual([]);
+      const after = restartFrom(ledger);
+      after.queue.release(OWNER);
+      await vi.waitFor(() => expect(runsOf('200.01')).toBe(1));
+      await tick();
+      await tick();
+      expect(runsOf('200.01')).toBe(1);
     });
+  });
+
+  /** An `agent place` card's first request fell back to main while the main task holds the slot: handed, waiting. */
+  async function handedBack(): Promise<{ settleMain: () => Promise<void> }> {
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    sessions.set('C123:700.0', {
+      ownerId: OWNER,
+      channelId: CHANNEL,
+      threadTs: '700.0',
+      threadRootTs: '700.0',
+      title: 'placed',
+      nodePlacement: { nodeId: NODE, workDir: '/Users/owner/soma-work/700', placedBy: OWNER },
+    });
+    startWithContinuation.mockImplementationOnce(async () => {
+      online = false;
+      expect(fallBackToMain(sessions.get('C123:700.0'), 'C123:700.0')).toBe(true);
+      return { hasPendingChoice: false };
+    });
+    await handler.handleMessage(message('700.0', { ts: '700.01', text: 'first on the node' }), vi.fn());
+    await slotFree('C123:700.0');
+    expect(ledger.entries).toEqual([expect.objectContaining({ nodeRequest: 'handedToMain', state: 'waiting' })]);
+    return { settleMain: main.settle };
+  }
+
+  // Review round 4 of #1571 (astra P1 2): the handed request's admission does not take it out of the line — the dispatch
+  // keeps the message only in memory until its main turn opens. A restart after the admission, before the main turn
+  // started, runs it once more as a main request; after its main turn started, never again.
+  it('review round 4 (P1 2) — admitted, the process dies before its main turn opens: run once after the restart', async () => {
+    const { settleMain } = await handedBack();
+    let atAdmission: UserTaskLedger | undefined;
+    startWithContinuation.mockImplementationOnce(async () => {
+      atAdmission = structuredClone(ledger);
+      return { hasPendingChoice: false };
+    });
+    await settleMain();
+    queue.release(OWNER);
+    await vi.waitFor(() => expect(atAdmission).toBeDefined());
+    await slotFree('C123:700.0');
+    expect(atAdmission!.entries).toEqual([expect.objectContaining({ sessionKey: 'C123:700.0', nodeRequest: 'taken' })]);
+    const before = runsOf('700.01');
+    const after = restartFrom(atAdmission!);
+    after.queue.release(OWNER);
+    await vi.waitFor(() => expect(runsOf('700.01')).toBe(before + 1));
+    await tick();
+    after.queue.release(OWNER);
+    await tick();
+    expect(runsOf('700.01')).toBe(before + 1);
+    expect(sessions.get('C123:700.0').nodePlacement).toBeUndefined();
+  });
+
+  it('review round 4 (P1 2) — its main turn opened: a restart never runs it again', async () => {
+    const { settleMain } = await handedBack();
+    let atStart: UserTaskLedger | undefined;
+    startWithContinuation.mockImplementationOnce(async () => {
+      nodeRunStarted('C123:700.0');
+      atStart = structuredClone(ledger);
+      return { hasPendingChoice: false };
+    });
+    await settleMain();
+    queue.release(OWNER);
+    await vi.waitFor(() => expect(atStart).toBeDefined());
+    await slotFree('C123:700.0');
+    expect(atStart!.entries).toEqual([expect.objectContaining({ sessionKey: 'C123:700.0', nodeRequest: 'started' })]);
+    const before = runsOf('700.01');
+    const after = restartFrom(atStart!);
+    after.queue.release(OWNER);
+    await tick();
+    await tick();
+    expect(runsOf('700.01')).toBe(before);
+    expect(after.queue.snapshot().entries).toEqual([]);
+  });
+
+  // Review round 4 of #1571 (astra P1 3): the pin's save failed (a save that says so): the run's end keeps the line's
+  // `started` — the only word that the card ran on its node — and the restart pins the card from it. Offline, its next
+  // message does not move it to main (R17).
+  it('review round 4 (P1 3) — the pin’s save fails: `started` stays past the run; the restart pins the card', async () => {
+    placeOnPlan();
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    const failing = vi.fn(() => {
+      throw new Error('disk full');
+    });
+    handlerAny.claudeHandler.saveSessionsOrThrow = failing;
+    startWithContinuation.mockImplementationOnce(async () => {
+      nodeRunStarted('C123:200.0');
+      const card = sessions.get('C123:200.0');
+      card.nodePlacement = { ...card.nodePlacement, pinnedAt: 5 };
+      return { hasPendingChoice: false };
+    });
+    await waitingThenClaimed('200.0');
+    await vi.waitFor(() => expect(runsOf('200.01')).toBe(1));
+    await slotFree('C123:200.0');
+    await tick();
+    expect(ledger.entries).toEqual([expect.objectContaining({ sessionKey: 'C123:200.0', nodeRequest: 'started' })]);
+    expect(failing).toHaveBeenCalled();
+
+    // The restart: the sessions on disk have no pin; the save works again.
+    const card = sessions.get('C123:200.0');
+    const { pinnedAt: _lost, ...unpinned } = card.nodePlacement;
+    card.nodePlacement = unpinned;
+    handlerAny.claudeHandler.saveSessionsOrThrow = vi.fn();
+    const after = restartFrom(ledger);
+    expect(card.nodePlacement.pinnedAt).toEqual(expect.any(Number));
+    expect(after.queue.snapshot().entries).toEqual([]);
+    online = false;
+    await handler.handleMessage(message('200.0', { ts: '200.05', text: 'next' }), vi.fn());
+    expect(card.nodePlacement).toBeDefined();
+    expect(handlerAny.sessionInitializer.giveMainFolder).not.toHaveBeenCalled();
+    await main.settle();
   });
 
   // Review round 3 of #1571 (fable P2): with the switches off nothing of the node fallback exists — a thread's own

@@ -278,6 +278,31 @@ describe('a user’s own node card in the Claude handler', () => {
     expect(atChannel.nodePlacement).toBeDefined();
   });
 
+  // Review round 4 of #1571 (astra P1 3): the pin is saved with a save that says when it failed — the line's `started`
+  // then stays (the run's end and the boot pin the card from it); the turn itself goes on.
+  it('the pin is saved with a save that reports failure; a failed save does not fail the turn', async () => {
+    const session = card();
+    const strict = vi.spyOn(SessionRegistry.prototype, 'saveSessionsOrThrow').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    try {
+      expect(await runTurn(session, OWNER)).toBeUndefined();
+      expect(strict).toHaveBeenCalled();
+    } finally {
+      strict.mockRestore();
+    }
+    expect(started).toEqual([SESSION_KEY]);
+    expect(typeof session.nodePlacement?.pinnedAt).toBe('number');
+  });
+
+  // Review round 4 of #1571 (astra P1 2): a main card's turn opening its CLI tells the line too — the request handed back
+  // from a node card is held until its main turn really starts.
+  it('a main card’s turn opening its CLI tells the line it started', async () => {
+    const session = card(false);
+    expect(await runTurn(session, OWNER)).toBeUndefined();
+    expect(started).toEqual([SESSION_KEY]);
+  });
+
   it('golden: a main card is neither placed nor pinned by its turn', async () => {
     const session = card(false);
     expect(await runTurn(session, OWNER)).toBeUndefined();

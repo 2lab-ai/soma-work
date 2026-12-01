@@ -243,3 +243,47 @@ describe('review round 3 of #1571 — one state per node request, and a restart 
     expect(() => parseLedger(base)).not.toThrow();
   });
 });
+
+// Review round 4 of #1571 (astra P1 2): the request handed back to main is the line's until its main turn really starts —
+// its admission does not take it out of the line (the dispatch keeps the message only in memory until the turn opens).
+describe('review round 4 of #1571 — a handed request leaves the line when its main turn starts, not at its admission', () => {
+  function handedAndAdmitted() {
+    const h = claimedAndTaken();
+    h.queue.handOffToMain(['C1:2.0'], { sessionKey: 'C1:2.0', channel: 'C1', threadTs: '2.0' });
+    h.running.length = 0;
+    h.queue.release(OWNER);
+    expect(h.saved().entries).toEqual([expect.objectContaining({ id: 'e1', state: 'admitted' })]);
+    return h;
+  }
+
+  it('its replay takes the admission once and the line keeps holding it (`taken`, no node)', () => {
+    const h = handedAndAdmitted();
+    expect(h.queue.takeAdmission('e1', 'C1:2.0')).toBe(true);
+    expect(h.saved().entries).toEqual([expect.objectContaining({ id: 'e1', state: 'admitted', nodeRequest: 'taken' })]);
+    expect(h.saved().entries[0].node).toBeUndefined();
+    expect(h.queue.takeAdmission('e1', 'C1:2.0')).toBe(false);
+  });
+
+  it('a restart after its admission, before its main turn started: a handed main request again, run once', () => {
+    const h = handedAndAdmitted();
+    h.queue.takeAdmission('e1', 'C1:2.0');
+    const after = harness({ ledger: recoverAfterRestart(h.saved()) });
+    expect(after.queue.snapshot().entries).toEqual([
+      expect.objectContaining({ id: 'e1', state: 'waiting', nodeRequest: 'handedToMain' }),
+    ]);
+    after.queue.release(OWNER);
+    after.queue.release(OWNER);
+    expect(after.started.map((e) => [e.id, e.node])).toEqual([['e1', undefined]]);
+  });
+
+  it('its main turn started: `started` — a restart never runs it again; then it is let go', () => {
+    const h = handedAndAdmitted();
+    h.queue.takeAdmission('e1', 'C1:2.0');
+    h.queue.nodeRequestStarted(['C1:2.0']);
+    const after = harness({ ledger: recoverAfterRestart(h.saved()) });
+    after.queue.release(OWNER);
+    expect(after.started).toEqual([]);
+    after.queue.releaseNodeRequest('e1');
+    expect(after.queue.snapshot().entries).toEqual([]);
+  });
+});
