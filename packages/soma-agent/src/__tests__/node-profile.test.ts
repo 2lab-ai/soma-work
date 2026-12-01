@@ -395,6 +395,21 @@ describe('materializeProfile', () => {
     ).rejects.toThrow(NodeProfileError);
   });
 
+  // Bot review at a6cac007 (P1): an owner's sandbox-off turn writes the temp folder too — a program installed there (an
+  // agent run from `/tmp/agent/dist/cli.js`, its `node_modules` beside it) refuses the spawn.
+  it('review round 3 of #1564: a program folder inside the temp folder refuses the spawn', async () => {
+    const n = node('inside-temp');
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: [`/tmp/agent-${process.pid}/dist`],
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root or the temp folder/);
+  });
+
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
     const n = node('home-inside-work');
     const inside = path.join(n.workRoot, '.soma-agent');
