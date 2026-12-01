@@ -15,8 +15,11 @@
  * - D5: a node card's turn is outside the person's task-queue limit and holds no slot (`offLimit`); no CPU cap on it
  *   (`taskCpuCap`). Policy limits only — the resource caps (frames, connections) are the hub's, unchanged.
  * - V3.4 / R17: the node offline before the card's first node turn → the card is a main card (placement dropped, the
- *   thread told, the main limit applies). Once the first node turn opened the CLI there the card is pinned
- *   ({@link pinNodePlacement}): offline, its turn is refused (`resolveNodeDispatch`) — never rerun on the main host.
+ *   thread told, the main limit applies) — at the ingress plan, or at the dispatch gate when nothing was sent to the
+ *   node yet ({@link fallBackToMain}: the host gates the request it carried again as a main request). A node card has
+ *   no main session folder (ADR 0004 §8); it gets one when it falls back (`mainFallback`). Once the first node turn
+ *   opened the CLI there the card is pinned ({@link pinNodePlacement}): offline, its turn is refused
+ *   (`resolveNodeDispatch`) — never rerun on the main host.
  *
  * Pure but for what is injected: nothing here loads the remote code (the directory is the services' view, installed by
  * the daemon behind the switch).
@@ -51,7 +54,11 @@ export interface UserNodeDirectory {
 /** Where a person's default run location is kept: a node id, or nothing (the main host) — the user settings store. */
 export interface RunLocationDefaults {
   get(userId: string): string | undefined;
-  set(userId: string, nodeId: string | undefined): void;
+  /**
+   * `false`: nothing was saved — the person has no settings record, and the location never makes one (a new record
+   * would be an approval, review round 1 of #1571).
+   */
+  set(userId: string, nodeId: string | undefined): boolean | void;
 }
 
 let installed: UserNodeDirectory | undefined;
@@ -204,6 +211,58 @@ export function pinIfRanOnNode(session: { nodePlacement?: NodePlacement; session
   return hasRunOnNode(session) ? pinNodePlacement(session) : false;
 }
 
+/** Cards the dispatch gate sent back to main before their first node turn, with the node they were on — by object. */
+const fellBackToMain = new WeakMap<object, string>();
+
+/**
+ * Review round 1 of #1571 (V3.4) — the dispatch gate found the card's node offline before anything went to it: the card
+ * never ran there (not pinned, no node CLI session — no spawn was sent), so it is a main card now. Its placement is
+ * dropped and the card is marked for the host, which gates the request it carried again as a main request (the main
+ * limit applies) and gives the card its main session folder. A card that ran on its node is never moved (R17): false.
+ */
+export function fallBackToMain(session: { nodePlacement?: unknown; sessionId?: string }): boolean {
+  const placement = session.nodePlacement as { nodeId?: unknown } | null | undefined;
+  if (!placement || hasRunOnNode(session)) return false;
+  session.nodePlacement = undefined;
+  fellBackToMain.set(session, typeof placement.nodeId === 'string' ? placement.nodeId : '');
+  return true;
+}
+
+/** The node the card fell back to main from ({@link fallBackToMain}) — once; undefined when it did not. */
+export function takeMainFallbackNode(session: object | undefined): string | undefined {
+  if (!session) return undefined;
+  const nodeId = fellBackToMain.get(session);
+  fellBackToMain.delete(session);
+  return nodeId;
+}
+
+/** The card fell back to main ({@link fallBackToMain}) — once. */
+export function takeMainFallback(session: object | undefined): boolean {
+  return takeMainFallbackNode(session) !== undefined;
+}
+
+/**
+ * Review round 1 of #1571 (D5) — where a host turn for this card runs, as the task-queue limit sees it, for the host
+ * entry points that hold a main slot before they send (pr-watch's settled delivery): `node` — a card on its node, which
+ * is online (it runs outside the limit — no main slot, like its gate's `offLimit`); `wait` — a card that ran on its
+ * node, which is offline (it waits for the node, never runs on main); `main`. Either switch off: `main` (golden).
+ */
+export function hostTurnPlace(
+  session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
+): 'node' | 'wait' | 'main' {
+  const directory = userNodeDirectory();
+  const placement = session?.nodePlacement as { nodeId?: unknown } | null | undefined;
+  if (!directory || !placement || typeof placement.nodeId !== 'string') return 'main';
+  let online = false;
+  try {
+    online = directory.isOnline(placement.nodeId);
+  } catch {
+    online = false;
+  }
+  if (online) return 'node';
+  return hasRunOnNode(session) ? 'wait' : 'main';
+}
+
 /** A queued message that may not run on a node: an epic's child (its epic's folder), a placed folder, an incident. */
 export function mainOnlyMessage(message: PlanEvent | Record<string, unknown> | undefined): boolean {
   const m = message as
@@ -239,9 +298,16 @@ export interface TurnPlan<E extends PlanEvent> {
   readonly offLimit: boolean;
   /**
    * Bot review of #1571 — the node a claimed waiting card (내 맥에서 실행) was sent to cannot take it now: its admission
-   * was node-only (it took no main slot), so it is gated again as a main request, not run as admitted.
+   * was node-only (it took no main slot), so it is gated again as a main request, not run as admitted. Also (review
+   * round 1) any carried node (`routeContext.nodeRun`) that reaches a card that is no node card now — a claimed replay
+   * to a thread whose card exists, the host's re-entry of a request whose node went offline at its dispatch.
    */
   readonly claimLost?: boolean;
+  /**
+   * Review round 1 of #1571 (ADR 0004 §8) — the card's node was offline before its first node turn: its placement was
+   * dropped, the card is a main card now — the host gives it its main session folder (a node card has none).
+   */
+  readonly mainFallback?: boolean;
 }
 
 export interface NodeRunPlanner {
@@ -307,6 +373,8 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       const directory = deps.directory();
       const main = { event: withNodeRun(input.event, undefined), offLimit: false };
       if (!directory) return { event: input.event, offLimit: false };
+      // A node the host carried with the event (host-only): a claimed card's replay, or the host's re-entry.
+      const carried = typeof input.event.routeContext?.nodeRun === 'string' && !!input.event.routeContext.nodeRun;
       const placement = input.session?.nodePlacement;
       if (placement !== undefined && placement !== null) {
         if (hasRunOnNode(input.session)) return { event: input.event, offLimit: true };
@@ -326,12 +394,13 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
             // The placement is gone from memory either way; the next save keeps it gone.
           }
           say(input.event, offlineNoticeText(name));
-          return main;
+          return { ...main, mainFallback: true, ...(carried ? { claimLost: true } : {}) };
         }
         return { event: input.event, offLimit: true };
       }
-      // A card that exists already ran (or runs) where it is: its location is not chosen again.
-      if (input.session) return { event: input.event, offLimit: false };
+      // A card that exists already ran (or runs) where it is: its location is not chosen again. A carried node had a
+      // node-only admission (no main slot): it is gated again as a main request (fable review of #1571, P2).
+      if (input.session) return carried ? { ...main, claimLost: true } : { event: input.event, offLimit: false };
       // A new card's first turn. An epic's child works in its epic's folder, an incident runs restricted on the main
       // host: neither goes to a node.
       const event = input.event;
@@ -467,9 +536,13 @@ export function setDefaultRunLocation(
   }
   const found = findOwnNode(directory, userId, ref);
   if (!found.ok) return found;
-  defaults.set(userId, found.node.id);
+  if (defaults.set(userId, found.node.id) === false) return { ok: false, reason: NO_SETTINGS_RECORD_TEXT };
   return { ok: true, node: found.node };
 }
+
+/** The words when a person with no settings record yet sets a default run location (nothing saved). */
+export const NO_SETTINGS_RECORD_TEXT =
+  '기본 실행 위치를 저장하지 못했습니다 — 아직 사용자 설정이 없습니다. 먼저 봇에게 말을 걸어 사용을 시작하세요(새 사용자는 관리자 승인이 필요합니다).';
 
 /** The node owner turns their node's sandbox off or on (RN-4c's switch); nobody else — an admin neither. */
 export function setNodeSandbox(

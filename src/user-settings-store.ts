@@ -1259,18 +1259,24 @@ export class UserSettingsStore {
     return typeof nodeId === 'string' && nodeId ? nodeId : undefined;
   }
 
-  /** Save the default run location (`undefined` = the main host). No prompt reads it, so no cached prompt is dropped. */
-  setUserDefaultRunNode(userId: string, nodeId: string | undefined): void {
+  /**
+   * Save the default run location (`undefined` = the main host). No prompt reads it, so no cached prompt is dropped.
+   * Saved only on a record that exists, and its approval is left as it is: a record made here would be `accepted`
+   * (`patchUserSettings`), and the new-user gate would let the person through without an admin (review round 1 of
+   * #1571). False when nothing was saved for that reason (no record).
+   */
+  setUserDefaultRunNode(userId: string, nodeId: string | undefined): boolean {
     const existing = this.settings[userId];
     if (!existing) {
-      if (nodeId) this.patchUserSettings(userId, { defaultRunNode: nodeId });
-      return;
+      if (nodeId) logger.warn('Default run location not saved — the person has no settings record', { userId });
+      return false;
     }
     if (nodeId) existing.defaultRunNode = nodeId;
     else delete existing.defaultRunNode;
     existing.lastUpdated = new Date().toISOString();
     this.saveSettings();
     logger.info('Set user default run location', { userId, nodeId: nodeId ?? 'main' });
+    return true;
   }
 
   /** The web dashboard's view (SSOT 2026-11-01). Default — and any value it does not know — `minimal`. */

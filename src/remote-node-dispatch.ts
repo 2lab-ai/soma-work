@@ -9,8 +9,8 @@
  *   lazily); (#1535, RN-3) one the card's owner made (`node run`, 내 맥에서 실행, the default run location — with the user
  *   surfaces on, `userNodeDirectory()`) likewise; a placement anyone else made, or one naming no maker, is `refused`;
  * - the node offline (the user surfaces on, so its state is known) → `refused`: a node card is not run on the main host
- *   instead — a pinned card waits for its node (R17), one before its first node turn goes back to main at its next
- *   message (the ingress plan, V3.4).
+ *   instead — a pinned card waits for its node (R17); one before its first node turn (nothing sent to the node:
+ *   `notStarted`) goes back to main and its request is gated again there (V3.4, the claude handler's fallback).
  *
  * What the port then checks itself at the spawn: the placed node's owner is the session's (V5.5), and a turn someone
  * other than the owner speaks in gets the default sandbox, a notice to the owner and a record (V5.6) — an admin's
@@ -60,7 +60,15 @@ export function nodeOwnerNoticeText(notice: NodeOwnerNotice): string {
 export type NodeDispatch =
   | { readonly kind: 'local' }
   | { readonly kind: 'node'; readonly port: NodeTurnsPort }
-  | { readonly kind: 'refused'; readonly reason: string };
+  | {
+      readonly kind: 'refused';
+      readonly reason: string;
+      /**
+       * Review round 1 of #1571 (V3.4) — certain that nothing ran on the node: its card never ran there (not pinned, no
+       * node CLI session) and nothing was sent to it. The card may fall back to main (`fallBackToMain`).
+       */
+      readonly notStarted?: true;
+    };
 
 async function servicesPort(): Promise<NodeTurnsPort> {
   const { getRemoteNodeServices } = await import('./remote-node/services');
@@ -92,11 +100,19 @@ export async function resolveNodeDispatch(
   // R17 · .prd/42 §8 — a node card needs its node: offline, the turn does not start (never on the main host instead).
   // A card before its first node turn goes back to main at its next message (the ingress plan, V3.4); a pinned one stays.
   if (directory && typeof placement.nodeId === 'string' && !directory.isOnline(placement.nodeId)) {
+    if (hasRunOnNode(session)) {
+      return {
+        kind: 'refused',
+        reason:
+          '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요',
+      };
+    }
+    // Review round 1 of #1571 (V3.4) — before the card's first node turn nothing went to the node: the card goes back
+    // to main and its request is gated again there (the main limit), not lost.
     return {
       kind: 'refused',
-      reason: hasRunOnNode(session)
-        ? '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요'
-        : '노드가 오프라인입니다 — 이 턴은 시작하지 않았습니다. 다시 보내면 메인에서 시작합니다',
+      reason: '노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 이 요청은 메인 작업 한도로 다시 줄을 섭니다',
+      notStarted: true,
     };
   }
   return { kind: 'node', port: await (options.load ?? servicesPort)() };

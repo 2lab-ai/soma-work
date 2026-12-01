@@ -443,6 +443,46 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await main.settle();
   });
 
+  it('a switch off after a restart: a card that was sent to a node is gated as a main request, never run past the limit', async () => {
+    const main = await startBusy('100.0');
+    let restarted: UserTaskLedger = {
+      version: 1,
+      entries: [
+        {
+          id: 'n1',
+          userId: OWNER,
+          kind: 'request',
+          sessionKey: 'C123:200.0',
+          channel: CHANNEL,
+          threadTs: '200.0',
+          preview: 'x',
+          enqueuedAt: 1,
+          state: 'admitted',
+          admittedAt: 2,
+          node: NODE,
+          message: message('200.0', { ts: '200.01' }),
+        },
+      ],
+    };
+    const after = new UserTaskQueue({
+      store: { load: () => restarted, save: (l) => (restarted = l) },
+      limitFor: () => 1,
+      runningTasks: (u) => handler.runningTasksOf(u),
+      start: (entry) => {
+        void handler.handleMessage(replayEvent(entry) as any, vi.fn().mockResolvedValue({ ts: 'x' }));
+      },
+      interrupt: () => 'stopped' as const,
+    });
+    handler.setUserTaskQueue(after);
+    after.release(OWNER);
+    await vi.waitFor(() => expect(restarted.entries.some((e) => e.state === 'waiting')).toBe(true));
+    expect(startWithContinuation).toHaveBeenCalledTimes(1);
+    expect(restarted.entries[0]).toMatchObject({ sessionKey: 'C123:200.0', state: 'waiting' });
+    expect(restarted.entries[0].node).toBeUndefined();
+    expect((restarted.entries[0].message as any).routeContext?.nodeRun).toBeUndefined();
+    await main.settle();
+  });
+
   it('golden: no planner (a switch off) — the second card waits, nothing is planned', async () => {
     const main = await startBusy('100.0');
     await handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());

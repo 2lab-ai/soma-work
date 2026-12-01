@@ -69,7 +69,7 @@ import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
-import type { NodeRunPlanner } from './remote-node-placement';
+import { type NodeRunPlanner, takeMainFallbackNode } from './remote-node-placement';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
 import {
@@ -2315,6 +2315,9 @@ export class SlackHandler {
     await this.sweepSteerBuckets(sessionKey, drainKey);
     this.releaseFollowupMigration(sessionKey);
     await this.drainFollowups(drainKey, report);
+    // #1535 (review round 1 of #1571, V3.4) — a node card that fell back to main at its dispatch: its request is gated
+    // again as a main request, once.
+    this.reenterAfterMainFallback(sessionKey, drainKey, event, say);
 
     const failure = this.takeInitialError(sessionKey);
     if (failure) throw failure;
@@ -9892,7 +9895,13 @@ export class SlackHandler {
     admitted: boolean,
   ): { event: MessageEvent; offLimit: boolean; claimLost?: boolean } {
     const planner = this.nodeRunPlanner;
-    if (!planner) return { event, offLimit: false };
+    if (!planner) {
+      // A node carried from before a restart (an entry sent to a node while both switches were on): with no planner it
+      // goes nowhere — its node-only admission is no main one, it is gated as a main request (review round 1 of #1571).
+      if (!event.routeContext?.nodeRun) return { event, offLimit: false };
+      const { nodeRun: _gone, ...route } = event.routeContext;
+      return { event: { ...event, routeContext: route }, offLimit: false, claimLost: true };
+    }
     const userId = this.userTaskOwnerOf(sessionKey, event);
     if (!userId) return { event, offLimit: false };
     try {
@@ -9900,7 +9909,11 @@ export class SlackHandler {
         typeof this.claudeHandler?.getSessionByKey === 'function'
           ? this.claudeHandler.getSessionByKey(sessionKey)
           : undefined;
-      return planner.plan({ sessionKey, userId, session, event, admitted });
+      const plan = planner.plan({ sessionKey, userId, session, event, admitted });
+      // Review round 1 of #1571 — the card became a main card (its node offline before its first node turn): its main
+      // session folder is made now; none was made while it was a node card (ADR 0004 §8).
+      if (plan.mainFallback && session) this.giveMainFolder(session, sessionKey);
+      return plan;
     } catch (error) {
       this.logger.error('Node run plan failed — the turn runs on the main host', {
         sessionKey,
@@ -9914,6 +9927,55 @@ export class SlackHandler {
         ...(dropped ? { claimLost: true } : {}),
       };
     }
+  }
+
+  /** Review round 1 of #1571 — a card that became a main card gets its main session folder (the initializer's). */
+  private giveMainFolder(session: ConversationSession, sessionKey: string): void {
+    try {
+      const initializer = this.sessionInitializer as Partial<Pick<SessionInitializer, 'giveMainFolder'>> | undefined;
+      if (typeof initializer?.giveMainFolder === 'function') initializer.giveMainFolder(session, sessionKey);
+    } catch (error) {
+      this.logger.warn('A card back on the main host got no session folder — it works in the owner’s folder', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  /**
+   * Review round 1 of #1571 (V3.4) — this run's card fell back to main at its dispatch (its node offline before its
+   * first node turn, nothing sent to it — `fallBackToMain`): the request it carried is not lost. It goes through the
+   * main gate again, once: to the card's own thread (a bot-thread migration moved it there), carrying the node it was
+   * on, so the plan finds a main card with a node-only admission (`claimLost` — no admission, the main limit, no
+   * redelivery check). The card gets its main session folder first.
+   */
+  private reenterAfterMainFallback(sessionKey: string, workKey: string, event: MessageEvent, say: any): void {
+    if (!this.nodeRunPlanner || typeof this.claudeHandler?.getSessionByKey !== 'function') return;
+    const session =
+      this.claudeHandler.getSessionByKey(workKey) ??
+      (workKey !== sessionKey ? this.claudeHandler.getSessionByKey(sessionKey) : undefined);
+    const fromNode = takeMainFallbackNode(session);
+    if (!session || fromNode === undefined) return;
+    this.giveMainFolder(session, workKey);
+    const { userTaskEntryId: _taken, ...route } = (event.routeContext ?? {}) as Record<string, unknown>;
+    const again = {
+      ...event,
+      channel: session.channelId || event.channel,
+      thread_ts: session.threadTs || event.thread_ts,
+      routeContext: {
+        ...route,
+        nodeRun: typeof route.nodeRun === 'string' && route.nodeRun ? route.nodeRun : fromNode,
+      },
+    } as MessageEvent;
+    this.logger.info('A card back on the main host before its first node turn — its request is gated again', {
+      sessionKey: workKey,
+    });
+    void this.handleMessage(again, say).catch((error: unknown) =>
+      this.logger.error('The request of a card back on the main host could not be gated again', {
+        sessionKey: workKey,
+        error: (error as Error)?.message ?? String(error),
+      }),
+    );
   }
 
   /** #1535 — the session is a card on its owner's own node (its task holds no slot, D5). */

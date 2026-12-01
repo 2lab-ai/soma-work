@@ -957,7 +957,8 @@ export interface KanbanUserQueueItem {
   privateTask: boolean;
   /**
    * #1535 (RN-3, V3.1) — a waiting request whose card has not started may run on its owner's node (내 맥에서 실행): the
-   * owner's live nodes. Only with both remote-node switches on; absent otherwise.
+   * owner's live nodes. Only with both remote-node switches on; absent otherwise. Sent to the owner only — every board
+   * answer and socket push leaves it out for anyone else (`cardForViewer`, review round 1 of #1571).
    */
   nodes?: Array<{ id: string; name: string; online: boolean }>;
 }
@@ -4122,12 +4123,15 @@ const wsClients = new Set<WsClient>();
 /**
  * #1315 — one board, each socket its own view of it (task-visibility.ts): a private task's card goes to its owner and
  * admins only. Serialised once for everyone who sees all of it, once for everyone who owns no private card on it (the
- * public cards), and once per owner of a private card.
+ * public cards), and once per owner of a private card — or (#1535) of a waiting card carrying their node list.
  */
 function sessionUpdatePayloads(board: KanbanBoard): (client: WsClient) => string {
   const privateOwners = new Set<string>();
+  // #1535 (review round 1 of #1571) — owners of a waiting card with their node list: theirs alone, so their own view.
+  const nodeOwners = new Set<string>();
   const note = (card: VisibleCard): void => {
     if (card.privateTask !== false && card.ownerId) privateOwners.add(card.ownerId);
+    if (card.nodes !== undefined && card.ownerId) nodeOwners.add(card.ownerId);
     for (const kid of card.epic?.children ?? []) note(kid);
   };
   for (const column of Object.values(board) as KanbanSession[][]) for (const card of column) note(card);
@@ -4135,11 +4139,13 @@ function sessionUpdatePayloads(board: KanbanBoard): (client: WsClient) => string
   const byViewer = new Map<string, string>();
   return (client) => {
     const id =
-      client.isAdmin === true
-        ? 'admin'
-        : client.userId && privateOwners.has(client.userId)
-          ? `u:${client.userId}`
-          : 'public';
+      client.userId && nodeOwners.has(client.userId)
+        ? `n:${client.isAdmin === true ? 'a' : 'u'}:${client.userId}`
+        : client.isAdmin === true
+          ? 'admin'
+          : client.userId && privateOwners.has(client.userId)
+            ? `u:${client.userId}`
+            : 'public';
     const known = byViewer.get(id);
     if (known !== undefined) return known;
     const shown = boardForViewer(board, client);

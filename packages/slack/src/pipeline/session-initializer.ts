@@ -347,6 +347,59 @@ export class SessionInitializer {
   }
 
   /**
+   * The session's own folder on the main host (`{BASE_DIRECTORY}/{owner}/session_*`), registered for cleanup when the
+   * session ends. A folder that cannot be registered is removed (no orphan); none made → the shared owner folder.
+   * True when the session has its folder.
+   */
+  private makeMainFolder(
+    session: ConversationSession,
+    owner: string,
+    channel: string,
+    threadTs: string,
+    sessionKey: string,
+  ): boolean {
+    const sessionDir = this.deps.workingDirManager.createSessionBaseDir(owner);
+    if (!sessionDir) {
+      this.logger.warn('Failed to create session working directory, falling back to shared user dir', {
+        sessionKey,
+        user: owner,
+      });
+      return false;
+    }
+    session.sessionWorkingDir = sessionDir;
+    // Auto-register for cleanup on session end
+    if (this.deps.claudeHandler.addSourceWorkingDir(channel, threadTs, sessionDir)) {
+      this.logger.info('Session working directory created', { sessionKey, sessionDir });
+      return true;
+    }
+    // Registration failed -- remove orphan directory to prevent disk leak
+    this.logger.warn('Failed to register session dir for cleanup, removing orphan', { sessionKey, sessionDir });
+    try {
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+    } catch (rmErr) {
+      this.logger.error('Failed to remove orphan session dir', { sessionDir, error: rmErr });
+    }
+    session.sessionWorkingDir = undefined;
+    return false;
+  }
+
+  /**
+   * #1535 (review round 1 of #1571, ADR 0004 §8 · V3.4) — a card made for its owner's node has no main session folder
+   * (its folder is on the node). When it becomes a main card before its first node turn — its node offline at the
+   * ingress plan or at the dispatch gate — it gets one now, as a new main card does. Once: a card with its folder keeps
+   * it; a card still placed on a node gets none. True when the card has its main folder.
+   */
+  giveMainFolder(session: ConversationSession, sessionKey: string): boolean {
+    if (session.nodePlacement) return false;
+    if (session.sessionWorkingDir) return true;
+    const owner = session.ownerId;
+    const channel = session.channelId;
+    const threadTs = session.threadTs;
+    if (!owner || !channel || !threadTs) return false;
+    return this.makeMainFolder(session, owner, channel, threadTs, sessionKey);
+  }
+
+  /**
    * 작업 디렉토리 검증
    */
   async validateWorkingDirectory(
@@ -546,32 +599,15 @@ export class SessionInitializer {
           sessionKey,
         });
       }
-      const sessionDir = placedDir ? undefined : this.deps.workingDirManager.createSessionBaseDir(user);
       if (placedDir) {
         session.sessionWorkingDir = placedDir;
         this.logger.info('Session works in the folder its epic placed it in', { sessionKey, dir: placedDir });
-      } else if (sessionDir) {
-        session.sessionWorkingDir = sessionDir;
-        // Auto-register for cleanup on session end
-        const registered = this.deps.claudeHandler.addSourceWorkingDir(channel, threadTs, sessionDir);
-        if (registered) {
-          this.logger.info('Session working directory created', { sessionKey, sessionDir });
-        } else {
-          // Registration failed -- remove orphan directory to prevent disk leak
-          this.logger.warn('Failed to register session dir for cleanup, removing orphan', { sessionKey, sessionDir });
-          try {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-          } catch (rmErr) {
-            this.logger.error('Failed to remove orphan session dir', { sessionDir, error: rmErr });
-          }
-          session.sessionWorkingDir = undefined;
-        }
+      } else if (session.nodePlacement) {
+        // #1535 (review round 1 of #1571, ADR 0004 §8) — a node card's folder is on its node: none on the main host.
+        // It gets one if it becomes a main card before its first node turn (`giveMainFolder`).
+        this.logger.info('A node card — its folder is on its node, none on the main host', { sessionKey });
       } else {
-        this.logger.warn('Failed to create session working directory, falling back to shared user dir', {
-          sessionKey,
-          user,
-          workingDirectory,
-        });
+        this.makeMainFolder(session, user, channel, threadTs, sessionKey);
       }
 
       // Create conversation record and assign ID to session

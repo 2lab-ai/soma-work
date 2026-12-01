@@ -287,6 +287,9 @@ export class UserTaskQueue {
         this.hostReservations.delete(input.sessionKey);
         return { action: 'run' };
       }
+      // #1535 (D5, review round 1 of #1571) — a personal node card's host turn: outside the limit, it needs no slot
+      // (pr-watch sends it without reserving one).
+      if (input.offLimit) return { action: 'run' };
       // Its reservation is gone (taken, or expired on the way): it runs only into a free slot. It never lines up as a
       // request — in the ledger a merged PR or a closed session could no longer take it back.
       return this.hasFreeSlot(input.userId, input.sessionKey) ? { action: 'run' } : { action: 'drop' };
@@ -453,12 +456,17 @@ export class UserTaskQueue {
     if (!entry) return { ok: false, reason: 'not-found' };
     if (entry.userId !== by) return { ok: false, reason: 'forbidden' };
     if (entry.state !== 'waiting' || entry.kind !== 'request') return { ok: false, reason: 'not-waiting' };
+    this.startOnNode(entry, nodeId);
+    return { ok: true };
+  }
+
+  /** The waiting request leaves the line and starts on the node, outside the limit (it takes no slot, D5). */
+  private startOnNode(entry: UserTaskEntry, nodeId: string): void {
     const now = this.now();
     const admitted: UserTaskEntry = { ...entry, state: 'admitted', admittedAt: now, node: nodeId };
     const started = recordOf(entry, 'started', now, { reason: 'node', startedAt: now });
     this.commit(this.withRecords(update(this.ledger, entry.id, admitted), started));
     this.startAdmitted(admitted, 'node');
-    return { ok: true };
   }
 
   /** Take a waiting entry out of line. */
@@ -719,6 +727,11 @@ export class UserTaskQueue {
   }
 
   private releaseUser(userId: string): void {
+    // #1535 (review round 1 of #1571) — a request its owner sent to their node before a restart: tried on that node
+    // again, once, outside the limit (the ingress checks the node is still theirs and online).
+    for (const entry of waitingOf(this.ledger, userId)) {
+      if (entry.kind === 'request' && entry.node) this.startOnNode(entry, entry.node);
+    }
     const limit = this.deps.limitFor(userId);
     // Bounded: every pass admits or drops one entry.
     for (let guard = 0; guard < 1000; guard++) {

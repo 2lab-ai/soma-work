@@ -48,8 +48,9 @@ export interface UserTaskEntry extends UserTaskThread {
   keys?: string[];
   /**
    * #1535 (RN-3, V3.1) — 내 맥에서 실행: the person sent this waiting card to their own node (its id). Admitted at once,
-   * outside their limit (it holds no slot, D5); its replay carries the node (`routeContext.nodeRun`). A restart drops it
-   * (the entry waits again as a main request).
+   * outside their limit (it holds no slot, D5); its replay carries the node (`routeContext.nodeRun`). A restart keeps it
+   * (review round 1 of #1571): the entry is tried on that node again, once, outside the limit — the ingress checks the
+   * node is still the person's and online, else tells the thread and gates it as a main request.
    */
   node?: string;
 }
@@ -145,14 +146,15 @@ export function update(ledger: UserTaskLedger, id: string, patch: Partial<UserTa
 
 /**
  * After a restart nothing admitted can still be on its way (the process that started it is gone): it waits again,
- * where it stood — as a main request (a node it was sent to is chosen again, #1535).
+ * where it stood — one sent to its owner's node keeps that node (#1535, review round 1 of #1571): the line starts it
+ * there again, once, outside the limit.
  */
 export function recoverAfterRestart(ledger: UserTaskLedger): UserTaskLedger {
   return {
     ...ledger,
     entries: ledger.entries.map((e) => {
       if (e.state !== 'admitted') return e;
-      const { admittedAt: _dropped, node: _node, ...rest } = e;
+      const { admittedAt: _dropped, ...rest } = e;
       return { ...rest, state: 'waiting' as const };
     }),
   };

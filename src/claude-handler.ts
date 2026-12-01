@@ -106,7 +106,7 @@ import { withBundledPlugins } from './plugin/bundled';
 import type { SdkPluginPath } from './plugin/types';
 import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
-import { pinNodePlacement } from './remote-node-placement';
+import { fallBackToMain, pinNodePlacement } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
 import {
@@ -1874,7 +1874,18 @@ export class ClaudeHandler implements TurnSteeringPort {
       // #1534 (V5.4) — the dispatch gate: a placed card's turn goes to its node only with `remoteNodes.dispatch` on and
       // an admin's placement; otherwise it does not start (never here instead). No placement: local, as always.
       const dispatch = await resolveNodeDispatch(session);
-      if (dispatch.kind === 'refused') throw new NodeTurnUnavailableError(dispatch.reason);
+      if (dispatch.kind === 'refused') {
+        // #1535 (review round 1 of #1571, V3.4) — the node went offline before the card's first node turn and nothing
+        // was sent to it: the card is a main card now; the host gates the request this turn carried again as a main
+        // request (the main limit) — it is not lost, and this turn does not run here.
+        if (dispatch.notStarted && session && fallBackToMain(session)) {
+          this.logger.info('Node offline before the card’s first node turn — the card falls back to main', {
+            sessionKey,
+          });
+          this.sessionRegistry.saveSessions();
+        }
+        throw new NodeTurnUnavailableError(dispatch.reason);
+      }
       const llmuxTenant =
         session?.nodePlacement !== undefined
           ? await nodeCardTenantKey(session.ownerId)
