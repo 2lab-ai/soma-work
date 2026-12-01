@@ -257,12 +257,16 @@ function makeProjectConfigRoot(input: MaterializeInput): string {
  */
 /**
  * Review round 2 of #1564 — the folders this node runs code from outside the sandbox, absolute: each folder of the
- * CLI's `PATH` (its own git, its hooks' and MCP servers' programs, by name), the agent's Node.js folder and the CLI's
+ * CLI's `PATH` (its own git, its hooks' and MCP servers' programs, by name), the folders of `programs` (the agent's
+ * Node.js and entry point — what a relayed MCP server starts — bot review at f3af6e14) and the CLI's
  * settings folder when the env names one (else it is `~/.claude`, a hidden entry the main side's sandbox-off profile
  * already keeps). A program folder below the home widens to the home's entry holding it (`~/n/bin` → `~/n`: a program
  * there is often a link into its siblings — `lib/`). Relative `PATH` entries name nothing to deny and are left out.
  */
-export function programFolders(env: Readonly<Record<string, string | undefined>>, execPath: string): string[] {
+export function programFolders(
+  env: Readonly<Record<string, string | undefined>>,
+  programs: readonly string[],
+): string[] {
   const home = env.HOME !== undefined && path.isAbsolute(env.HOME) ? path.resolve(env.HOME) : undefined;
   const folders = new Set<string>();
   const add = (folder: string) => {
@@ -273,7 +277,7 @@ export function programFolders(env: Readonly<Record<string, string | undefined>>
     }
   };
   for (const entry of (env.PATH ?? '').split(path.delimiter)) if (path.isAbsolute(entry)) add(entry);
-  add(path.dirname(execPath));
+  for (const program of programs) if (path.isAbsolute(program)) add(path.dirname(program));
   if (env.CLAUDE_CONFIG_DIR !== undefined && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) add(env.CLAUDE_CONFIG_DIR);
   return [...folders];
 }
