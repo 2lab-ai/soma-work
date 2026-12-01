@@ -42,12 +42,21 @@ import { resetAdminUsersCache } from '../admin-utils';
 import { NodeTurnUnavailableError } from '../agent-runtime/node-placement';
 import { ClaudeHandler } from '../claude-handler';
 import type { McpManager } from '../mcp-manager';
-import { setUserNodeDirectory, takeMainFallback, type UserNodeDirectory } from '../remote-node-placement';
+import {
+  noteNodeOfflineBeforeSpawn,
+  setNodeRunLine,
+  setUserNodeDirectory,
+  type UserNodeDirectory,
+} from '../remote-node-placement';
 import { setRemoteNodesConfig } from '../remote-nodes-config';
 import type { ConversationSession } from '../types';
 
 const ADMIN = 'U0ADMIN1535';
 const OWNER = 'U0OWNER1535';
+const SESSION_KEY = 'C1535:7.1';
+/** The host's line (review round 2 of #1571): what the card handed to it, and the node turns it saw start. */
+let handed: string[];
+let started: string[];
 
 let online = true;
 const directory: UserNodeDirectory = {
@@ -73,20 +82,33 @@ function card(placed = true): ConversationSession {
   } as ConversationSession;
 }
 
-async function runTurn(session: ConversationSession, speaker: string): Promise<Error | undefined> {
-  queryMock.mockImplementation(() =>
-    (async function* () {
-      yield { type: 'system', subtype: 'init', session_id: 'sess-1', model: 'claude-test', tools: [] };
-      yield { type: 'result', subtype: 'success', result: 'ok', session_id: 'sess-1' };
-    })(),
+async function runTurn(
+  session: ConversationSession,
+  speaker: string,
+  body?: () => AsyncGenerator<unknown>,
+): Promise<Error | undefined> {
+  queryMock.mockImplementation(
+    body ??
+      (() =>
+        (async function* () {
+          yield { type: 'system', subtype: 'init', session_id: 'sess-1', model: 'claude-test', tools: [] };
+          yield { type: 'result', subtype: 'success', result: 'ok', session_id: 'sess-1' };
+        })()),
   );
   const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
   try {
-    for await (const _ of handler.streamQuery('hi', session, undefined, undefined, {
-      user: speaker,
-      channel: 'C1535',
-      threadTs: '7.1',
-    } as never)) {
+    for await (const _ of handler.streamQuery(
+      'hi',
+      session,
+      undefined,
+      undefined,
+      {
+        user: speaker,
+        channel: 'C1535',
+        threadTs: '7.1',
+      } as never,
+      SESSION_KEY,
+    )) {
       // drain
     }
     return undefined;
@@ -103,10 +125,20 @@ beforeEach(() => {
   process.env.ADMIN_USERS = ADMIN;
   resetAdminUsersCache();
   online = true;
+  handed = [];
+  started = [];
+  setNodeRunLine({
+    handOff: (_session, key) => {
+      handed.push(key);
+      return true;
+    },
+    started: (key) => void started.push(key),
+  });
   setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
   setUserNodeDirectory(directory);
 });
 afterEach(() => {
+  setNodeRunLine(undefined);
   setRemoteNodesConfig({ registration: false });
   setUserNodeDirectory(undefined);
   delete process.env.ADMIN_USERS;
@@ -149,7 +181,8 @@ describe('a user’s own node card in the Claude handler', () => {
     expect(error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(error?.message).toContain('메인');
     expect(session.nodePlacement).toBeUndefined();
-    expect(takeMainFallback(session)).toBe(true);
+    // The request was handed to the line (persisted) before the placement went.
+    expect(handed).toEqual([SESSION_KEY]);
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
     expect(queryMock).not.toHaveBeenCalled();
   });
@@ -160,7 +193,41 @@ describe('a user’s own node card in the Claude handler', () => {
     session.nodePlacement = { ...(session.nodePlacement as NonNullable<typeof session.nodePlacement>), pinnedAt: 1 };
     await runTurn(session, OWNER);
     expect(session.nodePlacement?.pinnedAt).toBe(1);
-    expect(takeMainFallback(session)).toBe(false);
+    expect(handed).toEqual([]);
+  });
+
+  // Review round 2 of #1571 (astra P1 1): the dispatch gate saw the node online; at the channel the hub found it offline
+  // and refused before anything was sent (the port notes it). The card falls back to main exactly as at the gate: its
+  // request handed to the line, the placement dropped. Any other failure there (a cap, a refusal, not knowing whether
+  // the spawn went) is the error it was — no fallback.
+  it('V3.4 — offline at the channel, nothing sent: the card falls back to main and its request goes to the line', async () => {
+    const session = card();
+    const error = await runTurn(session, OWNER, () =>
+      (async function* () {
+        noteNodeOfflineBeforeSpawn(SESSION_KEY);
+        throw new Error('the remote channel closed before the CLI exited (node node_mine is not online)');
+      })(),
+    );
+    expect(error).toBeDefined();
+    expect(session.nodePlacement).toBeUndefined();
+    expect(handed).toEqual([SESSION_KEY]);
+  });
+
+  it('a channel failure that is not offline-before-the-spawn falls back to nothing', async () => {
+    const session = card();
+    await runTurn(session, OWNER, () =>
+      (async function* () {
+        throw new Error('node node_mine runs too many turns at once');
+      })(),
+    );
+    expect(session.nodePlacement).toBeDefined();
+    expect(handed).toEqual([]);
+  });
+
+  it('the first node turn opening its CLI tells the line it started', async () => {
+    const session = card();
+    expect(await runTurn(session, OWNER)).toBeUndefined();
+    expect(started).toEqual([SESSION_KEY]);
   });
 
   it('golden: a main card is neither placed nor pinned by its turn', async () => {

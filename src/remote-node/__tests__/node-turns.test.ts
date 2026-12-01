@@ -11,8 +11,10 @@ import type { FrameChannel } from '@soma/remote-node/channel';
 import { type Frame, fromWireData, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { takeNodeOfflineBeforeSpawn } from '../../remote-node-placement';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials, type GitTokenAuthority } from '../git-credentials';
+import { HubRefusedError } from '../hub';
 import { createNodeTurns } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
@@ -38,6 +40,8 @@ let git: GitCredentials;
 let authority: GitTokenAuthority & { mint: ReturnType<typeof vi.fn>; revoke: ReturnType<typeof vi.fn> };
 let opened: Array<{ nodeId: string; request: { sessionKey: string; turnId: string }; node: RecordingChannel }>;
 let refuse: boolean;
+/** Review round 2 of #1571 — the hub's own refusal (offline: nothing sent; a cap: not that). */
+let refusal: Error | undefined;
 let upstreamCalls: Array<{ url: string; headers: Record<string, string> }>;
 
 beforeEach(() => {
@@ -50,6 +54,7 @@ beforeEach(() => {
   git = new GitCredentials({ dataDir, authority, isTurnLive: (b) => tokens.isLive(b) });
   opened = [];
   refuse = false;
+  refusal = undefined;
   upstreamCalls = [];
 });
 
@@ -64,6 +69,7 @@ function nodeTurns() {
     notifyOwner: async () => undefined,
     hub: {
       openChannel: (nodeId: string, request: { sessionKey: string; turnId: string }): Promise<FrameChannel> => {
+        if (refusal) return Promise.reject(refusal);
         if (refuse) return Promise.reject(new Error(`node ${nodeId} is not online`));
         const { main, node } = channelPair();
         opened.push({ nodeId, request, node });
@@ -263,6 +269,32 @@ describe('node turns (main side)', () => {
     expect(errors[0]?.message).toMatch(/not online/);
     expect(exits).toEqual([[null, null]]);
     expect((tokens as unknown as { live: Map<string, unknown> }).live.size).toBe(0);
+  });
+
+  // Review round 2 of #1571 (astra P1 1): the node went offline after the dispatch gate saw it online and before its
+  // channel opened. The hub refused at once — no open-channel, no spawn frame: nothing ran there. That (and only that)
+  // is noted for the card's fallback to main; a cap, any other refusal, or a plain error is not.
+  it('the hub refusing an offline node notes the turn as never sent; a cap or another refusal does not', async () => {
+    for (const [error, noted] of [
+      [new HubRefusedError('node node_mine is not online', { offline: true }), true],
+      [new HubRefusedError('node node_mine runs too many turns at once'), false],
+      [new Error('node node_mine is not online'), false],
+    ] as const) {
+      refusal = error;
+      const prepared = nodeTurns().prepare({
+        sessionOwner: 'U0OWNER',
+        sessionKey: SESSION,
+        placement: PLACEMENT,
+        mainEnv: MAIN_ENV,
+      });
+      const child = prepared.factory(spawnOptions(prepared.env));
+      const exits: unknown[] = [];
+      child.on('error', () => undefined);
+      child.on('exit', (...a: unknown[]) => exits.push(a));
+      await waitFor(() => exits.length > 0, 'the exit');
+      expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(noted);
+      expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(false);
+    }
   });
 
   // C9 (.prd/42 §3): a PR that adds a channel to the turn's connection tests its answer time while the same turn's

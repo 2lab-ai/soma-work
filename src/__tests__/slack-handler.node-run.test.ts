@@ -300,7 +300,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     // The node card's turn: at its dispatch the node is gone — the claude handler's fallback.
     startWithContinuation.mockImplementationOnce(async () => {
       online = false;
-      expect(fallBackToMain(sessions.get('C123:200.0'))).toBe(true);
+      expect(fallBackToMain(sessions.get('C123:200.0'), 'C123:200.0')).toBe(true);
       return { hasPendingChoice: false };
     });
     expect(queue.runOnNode(entryId, OWNER, NODE).ok).toBe(true);
@@ -313,6 +313,9 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     expect((ledger.entries[0].message as any).ts).toBe('200.01');
     expect((ledger.entries[0].message as any).routeContext?.nodeRun).toBeUndefined();
     expect(ledger.entries[0].node).toBeUndefined();
+    // Review round 2 of #1571: the very request the click took — handed to the line (persisted) at the fallback.
+    expect(ledger.entries[0].id).toBe(entryId);
+    expect((ledger.entries[0].message as any).routeContext?.mainFallback).toBe(true);
     expect(sessions.get('C123:200.0').nodePlacement).toBeUndefined();
     // The card is a main card now: its main session folder is made, once.
     expect(handlerAny.sessionInitializer.giveMainFolder).toHaveBeenCalledTimes(1);
@@ -344,7 +347,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     // The claude handler refuses it (its node is offline) and marks nothing: it stays on its node.
     startWithContinuation.mockImplementationOnce(async () => {
       online = false;
-      expect(fallBackToMain(sessions.get('C123:300.0'))).toBe(false);
+      expect(fallBackToMain(sessions.get('C123:300.0'), 'C123:300.0')).toBe(false);
       return { hasPendingChoice: false };
     });
     await handler.handleMessage(message('300.0', { ts: '300.01' }), vi.fn());
@@ -418,8 +421,10 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
     const planned = initialize.mock.calls.find(([e]) => e.thread_ts === '200.0')?.[0];
     expect(planned?.routeContext?.nodeRun).toBe(NODE);
-    expect(restarted.entries).toEqual([]);
+    // Held by the line until its node turn starts (review round 2 of #1571), let go when the run ends.
+    expect(restarted.entries).toEqual([expect.objectContaining({ id: 'n1', taken: expect.any(Number) })]);
     node.resolve({ hasPendingChoice: false });
+    await vi.waitFor(() => expect(restarted.entries).toEqual([]));
 
     // The same after a restart with the node gone: told, and it waits for the main slot as a main request.
     online = false;
@@ -481,6 +486,74 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     expect(restarted.entries[0].node).toBeUndefined();
     expect((restarted.entries[0].message as any).routeContext?.nodeRun).toBeUndefined();
     await main.settle();
+  });
+
+  // Review round 2 of #1571 (astra P1 2): a follow-up sent while the node card's turn ran (and failed at its dispatch)
+  // never runs on the main host ahead of the request the card fell back with — nor past the limit.
+  it('the main slot held: a follow-up sent meanwhile runs after the handed request, never before it', async () => {
+    placeOnPlan();
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    await handler.handleMessage(message('200.0', { ts: '200.01', text: 'the request' }), vi.fn());
+    const entryId = ledger.entries[0].id;
+    const nodeTurn = deferred<any>();
+    startWithContinuation.mockImplementationOnce(() => nodeTurn.promise);
+    expect(queue.runOnNode(entryId, OWNER, NODE).ok).toBe(true);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+    // While it runs, the person adds to the thread.
+    await handler.handleMessage(message('200.0', { ts: '200.02', text: 'and one more thing' }), vi.fn());
+    // Its dispatch finds the node gone: fallback, the request handed to the line.
+    online = false;
+    fallBackToMain(sessions.get('C123:200.0'), 'C123:200.0');
+    nodeTurn.resolve({ hasPendingChoice: false });
+    await vi.waitFor(() => expect(ledger.entries[0]?.state).toBe('waiting'));
+    await tick();
+    await tick();
+    // Nothing more ran on the main host while the main task holds the only slot.
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+
+    await main.settle();
+    queue.release(OWNER);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(4));
+    const texts = initialize.mock.calls.map(([e]: any[]) => e.text);
+    expect(texts.indexOf('the request', 2)).toBeGreaterThan(-1);
+    expect(texts.lastIndexOf('the request')).toBeLessThan(texts.indexOf('and one more thing'));
+  });
+
+  // Review round 2 of #1571 (astra P1 3): a card started with `goal <objective>` sets its goal on its first message. When
+  // it falls back to main, the request handed to the line is the goal's first run — not the command again (no second
+  // goal), and it is not taken for a Slack redelivery of the command; a real redelivery is still ignored.
+  it('a card started with a goal falls back with the goal’s first run: one goal, one main run, a resend still ignored', async () => {
+    placeOnPlan();
+    installPlanner(NODE);
+    handlerAny.commandRouter = { routesToGoal: (t: string) => t.startsWith('goal ') };
+    handlerAny.inputProcessor.routeCommand.mockImplementation(async (e: any) =>
+      e.text === 'goal ship it' ? { handled: false, setGoalObjective: 'ship it' } : { handled: false },
+    );
+    startWithContinuation.mockImplementationOnce(async () => {
+      online = false;
+      fallBackToMain(sessions.get('C123:600.0'), 'C123:600.0');
+      return { hasPendingChoice: false };
+    });
+    const command = message('600.0', { ts: '600.01', text: 'goal ship it' });
+    await handler.handleMessage(command, vi.fn());
+    await vi.waitFor(() => expect(ledger.entries[0]?.state).toBe('waiting'));
+    const handedMessage = ledger.entries[0].message as any;
+    expect(handedMessage.text).toBe('ship it');
+    expect(handedMessage.routeContext?.mainFallback).toBe(true);
+    queue.release(OWNER);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+    await tick();
+    const session = sessions.get('C123:600.0');
+    expect(session.goal?.objective).toBe('ship it');
+    expect(session.goalQueue ?? []).toEqual([]);
+    expect(handlerAny.inputProcessor.routeCommand).toHaveBeenCalledTimes(1);
+    expect(ledger.entries).toEqual([]);
+    // Slack resends the command: still ignored.
+    await handler.handleMessage({ ...command }, vi.fn());
+    await tick();
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+    expect(session.goalQueue ?? []).toEqual([]);
   });
 
   it('golden: no planner (a switch off) — the second card waits, nothing is planned', async () => {

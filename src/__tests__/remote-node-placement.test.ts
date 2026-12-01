@@ -24,9 +24,9 @@ import {
   pinNodePlacement,
   runWaitingCardOnNode,
   setDefaultRunLocation,
+  setNodeRunLine,
   setNodeSandbox,
   setUserNodeDirectory,
-  takeMainFallback,
   type UserNode,
   type UserNodeDirectory,
   userNodeDirectory,
@@ -430,27 +430,40 @@ describe('a carried node reaching a card that exists already', () => {
 // not pinned, no node CLI session — no spawn was sent): the card is a main card now and its request is gated again as
 // main by the host. A card that already ran on its node is never moved (R17).
 describe('fallBackToMain — the dispatch gate’s fallback before a first node turn', () => {
-  it('drops a placement whose card never ran on its node, once, and marks it for the host to re-enter', () => {
+  afterEach(() => setNodeRunLine(undefined));
+
+  // Review round 2 of #1571 (astra P1 2): the request is handed to the line (persisted) before the placement goes — a
+  // restart in between finds either the placement (tried again) or the handed request, never neither.
+  it('hands the request to the line first, then drops the placement — once', () => {
+    const seen: Array<{ key: string; placedThen: boolean }> = [];
+    setNodeRunLine({
+      handOff: (s, key) => {
+        seen.push({ key, placedThen: (s as { nodePlacement?: unknown }).nodePlacement !== undefined });
+        return true;
+      },
+      started: () => undefined,
+    });
     const session: { nodePlacement?: NodePlacement; sessionId?: string } = {
       nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER },
     };
-    expect(takeMainFallback(session)).toBe(false);
-    expect(fallBackToMain(session)).toBe(true);
+    expect(fallBackToMain(session, 'C1535:10.0')).toBe(true);
     expect(session.nodePlacement).toBeUndefined();
-    expect(takeMainFallback(session)).toBe(true);
-    expect(takeMainFallback(session)).toBe(false);
-    expect(fallBackToMain(session)).toBe(false);
+    expect(seen).toEqual([{ key: 'C1535:10.0', placedThen: true }]);
+    expect(fallBackToMain(session, 'C1535:10.0')).toBe(false);
+    expect(seen).toHaveLength(1);
   });
 
   it('never moves a card that ran on its node: pinned, or a placement from before the pin with its node CLI session', () => {
+    const seen: string[] = [];
+    setNodeRunLine({ handOff: (_s, key) => (seen.push(key), true), started: () => undefined });
     const pinned = { nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER, pinnedAt: 1 } };
     const legacy = { nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER }, sessionId: 'node-cli' };
     for (const session of [pinned, legacy]) {
       const before = session.nodePlacement;
-      expect(fallBackToMain(session)).toBe(false);
+      expect(fallBackToMain(session, 'k')).toBe(false);
       expect(session.nodePlacement).toBe(before);
-      expect(takeMainFallback(session)).toBe(false);
     }
+    expect(seen).toEqual([]);
   });
 });
 
