@@ -8528,6 +8528,38 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .cron-lane { margin-bottom: 12px; }
 .capacity-host[hidden], .cron-lane[hidden] { display: none; }
 .capacity-host > ui-agent-queue, .cron-lane > ui-agent-queue { display: block; min-width: 0; }
+/* The capacity row (#1556): LLM 가용량 · 메인 노드 · 기타 노드 as three tiles, laid out like the board's three
+   columns (one column under 840px); a tile is a button that opens its wide view under the row — one at a time. */
+.cap-row { margin-bottom: 18px; }
+.cap-row[hidden], .cap-tile[hidden], .cap-detail[hidden] { display: none; }
+.cap-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 839px) { .cap-tiles { grid-template-columns: minmax(0, 1fr); } }
+.cap-tile {
+  display: flex; flex-direction: column; gap: 8px; min-height: 132px; min-width: 0; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+  transition: border-color var(--dur-fast, 120ms) ease, box-shadow var(--dur-fast, 120ms) ease;
+}
+.cap-tile:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--border)); }
+.cap-tile:focus-visible { outline: 2px solid var(--border-focus, var(--accent)); outline-offset: 2px; }
+.cap-tile[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.cap-tile.is-empty { border-style: dashed; cursor: default; color: var(--text-tertiary); background: transparent; }
+.cap-tile.is-warn { border-color: color-mix(in srgb, var(--st-fail) 55%, var(--border)); }
+.cap-tile-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.cap-tile-title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cap-tile-sub { font-size: 12px; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cap-rows { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cap-r { display: grid; grid-template-columns: minmax(0, 7em) minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 12px; }
+.cap-r-name { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cap-r-v { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cap-meter { --cap-c: var(--accent); height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--text) 10%, transparent); }
+.cap-meter > i { display: block; height: 100%; width: var(--cap-v, 0%); background: var(--cap-c); border-radius: inherit; }
+.cap-meter.is-low { --cap-c: var(--st-wait); }
+.cap-meter.is-empty, .cap-meter.is-hot { --cap-c: var(--st-fail); }
+.cap-tile-note { margin-top: auto; font-size: 12px; color: var(--text-tertiary); }
+.cap-tile-note.is-warn { color: var(--st-fail-text, var(--st-fail)); font-weight: 600; }
+.cap-detail { margin-top: 10px; }
+@media (forced-colors: active) { .cap-meter > i { background: CanvasText; } .cap-tile[aria-expanded="true"] { outline: 2px solid Highlight; } }
 .cron-cards { display: flex; flex-direction: column; gap: 8px; position: relative; }
 .cron-cards:empty, .cron-cards:has(> .cron-inbox.is-empty) { display: none; }
 /* A cron job's runs (C-05) — @2lab.ai/ui <ui-drawer mode="sheet">: the element draws the sheet, its scrim, the
@@ -8996,7 +9028,20 @@ ${INSTRUCTION_HISTORY_CSS}
          own 펼치기 / 접기 sits in its head row), drawn with the dashboard tokens through its
          token wrapper (.ui-tok). Hidden until loaded, and on a deployment that does not
          route through llmux. -->
-    <div class="capacity-host ui-tok" id="capacity" hidden><ui-agent-queue id="capacity-aq" lang="ko"></ui-agent-queue></div>
+    <!-- The capacity row (#1556): LLM 가용량 · 메인 노드 · 기타 노드 as tiles like the board's three columns; a tile opens
+         its wide view under the row (one at a time, the choice kept on this device). The LLM view is the capacity
+         element unfolded; the main node's is #node-detail (#1557); other nodes have none yet. -->
+    <section class="cap-row ui-tok" id="cap-row" aria-label="가용량">
+      <div class="cap-tiles">
+        <button type="button" class="cap-tile" id="cap-tile-llm" data-cap="llm" aria-expanded="false" aria-controls="cap-detail" hidden></button>
+        <button type="button" class="cap-tile" id="cap-tile-node" data-cap="node" aria-expanded="false" aria-controls="cap-detail" hidden></button>
+        <div class="cap-tile is-empty" id="cap-tile-other" aria-label="기타 노드 가용량 — 연결된 노드 없음"></div>
+      </div>
+      <div class="cap-detail" id="cap-detail" hidden>
+        <div class="capacity-host" id="capacity" hidden><ui-agent-queue id="capacity-aq" lang="ko"></ui-agent-queue></div>
+        <div class="node-detail" id="node-detail" hidden></div>
+      </div>
+    </section>
 
     <!-- Agent inbox (.prd/10 §3.1) — the board, right under the stats strip. -->
     <!-- The board and the CRON lane's cards are @2lab.ai/ui <ui-agent-inbox> elements: the token
@@ -27304,12 +27349,114 @@ function capData(v) {
 function paintCapacity() {
   var el = document.getElementById('capacity');
   if (!el || !_capacityView || document.hidden) return;
-  // A deployment that does not route through llmux shows no section at all.
+  // A deployment that does not route through llmux shows no LLM tile at all.
   var off = !_capacityView.available && /^auth mode/.test(_capacityView.reason || '');
-  el.hidden = off;
-  if (off) return;
-  _capFoldApplied = !secIsOpen('capacity');
-  aqPaint(document.getElementById('capacity-aq'), capData(_capacityView));
+  paintCapTiles();
+  // The capacity element is the LLM tile's wide view (#1556): drawn unfolded, and only while that tile is open.
+  el.hidden = off || capOpenTile() !== 'llm';
+  if (el.hidden) return;
+  _capFoldApplied = false;
+  var d = capData(_capacityView);
+  d.collapsible = false;
+  d.collapsed = { capacity: false };
+  aqPaint(document.getElementById('capacity-aq'), d);
+}
+
+// ── The capacity row (#1556) — LLM 가용량 · 메인 노드 · 기타 노드 ──
+var _capOpen = null;  // 'llm' | 'node' | '' — the open tile (this device's choice, kept in localStorage)
+var _nodeView = null; // the main node view (GET /api/dashboard/nodes/local/processes, #1555)
+function capOpenTile() {
+  if (_capOpen === null) {
+    try { _capOpen = localStorage.getItem('soma-cap-open') || ''; } catch (_e) { _capOpen = ''; }
+  }
+  return _capOpen === 'llm' || _capOpen === 'node' ? _capOpen : '';
+}
+// Pure: one meter row — a name, a bar filled to v% (its tone from the level), the value in words.
+function capRowHtml(name, v, text, tone) {
+  var w = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  return '<span class="cap-r"><span class="cap-r-name">' + esc(name) + '</span>'
+    + '<span class="cap-meter' + (tone ? ' is-' + tone : '') + '" style="--cap-v:' + w + '%" aria-hidden="true"><i></i></span>'
+    + '<span class="cap-r-v">' + esc(text) + '</span></span>';
+}
+// Pure: the LLM tile — each provider's share left this week (llmux; the capacity view's groups), the most next.
+function capLlmTileHtml(v) {
+  var head = '<span class="cap-tile-head"><span class="cap-tile-title">LLM 가용량</span><span class="cap-tile-sub">llmux · 이번 주</span></span>';
+  if (!v) return head + '<span class="cap-tile-note">불러오는 중…</span>';
+  if (!v.available) return head + '<span class="cap-tile-note is-warn">' + esc(v.reason || '알 수 없는 오류') + '</span>';
+  var rows = (v.groups || []).slice(0, 4).map(function(g) {
+    var total = Number(g.total) || 0;
+    var pct = total > 0 ? (Math.max(0, Number(g.week) || 0) / total) * 100 : 0;
+    var tone = g.state === 'empty' ? 'empty' : g.state === 'low' ? 'low' : '';
+    return capRowHtml(g.label || g.group, pct, Math.round(pct) + '%', tone);
+  }).join('');
+  var more = (v.groups || []).length > 4 ? '<span class="cap-tile-note">외 ' + ((v.groups || []).length - 4) + '개</span>' : '';
+  return head + '<span class="cap-rows">' + (rows || '<span class="cap-tile-note">계정 없음</span>') + '</span>' + more;
+}
+// Pure: the main node tile — its CPU and memory in use, soma-work's tasks and processes on it, and its leftovers
+// (processes a task left behind; red while they use CPU).
+function capNodeTileHtml(nv) {
+  var name = nv && nv.node ? (nv.node.name || nv.node.nodeId || '') : '';
+  var head = '<span class="cap-tile-head"><span class="cap-tile-title">메인 노드 가용량</span><span class="cap-tile-sub">' + esc(name) + '</span></span>';
+  if (!nv || !nv.node) return head + '<span class="cap-tile-note">불러오는 중…</span>';
+  var n = nv.node;
+  var cpu = Number(n.cpuBusyPercent);
+  var total = Number(n.totalMemBytes) || 0;
+  var used = total > 0 ? total - (Number(n.availableMemBytes) || 0) : 0;
+  var memPct = total > 0 ? (used / total) * 100 : 0;
+  var tasks = (nv.tasks || []).length + (nv.others ? nv.others.tasks : 0);
+  var procs = (nv.totals ? nv.totals.processCount : 0) + (nv.others ? nv.others.processCount : 0);
+  var left = nv.leftovers || { processCount: 0, cpuPercent: 0 };
+  var rows = capRowHtml('CPU', isFinite(cpu) ? cpu : 0, isFinite(cpu) ? Math.round(cpu) + '% · ' + n.cpuCount + '코어' : '—', cpu >= 90 ? 'hot' : cpu >= 70 ? 'low' : '')
+    + capRowHtml('메모리', memPct, procBytesText(used) + ' / ' + procBytesText(total), memPct >= 90 ? 'hot' : memPct >= 75 ? 'low' : '');
+  var note = left.processCount > 0
+    ? '<span class="cap-tile-note' + (left.cpuPercent >= 10 ? ' is-warn' : '') + '">떨어져 나온 프로세스 ' + left.processCount + '개 · CPU ' + procCpuText(left.cpuPercent) + '</span>'
+    : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
+  return head + '<span class="cap-rows">' + rows + '</span>' + note;
+}
+// Pure: the other nodes' tile — none is connected yet (remote nodes, ADR 0004).
+function capOtherTileHtml() {
+  return '<span class="cap-tile-head"><span class="cap-tile-title">기타 노드 가용량</span></span><span class="cap-tile-note">연결된 노드 없음</span>';
+}
+function paintCapTiles() {
+  var llm = document.getElementById('cap-tile-llm');
+  var node = document.getElementById('cap-tile-node');
+  var other = document.getElementById('cap-tile-other');
+  var detail = document.getElementById('cap-detail');
+  if (!llm || !node || !detail) return;
+  var llmOff = !!_capacityView && !_capacityView.available && /^auth mode/.test(_capacityView.reason || '');
+  llm.hidden = llmOff;
+  if (!llmOff) llm.innerHTML = capLlmTileHtml(_capacityView);
+  node.hidden = false;
+  node.innerHTML = capNodeTileHtml(_nodeView);
+  node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
+  if (other) other.innerHTML = capOtherTileHtml();
+  var open = capOpenTile();
+  if (open === 'llm' && llmOff) open = '';
+  llm.setAttribute('aria-expanded', open === 'llm' ? 'true' : 'false');
+  node.setAttribute('aria-expanded', open === 'node' ? 'true' : 'false');
+  detail.hidden = !open;
+  var nd = document.getElementById('node-detail');
+  if (nd) nd.hidden = open !== 'node';
+  if (open === 'node' && typeof paintNodeDetail === 'function') paintNodeDetail();
+}
+// A tile's press: open its wide view under the row, or close it when it is the open one (one open at a time).
+function toggleCapTile(which) {
+  var next = capOpenTile() === which ? '' : which;
+  layoutBeforeChange();
+  _capOpen = next;
+  try { localStorage.setItem('soma-cap-open', next); } catch (_e) {}
+  paintCapTiles();
+  paintCapacity();
+  if (next === 'node') loadNodeView(true);
+}
+async function loadNodeView(scan) {
+  if (document.hidden) return;
+  try {
+    var res = await fetch('/api/dashboard/nodes/local/processes' + (scan ? '?scan=1' : ''));
+    if (!res.ok) return;
+    _nodeView = await res.json();
+    paintCapTiles();
+  } catch (e) { console.error('Failed to load the node view', e); }
 }
 async function loadCapacity() {
   if (document.hidden) return;
@@ -31307,18 +31454,27 @@ setInterval(loadSessions, 30000);
 // its countdowns itself). A hidden tab polls nothing and catches up when shown.
 loadCronJobs();
 loadCapacity();
+loadNodeView(false);
 setInterval(loadCronJobs, 60000);
 setInterval(loadCapacity, 60000);
+// The main node tile (#1556): every 10 s; every 3 s while its wide view is open (the 프로세스 tab's cadence).
+setInterval(function() { if (capOpenTile() !== 'node') loadNodeView(false); }, 10000);
+setInterval(function() { if (capOpenTile() === 'node') loadNodeView(false); }, 3000);
+document.addEventListener('click', function(e) {
+  var tile = e.target && e.target.closest ? e.target.closest('.cap-tile[data-cap]') : null;
+  if (tile) toggleCapTile(tile.getAttribute('data-cap'));
+});
 setInterval(function() { paintCapacity(); paintSaveModeChip(); }, 30000);
 document.addEventListener('visibilitychange', function() {
-  if (!document.hidden) { loadCapacity(); loadCronJobs(); }
+  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); }
 });
 // The capacity section sits above the board, outside #inbox: no observer sees the
 // board move when it appears, folds or changes height, so the shift cache learns it
 // here. (Its element sizes its own forecast on its own width — a docked session panel
 // narrows the page without a window resize, SSOT 2026-10-24.)
 (function initCapacityResize() {
-  var cap = document.getElementById('capacity');
+  // The whole capacity row (#1556): its tiles and the wide view a tile opens under them.
+  var cap = document.getElementById('cap-row');
   if (!cap || typeof ResizeObserver === 'undefined') return;
   var lastH = -1;
   new ResizeObserver(function(entries) {
