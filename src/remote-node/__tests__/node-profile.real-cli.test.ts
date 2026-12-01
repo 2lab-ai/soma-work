@@ -329,26 +329,27 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
   }, 240_000);
 
   it('D3 · R16: the owner’s switch turns the sandbox off for the owner’s turn only — an admin’s turn keeps it', async () => {
+    const ownerTmp = path.join('/tmp', `rn4c-owner-${process.pid}-${Date.now()}.txt`);
+    const adminTmp = path.join('/tmp', `rn4c-admin-${process.pid}-${Date.now()}.txt`);
     const node = main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
     expect(node.sandboxOff).toBe(true);
     try {
       const owners = testCard();
-      // Outside the card, in the work root (review round 2 of #1564: an off turn writes the work root and the temp
-      // folder — not the rest of the home).
-      const ownerResults = scriptBash([write(path.join(credentials.workRoot, 'owner-wrote.txt'))]);
+      // Outside the work root, in the temp folder (review round 2 of #1564: what an off turn writes besides its card).
+      const ownerResults = scriptBash([write(ownerTmp)]);
       const ownerRun = await runTurn(owners, 'write outside');
       expect(ownerRun.error, ownerRun.stderr).toBeUndefined();
       expect(ownerResults.get(0)).toBe('WROTE');
-      expect(fs.existsSync(path.join(credentials.workRoot, 'owner-wrote.txt'))).toBe(true);
+      expect(fs.existsSync(ownerTmp)).toBe(true);
       // The cached plugin copy still hashes to its name: reused, nothing fetched again.
       expect(agentLog.some((line) => line.includes(`plugin ${pluginHash.slice(0, 12)} reused`))).toBe(true);
 
       const admins = testCard();
-      const adminResults = scriptBash([write(path.join(credentials.workRoot, 'admin-wrote.txt'))]);
+      const adminResults = scriptBash([write(adminTmp)]);
       const adminRun = await runTurn(admins, 'write outside', ADMIN);
       expect(adminRun.error, adminRun.stderr).toBeUndefined();
       expect(adminResults.get(0)).toBe('REFUSED');
-      expect(fs.existsSync(path.join(credentials.workRoot, 'admin-wrote.txt'))).toBe(false);
+      expect(fs.existsSync(adminTmp)).toBe(false);
       console.log('[rn4c-receipt] D3 switch: owner turn WROTE outside, admin turn REFUSED');
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });

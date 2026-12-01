@@ -77,7 +77,6 @@ function port(sandbox: 'on' | 'off', ownerTurn = true) {
       mcpServers: {},
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
-      workRoot: '/Users/owner/soma-work',
       sandbox,
       workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     }),
@@ -191,11 +190,11 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
       allowUnsandboxedCommands: false,
     });
     expect(options.sandbox?.excludedCommands).toBeUndefined();
-    // The node's work root (every card's folder, a node path — the port's) and the temp folder; not the rest of the
-    // home (bot review at 718a1319: the places in it code outside the sandbox runs from cannot all be listed), and
-    // never what such code runs or trusts (hidden entries, the Library — denied even where the work root holds them).
-    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['/Users/owner/soma-work', '/tmp', '/private/tmp']);
-    expect(options.sandbox?.filesystem?.denyWrite).toEqual(['~/.*', '~/.*/**', '~/Library', '~/Library/**']);
+    // The card's folder (the CLI's own default) and the temp folder — not the rest of the disk (bot reviews at
+    // 83fb8c7d · 718a1319: the places code outside the sandbox runs from there cannot all be listed). No node path is
+    // named (a main side whose HOME is spelled like the node's would refuse the frame).
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['/tmp', '/private/tmp']);
+    expect(options.sandbox?.filesystem?.denyWrite).toBeUndefined();
     expect(options.sandbox?.filesystem?.disabled).toBeUndefined();
     expect(options.sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
     for (const entry of options.sandbox?.filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);

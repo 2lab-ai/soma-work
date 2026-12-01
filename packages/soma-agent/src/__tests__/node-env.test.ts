@@ -105,6 +105,9 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     fs.mkdirSync(path.join(work, 'tools', 'bin'), { recursive: true });
     fs.mkdirSync(path.join(root, 'home', 'bin'), { recursive: true });
     fs.symlinkSync(path.join(work, 'tools', 'bin'), path.join(root, 'home', 'linked-bin'));
+    // Standing where a relative entry lands nowhere writable: it is dropped for being relative, not for where it lands.
+    const cwd = process.cwd();
+    process.chdir('/usr');
     try {
       const entries = [
         '.',
@@ -123,6 +126,7 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
       );
       expect(runnablePath(undefined, [work])).toBeUndefined();
     } finally {
+      process.chdir(cwd);
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

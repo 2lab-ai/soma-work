@@ -71,41 +71,21 @@ async function factOf(p: string): Promise<PathFact> {
 }
 
 /**
- * Bot review of #1564 at 83fb8c7d (P1) — the git this agent runs its probes with, outside every turn's sandbox and in a
- * card's folder: by its absolute path, found on the absolute folders of the agent's PATH only (a `.`, empty or relative
- * entry would find a `git` the turn planted in that folder). Looked up once per PATH, off the event loop.
+ * Bot review of #1564 at 83fb8c7d · 718a1319 (P1) — the git this agent runs its probes with, outside every turn's sandbox
+ * and in a card's folder: Apple's (and every Linux's) `/usr/bin/git`, by that path, with only the system folders as its
+ * PATH — never one found on the agent's PATH, whose folders (relative ones, the card's own, a work root's) a turn may
+ * write. As the node's process scans use Apple's `/usr/bin/perl` (V1.4). None there: the probe answers `unknown`, which
+ * the main side's judgment takes as a refusal.
  */
-function trustedGit(): Promise<string | undefined> {
-  const pathEnv = process.env.PATH ?? '';
-  let lookup = trustedGitByPath.get(pathEnv);
-  if (lookup === undefined) {
-    lookup = (async () => {
-      for (const folder of pathEnv.split(path.delimiter)) {
-        if (!path.isAbsolute(folder)) continue;
-        const file = path.join(folder, 'git');
-        try {
-          await fs.promises.access(file, fs.constants.X_OK);
-          return file;
-        } catch {
-          // Not there: the next folder. (Something there git cannot run as fails the probe: `unknown`, a refusal.)
-        }
-      }
-      return undefined;
-    })();
-    trustedGitByPath.set(pathEnv, lookup);
-  }
-  return lookup;
-}
-const trustedGitByPath = new Map<string, Promise<string | undefined>>();
+const GIT = '/usr/bin/git';
+const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 
-async function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
-  const git = await trustedGit();
-  if (git === undefined) return { repository: 'unknown', reason: 'no git on the absolute folders of the agent PATH' };
+function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
   return new Promise((resolve) => {
     execFile(
-      git,
+      GIT,
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
-      { cwd, encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, LC_ALL: 'C' } },
+      { cwd, encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, PATH: SYSTEM_PATH, LC_ALL: 'C' } },
       (error, stdout, stderr) => {
         if (error) {
           const said = `${stderr ?? ''}`.trim();

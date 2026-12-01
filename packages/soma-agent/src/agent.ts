@@ -80,6 +80,7 @@ import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED } from './exit-codes';
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
+import { runnablePath, TURN_TEMP_ROOTS } from './node-env';
 import { materializeProfile, programFolders } from './node-profile';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { type AgentPaths, agentHomeOf } from './paths';
@@ -262,6 +263,15 @@ interface TurnState {
 export function startAgent(options: AgentOptions): RunningAgent {
   const timing: AgentTiming = { ...DEFAULT_AGENT_TIMING, ...options.timing };
   const { paths, credentials } = options;
+  // Bot review of #1564 at 718a1319 (P1) — the CLI runs programs by name outside the sandbox: its PATH holds no folder a
+  // turn writes (the work root, the temp folders an owner's sandbox-off turn writes, relative entries).
+  const cliEnv: Readonly<Record<string, string>> = (() => {
+    const PATH = runnablePath(options.cliEnv.PATH, [
+      ...(credentials.workRoot ? [credentials.workRoot] : []),
+      ...TURN_TEMP_ROOTS,
+    ]);
+    return PATH === undefined ? options.cliEnv : { ...options.cliEnv, PATH };
+  })();
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`));
   const machine = options.machine ?? machineInfo();
   const ledger = createCliProcessLedger(paths.run);
@@ -299,7 +309,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       ...(options.selfCommand ? { selfCommand: options.selfCommand } : {}),
       // #1534 — `path-facts` answers the home the turns' CLIs expand `~` with: their env's — and (review round 1 of
       // #1564) this agent's own home, which the main side keeps every node turn out of.
-      ...(options.cliEnv.HOME ? { home: options.cliEnv.HOME } : {}),
+      ...(cliEnv.HOME ? { home: cliEnv.HOME } : {}),
       agentHome: agentHomeOf(paths),
     }).catch((error: Error) => {
       turnProxy = undefined;
@@ -722,8 +732,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
     serveProcessChannel(executorChannel, {
       baseEnv: executable
-        ? { ...options.cliEnv, SOMA_AGENT_RUN_DIR: paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: executable }
-        : options.cliEnv,
+        ? { ...cliEnv, SOMA_AGENT_RUN_DIR: paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: executable }
+        : cliEnv,
       resolveCli: (version) => (executable && version === frame.cliVersion ? gatePath : undefined),
       // The turn token makes the proxy serve this turn, on this connection; the CLI's env points at it.
       spawnEnv: (spawn, env) => {
@@ -755,7 +765,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           // Review round 1 of #1564 — the turn's project settings close this agent's home to its commands and tools;
           // review round 2 — and keep every command off the folders this node runs programs from.
           agentHome: agentHomeOf(paths),
-          programFolders: programFolders(options.cliEnv, process.execPath),
+          programFolders: programFolders(cliEnv, process.execPath),
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
           log: (line) => log(`channel ${frame.channelId}: ${line}`),
