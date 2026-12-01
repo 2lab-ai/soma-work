@@ -618,8 +618,8 @@ export interface CrashRecoveredSession {
    */
   shouldAutoResume: boolean;
   /**
-   * The previous process ended without its graceful shutdown and this session's
-   * cut turn would have been resumed: it is not (`shouldAutoResume` is false) —
+   * The previous process ended without its graceful shutdown across a host boot, and
+   * this session's cut turn would have been resumed: it is not (`shouldAutoResume` is false) —
    * it waits for a person (재개 대기), and `notifyCrashRecovery` tells its thread
    * so. Absent otherwise. See {@link SessionRegistry.isResumeHeldAfterUncleanExit}.
    */
@@ -635,8 +635,14 @@ export interface CrashRecoveredSession {
 /** How the last load reads the previous process's end. */
 export interface LoadSessionsOptions {
   /**
-   * `SOMA_CRASH_AUTORESUME` — after an unclean end, resume the cut turns as after a
-   * graceful restart (the behaviour before 2026-12-01). Default false: they wait.
+   * The host booted since the previous process started (`noteHostBoot`, src/host-boot.ts). An unclean end
+   * across a host boot (a panic, a power loss) holds the sessions for a person; an unclean end on a host that
+   * stayed up (a watchdog exit, an uncaught exception, a supervisor SIGKILL) resumes them as before. Default false.
+   */
+  hostRebooted?: boolean;
+  /**
+   * `SOMA_CRASH_AUTORESUME` — resume even after an unclean end across a host boot (the behaviour before
+   * 2026-12-01).
    */
   autoResumeAfterUncleanExit?: boolean;
 }
@@ -1565,6 +1571,8 @@ export class SessionRegistry {
   recordSessionChainEnd(
     sessionKey: string,
     end: { outcome: TurnOutcomeRecord['outcome']; reason?: string; at?: number },
+    /** `wake: false` — record the event on the epic without telling the epic listener (no wake now). */
+    opts: { wake?: boolean } = {},
   ): void {
     const session = this.sessions.get(normalizeSessionKey(sessionKey));
     if (!session || !session.parentTaskId || !session.taskId) return;
@@ -1592,7 +1600,7 @@ export class SessionRegistry {
       if (epicChange) epicChange.epic.epicEvents = epicChange.before;
     });
     const epicKey = epicChange ? this.keyOfSession(epicChange.epic) : undefined;
-    if (epicKey) {
+    if (epicKey && opts.wake !== false) {
       try {
         this.epicEventListener?.(epicKey);
       } catch (err) {
@@ -3844,9 +3852,10 @@ export class SessionRegistry {
   /**
    * Decided by the last `loadSessions()`, over the whole file: the previous process ended without its graceful
    * shutdown (no session carries `shutdownNotificationSent` — `notifyShutdown` stamps every session that has a
-   * model session id before the final save, so its absence means that path never ran: a kill, a crash, a
-   * watchdog exit, a host panic, a power loss) and the operator did not opt back into auto-resume. While true the
-   * boot starts no turn on its own: every session it would have started waits for a person (재개 대기).
+   * model session id and saves before its posts, so its absence means that path never ran), the host booted since
+   * that process started (a panic, a power loss — `LoadSessionsOptions.hostRebooted`), and the operator did not opt
+   * back into auto-resume. While true the boot starts no turn on its own: every session it would have started
+   * waits for a person (재개 대기).
    */
   isResumeHeldAfterUncleanExit(): boolean {
     return this._resumeHeldAfterUncleanExit;
@@ -4434,15 +4443,20 @@ export class SessionRegistry {
       // 2026-12-01 — a host panicked from builds its sessions ran; after each reboot the boot resumed the same
       // sessions and the builds panicked it again. Without the graceful shutdown's stamp on any session the previous
       // process ended uncleanly: nothing is resumed on its own, each session waits for a person.
+      // Only across a host boot: a process-only unclean end (watchdog exit, uncaught exception, SIGKILL) on a
+      // host that stayed up starts no such loop, and resumes as before.
       const anySession = Array.isArray(sessionsArray) && sessionsArray.length > 0;
       const gracefulStop = anySession && sessionsArray.some((s) => s?.shutdownNotificationSent === true);
-      const holdResume = anySession && !gracefulStop && opts.autoResumeAfterUncleanExit !== true;
+      const uncleanReboot = anySession && !gracefulStop && opts.hostRebooted === true;
+      const holdResume = uncleanReboot && opts.autoResumeAfterUncleanExit !== true;
       this._resumeHeldAfterUncleanExit = holdResume;
       if (anySession && !gracefulStop) {
         this.logger.warn(
           holdResume
-            ? 'Previous process ended without a graceful shutdown — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
-            : 'Previous process ended without a graceful shutdown — SOMA_CRASH_AUTORESUME is on: cut turns resume',
+            ? 'Previous process ended without a graceful shutdown and the host booted since — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
+            : uncleanReboot
+              ? 'Previous process ended without a graceful shutdown and the host booted since — SOMA_CRASH_AUTORESUME is on: cut turns resume'
+              : 'Previous process ended without a graceful shutdown on a host that stayed up — cut turns resume',
         );
       }
 
@@ -4912,7 +4926,25 @@ export class SessionRegistry {
           `Settled ${settledIncidentCount} incident attempt(s) cut by the restart, ${this._incidentResultsOwed.length} result(s) owed`,
         );
       }
-      if (sleptOnLoadCount > 0 || mintedTaskIdCount > 0 || archivedDashboardTasks > 0 || settledIncidentCount > 0) {
+      // The graceful shutdown's stamps are read: off the sessions and off disk now, before anything runs. Left
+      // until a later pass, a crash right after this boot (a resumed workload taking the host down) found them
+      // and read another graceful stop. The recovery records keep what they said; `wasWorkingAtShutdown` stays
+      // for the boot's recovery passes, which clear it.
+      let stampsConsumed = 0;
+      for (const live of this.sessions.values()) {
+        if (live.shutdownNotificationSent || live.shutdownNotifiedAt !== undefined) {
+          live.shutdownNotificationSent = false;
+          live.shutdownNotifiedAt = undefined;
+          stampsConsumed++;
+        }
+      }
+      if (
+        sleptOnLoadCount > 0 ||
+        mintedTaskIdCount > 0 ||
+        archivedDashboardTasks > 0 ||
+        settledIncidentCount > 0 ||
+        stampsConsumed > 0
+      ) {
         this.saveSessions();
       }
 

@@ -916,10 +916,8 @@ describe('SessionRegistry persistence', () => {
 
     writer.saveSessions();
 
-    // A save with no graceful shutdown stamp is a crash load: with SOMA_CRASH_AUTORESUME the boot resumes the turn
-    // and it reads working; by default it waits for a person and reads idle (unclean-exit-hold.test.ts).
     const reader = new SessionRegistry();
-    reader.loadSessions({ autoResumeAfterUncleanExit: true });
+    reader.loadSessions();
     const restored = reader.getSession('C391', '171.391a');
 
     expect(restored).toBeDefined();

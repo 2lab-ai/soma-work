@@ -1,17 +1,18 @@
 /**
- * 재개 대기 after an unclean exit (2026-12-01).
+ * 재개 대기 after an unclean exit across a host boot (2026-12-01).
  *
  * A dev host panicked from parallel builds its sessions ran. Each reboot brought the bot back without a login, and
  * the boot resumed the same sessions (`auto-resumed 5`) — the builds ran again and the host panicked again about an
- * hour later. A graceful stop stamps `shutdownNotificationSent` on every session with a model session before the
- * final save; when no session in the file carries it, the previous process ended without that path (a kill, a crash,
- * a watchdog exit, a host panic, a power loss).
+ * hour later. A graceful stop stamps `shutdownNotificationSent` on every session with a model session and saves
+ * before its posts; when no session in the file carries it, the previous process ended without that path. The host
+ * boot time (`src/host-boot.ts`) says whether the host booted since that process started.
  *
  * Contract:
- *   - graceful stop      → the boot resumes as before (cut turn, goal loop, error retry);
- *   - unclean exit       → no turn starts on its own; each session one of them would have started is told once
- *                          that it waits (재개 대기), and a person's message resumes it;
- *   - SOMA_CRASH_AUTORESUME=1 → the old behaviour after an unclean exit.
+ *   - graceful stop                        → the boot resumes as before (cut turn, goal loop, error retry, epic scan);
+ *   - unclean exit, host stayed up         → the same (a watchdog exit, an uncaught exception, a SIGKILL);
+ *   - unclean exit across a host boot      → no turn starts on its own; each session one of them would have started
+ *                                            is told once that it waits (재개 대기), and a person's message resumes it;
+ *   - SOMA_CRASH_AUTORESUME=1              → the old behaviour after an unclean exit across a host boot too.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,10 +67,18 @@ const activeGoal = () => ({
  *   cut   — a turn was running (persisted `working`)
  *   goal  — an active goal between continuations (idle)
  *   retry — an error auto-retry was pending (idle)
+ *   epic  — (`epic`) a top-level epic, idle between its children's ends
  * `graceful` adds what `notifyShutdown` stamps before the final save.
  */
-function writePreviousRun(opts: { graceful: boolean }): void {
+function writePreviousRun(opts: { graceful: boolean; epic?: boolean }): void {
   const registry = new SessionRegistry();
+  if (opts.epic) {
+    // A top-level epic waiting on its children, with an event pending.
+    const epic = registry.createSession('U1', 'U1', 'C1', 'ts-epic');
+    epic.sessionId = 'sess-epic';
+    epic.kind = 'epic';
+    epic.taskId = 'task-epic';
+  }
   const cut = registry.createSession('U1', 'U1', 'C1', 'ts-cut');
   cut.sessionId = 'sess-cut';
   cut.activityState = 'working';
@@ -95,7 +104,7 @@ function writePreviousRun(opts: { graceful: boolean }): void {
 }
 
 /** A SlackHandler over a real registry, with every turn-starting entry point watched. */
-function boot() {
+function boot(opts: { hostRebooted?: boolean } = {}) {
   const registry = new SessionRegistry();
   const postMessage = vi.fn().mockResolvedValue({ ok: true, ts: '9999.0001' });
   const claudeHandler = {
@@ -122,13 +131,31 @@ function boot() {
   h.scheduleErrorRetry = scheduleErrorRetry;
   const goalKick = vi.fn();
   handler.setGoalTurnSettledHandler(goalKick);
+  const epicWake = vi.fn();
+  const chainEnds: Array<[string, unknown]> = [];
+  handler.setChainSettledListener((k, outcome) => chainEnds.push([k, outcome]));
   const key = (threadTs: string) => registry.getSessionKey('C1', threadTs);
-  return { handler, registry, postMessage, handleMessage, scheduleErrorRetry, goalKick, key };
+  return {
+    handler,
+    registry,
+    postMessage,
+    handleMessage,
+    scheduleErrorRetry,
+    goalKick,
+    epicWake,
+    chainEnds,
+    key,
+    hostRebooted: opts.hostRebooted === true,
+  };
 }
 
-/** The boot sequence `index.ts` runs: load → crash recovery → goals → error retries → restart-cut follow-ups. */
+/**
+ * The boot sequence `index.ts` runs: load → epic boot scan → crash recovery → goals → error retries →
+ * restart-cut follow-ups.
+ */
 async function runBoot(b: ReturnType<typeof boot>): Promise<void> {
-  b.handler.loadSavedSessions();
+  b.handler.loadSavedSessions({ hostRebooted: b.hostRebooted });
+  b.handler.wakeEpicsAtBoot(b.epicWake);
   await b.handler.notifyCrashRecovery();
   b.handler.resumeActiveGoals();
   b.handler.resumePendingErrorRetries();
@@ -139,7 +166,7 @@ async function runBoot(b: ReturnType<typeof boot>): Promise<void> {
 const texts = (postMessage: any) => postMessage.mock.calls.map((c: any[]) => ({ ts: c[0].thread_ts, text: c[0].text }));
 
 describe('loadSessions — how the previous process ended', () => {
-  it('graceful stop: nothing is held; a cut turn resumes, a record the shutdown could not reach too', () => {
+  it('graceful stop: nothing is held, even across a host boot; a record the shutdown could not reach resumes too', () => {
     writePreviousRun({ graceful: true });
     // A session whose shutdown notice failed carries no stamp: still a graceful boot.
     const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
@@ -149,7 +176,7 @@ describe('loadSessions — how the previous process ended', () => {
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
 
     const registry = new SessionRegistry();
-    registry.loadSessions();
+    registry.loadSessions({ hostRebooted: true });
 
     expect(registry.isResumeHeldAfterUncleanExit()).toBe(false);
     const byThread = new Map(registry.getCrashRecoveredSessions().map((r) => [r.threadTs, r]));
@@ -159,11 +186,25 @@ describe('loadSessions — how the previous process ended', () => {
     expect(byThread.get('ts-goal')?.resumeHeld).toBeUndefined();
   });
 
-  it('unclean exit: the cut turn is held for a person and loads idle', () => {
-    writePreviousRun({ graceful: false });
+  it('graceful stop: the load consumes the stamps — off disk before anything runs, the records keep them', () => {
+    writePreviousRun({ graceful: true });
 
     const registry = new SessionRegistry();
     registry.loadSessions();
+
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    expect(onDisk.filter((s: any) => s.shutdownNotificationSent === true)).toHaveLength(0);
+    // A crash right after this boot now reads as unclean; this boot still resumes the cut turn.
+    expect(registry.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-cut')).toMatchObject({
+      shouldAutoResume: true,
+    });
+  });
+
+  it('unclean exit across a host boot: the cut turn is held for a person and loads idle', () => {
+    writePreviousRun({ graceful: false });
+
+    const registry = new SessionRegistry();
+    registry.loadSessions({ hostRebooted: true });
 
     expect(registry.isResumeHeldAfterUncleanExit()).toBe(true);
     const cut = registry.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-cut');
@@ -171,11 +212,11 @@ describe('loadSessions — how the previous process ended', () => {
     expect(registry.getSession('C1', 'ts-cut')?.activityState).toBe('idle');
   });
 
-  it('unclean exit with SOMA_CRASH_AUTORESUME: the cut turn resumes as before', () => {
+  it('unclean exit on a host that stayed up (watchdog exit, uncaught exception, SIGKILL): resumes as before', () => {
     writePreviousRun({ graceful: false });
 
     const registry = new SessionRegistry();
-    registry.loadSessions({ autoResumeAfterUncleanExit: true });
+    registry.loadSessions({ hostRebooted: false });
 
     expect(registry.isResumeHeldAfterUncleanExit()).toBe(false);
     const cut = registry.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-cut');
@@ -184,18 +225,30 @@ describe('loadSessions — how the previous process ended', () => {
     expect(registry.getSession('C1', 'ts-cut')?.activityState).toBe('working');
   });
 
+  it('unclean exit across a host boot with SOMA_CRASH_AUTORESUME: the cut turn resumes as before', () => {
+    writePreviousRun({ graceful: false });
+
+    const registry = new SessionRegistry();
+    registry.loadSessions({ hostRebooted: true, autoResumeAfterUncleanExit: true });
+
+    expect(registry.isResumeHeldAfterUncleanExit()).toBe(false);
+    const cut = registry.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-cut');
+    expect(cut).toMatchObject({ shouldAutoResume: true });
+    expect(cut?.resumeHeld).toBeUndefined();
+  });
+
   it('an empty file holds nothing', () => {
     fs.writeFileSync(SESSIONS_FILE, '[]');
     const registry = new SessionRegistry();
-    registry.loadSessions();
+    registry.loadSessions({ hostRebooted: true });
     expect(registry.isResumeHeldAfterUncleanExit()).toBe(false);
   });
 });
 
-describe('the boot after an unclean exit starts no turn on its own (재개 대기)', () => {
+describe('the boot after an unclean exit across a host boot starts no turn on its own (재개 대기)', () => {
   it('no resume, no goal kick, no retry; one notice per held session; the holds survive a later restart', async () => {
     writePreviousRun({ graceful: false });
-    const b = boot();
+    const b = boot({ hostRebooted: true });
 
     await runBoot(b);
 
@@ -223,7 +276,7 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
 
   it("a person's message opens the held goal again — the loop drives it after their turn", async () => {
     writePreviousRun({ graceful: false });
-    const b = boot();
+    const b = boot({ hostRebooted: true });
     await runBoot(b);
     const session = b.registry.getSessionByKey(b.key('ts-goal'))!;
     expect(session.goal?.phase).toMatchObject({ kind: 'stopped', why: 'unclean-exit' });
@@ -256,7 +309,7 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
     goalRecord.goal.capDmPendingAt = Date.now() - 60_000;
     goalRecord.goal.capDecisionId = 'cap-1';
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
-    const b = boot();
+    const b = boot({ hostRebooted: true });
 
     await runBoot(b);
 
@@ -275,7 +328,7 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
     cut.pendingRetryAt = Date.now() + 60_000;
     cut.pendingRetrySessionId = 'sess-cut';
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
-    const b = boot();
+    const b = boot({ hostRebooted: true });
 
     await runBoot(b);
 
@@ -291,7 +344,7 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
     const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
     saved.find((s: any) => s.threadTs === 'ts-goal').activityState = 'waiting';
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
-    const b = boot();
+    const b = boot({ hostRebooted: true });
 
     await runBoot(b);
 
@@ -302,12 +355,16 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
   });
 
   it.each([
-    ['SOMA_CRASH_AUTORESUME=1 after an unclean exit', false],
-    ['a graceful stop', true],
-  ])('%s: the cut turn, the goal and the retry start as before', async (_case, graceful) => {
-    if (!graceful) process.env.SOMA_CRASH_AUTORESUME = '1';
-    writePreviousRun({ graceful });
-    const b = boot();
+    [
+      'SOMA_CRASH_AUTORESUME=1 after an unclean exit across a host boot',
+      { graceful: false, rebooted: true, env: true },
+    ],
+    ['an unclean exit on a host that stayed up', { graceful: false, rebooted: false, env: false }],
+    ['a graceful stop across a host boot', { graceful: true, rebooted: true, env: false }],
+  ])('%s: the cut turn, the goal, the retry and the epic scan start as before', async (_case, c) => {
+    if (c.env) process.env.SOMA_CRASH_AUTORESUME = '1';
+    writePreviousRun({ graceful: c.graceful, epic: true });
+    const b = boot({ hostRebooted: c.rebooted });
 
     await runBoot(b);
 
@@ -315,12 +372,57 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
     expect(b.handleMessage.mock.calls[0][0]).toMatchObject({ channel: 'C1', thread_ts: 'ts-cut' });
     expect(b.goalKick).toHaveBeenCalledWith(b.key('ts-goal'), { cause: 'kick' });
     expect(b.scheduleErrorRetry).toHaveBeenCalledTimes(1);
+    expect(b.epicWake).toHaveBeenCalledWith(b.key('ts-epic'));
     expect(texts(b.postMessage).some((p: any) => p.text.includes(HELD))).toBe(false);
   });
 
-  it('a graceful boot consumes the shutdown stamps on disk before the first resume starts', async () => {
+  it('a graceful boot that resumes a session with held follow-ups says it resumes, never "not resumed"', async () => {
     writePreviousRun({ graceful: true });
-    const b = boot();
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    saved.find((s: any) => s.threadTs === 'ts-cut').heldRestartFollowupsAt = 1_000;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot({ hostRebooted: false });
+
+    await runBoot(b);
+
+    expect(b.handleMessage).toHaveBeenCalledTimes(1);
+    const cutNotices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-cut');
+    expect(cutNotices).toHaveLength(1);
+    expect(cutNotices[0].text).not.toContain(HELD);
+    expect(cutNotices[0].text).toContain('자동으로 재개합니다');
+  });
+
+  it('the epic boot scan wakes no epic: its pending events wait for a person', async () => {
+    writePreviousRun({ graceful: false, epic: true });
+    const b = boot({ hostRebooted: true });
+
+    await runBoot(b);
+
+    expect(b.epicWake).not.toHaveBeenCalled();
+    expect(b.handleMessage).not.toHaveBeenCalled();
+  });
+
+  it("a held child of an epic ends its chain interrupted (its epic learns it stopped); a held epic's own does not", async () => {
+    writePreviousRun({ graceful: false, epic: true });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    Object.assign(
+      saved.find((s: any) => s.threadTs === 'ts-cut'),
+      { parentTaskId: 'task-epic', planNodeId: 'n1' },
+    );
+    saved.find((s: any) => s.threadTs === 'ts-epic').activityState = 'working';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const b = boot({ hostRebooted: true });
+
+    await runBoot(b);
+
+    expect(b.chainEnds).toEqual([[b.key('ts-cut'), { result: 'interrupted', reason: 'shutdown' }]]);
+    expect(b.handleMessage).not.toHaveBeenCalled();
+    expect(b.epicWake).not.toHaveBeenCalled();
+  });
+
+  it('a graceful boot has the shutdown stamps off disk before the first resume starts', async () => {
+    writePreviousRun({ graceful: true });
+    const b = boot({ hostRebooted: true });
     let stampsOnDiskAtResume: number | undefined;
     b.handleMessage.mockImplementation(async () => {
       stampsOnDiskAtResume ??= JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')).filter(
@@ -333,5 +435,56 @@ describe('the boot after an unclean exit starts no turn on its own (재개 대�
     expect(b.handleMessage).toHaveBeenCalledTimes(1);
     // A crash during the resumed work now reads as unclean on the next boot.
     expect(stampsOnDiskAtResume).toBe(0);
+  });
+});
+
+describe('the graceful stop saves its stamps before its posts', () => {
+  /**
+   * The posts go one by one through the Slack rate limiter, and the supervisor SIGKILLs the daemon 4 s after
+   * SIGTERM. Saved only after the posts, with enough sessions the stamps never reached disk and the next boot read
+   * the deploy as an unclean end.
+   */
+  it('sessions.json carries the stamps while the posts are still pending; a failed post is cleared by the next save', async () => {
+    const registry = new SessionRegistry();
+    for (const ts of ['ts-a', 'ts-b']) {
+      const s = registry.createSession('U1', 'U1', 'C1', ts);
+      s.sessionId = `sess-${ts}`;
+    }
+    registry.saveSessions();
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    const postMessage = vi.fn(
+      () =>
+        new Promise((resolve, reject) => {
+          pending.push({ resolve, reject });
+        }),
+    );
+    const handler = new SlackHandler(
+      { client: { chat: { postMessage } }, assistant: vi.fn() } as any,
+      {
+        getAllSessions: () => registry.getAllSessions(),
+        getSessionByKey: (k: string) => registry.getSessionByKey(k),
+        saveSessions: () => registry.saveSessions(),
+      } as any,
+      {} as any,
+    );
+
+    const stopping = handler.notifyShutdown();
+    const onDisk = () =>
+      JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')).filter((s: any) => s.shutdownNotificationSent === true).length;
+    expect(onDisk()).toBe(2);
+
+    // The rate limiter sends one post at a time: answer the first (ok), then the second (refused).
+    const next = async (n: number) => {
+      for (let i = 0; i < 100 && pending.length < n; i++) await new Promise((r) => setTimeout(r, 20));
+      expect(pending).toHaveLength(n);
+    };
+    await next(1);
+    expect(onDisk()).toBe(2); // still pending: the stamps are already on disk
+    pending[0].resolve({ ok: true, ts: '1.1' });
+    await next(2);
+    pending[1].reject(Object.assign(new Error('channel_not_found'), { data: { error: 'channel_not_found' } }));
+    await stopping;
+    registry.saveSessions(); // index.ts cleanup's save after notifyShutdown
+    expect(onDisk()).toBe(1);
   });
 });

@@ -151,6 +151,7 @@ import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR } from './env-paths';
 import { envSkillRegistry } from './env-skill-registry';
 import { discoverInstallations, getGitHubAppAuth, isGitHubAppConfigured } from './github-auth.js';
 import { createGithubReceiptChecker } from './github-receipt';
+import { noteHostBoot } from './host-boot';
 import { ADMIN_MODE_ROUTE, InstructionApprovals, setInstructionApprovals } from './instruction-approval';
 import {
   fetchGitHubCheckRuns,
@@ -325,6 +326,10 @@ async function start() {
       process.exit(1);
     }
     timing('PID lock acquired');
+    // 2026-12-01 — read the host boot time the previous process recorded, then record this one (under the lock, so
+    // no second start overwrites it first). An unclean end across a host boot holds the sessions for a person.
+    const hostRebooted = noteHostBoot(DATA_DIR);
+    if (hostRebooted) logger.warn('The host booted since the previous bot process started');
 
     // Only now. A readiness marker that outlived its daemon would have the
     // service manager read a previous run's "I am connected" and call this boot
@@ -906,7 +911,7 @@ async function start() {
     timing('Event handlers setup');
 
     // Load saved sessions from previous run
-    const loadedSessions = slackHandler.loadSavedSessions();
+    const loadedSessions = slackHandler.loadSavedSessions({ hostRebooted });
     timing(`Sessions loaded (${loadedSessions} restored)`);
     if (loadedSessions > 0) {
       logger.info(`Restored ${loadedSessions} sessions from previous run`);
@@ -1622,7 +1627,11 @@ async function start() {
         const end = chainEndOf(outcome);
         if (end) {
           try {
-            epicRegistry.recordSessionChainEnd(key, end);
+            // 재개 대기 (2026-12-01): a child's turn the boot held after an unclean exit tells its epic it stopped,
+            // without waking it — a wake would start the epic's turn with no person. The event stays pending.
+            const quiet =
+              end.outcome === 'interrupted' && end.reason === 'shutdown' && slackHandler.isResumeHeldAfterUncleanExit();
+            epicRegistry.recordSessionChainEnd(key, end, quiet ? { wake: false } : {});
           } catch (error) {
             logger.warn('Epic child: its chain end could not be recorded on its epic', {
               sessionKey: key,
@@ -2089,10 +2098,9 @@ async function start() {
       logger.warn('Phone service not started (non-critical)', error);
     }
 
-    // E4 ⑥ (D7) — boot scan, with the dashboard up: an epic left with pending events wakes.
-    for (const [key, session] of claudeHandler.getAllSessions()) {
-      if (session.kind === 'epic' && !session.parentTaskId) slackEpicWaker.wake(key);
-    }
+    // E4 ⑥ (D7) — boot scan, with the dashboard up: an epic left with pending events wakes (not while the
+    // boot holds sessions after an unclean exit across a host boot — `wakeEpicsAtBoot`).
+    slackHandler.wakeEpicsAtBoot((key) => slackEpicWaker.wake(key));
 
     // Start the app
     await app.start();

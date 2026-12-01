@@ -116,7 +116,7 @@ GoalPhase =
       why = 'judge-failed'     판정 호출 재시도 소진
           | 'start-failed'     이어하기가 시작하지 못함
           | 'resume-failed'    자동 재개가 같은 실패를 반복(#948)
-          | 'unclean-exit'     직전 프로세스가 정상 종료 경로 없이 끝났다(강제 종료 · 크래시 · 호스트 패닉) — 부팅이 굴리지 않고 사람을 기다린다(2026-12-01)
+          | 'unclean-exit'     직전 프로세스가 정상 종료 경로 없이 끝났고 그 사이 호스트가 다시 부팅했다(패닉 · 전원 차단) — 부팅이 굴리지 않고 사람을 기다린다(2026-12-01)
           | 'person-stopped'   사람이 턴을 멈췄다(`user-stop` · `user-interrupted`) — 사람의 말이 마지막 말
 ```
 
@@ -128,7 +128,7 @@ GoalPhase =
           판정: 같은 실패 ──▶ asking(stall)         ▼
           판정: 다음 이어하기가 필요한데 한도 소진 ──▶ asking(cap)     stopped(judge-failed)
           이어하기 시작 실패 ──▶ stopped(start-failed)     자동 재개 반복 실패 ──▶ stopped(resume-failed)
-          비정상 종료 뒤 부팅(`SOMA_CRASH_AUTORESUME` 꺼짐) ──▶ stopped(unclean-exit)
+          호스트 재부팅을 낀 비정상 종료 뒤 부팅(`SOMA_CRASH_AUTORESUME` 꺼짐) ──▶ stopped(unclean-exit)
           사람의 멈춤(user-stop · user-interrupted) ──▶ stopped(person-stopped)
  (종료 중단 `shutdown`은 단계를 바꾸지 않는다 — 재시작 복구가 끊긴 턴으로 이어받는다. 턴 교체 `supersede`도 바꾸지 않는다 — 새 턴의
   끝이 구동한다. 세션 닫기 `session-close`는 세션이 끝나므로 구동할 것이 없다. 이 셋은 "이번 구동만 건너뜀"이다.)

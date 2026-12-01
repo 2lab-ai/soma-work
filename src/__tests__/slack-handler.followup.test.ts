@@ -10208,6 +10208,32 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(notices[0][0]).toMatchObject({ channel: CHANNEL, thread_ts: THREAD_TS });
       });
 
+      it('after a crash (no shutdown freeze) across a host boot: the restart recovery requeues it, held for a person', async () => {
+        // The process died with the row steered into its running turn: no prepareFollowupShutdown ran, so the snapshot
+        // is the last one saved while the turn ran, and the boot's own recovery (`recover('process restart')`) cuts it.
+        const steerTurn = vi.fn().mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: FOLLOWUP_TS, text: STEER_TEXT }), say());
+        expect(items()[0].state).toBe('steered');
+        const crashed = JSON.parse(JSON.stringify(saved[saved.length - 1])) as FollowupQueueSnapshot;
+        await settle();
+
+        const { booted, postMessage } = bootFrom(crashed, [], undefined, { uncleanExit: true });
+        expect(rowOf(booted).state).toBe('queued');
+        const drain = vi.spyOn(booted as any, 'runFollowupDrainLoop');
+        const turnsBefore = createAgentSession.mock.calls.length;
+
+        expect(booted.drainRestartRequeuedFollowups()).toBe(0);
+        expect(booted.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
+        for (let i = 0; i < 4; i++) await tick();
+
+        expect(drain).not.toHaveBeenCalled();
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(registrySession.heldRestartFollowupsAt).toBeTypeOf('number');
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(1);
+      });
+
       it('after an unclean exit, goes into the turn a person’s message starts', async () => {
         const { snapshot } = await steeredThenShutdown();
         const steerTurn = vi.fn().mockReturnValue(true);

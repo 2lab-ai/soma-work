@@ -55,7 +55,11 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
   it('W2 — a settled chain: a child records its end on its epic; an epic may wake', () => {
     const settled = section('slackHandler.setChainSettledListener((key, outcome) => {', '\n    });');
     expect(settled).toMatch(/const end = chainEndOf\(outcome\);/);
-    expect(settled).toMatch(/epicRegistry\.recordSessionChainEnd\(key, end\)/);
+    expect(settled).toMatch(/epicRegistry\.recordSessionChainEnd\(key, end, quiet \? \{ wake: false \} : \{\}\)/);
+    // 재개 대기 (2026-12-01): a child's cut turn the boot held tells its epic without waking it.
+    expect(settled).toMatch(
+      /const quiet =\s*end\.outcome === 'interrupted' &&\s*end\.reason === 'shutdown' &&\s*slackHandler\.isResumeHeldAfterUncleanExit\(\);/,
+    );
     // An epic's chain end settles the wakes it ran (never one still being sent), then it may wake again.
     expect(settled).toMatch(/if \(session\.kind === 'epic'\) slackEpicWaker\.chainEnded\(key\);/);
     const waker = section('const slackEpicWaker = createSlackEpicWaker({', '\n    });');
@@ -65,7 +69,12 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
   it('W3 — an event wakes the epic (the Slack path, the only one since #855); the boot scan wakes a Slack epic', () => {
     expect(source).toMatch(/setEpicEventListener\(\(key\) => slackEpicWaker\.wake\(key\)\)/);
     expect(source).not.toMatch(/createEpicWaker\(/);
-    expect(source).toMatch(/if \(session\.kind === 'epic' && !session\.parentTaskId\) slackEpicWaker\.wake\(key\);/);
+    // The boot scan (held after an unclean exit across a host boot — `SlackHandler.wakeEpicsAtBoot`).
+    expect(source).toMatch(/slackHandler\.wakeEpicsAtBoot\(\(key\) => slackEpicWaker\.wake\(key\)\);/);
+    const handler = fs.readFileSync(path.join(__dirname, '..', 'slack-handler.ts'), 'utf8');
+    const scan = section('  wakeEpicsAtBoot(wake: (sessionKey: string) => void): number {', '\n  }\n', handler);
+    expect(scan).toMatch(/if \(this\.recovery\.heldAfterUncleanExit\) \{/);
+    expect(scan).toMatch(/if \(session\.kind === 'epic' && !session\.parentTaskId\) \{\s*wake\(key\);/);
   });
 
   it('W4 — a new child placed in its epic’s folder works there, not registered for cleanup', () => {

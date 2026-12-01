@@ -194,13 +194,12 @@ describe('Restart symmetry: notifyShutdown stamps recovery markers', () => {
       registry.setActivityStateByKey(registry.getSessionKey('C-life', 'ts-answer'), 'working'); // a button's answer
       expect(answered.personStoppedWorkAt).toBeUndefined();
 
-      // Through a save and a crash load: the fresh work is resumed (with SOMA_CRASH_AUTORESUME — by default a crash
-      // load holds it for a person, see `unclean-exit-hold.test.ts`).
+      // Through a save and a crash load: the fresh work is resumed.
       leg.sessionId = 'sess-leg';
       leg.activityState = 'working';
       registry.saveSessions();
       const reloaded = new SessionRegistry();
-      reloaded.loadSessions({ autoResumeAfterUncleanExit: true });
+      reloaded.loadSessions();
       const recovered = reloaded.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-leg');
       expect(recovered?.shouldAutoResume).toBe(true);
     } finally {
@@ -469,10 +468,9 @@ describe('Restart symmetry: loadSessions honors shutdownNotificationSent marker'
 
   it('falls back to activityState-based detection when marker is absent (crash without graceful shutdown)', async () => {
     // uncaughtException path: saveSessions() runs but notifyShutdown() did not.
-    // The marker is not present. With SOMA_CRASH_AUTORESUME the existing
-    // crash-recovery behavior kicks in for sessions whose persisted
-    // activityState shows they were actively working / waiting (by default
-    // such a session waits for a person — `unclean-exit-hold.test.ts`).
+    // The marker is not present. We still want the existing crash-recovery
+    // behavior to kick in for sessions whose persisted activityState shows
+    // they were actively working / waiting.
     const sessionsData = [
       {
         key: 'C-crash-1',
@@ -491,7 +489,7 @@ describe('Restart symmetry: loadSessions honors shutdownNotificationSent marker'
     fs.writeFileSync(path.join(TEST_DIR, 'sessions.json'), JSON.stringify(sessionsData));
 
     const registry = new SessionRegistry();
-    registry.loadSessions({ autoResumeAfterUncleanExit: true });
+    registry.loadSessions();
 
     const recovered = registry.getCrashRecoveredSessions();
     expect(recovered.length).toBe(1);
@@ -529,7 +527,7 @@ describe('Restart symmetry: loadSessions honors shutdownNotificationSent marker'
     );
 
     const registry = new SessionRegistry();
-    registry.loadSessions({ autoResumeAfterUncleanExit: true }); // SOMA_CRASH_AUTORESUME
+    registry.loadSessions();
 
     const byThread = new Map(registry.getCrashRecoveredSessions().map((r) => [r.threadTs, r]));
     // Still told about the restart; not resumed; the card no longer says working.

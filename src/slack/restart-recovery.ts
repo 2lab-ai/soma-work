@@ -8,7 +8,8 @@
  *     live       — the goal pass ran and read the records once: a later pass refunds nothing and kicks a session the
  *                  restart resumed like any other.
  *
- * Held (2026-12-01): when the previous process ended without its graceful shutdown, this boot starts no turn on its
+ * Held (2026-12-01): when the previous process ended without its graceful shutdown across a host boot (a panic, a
+ * power loss), this boot starts no turn on its
  * own — not the cut turn, not a goal, not an error auto-retry, not the follow-ups the restart kept from running. Each
  * session one of them would have started waits for a person (재개 대기) and is told so once.
  */
@@ -19,7 +20,7 @@ export class RestartRecovery {
   readonly cut = new Set<string>();
   /** Cut sessions crash recovery resumed with the restart prompt: that resume turn carries them (one turn, never two). */
   readonly resumed = new Set<string>();
-  /** Set once by the load: the previous process ended uncleanly and auto-resume was not opted back in. */
+  /** Set once by the load: the previous process ended uncleanly across a host boot, auto-resume not opted back in. */
   heldAfterUncleanExit = false;
   /** Sessions this boot told about the restart — one notice each, whichever pass held them. */
   readonly told = new Set<string>();

@@ -54,9 +54,9 @@ function askedQuestion(set: (r: SessionRegistry, state: 'working' | 'waiting' | 
   return writer;
 }
 
-function restart(opts?: Parameters<SessionRegistry['loadSessions']>[0]) {
+function restart() {
   const reader = new SessionRegistry();
-  reader.loadSessions(opts);
+  reader.loadSessions();
   return reader.getSession('C1', '171.001');
 }
 
@@ -105,9 +105,7 @@ describe('#1072 — the switch to waiting is saved', () => {
       const writer = askedQuestion(set);
       vi.setSystemTime(T0 + 9 * MINUTE);
       set(writer, 'working');
-      // These saves carry no graceful shutdown stamp: a crash load. With SOMA_CRASH_AUTORESUME the boot resumes the
-      // answer's turn; by default it waits for a person (재개 대기, unclean-exit-hold.test.ts).
-      const restored = restart({ autoResumeAfterUncleanExit: true });
+      const restored = restart();
       expect(restored?.activityState).not.toBe('waiting');
       expect(restored?.activityStateChangedAt).toBe(T0 + 9 * MINUTE);
     }
