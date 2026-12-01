@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { packPluginBundle } from '@soma/remote-node/plugin-bundle';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { materializeProfile, NodeProfileError, type ProfileRead } from '../node-profile';
+import { materializeProfile, NodeProfileError, type ProfileRead, programFolders } from '../node-profile';
 import { agentHomeOf, agentPaths } from '../paths';
 
 let dir: string;
@@ -250,6 +250,99 @@ describe('materializeProfile', () => {
     );
     made.release();
 
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
+  /**
+   * Review round 2 of #1564 (astra P1 · fable): an owner's sandbox-off turn writes the home — so a program, a library or
+   * a setting it planted where this node runs code outside the sandbox (its CLI's own git, its hooks' and MCP servers'
+   * programs by `PATH`, the agent's Node.js, the CLI's settings) would read the key from outside. The turn's settings
+   * deny every write there; a folder holding the work root or the turn's folder is left writable (and logged).
+   */
+  it('review round 2 of #1564: the folders the node runs programs from are written by no command of a turn', async () => {
+    const n = node('programs');
+    const home = path.join(dir, 'programs');
+    const agentHome = path.dirname(n.pluginsDir);
+    const folders = programFolders(
+      {
+        HOME: home,
+        PATH: [path.join(home, 'n', 'bin'), path.join(home, 'bin'), '/usr/bin', 'relative/bin', '', n.workRoot].join(
+          ':',
+        ),
+        CLAUDE_CONFIG_DIR: path.join(home, 'claude-config'),
+      },
+      '/opt/node/bin/node',
+    );
+    // Each PATH folder (relative ones name nothing), the home's entry holding one below it (`~/n/bin` → `~/n`: its
+    // programs are links into `lib/`), the agent's Node.js folder, the CLI's settings folder.
+    expect(folders).toEqual([
+      path.join(home, 'n', 'bin'),
+      path.join(home, 'n'),
+      path.join(home, 'bin'),
+      '/usr/bin',
+      n.workRoot,
+      '/opt/node/bin',
+      path.join(home, 'claude-config'),
+    ]);
+    const lines: string[] = [];
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(agentHome)),
+      programFolders: folders,
+      read: mainSide({}).read,
+      log: (line) => lines.push(line),
+    });
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(after(made.args, '--project-config-root'), '.claude', 'settings.json'), 'utf8'),
+    );
+    for (const folder of [path.join(home, 'n'), path.join(home, 'bin'), '/usr/bin', '/opt/node/bin']) {
+      expect(settings.permissions.deny).toEqual(expect.arrayContaining([`Edit(/${folder})`, `Edit(/${folder}/**)`]));
+    }
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining([`Edit(/${path.join(home, 'claude-config')}/**)`]),
+    );
+    // The work root (a PATH entry here) is the turn's to write: left out, and said so.
+    expect(settings.permissions.deny.filter((rule: string) => rule.includes('soma-work'))).toEqual([]);
+    expect(lines.some((line) => line.includes('soma-work') && line.includes('left writable'))).toBe(true);
+    made.release();
+  });
+
+  it('review round 2 of #1564: a program folder reached through a link is denied by both spellings', async () => {
+    const n = node('linked-programs');
+    const realBin = path.join(dir, 'linked-programs', 'tools', 'real-bin');
+    fs.mkdirSync(realBin, { recursive: true });
+    const linkedBin = path.join(dir, 'linked-programs', 'bin-link');
+    fs.symlinkSync(realBin, linkedBin);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+      programFolders: [linkedBin],
+      read: mainSide({}).read,
+    });
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(after(made.args, '--project-config-root'), '.claude', 'settings.json'), 'utf8'),
+    );
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining([`Edit(/${linkedBin}/**)`, `Edit(/${realBin}/**)`, `Edit(/${realBin})`]),
+    );
+    made.release();
+  });
+
+  // Review round 2 of #1564 (P2/P3, astra · fable): the turn's settings cannot be written — the spawn is refused with
+  // the node's own words, and the turn's root does not stay behind.
+  it('review round 2 of #1564: settings that cannot be written refuse the spawn and leave no root', async () => {
+    const n = node('settings-fail');
+    const failing = {
+      home: path.dirname(n.pluginsDir),
+      get reachable(): string[] {
+        throw new Error('injected: the settings could not be made');
+      },
+    };
+    await expect(
+      materializeProfile({ profile: { plugins: [], uploads: [] }, ...n, agentHome: failing, read: mainSide({}).read }),
+    ).rejects.toThrow(new NodeProfileError("the turn's project settings could not be written"));
     expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
   });
 

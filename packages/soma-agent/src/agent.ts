@@ -80,7 +80,7 @@ import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED } from './exit-codes';
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
-import { materializeProfile } from './node-profile';
+import { materializeProfile, programFolders } from './node-profile';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { type AgentPaths, agentHomeOf } from './paths';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
@@ -752,8 +752,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
           folder: cwd,
           pluginsDir: paths.plugins,
           projectConfigDir: paths.projectConfig,
-          // Review round 1 of #1564 — the turn's project settings close this agent's home to its commands and tools.
+          // Review round 1 of #1564 — the turn's project settings close this agent's home to its commands and tools;
+          // review round 2 — and keep every command off the folders this node runs programs from.
           agentHome: agentHomeOf(paths),
+          programFolders: programFolders(options.cliEnv, process.execPath),
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
           log: (line) => log(`channel ${frame.channelId}: ${line}`),

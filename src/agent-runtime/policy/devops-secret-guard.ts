@@ -25,7 +25,7 @@
 import * as fs from 'node:fs';
 import { posix as posixPath } from 'node:path';
 import { DATA_DIR, SECRETS_DIR } from '../../env-paths';
-import { localPathFacts, NODE_AGENT_HOME_REASON, type PathFactsHost } from './path-facts';
+import { localPathFacts, NODE_AGENT_HOME_REASON, type PathFactsHost, PathFactsUnknown } from './path-facts';
 
 /** Root-owned code and broker-owned data of the devops broker (.prd/16-devops-tools-architecture.md §2, §8). */
 const DEVOPS_BROKER_ROOTS = ['/usr/local/var/soma-devops', '/usr/local/libexec/soma-devops'];
@@ -413,8 +413,10 @@ function splitNetworkUrls(unquoted: string): { readonly rest: string; readonly u
 const HOME_WORD_RE = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
 
 /**
- * Path words whose links {@link commandReaches} resolves. Past it the words are read
- * lexically only, so one command cannot cost unbounded file-system calls; the sandbox holds links.
+ * Path words whose links {@link commandReaches} resolves on this host. Past it the words are read
+ * lexically only, so one command cannot cost unbounded file-system calls; the sandbox holds links. Not on a node card
+ * (review round 2 of #1564): there every word is resolved — the node is asked about them all at once, and a call that
+ * names more than one round carries is refused as a whole (`src/remote-node/workspace-host.ts`).
  */
 const MAX_LINK_RESOLVED_WORDS = 64;
 
@@ -426,20 +428,24 @@ const MAX_LINK_RESOLVED_WORDS = 64;
  * from the card's folder (a folder named `https:` there is a folder — bot review at 75e2a7b9). A command that changes
  * directory first (`cd <cfg> && cat secrets/x`) or a shell wildcard (`<cfg>/sec*\/x`) is past a lexical check — the
  * sandbox `denyRead` holds there.
+ *
+ * On a node card (`cwd`) no word is left unresolved or unenumerated (review round 2 of #1564): every word's links are
+ * resolved on the node's facts, and a brace pattern too large to enumerate refuses the call as one naming more paths
+ * than are checked (`PathFactsUnknown`, over the limit) — the main host's bounds stay as they were.
  */
 function commandReaches(unquoted: string, facts: PathFactsHost, cwd?: string): 'store' | 'agent' | null {
   const roots = storeRoots(facts);
   const agent = agentHomeRoots(facts);
   const seen = new Set<string>();
   const seenPieces = new Set<string>();
+  const onNode = cwd !== undefined;
   const { rest, urls } = splitNetworkUrls(unquoted);
-  if (cwd !== undefined) {
+  if (onNode) {
     for (const url of urls) {
       if (seen.has(url)) continue;
       seen.add(url);
-      const resolveLinks = seen.size <= MAX_LINK_RESOLVED_WORDS;
-      if (isSecretStorePath(url, false, facts, roots, resolveLinks, cwd)) return 'store';
-      if (isAgentHomePath(url, false, facts, { cwd, resolveLinks }, agent)) return 'agent';
+      if (isSecretStorePath(url, false, facts, roots, true, cwd)) return 'store';
+      if (isAgentHomePath(url, false, facts, { cwd }, agent)) return 'agent';
     }
   }
   for (const word of rest.split(SHELL_WORD_SPLIT_RE)) {
@@ -447,12 +453,17 @@ function commandReaches(unquoted: string, facts: PathFactsHost, cwd?: string): '
     for (const piece of [word, ...word.split(SHELL_PIECE_SPLIT_RE)]) {
       if (!piece.includes('/') || seenPieces.has(piece)) continue;
       seenPieces.add(piece);
-      // Too many braces to expand: read as written (the sandbox holds what that misses).
-      for (const alternative of expandBraces(piece) ?? [piece]) {
+      // Too many braces to expand: on this host read as written (the sandbox holds what that misses); on a node card
+      // the call is refused — its paths would not all be checked.
+      const alternatives = expandBraces(piece);
+      if (alternatives === null && onNode) {
+        throw new PathFactsUnknown('a brace pattern names more paths than are checked', { overLimit: true });
+      }
+      for (const alternative of alternatives ?? [piece]) {
         const path = alternative.replace(HOME_WORD_RE, facts.homedir());
         if (seen.has(path)) continue;
         seen.add(path);
-        const resolveLinks = seen.size <= MAX_LINK_RESOLVED_WORDS;
+        const resolveLinks = onNode || seen.size <= MAX_LINK_RESOLVED_WORDS;
         if (isSecretStorePath(path, false, facts, roots, resolveLinks, cwd)) return 'store';
         if (isAgentHomePath(path, false, facts, { cwd, resolveLinks }, agent)) return 'agent';
       }
