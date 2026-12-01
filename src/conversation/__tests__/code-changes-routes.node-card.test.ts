@@ -71,7 +71,9 @@ describe('code changes API — a node card (R21)', () => {
     web = await import('../web-server');
     routes = await import('../code-changes-routes');
     const { getConversation } = await import('../recorder');
-    (getConversation as any).mockImplementation(async (id: string) => (id === 'conv-1' ? CONVERSATION : null));
+    (getConversation as any).mockImplementation(async (id: string) =>
+      id === 'conv-1' || id === 'conv-a' || id === 'conv-b' ? { ...CONVERSATION, id } : null,
+    );
     const { getCodeChangesStore } = await import('../../code-changes/store');
     read = vi.spyOn(getCodeChangesStore(), 'read') as unknown as ReturnType<typeof vi.fn>;
     routes.setCodeChangesRefresher(refresher);
@@ -125,8 +127,8 @@ describe('code changes API — a node card (R21)', () => {
       routes.conversationCardFinder({
         sessions: () => (state.live ? [['work:C1:1.1', card]] : []),
         sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
-        latestArchive: (key) =>
-          state.archived && key === 'work:C1:1.1'
+        archiveOf: (key, conversationId) =>
+          state.archived && key === 'work:C1:1.1' && conversationId === 'conv-1'
             ? { conversationId: 'conv-1', nodePlacement: NODE_CARD.nodePlacement }
             : null,
       }),
@@ -147,7 +149,8 @@ describe('code changes API — a node card (R21)', () => {
       routes.conversationCardFinder({
         sessions: () => [['work:C1:1.1', { conversationId: 'conv-1' }]],
         sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
-        latestArchive: () => ({ conversationId: 'conv-0', nodePlacement: NODE_CARD.nodePlacement }),
+        archiveOf: (_key, conversationId) =>
+          conversationId === 'conv-0' ? { conversationId: 'conv-0', nodePlacement: NODE_CARD.nodePlacement } : null,
       }),
     );
     const res = await web.injectWebServer({
@@ -156,5 +159,62 @@ describe('code changes API — a node card (R21)', () => {
       headers: AUTH_HEADER,
     });
     expect(res.statusCode).toBe(200);
+  });
+
+  // Review R3 of #1553: the store keeps every archive of a thread's key. A node card's conversation closed, then another
+  // conversation of the same thread closed after it — the thread's newest archive is the other one's. The node card is
+  // still found by its own conversation id: its routes answer 409 and read nothing of this host; the other conversation
+  // is answered as before.
+  describe('two conversations of one thread, both closed (a node card’s first, a plain card’s after it)', () => {
+    async function withArchives(): Promise<void> {
+      const { SessionArchiveStore } =
+        await vi.importActual<typeof import('../../session-archive')>('../../session-archive');
+      const store = new SessionArchiveStore(path.join(paths.dataDir, 'archives'));
+      const base = { ownerId: 'U_OWNER', channelId: 'C1', threadTs: '1.1', lastActivity: new Date(0) };
+      const now = vi.spyOn(Date, 'now');
+      try {
+        now.mockReturnValue(1_700_000_000_000);
+        store.archive(
+          { ...base, conversationId: 'conv-a', nodePlacement: NODE_CARD.nodePlacement } as any,
+          'work:C1:1.1',
+          'terminated',
+        );
+        now.mockReturnValue(1_700_000_001_000);
+        store.archive({ ...base, conversationId: 'conv-b' } as any, 'work:C1:1.1', 'terminated');
+      } finally {
+        now.mockRestore();
+      }
+      routes.setCodeChangesSessionOf(
+        routes.conversationCardFinder({
+          sessions: () => [],
+          sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
+          archiveOf: (sessionKey, conversationId) => store.latestOfConversation(sessionKey, conversationId),
+        }),
+      );
+    }
+
+    it.each([
+      ['the list', '/api/dashboard/session/conv-a/changes?refresh=1'],
+      ['one file', '/api/dashboard/session/conv-a/changes/file?repo=acme%2Fweb&path=src%2Fa.ts'],
+    ])('the node card’s %s: 409, nothing of this host read', async (_what, url) => {
+      await withArchives();
+      const res = await web.injectWebServer({ method: 'GET', url, headers: AUTH_HEADER });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('node_card_unsupported');
+      expect(refresher).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it('the plain card’s list: answered as before (the refresh asked for, the store read)', async () => {
+      await withArchives();
+      const res = await web.injectWebServer({
+        method: 'GET',
+        url: '/api/dashboard/session/conv-b/changes?refresh=1',
+        headers: AUTH_HEADER,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(refresher).toHaveBeenCalledWith('conv-b');
+      expect(read).toHaveBeenCalled();
+    });
   });
 });

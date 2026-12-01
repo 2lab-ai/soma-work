@@ -5999,23 +5999,9 @@ export class SlackHandler {
         return 'queued';
       }
 
-      // #1533 — a running node card's turn has its speaker's powers (its sandbox goes by who spoke). What joins it must
-      // be what an idle card would run with the same powers: so it waits for the next turn when
-      // - it carries attachments (review R1 of #1553): they go to the card's folder on the node, which a turn gets only
-      //   before its CLI starts (`session.nodeUploads`) — pushed now, the prompt would name this host's copies;
-      // - nobody known sent it (review R2: `routeContext.actorUnknown` — a dashboard send with no signed-in actor runs
-      //   as the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs;
-      // - the running turn is not the owner's own (#1534 `ownerTurn` — an admin's instruction, a turn nobody known
-      //   said): the owner's words would run with that turn's powers (an admin's), not the owner's.
-      const nodeCard = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
-      if (
-        nodeCard?.nodePlacement &&
-        (event.files?.length ||
-          event.routeContext?.actorUnknown === true ||
-          !event.user ||
-          event.user !== nodeCard.ownerId ||
-          nodeCard.nodeTurnOwnerTurn !== true)
-      ) {
+      // #1533 — a running node card's turn has its speaker's powers: what it does not take waits for the next turn
+      // ({@link nodeCardWaitsForNextTurn}), and a turn held open only for background work ends its hold for it.
+      if (this.nodeCardWaitsForNextTurn(sessionKey, event)) {
         this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
         return 'queued';
       }
@@ -6090,6 +6076,18 @@ export class SlackHandler {
             what: 'Follow-up refused by a /compact turn',
           });
         }
+        await this.cleanupSteerFiles(files);
+        return 'queued';
+      }
+      // #1533 (review R3 of #1553) — a node card's line runs in the order it was sent: a row sent before this one that
+      // waits for a later turn (one the running turn does not take, a command) is not overtaken — this one waits behind
+      // it, and the boundary runs both in that order. Checked here, with nothing but synchronous code left before the push.
+      if (this.nodeCardRowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
+        this.logger.debug('Follow-up not steered — a node card row sent before it waits for the next turn', {
+          sessionKey,
+          itemId: item.id,
+        });
+        this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
         await this.cleanupSteerFiles(files);
         return 'queued';
       }
@@ -6197,6 +6195,59 @@ export class SlackHandler {
    * A file-only message (no text) steers: there is nothing to misread. A handler
    * without a command router keeps its pre-steering behavior.
    */
+  /**
+   * #1533 — what a running node card's turn does not take: that turn has its speaker's powers (its sandbox goes by who
+   * spoke), so what joins it must be what an idle card would run with the same powers. It waits for the next turn when
+   * - it carries attachments (review R1 of #1553): they go to the card's folder on the node, which a turn gets only
+   *   before its CLI starts (`session.nodeUploads`) — pushed now, the prompt would name this host's copies;
+   * - nobody known sent it (review R2: `routeContext.actorUnknown` — a dashboard send with no signed-in actor runs as
+   *   the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs;
+   * - the running turn is not the owner's own (#1534 `session.nodeTurnOwnerTurn`): the owner's words would run with an
+   *   admin's powers, or a turn nobody known said.
+   * False on any other card: nothing changes there.
+   */
+  private nodeCardWaitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
+    const card = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    if (!card?.nodePlacement) return false;
+    return (
+      Boolean(event.files?.length) ||
+      event.routeContext?.actorUnknown === true ||
+      !event.user ||
+      event.user !== card.ownerId ||
+      // #1534 — the running turn is not the owner's own (`ownerTurn`: an admin's instruction, a turn nobody known
+      // said): the owner's words would run with that turn's powers (an admin's), not the owner's.
+      card.nodeTurnOwnerTurn !== true
+    );
+  }
+
+  /**
+   * #1533 (review R3 of #1553) — on a node card, does a row of `rowKey` sent before `item` still wait for a later turn
+   * (one {@link nodeCardWaitsForNextTurn} holds, a command, an author who may not interrupt)? Then `item` waits behind
+   * it: the card's line runs in the order it was sent. A row waiting for this run's input to open (#962) is not one —
+   * that line keeps its own order. False on any other card.
+   */
+  private nodeCardRowWaitsAhead(
+    rowKey: string,
+    item: FollowupItem,
+    slotKey: string,
+    turnEpoch: number | undefined,
+  ): boolean {
+    const queue = this.followupQueue;
+    const card = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(rowKey));
+    if (!queue || !card?.nodePlacement) return false;
+    const waitingForOpen = new Set(
+      (this.followupSteerOnOpen.get(slotKey) ?? [])
+        .filter((row) => row.rowKey === rowKey && (row.turnEpoch === undefined || row.turnEpoch === turnEpoch))
+        .map((row) => row.itemId),
+    );
+    return queue
+      .list(rowKey)
+      .some(
+        (other) =>
+          other.id !== item.id && other.state === 'queued' && other.seq < item.seq && !waitingForOpen.has(other.id),
+      );
+  }
+
   private isSteerableText(event: MessageEvent): boolean {
     // #1474 — an answer to the model's question is plain words for the turn that asked it (never a command).
     if (event.questionAnswer === true) return true;
@@ -8105,7 +8156,8 @@ export class SlackHandler {
   /**
    * #1472 — does a person's command wait at the head of this session's line, one
    * that can never be pushed into a running turn (`$<skill>`, `new`, `%model …`
-   * — {@link isSteerableText})? A turn held open only for background work then
+   * — {@link isSteerableText}; on a node card also what its running turn does not
+   * take, {@link nodeCardWaitsForNextTurn})? A turn held open only for background work then
    * ends its hold at its next safe boundary, so the drain runs the line.
    *
    * The head is the row the drain at the run's end would claim (the canonical
@@ -8133,7 +8185,8 @@ export class SlackHandler {
       const head = rows.filter((item) => item.state === 'queued').sort((a, b) => a.seq - b.seq)[0];
       if (!head) return false;
       const event = head.message as MessageEvent;
-      if (this.isSteerableText(event)) return false;
+      // #1533 (review R3 of #1553) — what a running node card does not take waits for the next turn, as a command does.
+      if (this.isSteerableText(event) && !this.nodeCardWaitsForNextTurn(sessionKey, event)) return false;
       const author = event.user;
       if (!author || !this.authorizeFollowupInterrupt(sessionKey, author).allowed) return false;
       return this.authorizeFollowupDispatch(sessionKey, event, head.context).allowed;

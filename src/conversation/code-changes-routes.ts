@@ -52,17 +52,19 @@ export function setCodeChangesSessionOf(fn: SessionOf | undefined): void {
 
 /**
  * #1533 (review R2 of #1553) — the card a conversation is, closed or not: its session in the registry (a terminated one
- * too — it stays a node card after the close), else the newest archive of its thread when that archive is of this
- * conversation (`session-archive.ts` keeps the placement). A node card never answers with this host's changes.
+ * too — it stays a node card after the close), else the newest archive of this very conversation among its thread's
+ * archives (review R3: a thread keeps every archive of its key, and another conversation of the thread may have been
+ * archived after it — `SessionArchiveStore.latestOfConversation`; the archive keeps the placement). A node card never
+ * answers with this host's changes.
  */
 export function conversationCardFinder(deps: {
   readonly sessions: () => Iterable<readonly [string, CardLike]>;
   readonly sessionKeyOf: (channelId: string, threadTs: string) => string;
-  readonly latestArchive: (sessionKey: string) => CardLike | null | undefined;
+  readonly archiveOf: (sessionKey: string, conversationId: string) => CardLike | null | undefined;
 }): SessionOf {
   return (conversationId, record) => {
     for (const [, session] of deps.sessions()) if (session.conversationId === conversationId) return session;
-    const archived = deps.latestArchive(deps.sessionKeyOf(record.channelId, record.threadTs));
+    const archived = deps.archiveOf(deps.sessionKeyOf(record.channelId, record.threadTs), conversationId);
     return archived?.conversationId === conversationId ? archived : undefined;
   };
 }

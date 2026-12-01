@@ -1185,7 +1185,7 @@ async function start() {
       const unwatch = extra.onAccepted
         ? slackHandler.onTurnAccepted(session.channelId, ts, extra.onAccepted)
         : undefined;
-      const route = injectedRouteContext(extra, actorUserId);
+      const route = injectedRouteContext(extra, actorUserId, session);
       try {
         await slackHandler.handleMessage(
           {
@@ -1197,8 +1197,8 @@ async function start() {
             ts,
             ...(files ? { files } : {}),
             ...(clientRef ? { dashboardClientRef: clientRef } : {}),
-            // #1533 — a send with no signed-in actor runs as the owner but is marked `actorUnknown` (no owner's
-            // sandbox-off for it on a node card).
+            // #1533 — on a node card, a send with no signed-in actor runs as the owner but is marked `actorUnknown`
+            // (no owner's sandbox-off for it); any other card's route context is as before #1533.
             ...(route ? { routeContext: route } : {}),
           } as any,
           dashboardSay,
@@ -1946,7 +1946,7 @@ async function start() {
       conversationCardFinder({
         sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
         sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
-        latestArchive: (sessionKey) => getArchiveStore().latest(sessionKey),
+        archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
       }),
     );
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
