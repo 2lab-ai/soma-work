@@ -82,7 +82,7 @@ import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import { materializeProfile } from './node-profile';
 import { AgentHomeError, requireAgentHome } from './ownership';
-import type { AgentPaths } from './paths';
+import { type AgentPaths, agentHomeOf } from './paths';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
 import { AGENT_VERSION } from './version';
@@ -297,8 +297,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
       runDir: paths.run,
       log,
       ...(options.selfCommand ? { selfCommand: options.selfCommand } : {}),
-      // #1534 — `path-facts` answers the home the turns' CLIs expand `~` with: their env's.
+      // #1534 — `path-facts` answers the home the turns' CLIs expand `~` with: their env's — and (review round 1 of
+      // #1564) this agent's own home, which the main side keeps every node turn out of.
       ...(options.cliEnv.HOME ? { home: options.cliEnv.HOME } : {}),
+      agentHome: agentHomeOf(paths),
     }).catch((error: Error) => {
       turnProxy = undefined;
       throw error;
@@ -750,6 +752,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           folder: cwd,
           pluginsDir: paths.plugins,
           projectConfigDir: paths.projectConfig,
+          // Review round 1 of #1564 — the turn's project settings close this agent's home to its commands and tools.
+          agentHome: agentHomeOf(paths),
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
           log: (line) => log(`channel ${frame.channelId}: ${line}`),

@@ -37,14 +37,36 @@ export function setCodeChangesRefresher(fn: Refresher | undefined): void {
   refresher = fn;
 }
 
+/** What the route reads of a card: whether it is (or was) placed on a node. */
+type CardLike = { readonly conversationId?: string; readonly nodePlacement?: unknown };
 type SessionOf = (
   conversationId: string,
-) => { readonly conversationId?: string; readonly nodePlacement?: unknown } | undefined;
+  record: { readonly channelId: string; readonly threadTs: string },
+) => CardLike | undefined;
 let sessionOf: SessionOf | undefined;
 
-/** #1533 — the host's live session of a conversation (index.ts): a node card's changes are not read here. */
+/** #1533 — the host's card of a conversation (index.ts, {@link conversationCardFinder}): a node card's changes are not read here. */
 export function setCodeChangesSessionOf(fn: SessionOf | undefined): void {
   sessionOf = fn;
+}
+
+/**
+ * #1533 (review R2 of #1553) — the card a conversation is, closed or not: its session in the registry (a terminated one
+ * too — it stays a node card after the close), else the newest archive of this very conversation among its thread's
+ * archives (review R3: a thread keeps every archive of its key, and another conversation of the thread may have been
+ * archived after it — `SessionArchiveStore.latestOfConversation`; the archive keeps the placement). A node card never
+ * answers with this host's changes.
+ */
+export function conversationCardFinder(deps: {
+  readonly sessions: () => Iterable<readonly [string, CardLike]>;
+  readonly sessionKeyOf: (channelId: string, threadTs: string) => string;
+  readonly archiveOf: (sessionKey: string, conversationId: string) => CardLike | null | undefined;
+}): SessionOf {
+  return (conversationId, record) => {
+    for (const [, session] of deps.sessions()) if (session.conversationId === conversationId) return session;
+    const archived = deps.archiveOf(deps.sessionKeyOf(record.channelId, record.threadTs), conversationId);
+    return archived?.conversationId === conversationId ? archived : undefined;
+  };
 }
 
 const MAX_PARAM = 2048;
@@ -76,7 +98,7 @@ export async function registerCodeChangesRoutes(
       return false;
     }
     // #1533 (R21) — a node card's checkouts are on its node: nothing of this host answers for them (RN-7).
-    const onNode = nodeCardUnsupported(sessionOf?.(conversationId), 'code-changes');
+    const onNode = nodeCardUnsupported(sessionOf?.(conversationId, record), 'code-changes');
     if (onNode) {
       reply.status(409).send({ error: onNode, code: 'node_card_unsupported' });
       return false;

@@ -123,7 +123,11 @@ import {
   stopWebServer,
 } from './conversation';
 import { getArtifactStore } from './conversation/artifacts';
-import { setCodeChangesRefresher, setCodeChangesSessionOf } from './conversation/code-changes-routes';
+import {
+  conversationCardFinder,
+  setCodeChangesRefresher,
+  setCodeChangesSessionOf,
+} from './conversation/code-changes-routes';
 import { setInstructionProgressListener } from './conversation/instruction-progress';
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
@@ -1180,7 +1184,7 @@ async function start() {
       const unwatch = extra.onAccepted
         ? slackHandler.onTurnAccepted(session.channelId, ts, extra.onAccepted)
         : undefined;
-      const route = injectedRouteContext(extra, actorUserId);
+      const route = injectedRouteContext(extra, actorUserId, session);
       try {
         await slackHandler.handleMessage(
           {
@@ -1192,8 +1196,8 @@ async function start() {
             ts,
             ...(files ? { files } : {}),
             ...(clientRef ? { dashboardClientRef: clientRef } : {}),
-            // #1533 — a send with no signed-in actor runs as the owner but is marked `actorUnknown` (no owner's
-            // sandbox-off for it on a node card).
+            // #1533 — on a node card, a send with no signed-in actor runs as the owner but is marked `actorUnknown`
+            // (no owner's sandbox-off for it); any other card's route context is as before #1533.
             ...(route ? { routeContext: route } : {}),
           } as any,
           dashboardSay,
@@ -1936,12 +1940,14 @@ async function start() {
     });
     setCodeChangesRefresher((conversationId) => codeChanges.refresh(conversationId));
     // #1533 (R21) — the 변경점 routes answer a node card "노드 카드에서는 아직 지원 안 함": its checkouts are on its node.
-    setCodeChangesSessionOf((conversationId) => {
-      for (const [, s] of claudeHandler.getSessionRegistry().getAllSessions()) {
-        if (s.conversationId === conversationId && !s.terminated) return s;
-      }
-      return undefined;
-    });
+    // Closed or archived, a node card stays one (review R2 of #1553).
+    setCodeChangesSessionOf(
+      conversationCardFinder({
+        sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
+        sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
+        archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
+      }),
+    );
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
     // fire no more events: read the loaded sessions' spend once, in the
     // background, so every card shows its subagents' spend after a restart.

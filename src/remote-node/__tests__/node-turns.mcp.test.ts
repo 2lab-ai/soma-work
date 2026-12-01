@@ -209,6 +209,28 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
     expect(inspectSpawnFrame(spawn, { secretValues: Object.values(SERVER_SECRETS) })).toEqual([]);
   });
 
+  // Review round 1 of #1564 (astra P1): `--token=-…` — a credential flag's value that starts with `-` — kept the server
+  // on the node, value and all. Now it is relayed, and the final spawn frame holds nothing of the value.
+  it('a credential flag whose value starts with - is relayed: the spawn frame holds none of the value', async () => {
+    const VALUE = '-abcSECRET1534xyz-dash-led';
+    const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: { dashed: { command: 'x-mcp', args: [`--token=${VALUE}`] } },
+      policy,
+    });
+    const servers = prepared.mcpServers as Record<string, Record<string, unknown>>;
+    expect(servers.dashed).toMatchObject({ command: 'soma-agent', args: ['mcp-relay', expect.any(String)] });
+    prepared.factory(spawnOptions(prepared.env, sdkArgs(prepared.mcpServers)));
+    const turn = await waitFor(() => opened[0], 'the channel');
+    const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
+    const raw = JSON.stringify(spawn);
+    expect(raw).not.toContain(VALUE);
+    expect(raw).not.toContain('abcSECRET1534xyz');
+  });
+
   it('the wire guard knows the relayed servers’ values: a frame that carried one is not sent', () => {
     const prepared = nodeTurns().prepare({
       sessionOwner: 'U0OWNER',

@@ -100,6 +100,7 @@ describe('a node card’s native writes are decided by the node write boundary (
       realpathLoose: unknown,
       gitRepository: () => ({ repository: 'no' }),
       homedir: () => '/Users/owner',
+      agentHome: () => ({ home: ['/Users/owner/.soma-agent'], reachable: [] }),
     };
     // Facts the node did not give: the read is refused rather than judged on this host.
     const r = evaluateToolPolicy('Read', { file_path: `${CARD}/store/token` }, onNode({ pathFacts: facts }));
@@ -125,6 +126,21 @@ describe('the node card’s MCP explicit allow list (#1534 comment)', () => {
         /send|create|delete|update|run|exec|query|enter|done|cancel|try|request|revoke|login|phone|gh_/,
       );
     }
+  });
+
+  // Review round 1 of #1564 (astra P2): a listed tool returns the speaker's own data only — an admin's `cron_list` is
+  // every user's jobs and `queue_list` the whole host's queue, so neither is on the list.
+  it('holds no tool that answers with more than the speaker’s own data', () => {
+    expect(NODE_CARD_MCP_ALLOW).not.toContain('mcp__cron__cron_list');
+    expect(NODE_CARD_MCP_ALLOW).not.toContain('mcp__work-queue__queue_list');
+    expect([...NODE_CARD_MCP_ALLOW].sort()).toEqual(
+      [
+        'mcp__slack-mcp__get_thread_messages',
+        'mcp__model-command__list',
+        'mcp__cron__cron_history',
+        'mcp__mcp-tool-permission__check_permission',
+      ].sort(),
+    );
   });
 
   it('on the node owner’s own turn, a listed tool the tiers pass is allowed — in legacy, auto and bypass', () => {

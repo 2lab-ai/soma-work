@@ -4,17 +4,23 @@
  * side's (`native-write-boundary.ts`, `devops-secret-guard.ts`, run on these facts by `src/remote-node/workspace-host.ts`).
  *
  *   query  `p0` … `p<n>` = absolute paths (at most {@link PATH_FACTS_MAX_PATHS}), `git` = a folder whose git repository
- *          is asked, `home` = `1` when the home directory the turn's CLI expands `~` with is asked;
+ *          is asked, `home` = `1` when the home directory the turn's CLI expands `~` with is asked, `agent` = `1` when
+ *          the node agent's own home is asked (review round 1 of #1564 — its key and settings, which no node turn reads);
  *   answer the same keys: for each path, its {@link PathFact} as JSON; for `git`, a {@link GitFact} as JSON; for `home`,
- *          the absolute path.
+ *          the absolute path; for `agent`, an {@link AgentHomeFact} as JSON — the home's absolute spellings (as
+ *          configured, and as the file system spells it) and the folders in it a turn must still reach (read only).
  *
  * Strict both ways (one module for both sides — rules/packaging.md): a query that is not absolute paths within the
  * bounds is refused, and an answer that leaves any asked fact out, adds one nobody asked, or carries one of the wrong
  * shape is incomplete — the main side refuses the write it was judging (V5.2).
  */
 
-/** The most paths one `path-facts` call asks about (two more entries: `git`, `home`; an rpc carries 32). */
-export const PATH_FACTS_MAX_PATHS = 30;
+/** The most paths one `path-facts` call asks about (three more entries: `git`, `home`, `agent`; an rpc carries 32). */
+export const PATH_FACTS_MAX_PATHS = 29;
+/** The most spellings of the agent home an answer gives: as configured, and its real path. */
+const MAX_AGENT_HOME_SPELLINGS = 2;
+/** The most folders of the agent home an answer says a turn reaches. */
+const MAX_AGENT_HOME_REACHABLE = 8;
 /** The longest path asked about: longer than any path the OS opens (`PATH_MAX` is 1024 on macOS, 4096 on Linux). */
 export const PATH_FACTS_MAX_PATH = 4096;
 
@@ -52,12 +58,26 @@ export interface PathFactsQuery {
   readonly paths: readonly string[];
   readonly git?: string;
   readonly home?: boolean;
+  /** Review round 1 of #1564 — where the node agent keeps its own files (its home). */
+  readonly agent?: boolean;
+}
+
+/**
+ * Review round 1 of #1564 — where the node agent keeps its own files: its home's absolute spellings (as configured, and
+ * its real path when that differs), and the folders in it a turn must still reach, read only (the plugin copies its
+ * skills point into, the CLI's folder, the git helper) — each strictly below one of the spellings. The node names them
+ * (its layout is its own); nothing else of the home is any turn's.
+ */
+export interface AgentHomeFact {
+  readonly home: readonly string[];
+  readonly reachable: readonly string[];
 }
 
 export interface PathFactsAnswer {
   readonly paths: ReadonlyMap<string, PathFact>;
   readonly git?: GitFact;
   readonly home?: string;
+  readonly agent?: AgentHomeFact;
 }
 
 /** A query or an answer that is not what the wire allows: refused (a query) or incomplete (an answer). */
@@ -94,6 +114,7 @@ export function encodePathFactsQuery(query: PathFactsQuery): Record<string, stri
   });
   if (query.git !== undefined) params.git = checkedPath(query.git, 'the git folder');
   if (query.home) params.home = '1';
+  if (query.agent) params.agent = '1';
   if (Object.keys(params).length === 0) throw new PathFactsError('a path-facts call asks about nothing');
   return params;
 }
@@ -103,6 +124,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
   const paths: string[] = [];
   let git: string | undefined;
   let home = false;
+  let agent = false;
   const indexes: number[] = [];
   for (const [key, value] of Object.entries(params)) {
     const match = PATH_KEY.exec(key);
@@ -114,22 +136,30 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     else if (key === 'home') {
       if (value !== '1') throw new PathFactsError('home must be 1');
       home = true;
+    } else if (key === 'agent') {
+      if (value !== '1') throw new PathFactsError('agent must be 1');
+      agent = true;
     } else throw new PathFactsError(`${key} is not a path-facts question`);
   }
   indexes.sort((a, b) => a - b);
   if (indexes.length > PATH_FACTS_MAX_PATHS || indexes.some((n, i) => n !== i)) {
-    throw new PathFactsError('the paths of a path-facts call are p0 … p<n>, in order, at most 30');
+    throw new PathFactsError(`the paths of a path-facts call are p0 … p<n>, in order, at most ${PATH_FACTS_MAX_PATHS}`);
   }
   for (const i of indexes) paths.push(checkedPath(params[`p${i}`], `path ${i}`));
-  if (paths.length === 0 && git === undefined && !home)
+  if (paths.length === 0 && git === undefined && !home && !agent)
     throw new PathFactsError('a path-facts call asks about nothing');
-  return { paths, ...(git !== undefined ? { git } : {}), ...(home ? { home } : {}) };
+  return { paths, ...(git !== undefined ? { git } : {}), ...(home ? { home } : {}), ...(agent ? { agent } : {}) };
 }
 
 /** The node's answer as `rpc` result entries, one per question of `query` (`facts.paths` in the query's order). */
 export function encodePathFactsAnswer(
   query: PathFactsQuery,
-  facts: { readonly paths: readonly PathFact[]; readonly git?: GitFact; readonly home?: string },
+  facts: {
+    readonly paths: readonly PathFact[];
+    readonly git?: GitFact;
+    readonly home?: string;
+    readonly agent?: AgentHomeFact;
+  },
 ): Record<string, string> {
   if (facts.paths.length !== query.paths.length) throw new PathFactsError('one fact per path asked');
   const out: Record<string, string> = {};
@@ -143,6 +173,10 @@ export function encodePathFactsAnswer(
   if (query.home) {
     if (facts.home === undefined) throw new PathFactsError('the home question has no answer');
     out.home = facts.home;
+  }
+  if (query.agent) {
+    if (!facts.agent || facts.agent.home.length === 0) throw new PathFactsError('the agent question has no answer');
+    out.agent = JSON.stringify({ home: facts.agent.home, reachable: facts.agent.reachable });
   }
   return out;
 }
@@ -246,6 +280,7 @@ export function decodePathFactsAnswer(
   const expected = new Set<string>(query.paths.map((_, i) => `p${i}`));
   if (query.git !== undefined) expected.add('git');
   if (query.home) expected.add('home');
+  if (query.agent) expected.add('agent');
   for (const key of Object.keys(result)) {
     if (!expected.has(key)) throw new PathFactsError(`the answer is incomplete: ${key} was not asked`);
   }
@@ -259,5 +294,30 @@ export function decodePathFactsAnswer(
     if (result.home === undefined) throw new PathFactsError('the answer is incomplete: home is missing');
     home = checkedPath(result.home, 'the answer’s home');
   }
-  return { paths, ...(git ? { git } : {}), ...(home !== undefined ? { home } : {}) };
+  const agent = query.agent ? decodeAgentHome(result.agent) : undefined;
+  return { paths, ...(git ? { git } : {}), ...(home !== undefined ? { home } : {}), ...(agent ? { agent } : {}) };
+}
+
+/**
+ * The agent home's answer: its spellings (one or two absolute paths) and the folders a turn reaches in it (each strictly
+ * below a spelling) — anything else, or more, is incomplete.
+ */
+function decodeAgentHome(text: string | undefined): AgentHomeFact {
+  const raw = parseJson(text, 'agent');
+  const { home, reachable } = raw as { home?: unknown; reachable?: unknown };
+  if (Object.keys(raw).length !== 2 || !Array.isArray(home) || !Array.isArray(reachable)) {
+    throw new PathFactsError('the answer is incomplete: agent is not its home and what a turn reaches in it');
+  }
+  if (home.length === 0 || home.length > MAX_AGENT_HOME_SPELLINGS || reachable.length > MAX_AGENT_HOME_REACHABLE) {
+    throw new PathFactsError('the answer is incomplete: agent names too few or too many paths');
+  }
+  const homes = home.map((entry, i) => checkedPath(entry, `the answer’s agent home ${i}`));
+  const reached = reachable.map((entry, i) => {
+    const folder = checkedPath(entry, `the answer’s agent folder ${i}`);
+    if (!homes.some((h) => folder.startsWith(h.endsWith('/') ? h : `${h}/`) && folder.length > h.length + 1)) {
+      throw new PathFactsError('the answer is incomplete: a folder a turn reaches is not in the agent home');
+    }
+    return folder;
+  });
+  return { home: homes, reachable: reached };
 }

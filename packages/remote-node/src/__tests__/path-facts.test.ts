@@ -120,4 +120,38 @@ describe('path-facts on the wire (#1534)', () => {
     // An answer about a path it was not asked: refused rather than taken.
     expect(() => decodePathFactsAnswer({ ...full, p2: JSON.stringify(fact()) }, query)).toThrow(PathFactsError);
   });
+
+  // Review round 1 of #1564 (P1): the node's own home (its key) — where the main side keeps every node turn out of —
+  // and the folders in it a turn must still reach (the node's layout is its own).
+  it('the agent home: asked with `agent`, answered as its spellings and the folders a turn reaches in it, strictly', () => {
+    const query = { paths: ['/a'], agent: true };
+    expect(decodePathFactsQuery(encodePathFactsQuery(query))).toEqual(query);
+    const agent = {
+      home: ['/Users/owner/.soma-agent', '/private/Users/owner/.soma-agent'],
+      reachable: ['/Users/owner/.soma-agent/plugins', '/private/Users/owner/.soma-agent/run/proxy-bin'],
+    };
+    const full = encodePathFactsAnswer(query, { paths: [fact()], agent });
+    expect(decodePathFactsAnswer(full, query).agent).toEqual(agent);
+    // Asked and not answered, answered and not asked, or not that shape: incomplete.
+    const { agent: _, ...withoutAgent } = full;
+    expect(() => decodePathFactsAnswer(withoutAgent, query)).toThrow(PathFactsError);
+    expect(() => decodePathFactsAnswer(full, { paths: ['/a'] })).toThrow(PathFactsError);
+    for (const bad of [
+      { home: [], reachable: [] },
+      { home: ['relative'], reachable: [] },
+      { home: ['/a', '/b', '/c'], reachable: [] },
+      { home: ['/h'], reachable: ['/elsewhere/plugins'] },
+      { home: ['/h'], reachable: ['/h'] },
+      { home: ['/h'], reachable: ['/hx/plugins'] },
+      { home: ['/h'] },
+      { home: ['/h'], reachable: [], extra: 1 },
+      ['/h'],
+    ]) {
+      expect(() => decodePathFactsAnswer({ ...full, agent: JSON.stringify(bad) }, query), JSON.stringify(bad)).toThrow(
+        PathFactsError,
+      );
+    }
+    expect(() => decodePathFactsAnswer({ ...full, agent: 'not json' }, query)).toThrow(PathFactsError);
+    expect(() => decodePathFactsQuery({ agent: '2' })).toThrow(PathFactsError);
+  });
 });

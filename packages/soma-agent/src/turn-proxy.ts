@@ -43,14 +43,12 @@ import {
 } from '@soma/remote-node/frames';
 import { MCP_RELAY_ROUTE } from './mcp-relay';
 import { answerPathFacts } from './path-facts';
+import { type AgentHome, TURN_BIN_DIR } from './paths';
 import { pinTurnFolder, readTurnFile, releaseTurnFolder, type TurnFolder } from './turn-files';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
-/**
- * The folder (in the agent's run folder) with the git credential helper and the gh wrapper. Not named `turn-*`: in the
- * run folder that prefix is a turn's record, and whatever lists the records by it would take this folder for one.
- */
-export const TURN_BIN_DIR = 'proxy-bin';
+/** The folder (in the agent's run folder) with the git credential helper and the gh wrapper (`paths.ts`). */
+export { TURN_BIN_DIR };
 export const GIT_HELPER_NAME = 'git-credential-soma';
 /** The most a request body may hold here (the main side holds it to the same bound). */
 export const MAX_TURN_REQUEST_BYTES = 32 * 1024 * 1024;
@@ -238,6 +236,8 @@ export async function startTurnProxy(options: {
   readonly selfCommand?: readonly string[];
   /** #1534 — the home directory the turns' CLIs expand `~` with (their env's HOME), for `path-facts` (default: this process's). */
   readonly home?: string;
+  /** Review round 1 of #1564 — this agent's own home (its key), for `path-facts`: the main side keeps turns out of it. */
+  readonly agentHome?: AgentHome;
 }): Promise<TurnProxy> {
   const log = options.log ?? (() => undefined);
   /**
@@ -541,7 +541,10 @@ export async function startTurnProxy(options: {
     }
     if (frame.token !== turn.token) return fail('this turn token does not open this turn');
     if (frame.method === 'path-facts') {
-      void answerPathFacts(frame.params, { home: options.home ?? os.homedir() }).then(
+      void answerPathFacts(frame.params, {
+        home: options.home ?? os.homedir(),
+        ...(options.agentHome !== undefined ? { agentHome: options.agentHome } : {}),
+      }).then(
         (result) => reply({ ch: 'rpc', type: 'result', id: frame.id, result }),
         (error: Error) => fail(error?.message ?? 'the path facts could not be read'),
       );

@@ -7,68 +7,16 @@
  * The node here is an in-memory file system under `/node` — a path this host does not have — answered in the wire
  * shape (`encodePathFactsAnswer`): what the checks decide can only come from it.
  */
-import * as path from 'node:path';
-import {
-  decodePathFactsQuery,
-  encodePathFactsAnswer,
-  type PathFact,
-  type PathFactsQuery,
-} from '@soma/remote-node/path-facts';
 import { describe, expect, it } from 'vitest';
 import { checkDevopsSecretPath } from '../../agent-runtime/policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../../agent-runtime/policy/native-write-boundary';
 import { localPathFacts, PathFactsUnknown } from '../../agent-runtime/policy/path-facts';
 import { SECRETS_DIR } from '../../env-paths';
+import { memoryNode } from '../__fixtures__/memory-node';
 import { createNodeWorkspace, MAX_PATH_FACTS_ROUNDS } from '../workspace-host';
 
-type Entry = { kind: 'directory' } | { kind: 'file'; nlink?: number } | { kind: 'symlink'; target: string };
-
-/** A node's file system in memory: absolute path → entry (parents must be listed). */
-function nodeFs(entries: Record<string, Entry>, home = '/node/home') {
-  const table = new Map<string, Entry>([['/', { kind: 'directory' }], ...Object.entries(entries)]);
-  const resolve = (p: string, depth = 0): string | { error: string } => {
-    if (depth > 40) return { error: 'ELOOP' };
-    let current = '/';
-    const names = p.split('/').filter(Boolean);
-    for (let i = 0; i < names.length; i += 1) {
-      const next = path.posix.join(current, names[i]);
-      const entry = table.get(next);
-      if (!entry) return { error: 'ENOENT' };
-      if (entry.kind === 'symlink') {
-        const target = path.posix.resolve(current, entry.target);
-        const rest = names.slice(i + 1);
-        return resolve(rest.length ? path.posix.join(target, ...rest) : target, depth + 1);
-      }
-      if (entry.kind === 'file' && i < names.length - 1) return { error: 'ENOTDIR' };
-      current = next;
-    }
-    return current;
-  };
-  const kindOf = (e: Entry) => ({ kind: e.kind, nlink: e.kind === 'file' ? (e.nlink ?? 1) : 1 });
-  const factOf = (p: string): PathFact => {
-    const own = table.get(p);
-    const real = resolve(p);
-    const followed = typeof real === 'string' ? table.get(real) : undefined;
-    return {
-      lstat: own ? kindOf(own) : { error: 'ENOENT' },
-      stat: followed ? kindOf(followed) : { error: typeof real === 'string' ? 'ENOENT' : real.error },
-      ...(own?.kind === 'symlink' ? { link: own.target } : {}),
-      real,
-      realLoose: real,
-    };
-  };
-  const calls: PathFactsQuery[] = [];
-  const answer = async (params: Readonly<Record<string, string>>) => {
-    const query = decodePathFactsQuery(params);
-    calls.push(query);
-    return encodePathFactsAnswer(query, {
-      paths: query.paths.map(factOf),
-      ...(query.git !== undefined ? { git: { repository: 'no' as const } } : {}),
-      ...(query.home ? { home } : {}),
-    });
-  };
-  return { answer, calls };
-}
+/** The node: an in-memory file system answering in the wire shape (`memoryNode`). */
+const nodeFs = memoryNode;
 
 const CARD = '/node/home/soma-work/card';
 const node = () =>

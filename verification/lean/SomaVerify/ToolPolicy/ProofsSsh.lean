@@ -39,13 +39,23 @@ theorem devopsGuardFor_reason {i : Input} {reason : String}
              denyMessage := some (devopsSecretDenyMessageFor reason) } := by
   simp [devopsGuardFor, h]
 
-/-- For a reason other than `secret store path`, `approval record` and (#1534) the node's missing path facts the new
-step 1b is the old. -/
+/-- For a reason other than `secret store path`, `approval record`, (#1534) the node's missing path facts and (review
+round 1 of #1564) a node call over the path limit or a node agent's home, the new step 1b is the old. -/
 theorem devopsGuardFor_of_other {i : Input} {reason : String}
     (h : checkDevopsSecretForTool i.toolName i.prims.devopsSecret = some reason)
-    (hs : reason ≠ "secret store path") (ha : reason ≠ "approval record") (hn : reason ≠ nodePathFactsReason) :
+    (hs : reason ≠ "secret store path") (ha : reason ≠ "approval record") (hn : reason ≠ nodePathFactsReason)
+    (hl : reason ≠ nodePathFactsLimitReason) (hh : reason ≠ nodeAgentHomeReason) :
     devopsGuardFor i = devopsGuard i := by
-  simp [devopsGuardFor, devopsGuard, h, devopsSecretDenyMessageFor, hs, ha, hn]
+  simp [devopsGuardFor, devopsGuard, h, devopsSecretDenyMessageFor, hs, ha, hn, hl, hh]
+
+/-- Review round 1 of #1564 — a node agent's home is refused in every mode, admins and incident sessions included: the
+reason of step 1b, with its own message. -/
+theorem devopsGuardFor_agent_home {i : Input}
+    (h : checkDevopsSecretForTool i.toolName i.prims.devopsSecret = some nodeAgentHomeReason) :
+    devopsGuardFor i =
+      some { decision := .deny, reason := "devops-secret: " ++ nodeAgentHomeReason,
+             denyMessage := some nodeAgentHomeDenyMessage } := by
+  simp [devopsGuardFor, h, devopsSecretDenyMessageFor, nodeAgentHomeReason, nodePathFactsReason, nodePathFactsLimitReason]
 
 /-! ## The ssh ban for everyone -/
 

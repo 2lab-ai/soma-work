@@ -540,6 +540,13 @@ export interface ConversationSession {
    */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /**
+   * #1534 — the node card's running turn is its owner's own (`ownerTurn` of the node-turn port: its known speaker is the
+   * node's owner). Set as each node turn is prepared, cleared before; a running turn of anyone else (an admin's, one
+   * nobody known said) takes none of the owner's words into it — they would run with that turn's powers, not the
+   * owner's. Runtime-only — NOT persisted.
+   */
+  nodeTurnOwnerTurn?: boolean;
+  /**
    * `attempt_id` of the incident attempt whose run the HOST observed finish
    * (completion path only — never the model, message text, or a command).
    * The ingress requires it to equal the currently owning attempt before it
@@ -945,6 +952,8 @@ export interface ConversationSession {
     verbatimPrompt?: boolean;
     /** #1533 — nobody known said the overflowed turn (`routeContext.actorUnknown`): its replay says so too. */
     actorUnknown?: boolean;
+    /** #1533 — a node card's replay admitted for exactly its words (`@soma/slack/replay-admission`). */
+    admittedReplay?: string;
   } | null;
   // Wall-clock ms of the last transcript empty-text-block repair attempt
   // (proactive at fallback-compact arming, or reactive on a content-shaped

@@ -17,7 +17,12 @@
  * - the uploads: each fetched, then written through the turn's folder held open — every step opened from the one
  *   before without following a link, the file staged and renamed there (`ANCHORED_WRITE`) — so a folder swapped for a
  *   link while the bytes arrive is refused; the bytes must be the size offered, and the file appears whole or not at
- *   all.
+ *   all;
+ * - (review round 1 of #1564) the agent's own home closed to the turn: the root's project settings — the only file in
+ *   it — deny its commands reading the home (the sandbox's `denyRead`, every spelling a command may use) but for what a
+ *   turn must reach there (`allowRead`: the plugin copies its skills point into, the CLI's folder, the git helper and gh
+ *   wrapper), and deny its file tools the agent's settings files and records and any write there. The main side cannot
+ *   name the home (`SOMA_AGENT_HOME` is this node's); its policy refuses the same on the facts this node answers.
  *
  * The CLI gets `--plugin-dir <copy>` (or `--plugin-dir-no-mcp <copy>`) per bundle and `--project-config-root <root>`
  * after the frame's own arguments.
@@ -33,6 +38,7 @@ import {
   packPluginBundle,
   unpackPluginBundle,
 } from '@soma/remote-node/plugin-bundle';
+import type { AgentHome } from './paths';
 
 export class NodeProfileError extends Error {
   constructor(message: string) {
@@ -51,6 +57,8 @@ export type ProfileRead = (
 
 export interface MaterializeInput {
   readonly profile: SpawnProfile | undefined;
+  /** Review round 1 of #1564 — this agent's home (and what a turn reaches in it): closed to the turn by its project settings. */
+  readonly agentHome?: AgentHome;
   /** The turn's folder (its real path, made by the executor). */
   readonly folder: string;
   readonly pluginsDir: string;
@@ -232,6 +240,49 @@ function makeProjectConfigRoot(input: MaterializeInput): string {
   return root;
 }
 
+/**
+ * Review round 1 of #1564 (P1) — the project settings that close the agent home to the turn, in its fresh root: the
+ * sandbox's `denyRead` of the home with `allowRead` for what a turn reaches there (`turnReachable` — a carve-out of the
+ * project's own deny, which the CLI keeps), and the file tools' `deny` rules — the settings files (`*.json`: the key,
+ * the node's own config), the turn records, the logs, the project roots — and no edit anywhere in it. Every spelling:
+ * as configured, and the real path.
+ */
+function writeAgentHomeSettings(root: string, agentHome: AgentHome): void {
+  let real = agentHome.home;
+  try {
+    real = fs.realpathSync(agentHome.home);
+  } catch {
+    // Not there: the configured spelling alone.
+  }
+  const spellings = [...new Set([agentHome.home, real])];
+  const parts = agentHome.reachable.map((folder) => path.relative(agentHome.home, folder));
+  const settings = {
+    permissions: {
+      deny: spellings.flatMap((home) => [
+        `Read(/${home}/*.json)`,
+        `Read(/${home}/*.json.*)`,
+        `Read(/${home}/run/*.json)`,
+        `Read(/${home}/logs/**)`,
+        `Read(/${home}/project-config/**)`,
+        `Edit(/${home})`,
+        `Edit(/${home}/**)`,
+      ]),
+    },
+    sandbox: {
+      filesystem: {
+        denyRead: spellings,
+        allowRead: [...new Set(spellings.flatMap((home) => parts.map((part) => path.join(home, part))))],
+      },
+    },
+  };
+  const dir = path.join(root, '.claude');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`, {
+    mode: 0o600,
+    flag: 'wx',
+  });
+}
+
 function launchDirWritable(): boolean {
   try {
     fs.accessSync(MCP_LAUNCH_DIR, fs.constants.W_OK);
@@ -380,6 +431,16 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
         throw new NodeProfileError(`plugin ${hash.slice(0, 12)} changed while the turn's profile was made`);
     }
     const root = makeProjectConfigRoot(input);
+    if (input.agentHome !== undefined) {
+      try {
+        writeAgentHomeSettings(root, input.agentHome);
+      } catch (error) {
+        fs.rmSync(root, { recursive: true, force: true });
+        throw error instanceof NodeProfileError
+          ? error
+          : new NodeProfileError("the turn's project settings could not be written");
+      }
+    }
     args.push('--project-config-root', root);
     let released = false;
     return {

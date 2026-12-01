@@ -48,7 +48,7 @@ import {
 import type { HandoffContext } from '../../types';
 import { checkDevopsSecretCommand, checkDevopsSecretGlob, checkDevopsSecretPath } from './devops-secret-guard';
 import { NATIVE_WRITE_TOOLS, type NativeWriteCheck } from './native-write-boundary';
-import { type PathFactsHost, PathFactsUnknown } from './path-facts';
+import { NODE_AGENT_HOME_REASON, type PathFactsHost, PathFactsUnknown } from './path-facts';
 import type { PermissionMode } from './permission-mode';
 
 const PR_CREATE_MCP_TOOL = 'mcp__github__create_pull_request';
@@ -127,6 +127,12 @@ export interface ToolPolicyContext {
    * (the node answers, this function judges). **Absent → this host's file system** (every card not on a node).
    */
   pathFacts?: PathFactsHost;
+  /**
+   * Review round 1 of #1564 — on a node card, the card's folder on the node (the turn's current directory there): step
+   * 1b judges a relative path where it lands from it. **Absent → a relative path is left to the CLI's own deny rules**
+   * (every card not on a node, as before).
+   */
+  pathCwd?: string;
   /**
    * Returns a deny reason when a call of one of `ENV_GATED_TOOLS` reaches a deploy-time
    * environment plugin that `ctx.user` holds no admin grant for — the `Skill` tool naming one of
@@ -207,17 +213,17 @@ export const NODE_TURN_REFUSED_TOOLS: readonly string[] = ['Write', 'Edit', 'Not
 
 /**
  * #1534 (the #1534 comment, .prd/42 §4.1) — the MCP tools a node card runs with no person asked, on the node owner's
- * own turn only: read-only tools of soma's own servers, each reading the speaker's own data (the card's thread, their
- * model commands, cron jobs, work queue entries, tool grants) — none sends, changes, runs a command, reaches a host or
- * uses a main-side secret. Exact names, matched exactly. At the hook a `pass` of one of these is an `allow` (whose
- * clearance record the endpoint consumes, once); at an endpoint the list allows nothing on its own.
+ * own turn only: read-only tools of soma's own servers, each answering with the speaker's own data only, admins included
+ * (the card's thread, their model commands, their cron jobs' runs, their tool grants) — none sends, changes, runs a
+ * command, reaches a host or uses a main-side secret. Not `cron_list` (an admin's is every user's jobs) nor
+ * `queue_list` (the whole host's queue) — review round 1 of #1564. Exact names, matched exactly. At the hook a `pass` of
+ * one of these is an `allow` (whose clearance record the endpoint consumes, once); at an endpoint the list allows
+ * nothing on its own.
  */
 export const NODE_CARD_MCP_ALLOW: readonly string[] = [
   'mcp__slack-mcp__get_thread_messages',
   'mcp__model-command__list',
-  'mcp__cron__cron_list',
   'mcp__cron__cron_history',
-  'mcp__work-queue__queue_list',
   'mcp__mcp-tool-permission__check_permission',
 ];
 
@@ -301,11 +307,30 @@ export const NODE_PATH_FACTS_REASON = 'node path facts unavailable';
 export const NODE_PATH_FACTS_DENY_MESSAGE =
   "Blocked: the main host did not get the node's answer about where this path is (late or incomplete), so it cannot check the call and refuses it. Do not retry the same call right away; if it keeps happening, report that the node is not answering.";
 
+/**
+ * Review round 1 of #1564 — step 1b's reason when a node card's call names more paths than the node is asked about at
+ * once (`MAX_PATH_FACTS_PER_ROUND` of `src/remote-node/workspace-host.ts`): refused for that, never judged on part of them.
+ */
+export const NODE_PATH_FACTS_LIMIT_REASON = 'node path facts over the limit';
+
+/** Review round 1 of #1564 — step 1b's message for {@link NODE_PATH_FACTS_LIMIT_REASON} (the limit as a number). */
+export const NODE_PATH_FACTS_LIMIT_DENY_MESSAGE =
+  'Blocked: this call names more paths than the main host checks on a remote node at once (232), so it is refused as a whole. Split it into smaller calls that each name fewer paths.';
+
+/**
+ * Review round 1 of #1564 — step 1b's message for a node agent's own home (`NODE_AGENT_HOME_REASON`): its key and
+ * settings, closed to every node turn, admins included.
+ */
+export const NODE_AGENT_HOME_DENY_MESSAGE =
+  "Blocked: this is the node agent's own folder (its key and settings). No task on a node reads or changes it, admins included, whatever the node's sandbox. Do not retry it another way; work in the card's folder.";
+
 /** The message step 1b gives the model for a reason of `checkDevopsSecretForTool`. */
 function devopsSecretDenyMessage(reason: string): string {
   if (reason === 'secret store path') return SECRET_STORE_DENY_MESSAGE;
   if (reason === 'approval record') return APPROVAL_RECORD_DENY_MESSAGE;
   if (reason === NODE_PATH_FACTS_REASON) return NODE_PATH_FACTS_DENY_MESSAGE;
+  if (reason === NODE_PATH_FACTS_LIMIT_REASON) return NODE_PATH_FACTS_LIMIT_DENY_MESSAGE;
+  if (reason === NODE_AGENT_HOME_REASON) return NODE_AGENT_HOME_DENY_MESSAGE;
   return DEVOPS_SECRET_DENY_MESSAGE;
 }
 
@@ -351,26 +376,31 @@ function checkDevopsSecretForTool(
   toolName: string,
   input: Record<string, unknown>,
   facts: PathFactsHost | undefined,
+  cwd: string | undefined,
 ): string | null {
   try {
     switch (toolName) {
       case 'Bash':
-        return checkDevopsSecretCommand(asStr(input.command), facts);
+        return checkDevopsSecretCommand(asStr(input.command), facts, cwd);
       case 'Read':
+        return checkDevopsSecretPath(asStr(input.file_path), facts, { cwd });
       case 'Edit':
       case 'Write':
-        return checkDevopsSecretPath(asStr(input.file_path), facts);
+        return checkDevopsSecretPath(asStr(input.file_path), facts, { cwd, write: true });
       case 'Grep':
-        return checkDevopsSecretPath(asStr(input.path), facts);
+        return checkDevopsSecretPath(asStr(input.path), facts, { cwd });
       case 'Glob':
-        return checkDevopsSecretGlob(asStr(input.pattern), asStr(input.path), facts);
+        return checkDevopsSecretGlob(asStr(input.pattern), asStr(input.path), facts, cwd);
       default:
         return null;
     }
   } catch (error) {
     // #1534 — a remote node's fact this host does not have: the call is refused, never judged on a guess. (Why the
-    // facts are missing is logged where they were asked, `workspace-host.ts`.)
-    if (error instanceof PathFactsUnknown) return NODE_PATH_FACTS_REASON;
+    // facts are missing is logged where they were asked, `workspace-host.ts`.) Review round 1 of #1564: a call that
+    // names more paths than the node is asked about at once says so.
+    if (error instanceof PathFactsUnknown) {
+      return error.overLimit ? NODE_PATH_FACTS_LIMIT_REASON : NODE_PATH_FACTS_REASON;
+    }
     throw error;
   }
 }
@@ -490,7 +520,7 @@ function evaluateTiers(
 
   // 1b. devops-secret (every mode, admins too): stored GitHub/keychain credentials and the devops
   //     broker's paths. Not a dangerous-command rule, which auto mode classifies and bypass allows.
-  const devopsSecret = checkDevopsSecretForTool(toolName, input, ctx.pathFacts);
+  const devopsSecret = checkDevopsSecretForTool(toolName, input, ctx.pathFacts, ctx.pathCwd);
   if (devopsSecret !== null) {
     return {
       decision: 'deny',

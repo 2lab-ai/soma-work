@@ -6,12 +6,17 @@
  * (`devops-secret-guard.ts`) run their own code on them here.
  *
  * {@link NodeWorkspace.judge} runs a judgment (the whole `evaluateToolPolicy` of one call) on a snapshot of facts. The
- * checks are synchronous, so the snapshot answers what it has and records what it lacks; the judgment is run again
- * once the node has answered those — one `path-facts` round per step of the walk at most, each asking a path together
- * with its ancestors, at most {@link MAX_PATH_FACTS_ROUNDS} rounds. A round the node does not answer within
- * {@link PATH_FACTS_TIMEOUT_MS}, an answer that is incomplete (`PathFactsError`), a failed call, rounds run out: the
- * snapshot is closed with that reason, and the last run of the judgment — every check that still lacks a fact refuses
- * (`PathFactsUnknown`) — is the decision (V5.2). Facts are fresh for each call: a snapshot is never reused.
+ * checks are synchronous, so the judgment is first run to learn what it needs: a fact the snapshot does not have yet is
+ * noted and taken, for that run only, to be a missing entry (the run's verdict is dropped) — so one run notes every path
+ * the call names, each with its ancestors, the home and the agent home, and one `path-facts` round asks them all
+ * together (review round 1 of #1564 — one round per path made a call naming a few paths run out of rounds). Facts that
+ * only the answers show the need of (a link's target) take one more round each step of the walk, at most
+ * {@link MAX_PATH_FACTS_ROUNDS} rounds. A round asks at most {@link MAX_PATH_FACTS_PER_ROUND} paths: a call that needs
+ * more is refused as such (`PathFactsUnknown.overLimit`), never judged on part of its paths. A round the node does not
+ * answer within {@link PATH_FACTS_TIMEOUT_MS}, an answer that is incomplete (`PathFactsError`), a failed call, rounds
+ * run out: the snapshot is closed with that reason, and the last run of the judgment — every check that still lacks a
+ * fact refuses (`PathFactsUnknown`) — is the decision (V5.2). Facts are fresh for each call: a snapshot is never reused
+ * (the home the turn's CLI expands `~` with is the turn's setting, not a fact of its files: it is kept for the turn).
  *
  * Residual (as on the main host, `native-write-boundary.ts`): the facts are read before the CLI writes; a link swapped
  * in between by the turn's own concurrent command is not seen.
@@ -26,8 +31,10 @@ import {
   PATH_FACTS_MAX_PATH,
   PATH_FACTS_MAX_PATHS,
   type PathFact,
+  type PathFactsAnswer,
 } from '@soma/remote-node/path-facts';
 import {
+  type AgentHomeFacts,
   type Fact,
   type GitRepositoryFact,
   type PathEntry,
@@ -43,7 +50,21 @@ export const PATH_FACTS_TIMEOUT_MS = 10_000;
 /** The most rounds one judgment may ask the node for (a walk that keeps naming new paths is refused). */
 export const MAX_PATH_FACTS_ROUNDS = 6;
 /** The most `path-facts` calls one round makes at once. */
-const MAX_CALLS_PER_ROUND = 4;
+const MAX_CALLS_PER_ROUND = 8;
+/** The most paths one round asks about: a call that needs more is refused as such. */
+export const MAX_PATH_FACTS_PER_ROUND = MAX_CALLS_PER_ROUND * PATH_FACTS_MAX_PATHS;
+
+/** A fact not had yet, while the judgment is run to learn what it needs: a missing entry (the run's verdict is dropped). */
+const PENDING_FACT: PathFact = {
+  lstat: { error: 'ENOENT' },
+  stat: { error: 'ENOENT' },
+  real: { error: 'ENOENT' },
+  realLoose: { error: 'ENOENT' },
+};
+/** The home not had yet, likewise: a path no OS opens, so nothing under it is asked about. */
+const PENDING_HOME = '/\0home';
+/** The agent home not had yet, likewise: none. */
+const PENDING_AGENT_HOME: AgentHomeFacts = { home: [], reachable: [] };
 
 /** One `path-facts` call on the turn's connection: its params, the node's result entries. */
 export type PathFactsCall = (params: Record<string, string>) => Promise<Readonly<Record<string, string>>>;
@@ -80,41 +101,54 @@ function withAncestors(p: string): string[] {
   }
 }
 
-/** What the node has said so far in one judgment, and what the judgment asked for that it has not. */
+/**
+ * What the node has said so far in one judgment, and what the judgment needed that it has not. Open, a fact it lacks is
+ * noted and taken to be a missing entry (the run that took it is only learning what it needs); closed, a fact it lacks
+ * refuses (`PathFactsUnknown`, with why it was closed).
+ */
 class FactSnapshot implements PathFactsHost {
   private readonly paths = new Map<string, PathFact>();
   private readonly gits = new Map<string, GitFact>();
-  private home: string | undefined;
-  private closed: string | undefined;
+  private agent: AgentHomeFacts | undefined;
+  private closed: { readonly reason: string; readonly overLimit: boolean } | undefined;
   readonly wantedPaths = new Set<string>();
   readonly wantedGits = new Set<string>();
   wantedHome = false;
+  wantedAgent = false;
 
-  close(reason: string): void {
-    this.closed ??= reason;
+  constructor(private home: string | undefined) {}
+
+  get knownHome(): string | undefined {
+    return this.home;
+  }
+
+  close(reason: string, overLimit = false): void {
+    this.closed ??= { reason, overLimit };
   }
 
   get wanting(): boolean {
-    return this.wantedPaths.size > 0 || this.wantedGits.size > 0 || this.wantedHome;
+    return this.wantedPaths.size > 0 || this.wantedGits.size > 0 || this.wantedHome || this.wantedAgent;
   }
 
-  add(answer: { paths: ReadonlyMap<string, PathFact>; git?: GitFact; home?: string }, gitFolder?: string): void {
+  add(answer: PathFactsAnswer, gitFolder?: string): void {
     for (const [p, fact] of answer.paths) this.paths.set(p, fact);
     if (gitFolder !== undefined && answer.git) this.gits.set(gitFolder, answer.git);
     if (answer.home !== undefined) this.home = answer.home;
+    if (answer.agent !== undefined) this.agent = answer.agent;
   }
 
-  /** Forget what was wanted (a new run of the judgment asks again). */
+  /** Forget what was wanted (a new run of the judgment notes it again). */
   resetWants(): void {
     this.wantedPaths.clear();
     this.wantedGits.clear();
     this.wantedHome = false;
+    this.wantedAgent = false;
   }
 
+  /** Closed: the fact it lacks refuses. */
   private unknown(what: string): never {
-    throw new PathFactsUnknown(
-      this.closed ? `${this.closed} (${what})` : `waiting for the node's answer about ${what}`,
-    );
+    const closed = this.closed as { reason: string; overLimit: boolean };
+    throw new PathFactsUnknown(`${closed.reason} (${what})`, { overLimit: closed.overLimit });
   }
 
   private fact(p: string): PathFact {
@@ -129,8 +163,9 @@ class FactSnapshot implements PathFactsHost {
         realLoose: { error: 'ENAMETOOLONG' },
       };
     }
-    if (!this.closed) for (const each of withAncestors(p)) if (!this.paths.has(each)) this.wantedPaths.add(each);
-    return this.unknown(p);
+    if (this.closed) return this.unknown(p);
+    for (const each of withAncestors(p)) if (!this.paths.has(each)) this.wantedPaths.add(each);
+    return PENDING_FACT;
   }
 
   lstat(p: string): Fact<PathEntry> {
@@ -151,13 +186,21 @@ class FactSnapshot implements PathFactsHost {
   gitRepository(cwd: string): GitRepositoryFact {
     const known = this.gits.get(cwd);
     if (known) return known;
-    if (!this.closed) this.wantedGits.add(cwd);
-    return this.unknown(`the git repository of ${cwd}`);
+    if (this.closed) return this.unknown(`the git repository of ${cwd}`);
+    this.wantedGits.add(cwd);
+    return { repository: 'unknown', reason: 'waiting for the node' };
   }
   homedir(): string {
     if (this.home !== undefined) return this.home;
-    if (!this.closed) this.wantedHome = true;
-    return this.unknown('the home directory');
+    if (this.closed) return this.unknown('the home directory');
+    this.wantedHome = true;
+    return PENDING_HOME;
+  }
+  agentHome(): AgentHomeFacts {
+    if (this.agent !== undefined) return this.agent;
+    if (this.closed) return this.unknown('the agent home');
+    this.wantedAgent = true;
+    return PENDING_AGENT_HOME;
   }
 }
 
@@ -179,58 +222,64 @@ export function createNodeWorkspace(
 ): NodeWorkspace {
   const timeoutMs = options.timeoutMs ?? PATH_FACTS_TIMEOUT_MS;
   const maxRounds = options.maxRounds ?? MAX_PATH_FACTS_ROUNDS;
+  /** The home the turn's CLI expands `~` with: the turn's setting, kept once the node said it. */
+  let turnHome: string | undefined;
 
-  /** One round: what the snapshot wants, asked in calls of at most 30 paths (the git question and the home ride the first). */
+  /**
+   * One round: everything the snapshot wants, asked at once — the paths in calls of at most `PATH_FACTS_MAX_PATHS`, a
+   * git folder per call, the home and the agent home on the first. (The caller kept it within one round's bound.)
+   */
   const fetchRound = async (snapshot: FactSnapshot): Promise<void> => {
     const paths = [...snapshot.wantedPaths];
-    const gits = [...snapshot.wantedGits];
-    const calls: Array<{ paths: string[]; git?: string; home?: boolean }> = [];
-    for (let i = 0; i < Math.max(paths.length, 1) && calls.length < MAX_CALLS_PER_ROUND; i += PATH_FACTS_MAX_PATHS) {
+    const calls: Array<{ paths: string[]; git?: string; home?: boolean; agent?: boolean }> = [];
+    for (let i = 0; i < paths.length; i += PATH_FACTS_MAX_PATHS) {
       calls.push({ paths: paths.slice(i, i + PATH_FACTS_MAX_PATHS) });
     }
-    // Each git folder needs a call of its own (one `git` question per call).
-    gits.forEach((git, i) => {
+    [...snapshot.wantedGits].forEach((git, i) => {
       if (calls[i]) calls[i].git = git;
-      else if (calls.length < MAX_CALLS_PER_ROUND) calls.push({ paths: [], git });
+      else calls.push({ paths: [], git });
     });
+    if (calls.length === 0) calls.push({ paths: [] });
     if (snapshot.wantedHome) calls[0].home = true;
+    if (snapshot.wantedAgent) calls[0].agent = true;
     const answers = await withTimeout(
       Promise.all(
-        calls
-          .filter((q) => q.paths.length > 0 || q.git !== undefined || q.home)
-          .map(async (query) => {
-            const result = await call(encodePathFactsQuery(query));
-            return { query, answer: decodePathFactsAnswer(result, query) };
-          }),
+        calls.map(async (query) => {
+          const result = await call(encodePathFactsQuery(query));
+          return { query, answer: decodePathFactsAnswer(result, query) };
+        }),
       ),
       timeoutMs,
     );
     for (const { query, answer } of answers) snapshot.add(answer, query.git);
+    turnHome ??= snapshot.knownHome;
   };
 
   return {
     async judge<T>(judge: (facts: PathFactsHost) => T): Promise<T> {
-      const snapshot = new FactSnapshot();
-      /** One run of the judgment: its verdict, or — when it stopped on a fact the snapshot is still asking for — none. */
-      const run = (): { readonly verdict: T } | undefined => {
-        snapshot.resetWants();
-        try {
-          return { verdict: judge(snapshot) };
-        } catch (error) {
-          if (error instanceof PathFactsUnknown && snapshot.wanting) return undefined;
-          throw error;
-        }
-      };
+      const snapshot = new FactSnapshot(turnHome);
       /** The last run, on a closed snapshot: every fact it lacks now refuses (the judgment's own refusal). */
-      const final = (reason: string): T => {
-        snapshot.close(reason);
+      const final = (reason: string, overLimit = false): T => {
+        snapshot.close(reason, overLimit);
         snapshot.resetWants();
         return judge(snapshot);
       };
       for (let round = 0; ; round += 1) {
-        const ran = run();
-        if (ran && !snapshot.wanting) return ran.verdict;
+        snapshot.resetWants();
+        const verdict = judge(snapshot);
+        if (!snapshot.wanting) return verdict;
         if (round >= maxRounds) return final(`the node's path facts took more than ${maxRounds} rounds`);
+        const asked = snapshot.wantedPaths.size;
+        if (asked > MAX_PATH_FACTS_PER_ROUND || snapshot.wantedGits.size > MAX_CALLS_PER_ROUND) {
+          logger.warn('A node card’s call names more paths than one round asks about — the call is refused', {
+            paths: asked,
+            limit: MAX_PATH_FACTS_PER_ROUND,
+          });
+          return final(
+            `the call names more paths (${asked}) than the node is asked about at once (${MAX_PATH_FACTS_PER_ROUND})`,
+            true,
+          );
+        }
         try {
           await fetchRound(snapshot);
         } catch (error) {

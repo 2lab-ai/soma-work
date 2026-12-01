@@ -153,9 +153,19 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
     });
-    // No write root beyond the working folder (the CLI's own default), and no host path anywhere in it.
+    // No write root beyond the working folder (the CLI's own default), and no host path anywhere in it: the node
+    // home's logins are named by `~` alone (review round 1 of #1564 — D4, as on the main host), which the node's CLI
+    // expands to its own home.
     expect(options.sandbox?.filesystem?.allowWrite).toBeUndefined();
-    expect(JSON.stringify(options.sandbox)).not.toContain('/');
+    const { filesystem, ...rest } = options.sandbox ?? {};
+    expect(JSON.stringify(rest)).not.toContain('/');
+    expect(Object.keys(filesystem ?? {})).toEqual(['denyRead']);
+    expect(filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
+    for (const entry of filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);
+    // The file tools read none of them either — sandbox on or off.
+    expect(options.settings).toEqual({
+      permissions: { deny: expect.arrayContaining(['Read(~/.config/gh)', 'Read(~/.config/gh/**)']) },
+    });
     // The node's git helper and gh wrapper reach its loopback turn proxy from inside the sandbox.
     expect(options.sandbox?.network?.allowedDomains).toEqual([...DEV_DOMAIN_ALLOWLIST, '127.0.0.1']);
     expect(options.sandbox?.network?.strictAllowlist).toBe(true);
@@ -166,6 +176,8 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
   it('the owner’s switch (as the port applies it) turns the sandbox off for that turn', async () => {
     const { options } = await build(port('off'));
     expect(options.sandbox).toBeUndefined();
+    // Review round 1 of #1564: the node home's logins stay closed to the file tools.
+    expect(options.settings).toEqual({ permissions: { deny: expect.arrayContaining(['Read(~/.aws/**)']) } });
   });
 
   it('V4c.2: the turn’s uploads go to the port once, then the session holds none', async () => {

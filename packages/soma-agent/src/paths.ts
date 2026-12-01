@@ -36,6 +36,33 @@ export interface AgentPaths {
   readonly projectConfig: string;
 }
 
+/**
+ * The folder (in the agent's run folder) with the turn proxy's git credential helper and gh wrapper. Not named
+ * `turn-*`: in the run folder that prefix is a turn's record, and whatever lists the records by it would take this
+ * folder for one.
+ */
+export const TURN_BIN_DIR = 'proxy-bin';
+
+/**
+ * Review round 1 of #1564 — the folders of the agent home a node turn still reaches, read only: the plugin copies its
+ * skills point into, the CLI's own folder (its shell runs tools from it), the git helper and gh wrapper. Nothing else of
+ * the home is any turn's: the main side refuses it (on the facts this agent answers) and the turn's project settings
+ * close it to its commands (`node-profile.ts`).
+ */
+export function turnReachable(paths: AgentPaths): string[] {
+  return [paths.plugins, paths.cliCache, path.join(paths.run, TURN_BIN_DIR)];
+}
+
+/** The agent home and the folders in it a node turn still reaches ({@link turnReachable}). */
+export interface AgentHome {
+  readonly home: string;
+  readonly reachable: readonly string[];
+}
+
+export function agentHomeOf(paths: AgentPaths): AgentHome {
+  return { home: paths.home, reachable: turnReachable(paths) };
+}
+
 export function agentPaths(home: string): AgentPaths {
   return {
     home,

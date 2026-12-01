@@ -112,6 +112,14 @@ export function credentialReadDenyRules(home: string): string[] {
 }
 
 /**
+ * The same rules by `~` (review round 1 of #1564): for a CLI on a remote node, whose home this host does not name — the
+ * node's CLI expands `~` to its own.
+ */
+export function homeCredentialReadDenyRules(): string[] {
+  return CREDENTIAL_PATHS.flatMap((p) => [`Read(~/${p})`, `Read(~/${p}/**)`]);
+}
+
+/**
  * The sandbox is off only for an admin who turned it off, on a host whose operator allows that
  * (`SOMA_SANDBOX_OFF_ALLOWED`). Otherwise the setting is stored but the session stays sandboxed.
  */

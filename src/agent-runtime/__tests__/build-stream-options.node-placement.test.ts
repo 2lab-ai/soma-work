@@ -282,6 +282,58 @@ describe('buildStreamOptions — a card placed on a node', () => {
     ).toBe('allow');
   });
 
+  /**
+   * Review round 1 of #1564: the hook judges a path relative to the card's folder where it lands on the node (astra P1 —
+   * `ctx.pathCwd`), the node agent's home closed for every speaker (grok · astra P1), and the session knows whose turn
+   * runs (the steer gate of the slack handler reads it).
+   */
+  it('its policy hook judges a relative path from the card’s folder on the node; the session knows whose turn runs', async () => {
+    for (const ownerTurn of [true, false]) {
+      const { port } = fakePort();
+      const agentHomeFacts: PathFactsHost = {
+        ...localPathFacts,
+        agentHome: () => ({ home: ['/Users/owner/.soma-agent'], reachable: ['/Users/owner/.soma-agent/plugins'] }),
+      };
+      port.prepare.mockImplementation(() => ({
+        env: { DISABLE_AUTO_COMPACT: '1' },
+        factory: (() => {
+          throw new Error('the test does not spawn');
+        }) as never,
+        mcpServers: {},
+        clearances: { clear: vi.fn(), pend: vi.fn() },
+        cwd: 's1',
+        sandbox: 'on' as const,
+        ownerTurn,
+        workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(agentHomeFacts) },
+      }));
+      const card = session({ nodePlacement: PLACEMENT });
+      const { options } = await buildStreamOptions(
+        { queryEnv: { ...MAIN_ENV }, session: card, slackContext },
+        makeDeps({ nodeTurns: port }),
+      );
+      expect(card.nodeTurnOwnerTurn).toBe(ownerTurn);
+      const hook = ((options.hooks?.PreToolUse ?? []) as Array<{ hooks: Hook[] }>)[0].hooks[0];
+      const out = await hook({
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Read',
+        tool_input: { file_path: '../../.soma-agent/credentials.json' },
+        cwd: PLACEMENT.workDir,
+      });
+      expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+      expect(out.hookSpecificOutput?.permissionDecisionReason).toMatch(/node agent/);
+    }
+    // A turn the port refused leaves no speaker's mark behind.
+    const refused = session({ nodePlacement: PLACEMENT, nodeTurnOwnerTurn: true });
+    const { port } = fakePort();
+    port.prepare.mockImplementation(() => {
+      throw new NodeTurnUnavailableError('refused');
+    });
+    await expect(
+      buildStreamOptions({ queryEnv: { ...MAIN_ENV }, session: refused, slackContext }, makeDeps({ nodeTurns: port })),
+    ).rejects.toThrow('refused');
+    expect(refused.nodeTurnOwnerTurn).toBeUndefined();
+  });
+
   it('without the node’s path facts (no answer), its policy hook refuses the writers', async () => {
     const { port } = fakePort();
     port.prepare.mockImplementation(() => ({

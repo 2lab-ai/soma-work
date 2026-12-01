@@ -80,21 +80,12 @@ export class AgentPlaceHandler implements CommandHandler {
       );
       return { handled: true };
     }
-    const session = this.sessions.get(ctx.channel, ctx.threadTs);
-    if (!session) {
-      await reply('이 스레드에 아직 카드가 없습니다. 카드를 먼저 시작한 뒤 그 스레드에서 다시 해 보세요.');
-      return { handled: true };
-    }
-    if (session.ownerId !== ctx.user) {
-      await reply('🚫 자기 카드만 노드에 배치할 수 있습니다 — 남의 카드를 노드에 새로 배치하는 권한은 없습니다.');
-      return { handled: true };
-    }
-    if (session.nodePlacement !== undefined) {
-      await reply('이 카드는 이미 노드에 배치되어 있습니다. 한 번 배치한 카드는 그 노드에 고정됩니다.');
-      return { handled: true };
-    }
-    if (session.activityState === 'working') {
-      await reply('턴이 도는 중에는 배치할 수 없습니다. 턴이 끝난 뒤 다시 해 보세요.');
+    // What the placement depends on, read now and again right before it is written: the services load lazily (an
+    // await), and a turn that starts meanwhile would run on this host while the card is placed under it (review round
+    // 1 of #1564, fable P3).
+    const first = this.placeable(ctx);
+    if ('refusal' in first) {
+      await reply(first.refusal);
       return { handled: true };
     }
     let services: AgentPlaceServices;
@@ -114,6 +105,13 @@ export class AgentPlaceHandler implements CommandHandler {
       await reply('🚫 자기 노드에만 배치할 수 있습니다 — 남의 개인 노드에 카드를 새로 배치하는 권한은 없습니다.');
       return { handled: true };
     }
+    // From here to the write nothing is awaited: the card is the one checked now.
+    const card = this.placeable(ctx);
+    if ('refusal' in card) {
+      await reply(card.refusal);
+      return { handled: true };
+    }
+    const { session } = card;
     const sessionKey = this.sessions.keyOf(ctx.channel, ctx.threadTs);
     const workDir = path.posix.join(node.workRoot, nodeFolderName(sessionKey));
     // The record first: a placement nobody can trace is not made.
@@ -131,5 +129,24 @@ export class AgentPlaceHandler implements CommandHandler {
         '메인의 대화는 이어지지 않고 노드에서 새로 시작합니다.',
     );
     return { handled: true };
+  }
+
+  /** This thread's card when `ctx.user` may place it now — there is one, theirs, not placed, idle — else why not. */
+  private placeable(ctx: CommandContext): { readonly session: ConversationSession } | { readonly refusal: string } {
+    const session = this.sessions.get(ctx.channel, ctx.threadTs);
+    if (!session)
+      return { refusal: '이 스레드에 아직 카드가 없습니다. 카드를 먼저 시작한 뒤 그 스레드에서 다시 해 보세요.' };
+    if (session.ownerId !== ctx.user) {
+      return {
+        refusal: '🚫 자기 카드만 노드에 배치할 수 있습니다 — 남의 카드를 노드에 새로 배치하는 권한은 없습니다.',
+      };
+    }
+    if (session.nodePlacement !== undefined) {
+      return { refusal: '이 카드는 이미 노드에 배치되어 있습니다. 한 번 배치한 카드는 그 노드에 고정됩니다.' };
+    }
+    if (session.activityState === 'working') {
+      return { refusal: '턴이 도는 중에는 배치할 수 없습니다. 턴이 끝난 뒤 다시 해 보세요.' };
+    }
+    return { session };
   }
 }

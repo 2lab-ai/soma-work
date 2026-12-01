@@ -54,6 +54,7 @@ vi.mock('../../../dispatch-service', () => ({
   }),
 }));
 
+import { injectedRouteContext } from '../../../dashboard-inject-route';
 import type { SessionGoal } from '../../../types';
 import { SessionInitializer } from '../session-initializer';
 
@@ -298,6 +299,63 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
         text: '대시보드 지시',
       },
     ]);
+  });
+
+  // #1533 (review R3 of #1553) — dashboard sends with no signed-in actor, parked behind a running compaction. On a card
+  // not placed on a node they are what they were before #1533, so the owner's two lines replay as one turn (golden);
+  // a node card keeps each its own replay, marked (one would otherwise run as the other).
+  describe('dashboard sends with no signed-in actor parked behind a compaction (review R3 of #1553)', () => {
+    async function park(live: any): Promise<void> {
+      mockClaudeHandler.getSession.mockReturnValue(live);
+      mockSlackApi.postSystemMessage = vi.fn().mockResolvedValue(undefined);
+      (sessionInitializer as any).deps.requestCoordinator.isRequestActive.mockReturnValue(true);
+      for (const [ts, text] of [
+        ['111.401', 'first'],
+        ['111.402', 'second'],
+      ]) {
+        const route = injectedRouteContext({}, undefined, live);
+        const result = await sessionInitializer.initialize(
+          {
+            user: 'U123',
+            channel: 'C123',
+            thread_ts: '111.222',
+            ts,
+            text,
+            ...(route ? { routeContext: route } : {}),
+          } as any,
+          '/test/dir',
+        );
+        expect(result.halted).toBe(true);
+      }
+    }
+
+    it('a card not placed on a node: one replay `first\\nsecond`, as before #1533 (golden)', async () => {
+      const live = makeOriginalSession({ threadTs: '111.222', sessionId: 'sess-g', compactTurnActive: true });
+      await park(live);
+      expect(live.compactPendingDispatches).toEqual([
+        { ctx: { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.401' }, text: 'first\nsecond' },
+      ]);
+    });
+
+    it('a node card: each its own replay, marked', async () => {
+      const live = makeOriginalSession({
+        threadTs: '111.222',
+        sessionId: 'sess-n',
+        compactTurnActive: true,
+        nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' },
+      });
+      await park(live);
+      expect(live.compactPendingDispatches).toEqual([
+        {
+          ctx: { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.401', actorUnknown: true },
+          text: 'first',
+        },
+        {
+          ctx: { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.402', actorUnknown: true },
+          text: 'second',
+        },
+      ]);
+    });
   });
 
   it('does not claim the /compact turn marker for a verbatim objective that starts with /compact', async () => {

@@ -64,6 +64,7 @@ import {
   adminSandboxProfile,
   credentialPaths,
   credentialReadDenyRules,
+  homeCredentialReadDenyRules,
   protectedWriteDenyRules,
 } from '../../sandbox/admin-sandbox-profile';
 import { extendSandboxWithGrant, loadDeploySandboxGrant } from '../../sandbox/deploy-sandbox-grant';
@@ -551,7 +552,12 @@ export async function buildStreamOptions(
         return denied;
       },
       ...(nodePlacement
-        ? { checkNativeWrite: createNativeWriteCheck([nodePlacement.workDir], hookCwd, facts), pathFacts: facts }
+        ? {
+            checkNativeWrite: createNativeWriteCheck([nodePlacement.workDir], hookCwd, facts),
+            pathFacts: facts,
+            // Review round 1 of #1564 — a relative path is judged where it lands from the card's folder on the node.
+            pathCwd: hookCwd,
+          }
         : nativeWriteRoots
           ? { checkNativeWrite: createNativeWriteCheck(nativeWriteRoots, hookCwd) }
           : {}),
@@ -1180,6 +1186,8 @@ export async function buildStreamOptions(
     // #1533 — the turn's uploads go to the node once (this turn's spawn fetches them), then the session holds none —
     // once the turn is prepared (bot review of #1553): a turn refused before that keeps them for the next try.
     const uploads = session?.nodeUploads ?? [];
+    // #1534 — whose turn this is, known once the port prepared it (a refused turn leaves none: nothing joins it).
+    if (session) delete session.nodeTurnOwnerTurn;
     // #1533 — the plugins by their paths here: the port bundles them by content hash, the node runs its own copies.
     // Environment plugins stay on the main host — their skills are granted per person here (step 6b).
     const envRegistry = deps.getEnvSkillRegistry?.() ?? envSkillRegistry(undefined, PLUGINS_DIR, CONFIG_FILE);
@@ -1214,6 +1222,7 @@ export async function buildStreamOptions(
       },
       onPrepared: (prepared) => {
         nodePrepared = prepared;
+        if (session) session.nodeTurnOwnerTurn = prepared.ownerTurn;
       },
       // Review R1 of #1553 — a turn nobody known said (a host turn, a send with no signed-in actor) names no speaker:
       // the owner's sandbox-off switch never applies to it (#1534: it is not the owner's turn — notice and record).
@@ -1491,7 +1500,9 @@ const NODE_TURN_OPTION_KEYS = [
  * sandbox runs none (fail closed). The network is the dev allowlist, strict — or every domain when the node's owner, in
  * their own turn, turned the allowlist off (review R1 of #1553: never another speaker's switch) — plus the node's
  * loopback turn proxy (its git helper and gh wrapper reach the main side through it); weaker network isolation lets gh
- * check TLS on macOS.
+ * check TLS on macOS. Review round 1 of #1564 (D4: as on the main host) — no command reads a login of the node's home
+ * (its keys, the gh login, cloud logins: `credentialPaths`, by `~`, which the node's CLI expands); the agent's own home
+ * is closed by the node itself (it alone knows where it is — `node-profile.ts`).
  */
 function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']> {
   return {
@@ -1500,6 +1511,7 @@ function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     enableWeakerNetworkIsolation: true,
+    filesystem: { denyRead: credentialPaths('~') },
     network: {
       ...(networkOff
         ? { allowedDomains: ['*'] }
@@ -1569,7 +1581,16 @@ function nodeTurnOptions(
   args.onClearances(prepared.clearances);
   args.onPrepared({ ownerTurn: prepared.ownerTurn, workspace: prepared.workspace });
   // Project settings from the root the node makes (its `--project-config-root`): CLAUDE.md still from the folder.
-  const options: Options = { settingSources: ['project'], plugins: [], env: prepared.env, cwd: prepared.cwd };
+  // Review round 1 of #1564 — every node turn, its sandbox on or off: the file tools read no login of the node's home
+  // (the same deny rules as every main-host session, by `~`). The main side's own paths (its secret store, its records)
+  // mean nothing there and are not named to the node: the policy judges them on the node's facts (step 1b).
+  const options: Options = {
+    settingSources: ['project'],
+    plugins: [],
+    env: prepared.env,
+    cwd: prepared.cwd,
+    settings: { permissions: { deny: homeCredentialReadDenyRules() } },
+  };
   // Review R1 of #1553 (P2) — the speaker's network switch on the node owner's own turn only: anyone else's turn on it
   // (an admin's instruction, a turn nobody known said) keeps the default allowlist.
   if (prepared.sandbox === 'on') options.sandbox = nodeSandboxProfile(args.networkOff && prepared.ownerTurn);

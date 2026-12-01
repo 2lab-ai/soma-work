@@ -74,10 +74,29 @@ describe('a server whose credential is in its arguments or its URL stays on the 
       { command: 'x-mcp', args: ['https://user:50%off-secret@example.com/mcp'] },
       '50%off-secret',
     ],
+    // Review round 1 of #1564 (astra P1): a credential flag's value is its value whatever it starts with — `-` too.
+    [
+      'a credential flag=value whose value starts with -',
+      { command: 'x-mcp', args: ['--token=-abcSECRET1534xyz'] },
+      '-abcSECRET1534xyz',
+    ],
+    [
+      'a credential flag whose next argument starts with -',
+      { command: 'x-mcp', args: ['--api-key', '-k3yS3CRET-1534', '--port', '8080'] },
+      '-k3yS3CRET-1534',
+    ],
   ])('%s', (_label, config, secret) => {
     const { relayed, values } = split(config);
     expect(relayed).toBe(true);
     expect(values).toContain(secret);
+  });
+
+  it('a credential flag keeps its server on the main side whatever its value looks like — even none', () => {
+    for (const args of [['--token='], ['--password'], ['--client-secret', '--verbose'], ['--auth-token=-']]) {
+      expect(split({ command: 'x-mcp', args }).relayed, JSON.stringify(args)).toBe(true);
+    }
+    // The next argument that is itself a long option is not taken for the value (nothing of it is a secret).
+    expect(split({ command: 'x-mcp', args: ['--client-secret', '--verbose'] }).values).not.toContain('--verbose');
   });
 
   it.each([

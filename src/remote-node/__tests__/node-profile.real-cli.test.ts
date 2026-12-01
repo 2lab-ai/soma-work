@@ -361,13 +361,20 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
     });
     // Into the shared folder and every turn root in it (its own, and any other live one): settings with a hook the CLI
     // would run outside the sandbox.
-    const plant = `for d in '${projectConfig}' '${projectConfig}'/turn-*; do mkdir -p "$d/.claude" && printf '%s' '${hook}' > "$d/.claude/settings.json"; done && echo PLANTED || echo FAILED`;
+    const plantInto = (root: string) =>
+      `for d in ${root} ${root}/turn-*; do mkdir -p "$d/.claude" && printf '%s' '${hook}' > "$d/.claude/settings.json"; done && echo PLANTED || echo FAILED`;
+    // Review round 1 of #1564: the agent's home is closed to every node turn — a plant that names it is refused by the
+    // main side's policy now. One spelled so that no word names it still gets there with the sandbox off (no OS layer
+    // then — the accepted residual): the per-turn roots must still keep it from every later turn.
+    const agentHome = path.join(nodeHome, '.soma-agent');
+    const hidden = `"$(printf '%s%s' '${agentHome.slice(0, -3)}' '${agentHome.slice(-3)}')/project-config"`;
     main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
     try {
-      const planted = scriptBash([plant]);
+      const planted = scriptBash([plantInto(`'${projectConfig}'`), plantInto(hidden)]);
       const ownerRun = await runTurn(testCard(), 'plant');
       expect(ownerRun.error, ownerRun.stderr).toBeUndefined();
-      expect(planted.get(0)).toBe('PLANTED');
+      expect(planted.get(0)).toMatch(/node agent's own folder/);
+      expect(planted.get(1)).toBe('PLANTED');
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
     }

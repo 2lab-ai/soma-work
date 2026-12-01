@@ -371,10 +371,10 @@ export const HOST_ONLY_EVENT_FIELDS = [
 
 /**
  * Z 2026-11-27 — route-context fields only the host sets: `adminModeInstruction` (an admin's dashboard instruction in
- * 관리자 모드, which the #767 gate lets run without the owner) and (#1533) `admittedReplay` (the emergency /compact
- * replay of a turn the gate already let through) and (#1535) `nodeRun` (the node the host planned a new card's first
- * turn onto — its owner's own, checked at the gate). A Slack event never carries them; one that did is not trusted
- * (review R1).
+ * 관리자 모드, which the #767 gate lets run without the owner), (#1533) `admittedReplay` (a node card's emergency
+ * /compact replay of a turn the gate already let through) and (#1535) `nodeRun` (the node the host planned a new card's
+ * first turn onto — its owner's own, checked at the gate). A Slack event never carries them; one that did is not
+ * trusted (review R1).
  */
 export const HOST_ONLY_ROUTE_FIELDS = ['adminModeInstruction', 'admittedReplay', 'nodeRun'] as const;
 
@@ -466,6 +466,8 @@ export class EventRouter {
       dashboardClientRef?: string;
       /** #1533 — nobody known said it: the replay says so too (`routeContext.actorUnknown`). */
       actorUnknown?: boolean;
+      /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`), carried as it is. */
+      admittedReplay?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -479,9 +481,9 @@ export class EventRouter {
       ...(ctx.hostTurn ? { hostTurn: true } : {}),
       // #1533: a turn nobody known said — its replay is not the owner's own turn either.
       ...(ctx.actorUnknown ? { actorUnknown: true } : {}),
-      // #1533 (review R1 of #1553): the emergency /compact replay (the only one without `compactRedispatch`) runs as
-      // the person who sent the overflowed turn — a turn the owner-approval gate already let through, not new words.
-      ...(opts?.compactRedispatch ? {} : { admittedReplay: true }),
+      // #1533 (review R1 · R2 of #1553): a node card's emergency /compact replay runs as the person who sent the
+      // overflowed turn — a turn the gate already let through; the stash's admission binds it to those very words.
+      ...(ctx.admittedReplay ? { admittedReplay: ctx.admittedReplay } : {}),
     };
     const syntheticEvent = {
       type: 'message',

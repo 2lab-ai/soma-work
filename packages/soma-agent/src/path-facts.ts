@@ -1,13 +1,16 @@
 /**
  * #1534 (RN-5, D7) — the node's answer to the main side's `rpc` `path-facts`: what this machine's file system says
- * about each path asked (lstat, stat, a link's target, realpath both ways), the git repository of a folder, and the
- * home directory the turn's CLI expands `~` with. Facts only — whether a write may land there is the main side's call
+ * about each path asked (lstat, stat, a link's target, realpath both ways), the git repository of a folder, the
+ * home directory the turn's CLI expands `~` with, and (review round 1 of #1564) where this agent keeps its own files —
+ * its home, as configured and as the file system spells it — which the main side keeps every node turn out of. Facts only — whether a write may land there is the main side's call
  * (`native-write-boundary.ts`, `devops-secret-guard.ts` on these facts). Read-only: nothing is created, followed into
  * or opened for writing.
  */
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
+  type AgentHomeFact,
   decodePathFactsQuery,
   type EntryFact,
   type EntryKind,
@@ -16,6 +19,7 @@ import {
   type GitFact,
   type PathFact,
 } from '@soma/remote-node/path-facts';
+import type { AgentHome } from './paths';
 
 /** How long a folder's `git rev-parse` may take (as the main side's own check gives it). */
 const GIT_TIMEOUT_MS = 5_000;
@@ -93,16 +97,36 @@ function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
  */
 export async function answerPathFacts(
   params: Readonly<Record<string, string>>,
-  options: { readonly home: string; readonly gitTimeoutMs?: number },
+  options: { readonly home: string; readonly agentHome?: AgentHome; readonly gitTimeoutMs?: number },
 ): Promise<Record<string, string>> {
   const query = decodePathFactsQuery(params);
-  const [paths, git] = await Promise.all([
+  if (query.agent && options.agentHome === undefined) throw new Error('this node does not name its agent home');
+  const [paths, git, agent] = await Promise.all([
     Promise.all(query.paths.map(factOf)),
     query.git !== undefined ? gitOf(query.git, options.gitTimeoutMs ?? GIT_TIMEOUT_MS) : Promise.resolve(undefined),
+    query.agent && options.agentHome !== undefined ? agentHomeSpellings(options.agentHome) : Promise.resolve(undefined),
   ]);
   return encodePathFactsAnswer(query, {
     paths,
     ...(git ? { git } : {}),
     ...(query.home ? { home: options.home } : {}),
+    ...(agent ? { agent } : {}),
   });
+}
+
+/**
+ * The agent home as configured and its real path when that differs (a link, `/var` → `/private/var`), and the folders a
+ * turn reaches in it under each spelling.
+ */
+async function agentHomeSpellings(agentHome: AgentHome): Promise<AgentHomeFact> {
+  const home = await spellingsOf(agentHome.home);
+  const parts = agentHome.reachable.map((folder) => path.relative(agentHome.home, folder));
+  const reachable = home.flatMap((spelling) => parts.map((part) => path.join(spelling, part)));
+  return { home, reachable: [...new Set(reachable)] };
+}
+
+/** A folder as configured, and its real path when that differs. */
+export async function spellingsOf(folder: string): Promise<string[]> {
+  const real = await text(() => fs.promises.realpath(folder));
+  return typeof real === 'string' && real !== folder ? [folder, real] : [folder];
 }

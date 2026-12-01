@@ -142,21 +142,24 @@ function urlCredentials(text: string): string[] {
   return out;
 }
 
-/**
- * #1552 — the credentials an MCP server's arguments or URL carry: a flag that names one and its value
- * (`--api-key x`, `--token=x`), a value shaped like a known token, a URL's user info or credential query values (in its
- * `url`, in an argument, or as the value of any `--option=value` / `name=value` argument). A server with any of them stays on the main side (relayed) like one whose `env` or
- * `headers` the main side fills, and the values join what the wire guard refuses in a spawn frame (`relayedValues`).
- */
-export function argumentCredentials(config: Readonly<Record<string, unknown>>): string[] {
+/** A long option (`--name`, `--name=…`): never taken for the value of the flag before it. */
+const LONG_OPTION = /^--[A-Za-z0-9]/;
+
+/** The arguments' credentials, and whether a flag that names one is there at all (its value whatever it is). */
+function scanArguments(config: Readonly<Record<string, unknown>>): { values: string[]; credentialFlag: boolean } {
   const out: string[] = [];
+  let credentialFlag = false;
   if (typeof config.url === 'string') out.push(...urlCredentials(config.url));
   const args = Array.isArray(config.args) ? config.args.filter((a): a is string => typeof a === 'string') : [];
   args.forEach((arg, i) => {
     const flag = /^--?([A-Za-z0-9][A-Za-z0-9_.-]*)(?:=(.*))?$/s.exec(arg);
     if (flag && CREDENTIAL_WORD.test(flag[1])) {
-      const value = flag[2] ?? args[i + 1];
-      if (value !== undefined && value !== '' && !value.startsWith('-')) out.push(value);
+      // Review round 1 of #1564 (astra P1): the flag says it carries a credential — the server stays on the main side
+      // whatever its value looks like. `--token=-abc`: the `-` is the value's own; a following argument is the value
+      // unless it is the next long option.
+      credentialFlag = true;
+      const value = flag[2] ?? (LONG_OPTION.test(args[i + 1] ?? '') ? undefined : args[i + 1]);
+      if (value !== undefined && value !== '') out.push(value);
       return;
     }
     // The argument itself and — a `name=value` or `--option=value` whose name says nothing (review of #1564) — its
@@ -167,7 +170,25 @@ export function argumentCredentials(config: Readonly<Record<string, unknown>>): 
       if (/^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) out.push(...urlCredentials(piece));
     }
   });
-  return [...new Set(out)];
+  return { values: [...new Set(out)], credentialFlag };
+}
+
+/**
+ * #1552 — the credentials an MCP server's arguments or URL carry: a flag that names one and its value
+ * (`--api-key x`, `--token=x`, `--token=-x`), a value shaped like a known token, a URL's user info or credential query
+ * values (in its `url`, in an argument, or as the value of any `--option=value` / `name=value` argument). A server with
+ * any of them — or with a flag that names a credential at all (`carriesArgumentCredentials`) — stays on the main side
+ * (relayed) like one whose `env` or `headers` the main side fills, and the values join what the wire guard refuses in a
+ * spawn frame (`relayedValues`).
+ */
+export function argumentCredentials(config: Readonly<Record<string, unknown>>): string[] {
+  return scanArguments(config).values;
+}
+
+/** Whether the server's arguments or URL carry a credential: a credential's value, or a flag that names one. */
+export function carriesArgumentCredentials(config: Readonly<Record<string, unknown>>): boolean {
+  const scanned = scanArguments(config);
+  return scanned.credentialFlag || scanned.values.length > 0;
 }
 
 /**
@@ -194,7 +215,7 @@ export function splitNodeMcpServers(
       isInternalMcpServerName(name) ||
       hasEntries(fields.env) ||
       hasEntries(fields.headers) ||
-      argumentCredentials(fields).length > 0
+      carriesArgumentCredentials(fields)
     ) {
       const relayId = newRelayId();
       relays.push({ relayId, server: name, config: fields });

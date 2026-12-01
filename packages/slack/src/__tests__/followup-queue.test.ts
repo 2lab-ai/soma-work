@@ -1761,6 +1761,22 @@ describe('FollowupQueue editQueued (06 §3.4 Edit)', () => {
     expect(untouched.ok && untouched.item.message.routeContext).toBeUndefined();
   });
 
+  // #1533 (review R2 of #1553) — the host's admission of a replay covers its words only: an edited replay is new words.
+  it('drops the admitted-replay mark of a replay whose words are edited, keeping the rest of the route', () => {
+    const queue = new FollowupQueue();
+    const first = queue.enqueue(
+      SESSION,
+      event({
+        ts: '1.1',
+        text: '관리자 지시',
+        routeContext: { admittedReplay: 'h'.repeat(64), actorUnknown: true },
+      } as any),
+    );
+    if (first.status !== 'queued') throw new Error('setup failed');
+    const edited = queue.editQueued(SESSION, first.item.id, first.item.epoch, '고친 지시');
+    expect(edited.ok && edited.item.message.routeContext).toEqual({ actorUnknown: true });
+  });
+
   it('keeps everything except the text — author, files and seq are the original event (A30)', () => {
     const queue = new FollowupQueue();
     const first = queue.enqueue(SESSION, event({ ts: '1.1', user: 'U_AUTHOR', text: '원문' }));

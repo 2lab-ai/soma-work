@@ -456,6 +456,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                   openUploads.set(id, opening);
                 }
                 const fd = await opening;
+                // The turn may have ended while the file opened (fable P3): its descriptor is closed, or about to be.
+                if (ended) return fail('the turn ended');
                 const want = Math.max(0, Math.min(length, upload.size - offset));
                 const data = Buffer.alloc(want);
                 const bytesRead = want > 0 ? await uploadIo.read(fd, data, want, offset) : 0;
