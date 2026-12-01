@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeTurnUnavailableError } from '../../agent-runtime/node-placement';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
-import { createNodeTurns, type NodeRow } from '../node-turns';
+import { createNodeTurns, type NodeRow, uploadIo } from '../node-turns';
 import { TurnTokens } from '../turn-tokens';
 
 const OWNER = 'U0NODEOWNER';
@@ -241,22 +241,19 @@ describe('node turns — the node profile (main side)', () => {
     let bytesRead = 0;
     let opens = 0;
     let closes = 0;
-    const realOpen = fs.promises.open;
-    const open = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof realOpen>) => {
-      const handle = await realOpen(...args);
+    const { open: realOpen, read: realRead, close: realClose } = uploadIo;
+    const open = vi.spyOn(uploadIo, 'open').mockImplementation(async (...args) => {
       opens++;
-      const read = handle.read.bind(handle) as (...a: unknown[]) => Promise<{ bytesRead: number }>;
-      (handle as unknown as { read: unknown }).read = async (...a: unknown[]) => {
-        const result = await read(...a);
-        bytesRead += result.bytesRead;
-        return result;
-      };
-      const close = handle.close.bind(handle);
-      (handle as unknown as { close: unknown }).close = async () => {
-        closes++;
-        return close();
-      };
-      return handle;
+      return realOpen(...args);
+    });
+    const read = vi.spyOn(uploadIo, 'read').mockImplementation(async (...args) => {
+      const n = await realRead(...args);
+      bytesRead += n;
+      return n;
+    });
+    const close = vi.spyOn(uploadIo, 'close').mockImplementation(async (fd) => {
+      closes++;
+      return realClose(fd);
     });
     try {
       const { spawn, turn } = await start({ uploads: [{ source: file, target: 'uploads/big.bin', size }] });
@@ -288,6 +285,8 @@ describe('node turns — the node profile (main side)', () => {
       await waitFor(() => closes === 1, 'the upload closed');
     } finally {
       open.mockRestore();
+      read.mockRestore();
+      close.mockRestore();
     }
   }, 120_000);
 

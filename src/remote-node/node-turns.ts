@@ -32,6 +32,7 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import {
   isNodeRelativePath,
@@ -156,23 +157,38 @@ class UploadReadError extends Error {
 }
 
 /**
+ * The file calls serving an upload makes: plain descriptors, not `FileHandle`s — a handle the garbage collector meets
+ * still open throws an uncaught error (it would end the daemon); a descriptor of a turn that never ended only leaks.
+ * Tests count the calls through this object.
+ */
+export const uploadIo = {
+  open: promisify(fs.open) as (file: string, flags: number) => Promise<number>,
+  fstat: promisify(fs.fstat) as (fd: number) => Promise<fs.Stats>,
+  read: (fd: number, into: Buffer, length: number, position: number): Promise<number> =>
+    new Promise((resolve, reject) =>
+      fs.read(fd, into, 0, length, position, (error, bytesRead) => (error ? reject(error) : resolve(bytesRead))),
+    ),
+  close: promisify(fs.close) as (fd: number) => Promise<void>,
+};
+
+/**
  * The bot's copy of an upload, opened once for the turn (not followed through a link) and held to the size offered:
  * every piece the node asks for is read from this one open file, at its offset — never the whole file per piece.
  */
-async function openUpload(upload: { source: string; size: number }): Promise<fs.promises.FileHandle> {
-  let handle: fs.promises.FileHandle;
+async function openUpload(upload: { source: string; size: number }): Promise<number> {
+  let fd: number;
   try {
-    handle = await fs.promises.open(upload.source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    fd = await uploadIo.open(upload.source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   } catch (error) {
     logger.warn('A node turn’s upload could not be opened', { code: (error as NodeJS.ErrnoException)?.code });
     throw new UploadReadError('upload-unreadable');
   }
   try {
-    const stat = await handle.stat();
+    const stat = await uploadIo.fstat(fd);
     if (!stat.isFile() || stat.size !== upload.size) throw new UploadReadError('upload-changed');
-    return handle;
+    return fd;
   } catch (error) {
-    await handle.close().catch(() => undefined);
+    await uploadIo.close(fd).catch(() => undefined);
     throw error instanceof UploadReadError ? error : new UploadReadError('upload-unreadable');
   }
 }
@@ -319,7 +335,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           });
           const reply = (frame: RpcFrame) => split.sendTurnFrame(frame);
           /** Review R1 of #1553 — the turn's uploads, each opened once (on its first piece) and closed at the turn's end. */
-          const openUploads = new Map<string, Promise<fs.promises.FileHandle>>();
+          const openUploads = new Map<string, Promise<number>>();
           /** #1533 — a piece of what this turn's profile offers: a plugin bundle (by hash) or an upload (by id). */
           const serveProfile = async (call: RpcCallFrame) => {
             const fail = (message: string) => reply({ ch: 'rpc', type: 'fail', id: call.id, message });
@@ -341,10 +357,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                   opening = openUpload(upload);
                   openUploads.set(id, opening);
                 }
-                const handle = await opening;
+                const fd = await opening;
                 const want = Math.max(0, Math.min(length, upload.size - offset));
                 const data = Buffer.alloc(want);
-                const { bytesRead } = want > 0 ? await handle.read(data, 0, want, offset) : { bytesRead: 0 };
+                const bytesRead = want > 0 ? await uploadIo.read(fd, data, want, offset) : 0;
                 if (bytesRead !== want) throw new UploadReadError('upload-changed');
                 return reply({
                   ch: 'rpc',
@@ -488,7 +504,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             mcp?.close();
             files.dispose();
             for (const opening of openUploads.values()) {
-              void opening.then((handle) => handle.close()).catch(() => undefined);
+              void opening.then((fd) => uploadIo.close(fd)).catch(() => undefined);
             }
             openUploads.clear();
             for (const call of calls.values()) {
