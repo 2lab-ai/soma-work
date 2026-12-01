@@ -27428,10 +27428,10 @@ function capLlmTileHtml(v) {
 }
 // Pure: the main node tile — its CPU and memory in use, soma-work's tasks and processes on it, and its leftovers
 // (processes a task left behind; red while they use CPU).
-function capNodeTileHtml(nv) {
+function capNodeTileHtml(nv, err) {
   var name = nv && nv.node ? (nv.node.name || nv.node.nodeId || '') : '';
   var head = '<span class="cap-tile-head"><span class="cap-tile-title">메인 노드 가용량</span><span class="cap-tile-sub">' + esc(name) + '</span></span>';
-  if (!nv || !nv.node) return head + '<span class="cap-tile-note">불러오는 중…</span>';
+  if (!nv || !nv.node) return head + (err ? '<span class="cap-tile-note is-warn">' + esc(err) + '</span>' : '<span class="cap-tile-note">불러오는 중…</span>');
   var n = nv.node;
   var cpu = Number(n.cpuBusyPercent);
   var total = Number(n.totalMemBytes) || 0;
@@ -27442,9 +27442,12 @@ function capNodeTileHtml(nv) {
   var left = nv.leftovers || { processCount: 0, cpuPercent: 0 };
   var rows = capRowHtml('CPU', isFinite(cpu) ? cpu : 0, isFinite(cpu) ? Math.round(cpu) + '% · ' + n.cpuCount + '코어' : '—', cpu >= 90 ? 'hot' : cpu >= 70 ? 'low' : '')
     + capRowHtml('메모리', memPct, procBytesText(used) + ' / ' + procBytesText(total), memPct >= 90 ? 'hot' : memPct >= 75 ? 'low' : '');
-  var note = left.processCount > 0
-    ? '<span class="cap-tile-note' + (left.cpuPercent >= 10 ? ' is-warn' : '') + '">떨어져 나온 프로세스 ' + left.processCount + '개 · CPU ' + procCpuText(left.cpuPercent) + '</span>'
-    : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
+  // A failed read leaves the last figures up, marked as such.
+  var note = err
+    ? '<span class="cap-tile-note is-warn">지난 값 · ' + esc(err) + '</span>'
+    : left.processCount > 0
+      ? '<span class="cap-tile-note' + (left.cpuPercent >= 10 ? ' is-warn' : '') + '">떨어져 나온 프로세스 ' + left.processCount + '개 · CPU ' + procCpuText(left.cpuPercent) + '</span>'
+      : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
   return head + '<span class="cap-rows">' + rows + '</span>' + note;
 }
 // Pure: the other nodes' tile — none is connected yet (remote nodes, ADR 0004).
@@ -27461,7 +27464,7 @@ function paintCapTiles() {
   llm.hidden = llmOff;
   if (!llmOff) llm.innerHTML = capLlmTileHtml(_capacityView);
   node.hidden = false;
-  node.innerHTML = capNodeTileHtml(_nodeView);
+  node.innerHTML = capNodeTileHtml(_nodeView, typeof _nodeViewError === 'string' ? _nodeViewError : '');
   node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
   if (other) other.innerHTML = capOtherTileHtml();
   var open = capOpenTile();
@@ -27483,14 +27486,46 @@ function toggleCapTile(which) {
   paintCapacity();
   if (next === 'node') loadNodeView(true);
 }
+// One read at a time, each with a deadline: a stalled read must not pile up polls that take every connection the
+// browser gives this origin — the kill and cleanup POSTs would queue behind them. A scan asked for meanwhile runs next.
+var _nodeViewLoading = false;
+var _nodeViewScanWanted = false;
+var _nodeViewError = ''; // why the last read failed, in words ('' when it worked): the tile and the view say so
+function nodeViewErrorText(status) {
+  if (status === 403 || status === 401) return '볼 권한이 없어요';
+  if (status === 503) return '프로세스 모니터가 꺼져 있어요';
+  if (status === -1) return '응답이 없어요';
+  if (status === 0) return '연결하지 못했어요';
+  return '서버 오류 (' + status + ')';
+}
 async function loadNodeView(scan) {
   if (document.hidden) return;
+  if (_nodeViewLoading) {
+    if (scan) _nodeViewScanWanted = true;
+    return;
+  }
+  _nodeViewLoading = true;
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
   try {
-    var res = await fetch('/api/dashboard/nodes/local/processes' + (scan ? '?scan=1' : ''));
-    if (!res.ok) return;
-    _nodeView = await res.json();
-    paintCapTiles();
-  } catch (e) { console.error('Failed to load the node view', e); }
+    var res = await fetch('/api/dashboard/nodes/local/processes' + (scan ? '?scan=1' : ''), ctrl ? { signal: ctrl.signal } : undefined);
+    if (res.ok) {
+      _nodeView = await res.json();
+      _nodeViewError = '';
+    } else {
+      _nodeViewError = nodeViewErrorText(res.status);
+    }
+  } catch (e) {
+    _nodeViewError = nodeViewErrorText(ctrl && ctrl.signal.aborted ? -1 : 0);
+  } finally {
+    if (timer) clearTimeout(timer);
+    _nodeViewLoading = false;
+  }
+  paintCapTiles();
+  if (_nodeViewScanWanted) {
+    _nodeViewScanWanted = false;
+    loadNodeView(true);
+  }
 }
 
 // ── The main node's wide view (#1557) ──
@@ -27526,7 +27561,8 @@ function ndTaskText(t) {
 function ndRowHtml(p, t, opts) {
   var lv = procCpuLevel(p.cpuPercent);
   var key = String(t.sessionKey);
-  var armedKey = 'kill:' + key + ':' + toNum(p.pid);
+  // The confirmation is for this process (pid and start time): a pid reused within the 5 s is not armed.
+  var armedKey = 'kill:' + key + ':' + toNum(p.pid) + ':' + String(p.startToken);
   // In the leftovers' own list every row is one: the mark is said by the list, not each row.
   var role = p.role === 'root' ? '<span class="pp-role">Claude Code</span>' : p.leftover && !opts.leftList ? '<span class="pp-role" title="작업이 끝났거나 트리에서 떨어져 나온 프로세스">떨어져 나옴</span>' : '';
   var indent = opts.indent ? '<span class="nd-indent" style="width:' + Math.min(8, toNum(p.depth)) * 12 + 'px"></span>' : '';
@@ -27550,8 +27586,8 @@ function ndHeadRow(taskCols) {
     + (taskCols ? '<th class="nd-c-task">작업 카드</th><th class="nd-c-owner">오너</th>' : '') + '<th class="nd-c-act"><span class="ui-sr-only">동작</span></th></tr></thead>';
 }
 // Pure: the whole view — the node's figures and 전체 정리, the leftovers, then every process by process or by card.
-function nodeDetailHtml(nv, st, adminMode) {
-  if (!nv || !nv.node) return '<p class="nd-empty">불러오는 중…</p>';
+function nodeDetailHtml(nv, st, adminMode, err) {
+  if (!nv || !nv.node) return err ? '<p class="nd-note is-warn">노드 정보를 읽지 못했어요: ' + esc(err) + '</p>' : '<p class="nd-empty">불러오는 중…</p>';
   var n = nv.node;
   var tasks = nv.tasks || [];
   var viewer = nv.viewer || {};
@@ -27577,6 +27613,7 @@ function nodeDetailHtml(nv, st, adminMode) {
     + (killable > 0 ? '<button type="button" class="ui-btn is-sm is-danger" data-nd="cleanup"' + (st.busy ? ' disabled' : '') + '>'
       + (st.armed === 'cleanup' ? '정말 ' + killable + '개 모두 종료' : '전체 정리 (' + killable + ')') + '</button>' : '')
     + '</div></div>';
+  if (err) html += '<p class="nd-note is-warn">목록을 새로 읽지 못했어요 (' + esc(err) + ') — 지난 값이에요</p>';
   if (st.armed === 'cleanup') html += '<p class="nd-note is-warn">한 번 더 누르면 떨어져 나온 프로세스 ' + killable + '개를 모두 종료해요 (SIGTERM, 3초 뒤에도 있으면 SIGKILL).</p>';
   var lsum = nv.leftovers || { processCount: 0, cpuPercent: 0, rssBytes: 0 };
   html += '<section class="nd-sec" aria-label="떨어져 나온 프로세스"><div class="nd-sec-head"><h3 class="nd-sec-title">떨어져 나온 프로세스<span class="nd-sum">'
@@ -27615,23 +27652,36 @@ function paintNodeDetail() {
   if (!el || el.hidden) return;
   if (_nd.armed && Date.now() > _nd.armedUntil) _nd.armed = '';
   var adminMode = typeof viewerAdminMode === 'function' ? viewerAdminMode() : false;
-  writePanelPart(el, nodeDetailHtml(_nodeView, ndPrefs(), adminMode));
+  writePanelPart(el, nodeDetailHtml(_nodeView, ndPrefs(), adminMode, typeof _nodeViewError === 'string' ? _nodeViewError : ''));
 }
 // A POST to the node routes with the page's CSRF token (refreshed and sent once more on a 403, as the 프로세스 tab does).
-async function ndPost(url, body) {
+// One deadline (ND_POST_TIMEOUT_MS) covers the whole exchange — both sends, the token refresh and the body: a request
+// that stalls rejects, so the buttons it disabled come back (ndAct's finally).
+var ND_POST_TIMEOUT_MS = 30000;
+function ndPost(url, body) {
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   var send = function() {
     var headers = { 'Content-Type': 'application/json' };
     if (_csrfToken) headers['X-CSRF-Token'] = _csrfToken;
-    return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body || {}) });
+    return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body || {}), signal: ctrl ? ctrl.signal : undefined });
   };
-  var res = await send();
-  if (res.status === 403) {
-    await refreshCsrfToken();
-    res = await send();
-  }
-  var j = null;
-  try { j = await res.json(); } catch (_) {}
-  return { status: res.status, body: j };
+  var exchange = (async function() {
+    var res = await send();
+    if (res.status === 403) {
+      await refreshCsrfToken();
+      res = await send();
+    }
+    var j = null;
+    try { j = await res.json(); } catch (_) {}
+    return { status: res.status, body: j };
+  })();
+  return new Promise(function(resolve, reject) {
+    var timer = setTimeout(function() {
+      if (ctrl) ctrl.abort();
+      reject(new Error('node control timed out'));
+    }, ND_POST_TIMEOUT_MS);
+    exchange.then(function(r) { clearTimeout(timer); resolve(r); }, function(e) { clearTimeout(timer); reject(e); });
+  });
 }
 // Pure: why a kill did not happen, in the reader's words.
 function ndKillFailText(status, code) {
@@ -27658,7 +27708,7 @@ async function ndAct(btn) {
     return;
   }
   if (st.busy) return;
-  var armKey = act === 'cleanup' ? 'cleanup' : 'kill:' + btn.getAttribute('data-key') + ':' + btn.getAttribute('data-pid');
+  var armKey = act === 'cleanup' ? 'cleanup' : 'kill:' + btn.getAttribute('data-key') + ':' + btn.getAttribute('data-pid') + ':' + btn.getAttribute('data-start');
   // Two presses: the first arms (the button says what follows), the second within 5 s does it.
   if (st.armed !== armKey || Date.now() > st.armedUntil) {
     st.armed = armKey;
@@ -27684,6 +27734,7 @@ async function ndAct(btn) {
     dashToast({ title: '요청을 보내지 못했어요', description: '목록을 다시 읽어 지금 상태를 보여 줘요', tone: 'danger' });
   } finally {
     st.busy = false;
+    paintNodeDetail(); // the controls come back now, whatever the next read does
     loadNodeView(false);
   }
 }
@@ -31683,7 +31734,8 @@ setInterval(loadSessions, 30000);
 // its countdowns itself). A hidden tab polls nothing and catches up when shown.
 loadCronJobs();
 loadCapacity();
-loadNodeView(false);
+// A node view restored open (this device's choice) looks for strays as opening it does.
+loadNodeView(capOpenTile() === 'node');
 setInterval(loadCronJobs, 60000);
 setInterval(loadCapacity, 60000);
 // The main node tile (#1556): every 10 s; every 3 s while its wide view is open (the 프로세스 tab's cadence).

@@ -135,6 +135,20 @@ describe('the tiles (#1556)', () => {
     );
   });
 
+  it('main node: a failed read says why — over the last figures, or alone before any', () => {
+    const { capNodeTileHtml } = load() as Api & { capNodeTileHtml(nv: unknown, err?: string): string };
+    expect(capNodeTileHtml(null, '프로세스 모니터가 꺼져 있어요')).toContain(
+      '<span class="cap-tile-note is-warn">프로세스 모니터가 꺼져 있어요</span>',
+    );
+    const stale = capNodeTileHtml(NODE, '응답이 없어요');
+    expect(stale).toContain('지난 값 · 응답이 없어요');
+    expect(stale).toContain('43% · 16코어');
+  });
+
+  it('a node view restored open looks for strays on the first read, as opening it does', () => {
+    expect(TEMPLATE).toContain("loadNodeView(capOpenTile() === 'node');");
+  });
+
   it('other nodes: empty for now', () => {
     expect(load().capOtherTileHtml()).toContain('연결된 노드 없음');
   });

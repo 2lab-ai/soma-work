@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VIEW_LAYOUT_CLIENT_JS } from '../view-layout-client';
 
 const DASHBOARD_TS = readFileSync(join(__dirname, '..', 'dashboard.ts'), 'utf-8');
@@ -56,18 +56,35 @@ const FNS = [
 ];
 
 interface Api {
-  nodeDetailHtml(nv: unknown, st: unknown, adminMode: boolean): string;
+  nodeDetailHtml(nv: unknown, st: unknown, adminMode: boolean, err?: string): string;
   ndMayKill(viewer: unknown, task: unknown, p: unknown, adminMode: boolean): boolean;
   ndAct(btn: unknown): Promise<void>;
   __get(n: string): any;
+  __set(n: string, v: unknown): void;
 }
 
 const log: Array<[string, unknown]> = [];
-function load(opts: { adminMode?: boolean; status?: number; reply?: unknown } = {}): Api {
+type Reply = { status: number; reply: unknown } | 'hang';
+function load(
+  opts: {
+    adminMode?: boolean;
+    status?: number;
+    reply?: unknown;
+    /** Answers in order (the last repeats); 'hang' never answers. */
+    replies?: Reply[];
+    refresh?: (api: Api) => void;
+  } = {},
+): Api {
+  let n = 0;
+  const holder: { api?: Api } = {};
   const inject: Record<string, unknown> = {
     _nodeView: null,
+    _nodeViewError: '',
     _csrfToken: 'tok',
-    refreshCsrfToken: async () => log.push(['csrf', null]),
+    refreshCsrfToken: async () => {
+      log.push(['csrf', null]);
+      if (opts.refresh && holder.api) opts.refresh(holder.api);
+    },
     dashToast: (t: unknown) => log.push(['toast', t]),
     loadNodeView: (scan: boolean) => log.push(['load', scan]),
     procsOpenDetail: (...a: unknown[]) => log.push(['open', a]),
@@ -75,17 +92,20 @@ function load(opts: { adminMode?: boolean; status?: number; reply?: unknown } = 
       el.innerHTML = html;
     },
     viewerAdminMode: () => !!opts.adminMode,
-    fetch: async (url: string, init: { body: string; headers: Record<string, string> }) => {
+    fetch: (url: string, init: { body: string; headers: Record<string, string> }) => {
       log.push(['fetch', { url, body: JSON.parse(init.body), csrf: init.headers['X-CSRF-Token'] }]);
-      return {
-        status: opts.status ?? 200,
-        json: async () => opts.reply ?? { ok: true, pid: 700, signal: 'SIGTERM', gone: true },
-      };
+      const r = opts.replies ? opts.replies[Math.min(n++, opts.replies.length - 1)] : undefined;
+      if (r === 'hang') return new Promise(() => {});
+      return Promise.resolve({
+        status: r ? r.status : (opts.status ?? 200),
+        json: async () => (r ? r.reply : (opts.reply ?? { ok: true, pid: 700, signal: 'SIGTERM', gone: true })),
+      });
     },
   };
   const names = Object.keys(inject);
-  const body = `${VIEW_LAYOUT_CLIENT_JS}\n${['_nd', 'PROC_STATE_LABEL'].map(clientVar).join('\n')}\n${FNS.map(clientFn).join('\n')}\nreturn { ${FNS.join(', ')}, __get: function(n) { return eval(n); } };`;
-  return new Function(...names, body)(...names.map((n) => inject[n])) as Api;
+  const body = `${VIEW_LAYOUT_CLIENT_JS}\n${['_nd', 'PROC_STATE_LABEL', 'ND_POST_TIMEOUT_MS'].map(clientVar).join('\n')}\n${FNS.map(clientFn).join('\n')}\nreturn { ${FNS.join(', ')}, __get: function(n) { return eval(n); }, __set: function(n, v) { eval(n + " = v"); } };`;
+  holder.api = new Function(...names, body)(...names.map((n) => inject[n])) as Api;
+  return holder.api;
 }
 
 function proc(pid: number, role: string, cpu: number, rss: number, leftover: boolean, extra: object = {}) {
@@ -263,7 +283,7 @@ describe('the actions (#1557)', () => {
     const kill = btn({ 'data-nd': 'kill', 'data-key': 'A', 'data-pid': '400', 'data-start': 's400' });
     await api.ndAct(kill);
     expect(log.filter(([k]) => k === 'fetch')).toEqual([]);
-    expect(api.__get('_nd').armed).toBe('kill:A:400');
+    expect(api.__get('_nd').armed).toBe('kill:A:400:s400');
     await api.ndAct(kill);
     expect(log.find(([k]) => k === 'fetch')?.[1]).toEqual({
       url: '/api/dashboard/nodes/local/processes/400/kill',
@@ -309,5 +329,176 @@ describe('the actions (#1557)', () => {
     expect([store.get('soma-nd-view'), store.get('soma-nd-sort')]).toEqual(['card', 'mem']);
     await api.ndAct(btn({ 'data-nd': 'rescan' }));
     expect(log.some(([k, v]) => k === 'load' && v === true)).toBe(true);
+  });
+});
+
+describe('the actions — confirmation, deadline, token (#1563 review)', () => {
+  const btn = (attrs: Record<string, string>) => ({ getAttribute: (n: string) => attrs[n] ?? null });
+  const kill = btn({ 'data-nd': 'kill', 'data-key': 'A', 'data-pid': '400', 'data-start': 's400' });
+  const fetches = () => log.filter(([k]) => k === 'fetch').map(([, v]) => v as { url: string; csrf: string });
+  beforeEach(() => {
+    log.length = 0;
+    store.clear();
+    (globalThis as unknown as { document: { body: { innerHTML: string } } }).document.body.innerHTML =
+      '<div id="node-detail"></div>';
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('a confirmation lapses after 5 s: the next press arms again and sends nothing (종료 and 전체 정리)', async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    for (const b of [kill, btn({ 'data-nd': 'cleanup' })]) {
+      log.length = 0;
+      const api = load();
+      await api.ndAct(b);
+      now += 5_001;
+      await api.ndAct(b);
+      expect(fetches()).toEqual([]);
+      expect(api.__get('_nd').armed).not.toBe('');
+      now += 1_000;
+      await api.ndAct(b);
+      expect(fetches()).toHaveLength(1);
+    }
+  });
+
+  it('a confirmation is for that process: the same pid with another start time is not armed', async () => {
+    const api = load();
+    await api.ndAct(kill);
+    await api.ndAct(btn({ 'data-nd': 'kill', 'data-key': 'A', 'data-pid': '400', 'data-start': 's400-reused' }));
+    expect(fetches()).toEqual([]);
+  });
+
+  it('a stalled request gives the controls back: it rejects at its deadline, says so, and repaints unbusy', async () => {
+    vi.useFakeTimers();
+    const api = load({ replies: ['hang'] });
+    await api.ndAct(kill);
+    const done = api.ndAct(kill);
+    expect(api.__get('_nd').busy).toBe(true);
+    await vi.advanceTimersByTimeAsync(api.__get('ND_POST_TIMEOUT_MS'));
+    await done;
+    expect(api.__get('_nd').busy).toBe(false);
+    expect(log.some(([k, v]) => k === 'toast' && (v as { title: string }).title === '요청을 보내지 못했어요')).toBe(
+      true,
+    );
+    const html = (globalThis as unknown as { document: any }).document.getElementById('node-detail').innerHTML;
+    expect(html).not.toContain('disabled');
+  });
+
+  it('a 403 refreshes the token and sends once more with the new one; a second 403 is reported', async () => {
+    const api = load({
+      replies: [
+        { status: 403, reply: { error: 'csrf' } },
+        { status: 200, reply: { ok: true, pid: 400, signal: 'SIGTERM', gone: true } },
+      ],
+      refresh: (a) => a.__set('_csrfToken', 'tok2'),
+    });
+    await api.ndAct(kill);
+    await api.ndAct(kill);
+    expect(fetches().map((f) => [f.url, f.csrf])).toEqual([
+      ['/api/dashboard/nodes/local/processes/400/kill', 'tok'],
+      ['/api/dashboard/nodes/local/processes/400/kill', 'tok2'],
+    ]);
+    expect(log.some(([k, v]) => k === 'toast' && (v as { title: string }).title === '프로세스를 종료했어요')).toBe(
+      true,
+    );
+    log.length = 0;
+    const denied = load({ replies: [{ status: 403, reply: { code: 'denied' } }] });
+    await denied.ndAct(kill);
+    await denied.ndAct(kill);
+    expect(fetches()).toHaveLength(2);
+    const toast = log.find(([k]) => k === 'toast')?.[1] as { title: string; description: string };
+    expect(toast.title).toBe('종료하지 못했어요');
+    expect(toast.description).toContain('작업 오너나 관리자 모드의 관리자만');
+  });
+
+  it('a failed read keeps the last figures, marked as such; with none yet it says why', () => {
+    const api = load();
+    const nv = view({ userId: 'UZ', admin: true });
+    expect(api.nodeDetailHtml(nv, { view: 'proc', sort: 'cpu' }, false, '응답이 없어요')).toContain(
+      '목록을 새로 읽지 못했어요 (응답이 없어요) — 지난 값이에요',
+    );
+    expect(api.nodeDetailHtml(null, { view: 'proc', sort: 'cpu' }, false, '프로세스 모니터가 꺼져 있어요')).toContain(
+      '노드 정보를 읽지 못했어요: 프로세스 모니터가 꺼져 있어요',
+    );
+  });
+});
+
+describe('loadNodeView and the node snapshot route (#1563 review)', () => {
+  type Res = { ok: boolean; status: number; json: () => Promise<unknown> };
+  function loader(answer: (url: string) => Promise<Res>) {
+    const calls: string[] = [];
+    let painted = 0;
+    const inject: Record<string, unknown> = {
+      fetch: (url: string) => {
+        calls.push(url);
+        return answer(url);
+      },
+      paintCapTiles: () => painted++,
+      paintProcDetail: () => {},
+    };
+    const names = Object.keys(inject);
+    const vars = [
+      'PROCS_CONTROL_TIMEOUT_MS',
+      '_nodeView',
+      '_nodeViewLoading',
+      '_nodeViewScanWanted',
+      '_nodeViewError',
+      '_procs',
+      '_procDetail',
+    ];
+    const fns = ['nodeViewErrorText', 'loadNodeView', 'procsOpenDetail', 'procDetailRetake'];
+    const body = `${vars.map(clientVar).join('\n')}\n${fns.map(clientFn).join('\n')}\nreturn { ${fns.join(', ')}, get: function(n) { return eval(n); } };`;
+    const api = new Function(...names, body)(...names.map((n) => inject[n])) as {
+      loadNodeView(scan: boolean): Promise<void>;
+      procsOpenDetail(pid: number, start: string, key: string, via: string): void;
+      procDetailRetake(): void;
+      get(n: string): any;
+    };
+    return { api, calls, painted: () => painted };
+  }
+  const ok = (body: unknown): Promise<Res> => Promise.resolve({ ok: true, status: 200, json: async () => body });
+
+  it('one read at a time: polls while one is out are dropped, a scan asked for meanwhile runs next', async () => {
+    let release: (r: Res) => void = () => {};
+    const first = new Promise<Res>((r) => {
+      release = r;
+    });
+    const { api, calls } = loader((url) => (calls.length === 1 ? first : ok({ node: { nodeId: 'n' }, url })));
+    const a = api.loadNodeView(false);
+    await api.loadNodeView(false);
+    await api.loadNodeView(true);
+    expect(calls).toEqual(['/api/dashboard/nodes/local/processes']);
+    release({ ok: true, status: 200, json: async () => ({ node: { nodeId: 'n' } }) });
+    await a;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual(['/api/dashboard/nodes/local/processes', '/api/dashboard/nodes/local/processes?scan=1']);
+  });
+
+  it('a failed read is said in words and painted; the last view stays', async () => {
+    let status = 200;
+    const { api, painted } = loader(() =>
+      status === 200 ? ok({ node: { nodeId: 'n' } }) : Promise.resolve({ ok: false, status, json: async () => ({}) }),
+    );
+    await api.loadNodeView(false);
+    status = 503;
+    await api.loadNodeView(false);
+    expect(api.get('_nodeViewError')).toBe('프로세스 모니터가 꺼져 있어요');
+    expect(api.get('_nodeView')).toEqual({ node: { nodeId: 'n' } });
+    expect(painted()).toBe(2);
+    status = 200;
+    await api.loadNodeView(false);
+    expect(api.get('_nodeViewError')).toBe('');
+  });
+
+  it('a leftover’s snapshot is read through the node route (with its task key), and 다시 찍기 keeps that route', () => {
+    const { api, calls } = loader(() => new Promise(() => {}));
+    api.procsOpenDetail(700, 'Mon Nov 30 09:00:00 2026', 'stray:UE/session_9_z', 'node');
+    api.procDetailRetake();
+    const url =
+      '/api/dashboard/nodes/local/processes/700/detail?session=stray%3AUE%2Fsession_9_z&start=Mon%20Nov%2030%2009%3A00%3A00%202026';
+    expect(calls).toEqual([url, url]);
   });
 });
