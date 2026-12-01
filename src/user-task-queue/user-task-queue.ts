@@ -216,7 +216,13 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
   Partial<
     Pick<
       UserTaskQueue,
-      'entry' | 'holdForNode' | 'nodeRequestStarted' | 'handOffToMain' | 'releaseNodeRequest' | 'handedToMain'
+      | 'entry'
+      | 'holdForNode'
+      | 'nodeRequestStarted'
+      | 'startedNodeRequests'
+      | 'handOffToMain'
+      | 'releaseNodeRequest'
+      | 'handedToMain'
     >
   >;
 
@@ -398,14 +404,26 @@ export class UserTaskQueue {
 
   /**
    * Review round 3 of #1571 — the node turn of the request held for these threads surely started (its CLI opened on the
-   * node): `started`, persisted before the card is pinned — from here a restart never enters it again.
+   * node): `started`, persisted before the card is pinned — from here a restart never enters it again. `cardKey` — the
+   * key its card is found under (its work thread after a bot-thread migration): a restart pins that card from it.
    */
-  nodeRequestStarted(sessionKeys: readonly string[]): void {
+  nodeRequestStarted(sessionKeys: readonly string[], cardKey?: string): void {
     const held = this.ledger.entries.filter((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
     if (held.length === 0) return;
     let next = this.ledger;
-    for (const e of held) next = update(next, e.id, { nodeRequest: 'started' });
+    for (const e of held)
+      next = update(next, e.id, { nodeRequest: 'started', ...(cardKey ? { sessionKey: cardKey } : {}) });
     this.commit(next);
+  }
+
+  /**
+   * Bot review of #1571 at 75b7c8df — the requests whose node turn started (of these threads, or all): the word that
+   * their card ran on its node, which a restart keeps until the host has pinned the card from it.
+   */
+  startedNodeRequests(sessionKeys?: readonly string[]): UserTaskEntry[] {
+    return this.ledger.entries.filter(
+      (e) => e.nodeRequest === 'started' && (!sessionKeys || sessionKeys.includes(e.sessionKey)),
+    );
   }
 
   /**

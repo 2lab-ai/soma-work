@@ -168,15 +168,16 @@ export function update(ledger: UserTaskLedger, id: string, patch: Partial<UserTa
  * After a restart nothing admitted can still be on its way (the process that started it is gone): it waits again,
  * where it stood — one sent to its owner's node keeps that node (#1535, review round 1 of #1571): the line starts it
  * there again, once, outside the limit. A node request does one thing per state (review round 3 of #1571): `started`
- * — its node turn ran, it is never entered again (it leaves); `taken` — no sign it started, tried once more as it was
- * sent; `handedToMain` — a waiting main request, as it stood.
+ * — its node turn ran: never entered again, it stays as the word that its card ran there (a restart may have cut the
+ * pin's save — bot review at 75b7c8df) until the host pins the card from it and lets it go; `taken` — no sign it
+ * started, tried once more as it was sent; `handedToMain` — a main request, as it stood.
  */
 export function recoverAfterRestart(ledger: UserTaskLedger): UserTaskLedger {
   return {
     ...ledger,
     entries: ledger.entries.flatMap((e) => {
       if (e.state !== 'admitted') return [e];
-      if (e.nodeRequest === 'started') return [];
+      if (e.nodeRequest === 'started') return [e];
       const { admittedAt: _dropped, ...rest } = e;
       if (rest.nodeRequest === 'taken') delete rest.nodeRequest;
       return [{ ...rest, state: 'waiting' as const }];

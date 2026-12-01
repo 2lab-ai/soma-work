@@ -69,7 +69,7 @@ import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
-import { type NodeRunPlanner, setNodeRunLine, type TurnPlan } from './remote-node-placement';
+import { type NodeRunPlanner, pinNodePlacement, setNodeRunLine, type TurnPlan } from './remote-node-placement';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
 import {
@@ -9934,6 +9934,9 @@ export class SlackHandler {
   setUserTaskQueue(queue: UserTaskGatePort | undefined, onChainSettled?: (sessionKey: string) => void): void {
     this.userTaskQueue = queue;
     this.userTaskChainSettled = onChainSettled;
+    // Bot review of #1571 at 75b7c8df — a node card whose node turn started before a restart is pinned from the line's
+    // word now (the sessions are loaded first, at boot), before any of its messages is planned.
+    this.pinFromStartedNodeRequests();
   }
   private userTaskQueue?: UserTaskGatePort;
   private userTaskChainSettled?: (sessionKey: string) => void;
@@ -9978,7 +9981,38 @@ export class SlackHandler {
    * which goes on (the pinned card never runs the request again: `alreadyStarted`).
    */
   private nodeRequestStarted(workKey: string): void {
-    this.userTaskQueue?.nodeRequestStarted?.(this.nodeRunKeys(workKey));
+    this.userTaskQueue?.nodeRequestStarted?.(this.nodeRunKeys(workKey), workKey);
+  }
+
+  /**
+   * Bot review of #1571 at 75b7c8df (R17) — the line says these node requests' node turns started (`started`, written
+   * before the pin's save — a restart may have cut that save): their cards ran on their nodes. Each card not pinned is
+   * pinned from that word, the sessions are saved, and only then the words go (a card gone: its word just goes). A
+   * thread whose run is live keeps its word (that run lets it go). Never throws.
+   */
+  private pinFromStartedNodeRequests(): void {
+    const queue = this.userTaskQueue;
+    if (!queue || typeof queue.startedNodeRequests !== 'function') return;
+    try {
+      const started = queue.startedNodeRequests().filter((e) => !this.isFollowupTurnBusy(e.sessionKey));
+      if (started.length === 0) return;
+      let pinned = false;
+      for (const entry of started) {
+        const card = this.claudeHandler?.getSessionByKey?.(entry.sessionKey);
+        if (card?.nodePlacement && pinNodePlacement(card)) pinned = true;
+      }
+      // The pins reach disk before the words go: a failed write keeps them for the next start.
+      if (pinned) {
+        if (typeof this.claudeHandler.saveSessionsOrThrow === 'function') this.claudeHandler.saveSessionsOrThrow();
+        else this.claudeHandler.saveSessions();
+      }
+      for (const entry of started) queue.releaseNodeRequest?.(entry.id);
+      if (pinned) this.logger.info('Node cards pinned from the line’s word that their node turn started', {});
+    } catch (error) {
+      this.logger.warn('Node cards could not be pinned from the line’s word — kept for the next start', {
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
   }
   private nodeRunPlanner?: NodeRunPlanner;
 
