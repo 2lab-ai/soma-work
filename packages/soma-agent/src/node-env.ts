@@ -112,7 +112,8 @@ export const TURN_TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp'];
  * there and read the agent's key. Each absolute entry is handed over as the file system resolves it when the agent
  * starts (no link a turn could make or swap later stays on the way — bot review at 38427036), and kept only when that
  * folder is neither inside nor above a `writable` root and holds no program whose link resolves into one, or does not
- * resolve (`resolutionPlaces`). Dropped: relative and empty entries (the folder the CLI stands in — the card's), those
+ * resolve (`resolutionPlaces`) — every entry of it looked at (review round 4 of #1564: a folder that cannot be listed, or
+ * an entry that cannot be, goes). Dropped: relative and empty entries (the folder the CLI stands in — the card's), those
  * that do not resolve, and the rest; none kept, the system folders. Undefined stays undefined.
  */
 export function runnablePath(pathEnv: string | undefined, writable: readonly string[]): string | undefined {
@@ -129,13 +130,15 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
   const within = (p: string, root: string) => pathWithin(p, root);
   const writes = (p: string) => roots.some((root) => within(p, root));
   // Review round 3 of #1564 — a program that is a link into a writable root is one a turn could replace (an owner's
-  // sandbox-off turn writes the whole work root): its folder goes too.
-  const linksIntoWritable = (folder: string) => {
+  // sandbox-off turn writes the whole work root): its folder goes too. Review round 4 (astra P1) — so does a folder
+  // whose programs could not all be looked at (its listing, an entry's lstat or a link's readlink failed): the CLI runs
+  // a program it knows by name from a folder it cannot list.
+  const unsafeFolder = (folder: string) => {
     let names: string[];
     try {
       names = fs.readdirSync(folder);
     } catch {
-      return false;
+      return true;
     }
     return names.some((name) => {
       const entry = path.join(folder, name);
@@ -144,7 +147,7 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
         const places = resolutionPlaces(entry, { everyStep: true });
         return places === undefined || places.some(writes);
       } catch {
-        return false;
+        return true;
       }
     });
   };
@@ -160,7 +163,7 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
       continue;
     }
     if (roots.some((root) => within(real, root) || within(root, real))) continue;
-    if (linksIntoWritable(real) || kept.includes(real)) continue;
+    if (unsafeFolder(real) || kept.includes(real)) continue;
     kept.push(real);
   }
   // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in.
