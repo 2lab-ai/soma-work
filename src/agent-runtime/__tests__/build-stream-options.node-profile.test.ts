@@ -77,6 +77,7 @@ function port(sandbox: 'on' | 'off', ownerTurn = true) {
       mcpServers: {},
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
+      workRoot: '/Users/owner/soma-work',
       sandbox,
       workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     }),
@@ -190,10 +191,10 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
       allowUnsandboxedCommands: false,
     });
     expect(options.sandbox?.excludedCommands).toBeUndefined();
-    // The owner's files: the node home and the temp folders — not the toolchain outside the home, and not what code
-    // outside the sandbox runs or trusts in it (hidden entries: startup files, git / npm / CLI settings, caches; the
-    // Library: launch agents, user site packages). The node adds its own home and program folders.
-    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['~', '/tmp', '/private/tmp', '/private/var/folders']);
+    // The node's work root (every card's folder, a node path — the port's) and the temp folder; not the rest of the
+    // home (bot review at 718a1319: the places in it code outside the sandbox runs from cannot all be listed), and
+    // never what such code runs or trusts (hidden entries, the Library — denied even where the work root holds them).
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['/Users/owner/soma-work', '/tmp', '/private/tmp']);
     expect(options.sandbox?.filesystem?.denyWrite).toEqual(['~/.*', '~/.*/**', '~/Library', '~/Library/**']);
     expect(options.sandbox?.filesystem?.disabled).toBeUndefined();
     expect(options.sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));

@@ -78,6 +78,8 @@ describe('the node’s path facts (#1534)', () => {
     ['`.` first', (rest: string) => `.:${rest}`],
     ['an empty entry first', (rest: string) => `:${rest}`],
     ['a relative entry first', (rest: string) => `bin:${rest}`],
+    // Bot review at 718a1319 (P1): an absolute entry that is the card's folder itself.
+    ['the card folder itself first', (rest: string) => `${path.join(root, 'planted-card')}:${rest}`],
   ])('the git probe never runs a git the card folder holds (%s on the agent PATH)', async (_label, pathOf) => {
     const card = path.join(root, 'planted-card');
     fs.mkdirSync(path.join(card, 'bin'), { recursive: true });

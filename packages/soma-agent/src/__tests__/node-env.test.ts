@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AGENT_ENV_ALLOWLIST, nodeCliEnv, readNodeConfig } from '../node-env';
+import { AGENT_ENV_ALLOWLIST, nodeCliEnv, readNodeConfig, runnablePath } from '../node-env';
 import { agentPaths } from '../paths';
 
 const dirs: string[] = [];
@@ -89,5 +89,41 @@ describe('node CLI env', () => {
     expect(() => readNodeConfig(paths)).toThrow(/config/);
     fs.writeFileSync(paths.config, JSON.stringify({ cliEnv: { A: 1 } }));
     expect(() => readNodeConfig(paths)).toThrow(/cliEnv/);
+  });
+});
+
+/**
+ * Bot review of #1564 at 718a1319 (P1): the node's CLI runs programs by name outside the sandbox (its own git, its hooks'
+ * and MCP servers' programs) — so its PATH holds no folder a turn can write: not a relative or empty entry (the card's
+ * folder), not one inside the work root or the temp folders an owner's sandbox-off turn writes, nor one holding them
+ * (as written or as it really is).
+ */
+describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
+  it('drops relative and empty entries, and folders inside or above a writable root (both spellings)', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-path-')));
+    const work = path.join(root, 'home', 'soma-work');
+    fs.mkdirSync(path.join(work, 'tools', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'home', 'bin'), { recursive: true });
+    fs.symlinkSync(path.join(work, 'tools', 'bin'), path.join(root, 'home', 'linked-bin'));
+    try {
+      const entries = [
+        '.',
+        '',
+        'bin',
+        path.join(work, 'tools', 'bin'),
+        path.join(root, 'home', 'linked-bin'),
+        path.join(root, 'home'),
+        '/',
+        '/tmp/x/bin',
+        path.join(root, 'home', 'bin'),
+        '/usr/bin',
+      ];
+      expect(runnablePath(entries.join(':'), [work, '/tmp', '/private/tmp'])).toBe(
+        [path.join(root, 'home', 'bin'), '/usr/bin'].join(':'),
+      );
+      expect(runnablePath(undefined, [work])).toBeUndefined();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

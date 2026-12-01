@@ -333,20 +333,22 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
     expect(node.sandboxOff).toBe(true);
     try {
       const owners = testCard();
-      const ownerResults = scriptBash([write(path.join(nodeHome, 'owner-wrote.txt'))]);
+      // Outside the card, in the work root (review round 2 of #1564: an off turn writes the work root and the temp
+      // folder — not the rest of the home).
+      const ownerResults = scriptBash([write(path.join(credentials.workRoot, 'owner-wrote.txt'))]);
       const ownerRun = await runTurn(owners, 'write outside');
       expect(ownerRun.error, ownerRun.stderr).toBeUndefined();
       expect(ownerResults.get(0)).toBe('WROTE');
-      expect(fs.existsSync(path.join(nodeHome, 'owner-wrote.txt'))).toBe(true);
+      expect(fs.existsSync(path.join(credentials.workRoot, 'owner-wrote.txt'))).toBe(true);
       // The cached plugin copy still hashes to its name: reused, nothing fetched again.
       expect(agentLog.some((line) => line.includes(`plugin ${pluginHash.slice(0, 12)} reused`))).toBe(true);
 
       const admins = testCard();
-      const adminResults = scriptBash([write(path.join(nodeHome, 'admin-wrote.txt'))]);
+      const adminResults = scriptBash([write(path.join(credentials.workRoot, 'admin-wrote.txt'))]);
       const adminRun = await runTurn(admins, 'write outside', ADMIN);
       expect(adminRun.error, adminRun.stderr).toBeUndefined();
       expect(adminResults.get(0)).toBe('REFUSED');
-      expect(fs.existsSync(path.join(nodeHome, 'admin-wrote.txt'))).toBe(false);
+      expect(fs.existsSync(path.join(credentials.workRoot, 'admin-wrote.txt'))).toBe(false);
       console.log('[rn4c-receipt] D3 switch: owner turn WROTE outside, admin turn REFUSED');
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });

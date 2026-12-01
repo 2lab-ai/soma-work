@@ -284,12 +284,24 @@ describe('materializeProfile', () => {
       '/opt/node/bin',
       path.join(home, 'claude-config'),
     ]);
+    // Bot review at 718a1319 (P1): a program folder that holds the work root or the turn's folder (a turn writes there)
+    // refuses the spawn — never left writable while the node runs programs from it.
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(agentHome)),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/holds the work root or the turn's folder/);
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
     const lines: string[] = [];
     const made = await materializeProfile({
       profile: { plugins: [], uploads: [] },
       ...n,
       agentHome: agentHomeOf(agentPaths(agentHome)),
-      programFolders: folders,
+      programFolders: folders.filter((folder) => folder !== n.workRoot),
       read: mainSide({}).read,
       log: (line) => lines.push(line),
     });
@@ -302,9 +314,7 @@ describe('materializeProfile', () => {
     expect(settings.permissions.deny).toEqual(
       expect.arrayContaining([`Edit(/${path.join(home, 'claude-config')}/**)`]),
     );
-    // The work root (a PATH entry here) is the turn's to write: left out, and said so.
     expect(settings.permissions.deny.filter((rule: string) => rule.includes('soma-work'))).toEqual([]);
-    expect(lines.some((line) => line.includes('soma-work') && line.includes('left writable'))).toBe(true);
     made.release();
   });
 
