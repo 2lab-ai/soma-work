@@ -474,3 +474,25 @@ describe('security-change-note build.mjs — input contract', { timeout: 30_000 
     expect(build(note(), join(dir, 'note.txt')).run.status).toBe(1);
   });
 });
+
+describe('security-change-note build.mjs — the reader time is the same on every runtime', { timeout: 30_000 }, () => {
+  // Literal expectations, not Intl output: a runtime whose ICU data words the day period or the zone differently
+  // (for example "PM" in Korean) must still produce these exact strings.
+  it.each([
+    ['ko', 'Asia/Seoul', '2026-03-09T15:05:00Z', '3월 10일 (화) 오전 12:05 GMT+9'],
+    ['ko', 'Asia/Seoul', '2026-03-10T03:05:00Z', '3월 10일 (화) 오후 12:05 GMT+9'],
+    ['en', 'Asia/Seoul', '2026-03-09T15:05:00Z', 'Tue, March 10 at 12:05 AM GMT+9'],
+    ['en', 'Asia/Seoul', '2026-03-10T03:05:00Z', 'Tue, March 10 at 12:05 PM GMT+9'],
+    ['en', 'Asia/Seoul', '2026-03-10T14:20:00+09:00', 'Tue, March 10 at 2:20 PM GMT+9'],
+    ['ko', 'Asia/Kolkata', '2026-03-10T05:20:00Z', '3월 10일 (화) 오전 10:50 GMT+5:30'],
+    ['en', 'Asia/Kolkata', '2026-03-10T05:20:00Z', 'Tue, March 10 at 10:50 AM GMT+5:30'],
+    ['ko', 'America/New_York', '2026-03-10T03:20:00Z', '3월 9일 (월) 오후 11:20 GMT-4'],
+    ['en', 'America/New_York', '2026-03-10T03:20:00Z', 'Mon, March 9 at 11:20 PM GMT-4'],
+    ['en', 'UTC', '2026-03-10T05:20:00Z', 'Tue, March 10 at 5:20 AM GMT'],
+  ])('%s · %s · %s → %s', (lang, timeZone, deployedAt, time) => {
+    const { run, out } = build(note({}, { lang, timeZone, deployedAt }));
+    expect(run.status, run.stderr).toBe(0);
+    expect((JSON.parse(run.stdout).header as string).split('\n')[0]).toContain(`* · ${time} · `);
+    expect(firstScreen(readFileSync(out, 'utf8'))).toContain(` · ${time} · `);
+  });
+});

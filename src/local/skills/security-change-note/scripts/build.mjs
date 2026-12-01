@@ -49,7 +49,11 @@ const WORDS = {
     more: '자세한 내용과 리포트는 스레드에',
     closing: '리포트(HTML) 첫 화면이 이 변경을 그림으로 요약합니다. 기술 원문은 리포트 맨 아래 접힌 칸에 있습니다.',
     file: '리포트 (첫 화면 요약, 기술 원문은 맨 아래 접힘)',
-    locale: 'ko-KR',
+    weekdays: ['일', '월', '화', '수', '목', '금', '토'],
+    dayPeriods: ['오전', '오후'],
+    time(t) {
+      return `${t.month}월 ${t.day}일 (${this.weekdays[t.weekday]}) ${this.dayPeriods[t.pm]} ${t.clock} ${t.gmt}`;
+    },
   },
   en: {
     kind: 'Security change',
@@ -69,7 +73,25 @@ const WORDS = {
     more: 'details and the report are in the thread',
     closing: 'The report (HTML) opens with a picture of this change. The technical record is folded at its end.',
     file: 'report (summary first, technical record folded at the end)',
-    locale: 'en-US',
+    weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    months: [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ],
+    dayPeriods: ['AM', 'PM'],
+    time(t) {
+      return `${this.weekdays[t.weekday]}, ${this.months[t.month - 1]} ${t.day} at ${t.clock} ${this.dayPeriods[t.pm]} ${t.gmt}`;
+    },
   },
 };
 
@@ -187,16 +209,43 @@ const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const slackEsc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 
+/**
+ * The reader time, the same on every runtime: Intl only supplies the wall-clock numbers in meta.timeZone, and every
+ * word (weekday, month, 오전/오후 or AM/PM) and the GMT offset come from WORDS and arithmetic, so a Node build's ICU
+ * data cannot change the text. 12-hour clock: 0:05 is 12:05 AM / 오전 12:05, 12:05 is 12:05 PM / 오후 12:05.
+ */
 function when(m, W) {
-  return new Intl.DateTimeFormat(W.locale, {
+  const at = Math.floor(Date.parse(m.deployedAt) / 1000) * 1000;
+  const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: m.timeZone,
-    month: 'long',
+    numberingSystem: 'latn',
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
     day: 'numeric',
-    weekday: 'short',
     hour: 'numeric',
-    minute: '2-digit',
-    timeZoneName: 'short',
-  }).format(new Date(m.deployedAt));
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(new Date(at));
+  const part = (type) => Number(parts.find((p) => p.type === type)?.value);
+  const [year, month, day, minute, second] = ['year', 'month', 'day', 'minute', 'second'].map(part);
+  const hour = part('hour') % 24; // some runtimes write midnight as 24 even with h23
+  if (![year, month, day, hour, minute, second].every(Number.isInteger))
+    fail('meta.deployedAt: cannot read the time in meta.timeZone; nothing written');
+  const offset = Math.round((Date.UTC(year, month - 1, day, hour, minute, second) - at) / 60000);
+  const abs = Math.abs(offset);
+  const gmt =
+    offset === 0
+      ? 'GMT'
+      : `GMT${offset < 0 ? '-' : '+'}${Math.floor(abs / 60)}${abs % 60 ? `:${String(abs % 60).padStart(2, '0')}` : ''}`;
+  return W.time({
+    month,
+    day,
+    weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay(),
+    pm: hour < 12 ? 0 : 1,
+    clock: `${hour % 12 || 12}:${String(minute).padStart(2, '0')}`,
+    gmt,
+  });
 }
 
 function slackTexts(n, W, time) {
