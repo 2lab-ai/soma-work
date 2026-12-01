@@ -654,6 +654,34 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await main.settle();
   });
 
+  // Bot review of #1571 at 75b7c8df (P1): the card moved to its work thread (a bot-thread migration) before its node
+  // turn started — the line's word names the card's own key, so a restart pins that card.
+  it('the node turn started on a migrated card: a restart pins the card under its work thread', async () => {
+    placeOnPlan();
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    let atStart: UserTaskLedger | undefined;
+    startWithContinuation.mockImplementationOnce(async () => {
+      const card = sessions.get('C123:200.0');
+      sessions.set('C123:900.0', { ...card, threadTs: '900.0', threadRootTs: '900.0' });
+      handlerAny.followupMigration = {
+        bySlot: new Map([['C123:200.0', 'C123:900.0']]),
+        byCanonical: new Map([['C123:900.0', 'C123:200.0']]),
+      };
+      nodeRunStarted('C123:900.0');
+      atStart = structuredClone(ledger);
+      handlerAny.followupMigration = undefined;
+      return { hasPendingChoice: false };
+    });
+    await waitingThenClaimed('200.0');
+    await vi.waitFor(() => expect(atStart).toBeDefined());
+    await slotFree('C123:200.0');
+    expect(atStart!.entries).toEqual([expect.objectContaining({ sessionKey: 'C123:900.0', nodeRequest: 'started' })]);
+    restartFrom(atStart!);
+    expect(sessions.get('C123:900.0').nodePlacement?.pinnedAt).toEqual(expect.any(Number));
+    await main.settle();
+  });
+
   // Review round 3 of #1571 (astra P1 2): the fallback's hand-off was saved, the process died before the sessions were
   // saved (the card still carries its placement), and the node is online again. The hand-off wins: the request runs once,
   // as a main request under the main limit — no node spawn — and a message sent to the thread meanwhile does not go to
