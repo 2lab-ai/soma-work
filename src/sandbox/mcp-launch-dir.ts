@@ -83,6 +83,22 @@ export function launchFrom(dir: string, config: McpStdioServerConfig): McpStdioS
   };
 }
 
+/**
+ * Review round 4 of #1564 — one server of a node card's config, as the node's CLI is to start it: a stdio server (no
+ * `type`, or `stdio`) started from `dir`; any other kind (SDK, HTTP, SSE, WebSocket — no process) unchanged. Undefined
+ * for a stdio server that cannot be wrapped (a command that is not a string, `args` that are not a list of strings):
+ * the caller leaves it out rather than let it start where the CLI stands.
+ */
+export function launchedFrom(dir: string, config: unknown): unknown | undefined {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return undefined;
+  const type = (config as { type?: unknown }).type;
+  if (type !== undefined && type !== 'stdio') return config;
+  if (!isStdio(config)) return undefined;
+  const args: unknown = config.args;
+  if (args !== undefined && !(Array.isArray(args) && args.every((a) => typeof a === 'string'))) return undefined;
+  return launchFrom(dir, config);
+}
+
 /** Every stdio server started from `dir`; SDK, HTTP, SSE and WebSocket servers unchanged. */
 export function launchAllFrom(dir: string, servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
   return Object.fromEntries(

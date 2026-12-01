@@ -23,8 +23,8 @@
  *
  * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own, those it
  * fills an env or a header of, and (#1552) those whose arguments or URL carry a credential are relayed (the node gets
- * `soma-agent mcp-relay <relayId>`), in-process servers are gated (`sdk-mcp-gate.ts`), the rest go as they are — and
- * every call that reaches the main side is judged by the turn's policy at the endpoint stage, against the turn's
+ * `soma-agent mcp-relay <relayId>`), in-process servers are gated (`sdk-mcp-gate.ts`), the rest go as they are — every
+ * stdio one, relays included, started from `/` (review round 4 of #1564: not the card's folder) — and every call that reaches the main side is judged by the turn's policy at the endpoint stage, against the turn's
  * clearance records (`call-clearance.ts`), which its hook writes.
  *
  * Before the node gets the turn (#1534, RN-5): the placed node's owner must be the session's owner — checked when the
@@ -345,6 +345,14 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const mcpSplit: NodeMcpServers = splitNodeMcpServers(request.mcpServers ?? {}, () =>
         randomBytes(12).toString('base64url'),
       );
+      // Review round 4 of #1564 — a stdio server that could not be made to start from `/` is not given to the node.
+      if (mcpSplit.turnedOff.length > 0) {
+        logger.warn("A node turn's MCP servers turned off: they could not be made to start from /", {
+          nodeId: placement.nodeId,
+          sessionKey,
+          servers: mcpSplit.turnedOff,
+        });
+      }
       const mcpServers = policy
         ? gateSdkMcpServers(mcpSplit.servers, {
             binding: { nodeId: placement.nodeId, sessionKey },

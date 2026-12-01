@@ -94,7 +94,7 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
           nodeTurn: { nodeId: 'node_c9', stage },
         }),
     });
-    const relayId = (prepared.mcpServers['model-command'] as { args: string[] }).args[1];
+    const relayId = (prepared.mcpServers['model-command'] as { args: string[] }).args.slice(-1)[0];
     const options: SpawnOptions = {
       command: 'claude',
       args: ['--output-format', 'stream-json'],

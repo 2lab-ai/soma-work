@@ -170,16 +170,20 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
       policy,
     });
     const servers = prepared.mcpServers as Record<string, Record<string, unknown>>;
+    // Every stdio server the node starts, starts from / (review round 4 of #1564).
+    const fromRoot = ['-c', LAUNCH_SCRIPT, 'mcp-launch', '/'];
     for (const name of ['github', 'slack-mcp', 'remote-api', 'model-command']) {
       expect(servers[name], name).toEqual({
         type: 'stdio',
-        command: 'soma-agent',
-        args: ['mcp-relay', expect.stringMatching(/^[A-Za-z0-9_-]{16}$/)],
+        command: '/bin/sh',
+        args: [...fromRoot, 'soma-agent', 'mcp-relay', expect.stringMatching(/^[A-Za-z0-9_-]{16}$/)],
       });
     }
-    const ids = ['github', 'slack-mcp', 'remote-api', 'model-command'].map((n) => (servers[n].args as string[])[1]);
+    const ids = ['github', 'slack-mcp', 'remote-api', 'model-command'].map(
+      (n) => (servers[n].args as string[]).slice(-1)[0],
+    );
     expect(new Set(ids).size).toBe(4);
-    expect(servers.context7).toEqual({ command: 'npx', args: ['-y', '@upstash/context7-mcp'] });
+    expect(servers.context7).toEqual({ command: '/bin/sh', args: [...fromRoot, 'npx', '-y', '@upstash/context7-mcp'] });
     expect(servers['permission-prompt'].type).toBe('sdk');
   });
 
@@ -224,7 +228,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
       policy,
     });
     const servers = prepared.mcpServers as Record<string, Record<string, unknown>>;
-    expect(servers.dashed).toMatchObject({ command: 'soma-agent', args: ['mcp-relay', expect.any(String)] });
+    expect((servers.dashed.args as string[]).slice(4, 6)).toEqual(['soma-agent', 'mcp-relay']);
     prepared.factory(spawnOptions(prepared.env, sdkArgs(prepared.mcpServers)));
     const turn = await waitFor(() => opened[0], 'the channel');
     const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
@@ -348,7 +352,7 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
     (child as unknown as { on(event: 'error', listener: () => void): void }).on('error', () => undefined);
     const turn = await waitFor(() => opened[0], 'the channel');
     const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
-    const relayOf = (name: string) => servers[name].args[1];
+    const relayOf = (name: string) => servers[name].args.slice(-1)[0];
     return { prepared, turn, spawn, relayOf, clearance: prepared.clearances as CallClearance };
   }
 
