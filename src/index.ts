@@ -46,7 +46,7 @@ import type { AgentTreeEvent } from '@soma/slack/agent-tree';
 import type { LiveUsageCall } from '@soma/slack/live-usage';
 import * as path from 'path';
 import { CronStorage } from 'somalib/cron/cron-storage';
-import { readPinnedQueuesFromConfigFile } from 'somalib/work-queue/config';
+import { readLaneThreadsFromConfigFile, readPinnedQueuesFromConfigFile } from 'somalib/work-queue/config';
 import { WORK_QUEUE_FILE, WorkQueueStore, workQueueStoreAvailable } from 'somalib/work-queue/store';
 import {
   initA2tService,
@@ -286,6 +286,14 @@ import { prWatchDeliveryPorts } from './user-task-queue/pr-watch-ports';
 import { registerUserTaskQueueActions } from './user-task-queue/slack-surface';
 import { setActiveWorkQueueHost, WorkQueueHost } from './work-queue/host';
 import { waitsOnHost } from './work-queue/host-wait';
+import {
+  LANE_THREADS_FILE,
+  LaneThreads,
+  laneThreadFileStore,
+  laneThreadPostClient,
+  slackFindOwn,
+  slackLanePost,
+} from './work-queue/lane-threads';
 
 const logger = new Logger('Main');
 
@@ -2511,6 +2519,27 @@ async function start() {
             .postMessage(holder.channel, text, { threadTs: holder.threadTs })
             .catch(() => undefined),
         pinned: pinnedLanes,
+        // a configured lane's deploy batches get one channel thread each (config.json#workQueueThreads).
+        threads: new LaneThreads({
+          config: readLaneThreadsFromConfigFile(CONFIG_FILE, (message) => logger.warn(message)),
+          slack: {
+            // Its own client with no retry of its own: a POST whose answer was lost is re-sent only after
+            // `findOwn` did not find it (a client retry could post a second root or a second mention).
+            post: slackLanePost(laneThreadPostClient(config.slack.botToken)),
+            update: (channel, ts, text) =>
+              slackHandler.getSlackApi().updateMessage(channel, ts, text, undefined, undefined, {
+                unfurlLinks: false,
+                unfurlMedia: false,
+              }),
+            permalink: (channel, ts) => slackHandler.getSlackApi().getPermalink(channel, ts),
+            // Our own message holding the run's `[wq-… …]` mark, read page by page — after a lost answer or a crash.
+            findOwn: slackFindOwn(slackHandler.getSlackApi().getClient()),
+          },
+          // A channel announcement with a group mention: the host's admins and its configured environment users
+          // (`isAdminUser` covers both), plus the lane's `allow` list.
+          mayAnnounce: (user) => isAdminUser(user),
+          store: laneThreadFileStore(path.join(DATA_DIR, LANE_THREADS_FILE), (message) => logger.warn(message)),
+        }),
       });
       setActiveWorkQueueHost(workQueueHost);
       workQueueHost.start();
