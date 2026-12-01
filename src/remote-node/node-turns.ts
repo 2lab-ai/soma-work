@@ -410,6 +410,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
         secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers), ...relayedSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
+        // Review round 3 of #1564 — a sandbox-off turn's settings name the node's work root: the node's path.
+        nodePaths: [row.workRoot],
         turnToken: (turnId) => {
           const token = options.tokens.issue(bindingOf(turnId));
           turnTokens.set(turnId, token);

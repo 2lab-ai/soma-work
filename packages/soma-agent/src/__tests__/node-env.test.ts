@@ -175,6 +175,30 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     }
   });
 
+  // Bot review at 38427036 (P1): the whole class of links on a PATH entry's way — the CLI gets each folder as the file
+  // system resolves it now, so no link a turn could make or swap later stays on its PATH: one resolving into the work
+  // root goes, one resolving elsewhere is handed over resolved, one that does not resolve goes.
+  it('hands the CLI each PATH folder resolved: an intermediate folder link into the work root goes, one elsewhere is resolved', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-resolved-')));
+    const work = path.join(root, 'soma-work');
+    fs.mkdirSync(path.join(work, 'tools', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'safe', 'bin'), { recursive: true });
+    fs.symlinkSync(path.join(work, 'tools'), path.join(root, 'via-work'));
+    fs.symlinkSync(path.join(root, 'safe'), path.join(root, 'via-safe'));
+    fs.symlinkSync(path.join(root, 'nowhere'), path.join(root, 'via-nowhere'));
+    try {
+      const entries = [
+        path.join(root, 'via-work', 'bin'),
+        path.join(root, 'via-safe', 'bin'),
+        path.join(root, 'via-nowhere', 'bin'),
+        '/usr/bin',
+      ];
+      expect(runnablePath(entries.join(':'), [work])).toBe([path.join(root, 'safe', 'bin'), '/usr/bin'].join(':'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Bot review at 328de021 (P1): nothing left is no empty PATH — that would search the folder the CLI stands in (the
   // card's): the system folders instead.
   it('a PATH of nothing but writable folders becomes the system PATH, never an empty one', () => {

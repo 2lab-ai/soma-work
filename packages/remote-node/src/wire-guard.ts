@@ -56,6 +56,16 @@ export function mainPathsOf(env: Readonly<Record<string, string | undefined>>): 
  * `text` holds `path` as a path: not run into by a name character before it (the tail of a longer path), and followed
  * by its end, a `/`, or a character no path name would go on with.
  */
+/** `text` with each of `nodePaths` taken out where it stands as that whole path (not the start of a longer name). */
+function withoutNodePaths(text: string, nodePaths: readonly string[]): string {
+  let out = text;
+  for (const nodePath of nodePaths) {
+    const escaped = nodePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`${escaped}(?![A-Za-z0-9._~-])`, 'g'), '\u0000');
+  }
+  return out;
+}
+
 function holdsPath(text: string, path: string): boolean {
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
     const previous = at > 0 ? text[at - 1] : undefined;
@@ -200,7 +210,15 @@ function stringsIn(value: unknown, out: string[] = []): string[] {
  */
 export function inspectSpawnFrame(
   frame: Pick<SpawnFrame, 'cwd' | 'args' | 'env'>,
-  options: { readonly secretValues?: readonly string[]; readonly mainPaths?: readonly string[] } = {},
+  options: {
+    readonly secretValues?: readonly string[];
+    readonly mainPaths?: readonly string[];
+    /**
+     * Review round 3 of #1564 — the node's own paths (its registered work root): not main paths, however the main
+     * side's are spelled. Taken out of a text only where it names exactly that path.
+     */
+    readonly nodePaths?: readonly string[];
+  } = {},
 ): string[] {
   const findings: string[] = [];
   for (const key of Object.keys(frame.env)) {
@@ -224,6 +242,7 @@ export function inspectSpawnFrame(
   }
   const secrets = (options.secretValues ?? []).filter((value) => value.length >= MIN_SECRET_VALUE_LENGTH);
   const mainPaths = options.mainPaths ?? [];
+  const nodePaths = (options.nodePaths ?? []).filter((p) => p.length >= 2);
   {
     // A value is searched for as written and as JSON escapes it (a multi-line key inside a JSON argument has its
     // newlines escaped), in each text as written and percent-decoded, and the strings of every JSON argument are
@@ -247,7 +266,7 @@ export function inspectSpawnFrame(
       if (texts.some((text) => holdsSecret(text, needles))) {
         findings.push(`${where}: a main-side credential value`);
       }
-      if (texts.some((text) => mainPaths.some((path) => namesMainPath(text, path)))) {
+      if (texts.some((text) => mainPaths.some((path) => namesMainPath(withoutNodePaths(text, nodePaths), path)))) {
         findings.push(`${where}: a main-side path`);
       }
     }

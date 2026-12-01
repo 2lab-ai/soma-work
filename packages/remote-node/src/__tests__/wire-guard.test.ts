@@ -371,3 +371,30 @@ describe('isForbiddenHeaderName', () => {
     expect(isForbiddenHeaderName('X-Request-Source')).toBe(false);
   });
 });
+
+/**
+ * Review round 3 of #1564 (D3): an owner's sandbox-off node turn names the node's registered work root in its settings —
+ * a node path, which a main side whose HOME is spelled like the node's would take for its own. The node's own paths
+ * (`nodePaths`, the registry's) are not main paths; anything else that names a main path still is.
+ */
+describe('node paths are not main paths', () => {
+  const settings = (allowWrite: string[]) => [
+    '--settings',
+    JSON.stringify({ sandbox: { enabled: true, filesystem: { allowWrite } } }),
+  ];
+  const inspect = (args: string[]) =>
+    inspectSpawnFrame(
+      { cwd: 'card-1', args, env: {} },
+      { mainPaths: ['/Users/owner'], nodePaths: ['/Users/owner/soma-work'] },
+    );
+
+  it('the node’s work root is no main path, though the main HOME is spelled like the node’s', () => {
+    expect(inspect(settings(['/Users/owner/soma-work', '/tmp']))).toEqual([]);
+  });
+
+  it('a main path beside it, or one that only starts like it, still is', () => {
+    expect(inspect(settings(['/Users/owner/soma-work', '/Users/owner/.aws']))).toEqual(['args[1]: a main-side path']);
+    expect(inspect(settings(['/Users/owner/soma-work-secrets']))).toEqual(['args[1]: a main-side path']);
+    expect(inspect(['--add-dir', '/Users/owner'])).toEqual(['args[1]: a main-side path']);
+  });
+});
