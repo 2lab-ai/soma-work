@@ -29,7 +29,15 @@ export const RULES = [
   },
   {
     rule: 'sql',
-    re: /\b(?:SELECT|INSERT INTO|UPDATE|DELETE FROM|WHERE|JOIN|IS NOT NULL|IS NULL|ALTER TABLE|CREATE INDEX|DROP)\b|\bselect\s+(?:\*|[\w.]+(?:\s*,\s*[\w.]+)*)\s+from\b|\bis\s+(?:not\s+)?null\b|\bwhere\s+\w+\s*(?:=|<>|!=)/g,
+    re: /\b(?:SELECT|INSERT INTO|UPDATE|DELETE FROM|WHERE|JOIN|IS NOT NULL|IS NULL|ALTER TABLE|CREATE INDEX|DROP)\b/g,
+    fix: 'say what the data rule means (the query goes in raw[])',
+  },
+  // A statement in any case. Each form needs its SQL shape (a table name after insert into / delete from / … table,
+  // `set <column> =` after update), so "update the page", "delete the link", "insert a card", "delete from the list"
+  // and "create a table" stay plain English.
+  {
+    rule: 'sql',
+    re: /\bselect\s+(?:\*|[\w.]+(?:\s*,\s*[\w.]+)*)\s+from\b|\bupdate\s+["`[]?[\w.]+["`\]]?\s+set\s+["`[]?[\w.]+["`\]]?\s*=|\b(?:insert\s+into|delete\s+from|(?:alter|drop|create|truncate)\s+table)\s+(?!(?:the|a|an|this|that|these|those|my|our|your|their|its|his|her|each|every|all|any|some)\b)["`[]?[\w.]+|\bis\s+(?:not\s+)?null\b|\bwhere\s+\w+\s*(?:=|<>|!=)/gi,
     fix: 'say what the data rule means (the query goes in raw[])',
   },
   { rule: 'code', re: /`[^`]*`?|\b\w+\(\)/g, fix: 'say what the code does (the code goes in raw[])' },
@@ -65,12 +73,16 @@ export const RULES = [
 export function techTokens(text, opts = {}) {
   const allow = new Set(opts.allowWords || []);
   const found = [];
+  const seen = new Set(); // one problem per rule and position, though two sql patterns can match the same words
   for (const { rule, re, fix } of RULES) {
     for (const m of String(text).matchAll(re)) {
       const token = m[0].trim();
       if (!token) continue;
       if (rule === 'identifier' && allow.has(token)) continue;
-      found.push({ rule, token, at: [...String(text).slice(0, m.index + m[0].indexOf(token))].length + 1, fix });
+      const at = [...String(text).slice(0, m.index + m[0].indexOf(token))].length + 1;
+      if (seen.has(`${rule}@${at}`)) continue;
+      seen.add(`${rule}@${at}`);
+      found.push({ rule, token, at, fix });
     }
   }
   return found;

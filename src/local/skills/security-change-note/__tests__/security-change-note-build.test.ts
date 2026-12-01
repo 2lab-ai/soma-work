@@ -196,6 +196,23 @@ describe('security-change-note build.mjs — the note people read', { timeout: 3
     expect(outside).not.toContain('used_at');
   });
 
+  it('the folded record is escaped: markup in raw[] or a link label is shown as text, never run as an element', () => {
+    // raw[] and links[] skip the plain-words check by design, so escaping is what keeps them inert
+    const { run, out } = build(
+      note({
+        raw: [{ label: '<img src=x onerror=alert(1)>', text: '</pre><script>alert(1)</script>' }],
+        links: [{ label: '<script>alert(2)</script>', url: 'https://tracker.example.com/browse/PROJ-1' }],
+      }),
+    );
+    expect(run.status, run.stderr).toBe(0);
+    const html = readFileSync(out, 'utf8');
+    expect(html).toContain('<pre>&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;</pre>');
+    expect(html).toContain('<b>&lt;img src=x onerror=alert(1)&gt;</b>');
+    expect(html).toContain('>&lt;script&gt;alert(2)&lt;/script&gt;</a>');
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/<img/i);
+  });
+
   it('lang en renders the reader words in English; the facts stay the same', () => {
     const { run, out } = build(
       note(
@@ -281,6 +298,18 @@ describe('security-change-note build.mjs — the build refuses technical tokens 
     ['sql', 'details', '원인은 select * from tokens 였습니다.'],
     ['sql', 'after', '이제 used is not null 인 링크는 열지 않습니다.'],
     ['sql', 'details', '원인은 select id from tokens 였습니다.'],
+    // lowercase and mixed-case statements are queries too
+    ['sql', 'after', '이제 update tokens set used = true 로 링크를 닫습니다.'],
+    ['sql', 'details', '원인은 delete from tokens 였습니다.'],
+    ['sql', 'details', '원인은 insert into tokens 가 두 번 돈 것이었습니다.'],
+    ['sql', 'details', '원인은 create table tokens 였습니다.'],
+    ['sql', 'after', 'We now run update tokens set used = true after each reset.'],
+    ['sql', 'details', 'The cause was delete from tokens on every sign-in.'],
+    ['sql', 'details', 'The cause was Insert Into tokens running twice.'],
+    ['sql', 'details', 'The cause was Select id From tokens on the reset page.'],
+    ['sql', 'todo', 'Run alter table tokens before the release.'],
+    ['sql', 'todo', 'Never run drop table tokens on the shared environment.'],
+    ['sql', 'todo', 'Ask before anyone runs truncate table tokens.'],
     ['code', 'after', '이제 `Consume()`이 링크를 닫습니다.'],
     ['identifier', 'after', '이제 IsRevoked 값을 확인합니다.'],
     ['identifier', 'after', '이제 used_at 칸을 채웁니다.'],
@@ -378,6 +407,27 @@ describe('security-change-note build.mjs — the build refuses technical tokens 
           after: 'The used link now stays closed where it is.',
           affects: 'Only people who open a used link see a difference.',
           checks: ['We checked a used link after a reset.'],
+          details: [],
+        },
+        { lang: 'en' },
+      ),
+    );
+    expect(run.status, run.stderr).toBe(0);
+  });
+
+  it('ordinary English with update, insert, delete, select, create or drop passes', () => {
+    const { run } = build(
+      note(
+        {
+          title: 'A used reset link now shows an expired page',
+          before: 'We will update the page so a used link cannot change the password again.',
+          after: 'Members can delete the link or insert a card with a new one.',
+          affects: 'Anyone who tries to delete from the list or insert into the form sees no change.',
+          checks: [
+            'We update the set of rules and create a table of old links for the team.',
+            'We drop the table of old links next week, and Select a link from the list still opens once.',
+            '목록의 update 버튼과 delete 버튼은 그대로입니다.',
+          ],
           details: [],
         },
         { lang: 'en' },
