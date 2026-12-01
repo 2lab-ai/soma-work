@@ -4,9 +4,15 @@
  * planned onto the default node, from its gate) until its node turn starts; when the card falls back to main its
  * request is handed back to the line, in the same write, as a main request ahead of the person's others. A restart at
  * any point leaves exactly one way for it to run.
+ *
+ * Review round 3 of #1571 (astra P1 1–4) — one persisted state for that request (`nodeRequest`): `taken` (held to be
+ * sent to the node) → `started` (its node turn surely started — written before the card is pinned) | `handedToMain`
+ * (a waiting main request; its card's placement yields to it) | released (no entry: it did not start and the person
+ * was told, or its message lives elsewhere now). A restart does exactly one thing per state: `started` — never again;
+ * `handedToMain` — once, as a main request; `taken` — once more, as it was sent.
  */
 import { describe, expect, it } from 'vitest';
-import { recoverAfterRestart, type UserTaskEntry, type UserTaskLedger } from '../ledger';
+import { parseLedger, recoverAfterRestart, type UserTaskEntry, type UserTaskLedger } from '../ledger';
 import { type RunningTask, UserTaskQueue, type UserTaskQueueDeps } from '../user-task-queue';
 
 const OWNER = 'U1';
@@ -59,7 +65,7 @@ function claimedAndTaken() {
 describe('a node card’s request is held by the line until its node turn starts', () => {
   it('its replay taking the admission keeps it — taken, holding no slot, not expired with the admissions', () => {
     const h = claimedAndTaken();
-    expect(h.saved().entries).toEqual([expect.objectContaining({ id: 'e1', node: 'node_mine', taken: 1_000 })]);
+    expect(h.saved().entries).toEqual([expect.objectContaining({ id: 'e1', node: 'node_mine', nodeRequest: 'taken' })]);
     // A second replay of it admits nothing.
     expect(h.queue.takeAdmission('e1', 'C1:2.0')).toBe(false);
     h.clock.t += 10 * 60_000;
@@ -69,17 +75,23 @@ describe('a node card’s request is held by the line until its node turn starts
     expect(h.saved().entries.map((e) => e.id)).toEqual(['e1']);
   });
 
-  it('its node turn started: the line lets it go', () => {
+  it('its run is over: the line lets it go', () => {
     const h = claimedAndTaken();
-    h.queue.releaseNodeHold(['C1:2.0']);
+    h.queue.releaseNodeRequest('e1');
     expect(h.saved().entries).toEqual([]);
   });
 
   it('a new card planned onto the default node is held from its gate', () => {
     const h = harness();
-    h.queue.holdForNode(request('4.0'), 'node_mine');
+    expect(h.queue.holdForNode(request('4.0'), 'node_mine')).toBe('e1');
     expect(h.saved().entries).toEqual([
-      expect.objectContaining({ sessionKey: 'C1:4.0', state: 'admitted', node: 'node_mine', taken: 1_000 }),
+      expect.objectContaining({
+        id: 'e1',
+        sessionKey: 'C1:4.0',
+        state: 'admitted',
+        node: 'node_mine',
+        nodeRequest: 'taken',
+      }),
     ]);
     expect(h.queue.hasFreeSlot(OWNER, 'C1:3.0')).toBe(true);
   });
@@ -107,10 +119,11 @@ describe('the card falls back to main: its request is handed to the line as a ma
     const [first, second] = h.saved().entries;
     expect(first).toMatchObject({ id: 'e1', state: 'waiting', sessionKey: 'C1:9.0', threadTs: '9.0' });
     expect(first.node).toBeUndefined();
-    expect(first.taken).toBeUndefined();
+    expect(first.nodeRequest).toBe('handedToMain');
     expect(first.message).toMatchObject({ thread_ts: '9.0', text: 'the objective', ts: '2.01' });
     expect(second.sessionKey).toBe('C1:3.0');
-    expect(h.queue.hasWaiting('C1:9.0')).toBe(true);
+    expect(h.queue.handedToMain(['C1:9.0'])).toBe(true);
+    expect(h.queue.handedToMain(['C1:3.0'])).toBe(false);
     // Once: nothing held is left to hand.
     expect(h.queue.handOffToMain(['C1:2.0'], { sessionKey: 'C1:9.0', channel: 'C1', threadTs: '9.0' })).toBe(false);
   });
@@ -127,5 +140,72 @@ describe('the card falls back to main: its request is handed to the line as a ma
     after.queue.release(OWNER);
     after.queue.release(OWNER);
     expect(after.started.map((e) => [e.id, e.node])).toEqual([['e1', undefined]]);
+  });
+});
+
+describe('review round 3 of #1571 — one state per node request, and a restart does one thing per state', () => {
+  it('started: written before anything else of the node turn — a restart never enters it again', () => {
+    const h = claimedAndTaken();
+    h.queue.nodeRequestStarted(['C1:2.0']);
+    expect(h.saved().entries).toEqual([
+      expect.objectContaining({ id: 'e1', state: 'admitted', nodeRequest: 'started' }),
+    ]);
+    // Not handed back once it started.
+    expect(h.queue.handOffToMain(['C1:2.0'], { sessionKey: 'C1:2.0', channel: 'C1', threadTs: '2.0' })).toBe(false);
+    const after = harness({ ledger: recoverAfterRestart(h.saved()), running: [] });
+    expect(after.saved().entries).toEqual([]);
+    after.queue.release(OWNER);
+    expect(after.started).toEqual([]);
+  });
+
+  it('a new card held from its gate (no line record of a start) that started is not entered again either', () => {
+    const h = harness();
+    h.queue.holdForNode(request('4.0'), 'node_mine');
+    h.queue.nodeRequestStarted(['C1:4.0']);
+    const after = harness({ ledger: recoverAfterRestart(h.saved()) });
+    after.queue.release(OWNER);
+    expect(after.started).toEqual([]);
+  });
+
+  it('handed to main: a restart keeps it a waiting main request (the main limit), and says so for its thread', () => {
+    const h = claimedAndTaken();
+    h.queue.handOffToMain(['C1:2.0'], { sessionKey: 'C1:2.0', channel: 'C1', threadTs: '2.0' });
+    const recovered = recoverAfterRestart(h.saved());
+    expect(recovered.entries).toEqual([
+      expect.objectContaining({ id: 'e1', state: 'waiting', nodeRequest: 'handedToMain' }),
+    ]);
+    const after = harness({ ledger: recovered, running: [mainTask] });
+    expect(after.queue.handedToMain(['C1:2.0'])).toBe(true);
+    after.queue.release(OWNER);
+    expect(after.started).toEqual([]);
+  });
+
+  it('let go: a taken or started request leaves; a handed one never does (it is a main request now)', () => {
+    const taken = claimedAndTaken();
+    taken.queue.releaseNodeRequest('e1');
+    expect(taken.saved().entries).toEqual([]);
+
+    const started = claimedAndTaken();
+    started.queue.nodeRequestStarted(['C1:2.0']);
+    started.queue.releaseNodeRequest('e1');
+    expect(started.saved().entries).toEqual([]);
+
+    const handed = claimedAndTaken();
+    handed.queue.handOffToMain(['C1:2.0'], { sessionKey: 'C1:2.0', channel: 'C1', threadTs: '2.0' });
+    handed.queue.releaseNodeRequest('e1');
+    expect(handed.saved().entries).toEqual([expect.objectContaining({ id: 'e1', nodeRequest: 'handedToMain' })]);
+
+    // A waiting request that is no node request is not this to let go.
+    const waiting = harness({ running: [mainTask] });
+    waiting.queue.gate(request('2.0'));
+    waiting.queue.releaseNodeRequest('e1');
+    expect(waiting.saved().entries).toHaveLength(1);
+  });
+
+  it('the ledger takes only the three states', () => {
+    const base = claimedAndTaken().saved();
+    const entry = { ...base.entries[0], nodeRequest: 'somewhere' };
+    expect(() => parseLedger({ ...base, entries: [entry] })).toThrow();
+    expect(() => parseLedger(base)).not.toThrow();
   });
 });

@@ -212,7 +212,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     const second = handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
     await tick();
     // Nothing waits; the line holds the node card's request until its node turn starts (review round 2 of #1571).
-    const held = [expect.objectContaining({ sessionKey: 'C123:200.0', node: NODE, taken: expect.any(Number) })];
+    const held = [expect.objectContaining({ sessionKey: 'C123:200.0', node: NODE, nodeRequest: 'taken' })];
     expect(ledger.entries).toEqual(held);
     expect(startWithContinuation).toHaveBeenCalledTimes(2);
     const planned = initialize.mock.calls.find(([e]) => e.thread_ts === '200.0')?.[0];
@@ -426,7 +426,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     const planned = initialize.mock.calls.find(([e]) => e.thread_ts === '200.0')?.[0];
     expect(planned?.routeContext?.nodeRun).toBe(NODE);
     // Held by the line until its node turn starts (review round 2 of #1571), let go when the run ends.
-    expect(restarted.entries).toEqual([expect.objectContaining({ id: 'n1', taken: expect.any(Number) })]);
+    expect(restarted.entries).toEqual([expect.objectContaining({ id: 'n1', nodeRequest: 'taken' })]);
     node.resolve({ hasPendingChoice: false });
     await vi.waitFor(() => expect(restarted.entries).toEqual([]));
 
@@ -558,6 +558,265 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await tick();
     expect(startWithContinuation).toHaveBeenCalledTimes(2);
     expect(session.goalQueue ?? []).toEqual([]);
+  });
+
+  /** A restart: a new line from the ledger as it was persisted (the sessions are the same store), installed. */
+  function restartFrom(saved: UserTaskLedger): { queue: UserTaskQueue; ledger: () => UserTaskLedger } {
+    let restarted: UserTaskLedger = structuredClone(saved);
+    const after = new UserTaskQueue({
+      store: { load: () => restarted, save: (l) => (restarted = l) },
+      limitFor: () => 1,
+      runningTasks: (u) => handler.runningTasksOf(u),
+      start: (entry) => {
+        void handler.handleMessage(replayEvent(entry) as any, vi.fn().mockResolvedValue({ ts: 'x' }));
+      },
+      interrupt: () => 'stopped' as const,
+    });
+    handler.setUserTaskQueue(after);
+    return { queue: after, ledger: () => restarted };
+  }
+
+  /** The thread's slot is free again (the run that held it, and its drain, ended). */
+  const slotFree = (key: string) => vi.waitFor(() => expect(handlerAny.followupDispatcher.isBusy(key)).toBe(false));
+
+  /** A request that waited behind the main task and was sent to the node (내 맥에서 실행): its replay holds it. */
+  async function waitingThenClaimed(threadTs: string, text = '할 일'): Promise<string> {
+    await handler.handleMessage(message(threadTs, { ts: `${threadTs}1`, text }), vi.fn());
+    const entry = ledger.entries.find((e) => e.threadTs === threadTs);
+    expect(entry?.state).toBe('waiting');
+    expect(queue.runOnNode(entry!.id, OWNER, NODE).ok).toBe(true);
+    return entry!.id;
+  }
+
+  const runsOf = (ts: string) => initialize.mock.calls.filter(([e]: any[]) => e.ts === ts).length;
+
+  // Review round 3 of #1571 (astra P1 1): the node CLI's first open pinned the card and the save went through; the process
+  // died before the line let the request go. After the restart the line tries the request again — it reaches a card
+  // that already ran it on its node: it is not dispatched a second time, and the line lets it go.
+  it('review round 3 (P1 1) — a restart after the pin was saved, before the line let go: no second dispatch', async () => {
+    placeOnPlan();
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    let atPin: UserTaskLedger | undefined;
+    startWithContinuation.mockImplementationOnce(async () => {
+      const card = sessions.get('C123:200.0');
+      card.nodePlacement = { ...card.nodePlacement, pinnedAt: 5 };
+      atPin = structuredClone(ledger);
+      return { hasPendingChoice: false };
+    });
+    await waitingThenClaimed('200.0');
+    await vi.waitFor(() => expect(atPin).toBeDefined());
+    await slotFree('C123:200.0');
+    expect(runsOf('200.01')).toBe(1);
+
+    const after = restartFrom(atPin!);
+    after.queue.release(OWNER);
+    await tick();
+    await tick();
+    await tick();
+    expect(runsOf('200.01')).toBe(1);
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+    expect(after.ledger().entries).toEqual([]);
+    await main.settle();
+  });
+
+  // Review round 3 of #1571 (astra P1 2): the fallback's hand-off was saved, the process died before the sessions were
+  // saved (the card still carries its placement), and the node is online again. The hand-off wins: the request runs once,
+  // as a main request under the main limit — no node spawn — and a message sent to the thread meanwhile does not go to
+  // the node ahead of it.
+  it('review round 3 (P1 2) — a restart after the hand-off, before the placement went, node online: main, once', async () => {
+    placeOnPlan();
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    let atHandOff: UserTaskLedger | undefined;
+    let placedThen: unknown;
+    startWithContinuation.mockImplementationOnce(async () => {
+      online = false;
+      const card = sessions.get('C123:200.0');
+      placedThen = card.nodePlacement;
+      expect(fallBackToMain(card, 'C123:200.0')).toBe(true);
+      atHandOff = structuredClone(ledger);
+      return { hasPendingChoice: false };
+    });
+    await waitingThenClaimed('200.0', 'the request');
+    await vi.waitFor(() => expect(atHandOff).toBeDefined());
+    await slotFree('C123:200.0');
+
+    // The sessions were not saved after the hand-off: the card is as it was, placed. The node is back.
+    sessions.get('C123:200.0').nodePlacement = placedThen;
+    online = true;
+    const after = restartFrom(atHandOff!);
+    after.queue.release(OWNER);
+    await tick();
+    await tick();
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+    // The person adds to the thread meanwhile: it does not run on the node ahead of the handed request.
+    await handler.handleMessage(message('200.0', { ts: '200.03', text: 'and more' }), vi.fn());
+    await tick();
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+
+    const placedAtRun: unknown[] = [];
+    startWithContinuation.mockImplementation(async () => {
+      placedAtRun.push(sessions.get('C123:200.0')?.nodePlacement);
+      return { hasPendingChoice: false };
+    });
+    await main.settle();
+    after.queue.release(OWNER);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(3));
+    await tick();
+    const handedRun = initialize.mock.calls[initialize.mock.calls.length - 1][0];
+    expect([handedRun.ts, handedRun.text]).toEqual(['200.01', 'the request']);
+    expect(placedAtRun[0]).toBeUndefined();
+    expect(sessions.get('C123:200.0').nodePlacement).toBeUndefined();
+    expect(runsOf('200.01')).toBe(2);
+  });
+
+  // Review round 3 of #1571 (astra P1 3): a card `agent place` put on the node (no carried node, not pinned) — its first
+  // request goes to the node off the limit while the main task holds the slot; the node is gone at its dispatch. The
+  // request is held by the line like any first node request: it comes back as a main request, waits for the slot, and
+  // runs once when it frees.
+  it('review round 3 (P1 3) — an `agent place` card’s first request, offline at its dispatch: waits, then runs once', async () => {
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    sessions.set('C123:700.0', {
+      ownerId: OWNER,
+      channelId: CHANNEL,
+      threadTs: '700.0',
+      threadRootTs: '700.0',
+      title: 'placed',
+      nodePlacement: { nodeId: NODE, workDir: '/Users/owner/soma-work/700', placedBy: OWNER },
+    });
+    startWithContinuation.mockImplementationOnce(async () => {
+      online = false;
+      expect(fallBackToMain(sessions.get('C123:700.0'), 'C123:700.0')).toBe(true);
+      return { hasPendingChoice: false };
+    });
+    await handler.handleMessage(message('700.0', { ts: '700.01', text: 'first on the node' }), vi.fn());
+    await slotFree('C123:700.0');
+    expect(startWithContinuation).toHaveBeenCalledTimes(2);
+    expect(ledger.entries).toEqual([
+      expect.objectContaining({ sessionKey: 'C123:700.0', state: 'waiting', nodeRequest: 'handedToMain' }),
+    ]);
+    expect(sessions.get('C123:700.0').nodePlacement).toBeUndefined();
+
+    await main.settle();
+    queue.release(OWNER);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(3));
+    await tick();
+    expect(ledger.entries).toEqual([]);
+    const last = initialize.mock.calls[initialize.mock.calls.length - 1][0];
+    expect([last.ts, last.text]).toEqual(['700.01', 'first on the node']);
+    queue.release(OWNER);
+    await tick();
+    expect(startWithContinuation).toHaveBeenCalledTimes(3);
+  });
+
+  // Review round 3 of #1571 (astra · grok P1 4): every way the ingress leaves a held node request without dispatching it
+  // ends its hold. Told to send it again → let go (a restart runs it 0 times); kept elsewhere (the thread's follow-up
+  // queue, a shutdown park, the owner's approval) → let go by the line, so the restart runs it only from there.
+  describe('review round 3 (P1 4) — no held request outlives a way out that did not dispatch it', () => {
+    async function afterRestartRuns(saved: UserTaskLedger, ts: string): Promise<number> {
+      const before = runsOf(ts);
+      const after = restartFrom(saved);
+      after.queue.release(OWNER);
+      await tick();
+      await tick();
+      await tick();
+      return runsOf(ts) - before;
+    }
+
+    it('the dispatch could not be opened (the person is told to send it again): let go — a restart runs it 0 times', async () => {
+      const main = await startBusy('100.0');
+      installPlanner(undefined);
+      vi.spyOn(handlerAny.followupDispatcher, 'runInitial').mockImplementationOnce(() => ({
+        status: 'failed',
+        detail: 'queue transaction failed',
+      }));
+      await waitingThenClaimed('200.0');
+      await vi.waitFor(() =>
+        expect(handlerAny.slackApi.postSystemMessage.mock.calls.map((c: any[]) => c[1]).join('\n')).toContain(
+          '다시 보내주세요',
+        ),
+      );
+      await tick();
+      expect(ledger.entries).toEqual([]);
+      expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
+      await main.settle();
+    });
+
+    it('a new card held at its gate whose dispatch could not be opened: let go — a restart runs it 0 times', async () => {
+      installPlanner(NODE);
+      vi.spyOn(handlerAny.followupDispatcher, 'runInitial').mockImplementationOnce(() => ({
+        status: 'failed',
+        detail: 'queue transaction failed',
+      }));
+      await handler.handleMessage(message('300.0', { ts: '300.01' }), vi.fn());
+      await tick();
+      expect(ledger.entries).toEqual([]);
+      expect(await afterRestartRuns(ledger, '300.01')).toBe(0);
+    });
+
+    it('the slot was lost in the same tick: it waits in the thread’s follow-up queue — the line lets go (one owner)', async () => {
+      const main = await startBusy('100.0');
+      installPlanner(undefined);
+      vi.spyOn(handlerAny.followupDispatcher, 'runInitial').mockImplementationOnce(() => ({
+        status: 'busy',
+        detail: 'a dispatch is already in flight',
+      }));
+      await waitingThenClaimed('200.0');
+      await vi.waitFor(() => expect(handlerAny.followupQueue.list('C123:200.0')).toHaveLength(1));
+      await tick();
+      expect(ledger.entries).toEqual([]);
+      expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
+      expect(handlerAny.followupQueue.list('C123:200.0')).toHaveLength(1);
+      await main.settle();
+    });
+
+    it('held for the thread owner’s approval: the approval keeps it — the line lets go', async () => {
+      const main = await startBusy('100.0');
+      installPlanner(undefined);
+      const held: any[] = [];
+      vi.spyOn(handlerAny, 'ownerApprovalHold').mockImplementation((e: any) =>
+        e.routeContext?.userTaskEntryId ? { owner: OWNER } : undefined,
+      );
+      vi.spyOn(handlerAny, 'holdForOwnerApproval').mockImplementation(async (e: any) => void held.push(e));
+      await waitingThenClaimed('200.0');
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      await tick();
+      expect(ledger.entries).toEqual([]);
+      expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
+      await main.settle();
+    });
+
+    it('parked while the host prepares to shut down: the park keeps it — the line lets go', async () => {
+      const main = await startBusy('100.0');
+      installPlanner(undefined);
+      await handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
+      const entryId = ledger.entries[0].id;
+      handlerAny.followupShutdownPreparing = true;
+      expect(queue.runOnNode(entryId, OWNER, NODE).ok).toBe(true);
+      await vi.waitFor(() => expect(handlerAny.followupQueue.list('C123:200.0')).toHaveLength(1));
+      await tick();
+      expect(ledger.entries).toEqual([]);
+      handlerAny.followupShutdownPreparing = false;
+      expect(await afterRestartRuns(ledger, '200.01')).toBe(0);
+      await main.settle();
+    });
+  });
+
+  // Review round 3 of #1571 (fable P2): with the switches off nothing of the node fallback exists — a thread's own
+  // follow-ups drain after its run though the line has an entry of that thread waiting (here the resume entry 먼저 진행
+  // left for it), as before this PR.
+  it('golden: no planner — a thread’s follow-ups drain though an entry of the thread waits in the line', async () => {
+    const main = await startBusy('100.0');
+    await handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
+    const waiting = ledger.entries[0].id;
+    await handler.handleMessage(message('100.0', { ts: '100.02', text: 'and this too' }), vi.fn());
+    expect(handlerAny.followupQueue.list('C123:100.0')).toHaveLength(1);
+    expect(queue.bypass(waiting, OWNER).ok).toBe(true);
+    expect(ledger.entries.some((e) => e.sessionKey === 'C123:100.0' && e.state === 'waiting')).toBe(true);
+    await main.settle();
+    await vi.waitFor(() => expect(initialize.mock.calls.some(([e]: any[]) => e.text === 'and this too')).toBe(true));
   });
 
   it('golden: no planner (a switch off) — the second card waits, nothing is planned', async () => {

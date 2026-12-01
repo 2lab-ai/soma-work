@@ -426,6 +426,105 @@ describe('a carried node reaching a card that exists already', () => {
   });
 });
 
+// Review round 3 of #1571 (astra P1 1–3) — the plan reads the node request's state, not only the card's placement.
+describe('review round 3 of #1571 — the plan and the node request’s state', () => {
+  const unpinned = (): NodePlacement => ({ nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER });
+
+  // P1 1: the card was pinned (its node turn's CLI opened) and the process died before the line let the request go: the
+  // request the line tries again reaches a card that already ran it on its node — it is not run a second time.
+  it('a node request carried to a card already pinned to its node: its node turn started — not run again', () => {
+    const { planner, notices, save } = plannerOf(directory());
+    const session = { ownerId: OWNER, nodePlacement: { ...unpinned(), pinnedAt: 1 } };
+    const plan = planner.plan({
+      sessionKey: 'C1535:10.0',
+      userId: OWNER,
+      session,
+      event: event({ routeContext: { nodeRun: MINE.id, userTaskEntryId: 'e1' } }),
+      admitted: true,
+    });
+    expect(plan.alreadyStarted).toBe(true);
+    expect(session.nodePlacement.pinnedAt).toBe(1);
+    expect(save).not.toHaveBeenCalled();
+    expect(notices).toEqual([]);
+    // golden: the pinned card's own message runs on its node as before.
+    expect(planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: event(), admitted: false })).toEqual(
+      { event: event(), offLimit: true },
+    );
+  });
+
+  // P1 2: the fallback handed the request to the line and the process died before the placement went: the hand-off wins
+  // over what is left of the placement, the node online again or not — the card is a main card, the placement goes.
+  it('the line handed the card’s request to main: the hand-off wins over a placement a restart left behind', () => {
+    const { planner, notices, save } = plannerOf(directory());
+    const session: { ownerId: string; nodePlacement?: NodePlacement } = { ownerId: OWNER, nodePlacement: unpinned() };
+    const plan = planner.plan({
+      sessionKey: 'C1535:10.0',
+      userId: OWNER,
+      session,
+      event: event({ routeContext: { mainFallback: true, userTaskEntryId: 'e1' } }),
+      admitted: true,
+      handedToMain: true,
+    });
+    expect(plan).toMatchObject({ offLimit: false, mainFallback: true });
+    expect(plan.firstNodeTurn).toBeUndefined();
+    expect(session.nodePlacement).toBeUndefined();
+    expect(save).toHaveBeenCalled();
+    // The thread was told at the hand-off.
+    expect(notices).toEqual([]);
+    // A pinned card is never moved (R17).
+    const pinned = { ownerId: OWNER, nodePlacement: { ...unpinned(), pinnedAt: 2 } };
+    expect(
+      planner.plan({
+        sessionKey: 'C1535:10.0',
+        userId: OWNER,
+        session: pinned,
+        event: event(),
+        admitted: false,
+        handedToMain: true,
+      }).offLimit,
+    ).toBe(true);
+    expect(pinned.nodePlacement.pinnedAt).toBe(2);
+  });
+
+  // P1 3: every turn that may be its card's first on the node is marked for the line, which holds its request — a card
+  // placed by `agent place` (no carried node) too; a pinned card's turn is not.
+  it('a turn that may be its card’s first on the node is marked for the line — a placed card’s too', () => {
+    const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
+    const placed = planner.plan({
+      sessionKey: 'k',
+      userId: OWNER,
+      session: { ownerId: OWNER, nodePlacement: unpinned() },
+      event: event(),
+      admitted: false,
+    });
+    expect(placed).toMatchObject({ offLimit: true, firstNodeTurn: MINE.id });
+    const byDefault = planner.plan({
+      sessionKey: 'k',
+      userId: OWNER,
+      session: undefined,
+      event: event(),
+      admitted: false,
+    });
+    expect(byDefault).toMatchObject({ offLimit: true, firstNodeTurn: MINE.id });
+    const claimed = planner.plan({
+      sessionKey: 'k',
+      userId: OWNER,
+      session: undefined,
+      event: event({ routeContext: { nodeRun: MINE.id, userTaskEntryId: 'e1' } }),
+      admitted: true,
+    });
+    expect(claimed).toMatchObject({ offLimit: true, firstNodeTurn: MINE.id });
+    const pinned = planner.plan({
+      sessionKey: 'k',
+      userId: OWNER,
+      session: { ownerId: OWNER, nodePlacement: { ...unpinned(), pinnedAt: 1 } },
+      event: event(),
+      admitted: false,
+    });
+    expect(pinned.firstNodeTurn).toBeUndefined();
+  });
+});
+
 // Review round 1 of #1571 (astra P1 2): the dispatch gate found the node offline before anything went to it (the card
 // not pinned, no node CLI session — no spawn was sent): the card is a main card now and its request is gated again as
 // main by the host. A card that already ran on its node is never moved (R17).
@@ -451,6 +550,29 @@ describe('fallBackToMain — the dispatch gate’s fallback before a first node 
     expect(seen).toEqual([{ key: 'C1535:10.0', placedThen: true }]);
     expect(fallBackToMain(session, 'C1535:10.0')).toBe(false);
     expect(seen).toHaveLength(1);
+  });
+
+  // Review round 3 of #1571 (astra P1 3): only a request the line took back makes the card a main card. Nothing held
+  // for it (a card `agent place` placed, before this round), the line failing, or no line: the placement stays — the
+  // turn fails with an error that says the request did not run — never a main card with its request lost.
+  it('nothing handed to the line — nothing held, the line failing, no line: the placement stays', () => {
+    const lines: Array<Parameters<typeof setNodeRunLine>[0]> = [
+      { handOff: () => false, started: () => undefined },
+      {
+        handOff: () => {
+          throw new Error('the ledger could not be written');
+        },
+        started: () => undefined,
+      },
+      undefined,
+    ];
+    for (const line of lines) {
+      setNodeRunLine(line);
+      const placement: NodePlacement = { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER };
+      const session: { nodePlacement?: NodePlacement; sessionId?: string } = { nodePlacement: placement };
+      expect(fallBackToMain(session, 'C1535:10.0')).toBe(false);
+      expect(session.nodePlacement).toBe(placement);
+    }
   });
 
   it('never moves a card that ran on its node: pinned, or a placement from before the pin with its node CLI session', () => {

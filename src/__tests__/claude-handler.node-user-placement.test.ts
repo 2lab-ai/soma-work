@@ -49,6 +49,7 @@ import {
   type UserNodeDirectory,
 } from '../remote-node-placement';
 import { setRemoteNodesConfig } from '../remote-nodes-config';
+import { SessionRegistry } from '../session-registry';
 import type { ConversationSession } from '../types';
 
 const ADMIN = 'U0ADMIN1535';
@@ -180,6 +181,10 @@ describe('a user’s own node card in the Claude handler', () => {
     const error = await runTurn(session, OWNER);
     expect(error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(error?.message).toContain('메인');
+    // Review round 3 of #1571 (fable P2): the words say what happened — the request was handed back (not lined up again),
+    // and the card does run on main now.
+    expect(error?.message).not.toContain('다시 줄을');
+    expect(error?.message).not.toContain('실행하지 않습니다');
     expect(session.nodePlacement).toBeUndefined();
     // The request was handed to the line (persisted) before the placement went.
     expect(handed).toEqual([SESSION_KEY]);
@@ -228,6 +233,49 @@ describe('a user’s own node card in the Claude handler', () => {
     const session = card();
     expect(await runTurn(session, OWNER)).toBeUndefined();
     expect(started).toEqual([SESSION_KEY]);
+  });
+
+  // Review round 3 of #1571 (astra P1 1): the line hears the start (its request `started`, persisted) before the pin is
+  // saved — a restart between the two finds a started request (never entered again), not a held one beside a pinned card.
+  it('the line hears the node turn started before the pin is saved', async () => {
+    const order: string[] = [];
+    const session = card();
+    setNodeRunLine({ handOff: () => true, started: () => void order.push('started') });
+    const save = vi
+      .spyOn(SessionRegistry.prototype, 'saveSessions')
+      .mockImplementation(() => void order.push(session.nodePlacement?.pinnedAt ? 'saved pinned' : 'saved'));
+    try {
+      expect(await runTurn(session, OWNER)).toBeUndefined();
+    } finally {
+      save.mockRestore();
+    }
+    expect(order).toContain('saved pinned');
+    expect(order.indexOf('started')).toBeGreaterThan(-1);
+    expect(order.indexOf('started')).toBeLessThan(order.indexOf('saved pinned'));
+  });
+
+  // Review round 3 of #1571 (astra P1 3): the line took nothing back (nothing held for the card): the card keeps its
+  // placement and the error says the request did not run and is to be sent again — never a main card with its request
+  // gone. The same at the channel.
+  it('nothing handed to the line: the placement stays and the error says the request did not run', async () => {
+    online = false;
+    setNodeRunLine({ handOff: () => false, started: () => undefined });
+    const session = card();
+    const error = await runTurn(session, OWNER);
+    expect(error).toBeInstanceOf(NodeTurnUnavailableError);
+    expect(session.nodePlacement).toBeDefined();
+    expect(error?.message).toContain('다시 보내');
+    expect(error?.message).not.toContain('메인에서 실행합니다');
+
+    online = true;
+    const atChannel = card();
+    await runTurn(atChannel, OWNER, () =>
+      (async function* () {
+        noteNodeOfflineBeforeSpawn(SESSION_KEY);
+        throw new Error('the remote channel closed before the CLI exited (node node_mine is not online)');
+      })(),
+    );
+    expect(atChannel.nodePlacement).toBeDefined();
   });
 
   it('golden: a main card is neither placed nor pinned by its turn', async () => {
