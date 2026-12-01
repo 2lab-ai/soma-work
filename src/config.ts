@@ -199,6 +199,17 @@ export function getSandboxOffAllowed(): boolean {
 }
 
 /**
+ * Typed accessor for `SOMA_CRASH_AUTORESUME` — the ONLY read of that variable (`rules/config.md`). Default `false`:
+ * after a previous process that ended without its graceful shutdown across a host boot (a panic, a power loss —
+ * `src/host-boot.ts`), the boot starts no turn on its own — each session it would have resumed waits for a person
+ * (재개 대기). A dev host that panicked on 2026-12-01 resumed the same builds after every reboot and panicked again.
+ * An unclean end on a host that stayed up resumes either way. `true` restores the old behaviour after a host boot too.
+ */
+export function getCrashAutoResume(): boolean {
+  return parseBool(process.env.SOMA_CRASH_AUTORESUME, false);
+}
+
+/**
  * Typed accessor for `SOMA_NODE_ID` — the ONLY read of that variable (`rules/config.md`). The name this
  * node reports in its process snapshots (`src/process-monitor`). Unset ⇒ `undefined` and the caller uses
  * the host name. Set it when several nodes report to one dashboard and their host names are not the

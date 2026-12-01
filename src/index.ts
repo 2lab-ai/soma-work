@@ -151,6 +151,7 @@ import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR } from './env-paths';
 import { envSkillRegistry } from './env-skill-registry';
 import { discoverInstallations, getGitHubAppAuth, isGitHubAppConfigured } from './github-auth.js';
 import { createGithubReceiptChecker } from './github-receipt';
+import { noteHostBoot, settleHostBootRecovery } from './host-boot';
 import { ADMIN_MODE_ROUTE, InstructionApprovals, setInstructionApprovals } from './instruction-approval';
 import {
   fetchGitHubCheckRuns,
@@ -222,6 +223,7 @@ import {
   type SessionPrWatch,
 } from './session-pr-watch';
 import { applySummaryTitle } from './session-title-policy';
+import { runBootRecovery, settleRebootUnlessHeld } from './slack/boot-recovery';
 import { SkillForceHandler } from './slack/commands/skill-force-handler';
 import {
   displayLangMiddleware,
@@ -325,6 +327,10 @@ async function start() {
       process.exit(1);
     }
     timing('PID lock acquired');
+    // 2026-12-01 — read the host boot time the previous process recorded, then record this one (under the lock, so
+    // no second start overwrites it first). An unclean end across a host boot holds the sessions for a person.
+    const hostRebooted = noteHostBoot(DATA_DIR);
+    if (hostRebooted) logger.warn('The host booted since the previous bot process started');
 
     // Only now. A readiness marker that outlived its daemon would have the
     // service manager read a previous run's "I am connected" and call this boot
@@ -906,7 +912,13 @@ async function start() {
     timing('Event handlers setup');
 
     // Load saved sessions from previous run
-    const loadedSessions = slackHandler.loadSavedSessions();
+    const loadedSessions = slackHandler.loadSavedSessions({ hostRebooted });
+    // A reboot the load holds nothing for (a graceful stop before it, or SOMA_CRASH_AUTORESUME) is settled now: a
+    // start that dies before the recovery passes must not make the next one hold what this one would resume.
+    settleRebootUnlessHeld(slackHandler, {
+      hostRebooted,
+      settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
+    });
     timing(`Sessions loaded (${loadedSessions} restored)`);
     if (loadedSessions > 0) {
       logger.info(`Restored ${loadedSessions} sessions from previous run`);
@@ -1622,7 +1634,12 @@ async function start() {
         const end = chainEndOf(outcome);
         if (end) {
           try {
-            epicRegistry.recordSessionChainEnd(key, end);
+            // 재개 대기 (2026-12-01): a child's turn the boot held after an unclean exit tells its epic it stopped,
+            // without waking it — a wake would start the epic's turn with no person. The epic is held with it: the
+            // event stays pending until a person writes in the epic's thread. Only the end the boot itself reports
+            // (`isHeldChildCutEnd`): a later stop of a resumed child (a graceful deploy) is an ordinary end.
+            const hold = slackHandler.isHeldChildCutEnd(key, end);
+            epicRegistry.recordSessionChainEnd(key, end, hold ? { hold: true } : {});
           } catch (error) {
             logger.warn('Epic child: its chain end could not be recorded on its epic', {
               sessionKey: key,
@@ -2089,10 +2106,9 @@ async function start() {
       logger.warn('Phone service not started (non-critical)', error);
     }
 
-    // E4 ⑥ (D7) — boot scan, with the dashboard up: an epic left with pending events wakes.
-    for (const [key, session] of claudeHandler.getAllSessions()) {
-      if (session.kind === 'epic' && !session.parentTaskId) slackEpicWaker.wake(key);
-    }
+    // E4 ⑥ (D7) — boot scan, with the dashboard up: an epic left with pending events wakes (not while the
+    // boot holds sessions after an unclean exit across a host boot — `wakeEpicsAtBoot`).
+    slackHandler.wakeEpicsAtBoot((key) => slackEpicWaker.wake(key));
 
     // Start the app
     await app.start();
@@ -2766,49 +2782,15 @@ async function start() {
       logger.warn('Failed to install goal turn-settled driver (non-critical)', error);
     }
 
-    // Notify users whose sessions were interrupted by crash (non-blocking)
-    slackHandler
-      .notifyCrashRecovery()
-      .then((notified) => {
-        if (notified > 0) {
-          timing(`Crash recovery notifications sent (${notified} sessions)`);
-        }
-        // T1 — after the restart notices are posted, re-enter the goal loop
-        // for any session that still has an unfinished (active) goal so it is
-        // driven to completion across the restart. Runs after the goal loop
-        // controller is wired above and after crash recovery resumed the cut
-        // turns: a goal session whose turn it resumed is left to that turn
-        // (no double resume).
-        try {
-          const resumed = slackHandler.resumeActiveGoals();
-          if (resumed > 0) timing(`Resumed ${resumed} active goal(s) after restart`);
-        } catch (error) {
-          logger.warn('Resuming active goals after restart failed (non-critical)', error);
-        }
-        // #351 — re-arm error auto-retries whose timer died with the previous
-        // process. Runs last so crash recovery and the goal loop have already
-        // claimed the sessions they resume (no double resume).
-        try {
-          const rearmed = slackHandler.resumePendingErrorRetries();
-          if (rearmed > 0) timing(`Re-armed ${rearmed} pending error auto-retry(ies) after restart`);
-        } catch (error) {
-          logger.warn('Re-arming pending error auto-retries failed (non-critical)', error);
-        }
-      })
-      .catch((error) => {
-        logger.warn('Crash recovery notifications failed (non-critical)', error);
-      })
-      .finally(() => {
-        // SSOT 2026-11-03 — a message the restart kept from running is sent now, in a session
-        // nothing above resumes (a resumed one sends it at its resume turn; later checks catch a
-        // resume that never came). In `.finally`, so a failed notice pass cannot skip it (#879 R1, fable P2).
-        try {
-          const drained = slackHandler.drainRestartRequeuedFollowups();
-          if (drained > 0) timing(`Sending follow-ups the restart kept from running (${drained} session(s))`);
-        } catch (error) {
-          logger.warn('Sending restart-cut follow-ups failed (non-critical)', error);
-        }
-      });
+    // Notify users whose sessions were interrupted by crash, then the goal, retry and follow-up passes
+    // (non-blocking). After a host boot the reboot is settled only once those passes ran (src/slack/boot-recovery.ts).
+    void runBootRecovery(slackHandler, {
+      hostRebooted,
+      settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
+      confirmSessionsSaved: () => claudeHandler.saveSessionsOrThrow(),
+      timing,
+      logger,
+    });
 
     // Scan channels the bot is a member of (non-blocking)
     scanChannels(app.client)
