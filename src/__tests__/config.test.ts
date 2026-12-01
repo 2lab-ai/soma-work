@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   config,
   getBgKeepaliveMaxMs,
+  getSandboxWeakerNetworkIsolation,
   parseAuthMode,
   parseBool,
   parsePositiveIntEnv,
@@ -304,6 +305,43 @@ describe('getBgKeepaliveMaxMs (#257)', () => {
     expect(getBgKeepaliveMaxMs()).toBe(60_000);
     process.env[ENV_NAME] = '0';
     expect(getBgKeepaliveMaxMs()).toBe(0);
+  });
+});
+
+// `getSandboxWeakerNetworkIsolation` is the only read of `SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION`: whether every
+// sandboxed session, not only an admin's, can check TLS certificates through macOS trustd (gh and other Go tools).
+// Off unless the host's operator sets it; `1` and `true` both turn it on.
+describe('getSandboxWeakerNetworkIsolation', () => {
+  const ENV_NAME = 'SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION';
+  let saved: string | undefined;
+  beforeEach(() => {
+    saved = process.env[ENV_NAME];
+    delete process.env[ENV_NAME];
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env[ENV_NAME];
+    else process.env[ENV_NAME] = saved;
+  });
+
+  it('unset → off', () => {
+    expect(getSandboxWeakerNetworkIsolation()).toBe(false);
+  });
+
+  it.each(['1', 'true'])('%s → on', (raw) => {
+    process.env[ENV_NAME] = raw;
+    expect(getSandboxWeakerNetworkIsolation()).toBe(true);
+  });
+
+  it.each(['0', 'false'])('%s → off', (raw) => {
+    process.env[ENV_NAME] = raw;
+    expect(getSandboxWeakerNetworkIsolation()).toBe(false);
+  });
+
+  it('reads the env on every call (an operator change applies to the next turn)', () => {
+    process.env[ENV_NAME] = '1';
+    expect(getSandboxWeakerNetworkIsolation()).toBe(true);
+    process.env[ENV_NAME] = '0';
+    expect(getSandboxWeakerNetworkIsolation()).toBe(false);
   });
 });
 
