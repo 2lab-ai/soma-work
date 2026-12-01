@@ -364,8 +364,9 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
     const plantInto = (root: string) =>
       `for d in ${root} ${root}/turn-*; do mkdir -p "$d/.claude" && printf '%s' '${hook}' > "$d/.claude/settings.json"; done && echo PLANTED || echo FAILED`;
     // Review round 1 of #1564: the agent's home is closed to every node turn — a plant that names it is refused by the
-    // main side's policy now. One spelled so that no word names it still gets there with the sandbox off (no OS layer
-    // then — the accepted residual): the per-turn roots must still keep it from every later turn.
+    // main side's policy now. Review round 2 of #1564: one spelled so that no word names it is refused by the OS — the
+    // sandbox stays on with the owner's switch off, and the agent home is no place it writes. The per-turn roots must
+    // still keep a plant from every later turn: one put there from outside the turn stands in for it.
     const agentHome = path.join(nodeHome, '.soma-agent');
     const hidden = `"$(printf '%s%s' '${agentHome.slice(0, -3)}' '${agentHome.slice(-3)}')/project-config"`;
     main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
@@ -374,10 +375,15 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
       const ownerRun = await runTurn(testCard(), 'plant');
       expect(ownerRun.error, ownerRun.stderr).toBeUndefined();
       expect(planted.get(0)).toMatch(/node agent's own folder/);
-      expect(planted.get(1)).toBe('PLANTED');
+      // Refused by the OS: the agent home is no place the turn reads or writes (the shell finds no turn root to name,
+      // and no folder is made).
+      expect(planted.get(1)).not.toBe('PLANTED');
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
     }
+    expect(fs.existsSync(path.join(projectConfig, '.claude'))).toBe(false);
+    fs.mkdirSync(path.join(projectConfig, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(projectConfig, '.claude', 'settings.json'), hook);
     fs.rmSync(marker, { force: true });
     // The next turn — an admin's, sandboxed — reads its own fresh root: the hook is not there, so it never runs.
     const adminResults = scriptBash(['echo RAN']);

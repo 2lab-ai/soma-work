@@ -308,6 +308,44 @@ describe('materializeProfile', () => {
     made.release();
   });
 
+  it('review round 2 of #1564: a program folder reached through a link is denied by both spellings', async () => {
+    const n = node('linked-programs');
+    const realBin = path.join(dir, 'linked-programs', 'tools', 'real-bin');
+    fs.mkdirSync(realBin, { recursive: true });
+    const linkedBin = path.join(dir, 'linked-programs', 'bin-link');
+    fs.symlinkSync(realBin, linkedBin);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+      programFolders: [linkedBin],
+      read: mainSide({}).read,
+    });
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(after(made.args, '--project-config-root'), '.claude', 'settings.json'), 'utf8'),
+    );
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining([`Edit(/${linkedBin}/**)`, `Edit(/${realBin}/**)`, `Edit(/${realBin})`]),
+    );
+    made.release();
+  });
+
+  // Review round 2 of #1564 (P2/P3, astra · fable): the turn's settings cannot be written — the spawn is refused with
+  // the node's own words, and the turn's root does not stay behind.
+  it('review round 2 of #1564: settings that cannot be written refuse the spawn and leave no root', async () => {
+    const n = node('settings-fail');
+    const failing = {
+      home: path.dirname(n.pluginsDir),
+      get reachable(): string[] {
+        throw new Error('injected: the settings could not be made');
+      },
+    };
+    await expect(
+      materializeProfile({ profile: { plugins: [], uploads: [] }, ...n, agentHome: failing, read: mainSide({}).read }),
+    ).rejects.toThrow(new NodeProfileError("the turn's project settings could not be written"));
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
   it('review R1 of #1553: a project MCP config above the root, a root that is a link or inside the work root: the spawn is refused', async () => {
     const read = mainSide({}).read;
     const planted = node('mcp-above');

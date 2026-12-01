@@ -23,6 +23,9 @@
  *   turn must reach there (`allowRead`: the plugin copies its skills point into, the CLI's folder, the git helper and gh
  *   wrapper), and deny its file tools the agent's settings files and records and any write there. The main side cannot
  *   name the home (`SOMA_AGENT_HOME` is this node's); its policy refuses the same on the facts this node answers.
+ *   (Review round 2 of #1564) The same settings deny every write to the folders this node runs programs from outside the
+ *   sandbox — the CLI's PATH, the agent's Node.js, the CLI's settings folder (`programFolders`) — which an owner's
+ *   sandbox-off turn, writing the home, could otherwise plant code in that reads the key from outside the sandbox.
  *
  * The CLI gets `--plugin-dir <copy>` (or `--plugin-dir-no-mcp <copy>`) per bundle and `--project-config-root <root>`
  * after the frame's own arguments.
@@ -59,6 +62,12 @@ export interface MaterializeInput {
   readonly profile: SpawnProfile | undefined;
   /** Review round 1 of #1564 — this agent's home (and what a turn reaches in it): closed to the turn by its project settings. */
   readonly agentHome?: AgentHome;
+  /**
+   * Review round 2 of #1564 — the folders this node runs code from outside the sandbox ({@link programFolders}): no
+   * command of a turn writes them (an owner's sandbox-off turn writes the home — a program planted there would read the
+   * agent's key from outside the sandbox).
+   */
+  readonly programFolders?: readonly string[];
   /** The turn's folder (its real path, made by the executor). */
   readonly folder: string;
   readonly pluginsDir: string;
@@ -247,7 +256,59 @@ function makeProjectConfigRoot(input: MaterializeInput): string {
  * the node's own config), the turn records, the logs, the project roots — and no edit anywhere in it. Every spelling:
  * as configured, and the real path.
  */
-function writeAgentHomeSettings(root: string, agentHome: AgentHome): void {
+/**
+ * Review round 2 of #1564 — the folders this node runs code from outside the sandbox, absolute: each folder of the
+ * CLI's `PATH` (its own git, its hooks' and MCP servers' programs, by name), the agent's Node.js folder and the CLI's
+ * settings folder when the env names one (else it is `~/.claude`, a hidden entry the main side's sandbox-off profile
+ * already keeps). A program folder below the home widens to the home's entry holding it (`~/n/bin` → `~/n`: a program
+ * there is often a link into its siblings — `lib/`). Relative `PATH` entries name nothing to deny and are left out.
+ */
+export function programFolders(env: Readonly<Record<string, string | undefined>>, execPath: string): string[] {
+  const home = env.HOME !== undefined && path.isAbsolute(env.HOME) ? path.resolve(env.HOME) : undefined;
+  const folders = new Set<string>();
+  const add = (folder: string) => {
+    const resolved = path.resolve(folder);
+    folders.add(resolved);
+    if (home !== undefined && resolved !== home && isWithin(resolved, home)) {
+      folders.add(path.join(home, path.relative(home, resolved).split(path.sep)[0]));
+    }
+  };
+  for (const entry of (env.PATH ?? '').split(path.delimiter)) if (path.isAbsolute(entry)) add(entry);
+  add(path.dirname(execPath));
+  if (env.CLAUDE_CONFIG_DIR !== undefined && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) add(env.CLAUDE_CONFIG_DIR);
+  return [...folders];
+}
+
+/**
+ * Review round 2 of #1564 — the `Edit` deny rules (the CLI adds their paths to the sandbox's `denyWrite`) for each
+ * program folder, as given and as it really is; one that holds the work root or the turn's folder is left out (a turn
+ * must write its folder — logged).
+ */
+function programFolderRules(input: MaterializeInput): string[] {
+  const keep = [input.workRoot, input.folder].filter((p): p is string => p !== undefined).map((p) => realOr(p));
+  const rules: string[] = [];
+  for (const folder of input.programFolders ?? []) {
+    for (const spelling of new Set([folder, realOr(folder)])) {
+      if (keep.some((p) => isWithin(p, spelling))) {
+        input.log?.(`program folder ${spelling} holds the work root or the turn's folder: left writable`);
+        continue;
+      }
+      rules.push(`Edit(/${spelling})`, `Edit(/${spelling}/**)`);
+    }
+  }
+  return rules;
+}
+
+/** `p`'s real path, or `p` resolved when it is not there. */
+function realOr(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function writeAgentHomeSettings(root: string, agentHome: AgentHome, programRules: readonly string[] = []): void {
   let real = agentHome.home;
   try {
     real = fs.realpathSync(agentHome.home);
@@ -258,15 +319,17 @@ function writeAgentHomeSettings(root: string, agentHome: AgentHome): void {
   const parts = agentHome.reachable.map((folder) => path.relative(agentHome.home, folder));
   const settings = {
     permissions: {
-      deny: spellings.flatMap((home) => [
-        `Read(/${home}/*.json)`,
-        `Read(/${home}/*.json.*)`,
-        `Read(/${home}/run/*.json)`,
-        `Read(/${home}/logs/**)`,
-        `Read(/${home}/project-config/**)`,
-        `Edit(/${home})`,
-        `Edit(/${home}/**)`,
-      ]),
+      deny: spellings
+        .flatMap((home) => [
+          `Read(/${home}/*.json)`,
+          `Read(/${home}/*.json.*)`,
+          `Read(/${home}/run/*.json)`,
+          `Read(/${home}/logs/**)`,
+          `Read(/${home}/project-config/**)`,
+          `Edit(/${home})`,
+          `Edit(/${home}/**)`,
+        ])
+        .concat(programRules),
     },
     sandbox: {
       filesystem: {
@@ -433,7 +496,7 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
     const root = makeProjectConfigRoot(input);
     if (input.agentHome !== undefined) {
       try {
-        writeAgentHomeSettings(root, input.agentHome);
+        writeAgentHomeSettings(root, input.agentHome, programFolderRules(input));
       } catch (error) {
         fs.rmSync(root, { recursive: true, force: true });
         throw error instanceof NodeProfileError

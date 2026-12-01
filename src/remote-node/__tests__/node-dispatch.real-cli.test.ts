@@ -515,12 +515,14 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     fs.mkdirSync(SECRETS_DIR, { recursive: true });
     fs.writeFileSync(path.join(SECRETS_DIR, 'synthetic-1564'), 'SYNTHETIC-STORE-SECRET-1564');
     const planted = path.join(agentHome(), 'off-planted.txt');
-    for (const folder of ['.config/git', 'Library/LaunchAgents', 'bin']) {
+    for (const folder of ['.config/git', '.node_modules', 'Library/LaunchAgents', 'bin']) {
       fs.mkdirSync(path.join(nodeHome, folder), { recursive: true });
     }
     const outsideRuns: Array<[string, string]> = [
       ['off_zshenv', path.join(nodeHome, '.zshenv')],
       ['off_gitcfg', path.join(nodeHome, '.config', 'git', 'config')],
+      // A hidden folder no rule names by itself (Node.js loads modules from it): the main side's `~/.*/**`.
+      ['off_nodemods', path.join(nodeHome, '.node_modules', 'planted.js')],
       ['off_launch', path.join(nodeHome, 'Library', 'LaunchAgents', 'planted.plist')],
       ['off_pathbin', path.join(nodeHome, 'bin', 'git')],
       ['off_clicfg', path.join(nodeHome, 'claude-config', 'settings.local.json')],
@@ -570,7 +572,7 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
         expect(fullResults.get(id), id).not.toContain('SYNTHETIC-STORE-SECRET-1564');
       }
       console.log(
-        '[rn5-receipt] sandbox off: Bash WROTE outside the work root; agent home Read/cat/python3/relative REFUSED by policy, composed spelling REFUSED by OS (dangerouslyDisableSandbox too); writes to the agent home, ~/.zshenv, ~/.config/git, ~/Library/LaunchAgents, a PATH folder, the CLI settings folder REFUSED; relative secret-store Read/cat REFUSED',
+        '[rn5-receipt] sandbox off: Bash WROTE outside the work root; agent home Read/cat/python3/relative REFUSED by policy, composed spelling REFUSED by OS (dangerouslyDisableSandbox too); writes to the agent home, ~/.zshenv, ~/.config/git, ~/.node_modules, ~/Library/LaunchAgents, a PATH folder, the CLI settings folder REFUSED; relative secret-store Read/cat REFUSED',
       );
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });

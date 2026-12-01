@@ -1500,17 +1500,38 @@ const NODE_TURN_OPTION_KEYS = [
  * check TLS on macOS. Review round 1 of #1564 (D4: as on the main host) — no command reads a login of the node's home
  * (its keys, the gh login, cloud logins: `credentialPaths`, by `~`, which the node's CLI expands); the agent's own home
  * is closed by the node itself (it alone knows where it is — `node-profile.ts`).
+ *
+ * Review round 2 of #1564 — the owner's switch (`sandboxOff`, D3 "the owner can turn it off") turns off the write root
+ * and the network allowlist, not the OS layer: on the owner's sandbox-off turn the commands still run in the sandbox,
+ * reach every domain, read nothing the default profile denies — the node key stays unreadable however a command spells
+ * its path — and write the owner's files ({@link NODE_SANDBOX_OFF_WRITE}) but not what code outside the sandbox later
+ * runs or trusts ({@link NODE_SANDBOX_OFF_DENY_WRITE}; the node adds its own home and program folders): a program, a
+ * setting or a library planted there would read the key from outside. No command leaves the sandbox:
+ * `allowUnsandboxedCommands: false` ignores `dangerouslyDisableSandbox`, nothing is excluded (a project's
+ * `excludedCommands` are ignored under this `--settings`, and a node turn loads no user settings — `settingSources:
+ * ['project']`), and unix sockets stay shut (a socket of a program outside the sandbox — a terminal multiplexer, a
+ * container daemon — would run a command outside it).
  */
-function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']> {
+function nodeSandboxProfile(options: {
+  /** The owner's own turn with the owner's sandbox switch off (the port's `sandbox: 'off'`). */
+  readonly ownerSwitchOff: boolean;
+  /** The speaker's network allowlist switch, on the node owner's own turn only. */
+  readonly networkOff: boolean;
+}): NonNullable<Options['sandbox']> {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     enableWeakerNetworkIsolation: true,
-    filesystem: { denyRead: credentialPaths('~') },
+    filesystem: {
+      ...(options.ownerSwitchOff
+        ? { allowWrite: [...NODE_SANDBOX_OFF_WRITE], denyWrite: [...NODE_SANDBOX_OFF_DENY_WRITE] }
+        : {}),
+      denyRead: credentialPaths('~'),
+    },
     network: {
-      ...(networkOff
+      ...(options.networkOff || options.ownerSwitchOff
         ? { allowedDomains: ['*'] }
         : { allowedDomains: [...DEV_DOMAIN_ALLOWLIST, NODE_TURN_PROXY_HOST], strictAllowlist: true }),
       // The git helper connects to the turn proxy directly (`curl --noproxy '*'`, so the turn token passes no other
@@ -1525,10 +1546,26 @@ function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']
 const NODE_TURN_PROXY_HOST = '127.0.0.1';
 
 /**
+ * Review round 2 of #1564 — where an owner's sandbox-off node turn writes: the node home and the temp folders (`~` is
+ * the node's — its CLI expands it). Not the rest of the disk: the toolchain outside the home (Homebrew, `/usr/local`,
+ * the apps) is code that runs outside the sandbox.
+ */
+const NODE_SANDBOX_OFF_WRITE = ['~', '/tmp', '/private/tmp', '/private/var/folders'] as const;
+
+/**
+ * … and what it does not write there: the home's hidden entries (shell startup files, git, npm and the CLI's own
+ * settings, the caches `npx` runs from, interpreters' user libraries) and its Library (launch agents, user site
+ * packages) — each run or trusted later by code outside the sandbox: the node's CLI (its own git), its hooks and MCP
+ * servers, the agent, a login. Globs: the entry and all below it.
+ */
+const NODE_SANDBOX_OFF_DENY_WRITE = ['~/.*', '~/.*/**', '~/Library', '~/Library/**'] as const;
+
+/**
  * A node turn's options: the card's folder relative to the node's work root (#1533 — the port's), the env the port cut
  * (no main credential or path — the node's proxy is the CLI's LLM), the listed options of the ordinary assembly, project
- * settings from the root the node makes (#1533), the node's sandbox profile unless the port says the owner's switch
- * applies (D3), its policy hook (which refuses the native file writers, R15), and the port's remote spawner. The
+ * settings from the root the node makes (#1533), the node's sandbox profile — its write root and network allowlist off
+ * where the port says the owner's switch applies (D3; review round 2 of #1564: the sandbox itself stays on) — its
+ * policy hook (which refuses the native file writers, R15), and the port's remote spawner. The
  * plugins go to the port by their paths here; the node puts its own copies in.
  */
 function nodeTurnOptions(
@@ -1589,8 +1626,12 @@ function nodeTurnOptions(
     settings: { permissions: { deny: homeCredentialReadDenyRules() } },
   };
   // Review R1 of #1553 (P2) — the speaker's network switch on the node owner's own turn only: anyone else's turn on it
-  // (an admin's instruction, a turn nobody known said) keeps the default allowlist.
-  if (prepared.sandbox === 'on') options.sandbox = nodeSandboxProfile(args.networkOff && prepared.ownerTurn);
+  // (an admin's instruction, a turn nobody known said) keeps the default allowlist. Review round 2 of #1564 — every node
+  // turn is sandboxed; the owner's switch (the port says when it applies) frees the writes and the network only.
+  options.sandbox = nodeSandboxProfile({
+    ownerSwitchOff: prepared.sandbox === 'off',
+    networkOff: args.networkOff && prepared.ownerTurn,
+  });
   const from = ordinary as Record<string, unknown>;
   const to = options as Record<string, unknown>;
   for (const key of NODE_TURN_OPTION_KEYS) if (from[key] !== undefined) to[key] = from[key];
