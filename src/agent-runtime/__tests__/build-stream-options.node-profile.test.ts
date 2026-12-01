@@ -162,9 +162,14 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect(Object.keys(filesystem ?? {})).toEqual(['denyRead']);
     expect(filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
     for (const entry of filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);
-    // The file tools read none of them either — sandbox on or off.
+    // The file tools read none of them either — sandbox on or off. Bot review of #1564 at 83fb8c7d (P1): and the CLI's
+    // own file writers write only its working folder (the card's) — held in the writer itself, where the file is opened,
+    // not only by the main side's judgment of the node's facts a moment before.
     expect(options.settings).toEqual({
-      permissions: { deny: expect.arrayContaining(['Read(~/.config/gh)', 'Read(~/.config/gh/**)']) },
+      permissions: {
+        deny: expect.arrayContaining(['Read(~/.config/gh)', 'Read(~/.config/gh/**)']),
+        blockWritesOutsideWorkingDirectories: true,
+      },
     });
     // The node's git helper and gh wrapper reach its loopback turn proxy from inside the sandbox.
     expect(options.sandbox?.network?.allowedDomains).toEqual([...DEV_DOMAIN_ALLOWLIST, '127.0.0.1']);
@@ -202,7 +207,9 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     const { filesystem, ...rest } = options.sandbox ?? {};
     expect(JSON.stringify(rest)).not.toContain('/');
     // Review round 1 of #1564: the node home's logins stay closed to the file tools.
-    expect(options.settings).toEqual({ permissions: { deny: expect.arrayContaining(['Read(~/.aws/**)']) } });
+    expect(options.settings).toEqual({
+      permissions: { deny: expect.arrayContaining(['Read(~/.aws/**)']), blockWritesOutsideWorkingDirectories: true },
+    });
   });
 
   it('V4c.2: the turn’s uploads go to the port once, then the session holds none', async () => {

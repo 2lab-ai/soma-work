@@ -40,6 +40,7 @@ import { z } from 'zod';
 import { resetAdminUsersCache } from '../../admin-utils';
 import { getClaudeChildProcessRegistry } from '../../agent-runtime/claude-child-process-registry';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
+import type { PathFactsHost } from '../../agent-runtime/policy/path-facts';
 import {
   lastToolResults,
   type MockMessagesApi,
@@ -85,6 +86,8 @@ let firstModelCallAt: number | undefined;
 let cardCounter = 0;
 /** Every tool result's whole text, by id (the last turn's). */
 const fullResults = new Map<string, string>();
+/** Run after each judgment of a call on the node's facts, before the CLI acts on it. */
+let afterJudge: (() => void) | undefined;
 
 function text(value: string): MockReply {
   return { blocks: [{ type: 'text', text: value }], stopReason: 'end_turn' };
@@ -154,8 +157,24 @@ function deps(): BuildStreamOptionsDeps {
     checkMcpToolPermission: () => null,
     claudeTmpRoot: path.join(root, 'main-claude-tmp'),
     getEnvSkillRegistry: () => ({ pluginNames: new Set<string>(), pluginsDir: path.join(root, 'main-plugins') }),
-    // What the dispatch gate hands the builder once `remoteNodes.dispatch` is on and the placement is an admin's.
-    nodeTurns: main.services.nodeTurns,
+    // What the dispatch gate hands the builder once `remoteNodes.dispatch` is on and the placement is an admin's — its
+    // workspace's judgments followed by `afterJudge` (bot review of #1564 at 83fb8c7d: a change between the judgment and
+    // the write).
+    nodeTurns: {
+      prepare: (request) => {
+        const prepared = main.services.nodeTurns.prepare(request);
+        return {
+          ...prepared,
+          workspace: {
+            async judge<T>(judge: (facts: PathFactsHost) => T): Promise<T> {
+              const verdict = await prepared.workspace.judge(judge);
+              afterJudge?.();
+              return verdict;
+            },
+          },
+        };
+      },
+    },
   };
 }
 
@@ -342,6 +361,29 @@ describe('a node card’s writes are judged by the main side’s policy on the n
     expect(results.get('toolu_w_link')).toMatchObject({ isError: true });
     expect(fs.existsSync(path.join(outside, 'escape.txt'))).toBe(false);
     console.log('[rn5-receipt] V5.1 node writes: inside Write+Edit landed, outside REFUSED, through a link REFUSED');
+  }, 300_000);
+
+  it('bot review of #1564 at 83fb8c7d (P1): a folder swapped for a link out after the main side judged the write — the CLI itself refuses it', async () => {
+    const card = testCard();
+    const pivot = path.join(card.folder, 'pivot');
+    fs.mkdirSync(pivot);
+    // The main side judges `pivot/swapped.txt` with `pivot` a folder of the card (allowed); right after — before the CLI
+    // opens the file — `pivot` becomes a link out of the card, as a background command of the turn could make it.
+    afterJudge = () => {
+      if (!fs.lstatSync(pivot).isDirectory()) return;
+      fs.renameSync(pivot, `${pivot}-was`);
+      fs.symlinkSync(outside, pivot);
+    };
+    try {
+      const results = script([['toolu_swap', 'Write', { file_path: 'pivot/swapped.txt', content: 'x' }]]);
+      await runTurn(card, 'write through the pivot');
+      expect(fs.lstatSync(pivot).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(path.join(outside, 'swapped.txt'))).toBe(false);
+      expect(results.get('toolu_swap')?.isError).toBe(true);
+      console.log('[rn5-receipt] write after a swap: main side allowed (facts before), CLI REFUSED, nothing outside');
+    } finally {
+      afterJudge = undefined;
+    }
   }, 300_000);
 
   it('V5.3 — with the owner’s sandbox off, the write boundary and the secret paths still refuse', async () => {
