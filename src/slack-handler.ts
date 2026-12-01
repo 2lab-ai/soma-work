@@ -30,6 +30,7 @@ import { phaseOf, slotGoalInFlight, slotHoldOf } from '@soma/slack/goal/read';
 import { OutputFlag } from '@soma/slack/output-flags';
 import { isLocalSlashCommand, shouldForwardAsLocalSlashCommand } from '@soma/slack/pipeline/local-slash-command';
 import { runWithTimeout } from '@soma/slack/pipeline/stream-executor-cleanup-helpers';
+import { isAdmittedReplay } from '@soma/slack/replay-admission';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
 import { markPersonStop } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
@@ -1097,6 +1098,7 @@ export class SlackHandler {
         verbatimPrompt?: boolean;
         hostTurn?: boolean;
         actorUnknown?: boolean;
+        admittedReplay?: string;
       },
       text: string,
       opts?: { compactRedispatch?: boolean },
@@ -3992,12 +3994,19 @@ export class SlackHandler {
     const approvals = this.instructionApprovals;
     if (!approvals || event.synthetic || !event.user || !event.thread_ts) return undefined;
     if (event.channel.startsWith('D')) return undefined;
-    // Host replays of a turn already admitted (post-compact, goal continuation, the emergency /compact replay that runs
-    // as its sender — #1533) are not new words.
+    // Host replays of a turn already admitted (post-compact, goal continuation) are not new words. So is a node card's
+    // emergency /compact replay that runs as its sender (#1533) — while its admission is that of this very message: its
+    // session, sender, ts and words; edited words (a queued replay's Edit) go through the gate.
+    if (event.routeContext?.compactRedispatch || event.routeContext?.goalContinuation) return undefined;
     if (
-      event.routeContext?.compactRedispatch ||
-      event.routeContext?.goalContinuation ||
-      event.routeContext?.admittedReplay
+      event.user &&
+      isAdmittedReplay(event.routeContext?.admittedReplay, {
+        channel: event.channel,
+        threadTs: event.thread_ts,
+        user: event.user,
+        ts: event.ts,
+        text: event.text ?? '',
+      })
     )
       return undefined;
     // Nothing to run: no words, no files.
@@ -5990,12 +5999,19 @@ export class SlackHandler {
         return 'queued';
       }
 
-      // #1533 (review R1 of #1553) — a node card's attachments go to its folder on the node, which a turn gets only
-      // before its CLI starts (`session.nodeUploads`): pushed into the running turn, the prompt would name this host's
-      // copies, which the node does not have. The message waits for the next turn, whose options hand them over.
+      // #1533 — a running node card's turn has its speaker's powers (its sandbox goes by who spoke). What joins it must
+      // be what an idle card would run with the same powers: so it waits for the next turn when
+      // - it carries attachments (review R1 of #1553): they go to the card's folder on the node, which a turn gets only
+      //   before its CLI starts (`session.nodeUploads`) — pushed now, the prompt would name this host's copies;
+      // - nobody known sent it (review R2: `routeContext.actorUnknown` — a dashboard send with no signed-in actor runs
+      //   as the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs.
+      const nodeCard = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
       if (
-        event.files?.length &&
-        this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.nodePlacement
+        nodeCard?.nodePlacement &&
+        (event.files?.length ||
+          event.routeContext?.actorUnknown === true ||
+          !event.user ||
+          event.user !== nodeCard.ownerId)
       ) {
         this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
         return 'queued';

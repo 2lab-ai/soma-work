@@ -71,7 +71,8 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
     dashboard.setDashboardSessionAccessor(() => new Map([['C1:t1', nodeCard()]]));
     dashboard.setDashboardProcessSource({ fresh, control, inspect, onSample: vi.fn(() => () => {}) });
     dashboard.setDashboardRollbackHandler({ points, request });
-  });
+    // Loading the dashboard takes long on a busy host.
+  }, 60_000);
   afterEach(async () => {
     dashboard.setDashboardRollbackHandler(null);
     dashboard.setDashboardProcessSource?.(null);

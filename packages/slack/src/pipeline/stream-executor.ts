@@ -53,6 +53,7 @@ import {
   reportReleaseNotesFailure,
   SESSION_ROUTING,
 } from '../release-notes-poster';
+import { replayAdmission } from '../replay-admission';
 import type { RequestAbortReason, RequestCoordinator } from '../request-coordinator';
 import {
   buildSafeguardHaltBlocks,
@@ -709,6 +710,8 @@ interface StreamExecutorDeps {
       verbatimPrompt?: boolean;
       hostTurn?: boolean;
       actorUnknown?: boolean;
+      /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`). */
+      admittedReplay?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -1073,6 +1076,11 @@ interface RequestToolStats {
  */
 function actorUnknownOf(params: { isUserInput?: boolean; hostTurn?: boolean; actorUnknown?: boolean }): boolean {
   return params.actorUnknown === true || params.hostTurn === true || params.isUserInput === false;
+}
+
+/** #1533 — a card placed on a remote node. */
+function isNodeCard(session: { nodePlacement?: unknown } | undefined): boolean {
+  return session?.nodePlacement !== undefined && session?.nodePlacement !== null;
 }
 
 /** #1533 — where a node card's uploads go (`placeUploadsOnNode` of the bot's file handler). */
@@ -2160,8 +2168,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         repos: channelInfo?.repos,
         confluenceUrl: channelInfo?.confluenceUrl,
         // #1533 — `user` is who spoke only for a person's own message: a host turn, a synthetic one and a send with no
-        // known actor run as the owner without the owner having said them.
-        ...(actorUnknownOf(params) ? { actorUnknown: true } : {}),
+        // known actor run as the owner without the owner having said them. A node card's only (its sandbox goes by
+        // the speaker); any other card's context is as before.
+        ...(isNodeCard(session) && actorUnknownOf(params) ? { actorUnknown: true } : {}),
       };
 
       // Create stream context — logVerbosity/showThinking are getters so mid-stream changes apply
@@ -5200,12 +5209,17 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // the boundary handler can re-dispatch it after compaction completes.
     const failedTurnText = typeof (error as any)?.failedTurnText === 'string' ? (error as any).failedTurnText : null;
     const failedTurnLiteral = (error as any)?.failedTurnLiteral === true;
-    // #1533 — who sent it (attached with the text): never the owner in their place.
+    // #1533 (review R1 · R2 of #1553) — on a node card, who sent it (attached with the text): never the owner in their
+    // place (its sandbox goes by the speaker). Any other card replays as before this PR: as the owner, no mark.
+    const nodeCard = isNodeCard(session);
     const failedTurnUser =
-      typeof (error as any)?.failedTurnUser === 'string' && (error as any).failedTurnUser
+      nodeCard && typeof (error as any)?.failedTurnUser === 'string' && (error as any).failedTurnUser
         ? ((error as any).failedTurnUser as string)
         : null;
-    const failedTurnActorUnknown = (error as any)?.failedTurnActorUnknown === true || failedTurnUser === null;
+    const failedTurnActorUnknown =
+      nodeCard && ((error as any)?.failedTurnActorUnknown === true || failedTurnUser === null);
+    const replayTs = `${Date.now() / 1000}`;
+    const replayUser = failedTurnUser ?? (session.ownerId || '');
 
     // Proactive transcript repair (field incident 2026-07-07, ccee16e0): the
     // `/compact` we are about to run replays the FULL transcript through the
@@ -5241,12 +5255,24 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       ? {
           channel,
           threadTs,
-          // #1533 — the overflowed turn's sender, not the owner: an admin's instruction replays as the admin's. A text
-          // whose sender was not attached replays as the owner's — marked so (no owner's sandbox-off on a node card).
-          user: failedTurnUser ?? (session.ownerId || ''),
-          ts: `${Date.now() / 1000}`,
+          // #1533 — a node card's overflowed turn replays as its sender: an admin's instruction as the admin's, admitted
+          // for exactly its words (the gate let it through once); one whose sender was not known as the owner's, marked
+          // so (no owner's sandbox-off). Any other card: the owner, as before.
+          user: replayUser,
+          ts: replayTs,
           ...(failedTurnLiteral ? { verbatimPrompt: true } : {}),
           ...(failedTurnActorUnknown ? { actorUnknown: true } : {}),
+          ...(failedTurnUser !== null && failedTurnUser !== session.ownerId
+            ? {
+                admittedReplay: replayAdmission({
+                  channel,
+                  threadTs,
+                  user: failedTurnUser,
+                  ts: replayTs,
+                  text: failedTurnText,
+                }),
+              }
+            : {}),
         }
       : null;
     session.model = fallbackModel;
