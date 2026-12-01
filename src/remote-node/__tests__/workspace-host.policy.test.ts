@@ -108,6 +108,21 @@ describe('the node agent’s own home is closed to every node turn, admins inclu
     ],
     ['the folder’s own name after a cd', 'Bash', { command: 'cd ~ && cat .soma-agent/credentials.json' }],
     ['a tar of the home', 'Bash', { command: `tar czf /tmp/x.tgz ${AGENT}` }],
+    // Bot review of #1564 at 282f2e99 (P1): a URL ends where the shell's word does — an operator or a redirection
+    // right after it starts another word, and a URL that climbs (`/..`) is a relative path to the shell.
+    [
+      'a path after a URL and `;` with no space',
+      'Bash',
+      { command: 'curl https://example.com/a;cat<home-link/credentials.json' },
+    ],
+    [
+      'a path after a URL and `&&`',
+      'Bash',
+      { command: 'curl -s https://example.com/a&&cat<home-link/credentials.json' },
+    ],
+    ['a path after a URL and a pipe', 'Bash', { command: 'echo https://example.com/a|cat - home-link/config.json' }],
+    ['a redirection right after a URL', 'Bash', { command: 'echo https://example.com/a>/tmp/x<home-link/config.json' }],
+    ['a “URL” that climbs back into the folder', 'Bash', { command: 'cat https://x/../../home-link/credentials.json' }],
   ];
 
   it.each(READS)('%s — refused, for the owner and for an admin', async (_label, tool, input) => {

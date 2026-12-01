@@ -7,6 +7,7 @@
  * names more paths than one round carries is refused with words that say so.
  */
 import { describe, expect, it } from 'vitest';
+import { checkDevopsSecretPath } from '../../agent-runtime/policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../../agent-runtime/policy/native-write-boundary';
 import {
   evaluateToolPolicy,
@@ -77,6 +78,17 @@ describe('a call that names many paths asks the node once (fable P1)', () => {
     const r = await verdict;
     expect(r.decision, r.reason).toBe('allow');
     expect(node.rounds()).toBe(1);
+  });
+
+  it('the home is the turn’s setting: a `~` path asks for it once a turn — later calls take one round', async () => {
+    const node = memoryNode(entries());
+    const workspace = createNodeWorkspace(node.answer);
+    const read = () => workspace.judge((facts) => checkDevopsSecretPath('~/soma-work/card/a1.txt', facts));
+    expect(await read()).toBeNull();
+    // The home first (with everything else the call names), then the paths under it.
+    expect(node.rounds()).toBe(2);
+    expect(await read()).toBeNull();
+    expect(node.rounds()).toBe(3);
   });
 
   it('a URL is not a path: nothing of a link is asked about', async () => {

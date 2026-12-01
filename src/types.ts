@@ -540,13 +540,6 @@ export interface ConversationSession {
    */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /**
-   * #1534 — the node card's running turn is its owner's own (`ownerTurn` of the node-turn port: its known speaker is the
-   * node's owner). Set as each node turn is prepared, cleared before; a running turn of anyone else (an admin's, one
-   * nobody known said) takes none of the owner's words into it — they would run with that turn's powers, not the
-   * owner's. Runtime-only — NOT persisted.
-   */
-  nodeTurnOwnerTurn?: boolean;
-  /**
    * `attempt_id` of the incident attempt whose run the HOST observed finish
    * (completion path only — never the model, message text, or a command).
    * The ingress requires it to equal the currently owning attempt before it
