@@ -109,11 +109,11 @@ export const TURN_TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp'];
 /**
  * Bot review of #1564 at 718a1319 (P1) — the CLI's PATH with no folder a turn can write: the CLI runs programs by name
  * outside the sandbox (its own git, its hooks' and MCP servers' programs), so a program planted on its PATH would run
- * there and read the agent's key. Kept: absolute entries neither inside nor above a `writable` root, as written and as
- * the file system resolves them (a link into the work root is the work root), holding no program that is a link into
- * one. Dropped: relative and empty entries (the
- * folder the CLI stands in — the card's), and the rest; none kept, the system folders. Read once, when the agent
- * starts. Undefined stays undefined.
+ * there and read the agent's key. Each absolute entry is handed over as the file system resolves it when the agent
+ * starts (no link a turn could make or swap later stays on the way — bot review at 38427036), and kept only when that
+ * folder is neither inside nor above a `writable` root and holds no program whose link resolves into one, or does not
+ * resolve (`resolutionPlaces`). Dropped: relative and empty entries (the folder the CLI stands in — the card's), those
+ * that do not resolve, and the rest; none kept, the system folders. Undefined stays undefined.
  */
 export function runnablePath(pathEnv: string | undefined, writable: readonly string[]): string | undefined {
   if (pathEnv === undefined) return undefined;
@@ -148,14 +148,21 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
       }
     });
   };
-  const kept = pathEnv
-    .split(path.delimiter)
-    .filter(
-      (entry) =>
-        path.isAbsolute(entry) &&
-        spellings(entry).every((p) => roots.every((root) => !within(p, root) && !within(root, p))) &&
-        !linksIntoWritable(entry),
-    );
+  // Bot review at 38427036 (P1): each folder as the file system resolves it now — the CLI is handed that, so no link a
+  // turn could make or swap later stays on its PATH; one that does not resolve goes.
+  const kept: string[] = [];
+  for (const entry of pathEnv.split(path.delimiter)) {
+    if (!path.isAbsolute(entry)) continue;
+    let real: string;
+    try {
+      real = fs.realpathSync(entry);
+    } catch {
+      continue;
+    }
+    if (roots.some((root) => within(real, root) || within(root, real))) continue;
+    if (linksIntoWritable(real) || kept.includes(real)) continue;
+    kept.push(real);
+  }
   // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in.
   return kept.length > 0 ? kept.join(path.delimiter) : SYSTEM_PATH;
 }
