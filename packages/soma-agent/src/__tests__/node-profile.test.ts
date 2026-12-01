@@ -271,7 +271,7 @@ describe('materializeProfile', () => {
         ),
         CLAUDE_CONFIG_DIR: path.join(home, 'claude-config'),
       },
-      '/opt/node/bin/node',
+      ['/opt/node/bin/node'],
     );
     // Each PATH folder (relative ones name nothing), the home's entry holding one below it (`~/n/bin` → `~/n`: its
     // programs are links into `lib/`), the agent's Node.js folder, the CLI's settings folder.
@@ -332,6 +332,24 @@ describe('materializeProfile', () => {
       }),
     ).rejects.toThrow(/inside the work root/);
     expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
+  // Bot review at f3af6e14 (P1): the agent's own entry point (`selfCommand` — what a relayed MCP server starts outside the
+  // sandbox) is a program folder too.
+  it('review round 3 of #1564: the agent script is a program folder — inside the work root it refuses the spawn', async () => {
+    const n = node('script-inside-work');
+    const script = path.join(n.workRoot, 'agent', 'dist', 'cli.js');
+    const folders = programFolders({ HOME: path.join(dir, 'script-inside-work') }, ['/usr/bin/node', script]);
+    expect(folders).toEqual(expect.arrayContaining(['/usr/bin', path.dirname(script)]));
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root/);
   });
 
   it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
