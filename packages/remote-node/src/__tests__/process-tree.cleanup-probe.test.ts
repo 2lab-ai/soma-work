@@ -1,0 +1,95 @@
+/**
+ * #1545 (b) — the RN-1 cleanup items triaged "before RN-5 dispatch" that were still open:
+ *
+ * - "Cancel signature verification when the scan deadline expires": a signature check still running at the scan's
+ *   deadline counted as not verified, but its `codesign` went on (up to a minute) — now it is killed then.
+ * - "Probe the required ps invocation before accepting work": the node took work when a `ps` was on PATH, without
+ *   running the very listing the cleanup needs — now that listing must run and parse before the node takes work.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { isTrustedAppBundle, processListingProblem, verifiedAppBundles } from '../process-tree';
+
+let dir: string;
+beforeEach(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'process-tree-rn5-')));
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A stand-in `codesign` that writes its pid and then hangs. */
+function hangingVerifier(): { program: string; pidFile: string } {
+  const pidFile = path.join(dir, 'verifier.pid');
+  const program = path.join(dir, 'codesign');
+  fs.writeFileSync(program, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
+  return { program, pidFile };
+}
+
+async function until(probe: () => boolean, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!probe()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+describe('a signature check is cancelled at the scan deadline (#1545 b)', () => {
+  it('an aborted check answers false at once and its verifier process is gone', async () => {
+    const { program, pidFile } = hangingVerifier();
+    const controller = new AbortController();
+    const started = Date.now();
+    const verdict = isTrustedAppBundle('/Applications/X.app', 'anchor apple generic', { program, signal: controller.signal });
+    await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '');
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    expect(alive(pid)).toBe(true);
+    controller.abort();
+    expect(await verdict).toBe(false);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await until(() => !alive(pid));
+  });
+
+  it('verifiedAppBundles stops the checks still running at its deadline', async () => {
+    const { program, pidFile } = hangingVerifier();
+    const home = dir;
+    const uid = process.getuid?.() ?? 0;
+    const since = Date.now() - 1_000;
+    const row = { pid: 4242, ppid: 1, uid, state: 'S', started: new Date().toISOString(), path: '' };
+    const lines = ['4242 NOENV /Applications/Hanging.app/Contents/MacOS/Hanging'];
+    const trusted = await verifiedAppBundles(lines, [row], {
+      uid,
+      since,
+      home,
+      deadline: Date.now() + 300,
+      verifier: program,
+    });
+    expect(trusted.size).toBe(0);
+    await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '');
+    const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    await until(() => !alive(pid));
+  });
+});
+
+describe('the node runs the process listing it needs before it takes work (#1545 b)', () => {
+  it('the real listing passes', () => {
+    expect(processListingProblem()).toBeUndefined();
+  });
+
+  it('a `ps` that is on PATH but cannot give the listing is a reason to refuse work', () => {
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\necho "ps: option not supported" >&2\nexit 1\n', { mode: 0o755 });
+    expect(processListingProblem({ PATH: bin })).toMatch(/ps/);
+    fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\necho garbage\n', { mode: 0o755 });
+    expect(processListingProblem({ PATH: bin })).toMatch(/ps/);
+  });
+});

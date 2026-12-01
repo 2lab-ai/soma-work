@@ -1,0 +1,41 @@
+/**
+ * #1552 (carried, "RN-5 전 필수"): which MCP servers of a node card stay on the main side (relayed). Before, only a
+ * server with `env` or `headers` was relayed — one whose credential sat in its arguments (`--api-key …`) or its URL
+ * (`?token=…`, `user:pass@`) went to the node as it was, credential and all. Now a credential-looking argument or URL
+ * keeps the server on the main side, and those values join the relayed secrets the wire guard refuses in a spawn frame.
+ */
+import { describe, expect, it } from 'vitest';
+import { splitNodeMcpServers } from '../../mcp-config-builder';
+import { relayedValues } from '../node-turns';
+
+let n = 0;
+const ids = () => `relay_${String(++n).padStart(8, '0')}`;
+
+function split(config: Record<string, unknown>) {
+  const out = splitNodeMcpServers({ ext: config }, ids);
+  return { relayed: out.relays.length === 1, values: out.relays[0] ? relayedValues(out.relays[0].config) : [] };
+}
+
+describe('a server whose credential is in its arguments or its URL stays on the main side (#1552)', () => {
+  it.each([
+    ['a flag and its value', { command: 'npx', args: ['-y', 'some-mcp', '--api-key', 'sk-live-1234567890'] }, 'sk-live-1234567890'],
+    ['flag=value', { command: 'npx', args: ['some-mcp', '--token=abcdef1234567890'] }, 'abcdef1234567890'],
+    ['a password flag', { command: 'db-mcp', args: ['--password', 'hunter2hunter2'] }, 'hunter2hunter2'],
+    ['a known token shape', { command: 'gh-mcp', args: ['ghp_abcdefghijklmnopqrstuvwxyz0123456789'] }, 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'],
+    ['a URL query credential', { type: 'http', url: 'https://api.example.com/mcp?access_token=XYZsecret12345' }, 'XYZsecret12345'],
+    ['URL user info', { type: 'sse', url: 'https://user:pass1234567@mcp.example.com/sse' }, 'pass1234567'],
+    ['a URL in an argument', { command: 'proxy-mcp', args: ['--upstream', 'https://x.example.com/?key=k-0123456789ab'] }, 'k-0123456789ab'],
+  ])('%s', (_label, config, secret) => {
+    const { relayed, values } = split(config);
+    expect(relayed).toBe(true);
+    expect(values).toContain(secret);
+  });
+
+  it.each([
+    ['a plain stdio server', { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/U0X/work'] }],
+    ['a URL with nothing secret', { type: 'http', url: 'https://mcp.example.com/mcp?region=eu' }],
+    ['a flag that only names a key file path', { command: 'x-mcp', args: ['--config', '/etc/x.json', '--verbose'] }],
+  ])('%s still goes to the node as it is', (_label, config) => {
+    expect(split(config).relayed).toBe(false);
+  });
+});

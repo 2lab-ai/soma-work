@@ -111,6 +111,8 @@ describe('GitCredentials', () => {
   it('the turn’s end revokes its tokens through GitHub (DELETE /installation/token) and forgets their values', async () => {
     const git = credentials();
     await git.issue(TURN, REQUEST);
+    // Near its expiry the turn's token is not reused (#1550): the next request gets a second one.
+    now += 3_540_000;
     await git.issue(TURN, REQUEST);
     const other = { ...TURN, turnId: 'turn-2' };
     live.add(key(other));
@@ -222,6 +224,7 @@ describe('GitCredentials', () => {
   it('a damaged ledger falls back to a .bak that knows every token issued, and the start revokes them all', async () => {
     const git = credentials();
     await git.issue(TURN, REQUEST);
+    now += 3_540_000; // near its expiry: a second token (#1550 reuses one with time left)
     await git.issue(TURN, REQUEST);
     fs.writeFileSync(path.join(dataDir, GIT_TOKEN_LEDGER_FILE), '{broken');
     const restarted = credentials();

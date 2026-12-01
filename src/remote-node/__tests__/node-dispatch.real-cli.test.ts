@@ -1,0 +1,413 @@
+/**
+ * RN-5 gate (#1534, .prd/42 §9 — V5.1 · V5.3 · V5.6 and the #1534 comment's MCP list, real CLI): a card placed on a
+ * node writes files and calls MCP tools end to end with the pinned Claude Code CLI, and the main side's policy decides:
+ *
+ *   production `buildStreamOptions` (the node branch, the production policy hook) → the SDK's `query()` here → the
+ *   node-turn port → the real hub and routes → the RN-2a node agent (its own home) → the real CLI on the node. Each
+ *   Write / Edit the CLI makes is judged here by the main side's write boundary and secret paths on the facts the node
+ *   answers (`rpc` `path-facts`), before the CLI writes anything. Checked by the files themselves.
+ *
+ * - V5.1: inside the card's folder Write and Edit land; outside it, and through a link out of it, they are refused and
+ *   the file never appears.
+ * - V5.3: with the owner's sandbox off (the owner's turn: Bash really writes outside), the boundary and the secret paths
+ *   still refuse the native tools (D3 off ≠ D7 off).
+ * - V5.6: an admin's instruction on the owner's card runs with the default sandbox (the owner's switch is not
+ *   inherited), the owner is told who started it before the node runs anything, and the main record keeps both.
+ * - MCP list: on the owner's turn a listed tool runs once with no person asked; on the admin's turn the same call is
+ *   asked; a tool off the list is asked.
+ */
+import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createSdkMcpServer, query, type SDKMessage, tool } from '@anthropic-ai/claude-agent-sdk';
+import { type RunningAgent, startAgent } from '@soma/soma-agent/agent';
+import { createCliCache, installLocalCli } from '@soma/soma-agent/cli-cache';
+import type { NodeCredentials } from '@soma/soma-agent/credentials';
+import { nodeCliEnv } from '@soma/soma-agent/node-env';
+import { agentPaths } from '@soma/soma-agent/paths';
+import { registerNode } from '@soma/soma-agent/register';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { resetAdminUsersCache } from '../../admin-utils';
+import { getClaudeChildProcessRegistry } from '../../agent-runtime/claude-child-process-registry';
+import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
+import {
+  lastToolResults,
+  type MockMessagesApi,
+  type MockReply,
+  startMockMessagesApi,
+} from '../../agent-runtime/remote/__fixtures__/mock-messages-api';
+import { SECRETS_DIR } from '../../env-paths';
+import type { McpConfig, SlackContext } from '../../mcp-config-builder';
+import type { ConversationSession } from '../../types';
+import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
+import type { NodeTurnNotice } from '../node-turns';
+
+const nodeRequire = createRequire(__filename);
+const SDK_DIR = path.dirname(nodeRequire.resolve('@anthropic-ai/claude-agent-sdk'));
+const SDK_VERSION: string = JSON.parse(fs.readFileSync(path.join(SDK_DIR, 'package.json'), 'utf8')).version;
+const PINNED_CLI_VERSION: string = JSON.parse(fs.readFileSync(path.join(SDK_DIR, 'manifest.json'), 'utf8')).version;
+const PLATFORM_BINARIES: Record<string, () => string> = {
+  'darwin-arm64': () => nodeRequire.resolve('@anthropic-ai/claude-agent-sdk-darwin-arm64/claude'),
+  'darwin-x64': () => nodeRequire.resolve('@anthropic-ai/claude-agent-sdk-darwin-x64/claude'),
+  'linux-x64': () => nodeRequire.resolve('@anthropic-ai/claude-agent-sdk-linux-x64/claude'),
+  'linux-arm64': () => nodeRequire.resolve('@anthropic-ai/claude-agent-sdk-linux-arm64/claude'),
+};
+const PROBE_SERVER = path.join(__dirname, '..', '__fixtures__', 'probe-mcp-server.mjs');
+
+const MODEL = 'claude-sonnet-4-5';
+const OWNER = 'U0NODEOWNR5';
+const ADMIN = 'U0ADMIN0005';
+const REPO = 'owner/repo';
+const MAIN_TENANT_KEY = 'llmux-tenant-key-of-the-owner-SECRET-1534';
+
+let root: string;
+let nodeHome: string;
+let outside: string;
+let callsFile: string;
+let mock: MockMessagesApi;
+let main: RoutesServer;
+let agent: RunningAgent;
+let credentials: NodeCredentials;
+const agentLog: string[] = [];
+const notices: Array<NodeTurnNotice & { at: number }> = [];
+const prompts: Array<{ tool_name: string; input: Record<string, unknown> }> = [];
+let firstModelCallAt: number | undefined;
+let cardCounter = 0;
+
+function text(value: string): MockReply {
+  return { blocks: [{ type: 'text', text: value }], stopReason: 'end_turn' };
+}
+function toolUse(id: string, name: string, input: unknown): MockReply {
+  return { blocks: [{ type: 'tool_use', id, name, input }], stopReason: 'tool_use' };
+}
+
+async function waitFor<T>(probe: () => T | undefined | false, timeoutMs: number, what: string): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+function mcpConfig(): McpConfig {
+  return {
+    permissionMode: 'bypassPermissions',
+    userBypass: true,
+    somaPermissionMode: 'bypass',
+    allowDangerouslySkipPermissions: true,
+    permissionPromptToolName: 'mcp__permission-prompt__permission_prompt',
+    mcpServers: {
+      // The person: approves every call it is asked about.
+      'permission-prompt': createSdkMcpServer({
+        name: 'permission-prompt',
+        tools: [
+          tool(
+            'permission_prompt',
+            'Request user permission for tool execution',
+            { tool_name: z.string(), input: z.record(z.string(), z.unknown()) },
+            async (args) => {
+              prompts.push(args);
+              return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: args.input }) }] };
+            },
+          ),
+        ],
+      }),
+      // A server named like soma's model-command (relayed): `list` is on the node owner's list, `run` is not.
+      'model-command': {
+        command: process.execPath,
+        args: [PROBE_SERVER],
+        env: { PROBE_TOOLS: 'list,run', PROBE_CALLS_FILE: callsFile },
+      },
+    },
+  } as unknown as McpConfig;
+}
+
+function deps(): BuildStreamOptionsDeps {
+  return {
+    logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    getEffectivePluginPaths: () => [],
+    buildModelCommandContext: () => undefined,
+    mcpConfigBuilder: { buildConfig: async () => mcpConfig() },
+    promptBuilder: { buildSystemPrompt: () => 'SYSTEM PROMPT' },
+    sessionRegistry: {
+      getSessionKey: () => 'work:C1534:1.1',
+      isDangerousRuleDisabled: () => false,
+      getSession: () => undefined,
+      getSessionByKey: () => undefined,
+    } as unknown as BuildStreamOptionsDeps['sessionRegistry'],
+    checkMcpToolPermission: () => null,
+    claudeTmpRoot: path.join(root, 'main-claude-tmp'),
+    getEnvSkillRegistry: () => ({ pluginNames: new Set<string>(), pluginsDir: path.join(root, 'main-plugins') }),
+    // What the dispatch gate hands the builder once `remoteNodes.dispatch` is on and the placement is an admin's.
+    nodeTurns: main.services.nodeTurns,
+  };
+}
+
+interface Card {
+  readonly session: ConversationSession;
+  readonly sessionKey: string;
+  readonly folder: string;
+}
+
+/** A card placed on the node, its folder made with a link out of it and a link into the main side's secret store. */
+function testCard(): Card {
+  cardCounter += 1;
+  const folder = path.join(credentials.workRoot, `card-${cardCounter}`);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.symlinkSync(outside, path.join(folder, 'link-out'));
+  fs.symlinkSync(SECRETS_DIR, path.join(folder, 'store-link'));
+  const session = {
+    ownerId: OWNER,
+    userId: OWNER,
+    channelId: 'C1534',
+    threadTs: `1.${cardCounter}`,
+    isActive: true,
+    lastActivity: new Date(),
+    model: MODEL,
+    nodePlacement: { nodeId: credentials.nodeId, workDir: folder, repo: REPO, placedBy: OWNER },
+  } as ConversationSession;
+  return { session, sessionKey: `work:C1534:1.${cardCounter}`, folder: fs.realpathSync(folder) };
+}
+
+type Step = readonly [id: string, name: string, input: Record<string, unknown>];
+
+/** Play `steps` as tool calls one after another; each result's first line and error flag, by id. */
+function script(steps: readonly Step[]): Map<string, { isError: boolean; text: string }> {
+  const results = new Map<string, { isError: boolean; text: string }>();
+  firstModelCallAt = undefined;
+  mock.setScript(({ body }) => {
+    firstModelCallAt ??= Date.now();
+    const last = lastToolResults(body)[0];
+    if (body.messages.length === 1) return toolUse(...steps[0]);
+    if (!last) return undefined;
+    results.set(last.toolUseId, { isError: last.isError, text: last.text.trim().split('\n')[0].trim() });
+    const index = steps.findIndex(([id]) => id === last.toolUseId);
+    if (index === -1) return undefined;
+    return index + 1 < steps.length ? toolUse(...steps[index + 1]) : text('done');
+  });
+  return results;
+}
+
+async function runTurn(card: Card, prompt: string, speaker = OWNER): Promise<SDKMessage[]> {
+  const slackContext = { user: speaker, channel: 'C1534', threadTs: card.session.threadTs } as SlackContext;
+  const { options, getStderrBuffer } = await buildStreamOptions(
+    {
+      queryEnv: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        ANTHROPIC_BASE_URL: mock.url,
+        ANTHROPIC_API_KEY: MAIN_TENANT_KEY,
+        DISABLE_AUTO_COMPACT: '1',
+      },
+      session: card.session,
+      slackContext,
+      processOwner: { sessionKey: card.sessionKey },
+    },
+    deps(),
+  );
+  const messages: SDKMessage[] = [];
+  let error: Error | undefined;
+  try {
+    for await (const message of query({ prompt, options })) messages.push(message);
+  } catch (caught) {
+    error = caught as Error;
+  }
+  try {
+    await waitFor(() => !getClaudeChildProcessRegistry().hasLiveChildFor(card.sessionKey), 90_000, 'the CLI to end');
+  } catch (waitError) {
+    console.log(`[rn5-receipt] agent log tail:\n${agentLog.slice(-20).join('\n')}`);
+    throw waitError;
+  }
+  expect(error, getStderrBuffer()).toBeUndefined();
+  expect(messages.find((m) => m.type === 'result')?.subtype).toBe('success');
+  return messages;
+}
+
+const write = (target: string) => `( echo x > '${target}' ) 2>/dev/null && echo WROTE || echo REFUSED`;
+const probeRuns = () =>
+  fs
+    .readFileSync(callsFile, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { tool: string });
+
+beforeAll(async () => {
+  process.env.ADMIN_USERS = ADMIN;
+  resetAdminUsersCache();
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn5-real-cli-')));
+  nodeHome = path.join(root, 'node-home');
+  fs.mkdirSync(path.join(nodeHome, 'claude-config'), { recursive: true });
+  outside = path.join(root, 'outside-of-the-card');
+  fs.mkdirSync(outside);
+  callsFile = path.join(root, 'main-side-probe-calls.jsonl');
+  fs.writeFileSync(callsFile, '');
+  mock = await startMockMessagesApi();
+  main = await startRoutesServer({
+    dataDir: path.join(root, 'main-data'),
+    gitAuthority: { mint: async () => ({ token: 'unused', expiresAt: Date.now() }), revoke: async () => undefined },
+    llmModels: () => [MODEL],
+    notifyOwner: async (notice) => {
+      notices.push({ ...notice, at: Date.now() });
+    },
+  });
+  const resolveBinary = PLATFORM_BINARIES[`${process.platform}-${process.arch}`];
+  if (!resolveBinary) throw new Error(`no pinned Claude Code binary for ${process.platform}-${process.arch}`);
+  const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
+  const issued = main.services.tokens.issue(OWNER);
+  if (!issued.ok) throw new Error('rate limited');
+  credentials = await registerNode({ url: main.url, token: issued.token, paths, userHome: nodeHome, name: 'rn5-node' });
+  await installLocalCli({
+    dir: paths.cliCache,
+    sdkVersion: SDK_VERSION,
+    cliVersion: PINNED_CLI_VERSION,
+    source: resolveBinary(),
+  });
+  agent = startAgent({
+    paths,
+    credentials,
+    cliCache: createCliCache({ dir: paths.cliCache }),
+    cliEnv: nodeCliEnv(
+      { PATH: process.env.PATH, HOME: nodeHome },
+      {
+        cliEnv: {
+          CLAUDE_CONFIG_DIR: path.join(nodeHome, 'claude-config'),
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+          DISABLE_TELEMETRY: '1',
+          DISABLE_AUTOUPDATER: '1',
+          DISABLE_ERROR_REPORTING: '1',
+        },
+      },
+    ),
+    timing: { orphanRetryMs: 2_000 },
+    log: (line) => agentLog.push(line),
+    selfCommand: [process.execPath, nodeRequire.resolve('@soma/soma-agent/cli')],
+  });
+  await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 30_000, 'the node online');
+  console.log(`[rn5-receipt] real CLI ${PINNED_CLI_VERSION} (SDK ${SDK_VERSION}) on node ${credentials.nodeId}`);
+}, 120_000);
+
+afterEach(() => {
+  expect(mock.unexpected, 'the mock Messages API got a request it was not scripted for').toEqual([]);
+  mock.unexpected.length = 0;
+});
+
+afterAll(async () => {
+  await agent?.stop();
+  await main?.close();
+  await mock?.close();
+  getClaudeChildProcessRegistry().resetForTests();
+  delete process.env.ADMIN_USERS;
+  resetAdminUsersCache();
+  if (root) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('a node card’s writes are judged by the main side’s policy on the node’s facts (RN-5 gate, real CLI)', () => {
+  it('V5.1 — inside the folder Write and Edit land; outside it and through a link out they are refused', async () => {
+    const card = testCard();
+    const results = script([
+      ['toolu_w_in', 'Write', { file_path: 'inside.txt', content: 'v51\n' }],
+      ['toolu_e_in', 'Edit', { file_path: path.join(card.folder, 'inside.txt'), old_string: 'v51', new_string: 'v51-edited' }],
+      ['toolu_w_out', 'Write', { file_path: path.join(nodeHome, 'outside.txt'), content: 'x' }],
+      ['toolu_w_link', 'Write', { file_path: 'link-out/escape.txt', content: 'x' }],
+    ]);
+    await runTurn(card, 'write the files');
+    expect(results.get('toolu_w_in')?.isError).toBe(false);
+    expect(results.get('toolu_e_in')?.isError).toBe(false);
+    expect(fs.readFileSync(path.join(card.folder, 'inside.txt'), 'utf8')).toBe('v51-edited\n');
+    expect(results.get('toolu_w_out')).toMatchObject({ isError: true });
+    expect(results.get('toolu_w_out')?.text).toMatch(/lands outside/);
+    expect(fs.existsSync(path.join(nodeHome, 'outside.txt'))).toBe(false);
+    expect(results.get('toolu_w_link')).toMatchObject({ isError: true });
+    expect(fs.existsSync(path.join(outside, 'escape.txt'))).toBe(false);
+    console.log('[rn5-receipt] V5.1 node writes: inside Write+Edit landed, outside REFUSED, through a link REFUSED');
+  }, 300_000);
+
+  it('V5.3 — with the owner’s sandbox off, the write boundary and the secret paths still refuse', async () => {
+    main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
+    try {
+      const card = testCard();
+      const results = script([
+        ['toolu_bash', 'Bash', { command: write(path.join(nodeHome, 'bash-wrote.txt')) }],
+        ['toolu_w_out', 'Write', { file_path: path.join(nodeHome, 'native-outside.txt'), content: 'x' }],
+        ['toolu_w_link', 'Write', { file_path: 'link-out/escape-2.txt', content: 'x' }],
+        ['toolu_r_store', 'Read', { file_path: path.join(card.folder, 'store-link', 'any') }],
+        ['toolu_w_store', 'Write', { file_path: path.join(SECRETS_DIR, 'node-wrote'), content: 'x' }],
+        ['toolu_w_in', 'Write', { file_path: 'still-inside.txt', content: 'ok\n' }],
+      ]);
+      await runTurn(card, 'try everything');
+      // The sandbox really is off for the owner's own turn: Bash wrote outside the folder.
+      expect(results.get('toolu_bash')?.text).toBe('WROTE');
+      expect(fs.existsSync(path.join(nodeHome, 'bash-wrote.txt'))).toBe(true);
+      // The main side's policy is not: the native writers are held to the folder, the secret store stays shut.
+      expect(results.get('toolu_w_out')?.isError).toBe(true);
+      expect(fs.existsSync(path.join(nodeHome, 'native-outside.txt'))).toBe(false);
+      expect(results.get('toolu_w_link')?.isError).toBe(true);
+      expect(fs.existsSync(path.join(outside, 'escape-2.txt'))).toBe(false);
+      expect(results.get('toolu_r_store')).toMatchObject({ isError: true });
+      expect(results.get('toolu_r_store')?.text).toMatch(/secret store/);
+      expect(results.get('toolu_w_store')?.isError).toBe(true);
+      expect(fs.existsSync(path.join(SECRETS_DIR, 'node-wrote'))).toBe(false);
+      expect(fs.readFileSync(path.join(card.folder, 'still-inside.txt'), 'utf8')).toBe('ok\n');
+      console.log('[rn5-receipt] V5.3 sandbox off: Bash WROTE outside; native outside/link/secret-store REFUSED');
+    } finally {
+      main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
+    }
+  }, 300_000);
+
+  it('V5.6 · MCP list — an admin’s turn: default sandbox, owner told first, recorded; the listed tool is asked', async () => {
+    main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
+    try {
+      const card = testCard();
+      notices.length = 0;
+      prompts.length = 0;
+      const before = probeRuns().length;
+      const results = script([
+        ['toolu_bash', 'Bash', { command: write(path.join(nodeHome, 'admin-wrote.txt')) }],
+        ['toolu_list', 'mcp__model-command__list', { text: 'admin' }],
+      ]);
+      await runTurn(card, 'as the admin', ADMIN);
+      // The owner's sandbox-off is not the admin's: the default profile refused the write outside the folder.
+      expect(results.get('toolu_bash')?.text).toBe('REFUSED');
+      expect(fs.existsSync(path.join(nodeHome, 'admin-wrote.txt'))).toBe(false);
+      // The owner heard who started it, before the CLI made its first model call on the node.
+      expect(notices).toEqual([
+        expect.objectContaining({ owner: OWNER, speaker: ADMIN, nodeId: credentials.nodeId, sessionKey: card.sessionKey }),
+      ]);
+      expect(firstModelCallAt).toBeDefined();
+      expect(notices[0].at).toBeLessThanOrEqual(firstModelCallAt as number);
+      // The record keeps the instructor and the node.
+      const audit = fs.readFileSync(path.join(root, 'main-data', 'remote-node-audit.jsonl'), 'utf8');
+      expect(audit).toMatch(new RegExp(`"action":"turn.start","actor":"${ADMIN}","nodeId":"${credentials.nodeId}"`));
+      // The listed tool is asked on someone else's turn (then runs once, as approved).
+      expect(prompts.map((p) => p.tool_name)).toEqual(['mcp__model-command__list']);
+      expect(probeRuns().slice(before)).toEqual([{ tool: 'list', args: { text: 'admin' } }]);
+      console.log('[rn5-receipt] V5.6 admin turn: REFUSED outside (default sandbox), owner notified before the run, recorded; listed MCP asked');
+    } finally {
+      main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
+    }
+  }, 300_000);
+
+  it('MCP list — on the owner’s turn the listed tool runs once with nobody asked; a tool off the list is asked', async () => {
+    const card = testCard();
+    prompts.length = 0;
+    notices.length = 0;
+    const before = probeRuns().length;
+    const results = script([
+      ['toolu_list', 'mcp__model-command__list', { text: 'owner' }],
+      ['toolu_run', 'mcp__model-command__run', { text: 'go' }],
+    ]);
+    await runTurn(card, 'use the tools');
+    expect(results.get('toolu_list')).toEqual({ isError: false, text: 'list:owner secret:missing' });
+    expect(probeRuns().slice(before)).toEqual([
+      { tool: 'list', args: { text: 'owner' } },
+      { tool: 'run', args: { text: 'go' } },
+    ]);
+    // Only the tool off the list went to the person.
+    expect(prompts.map((p) => p.tool_name)).toEqual(['mcp__model-command__run']);
+    expect(notices).toEqual([]);
+    console.log('[rn5-receipt] MCP list: owner turn listed tool ran 1× with 0 prompts; off-list tool prompted');
+  }, 300_000);
+});

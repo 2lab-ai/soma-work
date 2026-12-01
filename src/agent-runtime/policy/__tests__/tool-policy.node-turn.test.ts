@@ -1,7 +1,9 @@
 /**
- * The node-turn case of `evaluateToolPolicy` (#1531, .prd/42 §7 · §8, R15 — V4a.6 unit half): until the node's write
- * boundary exists (RN-5), a turn placed on a node is refused Write, Edit and NotebookEdit — in every mode, for admins
- * too, before any allow. Everything else decides as before; a turn not on a node is unchanged.
+ * The node-turn case of `evaluateToolPolicy` (#1531, .prd/42 §7 · §8, R15 — V4a.6 unit half; #1534 RN-5, D7): a turn
+ * placed on a node without a write boundary for the node's files (`ctx.checkNativeWrite` — RN-5 judges the node's facts
+ * there) is refused Write, Edit and NotebookEdit — in every mode, for admins too, before any allow. With the boundary,
+ * the boundary decides, as on the main host (`tool-policy.node-write.test.ts`). Everything else decides as before; a
+ * turn not on a node is unchanged.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -42,7 +44,7 @@ describe('evaluateToolPolicy — a turn placed on a node (R15)', () => {
     expect([...NODE_TURN_REFUSED_TOOLS]).toEqual(['Write', 'Edit', 'NotebookEdit']);
   });
 
-  it('refuses each of them in every mode, admins included, and tells the model why', () => {
+  it('without a write boundary, refuses each of them in every mode, admins included, and tells the model why', () => {
     for (const mode of ['bypass', 'auto', 'legacy'] as const) {
       for (const isAdmin of [false, true]) {
         for (const [tool, input] of WRITES) {
@@ -55,9 +57,20 @@ describe('evaluateToolPolicy — a turn placed on a node (R15)', () => {
     }
   });
 
-  it('wins over a native write check that would allow the path', () => {
+  it('with a write boundary (RN-5), the boundary decides: it allows the path, the mode allows the writer', () => {
     const r = evaluateToolPolicy('Write', { file_path: FILE, content: 'x' }, onNode({ checkNativeWrite: () => null }));
-    expect(r.decision).toBe('deny');
+    expect(r.decision).toBe('allow');
+    const refused = evaluateToolPolicy(
+      'Write',
+      { file_path: FILE, content: 'x' },
+      onNode({ checkNativeWrite: () => 'Write to x lands outside', isAdmin: true }),
+    );
+    expect(refused).toMatchObject({ decision: 'deny', reason: 'write-boundary: Write to x lands outside' });
+  });
+
+  it('the refusal no longer points the model at Bash (#1550): it says the change cannot be made here', () => {
+    expect(NODE_TURN_WRITE_DENY_MESSAGE).not.toMatch(/Bash|shell/);
+    expect(NODE_TURN_WRITE_DENY_MESSAGE).toMatch(/Do not retry/);
   });
 
   it('leaves the other tools to the pipeline as before', () => {
