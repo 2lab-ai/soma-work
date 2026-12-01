@@ -128,6 +128,7 @@ import {
   type TaskWork,
 } from '../session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from '../session-archive';
+import { waitsOnOwner } from '../session-owner-wait';
 import { buildWorkSessionKey, normalizeSessionKey } from '../session-identity';
 import {
   countLifecycleTransitions,
@@ -3219,10 +3220,9 @@ function sessionToKanban(key: string, s: any): KanbanSession {
   // A turn blocked on a permission prompt waits for its user (projection only — the session's own activityState is
   // untouched). A plan waiting for its owner (plan mode) waits too. Nothing waits without a question (#917).
   const activityState = asks.length > 0 || planAsks(s) ? 'waiting' : s.activityState || 'idle';
-  // Z 2026-12-01 — asleep while it waits on its owner: the 응답 대기 아카이브 group, not 완료.
-  const awaitingArchive =
-    s.state === 'SLEEPING' &&
-    (activityState === 'waiting' || !!s.actionPanel?.pendingQuestion || goalBoard?.col === 'waiting');
+  // Z 2026-12-01 — asleep while it waits on its owner (the host's asks above, or what the session holds — the same rule
+  // its archive keeps when the sleep runs out): the 응답 대기 아카이브 group, not 완료.
+  const awaitingArchive = s.state === 'SLEEPING' && (activityState === 'waiting' || waitsOnOwner(s));
   return {
     // #814 Wire-format key includes the local instance prefix so sibling
     // instances can never collide on the client cache.
@@ -3466,9 +3466,11 @@ function archivedToKanban(archived: ArchivedSession): KanbanSession {
     activityState: 'idle', // Archived sessions are not active
     sessionState: archived.archiveReason === 'sleep_expired' ? 'SLEEPING' : 'TERMINATED',
     terminated: true,
-    // Z 2026-12-01 — its sleep ran out while it still waited on its owner: the 응답 대기 아카이브 group, not 완료.
-    // A session its owner closed (`terminated`) is theirs, not a question left behind.
-    ...(archived.archiveReason === 'sleep_expired' && archived.finalActivityState === 'waiting'
+    // Z 2026-12-01 — its sleep ran out while it still waited on its owner (`awaitingOwner`, written by the archive with
+    // the sleeping card's rule; an older archive: its last state): the 응답 대기 아카이브 group, not 완료. A session its
+    // owner closed (`terminated`) is theirs, not a question left behind.
+    ...(archived.archiveReason === 'sleep_expired' &&
+    (archived.awaitingOwner === true || archived.finalActivityState === 'waiting')
       ? { awaitingArchive: true as const }
       : {}),
     // E4 ⑧ — a closed epic or child keeps its relation: it stays in CLOSED, tagged (D1, D10 b).
@@ -21336,7 +21338,11 @@ function boardHiddenCounts(cards, archives, sleeping) {
       return s && (s.terminated === true ? !!archives : s.sessionState === 'SLEEPING' ? sleeping !== false : true);
     }).length;
   };
-  return { waiting: shown(cards.waiting), working: shown(cards.working), done: shown(cards.idle) + shown(cards.closed) };
+  // 응답 대기 아카이브 (Z 2026-12-01): a closed card still waiting on an answer is drawn under 응답 필요, whatever the toggles.
+  var closed = cards.closed || [];
+  var awaiting = closed.filter(function(s) { return s && s.awaitingArchive === true; }).length;
+  var rest = closed.filter(function(s) { return !(s && s.awaitingArchive === true); });
+  return { waiting: shown(cards.waiting) + awaiting, working: shown(cards.working), done: shown(cards.idle) + shown(rest) };
 }
 function wireBoardTools() {
   ['bf-menu', 'bs-menu'].forEach(function(id) {

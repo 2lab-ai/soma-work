@@ -156,6 +156,17 @@ describe('Dashboard — 응답 대기 아카이브: a card time took off the boa
     expect(b.closed[0].awaitingArchive).toBe(true);
   });
 
+  it('asleep while its plan waits to start (its state idle) → marked too (review: same rule as the archive)', async () => {
+    const b = await board(new Map([['C1:t1', session({ state: 'SLEEPING', taskPlan: { state: 'awaiting' } })]]));
+    expect(b.closed.map((c: any) => c.awaitingArchive)).toEqual([true]);
+  });
+
+  it('archived by its sleep’s expiry with awaitingOwner (its last state idle — a plan, a goal, a restart) → marked', async () => {
+    store.archives = [archive({ awaitingOwner: true })];
+    const b = await board(new Map());
+    expect(b.closed.map((c: any) => c.awaitingArchive)).toEqual([true]);
+  });
+
   it('archived by its sleep’s expiry with nothing to answer → not marked', async () => {
     store.archives = [archive()];
     const b = await board(new Map());

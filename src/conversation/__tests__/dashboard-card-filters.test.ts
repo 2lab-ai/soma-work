@@ -983,6 +983,15 @@ describe('Wiring — the board draws the filtered view; the tools follow every r
     expect(counts(hidden, false, true)).toEqual({ waiting: 1, working: 0, done: 3 });
     expect(counts(hidden, true, false)).toEqual({ waiting: 1, working: 0, done: 3 });
     expect(counts(hidden, true, true)).toEqual({ waiting: 1, working: 0, done: 4 });
+    // 응답 대기 아카이브 (Z 2026-12-01): a closed card still waiting on an answer is drawn under 응답 필요, whatever the
+    // toggles — the filter's hint is NEEDS YOU's, not DONE's.
+    const awaiting = {
+      closed: [
+        card({ terminated: true, awaitingArchive: true }),
+        card({ sessionState: 'SLEEPING', awaitingArchive: true }),
+      ],
+    };
+    expect(counts(awaiting, false, false)).toEqual({ waiting: 2, working: 0, done: 0 });
     // An epic's sleeping child hidden by the filter in RUNNING: 휴면 hides it anyway when off.
     const kids = { working: [card({ sessionState: 'SLEEPING' })] };
     expect(counts(kids, false, false).working).toBe(0);
