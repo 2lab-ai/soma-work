@@ -887,6 +887,7 @@ const CREDENTIAL_SEGMENTS = new Set([
   'personal-access-tokens',
   'personal-access-token-requests',
   'credential-authorizations',
+  'organization-secrets',
   'installation',
   'app',
   'tokens',
@@ -907,7 +908,8 @@ const NAME_POSITIONS = new Map<string, readonly number[]>([
 // after one of these is a file path or a ref (a ref may span segments: `feature/x`), and no
 // credential endpoint lives below them.
 const REPO_DATA_TAIL = new Set(['contents', 'branches', 'commits', 'compare', 'tags', 'readme']);
-// The same after `git/`: git/ref, git/refs, git/matching-refs, git/trees (a tree may be named by ref).
+// The same after the `git` area: git/ref, git/refs, git/matching-refs, git/trees (a tree may be
+// named by ref). Only `git` at index 3 is the area; index 2 is the repository name.
 const REPO_GIT_DATA_TAIL = new Set(['ref', 'refs', 'matching-refs', 'trees']);
 // One segment after these is a name (`labels/{name}`, `environments/{name}`, `variables/{name}`);
 // what follows it is an API area again (`environments/{name}/secrets` stays refused).
@@ -921,7 +923,7 @@ function credentialSegment(segments: readonly string[]): string | null {
     if (names.has(i)) continue;
     if (CREDENTIAL_SEGMENTS.has(segment)) return segments[i];
     if (lower[0] !== 'repos' || i < 3) continue;
-    if (REPO_DATA_TAIL.has(segment) || (lower[i - 1] === 'git' && REPO_GIT_DATA_TAIL.has(segment))) return null;
+    if (REPO_DATA_TAIL.has(segment) || (i === 4 && lower[3] === 'git' && REPO_GIT_DATA_TAIL.has(segment))) return null;
     if (REPO_NAME_AFTER.has(segment)) names.add(i + 1);
   }
   return null;

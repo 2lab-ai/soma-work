@@ -12,6 +12,7 @@
  *   W4  every spelling of a create: gh, gh api (explicit and implied POST), a METHOD /repos helper, GitHub MCP
  *   W5  merge and close: proven by their own result; the target comes from the call
  */
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import {
   type GitHubEffect,
@@ -1646,7 +1647,8 @@ describe('W18 — the dev-tools gh tool (`mcp__dev-tools__gh`, an argv) reads li
 
   it('the receipt correlates the call on the gh command its argv is (title, head), as a Bash gh call', () => {
     const args = ['pr', 'create', '-R', 'o/r', '--head', 'fix/x', '--title', "it's done"];
-    expect(ghCommandOf(args)).toBe("gh pr create -R o/r --head fix/x --title 'it'\\''s done'");
+    // An apostrophe: double quotes, so the receipt reads the whole title (a `'\\''` splice reads as `it`).
+    expect(ghCommandOf(args)).toBe('gh pr create -R o/r --head fix/x --title "it\'s done"');
     expect(githubWriteInputOf(DEV_TOOLS_GH, { args })).toBe(ghCommandOf(args));
     expect(githubWriteInputOf('Bash', { command: 'gh issue create -t x' })).toBe('gh issue create -t x');
     expect(githubWriteInputOf('mcp__github__create_issue', { owner: 'o', repo: 'r', title: 'x' })).toBe(
@@ -1656,6 +1658,66 @@ describe('W18 — the dev-tools gh tool (`mcp__dev-tools__gh`, an argv) reads li
       expect(() => githubWriteInputOf(DEV_TOOLS_GH, input)).not.toThrow();
     }
     expect(githubWriteInputOf(DEV_TOOLS_GH, { args: 'issue create' })).toBe('{"args":"issue create"}');
+  });
+
+  // Review (PR #1574, P2): an apostrophe beside flag-like text must stay inside its argument. Read as `--help`, the
+  // create became a read and its new issue was never recorded.
+  const APOSTROPHE_ARGS = [
+    "it's --help for details",
+    "don't -h",
+    "it's --web and -w",
+    "it's --dry-run",
+    "it's\n--help on the next line",
+    `it's "quoted" --help`,
+    "it's $(gh issue close 9 -R x/y) --help",
+    "it's `gh pr merge 9 -R x/y` -w",
+    "it's \\ --help with a backslash",
+    "it's $HOME and $" + '{HOME} --help',
+    "'; gh issue close 9 -R x/y; echo '",
+    "'",
+    "''",
+  ];
+
+  it('an argument with an apostrophe and flag-like text stays one argument: the create is recorded', () => {
+    for (const body of APOSTROPHE_ARGS) {
+      const args = ['issue', 'create', '-R', 'o/r', '--title', `T ${body}`, '--body', body];
+      const expected = [{ op: 'create', kind: 'issue', repo: 'o/r', via: 'cli' }];
+      expect(plain(args), JSON.stringify(body)).toEqual(expected);
+      // The same text as a Bash command: one parser, one answer.
+      expect(githubWritesOf('Bash', { command: ghCommandOf(args) }), JSON.stringify(body)).toEqual(expected);
+      expect(
+        effectsOf(devTools(args, wrapped('https://github.com/o/r/issues/40\n'))).map(short),
+        JSON.stringify(body),
+      ).toEqual([['create', 'issue', 'https://github.com/o/r/issues/40']]);
+    }
+  });
+
+  it('the command text round-trips through a POSIX shell to the same argv', () => {
+    const argv = ['issue', 'create', '-R', 'o/r', '--title', "it's done", ...APOSTROPHE_ARGS, 'plain', 'a b', ''];
+    const command = ghCommandOf(argv) as string;
+    // `gh` here is a shell function that prints its arguments, NUL-separated: the shell does the parsing.
+    const out = execFileSync('/bin/sh', ['-c', `gh() { printf '%s\\0' "$@"; }\n${command}`], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent' },
+    });
+    expect(out.split('\0').slice(0, -1)).toEqual(argv);
+  });
+
+  it('the receipt input is that command: a title with an apostrophe is one double-quoted literal', () => {
+    const args = ['issue', 'create', '-R', 'o/r', '--title', "it's --help", '--body', "don't"];
+    expect(githubWriteInputOf(DEV_TOOLS_GH, { args })).toBe(
+      'gh issue create -R o/r --title "it\'s --help" --body "don\'t"',
+    );
+  });
+
+  it('a Bash gh with a backslash-escaped quote between quoted runs is read the same way', () => {
+    expect(githubWritesOf('Bash', { command: "gh issue create -R o/r -t T -b 'it'\\''s --help for details'" })).toEqual(
+      [{ op: 'create', kind: 'issue', repo: 'o/r', via: 'cli' }],
+    );
+    // A real flag outside quotes still makes it a read.
+    expect(githubWritesOf('Bash', { command: "gh issue create -R o/r -t 'it'\\''s' --help" })).toEqual([
+      { op: 'read', kind: 'issue' },
+    ]);
   });
 
   it('only the dev-tools gh call is unwrapped: a Bash result shaped like the wrapper stays text', () => {

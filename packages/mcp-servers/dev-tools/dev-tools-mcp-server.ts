@@ -106,42 +106,64 @@ export function resolveGhBin(env: NodeJS.ProcessEnv): GhBin {
 
 // ── identity ──────────────────────────────────────────────
 
-/** The bot's gh config dir: gh reads the token from its `hosts.yml`. */
-export type GhIdentity = { dir: string };
+/** The bot's gh config dir, and the github.com token its `hosts.yml` holds (gh reads it there; also scrubbed). */
+export type GhIdentity = { dir: string; token: string };
+
+/** A hosts.yml the host writes is a few lines; anything this large is not one. */
+const HOSTS_MAX_BYTES = 65_536;
+
+/**
+ * The github.com token of a gh `hosts.yml`, read the way the host writes it: one top-level `github.com:` block holding
+ * exactly one `oauth_token: <token>` among its direct children, the token one safe word. A nested block (gh's
+ * `users: {name: {oauth_token}}`) is not a direct child and is skipped. Anything else — no such block or key, an
+ * empty, quoted or two-word token, two tokens, two blocks — is no token: gh would then ask the OS keyring, which
+ * HOME and GH_CONFIG_DIR do not isolate, and might run as whoever is logged in there.
+ */
+export function botTokenFromHosts(text: string): string | undefined {
+  let blocks = 0;
+  let inBlock = false;
+  let childIndent: string | undefined;
+  const tokens: string[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
+    const indent = /^[ \t]*/.exec(line)?.[0] ?? '';
+    if (indent === '') {
+      inBlock = line === 'github.com:';
+      if (inBlock) blocks++;
+      childIndent = undefined;
+      continue;
+    }
+    if (!inBlock) continue;
+    childIndent ??= indent;
+    if (indent !== childIndent) continue;
+    const value = /^oauth_token:(.*)$/.exec(line.slice(indent.length))?.[1];
+    if (value !== undefined) tokens.push(value.trim());
+  }
+  const token = tokens[0];
+  return blocks === 1 && tokens.length === 1 && token !== undefined && SAFE_TOKEN.test(token) ? token : undefined;
+}
 
 /**
  * The bot identity the host gave this server, read on every call (the token in `hosts.yml` is rewritten on refresh and
- * the host may stop serving it): `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute, holding a regular `hosts.yml` (not a
- * symlink). Anything else — and no variable at all — is {@link NO_BOT_IDENTITY}. No token variable is ever read.
+ * the host may stop serving it): `SOMA_DEV_TOOLS_GH_CONFIG_DIR`, absolute, holding a regular `hosts.yml` (opened
+ * without following a symlink) with an explicit github.com token ({@link botTokenFromHosts}). Anything else — and no
+ * variable at all — is {@link NO_BOT_IDENTITY}. No token variable is ever read.
  */
 export function resolveGhIdentity(
   env: NodeJS.ProcessEnv,
 ): { ok: true; identity: GhIdentity } | { ok: false; reason: string } {
   const dir = env.SOMA_DEV_TOOLS_GH_CONFIG_DIR;
-  if (dir !== undefined) {
-    if (!path.isAbsolute(dir)) return { ok: false, reason: NO_BOT_IDENTITY };
-    try {
-      if (!fs.lstatSync(path.join(dir, 'hosts.yml')).isFile()) return { ok: false, reason: NO_BOT_IDENTITY };
-    } catch {
-      return { ok: false, reason: NO_BOT_IDENTITY };
-    }
-    return { ok: true, identity: { dir } };
-  }
-  return { ok: false, reason: NO_BOT_IDENTITY };
-}
-
-/**
- * The token in `<dir>/hosts.yml`, read without following a symlink — only to scrub it literally from gh's output (a
- * PAT may have no known token shape). Undefined when it cannot be read.
- */
-function hostsToken(dir: string): string | undefined {
+  if (dir === undefined || !path.isAbsolute(dir)) return { ok: false, reason: NO_BOT_IDENTITY };
   let fd: number | undefined;
   try {
     fd = fs.openSync(path.join(dir, 'hosts.yml'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    const token = /oauth_token:[ \t]*(\S+)/.exec(fs.readFileSync(fd, 'utf8').slice(0, 65_536))?.[1];
-    return token !== undefined && SAFE_TOKEN.test(token) ? token : undefined;
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > HOSTS_MAX_BYTES) return { ok: false, reason: NO_BOT_IDENTITY };
+    const token = botTokenFromHosts(fs.readFileSync(fd, 'utf8'));
+    return token === undefined ? { ok: false, reason: NO_BOT_IDENTITY } : { ok: true, identity: { dir, token } };
   } catch {
-    return undefined;
+    return { ok: false, reason: NO_BOT_IDENTITY };
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
@@ -247,7 +269,7 @@ export interface GhRunResult {
 export interface RunGhOptions {
   bin: string;
   args: readonly string[];
-  /** null only for the startup version probe (see {@link buildGhEnv}). */
+  /** null only for the startup version probe (see {@link buildGhEnv}). Its token is scrubbed from the output. */
   identity: GhIdentity | null;
   /** This server's environment; only what {@link buildGhEnv} picks reaches gh. */
   env: NodeJS.ProcessEnv;
@@ -255,6 +277,12 @@ export interface RunGhOptions {
   tmpRoot: string;
   timeoutMs: number;
   maxChars: number;
+  /** Removes the call's private directory (a test makes it fail). */
+  removeDir?: (dir: string) => void;
+}
+
+function removeDirDefault(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 /**
@@ -263,7 +291,7 @@ export interface RunGhOptions {
  */
 export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
   const { maxChars } = options;
-  const token = options.identity ? hostsToken(options.identity.dir) : undefined;
+  const token = options.identity?.token;
   const stdout = new Capture(maxChars + SCRUB_MARGIN);
   const stderr = new Capture(maxChars + SCRUB_MARGIN);
   const finish = (exitCode: number | null, error?: string): GhRunResult => {
@@ -330,7 +358,14 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
   } catch (error) {
     return finish(null, `gh could not be run: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
-    if (dir !== undefined) fs.rmSync(dir, { recursive: true, force: true });
+    // A failed cleanup must not replace gh's outcome: a write that went through would look failed and be repeated.
+    if (dir !== undefined) {
+      try {
+        (options.removeDir ?? removeDirDefault)(dir);
+      } catch {
+        logger.warn('could not remove the gh scratch dir', { dir });
+      }
+    }
   }
 }
 
@@ -342,7 +377,8 @@ export interface GhToolDeps {
   ghBin: GhBin;
   tmpRoot?: string;
   timeoutMs?: number;
-  maxChars?: number;
+  /** Removes a call's private directory (a test makes it fail). */
+  removeDir?: (dir: string) => void;
 }
 
 function errorResult(text: string): ToolResult {
@@ -370,7 +406,8 @@ export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<
         env: deps.env,
         tmpRoot: deps.tmpRoot ?? os.tmpdir(),
         timeoutMs: deps.timeoutMs ?? DEV_TOOLS_GH_TIMEOUT_MS,
-        maxChars: deps.maxChars ?? DEV_TOOLS_GH_MAX_CHARS,
+        maxChars: DEV_TOOLS_GH_MAX_CHARS,
+        removeDir: deps.removeDir,
       });
       logger.info('gh ran', { kind: verdict.kind, summary: verdict.summary, exitCode: result.exitCode });
       return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.exitCode !== 0 };

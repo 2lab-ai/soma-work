@@ -181,7 +181,11 @@ function botEnv(token = APP_TOKEN, extra: Record<string, string> = {}): NodeJS.P
   return pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir(token), ...extra });
 }
 
-function tool(env: NodeJS.ProcessEnv, bin: string, overrides: { timeoutMs?: number; maxChars?: number } = {}) {
+function tool(
+  env: NodeJS.ProcessEnv,
+  bin: string,
+  overrides: { timeoutMs?: number; removeDir?: (dir: string) => void } = {},
+) {
   return createGhTool({ env, ghBin: { ok: true, path: bin }, tmpRoot: root, ...overrides });
 }
 
@@ -258,7 +262,7 @@ describe('dev-tools gh: refused argv never spawns gh', () => {
 
   it.each(refused)('%s: isError with the classifier reason, and gh never runs', async (_label, input) => {
     const bin = fakeGh();
-    const result = await tool({ ...pollutedEnv(), SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir() }, bin).call(input);
+    const result = await tool(botEnv(), bin).call(input);
     const args = input && typeof input === 'object' ? (input as { args?: unknown }).args : undefined;
     const verdict = classifyGhArgv(args);
     expect(verdict.ok).toBe(false);
@@ -309,6 +313,63 @@ describe('dev-tools gh: identity fails closed', () => {
       expect(text(result)).toBe(NO_BOT_IDENTITY);
     }
     expect(spawned()).toBe(0);
+  });
+
+  it('requires an explicit github.com oauth_token: without one gh would fall back to the OS keyring', async () => {
+    const bin = fakeGh();
+    const variants: Array<[string, string]> = [
+      ['an empty file', ''],
+      ['an empty token', 'github.com:\n    oauth_token: \n    user: x-access-token\n'],
+      ['no oauth_token key', 'github.com:\n    user: x-access-token\n    git_protocol: https\n'],
+      ['another host only', `ghe.example.test:\n    oauth_token: ${APP_TOKEN}\n`],
+      ['a token outside any host', `oauth_token: ${APP_TOKEN}\n`],
+      ['a token not indented under the host', `github.com:\noauth_token: ${APP_TOKEN}\n`],
+      ['a token that is not one safe word', 'github.com:\n    oauth_token: two words\n'],
+      ['a quoted token', `github.com:\n    oauth_token: "${APP_TOKEN}"\n`],
+      ['two tokens for the host', `github.com:\n    oauth_token: ${APP_TOKEN}\n    oauth_token: ${PAT}\n`],
+      ['two github.com blocks', `github.com:\n    oauth_token: ${APP_TOKEN}\ngithub.com:\n    oauth_token: ${PAT}\n`],
+      // A duplicate key: a YAML reader may keep the second block, which has no token.
+      [
+        'a second github.com block without a token',
+        `github.com:\n    oauth_token: ${APP_TOKEN}\ngithub.com:\n    user: x\n`,
+      ],
+      ['binary garbage', '\u0000\u0001github.com\u0000'],
+    ];
+    for (const [label, content] of variants) {
+      const dir = botConfigDir();
+      fs.writeFileSync(path.join(dir, 'hosts.yml'), content);
+      const env = { ...pollutedEnv(), SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir };
+      expect(resolveGhIdentity(env), label).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
+      expect(text(await tool(env, bin).call({ args: VIEW })), label).toBe(NO_BOT_IDENTITY);
+    }
+    // Unreadable (no read permission for the owner).
+    const dir = botConfigDir();
+    fs.chmodSync(path.join(dir, 'hosts.yml'), 0o000);
+    expect(resolveGhIdentity({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir })).toEqual({ ok: false, reason: NO_BOT_IDENTITY });
+    fs.chmodSync(path.join(dir, 'hosts.yml'), 0o600);
+    expect(spawned()).toBe(0);
+  });
+
+  it('accepts the shape the host writes, and a gh-migrated file whose nested users block holds its own token', () => {
+    const dir = botConfigDir();
+    const hosts = path.join(dir, 'hosts.yml');
+    fs.writeFileSync(
+      hosts,
+      `github.com:\n    oauth_token: ${APP_TOKEN}\n    user: x-access-token\n    git_protocol: https\n`,
+    );
+    expect(resolveGhIdentity({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir })).toEqual({
+      ok: true,
+      identity: { dir, token: APP_TOKEN },
+    });
+    fs.writeFileSync(
+      hosts,
+      `github.com:\n    users:\n        x-access-token:\n            oauth_token: ${APP_TOKEN}\n` +
+        `    oauth_token: ${APP_TOKEN}\n    user: x-access-token\n    git_protocol: https\n`,
+    );
+    expect(resolveGhIdentity({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir })).toEqual({
+      ok: true,
+      identity: { dir, token: APP_TOKEN },
+    });
   });
 
   it('checks hosts.yml on every call: the host rewrites it and may stop serving it', async () => {
@@ -411,6 +472,29 @@ describe('dev-tools gh: the process', () => {
     }
   });
 
+  it('a token rotated on the same tool instance: gh gets the new one, and neither stream shows old or new', async () => {
+    const printToken =
+      'const t = (/oauth_token:\\s*(\\S+)/.exec(fs.readFileSync(require("node:path").join(process.env.GH_CONFIG_DIR, "hosts.yml"), "utf8")) || [])[1];' +
+      'process.stdout.write("out token=" + t + " sha=" + report.tokenSha); process.stderr.write("err token=" + t);';
+    const bin = fakeGh(printToken);
+    const env = botEnv();
+    const gh = tool(env, bin);
+    const before = payload(await gh.call({ args: VIEW }));
+    expect(before.stdout).toBe(`out token=<redacted> sha=${sha256(APP_TOKEN)}`);
+    const rotated = 'rotated.Token-1';
+    fs.writeFileSync(
+      path.join(env.SOMA_DEV_TOOLS_GH_CONFIG_DIR as string, 'hosts.yml'),
+      `github.com:\n    oauth_token: ${rotated}\n`,
+    );
+    const after = payload(await gh.call({ args: VIEW }));
+    expect(after.stdout).toBe(`out token=<redacted> sha=${sha256(rotated)}`);
+    expect(after.stderr).toBe('err token=<redacted>');
+    for (const stream of [before.stdout, before.stderr, after.stdout, after.stderr]) {
+      expect(stream).not.toContain(rotated);
+      expect(stream).not.toContain(APP_TOKEN);
+    }
+  });
+
   it('scrubs a bot token that is not token-shaped (a PAT setup may carry any safe word)', async () => {
     const odd = 'not-a-known-shape.0123456789abcdef';
     const bin = fakeGh(`process.stdout.write(${JSON.stringify(`token=${odd}`)});`);
@@ -423,9 +507,7 @@ describe('dev-tools gh: the process', () => {
       `process.stdout.write('a'.repeat(${DEV_TOOLS_GH_MAX_CHARS - 10}) + ${JSON.stringify(APP_TOKEN)} + 'b'.repeat(50000));` +
         `process.stderr.write('short');`,
     );
-    const p = payload(
-      await tool(pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir() }), bin).call({ args: VIEW }),
-    );
+    const p = payload(await tool(botEnv(), bin).call({ args: VIEW }));
     expect(p.truncated).toBe(true);
     expect(p.stdout).toHaveLength(DEV_TOOLS_GH_MAX_CHARS);
     expect(p.stdout).not.toContain('ghs_a1B2');
@@ -435,9 +517,7 @@ describe('dev-tools gh: the process', () => {
 
   it('a stream under the cap is not truncated', async () => {
     const bin = fakeGh(`process.stdout.write('x'.repeat(${DEV_TOOLS_GH_MAX_CHARS}));`);
-    const p = payload(
-      await tool(pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir() }), bin).call({ args: VIEW }),
-    );
+    const p = payload(await tool(botEnv(), bin).call({ args: VIEW }));
     expect(p.truncated).toBe(false);
     expect(p.stdout).toHaveLength(DEV_TOOLS_GH_MAX_CHARS);
   });
@@ -446,7 +526,7 @@ describe('dev-tools gh: the process', () => {
     const bin = fakeGh(
       `process.stdout.write('partial'); process.stderr.write('HTTP 404: Not Found'); process.exit(3);`,
     );
-    const result = await tool(pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir() }), bin).call({ args: VIEW });
+    const result = await tool(botEnv(), bin).call({ args: VIEW });
     expect(result.isError).toBe(true);
     expect(payload(result)).toEqual({
       exitCode: 3,
@@ -460,7 +540,7 @@ describe('dev-tools gh: the process', () => {
     const cwdFile = path.join(root, 'cwd-of-slow-gh');
     const bin = fakeGh(`fs.writeFileSync(${JSON.stringify(cwdFile)}, cwd); setTimeout(() => {}, 30000);`);
     const started = Date.now();
-    const result = await tool(pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir() }), bin, {
+    const result = await tool(botEnv(), bin, {
       timeoutMs: 1_500,
     }).call({ args: VIEW });
     expect(Date.now() - started).toBeLessThan(8_000);
@@ -471,12 +551,72 @@ describe('dev-tools gh: the process', () => {
     expect(fs.existsSync(fs.readFileSync(cwdFile, 'utf8'))).toBe(false);
   });
 
+  it('a scratch-dir cleanup that fails keeps the gh outcome (a done write must not look failed) and warns with the path', async () => {
+    const bin = fakeGh();
+    const kept: string[] = [];
+    const stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const result = await tool(botEnv(), bin, {
+        removeDir: (dir) => {
+          kept.push(dir);
+          throw new Error('EBUSY: resource busy or locked');
+        },
+      }).call({ args: ['issue', 'comment', '7', '-R', 'acme/widgets', '--body', 'done'] });
+      expect(result.isError).toBe(false);
+      expect(payload(result).exitCode).toBe(0);
+      expect(report(result).argv[0]).toBe('issue');
+      expect(kept).toHaveLength(1);
+      const logged = stderrWrite.mock.calls.map(([chunk]) => String(chunk)).join('');
+      expect(logged).toMatch(/WARN.*scratch dir/);
+      expect(logged).toContain(kept[0]);
+      expect(logged).not.toContain(APP_TOKEN);
+    } finally {
+      stderrWrite.mockRestore();
+      for (const dir of kept) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('overlapping calls on one instance get their own empty 0700 dirs; each goes when its own call ends', async () => {
+    // The fake gh records its private dir, then waits until the test lets it go.
+    const bin = fakeGh(
+      `const id = process.argv[4];` +
+        `fs.writeFileSync(${JSON.stringify(root)} + '/started-' + id, JSON.stringify({ cwd, home: report.homeReal, entries: report.cwdEntries, mode: report.cwdMode }));` +
+        `const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(root)} + '/go-' + id)) { clearInterval(wait); process.stdout.write(JSON.stringify(report)); } }, 20);`,
+    );
+    const gh = tool(botEnv(), bin);
+    const call = (n: string) => gh.call({ args: ['pr', 'view', n, '-R', 'acme/widgets'] });
+    const first = call('1');
+    const second = call('2');
+    const started = (n: string) => path.join(root, `started-${n}`);
+    await vi.waitFor(() => expect(fs.existsSync(started('1')) && fs.existsSync(started('2'))).toBe(true), {
+      timeout: 10_000,
+    });
+    const a = JSON.parse(fs.readFileSync(started('1'), 'utf8')) as {
+      cwd: string;
+      home: string;
+      entries: string[];
+      mode: number;
+    };
+    const b = JSON.parse(fs.readFileSync(started('2'), 'utf8')) as typeof a;
+    expect(a.cwd).not.toBe(b.cwd);
+    for (const run of [a, b]) {
+      expect(run.entries).toEqual([]);
+      expect(run.mode).toBe(0o700);
+      expect(run.home).toBe(run.cwd);
+      expect(fs.existsSync(run.cwd)).toBe(true);
+    }
+    fs.writeFileSync(path.join(root, 'go-1'), '');
+    expect((await first).isError).toBe(false);
+    expect(fs.existsSync(a.cwd)).toBe(false);
+    expect(fs.existsSync(b.cwd)).toBe(true);
+    fs.writeFileSync(path.join(root, 'go-2'), '');
+    expect((await second).isError).toBe(false);
+    expect(fs.existsSync(b.cwd)).toBe(false);
+  }, 20_000);
+
   it('a gh that cannot be started is an error result and leaves no private dir behind', async () => {
     const before = fs.readdirSync(root).sort();
-    const result = await tool(
-      pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir() }),
-      path.join(root, 'no-gh'),
-    ).call({
+    const result = await tool(botEnv(), path.join(root, 'no-gh')).call({
       args: VIEW,
     });
     expect(result.isError).toBe(true);
@@ -566,7 +706,7 @@ describe('dev-tools gh: the gh binary', () => {
   it('with no gh resolved, every call is an error and nothing runs', async () => {
     fakeGh();
     const gh = createGhTool({
-      env: pollutedEnv({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: botConfigDir() }),
+      env: botEnv(),
       ghBin: { ok: false, reason: 'gh is not installed on this host.' },
       tmpRoot: root,
     });

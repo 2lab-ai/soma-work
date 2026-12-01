@@ -766,8 +766,9 @@ function ghCliWrite(command: string): GitHubWrite | undefined {
   if (!m) return undefined;
   // `--help` / `-h` prints help, `--dry-run` prints what it would create (the body verbatim), `--web` / `-w` opens a
   // browser: nothing is written.
-  // Read outside quotes: `--title "add a --dry-run flag"` is a title, not the flag (fable-zhuge, round 18).
-  const unquoted = (m[3] ?? '').replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
+  // Read outside quotes: `--title "add a --dry-run flag"` is a title, not the flag (fable-zhuge, round 18). A character
+  // escaped outside quotes is text too: `'it'\''s --help'` is one word, not `--help` (PR #1574 review).
+  const unquoted = (m[3] ?? '').replace(/"(?:[^"\\]|\\.)*"|'[^']*'|\\[\s\S]/g, '""');
   if (/(?:^|\s)(?:--help|-h|--dry-run|--web|-w)(?==|\s|$)/.test(unquoted))
     return { op: 'read', kind: m[1] === 'pr' ? 'pr' : 'issue' };
   const kind = m[1] === 'pr' ? 'pr' : 'issue';
@@ -1732,16 +1733,27 @@ const MAX_DEV_TOOLS_ARGS = 100;
 const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
 /**
- * A dev-tools `gh` argv as the command a shell would run: `gh`, then each argument one word (single-quoted unless
- * plain); undefined when it is not 1-100 strings. Its writes are read from this text, and the GitHub receipt correlates
- * them on it (`githubWriteInputOf`), as a Bash gh call's.
+ * One argument as one shell word: as it is when plain; single-quoted when it holds no `'`; else double-quoted with
+ * `\`, `"`, `$` and a backtick escaped. Not a `'\''` splice: the GitHub receipt reads a quoted value up to its first
+ * closing quote, so a spliced title would read as its first piece and never match the issue's.
+ */
+function shellWord(arg: string): string {
+  if (PLAIN_WORD.test(arg)) return arg;
+  if (!arg.includes("'")) return `'${arg}'`;
+  return `"${arg.replace(/["\\$`]/g, '\\$&')}"`;
+}
+
+/**
+ * A dev-tools `gh` argv as the command a shell would run: `gh`, then each argument one word (`shellWord`); undefined
+ * when it is not 1-100 strings. Its writes are read from this text, and the GitHub receipt correlates them on it
+ * (`githubWriteInputOf`), as a Bash gh call's.
  */
 export function ghCommandOf(args: unknown): string | undefined {
   if (!Array.isArray(args) || args.length === 0 || args.length > MAX_DEV_TOOLS_ARGS) return undefined;
   const words = ['gh'];
   for (const arg of args) {
     if (typeof arg !== 'string') return undefined;
-    words.push(PLAIN_WORD.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`);
+    words.push(shellWord(arg));
   }
   return words.join(' ');
 }

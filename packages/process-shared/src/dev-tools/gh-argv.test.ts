@@ -903,6 +903,44 @@ describe('gh-argv: gh api REST', () => {
     ];
     for (const path of refused) check(['api', path], 'deny:api-credential-path');
   });
+  it('the data-tail and name-skip areas count only as API areas, never in the owner or repository slot', () => {
+    // `git/<area>/…` is a data tail only when `git` is the area right after repos/{o}/{r}/.
+    check(['api', 'repos/o/git/refs/hooks'], 'deny:api-credential-path');
+    check(['api', 'repos/o/git/trees/keys'], 'deny:api-credential-path');
+    check(['api', 'repos/git/refs/hooks'], 'deny:api-credential-path');
+    check(['api', 'repos/o/r/git/refs/heads/hooks'], 'read');
+    check(['api', 'repos/o/git/git/refs/heads/hooks'], 'read');
+    check(['api', 'repos/o/r/labels/git/refs/hooks'], 'deny:api-credential-path');
+    // An owner or repository named like a data-tail or name-skip area is just a name.
+    for (const path of [
+      'repos/contents/r/hooks',
+      'repos/o/contents/hooks',
+      'repos/o/labels/hooks',
+      'repos/o/environments/hooks',
+      'repos/o/variables/keys',
+      'repos/branches/commits/secrets',
+      'repos/o/tags/actions/secrets',
+      'repos/o/readme/installation',
+    ]) {
+      check(['api', path], 'deny:api-credential-path');
+    }
+  });
+
+  it('organization secrets and the per-product secret stores are credential paths', () => {
+    for (const path of [
+      'repos/o/r/actions/organization-secrets',
+      'repos/o/r/dependabot/organization-secrets',
+      'repos/o/r/codespaces/organization-secrets',
+      'repos/o/r/actions/Organization-Secrets',
+      'repos/o/r/dependabot/secrets',
+      'repos/o/r/dependabot/secrets/public-key',
+      'repos/o/r/codespaces/secrets',
+      'repos/o/r/codespaces/secrets/public-key',
+    ]) {
+      check(['api', path], 'deny:api-credential-path');
+      check(['api', '-X', 'PUT', path, '-f', 'encrypted_value=x'], 'deny:api-credential-path');
+    }
+  });
 
   it('a label named like a credential area still matches the label write rows', () => {
     check(['api', '-X', 'DELETE', 'repos/acme/widgets/issues/3/labels/app'], 'write');
