@@ -71,6 +71,41 @@ describe('the node’s path facts (#1534)', () => {
     expect(none.git).toEqual({ repository: 'no' });
   });
 
+  // Bot review of #1564 at 83fb8c7d (P1): the git probe runs outside the turn's sandbox, in the card's folder — a `git`
+  // the turn planted there must not be what it runs, whatever the agent's PATH holds (`.`, an empty entry): git is found
+  // on the PATH's absolute folders only, and runs with those alone.
+  it.each([
+    ['`.` first', (rest: string) => `.:${rest}`],
+    ['an empty entry first', (rest: string) => `:${rest}`],
+    ['a relative entry first', (rest: string) => `bin:${rest}`],
+    // Bot review at 718a1319 (P1): an absolute entry that is the card's folder itself.
+    ['the card folder itself first', (rest: string) => `${path.join(root, 'planted-card')}:${rest}`],
+  ])('the git probe never runs a git the card folder holds (%s on the agent PATH)', async (_label, pathOf) => {
+    const card = path.join(root, 'planted-card');
+    fs.mkdirSync(path.join(card, 'bin'), { recursive: true });
+    const marker = path.join(root, 'planted-git-ran');
+    for (const file of [path.join(card, 'git'), path.join(card, 'bin', 'git')]) {
+      fs.writeFileSync(file, `#!/bin/sh\ntouch '${marker}'\necho "PATH=$PATH" >> '${marker}'\nexit 0\n`, {
+        mode: 0o755,
+      });
+    }
+    const saved = process.env.PATH;
+    const savedCwd = process.cwd();
+    process.env.PATH = pathOf(saved ?? '/usr/bin:/bin');
+    // The agent's own folder the card's too: a relative entry must not be looked up from there either.
+    process.chdir(card);
+    try {
+      const query = { paths: [] as string[], git: card };
+      const answer = decodePathFactsAnswer(await answerPathFacts(encodePathFactsQuery(query), { home: root }), query);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(answer.git).toEqual({ repository: 'no' });
+    } finally {
+      process.chdir(savedCwd);
+      process.env.PATH = saved;
+      fs.rmSync(marker, { force: true });
+    }
+  });
+
   // Review round 1 of #1564 (P1): the main side keeps every node turn out of the agent's own home, wherever it is
   // (`SOMA_AGENT_HOME`): the node names it — as configured and as the file system spells it.
   it('answers where the agent keeps its own files (its home), both spellings', async () => {

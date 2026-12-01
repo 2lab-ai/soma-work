@@ -24,8 +24,8 @@
  *   wrapper), and deny its file tools the agent's settings files and records and any write there. The main side cannot
  *   name the home (`SOMA_AGENT_HOME` is this node's); its policy refuses the same on the facts this node answers.
  *   (Review round 2 of #1564) The same settings deny every write to the folders this node runs programs from outside the
- *   sandbox — the CLI's PATH, the agent's Node.js, the CLI's settings folder (`programFolders`) — which an owner's
- *   sandbox-off turn, writing the home, could otherwise plant code in that reads the key from outside the sandbox.
+ *   sandbox — the CLI's PATH, the agent's Node.js, the CLI's settings folder (`programFolders`): code planted there would
+ *   read the key from outside the sandbox. One that holds the work root or the turn's folder refuses the spawn.
  *
  * The CLI gets `--plugin-dir <copy>` (or `--plugin-dir-no-mcp <copy>`) per bundle and `--project-config-root <root>`
  * after the frame's own arguments.
@@ -64,8 +64,7 @@ export interface MaterializeInput {
   readonly agentHome?: AgentHome;
   /**
    * Review round 2 of #1564 — the folders this node runs code from outside the sandbox ({@link programFolders}): no
-   * command of a turn writes them (an owner's sandbox-off turn writes the home — a program planted there would read the
-   * agent's key from outside the sandbox).
+   * command of a turn writes them (a program planted there would read the agent's key from outside the sandbox).
    */
   readonly programFolders?: readonly string[];
   /** The turn's folder (its real path, made by the executor). */
@@ -281,8 +280,9 @@ export function programFolders(env: Readonly<Record<string, string | undefined>>
 
 /**
  * Review round 2 of #1564 — the `Edit` deny rules (the CLI adds their paths to the sandbox's `denyWrite`) for each
- * program folder, as given and as it really is; one that holds the work root or the turn's folder is left out (a turn
- * must write its folder — logged).
+ * program folder, as given and as it really is. One that holds the work root or the turn's folder refuses the spawn (bot
+ * review at 718a1319): a turn writes there, and it must never be both written by a turn and run from by the node (the
+ * CLI's PATH leaves such folders out already — `runnablePath`).
  */
 function programFolderRules(input: MaterializeInput): string[] {
   const keep = [input.workRoot, input.folder].filter((p): p is string => p !== undefined).map((p) => realOr(p));
@@ -290,8 +290,7 @@ function programFolderRules(input: MaterializeInput): string[] {
   for (const folder of input.programFolders ?? []) {
     for (const spelling of new Set([folder, realOr(folder)])) {
       if (keep.some((p) => isWithin(p, spelling))) {
-        input.log?.(`program folder ${spelling} holds the work root or the turn's folder: left writable`);
-        continue;
+        throw new NodeProfileError(`a folder this node runs programs from holds the work root or the turn's folder`);
       }
       rules.push(`Edit(/${spelling})`, `Edit(/${spelling}/**)`);
     }

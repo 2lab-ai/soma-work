@@ -12,6 +12,8 @@
  * The executor of `@soma/remote-node` then merges the session keys the main side sent over this, minus every forbidden
  * key — so nothing from the main side replaces the node's endpoint, key, home or PATH.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { readJsonFile } from './fs-util';
 import type { AgentPaths } from './paths';
 
@@ -96,4 +98,39 @@ export function nodeCliEnv(
   if (config.llm?.baseUrl) env.ANTHROPIC_BASE_URL = config.llm.baseUrl;
   if (config.llm?.apiKey) env.ANTHROPIC_API_KEY = config.llm.apiKey;
   return env;
+}
+
+/**
+ * Review round 2 of #1564 — the temp folders an owner's sandbox-off node turn writes besides its work root (the main
+ * side's `NODE_SANDBOX_OFF_TEMP_ROOTS`, `build-stream-options.ts`, names the same).
+ */
+export const TURN_TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp'];
+
+/**
+ * Bot review of #1564 at 718a1319 (P1) — the CLI's PATH with no folder a turn can write: the CLI runs programs by name
+ * outside the sandbox (its own git, its hooks' and MCP servers' programs), so a program planted on its PATH would run
+ * there and read the agent's key. Kept: absolute entries neither inside nor above a `writable` root, as written and as
+ * the file system resolves them (a link into the work root is the work root). Dropped: relative and empty entries (the
+ * folder the CLI stands in — the card's), and the rest. Read once, when the agent starts. Undefined stays undefined.
+ */
+export function runnablePath(pathEnv: string | undefined, writable: readonly string[]): string | undefined {
+  if (pathEnv === undefined) return undefined;
+  const spellings = (p: string) => {
+    const resolved = path.resolve(p);
+    try {
+      return [resolved, fs.realpathSync(resolved)];
+    } catch {
+      return [resolved];
+    }
+  };
+  const roots = writable.flatMap(spellings);
+  const within = (p: string, root: string) => p === root || p.startsWith(root === '/' ? '/' : `${root}/`);
+  return pathEnv
+    .split(path.delimiter)
+    .filter(
+      (entry) =>
+        path.isAbsolute(entry) &&
+        spellings(entry).every((p) => roots.every((root) => !within(p, root) && !within(root, p))),
+    )
+    .join(path.delimiter);
 }

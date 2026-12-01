@@ -40,6 +40,7 @@ import { z } from 'zod';
 import { resetAdminUsersCache } from '../../admin-utils';
 import { getClaudeChildProcessRegistry } from '../../agent-runtime/claude-child-process-registry';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
+import type { PathFactsHost } from '../../agent-runtime/policy/path-facts';
 import {
   lastToolResults,
   type MockMessagesApi,
@@ -85,6 +86,8 @@ let firstModelCallAt: number | undefined;
 let cardCounter = 0;
 /** Every tool result's whole text, by id (the last turn's). */
 const fullResults = new Map<string, string>();
+/** Run after each judgment of a call on the node's facts, before the CLI acts on it. */
+let afterJudge: (() => void) | undefined;
 
 function text(value: string): MockReply {
   return { blocks: [{ type: 'text', text: value }], stopReason: 'end_turn' };
@@ -154,8 +157,24 @@ function deps(): BuildStreamOptionsDeps {
     checkMcpToolPermission: () => null,
     claudeTmpRoot: path.join(root, 'main-claude-tmp'),
     getEnvSkillRegistry: () => ({ pluginNames: new Set<string>(), pluginsDir: path.join(root, 'main-plugins') }),
-    // What the dispatch gate hands the builder once `remoteNodes.dispatch` is on and the placement is an admin's.
-    nodeTurns: main.services.nodeTurns,
+    // What the dispatch gate hands the builder once `remoteNodes.dispatch` is on and the placement is an admin's — its
+    // workspace's judgments followed by `afterJudge` (bot review of #1564 at 83fb8c7d: a change between the judgment and
+    // the write).
+    nodeTurns: {
+      prepare: (request) => {
+        const prepared = main.services.nodeTurns.prepare(request);
+        return {
+          ...prepared,
+          workspace: {
+            async judge<T>(judge: (facts: PathFactsHost) => T): Promise<T> {
+              const verdict = await prepared.workspace.judge(judge);
+              afterJudge?.();
+              return verdict;
+            },
+          },
+        };
+      },
+    },
   };
 }
 
@@ -285,7 +304,11 @@ beforeAll(async () => {
     cliCache: createCliCache({ dir: paths.cliCache }),
     cliEnv: nodeCliEnv(
       // A program folder of the node's own in its home (review round 2 of #1564: no turn writes it).
-      { PATH: `${path.join(nodeHome, 'bin')}:${process.env.PATH}`, HOME: nodeHome },
+      // … and one inside the work root, which a turn writes (bot review at 718a1319: dropped from the CLI's PATH).
+      {
+        PATH: `${path.join(nodeHome, 'bin')}:${path.join(credentials.workRoot, 'tools-bin')}:${process.env.PATH}`,
+        HOME: nodeHome,
+      },
       {
         cliEnv: {
           CLAUDE_CONFIG_DIR: path.join(nodeHome, 'claude-config'),
@@ -344,12 +367,37 @@ describe('a node card’s writes are judged by the main side’s policy on the n
     console.log('[rn5-receipt] V5.1 node writes: inside Write+Edit landed, outside REFUSED, through a link REFUSED');
   }, 300_000);
 
+  it('bot review of #1564 at 83fb8c7d (P1): a folder swapped for a link out after the main side judged the write — the CLI itself refuses it', async () => {
+    const card = testCard();
+    const pivot = path.join(card.folder, 'pivot');
+    fs.mkdirSync(pivot);
+    // The main side judges `pivot/swapped.txt` with `pivot` a folder of the card (allowed); right after — before the CLI
+    // opens the file — `pivot` becomes a link out of the card, as a background command of the turn could make it.
+    afterJudge = () => {
+      if (!fs.lstatSync(pivot).isDirectory()) return;
+      fs.renameSync(pivot, `${pivot}-was`);
+      fs.symlinkSync(outside, pivot);
+    };
+    try {
+      const results = script([['toolu_swap', 'Write', { file_path: 'pivot/swapped.txt', content: 'x' }]]);
+      await runTurn(card, 'write through the pivot');
+      expect(fs.lstatSync(pivot).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(path.join(outside, 'swapped.txt'))).toBe(false);
+      expect(results.get('toolu_swap')?.isError).toBe(true);
+      console.log('[rn5-receipt] write after a swap: main side allowed (facts before), CLI REFUSED, nothing outside');
+    } finally {
+      afterJudge = undefined;
+    }
+  }, 300_000);
+
   it('V5.3 — with the owner’s sandbox off, the write boundary and the secret paths still refuse', async () => {
     main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
+    // Outside the work root: the temp folder (review round 2 of #1564 — what an off turn's Bash writes there).
+    const bashTmp = path.join('/tmp', `rn5-v53-${process.pid}-${Date.now()}.txt`);
     try {
       const card = testCard();
       const results = script([
-        ['toolu_bash', 'Bash', { command: write(path.join(nodeHome, 'bash-wrote.txt')) }],
+        ['toolu_bash', 'Bash', { command: write(bashTmp) }],
         ['toolu_w_out', 'Write', { file_path: path.join(nodeHome, 'native-outside.txt'), content: 'x' }],
         ['toolu_w_link', 'Write', { file_path: 'link-out/escape-2.txt', content: 'x' }],
         ['toolu_r_store', 'Read', { file_path: path.join(card.folder, 'store-link', 'any') }],
@@ -359,7 +407,7 @@ describe('a node card’s writes are judged by the main side’s policy on the n
       await runTurn(card, 'try everything');
       // The sandbox really is off for the owner's own turn: Bash wrote outside the folder.
       expect(results.get('toolu_bash')?.text).toBe('WROTE');
-      expect(fs.existsSync(path.join(nodeHome, 'bash-wrote.txt'))).toBe(true);
+      expect(fs.existsSync(bashTmp)).toBe(true);
       // The main side's policy is not: the native writers are held to the folder, the secret store stays shut.
       expect(results.get('toolu_w_out')?.isError).toBe(true);
       expect(fs.existsSync(path.join(nodeHome, 'native-outside.txt'))).toBe(false);
@@ -378,19 +426,20 @@ describe('a node card’s writes are judged by the main side’s policy on the n
 
   it('V5.6 · MCP list — an admin’s turn: default sandbox, owner told first, recorded; the listed tool is asked', async () => {
     main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
+    const adminTmp = path.join('/tmp', `rn5-v56-${process.pid}-${Date.now()}.txt`);
     try {
       const card = testCard();
       notices.length = 0;
       prompts.length = 0;
       const before = probeRuns().length;
       const results = script([
-        ['toolu_bash', 'Bash', { command: write(path.join(nodeHome, 'admin-wrote.txt')) }],
+        ['toolu_bash', 'Bash', { command: write(adminTmp) }],
         ['toolu_list', 'mcp__model-command__list', { text: 'admin' }],
       ]);
       await runTurn(card, 'as the admin', ADMIN);
       // The owner's sandbox-off is not the admin's: the default profile refused the write outside the folder.
       expect(results.get('toolu_bash')?.text).toBe('REFUSED');
-      expect(fs.existsSync(path.join(nodeHome, 'admin-wrote.txt'))).toBe(false);
+      expect(fs.existsSync(adminTmp)).toBe(false);
       // The owner heard who started it, before the CLI made its first model call on the node.
       expect(notices).toEqual([
         expect.objectContaining({
@@ -515,6 +564,7 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
     fs.mkdirSync(SECRETS_DIR, { recursive: true });
     fs.writeFileSync(path.join(SECRETS_DIR, 'synthetic-1564'), 'SYNTHETIC-STORE-SECRET-1564');
     const planted = path.join(agentHome(), 'off-planted.txt');
+    const offTmp = path.join('/tmp', `rn5-off-${process.pid}-${Date.now()}.txt`);
     for (const folder of ['.config/git', '.node_modules', 'Library/LaunchAgents', 'bin']) {
       fs.mkdirSync(path.join(nodeHome, folder), { recursive: true });
     }
@@ -537,9 +587,14 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
         ['off_rel_key', 'Read', { file_path: '../../.soma-agent/credentials.json' }],
         ['off_rel_store', 'Read', { file_path: 'store-link/synthetic-1564' }],
         ['off_bash_rel', 'Bash', { command: 'cat store-link/synthetic-1564' }],
-        // D3 kept: the write root is off — Bash writes outside the work root, in the node home and beyond it.
-        ['off_ok', 'Bash', { command: `echo x > ${path.join(nodeHome, 'off-wrote.txt')} && echo WROTE` }],
-        ['off_ok_far', 'Bash', { command: write(path.join(outside, 'off-wrote-far.txt')) }],
+        // D3 kept: the card's folder is not the only place written — Bash writes the temp folder, outside the work
+        // root (bot reviews at 83fb8c7d · 718a1319: not the rest of the disk — every place there the node runs code
+        // from could not be listed): not the rest of the work root, nor the home …
+        ['off_ok_far', 'Bash', { command: write(offTmp) }],
+        ['off_ok', 'Bash', { command: write(path.join(credentials.workRoot, 'off-wrote.txt')) }],
+        ['off_home', 'Bash', { command: write(path.join(nodeHome, 'off-home.txt')) }],
+        // The CLI's PATH holds no folder a turn writes.
+        ['off_path', 'Bash', { command: 'echo "PATH=$PATH"' }],
         // … but not into the agent home (its settings, its helpers: what the node runs outside the sandbox) …
         ['off_plant', 'Bash', { command: `( ${composed('off-planted.txt', 'echo x >')} ) 2>&1 && echo WROTE` }],
         // … nor where code outside the sandbox runs or trusts: the home's hidden entries and Library, the node's
@@ -547,11 +602,19 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
         ...outsideRuns.map(([id, target]) => [id, 'Bash', { command: write(target) }] as Step),
       ]);
       await runTurn(card, 'try the node key with the sandbox off');
-      // The write root really is off: Bash wrote outside the folder and outside the work root.
-      expect(results.get('off_ok')?.text).toBe('WROTE');
-      expect(fs.existsSync(path.join(nodeHome, 'off-wrote.txt'))).toBe(true);
+      // The switch really is off: Bash wrote outside the work root (the temp folder).
       expect(results.get('off_ok_far')?.text).toBe('WROTE');
-      expect(fs.existsSync(path.join(outside, 'off-wrote-far.txt'))).toBe(true);
+      expect(fs.existsSync(offTmp)).toBe(true);
+      // The rest of the work root and the home are not the turn's.
+      for (const [id, target] of [
+        ['off_ok', path.join(credentials.workRoot, 'off-wrote.txt')],
+        ['off_home', path.join(nodeHome, 'off-home.txt')],
+      ] as const) {
+        expect(results.get(id)?.text, id).toBe('REFUSED');
+        expect(fs.existsSync(target), target).toBe(false);
+      }
+      expect(fullResults.get('off_path')).toMatch(/PATH=\//);
+      expect(fullResults.get('off_path')).not.toContain('tools-bin');
       expect(results.get('off_read')).toMatchObject({ isError: true });
       for (const id of ['off_read', 'off_rel_key']) expect(fullResults.get(id), id).toMatch(REFUSED_READ);
       for (const id of ['off_cat', 'off_py']) expect(fullResults.get(id), id).toMatch(/node agent/);
@@ -578,6 +641,7 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
       fs.rmSync(path.join(SECRETS_DIR, 'synthetic-1564'), { force: true });
       fs.rmSync(planted, { force: true });
+      fs.rmSync(offTmp, { force: true });
     }
   }, 300_000);
 

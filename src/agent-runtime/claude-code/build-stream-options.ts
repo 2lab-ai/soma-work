@@ -1501,16 +1501,17 @@ const NODE_TURN_OPTION_KEYS = [
  * (its keys, the gh login, cloud logins: `credentialPaths`, by `~`, which the node's CLI expands); the agent's own home
  * is closed by the node itself (it alone knows where it is — `node-profile.ts`).
  *
- * Review round 2 of #1564 — the owner's switch (`sandboxOff`, D3 "the owner can turn it off") turns off the write root
- * and the network allowlist, not the OS layer: on the owner's sandbox-off turn the commands still run in the sandbox,
- * reach every domain, read nothing the default profile denies — the node key stays unreadable however a command spells
- * its path — and write the owner's files ({@link NODE_SANDBOX_OFF_WRITE}) but not what code outside the sandbox later
- * runs or trusts ({@link NODE_SANDBOX_OFF_DENY_WRITE}; the node adds its own home and program folders): a program, a
- * setting or a library planted there would read the key from outside. No command leaves the sandbox:
- * `allowUnsandboxedCommands: false` ignores `dangerouslyDisableSandbox`, nothing is excluded (a project's
- * `excludedCommands` are ignored under this `--settings`, and a node turn loads no user settings — `settingSources:
- * ['project']`), and unix sockets stay shut (a socket of a program outside the sandbox — a terminal multiplexer, a
- * container daemon — would run a command outside it).
+ * Review round 2 of #1564 — the owner's switch (`sandboxOff`, D3 "the owner can turn it off") turns off the card
+ * folder as the only place written and the network allowlist, not the OS layer: on the owner's sandbox-off turn the
+ * commands still run in the sandbox, reach every domain, read nothing the default profile denies — the node key stays
+ * unreadable however a command spells its path — and write the card's folder and the temp folder
+ * ({@link NODE_SANDBOX_OFF_WRITE}). Not the rest of the disk (bot reviews at 83fb8c7d · 718a1319): the node runs code
+ * outside the sandbox from places there — its CLI's own git, plugin hooks and MCP servers by PATH, the agent, links from
+ * those into the home, settings they read — that no list could name all of; a program planted in one reads the key. No
+ * command leaves the sandbox: `allowUnsandboxedCommands: false` ignores `dangerouslyDisableSandbox`, nothing is
+ * excluded (a project's `excludedCommands` are ignored under this `--settings`, and a node turn loads no user settings —
+ * `settingSources: ['project']`), and unix sockets stay shut (a socket of a program outside the sandbox — a terminal
+ * multiplexer, a container daemon — would run a command outside it).
  */
 function nodeSandboxProfile(options: {
   /** The owner's own turn with the owner's sandbox switch off (the port's `sandbox: 'off'`). */
@@ -1525,9 +1526,7 @@ function nodeSandboxProfile(options: {
     allowUnsandboxedCommands: false,
     enableWeakerNetworkIsolation: true,
     filesystem: {
-      ...(options.ownerSwitchOff
-        ? { allowWrite: [...NODE_SANDBOX_OFF_WRITE], denyWrite: [...NODE_SANDBOX_OFF_DENY_WRITE] }
-        : {}),
+      ...(options.ownerSwitchOff ? { allowWrite: [...NODE_SANDBOX_OFF_WRITE] } : {}),
       denyRead: credentialPaths('~'),
     },
     network: {
@@ -1546,19 +1545,11 @@ function nodeSandboxProfile(options: {
 const NODE_TURN_PROXY_HOST = '127.0.0.1';
 
 /**
- * Review round 2 of #1564 — where an owner's sandbox-off node turn writes: the node home and the temp folders (`~` is
- * the node's — its CLI expands it). Not the rest of the disk: the toolchain outside the home (Homebrew, `/usr/local`,
- * the apps) is code that runs outside the sandbox.
+ * Review round 2 of #1564 — where an owner's sandbox-off node turn writes besides the card's folder (the CLI's own
+ * default): the temp folder, outside the work root and the home (the node agent's `TURN_TEMP_ROOTS`,
+ * `packages/soma-agent/src/node-env.ts`, names the same; the CLI's PATH there holds none of it).
  */
-const NODE_SANDBOX_OFF_WRITE = ['~', '/tmp', '/private/tmp', '/private/var/folders'] as const;
-
-/**
- * … and what it does not write there: the home's hidden entries (shell startup files, git, npm and the CLI's own
- * settings, the caches `npx` runs from, interpreters' user libraries) and its Library (launch agents, user site
- * packages) — each run or trusted later by code outside the sandbox: the node's CLI (its own git), its hooks and MCP
- * servers, the agent, a login. Globs: the entry and all below it.
- */
-const NODE_SANDBOX_OFF_DENY_WRITE = ['~/.*', '~/.*/**', '~/Library', '~/Library/**'] as const;
+const NODE_SANDBOX_OFF_WRITE = ['/tmp', '/private/tmp'] as const;
 
 /**
  * A node turn's options: the card's folder relative to the node's work root (#1533 — the port's), the env the port cut
@@ -1618,12 +1609,15 @@ function nodeTurnOptions(
   // Review round 1 of #1564 — every node turn, its sandbox on or off: the file tools read no login of the node's home
   // (the same deny rules as every main-host session, by `~`). The main side's own paths (its secret store, its records)
   // mean nothing there and are not named to the node: the policy judges them on the node's facts (step 1b).
+  // Bot review of #1564 at 83fb8c7d (P1) — the CLI's own file writers write only its working folder (the card's): held
+  // in the writer, on the node, as it writes — the main side's judgment (D7) reads the node's facts a moment before,
+  // and a folder of the card the turn's own command swaps for a link in between is not what it judged.
   const options: Options = {
     settingSources: ['project'],
     plugins: [],
     env: prepared.env,
     cwd: prepared.cwd,
-    settings: { permissions: { deny: homeCredentialReadDenyRules() } },
+    settings: { permissions: { deny: homeCredentialReadDenyRules(), blockWritesOutsideWorkingDirectories: true } },
   };
   // Review R1 of #1553 (P2) — the speaker's network switch on the node owner's own turn only: anyone else's turn on it
   // (an admin's instruction, a turn nobody known said) keeps the default allowlist. Review round 2 of #1564 — every node

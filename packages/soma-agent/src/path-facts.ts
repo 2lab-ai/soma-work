@@ -70,12 +70,22 @@ async function factOf(p: string): Promise<PathFact> {
   return { lstat, stat, ...(isLink ? { link: await text(() => fs.promises.readlink(p)) } : {}), real, realLoose };
 }
 
+/**
+ * Bot review of #1564 at 83fb8c7d · 718a1319 (P1) — the git this agent runs its probes with, outside every turn's sandbox
+ * and in a card's folder: Apple's (and every Linux's) `/usr/bin/git`, by that path, with only the system folders as its
+ * PATH — never one found on the agent's PATH, whose folders (relative ones, the card's own, a work root's) a turn may
+ * write. As the node's process scans use Apple's `/usr/bin/perl` (V1.4). None there: the probe answers `unknown`, which
+ * the main side's judgment takes as a refusal.
+ */
+const GIT = '/usr/bin/git';
+const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+
 function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
   return new Promise((resolve) => {
     execFile(
-      'git',
+      GIT,
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
-      { cwd, encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, LC_ALL: 'C' } },
+      { cwd, encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, PATH: SYSTEM_PATH, LC_ALL: 'C' } },
       (error, stdout, stderr) => {
         if (error) {
           const said = `${stderr ?? ''}`.trim();
