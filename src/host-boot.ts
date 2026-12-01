@@ -27,28 +27,63 @@ export function currentHostBootMs(now: number = Date.now(), uptimeSeconds: numbe
   return Math.round(now - uptimeSeconds * 1000);
 }
 
-/** The boot time the previous process recorded, or undefined (none, unreadable, malformed). */
-export function readRecordedHostBoot(dataDir: string): number | undefined {
+interface HostBootRecord {
+  bootMs: number;
+  /**
+   * This boot found a reboot and has not yet made its holds durable (`settleHostBootRecovery`). A start that dies
+   * before then — a preflight failure, a SIGKILL — leaves it set, and the supervisor's next start on the same boot
+   * still reads the reboot: otherwise it compared against this boot and resumed the pre-panic sessions.
+   */
+  pendingRecovery?: boolean;
+}
+
+function readRecord(dataDir: string): HostBootRecord | undefined {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(dataDir, HOST_BOOT_FILENAME), 'utf-8')) as { bootMs?: unknown };
-    return typeof raw?.bootMs === 'number' && Number.isFinite(raw.bootMs) ? raw.bootMs : undefined;
+    const raw = JSON.parse(fs.readFileSync(path.join(dataDir, HOST_BOOT_FILENAME), 'utf-8')) as {
+      bootMs?: unknown;
+      pendingRecovery?: unknown;
+    };
+    if (typeof raw?.bootMs !== 'number' || !Number.isFinite(raw.bootMs)) return undefined;
+    return { bootMs: raw.bootMs, ...(raw.pendingRecovery === true ? { pendingRecovery: true } : {}) };
   } catch {
     return undefined;
   }
 }
 
-/**
- * At process start: read the previous process's record, then write this host's boot time. Returns whether the host
- * booted since that process started — `false` when there is no record to compare (a first start, or a host that ran
- * a release from before this file): unknown is not a reboot.
- */
-export function noteHostBoot(dataDir: string, bootMs: number = currentHostBootMs()): boolean {
-  const previous = readRecordedHostBoot(dataDir);
+function writeRecord(dataDir: string, record: HostBootRecord): void {
   try {
-    atomicWriteJson(path.join(dataDir, HOST_BOOT_FILENAME), { bootMs, recordedAt: Date.now() });
+    atomicWriteJson(path.join(dataDir, HOST_BOOT_FILENAME), { ...record, recordedAt: Date.now() });
   } catch (error) {
     // The next start compares with an older record (or none): at worst it misses one reboot.
     logger.warn('Host boot time could not be recorded', { error: (error as Error)?.message ?? String(error) });
   }
-  return previous !== undefined && Math.abs(bootMs - previous) > HOST_BOOT_TOLERANCE_MS;
+}
+
+/** The boot time the previous process recorded, or undefined (none, unreadable, malformed). */
+export function readRecordedHostBoot(dataDir: string): number | undefined {
+  return readRecord(dataDir)?.bootMs;
+}
+
+/**
+ * At process start: read the previous process's record, then write this host's boot time. Returns whether the host
+ * booted since that process started — or an earlier start on this boot found it so and has not settled
+ * (`pendingRecovery`). `false` when there is no record to compare (a first start, or a host that ran a release from
+ * before this file): unknown is not a reboot.
+ */
+export function noteHostBoot(dataDir: string, bootMs: number = currentHostBootMs()): boolean {
+  const previous = readRecord(dataDir);
+  const rebooted =
+    previous !== undefined &&
+    (Math.abs(bootMs - previous.bootMs) > HOST_BOOT_TOLERANCE_MS || previous.pendingRecovery === true);
+  writeRecord(dataDir, { bootMs, ...(rebooted ? { pendingRecovery: true } : {}) });
+  return rebooted;
+}
+
+/**
+ * The boot's recovery passes ran and saved what they held: a later start on this boot is an ordinary restart again.
+ * Without this call `noteHostBoot` keeps reading the reboot.
+ */
+export function settleHostBootRecovery(dataDir: string): void {
+  const record = readRecord(dataDir);
+  if (record?.pendingRecovery) writeRecord(dataDir, { bootMs: record.bootMs });
 }

@@ -151,7 +151,7 @@ import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR } from './env-paths';
 import { envSkillRegistry } from './env-skill-registry';
 import { discoverInstallations, getGitHubAppAuth, isGitHubAppConfigured } from './github-auth.js';
 import { createGithubReceiptChecker } from './github-receipt';
-import { noteHostBoot } from './host-boot';
+import { noteHostBoot, settleHostBootRecovery } from './host-boot';
 import { ADMIN_MODE_ROUTE, InstructionApprovals, setInstructionApprovals } from './instruction-approval';
 import {
   fetchGitHubCheckRuns,
@@ -2775,6 +2775,9 @@ async function start() {
     }
 
     // Notify users whose sessions were interrupted by crash (non-blocking)
+    // 2026-12-01 — after a host boot: the reboot is settled only once every pass below ran (what they hold is
+    // saved). A start that dies first leaves it pending, and the next start on this boot holds again.
+    let recoveryPassesRan = false;
     slackHandler
       .notifyCrashRecovery()
       .then((notified) => {
@@ -2787,9 +2790,11 @@ async function start() {
         // controller is wired above and after crash recovery resumed the cut
         // turns: a goal session whose turn it resumed is left to that turn
         // (no double resume).
+        let goalPassRan = false;
         try {
           const resumed = slackHandler.resumeActiveGoals();
           if (resumed > 0) timing(`Resumed ${resumed} active goal(s) after restart`);
+          goalPassRan = true;
         } catch (error) {
           logger.warn('Resuming active goals after restart failed (non-critical)', error);
         }
@@ -2799,6 +2804,7 @@ async function start() {
         try {
           const rearmed = slackHandler.resumePendingErrorRetries();
           if (rearmed > 0) timing(`Re-armed ${rearmed} pending error auto-retry(ies) after restart`);
+          recoveryPassesRan = goalPassRan;
         } catch (error) {
           logger.warn('Re-arming pending error auto-retries failed (non-critical)', error);
         }
@@ -2816,6 +2822,7 @@ async function start() {
         } catch (error) {
           logger.warn('Sending restart-cut follow-ups failed (non-critical)', error);
         }
+        if (hostRebooted && recoveryPassesRan) settleHostBootRecovery(DATA_DIR);
       });
 
     // Scan channels the bot is a member of (non-blocking)

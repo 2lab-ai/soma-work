@@ -10191,8 +10191,12 @@ describe('SlackHandler — follow-up queue host', () => {
        */
       it('waits for a person after an unclean exit: not sent at boot, not by a later check; its thread is told', async () => {
         const { snapshot } = await steeredThenShutdown();
+        // The hold is saved when the boot makes it (the marker is on the session by the time it is written).
+        const markerAtSave: unknown[] = [];
+        claudeHandler.saveSessions = vi.fn(() => markerAtSave.push(registrySession.resumeHeldAt));
         const { booted, postMessage } = bootFrom(snapshot, [], undefined, { uncleanExit: true });
         expect(rowOf(booted).state).toBe('queued');
+        expect(markerAtSave.some((m) => typeof m === 'number')).toBe(true);
         const drain = vi.spyOn(booted as any, 'runFollowupDrainLoop');
         const turnsBefore = createAgentSession.mock.calls.length;
 
@@ -10230,7 +10234,7 @@ describe('SlackHandler — follow-up queue host', () => {
 
         expect(drain).not.toHaveBeenCalled();
         expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
-        expect(registrySession.heldRestartFollowupsAt).toBeTypeOf('number');
+        expect(registrySession.resumeHeldAt).toBeTypeOf('number');
         expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(1);
       });
 
@@ -10253,7 +10257,7 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(steerTurn.mock.calls[0][1].text).toBe(STEER_TEXT);
         expect(rowOf(booted).state).toBe('steered');
         // Their word ended the hold: a later restart treats the session as any other.
-        expect(registrySession.heldRestartFollowupsAt).toBeUndefined();
+        expect(registrySession.resumeHeldAt).toBeUndefined();
         resume.release();
         await handled;
         for (let i = 0; i < 6; i++) await tick();
@@ -10263,7 +10267,7 @@ describe('SlackHandler — follow-up queue host', () => {
         const { snapshot } = await steeredThenShutdown();
         const first = bootFrom(snapshot, [], undefined, { uncleanExit: true });
         first.booted.drainRestartRequeuedFollowups();
-        expect(registrySession.heldRestartFollowupsAt).toBeTypeOf('number');
+        expect(registrySession.resumeHeldAt).toBeTypeOf('number');
 
         // A deploy before the person replies: the graceful stop, then a graceful boot.
         first.booted.prepareFollowupShutdown();

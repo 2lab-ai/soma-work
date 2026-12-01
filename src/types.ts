@@ -460,11 +460,12 @@ export interface ConversationSession {
    */
   wasWorkingAtShutdown?: boolean;
   /**
-   * 재개 대기 (2026-12-01) — a boot after an unclean exit held the follow-ups the restart cut in this session for
-   * its person: set then, kept across later restarts (a graceful one included, which would otherwise send them at
-   * boot), cleared by the person's next message, whose turn carries them.
+   * 재개 대기 (2026-12-01) — a boot after an unclean exit across a host boot held this session for its person: its
+   * cut turn, the follow-ups the restart cut, or (an epic) its pending wakes. Saved, kept across later restarts (a
+   * graceful one included, whose boot would otherwise send the follow-ups and wake the epic), cleared by the person's
+   * next message, whose turn carries the follow-ups.
    */
-  heldRestartFollowupsAt?: number;
+  resumeHeldAt?: number;
   actionPanel?: ActionPanelState;
   // Log verbosity bitmask (controls which output types are shown in Slack)
   logVerbosity?: number;

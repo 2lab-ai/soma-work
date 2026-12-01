@@ -78,6 +78,18 @@ function writePreviousRun(opts: { graceful: boolean; epic?: boolean }): void {
     epic.sessionId = 'sess-epic';
     epic.kind = 'epic';
     epic.taskId = 'task-epic';
+    // A child's end the boot that panicked had consumed (a cut wake): `releaseCutEpicWakes` makes it pending again.
+    epic.epicEvents = [
+      {
+        id: 'ev1',
+        childTaskId: 'task-child',
+        planNodeId: 'n1',
+        outcome: 'completed',
+        at: 1,
+        state: 'delivered',
+        consumedBy: 'wake:1',
+      },
+    ] as unknown as ConversationSession['epicEvents'];
   }
   const cut = registry.createSession('U1', 'U1', 'C1', 'ts-cut');
   cut.sessionId = 'sess-cut';
@@ -294,12 +306,12 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
     const writer = new SessionRegistry();
     const held = writer.createSession('U1', 'U1', 'C1', 'ts-held');
     held.sessionId = 'sess-held';
-    held.heldRestartFollowupsAt = 1_234;
+    held.resumeHeldAt = 1_234;
     writer.saveSessions();
 
     const reader = new SessionRegistry();
     reader.loadSessions();
-    expect(reader.getSession('C1', 'ts-held')?.heldRestartFollowupsAt).toBe(1_234);
+    expect(reader.getSession('C1', 'ts-held')?.resumeHeldAt).toBe(1_234);
   });
 
   it('a goal already asking its owner (cap) is left asking: not stopped, not kicked, no second message', async () => {
@@ -379,7 +391,7 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
   it('a graceful boot that resumes a session with held follow-ups says it resumes, never "not resumed"', async () => {
     writePreviousRun({ graceful: true });
     const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
-    saved.find((s: any) => s.threadTs === 'ts-cut').heldRestartFollowupsAt = 1_000;
+    saved.find((s: any) => s.threadTs === 'ts-cut').resumeHeldAt = 1_000;
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
     const b = boot({ hostRebooted: false });
 
@@ -392,7 +404,7 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
     expect(cutNotices[0].text).toContain('자동으로 재개합니다');
   });
 
-  it('the epic boot scan wakes no epic: its pending events wait for a person', async () => {
+  it('the epic boot scan wakes no epic; the hold is saved, so a later graceful boot does not wake it either', async () => {
     writePreviousRun({ graceful: false, epic: true });
     const b = boot({ hostRebooted: true });
 
@@ -400,6 +412,29 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
 
     expect(b.epicWake).not.toHaveBeenCalled();
     expect(b.handleMessage).not.toHaveBeenCalled();
+    const epicNotices = texts(b.postMessage).filter((p: any) => p.ts === 'ts-epic');
+    expect(epicNotices).toHaveLength(1);
+    expect(epicNotices[0].text).toContain(HELD);
+
+    // A deploy before anyone writes in the epic's thread: graceful stop, then a boot on a host that stayed up.
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    expect(saved.find((s: any) => s.threadTs === 'ts-epic').resumeHeldAt).toBeTypeOf('number');
+    for (const rec of saved) rec.shutdownNotificationSent = true;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const later = boot({ hostRebooted: false });
+    await runBoot(later);
+    expect(later.epicWake).not.toHaveBeenCalled();
+  });
+
+  it('a held cut turn is saved idle at load: a later restart on a host that stayed up does not resume it', () => {
+    writePreviousRun({ graceful: false });
+    new SessionRegistry().loadSessions({ hostRebooted: true });
+
+    const reader = new SessionRegistry();
+    reader.loadSessions({ hostRebooted: false });
+    const cut = reader.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-cut');
+    expect(cut?.shouldAutoResume ?? false).toBe(false);
+    expect(reader.getSession('C1', 'ts-cut')?.resumeHeldAt).toBeTypeOf('number');
   });
 
   it("a held child of an epic ends its chain interrupted (its epic learns it stopped); a held epic's own does not", async () => {

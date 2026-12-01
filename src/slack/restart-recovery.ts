@@ -24,8 +24,8 @@ export class RestartRecovery {
   heldAfterUncleanExit = false;
   /** Sessions this boot told about the restart — one notice each, whichever pass held them. */
   readonly told = new Set<string>();
-  /** Held sessions whose restart-cut follow-ups wait for the person's next turn (told at the boot drain). */
-  readonly heldFollowups = new Set<string>();
+  /** Held sessions not told yet by the pass that held them (follow-ups, epic wakes): told at the boot's last pass. */
+  readonly toTell = new Set<string>();
   private phase: BootPhase = 'recovering';
 
   get bootPhase(): BootPhase {

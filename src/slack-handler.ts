@@ -193,6 +193,7 @@ import { ToolFormatter } from './slack/tool-formatter';
 import { normalizeZInvocation, stripZPrefix } from './slack/z/normalize';
 import { DmZRespond } from './slack/z/respond';
 import { isDmAllowedForNonAdmin } from './slack/z/whitelist';
+import { wakeableEpicEvents } from './task-turn/epic-plan';
 import { applySessionPlanTurn, isPlanPending } from './task-turn/task-plan';
 import { TodoManager } from './todo-manager';
 import { TurnNotifier } from './turn-notifier';
@@ -1664,18 +1665,18 @@ export class SlackHandler {
         }
       }
       if (requeuedIds.length === 0) continue;
-      if (this.recovery.heldAfterUncleanExit || typeof live.heldRestartFollowupsAt === 'number') {
+      if (this.recovery.heldAfterUncleanExit || typeof live.resumeHeldAt === 'number') {
         // 재개 대기 (2026-12-01): no boot drain and no later check runs them. The person's message that resumes the
         // session is its resume turn — it gets them, as a resume turn would (below); the boot tells the thread. The
         // hold is saved on the session: a later restart, a graceful one too, keeps it until that message.
         for (const itemId of requeuedIds) {
           this.waitForTurnOpen(sessionKey, { rowKey: sessionKey, itemId, what: 'Restart-cut follow-up' });
         }
-        if (live.heldRestartFollowupsAt === undefined) {
-          live.heldRestartFollowupsAt = now;
+        if (live.resumeHeldAt === undefined) {
+          live.resumeHeldAt = now;
           heldNow = true;
         }
-        this.recovery.heldFollowups.add(sessionKey);
+        this.recovery.toTell.add(sessionKey);
         continue;
       }
       this.followupRestartRequeued.add(sessionKey);
@@ -1705,9 +1706,10 @@ export class SlackHandler {
    * Returns how many sessions started draining.
    */
   drainRestartRequeuedFollowups(): number {
-    // 재개 대기: the rows the restart cut wait for the person's next turn; their thread is told once.
-    for (const sessionKey of this.recovery.heldFollowups) this.noticeResumeHeld(sessionKey);
-    this.recovery.heldFollowups.clear();
+    // 재개 대기: the sessions the follow-up pass and the epic boot scan held are told now, once (after the crash
+    // recovery's own notices, which dedupe them).
+    for (const sessionKey of this.recovery.toTell) this.noticeResumeHeld(sessionKey);
+    this.recovery.toTell.clear();
     const started = this.drainIdleRestartRequeued(this.followupRestartKick);
     this.followupRestartKick.clear();
     if (started > 0) this.logger.info('Sending follow-ups the restart kept from running', { sessions: started });
@@ -2953,10 +2955,10 @@ export class SlackHandler {
         // `{}` for claudeHandler, so this method may be missing in
         // mocks. Real ClaudeHandler always exports it (claude-handler.ts:374).
         const fullSession = this.claudeHandler.getSessionByKey?.(sessionResult.sessionKey);
-        if (fullSession?.heldRestartFollowupsAt !== undefined) {
+        if (fullSession?.resumeHeldAt !== undefined) {
           // 재개 대기 ends with the person's word: this turn carries the follow-ups the restart cut (steered in as it
           // opens; the rest drain at its end).
-          fullSession.heldRestartFollowupsAt = undefined;
+          fullSession.resumeHeldAt = undefined;
           this.claudeHandler.saveSessions?.();
         }
         if (fullSession?.goal) {
@@ -8815,22 +8817,30 @@ export class SlackHandler {
   /**
    * E4 ⑥ (D7) — the boot scan: every top-level epic left with pending events is woken (`wake`). Not after an
    * unclean exit across a host boot: the load put the wakes that boot cut back to pending (`releaseCutEpicWakes`),
-   * and a wake now would run the cut turn again with no person (2026-12-01). The events stay pending; the epic's
-   * next chain end — a person's turn — wakes it. Returns how many epics were woken.
+   * and a wake now would run the cut turn again with no person (2026-12-01). Such an epic is marked held
+   * (`resumeHeldAt`, saved): a later boot — a graceful one too — skips it as well, until a person writes in its
+   * thread. Its events stay pending; the epic's next chain end wakes it.
    */
-  wakeEpicsAtBoot(wake: (sessionKey: string) => void): number {
-    if (this.recovery.heldAfterUncleanExit) {
-      this.logger.info('Epic boot scan skipped after an unclean exit — pending epic events wait for a person');
-      return 0;
-    }
-    let woken = 0;
+  wakeEpicsAtBoot(wake: (sessionKey: string) => void): void {
+    let marked = false;
     for (const [key, session] of this.claudeHandler.getAllSessions()) {
-      if (session.kind === 'epic' && !session.parentTaskId) {
-        wake(key);
-        woken++;
+      if (session.kind !== 'epic' || session.parentTaskId) continue;
+      if (this.recovery.heldAfterUncleanExit || typeof session.resumeHeldAt === 'number') {
+        if (session.resumeHeldAt === undefined && wakeableEpicEvents(session.epicEvents).length > 0) {
+          session.resumeHeldAt = Date.now();
+          marked = true;
+        }
+        if (typeof session.resumeHeldAt === 'number') {
+          this.recovery.toTell.add(key);
+          this.logger.info('Epic boot wake held — its pending events wait for a person (재개 대기)', {
+            sessionKey: key,
+          });
+        }
+        continue;
       }
+      wake(key);
     }
-    return woken;
+    if (marked) this.claudeHandler.saveSessions?.();
   }
 
   /**
@@ -9043,7 +9053,7 @@ export class SlackHandler {
         !isWorking &&
         (session.resumeHeld === true ||
           this.recovery.heldAfterUncleanExit ||
-          typeof this.claudeHandler.getSessionByKey?.(session.sessionKey)?.heldRestartFollowupsAt === 'number');
+          typeof this.claudeHandler.getSessionByKey?.(session.sessionKey)?.resumeHeldAt === 'number');
       // An Eagle incident thread is bot-to-bot: no notice, no ordinary resume.
       // The load settled its attempt and publishOwedIncidentResults posted any
       // result owed, the safeguards-halted thread included.

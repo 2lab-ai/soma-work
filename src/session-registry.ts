@@ -316,7 +316,7 @@ interface SerializedSession {
   shutdownNotifiedAt?: number;
   wasWorkingAtShutdown?: boolean;
   /** 재개 대기 — see ConversationSession. */
-  heldRestartFollowupsAt?: number;
+  resumeHeldAt?: number;
   // Error auto-retry (#351): due time, owning run, budget and error context of
   // a pending retry, so a restart can re-arm it. The timer handle is runtime-only.
   pendingRetryAt?: number;
@@ -3998,7 +3998,7 @@ export class SessionRegistry {
             shutdownNotificationSent: session.shutdownNotificationSent,
             shutdownNotifiedAt: session.shutdownNotifiedAt,
             wasWorkingAtShutdown: session.wasWorkingAtShutdown,
-            heldRestartFollowupsAt: session.heldRestartFollowupsAt,
+            resumeHeldAt: session.resumeHeldAt,
             // Pending error auto-retry (#351): the timer dies with the process,
             // so its due time, budget and context are what startup re-arms from.
             pendingRetryAt: session.pendingRetryAt,
@@ -4450,6 +4450,7 @@ export class SessionRegistry {
       const uncleanReboot = anySession && !gracefulStop && opts.hostRebooted === true;
       const holdResume = uncleanReboot && opts.autoResumeAfterUncleanExit !== true;
       this._resumeHeldAfterUncleanExit = holdResume;
+      let heldCutTurns = 0;
       if (anySession && !gracefulStop) {
         this.logger.warn(
           holdResume
@@ -4570,7 +4571,7 @@ export class SessionRegistry {
           shutdownNotificationSent: serialized.shutdownNotificationSent,
           shutdownNotifiedAt: serialized.shutdownNotifiedAt,
           wasWorkingAtShutdown: serialized.wasWorkingAtShutdown,
-          heldRestartFollowupsAt: finiteStamp(serialized.heldRestartFollowupsAt),
+          resumeHeldAt: finiteStamp(serialized.resumeHeldAt),
           pendingRetryAt: restoredRetryAt,
           pendingRetrySessionId:
             restoredRetryAt !== undefined && typeof serialized.pendingRetrySessionId === 'string'
@@ -4875,6 +4876,12 @@ export class SessionRegistry {
         } else if (!sleptOnLoad && serialized.activityState && serialized.activityState !== 'idle') {
           const cutTurn = serialized.activityState === 'working' && !stoppedByPerson;
           const held = cutTurn && holdResume;
+          if (held) {
+            // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
+            // otherwise resume the cut turn from the stale state.
+            session.resumeHeldAt ??= now;
+            heldCutTurns++;
+          }
           this._crashRecoveredSessions.push({
             channelId: serialized.channelId,
             threadTs: serialized.threadTs,
@@ -4943,7 +4950,8 @@ export class SessionRegistry {
         mintedTaskIdCount > 0 ||
         archivedDashboardTasks > 0 ||
         settledIncidentCount > 0 ||
-        stampsConsumed > 0
+        stampsConsumed > 0 ||
+        heldCutTurns > 0
       ) {
         this.saveSessions();
       }

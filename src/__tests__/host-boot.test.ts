@@ -11,6 +11,7 @@ import {
   HOST_BOOT_TOLERANCE_MS,
   noteHostBoot,
   readRecordedHostBoot,
+  settleHostBootRecovery,
 } from '../host-boot';
 
 // The atomic writer refuses a symlinked path component (macOS `/tmp`): the real path, as a DATA_DIR is.
@@ -38,10 +39,22 @@ describe('host boot time across bot processes', () => {
     expect(noteHostBoot(DIR, BOOT + HOST_BOOT_TOLERANCE_MS)).toBe(false);
   });
 
-  it('a later boot is a reboot, and the new boot is recorded for the next start', () => {
+  it('a later boot is a reboot, and once settled the new boot is the one the next start compares with', () => {
     noteHostBoot(DIR, BOOT);
     const next = BOOT + 60 * 60_000;
     expect(noteHostBoot(DIR, next)).toBe(true);
+    settleHostBootRecovery(DIR);
+    expect(readRecordedHostBoot(DIR)).toBe(next);
+    expect(noteHostBoot(DIR, next)).toBe(false);
+  });
+
+  it('a reboot stays pending until the boot settles it: a start that dies first leaves the next one holding too', () => {
+    noteHostBoot(DIR, BOOT);
+    const next = BOOT + 60 * 60_000;
+    expect(noteHostBoot(DIR, next)).toBe(true);
+    // That start died (preflight, SIGKILL) before its holds were saved: the supervisor's next start, same boot.
+    expect(noteHostBoot(DIR, next)).toBe(true);
+    settleHostBootRecovery(DIR);
     expect(noteHostBoot(DIR, next)).toBe(false);
   });
 

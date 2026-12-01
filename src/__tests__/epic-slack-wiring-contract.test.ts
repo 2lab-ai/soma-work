@@ -72,9 +72,12 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
     // The boot scan (held after an unclean exit across a host boot — `SlackHandler.wakeEpicsAtBoot`).
     expect(source).toMatch(/slackHandler\.wakeEpicsAtBoot\(\(key\) => slackEpicWaker\.wake\(key\)\);/);
     const handler = fs.readFileSync(path.join(__dirname, '..', 'slack-handler.ts'), 'utf8');
-    const scan = section('  wakeEpicsAtBoot(wake: (sessionKey: string) => void): number {', '\n  }\n', handler);
-    expect(scan).toMatch(/if \(this\.recovery\.heldAfterUncleanExit\) \{/);
-    expect(scan).toMatch(/if \(session\.kind === 'epic' && !session\.parentTaskId\) \{\s*wake\(key\);/);
+    const scan = section('  wakeEpicsAtBoot(wake: (sessionKey: string) => void): void {', '\n  }\n', handler);
+    expect(scan).toMatch(/if \(session\.kind !== 'epic' \|\| session\.parentTaskId\) continue;/);
+    expect(scan).toMatch(
+      /if \(this\.recovery\.heldAfterUncleanExit \|\| typeof session\.resumeHeldAt === 'number'\) \{/,
+    );
+    expect(scan).toMatch(/\n {6}wake\(key\);/);
   });
 
   it('W4 — a new child placed in its epic’s folder works there, not registered for cleanup', () => {
