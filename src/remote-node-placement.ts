@@ -196,6 +196,22 @@ export function pinNodePlacement(session: { nodePlacement?: NodePlacement }, now
   return true;
 }
 
+/**
+ * Bot review of #1571 — the CLI session of a card is about to be cleared (a reset, an abort): when it is the only sign
+ * that the card already ran on its node (a placement from before the pin), pin the placement first. True when pinned.
+ */
+export function pinIfRanOnNode(session: { nodePlacement?: NodePlacement; sessionId?: string }): boolean {
+  return hasRunOnNode(session) ? pinNodePlacement(session) : false;
+}
+
+/** A queued message that may not run on a node: an epic's child (its epic's folder), a placed folder, an incident. */
+export function mainOnlyMessage(message: PlanEvent | Record<string, unknown> | undefined): boolean {
+  const m = message as
+    | { epicChild?: unknown; workingDirectoryOverride?: unknown; routeContext?: { incidentRequest?: unknown } }
+    | undefined;
+  return !!m && (m.epicChild !== undefined || !!m.workingDirectoryOverride || !!m.routeContext?.incidentRequest);
+}
+
 /** The parts of a message the plan reads (`MessageEvent`). */
 export interface PlanEvent {
   readonly channel: string;
@@ -319,8 +335,9 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       // A new card's first turn. An epic's child works in its epic's folder, an incident runs restricted on the main
       // host: neither goes to a node.
       const event = input.event;
-      if (event.epicChild !== undefined || event.workingDirectoryOverride || event.routeContext?.incidentRequest) {
-        return main;
+      if (mainOnlyMessage(event)) {
+        // A claimed one (내 맥에서 실행) had a node-only admission: it is gated again as a main request.
+        return event.routeContext?.nodeRun ? { ...main, claimLost: true } : main;
       }
       const chosen = event.routeContext?.nodeRun;
       if (typeof chosen === 'string' && chosen) {
@@ -399,6 +416,13 @@ export function runWaitingCardOnNode(args: {
       ok: false,
       status: 403,
       reason: '🚫 자기 카드만 내 노드에서 실행할 수 있습니다 — 남의 카드는 노드로 보낼 수 없습니다.',
+    };
+  }
+  if (mainOnlyMessage(entry.message)) {
+    return {
+      ok: false,
+      status: 409,
+      reason: '이 카드는 노드에서 돌 수 없습니다 (에픽 자식 · 정해진 폴더 · 장애 대응 카드).',
     };
   }
   if (entry.kind !== 'request' || entry.state !== 'waiting') {

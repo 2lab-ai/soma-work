@@ -2576,5 +2576,7 @@
   "패키지 게시": "Publish a package",
   "패키지 게시 취소": "Unpublish a package",
   "배포 스크립트 실행": "Run a deploy script",
-  "컨테이너 이미지 게시": "Publish a container image"
+  "컨테이너 이미지 게시": "Publish a container image",
+  "⚠️ 이 카드를 내 노드에 배치하지 못해 시작하지 않았습니다 — 다시 보내면 메인에서 시작합니다(메인 작업 한도 적용).": "⚠️ This card could not be placed on your node, so it did not start — send it again and it starts on the main host (the main task limit applies).",
+  "이 카드는 노드에서 돌 수 없습니다 (에픽 자식 · 정해진 폴더 · 장애 대응 카드).": "This card cannot run on a node (an epic child · a set folder · an incident card)."
 }

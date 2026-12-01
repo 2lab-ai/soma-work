@@ -496,6 +496,27 @@ export class SessionInitializer {
         sessionKey,
         nodeId: nodeRun,
       });
+      // Bot review of #1571 — the gate admitted it outside the owner's limit as a node card: it never runs on the main
+      // host instead. Not started; sent again, it is gated as any new card.
+      if (!placed) {
+        await this.deps.slackApi
+          .postMessage(
+            channel,
+            '⚠️ 이 카드를 내 노드에 배치하지 못해 시작하지 않았습니다 — 다시 보내면 메인에서 시작합니다(메인 작업 한도 적용).',
+            { threadTs },
+          )
+          .catch(() => undefined);
+        this.deps.claudeHandler.terminateSession(sessionKey);
+        return {
+          session,
+          sessionKey,
+          isNewSession,
+          userName,
+          workingDirectory,
+          abortController: new AbortController(),
+          halted: true,
+        };
+      }
     }
 
     // Apply model override to existing sessions too (cron may inject into idle session)

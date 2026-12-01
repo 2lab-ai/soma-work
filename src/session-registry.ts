@@ -59,6 +59,7 @@ import { repriceBaseline } from './metrics/host-pricing';
 import { hostPricing } from './metrics/host-pricing-catalog';
 import { resolveContextWindow } from './metrics/model-registry';
 import { normalizeTmpPath, parkedRemovalName } from './path-utils';
+import { pinIfRanOnNode } from './remote-node-placement';
 import {
   loseRunningAgents,
   type StoppedAgentRef,
@@ -3246,6 +3247,8 @@ export class SessionRegistry {
         ...where,
         previousSessionId: session.sessionId,
       });
+      // #1535 (bot review of #1571) — a legacy node placement keeps its node: pinned before its CLI session goes.
+      pinIfRanOnNode(session);
       session.sessionId = undefined;
       // A fresh model context has not been told the display language (#810).
       session.displayLangTold = false;
@@ -3307,7 +3310,8 @@ export class SessionRegistry {
       preservedWorkingDirectory: session.workingDirectory,
     });
 
-    // Clear conversation-related fields
+    // Clear conversation-related fields — a legacy node placement is pinned first (#1535, bot review of #1571).
+    pinIfRanOnNode(session);
     session.sessionId = undefined;
     // The next conversation is told the display language on its first prompt (#810).
     session.displayLangTold = false;
