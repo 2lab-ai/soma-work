@@ -3992,8 +3992,14 @@ export class SlackHandler {
     const approvals = this.instructionApprovals;
     if (!approvals || event.synthetic || !event.user || !event.thread_ts) return undefined;
     if (event.channel.startsWith('D')) return undefined;
-    // Host replays of a turn already admitted (post-compact, goal continuation) are not new words.
-    if (event.routeContext?.compactRedispatch || event.routeContext?.goalContinuation) return undefined;
+    // Host replays of a turn already admitted (post-compact, goal continuation, the emergency /compact replay that runs
+    // as its sender — #1533) are not new words.
+    if (
+      event.routeContext?.compactRedispatch ||
+      event.routeContext?.goalContinuation ||
+      event.routeContext?.admittedReplay
+    )
+      return undefined;
     // Nothing to run: no words, no files.
     if (!(event.text ?? '').trim() && !event.files?.length) return undefined;
     const session = this.claudeHandler?.getSession?.(event.channel, event.thread_ts);
