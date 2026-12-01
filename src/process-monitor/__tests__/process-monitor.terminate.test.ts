@@ -147,16 +147,28 @@ describe('LocalProcessMonitor.terminate (#1555)', () => {
     expect(signals).toEqual([]);
   });
 
-  it('a pid reused during the grace period gets no SIGKILL', async () => {
-    // 400 ignores SIGTERM and the polls see it there; the read right before SIGKILL sees another program.
+  it('a pid reused right after the wake gets no TERM', async () => {
+    // A stopped target with a TERM pending exits the moment SIGCONT resumes it; another program takes the pid.
     let reads = 0;
     const { monitor, signals } = setup({
-      stubborn: [400],
-      liveStartToken: (pid) => {
-        if (pid !== 400) return START;
+      liveStartTokens: (pids) => {
         reads++;
-        return reads === 1 ? START : 'Wed Nov 25 09:00:00 2026';
+        return new Map(pids.map((pid) => [pid, pid === 400 && reads > 1 ? 'Wed Nov 25 09:00:00 2026' : START]));
       },
+    });
+    await monitor.sample();
+    expect(await monitor.terminate({ sessionKey: 'A', pid: 400, startToken: START })).toEqual({
+      ok: false,
+      reason: 'stale',
+    });
+    expect(signals).toEqual([[400, 'SIGCONT']]);
+  });
+
+  it('a pid reused during the grace period gets no SIGKILL', async () => {
+    // 400 ignores SIGTERM and the polls see it there; the read right before SIGKILL sees another program.
+    const { monitor, signals } = setup({
+      stubborn: [400],
+      liveStartToken: (pid) => (pid === 400 ? 'Wed Nov 25 09:00:00 2026' : START),
       liveStartTokens: (pids) => new Map(pids.map((pid) => [pid, START])),
     });
     await monitor.sample();
@@ -167,6 +179,46 @@ describe('LocalProcessMonitor.terminate (#1555)', () => {
       gone: true,
     });
     expect(signals.filter(([pid]) => pid === 400).map(([, s]) => s)).toEqual(['SIGCONT', 'SIGTERM']);
+  });
+
+  it('an identity that cannot be read before SIGKILL gets no SIGKILL', async () => {
+    // The polls see 400 there; the read right before SIGKILL fails (ps timed out): nothing stronger is sent.
+    const { monitor, signals } = setup({
+      stubborn: [400],
+      liveStartToken: (pid) => (pid === 400 ? undefined : START),
+      liveStartTokens: (pids) => new Map(pids.map((pid) => [pid, START])),
+    });
+    await monitor.sample();
+    expect(await monitor.terminate({ sessionKey: 'A', pid: 400, startToken: START })).toEqual({
+      ok: true,
+      pid: 400,
+      signal: 'SIGTERM',
+      gone: false,
+    });
+    expect(signals.filter(([pid]) => pid === 400).map(([, s]) => s)).toEqual(['SIGCONT', 'SIGTERM']);
+  });
+
+  it('a cleanup reads identities for all at once — not a ps per pid', async () => {
+    const batches: number[][] = [];
+    const held: { ps?: FakePs } = {};
+    const { monitor, ps } = setup({
+      liveStartTokens: (pids) => {
+        batches.push([...pids]);
+        return new Map(pids.map((pid) => [pid, held.ps?.procs.has(pid) ? START : null]));
+      },
+    });
+    held.ps = ps;
+    await monitor.sample();
+    const rs = await monitor.terminateMany([
+      { sessionKey: 'A', pid: 300, startToken: START },
+      { sessionKey: 'A', pid: 400, startToken: START },
+    ]);
+    expect(rs.map((r) => r.ok && r.gone)).toEqual([true, true]);
+    // Before the wake, after it — both pids in each read.
+    expect(batches.slice(0, 2)).toEqual([
+      [300, 400],
+      [300, 400],
+    ]);
   });
 
   it('answers unsupported on Windows', async () => {
@@ -182,14 +234,17 @@ describe('LocalProcessMonitor.terminate (#1555)', () => {
     // A restart: the old task's Claude Code is gone, its 400 stayed (PID 1 took it).
     ps.remove(450);
     ps.reparent(400, 1);
+    // 500 (PID 1's child, no live tree near it) now runs another program than the one recorded under that pid.
+    ps.set(500, { ppid: 1, args: 'node other.js', start: 'Thu Nov 26 08:00:00 2026' });
     monitor.adopt([
       { sessionKey: 'OLD', pid: 400, startToken: START, depth: 2, ppid: 300 },
-      { sessionKey: 'OLD', pid: 300, startToken: 'Sun Nov 22 08:00:00 2026', depth: 1, ppid: 200 },
+      { sessionKey: 'OLD', pid: 500, startToken: 'Sun Nov 22 08:00:00 2026', depth: 1, ppid: 1 },
     ]);
     const s = await monitor.sample();
     const old = s.sessions.find((x) => x.sessionKey === 'OLD');
     expect(old?.processes.map((p) => [p.pid, p.role])).toEqual([[400, 'orphan']]);
     expect(old?.rootAlive).toBe(false);
     expect(monitor.tracks(400)).toBe(true);
+    expect(monitor.tracks(500)).toBe(false);
   });
 });

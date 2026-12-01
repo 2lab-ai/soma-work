@@ -519,10 +519,12 @@ export class LocalProcessMonitor implements ProcessHost {
   /**
    * #1555 — kill processes soma-work started: the main node view's 종료 (one) and 전체 정리 (every leftover the caller
    * may kill). Each must be in its task's tree in a sample taken now and have started when the caller says, and its
-   * live start time is read again right before every signal — a pid the OS reused is never signalled. A live task's
-   * Claude Code is refused unless `allowRoot` (its 중지 is the way), a zombie too (no signal reaches it).
+   * live start time is read again right before every signal (one `ps` for all) — a pid the OS reused is never
+   * signalled. A live task's Claude Code is refused unless `allowRoot` (its 중지 is the way), a zombie too (no signal
+   * reaches it).
    *
-   * Every one gets `SIGCONT` (so a paused or cap-held one wakes to act on what follows) then `SIGTERM` at once; after
+   * Every one gets `SIGCONT` (so a paused or cap-held one wakes to act on what follows), its identity is read again,
+   * then `SIGTERM` at once; after
    * {@link TERMINATE_GRACE_MS} each still there as that process gets `SIGKILL`. One wait for all, so cleaning up ten
    * takes as long as one. What this monitor paused or its CPU cap holds is forgotten.
    */
@@ -531,7 +533,9 @@ export class LocalProcessMonitor implements ProcessHost {
     const results: ProcessTerminateResult[] = inputs.map(() => ({ ok: false, reason: 'not-found' }));
     if (inputs.length === 0) return results;
     const snapshot = await this.fresh(0);
-    const sent: Array<{ i: number; input: ProcessTerminateInput }> = [];
+    type Target = { i: number; input: ProcessTerminateInput };
+    const sent: Target[] = [];
+    const candidates: Target[] = [];
     inputs.forEach((input, i) => {
       const proc = snapshot.sessions
         .find((s) => s.sessionKey === input.sessionKey)
@@ -549,23 +553,37 @@ export class LocalProcessMonitor implements ProcessHost {
         results[i] = { ok: false, reason: 'zombie' };
         return;
       }
-      const live = this.liveStartToken(input.pid);
-      if (live === undefined) {
-        results[i] = { ok: false, reason: 'denied' };
-        return;
-      }
-      if (live !== input.startToken) {
+      candidates.push({ i, input });
+    });
+    // Each still that process right now (one read for all: a cleanup of hundreds must not run a `ps` per pid)? A
+    // reused pid is stale, a gone one is done, an unreadable one is not signalled.
+    const verified = (list: readonly Target[]): Target[] => {
+      if (list.length === 0) return [];
+      const live = this.liveStartTokens(list.map((x) => x.input.pid));
+      return list.filter(({ i, input }) => {
+        const now = live?.get(input.pid);
+        if (now === input.startToken) return true;
         results[i] =
-          live === null ? { ok: true, pid: input.pid, signal: 'SIGTERM', gone: true } : { ok: false, reason: 'stale' };
-        return;
-      }
-      // Wake first, right after the identity read: a SIGCONT sent after the TERM could reach a process that took the
-      // pid once the target exited. A paused or cap-held process acts on the TERM that follows.
+          now === undefined
+            ? { ok: false, reason: 'denied' }
+            : now === null
+              ? { ok: true, pid: input.pid, signal: 'SIGTERM', gone: true }
+              : { ok: false, reason: 'stale' };
+        return false;
+      });
+    };
+    // Wake first: a SIGCONT sent after the TERM could reach a process that took the pid once the target exited. A
+    // paused or cap-held process acts on the TERM that follows.
+    const woken = verified(candidates);
+    for (const { input } of woken) {
       try {
         this.kill(input.pid, 'SIGCONT');
       } catch {
-        // Gone already, or not ours to wake: the TERM below says which.
+        // Gone already, or not ours to wake: the read below and the TERM say which.
       }
+    }
+    // Read again after the wake: a stopped target with a TERM pending can exit the moment it resumes.
+    for (const { i, input } of verified(woken)) {
       try {
         this.kill(input.pid, 'SIGTERM');
       } catch (err) {
@@ -574,7 +592,7 @@ export class LocalProcessMonitor implements ProcessHost {
           code === 'ESRCH'
             ? { ok: true, pid: input.pid, signal: 'SIGTERM', gone: true }
             : { ok: false, reason: 'denied' };
-        return;
+        continue;
       }
       this.throttler.forget(input.sessionKey, input.pid);
       const mine = this.paused.get(input.sessionKey);
@@ -584,7 +602,7 @@ export class LocalProcessMonitor implements ProcessHost {
       }
       results[i] = { ok: true, pid: input.pid, signal: 'SIGTERM', gone: false };
       sent.push({ i, input });
-    });
+    }
 
     const stillThere = (list: typeof sent): typeof sent => {
       if (list.length === 0) return list;

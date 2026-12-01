@@ -96,10 +96,9 @@ export async function scanStrays(deps: StrayScanDeps): Promise<StrayProcess[]> {
     if (at) matched.push({ ...r, cwd, ...at });
   }
   if (matched.length === 0) return [];
-  // The folder was read for a pid, not a process: the start time read after it must be the one read before.
-  const after = parseStarts(
-    await deps.runPs(['-o', 'pid=,lstart=', '-p', matched.map((m) => m.pid).join(',')]).catch(() => ''),
-  );
+  // The folder was read for a pid, not a process: the start time read after it must be the one read before. A gone
+  // pid still answers (ps exits 1 silently); a read that fails is the scan's failure, logged by the keeper.
+  const after = parseStarts(await deps.runPs(['-o', 'pid=,lstart=', '-p', matched.map((m) => m.pid).join(',')]));
   return matched.filter((m) => after.get(m.pid) === m.startToken).map(({ uid: _uid, ...m }) => m);
 }
 

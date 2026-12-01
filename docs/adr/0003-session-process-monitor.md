@@ -167,11 +167,13 @@ same snapshot, and work will be placed by each node's free CPU and memory.
    core busy unseen.
    - **Recorded** (`leftovers.ts`). Every sample records every task process but a live task's Claude Code (a closed
      card's lingering one is recorded), with the task's owner and title, in `DATA_DIR/process-leftovers.json` (atomic,
-     `.bak`, at most every 10 s, also on shutdown; a failed write is tried again on a later sample, and a record missing
-     its lists is damaged, so the `.bak` is read). At
-     start the record is handed back to the sampler (`TreeSampler.adopt`), which checks each one's start time as it
-     checks any memory: a pid reused since is dropped with its children. A closed card's owner and title stay with its
-     leftovers.
+     `.bak`, at most every 10 s, also on shutdown; a failed write is tried again on a later sample; a record missing
+     its lists, a task without an owner or an entry without its pid is damaged, so the `.bak` is read; a record a newer
+     soma-work wrote is left alone, neither read nor overwritten). At start the record is handed back to the sampler
+     (`TreeSampler.adopt`), which checks each one's start time as it checks any memory: a pid reused since is dropped
+     with its children. A closed card's owner and title stay with its leftovers. A task the samples do not show keeps
+     its owner and recorded processes for a minute — a record just handed back or a stray just adopted (a sample begun
+     before cannot show it), or rows `ps` missed once — then is forgotten.
    - **Found** (`stray-scan.ts`, every minute and when the node view asks). A process with PID 1 for a parent, of the
      daemon's user, whose working folder is under `{BASE_DIRECTORY}/{userId}/` (macOS's `/private/tmp` counts as
      `/tmp`) and that no tree holds, is adopted under the live task that works in that session folder, else under
@@ -184,9 +186,10 @@ same snapshot, and work will be placed by each node's free CPU and memory.
      busiest first. An admin reads every task; anyone else their own plus one nameless total. A process's detail is its
      owner's or an admin's. Killing (one, or 전체 정리 for every leftover the caller may kill) takes the owner, an admin
      in admin mode or the viewer token. Each process is checked in a fresh sample and again right before every signal
-     (`terminateMany`). They all get `SIGCONT` then `SIGTERM` at once (the wake first, right after the identity read —
-     a wake sent after the TERM could reach a process that took the pid), and after 3 s any still there as that process
-     get `SIGKILL` — one wait for all. A live task's own Claude Code is refused (`root`: its 중지 stops it and the task can
+     (`terminateMany`; one `ps` for all, so 전체 정리 of hundreds does not run a `ps` per pid). They all get `SIGCONT`,
+     are read again (a stopped target with a TERM pending can exit the moment it resumes), then get `SIGTERM` at once
+     (the wake first — one sent after the TERM could reach a process that took the pid), and after 3 s any still there
+     as that process get `SIGKILL` — one wait for all. A live task's own Claude Code is refused (`root`: its 중지 stops it and the task can
      be resumed). A zombie is refused, since no signal reaches it.
 
 ## Consequences

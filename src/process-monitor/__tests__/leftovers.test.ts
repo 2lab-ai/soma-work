@@ -162,12 +162,18 @@ describe('LeftoverBook (#1555)', () => {
     expect(timers).toHaveLength(1);
   });
 
-  it('a closed task with nothing left is forgotten, owner and all', () => {
+  it('a closed task with nothing left is forgotten, owner and all, once a minute has shown nothing', () => {
     const lookup: Record<string, LeftoverMeta> = { ...live };
-    const { b } = book(lookup);
+    let now = 1_000;
+    const b = new LeftoverBook({ file: null, lookup: (k) => lookup[k], now: () => now });
     b.noteSample(snapshot(session('A', [proc(200, 100, 'root'), proc(300, 200, 'child')])));
     Reflect.deleteProperty(lookup, 'A'); // the card closed
     expect(b.metaOf('A')).toEqual(live.A); // kept while its processes run
+    b.noteSample(snapshot());
+    now += 59_000;
+    b.noteSample(snapshot());
+    expect(b.metaOf('A')).toEqual(live.A); // a missed row is not the end of a task
+    now += 1_000;
     b.noteSample(snapshot());
     expect(b.metaOf('A')).toBeUndefined();
   });
@@ -206,7 +212,7 @@ describe('LeftoverBook (#1555)', () => {
     expect(timers).toHaveLength(2); // written: nothing more to do
   });
 
-  it('a record missing its lists is damaged, not empty: the backup is read instead', () => {
+  it('a record missing its lists, or holding a task without an owner or an entry without its pid, is damaged: the backup is read instead', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'leftovers-bak-')), 'process-leftovers.json');
     const good = {
       version: 1,
@@ -218,6 +224,8 @@ describe('LeftoverBook (#1555)', () => {
     for (const bad of [
       { version: 1, savedAt: 2, sessions: {}, entries: {} },
       { version: 1, savedAt: 2, entries: [] },
+      { ...good, savedAt: 2, sessions: { OLD: {} } },
+      { ...good, savedAt: 2, entries: [{ sessionKey: 'OLD', startToken: 's', depth: 2, ppid: 300 }] },
     ]) {
       writeFileSync(file, JSON.stringify(bad));
       const { b } = book({}, file);
@@ -235,6 +243,76 @@ describe('LeftoverBook (#1555)', () => {
     b.noteSample(snapshot(session('A', [proc(200, 100, 'root'), proc(300, 200, 'child')])));
     b.flush();
     expect(readFileSync(file, 'utf8')).toBe('{"version": 9}');
+  });
+
+  it('a record a newer soma-work wrote is neither read from its backup nor overwritten (a rollback)', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'leftovers-newer-')), 'process-leftovers.json');
+    const newer = JSON.stringify({ version: 2, savedAt: 9, tasks: [] });
+    writeFileSync(file, newer);
+    writeFileSync(
+      `${file}.bak`,
+      JSON.stringify({
+        version: 1,
+        savedAt: 1,
+        sessions: { OLD: { ownerId: 'U1' } },
+        entries: [{ sessionKey: 'OLD', pid: 321, startToken: 's', depth: 2, ppid: 300 }],
+      }),
+    );
+    const { b } = book(live, file);
+    expect(b.load()).toEqual([]);
+    b.noteSample(snapshot(session('A', [proc(200, 100, 'root'), proc(300, 200, 'child')])));
+    b.flush();
+    expect(readFileSync(file, 'utf8')).toBe(newer);
+  });
+
+  it('a restored task keeps its owner and record through a sample begun before the hand-back', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'leftovers-restore-')), 'process-leftovers.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        savedAt: 1,
+        sessions: { OLD: { ownerId: 'U1', title: '닫힌 작업' } },
+        entries: [{ sessionKey: 'OLD', pid: 321, startToken: 'start-321', depth: 2, ppid: 1 }],
+      }),
+    );
+    let now = 1_000;
+    const b = new LeftoverBook({
+      file,
+      lookup: () => undefined,
+      now: () => now,
+      setTimer: () => 0,
+      clearTimer: () => {},
+    });
+    expect(b.load()).toHaveLength(1);
+    // The monitor was already sampling: its first sample after the hand-back does not show OLD.
+    now += 5_000;
+    b.noteSample(snapshot());
+    expect(b.metaOf('OLD')).toEqual({ ownerId: 'U1', title: '닫힌 작업' });
+    b.flush();
+    expect(JSON.parse(readFileSync(file, 'utf8')).entries.map((e: { pid: number }) => e.pid)).toEqual([321]);
+    // The next sample shows it: recorded under its owner as before.
+    now += 5_000;
+    b.noteSample(snapshot(session('OLD', [proc(321, 1, 'orphan')])));
+    expect(b.view(snapshot(session('OLD', [proc(321, 1, 'orphan')]))).tasks[0]).toMatchObject({
+      sessionKey: 'OLD',
+      ownerId: 'U1',
+      title: '닫힌 작업',
+    });
+  });
+
+  it('a closed task whose rows ps missed for a sample keeps its owner', () => {
+    const lookup: Record<string, LeftoverMeta> = { ...live };
+    let now = 1_000;
+    const b = new LeftoverBook({ file: null, lookup: (k) => lookup[k], now: () => now });
+    const tree = snapshot(session('A', [proc(400, 1, 'orphan')]));
+    b.noteSample(tree);
+    Reflect.deleteProperty(lookup, 'A'); // the card closed; 400 runs on
+    now += 5_000;
+    b.noteSample(snapshot()); // ps skipped 400's row this once (the sampler still remembers it)
+    now += 5_000;
+    b.noteSample(tree);
+    expect(b.view(tree).tasks[0]).toMatchObject({ sessionKey: 'A', ownerId: 'U1', live: false });
   });
 });
 
@@ -304,6 +382,21 @@ describe('stray scan (#1555)', () => {
         folder: 'session_1_x',
       },
     ]);
+  });
+
+  it('a start-time re-read that fails fails the scan (not zero matches)', async () => {
+    await expect(
+      scanStrays({
+        runPs: async (args) => {
+          if (args[0] === '-A') return '  900     1   501 Mon Nov 30 09:00:00 2026';
+          throw new Error('ps timed out');
+        },
+        readCwds: async () => new Map([[900, '/tmp/U1ABC/session_1_x']]),
+        baseDirs: ['/tmp'],
+        uid: 501,
+        tracked: () => false,
+      }),
+    ).rejects.toThrow('ps timed out');
   });
 });
 

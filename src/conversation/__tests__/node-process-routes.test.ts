@@ -239,3 +239,37 @@ describe('cleanup', () => {
     expect(none).toMatchObject({ attempted: 0, killed: 0 });
   });
 });
+
+describe('CSRF on the two that kill', () => {
+  it('a request without the page’s token is refused before any signal, for 종료 and 전체 정리 alike', async () => {
+    const guarded = Fastify();
+    const auth = async (request: FastifyRequest) => {
+      (request as any).authContext = { mode: 'oauth_jwt', userId: 'UELON', isAdmin: false };
+    };
+    const csrf = async (request: FastifyRequest, reply: FastifyReply) => {
+      if (request.headers['x-csrf-token'] !== 'ok') return reply.code(403).send({ error: 'csrf' });
+    };
+    registerNodeProcessRoutes(guarded, auth, csrf);
+    await guarded.ready();
+    const post = (url: string, token?: string) =>
+      guarded.inject({
+        method: 'POST',
+        url,
+        headers: token ? { 'x-csrf-token': token } : {},
+        payload: { sessionKey: 'B', startToken: 's700' },
+      });
+    for (const url of [
+      '/api/dashboard/nodes/local/processes/700/kill',
+      '/api/dashboard/nodes/local/leftovers/cleanup',
+    ]) {
+      expect((await post(url)).statusCode).toBe(403);
+      expect((await post(url, 'wrong')).statusCode).toBe(403);
+    }
+    expect(killed).toEqual([]);
+    // The same requests with the token go through.
+    expect((await post('/api/dashboard/nodes/local/processes/700/kill', 'ok')).statusCode).toBe(200);
+    expect((await post('/api/dashboard/nodes/local/leftovers/cleanup', 'ok')).statusCode).toBe(200);
+    expect(killed).toHaveLength(2);
+    await guarded.close();
+  });
+});

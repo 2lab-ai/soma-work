@@ -14,6 +14,7 @@
  * A leftover: every process of a task whose Claude Code is gone or whose card is gone; while the task runs, a process
  * that fell off its tree (`role: 'orphan'`) and everything under it.
  */
+import { readFileSync } from 'node:fs';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
 import { Logger } from '../logger';
 import type {
@@ -30,8 +31,11 @@ export const LEFTOVERS_FILE = 'process-leftovers.json';
 const SAVE_DELAY_MS = 10_000;
 /** The most entries kept (a runaway fork must not grow the file without bound). */
 const MAX_ENTRIES = 5_000;
-/** A stray's owner is kept this long before the samples have to show it (its adoption lands on the next sample). */
-const STRAY_GRACE_MS = 60_000;
+/**
+ * A task the samples do not show keeps its owner and recorded processes this long: a record just handed back or a
+ * stray just adopted (a sample begun before the adoption cannot show it), or rows `ps` missed for a sample.
+ */
+const UNSEEN_GRACE_MS = 60_000;
 
 const logger = new Logger('ProcessLeftovers');
 const warn = (message: string, detail?: unknown) => logger.warn(message, detail);
@@ -77,11 +81,12 @@ function parseFile(raw: unknown): LeftoverFile {
     throw new Error('sessions is not an object');
   if (!Array.isArray(entries)) throw new Error('entries is not a list');
   const cleanSessions: Record<string, LeftoverMeta> = {};
+  // This file is only ever written whole by the book: a task without an owner or an entry without its identity is
+  // damage too (the backup is read instead).
   for (const [key, v] of Object.entries(sessions as Record<string, unknown>)) {
-    if (!key || !v || typeof v !== 'object') continue;
-    const m = v as Record<string, unknown>;
+    const m = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
     const ownerId = str(m.ownerId);
-    if (!ownerId) continue;
+    if (!key || !ownerId) throw new Error(`task ${key || '(empty)'} has no owner`);
     cleanSessions[key] = {
       ownerId,
       ...(str(m.ownerName) ? { ownerName: str(m.ownerName) } : {}),
@@ -91,14 +96,14 @@ function parseFile(raw: unknown): LeftoverFile {
   }
   const cleanEntries: LeftoverEntry[] = [];
   for (const v of entries) {
-    if (!v || typeof v !== 'object') continue;
-    const e = v as Record<string, unknown>;
+    const e = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
     const pid = Number(e.pid);
     const ppid = Number(e.ppid);
     const depth = Number(e.depth);
     const sessionKey = str(e.sessionKey);
     const startToken = str(e.startToken);
-    if (!sessionKey || !startToken || !Number.isSafeInteger(pid) || pid <= 1) continue;
+    if (!sessionKey || !startToken || !Number.isSafeInteger(pid) || pid <= 1)
+      throw new Error(`entry ${String(e.pid)} has no task, start time or pid`);
     cleanEntries.push({
       sessionKey,
       pid,
@@ -113,6 +118,16 @@ function parseFile(raw: unknown): LeftoverFile {
     sessions: cleanSessions,
     entries: cleanEntries,
   };
+}
+
+/** The record's `version`, read without validating anything else; undefined when the file is missing or not JSON. */
+function recordVersion(file: string): number | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown } | null;
+    return typeof raw?.version === 'number' ? raw.version : undefined;
+  } catch {
+    return undefined; // missing or damaged: the backup reader decides
+  }
 }
 
 /** The pids of a task's tree that are leftovers while the task runs: an orphan and everything under it. */
@@ -148,8 +163,8 @@ export interface LeftoverBookOptions {
 
 export class LeftoverBook {
   private sessions = new Map<string, LeftoverMeta>();
-  /** Strays noted and when: kept until a sample shows them (or the grace runs out). */
-  private readonly strays = new Map<string, number>();
+  /** Tasks the samples do not show, and since when: kept with their owner and record for {@link UNSEEN_GRACE_MS}. */
+  private readonly unseen = new Map<string, number>();
   private entries: LeftoverEntry[] = [];
   private signature = '';
   /** The record on disk is behind memory (a change not written yet, or a write that failed). */
@@ -165,12 +180,24 @@ export class LeftoverBook {
   /** Read the record: the processes to hand back to the sampler. A record that cannot be read is never overwritten. */
   load(): LeftoverEntry[] {
     if (!this.opts.file) return [];
+    // A record a newer soma-work wrote (a rollback) is left as it is: neither read nor overwritten with this format.
+    const newer = recordVersion(this.opts.file);
+    if (newer !== undefined && newer > 1) {
+      this.writable = false;
+      logger.error('Process leftover record written by a newer soma-work — kept as it is, not read', {
+        version: newer,
+      });
+      return [];
+    }
     try {
       const data = readJsonWithBackup(this.opts.file, parseFile, { warn });
       if (!data) return [];
       this.sessions = new Map(Object.entries(data.sessions));
       this.entries = data.entries.filter((e) => this.sessions.has(e.sessionKey));
       this.signature = this.signatureOf();
+      // The monitor may already be sampling: a sample begun before these are handed back cannot show them.
+      const at = this.now();
+      for (const key of this.sessions.keys()) this.unseen.set(key, at);
       return [...this.entries];
     } catch (error) {
       this.writable = false;
@@ -197,18 +224,22 @@ export class LeftoverBook {
    */
   noteStray(sessionKey: string, meta: LeftoverMeta): void {
     if (!this.sessions.has(sessionKey)) this.sessions.set(sessionKey, meta);
-    this.strays.set(sessionKey, this.now());
+    this.unseen.set(sessionKey, this.now());
   }
 
   /**
    * After every sample: every task process but a live task's Claude Code is recorded (what a restart could leave),
-   * with its task's owner and title — a closed card's lingering Claude Code is a leftover like the rest. A task with
-   * nothing left is forgotten.
+   * with its task's owner and title — a closed card's lingering Claude Code is a leftover like the rest. A task the
+   * sample does not show keeps its owner and recorded processes for {@link UNSEEN_GRACE_MS}, then is forgotten.
    */
   noteSample(snapshot: NodeProcessSnapshot): void {
+    const now = this.now();
     const entries: LeftoverEntry[] = [];
     const sessions = new Map<string, LeftoverMeta>();
+    const shown = new Set<string>();
     for (const s of snapshot.sessions) {
+      shown.add(s.sessionKey);
+      this.unseen.delete(s.sessionKey);
       const liveMeta = this.opts.lookup(s.sessionKey);
       const meta = liveMeta ?? this.sessions.get(s.sessionKey);
       if (!meta) continue; // no owner known: nothing a person could act on
@@ -218,13 +249,16 @@ export class LeftoverBook {
         entries.push({ sessionKey: s.sessionKey, pid: p.pid, startToken: p.startToken, depth: p.depth, ppid: p.ppid });
       }
       if (s.processes.length > 0) sessions.set(s.sessionKey, meta);
-      this.strays.delete(s.sessionKey);
     }
-    // A stray noted since the sample began has no processes in it yet: its owner waits for the next sample.
-    for (const [key, at] of [...this.strays]) {
+    for (const key of this.sessions.keys()) if (!shown.has(key) && !this.unseen.has(key)) this.unseen.set(key, now);
+    for (const [key, since] of [...this.unseen]) {
       const meta = this.sessions.get(key);
-      if (meta && this.now() - at < STRAY_GRACE_MS) sessions.set(key, meta);
-      else this.strays.delete(key);
+      if (!meta || now - since >= UNSEEN_GRACE_MS) {
+        this.unseen.delete(key);
+        continue;
+      }
+      sessions.set(key, meta);
+      for (const e of this.entries) if (e.sessionKey === key && entries.length < MAX_ENTRIES) entries.push(e);
     }
     this.entries = entries;
     this.sessions = sessions;
