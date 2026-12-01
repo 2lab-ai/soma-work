@@ -9008,6 +9008,8 @@ export class SlackHandler {
   private noteHeldChildCut(sessionKey: string): void {
     const live = this.claudeHandler.getSessionByKey?.(sessionKey);
     if (!live?.parentTaskId || live.kind === 'epic') return;
+    // A person resumed the child while its notice was being posted: it runs again — no interrupted end.
+    if (typeof live.resumeHeldAt !== 'number' || this.occupancy.driven(sessionKey)) return;
     this.noteChainSettled(sessionKey, { result: 'interrupted', reason: 'shutdown' });
     // That end held the epic too: its thread is told, at the boot's last pass, how it goes on.
     for (const [key, s] of this.claudeHandler.getAllSessions?.() ?? []) {

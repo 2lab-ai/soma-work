@@ -504,6 +504,59 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
     expect(b.epicWake).not.toHaveBeenCalled();
   });
 
+  const heldChildWorld = () => {
+    writePreviousRun({ graceful: false, epic: true });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    Object.assign(
+      saved.find((s: any) => s.threadTs === 'ts-cut'),
+      { parentTaskId: 'task-epic', planNodeId: 'n1' },
+    );
+    const epic = saved.find((s: any) => s.threadTs === 'ts-epic');
+    epic.epicEvents = undefined;
+    epic.activityState = 'idle';
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    return boot({ hostRebooted: true });
+  };
+
+  it('a held child whose notice is refused still ends its chain: its epic is held, with the event, and not woken', async () => {
+    const b = heldChildWorld();
+    b.postMessage.mockImplementation(async (msg: any) => {
+      if (msg.thread_ts === 'ts-cut') throw new Error('channel_not_found');
+      return { ok: true, ts: '9999.0001' };
+    });
+
+    await runBoot(b);
+
+    expect(b.chainEnds).toEqual([[b.key('ts-cut'), { result: 'interrupted', reason: 'shutdown' }]]);
+    const epic = b.registry.getSessionByKey(b.key('ts-epic'));
+    expect(epic?.resumeHeldAt).toBeTypeOf('number');
+    expect(epic?.epicEvents).toEqual([expect.objectContaining({ outcome: 'interrupted', state: 'pending' })]);
+    expect(b.epicWake).not.toHaveBeenCalled();
+  });
+
+  it('a held child a person resumes while its notice is being posted ends no chain', async () => {
+    const b = heldChildWorld();
+    let post!: () => void;
+    b.postMessage.mockImplementation((msg: any) => {
+      if (msg.thread_ts !== 'ts-cut') return Promise.resolve({ ok: true, ts: '9999.0001' });
+      return new Promise((resolve) => {
+        post = () => resolve({ ok: true, ts: '9999.0002' });
+      });
+    });
+    b.handler.loadSavedSessions({ hostRebooted: true });
+    b.handler.wakeEpicsAtBoot(b.epicWake);
+    const recovering = b.handler.notifyCrashRecovery();
+    for (let i = 0; i < 20 && !post; i++) await new Promise((r) => setImmediate(r));
+    // The person's message lands meanwhile: it clears the hold (as `handleMessage` does) and their turn runs.
+    const child = b.registry.getSessionByKey(b.key('ts-cut'))!;
+    child.resumeHeldAt = undefined;
+    post();
+    await recovering;
+
+    expect(b.chainEnds).toEqual([]);
+    expect(b.registry.getSessionByKey(b.key('ts-epic'))?.resumeHeldAt).toBeUndefined();
+  });
+
   it('a graceful boot has the shutdown stamps off disk before the first resume starts', async () => {
     writePreviousRun({ graceful: true });
     const b = boot({ hostRebooted: true });
