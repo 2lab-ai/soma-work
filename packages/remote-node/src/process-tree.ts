@@ -360,11 +360,21 @@ export function isTrustedAppBundle(
       resolve(false);
       return;
     }
-    execFile(
+    const child = execFile(
       options.program ?? '/usr/bin/codesign',
       ['--verify', '--strict', `-R=${requirement}`, bundle],
-      { timeout: APP_VERIFY_TIMEOUT_MS, killSignal: 'SIGKILL', ...(options.signal ? { signal: options.signal } : {}) },
+      { timeout: APP_VERIFY_TIMEOUT_MS, killSignal: 'SIGKILL' },
       (error) => resolve(!error),
+    );
+    // Stopped: the verifier is SIGKILLed (execFile's own `signal` option sends SIGTERM, which a program may ignore —
+    // review of #1564), and the answer is false.
+    options.signal?.addEventListener(
+      'abort',
+      () => {
+        child.kill('SIGKILL');
+        resolve(false);
+      },
+      { once: true },
     );
   });
 }

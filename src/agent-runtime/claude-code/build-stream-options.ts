@@ -589,13 +589,9 @@ export async function buildStreamOptions(
         (input as { cwd?: string }).cwd || (nodePlacement ? nodePlacement.workDir : workingDirectory || process.cwd());
       // #1534 (D7) — a node card's call is judged on the node's path facts, asked over the turn's connection; without
       // them (the turn not prepared) every path check refuses.
-      const result = nodePlacement
-        ? nodePrepared
-          ? await nodePrepared.workspace.judge((facts) =>
-              evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, hookStage(), facts)),
-            )
-          : evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, hookStage()))
-        : evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, NODE_HOOK_STAGE));
+      const judge = (facts?: PathFactsHost) =>
+        evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, hookStage(), facts));
+      const result = nodePlacement && nodePrepared ? await nodePrepared.workspace.judge(judge) : judge();
       // #1532 (R4) — on a node card the hook records what the policy (or the guardian) allowed, and what it puts to
       // the person; the node endpoints run an MCP call only against such a record (or a policy allow). Without the
       // records (the turn not prepared) nothing could run there: the call is denied.

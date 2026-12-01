@@ -125,8 +125,17 @@ function urlCredentials(text: string): string[] {
     return [];
   }
   const out: string[] = [];
-  if (url.password) out.push(decodeURIComponent(url.password));
-  if (url.username && url.password) out.push(decodeURIComponent(url.username));
+  // User info is a credential whether or not a password follows (`https://<token>@host`, review of #1564), kept as
+  // written too when it does not decode (`%FF`) — never an exception that ends the turn.
+  for (const part of [url.username, url.password]) {
+    if (!part) continue;
+    out.push(part);
+    try {
+      out.push(decodeURIComponent(part));
+    } catch {
+      // Not percent-decodable: the raw spelling is the value.
+    }
+  }
   for (const [name, value] of url.searchParams) {
     if (value && (CREDENTIAL_WORD.test(name) || CREDENTIAL_SHAPE.test(value))) out.push(value);
   }

@@ -54,7 +54,13 @@ async function factOf(p: string): Promise<PathFact> {
     entry(() => fs.promises.lstat(p)),
     entry(() => fs.promises.stat(p)),
     text(() => fs.promises.realpath(p)),
-    text(async () => fs.realpathSync(p)),
+    // The JavaScript realpath (the spelling as asked), off the event loop: a stalled mount must not stop the agent.
+    text(
+      () =>
+        new Promise<string>((resolve, reject) =>
+          fs.realpath(p, (error, resolved) => (error ? reject(error) : resolve(resolved))),
+        ),
+    ),
   ]);
   const isLink = 'kind' in lstat && lstat.kind === 'symlink';
   return { lstat, stat, ...(isLink ? { link: await text(() => fs.promises.readlink(p)) } : {}), real, realLoose };
