@@ -494,8 +494,11 @@ describe('every stdio MCP server the node starts, starts from / (review round 4 
       'args-not-a-list': { command: 'x-mcp', args: 'serve --stdio' },
       'command-not-a-string': { type: 'stdio', command: ['x-mcp'] },
       context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp'] },
+      // No process: an HTTP server with nothing secret goes as it is.
+      web: { type: 'http', url: 'https://mcp.example.test/mcp' },
     });
-    expect(Object.keys(servers)).toEqual(['context7']);
-    expect(Object.keys(prepared.mcpServers)).toEqual(['context7']);
+    expect(Object.keys(servers)).toEqual(['context7', 'web']);
+    expect(Object.keys(prepared.mcpServers)).toEqual(['context7', 'web']);
+    expect(servers.web).toEqual({ type: 'http', url: 'https://mcp.example.test/mcp' });
   });
 });

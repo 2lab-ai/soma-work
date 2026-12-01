@@ -339,6 +339,7 @@ describe('a node card’s `-` names in a file position are asked about (review r
     ["cat < $'-link'"],
     ['cat notes.txt -link'],
     ['sort -o -link notes.txt'],
+    ['sort --output=-link notes.txt'],
     ['true && cat -- -link'],
   ])('%s — refused: the `-` name in a file position is asked, in one round', async (command) => {
     const { verdict, node } = judgeDash(command);
@@ -353,6 +354,8 @@ describe('a node card’s `-` names in a file position are asked about (review r
     ['ls -l'],
     ['ls -l notes.txt'],
     ['cat notes.txt; ls -l'],
+    // A redirection's target is no argument: the option after it is still the command's first.
+    ['wc < notes.txt -l'],
   ])('%s — a real option is not asked about: allowed, in one round', async (command) => {
     const { verdict, node } = judgeDash(command);
     const r = await verdict;
