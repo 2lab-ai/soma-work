@@ -454,6 +454,8 @@ describe('ClaudeHandler streaming-input turn (user-steering WU1)', () => {
       [Symbol.asyncIterator]();
     await known.next();
     expect(handler.liveTurnSpeaker(SESSION_KEY)).toBe('U_TEST');
+    // The fake CLI reads one steered message before it ends its turn.
+    handler.steerTurn(SESSION_KEY, { uuid: 'u-known', text: 'more' });
     fake.releaseSteerGate();
     for (;;) if ((await known.next()).done) break;
     expect(handler.liveTurnSpeaker(SESSION_KEY)).toBeUndefined();
@@ -470,6 +472,7 @@ describe('ClaudeHandler streaming-input turn (user-steering WU1)', () => {
       [Symbol.asyncIterator]();
     await unknown.next();
     expect(handler.liveTurnSpeaker(SESSION_KEY)).toBeNull();
+    handler.steerTurn(SESSION_KEY, { uuid: 'u-unknown', text: 'more' });
     fake.releaseSteerGate();
     for (;;) if ((await unknown.next()).done) break;
   });

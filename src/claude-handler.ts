@@ -803,6 +803,12 @@ export class ClaudeHandler implements TurnSteeringPort {
       considerHoldRelease?: () => void;
       /** #1472 — steers the SDK gave back (`cancelSteeredMessage` → `withdrawn`): they open no turn. */
       withdrawnSteers?: Set<string>;
+      /**
+       * #1533 (review R4 of #1553) — whom this turn runs as: the user its options were built for (the main MCP
+       * policy's user and admin bit, a node card's speaker), undefined when nobody known said it
+       * (`slackContext.actorUnknown`). See {@link liveTurnSpeaker}.
+       */
+      speaker?: string;
     }
   >();
 
@@ -1973,7 +1979,10 @@ export class ClaudeHandler implements TurnSteeringPort {
       /** #1472 — steers of this query the SDK gave back (see `cancelSteeredMessage`). */
       const withdrawnSteers = new Set<string>();
       if (steerKey) {
-        this.activeQueries.set(steerKey, { query: activeQuery, channel, withdrawnSteers });
+        // #1533 — whom it runs as, read from the very context its options were built from (`buildStreamOptions`:
+        // the policy's user is `slackContext.user`; a node card's speaker is none when `actorUnknown`).
+        const speaker = slackContext?.user && slackContext.actorUnknown !== true ? slackContext.user : undefined;
+        this.activeQueries.set(steerKey, { query: activeQuery, channel, withdrawnSteers, speaker });
       }
       // #1473 — the renderer stopped (Stop, `Send now`, an idle timeout) while this loop runs ahead of it: the input
       // closes and the frames stop at once (`pumpFrames` `until`), so the loop leaves its read now. The query stays
@@ -3270,6 +3279,19 @@ export class ClaudeHandler implements TurnSteeringPort {
     const pushed = entry.channel.push(buildSteerUserMessage(input));
     if (pushed) this.noteSteerPush(input.uuid);
     return pushed;
+  }
+
+  /**
+   * #1533 (review R4 of #1553) — whom the turn running for `sessionKey` runs as: the person its options were built for
+   * (the main MCP policy's user and admin bit are captured then; a node card's sandbox goes by that speaker), or `null`
+   * when nobody known said it (a node card's turn with `slackContext.actorUnknown`). Undefined while no turn runs (its
+   * query has not started, or it ended) — a push is then refused anyway. The host lets only that same person's words
+   * join a node card's turn.
+   */
+  liveTurnSpeaker(sessionKey: string): string | null | undefined {
+    const entry = this.activeQueries.get(sessionKey);
+    if (!entry) return undefined;
+    return entry.speaker ?? null;
   }
 
   /** #881 B1 — when each steered send was pushed into a running turn, by uuid (bounded; uuids are unique). */

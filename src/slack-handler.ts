@@ -6201,18 +6201,28 @@ export class SlackHandler {
    * - it carries attachments (review R1 of #1553): they go to the card's folder on the node, which a turn gets only
    *   before its CLI starts (`session.nodeUploads`) — pushed now, the prompt would name this host's copies;
    * - nobody known sent it (review R2: `routeContext.actorUnknown` — a dashboard send with no signed-in actor runs as
-   *   the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs.
+   *   the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs;
+   * - the CLI turn running now runs as someone else, or as nobody known (review R4: an admin's turn on the owner's
+   *   card — the main MCP policy's user and admin bit were captured when its options were built,
+   *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
+   *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
    * False on any other card: nothing changes there.
    */
   private nodeCardWaitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
-    const card = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    const canonical = this.canonicalFollowupKey(sessionKey);
+    const card = this.claudeHandler?.getSessionByKey?.(canonical);
     if (!card?.nodePlacement) return false;
-    return (
+    if (
       Boolean(event.files?.length) ||
       event.routeContext?.actorUnknown === true ||
       !event.user ||
       event.user !== card.ownerId
-    );
+    ) {
+      return true;
+    }
+    if (typeof this.claudeHandler?.liveTurnSpeaker !== 'function') return true;
+    const running = this.claudeHandler.liveTurnSpeaker(canonical);
+    return running !== undefined && running !== event.user;
   }
 
   /**

@@ -3868,6 +3868,9 @@ describe('SlackHandler — follow-up queue host', () => {
       it('a node card: words wait for the open behind a refused one; a later attachment does not hold them', async () => {
         const steerTurn = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
         claudeHandler.steerTurn = steerTurn;
+        // Review R4 — no CLI turn runs before the open: nobody to compare the speaker with, the push is refused.
+        let opened = false;
+        claudeHandler.liveTurnSpeaker = vi.fn(() => (opened ? 'U_OWNER' : undefined));
         registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
         try {
           const turn = turnStillSettingUp();
@@ -3887,6 +3890,7 @@ describe('SlackHandler — follow-up queue host', () => {
           const row = (ts: string) => items().find((item: any) => item.message.ts === ts);
           expect(steerTurn).toHaveBeenCalledTimes(1);
 
+          opened = true;
           reachModel(turn.epoch());
           for (let i = 0; i < 6; i++) await tick();
 
@@ -4558,6 +4562,21 @@ describe('SlackHandler — follow-up queue host', () => {
         const { settle } = await startBusyTurn();
         await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
         expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card whose handler cannot say whom its turn runs as: the owner’s words wait (fail closed)', async () => {
+      const steerTurn = withLiveTurn();
+      delete claudeHandler.liveTurnSpeaker;
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
         await settle();
       } finally {
         delete registrySession.nodePlacement;
