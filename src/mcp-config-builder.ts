@@ -145,7 +145,7 @@ function urlCredentials(text: string): string[] {
 /**
  * #1552 — the credentials an MCP server's arguments or URL carry: a flag that names one and its value
  * (`--api-key x`, `--token=x`), a value shaped like a known token, a URL's user info or credential query values (in its
- * `url` or in an argument). A server with any of them stays on the main side (relayed) like one whose `env` or
+ * `url`, in an argument, or as the value of any `--option=value` / `name=value` argument). A server with any of them stays on the main side (relayed) like one whose `env` or
  * `headers` the main side fills, and the values join what the wire guard refuses in a spawn frame (`relayedValues`).
  */
 export function argumentCredentials(config: Readonly<Record<string, unknown>>): string[] {
@@ -159,8 +159,13 @@ export function argumentCredentials(config: Readonly<Record<string, unknown>>): 
       if (value !== undefined && value !== '' && !value.startsWith('-')) out.push(value);
       return;
     }
-    if (CREDENTIAL_SHAPE.test(arg)) out.push(arg);
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg)) out.push(...urlCredentials(arg));
+    // The argument itself and — a `name=value` or `--option=value` whose name says nothing (review of #1564) — its
+    // value: a token shape, or a URL carrying user info or a credential query.
+    const eq = arg.indexOf('=');
+    for (const piece of eq > 0 ? [arg, arg.slice(eq + 1)] : [arg]) {
+      if (CREDENTIAL_SHAPE.test(piece)) out.push(piece);
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) out.push(...urlCredentials(piece));
+    }
   });
   return [...new Set(out)];
 }
