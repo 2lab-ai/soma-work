@@ -1,0 +1,59 @@
+<!doctype html>
+<!-- security-change-note template. scripts/build.mjs fills NOTE_TITLE and NOTE_BODY and sets the lang attribute.
+     #exec is the first screen (the summary picture); the technical record is folded at the end (data-raw="raw"). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><!--NOTE_TITLE--></title>
+<style>
+:root { --ink:#0f172a; --paper:#f8fafc; --card:#ffffff; --muted:#475569; --line:#e2e8f0; --code:#f1f5f9;
+  --ok:#166534; --okbg:#dcfce7; --warn:#92400e; --warnbg:#fef3c7; --bad:#991b1b; --badbg:#fee2e2; --low:#1e40af; --lowbg:#dbeafe;
+  --link:#1d4ed8; --mono:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+* { box-sizing:border-box; }
+body { margin:0; font:15px/1.6 Inter, "Noto Sans KR", "Noto Sans JP", system-ui, sans-serif; color:var(--ink); background:var(--paper); }
+main { max-width:1040px; margin:0 auto; padding:28px 24px 64px; }
+a { color:var(--link); }
+a:focus-visible, summary:focus-visible { outline:2px solid var(--link); outline-offset:2px; }
+/* First screen: the summary picture. */
+#exec { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:24px 28px 20px; }
+.band { display:inline-block; font-size:13px; font-weight:700; letter-spacing:.01em; padding:4px 12px; border-radius:999px; background:var(--warnbg); color:var(--warn); }
+.band.high { background:var(--badbg); color:var(--bad); } .band.low { background:var(--lowbg); color:var(--low); }
+h1 { font-size:30px; line-height:1.25; letter-spacing:-0.02em; margin:14px 0 18px; }
+.ba { display:grid; grid-template-columns:1fr 48px 1fr; align-items:stretch; gap:8px; }
+.panel { border-radius:12px; padding:14px 16px; font-size:17px; line-height:1.5; }
+.panel p, .affects p { margin:6px 0 0; }
+.panel.before { background:var(--badbg); border-left:6px solid var(--bad); }
+.panel.after { background:var(--okbg); border-left:6px solid var(--ok); }
+.arrow { display:flex; align-items:center; justify-content:center; font-size:30px; color:var(--muted); }
+/* The number strip: counts from the input, one big number and a small label per cell. */
+.nums { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin:14px 0 0; }
+.num { padding:10px 16px; border-radius:12px; background:var(--code); }
+.num b { display:block; font-size:30px; line-height:1.1; }
+.lbl { display:block; font-size:12px; font-weight:700; letter-spacing:.04em; color:var(--muted); }
+.affects { margin:14px 0 0; padding:12px 16px; border-radius:12px; background:var(--code); font-size:16px; }
+.cols { display:grid; grid-template-columns:3fr 2fr; gap:14px; margin-top:14px; }
+.checks ul { list-style:none; margin:6px 0 0; padding:0; }
+.checks li { position:relative; padding-left:26px; margin:4px 0; }
+.checks li::before { content:"✓"; position:absolute; left:2px; color:var(--ok); font-weight:700; }
+.todo-box { border:1px dashed var(--line); border-radius:12px; padding:10px 14px; }
+.todo { margin:6px 0 0; padding-left:20px; font-weight:600; }
+.none { margin:6px 0 0; color:var(--ok); font-weight:600; }
+.foot { margin-top:14px; font-size:13px; color:var(--muted); }
+/* Below the first screen: plain details, then the folded record. */
+#details { margin-top:28px; }
+h2 { font-size:18px; margin:0 0 8px; } h3 { font-size:15px; margin:14px 0 4px; }
+#raw { margin-top:28px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 16px; }
+#raw summary { cursor:pointer; font-weight:600; color:var(--muted); }
+.rawitem { margin:12px 0; } .rawitem b { font-size:13px; }
+.rawitem span { font-family:var(--mono); font-size:12px; color:var(--muted); word-break:break-all; }
+pre { white-space:pre-wrap; word-break:break-word; background:var(--code); border-radius:8px; padding:8px 10px; font:12px/1.5 var(--mono); margin:4px 0; }
+@media (max-width:720px) { .ba, .cols { grid-template-columns:1fr; } .arrow { transform:rotate(90deg); height:32px; } h1 { font-size:24px; } .num { padding:10px 12px; } }
+</style>
+</head>
+<body>
+<main>
+<!--NOTE_BODY-->
+</main>
+</body>
+</html>
