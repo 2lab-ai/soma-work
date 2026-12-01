@@ -41,6 +41,7 @@ import {
   packPluginBundle,
   unpackPluginBundle,
 } from '@soma/remote-node/plugin-bundle';
+import { resolutionPlaces } from './node-env';
 import type { AgentHome } from './paths';
 
 export class NodeProfileError extends Error {
@@ -277,7 +278,13 @@ export function programFolders(
     }
   };
   for (const entry of (env.PATH ?? '').split(path.delimiter)) if (path.isAbsolute(entry)) add(entry);
-  for (const program of programs) if (path.isAbsolute(program)) add(path.dirname(program));
+  // Bot review of #1564 at 1c1eb4b4 — a program reached through links: the folder of each link on the way and of
+  // where it lands; one that does not resolve is `/` (which holds the work root: the spawn is refused).
+  for (const program of programs) {
+    if (!path.isAbsolute(program)) continue;
+    add(path.dirname(program));
+    for (const place of resolutionPlaces(program) ?? ['/.']) add(path.dirname(place));
+  }
   if (env.CLAUDE_CONFIG_DIR !== undefined && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) add(env.CLAUDE_CONFIG_DIR);
   return [...folders];
 }

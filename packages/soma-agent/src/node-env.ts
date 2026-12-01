@@ -140,7 +140,9 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
     return names.some((name) => {
       const entry = path.join(folder, name);
       try {
-        return fs.lstatSync(entry).isSymbolicLink() && writes(landingOf(entry));
+        if (!fs.lstatSync(entry).isSymbolicLink()) return false;
+        const places = resolutionPlaces(entry);
+        return places === undefined || places.some(writes);
       } catch {
         return false;
       }
@@ -159,48 +161,51 @@ export function runnablePath(pathEnv: string | undefined, writable: readonly str
 }
 
 /**
- * Where a link lands, its target there or not (bot review at f3af6e14, P1: a dangling link is a program a turn can put
- * in place): the real path of what exists, else each link on the way followed and the rest of the names kept. A link
- * that cannot be read, or a chain past 40 links, lands nowhere known: `/` (which holds every root — refused).
+ * Bot reviews of #1564 at f3af6e14 · 1c1eb4b4 (P1) — every place a path's resolution passes through, name by name: each
+ * link met on the way (wherever it sits — a turn could replace a link in a folder it writes) and where it lands, the
+ * target there or not (a turn could put it in place). Undefined when it does not resolve (a cycle, a chain past 40
+ * links, a link that cannot be read): a place nobody can name.
  */
-function landingOf(p: string): string {
-  let current = path.resolve(p);
-  for (let hops = 0; hops < 40; hops += 1) {
+export function resolutionPlaces(p: string): string[] | undefined {
+  const places: string[] = [];
+  let pending = path.resolve(p).split('/').filter(Boolean);
+  let at = '/';
+  let links = 0;
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    if (name === '.') continue;
+    if (name === '..') {
+      at = path.dirname(at);
+      continue;
+    }
+    const next = path.join(at, name);
+    let isLink: boolean;
     try {
-      return fs.realpathSync(current);
+      isLink = fs.lstatSync(next).isSymbolicLink();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+      // Not there (yet): where it would be.
+      places.push(path.join(next, ...pending));
+      return places;
+    }
+    if (!isLink) {
+      at = next;
+      continue;
+    }
+    places.push(next);
+    if (++links > 40) return undefined;
+    let target: string;
+    try {
+      target = fs.readlinkSync(next);
     } catch {
-      // Not there (yet): follow the first link on the way, or keep the missing names below what is there.
+      return undefined;
     }
-    const missing: string[] = [];
-    let at = current;
-    for (;;) {
-      let isLink = false;
-      try {
-        isLink = fs.lstatSync(at).isSymbolicLink();
-      } catch {
-        // Not there.
-      }
-      if (isLink) {
-        let target: string;
-        try {
-          target = fs.readlinkSync(at);
-        } catch {
-          return '/';
-        }
-        current = path.resolve(path.dirname(at), target, ...missing.reverse());
-        break;
-      }
-      const parent = path.dirname(at);
-      if (parent === at) return current;
-      try {
-        return path.join(fs.realpathSync(parent), path.basename(at), ...[...missing].reverse());
-      } catch {
-        missing.push(path.basename(at));
-        at = parent;
-      }
-    }
+    if (path.isAbsolute(target)) at = '/';
+    pending = [...target.split('/').filter(Boolean), ...pending];
   }
-  return '/';
+  places.push(at);
+  return places;
 }
 
 /** The system's own program folders: the CLI's PATH when none of the configured ones may be run from. */
