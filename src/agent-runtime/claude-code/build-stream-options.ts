@@ -1618,12 +1618,15 @@ function nodeTurnOptions(
   // Review round 1 of #1564 — every node turn, its sandbox on or off: the file tools read no login of the node's home
   // (the same deny rules as every main-host session, by `~`). The main side's own paths (its secret store, its records)
   // mean nothing there and are not named to the node: the policy judges them on the node's facts (step 1b).
+  // Bot review of #1564 at 83fb8c7d (P1) — the CLI's own file writers write only its working folder (the card's): held
+  // in the writer, on the node, as it writes — the main side's judgment (D7) reads the node's facts a moment before,
+  // and a folder of the card the turn's own command swaps for a link in between is not what it judged.
   const options: Options = {
     settingSources: ['project'],
     plugins: [],
     env: prepared.env,
     cwd: prepared.cwd,
-    settings: { permissions: { deny: homeCredentialReadDenyRules() } },
+    settings: { permissions: { deny: homeCredentialReadDenyRules(), blockWritesOutsideWorkingDirectories: true } },
   };
   // Review R1 of #1553 (P2) — the speaker's network switch on the node owner's own turn only: anyone else's turn on it
   // (an admin's instruction, a turn nobody known said) keeps the default allowlist. Review round 2 of #1564 — every node

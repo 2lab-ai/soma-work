@@ -70,10 +70,40 @@ async function factOf(p: string): Promise<PathFact> {
   return { lstat, stat, ...(isLink ? { link: await text(() => fs.promises.readlink(p)) } : {}), real, realLoose };
 }
 
-function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
+/**
+ * Bot review of #1564 at 83fb8c7d (P1) — the git this agent runs its probes with, outside every turn's sandbox and in a
+ * card's folder: by its absolute path, found on the absolute folders of the agent's PATH only (a `.`, empty or relative
+ * entry would find a `git` the turn planted in that folder). Looked up once per PATH, off the event loop.
+ */
+function trustedGit(): Promise<string | undefined> {
+  const pathEnv = process.env.PATH ?? '';
+  let lookup = trustedGitByPath.get(pathEnv);
+  if (lookup === undefined) {
+    lookup = (async () => {
+      for (const folder of pathEnv.split(path.delimiter)) {
+        if (!path.isAbsolute(folder)) continue;
+        const file = path.join(folder, 'git');
+        try {
+          await fs.promises.access(file, fs.constants.X_OK);
+          return file;
+        } catch {
+          // Not there: the next folder. (Something there git cannot run as fails the probe: `unknown`, a refusal.)
+        }
+      }
+      return undefined;
+    })();
+    trustedGitByPath.set(pathEnv, lookup);
+  }
+  return lookup;
+}
+const trustedGitByPath = new Map<string, Promise<string | undefined>>();
+
+async function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
+  const git = await trustedGit();
+  if (git === undefined) return { repository: 'unknown', reason: 'no git on the absolute folders of the agent PATH' };
   return new Promise((resolve) => {
     execFile(
-      'git',
+      git,
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
       { cwd, encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, LC_ALL: 'C' } },
       (error, stdout, stderr) => {

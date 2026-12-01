@@ -18,8 +18,9 @@
  * fact refuses (`PathFactsUnknown`) — is the decision (V5.2). Facts are fresh for each call: a snapshot is never reused
  * (the home the turn's CLI expands `~` with is the turn's setting, not a fact of its files: it is kept for the turn).
  *
- * Residual (as on the main host, `native-write-boundary.ts`): the facts are read before the CLI writes; a link swapped
- * in between by the turn's own concurrent command is not seen.
+ * The facts are read before the CLI writes; a link swapped in between by the turn's own concurrent command is not seen
+ * here — the node turn's CLI holds its file writers to its working folder itself, as it writes (bot review of #1564 at
+ * 83fb8c7d: `blockWritesOutsideWorkingDirectories`, `build-stream-options.ts`).
  */
 import * as path from 'node:path';
 import {

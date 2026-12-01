@@ -88,13 +88,17 @@ describe('the node’s path facts (#1534)', () => {
       });
     }
     const saved = process.env.PATH;
+    const savedCwd = process.cwd();
     process.env.PATH = pathOf(saved ?? '/usr/bin:/bin');
+    // The agent's own folder the card's too: a relative entry must not be looked up from there either.
+    process.chdir(card);
     try {
       const query = { paths: [] as string[], git: card };
       const answer = decodePathFactsAnswer(await answerPathFacts(encodePathFactsQuery(query), { home: root }), query);
       expect(fs.existsSync(marker)).toBe(false);
       expect(answer.git).toEqual({ repository: 'no' });
     } finally {
+      process.chdir(savedCwd);
       process.env.PATH = saved;
       fs.rmSync(marker, { force: true });
     }
