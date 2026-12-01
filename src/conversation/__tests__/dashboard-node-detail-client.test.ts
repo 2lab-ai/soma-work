@@ -66,7 +66,7 @@ interface Api {
 const log: Array<[string, unknown]> = [];
 /** The abort signal of each POST the harness saw, in order. */
 const postSignals: Array<AbortSignal | undefined> = [];
-type Reply = { status: number; reply: unknown } | 'hang';
+type Reply = { status: number; reply: unknown; stallBody?: boolean; cancel?: () => void } | 'hang';
 function load(
   opts: {
     adminMode?: boolean;
@@ -74,7 +74,7 @@ function load(
     reply?: unknown;
     /** Answers in order (the last repeats); 'hang' never answers. */
     replies?: Reply[];
-    refresh?: (api: Api) => void;
+    refresh?: (api: Api) => void | Promise<void>;
   } = {},
 ): Api {
   let n = 0;
@@ -85,7 +85,7 @@ function load(
     _csrfToken: 'tok',
     refreshCsrfToken: async () => {
       log.push(['csrf', null]);
-      if (opts.refresh && holder.api) opts.refresh(holder.api);
+      if (opts.refresh && holder.api) await opts.refresh(holder.api);
     },
     dashToast: (t: unknown) => log.push(['toast', t]),
     loadNodeView: (scan: boolean) => log.push(['load', scan]),
@@ -101,7 +101,11 @@ function load(
       if (r === 'hang') return new Promise(() => {});
       return Promise.resolve({
         status: r ? r.status : (opts.status ?? 200),
-        json: async () => (r ? r.reply : (opts.reply ?? { ok: true, pid: 700, signal: 'SIGTERM', gone: true })),
+        body: r?.cancel ? { cancel: async () => r.cancel?.() } : null,
+        json: () =>
+          r?.stallBody
+            ? new Promise(() => {})
+            : Promise.resolve(r ? r.reply : (opts.reply ?? { ok: true, pid: 700, signal: 'SIGTERM', gone: true })),
       });
     },
   };
@@ -201,10 +205,11 @@ describe('nodeDetailHtml (#1557)', () => {
       html.indexOf('aria-label="떨어져 나온 프로세스"'),
       html.indexOf('aria-label="전체 프로세스"'),
     );
-    expect([...leftSection.matchAll(/data-nd="open" data-key="[^"]*" data-pid="(\d+)"/g)].map((m) => m[1])).toEqual([
-      '400',
-      '700',
-    ]);
+    expect(
+      [...leftSection.matchAll(/<tr class="nd-row[^"]*" data-nd="open" data-key="[^"]*" data-pid="(\d+)"/g)].map(
+        (m) => m[1],
+      ),
+    ).toEqual(['400', '700']);
     expect(leftSection).toContain('작업 폴더 session_9_z');
     expect(leftSection).toContain('<span class="nd-task-closed">닫힘</span>');
   });
@@ -213,17 +218,18 @@ describe('nodeDetailHtml (#1557)', () => {
     const api = load();
     const html = api.nodeDetailHtml(view(ADMIN), ST, true);
     const all = html.slice(html.indexOf('aria-label="전체 프로세스"'));
-    expect([...all.matchAll(/data-nd="open" data-key="[^"]*" data-pid="(\d+)"/g)].map((m) => m[1])).toEqual([
-      '400',
-      '700',
-      '200',
-      '300',
-    ]);
+    expect(
+      [...all.matchAll(/<tr class="nd-row[^"]*" data-nd="open" data-key="[^"]*" data-pid="(\d+)"/g)].map((m) => m[1]),
+    ).toEqual(['400', '700', '200', '300']);
     expect(all).not.toContain('data-nd="kill" data-key="A" data-pid="200"');
     expect(all).toContain('data-nd="kill" data-key="A" data-pid="400"');
     const byMem = api.nodeDetailHtml(view(ADMIN), { ...ST, sort: 'mem' }, true);
     const mem = byMem.slice(byMem.indexOf('aria-label="전체 프로세스"'));
-    expect([...mem.matchAll(/data-pid="(\d+)" data-start/g)].map((m) => m[1])[0]).toBe('700');
+    expect(
+      [...mem.matchAll(/<tr class="nd-row[^"]*" data-nd="open" data-key="[^"]*" data-pid="(\d+)"/g)].map(
+        (m) => m[1],
+      )[0],
+    ).toBe('700');
   });
 
   it('by task card: each card with its owner, totals and leftovers, its processes under it', () => {
@@ -245,7 +251,7 @@ describe('nodeDetailHtml (#1557)', () => {
       false,
     );
     expect(owner).toContain('data-nd="kill" data-key="A" data-pid="400"');
-    expect(owner).not.toContain('data-pid="700" data-start="s700" title');
+    expect(owner).not.toMatch(/data-nd="kill" data-key="[^"]*" data-pid="700"/);
     expect(owner).toContain('전체 정리 (1)');
     expect(owner).toContain('다른 사람 작업 2개 · 프로세스 5개');
     expect(owner).toContain('작업 없는 Claude Code');
@@ -497,6 +503,74 @@ describe('the rendered controls and the answers (#1563 review)', () => {
     }
     const denied = log.find(([k]) => k === 'toast')?.[1] as { description: string };
     expect(denied.description).toContain('서버 답을 알아볼 수 없어요');
+  });
+
+  it('a process name is a button that opens its snapshot (a keyboard reaches it)', async () => {
+    const api = load();
+    api.__set('_nodeView', view({ userId: '', admin: true }));
+    api.__get('paintNodeDetail')();
+    const name = doc().querySelector('#node-detail button.nd-open[data-pid="400"]');
+    expect(name).not.toBeNull();
+    expect(name.getAttribute('type')).toBe('button');
+    expect(name.textContent).toBe('p400');
+    await api.ndAct(name);
+    expect(log.find(([k]) => k === 'open')?.[1]).toEqual([400, 's400', 'A', 'node']);
+  });
+
+  it('a 403 waits for the new token before the retry, and its unread body is cancelled', async () => {
+    let release: () => void = () => {};
+    let cancelled = 0;
+    const api = load({
+      replies: [
+        { status: 403, reply: { error: 'csrf' }, cancel: () => cancelled++ },
+        { status: 200, reply: { ok: true, pid: 400, signal: 'SIGTERM', gone: true } },
+      ],
+      refresh: (a) =>
+        new Promise<void>((r) => {
+          release = () => {
+            a.__set('_csrfToken', 'tok2');
+            r();
+          };
+        }),
+    });
+    const k = {
+      getAttribute: (n: string) =>
+        ({ 'data-nd': 'kill', 'data-key': 'A', 'data-pid': '400', 'data-start': 's400' })[n] ?? null,
+    };
+    await api.ndAct(k);
+    const done = api.ndAct(k);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(log.filter(([x]) => x === 'fetch')).toHaveLength(1); // no retry while the token is being fetched
+    expect(cancelled).toBe(1);
+    release();
+    await done;
+    const posts = log.filter(([x]) => x === 'fetch').map(([, v]) => (v as { csrf: string }).csrf);
+    expect(posts).toEqual(['tok', 'tok2']);
+  });
+
+  it('a POST whose answer comes but whose body stalls is cut at the deadline too', async () => {
+    vi.useFakeTimers();
+    try {
+      const api = load({ replies: [{ status: 200, reply: null, stallBody: true }] });
+      api.__set('_nodeView', view({ userId: '', admin: true }));
+      api.__get('paintNodeDetail')();
+      const k = {
+        getAttribute: (n: string) =>
+          ({ 'data-nd': 'kill', 'data-key': 'A', 'data-pid': '400', 'data-start': 's400' })[n] ?? null,
+      };
+      await api.ndAct(k);
+      const done = api.ndAct(k);
+      await vi.advanceTimersByTimeAsync(api.__get('ND_POST_TIMEOUT_MS'));
+      await done;
+      expect(postSignals[postSignals.length - 1]?.aborted).toBe(true);
+      expect(api.__get('_nd').busy).toBe(false);
+      const buttons = [...doc().querySelectorAll('#node-detail [data-nd="kill"]')] as Array<{ disabled: boolean }>;
+      expect(buttons.length).toBeGreaterThan(0);
+      expect(buttons.every((b) => !b.disabled)).toBe(true);
+      expect(log.filter(([x]) => x === 'load')).toHaveLength(1); // enabled before (without) another read
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

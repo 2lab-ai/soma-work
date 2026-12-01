@@ -8582,6 +8582,8 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .nd-row:hover td { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .nd-row.is-left td:first-child { box-shadow: inset 3px 0 0 var(--st-fail); }
 .nd-cmd { color: var(--text-tertiary); }
+.nd-open { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; }
+.nd-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .nd-task-closed { margin-left: 4px; font-size: 11px; color: var(--text-tertiary); }
 .nd-group td { background: color-mix(in srgb, var(--text) 5%, transparent); font-weight: 600; }
 .nd-group .nd-sum { font-weight: 400; color: var(--text-tertiary); margin-left: 6px; }
@@ -27576,7 +27578,8 @@ function ndRowHtml(p, t, opts) {
       + (opts.busy ? ' disabled' : '') + ' title="' + escAttr('PID ' + p.pid + ' 종료 — SIGTERM, 3초 뒤에도 있으면 SIGKILL') + '">' + (opts.armed === armedKey ? '정말 종료' : '종료') + '</button>'
     : '';
   return '<tr class="nd-row' + (p.leftover ? ' is-left' : '') + (lv ? ' is-' + lv : '') + '" data-nd="open" data-key="' + escAttr(key) + '" data-pid="' + toNum(p.pid) + '" data-start="' + escAttr(p.startToken) + '">'
-    + '<td>' + indent + esc(p.name) + role + cmd + '</td>'
+    // The name is the snapshot's button too, so a keyboard reaches it (Enter / Space); the row takes a pointer anywhere.
+    + '<td>' + indent + '<button type="button" class="nd-open" data-nd="open" data-key="' + escAttr(key) + '" data-pid="' + toNum(p.pid) + '" data-start="' + escAttr(p.startToken) + '" title="' + escAttr('PID ' + p.pid + ' 스냅샷 보기') + '">' + esc(p.name) + '</button>' + role + cmd + '</td>'
     + '<td class="nd-c-pid">' + toNum(p.pid) + '</td>'
     + '<td class="nd-c-cpu">' + procCpuCellHtml(p.cpuPercent) + '</td>'
     + '<td class="nd-c-mem">' + procMemCellHtml(p.rssBytes, opts.maxRss) + '</td>'
@@ -27672,6 +27675,8 @@ function ndPost(url, body) {
   var exchange = (async function() {
     var res = await send();
     if (res.status === 403) {
+      // The refused answer's body is not read: cancel it, so its connection is free for the retry.
+      try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(function() {}); } catch (_) {}
       await refreshCsrfToken();
       res = await send();
     }
