@@ -643,7 +643,14 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     await tick();
     await tick();
     expect(runsOf('200.01')).toBe(1);
+    // Bot review of #1571 at 75b7c8df (P1): the pin's save was cut after the line's word — the restart pins the card
+    // from that word (R17), saved before the word goes. Offline, its next message does not move it to main.
+    expect(sessions.get('C123:200.0').nodePlacement?.pinnedAt).toEqual(expect.any(Number));
     expect(after.queue.snapshot().entries).toEqual([]);
+    online = false;
+    await handler.handleMessage(message('200.0', { ts: '200.05', text: 'next' }), vi.fn());
+    expect(sessions.get('C123:200.0').nodePlacement).toBeDefined();
+    expect(handlerAny.sessionInitializer.giveMainFolder).not.toHaveBeenCalled();
     await main.settle();
   });
 

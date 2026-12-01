@@ -152,10 +152,27 @@ describe('review round 3 of #1571 — one state per node request, and a restart 
     ]);
     // Not handed back once it started.
     expect(h.queue.handOffToMain(['C1:2.0'], { sessionKey: 'C1:2.0', channel: 'C1', threadTs: '2.0' })).toBe(false);
-    const after = harness({ ledger: recoverAfterRestart(h.saved()), running: [] });
-    expect(after.saved().entries).toEqual([]);
+    // Bot review of #1571 at 75b7c8df (P1): a restart keeps it as the word that the card ran on its node (the pin's save
+    // may have been cut) — never entered again, until the host pins its card from it and lets it go.
+    const recovered = recoverAfterRestart(h.saved());
+    expect(recovered.entries).toEqual([
+      expect.objectContaining({ id: 'e1', state: 'admitted', nodeRequest: 'started' }),
+    ]);
+    const after = harness({ ledger: recovered, running: [] });
     after.queue.release(OWNER);
     expect(after.started).toEqual([]);
+    expect(after.queue.startedNodeRequests().map((e) => e.id)).toEqual(['e1']);
+    expect(after.queue.startedNodeRequests(['C1:9.0'])).toEqual([]);
+    after.queue.releaseNodeRequest('e1');
+    expect(after.saved().entries).toEqual([]);
+  });
+
+  it('started on the card’s own thread: the line keeps the key the card is found under (a bot-thread migration)', () => {
+    const h = claimedAndTaken();
+    h.queue.nodeRequestStarted(['C1:9.0', 'C1:2.0'], 'C1:9.0');
+    expect(h.queue.startedNodeRequests(['C1:9.0'])).toEqual([
+      expect.objectContaining({ id: 'e1', sessionKey: 'C1:9.0', nodeRequest: 'started' }),
+    ]);
   });
 
   it('a new card held from its gate (no line record of a start) that started is not entered again either', () => {
