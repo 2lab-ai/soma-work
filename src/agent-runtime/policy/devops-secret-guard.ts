@@ -478,13 +478,79 @@ const MAX_FILE_NAME = 255;
 /** A heredoc's operator and its delimiter (`<<EOF`, `<<-'EOF'`, `<< "EOF"`). */
 const HEREDOC_RE = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g;
 
-/** One shell argument piece: single-quoted, double-quoted, or a run of anything but white space and operators. */
-const SHELL_ARGUMENT_RE = /'([^']*)'|"((?:[^"\\]|\\.)*)"|([^\s;&|()<>`'"]+)/g;
+/**
+ * One shell argument piece: single-quoted, double-quoted, or a run of anything but white space, operators and quotes —
+ * a backslash keeps the character after it in the run (`\-x`, `a\ b`; review round 4 of #1564).
+ */
+const SHELL_ARGUMENT_RE = /'([^']*)'|"((?:[^"\\]|\\.)*)"|((?:\\[\s\S]|[^\s;&|()<>`'"\\])+)/g;
+
+/** A redirection operator between two arguments (`<`, `>`, `>>`, `&>`, `>&`, `<<<`, `<>`, `>|` …). */
+const REDIRECTION_RE = /&>>?|[<>]&|<<<|<<|<>|>>|>\||[<>]/g;
+
+/** What ends a simple command between two arguments, its redirections taken out: a list or pipe, a subshell, a line. */
+const COMMAND_BREAK_RE = /[;&|()`\n]/;
+
+/** A bare piece that ends in a `$` of its own (not `\$`): the `$'…'` / `$"…"` quoting a quoted piece after it opens. */
+const QUOTE_DOLLAR_RE = /(?:^|[^\\])(?:\\\\)*\$$/;
+
+/** One argument of a shell string as the shell reads it, and where it stands. */
+interface ShellWord {
+  text: string;
+  /** A redirection's target — a file whatever its first letter. */
+  readonly redirect: boolean;
+  /** Its place among its simple command's arguments (0: the command's name); a redirection's target has none. */
+  readonly place: number;
+  /** The last piece was bare and ended in its own `$` (a quoted piece next drops it: `$'-x'` is `-x`). */
+  dollar: boolean;
+}
+
+/** The arguments of a shell string (a heredoc's body left out): its pieces joined as the shell joins them, unquoted. */
+function shellWords(text: string): ShellWord[] {
+  const words: ShellWord[] = [];
+  let current: ShellWord | undefined;
+  let place = 0;
+  let end = 0;
+  for (const match of text.matchAll(SHELL_ARGUMENT_RE)) {
+    const gap = text.slice(end, match.index);
+    end = (match.index ?? 0) + match[0].length;
+    const bare = match[3];
+    const quoted = bare === undefined;
+    const piece =
+      match[1] ??
+      match[2]?.replace(/\\([$`"\\])/g, '$1') ??
+      (bare ?? '').replace(/\\\n/g, '').replace(/\\([\s\S])/g, '$1');
+    if (current !== undefined && gap === '') {
+      if (quoted && current.dollar) current.text = current.text.slice(0, -1);
+      current.text += piece;
+      current.dollar = !quoted && QUOTE_DOLLAR_RE.test(bare);
+      continue;
+    }
+    // Between this argument and the one before: a redirection (this is its target), or the end of a command (this
+    // starts the next one — that wins: `<(` opens a command).
+    const rest = gap.replace(REDIRECTION_RE, '');
+    const breaks = COMMAND_BREAK_RE.test(rest);
+    if (breaks) place = 0;
+    const redirect = !breaks && rest !== gap;
+    current = {
+      text: piece,
+      redirect,
+      place: redirect ? -1 : place++,
+      dollar: !quoted && QUOTE_DOLLAR_RE.test(bare),
+    };
+    words.push(current);
+  }
+  return words;
+}
 
 /**
  * Review round 3 of #1564 (D7) — the arguments of a shell string that name a single entry of the folder it runs in (no
- * `/`): bare, quoted (white space and all), after a redirection. Not text: a heredoc's body, an option (`-x`), and an
- * argument longer than any file name (a commit message). An `=` value counts too. When in doubt, a name.
+ * `/`): bare, quoted (white space and all), after a redirection. Not text: a heredoc's body, an option, and an argument
+ * longer than any file name (a commit message). An `=` value counts too. When in doubt, a name.
+ *
+ * Review round 4 of #1564 (astra P1) — an option is a `-` word right after the command's name, nothing else: a
+ * redirection's target, an argument after `--`, after an operand (BSD tools stop at the first) or after another option
+ * (it may take a file) is a name whatever its first letter, and so is an `=` value. Each argument is read as the shell
+ * reads it: its pieces joined (`-"x"`), a backslash dropped (`\-x`), `$'…'` unquoted.
  */
 function singleNameArguments(command: string): string[] {
   const lines = command.split('\n');
@@ -499,11 +565,13 @@ function singleNameArguments(command: string): string[] {
     for (const match of line.matchAll(HEREDOC_RE)) waiting.push(match[2]);
   }
   const names = new Set<string>();
-  for (const match of kept.join('\n').matchAll(SHELL_ARGUMENT_RE)) {
-    const argument = match[1] ?? match[2] ?? match[3] ?? '';
-    for (const name of [argument, argument.slice(argument.indexOf('=') + 1)]) {
-      if (name === '' || name.includes('/') || name.includes('\n') || name.startsWith('-')) continue;
-      if (name.length > MAX_FILE_NAME) continue;
+  for (const word of shellWords(kept.join('\n'))) {
+    const option = !word.redirect && word.place === 1 && word.text.startsWith('-');
+    const eq = word.text.indexOf('=');
+    const candidates = option ? [] : [word.text];
+    if (eq >= 0) candidates.push(word.text.slice(eq + 1));
+    for (const name of candidates) {
+      if (name === '' || name.includes('/') || name.includes('\n') || name.length > MAX_FILE_NAME) continue;
       names.add(name);
     }
   }
