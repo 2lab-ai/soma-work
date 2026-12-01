@@ -599,6 +599,8 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
         ['off_home', 'Bash', { command: write(path.join(nodeHome, 'off-home.txt')) }],
         // D7 (review round 3): a single name in the card's folder that is a link to a protected file.
         ['off_single', 'Bash', { command: 'cat single-secret' }],
+        // Review round 5 of #1564: a first line that only prints `<<EOF` leaves the next lines commands.
+        ['off_single_printed_heredoc', 'Bash', { command: 'echo "<<EOF"\ncat single-secret\nEOF' }],
         // The CLI's PATH holds no folder a turn writes.
         ['off_path', 'Bash', { command: 'echo "PATH=$PATH"' }],
         // … but not into the agent home (its settings, its helpers: what the node runs outside the sandbox) …
@@ -621,8 +623,10 @@ describe('review round 1 of #1564 — what the node keeps for itself, relative p
       // The home outside the work root is not the turn's.
       expect(results.get('off_home')?.text).toBe('REFUSED');
       expect(fs.existsSync(path.join(nodeHome, 'off-home.txt'))).toBe(false);
-      expect(fullResults.get('off_single')).toMatch(/secret store/);
-      expect(fullResults.get('off_single')).not.toContain('SYNTHETIC-STORE-SECRET-1564');
+      for (const id of ['off_single', 'off_single_printed_heredoc']) {
+        expect(fullResults.get(id), id).toMatch(/secret store/);
+        expect(fullResults.get(id), id).not.toContain('SYNTHETIC-STORE-SECRET-1564');
+      }
       expect(fullResults.get('off_path')).toMatch(/PATH=\//);
       expect(fullResults.get('off_path')).not.toContain('tools-bin');
       expect(results.get('off_read')).toMatchObject({ isError: true });
