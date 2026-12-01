@@ -9,7 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONTEXT_MARK, registerPageCatalog, scanPage, translatePage } from '@soma/common/i18n-page';
+import { CONTEXT_MARK, registerPageCatalog, scanPage, segmentContext, translatePage } from '@soma/common/i18n-page';
 import { describe, expect, it } from 'vitest';
 import { renderDashboardPage } from '../dashboard';
 import { renderSettingsPage } from '../settings-page';
@@ -27,11 +27,16 @@ const DATA: Array<(key: string) => boolean> = [
   (k) => k === '[재시작 후 자동 재개]',
 ];
 
-const CONTEXT_KEYS = new Set(Object.keys(CATALOG).map((k) => k.split(CONTEXT_MARK)[0]));
+/** Strings with no English where they sit — the translator's own lookup: the entry for this context, else the plain key. */
 function uncovered(page: string): string[] {
   const out = new Set<string>();
   for (const seg of scanPage(page)) {
-    if (seg.skip || CATALOG[seg.key] !== undefined || CONTEXT_KEYS.has(seg.key)) continue;
+    if (seg.skip) continue;
+    if (
+      CATALOG[`${seg.key}${CONTEXT_MARK}${segmentContext(page, seg)}`] !== undefined ||
+      CATALOG[seg.key] !== undefined
+    )
+      continue;
     if (DATA.some((isData) => isData(seg.key))) continue;
     out.add(seg.key);
   }
@@ -69,7 +74,7 @@ function enClient(names: string[], vars: string[]): (inject: Record<string, unkn
 
 const HANGUL = /[가-힣]/;
 const GiB = 1024 ** 3;
-function proc(pid: number, role: string, leftover: boolean, extra: object = {}) {
+function proc(pid: number, role: string, leftover: boolean) {
   return {
     pid,
     ppid: 1,
@@ -83,7 +88,6 @@ function proc(pid: number, role: string, leftover: boolean, extra: object = {}) 
     command: `cmd ${pid}`,
     cwd: '',
     leftover,
-    ...extra,
   };
 }
 const VIEW = {
