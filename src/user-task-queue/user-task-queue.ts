@@ -120,6 +120,12 @@ export interface GateInput extends UserTaskThread {
    * person's limit. A Slack redelivery is still a duplicate and the same work is still refused.
    */
   offLimit?: boolean;
+  /**
+   * Bot review of #1571 — the replay of a waiting card its owner sent to their node (내 맥에서 실행) that the node can no
+   * longer take: its admission was node-only, so it is gated again as a main request. Its message left the line when it
+   * was claimed — that is no Slack redelivery, so the redelivery check passes it.
+   */
+  requeue?: boolean;
 }
 
 export type GateResult =
@@ -289,7 +295,7 @@ export class UserTaskQueue {
     // already in line — or one that just left it — is not a second request.
     const key = messageKeyOf(input.sessionKey, input.message);
     // 그래도 시작's resend is that request sent on by the host, once — not a Slack retry of it.
-    if (key && !input.sameWorkOk) {
+    if (key && !input.sameWorkOk && !input.requeue) {
       if (this.ledger.entries.some((e) => messageKeyOf(e.sessionKey, e.message) === key))
         return { action: 'duplicate' };
       this.pruneRecentlyLeft();

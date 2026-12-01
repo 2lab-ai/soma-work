@@ -2214,7 +2214,14 @@ export class SlackHandler {
     event = nodeRun.event;
     // The per-user task queue: a person at their limit (another thread of theirs runs) does not start this one now —
     // it waits in their queue and the host starts it when a running task ends. Synchronous, inside the fence.
-    const userTask = this.gateUserTask(event, sessionKey, userTaskAdmitted, nodeRun.offLimit);
+    // Bot review of #1571 — a claimed card whose node is gone took no main slot: gated again as a main request.
+    const userTask = this.gateUserTask(
+      event,
+      sessionKey,
+      userTaskAdmitted && !nodeRun.claimLost,
+      nodeRun.offLimit,
+      nodeRun.claimLost === true,
+    );
     if (userTask === 'drop') {
       this.logger.info(
         'Turn dropped by the user task queue — its thread or cron job already waits, or a host event lost its slot',
@@ -9883,7 +9890,7 @@ export class SlackHandler {
     event: MessageEvent,
     sessionKey: string,
     admitted: boolean,
-  ): { event: MessageEvent; offLimit: boolean } {
+  ): { event: MessageEvent; offLimit: boolean; claimLost?: boolean } {
     const planner = this.nodeRunPlanner;
     if (!planner) return { event, offLimit: false };
     const userId = this.userTaskOwnerOf(sessionKey, event);
@@ -9899,8 +9906,13 @@ export class SlackHandler {
         sessionKey,
         error: (error as Error)?.message ?? String(error),
       });
-      const { nodeRun: _dropped, ...route } = event.routeContext ?? {};
-      return { event: event.routeContext ? { ...event, routeContext: route } : event, offLimit: false };
+      const { nodeRun: dropped, ...route } = event.routeContext ?? {};
+      return {
+        event: event.routeContext ? { ...event, routeContext: route } : event,
+        offLimit: false,
+        // A claimed card's node-only admission is not a main one (bot review of #1571).
+        ...(dropped ? { claimLost: true } : {}),
+      };
     }
   }
 
@@ -9943,6 +9955,7 @@ export class SlackHandler {
     sessionKey: string,
     admitted: boolean,
     offLimit = false,
+    requeue = false,
   ): 'run' | 'queued' | 'drop' | 'duplicate' | 'same-work' {
     const queue = this.userTaskQueue;
     if (!queue) return 'run';
@@ -9987,6 +10000,7 @@ export class SlackHandler {
         answersQuestion: event.questionAnswer === true || markAnswer,
         // #1535 (D5) — a card on its owner's own node runs outside the limit.
         ...(offLimit ? { offLimit: true } : {}),
+        ...(requeue ? { requeue: true } : {}),
       });
       if (result.action === 'same-work') {
         this.logger.info('User task queue: the same work is already running or waiting — not started', {

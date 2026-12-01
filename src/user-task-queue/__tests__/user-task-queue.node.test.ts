@@ -198,8 +198,9 @@ describe('V3.3 (D5) — a personal node card is outside the limit; the main card
     expect(h.queue.gate(input('2.0')).action).toBe('duplicate');
     const requeued = h.queue.gate(input('2.0', { requeue: true }));
     expect(requeued.action).toBe('queued');
-    h.running.length = 0;
-    expect(h.queue.gate(input('3.0', { requeue: true }))).toEqual({ action: 'run' });
+    // With a free slot and nothing waiting, it simply runs.
+    const free = harness({ running: [] });
+    expect(free.queue.gate(input('4.0', { requeue: true }))).toEqual({ action: 'run' });
   });
 
   it('golden: without the mark nothing changes', () => {

@@ -173,6 +173,19 @@ export function isPinnedPlacement(placement: unknown): boolean {
 }
 
 /**
+ * The card already ran on its node (R17 — it stays there): its placement is pinned, or (bot review of #1571) a placement
+ * from before the pin (RN-5's, no `pinnedAt`) whose card has a CLI session — `agent place` cleared it, so a session there
+ * is the node CLI's own, adopted from a node turn that ran.
+ */
+export function hasRunOnNode(
+  session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
+): boolean {
+  const placement = session?.nodePlacement;
+  if (placement === undefined || placement === null) return false;
+  return isPinnedPlacement(placement) || !!session?.sessionId;
+}
+
+/**
  * The card's first node turn opened the CLI on its node (the node CLI's `system/init`): pin the card there, once. True
  * when it was pinned now (the caller saves the session).
  */
@@ -197,7 +210,7 @@ export interface TurnPlanInput<E extends PlanEvent> {
   readonly sessionKey: string;
   /** Whose task the thread is (its session's owner, or the sender of a new thread's first message). */
   readonly userId: string;
-  readonly session: { nodePlacement?: NodePlacement; ownerId?: string } | undefined;
+  readonly session: { nodePlacement?: NodePlacement; ownerId?: string; sessionId?: string } | undefined;
   readonly event: E;
   /** A replay the task queue admitted (its run location was decided when it entered the line). */
   readonly admitted: boolean;
@@ -208,6 +221,11 @@ export interface TurnPlan<E extends PlanEvent> {
   readonly event: E & { readonly routeContext?: { readonly nodeRun?: string } };
   /** The turn is a personal node card's: outside the person's task-queue limit, holding no slot (D5). */
   readonly offLimit: boolean;
+  /**
+   * Bot review of #1571 — the node a claimed waiting card (내 맥에서 실행) was sent to cannot take it now: its admission
+   * was node-only (it took no main slot), so it is gated again as a main request, not run as admitted.
+   */
+  readonly claimLost?: boolean;
 }
 
 export interface NodeRunPlanner {
@@ -275,7 +293,7 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       if (!directory) return { event: input.event, offLimit: false };
       const placement = input.session?.nodePlacement;
       if (placement !== undefined && placement !== null) {
-        if (isPinnedPlacement(placement)) return { event: input.event, offLimit: true };
+        if (hasRunOnNode(input.session)) return { event: input.event, offLimit: true };
         // Before its first node turn the node is offline: the card is a main card now (V3.4).
         if (!directory.isOnline(placement.nodeId)) {
           const name = (() => {
@@ -310,7 +328,7 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
         const { node, online } = usable(directory, input.userId, chosen);
         if (node && online) return { event, offLimit: true };
         say(event, offlineNoticeText(node?.name ?? chosen));
-        return main;
+        return { ...main, claimLost: true };
       }
       // A request that waited in the line was a main card when it lined up: it stays one.
       if (input.admitted) return main;

@@ -18,7 +18,7 @@
  */
 import { isAdminUser } from './admin-utils';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
-import { isPinnedPlacement, userNodeDirectory } from './remote-node-placement';
+import { hasRunOnNode, userNodeDirectory } from './remote-node-placement';
 import { isNodeDispatchOn } from './remote-nodes-config';
 
 /** #1534 (V5.6) — what the owner of a node hears before a turn someone else started reaches it. */
@@ -69,7 +69,7 @@ async function servicesPort(): Promise<NodeTurnsPort> {
 
 /** Where this session's next turn runs. `load` stands in for the services in tests. */
 export async function resolveNodeDispatch(
-  session: { readonly nodePlacement?: unknown; readonly ownerId?: string } | undefined,
+  session: { readonly nodePlacement?: unknown; readonly ownerId?: string; readonly sessionId?: string } | undefined,
   options: { readonly load?: () => Promise<NodeTurnsPort> } = {},
 ): Promise<NodeDispatch> {
   if (session?.nodePlacement === undefined || session.nodePlacement === null) return { kind: 'local' };
@@ -94,7 +94,7 @@ export async function resolveNodeDispatch(
   if (directory && typeof placement.nodeId === 'string' && !directory.isOnline(placement.nodeId)) {
     return {
       kind: 'refused',
-      reason: isPinnedPlacement(placement)
+      reason: hasRunOnNode(session)
         ? '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요'
         : '노드가 오프라인입니다 — 이 턴은 시작하지 않았습니다. 다시 보내면 메인에서 시작합니다',
     };
