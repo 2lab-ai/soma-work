@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { TURN_TEMP_ROOTS } from '@soma/soma-agent/node-env';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PLUGINS_DIR } from '../../env-paths';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
@@ -194,6 +195,8 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     // 83fb8c7d · 718a1319: the places code outside the sandbox runs from there cannot all be listed). No node path is
     // named (a main side whose HOME is spelled like the node's would refuse the frame).
     expect(options.sandbox?.filesystem?.allowWrite).toEqual(['/tmp', '/private/tmp']);
+    // … the very folders the node agent keeps out of its CLI's PATH (bot review at 328de021, P2: one list, both sides).
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual([...TURN_TEMP_ROOTS]);
     expect(options.sandbox?.filesystem?.denyWrite).toBeUndefined();
     expect(options.sandbox?.filesystem?.disabled).toBeUndefined();
     expect(options.sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
