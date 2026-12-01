@@ -93,3 +93,14 @@ describe('the user’s own placement (RN-3)', () => {
     expect(load).not.toHaveBeenCalled();
   });
 });
+
+describe('bot review of #1571 (P1) — a placement from before the pin', () => {
+  it('a card whose node turn already ran (its node CLI session) is told it stays on its node', async () => {
+    bothOn();
+    setUserNodeDirectory(directory(false));
+    const load = vi.fn(async () => PORT);
+    const decision = await resolveNodeDispatch({ ...card(OWNER), sessionId: 'node-cli-session-1' }, { load });
+    expect(decision.kind === 'refused' ? decision.reason : '').toContain('고정');
+    expect(load).not.toHaveBeenCalled();
+  });
+});

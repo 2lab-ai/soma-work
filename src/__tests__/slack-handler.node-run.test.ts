@@ -8,6 +8,7 @@ import { getMetricsEmitter } from '../metrics/event-emitter';
 import { createNodeRunPlanner, type UserNodeDirectory } from '../remote-node-placement';
 import { SlackHandler } from '../slack-handler';
 import { userSettingsStore } from '../user-settings-store';
+import { replayEvent } from '../user-task-queue/host';
 import { emptyLedger, type UserTaskLedger } from '../user-task-queue/ledger';
 import { UserTaskQueue } from '../user-task-queue/user-task-queue';
 
@@ -63,6 +64,7 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
   let ledger: UserTaskLedger;
   let online: boolean;
   let notices: string[];
+  let queue: UserTaskQueue;
 
   const keyOf = (channel: string, threadTs?: string) => `${channel}:${threadTs}`;
   const directory: UserNodeDirectory = {
@@ -156,11 +158,13 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     }));
 
     ledger = emptyLedger();
-    const queue = new UserTaskQueue({
+    queue = new UserTaskQueue({
       store: { load: () => undefined, save: (l) => (ledger = l) },
       limitFor: () => 1,
       runningTasks: (u) => handler.runningTasksOf(u),
-      start: () => undefined,
+      start: (entry) => {
+        void handler.handleMessage(replayEvent(entry) as any, vi.fn().mockResolvedValue({ ts: 'x' }));
+      },
       interrupt: () => 'stopped' as const,
     });
     handler.setUserTaskQueue(queue);
@@ -233,6 +237,26 @@ describe('SlackHandler — a new card’s run location at the gate (RN-3)', () =
     expect(ledger.entries).toHaveLength(1);
     expect(ledger.entries[0]).toMatchObject({ sessionKey: 'C123:200.0', state: 'waiting' });
     expect((ledger.entries[0].message as any)?.routeContext?.nodeRun).toBeUndefined();
+    expect(notices.join('\n')).toContain('오프라인');
+    await main.settle();
+  });
+
+  it('bot review of #1571 (P1): a claimed card whose node went away before its replay is gated as a main request', async () => {
+    const main = await startBusy('100.0');
+    installPlanner(undefined);
+    await handler.handleMessage(message('200.0', { ts: '200.01' }), vi.fn());
+    expect(ledger.entries).toHaveLength(1);
+    const entryId = ledger.entries[0].id;
+    // Claimed while the node was online; the node is gone when the replay reaches the gate.
+    online = false;
+    expect(queue.runOnNode(entryId, OWNER, NODE).ok).toBe(true);
+    await tick();
+    await tick();
+    // Not run on the main host past the owner's limit: it waits for the main slot again, and the thread is told.
+    expect(startWithContinuation).toHaveBeenCalledTimes(1);
+    expect(ledger.entries).toHaveLength(1);
+    expect(ledger.entries[0]).toMatchObject({ sessionKey: 'C123:200.0', state: 'waiting' });
+    expect(ledger.entries[0].node).toBeUndefined();
     expect(notices.join('\n')).toContain('오프라인');
     await main.settle();
   });

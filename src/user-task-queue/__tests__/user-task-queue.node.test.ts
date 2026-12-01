@@ -188,6 +188,20 @@ describe('V3.3 (D5) — a personal node card is outside the limit; the main card
     expect(h.queue.gate(input('2.0', { offLimit: true }))).toEqual({ action: 'duplicate' });
   });
 
+  it('bot review of #1571 (P1): a node claim its node can no longer take is gated again as a main request', () => {
+    // The click took the entry out (its message left the line), the node went away before the replay: the replay
+    // is no Slack redelivery and holds no main slot — the main limit applies to it as to any request.
+    const h = harness({ running: [mainTask] });
+    h.queue.gate(input('2.0'));
+    expect(h.queue.runOnNode('e1', OWNER, 'node_mine').ok).toBe(true);
+    expect(h.queue.takeAdmission('e1', 'C1:2.0')).toBe(true);
+    expect(h.queue.gate(input('2.0')).action).toBe('duplicate');
+    const requeued = h.queue.gate(input('2.0', { requeue: true }));
+    expect(requeued.action).toBe('queued');
+    h.running.length = 0;
+    expect(h.queue.gate(input('3.0', { requeue: true }))).toEqual({ action: 'run' });
+  });
+
   it('golden: without the mark nothing changes', () => {
     const h = harness({ running: [mainTask] });
     expect(h.queue.gate(input('2.0')).action).toBe('queued');

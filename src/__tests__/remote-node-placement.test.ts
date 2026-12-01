@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertNodePlacement } from '../agent-runtime/node-placement';
 import {
   createNodeRunPlanner,
+  hasRunOnNode,
   isPinnedPlacement,
   nodeFolderName,
   ownNodePlacement,
@@ -211,16 +212,20 @@ describe('V3.2 — the default run location: a new card runs on the node from it
     const theirs = plannerOf(directory());
     const planTheirs = theirs.planner.plan({ ...base, event: event({ routeContext: { nodeRun: THEIRS.id } }) });
     expect(planTheirs.offLimit).toBe(false);
+    // Its admission was node-only (it took no main slot): it goes through the main admission again, not as admitted.
+    expect(planTheirs.claimLost).toBe(true);
     expect(planTheirs.event.routeContext?.nodeRun).toBeUndefined();
     expect(theirs.notices).toHaveLength(1);
     const offline = plannerOf(directory(new Set()));
     const planOffline = offline.planner.plan({ ...base, event: event({ routeContext: { nodeRun: MINE.id } }) });
     expect(planOffline.offLimit).toBe(false);
+    expect(planOffline.claimLost).toBe(true);
     expect(planOffline.event.routeContext?.nodeRun).toBeUndefined();
     expect(offline.notices[0].text).toContain('오프라인');
     // Mine and online: it goes, outside the limit, the replay's own words kept.
     const ok = plannerOf(directory()).planner.plan({ ...base, event: event({ routeContext: { nodeRun: MINE.id } }) });
     expect(ok).toMatchObject({ offLimit: true, event: { routeContext: { nodeRun: MINE.id } } });
+    expect(ok.claimLost).toBeFalsy();
   });
 
   it('no default, an existing main card, an epic child, an incident, a queued replay: no plan (golden)', () => {
@@ -271,6 +276,22 @@ describe('V3.4 — offline before the first turn: main + notice + main limit; a 
     expect(session.nodePlacement).toBeUndefined();
     expect(save).toHaveBeenCalled();
     expect(notices.map((n) => n.text).join('\n')).toContain('오프라인');
+  });
+
+  it('bot review of #1571 (P1): a placement from before the pin whose card already ran on its node stays there offline', () => {
+    // RN-5's `agent place` cleared the CLI session; a node turn that ran set it again (the node CLI's own), with no
+    // `pinnedAt` written then. Such a card already ran on its node: it is not sent back to the main host.
+    const { planner, notices, save } = plannerOf(directory(new Set()));
+    const placement: NodePlacement = { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER };
+    const session = { ownerId: OWNER, sessionId: 'node-cli-session-1', nodePlacement: placement };
+    const plan = planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: event(), admitted: false });
+    expect(plan.offLimit).toBe(true);
+    expect(session.nodePlacement).toBe(placement);
+    expect(save).not.toHaveBeenCalled();
+    expect(notices).toEqual([]);
+    expect(hasRunOnNode(session)).toBe(true);
+    expect(hasRunOnNode({ nodePlacement: placement })).toBe(false);
+    expect(hasRunOnNode({ nodePlacement: { ...placement, pinnedAt: 1 } })).toBe(true);
   });
 
   it('a pinned card keeps its node offline or not, outside the limit (its turn fails there, never on main)', () => {
