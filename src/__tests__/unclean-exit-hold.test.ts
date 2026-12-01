@@ -649,6 +649,38 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
     expect(texts(next.postMessage).filter((p: any) => p.ts === 'ts-epic' && p.text.includes(HELD))).toHaveLength(0);
   });
 
+  it('a run that opens in a held session by any path (goal resume, the goal loop, a host turn) ends its hold', async () => {
+    writePreviousRun({ graceful: false, epic: true });
+    const b = boot({ hostRebooted: true });
+    await runBoot(b);
+    const cut = b.registry.getSessionByKey(b.key('ts-cut'))!;
+    const epic = b.registry.getSessionByKey(b.key('ts-epic'))!;
+    expect(cut.resumeHeldAt).toBeTypeOf('number');
+    expect(epic.resumeHeldAt).toBeTypeOf('number');
+
+    // No person message: `goal resume` kicks the loop, whose turn the executor reports as working — so does a host
+    // turn. Both paths reach the registry the same way.
+    b.registry.setActivityState('C1', 'ts-cut', 'working');
+    b.registry.setActivityStateByKey(b.key('ts-epic'), 'working');
+
+    expect(cut.resumeHeldAt).toBeUndefined();
+    expect(epic.resumeHeldAt).toBeUndefined();
+    const onDisk = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    expect(onDisk.find((r: any) => r.threadTs === 'ts-cut').resumeHeldAt).toBeUndefined();
+    expect(onDisk.find((r: any) => r.threadTs === 'ts-epic').resumeHeldAt).toBeUndefined();
+
+    // The next graceful boot holds nothing of theirs: the epic scan wakes the epic, no hold notice anywhere.
+    b.registry.setActivityState('C1', 'ts-cut', 'idle');
+    b.registry.setActivityStateByKey(b.key('ts-epic'), 'idle');
+    const later = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    for (const rec of later) rec.shutdownNotificationSent = true;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(later));
+    const next = boot({ hostRebooted: false });
+    await runBoot(next);
+    expect(next.epicWake).toHaveBeenCalledWith(next.key('ts-epic'));
+    expect(texts(next.postMessage).some((p: any) => p.text.includes(HELD))).toBe(false);
+  });
+
   it('a graceful boot has the shutdown stamps off disk before the first resume starts', async () => {
     writePreviousRun({ graceful: true });
     const b = boot({ hostRebooted: true });
@@ -664,6 +696,54 @@ describe('the boot after an unclean exit across a host boot starts no turn on it
     expect(b.handleMessage).toHaveBeenCalledTimes(1);
     // A crash during the resumed work now reads as unclean on the next boot.
     expect(stampsOnDiskAtResume).toBe(0);
+  });
+});
+
+describe('the shutdown handler stamps and saves first of all', () => {
+  function stopWorld() {
+    const registry = new SessionRegistry();
+    const s = registry.createSession('U1', 'U1', 'C1', 'ts-a');
+    s.sessionId = 'sess-a';
+    s.activityState = 'working';
+    registry.saveSessions();
+    const postMessage = vi.fn().mockResolvedValue({ ok: true, ts: '1.1' });
+    const handler = new SlackHandler(
+      { client: { chat: { postMessage } }, assistant: vi.fn() } as any,
+      {
+        getAllSessions: () => registry.getAllSessions(),
+        getSessionByKey: (k: string) => registry.getSessionByKey(k),
+        saveSessions: () => registry.saveSessions(),
+      } as any,
+      {} as any,
+    );
+    const onDisk = () => JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')).find((r: any) => r.threadTs === 'ts-a');
+    return { registry, session: s, handler, postMessage, onDisk };
+  }
+
+  it('stampShutdownAndSave puts the stamps on disk synchronously; notifyShutdown later posts those same stamps', async () => {
+    const w = stopWorld();
+
+    w.handler.stampShutdownAndSave();
+    // Synchronously on disk: a SIGKILL from here on still leaves a graceful stop.
+    expect(w.onDisk()).toMatchObject({ shutdownNotificationSent: true, wasWorkingAtShutdown: true });
+
+    // The aborts that follow end the turn (the session reads idle): the snapshot taken first stands.
+    w.session.activityState = 'idle';
+    await w.handler.notifyShutdown();
+    expect(w.session.wasWorkingAtShutdown).toBe(true);
+    expect(w.postMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('a shutdown that does not go through withdraws them, on disk too', () => {
+    const w = stopWorld();
+    w.handler.stampShutdownAndSave();
+    expect(w.onDisk().shutdownNotificationSent).toBe(true);
+
+    w.handler.cancelShutdownStamps();
+
+    expect(w.session.shutdownNotificationSent).toBeFalsy();
+    expect(w.onDisk().shutdownNotificationSent).toBeFalsy();
+    expect(w.onDisk().wasWorkingAtShutdown).toBeFalsy();
   });
 });
 

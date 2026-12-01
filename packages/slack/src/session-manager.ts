@@ -55,6 +55,12 @@ export interface ShutdownStamp {
   wasWorking: boolean;
 }
 
+/** What `stampShutdown` did: the sessions to tell, and how to take it all back (a shutdown that did not go through). */
+export interface ShutdownStamping {
+  stamps: ShutdownStamp[];
+  undo(): void;
+}
+
 /**
  * The work a session is on now: its turn leg's start, or — before a leg begins (a turn still being prepared, a button
  * that marks the session working first) — the moment it last changed state.
@@ -1258,7 +1264,7 @@ export class SessionUiManager {
    * (covered by `restart-notification-symmetry.test.ts`) still holds.
    */
   async notifyShutdown(): Promise<void> {
-    await this.postShutdownNotices(this.stampShutdown());
+    await this.postShutdownNotices(this.stampShutdown().stamps);
   }
 
   /**
@@ -1266,10 +1272,13 @@ export class SessionUiManager {
    * The host saves right after it, BEFORE {@link postShutdownNotices}: the posts go one by one through the Slack
    * rate limiter, and the supervisor SIGKILLs the daemon 4 s after SIGTERM — with enough sessions the save after
    * the posts never ran, no stamp reached disk, and the next boot read the deploy as an unclean end (2026-12-01).
+   * The host runs it first of all in its shutdown (`SlackHandler.stampShutdownAndSave`); `undo` puts every field back
+   * when that shutdown does not go through.
    */
-  stampShutdown(): ShutdownStamp[] {
+  stampShutdown(): ShutdownStamping {
     const sessions = this.claudeHandler.getAllSessions();
     const stamped: ShutdownStamp[] = [];
+    const restore: Array<() => void> = [];
     for (const [key, session] of sessions.entries()) {
       // An Eagle incident thread is read only by the eagle-eye poller: no
       // notice, and none of the stamps below — the restart side settles an
@@ -1289,7 +1298,11 @@ export class SessionUiManager {
           session.activityState !== 'idle' &&
           incident.incidentAttemptPublishedId !== attemptId
         ) {
+          const owedBefore = incident.incidentResultOwedId;
           incident.incidentResultOwedId = attemptId;
+          restore.push(() => {
+            incident.incidentResultOwedId = owedBefore;
+          });
         }
         continue;
       }
@@ -1303,13 +1316,28 @@ export class SessionUiManager {
         // Stamp the recovery marker optimistically: the caller saves before
         // the posts; a post that fails clears it again (the caller's final
         // save writes that).
+        const before = {
+          sent: session.shutdownNotificationSent,
+          at: session.shutdownNotifiedAt,
+          working: session.wasWorkingAtShutdown,
+        };
         session.shutdownNotificationSent = true;
         session.shutdownNotifiedAt = Date.now();
         session.wasWorkingAtShutdown = wasWorkingSnapshot;
+        restore.push(() => {
+          session.shutdownNotificationSent = before.sent;
+          session.shutdownNotifiedAt = before.at;
+          session.wasWorkingAtShutdown = before.working;
+        });
         stamped.push({ key, session, wasWorking: wasWorkingSnapshot });
       }
     }
-    return stamped;
+    return {
+      stamps: stamped,
+      undo: () => {
+        for (const put of restore) put();
+      },
+    };
   }
 
   /** The posting half of {@link notifyShutdown}: tell each stamped session, bounded at 5 s. */

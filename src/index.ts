@@ -2827,6 +2827,10 @@ async function start() {
     const cleanup = async () => {
       if (isShuttingDown) return;
       isShuttingDown = true;
+      // First of all, synchronously: the graceful stop's stamps, saved (2026-12-01). On a loaded host the
+      // supervisor's SIGKILL (4 s after SIGTERM) came before this handler reached `notifyShutdown`; a stop with no
+      // stamp on disk reads as an unclean end on the next boot. Withdrawn below if the shutdown does not go through.
+      slackHandler.stampShutdownAndSave();
 
       logger.info('Shutting down gracefully...');
 
@@ -2862,6 +2866,8 @@ async function start() {
         // the shutdown guard: a bot that stays up but silently refuses every
         // message is a worse outage than the shutdown we just declined.
         slackHandler.cancelFollowupShutdownPreparation();
+        // Nor did the shutdown happen: the stamps taken first are withdrawn (a later crash must not read graceful).
+        slackHandler.cancelShutdownStamps();
         // Wording matters operationally: `clearAll()` aborts session-by-session,
         // so a refusal partway through leaves a MIX — earlier sessions already
         // stopped, the refused one (and any after it) still live. Claiming

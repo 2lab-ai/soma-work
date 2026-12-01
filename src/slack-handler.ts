@@ -31,7 +31,7 @@ import { OutputFlag } from '@soma/slack/output-flags';
 import { isLocalSlashCommand, shouldForwardAsLocalSlashCommand } from '@soma/slack/pipeline/local-slash-command';
 import { runWithTimeout } from '@soma/slack/pipeline/stream-executor-cleanup-helpers';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
-import { markPersonStop } from '@soma/slack/session-manager';
+import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
 import { HandoffAbortError, isZHandoffWorkflow } from 'somalib/model-commands/handoff-parser';
 import type { SessionLinks } from 'somalib/model-commands/session-types';
@@ -8803,8 +8803,26 @@ export class SlackHandler {
     // Stamp, save, then post (2026-12-01). The posts go one by one through the Slack rate limiter and the
     // supervisor SIGKILLs the daemon 4 s after SIGTERM (`run-with-rotating-logs.ts` DEFAULT_SHUTDOWN_GRACE_MS):
     // saved only after them, with enough sessions the stamps never reached disk and the next boot read the deploy
-    // as an unclean end. The caller saves again after this — the stamps a failed post cleared.
-    const stamped = this.sessionUiManager.stampShutdown();
+    // as an unclean end. The shutdown handler stamps first of all (`stampShutdownAndSave`); this posts those
+    // stamps. The caller saves again after this — the stamps a failed post cleared.
+    if (!this.shutdownStamping) this.stampShutdownAndSave();
+    const stamps = this.shutdownStamping?.stamps ?? [];
+    this.shutdownStamping = undefined;
+    await this.sessionUiManager.postShutdownNotices(stamps);
+  }
+
+  /** The stamps of the shutdown in progress (`stampShutdownAndSave`), until `notifyShutdown` posts them. */
+  private shutdownStamping?: ShutdownStamping;
+
+  /**
+   * The graceful shutdown's FIRST step, before any abort, freeze or await (2026-12-01 deploy probes: on a loaded
+   * host the supervisor's SIGKILL, 4 s after SIGTERM, came before the old process reached `notifyShutdown` — every
+   * deploy of one dev host that day — and once 2 s into the posts on another). Stamps every session the shutdown
+   * will tell and saves, synchronously, so a SIGKILL from here on still leaves a graceful stop on disk. The
+   * `wasWorking` snapshot is taken before the aborts too. Idempotent within one shutdown.
+   */
+  stampShutdownAndSave(): void {
+    this.shutdownStamping ??= this.sessionUiManager.stampShutdown();
     try {
       this.claudeHandler.saveSessions?.();
     } catch (error) {
@@ -8812,7 +8830,21 @@ export class SlackHandler {
         error: (error as Error)?.message ?? String(error),
       });
     }
-    await this.sessionUiManager.postShutdownNotices(stamped);
+  }
+
+  /** The shutdown did not go through (its follow-up freeze refused): the stamps are taken back and saved. */
+  cancelShutdownStamps(): void {
+    const stamping = this.shutdownStamping;
+    if (!stamping) return;
+    this.shutdownStamping = undefined;
+    stamping.undo();
+    try {
+      this.claudeHandler.saveSessions?.();
+    } catch (error) {
+      this.logger.error('Saving the withdrawn shutdown stamps failed', {
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
   }
 
   /** Decided by the load: the previous process ended uncleanly across a host boot — this boot holds (재개 대기). */
