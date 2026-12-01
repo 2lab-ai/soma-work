@@ -99,6 +99,16 @@ describe('pr-watch delivery to a personal node card (D5)', () => {
     d.stop();
   });
 
+  it('the main slot free: the node card’s message reserves none — a main request on the way still finds it free', async () => {
+    running = [];
+    const d = delivery();
+    await d.deliver('C1:5.0', '[pr-watch] CI failed on PR #1');
+    vi.advanceTimersByTime(300);
+    expect(injected.map((e) => e.thread_ts)).toEqual(['5.0']);
+    expect(queue.hasFreeSlot('U1', 'C1:7.0')).toBe(true);
+    d.stop();
+  });
+
   it('a pinned card whose node is offline: its message waits for the node — never sent toward the main host', async () => {
     online = false;
     const d = delivery();
