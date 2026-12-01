@@ -209,7 +209,8 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
     fs.writeFileSync(path.join(root, 'home', 'tools', 'git'), '#!/bin/sh\n', { mode: 0o755 });
     const bin = path.join(root, 'home', 'bin');
     fs.mkdirSync(bin);
-    fs.symlinkSync(path.join(work, 'p', '..', '..', 'tools', 'git'), path.join(bin, 'git'));
+    // Written as is (not normalised): the link itself climbs through `work/p`.
+    fs.symlinkSync(`${work}/p/../../tools/git`, path.join(bin, 'git'));
     try {
       expect(runnablePath([bin, '/usr/bin'].join(':'), [work])).toBe('/usr/bin');
     } finally {

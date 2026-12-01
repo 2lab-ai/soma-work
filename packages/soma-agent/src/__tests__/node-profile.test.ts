@@ -382,7 +382,7 @@ describe('materializeProfile', () => {
     fs.mkdirSync(path.join(home, 'tools'), { recursive: true });
     fs.writeFileSync(path.join(home, 'tools', 'cli.js'), '');
     fs.mkdirSync(path.join(home, 'opt-agent'));
-    fs.symlinkSync(path.join(n.workRoot, 'p', '..', '..', 'tools', 'cli.js'), path.join(home, 'opt-agent', 'cli.js'));
+    fs.symlinkSync(`${n.workRoot}/p/../../tools/cli.js`, path.join(home, 'opt-agent', 'cli.js'));
     const folders = programFolders({}, ['/usr/bin/node', path.join(home, 'opt-agent', 'cli.js')], n.workRoot);
     await expect(
       materializeProfile({
