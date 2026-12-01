@@ -8559,6 +8559,36 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .cap-tile-note { margin-top: auto; font-size: 12px; color: var(--text-tertiary); }
 .cap-tile-note.is-warn { color: var(--st-fail-text, var(--st-fail)); font-weight: 600; }
 .cap-detail { margin-top: 10px; }
+/* The main node's wide view (#1557): the node's figures and 전체 정리, the leftover processes, then every soma-work
+   process btop-style — by process (busiest first) or by task card (each with its owner). The 프로세스 tab's badges. */
+.node-detail { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 12px 14px; }
+.nd-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.nd-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-secondary); }
+.nd-facts b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.nd-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.nd-sec { margin-top: 14px; }
+.nd-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.nd-sec-title { margin: 0; font-size: 13px; font-weight: 600; }
+.nd-sec-title .nd-sum { margin-left: 6px; font-weight: 400; color: var(--text-tertiary); }
+.nd-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.nd-seg > button { font: inherit; font-size: 12px; padding: 4px 10px; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.nd-seg > button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); font-weight: 600; }
+.nd-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.nd-table th { text-align: left; font-weight: 500; color: var(--text-tertiary); padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.nd-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.nd-table .nd-c-pid { width: 64px; } .nd-table .nd-c-cpu { width: 120px; } .nd-table .nd-c-mem { width: 84px; }
+.nd-table .nd-c-st { width: 52px; } .nd-table .nd-c-task { width: 22%; } .nd-table .nd-c-owner { width: 84px; } .nd-table .nd-c-act { width: 64px; text-align: right; }
+.nd-row { cursor: pointer; }
+.nd-row:hover td { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.nd-row.is-left td:first-child { box-shadow: inset 3px 0 0 var(--st-fail); }
+.nd-cmd { color: var(--text-tertiary); }
+.nd-task-closed { margin-left: 4px; font-size: 11px; color: var(--text-tertiary); }
+.nd-group td { background: color-mix(in srgb, var(--text) 5%, transparent); font-weight: 600; }
+.nd-group .nd-sum { font-weight: 400; color: var(--text-tertiary); margin-left: 6px; }
+.nd-indent { display: inline-block; }
+.nd-empty, .nd-note { margin: 6px 0; font-size: 12px; color: var(--text-tertiary); }
+.nd-note.is-warn { color: var(--st-fail-text, var(--st-fail)); }
+@media (max-width: 839px) { .nd-table .nd-c-task, .nd-table .nd-c-owner, .nd-table .nd-c-st { display: none; } }
 @media (forced-colors: active) { .cap-meter > i { background: CanvasText; } .cap-tile[aria-expanded="true"] { outline: 2px solid Highlight; } }
 .cron-cards { display: flex; flex-direction: column; gap: 8px; position: relative; }
 .cron-cards:empty, .cron-cards:has(> .cron-inbox.is-empty) { display: none; }
@@ -17824,17 +17854,21 @@ function panelProcsHtml(state, canControl) {
 // footer says when). 다시 찍기 reads again on purpose. Owner and admins only (GET …/processes/:pid/detail).
 var _procDetail = { key: '', pid: 0, start: '', status: 0, body: null, seq: 0 };
 // key: the task the process is in — the tab's, or (다시 찍기) the snapshot's own, which the tab may have moved off since.
-function procsOpenDetail(pid, start, key) {
+// via 'node' (#1557): the main node view's row — read through the node route, which knows a closed card's leftovers.
+function procsOpenDetail(pid, start, key, via) {
   key = key || _procs.key;
   if (!key || !pid || !start) return;
   var seq = _procDetail.seq + 1;
-  _procDetail = { key: key, pid: pid, start: start, status: 0, body: null, seq: seq };
+  _procDetail = { key: key, pid: pid, start: start, status: 0, body: null, seq: seq, via: via || '' };
   paintProcDetail();
   var dlg = document.getElementById('proc-detail-dialog');
   if (dlg && typeof dlg.show === 'function' && !dlg.hasAttribute('open')) dlg.show();
   var ctrl = new AbortController();
   var timer = setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS);
-  fetch('/api/dashboard/session/' + encodeURIComponent(key) + '/processes/' + pid + '/detail?start=' + encodeURIComponent(start), { signal: ctrl.signal })
+  var detailUrl = via === 'node'
+    ? '/api/dashboard/nodes/local/processes/' + pid + '/detail?session=' + encodeURIComponent(key) + '&start=' + encodeURIComponent(start)
+    : '/api/dashboard/session/' + encodeURIComponent(key) + '/processes/' + pid + '/detail?start=' + encodeURIComponent(start);
+  fetch(detailUrl, { signal: ctrl.signal })
     .then(function(r) {
       // Headers can arrive before the timeout and the body after it: an aborted body read is no answer, not a 200.
       return r.json().then(function(j) { return { status: r.status, body: j }; }, function() {
@@ -17851,7 +17885,7 @@ function procsOpenDetail(pid, start, key) {
     });
 }
 function procDetailRetake() {
-  if (_procDetail.pid) procsOpenDetail(_procDetail.pid, _procDetail.start, _procDetail.key);
+  if (_procDetail.pid) procsOpenDetail(_procDetail.pid, _procDetail.start, _procDetail.key, _procDetail.via);
 }
 function closeProcDetail() {
   var dlg = document.getElementById('proc-detail-dialog');
@@ -27458,6 +27492,201 @@ async function loadNodeView(scan) {
     paintCapTiles();
   } catch (e) { console.error('Failed to load the node view', e); }
 }
+
+// ── The main node's wide view (#1557) ──
+// view: 'proc' (every process, busiest first — btop) | 'card' (by task card, with its owner); sort: 'cpu' | 'mem'.
+// armed: the press that waits for its confirmation ('cleanup' or 'kill:<key>:<pid>'), until armedUntil.
+var _nd = { view: '', sort: '', armed: '', armedUntil: 0, busy: false };
+function ndPrefs() {
+  if (!_nd.view) {
+    try { _nd.view = localStorage.getItem('soma-nd-view') === 'card' ? 'card' : 'proc'; } catch (_e) { _nd.view = 'proc'; }
+    try { _nd.sort = localStorage.getItem('soma-nd-sort') === 'mem' ? 'mem' : 'cpu'; } catch (_e) { _nd.sort = 'cpu'; }
+  }
+  return _nd;
+}
+// Pure: whether this viewer may kill in this task — its owner, an admin in 관리자 모드, the viewer token (the server
+// checks again). A live task's own Claude Code is never killed here: its 중지 stops it.
+function ndMayKill(viewer, task, p, adminMode) {
+  if (!viewer || !task) return false;
+  if (p && p.role === 'root' && task.live) return false;
+  if (p && p.state === 'zombie') return false;
+  if (viewer.userId && task.ownerId === viewer.userId) return true;
+  if (viewer.admin && !viewer.userId) return true;
+  return !!adminMode;
+}
+// Pure: a task's name for a row — its card's title, else its folder; a closed card says so.
+function ndTaskText(t) {
+  // A stray's key is stray:<userId>/<folder>: its folder after the first slash ('-': elsewhere in the owner's folder).
+  if (t.title) return t.title;
+  if (!t.stray) return '(제목 없음)';
+  var folder = String(t.sessionKey).split('/').slice(1).join('/');
+  return folder && folder !== '-' ? '작업 폴더 ' + folder : '작업 폴더 밖';
+}
+// Pure: one process row — name (with 떨어져 나옴 / Claude Code), PID, CPU, memory, state, task, owner, kill.
+function ndRowHtml(p, t, opts) {
+  var lv = procCpuLevel(p.cpuPercent);
+  var key = String(t.sessionKey);
+  var armedKey = 'kill:' + key + ':' + toNum(p.pid);
+  // In the leftovers' own list every row is one: the mark is said by the list, not each row.
+  var role = p.role === 'root' ? '<span class="pp-role">Claude Code</span>' : p.leftover && !opts.leftList ? '<span class="pp-role" title="작업이 끝났거나 트리에서 떨어져 나온 프로세스">떨어져 나옴</span>' : '';
+  var indent = opts.indent ? '<span class="nd-indent" style="width:' + Math.min(8, toNum(p.depth)) * 12 + 'px"></span>' : '';
+  var cmd = p.command && p.command !== p.name ? ' <span class="nd-cmd" title="' + escAttr(p.command) + '">' + esc(p.command) + '</span>' : '';
+  var kill = opts.mayKill(t, p)
+    ? '<button type="button" class="ui-btn is-sm' + (opts.armed === armedKey ? ' is-danger' : '') + '" data-nd="kill" data-key="' + escAttr(key) + '" data-pid="' + toNum(p.pid) + '" data-start="' + escAttr(p.startToken) + '"'
+      + (opts.busy ? ' disabled' : '') + ' title="' + escAttr('PID ' + p.pid + ' 종료 — SIGTERM, 3초 뒤에도 있으면 SIGKILL') + '">' + (opts.armed === armedKey ? '정말 종료' : '종료') + '</button>'
+    : '';
+  return '<tr class="nd-row' + (p.leftover ? ' is-left' : '') + (lv ? ' is-' + lv : '') + '" data-nd="open" data-key="' + escAttr(key) + '" data-pid="' + toNum(p.pid) + '" data-start="' + escAttr(p.startToken) + '">'
+    + '<td>' + indent + esc(p.name) + role + cmd + '</td>'
+    + '<td class="nd-c-pid">' + toNum(p.pid) + '</td>'
+    + '<td class="nd-c-cpu">' + procCpuCellHtml(p.cpuPercent) + '</td>'
+    + '<td class="nd-c-mem">' + procMemCellHtml(p.rssBytes, opts.maxRss) + '</td>'
+    + '<td class="nd-c-st">' + esc(PROC_STATE_LABEL[p.state] || p.state || '') + '</td>'
+    + (opts.taskCols ? '<td class="nd-c-task" title="' + escAttr(ndTaskText(t)) + '">' + esc(ndTaskText(t)) + (t.live ? '' : '<span class="nd-task-closed">닫힘</span>') + '</td>'
+      + '<td class="nd-c-owner">' + esc(t.ownerName || t.ownerId || '—') + '</td>' : '')
+    + '<td class="nd-c-act">' + kill + '</td></tr>';
+}
+function ndHeadRow(taskCols) {
+  return '<thead><tr><th>이름</th><th class="nd-c-pid">PID</th><th class="nd-c-cpu">CPU</th><th class="nd-c-mem">메모리</th><th class="nd-c-st">상태</th>'
+    + (taskCols ? '<th class="nd-c-task">작업 카드</th><th class="nd-c-owner">오너</th>' : '') + '<th class="nd-c-act"><span class="ui-sr-only">동작</span></th></tr></thead>';
+}
+// Pure: the whole view — the node's figures and 전체 정리, the leftovers, then every process by process or by card.
+function nodeDetailHtml(nv, st, adminMode) {
+  if (!nv || !nv.node) return '<p class="nd-empty">불러오는 중…</p>';
+  var n = nv.node;
+  var tasks = nv.tasks || [];
+  var viewer = nv.viewer || {};
+  var mayKill = function(t, p) { return ndMayKill(viewer, t, p, adminMode); };
+  var rows = [];
+  tasks.forEach(function(t) { (t.processes || []).forEach(function(p) { rows.push({ p: p, t: t }); }); });
+  var maxRss = rows.reduce(function(m, r) { return Math.max(m, toNum(r.p.rssBytes)); }, 0);
+  var by = st.sort === 'mem' ? function(a, b) { return toNum(b.p.rssBytes) - toNum(a.p.rssBytes); } : function(a, b) { return toNum(b.p.cpuPercent) - toNum(a.p.cpuPercent) || toNum(b.p.rssBytes) - toNum(a.p.rssBytes); };
+  var left = rows.filter(function(r) { return r.p.leftover; }).sort(by);
+  var killable = left.filter(function(r) { return mayKill(r.t, r.p); }).length;
+  var total = toNum(n.totalMemBytes);
+  var used = total > 0 ? total - toNum(n.availableMemBytes) : 0;
+  var cpu = Number(n.cpuBusyPercent);
+  var opts = { maxRss: maxRss, mayKill: mayKill, armed: st.armed, busy: st.busy, taskCols: true };
+  var html = '<div class="nd-head"><div class="nd-facts">'
+    + '<span>' + esc(n.name || n.nodeId || '') + '</span>'
+    + '<span>CPU <b>' + (isFinite(cpu) ? Math.round(cpu) + '%' : '—') + '</b> · ' + toNum(n.cpuCount) + '코어</span>'
+    + '<span>메모리 <b>' + procBytesText(used) + '</b> / ' + procBytesText(total) + '</span>'
+    + '<span>부하 <b>' + (Math.round(toNum(n.loadAvg1) * 10) / 10) + '</b></span>'
+    + '<span>soma-work 프로세스 <b>' + toNum(nv.totals && nv.totals.processCount) + '</b>개 · CPU <b>' + procCpuText(toNum(nv.totals && nv.totals.cpuPercent)) + '</b></span>'
+    + '</div><div class="nd-actions">'
+    + '<button type="button" class="ui-btn is-sm" data-nd="rescan" title="작업 폴더에서 부모를 잃은 프로세스를 지금 다시 찾아요">다시 찾기</button>'
+    + (killable > 0 ? '<button type="button" class="ui-btn is-sm is-danger" data-nd="cleanup"' + (st.busy ? ' disabled' : '') + '>'
+      + (st.armed === 'cleanup' ? '정말 ' + killable + '개 모두 종료' : '전체 정리 (' + killable + ')') + '</button>' : '')
+    + '</div></div>';
+  if (st.armed === 'cleanup') html += '<p class="nd-note is-warn">한 번 더 누르면 떨어져 나온 프로세스 ' + killable + '개를 모두 종료해요 (SIGTERM, 3초 뒤에도 있으면 SIGKILL).</p>';
+  var lsum = nv.leftovers || { processCount: 0, cpuPercent: 0, rssBytes: 0 };
+  html += '<section class="nd-sec" aria-label="떨어져 나온 프로세스"><div class="nd-sec-head"><h3 class="nd-sec-title">떨어져 나온 프로세스<span class="nd-sum">'
+    + toNum(lsum.processCount) + '개 · CPU ' + procCpuText(toNum(lsum.cpuPercent)) + ' · 메모리 ' + procBytesText(toNum(lsum.rssBytes)) + '</span></h3></div>';
+  html += left.length
+    ? '<table class="nd-table">' + ndHeadRow(true) + '<tbody>' + left.map(function(r) { return ndRowHtml(r.p, r.t, { maxRss: maxRss, mayKill: mayKill, armed: st.armed, busy: st.busy, taskCols: true, leftList: true }); }).join('') + '</tbody></table>'
+    : '<p class="nd-empty">작업이 남긴 프로세스가 없어요.</p>';
+  html += '</section>';
+  html += '<section class="nd-sec" aria-label="전체 프로세스"><div class="nd-sec-head"><h3 class="nd-sec-title">전체 프로세스<span class="nd-sum">작업 ' + tasks.length + '개 · ' + rows.length + '개</span></h3>'
+    + '<span class="nd-seg" role="group" aria-label="보기"><button type="button" data-nd="view" data-v="proc" aria-pressed="' + (st.view !== 'card') + '">프로세스별</button><button type="button" data-nd="view" data-v="card" aria-pressed="' + (st.view === 'card') + '">작업 카드별</button></span>'
+    + '<span class="nd-seg" role="group" aria-label="정렬"><button type="button" data-nd="sort" data-v="cpu" aria-pressed="' + (st.sort !== 'mem') + '">CPU</button><button type="button" data-nd="sort" data-v="mem" aria-pressed="' + (st.sort === 'mem') + '">메모리</button></span></div>';
+  if (st.view === 'card') {
+    var groups = tasks.slice().sort(st.sort === 'mem' ? function(a, b) { return toNum(b.rssBytes) - toNum(a.rssBytes); } : function(a, b) { return toNum(b.cpuPercent) - toNum(a.cpuPercent); });
+    var gopts = { maxRss: maxRss, mayKill: mayKill, armed: st.armed, busy: st.busy, taskCols: false, indent: true };
+    html += '<table class="nd-table">' + ndHeadRow(false) + '<tbody>' + groups.map(function(t) {
+      return '<tr class="nd-group"><td colspan="6">' + esc(ndTaskText(t)) + (t.live ? '' : '<span class="nd-task-closed">닫힘</span>')
+        + '<span class="nd-sum">' + esc(t.ownerName || t.ownerId || '—') + ' · ' + toNum(t.processCount) + '개 · CPU ' + procCpuText(toNum(t.cpuPercent)) + ' · ' + procBytesText(toNum(t.rssBytes))
+        + (toNum(t.leftoverCount) ? ' · 떨어져 나옴 ' + toNum(t.leftoverCount) + '개' : '') + '</span></td></tr>'
+        + (t.processes || []).map(function(p) { return ndRowHtml(p, t, gopts); }).join('');
+    }).join('') + '</tbody></table>';
+  } else {
+    html += rows.length
+      ? '<table class="nd-table">' + ndHeadRow(true) + '<tbody>' + rows.slice().sort(by).map(function(r) { return ndRowHtml(r.p, r.t, opts); }).join('') + '</tbody></table>'
+      : '<p class="nd-empty">soma-work가 띄운 프로세스가 없어요.</p>';
+  }
+  if (nv.others && nv.others.tasks) {
+    html += '<p class="nd-note">다른 사람 작업 ' + toNum(nv.others.tasks) + '개 · 프로세스 ' + toNum(nv.others.processCount) + '개 · CPU ' + procCpuText(toNum(nv.others.cpuPercent)) + ' · ' + procBytesText(toNum(nv.others.rssBytes)) + ' (관리자만 자세히 봐요)</p>';
+  }
+  if (nv.unattributed && nv.unattributed.processCount) {
+    html += '<p class="nd-note">작업 없는 Claude Code(제목·분류 등) ' + toNum(nv.unattributed.processCount) + '개 · CPU ' + procCpuText(toNum(nv.unattributed.cpuPercent)) + '</p>';
+  }
+  return html + '</section>';
+}
+function paintNodeDetail() {
+  var el = document.getElementById('node-detail');
+  if (!el || el.hidden) return;
+  if (_nd.armed && Date.now() > _nd.armedUntil) _nd.armed = '';
+  var adminMode = typeof viewerAdminMode === 'function' ? viewerAdminMode() : false;
+  writePanelPart(el, nodeDetailHtml(_nodeView, ndPrefs(), adminMode));
+}
+// A POST to the node routes with the page's CSRF token (refreshed and sent once more on a 403, as the 프로세스 tab does).
+async function ndPost(url, body) {
+  var send = function() {
+    var headers = { 'Content-Type': 'application/json' };
+    if (_csrfToken) headers['X-CSRF-Token'] = _csrfToken;
+    return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body || {}) });
+  };
+  var res = await send();
+  if (res.status === 403) {
+    await refreshCsrfToken();
+    res = await send();
+  }
+  var j = null;
+  try { j = await res.json(); } catch (_) {}
+  return { status: res.status, body: j };
+}
+// Pure: why a kill did not happen, in the reader's words.
+function ndKillFailText(status, code) {
+  if (code === 'root') return '진행 중인 작업의 Claude Code예요 — 그 작업의 중지를 쓰세요';
+  if (code === 'zombie') return '이미 끝나 부모가 거두기만 기다려요 — 신호가 닿지 않아요';
+  if (code === 'stale' || status === 409) return '그 사이 이 PID가 다른 프로세스가 됐어요 — 목록에서 다시 골라 주세요';
+  if (code === 'not-found' || status === 404) return '이미 끝났어요';
+  if (status === 403) return '작업 오너나 관리자 모드의 관리자만 종료할 수 있어요';
+  return '서버 오류 (' + status + ')';
+}
+async function ndAct(btn) {
+  var act = btn.getAttribute('data-nd');
+  var st = ndPrefs();
+  if (act === 'view' || act === 'sort') {
+    var v = btn.getAttribute('data-v');
+    if (act === 'view') { st.view = v === 'card' ? 'card' : 'proc'; try { localStorage.setItem('soma-nd-view', st.view); } catch (_e) {} }
+    else { st.sort = v === 'mem' ? 'mem' : 'cpu'; try { localStorage.setItem('soma-nd-sort', st.sort); } catch (_e) {} }
+    paintNodeDetail();
+    return;
+  }
+  if (act === 'rescan') { loadNodeView(true); return; }
+  if (act === 'open') {
+    procsOpenDetail(toNum(btn.getAttribute('data-pid')), btn.getAttribute('data-start'), btn.getAttribute('data-key'), 'node');
+    return;
+  }
+  if (st.busy) return;
+  var armKey = act === 'cleanup' ? 'cleanup' : 'kill:' + btn.getAttribute('data-key') + ':' + btn.getAttribute('data-pid');
+  // Two presses: the first arms (the button says what follows), the second within 5 s does it.
+  if (st.armed !== armKey || Date.now() > st.armedUntil) {
+    st.armed = armKey;
+    st.armedUntil = Date.now() + 5000;
+    paintNodeDetail();
+    return;
+  }
+  st.armed = '';
+  st.busy = true;
+  paintNodeDetail();
+  try {
+    if (act === 'cleanup') {
+      var r = await ndPost('/api/dashboard/nodes/local/leftovers/cleanup', {});
+      if (r.status === 200 && r.body) dashToast({ title: '떨어져 나온 프로세스를 정리했어요', description: r.body.killed + '개 종료' + (r.body.remaining ? ' · ' + r.body.remaining + '개는 남았어요' : ''), tone: r.body.remaining ? 'warning' : 'success' });
+      else dashToast({ title: '정리하지 못했어요', description: ndKillFailText(r.status, r.body && r.body.code), tone: 'danger' });
+    } else {
+      var pid = toNum(btn.getAttribute('data-pid'));
+      var k = await ndPost('/api/dashboard/nodes/local/processes/' + pid + '/kill', { sessionKey: btn.getAttribute('data-key'), startToken: btn.getAttribute('data-start') });
+      if (k.status === 200 && k.body) dashToast({ title: k.body.gone ? '프로세스를 종료했어요' : '종료 신호를 보냈지만 아직 남아 있어요', description: 'PID ' + pid + (k.body.signal === 'SIGKILL' ? ' · SIGKILL' : ''), tone: k.body.gone ? 'success' : 'warning' });
+      else dashToast({ title: '종료하지 못했어요', description: ndKillFailText(k.status, k.body && k.body.code), tone: 'danger' });
+    }
+  } catch (_) {
+    dashToast({ title: '요청을 보내지 못했어요', description: '목록을 다시 읽어 지금 상태를 보여 줘요', tone: 'danger' });
+  } finally {
+    st.busy = false;
+    loadNodeView(false);
+  }
+}
 async function loadCapacity() {
   if (document.hidden) return;
   var seq = ++_capacityLoadSeq;
@@ -31462,7 +31691,10 @@ setInterval(function() { if (capOpenTile() !== 'node') loadNodeView(false); }, 1
 setInterval(function() { if (capOpenTile() === 'node') loadNodeView(false); }, 3000);
 document.addEventListener('click', function(e) {
   var tile = e.target && e.target.closest ? e.target.closest('.cap-tile[data-cap]') : null;
-  if (tile) toggleCapTile(tile.getAttribute('data-cap'));
+  if (tile) { toggleCapTile(tile.getAttribute('data-cap')); return; }
+  // The main node view (#1557): a button acts; a row (not its button) opens the process's snapshot.
+  var nd = e.target && e.target.closest ? e.target.closest('#node-detail [data-nd]') : null;
+  if (nd) ndAct(nd);
 });
 setInterval(function() { paintCapacity(); paintSaveModeChip(); }, 30000);
 document.addEventListener('visibilitychange', function() {
