@@ -321,15 +321,21 @@ export async function sweepOrphanClis(
     if (options.exclude?.has(runId)) continue;
     const full = path.join(runDir, name);
     let record: TurnRecord | undefined;
+    let problem = 'is not a turn record of its own';
     try {
-      record = parseRecord(readJsonFile(full), runId);
-    } catch {
+      record = parseRecord(JSON.parse(fs.readFileSync(full, 'utf8')), runId);
+    } catch (error) {
+      // Gone meanwhile (its turn was settled): nothing to keep.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       record = undefined;
+      problem = `cannot be read or parsed (${(error as Error).message})`;
     }
     if (!record) {
-      // Not a record anyone can act on (and the agent never writes one without its run id, or a spawned one without a
-      // pid, a start time and a marker).
-      fs.rmSync(full, { force: true });
+      // Named as a turn's record, but which turn — and whether its CLI still runs — cannot be told: never taken as
+      // removable. Kept and not confirmed (the agent never writes one like it; remove it by hand once its CLI is known
+      // to be gone).
+      options.onError?.(`${full} ${problem}: kept, its turn not confirmed ended`);
+      result.kept.push(runId);
       continue;
     }
     // A turn still preparing never ran a CLI (the launch gate execs one only on its run's spawned record): nothing to end.

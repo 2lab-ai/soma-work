@@ -414,7 +414,7 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
   it('removes everything of the agent’s under the lock: when only the lock is left, uninstall still holds it', async () => {
     const paths = registered();
     fs.mkdirSync(paths.run, { recursive: true });
-    fs.writeFileSync(path.join(paths.run, `turn-${'f'.repeat(32)}.json`), '{}');
+    fs.writeFileSync(path.join(paths.run, 'launch-gate.sh'), '#!/bin/sh\n');
     const contender = await standIn();
     let left: string[] | undefined;
     let refusedAtTheEnd: unknown;
@@ -568,6 +568,169 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(error).toBeInstanceOf(ServiceError);
     expect(ledger.list().map((r) => r.sessionKey)).toEqual(['sess-unsure']);
     expect(createTurnReportStore(paths.run).list()).toMatchObject([{ sessionKey: 'sess-gone', cleared: true }]);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+  });
+
+  it('a turn result the main side has not acknowledged blocks uninstall: the result survives byte for byte, with the credentials to send it', async () => {
+    const paths = registered();
+    const launchctl = recorder(false);
+    await installService({ paths, userHome, uid: 501, programArguments: PROGRAM, environment: {}, run: launchctl.run });
+    fs.mkdirSync(paths.run, { recursive: true });
+    createTurnReportStore(paths.run).save({ sessionKey: 'sess-unacked', turnId: 'unacked-1', cleared: true });
+    const [file] = fs.readdirSync(paths.run).filter((name) => name.startsWith('ended-'));
+    const bytes = fs.readFileSync(path.join(paths.run, file));
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: launchctl.run,
+      sleep: async () => undefined,
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/not acknowledged/);
+    expect((error as Error).message).toMatch(/soma-agent run|install-service/);
+    expect(fs.readFileSync(path.join(paths.run, file)).equals(bytes)).toBe(true);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+    expect(fs.existsSync(path.join(paths.home, 'owned.json'))).toBe(true);
+    expect(fs.existsSync(launchAgentPlistPath(userHome))).toBe(true);
+  });
+
+  it('a turn uninstall itself confirms ended: refused all the same — its result has not reached the main side yet', async () => {
+    const paths = registered();
+    createCliProcessLedger(paths.run).prepare({
+      runId: '5'.repeat(32),
+      sessionKey: 'sess-never-ran',
+      turnId: 'never-1',
+      channelId: 'ch',
+    });
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/not acknowledged/);
+    expect(createTurnReportStore(paths.run).list()).toMatchObject([{ sessionKey: 'sess-never-ran', cleared: true }]);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+  });
+
+  it('a revoked node (no credentials left) cannot send its results any more: they do not block uninstall', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    createTurnReportStore(paths.run).save({ sessionKey: 'sess-revoked', turnId: 'revoked-1', cleared: true });
+    fs.rmSync(paths.credentials);
+    await uninstallService({ paths, userHome, uid: 501, run: recorder(false).run, sleep: async () => undefined });
+    expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('a turn record that cannot be parsed is not removable: uninstall refuses and keeps it byte for byte', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    const file = path.join(paths.run, `turn-${'6'.repeat(32)}.json`);
+    fs.writeFileSync(file, '{ half a rec');
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/could not be confirmed/);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{ half a rec');
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+  });
+
+  it('`run` swapped for a link while uninstall ends the turns: it fails, and nothing where the link points is touched', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'launch-gate.sh'), '#!/bin/sh\n');
+    const outside = path.join(root, 'swapped-outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+    fs.writeFileSync(path.join(outside, 'launch-gate.sh'), 'someone else’s gate');
+    fs.mkdirSync(path.join(outside, 'sub'));
+    fs.writeFileSync(path.join(outside, 'sub', 'deep.txt'), 'deep');
+    const snapshot = () =>
+      fs
+        .readdirSync(outside, { recursive: true })
+        .map(String)
+        .sort()
+        .map((name) => {
+          const full = path.join(outside, name);
+          return `${name}=${fs.statSync(full).isDirectory() ? '/' : fs.readFileSync(full, 'utf8')}`;
+        });
+    const before = snapshot();
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      // While the turns are being ended, `run` is moved aside and a link to another folder put in its place.
+      onRecovered: () => {
+        fs.renameSync(paths.run, path.join(paths.home, 'run-moved'));
+        fs.symlinkSync(outside, paths.run);
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(snapshot()).toEqual(before);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
+  });
+
+  it('a link inside `run` is removed as a link — what it points to is never entered', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    const outside = path.join(root, 'linked-from-run');
+    fs.mkdirSync(path.join(outside, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'sub', 'keep.txt'), 'someone else’s');
+    fs.symlinkSync(outside, path.join(paths.run, 'elsewhere'));
+    fs.mkdirSync(path.join(paths.run, 'real'));
+    fs.symlinkSync(path.join(outside, 'sub'), path.join(paths.run, 'real', 'deeper'));
+    await uninstallService({ paths, userHome, uid: 501, run: recorder(false).run, sleep: async () => undefined });
+    expect(fs.readFileSync(path.join(outside, 'sub', 'keep.txt'), 'utf8')).toBe('someone else’s');
+    expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('`run` swapped for a link while a left turn is being swept: no result is written where the link points', async () => {
+    const paths = registered();
+    createCliProcessLedger(paths.run).record({
+      runId: '7'.repeat(32),
+      pid: 2 ** 22 + 4800,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-swept',
+      turnId: 'swept-1',
+      channelId: 'ch',
+      marker: 'marker-swept',
+      turnStartedAt: Date.now() - 5_000,
+    });
+    const outside = path.join(root, 'swept-outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+    let swapped = false;
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      processes: {
+        table: async () => {
+          if (!swapped) {
+            swapped = true;
+            fs.renameSync(paths.run, path.join(paths.home, 'run-moved'));
+            fs.symlinkSync(outside, paths.run);
+          }
+          return [];
+        },
+        listSession: async () => [],
+        findMarked: async () => [],
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(fs.readdirSync(outside)).toEqual(['keep.txt']);
     expect(fs.existsSync(paths.credentials)).toBe(true);
   });
 
