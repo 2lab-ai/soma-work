@@ -247,6 +247,31 @@ function prepareWorkingDirectory(
   }
 }
 
+/**
+ * The checked folder, by what it is (device, inode) — not its path: a folder swapped at that path after the check (for a
+ * link, or for another folder) is not the same one (bot review of #1553).
+ */
+function folderIdentity(real: string): { dev: number; ino: number } | undefined {
+  try {
+    const stat = fs.lstatSync(real);
+    return stat.isDirectory() ? { dev: stat.dev, ino: stat.ino } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `real` still names the folder `identity` was taken of: a real folder there, the same one, reached as is. */
+function stillTheFolder(real: string, identity: { dev: number; ino: number } | undefined): boolean {
+  if (!identity) return false;
+  const now = folderIdentity(real);
+  if (!now || now.dev !== identity.dev || now.ino !== identity.ino) return false;
+  try {
+    return fs.realpathSync(real) === real;
+  } catch {
+    return false;
+  }
+}
+
 /** Serve one CLI process over `channel`. The channel's first frame must be `spawn`. */
 export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorConfig): void {
   const killGraceMs = config.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
@@ -471,13 +496,21 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         return refuse('this node cannot make the turn profile the main side asked for', frame.turnId);
       return launch(placed, executable, []);
     }
-    // The profile first (#1533): what arrives meanwhile waits, and a failure refuses the spawn.
+    // The profile first (#1533): what arrives meanwhile waits, and a failure refuses the spawn. The folder checked above
+    // must still be that folder when the CLI starts (bot review of #1553): the profile is made asynchronously, and a
+    // folder swapped meanwhile — for a link out, or another folder — is not the one the checks were about.
+    const identity = folderIdentity(folder.path);
     preparing = true;
     materialize(frame, folder.path).then(
       (extra) =>
         guarded(() => {
           preparing = false;
           if (channel.isClosed) return;
+          if (!stillTheFolder(folder.path, identity)) {
+            held.length = 0;
+            refuse(`working directory ${frame.cwd} changed while the turn's profile was made`, frame.turnId);
+            return;
+          }
           launch(placed, executable, extra);
           for (const next of held.splice(0)) deliver(next);
         }),

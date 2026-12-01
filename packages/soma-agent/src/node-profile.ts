@@ -88,10 +88,28 @@ async function fetchAll(read: ProfileRead, kind: 'plugin' | 'upload', id: string
   }
 }
 
-/** Whether `dir` is a copy of the bundle `hash` (it packs to it). */
+/**
+ * Whether `dir` holds nothing a bundle never holds (bot review of #1553): a bundle is plain folders and regular files,
+ * no `.git` — so a link (say to an MCP config or a hook), a socket, a FIFO or a `.git` folder in a cached copy is
+ * something the hash did not see, which the CLI would still load. The folder itself must be a real folder.
+ */
+function onlyBundleEntries(dir: string, top = true): boolean {
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory()) return false;
+  for (const name of fs.readdirSync(dir)) {
+    if (top && name === '.git') return false;
+    const entry = fs.lstatSync(path.join(dir, name));
+    if (entry.isDirectory()) {
+      if (!onlyBundleEntries(path.join(dir, name), false)) return false;
+    } else if (!entry.isFile()) return false;
+  }
+  return true;
+}
+
+/** Whether `dir` is a copy of the bundle `hash`: nothing but what a bundle holds, and it packs to the hash. */
 function holdsBundle(dir: string, hash: string): boolean {
   try {
-    return packPluginBundle(dir).hash === hash;
+    return onlyBundleEntries(dir) && packPluginBundle(dir).hash === hash;
   } catch {
     return false;
   }
@@ -112,7 +130,8 @@ async function ensureBundle(input: MaterializeInput, hash: string): Promise<stri
   const incoming = path.join(input.pluginsDir, `.incoming-${randomBytes(6).toString('hex')}`);
   try {
     unpackPluginBundle(bytes, incoming);
-    if (fs.existsSync(dir)) {
+    // Whatever is there — a folder, or a link (even a dangling one) — is looked at, not followed.
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })) {
       // Another turn may have put the same bundle in place meanwhile; otherwise the old copy no longer matched.
       if (holdsBundle(dir, hash)) return dir;
       const stale = path.join(input.pluginsDir, `.stale-${randomBytes(6).toString('hex')}`);
@@ -292,7 +311,8 @@ const WRITE_REFUSALS: Readonly<Record<number, string>> = {
 
 /** Write `bytes` to `parts` below the open folder `fd` (see {@link ANCHORED_WRITE}); rejects with the refusal. */
 function writeAnchored(fd: number, parts: readonly string[], bytes: Buffer): Promise<void> {
-  const staged = `.${parts[parts.length - 1]}.incoming-${randomBytes(4).toString('hex')}`;
+  // Not named after the upload: a name as long as a file name may be has no room for a suffix.
+  const staged = `.upload-incoming-${randomBytes(8).toString('hex')}`;
   return new Promise((resolve, reject) => {
     const child = spawn(PERL, ['-e', ANCHORED_WRITE, '--', String(bytes.length), staged, ...parts], {
       stdio: ['pipe', 'ignore', 'ignore', fd],

@@ -16,7 +16,12 @@ import { MCP_LAUNCH_DIR } from '../../sandbox/mcp-launch-dir';
 import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
-import type { NodeTurnRequest, NodeTurnsPort, PreparedNodeTurn } from '../node-placement';
+import {
+  type NodeTurnRequest,
+  type NodeTurnsPort,
+  NodeTurnUnavailableError,
+  type PreparedNodeTurn,
+} from '../node-placement';
 import { localPathFacts, type PathFactsHost } from '../policy/path-facts';
 
 const USER = 'U0PROFILE1';
@@ -172,6 +177,24 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect((s as { nodeUploads?: unknown }).nodeUploads).toBeUndefined();
     await build(p, s);
     expect(p.prepare.mock.calls[1][0].uploads ?? []).toEqual([]);
+  });
+
+  it('bot review of #1553 (P1): a turn whose preparation fails keeps its uploads for the next try', async () => {
+    const failing = {
+      prepare: vi.fn(() => {
+        throw new NodeTurnUnavailableError('배치된 노드가 등록부에 없습니다');
+      }),
+    };
+    const uploads = [{ source: '/main/data/U0PROFILE1/uploads/slack-file-1-a.png', target: 'uploads/a.png', size: 3 }];
+    const s = session({ nodeUploads: uploads } as Partial<ConversationSession>);
+    await expect(build(failing as unknown as ReturnType<typeof port>, s)).rejects.toBeInstanceOf(
+      NodeTurnUnavailableError,
+    );
+    expect((s as { nodeUploads?: unknown }).nodeUploads).toEqual(uploads);
+    const p = port('on');
+    await build(p, s);
+    expect(p.prepare.mock.calls[0][0].uploads).toEqual(uploads);
+    expect((s as { nodeUploads?: unknown }).nodeUploads).toBeUndefined();
   });
 
   it('review R1 of #1553: a turn whose speaker is not known (a host injection, a dashboard send with no signed-in actor) names no speaker — the port keeps the sandbox on', async () => {
