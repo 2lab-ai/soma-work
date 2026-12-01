@@ -27499,6 +27499,7 @@ function toggleCapTile(which) {
 // browser gives this origin — the kill and cleanup POSTs would queue behind them. A scan asked for meanwhile runs next.
 var _nodeViewLoading = false;
 var _nodeViewScanWanted = false; // a scan asked for while hidden or while a read was out: the next read scans
+var _nodeViewScanRetry = false; // a scan whose read failed: the next scheduled read scans again (not at once)
 var _nodeViewError = ''; // why the last read failed, in words ('' when it worked): the tile and the view say so
 function nodeViewErrorText(status) {
   if (status === 403 || status === 401) return '볼 권한이 없어요';
@@ -27510,22 +27511,32 @@ function nodeViewErrorText(status) {
 async function loadNodeView(scan) {
   if (scan) _nodeViewScanWanted = true;
   if (document.hidden || _nodeViewLoading) return;
-  scan = _nodeViewScanWanted;
+  scan = _nodeViewScanWanted || _nodeViewScanRetry;
   _nodeViewScanWanted = false;
+  _nodeViewScanRetry = false;
   _nodeViewLoading = true;
   var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
   try {
     var res = await fetch('/api/dashboard/nodes/local/processes' + (scan ? '?scan=1' : ''), ctrl ? { signal: ctrl.signal } : undefined);
     if (res.ok) {
-      _nodeView = await res.json();
-      _nodeViewError = '';
+      var got = await res.json();
+      // Only a view of the route's shape replaces the last good one; anything else is a failed read.
+      if (got && got.node && Array.isArray(got.tasks)) {
+        _nodeView = got;
+        _nodeViewError = '';
+      } else {
+        _nodeViewError = '서버 답을 알아볼 수 없어요';
+        _nodeViewScanRetry = scan;
+      }
     } else {
       _nodeViewError = nodeViewErrorText(res.status);
+      _nodeViewScanRetry = scan;
       if (ctrl) ctrl.abort(); // its body is not read: cancel it, so the connection is free before the next poll
     }
   } catch (e) {
     _nodeViewError = nodeViewErrorText(ctrl && ctrl.signal.aborted ? -1 : 0);
+    _nodeViewScanRetry = scan;
   } finally {
     if (timer) clearTimeout(timer);
     _nodeViewLoading = false;
@@ -27636,9 +27647,10 @@ function nodeDetailHtml(nv, st, adminMode, err) {
     var groups = tasks.slice().sort(st.sort === 'mem' ? function(a, b) { return toNum(b.rssBytes) - toNum(a.rssBytes); } : function(a, b) { return toNum(b.cpuPercent) - toNum(a.cpuPercent); });
     var gopts = { maxRss: maxRss, mayKill: mayKill, armed: st.armed, busy: st.busy, taskCols: false, indent: true };
     html += '<table class="nd-table">' + ndHeadRow(false) + '<tbody>' + groups.map(function(t) {
-      return '<tr class="nd-group"><td colspan="6">' + esc(ndTaskText(t)) + (t.live ? '' : '<span class="nd-task-closed">닫힘</span>')
+      // Five columns plus the 상태 column's own cell: the grid stays the header's when a narrow screen hides 상태.
+      return '<tr class="nd-group"><td colspan="5">' + esc(ndTaskText(t)) + (t.live ? '' : '<span class="nd-task-closed">닫힘</span>')
         + '<span class="nd-sum">' + esc(t.ownerName || t.ownerId || '—') + ' · ' + toNum(t.processCount) + '개 · CPU ' + procCpuText(toNum(t.cpuPercent)) + ' · ' + procBytesText(toNum(t.rssBytes))
-        + (toNum(t.leftoverCount) ? ' · 떨어져 나옴 ' + toNum(t.leftoverCount) + '개' : '') + '</span></td></tr>'
+        + (toNum(t.leftoverCount) ? ' · 떨어져 나옴 ' + toNum(t.leftoverCount) + '개' : '') + '</span></td><td class="nd-c-st"></td></tr>'
         + (t.processes || []).map(function(p) { return ndRowHtml(p, t, gopts); }).join('');
     }).join('') + '</tbody></table>';
   } else {

@@ -235,7 +235,7 @@ describe('nodeDetailHtml (#1557)', () => {
   it('by task card: each card with its owner, totals and leftovers, its processes under it', () => {
     const html = load().nodeDetailHtml(view(ADMIN), { ...ST, view: 'card' }, true);
     const all = html.slice(html.indexOf('aria-label="전체 프로세스"'));
-    expect(all).toContain('<tr class="nd-group"><td colspan="6">작업 A<span class="nd-sum">Zhuge · 3개');
+    expect(all).toContain('<tr class="nd-group"><td colspan="5">작업 A<span class="nd-sum">Zhuge · 3개');
     expect(all).toContain('떨어져 나옴 1개');
     expect(all.indexOf('작업 A')).toBeLessThan(all.indexOf('작업 폴더 session_9_z'));
     expect(all).toContain('aria-pressed="true">작업 카드별');
@@ -448,6 +448,32 @@ describe('the actions — confirmation, deadline, token (#1563 review)', () => {
   });
 });
 
+describe('the card view grid and saved choices (#1563 review)', () => {
+  it('a card’s group row keeps the header’s grid: five columns plus the 상태 column’s own (hidden on a narrow screen)', () => {
+    const api = load();
+    const html = api.nodeDetailHtml(view({ userId: '', admin: true }), { view: 'card', sort: 'cpu' }, false);
+    const group = html.slice(
+      html.indexOf('<tr class="nd-group">'),
+      html.indexOf('</tr>', html.indexOf('<tr class="nd-group">')),
+    );
+    expect(group).toContain('<td colspan="5">');
+    expect(group).toContain('<td class="nd-c-st"></td>');
+  });
+
+  it('a fresh page reads the saved view and sort', () => {
+    store.clear();
+    store.set('soma-nd-view', 'card');
+    store.set('soma-nd-sort', 'mem');
+    const api = load();
+    const st = api.__get('ndPrefs')();
+    expect([st.view, st.sort]).toEqual(['card', 'mem']);
+    const html = api.nodeDetailHtml(view({ userId: '', admin: true }), st, false);
+    expect(html).toContain('data-v="card" aria-pressed="true"');
+    expect(html).toContain('data-v="mem" aria-pressed="true"');
+    store.clear();
+  });
+});
+
 describe('the rendered controls and the answers (#1563 review)', () => {
   const doc = () => (globalThis as unknown as { document: any }).document;
   beforeEach(() => {
@@ -593,6 +619,7 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
       '_nodeView',
       '_nodeViewLoading',
       '_nodeViewScanWanted',
+      '_nodeViewScanRetry',
       '_nodeViewError',
       '_procs',
       '_procDetail',
@@ -619,7 +646,7 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     await api.loadNodeView(false);
     await api.loadNodeView(true);
     expect(calls).toEqual(['/api/dashboard/nodes/local/processes']);
-    release({ ok: true, status: 200, json: async () => ({ node: { nodeId: 'n' } }) });
+    release({ ok: true, status: 200, json: async () => ({ node: { nodeId: 'n' }, tasks: [] }) });
     await a;
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toEqual(['/api/dashboard/nodes/local/processes', '/api/dashboard/nodes/local/processes?scan=1']);
@@ -635,7 +662,7 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     const { api, calls } = loader((_url, init) => {
       if (mode === 'answer') return aborted(init?.signal);
       if (mode === 'body') return Promise.resolve({ ok: true, status: 200, json: () => aborted(init?.signal) });
-      return ok({ node: { nodeId: 'n' } });
+      return ok({ node: { nodeId: 'n' }, tasks: [] });
     });
     for (const m of ['answer', 'body'] as const) {
       mode = m;
@@ -654,12 +681,41 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     vi.useRealTimers();
   });
 
+  it('a 200 that is not a node view is a failed read: the last view stays, the error is said', async () => {
+    let body: unknown = { node: { nodeId: 'n' }, tasks: [] };
+    const { api } = loader(() => ok(body));
+    await api.loadNodeView(false);
+    for (const bad of [{}, { node: { nodeId: 'n' }, tasks: 'x' }, null]) {
+      body = bad;
+      await api.loadNodeView(false);
+      expect(api.get('_nodeViewError')).toBe('서버 답을 알아볼 수 없어요');
+      expect(api.get('_nodeView')).toEqual({ node: { nodeId: 'n' }, tasks: [] });
+    }
+  });
+
+  it('a scan whose read failed is asked again by the next scheduled read — not at once', async () => {
+    let up = false;
+    const { api, calls } = loader(() =>
+      up
+        ? ok({ node: { nodeId: 'n' }, tasks: [] })
+        : Promise.resolve({ ok: false, status: 503, json: async () => ({}) }),
+    );
+    await api.loadNodeView(true); // opening the tile during an outage
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual(['/api/dashboard/nodes/local/processes?scan=1']); // no retry storm
+    up = true;
+    await api.loadNodeView(false); // the next poll
+    expect(calls[1]).toBe('/api/dashboard/nodes/local/processes?scan=1');
+    await api.loadNodeView(false);
+    expect(calls[2]).toBe('/api/dashboard/nodes/local/processes');
+  });
+
   it('a scan asked for while the tab is hidden is kept for the first visible read', async () => {
     const doc = (globalThis as unknown as { document: object }).document;
     let hidden = true;
     Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
     try {
-      const { api, calls } = loader(() => ok({ node: { nodeId: 'n' } }));
+      const { api, calls } = loader(() => ok({ node: { nodeId: 'n' }, tasks: [] }));
       await api.loadNodeView(true); // a node view restored open in a background tab
       expect(calls).toEqual([]);
       hidden = false;
@@ -678,7 +734,7 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     const { api, painted } = loader((_url, init) => {
       signals.push(init?.signal);
       return status === 200
-        ? ok({ node: { nodeId: 'n' } })
+        ? ok({ node: { nodeId: 'n' }, tasks: [] })
         : Promise.resolve({ ok: false, status, json: async () => ({}) });
     });
     await api.loadNodeView(false);
@@ -687,7 +743,7 @@ describe('loadNodeView and the node snapshot route (#1563 review)', () => {
     expect(api.get('_nodeViewError')).toBe('프로세스 모니터가 꺼져 있어요');
     expect(signals[1]?.aborted).toBe(true);
     expect(signals[0]?.aborted).toBe(false);
-    expect(api.get('_nodeView')).toEqual({ node: { nodeId: 'n' } });
+    expect(api.get('_nodeView')).toEqual({ node: { nodeId: 'n' }, tasks: [] });
     expect(painted()).toBe(2);
     status = 200;
     await api.loadNodeView(false);

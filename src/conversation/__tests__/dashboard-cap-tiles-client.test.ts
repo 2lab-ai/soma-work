@@ -195,6 +195,18 @@ describe('the row (#1556)', () => {
     expect(doc.getElementById('cap-detail').hidden).toBe(true);
   });
 
+  it('a fresh page opens the tile saved on this device', () => {
+    localStorage.setItem('soma-cap-open', 'node');
+    const api = load();
+    api.__set('_capacityView', CAPACITY);
+    api.__set('_nodeView', NODE);
+    api.paintCapTiles();
+    expect(api.capOpenTile()).toBe('node');
+    expect(doc.getElementById('cap-tile-node').getAttribute('aria-expanded')).toBe('true');
+    expect(doc.getElementById('cap-detail').hidden).toBe(false);
+    expect(doc.getElementById('node-detail').hidden).toBe(false);
+  });
+
   it('a deployment without llmux draws no LLM tile', () => {
     const api = load();
     api.__set('_capacityView', { available: false, reason: 'auth mode: oauth' });
