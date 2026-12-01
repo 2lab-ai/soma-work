@@ -376,6 +376,33 @@ describe('security-change-note build.mjs — the build refuses technical tokens 
     expect(run.stderr.trim().split('\n').length).toBeGreaterThanOrEqual(3);
   });
 
+  it('a refusal longer than a pipe buffer arrives whole — the last field’s line is not cut off', () => {
+    // 6 details × 200 identifier-shaped words = 1200 problem lines, far more than the 64 KiB a pipe holds at once
+    const text = Array.from({ length: 200 }, () => 'aB').join(' ');
+    const { run, out, slackPath } = build(
+      note({ details: Array.from({ length: 6 }, (_, i) => ({ heading: `원인 ${i + 1}`, text })) }),
+    );
+    expect(run.status).toBe(1);
+    expect(Buffer.byteLength(run.stderr)).toBeGreaterThan(64 * 1024);
+    const lines = run.stderr.trim().split('\n');
+    expect(lines).toHaveLength(1200);
+    expect(lines[lines.length - 1]).toMatch(
+      /^security-change-note build: details\[5\]\.text: identifier at character 598 — /,
+    );
+    expect(existsSync(out) || existsSync(slackPath)).toBe(false);
+  });
+
+  it.each([
+    ['meta.env', 'path', { env: 'preview/next' }, {}],
+    ['details[0].heading', 'error-code', {}, { details: [{ heading: 'SQLSTATE 23505', text: '원인을 고쳤습니다.' }] }],
+  ])('a technical token in %s is refused by the %s rule, and nothing is written', (field, rule, meta, over) => {
+    const { run, out, slackPath } = build(note(over as Partial<Note>, meta));
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(`security-change-note build: ${field}: ${rule} at character `);
+    expect(existsSync(out)).toBe(false);
+    expect(existsSync(slackPath)).toBe(false);
+  });
+
   it('allowWords exempts a product name from the identifier rule only — never a PR number, time or code', () => {
     expect(build(note({ affects: 'GitHub 화면은 그대로입니다.' })).run.status).toBe(1);
     expect(build(note({ affects: 'GitHub 화면은 그대로입니다.', allowWords: ['GitHub'] })).run.status).toBe(0);
@@ -517,6 +544,18 @@ describe('security-change-note build.mjs — input contract', { timeout: 30_000 
     const { run } = build(note({}, meta as Record<string, unknown>));
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(field);
+  });
+
+  it.each([
+    ['meta.lang', 'lang'],
+    ['meta.timeZone', 'timeZone'],
+  ])('a bad %s is refused by field name only — a value pasted there never reaches the log', (field, key) => {
+    // validation runs before masking, so the message must not carry the value
+    const pasted = 'paste-7c1e9a0b3d5f-private-value';
+    const { run } = build(note({}, { [key]: pasted }));
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(`security-change-note build: ${field}: `);
+    expect(run.stderr).not.toContain('7c1e9a0b3d5f');
   });
 
   it('refuses a missing title / before / after / affects, no checks, too many checks, and a non-http link', () => {
