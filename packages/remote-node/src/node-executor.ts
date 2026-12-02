@@ -482,14 +482,17 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
           current,
         );
         const fresh = [...targets].filter(([, known]) => known.termAt === undefined).map(([target]) => target);
-        for (const target of await signalTargets(fresh, 'SIGTERM', current)) {
+        const termed = await signalTargets(fresh, 'SIGTERM', current);
+        // A grace starts when its SIGTERM goes out, not when this round began: the reads before it may have been slow.
+        const termedAt = Date.now();
+        for (const target of termed) {
           const known = targets.get(target);
-          if (known) known.termAt = now;
+          if (known) known.termAt = termedAt;
         }
         if (blind) {
           if (groupTermAt === undefined) {
-            groupTermAt = now;
             signalGroup(sid, 'SIGTERM');
+            groupTermAt = Date.now();
           } else if (now - groupTermAt >= grace()) {
             signalGroup(sid, 'SIGKILL');
             // A source that cannot be read never confirms: once all that is known has had its grace and SIGKILL,
