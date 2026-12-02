@@ -110,6 +110,7 @@ import { keepsFinalReply } from './session/context-rollback';
 import {
   type CrashRecoveredSession,
   type IncidentResultOwed,
+  type LoadSessionsOptions,
   type NoteLinksMode,
   SessionExpiryCallbacks,
   SessionRegistry,
@@ -1182,12 +1183,17 @@ export class ClaudeHandler implements TurnSteeringPort {
     this.sessionRegistry.saveSessionsOrThrow();
   }
 
-  loadSessions(): number {
-    return this.sessionRegistry.loadSessions();
+  loadSessions(opts?: LoadSessionsOptions): number {
+    return this.sessionRegistry.loadSessions(opts);
   }
 
   getCrashRecoveredSessions(): CrashRecoveredSession[] {
     return this.sessionRegistry.getCrashRecoveredSessions();
+  }
+
+  /** {@link SessionRegistry.isResumeHeldAfterUncleanExit}. */
+  isResumeHeldAfterUncleanExit(): boolean {
+    return this.sessionRegistry.isResumeHeldAfterUncleanExit();
   }
 
   clearCrashRecoveredSessions(): void {

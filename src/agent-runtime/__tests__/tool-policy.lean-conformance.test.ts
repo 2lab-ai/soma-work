@@ -22,7 +22,10 @@
  * set (`ProofsPlan.lean` proves what step 6c does). The `env-plugin-mcp` rows are the only ones
  * whose `ctx.checkEnvPluginMcpPermission` answers with a value; the replay fails when the policy asks
  * it about a tool outside the `mcp__plugin_` prefix or for an admin (`ProofsEnvMcp.lean` proves what
- * step 6d does). The `node-card` rows (#1532) are the only ones with `ctx.nodeTurn.stage` set: the hook, or an
+ * step 6d does). The `dev-tools-gh` rows are the only ones whose `classifyGhArgv` (the dev-tools gh arm of
+ * step 1b) refuses; the replay fails when the policy asks it about another tool or another argument, or
+ * does not ask it when the model says it does (`ProofsDevToolsGh.lean` proves what the arm does).
+ * The `node-card` rows (#1532) are the only ones with `ctx.nodeTurn.stage` set: the hook, or an
  * endpoint whose lookup answers with the row's value (`ProofsNodeCard.lean` proves what the node-card case does).
  *
  * The sensitive-path and devops-secret checks are held to their arguments as well: each call
@@ -60,7 +63,11 @@ vi.mock('../policy/devops-secret-guard', () => ({
   checkDevopsSecretGlob: vi.fn(),
   checkDevopsSecretPath: vi.fn(),
 }));
+vi.mock('@soma/process-shared/dev-tools/gh-argv.js', () => ({
+  classifyGhArgv: vi.fn(),
+}));
 
+import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
 import {
   type BypassBashPermissionResult,
   bypassBashPermissionDecision,
@@ -101,6 +108,8 @@ interface Primitives {
   envSkillDenied: string | null;
   /** `ctx.checkEnvPluginMcpPermission`'s value (step 6d): a reason, or null. */
   envMcpDenied: string | null;
+  /** `classifyGhArgv`'s refusal for the dev-tools gh arm of step 1b: a reason, or null for an allowed argv. */
+  ghArgv: string | null;
 }
 
 /** A sensitive-path check call: the check and its arguments. */
@@ -124,6 +133,8 @@ interface MockedCall {
   sensitiveCall: SensitiveCall | null;
   /** The devops-secret call the model says the policy makes; `null`: none. */
   devopsCall: DevopsCall | null;
+  /** Set when the model says the policy calls `classifyGhArgv` (with the call's `input.args`). */
+  ghArgvCall?: true;
   expect: Record<string, unknown>;
 }
 
@@ -138,7 +149,8 @@ interface MockedRow {
     | 'plan-pending'
     | 'env-plugin-mcp'
     | 'node-turn'
-    | 'node-card';
+    | 'node-card'
+    | 'dev-tools-gh';
   mode: PermissionMode;
   isAdmin: boolean;
   aborted: boolean;
@@ -190,6 +202,7 @@ const MOCKED_KINDS = [
   'env-plugin-mcp',
   'node-turn',
   'node-card',
+  'dev-tools-gh',
 ];
 const rows = vectors.cases.filter((c) => MOCKED_KINDS.includes(c.kind)) as MockedRow[];
 
@@ -244,6 +257,25 @@ function mockDevopsChecks(expected: DevopsCall | null, value: string | null): vo
   vi.mocked(checkDevopsSecretGlob).mockImplementation((pattern, basePath) =>
     answer('checkDevopsSecretGlob', [pattern, basePath]),
   );
+}
+
+/** How many times the policy asked `classifyGhArgv` during the current call. */
+let ghArgvAsks = 0;
+
+/**
+ * `classifyGhArgv` answers only a call the model says the policy makes, with that call's `input.args`
+ * (`toolInput ?? {}`), and throws on any other: a refusal with `value` as its reason, or an allowed argv.
+ */
+function mockGhArgv(call: MockedCall, value: string | null): void {
+  vi.mocked(classifyGhArgv).mockImplementation((args) => {
+    ghArgvAsks += 1;
+    if (call.ghArgvCall !== true || !isDeepStrictEqual(args, call.input?.args)) {
+      throw new Error(`unexpected classifyGhArgv(${JSON.stringify(args)}) for ${JSON.stringify(call.tool)}`);
+    }
+    return value === null
+      ? { ok: true, kind: 'read', summary: 'vector' }
+      : { ok: false, code: 'internal-error', reason: value };
+  });
 }
 
 function mockPrimitives(prims: Primitives): void {
@@ -308,6 +340,8 @@ function replay(selected: MockedRow[]): { mismatches: string[]; calls: number } 
       calls += 1;
       mockSensitiveChecks(call.sensitiveCall, row.prims.sensitive);
       mockDevopsChecks(call.devopsCall, row.prims.devopsSecret);
+      mockGhArgv(call, row.prims.ghArgv);
+      ghArgvAsks = 0;
       nativeWriteAsks = [];
       envMcpAsks = [];
       let actual: unknown;
@@ -316,6 +350,9 @@ function replay(selected: MockedRow[]): { mismatches: string[]; calls: number } 
         actual = JSON.parse(JSON.stringify(evaluateToolPolicy(call.tool, call.input ?? undefined, ctx)));
       } catch (error) {
         actual = { threw: error instanceof Error ? error.message : String(error) };
+      }
+      if (call.ghArgvCall === true && ghArgvAsks !== 1) {
+        mismatches.push(`tool=${JSON.stringify(call.tool)}: classifyGhArgv asked ${ghArgvAsks} times, the model once`);
       }
       const strayAsks = nativeWriteAsks.filter((tool) => !NATIVE_WRITE_TOOLS.includes(tool));
       if (strayAsks.length > 0) {
@@ -382,7 +419,8 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
           row.kind !== 'plan-pending' &&
           row.kind !== 'env-plugin-mcp' &&
           row.kind !== 'node-turn' &&
-          row.kind !== 'node-card',
+          row.kind !== 'node-card' &&
+          row.kind !== 'dev-tools-gh',
       ),
     ).toEqual([]);
     const incident = rowsOf('incident');
@@ -515,6 +553,33 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
       expect(row.isAdmin).toBe(false);
       expect(row.incidentReadOnly).toBeUndefined();
       expect(row.prims.envSkillDenied).not.toBeNull();
+    }
+  });
+
+  it('set ghArgv only on dev-tools-gh rows, in every mode, for admins and non-admins (step 1b, dev-tools gh)', () => {
+    expect(rows.filter((row) => row.prims.ghArgv !== null && row.kind !== 'dev-tools-gh')).toEqual([]);
+    const gh = rowsOf('dev-tools-gh');
+    expect(new Set(gh.map((row) => `${row.mode}/${row.isAdmin}/${row.incidentReadOnly !== undefined}`)).size).toBe(12);
+    expect(new Set(gh.map((row) => row.prims.ghArgv))).toEqual(new Set([null, 'gh-reason', '']));
+  });
+
+  it('ask the classifier for the dev-tools gh tool only, and deny its refusal everywhere', () => {
+    const asked = rows.flatMap((row) => row.calls.filter((call) => call.ghArgvCall === true));
+    expect(asked.length).toBeGreaterThan(0);
+    expect(new Set(asked.map((call) => call.tool))).toEqual(new Set(['mcp__dev-tools__gh']));
+    // Every call of the tool asks it, whatever the row.
+    expect(
+      rows.flatMap((row) => row.calls.filter((c) => c.tool === 'mcp__dev-tools__gh' && c.ghArgvCall !== true)),
+    ).toEqual([]);
+    // A refusal denies in every mode, for admins, in incident sessions, with the message the model sees.
+    for (const row of rowsOf('dev-tools-gh').filter((r) => r.prims.ghArgv !== null)) {
+      for (const call of row.calls.filter((c) => c.ghArgvCall === true)) {
+        expect(call.expect).toEqual({
+          decision: 'deny',
+          reason: `devops-secret: ${row.prims.ghArgv}`,
+          denyMessage: `Blocked: ${row.prims.ghArgv}`,
+        });
+      }
     }
   });
 

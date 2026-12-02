@@ -29,7 +29,7 @@ namespace SomaVerify.ToolPolicy
 theorem evaluateToolPolicyCard_none (stage : Option NodeStage) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) :
     evaluateToolPolicyCard none stage nativeWrite plan incident i =
-      (evaluateToolPolicySsh nativeWrite plan incident i).toCard := by
+      (evaluateToolPolicyGh nativeWrite plan incident i).toCard := by
   cases stage <;> rfl
 
 /-- Without a stage, the result is the tiers' (the node case as #1531 left it). -/

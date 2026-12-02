@@ -20,13 +20,15 @@ PR이 mergeable 상태가 될 때까지 루프
 
 **`gh pr checks` 사용 금지** — bot 토큰에서 GraphQL `statusCheckRollup` 권한 부족으로 실패함.
 
+샌드박스 `gh`가 TLS로 실패하는 세션(비-admin)에서는 아래 `gh` 명령마다 `mcp__dev-tools__gh`를 같은 인자의 argv 배열로 호출한다 — 샌드박스 밖에서 bot으로 실행되고, 저장소 명령은 `-R owner/name`(`--repo`)이 필요하며, 거부된 명령은 무엇을 대신 쓸지 알려 준다.
+
 ```bash
 # Actions API 사용
 gh run list --branch <BRANCH> --repo <OWNER/REPO> --limit 1 --json status,conclusion,databaseId -q '.[0]'
 ```
 
 - **in_progress:** 30초마다 폴링.
-- **failed:** `gh run view <RUN_ID> --log-failed`로 진단 → fix → commit+push
+- **failed:** `gh run view <RUN_ID> --repo <OWNER/REPO> --log-failed`로 진단 → fix → commit+push
 - 병렬 작업: step 2를 병렬로 처리한다. 하지만 이 CI가 완료 되면 반드시 다시 Step 2작업을 해야한다. CI가 새 코드 리뷰 커멘트를 추가할 수 있다.
 - **success:** Step 2으로.
 
