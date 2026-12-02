@@ -1128,6 +1128,37 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.aliveAt.get('exit')).toBe(false);
   }, 30_000);
 
+  it('the same, when the list of the scan that found it missed it: its start time is read before its SIGTERM', async () => {
+    const { spawn } = await import('node:child_process');
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    started.add(stubborn.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let calls = 0;
+    const session = serve('echo', {
+      killGraceMs: 300,
+      cleanupDeadlineMs: 6_000,
+      // Lists taken before the marker scan has found it leave it out (it started after `ps` read the table).
+      listProcesses: async () => {
+        const hide = calls === 0;
+        const rows = await processTableAsync();
+        return hide ? rows.filter((r) => r.pid !== stubborn.pid) : rows;
+      },
+      findMarked: async () => {
+        calls += 1;
+        return calls === 1 ? [stubborn.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(stubborn.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  }, 30_000);
+
   it('a target that is another program by the time of its signal (start time changed) is not signalled', async () => {
     const { spawn } = await import('node:child_process');
     const bystander = spawn('sleep', ['77'], { detached: true, stdio: 'ignore' });
@@ -1152,6 +1183,38 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toMatchObject({ code: 0, cleared: true });
     expect(isProcessAlive(bystander.pid as number)).toBe(true);
   });
+
+  it.each([
+    ['every process list fails from then on (the scan’s and the re-read before a signal)', 'after'],
+    ['its start time was never read (the lists failed while it was found) and no lookup finds it now', 'before'],
+  ] as const)(
+    'a past target nothing vouches for any more gets no signal of its own, cleared:false — %s',
+    async (_label, listsFail) => {
+      const { spawn } = await import('node:child_process');
+      const flag = path.join(dir, `reused-${listsFail}-${Date.now()}`);
+      // The turn's process until its SIGTERM (which it ignores and notes); from then on its pid stands for an unrelated
+      // program the OS gave the same pid: no session or marker lookup finds it.
+      const body = `const fs = require('node:fs'); process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(flag)}, 'TERM')); fs.writeFileSync(${JSON.stringify(`${flag}.ready`)}, ''); setInterval(() => {}, 1000);`;
+      const bystander = spawn(process.execPath, ['-e', body], { detached: true, stdio: 'ignore' });
+      started.add(bystander.pid as number);
+      await until(() => fs.existsSync(`${flag}.ready`), 10_000, 'the bystander to be ready');
+      const session = serve('echo', {
+        killGraceMs: 300,
+        listProcesses: async () => {
+          if (fs.existsSync(flag) === (listsFail === 'after')) throw new Error('ps unavailable');
+          return processTableAsync();
+        },
+        findMarked: async () => (fs.existsSync(flag) ? [] : [bystander.pid as number]),
+      });
+      session.main.send(spawnFrame(dir));
+      session.main.send({ type: 'stdin-end' });
+      await until(() => session.exit(), 20_000, 'exit');
+      expect(fs.readFileSync(flag, 'utf8')).toBe('TERM');
+      expect(session.exit()).toMatchObject({ code: 0, cleared: false });
+      expect(isProcessAlive(bystander.pid as number)).toBe(true);
+    },
+    30_000,
+  );
 
   it('a turn that keeps producing new processes past the cleanup deadline exits cleared:false, in time', async () => {
     const { spawn } = await import('node:child_process');

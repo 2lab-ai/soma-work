@@ -694,6 +694,104 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(fs.existsSync(paths.home)).toBe(false);
   });
 
+  /** What a folder holds, name by name (a folder as `/`, a file as its text). */
+  function contents(dir: string): string[] {
+    return fs
+      .readdirSync(dir, { recursive: true })
+      .map(String)
+      .sort()
+      .map((name) => {
+        const full = path.join(dir, name);
+        return `${name}=${fs.statSync(full).isDirectory() ? '/' : fs.readFileSync(full, 'utf8')}`;
+      });
+  }
+
+  it('`run` swapped for a link right after its check, before an entry is removed: nothing where the link points is removed, and the removal stops', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'launch-gate.sh'), '#!/bin/sh\n');
+    const outside = path.join(root, 'swapped-at-removal');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'launch-gate.sh'), 'someone else’s gate');
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+    const before = contents(outside);
+    const cwd = process.cwd();
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      // `run` checked, its entry next: `run` is moved aside and a link to another folder put in its place.
+      onRemoving: (full) => {
+        if (full !== path.join(paths.run, 'launch-gate.sh')) return;
+        fs.renameSync(paths.run, path.join(paths.home, 'run-moved'));
+        fs.symlinkSync(outside, paths.run);
+      },
+    }).catch((e: Error) => e);
+    expect(contents(outside)).toEqual(before);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(fs.existsSync(path.join(paths.home, 'owned.json'))).toBe(true);
+    expect(process.cwd()).toBe(cwd);
+  });
+
+  it('the removal stops at the entry after `run` stops naming the folder it locked: the rest of that folder stays', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'a.txt'), 'a');
+    fs.writeFileSync(path.join(paths.run, 'b.txt'), 'b');
+    const outside = path.join(root, 'swapped-early');
+    fs.mkdirSync(outside);
+    const moved = path.join(paths.home, 'run-moved');
+    let first: string | undefined;
+    let there: string[] = [];
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      onRemoving: (full) => {
+        if (first) return;
+        first = path.basename(full);
+        there = fs.readdirSync(paths.run);
+        fs.renameSync(paths.run, moved);
+        fs.symlinkSync(outside, paths.run);
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(fs.readdirSync(outside)).toEqual([]);
+    // Only the entry it was at went (from the folder it locked); everything after it stays.
+    expect(there).toEqual(expect.arrayContaining(['a.txt', 'b.txt']));
+    expect(fs.readdirSync(moved).sort()).toEqual(there.filter((name) => name !== first).sort());
+  });
+
+  it('a folder inside `run` swapped for a link right after its check: nothing where the link points is removed, and the removal stops', async () => {
+    const paths = registered();
+    fs.mkdirSync(path.join(paths.run, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'sub', 'deep.txt'), 'the agent’s');
+    const outside = path.join(root, 'swapped-sub');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'deep.txt'), 'someone else’s');
+    const before = contents(outside);
+    const cwd = process.cwd();
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      onRemoving: (full) => {
+        if (full !== path.join(paths.run, 'sub', 'deep.txt')) return;
+        fs.renameSync(path.join(paths.run, 'sub'), path.join(paths.home, 'sub-moved'));
+        fs.symlinkSync(outside, path.join(paths.run, 'sub'));
+      },
+    }).catch((e: Error) => e);
+    expect(contents(outside)).toEqual(before);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(process.cwd()).toBe(cwd);
+  });
+
   it('`run` swapped for a link while a left turn is being swept: no result is written where the link points', async () => {
     const paths = registered();
     createCliProcessLedger(paths.run).record({
