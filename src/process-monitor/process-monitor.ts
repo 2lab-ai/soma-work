@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
+import type { ReadCwds } from '@soma/common/process-sampler/cwd-reader';
+import { createNodeCapacityReader, type RunCommand } from '@soma/common/process-sampler/node-capacity';
+import { type ReadCpuSeconds, type RunPs, TreeSampler } from '@soma/common/process-sampler/tree-sampler';
 import type { TrackedClaudeRootInfo } from '../agent-runtime/claude-child-process-registry';
 import { CpuThrottler, createParentReader, createThrottleReader, type ReadThrottle } from './cpu-throttler';
-import type { ReadCwds } from './cwd-reader';
-import { createNodeCapacityReader, type RunCommand } from './node-capacity';
 import type { InspectProcess } from './process-inspector';
-import { type ReadCpuSeconds, type RunPs, TreeSampler } from './tree-sampler';
 import type {
   NodeCapacity,
   NodeId,

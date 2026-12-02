@@ -6,7 +6,7 @@
  * continued when the turn ends (a kill, its connection, its CLI's exit), and nothing is paused after that.
  */
 import { describe, expect, it } from 'vitest';
-import { FakePs } from '../../../common/src/process-sampler/__fixtures__/fake-ps';
+import { FakePs } from '@soma/test-utils/fake-ps';
 import { decodeProcessControlAnswer, decodeTurnProcessSnapshot } from '../../../common/src/process-sampler/rpc';
 import { createTurnProcessHost, type TurnCli } from '../turn-processes';
 
