@@ -56,6 +56,19 @@ function parse(value: unknown): TurnReport | undefined {
   };
 }
 
+/** The names of every turn result kept in `runDir` and not acknowledged yet — readable or not. */
+export function unacknowledgedResults(runDir: string): string[] {
+  try {
+    return fs
+      .readdirSync(runDir)
+      .filter((name) => FILE.test(name))
+      .sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 export function createTurnReportStore(runDir: string): TurnReportStore {
   const file = (ref: { sessionKey: string; turnId: string }) =>
     path.join(

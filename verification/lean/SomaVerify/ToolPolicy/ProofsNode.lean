@@ -1,4 +1,4 @@
-import SomaVerify.ToolPolicy.ProofsSsh
+import SomaVerify.ToolPolicy.ProofsDevToolsGh
 
 /-!
 # Proofs of the node-turn step (step 0, #1531)
@@ -7,8 +7,8 @@ Proved for `evaluateToolPolicyNode`, for every input: every tool name, tool inpu
 abort and handoff state, native write boundary value, plan check value, incident context, every
 combination of primitive values, and every node id.
 
-* Without a node — `ctx.nodeTurn` undefined — the result is `evaluateToolPolicySsh`'s, the function
-  every earlier theorem is about (`evaluateToolPolicyNode_none`).
+* Without a node — `ctx.nodeTurn` undefined — the result is `evaluateToolPolicyGh`'s, the function
+  `ProofsDevToolsGh.lean` ties to every earlier theorem (`evaluateToolPolicyNode_none`).
 * On a node, a tool outside `NODE_TURN_REFUSED_TOOLS` is decided as without one
   (`evaluateToolPolicyNode_other`).
 * On a node, Write, Edit and NotebookEdit are denied with `NODE_TURN_WRITE_DENY_MESSAGE`, whatever
@@ -23,17 +23,17 @@ namespace SomaVerify.ToolPolicy
 /-- Without a node, step 0 is silent. -/
 theorem nodeTurnGuard_absent (i : Input) : nodeTurnGuard none i = none := rfl
 
-/-- Without a node, the policy is the one every earlier theorem is about. -/
+/-- Without a node, the policy is the one without step 0 (`evaluateToolPolicyGh`). -/
 theorem evaluateToolPolicyNode_none (nativeWrite : Option (Option String)) (plan : Option (Option String))
     (incident : Option IncidentReadOnly) (i : Input) :
-    evaluateToolPolicyNode none nativeWrite plan incident i = evaluateToolPolicySsh nativeWrite plan incident i :=
+    evaluateToolPolicyNode none nativeWrite plan incident i = evaluateToolPolicyGh nativeWrite plan incident i :=
   rfl
 
 /-- On a node, a tool off the list is decided as without a node. -/
 theorem evaluateToolPolicyNode_other (n : String) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input)
     (h : nodeTurnRefusedTools.contains i.toolName = false) :
-    evaluateToolPolicyNode (some n) nativeWrite plan incident i = evaluateToolPolicySsh nativeWrite plan incident i := by
+    evaluateToolPolicyNode (some n) nativeWrite plan incident i = evaluateToolPolicyGh nativeWrite plan incident i := by
   have hm : i.toolName ∉ nodeTurnRefusedTools := by simpa using h
   simp [evaluateToolPolicyNode, nodeTurnGuard, hm]
 
@@ -61,7 +61,7 @@ theorem node_refuses_each (n : String) (nativeWrite : Option (Option String)) (p
 /-- Step 0 only narrows: where the result differs from the policy without a node, it is a deny. -/
 theorem evaluateToolPolicyNode_ne_deny (node : Option String) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input)
-    (h : evaluateToolPolicyNode node nativeWrite plan incident i ≠ evaluateToolPolicySsh nativeWrite plan incident i) :
+    (h : evaluateToolPolicyNode node nativeWrite plan incident i ≠ evaluateToolPolicyGh nativeWrite plan incident i) :
     (evaluateToolPolicyNode node nativeWrite plan incident i).decision = .deny := by
   cases node with
   | none => exact absurd (evaluateToolPolicyNode_none nativeWrite plan incident i) h

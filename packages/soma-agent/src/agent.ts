@@ -98,6 +98,11 @@ export interface AgentTiming {
   readonly killGraceMs: number;
   /** How long after a CLI session could not be confirmed gone it is swept again. */
   readonly orphanRetryMs: number;
+  /**
+   * The longest a sweep may take to end one recorded turn's processes (ms): what outlives SIGKILL is signalled again
+   * each round until then, and the turn is left unconfirmed. Default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS.
+   */
+  readonly cleanupDeadlineMs?: number;
 }
 
 export const DEFAULT_AGENT_TIMING: AgentTiming = {
@@ -402,6 +407,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       : new Set([...turns.values()].flatMap((turn) => (turn.cleared !== undefined ? [] : [turn.runId])));
     const result = await sweepOrphanClis(paths.run, {
       graceMs,
+      cleanupDeadlineMs: timing.cleanupDeadlineMs,
       exclude: running,
       hooks: sweepHooks,
       onError: (message) => log(`${why}: ${message}`),

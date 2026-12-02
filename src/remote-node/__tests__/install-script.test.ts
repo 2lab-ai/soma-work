@@ -87,6 +87,9 @@ function runInstaller(
       clearTimeout(timer);
       resolve({ status, stdout, stderr });
     });
+    // A script that stops early (wrong OS, no token) leaves bash before it read the rest, as `curl | bash` would: the
+    // unread remainder fails with EPIPE, which is expected here and must not surface as an uncaught exception.
+    child.stdin.on('error', () => {});
     child.stdin.end(script);
   });
 }
