@@ -167,7 +167,7 @@ export function createApiEndpoint(
       return;
     }
     if (!exchanges.has(id)) {
-      controller.abort();
+      controller.abort('exchange-gone');
       return;
     }
     const out: Record<string, string> = {};
@@ -175,7 +175,7 @@ export function createApiEndpoint(
       if (passResponseHeader(name.toLowerCase())) out[name.toLowerCase()] = value;
     });
     if (!send({ ch: 'api', type: 'response', id, status: response.status, headers: out })) {
-      controller.abort();
+      controller.abort('send-failed');
       exchanges.delete(id);
       return;
     }
@@ -183,7 +183,7 @@ export function createApiEndpoint(
       if (response.body) {
         for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
           if (!exchanges.has(id)) {
-            controller.abort();
+            controller.abort('exchange-gone');
             return;
           }
           const bytes = Buffer.from(chunk);
@@ -191,7 +191,7 @@ export function createApiEndpoint(
             if (
               !send({ ch: 'api', type: 'body', id, data: toWireData(bytes.subarray(at, at + MAX_FRAME_DATA_BYTES)) })
             ) {
-              controller.abort();
+              controller.abort('send-failed');
               exchanges.delete(id);
               return;
             }
@@ -271,7 +271,7 @@ export function createApiEndpoint(
         case 'abort': {
           const exchange = exchanges.get(frame.id);
           exchanges.delete(frame.id);
-          exchange?.controller?.abort();
+          exchange?.controller?.abort('node-abort');
           return;
         }
         default:
@@ -283,7 +283,7 @@ export function createApiEndpoint(
       // The node's waiting client hears of it (its connection may still be open — the turn ended by control).
       for (const id of exchanges.keys()) send({ ch: 'api', type: 'abort', id, message: 'the turn ended' });
       closed = true;
-      for (const exchange of exchanges.values()) exchange.controller?.abort();
+      for (const exchange of exchanges.values()) exchange.controller?.abort('turn-ended');
       exchanges.clear();
     },
   };
