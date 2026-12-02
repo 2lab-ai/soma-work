@@ -1128,6 +1128,37 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.aliveAt.get('exit')).toBe(false);
   }, 30_000);
 
+  it('the same, when the list of the scan that found it missed it: its start time is read before its SIGTERM', async () => {
+    const { spawn } = await import('node:child_process');
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    started.add(stubborn.pid as number);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let calls = 0;
+    const session = serve('echo', {
+      killGraceMs: 300,
+      cleanupDeadlineMs: 6_000,
+      // Lists taken before the marker scan has found it leave it out (it started after `ps` read the table).
+      listProcesses: async () => {
+        const hide = calls === 0;
+        const rows = await processTableAsync();
+        return hide ? rows.filter((r) => r.pid !== stubborn.pid) : rows;
+      },
+      findMarked: async () => {
+        calls += 1;
+        return calls === 1 ? [stubborn.pid as number] : [];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.watchAlive(stubborn.pid as number);
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(session.aliveAt.get('exit')).toBe(false);
+  }, 30_000);
+
   it('a target that is another program by the time of its signal (start time changed) is not signalled', async () => {
     const { spawn } = await import('node:child_process');
     const bystander = spawn('sleep', ['77'], { detached: true, stdio: 'ignore' });
