@@ -475,7 +475,7 @@ export async function verifiedAppBundles(
   await Promise.all(
     [...bundles].map(async (bundle) => {
       const stop = new AbortController();
-      const timer = setTimeout(() => stop.abort(), Math.max(options.deadline - Date.now(), 1));
+      const timer = setTimeout(() => stop.abort('verify-timeout'), Math.max(options.deadline - Date.now(), 1));
       try {
         const verified = await isTrustedAppBundle(bundle, undefined, {
           signal: stop.signal,
