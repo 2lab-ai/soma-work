@@ -37,7 +37,7 @@ import {
   handleClaudeStderrChunk,
   resolveShowSummary,
 } from '../../claude-handler';
-import { getSandboxAllowUnavailable } from '../../config';
+import { getSandboxAllowUnavailable, getSandboxWeakerNetworkIsolation } from '../../config';
 import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR, SECRETS_DIR } from '../../env-paths';
 import {
   checkEnvironmentToolAccess,
@@ -893,8 +893,13 @@ export async function buildStreamOptions(
     if (sandboxUserDir) {
       sandboxConfig.filesystem.allowWrite = [sandboxUserDir];
     }
+    // macOS trustd lookups, so gh and other Go tools can check TLS certificates: the admin profile always, every other
+    // sandboxed session when the host's operator turned it on.
     if (adminProfile) {
       sandboxConfig.enableWeakerNetworkIsolation = adminProfile.enableWeakerNetworkIsolation;
+    } else if (getSandboxWeakerNetworkIsolation()) {
+      sandboxConfig.enableWeakerNetworkIsolation = true;
+      logger.debug('Weaker network isolation on for a non-admin sandbox (SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION)');
     }
     if (adminProfile) {
       // Every domain is allowed by the rule added to `settings.permissions.allow` below.

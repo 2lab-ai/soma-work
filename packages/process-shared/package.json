@@ -8,6 +8,13 @@
     ".": "./dist/index.js",
     "./*": "./dist/*"
   },
+  "typesVersions": {
+    "*": {
+      "dev-tools/*": [
+        "dist/dev-tools/*"
+      ]
+    }
+  },
   "files": [
     "dist"
   ],
@@ -16,6 +23,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",
-    "@slack/web-api": "^7.15.1"
+    "@slack/web-api": "^7.15.1",
+    "graphql": "^16.15.0"
   }
 }

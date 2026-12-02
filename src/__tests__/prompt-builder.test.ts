@@ -308,9 +308,13 @@ describe('PromptBuilder', () => {
       const prompt = builder.loadWorkflowPrompt('deploy')!;
       const execution = prompt.slice(prompt.indexOf('## Execution Process'), prompt.indexOf('### 1) Pre-Validation'));
 
-      // The sandbox facts sit at the top of Execution Process: gh network calls fail TLS, and the
+      // The sandbox facts sit at the top of Execution Process: a non-admin session's gh network calls fail
+      // TLS, so it calls the dev-tools gh tool with the same argv (run as the bot outside the sandbox), and the
       // tool policy denies `gh auth token` to everyone (devops-secret-guard), so no call holds a token.
       expect(execution).toContain('x509: OSStatus -26276');
+      expect(execution).toContain(
+        'In a session whose sandbox `gh` fails TLS (non-admin: `x509: OSStatus -26276`), call `mcp__dev-tools__gh` with the same arguments as an argv array (it runs as the bot outside the sandbox; repository commands need `-R owner/name`; a refused command says what to use instead)',
+      );
       expect(execution).toContain('the tool policy denies `gh auth token` to everyone');
       for (const line of prompt.split('\n').filter((l) => l.includes('gh auth token'))) {
         expect(line).toContain('Never use `gh auth token`');
@@ -322,7 +326,7 @@ describe('PromptBuilder', () => {
       // env-access WU5 (#1213): an environment's repository is read with the environment's own token first.
       expect(execution.indexOf('`mcp__server-tools__gh_read`')).toBeGreaterThan(-1);
       expect(execution.indexOf('`mcp__server-tools__gh_read`')).toBeLessThan(
-        execution.indexOf('**A GitHub read** is `gh` in Bash'),
+        execution.indexOf('**A GitHub read** is `gh` with these arguments'),
       );
       // #1214: the broker is gone.
       expect(prompt).not.toContain('devops-tools');
@@ -334,12 +338,17 @@ describe('PromptBuilder', () => {
       expect(execution).toContain(
         '`["api", "-X", "GET", "repos/<owner/repo>/pulls/<pr-number>", "--jq", ".head.sha"]`, one shell word each',
       );
+      expect(execution).toContain('the filter (in single quotes; unquoted as an `args` element)');
       expect(execution).toContain('Pass every query parameter as a `-f` pair');
       expect(execution).toContain('Never percent-encode anything');
       expect(execution).toContain('**An answer** is a command that exits 0');
+      expect(execution).toContain('**An answer** is a command that exits 0 (`exitCode` 0, `truncated` false)');
       expect(execution).toContain('`"-f", "per_page=100", "-f", "page=<N>"`');
-      // No access: a repo no environment covers, in a session whose sandbox does not reach GitHub, stops that repo.
-      expect(execution).toMatch(/\*\*No access\*\*[^\n]*stop that repo/);
+      // No access: a repo that neither an environment's reader nor gh (in Bash or the dev-tools tool) reaches stops that repo.
+      expect(execution).toMatch(
+        /\*\*No access\*\*: a repo that neither an environment's `github.server` nor `gh` reaches[^\n]*stop that repo/,
+      );
+      expect(execution).not.toContain('(not an admin');
       // Writes go through the github MCP server; gh in Bash only outside a sandbox.
       expect(execution).toContain(
         '`mcp__github__create_pull_request` (step 3) and `mcp__github__merge_pull_request` (step 4)',

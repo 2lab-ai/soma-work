@@ -783,10 +783,10 @@ describe('SessionUiManager', () => {
   });
 
   describe('notifyShutdown', () => {
-    it('should send notification to all active sessions', async () => {
+    it('should send notification to every session working at the stamp', async () => {
       const sessions = new Map([
-        ['session1', createMockSession({ channelId: 'C123' })],
-        ['session2', createMockSession({ channelId: 'C456' })],
+        ['session1', createMockSession({ channelId: 'C123', activityState: 'working' })],
+        ['session2', createMockSession({ channelId: 'C456', activityState: 'working' })],
       ]);
       mockClaudeHandler.getAllSessions.mockReturnValue(sessions);
 
@@ -798,6 +798,19 @@ describe('SessionUiManager', () => {
         expect.stringContaining('서버 재시작'),
         expect.any(Object),
       );
+    });
+
+    // 2026-12-01: every session with a model session is stamped (the next boot reads a graceful stop), but only a
+    // working one is told — a busy host posted into ~290 idle threads on each deploy.
+    it('stamps an idle session but posts it no notice', async () => {
+      const idle = createMockSession({ channelId: 'C789', activityState: 'idle' });
+      mockClaudeHandler.getAllSessions.mockReturnValue(new Map([['session3', idle]]));
+
+      await manager.notifyShutdown();
+
+      expect(mockSlackApi.postMessage).not.toHaveBeenCalled();
+      expect(idle.shutdownNotificationSent).toBe(true);
+      expect(idle.wasWorkingAtShutdown).toBe(false);
     });
 
     it('should skip sessions without sessionId', async () => {

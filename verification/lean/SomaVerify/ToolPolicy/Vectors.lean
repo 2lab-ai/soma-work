@@ -12,7 +12,10 @@ row's `prims` and calls the real `evaluateToolPolicy` once per entry of `calls`.
 carries `sensitiveCall`, the sensitive-path check and arguments the model says the policy passes
 it (`sensitiveCall`, `null` for none), and `devopsCall`, the devops-secret check and arguments
 (`devopsCall`, `null` for none); the mocked checks answer only those exact calls and throw on any
-other, so a wrong argument or a wrong check fails the replay.
+other, so a wrong argument or a wrong check fails the replay. A call for which the policy calls
+`classifyGhArgv` (the dev-tools gh arm of step 1b) carries `ghArgvCall: true` (left out otherwise);
+the mocked classifier answers only such a call, with the call's own `input.args`, and throws on any
+other.
 
 * `table`: the truth table. Every combination of mode, `isAdmin`, `aborted`, handoff presence
   and the seven primitive values, each either silent or firing with a fixed payload:
@@ -26,9 +29,11 @@ other, so a wrong argument or a wrong check fails the replay.
   prefixes, the empty name), with no primitive firing, each firing alone, and all firing, in
   every mode, for admins and non-admins.
 * Every `expect` is the output of `evaluateToolPolicyNode` (#1531: the node-turn step 0, then
-  `evaluateToolPolicySsh`; a row without `nodeTurn` gets the latter's, `ProofsNode.lean`), the model of the whole TS function
-  (phase 4 with the native write boundary, plan mode, the environment plugin MCP step, and phase 8:
-  the ssh ban for every user and a message per devops-secret reason); a row whose call is not a
+  `evaluateToolPolicyGh`; a row without `nodeTurn` gets the latter's, `ProofsNode.lean`), the model of the whole TS function
+  (phase 4 with the native write boundary, plan mode, the environment plugin MCP step, phase 8:
+  the ssh ban for every user and a message per devops-secret reason, and phase 9: the dev-tools gh
+  arm of step 1b); a call the dev-tools gh arm leaves alone gets `evaluateToolPolicySsh`'s
+  (`ProofsDevToolsGh.lean`), a row whose call is not a
   Bash ssh and whose devops-secret reason keeps the old message gets `evaluateToolPolicyMcp`'s
   (`ProofsSsh.lean`), one whose `envMcpDenied` is null `evaluateToolPolicyPlan`'s (`ProofsEnvMcp.lean`), one without
   `checkPlanPending` `evaluateToolPolicyWith`'s (`ProofsPlan.lean`), and one without
@@ -64,6 +69,12 @@ other, so a wrong argument or a wrong check fails the replay.
   incident context. Each row calls tools of the `mcp__plugin_` prefix, near misses of it, other
   `mcp__` tools and the tools of the other steps. The replay fails when the policy asks the check
   about a tool outside the prefix, or for an admin.
+* `dev-tools-gh`: the only rows whose `ghArgv` (what `classifyGhArgv` gives the dev-tools gh arm of
+  step 1b) is not null: a reason and the empty reason, and null for contrast, with every pattern of
+  `patterns`, in every mode, for admins and non-admins, without and with an incident context that
+  allow-lists the tool. Each row calls the tool with an argv, an empty input, no input, a non-array
+  `args` and a `command` beside `args`, near misses of its name, Bash and another `mcp__` tool. The
+  replay fails when the policy asks the classifier about another tool or another argument.
 
 * `node-turn` (#1531): the only rows with `ctx.nodeTurn` set, as `nodeTurn`: every pattern of
   `patterns`, in every mode, for admins and non-admins, with and without the live incident context,
@@ -181,7 +192,7 @@ def primsJson (p : Primitives) : Json :=
     ("crossUser", .bool p.crossUser), ("mcpDenied", mcpJson p.mcpDenied),
     ("prIssue", prIssueJson p.prIssue), ("bash", bashJson p.bash),
     ("devopsSecret", mcpJson p.devopsSecret), ("envSkillDenied", mcpJson p.envSkillDenied),
-    ("envMcpDenied", mcpJson p.envMcpDenied)]
+    ("envMcpDenied", mcpJson p.envMcpDenied), ("ghArgv", mcpJson p.ghArgv)]
 
 /-! ## Mocked rows -/
 
@@ -212,11 +223,16 @@ def Row.toInput (r : Row) (c : Call) : Input :=
     path := jsonField "path" c.input, isAdmin := r.isAdmin, mode := r.mode,
     aborted := r.aborted, handoff := r.handoff, prims := r.prims }
 
+/-- `ghArgvCall: true` when the policy calls `classifyGhArgv` for the call; left out otherwise. -/
+def ghArgvCallProp (i : Input) : List (String × Json) :=
+  if ghArgvCall i then [("ghArgvCall", .bool true)] else []
+
 def callJson (r : Row) (c : Call) : Json :=
-  .obj [("tool", .str c.tool), ("input", c.input.getD .null),
+  .obj ([("tool", .str c.tool), ("input", c.input.getD .null),
     ("sensitiveCall", sensitiveCallJson (sensitiveCall (r.toInput c))),
-    ("devopsCall", devopsCallJson (devopsCall (r.toInput c))),
-    ("expect", resultJson (evaluateToolPolicyNode r.node r.nativeWrite r.plan r.incident (r.toInput c)))]
+    ("devopsCall", devopsCallJson (devopsCall (r.toInput c)))] ++
+    ghArgvCallProp (r.toInput c) ++
+    [("expect", resultJson (evaluateToolPolicyNode r.node r.nativeWrite r.plan r.incident (r.toInput c)))])
 
 def rowJson (kind : String) (calls : List Call) (r : Row) : Json :=
   .obj ([("kind", .str kind), ("mode", .str (modeName r.mode)), ("isAdmin", .bool r.isAdmin),
@@ -591,6 +607,36 @@ def envMcpRows : List Row :=
   patterns.map fun (aborted, handoff, prims) =>
     { mode, isAdmin, aborted, handoff, prims := { prims with envMcpDenied := v }, incident }
 
+/-! ## The dev-tools gh tool (step 1b, phase 9) -/
+
+/-- What `classifyGhArgv` gives on the `dev-tools-gh` rows: an allowed argv, a refusal's reason, the
+empty reason (still a refusal: the arm tests `ok`, not the reason). -/
+def ghArgvValues : List (Option String) :=
+  [none, some "gh-reason", some ""]
+
+/-- The dev-tools gh tool with an argv, with an empty input, with no input, with a non-array `args`
+and with a `command` beside `args` (the Bash devops-secret check must not read it); near misses of
+its name (an extension, case, `_` for `-`, a trailing space, a plugin's tool of the same name); and
+Bash and another `mcp__` tool. -/
+def devToolsGhCalls : List Call :=
+  [⟨devToolsGhTool, some (.obj [("args", strs ["pr", "view", "5", "-R", "acme/widgets"])])⟩,
+    ⟨devToolsGhTool, empty⟩, ⟨devToolsGhTool, none⟩,
+    ⟨devToolsGhTool, some (.obj [("args", .str "pr view 5")])⟩,
+    ⟨devToolsGhTool, some (.obj [("args", strs ["auth", "token"]), ("command", .str "gh auth token")])⟩,
+    ⟨"mcp__dev-tools__gh2", empty⟩, ⟨"mcp__dev-tools__GH", empty⟩, ⟨"mcp__dev_tools__gh", empty⟩,
+    ⟨"mcp__dev-tools__gh ", empty⟩, ⟨"mcp__plugin_x_dev-tools__gh", empty⟩,
+    ⟨"Bash", empty⟩, ⟨"mcp__server-tools__db_query", empty⟩]
+
+/-- Every `ghArgvValues` × `patterns` × mode × `isAdmin`, without and with an incident context that
+allow-lists the tool: the arm runs in step 1b, before every other step but the abort guard. -/
+def devToolsGhRows : List Row :=
+  ghArgvValues.flatMap fun v =>
+  [none, some { allowedMcpTools := [evidenceTool, devToolsGhTool] }].flatMap fun incident =>
+  modes.flatMap fun mode =>
+  bools.flatMap fun isAdmin =>
+  patterns.map fun (aborted, handoff, prims) =>
+    { mode, isAdmin, aborted, handoff, prims := { prims with ghArgv := v }, incident }
+
 /-! ## Constants -/
 
 def constantsJson : Json :=
@@ -684,7 +730,7 @@ def concreteJson (c : Concrete) : Json :=
       ("envMcpDenied", mcpJson c.prims.envMcpDenied),
       ("disabledRules", strs c.disabledRules)] ++ incidentProp c.incident)),
     ("pre", .arr (devopsPreJson c ++ c.pre.map (preJson c))),
-    ("expect", resultJson (evaluateToolPolicySsh none none c.incident c.toInput))]
+    ("expect", resultJson (evaluateToolPolicyGh none none c.incident c.toInput))]
 
 def bashInput (command : String) : Json :=
   .obj [("command", .str command)]
@@ -951,6 +997,7 @@ def cases : List Json :=
   planRows.map (rowJson "plan-pending" nativeWriteCalls) ++
   envMcpRows.map (rowJson "env-plugin-mcp" envMcpCalls) ++
   nodeRows.map (rowJson "node-turn" nativeWriteCalls) ++
+  devToolsGhRows.map (rowJson "dev-tools-gh" devToolsGhCalls) ++
   [constantsJson] ++
   concreteCases.map concreteJson
 

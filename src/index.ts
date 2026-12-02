@@ -46,7 +46,7 @@ import type { AgentTreeEvent } from '@soma/slack/agent-tree';
 import type { LiveUsageCall } from '@soma/slack/live-usage';
 import * as path from 'path';
 import { CronStorage } from 'somalib/cron/cron-storage';
-import { readPinnedQueuesFromConfigFile } from 'somalib/work-queue/config';
+import { readLaneThreadsFromConfigFile, readPinnedQueuesFromConfigFile } from 'somalib/work-queue/config';
 import { WORK_QUEUE_FILE, WorkQueueStore, workQueueStoreAvailable } from 'somalib/work-queue/store';
 import {
   initA2tService,
@@ -128,6 +128,7 @@ import { setInstructionProgressListener } from './conversation/instruction-progr
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
 import { createNewTaskProvider, createSlackSteerUploader } from './conversation/new-task-provider';
+import { setNodeProcessSource } from './conversation/node-process-routes';
 import { setProjectRepoSource } from './conversation/project-memory-routes';
 import { effectiveViewerUrl } from './conversation/public-url';
 import { createSessionWorkLogAppender } from './conversation/session-work-log';
@@ -150,6 +151,7 @@ import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR } from './env-paths';
 import { envSkillRegistry } from './env-skill-registry';
 import { discoverInstallations, getGitHubAppAuth, isGitHubAppConfigured } from './github-auth.js';
 import { createGithubReceiptChecker } from './github-receipt';
+import { noteHostBoot, settleHostBootRecovery } from './host-boot';
 import { ADMIN_MODE_ROUTE, InstructionApprovals, setInstructionApprovals } from './instruction-approval';
 import {
   fetchGitHubCheckRuns,
@@ -187,8 +189,12 @@ import { getPhoneCallStore } from './phone/store-instance';
 import { acquirePidLock, releasePidLock } from './pid-lock';
 import { BUNDLED_PLUGINS } from './plugin/bundled';
 import { PluginManager } from './plugin/plugin-manager';
-import { startProcessMonitor } from './process-monitor';
+import { runReadOnly, startProcessMonitor } from './process-monitor';
 import { setActiveCpuLimits, UserCpuLimits } from './process-monitor/cpu-limits';
+import { createCwdReader } from './process-monitor/cwd-reader';
+import { findTaskOfFolder, LeftoverKeeper } from './process-monitor/leftover-keeper';
+import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
+import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
@@ -224,6 +230,7 @@ import {
   type SessionPrWatch,
 } from './session-pr-watch';
 import { applySummaryTitle } from './session-title-policy';
+import { runBootRecovery, settleRebootUnlessHeld } from './slack/boot-recovery';
 import { SkillForceHandler } from './slack/commands/skill-force-handler';
 import {
   displayLangMiddleware,
@@ -288,6 +295,14 @@ import { prWatchDeliveryPorts } from './user-task-queue/pr-watch-ports';
 import { registerUserTaskQueueActions } from './user-task-queue/slack-surface';
 import { setActiveWorkQueueHost, WorkQueueHost } from './work-queue/host';
 import { waitsOnHost } from './work-queue/host-wait';
+import {
+  LANE_THREADS_FILE,
+  LaneThreads,
+  laneThreadFileStore,
+  laneThreadPostClient,
+  slackFindOwn,
+  slackLanePost,
+} from './work-queue/lane-threads';
 
 const logger = new Logger('Main');
 
@@ -319,6 +334,10 @@ async function start() {
       process.exit(1);
     }
     timing('PID lock acquired');
+    // 2026-12-01 — read the host boot time the previous process recorded, then record this one (under the lock, so
+    // no second start overwrites it first). An unclean end across a host boot holds the sessions for a person.
+    const hostRebooted = noteHostBoot(DATA_DIR);
+    if (hostRebooted) logger.warn('The host booted since the previous bot process started');
 
     // Only now. A readiness marker that outlived its daemon would have the
     // service manager read a previous run's "I am connected" and call this boot
@@ -917,7 +936,13 @@ async function start() {
     timing('Event handlers setup');
 
     // Load saved sessions from previous run
-    const loadedSessions = slackHandler.loadSavedSessions();
+    const loadedSessions = slackHandler.loadSavedSessions({ hostRebooted });
+    // A reboot the load holds nothing for (a graceful stop before it, or SOMA_CRASH_AUTORESUME) is settled now: a
+    // start that dies before the recovery passes must not make the next one hold what this one would resume.
+    settleRebootUnlessHeld(slackHandler, {
+      hostRebooted,
+      settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
+    });
     timing(`Sessions loaded (${loadedSessions} restored)`);
     if (loadedSessions > 0) {
       logger.info(`Restored ${loadedSessions} sessions from previous run`);
@@ -964,6 +989,46 @@ async function start() {
       // the task card's node badge shows the nickname (src/process-monitor/worker-nicknames.ts).
       setActiveWorkerNicknames(new WorkerNicknames(DATA_DIR));
       setWorkerNodeSource(monitor);
+      // #1555 — what a task leaves behind is soma-work's to account for: every task process is recorded (with its
+      // owner and title) so a restart finds it again and a closed card's leftovers still show; a process that lost its
+      // parent while working in a task folder ({BASE_DIRECTORY}/{userId}/…) is found by a scan every minute. The main
+      // node view lists them by task and kills them (src/conversation/node-process-routes.ts).
+      const registry = claudeHandler.getSessionRegistry();
+      const leftovers = new LeftoverBook({
+        file: path.join(DATA_DIR, LEFTOVERS_FILE),
+        lookup: (key) => {
+          const s = registry.getSessionByKey(key);
+          return s?.ownerId ? { ownerId: s.ownerId, ownerName: s.ownerName, title: s.title } : undefined;
+        },
+      });
+      const cwdReader = createCwdReader(process.platform, runReadOnly);
+      const baseDirs = taskBaseDirs(config.baseDirectory);
+      const keeper = new LeftoverKeeper({
+        monitor,
+        book: leftovers,
+        scan:
+          cwdReader && baseDirs.length > 0 && typeof process.getuid === 'function'
+            ? { runPs: (args) => runReadOnly('ps', args), readCwds: cwdReader, baseDirs, uid: process.getuid() }
+            : undefined,
+        // The task that worked in a stray's session folder: a live one, else a closed one the archive kept (90 days).
+        taskOfFolder: (ownerId, folder) =>
+          findTaskOfFolder(
+            ownerId,
+            folder,
+            [...claudeHandler.getAllSessions()].map(([sessionKey, s]) => ({ ...s, sessionKey })),
+            getArchiveStore().listRecent(90 * 24 * 60 * 60 * 1000),
+          ),
+        logger,
+      });
+      keeper.start();
+      getClaudeChildProcessRegistry().onShutdown?.(() => leftovers.flush());
+      setNodeProcessSource({
+        fresh: (maxAgeMs) => monitor.fresh(maxAgeMs),
+        terminateMany: (inputs) => monitor.terminateMany(inputs),
+        inspect: (input) => monitor.inspect(input),
+        book: leftovers,
+        scanNow: () => keeper.scanNow(),
+      });
     }
 
     // user-memory-store, user-settings-store, AND user-skill-store mutate
@@ -1593,7 +1658,12 @@ async function start() {
         const end = chainEndOf(outcome);
         if (end) {
           try {
-            epicRegistry.recordSessionChainEnd(key, end);
+            // 재개 대기 (2026-12-01): a child's turn the boot held after an unclean exit tells its epic it stopped,
+            // without waking it — a wake would start the epic's turn with no person. The epic is held with it: the
+            // event stays pending until a person writes in the epic's thread. Only the end the boot itself reports
+            // (`isHeldChildCutEnd`): a later stop of a resumed child (a graceful deploy) is an ordinary end.
+            const hold = slackHandler.isHeldChildCutEnd(key, end);
+            epicRegistry.recordSessionChainEnd(key, end, hold ? { hold: true } : {});
           } catch (error) {
             logger.warn('Epic child: its chain end could not be recorded on its epic', {
               sessionKey: key,
@@ -2060,10 +2130,9 @@ async function start() {
       logger.warn('Phone service not started (non-critical)', error);
     }
 
-    // E4 ⑥ (D7) — boot scan, with the dashboard up: an epic left with pending events wakes.
-    for (const [key, session] of claudeHandler.getAllSessions()) {
-      if (session.kind === 'epic' && !session.parentTaskId) slackEpicWaker.wake(key);
-    }
+    // E4 ⑥ (D7) — boot scan, with the dashboard up: an epic left with pending events wakes (not while the
+    // boot holds sessions after an unclean exit across a host boot — `wakeEpicsAtBoot`).
+    slackHandler.wakeEpicsAtBoot((key) => slackEpicWaker.wake(key));
 
     // Start the app
     await app.start();
@@ -2490,6 +2559,27 @@ async function start() {
             .postMessage(holder.channel, text, { threadTs: holder.threadTs })
             .catch(() => undefined),
         pinned: pinnedLanes,
+        // a configured lane's deploy batches get one channel thread each (config.json#workQueueThreads).
+        threads: new LaneThreads({
+          config: readLaneThreadsFromConfigFile(CONFIG_FILE, (message) => logger.warn(message)),
+          slack: {
+            // Its own client with no retry of its own: a POST whose answer was lost is re-sent only after
+            // `findOwn` did not find it (a client retry could post a second root or a second mention).
+            post: slackLanePost(laneThreadPostClient(config.slack.botToken)),
+            update: (channel, ts, text) =>
+              slackHandler.getSlackApi().updateMessage(channel, ts, text, undefined, undefined, {
+                unfurlLinks: false,
+                unfurlMedia: false,
+              }),
+            permalink: (channel, ts) => slackHandler.getSlackApi().getPermalink(channel, ts),
+            // Our own message holding the run's `[wq-… …]` mark, read page by page — after a lost answer or a crash.
+            findOwn: slackFindOwn(slackHandler.getSlackApi().getClient()),
+          },
+          // A channel announcement with a group mention: the host's admins and its configured environment users
+          // (`isAdminUser` covers both), plus the lane's `allow` list.
+          mayAnnounce: (user) => isAdminUser(user),
+          store: laneThreadFileStore(path.join(DATA_DIR, LANE_THREADS_FILE), (message) => logger.warn(message)),
+        }),
       });
       setActiveWorkQueueHost(workQueueHost);
       workQueueHost.start();
@@ -2716,49 +2806,15 @@ async function start() {
       logger.warn('Failed to install goal turn-settled driver (non-critical)', error);
     }
 
-    // Notify users whose sessions were interrupted by crash (non-blocking)
-    slackHandler
-      .notifyCrashRecovery()
-      .then((notified) => {
-        if (notified > 0) {
-          timing(`Crash recovery notifications sent (${notified} sessions)`);
-        }
-        // T1 — after the restart notices are posted, re-enter the goal loop
-        // for any session that still has an unfinished (active) goal so it is
-        // driven to completion across the restart. Runs after the goal loop
-        // controller is wired above and after crash recovery resumed the cut
-        // turns: a goal session whose turn it resumed is left to that turn
-        // (no double resume).
-        try {
-          const resumed = slackHandler.resumeActiveGoals();
-          if (resumed > 0) timing(`Resumed ${resumed} active goal(s) after restart`);
-        } catch (error) {
-          logger.warn('Resuming active goals after restart failed (non-critical)', error);
-        }
-        // #351 — re-arm error auto-retries whose timer died with the previous
-        // process. Runs last so crash recovery and the goal loop have already
-        // claimed the sessions they resume (no double resume).
-        try {
-          const rearmed = slackHandler.resumePendingErrorRetries();
-          if (rearmed > 0) timing(`Re-armed ${rearmed} pending error auto-retry(ies) after restart`);
-        } catch (error) {
-          logger.warn('Re-arming pending error auto-retries failed (non-critical)', error);
-        }
-      })
-      .catch((error) => {
-        logger.warn('Crash recovery notifications failed (non-critical)', error);
-      })
-      .finally(() => {
-        // SSOT 2026-11-03 — a message the restart kept from running is sent now, in a session
-        // nothing above resumes (a resumed one sends it at its resume turn; later checks catch a
-        // resume that never came). In `.finally`, so a failed notice pass cannot skip it (#879 R1, fable P2).
-        try {
-          const drained = slackHandler.drainRestartRequeuedFollowups();
-          if (drained > 0) timing(`Sending follow-ups the restart kept from running (${drained} session(s))`);
-        } catch (error) {
-          logger.warn('Sending restart-cut follow-ups failed (non-critical)', error);
-        }
-      });
+    // Notify users whose sessions were interrupted by crash, then the goal, retry and follow-up passes
+    // (non-blocking). After a host boot the reboot is settled only once those passes ran (src/slack/boot-recovery.ts).
+    void runBootRecovery(slackHandler, {
+      hostRebooted,
+      settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
+      confirmSessionsSaved: () => claudeHandler.saveSessionsOrThrow(),
+      timing,
+      logger,
+    });
 
     // Scan channels the bot is a member of (non-blocking)
     scanChannels(app.client)
@@ -2795,6 +2851,10 @@ async function start() {
     const cleanup = async () => {
       if (isShuttingDown) return;
       isShuttingDown = true;
+      // First of all, synchronously: the graceful stop's stamps, saved (2026-12-01). On a loaded host the
+      // supervisor's SIGKILL (4 s after SIGTERM) came before this handler reached `notifyShutdown`; a stop with no
+      // stamp on disk reads as an unclean end on the next boot. Withdrawn below if the shutdown does not go through.
+      slackHandler.stampShutdownAndSave();
 
       logger.info('Shutting down gracefully...');
 
@@ -2830,6 +2890,8 @@ async function start() {
         // the shutdown guard: a bot that stays up but silently refuses every
         // message is a worse outage than the shutdown we just declined.
         slackHandler.cancelFollowupShutdownPreparation();
+        // Nor did the shutdown happen: the stamps taken first are withdrawn (a later crash must not read graceful).
+        slackHandler.cancelShutdownStamps();
         // Wording matters operationally: `clearAll()` aborts session-by-session,
         // so a refusal partway through leaves a MIX — earlier sessions already
         // stopped, the refused one (and any after it) still live. Claiming
