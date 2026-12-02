@@ -1,7 +1,9 @@
 /**
- * V4c.3 (#1533, RN-4c, R21): the dashboard's process view, detail and pause, and its context rollback, answer a node card
- * with "노드 카드에서는 아직 지원 안 함" (409 `node_card_unsupported`) — not with this host's processes or transcript.
- * Re-summarizing a turn is not refused: it reads the main host's own record, which a node card's turns are in too.
+ * V4c.3 (#1533, RN-4c, R21): the dashboard's context rollback answers a node card with "노드 카드에서는 아직 지원 안 함"
+ * (409 `node_card_unsupported`) — not with this host's transcript. Re-summarizing a turn is not refused: it reads the
+ * main host's own record, which a node card's turns are in too. The process view, detail and pause are no longer
+ * refused: since RN-6 (#1537) they read the card's node (`dashboard-processes.node-card.test.ts`) — never this host's
+ * monitor, which a node card's processes are not on.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -80,9 +82,6 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
   });
 
   it.each([
-    ['GET', `/api/dashboard/session/${KEY}/processes`, undefined],
-    ['GET', `/api/dashboard/session/${KEY}/processes/123/detail?start=s`, undefined],
-    ['POST', `/api/dashboard/session/${KEY}/processes/123/pause`, { startToken: 's' }],
     ['GET', `/api/dashboard/session/${KEY}/rollback-points`, undefined],
     ['POST', `/api/dashboard/session/${KEY}/rollback`, { anchor: 'a', label: 'l', source: 'input' }],
   ])('%s %s says a node card does not support it yet', async (method, url, payload) => {
@@ -96,6 +95,19 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
     expect(inspect).not.toHaveBeenCalled();
     expect(points).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GET', `/api/dashboard/session/${KEY}/processes`, undefined],
+    ['GET', `/api/dashboard/session/${KEY}/processes/123/detail?start=s`, undefined],
+    ['POST', `/api/dashboard/session/${KEY}/processes/123/pause`, { startToken: 's' }],
+  ])('%s %s is no longer refused as unsupported (RN-6), and never reads this host’s monitor', async (method, url, payload) => {
+    const res = await web.injectWebServer({ method, url, headers: AUTH_HEADER, ...(payload ? { payload } : {}) });
+    expect(res.statusCode).not.toBe(409);
+    expect(res.body).not.toContain('node_card_unsupported');
+    expect(fresh).not.toHaveBeenCalled();
+    expect(control).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
   });
 
   it('re-summarizing a node card’s turn runs: it reads the main host’s own record (review R1 of #1553)', async () => {
