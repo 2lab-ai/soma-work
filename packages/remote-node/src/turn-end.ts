@@ -217,7 +217,7 @@ export async function endTurnProcesses(
     );
     const fresh = [...targets].filter(([, known]) => known.termAt === undefined).map(([target]) => target);
     const termed = await signalTargets(fresh, first, current);
-    // A grace starts when its SIGTERM goes out, not when this round began: the reads before it may have been slow.
+    // A grace starts when its first signal goes out, not when this round began: the reads before it may have been slow.
     const termedAt = Date.now();
     for (const target of termed) {
       const known = targets.get(target);

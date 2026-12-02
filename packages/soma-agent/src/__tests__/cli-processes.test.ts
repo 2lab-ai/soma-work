@@ -29,6 +29,13 @@ const T0_MS = Date.now() - 1_000;
 const noMarked = async (): Promise<number[]> => [];
 /** A run id (each turn's record is named by one). */
 const run = (n: number) => n.toString(16).padStart(32, '0');
+/** A process-list row of a stand-in process table (`started`: its start time, which with the pid names a process). */
+const row = (pid: number, started: string) => ({ pid, ppid: 1, state: 'S', started, command: 'x' });
+/**
+ * The sweep's pause between rounds, as a real (short) timer: the cleanup loop yields to the event loop as it does in
+ * production, instead of spinning on resolved promises until its deadline.
+ */
+const shortSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.min(ms, 5)));
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
 afterEach(() => {
@@ -281,7 +288,7 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(createCliProcessLedger(dir).list()).toEqual([]);
   });
 
-  it('signals the turn’s set read again each time — a pid that left the session meanwhile is not SIGKILLed', async () => {
+  it('reads the turn’s processes again before each signal — a pid that is another program after its SIGTERM is not SIGKILLed', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({
       runId: run(4244),
@@ -295,27 +302,34 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
     const signals: Array<[number, string]> = [];
     let termed = false;
-    const row = (pid: number, started: string) => ({ pid, ppid: 1, state: 'S', started, command: 'x' });
+    let killed = false;
     const result = await sweepOrphanClis(dir, {
       graceMs: 50,
       hooks: {
-        table: async () => [row(4244, 'T0'), row(4245, 'T9')],
-        // After the SIGTERM, 4244 has gone (its pid is not in the session any more); 4245 stays.
-        listSession: async () => (termed ? [4245] : [4244, 4245]),
+        // The rule checks each target's pid and start time in the process list before every signal. After the SIGTERM,
+        // 4244 has ended and the OS gave its pid to another program (another start time, outside the session); 4245
+        // ignores the SIGTERM and ends at SIGKILL.
+        table: async () => [row(4244, termed ? 'T5' : 'T0'), ...(killed ? [] : [row(4245, 'T9')])],
+        listSession: async () => (killed ? [] : termed ? [4245] : [4244, 4245]),
         findMarked: async () => [],
         signal: (pid, signal) => {
           signals.push([pid, signal]);
           if (signal === 'SIGTERM') termed = true;
+          if (signal === 'SIGKILL' && pid === 4245) killed = true;
         },
-        sleep: async () => undefined,
+        signalGroup: () => undefined,
+        sleep: shortSleep,
       },
     });
     expect(signals.filter(([, s]) => s === 'SIGTERM').map(([p]) => p)).toEqual([4244, 4245]);
     expect(signals.filter(([, s]) => s === 'SIGKILL').map(([p]) => p)).toEqual([4245]);
-    expect(result.kept).toEqual([run(4244)]);
+    // Nothing of the turn is left: confirmed, the record goes.
+    expect(result.ended).toEqual([run(4244)]);
+    expect(result.kept).toEqual([]);
+    expect(createCliProcessLedger(dir).list()).toEqual([]);
   });
 
-  it('finds by the turn marker what left the CLI’s session, and keeps the record while it outlives SIGKILL', async () => {
+  it('finds by the turn marker what left the CLI’s session, and keeps the record while it outlives SIGKILL — signalled again each round until the cleanup deadline', async () => {
     const dir = runDir();
     createCliProcessLedger(dir).record({
       runId: run(4248),
@@ -329,25 +343,37 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     });
     const asked: string[] = [];
     const signals: Array<[number, string]> = [];
+    const errors: string[] = [];
     const result = await sweepOrphanClis(dir, {
       graceMs: 50,
+      cleanupDeadlineMs: 600,
+      onError: (message) => errors.push(message),
       hooks: {
-        table: async () => [],
+        // The escaped process is in the process list (where the rule checks its identity before each signal), in no
+        // session of the CLI's, found by its marker — and no signal ends it.
+        table: async () => [row(5001, 'T7')],
         listSession: async () => [],
         findMarked: async (name, value, since) => {
           asked.push(`${name}=${value} since ${since}`);
           return [5001];
         },
         signal: (pid, signal) => signals.push([pid, signal]),
-        sleep: async () => undefined,
+        signalGroup: () => undefined,
+        sleep: shortSleep,
       },
     });
     expect(asked[0]).toBe(`SOMA_NODE_TURN=m-escaped since ${T0_MS}`);
-    expect(signals).toEqual([
-      [5001, 'SIGTERM'],
-      [5001, 'SIGKILL'],
-    ]);
+    expect(signals[0]).toEqual([5001, 'SIGTERM']);
+    // After its grace, SIGKILL — again each round while it is still there, and to nothing else.
+    expect(signals.length).toBeGreaterThan(1);
+    expect(new Set(signals.slice(1).map(([p, s]) => `${p} ${s}`))).toEqual(new Set(['5001 SIGKILL']));
+    expect(errors.join('\n')).toMatch(/still there at the cleanup deadline/);
     expect(result.kept).toEqual([run(4248)]);
+    expect(
+      createCliProcessLedger(dir)
+        .list()
+        .map((r) => r.runId),
+    ).toEqual([run(4248)]);
   });
 
   it('keeps the record when the processes cannot be listed — and does not throw', async () => {
