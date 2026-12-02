@@ -1,4 +1,7 @@
 -- models: src/agent-runtime/policy/tool-policy.ts:44 (PR_CREATE_MCP_TOOL)
+-- models: src/agent-runtime/policy/tool-policy.ts:52 (DEV_TOOLS_GH_TOOL)
+-- models: src/agent-runtime/policy/tool-policy.ts:211-212 (devopsSecretDenyMessage: the dev-tools gh message)
+-- models: src/agent-runtime/policy/tool-policy.ts:259-263 (checkDevopsSecretForTool: the dev-tools gh arm, classifyGhArgv)
 -- models: src/agent-runtime/policy/tool-policy.ts (NODE_TURN_REFUSED_TOOLS, NODE_TURN_WRITE_DENY_MESSAGE, step 0: #1531)
 -- models: src/agent-runtime/policy/tool-policy.ts (NodeTurnStage, evaluateNodeCard, NODE_CARD_*_MESSAGE: #1532)
 -- models: src/agent-runtime/policy/tool-policy.ts:52-69 (ToolPolicyDecision, ToolPolicyResult)
@@ -174,6 +177,10 @@ structure Primitives where
   with the environment plugin MCP step (step 6d); only `evaluateToolPolicyMcp` reads it, and it
   defaults to `none`, a check that comes back clear. -/
   envMcpDenied : Option String := none
+  /-- `classifyGhArgv(input.args)` for the dev-tools gh tool — the refusal's `reason`, or `none` when
+  the classifier allows the argv (`ok`). Added with the dev-tools gh arm of step 1b (phase 9); only
+  `evaluateToolPolicyGh` reads it, and it defaults to `none`, an argv the classifier allows. -/
+  ghArgv : Option String := none
   deriving DecidableEq, Repr
 
 /-- A property value, as far as `typeof v === 'string'` and `typeof v === 'string' && v` (lines
@@ -846,6 +853,59 @@ def evaluateToolPolicySsh (nativeWrite : Option (Option String)) (plan : Option 
   | some r => r
   | none => evaluateToolPolicyMcp nativeWrite plan incident i
 
+/-! ## The dev-tools gh tool at step 1b
+
+Phase 9 gives step 1b one more tool. `checkDevopsSecretForTool` has an arm for `DEV_TOOLS_GH_TOOL`
+(`mcp__dev-tools__gh`, the dev-tools MCP server's `gh`): it calls `classifyGhArgv(input.args)` and
+returns the refusal's `reason` when the classifier refuses (`ok` false), `null` when it allows. The
+classifier is a primitive, like the devops-secret checks: its value is `Primitives.ghArgv`, and the
+model does not describe its argument (`input.args`, which the replay checks on its own). A reason,
+the empty one included, is a deny with reason `devops-secret: <reason>` and the message
+`Blocked: <reason>` (`devopsSecretDenyMessage(toolName, reason)`), in every mode, for admins and in
+incident sessions alike. Every other tool is as before.
+
+`evaluateToolPolicySsh` above is the function without the arm and keeps its name, so every theorem
+about it stands. `evaluateToolPolicyGh` is the TS function now: step 1 (Bash only, so silent for this
+tool), the new arm, then `evaluateToolPolicySsh`, whose own step 1b is silent for this tool, which is
+not one of `devopsTools`. `ProofsDevToolsGh.lean` proves that the two agree wherever the arm is
+silent (every other tool, an allowed argv), and that a refused argv is denied with its reason
+whatever the mode, admin flag, abort and handoff state, boundary, plan and incident values. The
+conformance vectors are its output. -/
+
+/-- `DEV_TOOLS_GH_TOOL`. -/
+def devToolsGhTool : String := "mcp__dev-tools__gh"
+
+/-- Whether step 1b calls `classifyGhArgv` for the call: exactly for the dev-tools gh tool (the abort
+guard before it only stops Bash). -/
+def ghArgvCall (i : Input) : Bool :=
+  decide (i.toolName = devToolsGhTool)
+
+/-- `devopsSecretDenyMessage(toolName, reason)` for the dev-tools gh tool: the classifier's own
+sentence. -/
+def devToolsGhDenyMessage (reason : String) : String :=
+  "Blocked: " ++ reason
+
+/-- 1b, the dev-tools gh arm: a refused argv is a deny. -/
+def devToolsGhGuard (i : Input) : Option Result :=
+  if i.toolName = devToolsGhTool then
+    match i.prims.ghArgv with
+    | some reason =>
+      some { decision := .deny, reason := "devops-secret: " ++ reason,
+             denyMessage := some (devToolsGhDenyMessage reason) }
+    | none => none
+  else none
+
+/-- `evaluateToolPolicy` for a turn not on a node (step 0, below, is silent then): step 1, the
+dev-tools gh arm of step 1b, then the steps of `evaluateToolPolicySsh`. -/
+def evaluateToolPolicyGh (nativeWrite : Option (Option String)) (plan : Option (Option String))
+    (incident : Option IncidentReadOnly) (i : Input) : Result :=
+  match abortGuard i with
+  | some r => r
+  | none =>
+  match devToolsGhGuard i with
+  | some r => r
+  | none => evaluateToolPolicySsh nativeWrite plan incident i
+
 /-! ## Node turns (#1531, step 0; #1534 RN-5)
 
 A turn placed on a remote execution node carries `ctx.nodeTurn` (`{ nodeId }`); without the node's
@@ -856,9 +916,9 @@ too, before any other step:
 boundary, step 3b decides them as for any session. The TS puts the step before the abort guard,
 which fires for Bash only, so no input reaches both.
 
-`evaluateToolPolicySsh` above is the function for a turn not on a node and keeps its name, so every
+`evaluateToolPolicyGh` above is the function for a turn not on a node and keeps its name, so every
 theorem about it stands. `evaluateToolPolicyNode` is the TS function now: step 0, then
-`evaluateToolPolicySsh`. Its first argument is `ctx.nodeTurn?.nodeId` (`none`: the property is
+`evaluateToolPolicyGh`. Its first argument is `ctx.nodeTurn?.nodeId` (`none`: the property is
 undefined). `ProofsNode.lean` proves what the step adds. The conformance vectors are its output. -/
 
 /-- `NODE_TURN_REFUSED_TOOLS`. -/
@@ -881,12 +941,12 @@ def nodeTurnGuard (node : Option String) (nativeWrite : Option (Option String)) 
     else none
   | _, _ => none
 
-/-- `evaluateToolPolicy`, all of it: step 0, then the steps of `evaluateToolPolicySsh`. -/
+/-- `evaluateToolPolicy`, all of it: step 0, then the steps of `evaluateToolPolicyGh`. -/
 def evaluateToolPolicyNode (node : Option String) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) : Result :=
   match nodeTurnGuard node nativeWrite i with
   | some r => r
-  | none => evaluateToolPolicySsh nativeWrite plan incident i
+  | none => evaluateToolPolicyGh nativeWrite plan incident i
 
 
 /-! ## Node cards (#1532, the node-card case)

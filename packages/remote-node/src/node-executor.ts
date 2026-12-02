@@ -428,10 +428,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
    * agent's recovery uses too (`turn-end.ts`, RN-1's rule): a loop of scans, each reading the whole set again;
    * whatever a scan finds — first or late, a replacement included — becomes a target (pid and start time) that gets
    * SIGTERM, then SIGKILL after the grace (at least `killGraceMs`, and at least MIN_CONFIRMATION_SCANS scans at the
-   * speed measured), each signal only to a target that is still the same process. True once MIN_CONFIRMATION_SCANS
-   * complete scans in a row find nothing and no target is left. False at the cleanup deadline (what is still found then
-   * gets SIGKILL) or when a lookup fails: what the other lookups found and the CLI's process group still get SIGTERM,
-   * the grace and SIGKILL first.
+   * speed measured), each signal only to a target that is still the same process (pid and start time), read again
+   * right before it, or — when that read fails, or its start time was never read — that this scan found; a target
+   * nothing vouches for gets no signal of its own: it stays, and the exit says `cleared: false`. True once
+   * MIN_CONFIRMATION_SCANS complete scans in a row find nothing and no target is left. False at the cleanup deadline
+   * (what is still found then gets SIGKILL) or when a lookup fails: what the other lookups found and the CLI's process
+   * group still get SIGTERM, the grace and SIGKILL first.
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;

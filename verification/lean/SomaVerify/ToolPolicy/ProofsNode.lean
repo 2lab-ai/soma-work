@@ -1,4 +1,4 @@
-import SomaVerify.ToolPolicy.ProofsSsh
+import SomaVerify.ToolPolicy.ProofsDevToolsGh
 
 /-!
 # Proofs of the node-turn step (step 0, #1531; the node's write boundary, #1534)
@@ -7,10 +7,10 @@ Proved for `evaluateToolPolicyNode`, for every input: every tool name, tool inpu
 abort and handoff state, native write boundary value, plan check value, incident context, every
 combination of primitive values, and every node id.
 
-* Without a node — `ctx.nodeTurn` undefined — the result is `evaluateToolPolicySsh`'s, the function
-  every earlier theorem is about (`evaluateToolPolicyNode_none`).
+* Without a node — `ctx.nodeTurn` undefined — the result is `evaluateToolPolicyGh`'s, the function
+  `ProofsDevToolsGh.lean` ties to every earlier theorem (`evaluateToolPolicyNode_none`).
 * On a node with the node's write boundary (`ctx.checkNativeWrite` set — #1534, RN-5: the boundary
-  judged on the node's facts), the step is silent: the result is `evaluateToolPolicySsh`'s, so the
+  judged on the node's facts), the step is silent: the result is `evaluateToolPolicyGh`'s, so the
   boundary decides the writers at step 3b as for any session, admins included
   (`evaluateToolPolicyNode_bounded`); a refused write is denied with the boundary's reason
   (`node_boundary_refuses`).
@@ -34,24 +34,24 @@ theorem nodeTurnGuard_bounded (node : Option String) (v : Option String) (i : In
     nodeTurnGuard node (some v) i = none := by
   cases node <;> rfl
 
-/-- Without a node, the policy is the one every earlier theorem is about. -/
+/-- Without a node, the policy is the one without step 0 (`evaluateToolPolicyGh`). -/
 theorem evaluateToolPolicyNode_none (nativeWrite : Option (Option String)) (plan : Option (Option String))
     (incident : Option IncidentReadOnly) (i : Input) :
-    evaluateToolPolicyNode none nativeWrite plan incident i = evaluateToolPolicySsh nativeWrite plan incident i :=
+    evaluateToolPolicyNode none nativeWrite plan incident i = evaluateToolPolicyGh nativeWrite plan incident i :=
   rfl
 
-/-- On a node with its write boundary, the policy is the one every earlier theorem is about: the
+/-- On a node with its write boundary, the policy is the one without step 0 (`evaluateToolPolicyGh`): the
 boundary decides the writers (step 3b), for admins too. -/
 theorem evaluateToolPolicyNode_bounded (node : Option String) (v : Option String) (plan : Option (Option String))
     (incident : Option IncidentReadOnly) (i : Input) :
-    evaluateToolPolicyNode node (some v) plan incident i = evaluateToolPolicySsh (some v) plan incident i := by
+    evaluateToolPolicyNode node (some v) plan incident i = evaluateToolPolicyGh (some v) plan incident i := by
   simp [evaluateToolPolicyNode, nodeTurnGuard_bounded]
 
 /-- On a node, a tool off the list is decided as without a node. -/
 theorem evaluateToolPolicyNode_other (n : String) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input)
     (h : nodeTurnRefusedTools.contains i.toolName = false) :
-    evaluateToolPolicyNode (some n) nativeWrite plan incident i = evaluateToolPolicySsh nativeWrite plan incident i := by
+    evaluateToolPolicyNode (some n) nativeWrite plan incident i = evaluateToolPolicyGh nativeWrite plan incident i := by
   have hm : i.toolName ∉ nodeTurnRefusedTools := by simpa using h
   cases nativeWrite <;> simp [evaluateToolPolicyNode, nodeTurnGuard, hm]
 
@@ -82,13 +82,17 @@ theorem node_boundary_refuses (n : String) (outside : String) (plan : Option (Op
     (hs : sshGuardAll i = none) (hadm : i.isAdmin = true) :
     evaluateToolPolicyNode (some n) (some (some outside)) plan none i =
       { decision := .deny, reason := "write-boundary: " ++ outside, denyMessage := some outside } := by
-  rw [evaluateToolPolicyNode_bounded]
+  have hgh : i.toolName ≠ devToolsGhTool := by
+    intro h
+    rw [h] at hw
+    simp [nativeWriteTools, devToolsGhTool] at hw
+  rw [evaluateToolPolicyNode_bounded, evaluateToolPolicyGh_of_other_tool hgh]
   simp [evaluateToolPolicySsh, ha, hd, hs, adminNativeWriteGuard, hadm, nativeWriteCheck, hw]
 
 /-- Step 0 only narrows: where the result differs from the policy without a node, it is a deny. -/
 theorem evaluateToolPolicyNode_ne_deny (node : Option String) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input)
-    (h : evaluateToolPolicyNode node nativeWrite plan incident i ≠ evaluateToolPolicySsh nativeWrite plan incident i) :
+    (h : evaluateToolPolicyNode node nativeWrite plan incident i ≠ evaluateToolPolicyGh nativeWrite plan incident i) :
     (evaluateToolPolicyNode node nativeWrite plan incident i).decision = .deny := by
   cases node with
   | none => exact absurd (evaluateToolPolicyNode_none nativeWrite plan incident i) h

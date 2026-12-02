@@ -817,6 +817,7 @@ describe('sandbox: admin profile and write protection (env-access WU2, #1210)', 
   const ADMIN = 'U0ADMIN001';
   const savedAdmins = process.env.ADMIN_USERS;
   const savedOffAllowed = process.env.SOMA_SANDBOX_OFF_ALLOWED;
+  const savedWeaker = process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION;
 
   async function withSettings<T>(sandboxDisabled: boolean, run: () => Promise<T>, networkDisabled = false): Promise<T> {
     const spy = vi.spyOn(await import('../../user-settings-store'), 'userSettingsStore', 'get').mockReturnValue({
@@ -853,6 +854,8 @@ describe('sandbox: admin profile and write protection (env-access WU2, #1210)', 
     else process.env.ADMIN_USERS = savedAdmins;
     if (savedOffAllowed === undefined) delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
     else process.env.SOMA_SANDBOX_OFF_ALLOWED = savedOffAllowed;
+    if (savedWeaker === undefined) delete process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION;
+    else process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION = savedWeaker;
     if (savedTmpdir === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = savedTmpdir;
     (await import('../../admin-utils')).resetAdminUsersCache();
@@ -1293,6 +1296,74 @@ describe('sandbox: admin profile and write protection (env-access WU2, #1210)', 
     );
     const settings = options.settings as { permissions?: { allow?: string[] } };
     expect(settings.permissions?.allow ?? []).not.toContain('WebFetch(domain:*)');
+  });
+
+  // gh and other Go tools check TLS through macOS trustd, which the sandbox closes unless `enableWeakerNetworkIsolation`
+  // is set. The admin profile always sets it; the host's operator can set it for every other sandboxed session.
+  describe('gh TLS for every sandboxed session (SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION)', () => {
+    type TlsSandbox = {
+      enableWeakerNetworkIsolation?: boolean;
+      network?: { allowedDomains?: string[]; strictAllowlist?: boolean; allowLocalBinding?: boolean };
+      filesystem?: { denyRead?: string[]; denyWrite?: string[] };
+    };
+    const switchLogs = (deps: BuildStreamOptionsDeps) =>
+      (deps.logger.debug as ReturnType<typeof vi.fn>).mock.calls.filter((call) =>
+        String(call[0]).includes('SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION'),
+      );
+
+    it('is off for a non-admin by default', async () => {
+      for (const raw of [undefined, '0', 'false']) {
+        if (raw === undefined) delete process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION;
+        else process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION = raw;
+        const deps = makeDeps();
+        const { options } = await withSettings(false, () => build(SAFE_USER, deps));
+        expect((options.sandbox as TlsSandbox).enableWeakerNetworkIsolation, `${raw}`).toBeUndefined();
+        expect(switchLogs(deps), `${raw}`).toHaveLength(0);
+      }
+    });
+
+    it.each(['1', 'true'])('is on for a non-admin when the host sets it to %s, and nothing else opens', async (raw) => {
+      // The same session without the switch: what must not change.
+      delete process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION;
+      const { options: before } = await withSettings(false, () => build(SAFE_USER));
+      process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION = raw;
+      const deps = makeDeps();
+      const { options } = await withSettings(false, () => build(SAFE_USER, deps));
+      const sandbox = options.sandbox as TlsSandbox;
+      expect(sandbox.enableWeakerNetworkIsolation).toBe(true);
+      expect(sandbox.network).toEqual({ allowedDomains: [...DEV_DOMAIN_ALLOWLIST], strictAllowlist: true });
+      expect(sandbox.filesystem?.denyRead).toEqual((before.sandbox as TlsSandbox).filesystem?.denyRead);
+      expect(sandbox.filesystem?.denyWrite).toEqual((before.sandbox as TlsSandbox).filesystem?.denyWrite);
+      const allow = (options.settings as { permissions?: { allow?: string[] } }).permissions?.allow ?? [];
+      expect(allow).not.toContain('WebFetch(domain:*)');
+      // Once per turn, and the name only — never the value.
+      expect(switchLogs(deps)).toHaveLength(1);
+      expect(switchLogs(deps)[0]).toHaveLength(1);
+    });
+
+    it('leaves an admin as it was, the switch either way', async () => {
+      await asAdmin();
+      for (const raw of [undefined, '1']) {
+        if (raw === undefined) delete process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION;
+        else process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION = raw;
+        const deps = makeDeps();
+        const { options } = await withSettings(false, () => build(ADMIN, deps));
+        const sandbox = options.sandbox as TlsSandbox;
+        expect(sandbox.enableWeakerNetworkIsolation, `${raw}`).toBe(true);
+        expect(sandbox.network?.allowLocalBinding, `${raw}`).toBe(true);
+        expect(switchLogs(deps), `${raw}`).toHaveLength(0);
+      }
+    });
+
+    it('does not bring the sandbox back for a session that runs without it', async () => {
+      await asAdmin();
+      process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+      process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION = '1';
+      const deps = makeDeps();
+      const { options } = await withSettings(true, () => build(ADMIN, deps));
+      expect(options.sandbox).toBeUndefined();
+      expect(switchLogs(deps)).toHaveLength(0);
+    });
   });
 
   it('every session, admin or not, sandbox on or off, write-denies the deployment and the startup files', async () => {

@@ -20,7 +20,7 @@ describe('cwd reader', () => {
         [2, '/b'],
       ]),
     );
-    expect(run).toHaveBeenCalledWith('/usr/sbin/lsof', ['-a', '-w', '-d', 'cwd', '-F', 'pn', '-p', '1,2']);
+    expect(run).toHaveBeenCalledWith('/usr/sbin/lsof', ['-a', '-w', '-b', '-d', 'cwd', '-F', 'pn', '-p', '1,2']);
     expect(await read?.([])).toEqual(new Map());
     expect(run).toHaveBeenCalledTimes(1);
   });

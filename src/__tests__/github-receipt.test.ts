@@ -6,7 +6,7 @@
  * call's own input names the PR's head branch or the issue's title.
  */
 
-import type { GitHubEffect } from '@soma/slack/session-link-capture';
+import { type GitHubEffect, ghCommandOf } from '@soma/slack/session-link-capture';
 import { describe, expect, it } from 'vitest';
 import { createGithubReceiptChecker, type GitHubReceiptObject, MAX_CHECKS } from '../github-receipt';
 
@@ -284,6 +284,56 @@ describe('createGithubReceiptChecker — GitHub confirms what a call wrote', () 
       await check([effect('create', ISSUE)], issue, { input: "gh api -X POST repos/a/b/issues -f 'title=Other bug'" })
         .result,
     ).toEqual([]);
+  });
+
+  it('R15 — a double-quoted title is read as the shell reads it: \\" \\\\ \\$ and \\` decoded, a dev-tools gh title confirms', async () => {
+    // The dev-tools gh tool's argv as its gh command (`ghCommandOf`): a title holding `'` is double-quoted, with `"`,
+    // `\`, `$` and a backtick escaped. Written out here too, so the expected text is visible and pinned.
+    const cases: Array<[string, string]> = [
+      [`say "hi" it's`, 'gh issue create -R a/b --title "say \\"hi\\" it\'s" --body B'],
+      [`costs $5, it's`, 'gh issue create -R a/b --title "costs \\$5, it\'s" --body B'],
+      [`a\\b it's`, 'gh issue create -R a/b --title "a\\\\b it\'s" --body B'],
+      ["run `x` now, it's", 'gh issue create -R a/b --title "run \\`x\\` now, it\'s" --body B'],
+    ];
+    for (const [title, input] of cases) {
+      expect(ghCommandOf(['issue', 'create', '-R', 'a/b', '--title', title, '--body', 'B']), title).toBe(input);
+      const mine = { 'a/b issue 30': { createdAt: iso(T0 + 500), title, state: 'open' } };
+      const other = { 'a/b issue 30': { createdAt: iso(T0 + 500), title: 'another', state: 'open' } };
+      expect(short(await check([effect('create', ISSUE)], mine, { input }).result), title).toEqual([`create ${ISSUE}`]);
+      expect(await check([effect('create', ISSUE)], other, { input }).result, title).toEqual([]);
+    }
+    // A backslash before any other character is a backslash; one before a newline is deleted.
+    const literal = { 'a/b issue 30': { createdAt: iso(T0 + 500), title: 'a\\d and ab', state: 'open' } };
+    for (const input of [
+      'gh issue create -R a/b -t "a\\d and ab" -b x',
+      'gh issue create -R a/b -t "a\\d and a\\\nb" -b x',
+    ]) {
+      expect(short(await check([effect('create', ISSUE)], literal, { input }).result), input).toEqual([
+        `create ${ISSUE}`,
+      ]);
+      expect(
+        await check(
+          [effect('create', ISSUE)],
+          { 'a/b issue 30': { ...literal['a/b issue 30'], title: 'another' } },
+          { input },
+        ).result,
+        input,
+      ).toEqual([]);
+    }
+  });
+
+  it('R16 — an unescaped $ or backtick in a double-quoted title expands: it names nothing, the window decides', async () => {
+    const other = { 'a/b issue 30': { createdAt: iso(T0 + 500), title: 'another', state: 'open' } };
+    for (const input of [
+      'gh issue create -R a/b -t "fix: $(cat t.txt)" -b x',
+      'gh issue create -R a/b -t "fix: `cat t.txt`" -b x',
+      'gh issue create -R a/b -t "costs \\$5 for $USER" -b x',
+      'gh issue create -R a/b -t "unclosed \\" -b x',
+    ]) {
+      expect(short(await check([effect('create', ISSUE)], other, { input }).result), input).toEqual([
+        `create ${ISSUE}`,
+      ]);
+    }
   });
 
   it('R9 — at most MAX_CHECKS GETs per batch', async () => {

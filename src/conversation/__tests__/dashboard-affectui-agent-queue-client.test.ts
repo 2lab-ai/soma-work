@@ -157,8 +157,10 @@ const capFns = (open = false) =>
 describe('slot — two <ui-agent-queue>, each in a token wrapper', () => {
   it('LLM 가용량 sits between the stats strip and the inbox; the CRON lane inside the inbox, above the columns', () => {
     const stats = TEMPLATE.indexOf('<section class="stats" id="stats"');
+    // #1556: the capacity element is the LLM tile's wide view, inside the capacity row's token wrapper.
+    const row = TEMPLATE.indexOf('<section class="cap-row ui-tok" id="cap-row"');
     const capacity = TEMPLATE.indexOf(
-      '<div class="capacity-host ui-tok" id="capacity" hidden><ui-agent-queue id="capacity-aq" lang="ko"></ui-agent-queue></div>',
+      '<div class="capacity-host" id="capacity" hidden><ui-agent-queue id="capacity-aq" lang="ko"></ui-agent-queue></div>',
     );
     const inbox = TEMPLATE.indexOf('<section class="inbox ui-tok" id="inbox"');
     const lane = TEMPLATE.indexOf(
@@ -166,7 +168,8 @@ describe('slot — two <ui-agent-queue>, each in a token wrapper', () => {
     );
     const kanban = TEMPLATE.indexOf('<ui-agent-inbox id="kanban" class="kanban" view="board" lang="ko">');
     expect(stats).toBeGreaterThan(-1);
-    expect(capacity).toBeGreaterThan(stats);
+    expect(row).toBeGreaterThan(stats);
+    expect(capacity).toBeGreaterThan(row);
     expect(inbox).toBeGreaterThan(capacity);
     expect(lane).toBeGreaterThan(inbox);
     expect(kanban).toBeGreaterThan(lane);
@@ -774,28 +777,39 @@ describe('wiring — the lane’s job boxes, the paint, the fold, the drawer', (
     expect(early.data).toEqual({ a: 1 });
   });
 
-  it('paintCapacity: hidden on an auth-mode deployment; else the mapped view, and the fold it used', () => {
+  it('paintCapacity: the tiles first; the LLM view hidden on an auth-mode deployment or while its tile is closed, else unfolded', () => {
     const els: Record<string, any> = { capacity: { hidden: true }, 'capacity-aq': {} };
     const paints: unknown[] = [];
-    const mk = (v: unknown) =>
+    let tiles = 0;
+    const mk = (v: unknown, open: string) =>
       new Function(
         'document',
         'secIsOpen',
         'aqPaint',
         'capData',
+        'paintCapTiles',
+        'capOpenTile',
         `var _capacityView = ${JSON.stringify(v)}; var _capFoldApplied = null;\n${clientFn('paintCapacity')}\npaintCapacity(); return _capFoldApplied;`,
       )(
         { getElementById: (id: string) => els[id], hidden: false },
         () => false,
         (_el: unknown, d: unknown) => paints.push(d),
         (x: any) => ({ mapped: x.available }),
+        () => tiles++,
+        () => open,
       );
-    expect(mk({ available: false, reason: 'auth mode — no llmux', groups: [] })).toBe(null);
+    expect(mk({ available: false, reason: 'auth mode — no llmux', groups: [] }, 'llm')).toBe(null);
     expect(els.capacity.hidden).toBe(true);
     expect(paints).toEqual([]);
-    expect(mk({ available: true, groups: [] })).toBe(true);
+    expect(tiles).toBe(1);
+    // A closed LLM tile (or the node tile open) draws no LLM view.
+    expect(mk({ available: true, groups: [] }, 'node')).toBe(null);
+    expect(els.capacity.hidden).toBe(true);
+    expect(paints).toEqual([]);
+    expect(mk({ available: true, groups: [] }, 'llm')).toBe(false);
     expect(els.capacity.hidden).toBe(false);
-    expect(paints).toEqual([{ mapped: true }]);
+    expect(paints).toEqual([{ mapped: true, collapsible: false, collapsed: { capacity: false } }]);
+    expect(tiles).toBe(3);
     // the loader only fetches and paints: selection, focus and announcements are the element's
     const loader = clientFn('loadCapacity');
     expect(loader).toContain('_capacityView = data.capacity || null;');
