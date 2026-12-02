@@ -9722,12 +9722,15 @@ describe('SlackHandler — follow-up queue host', () => {
       snapshot: FollowupQueueSnapshot,
       recovered: any[],
       transcript?: string,
+      /** The load found the previous process ended uncleanly (재개 대기, 2026-12-01). */
+      opts: { uncleanExit?: boolean } = {},
     ): { booted: SlackHandler; postMessage: any } {
       const postMessage = vi.fn().mockResolvedValue({ ts: '999.000' });
       const registryHandler = {
         ...claudeHandler,
         getAllSessions: vi.fn(() => new Map([[SESSION_KEY, registrySession]])),
         loadSessions: vi.fn(() => 1),
+        isResumeHeldAfterUncleanExit: vi.fn(() => opts.uncleanExit === true),
         getCrashRecoveredSessions: vi.fn(() => recovered),
         clearCrashRecoveredSessions: vi.fn(),
       };
@@ -10180,6 +10183,202 @@ describe('SlackHandler — follow-up queue host', () => {
         redelivery.release();
         for (let i = 0; i < 6; i++) await tick();
         expect(rowOf(booted).state).toBe('resolved');
+      });
+
+      /**
+       * 재개 대기 (2026-12-01): a host panicked from builds its sessions ran, and every boot started them again.
+       * After an unclean exit no turn starts on its own — the rows a restart cut included.
+       */
+      it('waits for a person after an unclean exit: not sent at boot, not by a later check; its thread is told', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        // The hold is saved when the boot makes it (the marker is on the session by the time it is written).
+        const markerAtSave: unknown[] = [];
+        claudeHandler.saveSessions = vi.fn(() => markerAtSave.push(registrySession.resumeHeldAt));
+        const { booted, postMessage } = bootFrom(snapshot, [], undefined, { uncleanExit: true });
+        expect(rowOf(booted).state).toBe('queued');
+        expect(markerAtSave.some((m) => typeof m === 'number')).toBe(true);
+        const drain = vi.spyOn(booted as any, 'runFollowupDrainLoop');
+        const turnsBefore = createAgentSession.mock.calls.length;
+
+        expect(booted.drainRestartRequeuedFollowups()).toBe(0);
+        expect(booted.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
+        for (let i = 0; i < 4; i++) await tick();
+
+        expect(drain).not.toHaveBeenCalled();
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(rowOf(booted).state).toBe('queued');
+        const notices = postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'));
+        expect(notices).toHaveLength(1);
+        expect(notices[0][0]).toMatchObject({ channel: CHANNEL, thread_ts: THREAD_TS });
+      });
+
+      it('after a crash (no shutdown freeze) across a host boot: the restart recovery requeues it, held for a person', async () => {
+        // The process died with the row steered into its running turn: no prepareFollowupShutdown ran, so the snapshot
+        // is the last one saved while the turn ran, and the boot's own recovery (`recover('process restart')`) cuts it.
+        const steerTurn = vi.fn().mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: FOLLOWUP_TS, text: STEER_TEXT }), say());
+        expect(items()[0].state).toBe('steered');
+        const crashed = JSON.parse(JSON.stringify(saved[saved.length - 1])) as FollowupQueueSnapshot;
+        await settle();
+
+        const { booted, postMessage } = bootFrom(crashed, [], undefined, { uncleanExit: true });
+        expect(rowOf(booted).state).toBe('queued');
+        const drain = vi.spyOn(booted as any, 'runFollowupDrainLoop');
+        const turnsBefore = createAgentSession.mock.calls.length;
+
+        expect(booted.drainRestartRequeuedFollowups()).toBe(0);
+        expect(booted.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
+        for (let i = 0; i < 4; i++) await tick();
+
+        expect(drain).not.toHaveBeenCalled();
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(registrySession.resumeHeldAt).toBeTypeOf('number');
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(1);
+      });
+
+      it('after an unclean exit, goes into the turn a person’s message starts', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const steerTurn = vi.fn().mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        const { booted } = bootFrom(snapshot, [], undefined, { uncleanExit: true });
+        booted.drainRestartRequeuedFollowups();
+        expect(rowOf(booted).state).toBe('queued');
+
+        const resume = holdNextTurn(booted, true);
+        // Not awaited: an idle session's message runs its turn to the end inside `handleMessage`.
+        const handled = booted.handleMessage(message({ ts: '555.777', text: '계속 해줘' }), say());
+        await resume.started;
+        for (let i = 0; i < 4; i++) await tick();
+
+        // The person's turn is the resume: it carries the row the restart cut, as a resume turn would.
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        expect(steerTurn.mock.calls[0][1].text).toBe(STEER_TEXT);
+        expect(rowOf(booted).state).toBe('steered');
+        // Their word ended the hold: a later restart treats the session as any other.
+        expect(registrySession.resumeHeldAt).toBeUndefined();
+        resume.release();
+        await handled;
+        for (let i = 0; i < 6; i++) await tick();
+      });
+
+      it('a person who resumes before the boot tells the hold gets no "not resumed" notice after their turn', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const steerTurn = vi.fn().mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        const { booted, postMessage } = bootFrom(snapshot, [], undefined, { uncleanExit: true });
+
+        // The app takes messages while the recovery passes still run: the person writes first.
+        const resume = holdNextTurn(booted, true);
+        const handled = booted.handleMessage(message({ ts: '555.888', text: '계속' }), say());
+        await resume.started;
+        for (let i = 0; i < 4; i++) await tick();
+        expect(steerTurn.mock.calls.map((c: any[]) => c[1].text)).toContain(STEER_TEXT);
+        expect(registrySession.resumeHeldAt).toBeUndefined();
+
+        booted.drainRestartRequeuedFollowups(); // the deferred notices, after the person's turn began
+        for (let i = 0; i < 4; i++) await tick();
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(0);
+        resume.release();
+        await handled;
+        for (let i = 0; i < 6; i++) await tick();
+      });
+
+      it('a held cut turn a person resumes before crash recovery reaches it: no hold notice, no interrupted end', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const steerTurn = vi.fn().mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        registrySession.resumeHeldAt = 1; // as the load marks a held cut turn
+        const heldRecord = {
+          sessionKey: SESSION_KEY,
+          channelId: CHANNEL,
+          threadTs: THREAD_TS,
+          ownerId: 'U_OWNER',
+          activityState: 'working',
+          shouldAutoResume: false,
+          resumeHeld: true,
+        };
+        const { booted, postMessage } = bootFrom(snapshot, [heldRecord], undefined, { uncleanExit: true });
+        const ends: unknown[] = [];
+        booted.setChainSettledListener((_k, outcome) => ends.push(outcome));
+
+        const resume = holdNextTurn(booted, true);
+        const handled = booted.handleMessage(message({ ts: '555.999', text: '계속' }), say());
+        await resume.started;
+        for (let i = 0; i < 4; i++) await tick();
+        expect(registrySession.resumeHeldAt).toBeUndefined();
+        // Recorded for the startup goal pass, which then leaves the session's goal to the person's turn.
+        expect((booted as any).recovery.personActed.has(SESSION_KEY)).toBe(true);
+
+        await booted.notifyCrashRecovery();
+        booted.drainRestartRequeuedFollowups();
+        for (let i = 0; i < 4; i++) await tick();
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(0);
+        expect(ends).toEqual([]);
+        resume.release();
+        await handled;
+        for (let i = 0; i < 6; i++) await tick();
+      });
+
+      it('stays held through a later graceful restart until the person writes', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const first = bootFrom(snapshot, [], undefined, { uncleanExit: true });
+        first.booted.drainRestartRequeuedFollowups();
+        expect(registrySession.resumeHeldAt).toBeTypeOf('number');
+
+        // A deploy before the person replies: the graceful stop, then a graceful boot.
+        first.booted.prepareFollowupShutdown();
+        const afterStop = JSON.parse(
+          JSON.stringify((first.booted as any).getFollowupQueue().snapshot()),
+        ) as FollowupQueueSnapshot;
+        // The graceful stop stamped the session, so the boot has its restart record too.
+        const stamped = {
+          sessionKey: SESSION_KEY,
+          channelId: CHANNEL,
+          threadTs: THREAD_TS,
+          ownerId: 'U_OWNER',
+          activityState: 'idle',
+          shouldAutoResume: false,
+        };
+        const { booted, postMessage } = bootFrom(afterStop, [stamped], undefined, { uncleanExit: false });
+        const drain = vi.spyOn(booted as any, 'runFollowupDrainLoop');
+        const turnsBefore = createAgentSession.mock.calls.length;
+
+        await booted.notifyCrashRecovery();
+        expect(booted.drainRestartRequeuedFollowups()).toBe(0);
+        expect(booted.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
+        for (let i = 0; i < 4; i++) await tick();
+
+        expect(drain).not.toHaveBeenCalled();
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(rowOf(booted).state).toBe('queued');
+        // Its one restart notice is the hold notice, not the plain "다시 시도해주세요".
+        const notices = postMessage.mock.calls.map((c: any[]) => String(c[0]?.text));
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toContain('재개 대기');
+      });
+
+      it('a held cut turn and its held follow-ups get one notice between them', async () => {
+        const { snapshot } = await steeredThenShutdown();
+        const heldRecord = {
+          sessionKey: SESSION_KEY,
+          channelId: CHANNEL,
+          threadTs: THREAD_TS,
+          ownerId: 'U_OWNER',
+          activityState: 'working',
+          shouldAutoResume: false,
+          resumeHeld: true,
+        };
+        const { booted, postMessage } = bootFrom(snapshot, [heldRecord], undefined, { uncleanExit: true });
+        const turnsBefore = createAgentSession.mock.calls.length;
+
+        await booted.notifyCrashRecovery();
+        booted.drainRestartRequeuedFollowups();
+        for (let i = 0; i < 4; i++) await tick();
+
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(postMessage.mock.calls.filter((c: any[]) => String(c[0]?.text).includes('재개 대기'))).toHaveLength(1);
       });
 
       it('is left for its owner when a person stopped the work', async () => {

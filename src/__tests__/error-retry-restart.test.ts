@@ -587,12 +587,13 @@ describe('#351 restart notice for a session whose error retry is still pending',
     },
   ];
 
-  async function noticeFor(session: ConversationSession, shouldAutoResume = false): Promise<string> {
+  /** The restart notice the session gets, or undefined when it gets none. */
+  async function noticeFor(session: ConversationSession, shouldAutoResume = false): Promise<string | undefined> {
     const { handler, claudeHandler, postMessage } = createHandler(new Map([['k1', session]]));
     claudeHandler.getCrashRecoveredSessions.mockReturnValue(recovered(shouldAutoResume));
     await handler.notifyCrashRecovery();
-    expect(postMessage).toHaveBeenCalledTimes(1);
-    return postMessage.mock.calls[0][0].text as string;
+    expect(postMessage.mock.calls.length).toBeLessThanOrEqual(1);
+    return postMessage.mock.calls[0]?.[0].text as string | undefined;
   }
 
   it('says when the scheduled retry continues instead of asking the user to retry', async () => {
@@ -606,14 +607,14 @@ describe('#351 restart notice for a session whose error retry is still pending',
     expect(await noticeFor(liveSession(pendingRetry(Date.now() - 10 * 60_000)))).toContain('약 1분 후');
   });
 
-  it('keeps the retry-by-hand text when the retry belongs to a previous run', async () => {
-    const text = await noticeFor(liveSession({ ...pendingRetry(Date.now() + 60_000), sessionId: 'sess-2' }));
-
-    expect(text).toContain('다시 시도해주세요.');
+  // 2026-12-01 — a restart notice only where someone must know or act: with no retry of this run pending and no cut
+  // turn resumed, the session is not told (a busy host posted "다시 시도해주세요" into ~290 idle threads per deploy).
+  it('posts nothing when the retry belongs to a previous run', async () => {
+    expect(await noticeFor(liveSession({ ...pendingRetry(Date.now() + 60_000), sessionId: 'sess-2' }))).toBeUndefined();
   });
 
-  it('keeps the retry-by-hand text when no retry is pending', async () => {
-    expect(await noticeFor(liveSession())).toContain('다시 시도해주세요.');
+  it('posts nothing when no retry is pending', async () => {
+    expect(await noticeFor(liveSession())).toBeUndefined();
   });
 
   it('keeps the auto-resume text for a session that was working', async () => {
@@ -622,10 +623,8 @@ describe('#351 restart notice for a session whose error retry is still pending',
     expect(text).toContain('자동으로 재개합니다...');
   });
 
-  it('keeps the retry-by-hand text for an active-goal session (the goal loop owns it)', async () => {
-    const text = await noticeFor(liveSession({ ...pendingRetry(Date.now() + 60_000), goal: activeGoal() }));
-
-    expect(text).toContain('다시 시도해주세요.');
+  it('posts nothing for an active-goal session (the goal loop owns its retry)', async () => {
+    expect(await noticeFor(liveSession({ ...pendingRetry(Date.now() + 60_000), goal: activeGoal() }))).toBeUndefined();
   });
 });
 

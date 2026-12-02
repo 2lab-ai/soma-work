@@ -179,10 +179,9 @@ describe('Auto-Resume: S2 — Waiting session gets notification only', () => {
     // handleMessage should NOT be called for waiting sessions
     expect(handleMessageSpy).not.toHaveBeenCalled();
 
-    // But notification should still be sent
-    expect(mockPostMessage).toHaveBeenCalledTimes(1);
-    const messageText = mockPostMessage.mock.calls[0][0].text;
-    expect(messageText).toContain('다시 시도해주세요');
+    // Nor is it told anything (2026-12-01): nothing was cut that a restart resumes, nothing pending — a restart
+    // notice goes only where someone must know or act (a busy host posted into ~290 idle threads per deploy).
+    expect(mockPostMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -343,8 +342,9 @@ describe('Auto-Resume: S4 — Multiple sessions with delay', () => {
 
     await handler.notifyCrashRecovery();
 
-    // All 3 get notifications
-    expect(mockPostMessage).toHaveBeenCalledTimes(3);
+    // The two working sessions are told they resume; the waiting one, with nothing pending, is not told (2026-12-01).
+    expect(mockPostMessage).toHaveBeenCalledTimes(2);
+    expect(mockPostMessage.mock.calls.map((c: any[]) => c[0].channel)).toEqual(['C1', 'C3']);
 
     // Only 2 working sessions get auto-resumed
     expect(handlerAny.handleMessage).toHaveBeenCalledTimes(2);

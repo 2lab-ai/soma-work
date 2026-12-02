@@ -46,6 +46,8 @@ export const WORK_QUEUE_WORKING_MAX_MS = 6 * 60 * 60_000;
 export const WORK_QUEUE_TICK_MS = 3_000;
 /** How often the host sweeps. */
 export const WORK_QUEUE_SWEEP_MS = 15_000;
+/** How often the lane threads are looked at again when the ledger did not change (a refused Slack call retries). */
+export const WORK_QUEUE_THREADS_RETRY_MS = 30_000;
 
 /** What the host knows of a holder's session. */
 export interface HolderProbe {
@@ -76,6 +78,11 @@ export interface WorkQueueHostDeps {
   post: (holder: WorkQueueHolder, text: string) => Promise<unknown>;
   /** The lanes `config.json#workQueues` pins: listed even while empty. */
   pinned?: () => readonly string[];
+  /**
+   * The lanes' channel threads (`lane-threads.ts`): handed the ledger whenever it changed, and again every
+   * {@link WORK_QUEUE_THREADS_RETRY_MS} so a refused Slack call is tried again. Never blocks the host.
+   */
+  threads?: { sync(ledger: WorkQueueLedger): Promise<void> | void };
   now?: () => number;
 }
 
@@ -135,6 +142,9 @@ export class WorkQueueHost {
   private readonly waking = new Set<string>();
   private readonly freeWaiters = new Map<string, Array<() => void>>();
   private lastSweep = 0;
+  /** The ledger stamp the lane threads last saw (`null` = never) and when. */
+  private threadsStamp: string | undefined | null = null;
+  private threadsAt = 0;
   private timer?: ReturnType<typeof setInterval>;
 
   constructor(private readonly deps: WorkQueueHostDeps) {
@@ -162,6 +172,27 @@ export class WorkQueueHost {
       this.settleFree();
     } catch (error) {
       this.logger.warn('Work queue tick failed', { error: (error as Error)?.message ?? String(error) });
+    }
+    this.syncThreads();
+  }
+
+  /** Hand the ledger to the lane threads when it changed or a retry is due. Never throws, never waits. */
+  private syncThreads(): void {
+    const threads = this.deps.threads;
+    if (!threads) return;
+    // Never before the ledger was read once: the empty ledger the host starts with is not "no entries" — handing it
+    // over would close every open thread as 기록 없음.
+    if (this.seenStamp === null) return;
+    const now = this.now();
+    if (this.seenStamp === this.threadsStamp && now - this.threadsAt < WORK_QUEUE_THREADS_RETRY_MS) return;
+    this.threadsStamp = this.seenStamp;
+    this.threadsAt = now;
+    try {
+      void Promise.resolve(threads.sync(this.ledger)).catch((error) =>
+        this.logger.warn('Lane threads failed', { error: (error as Error)?.message ?? String(error) }),
+      );
+    } catch (error) {
+      this.logger.warn('Lane threads failed', { error: (error as Error)?.message ?? String(error) });
     }
   }
 

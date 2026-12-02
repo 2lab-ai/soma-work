@@ -143,6 +143,44 @@ describe('Shutdown vs follow-up queue freeze refusal (U8)', () => {
     expect(reArm).toBeLessThan(refusalReturn);
   });
 
+  /**
+   * 2026-12-01 deploy probes: under load the supervisor's SIGKILL (4 s after SIGTERM) came before the old process
+   * reached `notifyShutdown` (one dev host on every deploy that day; another 2 s into its posts). A stop with no
+   * stamp on disk reads as an unclean end on the next boot. The stamps and their save come first of all.
+   */
+  it('stamps and saves the graceful stop FIRST: before the log, the poller, the freeze, the aborts and any await', () => {
+    const section = cleanupSection();
+    const guardSet = section.indexOf('isShuttingDown = true;');
+    const stamp = section.indexOf('slackHandler.stampShutdownAndSave();');
+    expect(guardSet).toBeGreaterThan(-1);
+    expect(stamp).toBeGreaterThan(guardSet);
+    // Nothing but comments between the guard and the stamp.
+    const between = section
+      .slice(guardSet + 'isShuttingDown = true;'.length, stamp)
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !line.startsWith('//'));
+    expect(between).toEqual([]);
+    for (const later of [
+      "logger.info('Shutting down gracefully...')",
+      'mailboxPoller?.stop()',
+      'slackHandler.prepareFollowupShutdown()',
+      'slackHandler.getRequestCoordinator().clearAll()',
+      'await ',
+    ]) {
+      expect(section.indexOf(later), later).toBeGreaterThan(stamp);
+    }
+  });
+
+  it('a refused freeze withdraws the stamps taken first (the shutdown did not happen)', () => {
+    const section = cleanupSection();
+    const catchAfter = section.indexOf('} catch', section.indexOf('clearAll()'));
+    const refusalReturn = section.indexOf('return;', catchAfter);
+    const withdraw = section.indexOf('slackHandler.cancelShutdownStamps();', catchAfter);
+    expect(withdraw).toBeGreaterThan(catchAfter);
+    expect(withdraw).toBeLessThan(refusalReturn);
+  });
+
   it('leaves the signal wiring alone (SIGINT/SIGTERM still run the same cleanup)', () => {
     expect(source).toContain("process.on('SIGINT', cleanup)");
     expect(source).toContain("process.on('SIGTERM', cleanup)");

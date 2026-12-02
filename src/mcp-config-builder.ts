@@ -22,6 +22,7 @@ import { substituteEnvVars } from './config-env-substitution';
 import { getArtifactStore } from './conversation/artifacts';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from './env-paths';
 import { isEnvironmentUser } from './env-users';
+import { getAgentGhConfigDir, writeGhHostsFile } from './github/agent-gh-config';
 import { NATIVE_BYPASS_TOOLS } from './hooks/bypass-permission-guard';
 import {
   type InternalMcpServerCommand,
@@ -210,6 +211,10 @@ export class McpConfigBuilder {
       internalServers['user-action'] = { command, args };
       // .prd/36 — lanes (deploy, QA, …) are lined up by keys in one ledger; this thread is the holder.
       internalServers['work-queue'] = this.buildWorkQueueServer(slackContext);
+      // gh as the bot, outside the sandbox (a non-admin sandbox cannot run gh) — only while the bot has a GitHub
+      // identity to give it. Allowed below for every user, like the default `github` MCP, which also acts as the bot.
+      const devTools = this.buildDevToolsServer();
+      if (devTools) internalServers['dev-tools'] = devTools;
     }
 
     // slack-mcp on every Slack turn with a thread (hasSlackThread): its file and link tools feed 산출물.
@@ -311,6 +316,7 @@ export class McpConfigBuilder {
     config.allowedTools = this.buildAllowedTools(slackContext, userBypass, contextUser, !!executionContext);
     if (internalServers[EPIC_SERVER]) config.allowedTools.push(`mcp__${EPIC_SERVER}`);
     if (internalServers[PLAN_SERVER]) config.allowedTools.push(`mcp__${PLAN_SERVER}`);
+    if (internalServers['dev-tools']) config.allowedTools.push('mcp__dev-tools');
 
     this.logger.debug('Added MCP configuration', {
       serverCount: Object.keys(config.mcpServers ?? {}).length,
@@ -424,6 +430,41 @@ export class McpConfigBuilder {
         SOMA_CONFIG_FILE: CONFIG_FILE,
       },
     };
+  }
+
+  /**
+   * The dev-tools server (`gh` as the bot), or none when the bot has no GitHub identity. The server has one identity
+   * source: a bot-owned config dir, named in its own `env` (spread over the agent environment it inherits, where the
+   * operator's claude.env may set GITHUB_TOKEN, GH_TOKEN or GH_CONFIG_DIR to anyone's — so it reads none of those).
+   * The dir is the served App dir when there is one (rewritten on every token refresh), else {@link devToolsGhDir}.
+   * Only a path goes in the config: the SDK puts every server config on the CLI's command line (`--mcp-config`).
+   */
+  private buildDevToolsServer(): { command: string; args: string[]; env: Record<string, string> } | undefined {
+    const configDir = getAgentGhConfigDir() ?? this.devToolsGhDir();
+    if (!configDir) return undefined;
+    const command = this.getInternalServerCommand('dev-tools');
+    return { command: command.command, args: command.args, env: { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir } };
+  }
+
+  /**
+   * Without a served App dir (a PAT setup), the daemon's own GITHUB_TOKEN — this process's, which claude.env never
+   * touches — written to a bot-owned `hosts.yml` under `DATA_DIR/dev-tools-gh`, rewritten only when it changed. No model
+   * session reads it: DATA_DIR is closed to every sandbox (`denyRead`, docs/current/spec/07-permission-system.md) and
+   * to the file tools. It is not served to agent shells: they keep what buildQueryEnv gives them. A write that fails
+   * (a planted symlink, a malformed token) offers no dev-tools this turn.
+   */
+  private devToolsGhDir(): string | undefined {
+    const token = process.env.GITHUB_TOKEN;
+    if (!token) return undefined;
+    try {
+      return writeGhHostsFile(path.join(DATA_DIR, 'dev-tools-gh'), token, { onlyIfChanged: true });
+    } catch (error) {
+      // The writer's messages name paths, never the token.
+      this.logger.warn('dev-tools: could not write the bot gh config; gh is not offered this turn', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
   }
 
   /** The user-action server: stateless — it validates and inspects; the host stores and shows the record. */

@@ -179,6 +179,16 @@ export function getSandboxAllowUnavailable(): boolean {
 }
 
 /**
+ * Typed accessor for `SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION` — the ONLY read of that variable (`rules/config.md`).
+ * Default `false`: only the admin profile sets the sandbox's `enableWeakerNetworkIsolation` (macOS trustd lookups, so
+ * `gh` and other Go tools can check TLS certificates). `1`/`true` sets it for every sandboxed session of the host —
+ * then any of them can reach GitHub with `gh` as the bot. Read once per turn, so a change applies to the next turn.
+ */
+export function getSandboxWeakerNetworkIsolation(): boolean {
+  return parseBool(process.env.SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION, false);
+}
+
+/**
  * Whether an admin's `sandbox off` takes effect on this host (env-access WU2, #1210). Default false:
  * every model session, admins included, runs sandboxed — admins with the admin profile — so it reads
  * only its work area and the code it runs. Only the host's operator turns it on, in
@@ -186,6 +196,17 @@ export function getSandboxAllowUnavailable(): boolean {
  */
 export function getSandboxOffAllowed(): boolean {
   return parseBool(process.env.SOMA_SANDBOX_OFF_ALLOWED, false);
+}
+
+/**
+ * Typed accessor for `SOMA_CRASH_AUTORESUME` — the ONLY read of that variable (`rules/config.md`). Default `false`:
+ * after a previous process that ended without its graceful shutdown across a host boot (a panic, a power loss —
+ * `src/host-boot.ts`), the boot starts no turn on its own — each session it would have resumed waits for a person
+ * (재개 대기). A dev host that panicked on 2026-12-01 resumed the same builds after every reboot and panicked again.
+ * An unclean end on a host that stayed up resumes either way. `true` restores the old behaviour after a host boot too.
+ */
+export function getCrashAutoResume(): boolean {
+  return parseBool(process.env.SOMA_CRASH_AUTORESUME, false);
 }
 
 /**

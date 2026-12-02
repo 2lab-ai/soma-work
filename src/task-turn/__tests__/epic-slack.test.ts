@@ -407,6 +407,21 @@ describe('the Slack epic waker (#854)', () => {
     }
   });
 
+  it('W5 — a held epic (재개 대기, 2026-12-01) wakes for nothing — event or chain end — until a person clears the hold', async () => {
+    const w = wakerWorld({}, { resumeHeldAt: 1 });
+    w.waker.wake('C1-1.0');
+    w.waker.chainEnded('C1-1.0');
+    await tick();
+    expect(w.deps.consume).not.toHaveBeenCalled();
+    expect(w.deps.send).not.toHaveBeenCalled();
+    expect(w.epic.epicEvents[0].state).toBe('pending');
+    // A person wrote in its thread: the hold is gone, and its chain end wakes it.
+    w.epic.resumeHeldAt = undefined;
+    w.waker.chainEnded('C1-1.0');
+    await tick();
+    expect(w.deps.send).toHaveBeenCalledTimes(1);
+  });
+
   it('W4 — the epic’s chain end settles its wakes, keeping one still being sent (review #872 R2 grok)', async () => {
     const settle = vi.fn();
     const w = wakerWorld({

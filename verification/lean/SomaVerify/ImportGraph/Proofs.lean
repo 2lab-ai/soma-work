@@ -101,6 +101,7 @@ theorem mcp_servers_never_load_env_paths :
     Generated.mcpServerEntries.map (Generated.paths[·]?) =
         [some "packages/mcp-servers/agent/agent-mcp-server.ts",
           some "packages/mcp-servers/cron/cron-mcp-server.ts",
+          some "packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts",
           some "packages/mcp-servers/mcp-tool-permission/mcp-tool-permission-mcp-server.ts",
           some "packages/mcp-servers/model-command/model-command-mcp-server.ts",
           some "packages/mcp-servers/permission/permission-mcp-server.ts",

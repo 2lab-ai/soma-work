@@ -66,7 +66,7 @@ export function resetGoalContinuationOnUserMessage(session: { goal?: Conversatio
   session.goal.evalBackoffUntil = undefined;
   session.goal.evalRetryReason = undefined;
   // .prd/39 S3 · D8 — the person's word opens a stopped goal again (judge-failed, start-failed, resume-failed,
-  // person-stopped): their turn runs and its end drives the loop.
+  // unclean-exit, person-stopped): their turn runs and its end drives the loop.
   reopenStoppedGoal(session.goal);
   // Invalidate any in-flight completion eval — the user just weighed in, so
   // a verdict about the pre-message work must not apply (M1).

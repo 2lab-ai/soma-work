@@ -34,6 +34,14 @@ import {
   splitKeys,
   waitingPlace,
 } from './line';
+import {
+  mergeProgress,
+  parseRunDeploy,
+  parseRunProgress,
+  RUN_ISSUES_MAX,
+  type WorkQueueDeploy,
+  type WorkQueueProgress,
+} from './run';
 
 export type WorkQueueHolder = LineHolder;
 export type WorkQueueState = LineState;
@@ -53,6 +61,10 @@ export interface WorkQueueEntry {
   grantedAt?: number;
   /** When its thread learned it runs: its own enter answer, or the host's wake. */
   notifiedAt?: number;
+  /** The deploy this batch covers, as its producer named it — the lane's channel thread is made from it. */
+  deploy?: WorkQueueDeploy;
+  /** How far the run got (`queue_progress`), merged report by report. */
+  progress?: WorkQueueProgress;
 }
 
 export interface WorkQueueLedger {
@@ -171,6 +183,7 @@ export type WorkQueueConflict = KeyClaim;
 
 export type EnterError =
   | { ok: false; code: 'INVALID_QUEUE'; message: string }
+  | { ok: false; code: 'INVALID_DEPLOY'; message: string }
   | { ok: false; code: 'NO_KEYS'; message: string }
   | { ok: false; code: 'INVALID_KEYS'; message: string; invalid: string[] }
   | { ok: false; code: 'TOO_MANY_KEYS'; message: string }
@@ -208,6 +221,8 @@ export interface EnterRequest {
   note?: unknown;
   /** `wait` (default) — line up; `try` — take a free lane, otherwise add nothing. */
   mode?: 'wait' | 'try';
+  /** The deploy this batch covers (`parseRunDeploy`); absent or null = none. */
+  deploy?: unknown;
 }
 
 function inQueue(ledger: WorkQueueLedger, queue: string): WorkQueueEntry[] {
@@ -251,6 +266,12 @@ export function enterQueue(
   }
   if (keys.length === 0) {
     return refuse({ ok: false, code: 'NO_KEYS', message: 'Name the work: at least one Jira or GitHub key.' });
+  }
+  let deploy: WorkQueueDeploy | undefined;
+  if (req.deploy !== undefined && req.deploy !== null) {
+    const parsed = parseRunDeploy(req.deploy);
+    if (!parsed.ok) return refuse({ ok: false, code: 'INVALID_DEPLOY', message: parsed.message });
+    deploy = parsed.deploy;
   }
   if (keys.length > WORK_KEYS_MAX) {
     return refuse({ ok: false, code: 'TOO_MANY_KEYS', message: `At most ${WORK_KEYS_MAX} keys per entry.` });
@@ -305,6 +326,7 @@ export function enterQueue(
     state: runs ? 'running' : 'waiting',
     enteredAt: now,
     ...(runs ? { grantedAt: now, notifiedAt: now } : {}),
+    ...(deploy ? { deploy } : {}),
   };
   const next: WorkQueueLedger = { ...ledger, seq, entries: [...ledger.entries, entry] };
   return {
@@ -349,7 +371,19 @@ function recordOf(entry: WorkQueueEntry, end: WorkQueueEnd, now: number, reason?
     endedAt: now,
     end,
     ...(reason ? { reason } : {}),
+    ...(entry.deploy ? { deploy: { ...entry.deploy } } : {}),
+    ...(entry.progress ? { progress: { ...entry.progress } } : {}),
   };
+}
+
+/**
+ * A record as anyone who lists the lanes sees it: without the run's progress (its report link may be the only key to
+ * the report). The host's lane threads read the full record from the ledger.
+ */
+export function publicRecord(r: LineRecord): LineRecord {
+  if (!r.progress) return r;
+  const { progress: _progress, ...rest } = r;
+  return rest;
 }
 
 export function endEntry(
@@ -367,7 +401,7 @@ export function endEntry(
           ok: false,
           code: 'ALREADY_ENDED',
           message: `${req.id} already ended (${past.end}${past.reason ? `: ${past.reason}` : ''}).`,
-          ended: past,
+          ended: publicRecord(past),
         },
       };
     }
@@ -449,6 +483,63 @@ export function forgetQueue(
   return { ledger: { ...ledger, records }, result: { ok: true, removed: ledger.records.length - records.length } };
 }
 
+export type ProgressResult =
+  | { ok: true; entry: WorkQueueEntry; progress: WorkQueueProgress }
+  | {
+      ok: false;
+      code: 'INVALID_PROGRESS' | 'TOO_MANY_ISSUES' | 'UNKNOWN_ENTRY' | 'NOT_HOLDER' | 'ALREADY_ENDED';
+      message: string;
+    };
+
+/**
+ * The holder reports how far its run got: totals, each issue's status, the report link. Merged into the
+ * entry's progress (`mergeProgress`); only the holder's thread may report, and only while the entry is in line.
+ * A waiting entry's report is kept, but only a running entry (one that holds the lane) can start. A report that would
+ * take the run past {@link RUN_ISSUES_MAX} issues is refused whole (`TOO_MANY_ISSUES`) — no key is ever dropped, so a
+ * later failure can never vanish from the batch.
+ */
+export function setProgress(
+  ledger: WorkQueueLedger,
+  req: { id: string; actor: Pick<WorkQueueHolder, 'channel' | 'threadTs'>; progress: unknown },
+  now: number,
+): { ledger: WorkQueueLedger; result: ProgressResult } {
+  const at = ledger.entries.findIndex((e) => e.id === req.id);
+  if (at < 0) {
+    const past = ledger.records.some((r) => r.id === req.id);
+    return {
+      ledger,
+      result: past
+        ? { ok: false, code: 'ALREADY_ENDED', message: `${req.id} already ended; its progress is closed.` }
+        : { ok: false, code: 'UNKNOWN_ENTRY', message: `No entry ${req.id}.` },
+    };
+  }
+  const entry = ledger.entries[at];
+  if (!sameHolder(req.actor, entry.holder)) {
+    return {
+      ledger,
+      result: { ok: false, code: 'NOT_HOLDER', message: `${req.id} belongs to another thread; only it reports.` },
+    };
+  }
+  const parsed = parseRunProgress(req.progress);
+  if (!parsed.ok) return { ledger, result: { ok: false, code: 'INVALID_PROGRESS', message: parsed.message } };
+  const progress = mergeProgress(entry.progress, parsed.progress, now, entry.state === 'running');
+  const listed = progress.issues?.length ?? 0;
+  if (listed > RUN_ISSUES_MAX) {
+    return {
+      ledger,
+      result: {
+        ok: false,
+        code: 'TOO_MANY_ISSUES',
+        message: `A run lists at most ${RUN_ISSUES_MAX} issues; this report would make it ${listed}. Nothing was kept.`,
+      },
+    };
+  }
+  const updated: WorkQueueEntry = { ...entry, progress };
+  const entries = [...ledger.entries];
+  entries[at] = updated;
+  return { ledger: { ...ledger, entries }, result: { ok: true, entry: updated, progress } };
+}
+
 /** Stamp that the holder of a running entry was told it runs. Same ledger when there is nothing to stamp. */
 export function markNotified(ledger: WorkQueueLedger, id: string, now: number): WorkQueueLedger {
   const at = ledger.entries.findIndex((e) => e.id === id && e.state === 'running' && e.notifiedAt === undefined);
@@ -496,7 +587,8 @@ export function queueViews(
       recent: ledger.records
         .filter((r) => r.queue === id)
         .slice(-recentPerQueue)
-        .reverse(),
+        .reverse()
+        .map(publicRecord),
     };
   });
 }

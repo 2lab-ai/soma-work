@@ -351,7 +351,7 @@ export class GoalHandler implements CommandHandler {
     if (index === undefined && current?.status === 'active' && current.stall) {
       return this.resumeStalledGoal(channel, threadTs, session, current);
     }
-    // .prd/39 D8 · D12 — a stopped goal (judge-failed, start-failed, resume-failed, person-stopped) runs again.
+    // .prd/39 D8 · D12 — a stopped goal (judge-failed, start-failed, resume-failed, unclean-exit, person-stopped) runs again.
     if (index === undefined && current && reopenStoppedGoal(current)) {
       this.persistGoalChange(session, { drive: 'kick' });
       await this.deps.slackApi.postSystemMessage(

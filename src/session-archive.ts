@@ -21,6 +21,7 @@ import { calculateTokenCost } from './metrics/model-registry';
 import { isSafePathSegment, normalizeTmpPath } from './path-utils';
 import type { AgentRegistry } from './session/agent-registry';
 import type { TaskLedger } from './session/task-ledger';
+import { waitsOnOwner } from './session-owner-wait';
 import type { TaskPlanGate } from './task-turn/task-plan';
 import type {
   ActivityState,
@@ -128,6 +129,12 @@ export interface ArchivedSession {
    * `lastActivity` moves on user input only, so it cannot say this.
    */
   doneAt?: number;
+  /**
+   * Z 2026-12-01 — its sleep ran out while it still waited on its owner ({@link waitsOnOwner}): the board lists it in
+   * 응답 대기 아카이브, not 완료. Absent otherwise, and in archives written before it existed (the board then reads
+   * `finalActivityState`).
+   */
+  awaitingOwner?: true;
 
   // Dashboard v2.1 — snapshot so closed sessions still contribute to
   // thread-level totals once the live session is gone from memory.
@@ -244,6 +251,7 @@ function sessionToArchive(
     finalState: session.state,
     finalActivityState: session.activityState,
     doneAt: archiveDoneAt(session, now),
+    awaitingOwner: reason === 'sleep_expired' && waitsOnOwner(session) ? true : undefined,
 
     // Dashboard v2.1 — snapshot busy time + compactionCount so thread
     // aggregate keeps rendering historic totals after the live session
