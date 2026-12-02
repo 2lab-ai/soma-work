@@ -204,6 +204,8 @@ export interface UninstallOptions {
   readonly onRemoved?: () => void;
   /** Called once the turns an agent left are ended, before anything is removed (tests change the home from it). */
   readonly onRecovered?: () => void;
+  /** Called before each entry under `run` is removed, once its folder was checked (tests swap a folder from it). */
+  readonly onRemoving?: (full: string) => void;
   /** How the turns an agent left are seen and ended (tests replace it; the default reads the OS). */
   readonly processes?: ProcessHooks;
 }
@@ -265,7 +267,7 @@ function folderIdentity(dir: string): string | undefined {
  * folder `id` names (not a link put in its place); a link or file is unlinked itself, and only a real folder is entered
  * (pinned the same way).
  */
-function removeInside(dir: string, id: string, keep?: string): void {
+function removeInside(dir: string, id: string, keep?: string, onEntry?: (full: string) => void): void {
   const same = () => {
     if (folderIdentity(dir) !== id) {
       throw new ServiceError(
@@ -277,19 +279,20 @@ function removeInside(dir: string, id: string, keep?: string): void {
   for (const name of fs.readdirSync(dir)) {
     if (name === keep) continue;
     same();
-    removeOne(path.join(dir, name));
+    onEntry?.(path.join(dir, name));
+    removeOne(path.join(dir, name), onEntry);
   }
 }
 
 /** Remove one path, never following a link: a real folder is emptied (pinned to its identity) and removed. */
-function removeOne(full: string): void {
+function removeOne(full: string, onEntry?: (full: string) => void): void {
   const sub = folderIdentity(full);
   try {
     if (sub === undefined) {
       fs.unlinkSync(full);
       return;
     }
-    removeInside(full, sub);
+    removeInside(full, sub, undefined, onEntry);
     fs.rmdirSync(full);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -473,7 +476,7 @@ export async function uninstallService(
       }
       // The run folder but its lock, which is uninstall's until the end — the very folder it checked and locked.
       stillRun();
-      if (lockedRun !== undefined) removeInside(options.paths.run, lockedRun, LOCK_FILE);
+      if (lockedRun !== undefined) removeInside(options.paths.run, lockedRun, LOCK_FILE, options.onRemoving);
       // The marker goes only while it still reads as it did when uninstall looked.
       const marker = path.join(options.paths.home, OWNED_FILE);
       try {
