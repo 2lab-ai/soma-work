@@ -262,37 +262,99 @@ function folderIdentity(dir: string): string | undefined {
   }
 }
 
-/**
- * Remove what the folder `dir` holds (but `keep`), never through a link: before each step `dir` must still be the very
- * folder `id` names (not a link put in its place); a link or file is unlinked itself, and only a real folder is entered
- * (pinned the same way).
- */
-function removeInside(dir: string, id: string, keep?: string, onEntry?: (full: string) => void): void {
-  const same = () => {
-    if (folderIdentity(dir) !== id) {
-      throw new ServiceError(
-        `${dir} changed while uninstall removed it (not the folder it checked): nothing more was removed`,
-      );
-    }
-  };
-  same();
-  for (const name of fs.readdirSync(dir)) {
-    if (name === keep) continue;
-    same();
-    onEntry?.(path.join(dir, name));
-    removeOne(path.join(dir, name), onEntry);
+/** The identity (device and inode) of the folder the process works in — undefined when it cannot be read. */
+function workingFolderIdentity(): string | undefined {
+  try {
+    const stat = fs.statSync('.', { bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return undefined;
   }
 }
 
+function changedWhileRemoved(dir: string): ServiceError {
+  return new ServiceError(
+    `${dir} changed while uninstall removed it (not the folder it checked): nothing more was removed`,
+  );
+}
+
+/** Run `step`; false when what it names is gone already (ENOENT). */
+function unlessGone(step: () => void): boolean {
+  try {
+    step();
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/**
+ * Remove what the folder `dir` holds (but `keep`) from that very folder, never through a link. Node has no `unlinkat`,
+ * so the removal runs in the folder: the process's working folder is moved into `dir` and must be the folder `id`
+ * names, and every entry is named relative to it (`./name`). The working folder holds the folder itself, not its path,
+ * so a link put in place of `dir` (or of a folder above it) after a check cannot turn a removal to the folder it points
+ * to; and the removal stops as soon as `dir` no longer names that folder. The working folder is put back after. Only
+ * `soma-agent uninstall` — a one-shot command, never the agent — removes, and synchronously: nothing else in the process
+ * runs while the working folder is moved.
+ */
+function removeInside(dir: string, id: string, keep?: string, onEntry?: (full: string) => void): void {
+  const at = path.resolve(dir);
+  if (folderIdentity(at) !== id) throw changedWhileRemoved(at);
+  let back: string | undefined;
+  try {
+    back = process.cwd();
+  } catch {
+    back = undefined; // The folder the command was started in is gone: it ends in the root instead.
+  }
+  process.chdir(at);
+  try {
+    emptyWorkingFolder(at, id, keep, onEntry);
+  } finally {
+    process.chdir(back ?? path.parse(at).root);
+  }
+}
+
+/**
+ * Empty the working folder — `dir`, the folder `id` names — but `keep`. Before each entry and at the end, the working
+ * folder must still be that folder and `dir` must still name it. A link or file is unlinked itself; only a real folder
+ * is entered (and must be the folder its `lstat` named), emptied the same way, left, and removed.
+ */
+function emptyWorkingFolder(dir: string, id: string, keep: string | undefined, onEntry?: (full: string) => void): void {
+  const same = () => {
+    if (workingFolderIdentity() !== id || folderIdentity(dir) !== id) throw changedWhileRemoved(dir);
+  };
+  for (const name of fs.readdirSync('.')) {
+    if (name === keep) continue;
+    same();
+    onEntry?.(path.join(dir, name));
+    const entry = `./${name}`;
+    const sub = folderIdentity(entry);
+    if (sub === undefined) {
+      unlessGone(() => fs.unlinkSync(entry));
+      continue;
+    }
+    if (!unlessGone(() => process.chdir(entry))) continue;
+    try {
+      emptyWorkingFolder(path.join(dir, name), sub, undefined, onEntry);
+    } finally {
+      process.chdir('..');
+    }
+    same();
+    unlessGone(() => fs.rmdirSync(entry));
+  }
+  same();
+}
+
 /** Remove one path, never following a link: a real folder is emptied (pinned to its identity) and removed. */
-function removeOne(full: string, onEntry?: (full: string) => void): void {
+function removeOne(full: string): void {
   const sub = folderIdentity(full);
   try {
     if (sub === undefined) {
       fs.unlinkSync(full);
       return;
     }
-    removeInside(full, sub, undefined, onEntry);
+    removeInside(full, sub);
     fs.rmdirSync(full);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
