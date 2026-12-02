@@ -376,10 +376,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
    * reading the whole set again: whatever a scan finds — first or late, a replacement included — becomes a target
    * (identity: pid and start time) that gets SIGTERM, then SIGKILL after the grace (at least `killGraceMs`, and at least
    * MIN_CONFIRMATION_SCANS scans at the speed measured); each signal goes only to a target that is still the same
-   * process, read again right before it. True once MIN_CONFIRMATION_SCANS complete scans in a row find nothing and no
-   * target is left. False at the cleanup deadline (what is still found then gets SIGKILL) or when a lookup fails: what
-   * the other lookups found and the CLI's process group (its members cannot be watched then) still get SIGTERM, the
-   * grace and SIGKILL first.
+   * process (pid and start time), read again right before it, or — when that read fails, or its start time was never
+   * read — that this scan found. A target nothing vouches for gets no signal of its own: it stays, and the exit says
+   * `cleared: false`. True once MIN_CONFIRMATION_SCANS complete scans in a row find nothing and no target is left.
+   * False at the cleanup deadline (what is still found then gets SIGKILL) or when a lookup fails: what the other
+   * lookups found and the CLI's process group (its members cannot be watched then) still get SIGTERM, the grace and
+   * SIGKILL first.
    */
   const endSession = async (): Promise<boolean> => {
     if (pid === undefined) return true;
@@ -402,14 +404,21 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       row !== undefined &&
       !row.state.startsWith('Z') &&
       (target.started === undefined || target.started === row.started);
-    /** Signals the targets that are still the same processes (read again now); drops the ones that are not. */
-    const signalTargets = async (pids: readonly number[], signal: NodeJS.Signals): Promise<number[]> => {
+    /**
+     * Signals the targets that are still the same processes (read again now); drops the ones that are not. A target
+     * whose pid and start time cannot be checked now (the read fails, or its start time was never read) is signalled
+     * only when this scan found it (`current`): a pid from an earlier scan may be another program's by now.
+     */
+    const signalTargets = async (
+      pids: readonly number[],
+      signal: NodeJS.Signals,
+      current: ReadonlySet<number>,
+    ): Promise<number[]> => {
       if (pids.length === 0) return [];
       let rows: readonly ProcessRow[] | undefined;
       try {
         rows = await listProcesses();
       } catch (error) {
-        // Their identity cannot be checked now: they were read a moment ago, so they are signalled anyway.
         fail((error as Error).message);
       }
       const signalled: number[] = [];
@@ -422,8 +431,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
             targets.delete(target);
             continue;
           }
-          known.started ??= row?.started;
-        }
+          if (known.started === undefined) {
+            if (!current.has(target)) continue;
+            known.started = row?.started;
+          }
+        } else if (!current.has(target)) continue;
         signalled.push(target);
       }
       signalPids(signalled, signal);
@@ -435,6 +447,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       for (;;) {
         const begun = Date.now();
         const { found, failures, rows } = await turnProcesses(sid);
+        const current = new Set(found);
         slowestScanMs = Math.max(slowestScanMs, Date.now() - begun);
         if (failures.length > 0) fail(failures.join('; '));
         // A target this scan's list shows gone (or as another program) is done with.
@@ -458,7 +471,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         if (emptyInARow >= MIN_CONFIRMATION_SCANS) return true;
         const now = Date.now();
         if (now >= deadline) {
-          await signalTargets([...targets.keys()], 'SIGKILL');
+          await signalTargets([...targets.keys()], 'SIGKILL', current);
           if (blind) signalGroup(sid, 'SIGKILL');
           return false;
         }
@@ -466,9 +479,10 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
         await signalTargets(
           due.map(([target]) => target),
           'SIGKILL',
+          current,
         );
         const fresh = [...targets].filter(([, known]) => known.termAt === undefined).map(([target]) => target);
-        for (const target of await signalTargets(fresh, 'SIGTERM')) {
+        for (const target of await signalTargets(fresh, 'SIGTERM', current)) {
           const known = targets.get(target);
           if (known) known.termAt = now;
         }
