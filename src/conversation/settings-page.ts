@@ -28,6 +28,7 @@ import { DICTATION_SERVER_JS } from './dictation-server-client';
 import { DICTATION_CLIENT_JS, DICTATION_TAB_CSS, DICTATION_TAB_HTML } from './settings-dictation-tab';
 import { LAYOUT_CLIENT_JS, LAYOUT_TAB_CSS, LAYOUT_TAB_HTML } from './settings-layout-tab';
 import { MEMORY_CLIENT_JS, MEMORY_TAB_CSS, MEMORY_TAB_HTML } from './settings-memory-tab';
+import { NODES_CLIENT_JS, NODES_TAB_CSS, NODES_TAB_HTML } from './settings-nodes-tab';
 import { PROJECT_CLIENT_JS, PROJECT_TAB_CSS, PROJECT_TAB_HTML } from './settings-project-tab';
 import { SECRETS_CLIENT_JS, SECRETS_TAB_CSS, SECRETS_TAB_HTML } from './settings-secrets-tab';
 import { SERVER_TOOLS_CLIENT_JS, SERVER_TOOLS_TAB_CSS, SERVER_TOOLS_TAB_HTML } from './settings-server-tools-tab';
@@ -68,6 +69,16 @@ export const SETTINGS_TABS: SettingsPageTab[] = [
   // 받아쓰기 (SSOT 2026-11-02, epic #737): this device's engine — kept in this browser only — and its recogniser's details.
   { id: 'dictation', label: '받아쓰기', icon: 'mic' },
 ];
+
+/** 노드 (#1529): my registered machines (an admin in admin mode: everyone's) — only while node registration is on. */
+export const NODES_SETTINGS_TAB: SettingsPageTab = { id: 'nodes', label: '노드', icon: 'agent' };
+
+/** The tabs this host shows: {@link SETTINGS_TABS}, and 노드 after 스킬 when remote node registration is on. */
+export function settingsTabs(options: { readonly remoteNodes: boolean }): SettingsPageTab[] {
+  if (!options.remoteNodes) return SETTINGS_TABS;
+  const at = SETTINGS_TABS.findIndex((t) => t.id === 'skills') + 1;
+  return [...SETTINGS_TABS.slice(0, at), NODES_SETTINGS_TAB, ...SETTINGS_TABS.slice(at)];
+}
 
 export const SETTINGS_PAGE_CSS = String.raw`
 *,*::before,*::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -747,6 +758,7 @@ function onTabShown(id) {
   if (id === 'server-tools' && !_stLoaded) loadServerTools();
   if (id === 'task-queue' && !_tqLoaded) loadTaskQueue();
   if (id === 'workers' && !_wkLoaded) loadWorkers();
+  if (id === 'nodes' && !_ndLoaded && typeof loadNodes === 'function') loadNodes();
   if (id === 'layout' && !_layLoaded) loadLayout();
   if (id === 'dictation' && !_dicLoaded) loadDictationTab();
 }
@@ -757,6 +769,8 @@ export function renderSettingsPage(tabs: SettingsPageTab[] = SETTINGS_TABS): str
   const tabsJson = JSON.stringify(
     tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon, ...(t.adminOnly ? { adminOnly: true } : {}) })),
   ).replace(/</g, '\\u003c');
+  // 노드 (#1529) ships only to a host that lists it: no markup, style or script of it otherwise.
+  const nodes = tabs.some((t) => t.id === 'nodes');
   return `<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -773,7 +787,7 @@ export function renderSettingsPage(tabs: SettingsPageTab[] = SETTINGS_TABS): str
 <style id="ui-kit">
 ${uiLibKitCss()}
 </style>
-<style>${SETTINGS_PAGE_CSS}${MEMORY_TAB_CSS}${PROJECT_TAB_CSS}${SKILLS_TAB_CSS}${SECRETS_TAB_CSS}${SERVER_TOOLS_TAB_CSS}${TASK_QUEUE_TAB_CSS}${WORKERS_TAB_CSS}${LAYOUT_TAB_CSS}${DICTATION_TAB_CSS}</style>
+<style>${SETTINGS_PAGE_CSS}${MEMORY_TAB_CSS}${PROJECT_TAB_CSS}${SKILLS_TAB_CSS}${SECRETS_TAB_CSS}${SERVER_TOOLS_TAB_CSS}${TASK_QUEUE_TAB_CSS}${WORKERS_TAB_CSS}${nodes ? NODES_TAB_CSS : ''}${LAYOUT_TAB_CSS}${DICTATION_TAB_CSS}</style>
 <!-- Tokens — @2lab.ai/ui is the single source, as on the dashboard (P10, P9): its tokens.css puts every
      --ui-* on :root and [data-theme="light|dark"], and the page's names are aliases of them. -->
 <style id="ui-tokens">
@@ -795,6 +809,7 @@ ${SECRETS_TAB_HTML}
 ${SERVER_TOOLS_TAB_HTML}
 ${TASK_QUEUE_TAB_HTML}
 ${WORKERS_TAB_HTML}
+${nodes ? NODES_TAB_HTML : ''}
 ${LAYOUT_TAB_HTML}
 ${DICTATION_TAB_HTML}
 </ui-tabs>
@@ -809,7 +824,7 @@ ${DICTATION_TAB_HTML}
     </div>
   </form>
 </dialog>
-<script>${MEMORY_CLIENT_JS}${PROJECT_CLIENT_JS}${SKILLS_CLIENT_JS}${SECRETS_CLIENT_JS}${SERVER_TOOLS_CLIENT_JS}${TASK_QUEUE_CLIENT_JS}${WORKERS_CLIENT_JS}${VIEW_LAYOUT_CLIENT_JS}${LAYOUT_CLIENT_JS}${DICTATION_PREF_JS}${DICTATION_SERVER_JS}${DICTATION_BROWSER_JS}${DICTATION_CLIENT_JS}${TAB_HOOKS_JS}${SETTINGS_CLIENT_JS}</script>
+<script>${MEMORY_CLIENT_JS}${PROJECT_CLIENT_JS}${SKILLS_CLIENT_JS}${SECRETS_CLIENT_JS}${SERVER_TOOLS_CLIENT_JS}${TASK_QUEUE_CLIENT_JS}${WORKERS_CLIENT_JS}${nodes ? NODES_CLIENT_JS : ''}${VIEW_LAYOUT_CLIENT_JS}${LAYOUT_CLIENT_JS}${DICTATION_PREF_JS}${DICTATION_SERVER_JS}${DICTATION_BROWSER_JS}${DICTATION_CLIENT_JS}${TAB_HOOKS_JS}${SETTINGS_CLIENT_JS}</script>
 <script type="module" src="/dashboard/ui/app-bar.js?v=${UI_LIB_VERSION}"></script>
 <script type="module" src="/dashboard/ui/setting-row.js?v=${UI_LIB_VERSION}"></script>
 <!-- <ui-settings-nav> and the library's own row filter (applySettingsFilter) for the page script's applyFilter. -->

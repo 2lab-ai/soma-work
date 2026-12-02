@@ -224,7 +224,7 @@ export function extractTextKeys(): Map<string, Found> {
 /** The pages as a Korean user gets them (no request state: empty boards, a sample conversation). */
 export async function renderPages(): Promise<Record<string, string>> {
   const { renderDashboardPage } = await import('../../src/conversation/dashboard');
-  const { renderSettingsPage } = await import('../../src/conversation/settings-page');
+  const { renderSettingsPage, settingsTabs } = await import('../../src/conversation/settings-page');
   const viewer = await import('../../src/conversation/viewer');
   const auth = await import('../../src/conversation/auth-pages');
   const now = Date.UTC(2026, 10, 2);
@@ -245,7 +245,8 @@ export async function renderPages(): Promise<Record<string, string>> {
   };
   return {
     dashboard: renderDashboardPage(),
-    settings: renderSettingsPage(),
+    // Every tab, the ones a switch shows included (노드, #1529).
+    settings: renderSettingsPage(settingsTabs({ remoteNodes: true })),
     list: viewer.renderConversationListPage([
       { id: 'c1', ownerName: 'owner', title: 'title', createdAt: now, updatedAt: now, turnCount: 0 } as never,
     ]),

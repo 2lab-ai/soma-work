@@ -20,6 +20,7 @@ import { IS_DEV } from '../env-paths';
 import { registerHookRoutes } from '../hooks';
 import { Logger } from '../logger';
 import { getPhoneCallStore } from '../phone/store-instance';
+import { getRemoteNodesConfig } from '../remote-nodes-config';
 import { userSettingsStore } from '../user-settings-store';
 import { registerArtifactRoutes } from './artifact-routes';
 import { registerCodeChangesRoutes } from './code-changes-routes';
@@ -779,6 +780,19 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   registerWorkersRoutes(server, authMiddleware, csrfMiddleware);
   // #1555 — the main node view: every process soma-work started, the leftovers a task left behind, kill · cleanup.
   registerNodeProcessRoutes(server, authMiddleware, csrfMiddleware);
+  // Remote execution nodes (#1529): the installer, registration, the node connections and the 노드 tab's list — only
+  // while config.json remoteNodes.registration is on. Off, the module is never loaded and every path is a 404.
+  const remoteNodes = getRemoteNodesConfig();
+  if (remoteNodes.registration) {
+    const { registerRemoteNodeRoutes } = await import('../remote-node/routes');
+    const { getRemoteNodeServices } = await import('../remote-node/services');
+    registerRemoteNodeRoutes(server, {
+      config: remoteNodes,
+      services: getRemoteNodeServices(),
+      authMiddleware,
+      csrfMiddleware,
+    });
+  }
 
   // Health check
   server.get('/health', async (_request, reply) => {

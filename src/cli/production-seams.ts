@@ -66,6 +66,11 @@ export const PACKAGED_CONFIG_ASSET = 'config.default.json';
 export const PACKAGED_PROMPT_ASSET = '.system.prompt.example';
 /** The executable controller entry the formula links. */
 export const PACKAGED_CONTROLLER_ENTRY = 'dist/cli/index.js';
+/**
+ * The node agent the daemon hands out (`GET /agent/bundle/<sha256>.mjs`, #1529): `packages/soma-agent` as one esbuild
+ * file (`npm run build:agent`). `src/remote-node/agent-bundle.ts` serves this path (a test keeps the two equal).
+ */
+export const PACKAGED_AGENT_BUNDLE = 'dist/agent/soma-agent.mjs';
 
 /**
  * What `somawork doctor`'s runtime check requires of an install.
@@ -78,6 +83,7 @@ export const PACKAGED_CONTROLLER_ENTRY = 'dist/cli/index.js';
 export const RUNTIME_ASSETS: readonly DoctorRuntimeAsset[] = [
   ...REQUIRED_RUNTIME_ENTRIES.map((entry) => ({ path: entry, required: true })),
   { path: PACKAGED_CONTROLLER_ENTRY, required: true },
+  { path: PACKAGED_AGENT_BUNDLE, required: true },
   { path: PACKAGED_CONFIG_ASSET, required: true },
   { path: PACKAGED_PROMPT_ASSET, required: true },
   { path: CANONICAL_MANIFEST_RELATIVE_PATH, required: true },

@@ -51,6 +51,11 @@ const APPROVAL_RECORD_FILES: readonly string[] = [
   'instruction-approvals.json',
   // The secret store's audit ledger (secret-access WU1, #1337): only the dashboard's secret routes append to it.
   'secret-audit.jsonl',
+  // Remote execution nodes (#1529): the node registry (who owns which key), the registration tokens and their audit
+  // ledger — only the node routes and `agent install` write them (src/remote-node/).
+  'remote-nodes.json',
+  'remote-node-tokens.json',
+  'remote-node-audit.jsonl',
 ];
 
 /**

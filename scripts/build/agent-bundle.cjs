@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+/**
+ * Build the node agent the main host hands out (#1529): `packages/soma-agent` — and `@soma/remote-node`, `ws` — as one
+ * ES module file, the thing `GET /agent/bundle/<sha256>.mjs` serves and the install script checks.
+ *
+ *   node scripts/build/agent-bundle.cjs [outfile]      default dist/agent/soma-agent.mjs
+ *
+ * `npm run build` runs it (`build:agent`), after `tsc`. It bundles from the TypeScript sources (the workspace's own
+ * `@soma/remote-node`, aliased to its `src/`), so it never ships a stale package build. Node 20 is the oldest Node
+ * the installer accepts. `ws`'s optional native helpers stay out: it falls back to plain JS without them.
+ *
+ * An ES module has no `require`, which the bundled CommonJS (`ws`) calls for Node built-ins: the banner gives it one.
+ */
+'use strict';
+
+const path = require('node:path');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const outfile = path.resolve(repoRoot, process.argv[2] || 'dist/agent/soma-agent.mjs');
+
+let esbuild;
+try {
+  esbuild = require('esbuild');
+} catch {
+  console.error('agent-bundle: esbuild is not installed; run npm ci');
+  process.exit(1);
+}
+
+esbuild
+  .build({
+    absWorkingDir: repoRoot,
+    entryPoints: ['packages/soma-agent/src/cli.ts'],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node20',
+    alias: { '@soma/remote-node': './packages/remote-node/src' },
+    external: ['bufferutil', 'utf-8-validate'],
+    banner: {
+      js: "import { createRequire as __somaAgentCreateRequire } from 'node:module';\nconst require = __somaAgentCreateRequire(import.meta.url);",
+    },
+    logLevel: 'warning',
+  })
+  .then(() => {
+    require('node:fs').chmodSync(outfile, 0o755);
+  })
+  .catch(() => {
+    // esbuild already printed what failed.
+    process.exit(1);
+  });

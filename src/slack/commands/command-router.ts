@@ -2,6 +2,7 @@ import { setCommandRouterProviders } from '@soma/slack/commands/command-router';
 import type { ClaudeHandler } from '../../claude-handler';
 import { getReportDeps } from '../../metrics';
 import { AdminHandler } from './admin-handler';
+import { AgentInstallHandler } from './agent-install-handler';
 import { AuthHandler } from './auth-handler';
 import { AutoCompactHandler } from './autocompact-handler';
 import { AutoskillHandler } from './autoskill-handler';
@@ -94,6 +95,8 @@ setCommandRouterProviders({
         new CwdHandler(deps as any),
         new McpHandler(deps as any),
         new DashboardHandler(),
+        // `agent install` (#1529): only while config.json remoteNodes.registration is on — off, not a command.
+        new AgentInstallHandler(),
         new MarketplaceHandler(deps as any),
         pluginsHandler,
         // Must precede `skillForceHandler`: `set autoskill $a, $b` contains

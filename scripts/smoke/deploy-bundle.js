@@ -37,6 +37,8 @@ const requiredRootFiles = [
   // materializes at 0700/0600) belongs to scripts/smoke/setup-package.js. What
   // is asserted here is only that no bundle can be staged without them.
   'dist/cli/index.js',
+  // The node agent the daemon serves to nodes (#1529, `GET /agent/bundle/<sha256>.mjs`).
+  'dist/agent/soma-agent.mjs',
   'config.default.json',
   '.system.prompt.example',
   'infra/slack/slack-app-manifest.json',

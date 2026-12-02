@@ -12,8 +12,9 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Logger } from '../logger';
+import { isNodeRegistrationOn } from '../remote-nodes-config';
 import { SettingsError, type SettingsRegistry } from '../user-settings-registry';
-import { renderSettingsPage } from './settings-page';
+import { renderSettingsPage, settingsTabs } from './settings-page';
 
 const logger = new Logger('SettingsRoutes');
 
@@ -47,7 +48,10 @@ export function registerSettingsRoutes(
   // The settings page (SSOT 2026-10-23 T2/T5). A static path, so it wins over
   // the dashboard's `/dashboard/:userId` route.
   server.get('/dashboard/settings', read, async (_request, reply) => {
-    reply.header('Cache-Control', 'no-store').type('text/html; charset=utf-8').send(renderSettingsPage());
+    reply
+      .header('Cache-Control', 'no-store')
+      .type('text/html; charset=utf-8')
+      .send(renderSettingsPage(settingsTabs({ remoteNodes: isNodeRegistrationOn() })));
   });
 
   server.get('/api/settings', read, async (request, reply) => {
