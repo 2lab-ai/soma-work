@@ -1,28 +1,30 @@
 /**
- * V4c.3 (#1533, RN-4c, R21 — review R1 of #1553): the 변경점 tab of a node card says the feature is not there yet — the
- * server's 409 `node_card_unsupported` sentence (put in the reader's language on the way out), never "아직 변경 기록이
- * 없습니다" (as if nothing changed) or a failed read. Executed from the shipped client code.
+ * RN-7 (#1538, V7.1) — the 변경점 tab of a node card is the same tab a main card has: the node's checkouts read into the
+ * same document. What it adds: an offline node is said ("노드 오프라인" — the last read shown under it, never "no changes
+ * yet"), and for the card's owner and admins (`node.files`) a checkout file's layer offers its content as it is on the
+ * node (`changes/node-file`), shown escaped. Executed from the shipped client code.
  */
 import { describe, expect, it } from 'vitest';
 import { CODE_CHANGES_JS } from '../code-changes-client';
 
 type Api = {
   chgLoad: (cid: string, refresh: boolean) => Promise<void>;
-  chgNoteCard: (cid: string, at: number) => void;
   chgPaint: () => void;
+  chgSourceHtml: (s: Record<string, unknown>) => string;
+  chgNodeFile: (p: string) => Promise<void>;
   state: () => Record<string, any>;
   setState: (s: Record<string, any>) => void;
 };
 
-const NODE_TEXT = '노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)';
+type El = { innerHTML: string; _chgHtml?: string };
 
-function load(el: { innerHTML: string; _chgHtml?: string }, fetch: (url: string) => Promise<unknown>): Api {
-  const document = { getElementById: (id: string) => (id === 'panel-changes' ? el : null) };
+function load(els: Record<string, El>, fetch: (url: string) => Promise<unknown>): Api {
+  const document = { getElementById: (id: string) => els[id] ?? null };
   const fn = new Function(
     'document',
     'fetch',
     `${CODE_CHANGES_JS}
-    return { chgLoad, chgNoteCard, chgPaint, state: function() { return _chg; }, setState: function(s) { _chg = s; } };`,
+    return { chgLoad, chgPaint, chgSourceHtml, chgNodeFile, state: function() { return _chg; }, setState: function(s) { _chg = s; } };`,
   );
   return fn(document, fetch) as Api;
 }
@@ -30,34 +32,81 @@ function load(el: { innerHTML: string; _chgHtml?: string }, fetch: (url: string)
 const answer = (status: number, body: unknown) =>
   Promise.resolve({ status, ok: status >= 200 && status < 300, json: async () => body });
 
-describe('변경점 tab — a node card (R21)', () => {
-  it('a 409 node_card_unsupported paints the server’s sentence, not "no changes yet" nor a failed read', async () => {
-    const el: { innerHTML: string; _chgHtml?: string } = { innerHTML: '' };
-    const calls: string[] = [];
-    const api = load(el, (url) => {
-      calls.push(url);
-      return answer(409, { error: NODE_TEXT, code: 'node_card_unsupported' });
-    });
+const DOC = {
+  version: 1,
+  conversationId: 'c1',
+  owner: { id: 'U1', name: 'o' },
+  updatedAt: 9,
+  checkouts: [
+    {
+      id: '0123456789',
+      repo: 'acme/web',
+      dir: 'repo',
+      uncommitted: { files: [{ path: 'src/a.ts', status: 'modified', additions: 1, deletions: 1 }], additions: 1, deletions: 1 },
+      committed: { files: [], additions: 0, deletions: 0, commits: [] },
+    },
+  ],
+  prs: [],
+  counted: { commits: [] },
+};
+
+describe('변경점 tab — a node card (RN-7)', () => {
+  it('paints the node card’s document as any card’s', async () => {
+    const tab: El = { innerHTML: '' };
+    const api = load({ 'panel-changes': tab }, () => answer(200, { doc: DOC, live: true, node: { files: true } }));
     api.setState({ ...api.state(), cid: 'c1', doc: null, state: 'loading' });
-    await api.chgLoad('c1', false);
-    expect(el.innerHTML).toContain('노드 카드에서는 아직 지원 안 함');
-    expect(el.innerHTML).toContain('RN-7');
-    expect(el.innerHTML).not.toContain('아직 변경 기록이 없습니다');
-    expect(el.innerHTML).not.toContain('변경점을 불러오지 못했어요');
-    // A card push does not read again: the answer stays what it is.
-    api.chgNoteCard('c1', Date.now());
-    expect(calls).toHaveLength(1);
+    await api.chgLoad('c1', true);
+    expect(tab.innerHTML).toContain('src');
+    expect(tab.innerHTML).not.toContain('노드 카드에서는 아직 지원 안 함');
+    expect(tab.innerHTML).not.toContain('노드 오프라인');
   });
 
-  it('the sentence is escaped, and without one the tab still says the feature is not on node cards yet', () => {
-    const el: { innerHTML: string; _chgHtml?: string } = { innerHTML: '' };
-    const api = load(el, () => answer(200, {}));
-    api.setState({ ...api.state(), cid: 'c1', doc: null, state: 'node', note: '<b>x</b>' });
-    api.chgPaint();
-    expect(el.innerHTML).toContain('&lt;b&gt;x&lt;/b&gt;');
-    api.setState({ ...api.state(), note: '' });
-    el._chgHtml = '';
-    api.chgPaint();
-    expect(el.innerHTML).toContain('노드 카드에서는 아직 지원 안 함');
+  it('an offline node: "노드 오프라인" over the last read; with no read yet, said instead of "no changes yet"', async () => {
+    const tab: El = { innerHTML: '' };
+    const offline = { files: true, offline: true, note: '노드 오프라인' };
+    const api = load({ 'panel-changes': tab }, () => answer(200, { doc: DOC, live: false, node: offline }));
+    api.setState({ ...api.state(), cid: 'c1', doc: null, state: 'loading' });
+    await api.chgLoad('c1', true);
+    expect(tab.innerHTML).toContain('노드 오프라인');
+    expect(tab.innerHTML).toContain('src');
+    const empty: El = { innerHTML: '' };
+    const none = load({ 'panel-changes': empty }, () => answer(200, { doc: null, live: false, node: offline }));
+    none.setState({ ...none.state(), cid: 'c1', doc: null, state: 'loading' });
+    await none.chgLoad('c1', true);
+    expect(empty.innerHTML).toContain('노드 오프라인');
+    expect(empty.innerHTML).not.toContain('아직 변경 기록이 없습니다');
+  });
+
+  it('a checkout layer offers the node file to the owner and admins only; a PR layer never', () => {
+    const api = load({}, () => answer(200, {}));
+    const file = { path: 'src/a.ts', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b\n' };
+    api.setState({ ...api.state(), node: { files: true } });
+    expect(api.chgSourceHtml({ layer: 'uncommitted', label: 'repo', file })).toContain('data-chg-nodefile="repo/src/a.ts"');
+    expect(api.chgSourceHtml({ layer: 'committed', label: '.', file })).toContain('data-chg-nodefile="src/a.ts"');
+    expect(api.chgSourceHtml({ layer: 'pr', label: '#7', prNumber: 7, file })).not.toContain('data-chg-nodefile');
+    api.setState({ ...api.state(), node: { files: false } });
+    expect(api.chgSourceHtml({ layer: 'uncommitted', label: 'repo', file })).not.toContain('data-chg-nodefile');
+    api.setState({ ...api.state(), node: null });
+    expect(api.chgSourceHtml({ layer: 'uncommitted', label: 'repo', file })).not.toContain('data-chg-nodefile');
+  });
+
+  it('the node file is fetched for that path and shown escaped; offline and refusals are said', async () => {
+    const main: El = { innerHTML: '<div>diff</div>' };
+    const urls: string[] = [];
+    let reply = answer(200, { path: 'repo/src/a.ts', size: 9, text: '<b>x</b>\n' });
+    const api = load({ 'chg-v-node': main }, (url) => {
+      urls.push(url);
+      return reply;
+    });
+    api.setState({ ...api.state(), cid: 'c1', node: { files: true } });
+    await api.chgNodeFile('repo/src/a.ts');
+    expect(urls).toEqual(['/api/dashboard/session/c1/changes/node-file?path=repo%2Fsrc%2Fa.ts']);
+    expect(main.innerHTML).toContain('&lt;b&gt;x&lt;/b&gt;');
+    reply = answer(503, { error: '노드 오프라인', code: 'node_offline' });
+    await api.chgNodeFile('repo/src/a.ts');
+    expect(main.innerHTML).toContain('노드 오프라인');
+    reply = answer(422, { error: 'not a regular file', code: 'node_read_refused' });
+    await api.chgNodeFile('repo');
+    expect(main.innerHTML).toContain('not a regular file');
   });
 });

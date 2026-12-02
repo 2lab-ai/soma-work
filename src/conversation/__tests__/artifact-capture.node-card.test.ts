@@ -1,0 +1,96 @@
+/**
+ * RN-7 (#1538, R9) — a node card's artifacts. The file the model sent to Slack is on the node, at a path of the node: its
+ * bytes are copied from there (the host's node source — a read of the card's folder), never from whatever file this
+ * host has at the same path (another session's file under `/tmp`, when the node's folder is spelled like one here). A
+ * node that cannot give them (offline, outside the card's folder) leaves the artifact listed without bytes, as a file
+ * too large or gone is. A main card is snapshotted as before.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  captureArtifactFromWorkLog,
+  resetArtifactCaptureForTests,
+  setArtifactSnapshotSource,
+} from '../artifact-capture';
+import { ArtifactStore } from '../artifacts';
+
+let root: string;
+let store: ArtifactStore;
+let nodePath: string;
+
+beforeEach(() => {
+  root = fs.mkdtempSync('/tmp/artifacts-node-test-');
+  store = new ArtifactStore(path.join(root, 'store'));
+  // The node card's file, spelled as a path this host also has: this host's file there is someone else's.
+  nodePath = path.join(root, 'card-1', 'chart.png');
+  fs.mkdirSync(path.dirname(nodePath));
+  fs.writeFileSync(nodePath, 'THIS HOST’S FILE');
+  resetArtifactCaptureForTests();
+});
+
+afterEach(() => {
+  setArtifactSnapshotSource(undefined);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const tool = (input: Record<string, unknown>, toolUseId: string) => ({
+  kind: 'tool',
+  tool: 'mcp__slack-mcp__send_media',
+  toolUseId,
+  turnId: 't1',
+  text: 'send_media',
+  raw: JSON.stringify(input),
+});
+const result = (reply: Record<string, unknown>, toolUseId: string) => ({
+  kind: 'tool_result',
+  tool: 'mcp__slack-mcp__send_media',
+  toolUseId,
+  turnId: 't1',
+  ok: true,
+  text: 'send_media ok',
+  raw: JSON.stringify(reply),
+});
+
+async function upload(conversationId: string, size: number): Promise<void> {
+  await captureArtifactFromWorkLog(conversationId, tool({ file_path: nodePath }, 'tu_1'), store);
+  await captureArtifactFromWorkLog(
+    conversationId,
+    result({ uploaded: true, file_id: 'F1', filename: 'chart.png', size, permalink: 'https://s/F1' }, 'tu_1'),
+    store,
+  );
+}
+
+describe('a node card’s artifacts (RN-7)', () => {
+  it('copies the bytes from the node, not from this host’s file at the same path', async () => {
+    const fromNode = Buffer.from('THE NODE’S CHART');
+    const asked: string[] = [];
+    setArtifactSnapshotSource((conversationId, filePath) => {
+      if (conversationId !== 'node-conv') return undefined;
+      asked.push(String(filePath));
+      return store.snapshotBytes(conversationId, fromNode);
+    });
+    await upload('node-conv', fromNode.length);
+    expect(asked).toEqual([nodePath]);
+    const [artifact] = store.list('node-conv');
+    expect(artifact).toMatchObject({ name: 'chart.png', stored: true, size: fromNode.length });
+    expect(fs.readFileSync(store.blobPath('node-conv', artifact.id) as string)).toEqual(fromNode);
+  });
+
+  it('a node that cannot give them: listed without bytes, still with its Slack link', async () => {
+    setArtifactSnapshotSource((conversationId) => (conversationId === 'node-conv' ? Promise.resolve(null) : undefined));
+    await upload('node-conv', 16);
+    const [artifact] = store.list('node-conv');
+    expect(artifact).toMatchObject({ name: 'chart.png', stored: false, permalink: 'https://s/F1' });
+  });
+
+  it('a main card: this host’s file, as before', async () => {
+    setArtifactSnapshotSource((conversationId) =>
+      conversationId === 'node-conv' ? store.snapshotBytes(conversationId, Buffer.from('x')) : undefined,
+    );
+    await upload('main-conv', fs.statSync(nodePath).size);
+    const [artifact] = store.list('main-conv');
+    expect(artifact.stored).toBe(true);
+    expect(fs.readFileSync(store.blobPath('main-conv', artifact.id) as string, 'utf8')).toBe('THIS HOST’S FILE');
+  });
+});

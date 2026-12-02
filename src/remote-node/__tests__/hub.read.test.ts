@@ -1,0 +1,213 @@
+/**
+ * RN-7 (#1538, .prd/42 §3 · §8) — the main side reads from a node over its control connection, turn or no turn: `read
+ * {id, query}`, then `read-next {id, offset}` for each further piece, until the node's `read-piece`s make up the size it
+ * named. A node that is not online is refused before anything is sent (`offline`); a node that refuses
+ * (`read-failed`), goes silent past the piece time, sends more than it said or more than the cap, or drops its control
+ * connection mid-read fails that read — never a partial answer taken as whole.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  type ControlFrame,
+  decodeControlFrame,
+  encodeControlFrame,
+  type HelloFrame,
+} from '@soma/remote-node/control-frames';
+import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
+import { NodeReadError } from '../hub';
+
+let dataDir: string;
+let main: RoutesServer;
+
+beforeEach(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-hub-read-'));
+  main = await startRoutesServer({
+    dataDir,
+    hub: { authTimeoutMs: 1_500, pingIntervalMs: 60_000, readPieceTimeoutMs: 300 },
+  });
+}, 60_000);
+
+afterEach(async () => {
+  await main.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+interface Peer {
+  readonly socket: WebSocket;
+  next(type?: ControlFrame['type'], timeoutMs?: number): Promise<ControlFrame>;
+  send(frame: ControlFrame): void;
+}
+
+async function online(): Promise<{ id: string; peer: Peer }> {
+  const keys: NodeKeyPair = generateNodeKeyPair();
+  const row = main.services.registry.add({
+    owner: 'U_ALICE',
+    name: 'n',
+    os: 'darwin',
+    arch: 'arm64',
+    cores: 8,
+    memBytes: 1024,
+    workRoot: '/Users/test/soma-work',
+    publicKey: keys.publicKey,
+  });
+  const socket = new WebSocket(`${main.url.replace(/^http/, 'ws')}/agent/connect`);
+  const frames: ControlFrame[] = [];
+  const waiters: Array<() => void> = [];
+  socket.on('message', (raw) => {
+    frames.push(decodeControlFrame(raw.toString(), 'main'));
+    for (const w of waiters.splice(0)) w();
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', () => resolve());
+    socket.once('error', reject);
+  });
+  let read = 0;
+  const peer: Peer = {
+    socket,
+    next(type, timeoutMs = 5_000) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`no ${type ?? 'frame'} within ${timeoutMs} ms`)), timeoutMs);
+        const look = () => {
+          while (read < frames.length) {
+            const frame = frames[read++];
+            if (!type || frame.type === type) {
+              clearTimeout(timer);
+              resolve(frame);
+              return;
+            }
+          }
+          waiters.push(look);
+        };
+        look();
+      });
+    },
+    send: (frame) => socket.send(encodeControlFrame(frame)),
+  };
+  const challenge = await peer.next('challenge');
+  if (challenge.type !== 'challenge') throw new Error('unreachable');
+  peer.send(createNodeAuthFrame({ privateKey: keys.privateKey, nodeId: row.id, nonce: challenge.nonce }));
+  const hello: HelloFrame = {
+    type: 'hello',
+    agentVersion: '0.1.0',
+    os: 'darwin',
+    arch: 'arm64',
+    cores: 8,
+    memBytes: 1024,
+    workRoot: '/Users/test/soma-work',
+    cliVersions: [],
+    liveTurns: [],
+  };
+  peer.send(hello);
+  peer.send({ type: 'ping' });
+  await peer.next('pong');
+  return { id: row.id, peer };
+}
+
+const QUERY = JSON.stringify({ kind: 'checkout-dirs', folder: 'card-1' });
+const piece = (id: number, bytes: Buffer, offset: number, size: number): ControlFrame => ({
+  type: 'read-piece',
+  id,
+  size,
+  offset,
+  data: bytes.toString('base64'),
+});
+
+describe('hub.read (RN-7)', () => {
+  it('a node that is not online: refused as offline, nothing sent', async () => {
+    const error = await main.services.hub.read('node_nobody', QUERY).catch((e) => e);
+    expect(error).toBeInstanceOf(NodeReadError);
+    expect(error.kind).toBe('offline');
+  });
+
+  it('asks with read, then read-next for each further piece, and gives the whole answer', async () => {
+    const { id, peer } = await online();
+    const answer = Buffer.from('0123456789');
+    const reading = main.services.hub.read(id, QUERY);
+    const ask = await peer.next('read');
+    expect(ask).toMatchObject({ type: 'read', query: QUERY });
+    const rid = (ask as { id: number }).id;
+    peer.send(piece(rid, answer.subarray(0, 4), 0, answer.length));
+    const more = await peer.next('read-next');
+    expect(more).toEqual({ type: 'read-next', id: rid, offset: 4 });
+    peer.send(piece(rid, answer.subarray(4), 4, answer.length));
+    expect(await reading).toEqual(answer);
+  });
+
+  it('an empty answer is one piece of size 0', async () => {
+    const { id, peer } = await online();
+    const reading = main.services.hub.read(id, QUERY);
+    const rid = ((await peer.next('read')) as { id: number }).id;
+    peer.send(piece(rid, Buffer.alloc(0), 0, 0));
+    expect((await reading).length).toBe(0);
+  });
+
+  it('read-failed: the read fails with the node’s reason', async () => {
+    const { id, peer } = await online();
+    const reading = main.services.hub.read(id, QUERY);
+    const rid = ((await peer.next('read')) as { id: number }).id;
+    peer.send({ type: 'read-failed', id: rid, reason: 'the path leaves the card folder' });
+    const error = await reading.catch((e) => e);
+    expect(error).toBeInstanceOf(NodeReadError);
+    expect(error.kind).toBe('refused');
+    expect(error.message).toContain('the path leaves the card folder');
+  });
+
+  it('no piece in time: the read fails (timeout) — never a partial answer', async () => {
+    const { id, peer } = await online();
+    const reading = main.services.hub.read(id, QUERY);
+    const rid = ((await peer.next('read')) as { id: number }).id;
+    peer.send(piece(rid, Buffer.from('ab'), 0, 10));
+    await peer.next('read-next');
+    const error = await reading.catch((e) => e);
+    expect(error).toBeInstanceOf(NodeReadError);
+    expect(error.kind).toBe('timeout');
+  });
+
+  it('a piece off the order, a size that changes, more than the cap: the read fails', async () => {
+    const { id, peer } = await online();
+    const cases: Array<(rid: number) => void> = [
+      (rid) => peer.send(piece(rid, Buffer.from('ab'), 5, 10)),
+      (rid) => {
+        peer.send(piece(rid, Buffer.from('ab'), 0, 10));
+        void peer.next('read-next').then(() => peer.send(piece(rid, Buffer.from('cd'), 2, 11)));
+      },
+      (rid) => peer.send(piece(rid, Buffer.from('abc'), 0, 2)),
+    ];
+    for (const send of cases) {
+      const reading = main.services.hub.read(id, QUERY);
+      const rid = ((await peer.next('read')) as { id: number }).id;
+      send(rid);
+      const error = await reading.catch((e) => e);
+      expect(error).toBeInstanceOf(NodeReadError);
+      expect(error.kind).toBe('protocol');
+    }
+    const capped = main.services.hub.read(id, QUERY, { maxBytes: 4 });
+    const rid = ((await peer.next('read')) as { id: number }).id;
+    peer.send(piece(rid, Buffer.from('ab'), 0, 5));
+    expect((await capped.catch((e) => e)).kind).toBe('too-large');
+  });
+
+  it('the control connection drops mid-read: the read fails as offline', async () => {
+    const { id, peer } = await online();
+    const reading = main.services.hub.read(id, QUERY);
+    await peer.next('read');
+    peer.socket.close();
+    const error = await reading.catch((e) => e);
+    expect(error).toBeInstanceOf(NodeReadError);
+    expect(error.kind).toBe('offline');
+  });
+
+  it('a piece for a read the main side did not ask for closes nothing and is ignored', async () => {
+    const { id, peer } = await online();
+    peer.send(piece(999, Buffer.from('x'), 0, 1));
+    const reading = main.services.hub.read(id, QUERY);
+    const rid = ((await peer.next('read')) as { id: number }).id;
+    peer.send(piece(rid, Buffer.from('ok'), 0, 2));
+    expect((await reading).toString()).toBe('ok');
+    expect(main.services.hub.isOnline(id)).toBe(true);
+  });
+});

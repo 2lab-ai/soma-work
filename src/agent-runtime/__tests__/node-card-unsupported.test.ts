@@ -18,8 +18,9 @@ const NODE_CARD = { nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/soma-w
 describe('features a node card does not have yet (R21)', () => {
   it('each names the step that brings it — and only what has a surface here that would break (review R1 of #1553)', () => {
     // Re-summarizing a turn reads the main host's own record, which a node card's turns are in too: it works. Picking
-    // an existing checkout has no surface yet (RN-9 brings it). Neither is listed.
-    expect(Object.keys(NODE_CARD_UNSUPPORTED).sort()).toEqual(['code-changes', 'processes', 'rollback'].sort());
+    // an existing checkout has no surface yet (RN-9 brings it). Neither is listed. RN-7 (#1538) brought the code
+    // changes, the PR links and the file view: the node reads them now — no longer listed.
+    expect(Object.keys(NODE_CARD_UNSUPPORTED).sort()).toEqual(['processes', 'rollback'].sort());
     for (const feature of Object.values(NODE_CARD_UNSUPPORTED)) expect(feature.by).toMatch(/^RN-\d+$/);
   });
 
