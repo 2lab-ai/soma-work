@@ -223,7 +223,13 @@ export type SessionSweep = 'ended' | 'cleared' | 'reused' | 'blind';
  */
 export async function sweepCliSession(
   record: CliProcessRecord,
-  options: { readonly graceMs: number; readonly hooks?: ProcessHooks; readonly onError?: (message: string) => void },
+  options: {
+    readonly graceMs: number;
+    /** The longest ending the turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
+    readonly cleanupDeadlineMs?: number;
+    readonly hooks?: ProcessHooks;
+    readonly onError?: (message: string) => void;
+  },
 ): Promise<SessionSweep> {
   const hooks = options.hooks ?? {};
   const signal = hooks.signal ?? ((pid: number, sig: NodeJS.Signals) => signalPids([pid], sig));
@@ -261,6 +267,7 @@ export async function sweepCliSession(
     };
     const end = await endTurnProcesses(turn, lookups, {
       killGraceMs: options.graceMs,
+      deadlineMs: options.cleanupDeadlineMs,
       onBlind: (reason) => options.onError?.(reason),
     });
     if (rows === undefined) {
@@ -301,6 +308,8 @@ export async function sweepOrphanClis(
   runDir: string,
   options: {
     readonly graceMs: number;
+    /** The longest ending one turn's processes may take (ms) — default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS. */
+    readonly cleanupDeadlineMs?: number;
     readonly exclude?: ReadonlySet<string>;
     readonly hooks?: ProcessHooks;
     /** Why a turn could not be confirmed gone (a process list that failed, a process still there at the deadline). */
