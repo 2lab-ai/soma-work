@@ -1,12 +1,12 @@
-# 42 — 원격 실행 노드 아키텍처: 절단면 하나, 연결 하나, 메인 끝의 강제
+# 42 — 원격 실행 노드 아키텍처: 절단면 하나, control 하나 + 턴마다 data 하나, 메인 끝의 강제
 
 Status: 설계 — Proposed (RN-1 실측 뒤 확정) · 작성 2026-11-30 · 기준 커밋 main `685d7224` · 이슈 #1525(RN-0) ·
 스펙 = [41-remote-node-spec.md](41-remote-node-spec.md) · ssot = [remote-node/ssot.md](remote-node/ssot.md) ·
 결정 기록 = [ADR 0004](../docs/adr/0004-remote-execution-node.md)
 
 > 요약: 바뀌는 곳은 SDK의 spawn 훅 하나다. 배치가 노드면 `RemoteClaudeProcess`(SDK가 아는 `SpawnedProcess` 모양)가 노드
-> 에이전트에게 CLI를 띄우게 하고, 그 입출력을 노드가 바깥으로 건 WebSocket 하나(채널 다섯: control · stdio · api · mcp · rpc)로
-> 나른다. 권한 훅 · 권한 프롬프트 · 메인 안 MCP는 지금처럼 메인 안에서 돌고, 메인에 닿는 통로는 메인 끝에서 정책을 다시 건다 —
+> 에이전트에게 CLI를 띄우게 하고, 그 입출력을 노드가 바깥으로 건 WebSocket으로 나른다 — 노드마다 상시 control 연결 하나, 턴마다
+> data 연결 하나(턴에 묶인 stdio · api · mcp · rpc는 그 턴의 data 연결 위에 `ch`로, 2026-11-30 결정 자문으로 개정). 권한 훅 · 권한 프롬프트 · 메인 안 MCP는 지금처럼 메인 안에서 돌고, 메인에 닿는 통로는 메인 끝에서 정책을 다시 건다 —
 > 정책이 allow했거나 사람이 승인한 호출만 (도구, 입력 다이제스트)로 기록하고, 기록 없는 `pass`는 허용이 아니다. 판정은
 > `evaluateToolPolicy`의 노드 카드 케이스가 내리고 종단은 기록을 한 번만 소비하는 집행만 한다. 노드가 받는 자격은 턴 토큰과
 > 세션 저장소로 좁힌 git 토큰뿐이고, git 토큰 발급 원장은 메인 재시작을 넘겨 남는다. 스위치 둘(등록 · 실행)이 단계별로 열리고,
@@ -18,7 +18,7 @@ Status: 설계 — Proposed (RN-1 실측 뒤 확정) · 작성 2026-11-30 · 기
 42 원격 실행 노드 아키텍처
 ├─ 1. 모듈 배치
 ├─ 2. 한 턴의 흐름 — 오늘 vs 원격
-├─ 3. 전선 — 연결 하나, 채널 다섯
+├─ 3. 전선 — 상시 control 하나, 턴마다 data 하나 (2026-11-30 개정)
 ├─ 4. 신뢰 경계와 종단 강제 — 통과 기록 · 1회 소비 · pass는 허용이 아님
 ├─ 5. env 허용 목록
 ├─ 6. 토큰과 키의 수명 — 턴 토큰 · git 토큰 · 발급 원장
@@ -46,7 +46,7 @@ src/auth/query-env-builder.ts      원격 모드: 메인 자격 제거, 로컬 �
 src/claude-handler.ts              다음 턴 전 정리(killSession · waitForSessionExit)가 원격 자식에도              RN-4a  R12
 src/remote-node/
   registry.ts                노드 등록부 DATA_DIR/nodes.json (atomicWriteJson)                                   RN-2b  R18
-  hub.ts (가칭)              /agent/connect — 서명 챌린지 · 하트비트 · 채널 다중화 · 노드 삭제 시 즉시 끊기      RN-2b  R18
+  hub.ts (가칭)              /agent/connect · /agent/channel/<id> — 서명 챌린지 · 하트비트 · 채널 토큰 · 노드 삭제 시 즉시 끊기  RN-2b  R18
   llm-proxy.ts               api 채널 종단 — 턴 토큰 · Messages만 · 모델 목록 · 메인 자격 부착                    RN-4a  R7
   git-credentials.ts         세션 저장소 토큰 발급 · 발급 원장 · 폐기                                            RN-4a  D2 R8
   call-clearance.ts (가칭)   통과 기록(정책 allow · 사람 승인) · 승인 대기 기록 · 원자적 1회 소비 · 턴 종료 시 버림  RN-4b  R4 R5
@@ -66,7 +66,7 @@ src/config.ts                      remoteNodes.registration (RN-2b) · remoteNod
 
 노드 (packages/soma-agent — CLI `soma-agent`, 자체 node 동봉 번들)                                               RN-2a
   register · run(상주, LaunchAgent) · uninstall
-  연결 · 재접속 백오프 · 하트비트 · 채널 다중화 · 메인 연결이 끊기면 자기 CLI 트리 종료
+  control 연결 · 재접속 백오프 · 하트비트 · 턴마다 data 연결 · control이 끊기면 유예 G 뒤 자기 CLI 트리 종료 · turn-ended
   CLI 버전 캐시(메인 SDK가 요구하는 정확한 버전, 체크섬) · spawn · kill · stdio 중계 · stderr 비움
   로컬 API 프록시 127.0.0.1:<포트> → api 채널                                                                     RN-4a
   mcp-relay <relayId> (CLI가 stdio MCP로 띄움) → mcp 채널                                                        RN-4b
@@ -117,7 +117,7 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
           ├ env        = 전선 허용 목록만 (R10); ANTHROPIC_BASE_URL = 노드 루프백은 에이전트가 붙임
           └ spawnClaudeCodeProcess = RemoteClaudeProcess
        └ query() — SDK는 원격인 줄 모른다
-          └ control: spawn {turnId, sessionKey, cliVersion, args, cwd, env, turnToken}
+          └ control: open-channel → data: spawn {turnId, cliVersion, args, cwd, env} (턴 토큰은 RN-4a)
              └ 노드: CLI 버전 확인(없으면 받고 체크섬) → 폴더 준비 → CLI 실행, stdio를 채널에
                 ├ stdout(stream-json) → 메인 SDK → 지금의 스트림 처리 · Slack · 대시보드 (변경 없음)
                 ├ 도구 호출 → hook_callback → 메인 policyHook → evaluateToolPolicy(노드 카드: pass → ask) · allow면 통과 기록 (R4)
@@ -126,30 +126,106 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
                 ├ 중계 shim → mcp 채널 → 메인 종단(evaluateToolPolicy 판정을 집행 · 기록 1회 소비) → 실제 MCP 서버(메인) (R4 · R6)
                 ├ git push → credential helper → rpc → 메인이 세션 저장소 토큰 발급 · 원장 (R8)
                 └ Write · Edit → (RN-4a부터 RN-5 전) 훅 거절 / (RN-5 뒤) 경로 사실 rpc → 메인 쓰기 경계 (R15 · D7)
- 중단 → SDK abort → RemoteClaudeProcess.kill → control: kill → 노드가 CLI 트리 종료 → exit 한 번
+ 중단 → SDK abort → RemoteClaudeProcess.kill → data: kill → 노드가 CLI 트리 종료 → exit 한 번
  턴 종료 → 턴 토큰 폐기 · 기록 버림 · git 토큰 폐기
 ```
 
 메인 쪽 대화 스트림 처리 · Slack 게시 · 권한 UI는 바뀌지 않는다. 바뀌는 것은 "같은 디스크"를 가정한 주변부이고 41 §2.2의 이음새
 여섯으로 모인다.
 
-## 3. 전선 — 연결 하나, 채널 다섯
+## 3. 전선 — 상시 control 하나, 턴마다 data 하나
 
-노드가 바깥으로 거는 연결 하나(`wss://<대시보드 주소>/agent/connect`), 들어오는 포트 없음. 연결은 등록한 키로 서명한 챌린지로
-인증하고(R18), 그 위에 프레임을 다중화한다. 프레임 공통 필드: `{ch, id, seq, turnId?, type, payload}` — `seq`는 채널마다 늘고
-RN-10의 재접속 이어 붙이기가 쓴다(그 전까지는 단절 = 턴 실패).
+> **개정 2026-11-30** (결정 자문, trinity 만장일치 채택 — 조건 C1–C11): 처음의 "연결 하나에 채널 다섯"을 "노드마다 상시 control
+> 연결 하나 + 턴마다 data 연결 하나"로 바꿨다. 턴에 묶인 채널(stdio · api · mcp · rpc)은 그 턴의 data 연결 위에서 프레임의 `ch`로
+> 가르고, 노드 단위 프레임은 control에 싣는다. 채널마다 연결을 만들지 않는다(C11). 이 개정은 RN-2a(#1544)에 실려 RN-2b보다 먼저
+> main에 들어간다(C1).
 
-| 채널 | 방향 | 실어 나르는 것 | 메인 끝의 검사 | 생기는 PR |
-|---|---|---|---|---|
-| `control` | 양방향 | `hello`(노드 id · 에이전트 · CLI 버전, 서명) · `heartbeat`(주기는 메인이 정함) · 용량 스냅샷 · `spawn {turnId, sessionKey, cliVersion, args, cwd, env, turnToken}` · `kill {turnId, signal}` · `exit {turnId, code, signal}`(턴마다 한 번) · `error` · `revoke` | 서명 · 그 노드에 배정된 세션의 `turnId`만 · `spawn`의 env는 허용 목록 통과분만 | RN-1(루프백) · RN-2a/2b |
-| `stdio` | 턴마다 | CLI stdin(메인 → 노드) · stdout(노드 → 메인) · stderr(노드 → 메인, 항상 비움) | 순서 보장 · 역압(창) · 끝난 턴의 프레임은 버림 | RN-1 |
-| `api` | 노드 → 메인 | 루프백 프록시가 받은 LLM 요청 · 응답 스트림(SSE) | 턴 토큰(노드 · 세션 · 턴) · `/v1/messages`만 · 모델 목록 · 테넌트 고정 · 메인 자격 부착 (R7) | RN-4a |
-| `mcp` | 노드 → 메인 | 중계 shim의 JSON-RPC(`tools/list` · `tools/call` …) | 턴이 살아 있을 때만 · `tools/list` 필터 · `tools/call`마다 §4.1 (R4 · R6) | RN-4b |
-| `rpc` | 양방향 요청 · 답 | 경로 사실(RN-5) · git 자격 요청(노드 → 메인, RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · git 읽기 · 파일 보기(RN-7) · 대화 다시 쓰기 · fork(RN-8) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 |
+노드는 바깥으로만 건다(들어오는 포트 없음).
 
-연결 규칙: 노드는 자기 노드에 배정된 세션의 채널만 열 수 있고, 메인의 다른 API 표면은 없다. 연결이 끊기면 메인은 정해진 시간
-(RN-1이 값을 정하고 이 문서를 고친다) 안에 그 노드의 턴을 exit/error로 끝내고, 노드는 자기 CLI 트리를 모두 죽인다(R12). 노드 삭제는
-`revoke` 뒤 즉시 끊는다.
+- **control** `wss://<대시보드 주소>/agent/connect` — 노드마다 하나, 상시. 첫 프레임은 메인의 `challenge`, 노드는 등록한 Ed25519
+  키로 `nodeId|nonce|ts`에 서명한 `auth`(R18, 시계 오차 ±60 s — `AUTH_MAX_CLOCK_SKEW_MS`)와 `hello`로 답한다. 생존은 `ping`/`pong`.
+  메인은 수락하지 않은 노드에 `challenge` · `bye` 말고 보내지 않으므로, hello 뒤 첫 프레임이 수락 신호다. 끊기면 노드는 1 s → 60 s
+  지터 백오프로 다시 건다.
+- **data** `wss://<대시보드 주소>/agent/channel/<channelId>` — 턴마다 하나. 메인이 control로 `open-channel`을 보내면 노드가 연다. 그
+  위에서 RN-1 프레임(`spawn` · `stdin` · `stdin-end` · `stdout` · `stderr` · `kill` · `flow` · `exit` · `error`)이 CLI 하나를 나른다.
+  `exit`의 `cleared`는 노드가 CLI 세션 전체가 사라졌음을 확인했다는 뜻이고, 메인은 그 확인 전까지 세션을 붙들어 둔다(RN-1).
+  `ch`(api · mcp · rpc)는 그 채널을 처음 여는 PR(RN-4a · 4b · 5 …)이 같은 소켓에 더한다. `seq`는 RN-10의 재접속 이어 붙이기가 쓴다
+  (그 전까지 단절 = 턴 실패).
+
+control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 표이고, 시험(`control-frames.doc.test.ts`)이 이 표를 글자
+단위로 맞춘다(C1):
+
+<!-- control-frames:begin -->
+| 프레임 | 보내는 쪽 | 필드 (`type` 말고) |
+|---|---|---|
+| `challenge` | 메인 → 노드 | `nonce` |
+| `auth` | 노드 → 메인 | `nodeId` · `nonce` · `ts` · `sig` |
+| `hello` | 노드 → 메인 | `agentVersion` · `os` · `arch` · `cores` · `memBytes` · `workRoot` · `cliVersions` · `liveTurns` |
+| `ping` | 양쪽 | — |
+| `pong` | 양쪽 | — |
+| `open-channel` | 메인 → 노드 | `channelId` · `token` · `sdkVersion` · `cliVersion` · `sessionKey` · `turnId` |
+| `revoked` | 메인 → 노드 | — |
+| `bye` | 양쪽 | `reason` |
+| `turn-ended` | 노드 → 메인 | `sessionKey` · `turnId` · `cleared` |
+| `turn-ended-ack` | 메인 → 노드 | `sessionKey` · `turnId` · `cleared` |
+<!-- control-frames:end -->
+
+- `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
+  끝났지만 확인 못 한 턴. 재접속 뒤 메인이 붙들고 있는 턴과 대조한다.
+- `open-channel`: 그 턴의 `sessionKey` · `turnId`, 노드가 쓸 SDK · CLI 버전, 1회용 채널 토큰.
+- `turn-ended {sessionKey, turnId, cleared}`: 노드는 **모든 턴의 최종 결과**를 control로 보낸다(멱등) — data 연결이 어떻게 닫혔는지는
+  증거가 아니다(메인이 먼저 깨끗한 close를 시작하면 그 채널은 뒤에 온 `exit`를 받지 않는다). CLI 세션이 나중에야 비었다고 확인되면
+  그것도 보낸다. `cleared`는 노드가 그 턴에 한 번 정한 답이고, data의 `exit` · 노드의 기록 · `turn-ended`가 같은 값을 싣는다. 노드는
+  결과를 CLI 기록을 지우기 **전에** 디스크(`run/ended-*.json`)에 남기고, 메인의 `turn-ended-ack`(같은 `sessionKey` · `turnId` ·
+  `cleared`)를 받을 때만 지운다 — 수락된 auth마다(에이전트가 다시 떠도) 다시 보낸다.
+- 메인은 한 턴의 끝을 여러 번 받을 수 있다(data의 `exit`과 control의 `turn-ended`, 재접속 뒤 재전송) — 중복은 무시하고(멱등), 보류
+  해제는 `cleared: true`를 처음 본 때 한 번이다. 순서도 무관하다: `turn-ended{cleared:true}`가 그 턴의 data 연결이 끝나기 전에 와도
+  반영한다(그 턴은 보류하지 않음). 받은 `turn-ended`마다 `turn-ended-ack`로 답한다.
+- `revoked`: 노드가 메인에서 지워졌다(또는 모르는 노드). `bye`: 의도한 종료(인증 거절 · 종료).
+
+채널 토큰 (C2 · C3 · C4):
+
+| 항목 | 규칙 | 누가 |
+|---|---|---|
+| 발급 | 서명 인증된 control에서만, `open-channel`로 | RN-2b |
+| 묶임 | (nodeId, control 연결 세대, sessionKey, turnId, channelId). 1회용 · 원자적 소비(동시 사용은 하나만 성공). 만료 · 재사용 · 묶임 불일치 · 이전 세대 거절 | RN-2b |
+| 수명(TTL) | 30 s | RN-2b |
+| 전달 | data 연결 업그레이드의 `Authorization: Bearer <token>` 헤더로만 — URL · 로그 · 파일에 값 없음. 메인은 해시만 보관 | 노드(RN-2a, 시험 C2) · RN-2b |
+| 수락 | 그 순간 발급한 노드의 같은 세대 control이 살아 있을 때만(C3) | RN-2b |
+| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
+| 다른 검사 | 턴 토큰(R7) · git 토큰(R8) 검사를 대신하지 않는다 | — |
+
+끊김과 폐기 (C5 · C6 · C7):
+
+| 상황 | 노드 | 메인 |
+|---|---|---|
+| control 단절 | CLI가 돌던 턴은 유예 G = 10 s(`CONTROL_LOSS_GRACE_MS`) 뒤 전부 종료, CLI를 아직 시작하지 않은 턴은 그 data 연결을 바로 닫고 spawn을 받지 않는다. 재접속은 턴을 살리지 않는다(RN-10은 새 토큰으로 연결 단위 재설계). 재접속 `hello.liveTurns`로 남은 턴을 알린다 | G 안에 그 노드의 턴을 실패 처리. 이전 세대의 미사용 토큰 · 진행 중 권한 즉시 무효. 기존 data 연결은 새 작업을 받지 않는다 |
+| data만 단절 | 그 턴만 끝난다: CLI 트리 종료 뒤 control로 `turn-ended {cleared}`, `turn-ended-ack`까지 재전송 | `cleared: true` 확인 전 같은 세션의 새 턴 금지. 확인 유실은 재접속 hello의 `liveTurns` + 미전송 `turn-ended` 재전송으로 대조 |
+| 폐기(`revoked`) | 유예 없음 — 모든 CLI 세션 즉시 종료, 자격 삭제, 종료 코드 3 | control과 그 노드의 모든 data 연결을 즉시 닫고 미사용 토큰 무효 |
+
+상한 (C8, 숫자 — 넘으면 새 연결 · `open-channel`을 명시적으로 거절하고 도는 턴은 그대로): 노드당 활성 data 연결 32 · 대기 handshake
+8 · 미소비 토큰 8 (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
+8 MiB, 60 s 넘게 이어지면 그 턴 실패(노드 실행기 `DEFAULT_BACKLOG_HIGH_BYTES` · `DEFAULT_BACKLOG_TIMEOUT_MS`) · CLI를 받는 동안 기다리는
+프레임 16 MiB(받은 메시지 바이트) · 1024개. D5(개인 노드 무제한)는 정책 한도가 없다는 뜻이지 자원 상한이 없다는 뜻이 아니다.
+
+역압 (C9): 연결별 역압이다 — 처음의 "채널별 크레딧 창"은 폐기. 한 턴의 stdout이 막히면 그 턴의 연결만 멈춘다. 노드 시험(`agent.turns
+.test.ts` C9): 메인이 턴 A의 24 MiB stdout을 읽지 않는 동안 control ping < 1 s, 다른 턴 B < 5 s (owner-mac 측정 ping 0.2 ms · 턴 B
+1.0–1.8 s), 다시 읽으면 A는 바이트를 모두 받고 정상 종료. 턴 안의 채널 간 막힘은 남는다 — api · mcp · rpc를 더하는 PR이 같은 턴의
+stdout 적체 중 그 채널 응답 시간 한도를 시험한다.
+
+| 채널(`ch`) | 연결 | 방향 | 실어 나르는 것 | 메인 끝의 검사 | 생기는 PR |
+|---|---|---|---|---|---|
+| (control) | control | 양쪽 | 위 표 — 인증 · hello · 생존 · 턴 열기 · 턴 끝 알림 · 폐기. 턴 시작 전에 필요한 노드 단위 RPC도 여기에(C11) | 서명 · 그 노드에 배정된 세션의 턴만 | RN-2a · 2b |
+| `stdio` | 그 턴의 data | 턴마다 | spawn · CLI stdin(메인 → 노드) · stdout · stderr(노드 → 메인, 항상 비움) · kill · exit | spawn 프레임 전체의 금지 키 · 값 · 경로(R10) · 순서 보장 · 연결별 역압 | RN-1 |
+| `api` | 그 턴의 data | 노드 → 메인 | 루프백 프록시가 받은 LLM 요청 · 응답 스트림(SSE) | 턴 토큰(노드 · 세션 · 턴) · `/v1/messages`만 · 모델 목록 · 테넌트 고정 · 메인 자격 부착 (R7) | RN-4a |
+| `mcp` | 그 턴의 data | 노드 → 메인 | 중계 shim의 JSON-RPC(`tools/list` · `tools/call` …) | 턴이 살아 있을 때만 · `tools/list` 필터 · `tools/call`마다 §4.1 (R4 · R6) | RN-4b |
+| `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · git 읽기 · 파일 보기(RN-7) · 대화 다시 쓰기 · fork(RN-8) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 |
+
+대가 (C10): 연결 수 = 턴 수 + 1 · 턴마다 연결 수립 지연(TLS 한 번) · control은 모든 턴의 단일 실패 지점(끊기면 G 뒤 모든 턴 종료) ·
+턴 안의 채널 간 막힘. 범위 (C11): RN-2b는 stdio까지. api · mcp · rpc는 그 채널이 생기는 PR에서 같은 data 소켓에 `ch`로.
+
+연결 규칙: 노드는 자기 노드에 배정된 세션의 턴만 열 수 있고, 메인의 다른 API 표면은 없다. 결정 기록:
+[ADR 0004](../docs/adr/0004-remote-execution-node.md) §2.
 
 ## 4. 신뢰 경계와 종단 강제
 
@@ -280,7 +356,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 |---|---|---|---|---|---|
 | RN-0 | — | 이 문서들 | — | 0 | V0.1 |
 | RN-1 | — | 원격 프로세스 대역 · 루프백 에이전트(시험 전용) · 원격 자식 추적 · 전선 env · 하네스 훅의 Write · Edit · NotebookEdit 거절(터널이 집행할 수 있음) | 시험에서만 로드 | 0 | V1.x (V1.1 · V1.10 필수) |
-| RN-2a | — | `packages/soma-agent`(노드에 깔리는 것 — 메인은 로드하지 않음) | — | 0 | V2.1 · V2.3 · V2.5 |
+| RN-2a | — | `packages/soma-agent`(노드에 깔리는 것 — 메인은 로드하지 않음) · §3 전선 개정 | — | 0 | V2.1 · V2.3 · V2.5 · V2.7 – V2.9 |
 | RN-2b | `registration` | 등록 토큰 · `install.sh` · 등록 · 연결 · 노드 탭 · `agent install` | 어드민이 호스트 `config.json`에서 | 0 — 등록 ≠ 실행 | V2.x |
 | RN-4a | — | 배치 기록(시험 하네스 전용) · 스포너 분기 · 원격 정리 · LLM 프록시 · git helper · 발급 원장 · **노드 턴 Write · Edit · NotebookEdit 거절**(필수, R15) | 시험 노드 · 시험 카드(CI 루프백 + 로컬 하네스) | 0 | V4a.x (V4a.6 필수) |
 | RN-4b | — | 중계 · `evaluateToolPolicy` 노드 카드 케이스 · 통과 기록 · 파일 다리 | 시험 | 0 | V4b.x |
@@ -296,12 +372,13 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 |---|---|---|---|---|
 | 첫 턴 전에 노드 오프라인 | 배치를 메인으로 바꿔 시작, 메인 한도 적용 | — | "노드 오프라인 — 메인에서 실행" 알림 | R17 |
 | 고정된 카드의 다음 턴인데 노드 오프라인 | 턴을 시작하지 않음(메인에서 다시 띄우지 않음) | — | "노드 오프라인" 안내. 그 메시지는 노드가 돌아온 뒤 다시 보낸다(자동 재전달은 RN-10 범위) | R17 |
-| 턴 중 연결 단절 | 정해진 시간 안에 exit/error → 지금의 CLI 비정상 종료와 같은 길로 턴 실패 | CLI 트리 종료 | 턴 오류로 끝남. 이어 붙이기 없음(RN-10) | R12 |
+| 턴 중 연결 단절 | control: G(10 s) 안에 그 노드의 턴 실패 · data만: 그 턴 실패, `turn-ended{cleared}` 전까지 같은 세션 새 턴 금지 (§3) | control: G 뒤 CLI 트리 종료 · data만: 그 턴의 CLI 트리 종료 → `turn-ended` | 턴 오류로 끝남. 이어 붙이기 없음(RN-10) | R12 |
 | 이전 원격 CLI의 종료가 확인되지 않음 | RPC 종료를 시도하고, 그래도 미확인이면 새 턴을 시작하지 않음 | — | 시작 실패 안내 | R12 |
 | 턴 중 노드 삭제 | `revoke` · 연결 종료 · 진행 중 권한 · 턴 토큰 · git 토큰 폐기 → 턴 실패 | 연결이 끊겨 CLI 트리 종료 | 턴 오류. 그 카드의 다음 턴은 노드가 없어 시작 거절 | R18 · R8 |
 | 턴 중 메인 재시작 | 기동 때 원장의 `live` git 토큰 폐기. 노드 카드의 재시작 재전달 판정(대화 파일을 읽음)은 꺼져 있어 자동으로 다시 보내지 않음 | 연결 단절 → CLI 트리 종료(고아 0) | 중단 안내 | R12 · R21 |
 | 턴 토큰 폐기 · 만료 뒤 LLM 호출 | 401 | CLI 오류 → 종료 | 턴 오류 | R7 |
 | CLI 버전을 받지 못함 · 체크섬 불일치 | spawn error → 턴 실패 | 기존 캐시 유지 | "노드 CLI 준비 실패" | R18 |
+| CLI를 받는 중 노드 에이전트가 죽음 | data 연결이 `exit` 없이 끊겨 그 세션을 붙든다 | 다음 에이전트가 기동 때 디스크의 `preparing` 턴을 `turn-ended {cleared: true}`로 보냄(CLI 실행 0회) → 세션 풀림 | 턴 오류 | R12 |
 | `options.cwd`를 노드가 만들지 못함 | spawn error → 턴 실패 | — | 턴 오류 | R13 |
 | 경로 사실 RPC 시간 초과 · 불완전 | 그 쓰기만 거절, 턴은 계속 | — | 도구 거절 메시지 | D7 |
 | 중계 · SDK MCP 호출에 통과 기록 없음(정책 allow도 사람 승인도 없음) | `evaluateToolPolicy`가 deny, 종단이 집행 — 그 호출만 거절, 턴은 계속 | — | 도구 오류 | R4 · R5 |
@@ -337,6 +414,9 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | V2.3 | 키쌍 생성 · 서명 · 검증, 서명 챌린지 인증, 번들 · CLI 체크섬 불일치 거절, 재접속 백오프, LaunchAgent plist(sudo 없음) | 단위 | A15 | R18 | RN-2a · 2b |
 | V2.4 | 노드 삭제 → 다음 로그인 거절, 살아 있는 연결 · 진행 중 권한 즉시 종료, 그 노드의 git 토큰 폐기 | 단위 + 통합 | A16 | R8, R18 | RN-2b (토큰 폐기는 RN-4a) |
 | V2.5 | 메인 재시작 → 연결 단절 → 노드가 CLI 트리를 죽여 고아 CLI 0 | 통합 | A17 | R12, R18 | RN-2a |
+| V2.7 | 전선(§3): control 프레임 엄격 디코딩과 표의 글자 단위 일치, 채널 토큰은 `Authorization` 헤더로만(URL · 로그 · 파일에 값 0), data 연결을 먼저 열고 CLI는 그 뒤(기다린 프레임 순서대로) | 단위 + 통합(가짜 메인) | A15 | R18 | RN-2a |
+| V2.8 | control 단절 → G 뒤 턴 종료 · 재접속 `hello.liveTurns` · `turn-ended{cleared}` 뒤에야 같은 세션 새 턴; data만 단절 → 그 턴만; 폐기 → 유예 없음 | 통합(가짜 메인) · RN-2b 메인 쪽 | A16, A17 | R12, R18 | RN-2a · 2b |
+| V2.9 | 연결별 역압: 한 턴의 막힌 stdout 동안 control ping < 1 s · 다른 턴 < 5 s | 통합(가짜 메인) | A17 | R12 | RN-2a |
 | V2.6 | 등록만으로 원격 스폰 0. `registration` 꺼짐 = 등록 · 연결 · 설치 스크립트 라우트 404, Slack 명령은 꺼짐 안내 | 단위 | A18 | R2, R18 | RN-2b |
 | V4a.1 | 시험 노드의 CLI 프로세스 env와 노드 디스크에 메인의 장기 자격증명 0 | CI 실CLI | A19 | R3, R10 | RN-4a |
 | V4a.2 | 턴 토큰: 턴 종료 뒤 거절, 단절 · 노드 삭제 즉시 폐기, Messages 밖 경로 거절, 다른 (노드 · 세션 · 턴) 거절, 목록 밖 모델 거절. 프록시는 127.0.0.1에만 바인딩, 업스트림은 메인이 고정(요청이 바꿀 수 없음), 사용량은 카드 주인의 테넌트로 계량 | 단위 + CI 실CLI | A20 | R7 | RN-4a |
@@ -397,13 +477,13 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | R9 | 파일 다리 | V4b.4 · V7.1 |
 | R10 | 전선 env 허용 목록 | V1.10 · V4a.1 · V4b.3 · VM.4 |
 | R11 | RN-1 판정 = 실제 CLI | V1.1 · V1.2 · V1.3 · V1.4 · V1.5 · V1.6 · V1.12 · V10.1 |
-| R12 | 원격 자식 · 중복 금지 · 단절 | V1.4 · V1.8 · V1.9 · V2.5 · V10.1 |
+| R12 | 원격 자식 · 중복 금지 · 단절 | V1.4 · V1.8 · V1.9 · V2.5 · V2.8 · V2.9 · V10.1 |
 | R13 | cwd는 노드에 실재 | V1.7 |
 | R14 | 골든 시험 | V1.11 |
 | R15 | RN-5 전 쓰기 거절 | V1.1 · V4a.6 |
 | R16 | 관리자 턴 | V5.6 · V3.5 |
 | R17 | 배치 규칙 | V4a.4 · V5.5 · V3.1 · V3.2 · V3.4 |
-| R18 | 등록 · 노드 수명 | V2.1 · V2.2 · V2.3 · V2.4 · V2.5 · V2.6 |
+| R18 | 등록 · 노드 수명 | V2.1 · V2.2 · V2.3 · V2.4 · V2.5 · V2.6 · V2.7 · V2.8 |
 | R19 | 배포 판정 · 되돌리기 | VD.1 · VD.2 |
 | R20 | 기록 무결성 한계 | V0.1 · VM.3 · V8.1 |
 | R21 | 미지원 기능 명시적 끔 | V4c.3 · V6.1 · V7.1 · V8.1 |

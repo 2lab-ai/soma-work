@@ -93,6 +93,7 @@ const GROUPS = [
   ['somalib/', 'somalib'],
   ['packages/test-utils/', 'testUtils'],
   ['packages/remote-node/', 'remoteNode'],
+  ['packages/soma-agent/', 'somaAgent'],
   ['packages/mcp-servers/', 'mcpServers'],
   ['scripts/', 'scripts'],
 ];

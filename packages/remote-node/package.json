@@ -2,7 +2,7 @@
   "name": "@soma/remote-node",
   "version": "1.0.0",
   "private": true,
-  "description": "Remote execution node wire: frames, the WebSocket frame channel and the node-side CLI executor. Shared by the main daemon and the node agent; loads nothing of the main side.",
+  "description": "Remote execution node wire: frames, the WebSocket frame channel, the node-side CLI executor, the control connection frames and node key authentication. Shared by the main daemon and the node agent; loads nothing of the main side.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

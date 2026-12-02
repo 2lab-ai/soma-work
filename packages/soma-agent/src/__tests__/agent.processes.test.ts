@@ -1,0 +1,585 @@
+/**
+ * The node agent's hold on the CLI processes it starts (#1528, review round 1):
+ *
+ * - every CLI is recorded (pid + start time) before the binary runs, and a CLI the agent cannot record never runs;
+ * - a record goes only once the CLI's whole session is confirmed gone — a cleanup the executor could not see
+ *   (`cleanup-blind`, an `exit` with `cleared: false`) keeps it for a later sweep;
+ * - a process list that fails does not stop the agent: at startup it logs, connects, and keeps the records for the
+ *   next try; when the node is revoked it still deletes the credentials and exits with the revoked code;
+ * - a CLI's turn the agent confirms ended at startup is reported to the main side (`turn-ended`) after auth;
+ * - the first turn into a session folder that does not exist yet runs: the executor makes it inside the work root.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { toWireData } from '@soma/remote-node/frames';
+import { isProcessAlive, ProcessListError, sessionMembers } from '@soma/remote-node/process-tree';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  type AgentHarness,
+  CLI,
+  createAgentHarness,
+  FAST,
+  startRegistryWithCli,
+  waitFor,
+} from '../__fixtures__/agent-harness';
+import type { FakeRegistry } from '../__fixtures__/fake-registry';
+import { createCliProcessLedger, newRunId, processStartTime } from '../cli-processes';
+import { readCredentials } from '../credentials';
+import { EXIT_REVOKED } from '../exit-codes';
+import { type RunCommand, ServiceError, uninstallService } from '../launchd';
+
+let work: string;
+let registry: FakeRegistry;
+let h: AgentHarness;
+const strays: number[] = [];
+
+beforeAll(async () => {
+  work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soma-agent-procs-')));
+  registry = await startRegistryWithCli(work);
+});
+afterAll(async () => {
+  await registry.close();
+  fs.rmSync(work, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  h = await createAgentHarness(work, registry);
+});
+afterEach(async () => {
+  if (fs.existsSync(h.paths.run)) fs.chmodSync(h.paths.run, 0o700);
+  await h.close();
+  for (const pid of strays.splice(0)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Gone already.
+    }
+  }
+});
+
+const failingList = () => Promise.reject(new ProcessListError('ps: injected failure'));
+
+/** A process in a session of its own (setsid), carrying a turn marker — what a CLI's escaped child looks like. */
+function escapedChild(marker: string): number {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, SOMA_NODE_TURN: marker },
+  });
+  child.unref();
+  strays.push(child.pid as number);
+  return child.pid as number;
+}
+
+/** The record a killed agent left for a turn: its CLI (the session leader) is long gone. */
+let leftPid = 2 ** 22 + 4400;
+function leftTurn(marker: string, sessionKey: string, turnId: string): void {
+  leftPid += 1;
+  createCliProcessLedger(h.paths.run).record({
+    runId: newRunId(),
+    pid: leftPid,
+    startedAt: 'Mon Nov 30 10:00:00 2026',
+    sessionKey,
+    turnId,
+    channelId: 'ch_left',
+    marker,
+    turnStartedAt: Date.now() - 5_000,
+  });
+}
+
+/**
+ * Wait until the launch gate `pid` has gone round its waiting loop `rounds` more times — each round ends in a `sleep`
+ * child, so the gate has read its record meanwhile — or until `opened()` (it exec'd the CLI instead).
+ */
+async function gateRounds(pid: number, rounds: number, opened: () => boolean): Promise<void> {
+  const seen = new Set<number>();
+  const deadline = Date.now() + 20_000;
+  while (seen.size < rounds && !opened()) {
+    if (Date.now() > deadline) throw new Error(`the launch gate ${pid} did not go round its loop ${rounds} times`);
+    for (const line of execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).split('\n')) {
+      const [child, parent, ...command] = line.trim().split(/\s+/);
+      if (Number(parent) === pid && command.join(' ').endsWith('sleep')) seen.add(Number(child));
+    }
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** The turn-marker scan, seeing only `pid` (while it runs) for `marker` — the real scan's answer, without its cost. */
+function markedOnly(marker: string, pid: number) {
+  return async (name: string, value: string) =>
+    name === 'SOMA_NODE_TURN' && value === marker && isProcessAlive(pid) ? [pid] : [];
+}
+
+describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
+  it('runs the first turn into a session folder that does not exist yet, made inside the work root', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn();
+    const cwd = path.join(h.credentials.workRoot, 'sessions', 'first-turn');
+    expect(fs.existsSync(cwd)).toBe(false);
+    channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId: channel.turnId });
+    channel.send({ type: 'stdin', data: toWireData(Buffer.from('first')) });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toEqual({ type: 'exit', code: 0, signal: null, cleared: true });
+    expect(turn.stdout()).toBe('first');
+    expect(fs.statSync(cwd).mode & 0o777).toBe(0o700);
+    expect(h.logs.join('\n')).toMatch(/made the working folder/);
+  });
+
+  it('records each CLI before its binary runs (the binary finds its record already there)', async () => {
+    // Recording is slow here (the start time takes 400 ms to read): without the launch gate the binary would start
+    // first and find no record.
+    h.start({
+      processes: {
+        startTime: (pid) => {
+          const until = Date.now() + 400;
+          while (Date.now() < until) {
+            // Busy: a slow `ps`.
+          }
+          return processStartTime(pid);
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn();
+    const marker = path.join(h.root, 'marker');
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'mark'),
+      args: ['mark', marker, h.paths.run],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(fs.readFileSync(marker, 'utf8')).toBe('recorded');
+    // The turn ended with its session confirmed gone, so its record went too.
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('never starts a CLI it cannot record — the spawn fails and the binary does not run', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn();
+    fs.chmodSync(h.paths.run, 0o500);
+    const marker = path.join(h.root, 'never');
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'never'),
+      args: ['mark', marker, h.paths.run],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    const errors = turn.frames.filter((f) => f.type === 'error').map((f) => (f.type === 'error' ? f.message : ''));
+    expect(errors.join('\n')).toMatch(/could not record/);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('keeps the record of a CLI whose cleanup the executor could not confirm (cleanup-blind)', async () => {
+    h.start({ processes: { listSession: failingList } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-blind', turnId: 'blind-1' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'blind'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toMatchObject({ cleared: false });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
+    expect(h.logs.join('\n')).toMatch(/cleanup-blind|could not confirm/);
+    // Not confirmed: the main side keeps the session held, and a reconnect hello still lists the turn.
+    expect(h.main.isHeld('sess-blind')).toBe(true);
+    const dropped = Date.now();
+    h.main.dropControl(h.credentials.nodeId);
+    const hello = await h.main.waitFor('hello', (e) => e.at > dropped, 10_000);
+    expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
+  });
+
+  it('went blind during the turn: one answer — the exit the main side reads, the record and turn-ended all say not cleared', async () => {
+    // The session listing fails once (while a kill is under way) and works after: the executor's final check came
+    // out clear, but part of the cleanup was not seen. The node decides `cleared` once, and every report carries it.
+    let failures = 1;
+    h.start({
+      processes: {
+        listSession: async (sid) => {
+          if (failures-- > 0) throw new ProcessListError('injected once');
+          return sessionMembers(sid);
+        },
+      },
+    });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-half', turnId: 'half-1' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'half'),
+      args: ['tree'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    channel.send({ type: 'kill', signal: 'SIGKILL' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toMatchObject({ cleared: false });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-half' }]);
+    // The main side read `cleared: false`: it keeps the session held, as the node keeps the record.
+    await waitFor(() => turn.closed(), 5_000, 'the data connection to close');
+    expect(h.main.isHeld('sess-half')).toBe(true);
+    expect(h.main.events.filter((e) => e.type === 'turn-ended' && e.sessionKey === 'sess-half' && e.cleared)).toEqual(
+      [],
+    );
+  });
+
+  it('a process list that fails at startup: logged, connects anyway, the record kept for the next start', async () => {
+    const leftover = spawn('sleep', ['83'], { detached: true, stdio: 'ignore' });
+    const pid = leftover.pid as number;
+    strays.push(pid);
+    const oldRun = newRunId();
+    createCliProcessLedger(h.paths.run).record({
+      runId: oldRun,
+      pid,
+      startedAt: processStartTime(pid) as string,
+      sessionKey: 'old',
+      turnId: 'old-1',
+      channelId: 'old',
+      marker: 'marker-old',
+      turnStartedAt: Date.now(),
+    });
+    h.start({ processes: { table: failingList, listSession: failingList } });
+    await h.main.waitFor('hello');
+    expect(h.logs.join('\n')).toMatch(/cannot list processes/);
+    expect(
+      createCliProcessLedger(h.paths.run)
+        .list()
+        .map((r) => r.runId),
+    ).toEqual([oldRun]);
+    expect(isProcessAlive(pid)).toBe(true);
+  });
+
+  it('revoked while the process list fails: the credentials are still deleted and the exit code is still revoked', async () => {
+    const agent = h.start({ processes: { table: failingList, listSession: failingList } });
+    await h.main.waitFor('hello');
+    h.main.revoke(h.credentials.nodeId);
+    expect(await agent.done).toBe(EXIT_REVOKED);
+    expect(readCredentials(h.paths)).toBeUndefined();
+  });
+
+  it('reports to the main side, after auth, a turn whose CLI session it confirmed gone at startup', async () => {
+    // A record left by an earlier agent whose CLI is long gone (no process holds that pid as a session id).
+    createCliProcessLedger(h.paths.run).record({
+      runId: newRunId(),
+      pid: 2 ** 22 + 4321,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-left',
+      turnId: 'left-1',
+      channelId: 'ch_left',
+      marker: 'marker-left',
+      turnStartedAt: Date.now(),
+    });
+    h.start();
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-left', 15_000);
+    expect(ended).toMatchObject({ turnId: 'left-1', cleared: true });
+    const auth = h.main.events.find((e) => e.type === 'auth' && e.verdict === 'ok');
+    expect(auth && ended.at >= auth.at).toBe(true);
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('recovery judges a turn as its end does: a child that left for a session of its own, still running, keeps the record — cleared:false, then cleared:true once it is gone', async () => {
+    // What a killed agent left: the CLI (its session leader) is gone, but a child it started called setsid and still
+    // runs, carrying the turn marker. Its session is not the CLI's, so only the marker finds it.
+    const marker = 'marker-escaped-alive';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-escaped', 'escaped-1');
+    h.start({
+      // A process that outlives SIGKILL is signalled again each round until the cleanup deadline, and only then is its
+      // turn left unconfirmed (`turn-end.ts`): a short deadline, so each sweep gives up in time.
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
+      // It cannot be ended (signals do not land): the turn stays unconfirmed for as long as it runs.
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    const hello = await h.main.waitFor('hello');
+    expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-escaped', turnId: 'escaped-1' }]);
+    const first = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-escaped', 15_000);
+    expect(first).toMatchObject({ turnId: 'escaped-1', cleared: false });
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-escaped' }]);
+    expect(isProcessAlive(child)).toBe(true);
+
+    process.kill(child, 'SIGKILL');
+    const cleared = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-escaped' && e.cleared, 20_000);
+    expect(cleared.turnId).toBe('escaped-1');
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('an ack of an older report (cleared:false) does not drop the newer one (cleared:true) for the same turn', async () => {
+    const marker = 'marker-late-ack';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-late-ack', 'late-1');
+    h.main.ackTurnEnded(false);
+    h.start({
+      // As above: signals do not land, and a short cleanup deadline lets each sweep give up in time.
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-late-ack' && !e.cleared, 15_000);
+    process.kill(child, 'SIGKILL');
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-late-ack' && e.cleared, 20_000);
+    // The main side's answer to the first report arrives only now.
+    h.main.sendControl(h.credentials.nodeId, {
+      type: 'turn-ended-ack',
+      sessionKey: 'sess-late-ack',
+      turnId: 'late-1',
+      cleared: false,
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const dropped = Date.now();
+    h.main.dropControl(h.credentials.nodeId);
+    const again = await h.main.waitFor(
+      'turn-ended',
+      (e) => e.sessionKey === 'sess-late-ack' && e.cleared && e.at > dropped,
+      15_000,
+    );
+    expect(again.turnId).toBe('late-1');
+  });
+
+  it('records each CLI with its turn marker and when its turn started — what recovery judges the turn by', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const before = Date.now();
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-marked', turnId: 'marked-1' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'marked'),
+      args: ['marker'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    const line = await waitFor(() => turn.stdout().split('\n')[0] || undefined, 15_000, 'the CLI to report');
+    const { pid, marker } = JSON.parse(line) as { pid: number; marker: string };
+    expect(marker).toMatch(/^[0-9a-f]{32}$/);
+    const [record] = createCliProcessLedger(h.paths.run).list();
+    expect(record).toMatchObject({ state: 'spawned', pid, marker, sessionKey: 'sess-marked', turnId: 'marked-1' });
+    if (record.state !== 'spawned') throw new Error('not recorded as spawned');
+    expect(record.turnStartedAt).toBeGreaterThanOrEqual(before);
+    expect(record.turnStartedAt).toBeLessThanOrEqual(Date.now());
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+  });
+
+  it('recovery ends a child that left for a session of its own (found by the turn marker) before it says cleared', async () => {
+    const marker = 'marker-escaped-ended';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-escaped-2', 'escaped-2');
+    h.start({ processes: { findMarked: markedOnly(marker, child) } });
+    const ended = await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-escaped-2', 20_000);
+    expect(ended).toMatchObject({ turnId: 'escaped-2', cleared: true });
+    expect(isProcessAlive(child)).toBe(false);
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([]);
+  });
+
+  it('uninstall while a foreground run holds the agent home: refused, nothing deleted, and the run keeps working', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const before = fs.readdirSync(h.paths.home, { recursive: true }).map(String).sort();
+    const notLoaded: RunCommand = (_command, args) =>
+      args[0] === 'print' ? { status: 113, stdout: '', stderr: '' } : { status: 0, stdout: '', stderr: '' };
+    const error = await uninstallService({
+      paths: h.paths,
+      userHome: h.userHome,
+      uid: 501,
+      run: notLoaded,
+      sleep: async () => undefined,
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as Error).message).toMatch(/is running/);
+    for (const kept of ['credentials.json', 'owned.json', 'run/agent.lock']) {
+      expect(fs.existsSync(path.join(h.paths.home, kept)), kept).toBe(true);
+    }
+    expect(fs.readdirSync(h.paths.home, { recursive: true }).map(String).sort()).toEqual(before);
+    // The run goes on: a turn after the refused uninstall runs as before.
+    const { channel, turn } = await h.turn();
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'after-uninstall'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin', data: toWireData(Buffer.from('still here')) });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.stdout()).toBe('still here');
+  });
+
+  it('`run` is a link out of the agent home: the agent does not start — no lock, nothing written where it points', async () => {
+    const outside = path.join(h.root, 'outside-run');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'someone else’s');
+    fs.rmSync(h.paths.run, { recursive: true, force: true });
+    fs.symlinkSync(outside, h.paths.run);
+    const agent = h.start();
+    const code = await Promise.race([agent.done, new Promise((r) => setTimeout(() => r('still running'), 10_000))]);
+    expect(code).not.toBe('still running');
+    expect(code).not.toBe(0);
+    expect(fs.readdirSync(outside)).toEqual(['keep.txt']);
+    expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('someone else’s');
+    expect(h.main.count('hello')).toBe(0);
+    expect(h.logs.join('\n')).toMatch(/link/);
+  });
+
+  it('`cli` (where the agent keeps the CLI it fetches) is a link out of the agent home: the agent does not start', async () => {
+    const outside = path.join(h.root, 'outside-cli');
+    fs.mkdirSync(outside);
+    fs.rmSync(h.paths.cliCache, { recursive: true, force: true });
+    fs.symlinkSync(outside, h.paths.cliCache);
+    const agent = h.start();
+    const code = await Promise.race([agent.done, new Promise((r) => setTimeout(() => r('still running'), 10_000))]);
+    expect(code).not.toBe('still running');
+    expect(code).not.toBe(0);
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(h.main.count('hello')).toBe(0);
+  });
+
+  it('a turn whose result cannot be kept on disk keeps its CLI record — the exit and every later sweep alike', async () => {
+    h.start({ timing: { ...FAST, orphanRetryMs: 200 } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-unkept', turnId: 'unkept-1' });
+    // Where this turn's result would be written, a folder: the write fails.
+    const digest = createHash('sha256').update('sess-unkept\0unkept-1').digest('hex').slice(0, 32);
+    fs.mkdirSync(path.join(h.paths.run, `ended-${digest}.json`));
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'unkept'),
+      args: ['echo'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    // A few retry sweeps later the turn is still confirmed gone each time, and still not kept: the record stays.
+    await waitFor(() => h.logs.filter((l) => l.includes('could not be kept')).length >= 2, 15_000, 'two retry sweeps');
+    expect(createCliProcessLedger(h.paths.run).list()).toMatchObject([{ sessionKey: 'sess-unkept' }]);
+  });
+
+  it('the launch gate opens only on its own run’s record — never on an earlier turn’s record that names the same pid', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const gate = path.join(h.paths.run, 'launch-gate.sh');
+    const ran = path.join(h.root, 'gate-ran-own');
+    const cli = path.join(h.root, 'gate-cli-own.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\necho ran > "${ran}"\n`, { mode: 0o755 });
+    const ownRun = 'c'.repeat(32);
+    const child = spawn(gate, [], {
+      env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_RUN_ID: ownRun, SOMA_AGENT_CLI: cli },
+      stdio: 'ignore',
+    });
+    strays.push(child.pid as number);
+    const pid = child.pid as number;
+    const ledger = createCliProcessLedger(h.paths.run);
+    // An earlier turn's record, kept (not confirmed ended), names the pid the OS has just given this CLI.
+    ledger.record({
+      runId: 'd'.repeat(32),
+      pid,
+      startedAt: 'Mon Nov 30 10:00:00 2026',
+      sessionKey: 'sess-earlier',
+      turnId: 'earlier-1',
+      channelId: 'ch_earlier',
+      marker: 'marker-earlier',
+      turnStartedAt: Date.now() - 60_000,
+    });
+    // The gate has read its own record (none yet) more than once since: it has not opened.
+    await gateRounds(pid, 2, () => fs.existsSync(ran));
+    expect(fs.existsSync(ran)).toBe(false);
+    // Its own run's record: now it execs.
+    ledger.record({
+      runId: ownRun,
+      pid,
+      startedAt: processStartTime(pid) as string,
+      sessionKey: 'sess-own',
+      turnId: 'own-1',
+      channelId: 'ch_own',
+      marker: 'marker-own',
+      turnStartedAt: Date.now(),
+    });
+    await waitFor(() => fs.existsSync(ran), 5_000, 'the gate to exec the CLI');
+    // Both records stay, each its own.
+    expect(
+      ledger
+        .list()
+        .map((r) => r.sessionKey)
+        .sort(),
+    ).toEqual(['sess-earlier', 'sess-own']);
+  });
+
+  it('the launch gate execs the CLI only once its record exists — not while the turn is only preparing', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const gate = path.join(h.paths.run, 'launch-gate.sh');
+    expect(fs.statSync(gate).mode & 0o777).toBe(0o700);
+    const ran = path.join(h.root, 'gate-ran');
+    const cli = path.join(h.root, 'gate-cli.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\necho "$@" > "${ran}"\n`, { mode: 0o755 });
+    const runId = newRunId();
+    const ledger = createCliProcessLedger(h.paths.run);
+    ledger.prepare({ runId, sessionKey: 'sess-gate', turnId: 'gate-1', channelId: 'ch_gate' });
+    const child = spawn(gate, ['a', 'b'], {
+      env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: cli },
+      stdio: 'ignore',
+    });
+    strays.push(child.pid as number);
+    // The gate has read its record (still preparing) more than once: it has not opened.
+    await gateRounds(child.pid as number, 2, () => fs.existsSync(ran));
+    expect(fs.existsSync(ran)).toBe(false);
+    ledger.record({
+      runId,
+      pid: child.pid as number,
+      startedAt: processStartTime(child.pid as number) as string,
+      sessionKey: 'sess-gate',
+      turnId: 'gate-1',
+      channelId: 'ch_gate',
+      marker: 'marker-gate',
+      turnStartedAt: Date.now(),
+    });
+    await waitFor(() => fs.existsSync(ran), 5_000, 'the gate to exec the CLI');
+    expect(fs.readFileSync(ran, 'utf8')).toBe('a b\n');
+    ledger.remove(runId);
+  });
+
+  it('the launch gate starts nothing without a run id', async () => {
+    h.start();
+    await h.main.waitFor('hello');
+    const ran = path.join(h.root, 'gate-ran-none');
+    const cli = path.join(h.root, 'gate-cli-none.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\necho ran > "${ran}"\n`, { mode: 0o755 });
+    for (const runId of ['', '../x']) {
+      const child = spawn(path.join(h.paths.run, 'launch-gate.sh'), [], {
+        env: { PATH: process.env.PATH, SOMA_AGENT_RUN_DIR: h.paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: cli },
+        stdio: 'ignore',
+      });
+      strays.push(child.pid as number);
+      const began = Date.now();
+      const code = await new Promise<number | null>((resolve) => child.once('exit', (c) => resolve(c)));
+      expect(code, runId).toBe(70);
+      // At once — it does not wait for a record that could never be its own.
+      expect(Date.now() - began, runId).toBeLessThan(10_000);
+    }
+    expect(fs.existsSync(ran)).toBe(false);
+  });
+});

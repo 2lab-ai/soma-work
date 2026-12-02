@@ -41,7 +41,8 @@ src/                                # TypeScript 소스
 
 packages/                           # 워크스페이스 패키지
 ├── mcp-servers/                    # 내장 MCP 서버 (agent, cron, model-command, server-tools — 환경 도구 포함, ...)
-├── remote-node/                    # 원격 실행 노드 전선 (프레임 · WebSocket 채널 · 노드 실행기) — 메인 의존 없음
+├── remote-node/                    # 원격 실행 노드 전선 (프레임 · WebSocket 채널 · 노드 실행기 · control 프레임 · 노드 키 인증) — 메인 의존 없음
+├── soma-agent/                     # 노드 에이전트 `soma-agent` (사용자 기계에서 상주, remote-node·ws만 로드, 메인은 로드하지 않음)
 ├── common/ · slack/ · process-shared/ · test-utils/
 
 somalib/                            # soma 계열 공유 라이브러리

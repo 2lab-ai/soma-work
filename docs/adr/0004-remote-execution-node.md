@@ -47,12 +47,24 @@ switches, both off by default, gate the feature; with them off the remote code i
    handling, Slack, the permission UI, and the hook, prompt and in-process MCP callbacks, which are still answered on
    the main host. The rejected alternatives: sending only Bash remote splits the file tools and Bash across two disks,
    and moving the whole harness moves permission decisions onto the user's machine.
-2. **One outbound connection, five channels.** The node dials `wss://<dashboard>/agent/connect` and authenticates with
-   a challenge signed by its Ed25519 key. The main host keeps only the public key. The channels are `control`
-   (register, heartbeat, spawn, kill, exit), `stdio` (per turn, stderr always drained, ordered with backpressure),
-   `api` (LLM calls), `mcp` (relay) and `rpc` (path facts, git credentials, file bridge, later process control and
-   reads). A dropped connection fails the turn within a fixed time, and the node kills its CLI tree. Resuming a
-   dropped turn waits for RN-10.
+2. **One lasting control connection, one data connection per turn** (amended 2026-11-30 by a decision consult,
+   trinity unanimous, conditions C1–C11 in [.prd/42](../../.prd/42-remote-node-architecture.md) §3; it replaced "one
+   outbound connection, five channels"). The node only dials out. Its control connection,
+   `wss://<dashboard>/agent/connect`, authenticates with a challenge signed by its Ed25519 key (the main host keeps
+   only the public key) and carries node-scoped frames: hello with the turns not yet confirmed ended, liveness, the
+   request to open a turn, `turn-ended`, revocation. Each turn gets its own data connection,
+   `wss://<dashboard>/agent/channel/<id>`, opened by the node with a one-time channel token that the main host issued
+   over control and that travels only in the `Authorization` header. The turn's channels ride that connection by `ch`:
+   `stdio` (RN-1 frames, stderr always drained, back-pressure per connection), later `api` (LLM calls), `mcp` (relay)
+   and `rpc` (path facts, git credentials, file bridge, process control, reads). No channel gets a connection of its
+   own. Control lost: after a fixed grace G (10 s) the node ends every turn whose CLI was running, and closes at once
+   a turn whose CLI had not started (it takes no spawn); the main host fails them; a reconnect does not save them.
+   Every turn's final result is reported as `turn-ended {cleared}` over control — how the data connection closed proves
+   nothing (a channel the main host closed takes no later `exit`) — kept on the node's disk before the CLI's record goes
+   and re-sent after each accepted auth (an agent restart included) until the main host answers `turn-ended-ack`;
+   repeats are ignored. The node decides `cleared` once per turn, and the `exit`, its own record and `turn-ended` all
+   carry it; the main host starts no new turn in that session before `cleared: true`.
+   Revocation ends everything without grace. Resuming a dropped turn waits for RN-10.
 3. **The node is untrusted. Enforce at the main host's end (R3–R9).** The node's native tools act only on the owner's
    machine. Every path into the main host is checked where it lands:
    - **Clearance, used once; `pass` is not an allow (R4, R5).** A hook's `pass` means "no policy opinion, leave it to
@@ -130,6 +142,13 @@ switches, both off by default, gate the feature; with them off the remote code i
 
 ## Consequences
 
+- **The wire's costs (C10).** Connections = turns + 1, and each turn pays one connection set-up (a TLS handshake). The
+  control connection is a single point of failure for every turn on the node: when it drops, all of them end after
+  the grace. Within a turn, one channel can still hold back another on the same data connection (stdout piling up
+  delays an `api` answer); each PR that adds `api`, `mcp` or `rpc` tests that channel's response time while the same
+  turn's stdout is backed up. Resource limits are numbers (data connections per node, pending handshakes, unused
+  tokens, handshake time, buffers — .prd/42 §3): over a limit, a new connection or `open-channel` is refused
+  explicitly and running turns are kept. A personal node with no policy limit (D5) still has these resource limits.
 - **The integrity of the record is limited (R20).** The messages and tool results kept on the main host are the
   stream the node sent. The owner of a node can falsify their own card's record. We accept this for personal nodes,
   because the card is theirs. Permission decisions, endpoint verdicts and token issuance are made by the main host
