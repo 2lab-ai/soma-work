@@ -735,6 +735,37 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(process.cwd()).toBe(cwd);
   });
 
+  it('the removal stops at the entry after `run` stops naming the folder it locked: the rest of that folder stays', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'a.txt'), 'a');
+    fs.writeFileSync(path.join(paths.run, 'b.txt'), 'b');
+    const outside = path.join(root, 'swapped-early');
+    fs.mkdirSync(outside);
+    const moved = path.join(paths.home, 'run-moved');
+    let first: string | undefined;
+    let there: string[] = [];
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 501,
+      run: recorder(false).run,
+      sleep: async () => undefined,
+      onRemoving: (full) => {
+        if (first) return;
+        first = path.basename(full);
+        there = fs.readdirSync(paths.run);
+        fs.renameSync(paths.run, moved);
+        fs.symlinkSync(outside, paths.run);
+      },
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(fs.readdirSync(outside)).toEqual([]);
+    // Only the entry it was at went (from the folder it locked); everything after it stays.
+    expect(there).toEqual(expect.arrayContaining(['a.txt', 'b.txt']));
+    expect(fs.readdirSync(moved).sort()).toEqual(there.filter((name) => name !== first).sort());
+  });
+
   it('a folder inside `run` swapped for a link right after its check: nothing where the link points is removed, and the removal stops', async () => {
     const paths = registered();
     fs.mkdirSync(path.join(paths.run, 'sub'), { recursive: true });
