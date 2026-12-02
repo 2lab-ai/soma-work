@@ -1216,6 +1216,89 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     30_000,
   );
 
+  /** A detached process that ignores SIGTERM and writes when it got it (ms since epoch) to `flag`; ready once `flag.ready` exists. */
+  const termNoter = async (flag: string) => {
+    const { spawn } = await import('node:child_process');
+    const body = `const fs = require('node:fs'); process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(flag)}, String(Date.now()))); fs.writeFileSync(${JSON.stringify(`${flag}.ready`)}, ''); setInterval(() => {}, 1000);`;
+    const child = spawn(process.execPath, ['-e', body], { detached: true, stdio: 'ignore' });
+    started.add(child.pid as number);
+    let diedAt = 0;
+    child.on('exit', () => {
+      diedAt = Date.now();
+    });
+    await until(() => fs.existsSync(`${flag}.ready`), 10_000, 'the SIGTERM noter to be ready');
+    return { pid: child.pid as number, diedAt: () => diedAt };
+  };
+
+  it('a slow identity read right before a SIGTERM does not shorten the grace: SIGKILL comes the whole grace after the signal', async () => {
+    const flag = path.join(dir, `slow-reread-${Date.now()}`);
+    const stubborn = await termNoter(flag);
+    let reported = false;
+    let slowNext = false;
+    const session = serve('echo', {
+      killGraceMs: 3_000,
+      // The read right before its SIGTERM (the first after the marker scan found it) takes 2.5 s; every other is quick.
+      listProcesses: async () => {
+        if (slowNext) {
+          slowNext = false;
+          await new Promise((resolve) => setTimeout(resolve, 2_500));
+        }
+        return processTableAsync();
+      },
+      findMarked: async () => {
+        if (stubborn.diedAt()) return [];
+        if (!reported) {
+          reported = true;
+          slowNext = true;
+        }
+        return [stubborn.pid];
+      },
+    });
+    session.main.send(spawnFrame(dir));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 25_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    expect(stubborn.diedAt()).toBeGreaterThan(0);
+    expect(stubborn.diedAt() - Number(fs.readFileSync(flag, 'utf8'))).toBeGreaterThanOrEqual(2_700);
+  }, 40_000);
+
+  it('the same for the process group (a lookup failed): its SIGTERM grace starts when that SIGTERM goes out', async () => {
+    const flag = path.join(dir, `group-slow-${Date.now()}`);
+    const stubborn = await termNoter(path.join(dir, `group-slow-stubborn-${Date.now()}`));
+    let reported = false;
+    let slowNext = false;
+    const session = serve('groupTermChild', {
+      killGraceMs: 3_000,
+      listSession: async () => {
+        throw new Error('cannot read session ids');
+      },
+      // The group child (1.5 s from SIGTERM to its end) is seen by no lookup: only its process group reaches it. The
+      // read before the SIGTERMs — the first after the marker scan found a target — takes 2.5 s.
+      listProcesses: async () => {
+        if (slowNext) {
+          slowNext = false;
+          await new Promise((resolve) => setTimeout(resolve, 2_500));
+        }
+        return (await processTableAsync()).filter((r) => !r.command.includes(flag));
+      },
+      findMarked: async () => {
+        if (stubborn.diedAt()) return [];
+        if (!reported) {
+          reported = true;
+          slowNext = true;
+        }
+        return [stubborn.pid];
+      },
+    });
+    session.main.send(spawnFrame(dir, { args: [flag] }));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    await until(() => fs.existsSync(`${flag}.ready`), 10_000, 'the group child to be ready');
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 25_000, 'exit');
+    expect(session.exit()).toMatchObject({ cleared: false });
+    expect(fs.existsSync(flag) && fs.readFileSync(flag, 'utf8')).toBe('TERM');
+  }, 40_000);
+
   it('a turn that keeps producing new processes past the cleanup deadline exits cleared:false, in time', async () => {
     const { spawn } = await import('node:child_process');
     const respawned: number[] = [];

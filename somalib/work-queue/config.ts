@@ -107,3 +107,116 @@ export function readPinnedQueuesFromConfigFile(
     }
   };
 }
+
+/**
+ * Where a lane's QA batches get their channel thread, `config.json#workQueueThreads`:
+ * `{ "qa-staging": { "channel": "C0QATHRD01", "mention": "<!subteam^S…|qa-team>", "browse": "https://…/browse" } }`.
+ * - `channel` — a channel id; the host's bot posts the root there (it must be a member).
+ * - `mention` — who is called once when a run really starts: a user group `<!subteam^S…>` (optionally `|name`) or a
+ *   user `<@U…>`. The call is a thread reply, where `<!here>`, `<!channel>` and `<!everyone>` notify nobody — they are
+ *   left out with a warning. Absent: the start reply goes without one.
+ * - `browse` — where a Jira key links (`<browse>/<KEY>`); GitHub keys always link to github.com.
+ * - `allow` — who may open the lane's channel thread besides the host's admins and environment users (`env:<name>`):
+ *   Slack user ids (`U…`/`W…`) or `env:<name>`. Anyone else can still line up; their entry just gets no thread.
+ * A lane that is not here gets no thread. A bad entry is skipped with a warning — nothing raw reaches Slack.
+ */
+export interface LaneThreadConfig {
+  channel: string;
+  mention?: string;
+  browse?: string;
+  allow?: string[];
+}
+
+const CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
+const MENTION_RE = /^(<!subteam\^S[A-Z0-9]{6,20}(\|[A-Za-z0-9._-]{1,40})?>|<@[UW][A-Z0-9]{6,20}>)$/;
+/** Channel-wide mentions: they notify nobody from a thread reply, where the start call goes. */
+const CHANNEL_WIDE_RE = /^<!(here|channel|everyone)(\|[^>]*)?>$/;
+const BROWSE_RE = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~/-]*)?$/;
+const PRODUCER_RE = /^([UW][A-Z0-9]{6,20}|env:[a-z0-9][a-z0-9._-]{0,47})$/;
+
+export function parseLaneThreadsConfig(raw: unknown): {
+  threads: Record<string, LaneThreadConfig>;
+  warnings: string[];
+} {
+  const threads: Record<string, LaneThreadConfig> = {};
+  const warnings: string[] = [];
+  if (raw === undefined || raw === null) return { threads, warnings };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    warnings.push('workQueueThreads: expected { "<lane>": { "channel": "C…" } } — no lane posts a thread');
+    return { threads, warnings };
+  }
+  for (const [laneRaw, value] of Object.entries(raw as Record<string, unknown>)) {
+    const lane = normalizeQueueName(laneRaw);
+    const where = `workQueueThreads.${laneRaw}`;
+    const v = (value ?? {}) as Record<string, unknown>;
+    if (!isQueueName(lane)) {
+      warnings.push(`${where}: not a lane name — skipped`);
+      continue;
+    }
+    const channel = typeof v.channel === 'string' ? v.channel.trim() : '';
+    if (!CHANNEL_ID_RE.test(channel)) {
+      warnings.push(`${where}.channel: a channel id (C…) — skipped`);
+      continue;
+    }
+    const entry: LaneThreadConfig = { channel };
+    if (v.mention !== undefined) {
+      const mention = typeof v.mention === 'string' ? v.mention.trim() : '';
+      if (MENTION_RE.test(mention)) entry.mention = mention;
+      else if (CHANNEL_WIDE_RE.test(mention)) {
+        warnings.push(
+          `${where}.mention: ${mention} notifies nobody from a thread reply — left out (write <!subteam^S…> or <@U…>)`,
+        );
+      } else warnings.push(`${where}.mention: write <!subteam^S…> or <@U…> — left out`);
+    }
+    if (v.browse !== undefined) {
+      const browse = typeof v.browse === 'string' ? v.browse.trim().replace(/\/+$/, '') : '';
+      if (BROWSE_RE.test(browse)) entry.browse = browse;
+      else warnings.push(`${where}.browse: an https link (…/browse) — left out`);
+    }
+    if (v.allow !== undefined) {
+      const list = Array.isArray(v.allow) ? v.allow : [];
+      const allow = list
+        .filter((u): u is string => typeof u === 'string' && PRODUCER_RE.test(u.trim()))
+        .map((u) => u.trim());
+      if (allow.length !== list.length || !Array.isArray(v.allow)) {
+        warnings.push(`${where}.allow: a list of Slack user ids (U…) or env:<name> — bad items left out`);
+      }
+      if (allow.length > 0) entry.allow = allow;
+    }
+    threads[lane] = entry;
+  }
+  return { threads, warnings };
+}
+
+/**
+ * `config.json#workQueueThreads`, re-read when the file changes. An unreadable config keeps the last good value; before
+ * the first good read it throws (the lane threads skip that look) — a config it cannot read is not an empty one. No
+ * file at all is no lane.
+ */
+export function readLaneThreadsFromConfigFile(
+  configFile: string | undefined,
+  warn?: (message: string) => void,
+): () => Readonly<Record<string, LaneThreadConfig>> {
+  let good: { mtimeMs: number; threads: Record<string, LaneThreadConfig> } | undefined;
+  return () => {
+    if (!configFile) return {};
+    try {
+      const mtimeMs = fs.statSync(configFile).mtimeMs;
+      if (good?.mtimeMs === mtimeMs) return good.threads;
+      const raw: unknown = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      const parsed = parseLaneThreadsConfig(
+        raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>).workQueueThreads
+          : undefined,
+      );
+      for (const warning of parsed.warnings) warn?.(`config.json ${warning}`);
+      good = { mtimeMs, threads: parsed.threads };
+      return parsed.threads;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return good?.threads ?? {};
+      warn?.(`config.json unreadable — keeping the last lane threads: ${(error as Error)?.message}`);
+      if (!good) throw error;
+      return good.threads;
+    }
+  };
+}

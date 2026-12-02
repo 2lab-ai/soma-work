@@ -14,9 +14,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
  *    So a GitHub read is the environment's server-tools `gh_read` (with the
  *    profile's `github.server`; it runs outside the sandbox with the
  *    environment's token, which no session sees), else `gh` in Bash in an admin
- *    session, else `missing: github`.
+ *    session or the dev-tools `gh` tool (the same argv, run as the bot outside
+ *    the sandbox) in any other, else `missing: github`.
  *  - The skills define what counts as an answer (an untruncated `gh_read`
- *    result, a `gh` that exits 0).
+ *    result, a `gh` that exits 0, a dev-tools result with `exitCode` 0).
  *  - The preflight answers `partial: <checks>` when only the adapter and/or
  *    lockDir checks fail, and the run then QA's in a defined reduced mode
  *    instead of not running at all.
@@ -56,11 +57,21 @@ describe('post-deploy QA skills read GitHub through the environment reader or gh
     it(`${skill} defines the GitHub read, what counts as an answer, and how to page`, () => {
       const md = read(skill);
       const section = md.slice(md.indexOf('## GitHub reads'), md.indexOf('\n## ', md.indexOf('## GitHub reads') + 1));
-      // #1214: no broker. Without github.server a read is `gh` in Bash; only an admin session's sandbox reaches GitHub.
+      // #1214: no broker. Without github.server a read is `gh`: in Bash in an admin session, whose sandbox reaches
+      // GitHub; in any other, the dev-tools `gh` tool with the same argv (it runs as the bot outside the sandbox).
       expect(section).not.toContain('devops-tools');
       expect(section).not.toContain('broker');
-      expect(section).toContain('Otherwise read GitHub with `gh` in Bash.');
-      expect(section).toContain("Only an admin session's sandbox reaches GitHub");
+      expect(section).toContain('Otherwise read GitHub with `gh`.');
+      expect(section).toContain(
+        "An admin session's sandbox reaches GitHub (with the bot's own App identity): run `gh` in Bash.",
+      );
+      expect(section).toContain(
+        'In a session whose sandbox `gh` fails TLS (non-admin), call `mcp__dev-tools__gh` with the same arguments as an argv array (it runs as the bot outside the sandbox; repository commands need `-R owner/name`; a refused command says what to use instead).',
+      );
+      // The old rule (any non-admin session: no GitHub at all) is gone.
+      expect(section).not.toContain('in any other session `gh` network calls fail TLS verification');
+      expect(section).toContain('with `mcp__dev-tools__gh`, each one element of `args`, unquoted');
+      expect(section).toContain('(from `mcp__dev-tools__gh`: `exitCode` 0 and `truncated` false; read `stdout`)');
       expect(section).toContain(GITHUB_READ);
       expect(section).toContain('`-X GET` keeps the call a read and turns the `-f` pairs into the query string');
       // A branch name holds a `/`: query values go in -f pairs, never after a `?`.
@@ -86,12 +97,14 @@ describe('post-deploy QA skills read GitHub through the environment reader or gh
       const section = md.slice(md.indexOf('## GitHub reads'), md.indexOf('\n## ', md.indexOf('## GitHub reads') + 1));
       // review-of-legends R5 (tests): both readers are named, so the order check cannot pass on a missing one.
       expect(section).toContain('`mcp__server-tools__gh_read`');
-      expect(section).toContain('read GitHub with `gh` in Bash');
+      expect(section).toContain('Otherwise read GitHub with `gh`.');
       // #1214: the broker reader is gone.
       expect(section).not.toContain('devops-tools');
       expect(section.indexOf('`mcp__server-tools__gh_read`')).toBeLessThan(
-        section.indexOf('read GitHub with `gh` in Bash'),
+        section.indexOf('Otherwise read GitHub with `gh`.'),
       );
+      // The environment's reader also comes before the dev-tools tool.
+      expect(section.indexOf('`mcp__server-tools__gh_read`')).toBeLessThan(section.indexOf('`mcp__dev-tools__gh`'));
       expect(section).toContain('When the profile names `github.server`');
       expect(section).toContain('`{"server": "<github.server>", "path": "<path>", "query": {"<key>": "<value>"}}`');
       // review-of-legends R5: the server keeps only the filter's fields, before the output cap.

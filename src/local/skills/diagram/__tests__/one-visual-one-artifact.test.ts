@@ -52,6 +52,12 @@ describe('one visual, one artifact', () => {
     expect(md).toContain('`mcp__slack-mcp__send_file` with its `url` set to the served URL');
   });
 
+  it('security-change-note: one HTML, no PNG — the HTML opens with the summary picture', () => {
+    const md = skill('security-change-note');
+    expect(md).toContain('No PNG');
+    expect(md).not.toContain('send_media');
+  });
+
   it('qa-report: one HTML, no PNG preview rendered or uploaded', () => {
     const md = skill('qa-report');
     expect(md).not.toMatch(/Render the PNG|png=<abs>|plus a PNG preview/);

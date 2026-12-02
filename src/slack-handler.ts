@@ -31,7 +31,7 @@ import { OutputFlag } from '@soma/slack/output-flags';
 import { isLocalSlashCommand, shouldForwardAsLocalSlashCommand } from '@soma/slack/pipeline/local-slash-command';
 import { runWithTimeout } from '@soma/slack/pipeline/stream-executor-cleanup-helpers';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
-import { markPersonStop } from '@soma/slack/session-manager';
+import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
 import { HandoffAbortError, isZHandoffWorkflow } from 'somalib/model-commands/handoff-parser';
 import type { SessionLinks } from 'somalib/model-commands/session-types';
@@ -42,7 +42,7 @@ import { HOST_LAG_WARN_MS } from './agent-runtime/result-transit';
 import type { ContinuationHandler, TurnRunnerSurface } from './agent-session';
 import { isAwaitingUserChoice, TurnRunner, V1QueryAdapter } from './agent-session';
 import type { ClaudeHandler } from './claude-handler';
-import { getFollowupQueueCapacity, getReleaseNotesChannels } from './config';
+import { getCrashAutoResume, getFollowupQueueCapacity, getReleaseNotesChannels } from './config';
 import { isClientRef } from './conversation/client-ref';
 import {
   noteInstructionReachedModel,
@@ -193,6 +193,7 @@ import { ToolFormatter } from './slack/tool-formatter';
 import { normalizeZInvocation, stripZPrefix } from './slack/z/normalize';
 import { DmZRespond } from './slack/z/respond';
 import { isDmAllowedForNonAdmin } from './slack/z/whitelist';
+import { wakeableEpicEvents } from './task-turn/epic-plan';
 import { applySessionPlanTurn, isPlanPending } from './task-turn/task-plan';
 import { TodoManager } from './todo-manager';
 import { TurnNotifier } from './turn-notifier';
@@ -1620,6 +1621,7 @@ export class SlackHandler {
       const working = typeof r.shouldAutoResume === 'boolean' ? r.shouldAutoResume : r.activityState === 'working';
       if (working) autoResumed.add(r.sessionKey);
     }
+    let heldNow = false;
     for (const snapshot of queue.snapshot().sessions) {
       const cut = snapshot.items.filter((item) => isRestartCutUndelivered(item, now));
       if (cut.length === 0) continue;
@@ -1663,6 +1665,20 @@ export class SlackHandler {
         }
       }
       if (requeuedIds.length === 0) continue;
+      if (this.recovery.heldAfterUncleanExit || typeof live.resumeHeldAt === 'number') {
+        // 재개 대기 (2026-12-01): no boot drain and no later check runs them. The person's message that resumes the
+        // session is its resume turn — it gets them, as a resume turn would (below); the boot tells the thread. The
+        // hold is saved on the session: a later restart, a graceful one too, keeps it until that message.
+        for (const itemId of requeuedIds) {
+          this.waitForTurnOpen(sessionKey, { rowKey: sessionKey, itemId, what: 'Restart-cut follow-up' });
+        }
+        if (live.resumeHeldAt === undefined) {
+          live.resumeHeldAt = now;
+          heldNow = true;
+        }
+        this.recovery.toTell.add(sessionKey);
+        continue;
+      }
       this.followupRestartRequeued.add(sessionKey);
       const resumes =
         autoResumed.has(sessionKey) ||
@@ -1678,6 +1694,7 @@ export class SlackHandler {
       }
       if (!resumes) this.followupRestartKick.add(sessionKey);
     }
+    if (heldNow) this.claudeHandler.saveSessions?.();
   }
 
   /**
@@ -1689,6 +1706,14 @@ export class SlackHandler {
    * Returns how many sessions started draining.
    */
   drainRestartRequeuedFollowups(): number {
+    // 재개 대기: the sessions the follow-up pass and the epic boot scan held are told now, once (after the crash
+    // recovery's own notices, which dedupe them).
+    for (const sessionKey of this.recovery.toTell) {
+      // A person may have resumed it meanwhile (the app takes messages while these passes run): no "not resumed".
+      if (typeof this.claudeHandler.getSessionByKey?.(sessionKey)?.resumeHeldAt !== 'number') continue;
+      this.noticeResumeHeld(sessionKey);
+    }
+    this.recovery.toTell.clear();
     const started = this.drainIdleRestartRequeued(this.followupRestartKick);
     this.followupRestartKick.clear();
     if (started > 0) this.logger.info('Sending follow-ups the restart kept from running', { sessions: started });
@@ -2934,6 +2959,14 @@ export class SlackHandler {
         // `{}` for claudeHandler, so this method may be missing in
         // mocks. Real ClaudeHandler always exports it (claude-handler.ts:374).
         const fullSession = this.claudeHandler.getSessionByKey?.(sessionResult.sessionKey);
+        // 재개 대기 — a person's word in this boot: the startup goal pass does not hold what they resumed.
+        if (this.recovery.heldAfterUncleanExit) this.recovery.personActed.add(sessionResult.sessionKey);
+        if (fullSession?.resumeHeldAt !== undefined) {
+          // 재개 대기 ends with the person's word: this turn carries the follow-ups the restart cut (steered in as it
+          // opens; the rest drain at its end).
+          fullSession.resumeHeldAt = undefined;
+          this.claudeHandler.saveSessions?.();
+        }
         if (fullSession?.goal) {
           // #745: the answer to the stall question said "roll back to the first
           // failure" — this very turn runs from there. Read before the reset,
@@ -8767,7 +8800,98 @@ export class SlackHandler {
    * Notify all active sessions about server shutdown
    */
   async notifyShutdown(): Promise<void> {
-    await this.sessionUiManager.notifyShutdown();
+    // Stamp, save, then post (2026-12-01). The posts go one by one through the Slack rate limiter and the
+    // supervisor SIGKILLs the daemon 4 s after SIGTERM (`run-with-rotating-logs.ts` DEFAULT_SHUTDOWN_GRACE_MS):
+    // saved only after them, with enough sessions the stamps never reached disk and the next boot read the deploy
+    // as an unclean end. The shutdown handler stamps first of all (`stampShutdownAndSave`); this posts those
+    // stamps. The caller saves again after this — the stamps a failed post cleared.
+    if (!this.shutdownStamping) this.stampShutdownAndSave();
+    const stamps = this.shutdownStamping?.stamps ?? [];
+    this.shutdownStamping = undefined;
+    await this.sessionUiManager.postShutdownNotices(stamps);
+  }
+
+  /** The stamps of the shutdown in progress (`stampShutdownAndSave`), until `notifyShutdown` posts them. */
+  private shutdownStamping?: ShutdownStamping;
+
+  /**
+   * The graceful shutdown's FIRST step, before any abort, freeze or await (2026-12-01 deploy probes: on a loaded
+   * host the supervisor's SIGKILL, 4 s after SIGTERM, came before the old process reached `notifyShutdown` — every
+   * deploy of one dev host that day — and once 2 s into the posts on another). Stamps every session the shutdown
+   * will tell and saves, synchronously, so a SIGKILL from here on still leaves a graceful stop on disk. The
+   * `wasWorking` snapshot is taken before the aborts too. Idempotent within one shutdown.
+   */
+  stampShutdownAndSave(): void {
+    this.shutdownStamping ??= this.sessionUiManager.stampShutdown();
+    try {
+      this.claudeHandler.saveSessions?.();
+    } catch (error) {
+      this.logger.error('Saving the shutdown stamps failed — the final save writes them', {
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  /** The shutdown did not go through (its follow-up freeze refused): the stamps are taken back and saved. */
+  cancelShutdownStamps(): void {
+    const stamping = this.shutdownStamping;
+    if (!stamping) return;
+    this.shutdownStamping = undefined;
+    stamping.undo();
+    try {
+      this.claudeHandler.saveSessions?.();
+    } catch (error) {
+      this.logger.error('Saving the withdrawn shutdown stamps failed', {
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  /** Decided by the load: the previous process ended uncleanly across a host boot — this boot holds (재개 대기). */
+  isResumeHeldAfterUncleanExit(): boolean {
+    return this.recovery.heldAfterUncleanExit;
+  }
+
+  /**
+   * The chain end the boot itself emits for a child's cut turn it held (재개 대기, `noteHeldChildCut`): its epic
+   * records it held, without a wake. Only that one end — the key is in `heldChildCutEnding` only while the boot
+   * reports it (the listener runs inside that call). Any later end reads the same (`interrupted` · `shutdown` from a
+   * graceful deploy's `clearAll`) whatever resumed the child — a person's message, `goal resume`, a goal-loop or host
+   * turn — and holding its epic then parked it across the deploy (re-review 2026-12-01).
+   */
+  isHeldChildCutEnd(sessionKey: string, end: { outcome: string; reason?: string }): boolean {
+    return (
+      this.recovery.heldChildCutEnding.has(sessionKey) && end.outcome === 'interrupted' && end.reason === 'shutdown'
+    );
+  }
+
+  /**
+   * E4 ⑥ (D7) — the boot scan: every top-level epic left with pending events is woken (`wake`). Not after an
+   * unclean exit across a host boot: the load put the wakes that boot cut back to pending (`releaseCutEpicWakes`),
+   * and a wake now would run the cut turn again with no person (2026-12-01). Such an epic is marked held
+   * (`resumeHeldAt`, saved): a later boot — a graceful one too — skips it as well, until a person writes in its
+   * thread. Its events stay pending; the epic's next chain end wakes it.
+   */
+  wakeEpicsAtBoot(wake: (sessionKey: string) => void): void {
+    let marked = false;
+    for (const [key, session] of this.claudeHandler.getAllSessions()) {
+      if (session.kind !== 'epic' || session.parentTaskId) continue;
+      if (this.recovery.heldAfterUncleanExit || typeof session.resumeHeldAt === 'number') {
+        if (session.resumeHeldAt === undefined && wakeableEpicEvents(session.epicEvents).length > 0) {
+          session.resumeHeldAt = Date.now();
+          marked = true;
+        }
+        if (typeof session.resumeHeldAt === 'number') {
+          this.recovery.toTell.add(key);
+          this.logger.info('Epic boot wake held — its pending events wait for a person (재개 대기)', {
+            sessionKey: key,
+          });
+        }
+        continue;
+      }
+      wake(key);
+    }
+    if (marked) this.claudeHandler.saveSessions?.();
   }
 
   /**
@@ -8848,8 +8972,13 @@ export class SlackHandler {
    * restored queue state against the session registry, and the registry only
    * exists once this call returns (A16).
    */
-  loadSavedSessions(): number {
-    const count = this.claudeHandler.loadSessions();
+  loadSavedSessions(opts: { hostRebooted?: boolean } = {}): number {
+    const count = this.claudeHandler.loadSessions({
+      hostRebooted: opts.hostRebooted === true,
+      autoResumeAfterUncleanExit: getCrashAutoResume(),
+    });
+    // Before the follow-up reconcile: it decides whether the rows a restart cut run at boot.
+    this.recovery.heldAfterUncleanExit = this.claudeHandler.isResumeHeldAfterUncleanExit?.() === true;
     this.reconcileFollowupSessionsOnce();
     return count;
   }
@@ -8886,6 +9015,66 @@ export class SlackHandler {
   /** Floor for an error auto-retry re-armed at startup, so startup settles first (ms, #351) */
   private static readonly MIN_REARM_DELAY_MS = 5000;
 
+  /** 재개 대기 (2026-12-01) — a session this boot did not resume after an unclean end across a host boot. */
+  private static readonly RESUME_HELD_NOTICE =
+    '⚠️ 호스트 재부팅으로 서비스가 비정상 종료된 뒤 다시 시작되어 이 세션은 *재개 대기* 중입니다. ' +
+    '같은 작업이 다시 돌다 또 멈추지 않도록 자동으로 재개하지 않았습니다. 이어서 하려면 이 스레드에 메시지를 보내 주세요.';
+
+  /**
+   * 재개 대기 — tell the thread of a session this boot held (a goal, an error auto-retry, follow-ups the restart cut)
+   * that it waits for a person. Once per session per boot, whichever pass held it; fire-and-forget.
+   */
+  private noticeResumeHeld(sessionKey: string): void {
+    if (this.recovery.told.has(sessionKey)) return;
+    this.recovery.told.add(sessionKey);
+    const session = this.claudeHandler.getSessionByKey?.(sessionKey);
+    const threadTs = session?.threadRootTs || session?.threadTs;
+    if (!session?.channelId || !threadTs) return;
+    Promise.resolve()
+      .then(() =>
+        this.app.client.chat.postMessage({
+          channel: session.channelId,
+          thread_ts: threadTs,
+          text: SlackHandler.RESUME_HELD_NOTICE,
+        }),
+      )
+      .catch((error: unknown) =>
+        this.logger.warn('Restart hold notice could not be posted', {
+          sessionKey,
+          error: (error as Error)?.message ?? String(error),
+        }),
+      );
+  }
+
+  /**
+   * 재개 대기 — a held cut turn of an epic's child ends its chain here, so its epic learns the child stopped
+   * (`interrupted`, as a cut nobody resumes, #854). The host records that end without waking the epic while the
+   * boot holds (index.ts chain-settled listener): a wake would start the epic's turn with no person. Not for an
+   * epic itself — its own chain end wakes it (`slackEpicWaker.chainEnded`).
+   */
+  private noteHeldChildCut(sessionKey: string): void {
+    const live = this.claudeHandler.getSessionByKey?.(sessionKey);
+    if (!live?.parentTaskId || live.kind === 'epic') return;
+    // A person resumed the child while its notice was being posted: it runs again — no interrupted end.
+    if (typeof live.resumeHeldAt !== 'number' || this.occupancy.driven(sessionKey)) return;
+    // The listener (index.ts) decides the epic's hold inside this call (`isHeldChildCutEnd`): marked for it alone.
+    this.recovery.heldChildCutEnding.add(sessionKey);
+    try {
+      this.noteChainSettled(sessionKey, { result: 'interrupted', reason: 'shutdown' });
+    } finally {
+      this.recovery.heldChildCutEnding.delete(sessionKey);
+    }
+    // That end held the epic too: its thread is told, at the boot's last pass, how it goes on.
+    for (const [key, s] of this.claudeHandler.getAllSessions?.() ?? []) {
+      if (s.kind === 'epic' && s.taskId === live.parentTaskId) this.recovery.toTell.add(key);
+    }
+  }
+
+  /** The pause between two restart notices (Slack pacing; skipped for a record that posts nothing). */
+  private paceCrashRecovery(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
+  }
+
   async notifyCrashRecovery(): Promise<number> {
     // First, and whether or not anything else was recovered: an incident
     // attempt can owe Eagle a result without a crash record.
@@ -8893,11 +9082,27 @@ export class SlackHandler {
     const recovered = this.claudeHandler.getCrashRecoveredSessions();
     if (recovered.length === 0) return 0;
 
+    // The shutdown's markers are read: cleared, and saved BEFORE the first resume starts (the records above keep
+    // what they said). The load already consumed the graceful stamp itself (2026-12-01: a crash during the resumes
+    // must read as unclean); this clears what is left, so the restart notice is not replayed on the NEXT restart.
+    let cleared = 0;
+    for (const r of recovered) {
+      const live = this.claudeHandler.getSessionByKey(r.sessionKey);
+      if (live?.shutdownNotificationSent || live?.wasWorkingAtShutdown) {
+        live.shutdownNotificationSent = false;
+        live.wasWorkingAtShutdown = false;
+        live.shutdownNotifiedAt = undefined;
+        cleared++;
+      }
+    }
+    if (cleared > 0) this.claudeHandler.saveSessions();
+
     let notified = 0;
     let autoResumed = 0;
     let retriesSuperseded = 0;
-    for (let i = 0; i < recovered.length; i++) {
-      const session = recovered[i];
+    /** A restart notice went out in this pass: the next one waits `CRASH_RECOVERY_DELAY_MS` (Slack pacing). */
+    let posted = false;
+    for (const session of recovered) {
       // Use the authoritative auto-resume decision captured at shutdown
       // (`wasWorkingAtShutdown`, surfaced as `shouldAutoResume` by
       // `loadSessions`) instead of the persisted `activityState`, which can
@@ -8908,6 +9113,16 @@ export class SlackHandler {
       // back to `activityState === 'working'`.
       const isWorking =
         typeof session.shouldAutoResume === 'boolean' ? session.shouldAutoResume : session.activityState === 'working';
+      // 재개 대기 (2026-12-01): the previous process ended uncleanly across a host boot — this cut turn waits for a
+      // person. After such an end every record gets the hold notice: it is the session's one notice, and a later
+      // pass may hold its goal, retry or follow-ups (`told` keeps them from posting a second). So does a session
+      // whose follow-ups an earlier unclean boot held — unless this boot resumes it (never "not resumed" over a
+      // resume).
+      const held =
+        !isWorking &&
+        (session.resumeHeld === true ||
+          this.recovery.heldAfterUncleanExit ||
+          typeof this.claudeHandler.getSessionByKey?.(session.sessionKey)?.resumeHeldAt === 'number');
       // An Eagle incident thread is bot-to-bot: no notice, no ordinary resume.
       // The load settled its attempt and publishOwedIncidentResults posted any
       // result owed, the safeguards-halted thread included.
@@ -8921,20 +9136,60 @@ export class SlackHandler {
         continue;
       }
       if (isWorking) this.recovery.cut.add(session.sessionKey);
-
       // #351: an idle session whose error auto-retry is still pending is
       // resumed by resumePendingErrorRetries — say when, instead of asking the
-      // user to retry by hand.
-      const retryInMinutes = isWorking ? undefined : this.pendingRetryNoticeMinutes(session.sessionKey);
+      // user to retry by hand. Not after an unclean end: that pass re-arms nothing.
+      const retryInMinutes =
+        isWorking || this.recovery.heldAfterUncleanExit
+          ? undefined
+          : this.pendingRetryNoticeMinutes(session.sessionKey);
+      // A restart notice only where someone must know or act (2026-12-01): a cut turn resumed, a session held for
+      // a person, a retry that will continue. Since the shutdown save lands, every session with a model session is a
+      // recovery record — a busy host posted "다시 시도해주세요" into ~200–290 idle threads on each deploy, 2 s
+      // apart, and its working sessions resumed 5–7 minutes late. Nothing pending: no post, no pause, nothing told.
+      if (!isWorking && !held && retryInMinutes === undefined) continue;
+      // Paced between posts only — a record with nothing to say waits for nothing — and BEFORE the checks below, so
+      // they see a person's message that landed during the pause. One pause per post: a record the checks then skip
+      // leaves nothing owed for the next.
+      if (posted) {
+        await this.paceCrashRecovery();
+        posted = false;
+      }
+      // A retry cancelled meanwhile (a person's turn replaced it) promises nothing any more.
+      const retryNow = retryInMinutes === undefined ? undefined : this.pendingRetryNoticeMinutes(session.sessionKey);
+      if (!isWorking && !held && retryNow === undefined) continue;
+      // This notice is the session's one restart notice: a later pass that holds it (goal, retry) does not post again.
+      this.recovery.told.add(session.sessionKey);
+      // A person resumed it while the notices before it were posting (the app takes messages meanwhile): their turn
+      // runs or ran — no hold notice over it, and no interrupted end for a child that is running again.
+      if (
+        held &&
+        (this.occupancy.driven(session.sessionKey) ||
+          (session.resumeHeld === true &&
+            typeof this.claudeHandler.getSessionByKey?.(session.sessionKey)?.resumeHeldAt !== 'number'))
+      ) {
+        this.logger.info('Held session already resumed by a person — no hold notice', {
+          sessionKey: session.sessionKey,
+        });
+        continue;
+      }
+      // Likewise a cut turn a person's message already took over: their turn carries it — no notice, no second resume.
+      if (isWorking && this.occupancy.driven(session.sessionKey)) {
+        this.logger.info('Cut turn already taken over by a person — no restart notice, no resume', {
+          sessionKey: session.sessionKey,
+        });
+        continue;
+      }
+      posted = true;
 
       // Post notification message and capture its ts for use as synthetic event anchor
       let notificationTs: string | undefined;
       try {
-        const notificationText = isWorking
-          ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
-          : retryInMinutes !== undefined
-            ? `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryInMinutes}분 후 이어서 진행합니다.`
-            : `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 다시 시도해주세요.`;
+        const notificationText = held
+          ? SlackHandler.RESUME_HELD_NOTICE
+          : isWorking
+            ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
+            : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
 
         const result = await this.app.client.chat.postMessage({
           channel: session.channelId,
@@ -8953,11 +9208,10 @@ export class SlackHandler {
         // #854 — a cut turn nobody resumes ends its chain here: an epic's child tells its epic
         // (review #872 — on the task path the load recorded it interrupted).
         if (isWorking) this.noteChainSettled(session.sessionKey, { result: 'interrupted', reason: 'shutdown' });
-        if (i < recovered.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
-        }
+        if (session.resumeHeld === true) this.noteHeldChildCut(session.sessionKey);
         continue;
       }
+      if (session.resumeHeld === true) this.noteHeldChildCut(session.sessionKey);
 
       // Auto-resume sessions that were actively working (model mid-execution)
       // IMPORTANT: Fire-and-forget — do NOT await handleMessage.
@@ -9025,35 +9279,18 @@ export class SlackHandler {
           });
         autoResumed++;
       }
-
-      // Delay between sessions to avoid overwhelming the system
-      if (i < recovered.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
-      }
     }
 
     this.claudeHandler.clearCrashRecoveredSessions();
-    // Clear shutdown-recovery markers from live sessions so we don't replay
-    // the restart notification on the NEXT restart. We do this once, after
-    // the batch, instead of per-session, to keep the per-session loop hot.
-    let cleared = 0;
-    for (const r of recovered) {
-      const live = this.claudeHandler.getSessionByKey(r.sessionKey);
-      if (live?.shutdownNotificationSent) {
-        live.shutdownNotificationSent = false;
-        live.wasWorkingAtShutdown = false;
-        live.shutdownNotifiedAt = undefined;
-        cleared++;
-      }
-    }
-    if (cleared > 0 || retriesSuperseded > 0) {
-      // Persist the cleared markers (and superseded retry due times) so a fast
-      // follow-up restart (no new session activity in between) doesn't
-      // resurrect them.
+    if (retriesSuperseded > 0) {
+      // Persist the superseded retry due times so a fast follow-up restart
+      // (no new session activity in between) doesn't resurrect them.
       this.claudeHandler.saveSessions();
     }
+    const heldCount = recovered.filter((r) => r.resumeHeld === true).length;
     this.logger.info(
-      `Sent crash recovery notifications to ${notified}/${recovered.length} sessions, auto-resumed ${autoResumed}`,
+      `Sent crash recovery notifications to ${notified}/${recovered.length} sessions, auto-resumed ${autoResumed}` +
+        (heldCount > 0 ? `, held ${heldCount} for a person (재개 대기 — unclean exit)` : ''),
     );
     return notified;
   }
@@ -9160,6 +9397,7 @@ export class SlackHandler {
     let leftToRestartResume = 0;
     let leftToLiveTurn = 0;
     let stoppedByPerson = 0;
+    let heldGoals = 0;
     for (const [sessionKey, session] of this.claudeHandler.getAllSessions()) {
       // Repair a stranded queue (defense for the eval-complete crash window):
       // if the current goal is genuinely closed (completed) or absent but goals
@@ -9193,7 +9431,7 @@ export class SlackHandler {
         this.logger.info('Goal left stopped after restart — a person stopped it', { sessionKey });
         continue;
       }
-      // A goal already stopped (judge-failed, start-failed, resume-failed, person-stopped) waits for a person.
+      // A goal already stopped (judge-failed, start-failed, resume-failed, unclean-exit, person-stopped) waits for a person.
       if (phaseOf(session.goal)?.kind === 'stopped') continue;
       // .prd/39 D13 (X19) — the opening has not reached the model: the first turn starts the goal, not the loop.
       if (phaseOf(session.goal)?.kind === 'opening') {
@@ -9280,6 +9518,25 @@ export class SlackHandler {
         });
         continue;
       }
+      if (
+        this.recovery.heldAfterUncleanExit &&
+        this.recovery.bootPhase === 'recovering' &&
+        !this.recovery.personActed.has(sessionKey)
+      ) {
+        // 재개 대기 (2026-12-01): after an unclean end the loop drives nothing on its own. A goal asking its owner
+        // (cap · stall) already waits for them — its question stays open, as it is, and their answer drives it.
+        if (phaseOf(session.goal)?.kind === 'asking') {
+          this.logger.info('Goal left asking its owner after an unclean exit — not kicked', { sessionKey });
+          continue;
+        }
+        // Any other is recorded stopped(unclean-exit) — kept across a later restart, 응답 필요 on the card — until a
+        // person's message or `goal resume` opens it again (.prd/39 D8).
+        stopGoal(session.goal, 'unclean-exit');
+        heldGoals++;
+        this.logger.info('Goal not resumed after an unclean exit — it waits for a person (재개 대기)', { sessionKey });
+        this.noticeResumeHeld(sessionKey);
+        continue;
+      }
       this.logger.info('Resuming active goal after restart', {
         sessionKey,
         objectivePreview: session.goal.objective.slice(0, 120),
@@ -9315,13 +9572,15 @@ export class SlackHandler {
       retriesClaimed > 0 ||
       stallsEnded > 0 ||
       refunded > 0 ||
-      stoppedByPerson > 0
+      stoppedByPerson > 0 ||
+      heldGoals > 0
     ) {
       this.claudeHandler.saveSessions();
     }
-    if (resumed > 0 || repaired > 0 || leftToRestartResume > 0 || leftToLiveTurn > 0) {
+    if (heldGoals > 0) this.claudeHandler.broadcastSessionUpdate?.();
+    if (resumed > 0 || repaired > 0 || leftToRestartResume > 0 || leftToLiveTurn > 0 || heldGoals > 0) {
       this.logger.info(
-        `Resumed ${resumed} active goal(s) after restart (repaired ${repaired} stranded queue(s), ${leftToRestartResume} carried by the resume of their cut turn, ${leftToLiveTurn} by a turn already running)`,
+        `Resumed ${resumed} active goal(s) after restart (repaired ${repaired} stranded queue(s), ${leftToRestartResume} carried by the resume of their cut turn, ${leftToLiveTurn} by a turn already running, ${heldGoals} held for a person after an unclean exit)`,
       );
     }
     return resumed;
@@ -9366,6 +9625,20 @@ export class SlackHandler {
         this.clearPendingErrorRetry(session);
         dropped++;
         this.logger.info('Dropping pending error auto-retry after restart', { sessionKey, reason: dropReason });
+        continue;
+      }
+      if (this.recovery.heldAfterUncleanExit) {
+        // 재개 대기 (2026-12-01): after an unclean end no retry runs on its own — dropped, so a later restart cannot
+        // re-arm it either. The person's message is the retry.
+        this.clearPendingErrorRetry(session);
+        dropped++;
+        this.logger.info(
+          'Dropping pending error auto-retry after an unclean exit — it waits for a person (재개 대기)',
+          {
+            sessionKey,
+          },
+        );
+        this.noticeResumeHeld(sessionKey);
         continue;
       }
       const delayMs = Math.max(SlackHandler.MIN_REARM_DELAY_MS, dueAt - now);
