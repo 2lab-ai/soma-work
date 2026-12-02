@@ -34,6 +34,8 @@ inductive Layer where
   | somalib
   /-- `packages/test-utils/` -/
   | testUtils
+  /-- `packages/remote-node/`: the remote execution node's wire, loaded by the daemon and by the node agent. -/
+  | remoteNode
   /-- `packages/mcp-servers/` -/
   | mcpServers
   /-- `scripts/` -/

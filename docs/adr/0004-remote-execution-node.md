@@ -148,6 +148,39 @@ switches, both off by default, gate the feature; with them off the remote code i
 - New state on the main host: the node registry and the git token ledger, both in `DATA_DIR`, which a deploy keeps. The
   ledger is closed to sandboxed reads and to the model's file tools.
 - A second consumer of the process sampler (the agent) moves its core into a package in RN-6 (`rules/packaging.md`).
+- **"No orphans" on a node is bounded (RN-1).** When a turn's CLI ends, the node ends and checks this set: every
+  process of the CLI's session (the CLI leads its own), every descendant it saw while the CLI ran (pid and start
+  time), and every same-user process carrying the turn's marker env (`SOMA_NODE_TURN`). Only when the whole set is
+  read as empty does the exit say `cleared`; otherwise the main host keeps the session held until the node confirms.
+  A process that drops the marker and changes session escapes this — macOS has no cgroups, and it withholds the
+  environment of Apple's own programs (and of hardened apps), so a marked system binary that left the session is not
+  found either. An unreadable environment is skipped only for an Apple program (`/bin`, `/sbin`, `/usr/bin`,
+  `/usr/sbin`, `/usr/libexec`, `/System` — not the writable `/System/Volumes/Data`; paths normalised first), a process older than the turn, one with a live parent other than launchd,
+  or the program of a signed app the user launched from the Dock or Finder: parent launchd, executable
+  `<bundle>.app/Contents/MacOS/<name>` (normalised, innermost `.app`), the bundle under `/Applications`,
+  `/System/Applications` or `~/Applications`, and `codesign --verify --strict -R='anchor apple generic'` passing on the
+  bundle (its seal, and a chain to Apple's CA: Apple, App Store or Developer ID). The check runs each time the
+  exception would apply and no verdict is kept, so a bundle changed after a check is judged as it is; a failed check,
+  or one not done within the scan's deadline, does not excuse it. A signed binary copied into a made-up `X.app` fails
+  the seal; that bundle re-signed ad hoc fails the anchor. Any other same-user orphan from during the turn that stays
+  unreadable makes the exit `cleared: false`. The accepted residual: a turn process that is the program of a verified
+  app bundle, escaped to launchd and hides its environment, is not found. Scan records are read whole: a malformed
+  one fails the scan, and a path carrying a control character (a newline) excuses nothing. An incomplete scan still
+  hands over the processes it found marked; they are ended like the rest, and the exit says `cleared: false`. The
+  marker counts wherever the exact string
+  `SOMA_NODE_TURN=<value>` is a NUL-delimited string after the executable path (argument or environment): an empty
+  argv[0] cannot be told from the padding, so the buffer is not walked by argc. `cleared: true` takes
+  `MIN_CONFIRMATION_SCANS` (3) complete scans in a row with all three lookups empty, before any signal as after one —
+  one scan is not atomic. A lost channel's delayed SIGKILL is cancelled once the cleanup is confirmed (its session id
+  may belong to another program by then). Zombies count as gone. A lookup that fails does
+  not spare what the others found: it (noted descendants after their pid and start time are checked) and the CLI's
+  process group still get SIGTERM, the grace and SIGKILL, and the exit says `cleared: false`. Linux nodes (epic 3)
+  close this with cgroups.
+- A turn's background processes (a dev server, a watcher) do not outlive the turn on a node: they are ended with it.
+- A macOS node requires Apple's `/usr/bin/perl` (built with `syscall`). The node reads session ids (getsid) and
+  environments (sysctl `KERN_PROCARGS2`) through it, by that absolute path; a Perl first on PATH (Homebrew's, say) may
+  be built without `syscall` and is not used. Before it takes work the node runs both reads on itself; until they pass,
+  it refuses every spawn and the refusal says which read failed and why.
 - Linux nodes, shared nodes, automatic placement and moving sessions between nodes are not decided here.
 
 ## Evidence

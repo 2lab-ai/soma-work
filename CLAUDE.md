@@ -83,6 +83,7 @@ src/
 
 packages/            # 워크스페이스 패키지
 ├── mcp-servers/     # 내장 MCP 서버 (agent, cron, model-command, user-action, permission, server-tools, ...)
+├── remote-node/     # 원격 실행 노드의 전선(프레임·WebSocket 채널·노드 실행기) — 메인과 노드 에이전트가 함께 로드, 메인 의존 없음 (#1526)
 ├── common/ · slack/ · process-shared/ · test-utils/
 
 somalib/             # soma 계열 공유 라이브러리 (model-commands, permission, cron)

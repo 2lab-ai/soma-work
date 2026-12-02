@@ -1,0 +1,204 @@
+/**
+ * A {@link FrameChannel} over one WebSocket (#1526). Works with a `ws` client socket that is still connecting (the
+ * main side creates the process synchronously, as the SDK requires) and with a server-side socket that is already
+ * open (the node side).
+ *
+ * Liveness: this end pings every third of `deadAfterMs` and counts as a sign of life any frame, pong or ping from the
+ * peer, and its own send backlog shrinking (on a slow link pings and pongs queue behind bulk data). Nothing of that for
+ * `deadAfterMs` — a peer that hung, a route that died without a close, a connect that never completes — closes the
+ * channel from this end, so whoever waits on it learns within that bound.
+ */
+import type { ChannelClose, FrameChannel } from './channel';
+import { decodeFrame, encodeFrame, type Frame } from './frames';
+
+/** The largest message accepted before it is parsed (bytes); a spawn frame carries the CLI's arguments. */
+export const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
+/** How long a silent peer is given before the channel is declared dead (ms). */
+export const DEFAULT_DEAD_AFTER_MS = 6_000;
+
+const CONNECTING = 0;
+const OPEN = 1;
+
+/** The part of a `ws` WebSocket this channel uses (kept structural: the package depends on no npm module). */
+export interface WebSocketLike {
+  readonly readyState: number;
+  /** Bytes queued to send and not yet on the network (`ws` has it). */
+  readonly bufferedAmount?: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  terminate?(): void;
+  ping?(): void;
+  // biome-ignore lint/suspicious/noExplicitAny: the socket's own overloaded event signatures.
+  on(event: string, listener: (...args: any[]) => void): unknown;
+}
+
+export interface WebSocketChannelOptions {
+  /** Declare the peer dead after this long without a frame or a pong (ms). Default {@link DEFAULT_DEAD_AFTER_MS}. */
+  readonly deadAfterMs?: number;
+  /** Refuse (close on) a message larger than this before parsing it. Default {@link DEFAULT_MAX_MESSAGE_BYTES}. */
+  readonly maxMessageBytes?: number;
+}
+
+function textOf(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  if (Buffer.isBuffer(raw)) return raw.toString('utf8');
+  if (Array.isArray(raw)) return Buffer.concat(raw as Buffer[]).toString('utf8');
+  if (raw instanceof ArrayBuffer) return Buffer.from(raw).toString('utf8');
+  return String(raw);
+}
+
+export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketChannelOptions = {}): FrameChannel {
+  const deadAfterMs = options.deadAfterMs ?? DEFAULT_DEAD_AFTER_MS;
+  const frameListeners: Array<(frame: Frame) => void> = [];
+  const closeListeners: Array<(info: ChannelClose) => void> = [];
+  const pending: string[] = [];
+  let closed = false;
+  let lastHeard = Date.now();
+  let lastBacklog = 0;
+
+  const finish = (info: ChannelClose) => {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    pending.length = 0;
+    for (const listener of closeListeners) {
+      try {
+        listener(info);
+      } catch {
+        // One listener's failure must not keep the others from learning the channel is gone.
+      }
+    }
+  };
+
+  /** Close from this end: tell the listeners first, then end the socket (abruptly when the peer is not answering). */
+  const shutdown = (reason: string, abrupt: boolean) => {
+    if (closed) return;
+    finish({ initiatedLocally: true, reason });
+    try {
+      if (abrupt && socket.terminate) socket.terminate();
+      else socket.close(abrupt ? 4000 : 1000, Buffer.from(reason).subarray(0, 120).toString());
+    } catch {
+      // Already closing: nothing more to end.
+    }
+  };
+
+  const flush = () => {
+    while (pending.length > 0 && socket.readyState === OPEN) {
+      const text = pending.shift() as string;
+      try {
+        socket.send(text);
+      } catch (error) {
+        shutdown(`send failed: ${(error as Error).message}`, true);
+        return;
+      }
+    }
+  };
+
+  const heartbeat = setInterval(
+    () => {
+      if (closed) return;
+      const backlog = socket.bufferedAmount ?? 0;
+      if (backlog < lastBacklog) lastHeard = Date.now();
+      lastBacklog = backlog;
+      if (Date.now() - lastHeard > deadAfterMs) {
+        shutdown(`liveness: no answer from the peer for ${deadAfterMs} ms`, true);
+        return;
+      }
+      if (socket.readyState === OPEN) {
+        try {
+          socket.ping?.();
+        } catch {
+          // A failing ping shows up as a close or as silence.
+        }
+      }
+    },
+    Math.max(Math.floor(deadAfterMs / 3), 20),
+  );
+  heartbeat.unref?.();
+
+  socket.on('open', () => {
+    lastHeard = Date.now();
+    flush();
+  });
+  socket.on('message', (raw: unknown) => {
+    if (closed) return;
+    lastHeard = Date.now();
+    // Counted on the bytes as received, before any decoding (a fragmented message arrives as a list of buffers).
+    const size =
+      typeof raw === 'string'
+        ? Buffer.byteLength(raw)
+        : Buffer.isBuffer(raw)
+          ? raw.length
+          : Array.isArray(raw)
+            ? (raw as Buffer[]).reduce((sum, part) => sum + part.length, 0)
+            : raw instanceof ArrayBuffer
+              ? raw.byteLength
+              : textOf(raw).length;
+    if (size > (options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES)) {
+      shutdown(`message larger than ${options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES} bytes`, false);
+      return;
+    }
+    let frame: Frame;
+    try {
+      frame = decodeFrame(textOf(raw));
+    } catch (error) {
+      shutdown((error as Error).message, false);
+      return;
+    }
+    for (const listener of frameListeners) listener(frame);
+  });
+  socket.on('pong', () => {
+    lastHeard = Date.now();
+  });
+  socket.on('ping', () => {
+    lastHeard = Date.now();
+  });
+  socket.on('close', (code: number, reason: unknown) => {
+    const text = textOf(reason ?? '');
+    finish({ initiatedLocally: false, reason: `socket closed (${code}${text ? `: ${text}` : ''})` });
+  });
+  socket.on('error', (error: Error) => {
+    finish({ initiatedLocally: false, reason: `socket error: ${error.message}` });
+    try {
+      socket.terminate?.();
+    } catch {
+      // Already gone.
+    }
+  });
+
+  return {
+    send(frame) {
+      if (closed) return false;
+      const text = encodeFrame(frame);
+      if (socket.readyState === OPEN && pending.length === 0) {
+        try {
+          socket.send(text);
+        } catch (error) {
+          shutdown(`send failed: ${(error as Error).message}`, true);
+          return false;
+        }
+      } else if (socket.readyState === CONNECTING || socket.readyState === OPEN) {
+        pending.push(text);
+      } else {
+        return false;
+      }
+      return true;
+    },
+    onFrame(listener) {
+      frameListeners.push(listener);
+    },
+    onClose(listener) {
+      closeListeners.push(listener);
+    },
+    close(reason = 'closed') {
+      shutdown(reason, false);
+    },
+    get isClosed() {
+      return closed;
+    },
+    get bufferedAmount() {
+      return (socket.bufferedAmount ?? 0) + pending.reduce((sum, text) => sum + text.length, 0);
+    },
+  };
+}

@@ -56,6 +56,7 @@ packages/                           # Workspace packages
 │   ├── server-tools/               # Server administration + environment tools (gh_read · gh_pr · login · cf_api)
 │   ├── permission/                 # Permission prompt service
 │   └── mcp-tool-permission/        # Per-tool permission gating
+├── remote-node/                    # Remote execution node wire (frames, WebSocket channel, node executor); no main-side deps
 ├── common/ · slack/ · process-shared/ · test-utils/
 
 somalib/                            # Shared soma-family library
