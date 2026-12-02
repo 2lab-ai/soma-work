@@ -56,6 +56,9 @@ const APPROVAL_RECORD_FILES: readonly string[] = [
   'remote-nodes.json',
   'remote-node-tokens.json',
   'remote-node-audit.jsonl',
+  // Node turns' git token ledger (#1531): live entries hold the token value the revoke call needs — no model reads or
+  // writes it; only the git credentials (src/remote-node/git-credentials.ts) do.
+  'remote-node-git-tokens.json',
 ];
 
 /**

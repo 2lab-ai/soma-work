@@ -14,7 +14,8 @@
  * would hand out an install line that cannot work.
  *
  * Read once at boot (`src/index.ts`); a change needs a restart. Pure: this module loads nothing of the remote code,
- * which is loaded lazily only when the switch is on.
+ * which is loaded lazily only when the switch is on — save the start's sweep of node turns' git tokens, which runs
+ * whatever the switch says and loads only the ledger's code, only when a ledger is on disk (`remote-node-git-sweep.ts`).
  */
 
 export interface RemoteNodesConfig {

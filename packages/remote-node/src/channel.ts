@@ -10,6 +10,11 @@ export interface ChannelClose {
   /** This end closed it (`close()`, a liveness timeout, a frame it could not decode); otherwise the peer or the network did. */
   readonly initiatedLocally: boolean;
   readonly reason: string;
+  /**
+   * The channel never reached its peer: its connection was refused or failed before it opened, so nothing sent on it
+   * was delivered (#1531). A remote process takes this as certain that nothing of it ran there.
+   */
+  readonly neverOpened?: true;
 }
 
 export interface FrameChannel {
@@ -23,6 +28,12 @@ export interface FrameChannel {
   onClose(listener: (info: ChannelClose) => void): void;
   close(reason?: string): void;
   readonly isClosed: boolean;
+  /**
+   * True while nothing sent on this channel can have reached its peer — its connection has not opened, and may never
+   * (#1531). Read synchronously: a remote process decides by it, before it reports an exit, whether its spawn ever left.
+   * Absent where the transport cannot tell.
+   */
+  readonly neverOpened?: boolean;
   /** Bytes this end has queued to send and not yet put on the network, where the transport can tell. */
   readonly bufferedAmount?: number;
 }

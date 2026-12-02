@@ -1,15 +1,28 @@
 /**
  * The main side's remote-node services (#1529), one set per data directory: the registration tokens, the node
- * registry, the connection hub and the audit ledger. The routes and the `agent install` command share the daemon's
- * set (`getRemoteNodeServices`), which exists only once the registration switch is on and something loaded it.
+ * registry, the connection hub and the audit ledger — and (#1531) the turn tokens, the git credentials with their
+ * ledger, and the node-turn port. The routes and the `agent install` command share the daemon's set
+ * (`getRemoteNodeServices`), which exists only once the registration switch is on and something loaded it.
+ *
+ * A node's deletion kills its turn tokens at once (the hub's `onNodeRevoked`, before its connections end) and revokes
+ * its git tokens through GitHub (`revokeNodeGitTokens` — the delete route waits for GitHub's answer and reports what is
+ * still pending; the ledger retries those on its own). The services sweep nothing when they load: the start's sweep is
+ * the daemon's, whatever the switch says (`src/remote-node-git-sweep.ts`) — a sweep here, loaded later, could revoke a
+ * token a running turn holds. The node-turn port is the test harness's until RN-5: nothing in production hands it to
+ * the options builder.
  */
+
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
+import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
+import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
+import { createNodeTurns } from './node-turns';
 import { RegistrationTokens } from './registration-tokens';
 import { RemoteNodeRegistry } from './registry';
+import { TurnTokens } from './turn-tokens';
 
 const logger = new Logger('RemoteNodes');
 
@@ -18,6 +31,17 @@ export interface RemoteNodeServices {
   readonly tokens: RegistrationTokens;
   readonly registry: RemoteNodeRegistry;
   readonly hub: RemoteNodeHub;
+  /** The live turn tokens of node turns (#1531). */
+  readonly turnTokens: TurnTokens;
+  /** Node turns' git tokens and their ledger (#1531). */
+  readonly gitCredentials: GitCredentials;
+  /** The node-turn port (#1531) — the test harness hands it to the options builder; production does not (RN-5). */
+  readonly nodeTurns: NodeTurnsPort;
+  /**
+   * Revoke a deleted node's git tokens through GitHub: resolves once GitHub answered for each — what it revoked, and
+   * what it refused (kept `revoke_pending` and retried on a timer). Rejects when the ledger cannot be read.
+   */
+  revokeNodeGitTokens(nodeId: string): Promise<RevokeOutcome>;
   /** Append to the audit ledger; a ledger that cannot be written is logged, never thrown to the caller. */
   audit(record: RemoteNodeAuditRecord): boolean;
 }
@@ -33,6 +57,10 @@ export interface RemoteNodeServicesOptions {
    * then; time never releases it).
    */
   readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
+  /** GitHub for the git credentials (default: this host's GitHub App, built on first use). */
+  readonly gitAuthority?: GitTokenAuthority;
+  /** The models a node turn may call besides its own (default: the model catalog). */
+  readonly llmModels?: () => readonly string[];
 }
 
 function releaseHeldSession(sessionKey: string, turnId: string): void {
@@ -56,18 +84,41 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     }
   };
   const registry = new RemoteNodeRegistry({ dataDir: options.dataDir, now });
+  const turnTokens = new TurnTokens();
+  const gitCredentials = new GitCredentials({
+    dataDir: options.dataDir,
+    authority: options.gitAuthority ?? githubAppTokenAuthority(),
+    isTurnLive: (binding) => turnTokens.isLive(binding),
+    now,
+  });
+  const hub = new RemoteNodeHub({
+    registry,
+    audit,
+    now,
+    ...(options.hub ? { timing: options.hub } : {}),
+    ...(options.limits ? { limits: options.limits } : {}),
+    onTurnCleared: options.onTurnCleared ?? releaseHeldSession,
+    // V2.4: a deleted node's turns lose their LLM path now — and with it any new git token (issued only while the turn
+    // token lives). The tokens already given are revoked through GitHub by the delete (`revokeNodeGitTokens`).
+    onNodeRevoked: (nodeId) => turnTokens.revokeNode(nodeId),
+    // The node's control `turn-ended` is the turn's first end signal when its data connection outlives it.
+    onTurnEnded: (nodeId, sessionKey, turnId) => nodeTurns.endTurn({ nodeId, sessionKey, turnId }),
+  });
+  const nodeTurns = createNodeTurns({
+    hub,
+    tokens: turnTokens,
+    git: gitCredentials,
+    ...(options.llmModels ? { models: options.llmModels } : {}),
+  });
   return {
     dataDir: options.dataDir,
     tokens: new RegistrationTokens({ dataDir: options.dataDir, now }),
     registry,
-    hub: new RemoteNodeHub({
-      registry,
-      audit,
-      now,
-      ...(options.hub ? { timing: options.hub } : {}),
-      ...(options.limits ? { limits: options.limits } : {}),
-      onTurnCleared: options.onTurnCleared ?? releaseHeldSession,
-    }),
+    hub,
+    turnTokens,
+    gitCredentials,
+    nodeTurns,
+    revokeNodeGitTokens: (nodeId) => gitCredentials.revokeNode(nodeId),
     audit,
   };
 }

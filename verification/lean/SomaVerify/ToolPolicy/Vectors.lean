@@ -28,7 +28,8 @@ other.
 * `tool-names`: every native tool and a set of near misses (case, spacing, look-alike letters,
   prefixes, the empty name), with no primitive firing, each firing alone, and all firing, in
   every mode, for admins and non-admins.
-* Every `expect` is the output of `evaluateToolPolicyGh`, the model of the whole TS function
+* Every `expect` is the output of `evaluateToolPolicyNode` (#1531: the node-turn step 0, then
+  `evaluateToolPolicyGh`; a row without `nodeTurn` gets the latter's, `ProofsNode.lean`), the model of the whole TS function
   (phase 4 with the native write boundary, plan mode, the environment plugin MCP step, phase 8:
   the ssh ban for every user and a message per devops-secret reason, and phase 9: the dev-tools gh
   arm of step 1b); a call the dev-tools gh arm leaves alone gets `evaluateToolPolicySsh`'s
@@ -74,6 +75,10 @@ other.
   allow-lists the tool. Each row calls the tool with an argv, an empty input, no input, a non-array
   `args` and a `command` beside `args`, near misses of its name, Bash and another `mcp__` tool. The
   replay fails when the policy asks the classifier about another tool or another argument.
+
+* `node-turn` (#1531): the only rows with `ctx.nodeTurn` set, as `nodeTurn`: every pattern of
+  `patterns`, in every mode, for admins and non-admins, with and without the live incident context,
+  over the calls of the `native-write` rows. Write, Edit and NotebookEdit are denied on every row.
 
 Replayed by `tool-policy.concrete.lean-conformance.test.ts` against the real modules, no mocks:
 
@@ -177,6 +182,11 @@ def planProp : Option (Option String) → List (String × Json)
   | some v => [("checkPlanPending", (v.map .str).getD .null)]
   | none => []
 
+/-- The `nodeTurn` property (#1531): present with its node id, or left out. -/
+def nodeProp : Option String → List (String × Json)
+  | some n => [("nodeTurn", .obj [("nodeId", .str n)])]
+  | none => []
+
 def primsJson (p : Primitives) : Json :=
   .obj [("ssh", .bool p.ssh), ("sensitive", sensitiveJson p.sensitive),
     ("crossUser", .bool p.crossUser), ("mcpDenied", mcpJson p.mcpDenied),
@@ -199,6 +209,8 @@ structure Row where
   nativeWrite : Option (Option String) := none
   /-- what `ctx.checkPlanPending` returns; `none` leaves it undefined -/
   plan : Option (Option String) := none
+  /-- `ctx.nodeTurn.nodeId`; `none` leaves `ctx.nodeTurn` undefined (#1531) -/
+  node : Option String := none
 
 /-- A call: the tool name and the exact `toolInput` handed to the TS (`none` is `undefined`). -/
 structure Call where
@@ -220,12 +232,12 @@ def callJson (r : Row) (c : Call) : Json :=
     ("sensitiveCall", sensitiveCallJson (sensitiveCall (r.toInput c))),
     ("devopsCall", devopsCallJson (devopsCall (r.toInput c)))] ++
     ghArgvCallProp (r.toInput c) ++
-    [("expect", resultJson (evaluateToolPolicyGh r.nativeWrite r.plan r.incident (r.toInput c)))])
+    [("expect", resultJson (evaluateToolPolicyNode r.node r.nativeWrite r.plan r.incident (r.toInput c)))])
 
 def rowJson (kind : String) (calls : List Call) (r : Row) : Json :=
   .obj ([("kind", .str kind), ("mode", .str (modeName r.mode)), ("isAdmin", .bool r.isAdmin),
     ("aborted", .bool r.aborted), ("handoff", .bool r.handoff), ("prims", primsJson r.prims)] ++
-    incidentProp r.incident ++ nativeWriteProp r.nativeWrite ++ planProp r.plan ++
+    incidentProp r.incident ++ nativeWriteProp r.nativeWrite ++ planProp r.plan ++ nodeProp r.node ++
     [("calls", .arr (calls.map (callJson r)))])
 
 /-- Every primitive silent: nothing sensitive, no deny reason, not blocked, not dangerous. -/
@@ -549,6 +561,19 @@ def planRows : List Row :=
   bools.flatMap fun isAdmin =>
   patterns.map fun (aborted, handoff, prims) =>
     { mode, isAdmin, aborted, handoff, prims, incident, plan := some v }
+
+/-! ## Node turns (step 0, #1531) -/
+
+/-- Every `patterns` × mode × `isAdmin`, on a node, without and with the live incident context:
+the step comes before every other, the incident tier included. The calls are the `native-write`
+rows': the three refused writers, the other native write tools, near misses of the names, and the
+tools of the other steps. -/
+def nodeRows : List Row :=
+  [none, some { allowedMcpTools := [evidenceTool] }].flatMap fun incident =>
+  modes.flatMap fun mode =>
+  bools.flatMap fun isAdmin =>
+  patterns.map fun (aborted, handoff, prims) =>
+    { mode, isAdmin, aborted, handoff, prims, incident, node := some "node_vector" }
 
 /-! ## Environment plugin MCP tools (step 6d) -/
 
@@ -971,6 +996,7 @@ def cases : List Json :=
   nativeWriteRows.map (rowJson "native-write" nativeWriteCalls) ++
   planRows.map (rowJson "plan-pending" nativeWriteCalls) ++
   envMcpRows.map (rowJson "env-plugin-mcp" envMcpCalls) ++
+  nodeRows.map (rowJson "node-turn" nativeWriteCalls) ++
   devToolsGhRows.map (rowJson "dev-tools-gh" devToolsGhCalls) ++
   [constantsJson] ++
   concreteCases.map concreteJson

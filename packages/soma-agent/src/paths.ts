@@ -8,7 +8,8 @@
  *   cli/<sdkVersion>/claude   the Claude Code CLI cache
  *   run/               one record per turn (`turn-<runId>.json`: written before its data connection opens, then with
  *                      its CLI's pid + start time + turn marker), the turn results the main side has not acknowledged
- *                      (`ended-*.json`), the launch gate, and the one-agent lock
+ *                      (`ended-*.json`), the launch gate, the one-agent lock, and the turn proxy's git helper and
+ *                      gh wrapper (`proxy-bin/`, #1531 — not `turn-*`: that prefix is the records')
  *   logs/              launchd's stdout/stderr
  *   owned.json         the marker that makes the folder the agent's own (`ownership.ts`) — written by register
  *

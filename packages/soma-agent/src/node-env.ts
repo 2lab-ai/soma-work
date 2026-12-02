@@ -5,8 +5,9 @@
  *      ({@link AGENT_ENV_ALLOWLIST}) — nothing else the agent was started with (a token in the user's shell, a
  *      NODE_OPTIONS) reaches the CLI;
  *   2. the node's settings (`config.json` `cliEnv`);
- *   3. the LLM slot (`config.json` `llm`) — the endpoint and key the CLI talks to. RN-4a fills it with the agent's
- *      loopback proxy and the turn token; until then it is a setting (tests point it at a mock).
+ *   3. the LLM slot (`config.json` `llm`) — the endpoint and key the CLI talks to when a turn brings no turn token.
+ *      A turn that does (#1531) gets the agent's loopback proxy and its turn token instead (`turn-proxy.ts`, merged by
+ *      the executor's `spawnEnv` over this env).
  *
  * The executor of `@soma/remote-node` then merges the session keys the main side sent over this, minus every forbidden
  * key — so nothing from the main side replaces the node's endpoint, key, home or PATH.

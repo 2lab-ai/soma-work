@@ -36,7 +36,10 @@
  *   fetched the CLI); the others are judged as the executor judges a turn's end (`cli-processes.ts`), and one it cannot
  *   confirm is reported `cleared: false` and kept. Only one agent runs per agent home, and only in a home that is the
  *   agent's own (`ownership.ts`) — checked again once the lock is held, since `uninstall` removes under that lock;
- * - on stop (SIGTERM from launchd), every CLI is ended before the agent exits.
+ * - on stop (SIGTERM from launchd), every CLI is ended before the agent exits;
+ * - a turn whose spawn carries a turn token (#1531) gets its LLM and git through the agent's loopback turn proxy
+ *   (`turn-proxy.ts`, 127.0.0.1 only): its CLI's env points there, and the proxy's requests and the main side's answers
+ *   ride the turn's data connection as `api` and `rpc` frames. The token opens nothing once the connection is gone.
  */
 
 import * as fs from 'node:fs';
@@ -50,7 +53,7 @@ import {
   type OpenChannelFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
-import type { Frame } from '@soma/remote-node/frames';
+import { type Frame, isTurnChannelFrame } from '@soma/remote-node/frames';
 import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
 import type { NodeExecutorEvent } from '@soma/remote-node/node-executor';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
@@ -73,6 +76,7 @@ import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import type { AgentPaths } from './paths';
+import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
 import { AGENT_VERSION } from './version';
 
@@ -271,6 +275,15 @@ export function startAgent(options: AgentOptions): RunningAgent {
   let lock: AgentLock | undefined;
   const channels = new Set<FrameChannel>();
   const turns = new Map<string, TurnState>();
+  /** The loopback turn proxy, started with the first turn and kept for the agent's life. */
+  let turnProxy: Promise<TurnProxy> | undefined;
+  const ensureTurnProxy = (): Promise<TurnProxy> => {
+    turnProxy ??= startTurnProxy({ runDir: paths.run, log }).catch((error: Error) => {
+      turnProxy = undefined;
+      throw error;
+    });
+    return turnProxy;
+  };
   const graceTimers = new Set<ReturnType<typeof setTimeout>>();
   /**
    * turn-ended frames the main side has not acknowledged, by `sessionKey turnId` (a later report for the same turn
@@ -510,7 +523,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
       inner.send({ type: 'error', message: `refused: ${why}` });
       inner.close('input refused');
     };
+    /** The turn as the loopback proxy serves it (from its spawn's turn token on). */
+    let proxied: TurnHandle | undefined;
     inner.onFrame((received) => {
+      // The turn's other channels (`api` · `rpc`, C11): the main side's answers go to the proxy, never to the CLI.
+      if (isTurnChannelFrame(received)) {
+        proxied?.deliver(received);
+        return;
+      }
       if (attached) {
         deliver(received);
       } else if (refused) {
@@ -526,6 +546,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       }
     });
     inner.onClose((info) => {
+      proxied?.end();
       channels.delete(inner);
       waiting.length = 0;
       writeState();
@@ -573,6 +594,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
       log(
         `channel ${frame.channelId}: no CLI ${frame.cliVersion} for SDK ${frame.sdkVersion}: ${(error as Error).message}`,
       );
+    }
+    let proxy: TurnProxy | undefined;
+    try {
+      proxy = await ensureTurnProxy();
+    } catch (error) {
+      // A turn that brings a turn token is refused by the executor (no LLM path); the others run as before.
+      log(`channel ${frame.channelId}: the turn proxy could not start: ${(error as Error).message}`);
     }
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
@@ -640,6 +668,19 @@ export function startAgent(options: AgentOptions): RunningAgent {
         ? { ...options.cliEnv, SOMA_AGENT_RUN_DIR: paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: executable }
         : options.cliEnv,
       resolveCli: (version) => (executable && version === frame.cliVersion ? gatePath : undefined),
+      // The turn token makes the proxy serve this turn, on this connection; the CLI's env points at it.
+      spawnEnv: (spawn, env) => {
+        if (spawn.turnToken === undefined) return {};
+        if (!proxy) throw new Error('its loopback turn proxy is not running');
+        proxied?.end();
+        proxied = proxy.addTurn(spawn.turnToken, {
+          send: (out) => inner.send(out),
+          get isClosed() {
+            return inner.isClosed;
+          },
+        });
+        return proxied.env(env);
+      },
       workRoot: credentials.workRoot,
       listSession: hooks.listSession,
       findMarked: hooks.findMarked,
@@ -860,6 +901,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           log(`could not delete the credentials: ${(error as Error).message}`);
         }
         setState(how.revoked ? 'revoked' : 'stopped');
+        if (turnProxy) await turnProxy.then((p) => p.close()).catch(() => undefined);
         lock?.release();
         lock = undefined;
         control?.terminate();

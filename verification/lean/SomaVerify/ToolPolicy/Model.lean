@@ -2,6 +2,7 @@
 -- models: src/agent-runtime/policy/tool-policy.ts:52 (DEV_TOOLS_GH_TOOL)
 -- models: src/agent-runtime/policy/tool-policy.ts:211-212 (devopsSecretDenyMessage: the dev-tools gh message)
 -- models: src/agent-runtime/policy/tool-policy.ts:259-263 (checkDevopsSecretForTool: the dev-tools gh arm, classifyGhArgv)
+-- models: src/agent-runtime/policy/tool-policy.ts (NODE_TURN_REFUSED_TOOLS, NODE_TURN_WRITE_DENY_MESSAGE, step 0: #1531)
 -- models: src/agent-runtime/policy/tool-policy.ts:52-69 (ToolPolicyDecision, ToolPolicyResult)
 -- models: src/agent-runtime/policy/tool-policy.ts:76-114 (ToolPolicyContext: the fields the policy reads)
 -- models: src/agent-runtime/policy/tool-policy.ts:129-137 (IncidentReadOnlyContext)
@@ -868,8 +869,8 @@ def devToolsGhGuard (i : Input) : Option Result :=
     | none => none
   else none
 
-/-- `evaluateToolPolicy`, all of it: step 1, the dev-tools gh arm of step 1b, then the steps of
-`evaluateToolPolicySsh`. -/
+/-- `evaluateToolPolicy` for a turn not on a node (step 0, below, is silent then): step 1, the
+dev-tools gh arm of step 1b, then the steps of `evaluateToolPolicySsh`. -/
 def evaluateToolPolicyGh (nativeWrite : Option (Option String)) (plan : Option (Option String))
     (incident : Option IncidentReadOnly) (i : Input) : Result :=
   match abortGuard i with
@@ -878,5 +879,44 @@ def evaluateToolPolicyGh (nativeWrite : Option (Option String)) (plan : Option (
   match devToolsGhGuard i with
   | some r => r
   | none => evaluateToolPolicySsh nativeWrite plan incident i
+
+/-! ## Node turns (#1531, step 0)
+
+A turn placed on a remote execution node carries `ctx.nodeTurn` (`{ nodeId }`); until the node's
+write boundary exists (RN-5), the native file writers `NODE_TURN_REFUSED_TOOLS` are refused there,
+in every mode, for admins too, before any other step:
+`if (ctx.nodeTurn && NODE_TURN_REFUSED_TOOLS.includes(toolName))`. The TS puts the step before the
+abort guard, which fires for Bash only, so no input reaches both.
+
+`evaluateToolPolicyGh` above is the function for a turn not on a node and keeps its name, so every
+theorem about it stands. `evaluateToolPolicyNode` is the TS function now: step 0, then
+`evaluateToolPolicyGh`. Its first argument is `ctx.nodeTurn?.nodeId` (`none`: the property is
+undefined). `ProofsNode.lean` proves what the step adds. The conformance vectors are its output. -/
+
+/-- `NODE_TURN_REFUSED_TOOLS`. -/
+def nodeTurnRefusedTools : List String := ["Write", "Edit", "NotebookEdit"]
+
+/-- `NODE_TURN_WRITE_DENY_MESSAGE`. -/
+def nodeTurnWriteDenyMessage : String :=
+  "Blocked: this task runs on a remote node, where Write, Edit and NotebookEdit are not available yet. Read files with Read, Grep and Glob; change them with shell commands in the task folder (Bash), or report that the change waits until node file writes are supported. Do not retry the tool."
+
+/-- 0. Node turn: on a node, a refused writer is denied with the node and the tool in its reason. -/
+def nodeTurnGuard (node : Option String) (i : Input) : Option Result :=
+  match node with
+  | some nodeId =>
+    if nodeTurnRefusedTools.contains i.toolName then
+      some { decision := .deny,
+             reason := "node-turn: " ++ i.toolName ++ " on node " ++ nodeId ++
+               " waits for the node write boundary (RN-5)",
+             denyMessage := some nodeTurnWriteDenyMessage }
+    else none
+  | none => none
+
+/-- `evaluateToolPolicy`, all of it: step 0, then the steps of `evaluateToolPolicyGh`. -/
+def evaluateToolPolicyNode (node : Option String) (nativeWrite : Option (Option String))
+    (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) : Result :=
+  match nodeTurnGuard node i with
+  | some r => r
+  | none => evaluateToolPolicyGh nativeWrite plan incident i
 
 end SomaVerify.ToolPolicy

@@ -49,6 +49,9 @@ src/remote-node/
   hub.ts (가칭)              /agent/connect · /agent/channel/<id> — 서명 챌린지 · 하트비트 · 채널 토큰 · 노드 삭제 시 즉시 끊기  RN-2b  R18
   llm-proxy.ts               api 채널 종단 — 턴 토큰 · Messages만 · 모델 목록 · 메인 자격 부착                    RN-4a  R7
   git-credentials.ts         세션 저장소 토큰 발급 · 발급 원장 · 폐기                                            RN-4a  D2 R8
+  turn-tokens.ts             턴 토큰 (노드, 세션, 턴) · 해시만 · 턴 종료 · 단절 · 노드 삭제 즉시 폐기             RN-4a  R7
+  node-turns.ts              노드 턴 포트 — spawn마다 턴 토큰 · open-channel · api/rpc 라우팅 · 연결이 닫히면 폐기  RN-4a
+  turn-channel.ts            열리는 중인 data 연결의 프레임 대기 · stdio / ch 프레임 가르기                       RN-4a  C11
   call-clearance.ts (가칭)   통과 기록(정책 allow · 사람 승인) · 승인 대기 기록 · 원자적 1회 소비 · 턴 종료 시 버림  RN-4b  R4 R5
   mcp-relay.ts               mcp 채널 종단 — evaluateToolPolicy + call-clearance                                  RN-4b  R6
   file-bridge.ts (가칭)      slack-mcp 파일 다리                                                                 RN-4b  R9
@@ -68,7 +71,7 @@ src/config.ts                      remoteNodes.registration (RN-2b) · remoteNod
   register · run(상주, LaunchAgent) · uninstall
   control 연결 · 재접속 백오프 · 하트비트 · 턴마다 data 연결 · control이 끊기면 유예 G 뒤 자기 CLI 트리 종료 · turn-ended
   CLI 버전 캐시(메인 SDK가 요구하는 정확한 버전, 체크섬) · spawn · kill · stdio 중계 · stderr 비움
-  로컬 API 프록시 127.0.0.1:<포트> → api 채널                                                                     RN-4a
+  로컬 API 프록시 127.0.0.1:<포트> → api 채널 (`turn-proxy.ts`)                                                  RN-4a
   mcp-relay <relayId> (CLI가 stdio MCP로 띄움) → mcp 채널                                                        RN-4b
   git-credential (git credential helper) → rpc 채널                                                              RN-4a
   노드 프로필 구체화(플러그인 번들 · projectConfigRoot · 샌드박스) · 작업 루트 ~/soma-work/<세션>                 RN-4c
@@ -149,7 +152,9 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
 - **data** `wss://<대시보드 주소>/agent/channel/<channelId>` — 턴마다 하나. 메인이 control로 `open-channel`을 보내면 노드가 연다. 그
   위에서 RN-1 프레임(`spawn` · `stdin` · `stdin-end` · `stdout` · `stderr` · `kill` · `flow` · `exit` · `error`)이 CLI 하나를 나른다.
   `exit`의 `cleared`는 노드가 CLI 세션 전체가 사라졌음을 확인했다는 뜻이고, 메인은 그 확인 전까지 세션을 붙들어 둔다(RN-1).
-  `ch`(api · mcp · rpc)는 그 채널을 처음 여는 PR(RN-4a · 4b · 5 …)이 같은 소켓에 더한다. `seq`는 RN-10의 재접속 이어 붙이기가 쓴다
+  `ch`(api · mcp · rpc)는 그 채널을 처음 여는 PR(RN-4a · 4b · 5 …)이 같은 소켓에 더한다 — RN-4a가 `api`(`request` · `response` ·
+  `body` · `end` · `abort`, 교환마다 노드가 정한 `id`)와 `rpc`(`call` · `result` · `fail`, 메서드 `git-credential`)를 더했다
+  (`packages/remote-node/src/frames.ts`, 엄격 디코딩: 경로는 `/`로 시작하는 경로만 · 헤더 100개 · 줄바꿈 없음). `seq`는 RN-10의 재접속 이어 붙이기가 쓴다
   (그 전까지 단절 = 턴 실패).
 
 control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 표이고, 시험(`control-frames.doc.test.ts`)이 이 표를 글자
@@ -217,9 +222,9 @@ stdout 적체 중 그 채널 응답 시간 한도를 시험한다.
 |---|---|---|---|---|---|
 | (control) | control | 양쪽 | 위 표 — 인증 · hello · 생존 · 턴 열기 · 턴 끝 알림 · 폐기. 턴 시작 전에 필요한 노드 단위 RPC도 여기에(C11) | 서명 · 그 노드에 배정된 세션의 턴만 | RN-2a · 2b |
 | `stdio` | 그 턴의 data | 턴마다 | spawn · CLI stdin(메인 → 노드) · stdout · stderr(노드 → 메인, 항상 비움) · kill · exit | spawn 프레임 전체의 금지 키 · 값 · 경로(R10) · 순서 보장 · 연결별 역압 | RN-1 |
-| `api` | 그 턴의 data | 노드 → 메인 | 루프백 프록시가 받은 LLM 요청 · 응답 스트림(SSE) | 턴 토큰(노드 · 세션 · 턴) · `/v1/messages`만 · 모델 목록 · 테넌트 고정 · 메인 자격 부착 (R7) | RN-4a |
+| `api` | 그 턴의 data | 노드 → 메인 | 루프백 프록시가 받은 LLM 요청 · 응답 스트림(SSE) | 턴 토큰(노드 · 세션 · 턴) · `/v1/messages`(· `count_tokens`)만 · 모델 목록 · 테넌트 고정 · 메인 자격 부착 (R7) | RN-4a — 구현(#1531) |
 | `mcp` | 그 턴의 data | 노드 → 메인 | 중계 shim의 JSON-RPC(`tools/list` · `tools/call` …) | 턴이 살아 있을 때만 · `tools/list` 필터 · `tools/call`마다 §4.1 (R4 · R6) | RN-4b |
-| `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · git 읽기 · 파일 보기(RN-7) · 대화 다시 쓰기 · fork(RN-8) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 |
+| `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · git 읽기 · 파일 보기(RN-7) · 대화 다시 쓰기 · fork(RN-8) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 (`git-credential` 구현 #1531) |
 
 대가 (C10): 연결 수 = 턴 수 + 1 · 턴마다 연결 수립 지연(TLS 한 번) · control은 모든 턴의 단일 실패 지점(끊기면 G 뒤 모든 턴 종료) ·
 턴 안의 채널 간 막힘. 범위 (C11): RN-2b는 stdio까지. api · mcp · rpc는 그 채널이 생기는 PR에서 같은 data 소켓에 `ch`로.
@@ -299,8 +304,10 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
 | 키 | 전선 | 누가 정하나 | 비고 |
 |---|---|---|---|
 | `DISABLE_AUTO_COMPACT` · `CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE` · `CLAUDE_CODE_STREAM_CLOSE_TIMEOUT` | 허용 | 메인(`build-stream-options.ts:753, 757, 388`) | 비밀 아닌 세션 키. 그 밖의 허용 키는 `wire-env.ts`가 이름으로 늘리고 이 표를 고친다 |
+| `CLAUDE_CODE_ENABLE_TASKS` · `MCP_CONNECTION_NONBLOCKING` | 허용 (RN-4a) | 메인(`build-stream-options.ts`, 모든 턴) | 비밀 아닌 SDK 0.3 동작 키(Slack 어댑터는 task delta가 아니라 TodoWrite 스냅샷을 읽음) |
 | `ANTHROPIC_BASE_URL` | 금지(메인 값) | 노드 에이전트 = `http://127.0.0.1:<포트>` | 메인 값(llmux 주소)은 보내지 않는다 |
-| 프록시 열쇠(턴 토큰) | `spawn.turnToken`(env 아님) | 메인이 만들고 에이전트가 CLI에 건넴 | 단기 · (노드, 세션, 턴) 귀속 — R7 |
+| 프록시 열쇠(턴 토큰) | `spawn.turnToken`(env 아님) | 메인이 만들고 에이전트가 CLI에 건넴 — `ANTHROPIC_API_KEY` · `SOMA_AGENT_TURN_TOKEN`(RN-4a) | 단기 · (노드, 세션, 턴) 귀속 — R7 |
+| git credential helper · gh 래퍼 | 노드가 정함 | 노드 에이전트(RN-4a) — `GIT_CONFIG_COUNT`로 helper를 `proxy-bin/git-credential-soma` 하나로, `credential.useHttpPath`, `GIT_TERMINAL_PROMPT=0`, PATH 앞에 `turn-bin`(gh 래퍼) | 토큰은 helper 출력과 gh 프로세스 env에만 — R8 |
 | `CLAUDE_CODE_TMPDIR` · `CLAUDE_CONFIG_DIR` | 금지(메인 값) | 노드 에이전트(노드 경로) | 두 번째 턴의 `resume`은 노드의 jsonl과 노드의 설정 디렉터리를 쓴다 |
 | `CLAUDE_CODE_OAUTH_TOKEN` · `ANTHROPIC_API_KEY` · `ANTHROPIC_AUTH_TOKEN` · `ANTHROPIC_CUSTOM_HEADERS` | **금지** | — | 진짜 자격과 테넌트 헤더는 메인 프록시가 붙인다 |
 | `GITHUB_TOKEN` · `GH_TOKEN` · `GH_CONFIG_DIR` | **금지** | — | git은 credential helper(R8). gh가 필요하면 RN-4a의 세션 임시 설정이 같은 helper 토큰을 쓴다 |
@@ -326,27 +333,40 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
 발급 원장(RN-4a, 파일 이름은 가칭):
 
 ```ts
-// DATA_DIR/remote-node-git-tokens.json — atomicWriteJson, 로드 실패는 WARN + .bak (rules/config.md)
+// DATA_DIR/remote-node-git-tokens.json — atomicWriteJson(0600) 두 번(.bak도 같은 세대 — 낡은 .bak이 토큰을 숨기지 않게),
+// 로드 실패는 WARN + .bak (rules/config.md) — RN-4a 구현 그대로
 interface GitTokenLedger { version: 1; entries: GitTokenEntry[] }
 interface GitTokenEntry {
   id: string;            // 지문(토큰 SHA-256 앞부분) — 로그에는 이것만
   nodeId: string; sessionKey: string; turnId: number;
   repo: string;          // owner/name — 메인이 아는 세션 저장소
   issuedAt: number; expiresAt: number;
-  state: 'live' | 'revoked' | 'expired' | 'revoke_failed';
+  state: 'live' | 'revoked' | 'expired' | 'revoke_pending';
   revokedAt?: number;
-  secret?: string;       // 폐기 요청에 필요한 값 — live 동안만 두고 폐기 · 만료 때 지운다
+  secret?: string;       // 폐기 요청에 필요한 값 — live · revoke_pending 동안만 두고 폐기 · 만료 때 지운다
 }
 ```
 
-- 메인이 재기동하면 모든 턴이 끝난 것이므로 `live` 항목을 전부 폐기한다. 폐기에 실패하면 `revoke_failed`로 두고 만료까지 다시
-  시도한다.
+- 토큰은 원장 두 사본에 적힌 뒤에야 노드로 나간다. 원장이 그 기록을 못 남기면 그 토큰은 나가지 않고 곧바로 폐기한다.
+- 원장은 내보낸 토큰을 폐기할 길을 잃지 않는다: `.bak`(마지막 좋은 사본)은 지우지 않고, 값(`secret`)이 없거나 그 SHA-256 앞부분이
+  `id`(발급 때 기록)와 다른 `live` · `revoke_pending` 항목은 그 사본의 손상으로 본다(다른 사본을 읽음). 두 사본 다 못 읽으면 기동 정리는 `unrecoverable`을
+  돌려주고 오류로 남긴다 — 어떤 항목도 `expired`로 바꾸지 않는다.
+- 메인이 재기동하면 모든 턴이 끝난 것이므로 기동 전에 발급된 항목 중 쓸 수 있는 것을 전부 폐기한다 — 등록 스위치와 무관하게
+  데몬 기동이 원장만 읽어 돈다(`src/remote-node-git-sweep.ts`, 원장이 디스크에 없으면 원격 코드를 읽지 않는다).
+- 폐기는 토큰 자신으로 인증한다(`DELETE /installation/token` — App ID · 개인 키 불필요): App 설정을 지운 뒤에도 기동 정리와
+  재시도가 돈다. 토큰은 원장 두 사본이 모두 써진 뒤에만 나가고, 두 번째 쓰기가 실패하면 폐기하고 발급을 실패시킨다.
+- 턴의 권한(턴 토큰 · 진행 중 LLM 요청 · git 토큰)은 메인이 받는 첫 종료 신호 — control `turn-ended`(cleared 무관) 또는
+  data `exit`·닫힘 — 에 한 번 끝난다(뒤 신호는 무시). 에이전트는 `turn-ended`를 data `exit`보다 먼저 보낸다.
+- 폐기에 GitHub가 실패하면 `revoke_pending`으로 두고 타이머로 다시 시도한다 — 30초부터 두 배씩, 10분 상한, 폐기되거나 만료될
+  때까지. 노드 삭제는 연결 차단(즉시)과 토큰 폐기(GitHub 응답)를 나눠 말한다: 삭제 응답은 GitHub의 답을 기다리고, 남은
+  `revoke_pending` 수와 안내를 본문에 싣는다(다시 지우면 곧바로 다시 시도).
 - 원장 파일은 `DATA_DIR` 루트라 샌드박스 세션이 읽지 못하고, 모델 파일 도구의 거부 목록(`devops-secret-guard.ts`)에도 넣는다.
   `DATA_DIR`(`data/`)은 `deploy/protected-paths.txt`에 있어 배포를 넘어 남는다.
 
 ## 7. 스위치 두 개와 단계별로 켜지는 것
 
-`config.json` `remoteNodes: { registration: false, dispatch: false }`. 둘 다 꺼져 있으면 원격 모듈을 읽지 않는다. `dispatch`는
+`config.json` `remoteNodes: { registration: false, dispatch: false }`. 둘 다 꺼져 있으면 원격 모듈을 읽지 않는다 — 하나의 예외는
+기동 때 git 토큰 원장 정리(§6): 원장이 디스크에 있을 때만 그 원장 코드를 읽는다. `dispatch`는
 `registration`이 켜져 있을 때만 의미가 있다(아니면 기동 로그에 경고 한 줄, 꺼진 것으로 본다). 골든 시험(V1.11)은 RN-1부터 모든
 PR에서 돈다. 보호 장치는 그 경로를 처음 여는 PR의 필수 시험이다: 전선 금지 검사는 RN-1, 노드 턴 쓰기 거절은 RN-1(터널이 세 도구의
 거절을 집행할 수 있음 — 하네스 훅, V1.1)과 RN-4a(프로덕션 정책이 그 거절을 결정함 — 배치가 처음 코드에 들어오는 PR,
@@ -358,7 +378,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | RN-1 | — | 원격 프로세스 대역 · 루프백 에이전트(시험 전용) · 원격 자식 추적 · 전선 env · 하네스 훅의 Write · Edit · NotebookEdit 거절(터널이 집행할 수 있음) | 시험에서만 로드 | 0 | V1.x (V1.1 · V1.10 필수) |
 | RN-2a | — | `packages/soma-agent`(노드에 깔리는 것 — 메인은 로드하지 않음) · §3 전선 개정 | — | 0 | V2.1 · V2.3 · V2.5 · V2.7 – V2.9 |
 | RN-2b | `registration` | 등록 토큰 · `install.sh` · 등록 · 연결 · 노드 탭 · `agent install` | 어드민이 호스트 `config.json`에서 | 0 — 등록 ≠ 실행 | V2.x |
-| RN-4a | — | 배치 기록(시험 하네스 전용) · 스포너 분기 · 원격 정리 · LLM 프록시 · git helper · 발급 원장 · **노드 턴 Write · Edit · NotebookEdit 거절**(필수, R15) | 시험 노드 · 시험 카드(CI 루프백 + 로컬 하네스) | 0 | V4a.x (V4a.6 필수) |
+| RN-4a | — | 배치 기록(시험 하네스 전용) · 스포너 분기 · 원격 정리 · LLM 프록시 · git helper · 발급 원장 · **노드 턴 Write · Edit · NotebookEdit 거절**(필수, R15) — 구현 #1531(PR 리뷰 중) | 시험 노드 · 시험 카드(CI 실CLI: 실제 허브 · 라우트 · RN-2a 에이전트 · 고정 CLI) | 0 | V4a.x (V4a.6 필수) — `src/remote-node/__tests__/node-turn.real-cli.test.ts` 외 |
 | RN-4b | — | 중계 · `evaluateToolPolicy` 노드 카드 케이스 · 통과 기록 · 파일 다리 | 시험 | 0 | V4b.x |
 | RN-4c | — | 노드 프로필 · 폴더 · 업로드 · 미지원 표시 | 시험 | 0 | V4c.x |
 | RN-5 | `dispatch` | 경로 사실 RPC · 노드 쓰기 판정 · **실노드로 턴을 보내는 경로(처음)** · 함께 필수: 스폰 시점 소유자 검사 · 관리자 턴 기본 샌드박스(sandbox-off 미상속) · 돌기 전 소유자 알림 · 지시자 · 노드 기록 | 어드민(두 스위치를 켠 호스트) | 0 — 어드민 배치만 | V5.x (V5.5 · V5.6 필수) |

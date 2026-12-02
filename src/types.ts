@@ -241,6 +241,16 @@ export interface ClosedByParent {
   chain?: string;
 }
 
+/** #1531 — where a card placed on a remote execution node runs (`src/agent-runtime/node-placement.ts`). */
+export interface NodePlacement {
+  /** The registered node (`remote-nodes.json` id). */
+  readonly nodeId: string;
+  /** The card's folder on the node (absolute there; the node makes it inside its work root). */
+  readonly workDir: string;
+  /** `owner/name` — the session's repository, the only one the node turn's git token opens. */
+  readonly repo?: string;
+}
+
 export interface ConversationSession {
   /**
    * SSOT 2026-11-02 T7 — the TL;DR of the Executive Summary the thread head shows, for the
@@ -511,6 +521,12 @@ export interface ConversationSession {
    * and deliberately NOT cleared by `resetSessionContext` for the same reason.
    */
   incidentRequest?: SessionIncidentRequest;
+  /**
+   * #1531 — the card runs on a remote execution node: its turns go there, never to the main host (R17). Persisted from
+   * the moment it is set and restored as it was (a damaged value does not start, `assertNodePlacement`). Until RN-5
+   * only the test harness sets it (`node-placement.no-dispatch.test.ts`). Named apart from an epic child's `placedDir`.
+   */
+  nodePlacement?: NodePlacement;
   /**
    * `attempt_id` of the incident attempt whose run the HOST observed finish
    * (completion path only — never the model, message text, or a command).

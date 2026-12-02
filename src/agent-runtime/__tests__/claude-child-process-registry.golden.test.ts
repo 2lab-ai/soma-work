@@ -2,7 +2,8 @@
  * Golden: without a remote factory the tracked spawner is the local spawner it was before #1526 — the same
  * `child_process.spawn` call (command, args, cwd, env, signal, stdio, windowsHide), the ChildProcess itself handed to
  * the SDK, stderr drained into the sink, the child tracked under its session, the abort continuing a paused child and
- * telling the monitor. And no production code passes a remote factory yet: every session still runs locally.
+ * telling the monitor. And only a card placed on a node — which no production code places before RN-5 — gets a
+ * remote factory: every other session runs locally.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -137,7 +138,9 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     )
     .filter((file) => fs.existsSync(path.join(REPO_ROOT, file)));
 
-  it('every call of the tracked spawner passes at most the stderr sink and the owner (read from the syntax tree)', () => {
+  // #1531: the one call with a remote factory is the options builder's node branch, which takes the factory from the
+  // node-turn port in its deps — a port no production code supplies before RN-5 (node-placement.no-dispatch.test.ts).
+  it('only the options builder passes a remote factory to the tracked spawner (read from the syntax tree)', () => {
     const offenders: string[] = [];
     for (const file of productionFiles) {
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
@@ -156,7 +159,9 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       };
       visit(tree);
     }
-    expect(offenders).toEqual([]);
+    expect(offenders.map((at) => at.slice(0, at.lastIndexOf(':')))).toEqual([
+      'src/agent-runtime/claude-code/build-stream-options.ts',
+    ]);
   }, 30_000);
 
   it('the syntax-tree check sees a third argument however it is written', () => {
@@ -200,11 +205,20 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       if (/import\(\s*['"]\.{1,2}\/[^'"]*remote-node\//.test(source)) loaders.push(file);
     }
     expect(staticImports).toEqual([]);
-    expect(loaders.sort()).toEqual(['src/conversation/web-server.ts', 'src/slack/commands/agent-install-handler.ts']);
-    // Each loader reads the switch before it loads anything.
-    for (const file of loaders) {
+    expect(loaders.sort()).toEqual([
+      'src/conversation/web-server.ts',
+      'src/remote-node-git-sweep.ts',
+      'src/slack/commands/agent-install-handler.ts',
+    ]);
+    // Each loader reads the switch before it loads anything…
+    for (const file of loaders.filter((f) => f !== 'src/remote-node-git-sweep.ts')) {
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
       expect(source, file).toMatch(/getRemoteNodesConfig\(\)|isNodeRegistrationOn\(\)/);
     }
+    // …but the start's git-token sweep, which must run whatever the switch says (review round 1 of #1549): it loads the
+    // ledger's code only once a ledger is on disk — a host that never ran a node turn loads nothing.
+    const sweep = fs.readFileSync(path.join(REPO_ROOT, 'src/remote-node-git-sweep.ts'), 'utf8');
+    expect(sweep.indexOf('existsSync')).toBeGreaterThan(-1);
+    expect(sweep.indexOf('existsSync')).toBeLessThan(sweep.indexOf("import('./remote-node/"));
   });
 });

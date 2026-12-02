@@ -25,6 +25,7 @@
  * `claude-handler.turn-attribution.test.ts`, so no CLI child process is spawned.
  */
 
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { queryMock, releaseMock } = vi.hoisted(() => ({
@@ -636,6 +637,107 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     quiet.resolve();
     await turn.return!(undefined);
     await first.catch(() => undefined);
+  });
+
+  // #1531 (RN-4a): the cleanup before a turn reaches a CLI on a node. Its kill is a frame the node acts on, and the node
+  // confirms the exit only after its kill grace and its confirmation scans — or, when the connection was lost, after
+  // the grace it gives a lost control connection. The turn waits for that confirmation instead of failing at the
+  // local 2 s bound; it never starts while the node has not confirmed (RN-1's hold).
+  describe('a previous CLI on a node', () => {
+    /** A remote child as the registry sees one: no pid; a SIGKILL is answered by the node `confirmAfterMs` later. */
+    function remoteChild(confirmAfterMs: number | undefined, turnId = 'turn-prev') {
+      const child = new EventEmitter() as EventEmitter & {
+        remote: true;
+        pid: undefined;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        killed: boolean;
+        exitConfirmed: boolean;
+        turnId: string;
+        stdin: unknown;
+        stdout: unknown;
+        kills: string[];
+        kill: (signal?: NodeJS.Signals) => boolean;
+      };
+      Object.assign(child, {
+        remote: true,
+        pid: undefined,
+        exitCode: null,
+        signalCode: null,
+        killed: false,
+        exitConfirmed: true,
+        turnId,
+        stdin: null,
+        stdout: null,
+        kills: [] as string[],
+      });
+      child.kill = (signal: NodeJS.Signals = 'SIGTERM') => {
+        child.kills.push(signal);
+        child.killed = true;
+        if (signal === 'SIGKILL' && confirmAfterMs !== undefined) {
+          setTimeout(() => {
+            child.signalCode = 'SIGKILL';
+            child.emit('exit', null, 'SIGKILL');
+          }, confirmAfterMs);
+        }
+        return true;
+      };
+      return child;
+    }
+
+    afterEach(() => getClaudeChildProcessRegistry().resetForTests());
+
+    it('a live one is killed over its channel, and the turn waits for the node’s confirmation past the local bound', async () => {
+      const cli = newFakeCli();
+      const quiet = deferred();
+      installScriptedQuery(cli, async function* (inputs) {
+        await readOpening(inputs, cli);
+        yield INIT;
+        await quiet.promise;
+      });
+      const registry = getClaudeChildProcessRegistry();
+      // Stuck until killed; the node then needs 4 s (its grace and scans) to confirm.
+      const previous = remoteChild(4_000);
+      registry.track(previous as never, { sessionKey: SESSION_KEY });
+      const handler = newHandler();
+
+      const turn = startTurn(handler);
+      const first = turn.next();
+      await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(1), { timeout: 25_000, interval: 100 });
+      expect(previous.kills).toEqual(['SIGKILL']);
+
+      quiet.resolve();
+      await turn.return!(undefined);
+      await first.catch(() => undefined);
+    }, 40_000);
+
+    it('one whose exit the node has not confirmed holds the turn until the node’s turn-ended releases it', async () => {
+      const cli = newFakeCli();
+      const quiet = deferred();
+      installScriptedQuery(cli, async function* (inputs) {
+        await readOpening(inputs, cli);
+        yield INIT;
+        await quiet.promise;
+      });
+      const registry = getClaudeChildProcessRegistry();
+      // The channel was lost: the exit came without the node's confirmation, so the session is held.
+      const previous = remoteChild(undefined, 'turn-lost');
+      previous.exitConfirmed = false;
+      registry.track(previous as never, { sessionKey: SESSION_KEY });
+      previous.emit('exit', null, null);
+      expect(registry.hasLiveChildFor(SESSION_KEY)).toBe(true);
+      const handler = newHandler();
+
+      const turn = startTurn(handler);
+      const first = turn.next();
+      // The node reports the turn ended (cleared) 11 s in — past the local wait and the local kill bound together.
+      setTimeout(() => registry.confirmRemoteExit(SESSION_KEY, 'turn-lost'), 11_000);
+      await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(1), { timeout: 30_000, interval: 100 });
+
+      quiet.resolve();
+      await turn.return!(undefined);
+      await first.catch(() => undefined);
+    }, 45_000);
   });
 
   // #1473 round 2 (grok): the settlement of a held turn goes through the query (an interrupt when the CLI still counts

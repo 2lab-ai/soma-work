@@ -16,9 +16,10 @@
  *   • ACP mode (P9, later): the ACP `requestPermission` handler calls the same
  *     function and maps the decision onto an ACP `PermissionOption`.
  *
- * Tiers, in order: hard-deny → incident READ-ONLY (only when the session is an
- * incident receiver; it decides every call and the tier below never runs) →
- * allow/classify by permission mode.
+ * Tiers, in order: hard-deny (its step 0: a turn placed on a remote node is
+ * refused the native file writers, #1531) → incident READ-ONLY (only when the
+ * session is an incident receiver; it decides every call and the tier below
+ * never runs) → allow/classify by permission mode.
  *
  * Precedence (highest wins): **deny > classify/allow > pass**. `pass` means
  * "no policy opinion" — in SDK mode it maps to `{ continue: true }` (defer to
@@ -64,7 +65,7 @@ export interface ToolPolicyResult {
   /** Human-readable reason, prefixed with the guard that decided. For audit logs. */
   reason: string;
   /**
-   * Only set for the PR-issue, devops-secret, native write boundary, plan-pending, env-skill and
+   * Only set for the PR-issue, devops-secret, node-turn, native write boundary, plan-pending, env-skill and
    * env-plugin-mcp denies — the SDK surfaces this to the model via `permissionDecisionReason` (so it
    * can, e.g., write in the right place). Other denies intentionally carry no surfaced message (parity with the prior
    * hooks, which only the PR-issue guard set).
@@ -144,7 +145,25 @@ export interface ToolPolicyContext {
    * **Absent → no plan gate.**
    */
   checkPlanPending?: (toolName: string, toolInput: Record<string, unknown>) => string | null;
+  /**
+   * The turn runs on a remote execution node (#1531, R15): set by the options builder for a placed card. Until the
+   * node's write boundary exists (RN-5, D7), the native file writers are refused there — step 0, every mode, admins
+   * too. **Absent → not a node turn: nothing changes.**
+   */
+  nodeTurn?: NodeTurnContext;
 }
+
+/** What the policy knows of a node turn (RN-4b and RN-5 add their facts here). */
+export interface NodeTurnContext {
+  readonly nodeId: string;
+}
+
+/** The native file writers a node turn is refused until RN-5 (R15). */
+export const NODE_TURN_REFUSED_TOOLS: readonly string[] = ['Write', 'Edit', 'NotebookEdit'];
+
+/** Surfaced to the model when step 0 refuses a node turn's file write. */
+export const NODE_TURN_WRITE_DENY_MESSAGE =
+  'Blocked: this task runs on a remote node, where Write, Edit and NotebookEdit are not available yet. Read files with Read, Grep and Glob; change them with shell commands in the task folder (Bash), or report that the change waits until node file writes are supported. Do not retry the tool.';
 
 /**
  * The incident session's entire tool surface: a list of exact MCP tool names.
@@ -311,6 +330,17 @@ export function evaluateToolPolicy(
   // ── DENY tier ──
   // Any guard that fires denies, and the first to fire returns its whole result: reordering
   // the guards never changes the decision, but can change the reported reason and denyMessage.
+
+  // 0. Node turn (#1531, R15 — every mode, admins too): the native file writers wait for the node's write boundary
+  //    (RN-5). First: no later step may allow them, and the write boundary's root check knows main paths only. (The
+  //    abort guard below is for Bash alone, so the order between the two never matters.)
+  if (ctx.nodeTurn && NODE_TURN_REFUSED_TOOLS.includes(toolName)) {
+    return {
+      decision: 'deny',
+      reason: `node-turn: ${toolName} on node ${ctx.nodeTurn.nodeId} waits for the node write boundary (RN-5)`,
+      denyMessage: NODE_TURN_WRITE_DENY_MESSAGE,
+    };
+  }
 
   // 1. Abort guard (Bash only): deny all Bash after session abort to stop
   //    SDK fire-and-forget writes.

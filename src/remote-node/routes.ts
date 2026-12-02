@@ -357,6 +357,26 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
     }
   });
 
+  /** A deleted node's git tokens, revoked through GitHub: what the delete's answer says about them. */
+  const revokeGitTokensOf = async (
+    nodeId: string,
+  ): Promise<{ gitTokens: { revoked: number; pending: number } | null; notice?: string }> => {
+    try {
+      const gitTokens = await services.revokeNodeGitTokens(nodeId);
+      if (gitTokens.pending === 0) return { gitTokens };
+      return {
+        gitTokens,
+        notice: `이 노드에 준 GitHub 토큰 ${gitTokens.pending}개를 GitHub가 아직 폐기하지 않았습니다 — 메인이 계속 다시 시도합니다(토큰은 길어야 1시간 뒤 만료). 다시 지우면 바로 다시 시도합니다`,
+      };
+    } catch (error) {
+      logger.error('Revoking a deleted node’s git tokens failed', { nodeId, error: (error as Error)?.name });
+      return {
+        gitTokens: null,
+        notice: 'GitHub 토큰 원장을 읽지 못해 이 노드에 준 GitHub 토큰의 폐기를 확인하지 못했습니다 — 다시 지워 주세요',
+      };
+    }
+  };
+
   server.delete<{ Params: { id: string } }>('/api/remote-nodes/:id', write, async (request, reply) => {
     const person = personOf(request, reply);
     if (!person) return;
@@ -389,19 +409,24 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
     } finally {
       services.hub.revoke(id);
     }
+    // Cut off is not the same as its GitHub tokens being dead (#1531, review round 1 of #1549): those are dead once
+    // GitHub revoked them. The answer waits for GitHub and says what is still pending — the ledger keeps trying those
+    // on its own (backing off, until they expire); deleting again tries them now.
+    const git = await revokeGitTokensOf(id);
     if (!written) {
-      reply.status(500).send({ error: '노드를 지우지 못했습니다 — 연결은 끊었습니다. 다시 지워 주세요' });
+      reply.status(500).send({ error: '노드를 지우지 못했습니다 — 연결은 끊었습니다. 다시 지워 주세요', ...git });
       return;
     }
-    logger.info('Remote node deleted', { nodeId: id, owner: node.owner, actor: person.userId });
+    logger.info('Remote node deleted', { nodeId: id, owner: node.owner, actor: person.userId, ...git.gitTokens });
     if (
       !services.audit({ action: 'node.revoke', actor: person.userId, nodeId: id, owner: node.owner, name: node.name })
     ) {
-      reply
-        .status(500)
-        .send({ error: '노드는 지웠지만 감사 기록을 남기지 못했습니다 — 호스트의 데이터 디렉터리를 확인하세요' });
+      reply.status(500).send({
+        error: '노드는 지웠지만 감사 기록을 남기지 못했습니다 — 호스트의 데이터 디렉터리를 확인하세요',
+        ...git,
+      });
       return;
     }
-    reply.send({ ok: true });
+    reply.send({ ok: true, ...git });
   });
 }

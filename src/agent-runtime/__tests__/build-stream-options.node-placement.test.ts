@@ -1,0 +1,263 @@
+/**
+ * `buildStreamOptions` and a card placed on a node (#1531, .prd/42 §1 · §2, R14 · R15 · R17).
+ *
+ * - golden: a card without a placement gets the options and the local spawner it got before — the node-turn port is
+ *   never asked, whether or not the host has one;
+ * - a placed card on a host without the port (every production host until RN-5) does not run at all — never locally;
+ * - a placed card with the port runs on the node: the node's folder, the env the port cut (no main credential), the
+ *   port's remote spawner, and only the options that mean something there — no MCP server, plugin, sandbox, system
+ *   prompt or main path (RN-4b/4c add theirs); the policy hook refuses Write, Edit and NotebookEdit (R15);
+ * - the main host makes no folder for it.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { McpConfig, SlackContext } from '../../mcp-config-builder';
+import type { ConversationSession } from '../../types';
+import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
+import { type NodeTurnsPort, NodeTurnUnavailableError } from '../node-placement';
+
+const USER = 'U0PLACED01';
+const WORK_DIR = `/tmp/${USER}/session_node_placement_test`;
+fs.mkdirSync(WORK_DIR, { recursive: true });
+const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'node-placement-tmp-'));
+afterAll(() => {
+  fs.rmSync(WORK_DIR, { recursive: true, force: true });
+  fs.rmSync(TMP_ROOT, { recursive: true, force: true });
+});
+
+const PLACEMENT = { nodeId: 'node_0123456789abcdef', workDir: '/Users/owner/soma-work/s1', repo: 'owner/repo' };
+const MAIN_ENV = { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'tenant-key-of-owner', DATA_DIR: '/main/data' };
+
+function makeMcpConfig(): McpConfig {
+  return {
+    permissionMode: 'bypassPermissions',
+    userBypass: true,
+    somaPermissionMode: 'auto',
+    allowDangerouslySkipPermissions: true,
+    allowedTools: ['Bash', 'Read'],
+    mcpServers: { 'slack-mcp': { command: 'node', args: ['/main/mcp/slack.js'], env: { SLACK_BOT_TOKEN: 'xoxb' } } },
+    permissionPromptToolName: 'mcp__permission-prompt__permission_prompt',
+  } as McpConfig;
+}
+
+function makeDeps(overrides: Partial<BuildStreamOptionsDeps> = {}): BuildStreamOptionsDeps {
+  const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return {
+    logger,
+    getEffectivePluginPaths: () => [{ type: 'local', path: '/main/plugins/zworkflow' }],
+    buildModelCommandContext: () => undefined,
+    mcpConfigBuilder: { buildConfig: vi.fn(async () => makeMcpConfig()) },
+    compactHookBuilder: undefined,
+    promptBuilder: { buildSystemPrompt: vi.fn(() => 'SYSTEM PROMPT /main/data') },
+    sessionRegistry: {
+      getSessionKey: vi.fn(() => 'work:C123:1700000000.0002'),
+      isDangerousRuleDisabled: vi.fn(() => false),
+      getSession: vi.fn(() => undefined),
+      getSessionByKey: vi.fn(() => undefined),
+    } as unknown as BuildStreamOptionsDeps['sessionRegistry'],
+    checkMcpToolPermission: vi.fn(() => null),
+    claudeTmpRoot: TMP_ROOT,
+    ...overrides,
+  };
+}
+
+const slackContext = { user: USER, channel: 'C123', threadTs: '1700000000.0002' } as SlackContext;
+
+function session(over: Partial<ConversationSession> = {}): ConversationSession {
+  return {
+    ownerId: USER,
+    channelId: 'C123',
+    threadTs: '1700000000.0002',
+    isActive: true,
+    lastActivity: new Date(),
+    userId: USER,
+    model: 'claude-sonnet-4-5',
+    ...over,
+  } as ConversationSession;
+}
+
+function fakePort() {
+  const factory = vi.fn(() => {
+    throw new Error('the test does not spawn');
+  });
+  const port: NodeTurnsPort & { prepare: ReturnType<typeof vi.fn> } = {
+    prepare: vi.fn(() => ({ env: { DISABLE_AUTO_COMPACT: '1' }, factory: factory as never })),
+  };
+  return { port, factory };
+}
+
+type Hook = (
+  input: unknown,
+) => Promise<{ hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }>;
+
+describe('buildStreamOptions — a card without a placement (golden)', () => {
+  it('the node-turn port is never asked, and the options are what they were without it', async () => {
+    const { port } = fakePort();
+    const input = () => ({ queryEnv: { ...MAIN_ENV }, session: session(), workingDirectory: WORK_DIR, slackContext });
+    // A first build makes the host folders a build makes (per-owner records then appear in the deny lists).
+    await buildStreamOptions(input(), makeDeps());
+    const without = await buildStreamOptions(input(), makeDeps());
+    const withPort = await buildStreamOptions(input(), makeDeps({ nodeTurns: port }));
+    expect(port.prepare).not.toHaveBeenCalled();
+    const shape = (o: Record<string, unknown>) =>
+      JSON.parse(
+        JSON.stringify(o, (_k, v) => (typeof v === 'function' ? '[fn]' : v instanceof AbortController ? '[ac]' : v)),
+      );
+    expect(shape(withPort.options as Record<string, unknown>)).toEqual(
+      shape(without.options as Record<string, unknown>),
+    );
+    expect(withPort.options.cwd).toBe(WORK_DIR);
+    expect(withPort.options.mcpServers).toBeDefined();
+  });
+});
+
+describe('buildStreamOptions — a card placed on a node', () => {
+  it('without the node-turn port (no dispatch on this host) the turn does not start — never on the main host', async () => {
+    await expect(
+      buildStreamOptions(
+        {
+          queryEnv: { ...MAIN_ENV },
+          session: session({ nodePlacement: PLACEMENT }),
+          workingDirectory: WORK_DIR,
+          slackContext,
+        },
+        makeDeps(),
+      ),
+    ).rejects.toBeInstanceOf(NodeTurnUnavailableError);
+  });
+
+  it('a damaged placement does not start either', async () => {
+    const { port } = fakePort();
+    await expect(
+      buildStreamOptions(
+        {
+          queryEnv: { ...MAIN_ENV },
+          session: session({ nodePlacement: { nodeId: 7 } as never }),
+          workingDirectory: WORK_DIR,
+          slackContext,
+        },
+        makeDeps({ nodeTurns: port }),
+      ),
+    ).rejects.toBeInstanceOf(NodeTurnUnavailableError);
+    expect(port.prepare).not.toHaveBeenCalled();
+  });
+
+  // Review round 1 of #1549 (P1 ② b): the incident branch returns the local spawner before the node branch — a placed
+  // card that is also an incident session would run on the main host. A combination the node branch does not support
+  // is refused, never run locally.
+  it('a placed card that is also an incident session is refused — not run on the main host', async () => {
+    const { port, factory } = fakePort();
+    const incidentRequest = {
+      version: 1,
+      incident_id: 'host:devbox-a-dev',
+      lifecycle_id: 'lc-0001',
+      attempt_id: 'att-0001',
+      channel_id: 'C0EAGLEINC',
+      parent_ts: '1757600000.000100',
+      env: 'dev2',
+      summary: 'disk full',
+    };
+    const built = buildStreamOptions(
+      {
+        queryEnv: { ...MAIN_ENV },
+        session: session({ nodePlacement: PLACEMENT, incidentRequest } as never),
+        workingDirectory: WORK_DIR,
+        slackContext,
+        processOwner: { sessionKey: 'work:C123:1700000000.0002' },
+      },
+      // With what the incident branch needs, so nothing but the placement could stop it.
+      makeDeps({ nodeTurns: port, getIncidentEvidenceConfig: () => ({ baseUrl: 'https://eagle.internal' }) }),
+    );
+    await expect(built).rejects.toBeInstanceOf(NodeTurnUnavailableError);
+    await expect(built).rejects.toThrow(/incident/);
+    // No options, so no spawner of either kind: nothing starts, here or on the node.
+    expect(port.prepare).not.toHaveBeenCalled();
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('runs on the node: its folder, the cut env, the remote spawner, and nothing that only means something here', async () => {
+    const { port, factory } = fakePort();
+    const placed = session({ nodePlacement: PLACEMENT, sessionId: 'sdk-session-1' });
+    const missing = path.join(TMP_ROOT, 'main-folder-for-a-node-card');
+    const { options } = await buildStreamOptions(
+      {
+        queryEnv: { ...MAIN_ENV },
+        session: placed,
+        workingDirectory: missing,
+        slackContext,
+        processOwner: { sessionKey: 'work:C123:1700000000.0002' },
+      },
+      makeDeps({ nodeTurns: port }),
+    );
+    expect(port.prepare).toHaveBeenCalledTimes(1);
+    const request = port.prepare.mock.calls[0][0];
+    expect(request).toMatchObject({
+      sessionKey: 'work:C123:1700000000.0002',
+      placement: PLACEMENT,
+      model: 'claude-sonnet-4-5',
+    });
+    // The main env the port cuts from: the turn's own (with its credential) — the port decides what crosses.
+    expect(request.mainEnv.ANTHROPIC_API_KEY).toBe('tenant-key-of-owner');
+    expect(options.cwd).toBe(PLACEMENT.workDir);
+    expect(options.env).toEqual({ DISABLE_AUTO_COMPACT: '1' });
+    expect(options.resume).toBe('sdk-session-1');
+    expect(options.model).toBe('claude-sonnet-4-5');
+    expect(options.mcpServers).toBeUndefined();
+    expect(options.plugins).toEqual([]);
+    expect(options.settingSources).toEqual([]);
+    expect(options.sandbox).toBeUndefined();
+    expect(options.systemPrompt).toBeUndefined();
+    expect(options.additionalDirectories).toBeUndefined();
+    expect((options as { projectConfigRoot?: unknown }).projectConfigRoot).toBeUndefined();
+    expect(options.permissionPromptToolName).toBeUndefined();
+    // Nothing in the options names a main path or credential.
+    const text = JSON.stringify(options, (_k, v) => (typeof v === 'function' ? undefined : v));
+    expect(text).not.toContain('/main/');
+    expect(text).not.toContain('tenant-key-of-owner');
+    expect(text).not.toContain('xoxb');
+    // The main host made no folder for it.
+    expect(fs.existsSync(missing)).toBe(false);
+    // The spawner is the port's.
+    expect(() =>
+      options.spawnClaudeCodeProcess?.({
+        command: 'c',
+        args: [],
+        cwd: PLACEMENT.workDir,
+        env: {},
+        signal: new AbortController().signal,
+      }),
+    ).toThrow('the test does not spawn');
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  it('its policy hook refuses Write, Edit and NotebookEdit, and lets a read through', async () => {
+    const { port } = fakePort();
+    const { options } = await buildStreamOptions(
+      {
+        queryEnv: { ...MAIN_ENV },
+        session: session({ nodePlacement: PLACEMENT }),
+        workingDirectory: WORK_DIR,
+        slackContext,
+      },
+      makeDeps({ nodeTurns: port }),
+    );
+    const entries = (options.hooks?.PreToolUse ?? []) as Array<{ hooks: Hook[] }>;
+    const hook = entries[0].hooks[0];
+    const call = (tool_name: string, tool_input: Record<string, unknown>) =>
+      hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: PLACEMENT.workDir });
+    for (const [tool, input] of [
+      ['Write', { file_path: `${PLACEMENT.workDir}/a.txt`, content: 'x' }],
+      ['Edit', { file_path: `${PLACEMENT.workDir}/a.txt`, old_string: 'a', new_string: 'b' }],
+      ['NotebookEdit', { notebook_path: `${PLACEMENT.workDir}/n.ipynb`, cell_id: 'c', new_source: 'x' }],
+    ] as const) {
+      const out = await call(tool, input);
+      expect(out.hookSpecificOutput?.permissionDecision, tool).toBe('deny');
+      expect(out.hookSpecificOutput?.permissionDecisionReason, tool).toMatch(/node/i);
+    }
+    expect(
+      (await call('Read', { file_path: `${PLACEMENT.workDir}/a.txt` })).hookSpecificOutput?.permissionDecision,
+    ).toBe('allow');
+  });
+});

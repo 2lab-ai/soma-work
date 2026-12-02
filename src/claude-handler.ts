@@ -41,6 +41,7 @@ import {
 import { loggableOptions } from './agent-runtime/claude-code/loggable-options';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
+import { assertNodeTurnTenantEnv, NodeTurnUnavailableError } from './agent-runtime/node-placement';
 import { permissionAdviceBoard, resolvePermissionAdvice } from './agent-runtime/policy/permission-advice';
 import type { SafetyClassifier } from './agent-runtime/policy/safety-classifier';
 import { buildSafetyClassifier } from './agent-runtime/policy/safety-classifier-factory';
@@ -57,6 +58,7 @@ import {
   type TurnSteeringPort,
 } from './agent-runtime/turn-input-channel';
 import { classifyTurnResult, isTurnProgressFrame } from './agent-runtime/turn-result-attribution';
+import type { TenantKeyLease } from './auth/llmux-tenant-keys';
 import { buildQueryEnv } from './auth/query-env-builder';
 import { userTenantKey } from './auth/user-tenant-key';
 import { getBgKeepaliveMaxMs, getIncidentEvidenceConfig } from './config';
@@ -491,6 +493,31 @@ const PREVIOUS_CLI_EXIT_WAIT_MS = 2_000 + 5_000 + 1_000;
 
 /** #1473 — after a SIGKILL of the session's previous CLI, how long the turn waits for that process to be gone. */
 const PREVIOUS_CLI_KILL_WAIT_MS = 2_000;
+
+/**
+ * #1531 — the same wait when the previous CLI is on a node: its SIGKILL is a frame the node acts on, and the node
+ * reports the exit only once it has confirmed the CLI's session empty (its kill grace and confirmation scans). When the
+ * main side gives up on an unanswered SIGKILL (`DEFAULT_KILL_EXIT_DEADLINE_MS`, 10 s) or the connection was lost, the
+ * session stays held until the node's `turn-ended {cleared: true}`, which a node that lost its connection sends after
+ * its control-loss grace (10 s). The turn waits that long; it never starts while the node has not confirmed.
+ */
+const PREVIOUS_REMOTE_CLI_KILL_WAIT_MS = 20_000;
+
+/**
+ * #1531 — the llmux tenant key a node card's turn is metered to: its owner's own (R7). The LLM proxy fixes the turn's
+ * upstream from it, so there is no shared-key fallback here — a card with no owner, or an owner whose key cannot be had
+ * (issuance unavailable, an auth mode without tenants), does not start (review round 1 of #1549).
+ */
+async function nodeCardTenantKey(ownerId: string | undefined): Promise<TenantKeyLease> {
+  if (!ownerId) throw new NodeTurnUnavailableError('카드 주인이 없어 노드 턴의 사용량을 계량할 테넌트가 없습니다');
+  const key = await userTenantKey(ownerId);
+  if (!key) {
+    throw new NodeTurnUnavailableError(
+      '카드 주인의 llmux 테넌트 키를 받지 못했습니다 — 공용 키로 대신 돌리지 않습니다',
+    );
+  }
+  return key;
+}
 
 /** #1473 — the session's previous CLI survived a kill: this turn does not start a second one beside it. */
 export class PreviousCliStillRunningError extends Error {
@@ -1748,13 +1775,20 @@ export class ClaudeHandler implements TurnSteeringPort {
       if (!exited && !signal?.aborted) {
         // The bound is no proof of exit: the session's previous CLI is killed, and the turn waits for it once more. One
         // that survives even that is not run beside — this turn fails instead (round 6, grok/astra).
+        // #1531 — a CLI on a node: the kill goes as a frame, and its end is the node's to confirm.
+        const remote = registry.isPreviousCliOnNode(sessionKey);
         const killed = registry.killSession(sessionKey, 'SIGKILL');
         this.logger.warn('The session’s previous CLI did not exit in time — killed', {
           sessionKey,
           boundMs: PREVIOUS_CLI_EXIT_WAIT_MS,
           killed,
+          remote,
         });
-        exited = await registry.waitForSessionExit(sessionKey, PREVIOUS_CLI_KILL_WAIT_MS, signal);
+        exited = await registry.waitForSessionExit(
+          sessionKey,
+          remote ? PREVIOUS_REMOTE_CLI_KILL_WAIT_MS : PREVIOUS_CLI_KILL_WAIT_MS,
+          signal,
+        );
         if (!exited && !signal?.aborted) throw new PreviousCliStillRunningError(sessionKey);
       }
     }
@@ -1833,9 +1867,16 @@ export class ClaudeHandler implements TurnSteeringPort {
       // unavailable / ccp mode) falls back to the shared key = legacy tenant.
       // The lease carries the daemon it belongs to, so an llmux switch during
       // issuance cannot pair this key with a different daemon's URL.
-      const tenantUserId = session?.currentInitiatorId || session?.userId || slackContext?.user;
-      const llmuxTenant = await userTenantKey(tenantUserId);
+      // #1531 — a node card's calls are metered to the card's owner, whoever spoke this turn (R7), and never to the
+      // shared key: no owner, or no key of the owner's, and the turn does not start (review round 1 of #1549).
+      const llmuxTenant =
+        session?.nodePlacement !== undefined
+          ? await nodeCardTenantKey(session.ownerId)
+          : await userTenantKey(session?.currentInitiatorId || session?.userId || slackContext?.user);
       const { env: queryEnv } = buildQueryEnv(lease, { llmuxTenant });
+      // The auth mode can flip while the owner's key is fetched: the builder re-reads it and may take the CCP path (the
+      // lease's slot). A node turn runs on exactly the pair it got with the owner's key, or not at all.
+      if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
       const { options, getStderrBuffer } = await buildStreamOptions(
         {
           queryEnv,

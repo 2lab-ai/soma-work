@@ -271,6 +271,8 @@ interface SerializedSession {
    * restricted session back to an ordinary one.
    */
   incidentRequest?: SessionIncidentRequest;
+  /** #1531 — a card placed on a node: restored as it was (any present value keeps the card off the main host). */
+  nodePlacement?: unknown;
   /**
    * Host-written completion marker for the owning attempt — the only evidence
    * that admits a retry, so it must survive a restart with the request.
@@ -2187,6 +2189,9 @@ export class SessionRegistry {
       sourceWorkingDirs: isPlacedChildFolder(archived.parentTaskId, cwd) ? [] : [cwd],
       // Incident ownership comes back with it: the thread stays restricted.
       incidentRequest: archived.incidentRequest,
+      ...(archived.nodePlacement !== undefined && archived.nodePlacement !== null
+        ? { nodePlacement: archived.nodePlacement as ConversationSession['nodePlacement'] }
+        : {}),
       incidentAttemptFinishedId: archived.incidentAttemptFinishedId,
       incidentAttemptPublishedId: archived.incidentAttemptPublishedId,
       incidentResultOwedId: archived.incidentResultOwedId,
@@ -3947,6 +3952,8 @@ export class SessionRegistry {
           // even before the SDK assigns a sessionId — otherwise a crash in
           // that window would bring the thread back unrestricted.
           session.incidentRequest ||
+          // #1531 — a node card is saved from the moment it is placed: a restart must not bring it back unplaced.
+          session.nodePlacement !== undefined ||
           // A safeguards-halted session is saved from the moment it is halted —
           // a restart must not bring the thread back unlocked.
           session.safeguardHalt ||
@@ -4110,6 +4117,7 @@ export class SessionRegistry {
             // Verified Eagle incident request that owns this session, plus the
             // host completion marker that decides whether a retry is admissible
             incidentRequest: session.incidentRequest,
+            nodePlacement: session.nodePlacement,
             cronJob: session.cronJob,
             titleProvisional: session.titleProvisional || undefined,
             // Always a boolean: only a file saved before #810 lacks it (see the load rule).
@@ -4297,6 +4305,9 @@ export class SessionRegistry {
           typeof serialized.incidentRequest === 'object' && serialized.incidentRequest !== null
             ? serialized.incidentRequest
             : undefined,
+        ...(serialized.nodePlacement !== undefined && serialized.nodePlacement !== null
+          ? { nodePlacement: serialized.nodePlacement as ConversationSession['nodePlacement'] }
+          : {}),
         incidentAttemptFinishedId:
           typeof serialized.incidentAttemptFinishedId === 'string' ? serialized.incidentAttemptFinishedId : undefined,
         incidentAttemptPublishedId:
@@ -4671,6 +4682,10 @@ export class SessionRegistry {
             typeof serialized.incidentRequest === 'object' && serialized.incidentRequest !== null
               ? serialized.incidentRequest
               : undefined,
+          // #1531 — restored as it was, damaged or not: the options builder refuses a damaged one (fail closed).
+          ...(serialized.nodePlacement !== undefined && serialized.nodePlacement !== null
+            ? { nodePlacement: serialized.nodePlacement as ConversationSession['nodePlacement'] }
+            : {}),
           // Restored only as a string; anything else reads as "not finished",
           // which denies the retry rather than admitting one on bad state.
           incidentAttemptFinishedId:

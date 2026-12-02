@@ -67,6 +67,26 @@ class GitHubAppAuth {
   }
 
   /**
+   * A token for one repository with `permissions` only, from the installation on that repository (#1531 — a node
+   * turn's git token). Not cached, not written to the bot's git or gh config: it is the node turn's, and it is revoked
+   * when the turn ends.
+   */
+  async mintRepositoryToken(
+    owner: string,
+    name: string,
+    permissions: Readonly<Record<string, 'read' | 'write'>>,
+  ): Promise<{ token: string; expiresAt: number }> {
+    const installationId = await this.apiClient.getRepositoryInstallationId(owner, name);
+    const info = await this.apiClient.createRepositoryToken(installationId, name, permissions);
+    return { token: info.token, expiresAt: info.expiresAt.getTime() };
+  }
+
+  /** Revoke an installation token now (`DELETE /installation/token`). */
+  revokeInstallationToken(token: string): Promise<void> {
+    return this.apiClient.revokeInstallationToken(token);
+  }
+
+  /**
    * List all installations for the GitHub App
    */
   async listInstallations(): Promise<Installation[]> {
