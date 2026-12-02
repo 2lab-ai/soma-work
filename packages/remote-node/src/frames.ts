@@ -146,9 +146,18 @@ export const MAX_API_PATH = 8 * 1024;
  * (node → main, #1533: one piece of a plugin bundle or an upload the turn's profile names — `{kind, id, offset,
  * length}` → `{size, data, eof}`) and `path-facts` (main → node, #1534: facts about paths on the node — lstat, stat,
  * a link's target, realpath, a folder's git repository, the home — for the main side's write boundary and secret
- * paths; `path-facts.ts` holds its shape).
+ * paths; `path-facts.ts` holds its shape), and (RN-6, #1537) `processes` and `process-control` (main → node: the
+ * turn's CLI tree now, and a pause or resume of one process of it by pid and start time — the shape is the process
+ * sampler's, `@soma/common/process-sampler/rpc`).
  */
-export const RPC_METHODS = ['git-credential', 'file-read', 'profile-read', 'path-facts'] as const;
+export const RPC_METHODS = [
+  'git-credential',
+  'file-read',
+  'profile-read',
+  'path-facts',
+  'processes',
+  'process-control',
+] as const;
 export type RpcMethod = (typeof RPC_METHODS)[number];
 /** The most entries an `rpc` call's params or answer carries, and the longest value. */
 export const MAX_RPC_ENTRIES = 32;

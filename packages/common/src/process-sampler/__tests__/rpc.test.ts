@@ -104,9 +104,19 @@ describe('rpc processes — the turn’s CLI tree as the node answers it', () =>
     expect(shown.map((p) => p.pid)).toEqual(huge.slice(0, shown.length).map((p) => p.pid));
   });
 
-  it('a piece cut through a character pair is read back as the same text', () => {
-    const value = snapshot([proc(200, { command: '😀'.repeat(20_000) })]);
-    expect(decodeTurnProcessSnapshot(encodeTurnProcessSnapshot(value), { sessionKey: 'C1:t1' })).toEqual(value);
+  it('a piece is never cut between the two halves of a character pair, and reads back as the same text', () => {
+    // One name one character longer than the other: a piece boundary lands inside a pair in one of the two.
+    for (const name of ['a', 'ab']) {
+      const value = snapshot(
+        Array.from({ length: 12 }, (_, i) => proc(200 + i, { name, command: '😀'.repeat(2_000) })),
+      );
+      const wire = encodeTurnProcessSnapshot(value);
+      for (const piece of Object.values(wire)) {
+        expect(/[\uD800-\uDBFF]$/.test(piece)).toBe(false);
+        expect(/^[\uDC00-\uDFFF]/.test(piece)).toBe(false);
+      }
+      expect(decodeTurnProcessSnapshot(wire, { sessionKey: 'C1:t1' })).toEqual(value);
+    }
   });
 
   it.each([
