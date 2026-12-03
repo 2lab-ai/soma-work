@@ -52,9 +52,15 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Remove helper files no turn has touched for a week. Best effort. */
+/** Remove helper files no turn has touched for a week. Best effort — a failure here never costs the turn its file. */
 function pruneUnused(dir: string, keep: string, now: number): void {
-  for (const name of fs.readdirSync(dir)) {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
     const file = path.join(dir, name);
     if (file === keep) continue;
     try {
@@ -88,6 +94,13 @@ export function moveLlmuxKeyToHelper(
   const env = options.env as Record<string, string | undefined> | undefined;
   const secret = env?.ANTHROPIC_API_KEY;
   if (!env || !secret) return false;
+  if (typeof options.settings === 'string') {
+    // A settings FILE cannot be merged here without dropping what it says; soma-work always passes inline settings.
+    logger?.error('llmux key helper skipped: settings are a file path; the key stays in the agent env this turn', {
+      error: 'settings-file',
+    });
+    return false;
+  }
   let file: string;
   try {
     file = helperFileFor(secret);
@@ -105,7 +118,8 @@ export function moveLlmuxKeyToHelper(
   for (const rule of llmuxKeyHelperDenyRules()) if (!deny.includes(rule)) deny.push(rule);
   options.settings = {
     ...base,
-    apiKeyHelper: `cat ${shellQuote(file)}`,
+    // Absolute: the CLI runs the helper outside the sandbox with the turn's PATH, which may name a folder the agent writes.
+    apiKeyHelper: `/bin/cat ${shellQuote(file)}`,
     permissions: { ...(base.permissions ?? {}), deny },
   };
   return true;

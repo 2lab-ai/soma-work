@@ -65,7 +65,7 @@ describe('buildStreamOptions — the llmux key reaches the CLI through apiKeyHel
     expect(options.env?.ANTHROPIC_API_KEY).toBeUndefined();
     expect(options.env?.ANTHROPIC_BASE_URL).toBe('http://localhost:3456');
     const settings = options.settings as { apiKeyHelper?: string; permissions?: { deny?: string[] } };
-    const file = /^cat '([^']+)'$/.exec(settings.apiKeyHelper ?? '')?.[1] as string;
+    const file = /^\/bin\/cat '([^']+)'$/.exec(settings.apiKeyHelper ?? '')?.[1] as string;
     expect(file.startsWith(`${llmuxKeyHelperDir()}/`)).toBe(true);
     expect(fs.readFileSync(file, 'utf8')).toBe('lmk-person-secret');
     expect(settings.permissions?.deny).toEqual(expect.arrayContaining(llmuxKeyHelperDenyRules()));

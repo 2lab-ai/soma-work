@@ -2,7 +2,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// `readdirSync` passes through to the real one; one test makes it fail once (an ESM namespace cannot be spied on).
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  return { ...real, readdirSync: vi.fn(real.readdirSync) };
+});
+
 import { moveLlmuxKeyToHelper, setLlmuxKeyHelperDirForTests } from '../llmux-key-helper';
 
 /**
@@ -37,7 +44,7 @@ describe('moveLlmuxKeyToHelper', () => {
     expect({ ANTHROPIC_API_KEY: 'lmk-parent', ...options.env }.ANTHROPIC_API_KEY).toBeUndefined();
     expect(options.env?.ANTHROPIC_BASE_URL).toBe('http://localhost:3456');
     const settings = options.settings as { apiKeyHelper?: string; permissions?: { deny?: string[] } };
-    const file = /^cat '([^']+)'$/.exec(settings.apiKeyHelper ?? '')?.[1];
+    const file = /^\/bin\/cat '([^']+)'$/.exec(settings.apiKeyHelper ?? '')?.[1];
     expect(file).toBeDefined();
     expect(path.dirname(file as string)).toBe(dir);
     expect(fs.readFileSync(file as string, 'utf8')).toBe('lmk-tenant-secret');
@@ -90,6 +97,35 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(fs.readdirSync(dir)).toContain(a);
     expect(fs.readFileSync(path.join(dir, a), 'utf8')).toBe('lmk-a');
     expect(fs.readdirSync(dir)).toHaveLength(2);
+  });
+
+  it("the helper is run by absolute path, never a `cat` found on the turn's PATH", () => {
+    const options = optionsWith({ ANTHROPIC_API_KEY: 'lmk-p', PATH: '/tmp/agent-bin:/usr/bin:/bin' });
+    moveLlmuxKeyToHelper(options);
+    expect((options.settings as { apiKeyHelper: string }).apiKeyHelper.startsWith('/bin/cat ')).toBe(true);
+  });
+
+  it('settings given as a file path are left alone: the key stays in the env and it says so', () => {
+    const errors: unknown[] = [];
+    const options = {
+      env: { ANTHROPIC_API_KEY: 'lmk-f' },
+      settings: '/etc/claude/settings.json',
+    } as unknown as Options;
+    expect(moveLlmuxKeyToHelper(options, { error: (...a: unknown[]) => errors.push(a) })).toBe(false);
+    expect(options.settings).toBe('/etc/claude/settings.json');
+    expect(options.env?.ANTHROPIC_API_KEY).toBe('lmk-f');
+    expect(errors).toHaveLength(1);
+  });
+
+  it('a pruning error after the file is written does not send the key back to the env', () => {
+    moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-seed' }));
+    vi.mocked(fs.readdirSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    });
+    const options = optionsWith({ ANTHROPIC_API_KEY: 'lmk-q' });
+    expect(moveLlmuxKeyToHelper(options)).toBe(true);
+    expect(options.env?.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(vi.mocked(fs.readdirSync)).toHaveBeenCalled();
   });
 
   it('no key in the env: nothing changes (CCT mode, the OAuth path)', () => {
