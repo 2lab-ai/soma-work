@@ -92,7 +92,7 @@ export function buildEnvSkillPermissionMessage(input: EnvSkillPermissionMessageI
         .map((s) => `\`${s}\``)
         .join(
           ', ',
-        )}). *수락*·*이 스킬 항상*도 그 스킬이 쓰는 이 환경 서버 도구(\`ssh_exec\`·\`gh_pr\` 포함)를 엽니다. ` +
+        )}). *수락*·*이 스킬 항상*도 그 스킬이 쓰는 이 환경 서버 도구(\`ssh_exec\`·GitHub 승인 · 머지 포함)를 엽니다. ` +
       '*전체 항상*은 이 환경의 모든 스킬과 서버 도구를 엽니다.\n'
     : '';
   return {

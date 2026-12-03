@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
+import { ACCOUNT_GH_FORMS } from '@soma/process-shared/dev-tools/gh-account-argv.js';
 import { appendAudit } from '@soma/process-shared/env-github/env-audit.js';
 import {
   allowedRepo,
@@ -837,6 +838,15 @@ const SSH_EXEC_MAX_TIMEOUT_S = 600;
 
 const GH_PR_ACTIONS = ['view', 'approve', 'merge'] as const;
 
+// dev-tools split D2 (#1578, .prd/43 S8): gh_read and gh_pr work as before until they are removed; a success gets
+// one more content block, after the unchanged answer, naming the replacement. Errors are not changed.
+const GH_READ_NOTICE =
+  'gh_read is going away: read with mcp__dev-tools__gh (the bot reads the same repositories), e.g. ' +
+  '{"args": ["api", "repos/<owner>/<repo>/…"]}.';
+const GH_PR_VIEW_NOTICE =
+  'gh_pr is going away: use mcp__dev-tools__gh {"args": ["pr", "view", "<n>", "-R", "<owner>/<repo>", "--json", "…"]}.';
+const GH_PR_WRITE_NOTICE = `gh_pr is going away: approve and merge with mcp__dev-tools__gh and account "<server>" — ${ACCOUNT_GH_FORMS}`;
+
 function envGithub(server: unknown): { name: string; config: ServerConfig; github: EnvGithubConfig } {
   const config = loadConfig();
   if (typeof server !== 'string' || !Object.keys(config).includes(server)) throw new Error(`Unknown server: ${server}`);
@@ -854,7 +864,12 @@ export async function handleGhRead(
   const env = envGithub(args.server);
   try {
     const answer = await repoRead(fetchImpl, env.github, args.path, args.query, args.fields);
-    return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
+    return {
+      content: [
+        { type: 'text' as const, text: JSON.stringify(answer) },
+        { type: 'text' as const, text: GH_READ_NOTICE },
+      ],
+    };
   } catch (err) {
     if (err instanceof GithubError) throw new Error(err.message);
     throw new Error(`gh_read failed on ${env.name}`);
@@ -1121,7 +1136,12 @@ export async function handleGhPr(
       const repo = allowedRepo(env.github, args.repo);
       const number = prNumber(args.pr);
       const state = await prState(fetchImpl, env.github, repo, number);
-      return { content: [{ type: 'text' as const, text: JSON.stringify(state) }] };
+      return {
+        content: [
+          { type: 'text' as const, text: JSON.stringify(state) },
+          { type: 'text' as const, text: GH_PR_VIEW_NOTICE },
+        ],
+      };
     } catch (err) {
       // Only messages this module wrote: never a token, never a raw response.
       if (err instanceof GithubError) throw new Error(err.message);
@@ -1138,7 +1158,12 @@ export async function handleGhPr(
     requester: process.env.SOMA_REQUESTER,
     auditDir: process.env.SOMA_AUDIT_DIR,
   });
-  return { content: [{ type: 'text' as const, text: result }] };
+  return {
+    content: [
+      { type: 'text' as const, text: result },
+      { type: 'text' as const, text: GH_PR_WRITE_NOTICE },
+    ],
+  };
 }
 
 // ── login: an environment user's web session (env-access WU3b, #1211) ──
@@ -1565,7 +1590,7 @@ export async function handleClickHouseQuery(args: Record<string, unknown>) {
 
 // ── MCP Server ─────────────────────────────────────────────
 
-class ServerToolsMCPServer extends BaseMcpServer {
+export class ServerToolsMCPServer extends BaseMcpServer {
   constructor() {
     super('server-tools-mcp-server');
   }
@@ -1699,6 +1724,7 @@ class ServerToolsMCPServer extends BaseMcpServer {
       {
         name: 'gh_read',
         description:
+          'Going away — use mcp__dev-tools__gh (the bot reads the same repositories). ' +
           "GET one path of a server's environment repository with the environment's own GitHub token (never shown): " +
           'commits, compare, pulls, issues, actions runs/jobs/workflows, check-runs, statuses, branches, contents, ' +
           'releases, tags, deployments. Returns {path, truncated, body} (body is the JSON answer, or its first ' +
@@ -1728,6 +1754,7 @@ class ServerToolsMCPServer extends BaseMcpServer {
       {
         name: 'gh_pr',
         description:
+          'Going away — use mcp__dev-tools__gh (view as the bot; approve and merge with account). ' +
           "Act on one GitHub PR as a server's environment user, with that environment's own token (no model reads it). " +
           "view: the PR's state, author, base, head SHA and checks. approve: only when the environment's approveWhen " +
           'holds (author, base, all checks green) and `sha` is still the head. merge: only into one of the ' +
