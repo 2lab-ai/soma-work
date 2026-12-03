@@ -1478,6 +1478,25 @@ report_llmux_key_rotation() {
     else
         echo "  llmux key rotation (marker): unreadable"
     fi
+    # For how many people the `key` handout is on (UserSettings.llmuxKeyAccess, off by default, admins too) — counts
+    # only, so a host nobody may log into shows in its deploy log who can take a key home.
+    local settings handout
+    settings="$(report_data_dir)/user-settings.json"
+    if [[ ! -f "$settings" ]]; then
+        echo "  llmux key handout (settings): no settings file"
+    elif ! node_bin="$(report_node_bin)"; then
+        echo "  llmux key handout (settings): present, but no node found to read it"
+    elif handout="$("$node_bin" -e '
+        const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not an object");
+        const people = Object.values(s);
+        const on = people.filter((p) => p && typeof p === "object" && p.llmuxKeyAccess === true).length;
+        process.stdout.write(`  llmux key handout (settings): on for ${on} of ${people.length} people`);
+    ' "$settings" 2>/dev/null)"; then
+        echo "$handout"
+    else
+        echo "  llmux key handout (settings): unreadable"
+    fi
     return 0
 }
 

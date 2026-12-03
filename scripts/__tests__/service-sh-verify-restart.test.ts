@@ -389,6 +389,36 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
     expect(none).not.toContain('llmux key use before the pass');
   }, 30_000);
 
+  it('prints for how many people the `key` handout is on — counts only — so a host nobody may log into shows it is off by default', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    const settings = path.join(projectDir, 'data', 'user-settings.json');
+    const verify = () =>
+      runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir).stdout;
+
+    expect(verify()).toContain('llmux key handout (settings): no settings file');
+
+    mkdirSync(path.join(projectDir, 'data'), { recursive: true });
+    writeFileSync(
+      settings,
+      JSON.stringify({
+        U_ALICE: { accepted: true, llmuxKeyAccess: true, slackName: 'alice-name' },
+        U_BOB: { accepted: true },
+        U_CAROL: { accepted: true, llmuxKeyAccess: false },
+        U_DAVE: { accepted: false, llmuxKeyAccess: 'yes' },
+      }),
+    );
+    const out = verify();
+    expect(out).toContain('llmux key handout (settings): on for 1 of 4 people\n');
+    for (const name of ['U_ALICE', 'U_BOB', 'U_CAROL', 'U_DAVE', 'alice-name']) expect(out).not.toContain(name);
+
+    writeFileSync(settings, '{ not json U_SENTINEL');
+    const bad = verify();
+    expect(bad).toContain('llmux key handout (settings): unreadable');
+    expect(bad).not.toContain('U_SENTINEL');
+  }, 30_000);
+
   it('an unknown outcome and marker fields of the wrong shape are printed as placeholders, never verbatim', () => {
     const since = Math.floor(Date.now() / 1000);
     const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
