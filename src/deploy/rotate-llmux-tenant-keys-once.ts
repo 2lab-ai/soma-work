@@ -26,7 +26,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 import { getAuthMode } from '../auth/auth-runtime';
-import { describeTenantKey, planTenantKeyRotation, rotateTenantKey } from '../auth/llmux-tenant-keys';
+import {
+  describeHeldTenantKeyUsage,
+  describeTenantKey,
+  type HeldTenantKeyUsage,
+  planTenantKeyRotation,
+  rotateTenantKey,
+} from '../auth/llmux-tenant-keys';
 import { Logger } from '../logger';
 
 const logger = new Logger('RotateLlmuxTenantKeysOnce');
@@ -64,6 +70,11 @@ export interface LlmuxTenantKeysRotationMarker {
   attempts?: Record<string, number>;
   /** llmux keys this pass does not rotate (see the module comment). */
   untouched: Array<{ id: string; name: string }>;
+  /**
+   * How the held keys were used just before the first run of this pass rotated them — counts only, printed by the
+   * deploy's Verify step. `null`: llmux had no usage view or did not answer. Later runs keep the first run's value.
+   */
+  usageBefore?: HeldTenantKeyUsage | null;
 }
 
 export type RotateLlmuxTenantKeysOutcome =
@@ -115,7 +126,8 @@ function isMarker(value: unknown): value is LlmuxTenantKeysRotationMarker {
     (m.attempts === undefined ||
       (typeof m.attempts === 'object' &&
         m.attempts !== null &&
-        Object.values(m.attempts).every((n) => Number.isInteger(n) && n >= 0)))
+        Object.values(m.attempts).every((n) => Number.isInteger(n) && n >= 0))) &&
+    (m.usageBefore === undefined || m.usageBefore === null || typeof m.usageBefore === 'object')
   );
 }
 
@@ -165,6 +177,9 @@ export async function rotateLlmuxTenantKeysOnce(
 
   const planned = await planTenantKeyRotation();
   if (!planned.ok) return { outcome: 'llmux-unreachable', ...empty, reason: planned.reason };
+  // Before anything is rotated, so the counts are the use of the keys this pass replaces — once, on the first run.
+  const usageBefore =
+    previous && previous.usageBefore !== undefined ? previous.usageBefore : await describeHeldTenantKeyUsage();
 
   const handled = new Set([...(previous?.rotated ?? []), ...(previous?.revoked ?? [])]);
   const attempts: Record<string, number> = { ...(previous?.attempts ?? {}) };
@@ -194,6 +209,7 @@ export async function rotateLlmuxTenantKeysOnce(
       failed: [...stillFailing].sort(),
       attempts,
       untouched: planned.plan.untouched,
+      usageBefore,
     };
     atomicWriteJson(markerFile, marker);
     return marker;

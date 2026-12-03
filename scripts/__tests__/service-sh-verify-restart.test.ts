@@ -338,6 +338,57 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
       expect(result.stdout).not.toContain(name);
   });
 
+  it('prints how the held keys were used just before the pass — counts only — or that llmux could not say', () => {
+    // The evidence for a host nobody may log into: its people's work went through their own keys (per-person
+    // metering), and whether anything still presented a secret an earlier rotation replaced.
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    const base = {
+      version: 1,
+      done: true,
+      runs: 1,
+      at: '2026-12-03T10:01:00.000Z',
+      rotated: ['U_BOB'],
+      revoked: [],
+      failed: [],
+      untouched: [],
+    };
+    const verify = () =>
+      runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir).stdout;
+
+    writeMarker(projectDir, {
+      ...base,
+      usageBefore: { window: '24h', heldKeys: 19, keysWithRequests: 17, requests: 4210, retiredSecretRequests: 0 },
+    });
+    expect(verify()).toContain(
+      'llmux key use before the pass (marker): window=24h keys-with-requests=17/19 requests=4210 old-secret-requests=0\n',
+    );
+
+    writeMarker(projectDir, { ...base, usageBefore: null });
+    expect(verify()).toContain('llmux key use before the pass (marker): unavailable');
+
+    writeMarker(projectDir, {
+      ...base,
+      usageBefore: {
+        window: 'U_WIN',
+        heldKeys: 'U_HELD',
+        keysWithRequests: -1,
+        requests: 1.5,
+        retiredSecretRequests: '3',
+      },
+    });
+    const odd = verify();
+    expect(odd).toContain('window=? keys-with-requests=?/? requests=? old-secret-requests=?');
+    for (const name of ['U_WIN', 'U_HELD']) expect(odd).not.toContain(name);
+
+    // A marker written before the count existed: no line.
+    writeMarker(projectDir, base);
+    const none = verify();
+    expect(none).toContain('llmux key rotation (marker): done=true');
+    expect(none).not.toContain('llmux key use before the pass');
+  }, 30_000);
+
   it('an unknown outcome and marker fields of the wrong shape are printed as placeholders, never verbatim', () => {
     const since = Math.floor(Date.now() / 1000);
     const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });

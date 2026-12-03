@@ -89,6 +89,11 @@ interface LlmuxIssuedKey {
   revoked_at_ms?: unknown;
   /** `default` or `admin` (list rows). */
   kind?: unknown;
+  /**
+   * List rows: requests that presented this key's pre-rotation secret since llmux started (`{ requests, last_ms }`;
+   * llmux accepts such a secret from loopback only).
+   */
+  retired_secret?: unknown;
 }
 
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -295,21 +300,19 @@ async function llmuxPost<T>(
   }
 }
 
-async function llmuxGetKeys(
-  target: ControlPlaneTarget,
-): Promise<{ status: number; body: { keys?: LlmuxIssuedKey[] } | null }> {
+async function llmuxGet<T>(target: ControlPlaneTarget, route: string): Promise<{ status: number; body: T | null }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('llmux GET /llmux/keys timed out')), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(new Error(`llmux GET ${route} timed out`)), REQUEST_TIMEOUT_MS);
   try {
-    const res = await fetch(`${target.baseUrl}/llmux/keys`, {
+    const res = await fetch(`${target.baseUrl}${route}`, {
       method: 'GET',
       headers: { 'content-type': 'application/json', 'x-api-key': target.adminKey },
       signal: controller.signal,
     });
     const text = await res.text();
-    let parsed: { keys?: LlmuxIssuedKey[] } | null = null;
+    let parsed: T | null = null;
     try {
-      parsed = JSON.parse(text) as { keys?: LlmuxIssuedKey[] };
+      parsed = JSON.parse(text) as T;
     } catch {
       /* non-JSON body — treated as a miss */
     }
@@ -317,6 +320,12 @@ async function llmuxGetKeys(
   } finally {
     clearTimeout(timer);
   }
+}
+
+function llmuxGetKeys(
+  target: ControlPlaneTarget,
+): Promise<{ status: number; body: { keys?: LlmuxIssuedKey[] } | null }> {
+  return llmuxGet<{ keys?: LlmuxIssuedKey[] }>(target, '/llmux/keys');
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -748,6 +757,86 @@ export async function planTenantKeyRotation(): Promise<
     return { ok: true, plan: { held, untouched } };
   } catch (err) {
     return { ok: false, reason: (err as Error).message };
+  }
+}
+
+/** The llmux usage window {@link describeHeldTenantKeyUsage} counts requests over (`GET /llmux/keys/usage?window=`). */
+const HELD_TENANT_KEY_USAGE_WINDOW = '24h';
+
+/**
+ * How the keys this soma-work holds at the current daemon were used — counts only (no user, key id, name or email),
+ * so it may go into a public deploy log. The one-time rotation pass records it just before it rotates: requests on the
+ * held keys show each person's work was being metered on their own key, and {@link retiredSecretRequests} shows
+ * whether anything still presented a secret an earlier rotation replaced.
+ */
+export interface HeldTenantKeyUsage {
+  /** llmux usage window of {@link keysWithRequests} and {@link requests}. */
+  window: string;
+  /** People this soma-work holds a key for at the current daemon. */
+  heldKeys: number;
+  /** Held keys with at least one request in the window. */
+  keysWithRequests: number;
+  /** Requests on held keys in the window. */
+  requests: number;
+  /**
+   * Requests that presented a held key's pre-rotation secret since llmux started (`retired_secret` on
+   * `GET /llmux/keys`; llmux accepts such a secret from loopback only, so 0 means nothing used a replaced secret).
+   */
+  retiredSecretRequests: number;
+}
+
+const nonNegativeCount = (value: unknown): number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+
+/**
+ * {@link HeldTenantKeyUsage} at the current daemon: `GET /llmux/keys/usage?window=24h` and `GET /llmux/keys`, both
+ * admin. `null` (never a throw) when not in llmux mode, or llmux has no usage view (an older llmux) or does not answer.
+ */
+export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage | null> {
+  if (getAuthMode() !== 'llmux') return null;
+  const baseUrl = currentBaseUrl();
+  const tenants = state().tenants;
+  const held = Object.keys(tenants).filter((userId) => tenants[userId]?.[baseUrl]);
+  const heldIds = new Set(held.map((userId) => tenants[userId]?.[baseUrl]?.id));
+  const target: ControlPlaneTarget = { baseUrl, adminKey: getLlmuxAdminKey(baseUrl) };
+  try {
+    const [usage, listed] = await Promise.all([
+      llmuxGet<{ tenants?: Array<{ tenant?: unknown; requests?: unknown }> }>(
+        target,
+        `/llmux/keys/usage?window=${HELD_TENANT_KEY_USAGE_WINDOW}`,
+      ),
+      llmuxGetKeys(target),
+    ]);
+    const rows = usage.status === 200 ? usage.body?.tenants : undefined;
+    const keys = listed.status === 200 ? listed.body?.keys : undefined;
+    if (!Array.isArray(rows) || !Array.isArray(keys)) {
+      logger.warn('llmux key usage unavailable', { usage: usage.status, keys: listed.status });
+      return null;
+    }
+    let keysWithRequests = 0;
+    let requests = 0;
+    for (const row of rows) {
+      if (typeof row?.tenant !== 'string' || !heldIds.has(row.tenant)) continue;
+      const n = nonNegativeCount(row.requests);
+      if (n > 0) keysWithRequests += 1;
+      requests += n;
+    }
+    let retiredSecretRequests = 0;
+    for (const entry of keys) {
+      const id = nonEmptyString(entry?.id);
+      if (!id || !heldIds.has(id)) continue;
+      retiredSecretRequests += nonNegativeCount((entry.retired_secret as { requests?: unknown } | null)?.requests);
+    }
+    return {
+      window: HELD_TENANT_KEY_USAGE_WINDOW,
+      heldKeys: held.length,
+      keysWithRequests,
+      requests,
+      retiredSecretRequests,
+    };
+  } catch (err) {
+    logger.warn('llmux key usage unavailable', { error: (err as Error).message });
+    return null;
   }
 }
 

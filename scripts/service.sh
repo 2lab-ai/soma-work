@@ -1460,9 +1460,21 @@ report_llmux_key_rotation() {
         const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
         const n = (v) => (Array.isArray(v) ? v.length : "?");
         const at = typeof m.at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(m.at) ? m.at : "?";
-        process.stdout.write(`done=${m.done === true} runs=${Number.isInteger(m.runs) ? m.runs : "?"} at=${at} rotated=${n(m.rotated)} revoked=${n(m.revoked)} failed=${n(m.failed)} untouched=${n(m.untouched)}`);
+        let out = `  llmux key rotation (marker): done=${m.done === true} runs=${Number.isInteger(m.runs) ? m.runs : "?"} at=${at} rotated=${n(m.rotated)} revoked=${n(m.revoked)} failed=${n(m.failed)} untouched=${n(m.untouched)}`;
+        // Use of the held keys just before the pass (counts only; the pass writes it since round 2).
+        if ("usageBefore" in m) {
+            const u = m.usageBefore;
+            const c = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : "?");
+            out += "\n  llmux key use before the pass (marker): ";
+            out += u === null
+                ? "unavailable (llmux had no usage view or did not answer)"
+                : typeof u === "object"
+                  ? `window=${typeof u.window === "string" && /^(all|1h|24h|7d|14d|30d|90d)$/.test(u.window) ? u.window : "?"} keys-with-requests=${c(u.keysWithRequests)}/${c(u.heldKeys)} requests=${c(u.requests)} old-secret-requests=${c(u.retiredSecretRequests)}`
+                  : "?";
+        }
+        process.stdout.write(out);
     ' "$marker" 2>/dev/null)"; then
-        echo "  llmux key rotation (marker): $summary"
+        echo "$summary"
     else
         echo "  llmux key rotation (marker): unreadable"
     fi
