@@ -263,6 +263,14 @@ describe('T5 — run glyphs and schedule label', () => {
       glyph: 'circle-dashed',
       tone: '',
     });
+    // A precheck skip started no session: never a success, whatever the job's thread is doing.
+    expect(
+      fns.cronRunGlyph({
+        status: 'skipped',
+        executionPath: 'precheck',
+        session: { activityState: 'working', live: true },
+      }),
+    ).toMatchObject({ glyph: 'circle-dashed', tone: '' });
     // Every glyph the rule names has a literal slot the page fills with the library's SVG (fillUiIcons).
     const slots = clientVar('CRON_RUN_GLYPHS');
     for (const g of ['check', 'cross', 'dot', 'alert', 'circle-dashed'])
