@@ -1209,7 +1209,8 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(order.indexOf('cleanup-starting')).toBeLessThan(order.indexOf('exited'));
     // Continued first, so it heard the SIGTERM and ended on it (a stopped process would only meet the SIGKILL).
     expect(fs.existsSync(flag) ? fs.readFileSync(flag, 'utf8') : '').toBe('CONT\nTERM\n');
-    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
+    // (Whether the cleanup could confirm the session empty is the other tests' — on a loaded host it may time out.)
+    expect(session.exit()).toMatchObject({ code: 0 });
   });
 
   it('one empty scan is not a confirmation: a process the first scan missed is still found and ended before cleared', async () => {
