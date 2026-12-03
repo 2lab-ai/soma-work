@@ -6,6 +6,8 @@
  *
  * Turning off a person who was on rotates the key soma-work holds for them, so the one they took stops working; that
  * asks first (confirmDialog). Each row also shows the key soma-work holds for the person (id, issued, last rotated).
+ * Above the people: the 2026-12-03 one-time pass that rotated everyone's key — when, how many, who failed, and the
+ * llmux keys it left alone (`bulkRotation`, `deploy/rotate-llmux-tenant-keys-once.ts`).
  *
  * Admins only (the tab is `adminOnly`; `llmux-key-access-routes.ts` refuses everyone else). Switching needs admin mode.
  * Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
@@ -73,6 +75,29 @@ function lkRow(u, editable) {
     + '<span class="lk-sub">' + esc(u.id) + '</span>'
     + '<span class="lk-sub">' + esc(lkKeyText(u.key)) + '</span>' + pending + '</div>' + sw + '</li>';
 }
+// The one-time pass that rotated everyone's key (its marker): when, how many, who still has the old key, and the
+// llmux keys it did not touch (not this soma-work's people) — by name.
+function lkBulkHtml(b, users, unreadable) {
+  if (!b && unreadable) {
+    return '<div class="lk-banner" role="alert"><span>모든 사람의 키를 한 번 교체하는 작업의 기록 파일을 읽을 수 없어 그 작업을 건너뜁니다 — 데이터 폴더의 .llmux-tenant-keys-rotate-once-2026-12-03.json을 확인하세요.</span></div>';
+  }
+  if (!b) {
+    return '<div class="lk-banner" role="note"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux 모드로 다음에 시작할 때 한 번 돕니다.</span></div>';
+  }
+  var nameOf = function(id) {
+    var u = (users || []).find(function(x) { return x.id === id; });
+    return (u && u.name) || id;
+  };
+  var failed = b.failed || [];
+  var untouched = b.untouched || [];
+  var text = '모든 사람의 키 일괄 교체 · ' + lkDate(Date.parse(b.at)) + ' — ' + (b.rotated || []).length + '명 교체'
+    + ((b.revoked || []).length ? ' · 이미 폐기된 키 ' + b.revoked.length + '명' : '')
+    + (failed.length
+      ? ' · 교체 못 함 ' + failed.length + '명(' + failed.map(nameOf).join(', ') + ')' + (b.done ? ' — 세 번 시도하고 멈췄습니다. 그 사람 줄의 다시 교체로 다시 시도하세요' : ' — 다음 시작 때 다시 합니다')
+      : '')
+    + (untouched.length ? ' · 손대지 않은 llmux 키 ' + untouched.length + '개(이 soma-work가 가진 키가 아님): ' + untouched.map(function(k) { return k.name || k.id; }).join(', ') : '');
+  return '<div class="lk-banner"' + (failed.length ? ' role="alert"' : ' role="note"') + '><span>' + esc(text) + '</span></div>';
+}
 function lkBanner() {
   var out = '';
   if (_lk && _lk.authMode !== 'llmux') {
@@ -115,7 +140,7 @@ function renderLlmuxKeys() {
     return !q || String(u.name || '').toLowerCase().indexOf(q) >= 0 || String(u.id).toLowerCase().indexOf(q) >= 0;
   });
   var editable = adminModeOn();
-  el.innerHTML = lkBanner() + groupCard('key로 Claude Code 키 받기', all.length + '명 중 ' + on + '명 켜짐 — 켜져 있던 사람을 끄면 그 사람이 가진 키는 바로 교체되어 더는 쓸 수 없습니다. 다시 켜면 <code>key</code>로 새 키를 받습니다.',
+  el.innerHTML = lkBanner() + lkBulkHtml(_lk.bulkRotation, all, _lk.bulkRotationUnreadable) + groupCard('key로 Claude Code 키 받기', all.length + '명 중 ' + on + '명 켜짐 — 켜져 있던 사람을 끄면 그 사람이 가진 키는 바로 교체되어 더는 쓸 수 없습니다. 다시 켜면 <code>key</code>로 새 키를 받습니다.',
     users.length
       ? '<ul class="lk-rows">' + users.map(function(u) { return lkRow(u, editable); }).join('') + '</ul>'
       : all.length
