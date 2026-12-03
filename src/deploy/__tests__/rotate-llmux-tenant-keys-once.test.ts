@@ -55,9 +55,9 @@ function fakeLlmux(keys: FakeKey[]) {
   const failRotate = new Set<string>();
   let down = false;
   /** `GET /llmux/keys/usage` rows (`null`: a llmux without the usage view — 404). */
-  let usage: Array<{ tenant: string; name?: string; email?: string; requests: number }> | null = null;
+  let usage: Array<{ tenant: string; name?: string; email?: string; requests: unknown }> | null = null;
   /** key id → `retired_secret` on `GET /llmux/keys` (requests that presented its pre-rotation secret). */
-  const retired: Record<string, { requests: number; last_ms: number }> = {};
+  const retired: Record<string, unknown> = {};
   const handler = async (url: string, init?: RequestInit) => {
     const route = url.replace(LOCAL, '');
     calls.push(`${init?.method ?? 'GET'} ${route}`);
@@ -69,6 +69,9 @@ function fakeLlmux(keys: FakeKey[]) {
     }
     if (route.startsWith('/llmux/keys/usage')) {
       if (!usage) return json({ error: 'unknown route' }, 404);
+      // Slower than the list, so a caller that does not wait for it would rotate first.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      calls.push('answered usage');
       return json({ window: '24h', from_ms: 1, to_ms: 2, tenants: usage });
     }
     const body = JSON.parse(String(init?.body ?? '{}'));
@@ -253,8 +256,11 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     const usage = readLlmuxTenantKeysRotationMarker(dir)?.usageBefore;
     expect(usage).toEqual({ window: '24h', heldKeys: 3, keysWithRequests: 2, requests: 42, retiredSecretRequests: 3 });
     expect(llmux.calls).toContain('GET /llmux/keys/usage?window=24h');
+    // Both reads answered before the first rotation: the counts are the use of the keys the pass replaces.
     const firstRotate = llmux.calls.findIndex((c) => c.startsWith('POST /llmux/keys/rotate'));
-    expect(llmux.calls.findIndex((c) => c.startsWith('GET /llmux/keys/usage'))).toBeLessThan(firstRotate);
+    expect(llmux.calls.indexOf('answered usage')).toBeGreaterThanOrEqual(0);
+    expect(llmux.calls.indexOf('answered usage')).toBeLessThan(firstRotate);
+    expect(llmux.calls.filter((c, i) => c === 'GET /llmux/keys' && i < firstRotate)).toHaveLength(2);
     expect(JSON.stringify(usage)).not.toMatch(/Ann|Bob|Cy|example|k-new|k-other|local/);
   });
 
@@ -266,6 +272,67 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     expect(result.outcome).toBe('done');
     expect(result.rotated).toEqual(['U1']);
     expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toBeNull();
+  });
+
+  it('a count llmux sends in the wrong shape is unknown, not zero: the whole snapshot is null', async () => {
+    // A zero would claim "nobody used a replaced secret" (or "nobody used their key") when the count was unreadable.
+    await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    const cases: Array<() => void> = [
+      () => {
+        llmux.setUsage([{ tenant: 'k-new1', requests: 4 }]);
+        llmux.retired['k-new1'] = { requests: '3', last_ms: 1 };
+      },
+      () => {
+        llmux.setUsage([{ tenant: 'k-new1', requests: 4 }]);
+        llmux.retired['k-new1'] = 'many';
+      },
+      () => {
+        llmux.setUsage([{ tenant: 'k-new1', requests: -1 }]);
+      },
+      () => {
+        llmux.setUsage([{ tenant: 'k-new2', requests: 2.5 }]);
+      },
+      () => {
+        llmux.setUsage([{ tenant: 'k-new2' as string, requests: undefined }]);
+      },
+    ];
+    for (const arrange of cases) {
+      fs.rmSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), { force: true });
+      for (const id of Object.keys(llmux.retired)) delete llmux.retired[id];
+      arrange();
+      expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('done');
+      expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toBeNull();
+    }
+    // Rows of keys this soma-work does not hold are not read at all — their shape does not matter.
+    fs.rmSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), { force: true });
+    for (const id of Object.keys(llmux.retired)) delete llmux.retired[id];
+    llmux.setUsage([
+      { tenant: 'k-new1', requests: 4 },
+      { tenant: 'k-other', requests: 'lots' },
+    ]);
+    await rotateLlmuxTenantKeysOnce(params());
+    expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toMatchObject({
+      requests: 4,
+      retiredSecretRequests: 0,
+    });
+  });
+
+  it('a later boot after an unavailable first snapshot keeps it unknown (null) and does not read the use again', async () => {
+    // The use read on a retry would include the first run's rotations — not the use before the pass began.
+    await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    llmux.failRotate.add('k-new2');
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('partial');
+    expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toBeNull();
+
+    llmux.failRotate.clear();
+    llmux.setUsage([{ tenant: 'k-new1', requests: 900 }]);
+    llmux.calls.length = 0;
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('done');
+
+    expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toBeNull();
+    expect(llmux.calls.filter((c) => c.startsWith('GET /llmux/keys/usage'))).toEqual([]);
   });
 
   it('a later boot that retries a refused key keeps the first boot’s count — the use before the pass began', async () => {

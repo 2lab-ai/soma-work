@@ -785,12 +785,14 @@ export interface HeldTenantKeyUsage {
   retiredSecretRequests: number;
 }
 
-const nonNegativeCount = (value: unknown): number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+/** A count llmux sent: a non-negative safe integer, or `null` when it is anything else (unknown, never zero). */
+const countOf = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
 /**
  * {@link HeldTenantKeyUsage} at the current daemon: `GET /llmux/keys/usage?window=24h` and `GET /llmux/keys`, both
- * admin. `null` (never a throw) when not in llmux mode, or llmux has no usage view (an older llmux) or does not answer.
+ * admin. `null` (never a throw) when not in llmux mode, llmux has no usage view (an older llmux) or does not answer, or
+ * a held key's count comes in another shape (unknown, never recorded as zero).
  */
 export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage | null> {
   if (getAuthMode() !== 'llmux') return null;
@@ -813,11 +815,18 @@ export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage |
       logger.warn('llmux key usage unavailable', { usage: usage.status, keys: listed.status });
       return null;
     }
+    // A held key's count in any other shape makes the whole snapshot unknown: a zero in its place would claim nobody
+    // used their key, or nobody used a replaced secret, when the count could not be read.
+    const malformed = (what: string): null => {
+      logger.warn('llmux key usage unavailable: a count of a held key has the wrong shape', { what });
+      return null;
+    };
     let keysWithRequests = 0;
     let requests = 0;
     for (const row of rows) {
       if (typeof row?.tenant !== 'string' || !heldIds.has(row.tenant)) continue;
-      const n = nonNegativeCount(row.requests);
+      const n = countOf(row.requests);
+      if (n === null) return malformed('requests');
       if (n > 0) keysWithRequests += 1;
       requests += n;
     }
@@ -825,7 +834,11 @@ export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage |
     for (const entry of keys) {
       const id = nonEmptyString(entry?.id);
       if (!id || !heldIds.has(id)) continue;
-      retiredSecretRequests += nonNegativeCount((entry.retired_secret as { requests?: unknown } | null)?.requests);
+      // llmux leaves `retired_secret` out for a key no replaced secret came back for.
+      if (entry.retired_secret === undefined || entry.retired_secret === null) continue;
+      const n = countOf((entry.retired_secret as { requests?: unknown }).requests);
+      if (n === null) return malformed('retired_secret');
+      retiredSecretRequests += n;
     }
     return {
       window: HELD_TENANT_KEY_USAGE_WINDOW,

@@ -1467,7 +1467,7 @@ report_llmux_key_rotation() {
             const c = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : "?");
             out += "\n  llmux key use before the pass (marker): ";
             out += u === null
-                ? "unavailable (llmux had no usage view or did not answer)"
+                ? "unavailable (llmux had no usage view, did not answer, or sent a count of the wrong shape)"
                 : typeof u === "object"
                   ? `window=${typeof u.window === "string" && /^(all|1h|24h|7d|14d|30d|90d)$/.test(u.window) ? u.window : "?"} keys-with-requests=${c(u.keysWithRequests)}/${c(u.heldKeys)} requests=${c(u.requests)} old-secret-requests=${c(u.retiredSecretRequests)}`
                   : "?";

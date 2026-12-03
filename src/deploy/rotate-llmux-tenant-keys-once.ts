@@ -72,7 +72,7 @@ export interface LlmuxTenantKeysRotationMarker {
   untouched: Array<{ id: string; name: string }>;
   /**
    * How the held keys were used just before the first run of this pass rotated them — counts only, printed by the
-   * deploy's Verify step. `null`: llmux had no usage view or did not answer. Later runs keep the first run's value.
+   * deploy's Verify step. `null`: llmux had no usage view, did not answer, or sent a held key's count in another shape. Later runs keep the first run's value.
    */
   usageBefore?: HeldTenantKeyUsage | null;
 }
