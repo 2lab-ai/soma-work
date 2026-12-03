@@ -58,10 +58,31 @@ const APPROVAL_RECORD_REASON = 'approval record';
  */
 const LLMUX_KEY_HELPER_DIRNAME = 'llmux-key-helper';
 
-/** The folders no model reaches with any tool: the secret store and the llmux key helper folder. */
+/** `DATA_DIR/<this>`: every tenant's llmux key in plaintext (`src/auth/llmux-tenant-keys.ts`) — kept the same way. */
+const LLMUX_TENANT_KEY_STORE = 'llmux-tenant-keys.json';
+
+/**
+ * The places no model reaches with any tool: the secret store, the llmux key helper folder and the llmux tenant key
+ * store.
+ */
 function protectedStores(secretsDir: string = SECRETS_DIR, dataDir: string = DATA_DIR): string[] {
-  return [secretsDir, posixPath.join(dataDir, LLMUX_KEY_HELPER_DIRNAME)];
+  return [
+    secretsDir,
+    posixPath.join(dataDir, LLMUX_KEY_HELPER_DIRNAME),
+    posixPath.join(dataDir, LLMUX_TENANT_KEY_STORE),
+  ];
 }
+
+/**
+ * Bash that descends into a folder named like the key helper folder by a relative name (`cd <data> && cat
+ * llmux-key-helper/x`) or changes into one — what the path checks cannot resolve, since they do not follow `cd`. The
+ * name as a path segment only: the source module (`llmux-key-helper.ts`) and a grep for the name are left alone.
+ * Lexical like the rest of this tier; the OS sandbox stays the boundary.
+ */
+const LLMUX_KEY_HELPER_SEGMENT_RE = new RegExp(
+  `(?:^|[^\\w.-])${LLMUX_KEY_HELPER_DIRNAME}/|\\bcd\\s+\\S*${LLMUX_KEY_HELPER_DIRNAME}(?![\\w.-])`,
+  'i',
+);
 
 /** The approval and grant records in `DATA_DIR` that only the bot's buttons and dashboard write. */
 const APPROVAL_RECORD_FILES: readonly string[] = [
@@ -774,7 +795,7 @@ export function checkDevopsSecretCommand(
   if (DEVOPS_BROKER_PATH_RE.test(unquoted) || /soma-devops-broker/i.test(unquoted)) {
     return BROKER_PATH_REASON;
   }
-  if (namesSecretStore(unquoted, facts)) return SECRET_STORE_REASON;
+  if (namesSecretStore(unquoted, facts) || LLMUX_KEY_HELPER_SEGMENT_RE.test(unquoted)) return SECRET_STORE_REASON;
   if (namesAgentHome(unquoted.toLowerCase(), agentHomeRoots(facts))) return NODE_AGENT_HOME_REASON;
   const reaches = commandReaches(unquoted, facts, cwd);
   if (reaches === 'store') return SECRET_STORE_REASON;
