@@ -30,6 +30,7 @@ import { isSdkEffortLevel } from 'soma-lib';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { isAdminUser } from '../../admin-utils';
+import { moveLlmuxKeyToHelper } from '../../auth/llmux-key-helper';
 import {
   buildRepoContextBlock,
   buildThinkingOption,
@@ -1264,6 +1265,11 @@ export async function buildStreamOptions(
   if (contextUser && !sandboxDisabled) {
     addUploadRoots(options, [workingDirectory, options.env?.CLAUDE_CODE_TMPDIR]);
   }
+
+  // #1581 — the llmux key leaves the agent env (the shell, hooks and stdio MCP servers inherit it): the CLI reads it
+  // through `apiKeyHelper` from a file the sandboxed shell cannot read. A local turn only — the incident and node-card
+  // paths returned above (a node card's upstream is taken from this env on the main side, `llmUpstreamOf`).
+  moveLlmuxKeyToHelper(options, logger);
 
   return attachStderrCapture(options, logger, processOwner);
 }
