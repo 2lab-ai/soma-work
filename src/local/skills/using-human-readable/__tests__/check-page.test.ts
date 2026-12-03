@@ -129,6 +129,25 @@ describe('the fixture set, rendered in the browser', () => {
     expect(lines('fail-interaction.fold-in-tab.html')).toMatch(/details "More events"/);
     expect(lines('fail-contrast.group-opacity.html')).toMatch(/is (3\.9|4\.0)\d?:1, under 4\.5:1/);
     expect(lines('fail-interaction.transparent-panel.html')).toMatch(/a click on the tab does not show its panel/);
+    expect(lines('fail-interaction.tab-in-own-panel.html')).toMatch(
+      /^interaction: the tab "Events" cannot be reached/m,
+    );
+    expect(lines('fail-interaction.empty-svg-fold.html')).toMatch(/a click on the fold does not show its content/);
+    expect(lines('fail-interaction.blank-canvas-fold.html')).toMatch(/a click on the fold does not show its content/);
+    expect(lines('fail-exec-text.svg-cover.html')).toMatch(/is covered by .*> rect /);
+  });
+
+  it('a page the checker cannot measure in full says why, and says nothing else', () => {
+    const reasons: Record<string, RegExp> = {
+      'unverified-worker.html': /^not-verified: the page starts a worker; what it does is not measured \[/,
+      'unverified-webgl-canvas-fold.html':
+        /^not-verified: a canvas in details "Chart of the replay" cannot be read, so whether it shows content is not measured \[/,
+    };
+    for (const [name, reason] of Object.entries(reasons)) {
+      const row = selftest.rows.find((r) => r.name === name);
+      expect(row?.lines.length, name).toBeGreaterThan(0);
+      for (const line of row?.lines ?? []) expect(line, name).toMatch(reason);
+    }
   });
 });
 

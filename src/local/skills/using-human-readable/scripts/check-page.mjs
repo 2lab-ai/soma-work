@@ -265,18 +265,124 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     range.selectNodeContents(node);
     return [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
   };
-  /** The ancestor that cuts a rect off (overflow hidden or clip), or null. */
+  /**
+   * The ancestor that cuts a rect off (overflow hidden or clip), or null. Text inside a box that scrolls in an axis
+   * is reached by scrolling it: from there out, only that box's own rect can be cut off in that axis.
+   */
   const clipperOf = (el, rects) => {
+    let [alongX, alongY] = [rects, rects];
     for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
       const cs = getComputedStyle(n);
       const cutX = cs.overflowX === 'hidden' || cs.overflowX === 'clip';
       const cutY = cs.overflowY === 'hidden' || cs.overflowY === 'clip';
-      if (!cutX && !cutY) continue;
-      const box = n.getBoundingClientRect();
-      for (const r of rects) {
-        if (cutX && (r.left < box.left - 1 || r.right > box.right + 1)) return n;
-        if (cutY && (r.top < box.top - 1 || r.bottom > box.bottom + 1)) return n;
+      if (cutX || cutY) {
+        const box = n.getBoundingClientRect();
+        if (cutX && alongX.some((r) => r.left < box.left - 1 || r.right > box.right + 1)) return n;
+        if (cutY && alongY.some((r) => r.top < box.top - 1 || r.bottom > box.bottom + 1)) return n;
       }
+      if (/auto|scroll/.test(cs.overflowX)) alongX = [n.getBoundingClientRect()];
+      if (/auto|scroll/.test(cs.overflowY)) alongY = [n.getBoundingClientRect()];
+    }
+    return null;
+  };
+  const parseColour = (value) => {
+    const m = value.match(/^rgba?\(([^)]+)\)$/);
+    if (!m) return null;
+    const p = m[1]
+      .split(/[\s,/]+/)
+      .filter(Boolean)
+      .map(Number);
+    return p.length >= 3 && p.every(Number.isFinite) ? { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 } : null;
+  };
+  /**
+   * Does this element paint anything at the window point x,y? What a hit test returns is not always drawn there: a
+   * link stretched over a card, a shape filled with "transparent", a turned box whose glyph sits elsewhere. Anything
+   * this cannot place is taken as painted.
+   */
+  const paintsAt = (el, x, y) => {
+    const cs = getComputedStyle(el);
+    if (cs.visibility !== 'visible' || opacityOf(el) <= 0.01) return false;
+    if (/^(img|canvas|video|picture|iframe|embed|object|input|textarea|select|progress|meter)$/i.test(el.tagName)) return true;
+    const seen = (paint) => paint !== 'none' && (parseColour(paint)?.a ?? 1) > 0;
+    if (el.ownerSVGElement) {
+      if (/^(rect|circle|ellipse|path|polygon|polyline|line|text|tspan|textPath)$/i.test(el.tagName))
+        return (
+          (seen(cs.fill) && Number(cs.fillOpacity) > 0) ||
+          (seen(cs.stroke) && Number(cs.strokeOpacity) > 0 && Number.parseFloat(cs.strokeWidth) > 0)
+        );
+      // a group or another container draws nothing of its own; an image, a use or a foreign object may
+      return !/^(g|a|svg|switch|symbol|defs|marker|clipPath|mask|pattern)$/i.test(el.tagName);
+    }
+    const sides = (s) =>
+      ['Top', 'Right', 'Bottom', 'Left'].map((side) =>
+        /^(none|hidden)$/.test(s[`border${side}Style`]) || !seen(s[`border${side}Color`])
+          ? 0
+          : Number.parseFloat(s[`border${side}Width`]),
+      );
+    // paint that covers the whole box: a background, an inset shadow, a filter
+    const fills = (s) =>
+      s.backgroundImage !== 'none' ||
+      seen(s.backgroundColor) ||
+      /inset/.test(s.boxShadow) ||
+      s.filter !== 'none' ||
+      (s.backdropFilter ?? 'none') !== 'none' ||
+      (s.outlineStyle !== 'none' && Number.parseFloat(s.outlineOffset) < 0 && Number.parseFloat(s.outlineWidth) > 0);
+    if (fills(cs)) return true;
+    const edge = Math.max(...sides(cs));
+    if (edge > 0) {
+      // a turned or scaled box has a bounding rect that is not its border: taken as painted
+      const r = el.getBoundingClientRect();
+      const turned =
+        !(el instanceof HTMLElement) || Math.abs(r.width - el.offsetWidth) > 1 || Math.abs(r.height - el.offsetHeight) > 1;
+      const onEdge = [...el.getClientRects()].some(
+        (q) =>
+          x >= q.left && x <= q.right && y >= q.top && y <= q.bottom &&
+          (x < q.left + edge || x > q.right - edge || y < q.top + edge || y > q.bottom - edge),
+      );
+      if (turned || onEdge) return true;
+    }
+    // generated content is drawn somewhere this cannot place: only an empty, unpainted one is nothing
+    for (const which of ['::before', '::after']) {
+      const ps = getComputedStyle(el, which);
+      if (/^(none|normal)$/.test(ps.content) || ps.display === 'none' || Number(ps.opacity) <= 0.01) continue;
+      if (!/^"\s*"$/.test(ps.content) || fills(ps) || Math.max(...sides(ps)) > 0) return true;
+    }
+    // its own text, where a glyph box holds the point
+    for (const child of el.childNodes) {
+      if (child.nodeType !== 3 || clean(child.data).trim() === '') continue;
+      if (textRects(child).some((q) => x >= q.left && x <= q.right && y >= q.top && y <= q.bottom)) return true;
+    }
+    return false;
+  };
+  /**
+   * What a hit test lists at x,y, the top first. When the text's own element takes no part in hit tests (a chart
+   * label with pointer-events: none on its bar), every element takes part for this one look, so that the list
+   * follows paint order and the label comes before the bar under it. A pseudo-element that sets pointer-events: none
+   * itself (a grain or tint laid over the whole page) stays out.
+   */
+  const stackAt = (textEl, x, y) => {
+    const stack = document.elementsFromPoint(x, y);
+    if (stack.includes(textEl)) return stack;
+    const hitAll = document.createElement('style');
+    hitAll.textContent = '* { pointer-events: auto !important; }';
+    document.documentElement.append(hitAll);
+    try {
+      return document.elementsFromPoint(x, y);
+    } finally {
+      hitAll.remove();
+    }
+  };
+  /**
+   * What is painted over the text at x,y, or null: down to the text or what holds it, the first thing that paints.
+   * Inside something passed over, a part the hit test leaves out because of pointer-events: none still covers.
+   */
+  const coverAt = (textEl, x, y) => {
+    const holds = (q) => x >= q.left && x <= q.right && y >= q.top && y <= q.bottom;
+    for (const el of stackAt(textEl, x, y)) {
+      if (el === textEl || el.contains(textEl)) return null;
+      if (paintsAt(el, x, y)) return el;
+      for (const d of el.querySelectorAll('*'))
+        if (getComputedStyle(d).pointerEvents === 'none' && holds(d.getBoundingClientRect()) && paintsAt(d, x, y)) return d;
     }
     return null;
   };
@@ -362,10 +468,9 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
                 if (fits) fail('exec-text', `${quoted} is drawn outside the first screen`, t.el, r);
                 break;
               }
-              const top = document.elementFromPoint(cx, cy);
-              // its own element or an ancestor is the text itself; anything else lies on top of it
-              if (top && top !== t.el && !top.contains(t.el)) {
-                fail('exec-text', `${quoted} is covered by ${pathOf(top)}`, t.el, r);
+              const cover = coverAt(t.el, cx, cy);
+              if (cover) {
+                fail('exec-text', `${quoted} is covered by ${pathOf(cover)}`, t.el, r);
                 break;
               }
             }
@@ -521,15 +626,6 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
   }
 
   // --- contrast ------------------------------------------------------------------------------------------------
-  const parseColour = (value) => {
-    const m = value.match(/^rgba?\(([^)]+)\)$/);
-    if (!m) return null;
-    const p = m[1]
-      .split(/[\s,/]+/)
-      .filter(Boolean)
-      .map(Number);
-    return p.length >= 3 && p.every(Number.isFinite) ? { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 } : null;
-  };
   /** `top` painted over `under`, both possibly see-through. */
   const blend = (top, under) => {
     const a = top.a + under.a * (1 - top.a);
@@ -558,6 +654,12 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     rootBg ?? { r: 0, g: 0, b: 0, a: 0 },
     rootDark ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 },
   );
+  /** Something in the contrast stack that is painted over the text. */
+  const paintedOver = (el) => {
+    const cs = getComputedStyle(el);
+    const bg = parseColour(cs.backgroundColor);
+    return /^(img|canvas|video)$/i.test(el.tagName) || (bg && bg.a > 0) || cs.backgroundImage !== 'none';
+  };
   const undetermined = new Set();
   const cannot = (t, why) => {
     const key = `${pathOf(t.el)}|${why}`;
@@ -583,6 +685,13 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     const [cx, cy] = [now.left + now.width / 2, now.top + now.height / 2];
     const inWindow = cx >= 0 && cy >= 0 && cx < vw && cy < vh;
     let stack = inWindow ? document.elementsFromPoint(cx, cy) : [];
+    if (inWindow && !stack.includes(t.el)) {
+      // a text that takes no part in hit tests: the look in paint order is used when nothing paints above the
+      // text in it; otherwise the text is judged as before
+      const all = stackAt(t.el, cx, cy);
+      const at = all.indexOf(t.el);
+      if (at !== -1 && !all.slice(0, at).some(paintedOver)) stack = all;
+    }
     const own = stack.indexOf(t.el);
     if (own === -1) {
       // not hit at its own centre (outside the window in a wide scrolling box, or pointer-events none):
@@ -591,11 +700,7 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       for (let n = t.el; n; n = n.parentElement) stack.push(n);
     } else {
       // something painted above it means a reader does not see this text here
-      const covered = stack.slice(0, own).some((el) => {
-        const cs = getComputedStyle(el);
-        const bg = parseColour(cs.backgroundColor);
-        return /^(img|canvas|video)$/i.test(el.tagName) || (bg && bg.a > 0) || cs.backgroundImage !== 'none';
-      });
+      const covered = stack.slice(0, own).some(paintedOver);
       if (covered) continue;
       stack = stack.slice(own);
     }
@@ -742,13 +847,50 @@ const firstLine = (err) => String(err?.message ?? err).split('\n')[0];
 /**
  * Runs in the page: does this element show content a reader sees — text (also bare or generated text) or a
  * picture, drawn and not transparent? `skip` is a child whose content does not count (a fold's <summary>).
+ * Null when nothing else shows and a canvas holds pixels this cannot read: not decided.
  */
 function showsContent(root, skip) {
   const seen = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   if (!seen(root)) return false;
   const inside = (node) => !skip?.contains(node);
-  if ([...root.querySelectorAll('img, svg, canvas, video')].some((el) => inside(el) && seen(el) && el.getBoundingClientRect().height > 0))
-    return true;
+  // a paint that is not "none" and not fully transparent; one this cannot read (a gradient) is taken as drawn
+  const paints = (paint, opacity) => {
+    if (paint === 'none' || Number(opacity) <= 0) return false;
+    const m = paint.match(/^rgba?\(([^)]+)\)$/);
+    return !m || Number(m[1].split(/[\s,/]+/).filter(Boolean)[3] ?? 1) > 0;
+  };
+  // an svg is drawn when a shape or a text in it has area and a visible fill or stroke
+  const inked = (svg) =>
+    [...svg.querySelectorAll('rect, circle, ellipse, path, line, polyline, polygon, text, use, image')].some((d) => {
+      if (d.closest('defs, symbol, clipPath, mask, pattern, marker') || !seen(d)) return false;
+      const r = d.getBoundingClientRect();
+      if (r.width + r.height <= 0) return false;
+      if (/^(use|image)$/i.test(d.tagName)) return true;
+      const cs = getComputedStyle(d);
+      return paints(cs.fill, cs.fillOpacity) || (paints(cs.stroke, cs.strokeOpacity) && Number.parseFloat(cs.strokeWidth) > 0);
+    });
+  // a canvas is drawn when one of its pixels is not transparent
+  let unreadable = false;
+  const drawnOn = (canvas) => {
+    if (canvas.width === 0 || canvas.height === 0) return false;
+    try {
+      // null: the canvas holds another kind of context (WebGL, a bitmap renderer)
+      const data = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;
+      if (data) {
+        for (let k = 3; k < data.length; k += 4) if (data[k] > 0) return true;
+        return false;
+      }
+    } catch {
+      // handed to another thread, or holding a picture from another origin
+    }
+    unreadable = true;
+    return false;
+  };
+  for (const el of root.querySelectorAll('img, svg, canvas, video')) {
+    if (!inside(el) || !seen(el) || el.getBoundingClientRect().height <= 0) continue;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'svg' ? inked(el) : tag === 'canvas' ? drawnOn(el) : true) return true;
+  }
   const generated = (el) =>
     ['::before', '::after'].some((which) => /^"(?:[^"\\]|\\.)*\S/.test(getComputedStyle(el, which).content));
   if ([root, ...root.querySelectorAll('*')].some((el) => inside(el) && seen(el) && generated(el))) return true;
@@ -759,7 +901,7 @@ function showsContent(root, skip) {
     range.selectNodeContents(node);
     if ([...range.getClientRects()].some((r) => r.width > 0 && r.height > 0)) return true;
   }
-  return false;
+  return unreadable ? null : false;
 }
 
 /** Wait until the document, its fonts and images are in and #exec has held still. Throws NotVerified at the cap. */
@@ -871,6 +1013,12 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
       }
       asked(u, request.resourceType());
     });
+    // A worker runs in a realm of its own, which the stand-ins below do not reach: what it does is not measured.
+    // It is noted, not refused, so the page draws what it would draw.
+    let startsWorker = false;
+    page.on('worker', () => {
+      startsWorker = true;
+    });
     // Connections that are not URL loads (sockets, peer connections) never reach the request listener, so the
     // page gets stand-ins that note the attempt and refuse it.
     await page.addInitScript(() => {
@@ -883,10 +1031,24 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           throw new DOMException('this page must not open connections', 'SecurityError');
         };
       }
+      // the page event above does not report a shared worker
+      for (const name of ['Worker', 'SharedWorker']) {
+        const Original = window[name];
+        if (typeof Original !== 'function') continue;
+        window[name] = class extends Original {
+          constructor(...args) {
+            attempts.push([name, '']);
+            super(...args);
+          }
+        };
+      }
     });
     const noteAttempts = async () => {
       const attempts = await page.evaluate(() => window.__checkPageAttempts ?? []).catch(() => []);
-      for (const [kind, target] of attempts) asked(target || `a ${kind}`, kind);
+      for (const [kind, target] of attempts) {
+        if (kind === 'Worker' || kind === 'SharedWorker') startsWorker = true;
+        else asked(target || `a ${kind}`, kind);
+      }
     };
     await waitUntilReady(page, url);
 
@@ -1008,11 +1170,10 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
         } else if (!(await panelVisible(index))) {
           const t = await tabOf(index);
           if (t === -1) return false;
-          await page
-            .locator('[role="tab"]')
-            .nth(t)
-            .click()
-            .catch(() => {});
+          const tab = page.locator('[role="tab"]').nth(t);
+          // a tab that is not drawn (inside the very panel it opens, or another hidden one) cannot be pressed
+          if (!(await tab.isVisible())) return false;
+          await tab.click().catch(() => {});
           if (!(await panelVisible(index))) return false;
         }
       }
@@ -1025,6 +1186,11 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
       return [...aroundTab, ...(await chainOf('[role="tabpanel"]', panelIndex)).filter((x) => !known.has(String(x)))];
     };
 
+    // A canvas whose pixels cannot be read leaves open whether a fold or a panel shows anything.
+    const notRead = async (selector, index) =>
+      unverified.push(
+        `a canvas in ${(await where(selector, index)).path} cannot be read, so whether it shows content is not measured`,
+      );
     // Every fold opens and closes again, by click and by keyboard, with everything around it open.
     const foldState = (i) =>
       page.evaluate(
@@ -1049,12 +1215,14 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           await summary.scrollIntoViewIfNeeded();
           await summary.click();
           let s = await foldState(i);
-          if (!s.open || !s.shows) await problem('a click on the fold does not show its content');
+          if (s.open && s.shows === null) await notRead('details', i);
+          else if (!s.open || !s.shows) await problem('a click on the fold does not show its content');
           await summary.click();
           if ((await foldState(i)).open) await problem('a second click on the fold does not hide its content');
           await summary.press('Enter');
           s = await foldState(i);
-          if (!s.open || !s.shows) await problem('Enter on the fold does not show its content');
+          if (s.open && s.shows === null) await notRead('details', i);
+          else if (!s.open || !s.shows) await problem('Enter on the fold does not show its content');
           await summary.press('Enter');
           if ((await foldState(i)).open) await problem('a second Enter on the fold does not hide its content');
         }
@@ -1075,8 +1243,12 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
         continue;
       }
       await setFolds(false);
-      // a tab inside a panel that cannot be shown is unreachable; that panel's own failure says so
-      if (!(await openChain(await tabChain(i, tabIndex)))) continue;
+      // a tab inside a panel that cannot be shown (its own panel, too) cannot be pressed at all
+      if (!(await openChain(await tabChain(i, tabIndex)))) {
+        const name = ((await page.locator('[role="tab"]').nth(tabIndex).textContent()) ?? '').replace(/\s+/g, ' ').trim();
+        await problem(`the tab "${name.slice(0, 20)}" cannot be reached: a panel around it cannot be shown`);
+        continue;
+      }
       const tab = page.locator('[role="tab"]').nth(tabIndex);
       // the tab to fall back on is another one of the same tab list
       const otherIndex = await page.evaluate((index) => {
@@ -1105,7 +1277,9 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           continue;
         }
         await click(tab);
-        if (!(await panelShows(i))) {
+        const byClick = await panelShows(i);
+        if (byClick === null) await notRead('[role="tabpanel"]', i);
+        else if (!byClick) {
           await problem('a click on the tab does not show its panel');
           continue;
         }
@@ -1115,7 +1289,9 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           continue;
         }
         await enter(tab);
-        if (!(await panelShows(i))) {
+        const byKey = await panelShows(i);
+        if (byKey === null) await notRead('[role="tabpanel"]', i);
+        else if (!byKey) {
           await problem('Enter on the tab does not show its panel');
           continue;
         }
@@ -1181,6 +1357,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
     }
 
     await noteAttempts();
+    if (startsWorker) unverified.push('the page starts a worker; what it does is not measured');
     return { unverified: leftFor ? [] : unverified, capture };
   } catch (err) {
     // a page that sent itself elsewhere cannot be measured further; that it left is the finding

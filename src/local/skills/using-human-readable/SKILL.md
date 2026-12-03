@@ -68,7 +68,7 @@ node "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/scripts/check-page.mjs" <p
 
 - **`MEASURED <sha256 of the file>`** (exit 0): every rule was measured and none failed. With `--captures` it also writes the two light-theme first-screen pictures and prints `capture <size> <sha256> <path>` for each. This is a measurement, not approval: the reader stage follows.
 - **`FAIL <sha256>`** (exit 1) and one line per failure: `<rule>: <what> — <element> @x,y [<sizes and themes>]`. Fix the page and run again.
-- **`NOT_VERIFIED <reason>`** (exit 2): the page could not be measured. Nothing was decided; do not publish on it. Causes: no browser or no Playwright, a page that never holds still, text over a picture or gradient whose background cannot be worked out, a frame (its content is a second document and is not measured).
+- **`NOT_VERIFIED <reason>`** (exit 2): the page could not be measured. Nothing was decided; do not publish on it. Causes: no browser or no Playwright, a page that never holds still, text over a picture or gradient whose background cannot be worked out, a frame (its content is a second document and is not measured), a page that starts a worker, a canvas inside a fold or tab whose pixels cannot be read.
 
 It loads the page offline at 1440×900 and 390×844, in the light and the dark theme, waits until `#exec` has held still for half a second (10 s at most), and measures:
 
