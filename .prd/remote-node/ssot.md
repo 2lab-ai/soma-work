@@ -1,6 +1,6 @@
 # SSOT — remote-node (작업 카드를 다른 기계에서 돌린다 · 원격 실행 노드)
 
-Status: in-progress · 작성 2026-11-30 · 기준 커밋 main `685d7224` · SSOT_4–6 추가 2026-12-03 (main `f883d6b0`)
+Status: in-progress · 작성 2026-11-30 · 기준 커밋 main `685d7224` · SSOT_4–6 추가 2026-12-03 (main `f883d6b0`) · 리드 표시 추가 2026-12-03 (main `fd8205c7`)
 드라이버 = [`loop.md`](loop.md) · 완료 원장 = [`loop.done.md`](loop.done.md)
 스펙 = [`../41-remote-node-spec.md`](../41-remote-node-spec.md) ·
 아키텍처 = [`../42-remote-node-architecture.md`](../42-remote-node-architecture.md) ·
@@ -8,6 +8,9 @@ Status: in-progress · 작성 2026-11-30 · 기준 커밋 main `685d7224` · SSO
 
 공개 레포라 호스트 이름은 가렸다: ‹dev 호스트›(PR마다 머지 뒤 바로 올리는 dev 봇), ‹일괄 배포 호스트›(매일 정해진 시각에
 일괄로 올리는 dev 봇). 그 밖의 글자는 원문 그대로다(줄 끝 공백만 지웠다). SSOT_6은 욕설 한 단어를 ‹욕설›로 가렸다.
+
+이 파일의 머리말에 적힌 커밋 · 상태 · 링크는 적은 시점의 리드다. 읽는 세션은 `gh issue view` · `gh pr view` · `git log`로 다시 잰다.
+고정인 것은 아래 SSOT 원문뿐이다 — 오너의 말은 바꾸지 않고, 새 지시는 맨 아래에 붙인다.
 
 ## SSOT-LIST (시간 순, append-only)
 
