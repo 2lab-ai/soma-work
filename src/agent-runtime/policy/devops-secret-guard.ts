@@ -58,10 +58,52 @@ const APPROVAL_RECORD_REASON = 'approval record';
  */
 const LLMUX_KEY_HELPER_DIRNAME = 'llmux-key-helper';
 
-/** The folders no model reaches with any tool: the secret store and the llmux key helper folder. */
+/** `DATA_DIR/<this>`: every tenant's llmux key in plaintext (`src/auth/llmux-tenant-keys.ts`) — kept the same way. */
+const LLMUX_TENANT_KEY_STORE = 'llmux-tenant-keys.json';
+
+/**
+ * The places no model reaches with any tool: the secret store, the llmux key helper folder and the llmux tenant key
+ * store.
+ */
 function protectedStores(secretsDir: string = SECRETS_DIR, dataDir: string = DATA_DIR): string[] {
-  return [secretsDir, posixPath.join(dataDir, LLMUX_KEY_HELPER_DIRNAME)];
+  return [
+    secretsDir,
+    posixPath.join(dataDir, LLMUX_KEY_HELPER_DIRNAME),
+    posixPath.join(dataDir, LLMUX_TENANT_KEY_STORE),
+  ];
 }
+
+/**
+ * Bash that reaches a folder named like the key helper folder by a RELATIVE name — descends into it (`cd <data> && cat
+ * llmux-key-helper/x`) or changes into it (`cd llmux-key-helper`) — what the path checks cannot resolve, since they do
+ * not follow `cd`. Absolute paths are left to the path checks (an unrelated `/tmp/x/llmux-key-helper/` is not it); the
+ * name as a whole path segment only, so the source module (`llmux-key-helper.ts`) and a grep for the name pass.
+ * Lexical like the rest of this tier; the OS sandbox stays the boundary.
+ */
+function reachesHelperFolderRelatively(unquoted: string): boolean {
+  const words = unquoted.split(/[\s;&|()`<>]+/).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    for (const piece of words[i].split(/[=:,@]/)) {
+      if (piece === '' || piece.startsWith('/') || piece.startsWith('~') || piece.startsWith('$')) continue;
+      const segments = piece.split('/');
+      const at = segments.findIndex((segment) => segment.toLowerCase() === LLMUX_KEY_HELPER_DIRNAME);
+      if (at === -1) continue;
+      // Into it (`llmux-key-helper/x`, `llmux-key-helper/`), or `cd` to it.
+      if (at < segments.length - 1 || words[i - 1] === 'cd') return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Bash that names the tenant key store by its file name (`cd <data> && cat llmux-tenant-keys.json`), its `.bak` or a
+ * temp copy included — again what the path checks cannot resolve after a `cd`. A grep for the literal name is refused
+ * too; `llmux-tenant-keys[.]json` gets past it for source work.
+ */
+const LLMUX_TENANT_KEY_STORE_NAME_RE = new RegExp(
+  `(?:^|[^\\w.-])${LLMUX_TENANT_KEY_STORE.replace('.', '\\.')}(?![\\w-])`,
+  'i',
+);
 
 /** The approval and grant records in `DATA_DIR` that only the bot's buttons and dashboard write. */
 const APPROVAL_RECORD_FILES: readonly string[] = [
@@ -132,6 +174,8 @@ export function secretStoreDenyRules(secretsDir: string = SECRETS_DIR, dataDir: 
     ...APPROVAL_RECORD_FILES.map((file) => posixPath.join(root, file)),
     posixPath.join(root, '*', PER_OWNER_APPROVAL_RECORD),
   ]);
+  // The tenant key store is a file: its `.bak` and temp copies (`<store>.tmp-<pid>` while it saves) hold the same keys.
+  const fileStores = rootsOf(posixPath.join(dataDir, LLMUX_TENANT_KEY_STORE), localPathFacts);
   return [
     ...stores.flatMap((store) => [
       rule('Read', store),
@@ -139,6 +183,7 @@ export function secretStoreDenyRules(secretsDir: string = SECRETS_DIR, dataDir: 
       rule('Edit', store),
       rule('Edit', `${store}/**`),
     ]),
+    ...fileStores.flatMap((store) => [rule('Read', `${store}.*`), rule('Edit', `${store}.*`)]),
     // `<record>.*`: the `.bak` and the temp files beside each record.
     ...records.flatMap((record) => [
       rule('Read', record),
@@ -278,9 +323,17 @@ function isSecretStorePath(
   cwd?: string,
 ): boolean {
   if (relativeHits(raw) === 'store') return true;
+  // The tenant key store's `.bak` and temp copies (`<store>.tmp-<pid>`) hold the same keys. Its roots are resolved only
+  // for a path that names it, so a long command's other words cost nothing more.
+  const siblingMark = `${LLMUX_TENANT_KEY_STORE}.`;
+  let fileStores: string[] | null = null;
   for (const s of readingsOf(raw, facts, resolveLinks, cwd)) {
     for (const root of roots) {
       if (isWithin(s, root) || (scan && isWithin(root, s))) return true;
+    }
+    if (s.includes(siblingMark)) {
+      fileStores ??= rootsOf(posixPath.join(DATA_DIR, LLMUX_TENANT_KEY_STORE), facts).map(normalizeCase);
+      if (fileStores.some((store) => s.startsWith(`${store}.`))) return true;
     }
   }
   return false;
@@ -774,7 +827,13 @@ export function checkDevopsSecretCommand(
   if (DEVOPS_BROKER_PATH_RE.test(unquoted) || /soma-devops-broker/i.test(unquoted)) {
     return BROKER_PATH_REASON;
   }
-  if (namesSecretStore(unquoted, facts)) return SECRET_STORE_REASON;
+  if (
+    namesSecretStore(unquoted, facts) ||
+    reachesHelperFolderRelatively(unquoted) ||
+    LLMUX_TENANT_KEY_STORE_NAME_RE.test(unquoted)
+  ) {
+    return SECRET_STORE_REASON;
+  }
   if (namesAgentHome(unquoted.toLowerCase(), agentHomeRoots(facts))) return NODE_AGENT_HOME_REASON;
   const reaches = commandReaches(unquoted, facts, cwd);
   if (reaches === 'store') return SECRET_STORE_REASON;

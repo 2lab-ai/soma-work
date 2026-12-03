@@ -24,7 +24,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -425,8 +434,27 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
     writeFileSync(path.join(nvmBin, 'node'), `#!/bin/bash\necho used > '${trace}'\nexec '${process.execPath}' "$@"\n`);
     chmodSync(path.join(nvmBin, 'node'), 0o755);
 
+    // A PATH with every system tool but node — a host may ship /usr/bin/node, which would win over $NODE_PATH.
+    const sysBin = path.join(workDir, 'sysbin-without-node');
+    mkdirSync(sysBin, { recursive: true });
+    // Names, not existsSync: /bin may alias /usr/bin (usr-merged Linux), and existsSync follows a dangling link.
+    const linked = new Set<string>(['node']);
+    for (const dir of ['/usr/bin', '/bin', '/usr/sbin', '/sbin']) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (linked.has(name)) continue;
+        linked.add(name);
+        symlinkSync(path.join(dir, name), path.join(sysBin, name));
+      }
+    }
+
     const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir, {
-      basePath: '/usr/bin:/bin:/usr/sbin:/sbin',
+      basePath: sysBin,
     });
 
     expect(result.status).toBe(0);

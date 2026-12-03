@@ -15,8 +15,11 @@
  * - Preconditions (the input's top-level `preconditions[]`, each with its `key`, plus every qa-issue JSON's own
  *   `preconditions[]`, which wins for the same key and id) are merged into `data.preconditions` and rendered
  *   first. A precondition is open while its status is not `met` / `provisionable`.
+ * - Ledger lists (deploy-qa): a key's `list` (`manual` = a person QA's it, `needs` says what they need; `queued` =
+ *   the next automatic run takes it) and `needs` come from its `outcomes` entry, else from its `nonQa` entry. They are
+ *   injected as `data.lists` and shown on the first screen; any other `list` value is refused.
  * - Prints one JSON line: { html, keys, pass, fail, other, missingFields, masked, shots, shotProblems,
- *   preconditions, preconditionsOpen }.
+ *   preconditions, preconditionsOpen, manual, queued }.
  *
  * Exit codes: 0 written · 1 usage or input error.
  */
@@ -112,6 +115,17 @@ const preStray = [...new Set([...preMap.values()].map((p) => p.key).filter((k) =
 if (preStray.length) fail(`preconditions for keys with no row: ${preStray.join(', ')} (add them to issues or nonQa)`);
 input.preconditions = [...preMap.values()];
 const preOpen = input.preconditions.filter((p) => p.status !== 'met' && p.status !== 'provisionable').length;
+// Ledger lists: the caller's `list` + `needs`, on the key's outcome entry or else its nonQa entry.
+const LISTS = ['manual', 'queued'];
+const lists = { manual: [], queued: [] };
+for (const k of keys) {
+  const o = outcomes[k] && typeof outcomes[k] === 'object' ? outcomes[k] : {};
+  const n = nonQa.find((d) => d.key === k) || {};
+  for (const v of [o.list, n.list]) if (v != null && !LISTS.includes(v)) fail(`list must be manual or queued (${k})`);
+  const list = o.list ?? n.list;
+  if (list) lists[list].push({ key: k, reason: o.reason || n.reason || '', needs: o.needs || n.needs || '' });
+}
+input.lists = lists;
 const outcomeOf = (k) => (outcomes[k] && typeof outcomes[k].outcome === 'string' ? outcomes[k].outcome : '');
 // Row status per key: the caller's closeout outcome when given, otherwise derived.
 const status = {};
@@ -159,5 +173,5 @@ const missingFields = issues
   .flatMap((d) => d.cases || [])
   .reduce((n, c) => n + [typeof c.auth === 'string' ? c.auth : c.auth?.accountRef, c.steps, c.expected, c.actual].filter(empty).length, 0);
 process.stdout.write(
-  `${JSON.stringify({ html: out, keys: statuses.length, pass, fail: failCount, other: statuses.length - pass - failCount, missingFields, masked, shots, shotProblems, preconditions: input.preconditions.length, preconditionsOpen: preOpen })}\n`,
+  `${JSON.stringify({ html: out, keys: statuses.length, pass, fail: failCount, other: statuses.length - pass - failCount, missingFields, masked, shots, shotProblems, preconditions: input.preconditions.length, preconditionsOpen: preOpen, manual: lists.manual.length, queued: lists.queued.length })}\n`,
 );
