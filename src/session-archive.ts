@@ -495,6 +495,25 @@ export class SessionArchiveStore {
     return null;
   }
 
+  /**
+   * #1533 (review R3 of #1553) — the newest archive of a session key that is of `conversationId`, or null. A thread keeps
+   * every archive of its key (a new conversation may start in it after a close), so "the thread's latest" can be
+   * another conversation's: a route asking about one conversation (is its card a node card?) reads that one's own.
+   * Unreadable files and files of another key are skipped, as {@link latest} does.
+   */
+  latestOfConversation(sessionKey: string, conversationId: string): ArchivedSession | null {
+    if (!conversationId) return null;
+    for (const file of this.archiveFiles(sessionKey)) {
+      try {
+        const archived = JSON.parse(fs.readFileSync(file, 'utf-8')) as ArchivedSession;
+        if (archived?.sessionKey === sessionKey && archived.conversationId === conversationId) return archived;
+      } catch (err) {
+        logger.warn('Failed to read archive file', { sessionKey, error: err });
+      }
+    }
+    return null;
+  }
+
   /** #854 — archives found by task id (an archive never changes once written; a newer one replaces it). */
   private readonly byTaskId = new Map<string, ArchivedSession>();
   /** #854 — ids a scan found no archive for; cleared for an id when this store archives it. */

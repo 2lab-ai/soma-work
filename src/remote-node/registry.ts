@@ -3,7 +3,8 @@
  * `DATA_DIR/remote-nodes.json`, written atomically with a `.bak` (rules/config.md). One row per node:
  *
  *   id · owner (the Slack user whose token registered it) · name · kind ('personal') · os · arch · cores · memBytes ·
- *   workRoot · publicKey (base64 DER SPKI, Ed25519) · createdAt · lastSeen · revokedAt?
+ *   workRoot · publicKey (base64 DER SPKI, Ed25519) · createdAt · lastSeen · revokedAt? · sandboxOff? (#1533 — the
+ *   owner turned the node's sandbox off: absent = on, D3; only the owner changes it, `setSandbox`)
  *
  * Deleting a node (`revoke`) drops its key and stamps `revokedAt`; the row stays, so who had which node is still
  * known, and a login with the old key is answered `revoked`. Only the key the node made is here — never anything
@@ -35,6 +36,19 @@ export interface RemoteNodeRecord {
   readonly createdAt: string;
   readonly lastSeen: string | null;
   readonly revokedAt?: string;
+  /**
+   * #1533 (D3) — the owner turned this node's SDK sandbox off. Absent: on. Applies to the owner's own turns only; any
+   * other speaker's turn on the node (an admin's instruction, D4) runs with the default profile (R16).
+   */
+  readonly sandboxOff?: true;
+}
+
+/** #1533 — the sandbox switch of a node was not changed: not its owner, or no such (live) node. */
+export class NodeSandboxSwitchRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NodeSandboxSwitchRefusedError';
+  }
 }
 
 export interface NewRemoteNode {
@@ -75,6 +89,8 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
   if (r.kind !== 'personal') throw new Error('a node row has an unknown kind');
   if (r.lastSeen !== null && typeof r.lastSeen !== 'string') throw new Error('a node row has a bad lastSeen');
   if (r.revokedAt !== undefined && typeof r.revokedAt !== 'string') throw new Error('a node row has a bad revokedAt');
+  // Never read as off by accident: only `true` means off, and anything else but absence is a damaged row.
+  if (r.sandboxOff !== undefined && r.sandboxOff !== true) throw new Error('a node row has a bad sandboxOff');
   return {
     id: str('id'),
     owner: str('owner'),
@@ -89,6 +105,7 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
     createdAt: str('createdAt'),
     lastSeen: r.lastSeen as string | null,
     ...(r.revokedAt !== undefined ? { revokedAt: r.revokedAt as string } : {}),
+    ...(r.sandboxOff === true ? { sandboxOff: true as const } : {}),
   };
 }
 
@@ -165,6 +182,22 @@ export class RemoteNodeRegistry {
     }
     this.refreshBackup(state);
     return state.nodes[index];
+  }
+
+  /**
+   * #1533 (D3) — the owner turns the node's sandbox off (`{off: true}`) or back on. Nobody else may — an admin neither,
+   * admin mode or not; a deleted or unknown node neither ({@link NodeSandboxSwitchRefusedError}). The row as it is now.
+   */
+  setSandbox(id: string, userId: string, change: { readonly off: boolean }): RemoteNodeRecord {
+    const node = this.get(id);
+    if (!node || node.revokedAt !== undefined) throw new NodeSandboxSwitchRefusedError('no such node');
+    if (node.owner !== userId) throw new NodeSandboxSwitchRefusedError("only the node's owner changes its sandbox");
+    const next = this.update(id, (row) => {
+      const { sandboxOff: _was, ...rest } = row;
+      return change.off ? { ...rest, sandboxOff: true } : rest;
+    });
+    if (!next) throw new NodeSandboxSwitchRefusedError('no such node');
+    return next;
   }
 
   /** The node was heard from now. */

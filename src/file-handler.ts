@@ -23,6 +23,39 @@ export interface ProcessedFile {
   permalink?: string;
   /** The bot could not fetch the file: over the download cap, or the download failed. `path` is ''. */
   unavailable?: 'too_large' | 'download_failed';
+  /**
+   * #1533 (V4c.2) — a node card's upload: where it is in the card's folder on the node. The prompt names this path; the
+   * bot keeps reading its own copy (`path`).
+   */
+  nodePath?: string;
+}
+
+/** #1533 — the folder of a node card's uploads, inside the card's folder on the node. */
+export const NODE_UPLOADS_DIR = 'uploads';
+
+/**
+ * #1533 (V4c.2) — a node card's uploads go to the card's folder on the node: each downloaded file gets its place there
+ * (`uploads/<the download's own name>` — the bot's names are unique per download) as `nodePath`, which the prompt names,
+ * and the list of what the node is to fetch before the turn's CLI starts. Files the bot could not fetch stay as they are.
+ */
+export function placeUploadsOnNode(
+  files: readonly ProcessedFile[],
+  nodeFolder: string,
+): { files: ProcessedFile[]; uploads: Array<{ source: string; target: string; size: number }> } {
+  const uploads: Array<{ source: string; target: string; size: number }> = [];
+  const placed = files.map((file) => {
+    if (!file.path || file.unavailable) return file;
+    const target = `${NODE_UPLOADS_DIR}/${path.basename(file.path)}`;
+    let size = file.size;
+    try {
+      size = fs.statSync(file.path).size;
+    } catch {
+      // Gone: the node's fetch will fail, and the turn with it — never a prompt that names a file the node lacks.
+    }
+    uploads.push({ source: file.path, target, size });
+    return { ...file, nodePath: path.posix.join(nodeFolder, target) };
+  });
+  return { files: placed, uploads };
 }
 
 /** A text file's characters inlined into the prompt; a longer one is previewed and its path given. */
@@ -387,7 +420,7 @@ export class FileHandler {
           prompt += `\n## Image: ${file.name}\n`;
           prompt += `File type: ${file.mimetype}\n`;
           prompt += `Size: ${file.size} bytes\n`;
-          prompt += `Path: ${file.path}\n`;
+          prompt += `Path: ${file.nodePath ?? file.path}\n`;
           prompt += `Note: This is an image file. Use the Read tool to view it (Claude Code supports reading images natively).\n`;
         } else if (file.isVideo) {
           prompt += `\n## Video: ${file.name}\n`;
@@ -437,7 +470,8 @@ export class FileHandler {
             if (content.length > TEXT_PREVIEW_CHARS) {
               // The preview alone loses the rest of the file: say how long it is and where, so the agent reads all of it.
               prompt += `Size: ${content.length} characters\n`;
-              prompt += `Path: ${this.keepTextFile(file)}\n`;
+              // A node card's copy is in its folder on the node, past the turn too.
+              prompt += `Path: ${file.nodePath ?? this.keepTextFile(file)}\n`;
               prompt += `Note: Only the first ${TEXT_PREVIEW_CHARS} characters are shown below. Read the whole file at the path above with the Read tool before you act on it.\n`;
               prompt += `Content (truncated to first ${TEXT_PREVIEW_CHARS} characters):\n\`\`\`\n${content.substring(0, TEXT_PREVIEW_CHARS)}...\n\`\`\`\n`;
             } else {
@@ -450,7 +484,7 @@ export class FileHandler {
           prompt += `\n## File: ${file.name}\n`;
           prompt += `File type: ${file.mimetype}\n`;
           prompt += `Size: ${file.size} bytes\n`;
-          prompt += `Path: ${file.path}\n`;
+          prompt += `Path: ${file.nodePath ?? file.path}\n`;
           if (file.mimetype === 'application/pdf') {
             prompt += `Note: This is a PDF file. You can read it using the Read tool at the path above.\n`;
           } else {
@@ -465,6 +499,11 @@ export class FileHandler {
     }
 
     return prompt;
+  }
+
+  /** #1533 — {@link placeUploadsOnNode}, for the pipeline (which reaches the file handler through its deps). */
+  placeUploadsOnNode(files: readonly ProcessedFile[], nodeFolder: string) {
+    return placeUploadsOnNode(files, nodeFolder);
   }
 
   async cleanupTempFiles(files: ProcessedFile[]): Promise<void> {

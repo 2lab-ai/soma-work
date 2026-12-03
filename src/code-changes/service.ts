@@ -30,6 +30,8 @@ export interface SessionLike {
   links?: { pr?: { url?: string } } | null;
   linkHistory?: { prs?: Array<{ url?: string } | null> } | null;
   codeChanges?: CodeChangesSummary;
+  /** #1533 — a card placed on a remote node: its checkouts are there, not here. */
+  nodePlacement?: unknown;
 }
 
 export interface CodeChangesServiceDeps<S extends SessionLike> {
@@ -64,6 +66,11 @@ export function sessionPrUrls(session: SessionLike): string[] {
   return [...new Set(urls.filter((u): u is string => typeof u === 'string' && u.length > 0))];
 }
 
+/** #1533 — a card placed on a remote node. */
+function isNodeCard(session: SessionLike): boolean {
+  return session.nodePlacement !== undefined && session.nodePlacement !== null;
+}
+
 export function createCodeChangesService<S extends SessionLike>(deps: CodeChangesServiceDeps<S>) {
   const store = deps.store ?? getCodeChangesStore();
   const collectDeps: CollectDeps = {
@@ -91,7 +98,8 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
 
   async function run(key: string): Promise<void> {
     const session = deps.getSessionByKey(key);
-    if (!session || session.terminated || !session.conversationId) {
+    // #1533 (R21) — a node card's checkouts are on its node: this host has nothing of it to collect (RN-7).
+    if (!session || session.terminated || !session.conversationId || isNodeCard(session)) {
       turnDirs.delete(key);
       return;
     }
@@ -198,11 +206,13 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
     },
     /**
      * The dashboard asked for fresh changes of a conversation: run now for its live session (waiting at most
-     * REFRESH_WAIT_MS). False when no live session holds the conversation (a closed card shows what is stored).
+     * REFRESH_WAIT_MS). False when no live session holds the conversation (a closed card shows what is stored), or a
+     * node card does (#1533 — nothing here to collect).
      */
     async refresh(conversationId: string, waitMs = REFRESH_WAIT_MS): Promise<boolean> {
       for (const [key, s] of deps.allSessions()) {
         if (s.conversationId !== conversationId || s.terminated) continue;
+        if (isNodeCard(s)) return false;
         let timer: NodeJS.Timeout | undefined;
         await Promise.race([
           scheduler.trigger(key, { immediate: true }),

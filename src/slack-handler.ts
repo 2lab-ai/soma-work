@@ -30,6 +30,7 @@ import { phaseOf, slotGoalInFlight, slotHoldOf } from '@soma/slack/goal/read';
 import { OutputFlag } from '@soma/slack/output-flags';
 import { isLocalSlashCommand, shouldForwardAsLocalSlashCommand } from '@soma/slack/pipeline/local-slash-command';
 import { runWithTimeout } from '@soma/slack/pipeline/stream-executor-cleanup-helpers';
+import { isAdmittedReplay } from '@soma/slack/replay-admission';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
 import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
@@ -1097,6 +1098,8 @@ export class SlackHandler {
         ts: string;
         verbatimPrompt?: boolean;
         hostTurn?: boolean;
+        actorUnknown?: boolean;
+        admittedReplay?: string;
       },
       text: string,
       opts?: { compactRedispatch?: boolean },
@@ -3344,6 +3347,8 @@ export class SlackHandler {
         sourceChannel,
         synthetic: event.synthetic,
         hostTurn: event.routeContext?.hostTurn === true,
+        // #1533 — nobody known said it (a dashboard send with no signed-in actor, the host's own injection).
+        actorUnknown: event.routeContext?.actorUnknown === true,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -3632,6 +3637,8 @@ export class SlackHandler {
       synthetic?: boolean;
       /** A post-compact replay of a host turn: recorded as soma-work's (routeContext.hostTurn). */
       hostTurn?: boolean;
+      /** #1533 — nobody known said this turn (`routeContext.actorUnknown`): a node card takes no owner's sandbox-off. */
+      actorUnknown?: boolean;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -3718,6 +3725,7 @@ export class SlackHandler {
       sourceChannel: context.sourceChannel,
       isUserInput: !context.synthetic,
       hostTurn: context.hostTurn === true,
+      actorUnknown: context.actorUnknown === true,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -4019,8 +4027,21 @@ export class SlackHandler {
     const approvals = this.instructionApprovals;
     if (!approvals || event.synthetic || !event.user || !event.thread_ts) return undefined;
     if (event.channel.startsWith('D')) return undefined;
-    // Host replays of a turn already admitted (post-compact, goal continuation) are not new words.
+    // Host replays of a turn already admitted (post-compact, goal continuation) are not new words. So is a node card's
+    // emergency /compact replay that runs as its sender (#1533) — while its admission is that of this very message: its
+    // session, sender, ts and words; edited words (a queued replay's Edit) go through the gate.
     if (event.routeContext?.compactRedispatch || event.routeContext?.goalContinuation) return undefined;
+    if (
+      event.user &&
+      isAdmittedReplay(event.routeContext?.admittedReplay, {
+        channel: event.channel,
+        threadTs: event.thread_ts,
+        user: event.user,
+        ts: event.ts,
+        text: event.text ?? '',
+      })
+    )
+      return undefined;
     // Nothing to run: no words, no files.
     if (!(event.text ?? '').trim() && !event.files?.length) return undefined;
     const session = this.claudeHandler?.getSession?.(event.channel, event.thread_ts);
@@ -6011,6 +6032,13 @@ export class SlackHandler {
         return 'queued';
       }
 
+      // #1533 — a running node card's turn has its speaker's powers: what it does not take waits for the next turn
+      // ({@link nodeCardWaitsForNextTurn}), and a turn held open only for background work ends its hold for it.
+      if (this.nodeCardWaitsForNextTurn(sessionKey, event)) {
+        this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
+        return 'queued';
+      }
+
       let text = (event.text ?? '').trim();
       const rawText = text;
       if (event.files?.length) {
@@ -6081,6 +6109,18 @@ export class SlackHandler {
             what: 'Follow-up refused by a /compact turn',
           });
         }
+        await this.cleanupSteerFiles(files);
+        return 'queued';
+      }
+      // #1533 (review R3 of #1553) — a node card's line runs in the order it was sent: a row sent before this one that
+      // waits for a later turn (one the running turn does not take, a command) is not overtaken — this one waits behind
+      // it, and the boundary runs both in that order. Checked here, with nothing but synchronous code left before the push.
+      if (this.nodeCardRowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
+        this.logger.debug('Follow-up not steered — a node card row sent before it waits for the next turn', {
+          sessionKey,
+          itemId: item.id,
+        });
+        this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
         await this.cleanupSteerFiles(files);
         return 'queued';
       }
@@ -6188,6 +6228,64 @@ export class SlackHandler {
    * A file-only message (no text) steers: there is nothing to misread. A handler
    * without a command router keeps its pre-steering behavior.
    */
+  /**
+   * #1533 — what a running node card's turn does not take: that turn has its speaker's powers (its sandbox goes by who
+   * spoke), so what joins it must be what an idle card would run with the same powers. It waits for the next turn when
+   * - it carries attachments (review R1 of #1553): they go to the card's folder on the node, which a turn gets only
+   *   before its CLI starts (`session.nodeUploads`) — pushed now, the prompt would name this host's copies;
+   * - nobody known sent it (review R2: `routeContext.actorUnknown` — a dashboard send with no signed-in actor runs as
+   *   the owner) or someone other than the card's owner did: the owner's sandbox-off turn is not theirs;
+   * - the CLI turn running now runs as someone else, or as nobody known (review R4: an admin's turn on the owner's
+   *   card — the main MCP policy's user and admin bit were captured when its options were built,
+   *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
+   *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
+   * False on any other card: nothing changes there.
+   */
+  private nodeCardWaitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
+    const canonical = this.canonicalFollowupKey(sessionKey);
+    const card = this.claudeHandler?.getSessionByKey?.(canonical);
+    if (!card?.nodePlacement) return false;
+    if (
+      Boolean(event.files?.length) ||
+      event.routeContext?.actorUnknown === true ||
+      !event.user ||
+      event.user !== card.ownerId
+    ) {
+      return true;
+    }
+    if (typeof this.claudeHandler?.liveTurnSpeaker !== 'function') return true;
+    const running = this.claudeHandler.liveTurnSpeaker(canonical);
+    return running !== undefined && running !== event.user;
+  }
+
+  /**
+   * #1533 (review R3 of #1553) — on a node card, does a row of `rowKey` sent before `item` still wait for a later turn
+   * (one {@link nodeCardWaitsForNextTurn} holds, a command, an author who may not interrupt)? Then `item` waits behind
+   * it: the card's line runs in the order it was sent. A row waiting for this run's input to open (#962) is not one —
+   * that line keeps its own order. False on any other card.
+   */
+  private nodeCardRowWaitsAhead(
+    rowKey: string,
+    item: FollowupItem,
+    slotKey: string,
+    turnEpoch: number | undefined,
+  ): boolean {
+    const queue = this.followupQueue;
+    const card = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(rowKey));
+    if (!queue || !card?.nodePlacement) return false;
+    const waitingForOpen = new Set(
+      (this.followupSteerOnOpen.get(slotKey) ?? [])
+        .filter((row) => row.rowKey === rowKey && (row.turnEpoch === undefined || row.turnEpoch === turnEpoch))
+        .map((row) => row.itemId),
+    );
+    return queue
+      .list(rowKey)
+      .some(
+        (other) =>
+          other.id !== item.id && other.state === 'queued' && other.seq < item.seq && !waitingForOpen.has(other.id),
+      );
+  }
+
   private isSteerableText(event: MessageEvent): boolean {
     // #1474 — an answer to the model's question is plain words for the turn that asked it (never a command).
     if (event.questionAnswer === true) return true;
@@ -8096,7 +8194,8 @@ export class SlackHandler {
   /**
    * #1472 — does a person's command wait at the head of this session's line, one
    * that can never be pushed into a running turn (`$<skill>`, `new`, `%model …`
-   * — {@link isSteerableText})? A turn held open only for background work then
+   * — {@link isSteerableText}; on a node card also what its running turn does not
+   * take, {@link nodeCardWaitsForNextTurn})? A turn held open only for background work then
    * ends its hold at its next safe boundary, so the drain runs the line.
    *
    * The head is the row the drain at the run's end would claim (the canonical
@@ -8124,7 +8223,8 @@ export class SlackHandler {
       const head = rows.filter((item) => item.state === 'queued').sort((a, b) => a.seq - b.seq)[0];
       if (!head) return false;
       const event = head.message as MessageEvent;
-      if (this.isSteerableText(event)) return false;
+      // #1533 (review R3 of #1553) — what a running node card does not take waits for the next turn, as a command does.
+      if (this.isSteerableText(event) && !this.nodeCardWaitsForNextTurn(sessionKey, event)) return false;
       const author = event.user;
       if (!author || !this.authorizeFollowupInterrupt(sessionKey, author).allowed) return false;
       return this.authorizeFollowupDispatch(sessionKey, event, head.context).allowed;

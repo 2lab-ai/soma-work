@@ -45,6 +45,8 @@ export interface KanbanCronRun {
   triggeredBy?: string;
   /** Fired by hand (Slack ▶, `cron run`, 지금 실행) — the owner's press too; absent for a scheduled run. */
   manual?: boolean;
+  /** A collapsed precheck row: how many consecutive fires it stands for (`executedAt` is the newest). */
+  repeats?: number;
   /**
    * Where a thread reply was posted (target thread: the prompt text only — no session ran it), so the drawer can
    * open it. The job's thread anchor as it is now (a channel change drops the anchor).
@@ -170,6 +172,7 @@ export function buildCronJobsView(args: {
         executionPath: record.executionPath,
         ...(record.triggeredBy ? { triggeredBy: record.triggeredBy } : {}),
         ...(record.manual ? { manual: true } : {}),
+        ...(record.repeats ? { repeats: record.repeats } : {}),
         ...(postedUrl ? { postedUrl } : {}),
         ...(record.error ? { error: record.error } : {}),
         ...(session ? { session } : {}),

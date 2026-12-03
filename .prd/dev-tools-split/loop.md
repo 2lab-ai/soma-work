@@ -1,41 +1,28 @@
 # loop — dev-tools split
 
-Status: in-progress · 2026-12-03 · 에픽 #1578 · 스펙 [`43`](../43-dev-tools-split-spec.md) · 구조 [`44`](../44-dev-tools-split-architecture.md)
+Status: in-progress · 2026-12-03 · 에픽 #1578 · 스펙 [`43`](../43-dev-tools-split-spec.md) · 구조 [`44`](../44-dev-tools-split-architecture.md) · 닫힌 것 = [`loop.done.md`](loop.done.md)
 
 ## 작업 단위
 
-| ID | 단위 | 브랜치 · 워크트리 | 끝 조건 | Status |
+| ID | 단위 | 브랜치 · PR | 끝 조건 | Status |
 |---|---|---|---|---|
-| D0 | 스펙 43 · 44 · 워크스트림 + 3엔진 리뷰 | `docs/1578-dev-tools-split-prd` · `.worktrees/docs-1578-dev-tools-split-prd` | 만장일치 · 머지 | 🟡 |
-| D1 | dev-tools `gh`의 `account` (44 §1–2) | 미정 | S2–S7 RED→GREEN, A3 무변경, dev 배포 뒤 S4 · S6 · S7 실측 | 🔴 |
-| D2 | 호출처 전환 · 옛 도구 안내 (44 §3) | 미정 | S8, 스킬 시험, dev 배포 | 🔴 |
-| D3 | 전화 → `phone` MCP (44 §4) | 미정 | S9, 시험 회선 실측 | 🔴 |
-| D5 | 옛 GitHub 도구 제거 (44 §6) | 미정 | 43 결정 10 (원장 쓰기 7일 0 + 새 경로 done ≥1 + 참조 0, 모든 대상 호스트) | 🚪 |
-| OPS1 | 운영: 개발 봇 호스트의 환경 스킬 승인 · 머지를 `account`로 (레포 밖) | — | 첫 정상 환경 배포의 원장 행 `tool: dev-tools.gh` | 🔴 |
-| OPS0 | D1 배포 전: 배포 대상 호스트 셋마다 `github` · `phone` 절이 있는 서버 이름(`isAccountName` 꼴인지), 봇 신원 유무, 그 `github.repos` 레포마다 봇 GET 상태를 잰다(값 · 토큰은 출력하지 않음) | — | 호스트별 표 — 43 결정 10 ④ · D2 전환 조건 (측정됨, 아래 표 — R1을 닫는 커밋에서 이동) | 🟡 |
+| D2 | 호출처 전환 · 옛 도구 안내 (44 §3) | `feat/1578-callers` · #1588 | S8, 스킬 시험, dev 배포 뒤 옛 도구 응답에 안내 블록 | 🟡 |
+| D3 | 전화 → `phone` MCP (44 §4) | `feat/1578-phone-mcp` · #1590 | S9, dev 배포 뒤 phone · server-tools `tools/list`, `calls` 실측; 실제 발신은 소유자가 정한 번호로만 | 🟡 |
+| OPS1 | 운영: 고객 dev 호스트의 환경 스킬 승인 · 머지를 `account`로 (레포 밖) | — | 첫 정상 환경 배포의 원장 행 `tool: dev-tools.gh` | 🚪 |
+| D5 | 옛 GitHub 도구 제거 (44 §6) | — | 43 결정 10 (원장 쓰기 7일 0 + 새 경로 done ≥1 + 참조 0 + 봇 읽기, 모든 대상 호스트) | 🚪 |
 
-D5는 시간 조건(7일)을 기다리는 문이다 — 열리기 전에는 끝났다고 하지 않는다. 설정 이동(계획의 D4)은 R1 리뷰로 이 에픽에서 뺐다(43 결정 11).
+- OPS1은 문이다: 2026-12-03 환경 스킬 파일 수정이 운영 세션의 자동 모드 분류기에서 거절됐다(공용 봇 데이터). 소유자 결정 대기.
+  옛 `gh_pr`는 그대로 동작하고 D2가 안내를 붙이므로 끊기는 흐름은 없다.
+- D5는 OPS1과 7일 관측을 기다리는 문이다 — 열리기 전에는 끝났다고 하지 않는다. 설정 이동(계획의 D4)은 이 에픽에서 뺐다(43 결정 11).
+- 계정 추가(2026-12-03 소유자): 봇 PR 승인용 계정을 환경 계정과 같은 자리(`github` 절)에 둬서 `account`로 고른다. 계정 목록은 도구 설명에 나온다(D1c).
 
-## 라운드 1 — D0
+## 라운드 2 — D2 · D3
 
-- 43 · 44 · ssot · loop 작성 (2026-12-03).
-- 3엔진 리뷰(grok-4.7 · gpt-6-astra · fable) — 만장일치까지. R1: 셋 다 REVISE → 43 · 44 개정(전화 판정 · 없는 account · argv 키 · A7 무변경 · `envGithub` 검증 이사 · D5 조건 · D4 제외).
-  R2: grok APPROVE · gpt-6 REVISE(호스트별 봇 읽기 조건 · S6b 둘로) · fable REVISE(S5 오라클 = 옛 도구와 나란히 비교 · 시그니처 유지) → 개정.
-  R3: 만장일치 APPROVE(grok-4.7 · gpt-6-astra · fable, MUST-FIX none). 합의 뒤 결정을 바꾸지 않는 정정(fable R3 권고 넷 · grok D2 끝 조건 ·
-  전화 서버 env에서 비밀 저장소 제외 · step 4 집행점 한 곳 사실)을 넣었다.
-- 머지 뒤 D1 시작.
+- D2: 게이트 1376 통과 · 외부 리뷰 APPROVE · CI 대기 → 머지 · dev 배포 · 실측.
+- D3: 게이트 1830 + phone 서비스 161 통과 · 외부 리뷰 APPROVE(권고: 비밀 두 개짜리 절 시험 → 추가) · CI 대기 → 머지 · dev 배포 · 실측.
 
 ## Build facts
 
-- 게이트(문서 PR): `npm run lint:sanitize` 계열 · 문서 링크 검사는 CI가 한다. 코드 단위 게이트는 D1에서 실측해 적는다.
-- dev 배포: `deploy-dev` 디스패치, 대상 셋은 `PREVIEW_DEPLOY_TARGETS`.
-
-## OPS0 측정 (2026-12-03, 읽기 전용, 값 · 토큰 출력 없음)
-
-| 호스트 | `github` 절 서버 | `phone` 절 서버 | 봇 신원 | 봇 GET (`github.repos`) |
-|---|---|---|---|---|
-| 소유자 dev 호스트 | 0 | 1 (환경 사용자 있음, 이름 꼴 OK) | 있음 (`data/gh`) | — |
-| 고객 dev 호스트 (`team-host`) | 2 (각 환경 사용자, 레포 4개, 이름 꼴 OK) | 0 | 있음 (`data/gh`) | 4/4 200 |
-| 두 번째 dev 호스트 | 0 | 0 | 있음 (`data/gh`) | — |
-
-결정 10 ④는 `github` 절이 있는 유일한 호스트에서 선다. D3 실측(시험 회선)은 소유자 dev 호스트에서 한다.
+- 게이트: `npm run build:packages` → `npx tsc --noEmit` → vitest(단위별 경로) → `bash scripts/verification/lean-verify.sh --check` → biome. 새 파일은 커밋해야 import graph 추출이 본다.
+- 로컬 vitest의 `src/phone` 타임아웃 · 원격 노드 실CLI 시험 · soma-agent 실행 게이트 시험은 호스트 부하에서 흔들린다(기준선에서도 실패, 단독 실행 · CI 통과).
+- dev 배포: `repository_dispatch` `deploy-dev`, `client_payload.targets` = dev 호스트 셋의 러너 라벨.

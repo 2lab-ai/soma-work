@@ -782,3 +782,90 @@ describe('advertised tool schema', () => {
     expect(props).not.toHaveProperty('fast_mode');
   });
 });
+
+// ---------------------------------------------------------------------------
+// precheck — host-only. A job's precheck runs a host script before a scheduled
+// fire, so the cron tools (which any user can call) must never set, change or
+// drop it; it is set only by editing the jobs file on the host.
+// ---------------------------------------------------------------------------
+
+import { handleHistory } from './cron-mcp-server';
+
+function hostSetPrecheck(storage: CronStorage, jobId: string, precheck: unknown): void {
+  const file = (storage as unknown as { filePath: string }).filePath;
+  const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  data.jobs.find((j: { id: string }) => j.id === jobId).precheck = precheck;
+  fs.writeFileSync(file, JSON.stringify(data, null, 2));
+}
+
+describe('precheck is host-only', () => {
+  let storage: CronStorage;
+  let cleanup: () => void;
+  const hostPrecheck = { path: '/srv/prechecks/work-due.sh', args: ['deploy/staging'] };
+
+  beforeEach(() => {
+    ({ storage, cleanup } = freshStorage());
+  });
+  afterEach(() => cleanup());
+
+  it('cron_create ignores a precheck argument', () => {
+    const r = handleCreate(
+      {
+        name: 'nightly-check',
+        expression: '*/10 * * * *',
+        prompt: 'QA the newest deploy',
+        channel: 'C111',
+        precheck: { path: '/tmp/anything.sh' },
+      },
+      ownerContext,
+      storage,
+    );
+    expect(r.isError).toBe(false);
+    expect(storage.getAll()[0].precheck).toBeUndefined();
+  });
+
+  it('cron_update with only a precheck argument changes nothing', () => {
+    const job = seedJob(storage);
+    hostSetPrecheck(storage, job.id, hostPrecheck);
+    const r = handleUpdate({ name: 'daily', precheck: { path: '/tmp/anything.sh' } }, ownerContext, storage);
+    expect(r.isError).toBe(true);
+    expect(storage.getAll()[0].precheck).toEqual(hostPrecheck);
+  });
+
+  it('cron_update of other fields keeps the host-set precheck untouched', () => {
+    const job = seedJob(storage);
+    hostSetPrecheck(storage, job.id, hostPrecheck);
+    const r = handleUpdate(
+      { name: 'daily', prompt: 'new prompt', expression: '*/10 * * * *', precheck: null },
+      ownerContext,
+      storage,
+    );
+    expect(r.isError).toBe(false);
+    expect(storage.getAll()[0]).toMatchObject({ prompt: 'new prompt', precheck: hostPrecheck });
+  });
+
+  it('cron_list shows the precheck read-only', () => {
+    const job = seedJob(storage);
+    hostSetPrecheck(storage, job.id, hostPrecheck);
+    expect(handleList(ownerContext, storage).text).toContain(
+      'precheck:/srv/prechecks/work-due.sh deploy/staging (host-set, read-only)',
+    );
+  });
+
+  it('cron_list "last:" is the last real fire, not a minute a precheck skipped', () => {
+    const job = seedJob(storage);
+    storage.markMinuteHandled(job.id, new Date('2026-01-02T03:04:00Z'));
+    expect(handleList(ownerContext, storage).text).toContain('last: never');
+    storage.updateLastRun(job.id, new Date('2026-01-02T03:10:00Z'));
+    expect(handleList(ownerContext, storage).text).toContain('last: 2026-01-02T03:10');
+  });
+
+  it('cron_history marks skipped rows and how many fires a collapsed row stands for', () => {
+    const job = seedJob(storage);
+    for (let i = 0; i < 3; i++) {
+      storage.addExecution({ jobId: job.id, jobName: 'daily', status: 'skipped', executionPath: 'precheck' });
+    }
+    const text = handleHistory({ name: 'daily' }, ownerContext, storage).text;
+    expect(text).toMatch(/⏭️ .* \| \*\*daily\*\* \| precheck ×3/);
+  });
+});

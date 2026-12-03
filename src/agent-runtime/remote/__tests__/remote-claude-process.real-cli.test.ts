@@ -130,8 +130,9 @@ async function waitFor<T>(probe: () => T | undefined | false, timeoutMs: number,
 
 function freshNodeFolder(): string {
   // The node's working folder. In a deployment the node agent makes it; here the node is this machine, and the main
-  // side's code never creates it (a missing one fails the turn — see below).
-  return fs.mkdtempSync(path.join(nodeRoot, 'work-'));
+  // side's code never creates it (a missing one fails the turn — see below). Inside the node's work root: since #1533
+  // (carried #1545 b) the node takes no folder whose real path lies outside it, existing or not.
+  return fs.mkdtempSync(path.join(workRoot, 'work-'));
 }
 
 interface ChildRecord {

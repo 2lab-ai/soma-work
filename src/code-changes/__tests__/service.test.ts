@@ -231,6 +231,25 @@ describe('code-changes service', () => {
     }
   });
 
+  it('#1533 (R21): a node card is not collected — its checkouts are on its node, not here (RN-7)', async () => {
+    const session = {
+      conversationId: 'conv1',
+      ownerId: 'U1',
+      sessionWorkingDir: '/Users/o/soma-work/s1',
+      nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' },
+    } as SessionLike;
+    const t = setup(session);
+    t.svc.snapshot({ sessionKey: 'k1', workingDirectory: '/Users/o/soma-work/s1' });
+    await t.svc.scheduler.idle();
+    expect(await t.svc.refresh('conv1', 10)).toBe(false);
+    await t.svc.scheduler.idle();
+    expect(t.listCheckoutDirs).not.toHaveBeenCalled();
+    expect(t.persist).not.toHaveBeenCalled();
+    expect(t.pushCard).not.toHaveBeenCalled();
+    expect(session.codeChanges).toBeUndefined();
+    expect(t.store.read('conv1')).toBeUndefined();
+  });
+
   it('a session terminated while its collect ran: nothing is written or handed on', async () => {
     const session: SessionLike = { conversationId: 'conv1', sessionWorkingDir: '/tmp/x/session_1794756694405_a' };
     const t = setup(session, {

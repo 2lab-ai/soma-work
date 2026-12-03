@@ -210,6 +210,24 @@ export function getCrashAutoResume(): boolean {
 }
 
 /**
+ * Typed accessor for `SOMA_CRON_PRECHECK_DIR` — the ONLY read of that variable (`rules/config.md`). The one host
+ * directory a cron job's precheck script may live in (`src/cron-precheck.ts`). Unset or blank ⇒ `undefined`: the
+ * feature is off, and a job that has a precheck does not fire.
+ */
+export function getCronPrecheckDir(): string | undefined {
+  const raw = process.env.SOMA_CRON_PRECHECK_DIR?.trim();
+  return raw ? raw : undefined;
+}
+
+/**
+ * The whole environment a cron precheck script gets (`src/cron-precheck.ts`): PATH and HOME, nothing else — no Slack
+ * or model credentials reach a host script.
+ */
+export function getCronPrecheckEnv(): NodeJS.ProcessEnv {
+  return { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '/tmp' };
+}
+
+/**
  * Typed accessor for `SOMA_NODE_ID` — the ONLY read of that variable (`rules/config.md`). The name this
  * node reports in its process snapshots (`src/process-monitor`). Unset ⇒ `undefined` and the caller uses
  * the host name. Set it when several nodes report to one dashboard and their host names are not the

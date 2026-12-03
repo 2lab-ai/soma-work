@@ -53,6 +53,7 @@ import {
   reportReleaseNotesFailure,
   SESSION_ROUTING,
 } from '../release-notes-poster';
+import { replayAdmission } from '../replay-admission';
 import type { RequestAbortReason, RequestCoordinator } from '../request-coordinator';
 import {
   buildSafeguardHaltBlocks,
@@ -702,7 +703,17 @@ interface StreamExecutorDeps {
    * by the auto-compact interception path (AC3 end-to-end).
    */
   dispatchPendingUserMessage?: (
-    ctx: { channel: string; threadTs: string; user: string; ts: string; verbatimPrompt?: boolean; hostTurn?: boolean },
+    ctx: {
+      channel: string;
+      threadTs: string;
+      user: string;
+      ts: string;
+      verbatimPrompt?: boolean;
+      hostTurn?: boolean;
+      actorUnknown?: boolean;
+      /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`). */
+      admittedReplay?: string;
+    },
     text: string,
     opts?: { compactRedispatch?: boolean },
   ) => Promise<void>;
@@ -789,6 +800,13 @@ interface StreamExecuteParams {
    * but the recorded origin: the turn is soma-work's, not the person's.
    */
   hostTurn?: boolean;
+  /**
+   * #1533 (review R1 of #1553) — nobody known said this turn (`routeContext.actorUnknown`: a dashboard send with no
+   * signed-in actor, the host's own injection — run as the card's owner). With `hostTurn` and a synthetic turn
+   * (`isUserInput: false`) the options hear it (`slackContext.actorUnknown`): a node card's turn then takes no owner's
+   * sandbox-off switch.
+   */
+  actorUnknown?: boolean;
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -1052,6 +1070,44 @@ interface RequestToolStats {
 /**
  * 스트림 처리 실행 및 정리
  */
+/**
+ * #1533 (review R1 of #1553) — nobody known said this turn: a host turn, a synthetic one (goal continuation, resume),
+ * or a send marked `actorUnknown` (no signed-in actor). Its `user` is the card's owner without the owner having said
+ * it, so a node card's turn takes no owner's sandbox-off switch for it.
+ */
+function actorUnknownOf(params: { isUserInput?: boolean; hostTurn?: boolean; actorUnknown?: boolean }): boolean {
+  return params.actorUnknown === true || params.hostTurn === true || params.isUserInput === false;
+}
+
+/** #1533 — a card placed on a remote node. */
+function isNodeCard(session: { nodePlacement?: unknown } | undefined): boolean {
+  return session?.nodePlacement !== undefined && session?.nodePlacement !== null;
+}
+
+/** #1533 — where a node card's uploads go (`placeUploadsOnNode` of the bot's file handler). */
+export type PlaceUploadsOnNode = (
+  files: ProcessedFile[],
+  nodeFolder: string,
+) => { files: ProcessedFile[]; uploads: NonNullable<ConversationSession['nodeUploads']> };
+
+/**
+ * #1533 (V4c.2) — what a turn's prompt is built from. A node card's uploads go to its folder on the node: the prompt
+ * names them there, and the cwd it states is that folder; what the node is to fetch (from the bot's copies, before the
+ * turn's CLI starts) is kept on the session for the turn's options to hand on. Any other card: as it is.
+ */
+export function nodeCardPromptInputs(
+  session: Pick<ConversationSession, 'nodePlacement' | 'nodeUploads'>,
+  files: ProcessedFile[],
+  workingDirectory: string,
+  place: PlaceUploadsOnNode,
+): { files: ProcessedFile[]; workingDirectory: string } {
+  const placement = session.nodePlacement;
+  if (!placement) return { files, workingDirectory };
+  const placed = place(files, placement.workDir);
+  session.nodeUploads = placed.uploads;
+  return { files: placed.files, workingDirectory: placement.workDir };
+}
+
 export class StreamExecutor {
   private logger = new Logger('StreamExecutor');
   /**
@@ -1765,12 +1821,15 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           command: trimmedText.split(/\s/)[0],
         });
       } else {
+        const promptInputs = nodeCardPromptInputs(session, processedFiles, workingDirectory, (files, folder) =>
+          this.deps.fileHandler.placeUploadsOnNode(files, folder),
+        );
         finalPrompt = await this.preparePrompt(
           text,
-          processedFiles,
+          promptInputs.files,
           userName,
           user,
-          workingDirectory,
+          promptInputs.workingDirectory,
           threadTs,
           params.mentionTs,
           session.codeChanges,
@@ -2109,6 +2168,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         sourceChannel: params.sourceChannel,
         repos: channelInfo?.repos,
         confluenceUrl: channelInfo?.confluenceUrl,
+        // #1533 — `user` is who spoke only for a person's own message: a host turn, a synthetic one and a send with no
+        // known actor run as the owner without the owner having said them. A node card's only (its sandbox goes by
+        // the speaker); any other card's context is as before.
+        ...(isNodeCard(session) && actorUnknownOf(params) ? { actorUnknown: true } : {}),
       };
 
       // Create stream context — logVerbosity/showThinking are getters so mid-stream changes apply
@@ -3744,6 +3807,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // A goal objective must replay as the user's words — never re-parsed
         // as a command (`new …`) or an SDK slash command (`/clear …`).
         if (params.literalPrompt === true) (error as any).failedTurnLiteral = true;
+        // #1533 (review R1 of #1553) — and as the person who sent it: an admin's instruction on the owner's card stays
+        // the admin's (a node card's sandbox goes by who spoke), a turn nobody known said stays so.
+        (error as any).failedTurnUser = user;
+        if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
       }
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
@@ -5139,6 +5206,17 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // the boundary handler can re-dispatch it after compaction completes.
     const failedTurnText = typeof (error as any)?.failedTurnText === 'string' ? (error as any).failedTurnText : null;
     const failedTurnLiteral = (error as any)?.failedTurnLiteral === true;
+    // #1533 (review R1 · R2 of #1553) — on a node card, who sent it (attached with the text): never the owner in their
+    // place (its sandbox goes by the speaker). Any other card replays as before this PR: as the owner, no mark.
+    const nodeCard = isNodeCard(session);
+    const failedTurnUser =
+      nodeCard && typeof (error as any)?.failedTurnUser === 'string' && (error as any).failedTurnUser
+        ? ((error as any).failedTurnUser as string)
+        : null;
+    const failedTurnActorUnknown =
+      nodeCard && ((error as any)?.failedTurnActorUnknown === true || failedTurnUser === null);
+    const replayTs = `${Date.now() / 1000}`;
+    const replayUser = failedTurnUser ?? (session.ownerId || '');
 
     // Proactive transcript repair (field incident 2026-07-07, ccee16e0): the
     // `/compact` we are about to run replays the FULL transcript through the
@@ -5174,9 +5252,24 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       ? {
           channel,
           threadTs,
-          user: session.ownerId || '',
-          ts: `${Date.now() / 1000}`,
+          // #1533 — a node card's overflowed turn replays as its sender: an admin's instruction as the admin's, admitted
+          // for exactly its words (the gate let it through once); one whose sender was not known as the owner's, marked
+          // so (no owner's sandbox-off). Any other card: the owner, as before.
+          user: replayUser,
+          ts: replayTs,
           ...(failedTurnLiteral ? { verbatimPrompt: true } : {}),
+          ...(failedTurnActorUnknown ? { actorUnknown: true } : {}),
+          ...(failedTurnUser !== null && failedTurnUser !== session.ownerId
+            ? {
+                admittedReplay: replayAdmission({
+                  channel,
+                  threadTs,
+                  user: failedTurnUser,
+                  ts: replayTs,
+                  text: failedTurnText,
+                }),
+              }
+            : {}),
         }
       : null;
     session.model = fallbackModel;

@@ -123,7 +123,11 @@ import {
   stopWebServer,
 } from './conversation';
 import { getArtifactStore } from './conversation/artifacts';
-import { setCodeChangesRefresher } from './conversation/code-changes-routes';
+import {
+  conversationCardFinder,
+  setCodeChangesRefresher,
+  setCodeChangesSessionOf,
+} from './conversation/code-changes-routes';
 import { setInstructionProgressListener } from './conversation/instruction-progress';
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
@@ -139,6 +143,7 @@ import { isPrivateTask } from './conversation/task-visibility';
 import { flushWorkLog, readWorkLog, setOnWorkLogAppendedCallback, type WorkLogInput } from './conversation/work-log';
 import { setWorkerNodeSource } from './conversation/workers-routes';
 import { CronScheduler, type SyntheticMessageEvent, setActiveCronScheduler } from './cron-scheduler';
+import { injectedRouteContext } from './dashboard-inject-route';
 import { forceMigrateOpus1m } from './deploy/force-migrate-opus-1m';
 import { GPT_5_6_UPSTREAM_SLUG, syncLlmuxCodexModel } from './deploy/llmux-codex-model-sync';
 import { migrateAllUsersMinimalOnce } from './deploy/migrate-all-users-minimal-once';
@@ -146,13 +151,14 @@ import { migrateAllUsersOpusOnce } from './deploy/migrate-all-users-opus-once';
 import { migrateCronOpusOnce } from './deploy/migrate-cron-opus-once';
 import { migrateDefaultGptToOpusOnce } from './deploy/migrate-default-gpt-to-opus-once';
 import { migrateThreadHeaderDashboardLinkOnce } from './deploy/migrate-threadheader-dashboard-link-once';
+import { rotateLlmuxTenantKeysOnce } from './deploy/rotate-llmux-tenant-keys-once';
 import { initializeDispatchService } from './dispatch-service';
 import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR } from './env-paths';
 import { envSkillRegistry } from './env-skill-registry';
 import { discoverInstallations, getGitHubAppAuth, isGitHubAppConfigured } from './github-auth.js';
 import { createGithubReceiptChecker } from './github-receipt';
 import { noteHostBoot, settleHostBootRecovery } from './host-boot';
-import { ADMIN_MODE_ROUTE, InstructionApprovals, setInstructionApprovals } from './instruction-approval';
+import { InstructionApprovals, setInstructionApprovals } from './instruction-approval';
 import {
   fetchGitHubCheckRuns,
   fetchGitHubPullActivity,
@@ -807,6 +813,43 @@ async function start() {
         );
       }
       timing('llmux codex pin sync evaluated');
+
+      // 2026-12-03 one-time pass: rotate every person's llmux key once, now that `key` hands keys out only to people
+      // an admin turned on. The copies people took home die; the new secrets are stored for their soma-work work
+      // (per-person metering continues) and sent to nobody. Before Slack starts, so no turn runs on an old secret.
+      // Fail-soft: llmux trouble leaves the marker unwritten (or partial) and the next boot retries.
+      try {
+        const rotation = await rotateLlmuxTenantKeysOnce({
+          dataDir: DATA_DIR,
+          profileOf: (userId) => {
+            const settings = userSettingsStore.getUserSettings(userId);
+            return { name: settings?.slackName, email: settings?.email };
+          },
+          // A key llmux refused stays a pending revocation on the Claude Code 키 tab (다시 교체), for someone switched
+          // off; a rotated or revoked key leaves nothing pending.
+          onResult: (userId, result) => {
+            if (result !== 'failed') userSettingsStore.setLlmuxKeyRevokePending(userId, false);
+            else if (!userSettingsStore.getLlmuxKeyAccess(userId))
+              userSettingsStore.setLlmuxKeyRevokePending(userId, true);
+          },
+        });
+        const summary = `llmux tenant key one-time rotation: ${rotation.outcome} (rotated ${rotation.rotated.length}, revoked ${rotation.revoked.length}, failed ${rotation.failed.length}${rotation.failed.length ? ` [${rotation.failed.join(', ')}]` : ''}, untouched llmux keys ${rotation.untouched.length}${rotation.untouched.length ? ` [${rotation.untouched.map((k) => `${k.id} ${k.name}`).join('; ')}]` : ''}${rotation.reason ? `, reason=${rotation.reason}` : ''}, marker=${rotation.markerFile})`;
+        if (
+          rotation.outcome === 'partial' ||
+          rotation.outcome === 'gave-up' ||
+          rotation.outcome === 'llmux-unreachable' ||
+          rotation.outcome === 'marker-unreadable'
+        ) {
+          logger.warn(summary);
+        } else {
+          logger.info(summary);
+        }
+      } catch (error) {
+        logger.warn(
+          `llmux tenant key one-time rotation: failed (non-fatal, retried next boot): ${(error as Error).message}`,
+        );
+      }
+      timing('llmux tenant key one-time rotation evaluated');
     }
 
     // Fetch the llmux model catalog (GET /llmux/models) so catalog models
@@ -1235,6 +1278,7 @@ async function start() {
       const unwatch = extra.onAccepted
         ? slackHandler.onTurnAccepted(session.channelId, ts, extra.onAccepted)
         : undefined;
+      const route = injectedRouteContext(extra, actorUserId, session);
       try {
         await slackHandler.handleMessage(
           {
@@ -1246,15 +1290,9 @@ async function start() {
             ts,
             ...(files ? { files } : {}),
             ...(clientRef ? { dashboardClientRef: clientRef } : {}),
-            ...(extra.verbatim || extra.adminMode
-              ? {
-                  routeContext: {
-                    ...(extra.verbatim ? { verbatimPrompt: true } : {}),
-                    ...(extra.verbatim && extra.hostTurn ? { hostTurn: true } : {}),
-                    ...(extra.adminMode ? ADMIN_MODE_ROUTE : {}),
-                  },
-                }
-              : {}),
+            // #1533 — on a node card, a send with no signed-in actor runs as the owner but is marked `actorUnknown`
+            // (no owner's sandbox-off for it); any other card's route context is as before #1533.
+            ...(route ? { routeContext: route } : {}),
           } as any,
           dashboardSay,
         );
@@ -2000,6 +2038,15 @@ async function start() {
       },
     });
     setCodeChangesRefresher((conversationId) => codeChanges.refresh(conversationId));
+    // #1533 (R21) — the 변경점 routes answer a node card "노드 카드에서는 아직 지원 안 함": its checkouts are on its node.
+    // Closed or archived, a node card stays one (review R2 of #1553).
+    setCodeChangesSessionOf(
+      conversationCardFinder({
+        sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
+        sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
+        archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
+      }),
+    );
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
     // fire no more events: read the loaded sessions' spend once, in the
     // background, so every card shows its subagents' spend after a restart.

@@ -57,8 +57,9 @@ Status: shipped — main `14dd032e` · dev 0.3.76 (2026-11-18, §8) · 설계 �
     스킬 탭에서 준다. 환경 서버(`envUser`가 있는 server-tools 절)의 도구를 전부 연다.
   - 도구 수준 — `config.json` `server-tools.permission`: 도구마다 `read`/`write`. 유저는 `DATA_DIR/mcp-tool-grants.json`에 server-tools
     전체에 대한 read/write grant(최대 4주)를 가진다. 모델이 `request_permission`으로 요청하면 어드민 DM에 Approve/Deny 카드가 간다.
-  - 어드민 전용 도구 — `ssh_exec` · `gh_pr` · `login` · `gh_read` · `cf_api` · `phone_call`은 코드 상수(`ADMIN_ONLY_SERVER_TOOLS`)로
-    어드민만, 또는 그 환경의 grant가 있는 유저만.
+  - 어드민 전용 도구 — `ssh_exec` · `gh_pr` · `login` · `gh_read` · `cf_api`는 코드 상수(`ADMIN_ONLY_SERVER_TOOLS`)로, 전화 MCP의
+    `call` · `calls`(#1578 D3 전에는 server-tools `phone_call`)는 이름으로(`src/env-tool-scope.ts`) 어드민만, 또는 그 환경의 grant가 있는
+    유저만.
   - 이 셋을 편집하는 화면은 스킬 탭의 환경 grant 편집기 하나뿐이다. 도구 수준 표와 도구 grant를 보는 화면은 없다.
 
 ### 2.3 모델은 어떻게 "요청"하나
@@ -163,7 +164,7 @@ Status: shipped — main `14dd032e` · dev 0.3.76 (2026-11-18, §8) · 설계 �
   절의 비밀도 쓴다 — 카드를 두 번 띄우지 않는다. 비밀 탭은 이것을 "환경 허락으로" 줄로 따로 보여 준다(파생, 여기서 고치지 않음).
 - **D6 — 비밀 허락은 그 비밀을 쓰는 호출을 연다(덧붙이기만).** 호출은 환경 허락 · 도구 grant · 비밀 허락 중 하나로 열린다. 지금 열린
   호출은 그대로 열리고, 막혀 있던 호출 중 그 호출이 쓰는 비밀이 모두 허락된 것이 새로 열린다. 그래서 환경 grant가 없어 조용히 거부되던 환경
-  도구 호출(G4)도 비밀을 쓰면 이 카드를 띄운다. 어드민 전용 도구(`gh_pr` · `login` · `cf_api` · `phone_call` · `gh_read`)도 그 도구가 쓰는
+  도구 호출(G4)도 비밀을 쓰면 이 카드를 띄운다. 어드민 전용 도구(`gh_pr` · `login` · `cf_api` · 전화 `call` · `gh_read`)도 그 도구가 쓰는
   비밀이 허락되면 열린다 — 각 도구의 자체 조건표는 그대로 걸리고, 카드에 "⚠️ 어드민 전용 도구"가 적힌다. 비밀을 쓰지 않는 도구(`ssh_exec` ·
   `logs` · `list_*`)는 비밀 허락으로 절대 열리지 않는다. 환경 전체를 열고 싶은 어드민은 서버 도구 탭이나 스킬 경로의 4버튼을 쓴다.
 - **D7 — 판정은 호출 단위로, 모자라면 닫는다.** 호출이 쓰는 비밀 = 그 도구가 읽는 서버 절 안의 `$secret` 참조. 고르는 인자(database ·

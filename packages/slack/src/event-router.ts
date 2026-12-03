@@ -371,10 +371,11 @@ export const HOST_ONLY_EVENT_FIELDS = [
 
 /**
  * Z 2026-11-27 — route-context fields only the host sets: `adminModeInstruction` (an admin's dashboard instruction in
- * 관리자 모드, which the #767 gate lets run without the owner). A Slack event never carries it; one that did is not
+ * 관리자 모드, which the #767 gate lets run without the owner) and (#1533) `admittedReplay` (a node card's emergency
+ * /compact replay of a turn the gate already let through). A Slack event never carries it; one that did is not
  * trusted (review R1).
  */
-export const HOST_ONLY_ROUTE_FIELDS = ['adminModeInstruction'] as const;
+export const HOST_ONLY_ROUTE_FIELDS = ['adminModeInstruction', 'admittedReplay'] as const;
 
 /** The event without the host-only fields (the same object when it has none). */
 export function withoutHostOnlyFields<T extends object>(event: T): T {
@@ -400,6 +401,8 @@ export class EventRouter {
   private readonly dispatchedIncidentAttempts = new Set<string>();
   private commandRouter: LegacyCommandRouter | null = null;
   private zRouter: ZRouter | null = null;
+  /** #1533 — the handler as given: the host's own replays (built here, never from a Slack event) go through it. */
+  private readonly hostHandler: MessageHandler;
 
   constructor(
     private app: App,
@@ -408,6 +411,7 @@ export class EventRouter {
   ) {
     // #854 — the one door Slack events come in by: fields only the host sets are never taken from one.
     const handle = messageHandler;
+    this.hostHandler = messageHandler;
     this.messageHandler = (event, say) => handle(withoutHostOnlyFields(event), say);
     if (deps.commandDeps) {
       this.commandRouter = eventRouterProviders.createLegacyCommandRouter(deps.commandDeps);
@@ -459,6 +463,10 @@ export class EventRouter {
       verbatimPrompt?: boolean;
       hostTurn?: boolean;
       dashboardClientRef?: string;
+      /** #1533 — nobody known said it: the replay says so too (`routeContext.actorUnknown`). */
+      actorUnknown?: boolean;
+      /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`), carried as it is. */
+      admittedReplay?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -470,6 +478,11 @@ export class EventRouter {
       ...(ctx.verbatimPrompt ? { verbatimPrompt: true } : {}),
       // A parked host turn: recorded as soma-work's (stream-executor origin).
       ...(ctx.hostTurn ? { hostTurn: true } : {}),
+      // #1533: a turn nobody known said — its replay is not the owner's own turn either.
+      ...(ctx.actorUnknown ? { actorUnknown: true } : {}),
+      // #1533 (review R1 · R2 of #1553): a node card's emergency /compact replay runs as the person who sent the
+      // overflowed turn — a turn the gate already let through; the stash's admission binds it to those very words.
+      ...(ctx.admittedReplay ? { admittedReplay: ctx.admittedReplay } : {}),
     };
     const syntheticEvent = {
       type: 'message',
@@ -500,7 +513,9 @@ export class EventRouter {
     });
 
     try {
-      await this.messageHandler(syntheticEvent, say);
+      // The host's own replay (built above from the stashed context, never from a Slack event): its host-only
+      // `admittedReplay` must reach the gate, so it skips the Slack door's host-only filter.
+      await this.hostHandler(syntheticEvent, say);
     } catch (err) {
       // Past the handoff boundary — do not rethrow (see doc comment above).
       this.logger.error('dispatchPendingUserMessage: downstream handler failed after handoff — not retried', {

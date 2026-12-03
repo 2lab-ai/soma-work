@@ -30,6 +30,7 @@ import { isSdkEffortLevel } from 'soma-lib';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { isAdminUser } from '../../admin-utils';
+import { moveLlmuxKeyToHelper } from '../../auth/llmux-key-helper';
 import {
   buildRepoContextBlock,
   buildThinkingOption,
@@ -44,6 +45,7 @@ import {
   checkEnvPluginMcpAccess,
   checkEnvSkillAccess,
   type EnvSkillRegistry,
+  envPluginDirectories,
   envSkillReadableSkillDirs,
   envSkillRegistry,
   envSkillSandboxDenyRead,
@@ -68,7 +70,7 @@ import {
 } from '../../sandbox/admin-sandbox-profile';
 import { extendSandboxWithGrant, loadDeploySandboxGrant } from '../../sandbox/deploy-sandbox-grant';
 import { DEV_DOMAIN_ALLOWLIST } from '../../sandbox/dev-domain-allowlist';
-import { launchAllFrom, mcpLaunchDir, wrapPluginLaunchers } from '../../sandbox/mcp-launch-dir';
+import { launchAllFrom, MCP_LAUNCH_DIR, mcpLaunchDir, wrapPluginLaunchers } from '../../sandbox/mcp-launch-dir';
 import { projectConfigRoot } from '../../sandbox/project-config-root';
 import { sandboxOffFor } from '../../sandbox/sandbox-state';
 import {
@@ -97,6 +99,7 @@ import {
   type NodeTurnPolicy,
   type NodeTurnsPort,
   NodeTurnUnavailableError,
+  type NodeUpload,
 } from '../node-placement';
 import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
@@ -1160,7 +1163,32 @@ export async function buildStreamOptions(
   if (nodePlacement && deps.nodeTurns) {
     const sessionKey = processOwner?.sessionKey ?? execCtx?.sessionKey;
     if (!sessionKey) throw new NodeTurnUnavailableError('세션 키 없이 노드 턴을 시작할 수 없습니다');
-    return nodeTurnOptions(options, {
+    // #1533 — the turn's uploads go to the node once (this turn's spawn fetches them), then the session holds none —
+    // once the turn is prepared (bot review of #1553): a turn refused before that keeps them for the next try.
+    const uploads = session?.nodeUploads ?? [];
+    // #1533 — the plugins by their paths here: the port bundles them by content hash, the node runs its own copies.
+    // Environment plugins stay on the main host — their skills are granted per person here (step 6b).
+    const envRegistry = deps.getEnvSkillRegistry?.() ?? envSkillRegistry(undefined, PLUGINS_DIR, CONFIG_FILE);
+    const envDirs = envPluginDirectories(envRegistry).map((dir) => path.resolve(dir));
+    const nodePlugins = (options.plugins ?? []).filter(
+      (plugin) =>
+        !envDirs.some(
+          (env) => path.resolve(plugin.path) === env || path.resolve(plugin.path).startsWith(env + path.sep),
+        ),
+    );
+    // Review R1 of #1553 — the ordinary assembly's plugin MCP boundary (#1241), for the node too: every stdio server a
+    // plugin declares is wrapped in the plugin cache to start from `/` before the bundle is made (the node's `/` — the
+    // node refuses a spawn whose servers would start from a `/` it can write), and a plugin whose servers cannot be
+    // wrapped goes with its MCP off (the node loads it with `--plugin-dir-no-mcp`).
+    const launchers = wrapPluginLaunchers(nodePlugins, MCP_LAUNCH_DIR, PLUGINS_DIR);
+    if (launchers.turnedOff.length > 0) {
+      logger.warn("A node turn's plugin MCP servers turned off: they could not be made to start from /", {
+        plugins: launchers.turnedOff,
+      });
+    }
+    const pluginDirs = launchers.plugins.map((plugin) => plugin.path);
+    const mcpOffPluginDirs = launchers.plugins.filter((plugin) => plugin.skipMcpDiscovery).map((plugin) => plugin.path);
+    const prepared = nodeTurnOptions(options, {
       placement: nodePlacement,
       port: deps.nodeTurns,
       sessionKey,
@@ -1170,7 +1198,16 @@ export async function buildStreamOptions(
       onClearances: (clearances) => {
         nodeClearances = clearances;
       },
+      // Review R1 of #1553 — a turn nobody known said (a host turn, a send with no signed-in actor) names no speaker:
+      // the owner's sandbox-off switch never applies to it.
+      ...(contextUser && slackContext?.actorUnknown !== true ? { speaker: contextUser } : {}),
+      pluginDirs,
+      mcpOffPluginDirs,
+      uploads,
+      networkOff: networkDisabled,
     });
+    if (session) delete session.nodeUploads;
+    return prepared;
   }
 
   // Project settings, the project MCP config and the `.claude` config trees come from an empty host directory no
@@ -1228,6 +1265,11 @@ export async function buildStreamOptions(
   if (contextUser && !sandboxDisabled) {
     addUploadRoots(options, [workingDirectory, options.env?.CLAUDE_CODE_TMPDIR]);
   }
+
+  // #1581 — the llmux key leaves the agent env (the shell, hooks and stdio MCP servers inherit it): the CLI reads it
+  // through `apiKeyHelper` from a file the sandboxed shell cannot read. A local turn only — the incident and node-card
+  // paths returned above (a node card's upstream is taken from this env on the main side, `llmUpstreamOf`).
+  moveLlmuxKeyToHelper(options, logger);
 
   return attachStderrCapture(options, logger, processOwner);
 }
@@ -1409,12 +1451,13 @@ function attachStderrCapture(
 
 /**
  * #1531 — the options a node turn keeps from the ordinary assembly: they mean the same on the node. Everything else
- * stays behind — plugins, project config, the sandbox profile and the system prompt (RN-4c builds the node's), the
- * main host's folders and read boundary; the MCP servers and the permission prompt go through the node-turn port
- * (#1532: relayed and gated). Fail closed: an option added to the ordinary assembly later does not reach a node turn
- * until it is listed here.
+ * stays behind — the plugin paths, the project config root and the sandbox profile (the node's own, #1533), the main
+ * host's folders and read boundary; the MCP servers and the permission prompt go through the node-turn port (#1532:
+ * relayed and gated). The system prompt goes as it is (#1533 — the CLI gets it on its stdin, not as a path). Fail
+ * closed: an option added to the ordinary assembly later does not reach a node turn until it is listed here.
  */
 const NODE_TURN_OPTION_KEYS = [
+  'systemPrompt',
   'model',
   'effort',
   'thinking',
@@ -1429,9 +1472,41 @@ const NODE_TURN_OPTION_KEYS = [
 ] as const;
 
 /**
- * A node turn's options: the node's folder, the env the port cut (no main credential or path — the node's proxy is the
- * CLI's LLM), the listed options of the ordinary assembly, its policy hook (which refuses the native file writers, R15),
- * and the port's remote spawner.
+ * #1533 (D3) — a node turn's SDK sandbox, the node profile's: writes held to the card's folder (the CLI's own default —
+ * no write root is added, so no path of either host is named), no command outside the sandbox, a node that cannot
+ * sandbox runs none (fail closed). The network is the dev allowlist, strict — or every domain when the node's owner, in
+ * their own turn, turned the allowlist off (review R1 of #1553: never another speaker's switch) — plus the node's
+ * loopback turn proxy (its git helper and gh wrapper reach the main side through it); weaker network isolation lets gh
+ * check TLS on macOS.
+ */
+function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']> {
+  return {
+    enabled: true,
+    autoAllowBashIfSandboxed: true,
+    failIfUnavailable: true,
+    allowUnsandboxedCommands: false,
+    enableWeakerNetworkIsolation: true,
+    network: {
+      ...(networkOff
+        ? { allowedDomains: ['*'] }
+        : { allowedDomains: [...DEV_DOMAIN_ALLOWLIST, NODE_TURN_PROXY_HOST], strictAllowlist: true }),
+      // The git helper connects to the turn proxy directly (`curl --noproxy '*'`, so the turn token passes no other
+      // proxy); the sandbox lets a command reach a loopback port only with local binding allowed (measured: without
+      // it `git credential fill` was refused in a sandboxed node turn).
+      allowLocalBinding: true,
+    },
+  };
+}
+
+/** The address a node's loopback turn proxy listens on (`packages/soma-agent/src/turn-proxy.ts`). */
+const NODE_TURN_PROXY_HOST = '127.0.0.1';
+
+/**
+ * A node turn's options: the card's folder relative to the node's work root (#1533 — the port's), the env the port cut
+ * (no main credential or path — the node's proxy is the CLI's LLM), the listed options of the ordinary assembly, project
+ * settings from the root the node makes (#1533), the node's sandbox profile unless the port says the owner's switch
+ * applies (D3), its policy hook (which refuses the native file writers, R15), and the port's remote spawner. The
+ * plugins go to the port by their paths here; the node puts its own copies in.
  */
 function nodeTurnOptions(
   ordinary: Options,
@@ -1445,6 +1520,15 @@ function nodeTurnOptions(
     readonly policy?: NodeTurnPolicy;
     /** #1532 — where the hook finds the turn's clearance records. */
     readonly onClearances: (clearances: NodeTurnClearances) => void;
+    /** #1533 — the turn's speaker (the owner's sandbox switch is the owner's turns only). */
+    readonly speaker?: string;
+    /** #1533 — the plugin folders here, environment plugins left out. */
+    readonly pluginDirs: readonly string[];
+    /** Review R1 of #1553 — those of {@link pluginDirs} whose MCP servers are off (they could not be wrapped). */
+    readonly mcpOffPluginDirs: readonly string[];
+    readonly uploads: readonly NodeUpload[];
+    /** #1533 — the speaker turned the sandbox network allowlist off (applied on the node owner's own turn only). */
+    readonly networkOff: boolean;
   },
 ): BuildStreamOptionsResult {
   const prepared = args.port.prepare({
@@ -1455,9 +1539,17 @@ function nodeTurnOptions(
     ...(ordinary.mcpServers ? { mcpServers: ordinary.mcpServers } : {}),
     ...(ordinary.permissionPromptToolName ? { permissionPromptToolName: ordinary.permissionPromptToolName } : {}),
     ...(args.policy ? { policy: args.policy } : {}),
+    ...(args.speaker ? { speaker: args.speaker } : {}),
+    pluginDirs: args.pluginDirs,
+    ...(args.mcpOffPluginDirs.length > 0 ? { mcpOffPluginDirs: args.mcpOffPluginDirs } : {}),
+    uploads: args.uploads,
   });
   args.onClearances(prepared.clearances);
-  const options: Options = { settingSources: [], plugins: [], env: prepared.env, cwd: args.placement.workDir };
+  // Project settings from the root the node makes (its `--project-config-root`): CLAUDE.md still from the folder.
+  const options: Options = { settingSources: ['project'], plugins: [], env: prepared.env, cwd: prepared.cwd };
+  // Review R1 of #1553 (P2) — the speaker's network switch on the node owner's own turn only: anyone else's turn on it
+  // (an admin's instruction, a turn nobody known said) keeps the default allowlist.
+  if (prepared.sandbox === 'on') options.sandbox = nodeSandboxProfile(args.networkOff && prepared.ownerTurn);
   const from = ordinary as Record<string, unknown>;
   const to = options as Record<string, unknown>;
   for (const key of NODE_TURN_OPTION_KEYS) if (from[key] !== undefined) to[key] = from[key];
@@ -1475,6 +1567,9 @@ function nodeTurnOptions(
     nodeId: args.placement.nodeId,
     sessionKey: args.sessionKey,
     model: options.model,
+    sandbox: prepared.sandbox,
+    plugins: args.pluginDirs.length,
+    uploads: args.uploads.length,
   });
   return attachStderrCapture(options, args.logger, args.processOwner, prepared.factory);
 }

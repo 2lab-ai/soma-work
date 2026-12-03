@@ -29,7 +29,14 @@ import { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import type { SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import { type Frame, fromWireData, MAX_FRAME_DATA_BYTES, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
+import {
+  type Frame,
+  fromWireData,
+  MAX_FRAME_DATA_BYTES,
+  type SpawnFrame,
+  type SpawnProfile,
+  toWireData,
+} from '@soma/remote-node/frames';
 import { inspectSpawnFrame, mainPathsOf, secretValuesOf } from '@soma/remote-node/wire-guard';
 import type { RemoteClaudeProcessFactory } from '../claude-child-process-registry';
 import { wireEnv } from './wire-env';
@@ -270,6 +277,13 @@ export interface RemoteSpawnTarget {
   /** The Claude Code version this side's SDK pins; the node runs its own executable for it. */
   readonly cliVersion: string;
   /**
+   * #1533 — the folder every spawn names, relative to the node's work root (it stands in for the SDK's `cwd`, so no node
+   * path crosses). Absent: the SDK's (RN-1).
+   */
+  readonly cwd?: string;
+  /** #1533 — the node profile every spawn asks for (plugin bundles by hash, uploads). Absent: none. */
+  readonly profile?: SpawnProfile;
+  /**
    * The turn token for `turnId` (#1531), put on its spawn frame — issued once the frame passed the guard, before the
    * channel opens. Absent: the spawn frame carries none (RN-1).
    */
@@ -293,11 +307,12 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
   return (options: SpawnOptions, onStderr?: (data: string) => void) => {
     const turnId = randomUUID();
     const frame = {
-      cwd: options.cwd ?? '',
+      cwd: target.cwd ?? options.cwd ?? '',
       args: options.args,
       env: wireEnv(options.env),
       cliVersion: target.cliVersion,
       turnId,
+      ...(target.profile ? { profile: target.profile } : {}),
     };
     const secretValues = [...secretValuesOf(options.env), ...(target.secretValues ?? [])];
     const mainPaths = [...mainPathsOf(options.env), ...(target.mainPaths ?? [])];

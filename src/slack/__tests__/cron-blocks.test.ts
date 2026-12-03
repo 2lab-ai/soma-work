@@ -38,6 +38,22 @@ describe('cronActionId round-trip', () => {
 });
 
 describe('buildCronCard', () => {
+  it('shows a host-set precheck read-only, and "last:" is the last real fire, not a skipped minute', () => {
+    const { blocks } = buildCronCard({
+      jobs: [
+        job({
+          precheck: { path: '/srv/prechecks/work-due.sh', args: ['deploy/staging'] },
+          lastRunMinute: '2026-01-02T03:20',
+          lastRunAt: '2026-01-02T03:10:00.000Z',
+        }),
+      ],
+      isAdmin: false,
+    });
+    const text = blocks.find((b: any) => b.type === 'section' && b.text.text.includes('daily-report')).text.text;
+    expect(text).toContain('/srv/prechecks/work-due.sh deploy/staging');
+    expect(text).toContain('last: 2026-01-02T03:10');
+  });
+
   it('renders per-job section + actions (model select, target select, delete button)', () => {
     const { blocks } = buildCronCard({ jobs: [job()], isAdmin: false });
     const actions = blocks.find((b: any) => b.type === 'actions');

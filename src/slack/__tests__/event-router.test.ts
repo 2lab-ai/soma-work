@@ -119,6 +119,35 @@ describe('EventRouter', () => {
       );
     });
 
+    it('#1533 (review R2 of #1553): the replay carries the stash’s admission as it is; one without carries none (as before)', async () => {
+      await router.dispatchPendingUserMessage(
+        { channel: 'C123', threadTs: '111.222', user: 'U_ADMIN', ts: '111.336', admittedReplay: 'a'.repeat(64) },
+        '관리자 지시',
+      );
+      expect(mockMessageHandler).toHaveBeenCalledWith(
+        expect.objectContaining({ user: 'U_ADMIN', routeContext: { admittedReplay: 'a'.repeat(64) } }),
+        expect.any(Function),
+      );
+      vi.mocked(mockMessageHandler).mockClear();
+      await router.dispatchPendingUserMessage(
+        { channel: 'C123', threadTs: '111.222', user: 'U1', ts: '111.337' },
+        '평범',
+      );
+      expect(vi.mocked(mockMessageHandler).mock.calls[0][0]).not.toHaveProperty('routeContext');
+    });
+
+    it('#1533 (review R1 of #1553): replays a turn with no known speaker as one — routeContext.actorUnknown', async () => {
+      await router.dispatchPendingUserMessage(
+        { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.334', actorUnknown: true },
+        '대시보드 지시',
+        { compactRedispatch: true },
+      );
+      expect(mockMessageHandler).toHaveBeenCalledWith(
+        expect.objectContaining({ user: 'U123', routeContext: { compactRedispatch: true, actorUnknown: true } }),
+        expect.any(Function),
+      );
+    });
+
     it('replays a parked dashboard send with its ref — the turn it records carries it (#785)', async () => {
       await router.dispatchPendingUserMessage(
         { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.335', dashboardClientRef: 'optimistic-1-ab' },

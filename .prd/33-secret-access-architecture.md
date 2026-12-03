@@ -96,8 +96,8 @@ server-tools 원본 절(`{"$secret"}`이 풀리기 전)에서, 도구가 읽는 
 | `gh_read` · `gh_pr` | `github` | — |
 | `cf_api` | `cloudflare`(한 계정) · `cloudflare.accounts.<account>` (+ `sources`가 있으면 `github`) | `account` |
 | `login` | `web.logins.<name>` | 로그인 이름 인자 |
-| `phone_call` | `phone` | — |
-| `list` · `list_service` · `list_stack` · `logs` · `ssh_exec` · `phone_calls` | (비밀 없음) | — |
+| 전화 MCP `call` (#1578 D3 전에는 server-tools `phone_call`) | `line`이 가리키는 서버의 `phone` | — |
+| `list` · `list_service` · `list_stack` · `logs` · `ssh_exec` · 전화 MCP `calls` | (비밀 없음) | — |
 
 카탈로그(§2.1)가 도구 → 읽는 곳을 함께 가진다 — 표가 두 곳에 생기지 않게. 카탈로그에 없는 도구 = 서버 절 전체(닫는 쪽).
 

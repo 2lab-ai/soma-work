@@ -1217,3 +1217,65 @@ describe('P9 — the CPU cap on the task', () => {
     expect(off).not.toContain('>한도</span>');
   });
 });
+
+/**
+ * V4c.3 (#1533, RN-4c, R21 — review R1 of #1553): a node card's 프로세스 tab, pause and detail say the feature is not
+ * on node cards yet — the server's 409 `node_card_unsupported` sentence — never "다른 soma-work 인스턴스의 작업" (the
+ * other 409 the tab knows) nor "그 사이 프로세스가 바뀌었어요".
+ */
+describe('P9 — a node card (R21)', () => {
+  const NODE_TEXT = '노드 카드에서는 아직 지원 안 함 — 프로세스 보기 · 일시정지 (RN-6)';
+  const REFUSED = { error: NODE_TEXT, code: 'node_card_unsupported' };
+
+  it('the tab paints the refusal’s sentence (escaped), not "another instance"; a bare 409 still says another instance', () => {
+    const e = load<{ panelProcsHtml: (st: unknown, canControl: boolean) => string }>(TAB_FNS, ['PROC_STATE_LABEL']);
+    const html = e.panelProcsHtml({ status: 409, refusal: NODE_TEXT }, true);
+    expect(html).toContain('노드 카드에서는 아직 지원 안 함');
+    expect(html).not.toContain('다른 soma-work 인스턴스');
+    expect(e.panelProcsHtml({ status: 409, refusal: '<i>x</i>' }, true)).toContain('&lt;i&gt;x&lt;/i&gt;');
+    expect(e.panelProcsHtml({ status: 409 }, true)).toContain('다른 soma-work 인스턴스');
+  });
+
+  it('a refused pause or detail names the node card, not a changed process', () => {
+    const e = load<{
+      procsFailText: (s: number, c?: string, m?: string) => string;
+      procDetailFailText: (s: number, c?: string, m?: string) => string;
+    }>([...TAB_FNS, 'procsFailText', 'procDetailFailText'], ['PROC_STATE_LABEL']);
+    expect(e.procsFailText(409, 'node_card_unsupported', NODE_TEXT)).toBe(NODE_TEXT);
+    expect(e.procDetailFailText(409, 'node_card_unsupported', NODE_TEXT)).toBe(NODE_TEXT);
+    // Without the server's sentence: still the node card's, never the stale-process one.
+    expect(e.procsFailText(409, 'node_card_unsupported')).toContain('노드 카드에서는 아직 지원 안 함');
+    expect(e.procDetailFailText(409, 'node_card_unsupported')).toContain('노드 카드에서는 아직 지원 안 함');
+    expect(e.procsFailText(409, 'stale')).toContain('프로세스가 바뀌었어요');
+  });
+
+  it('executed: the list read keeps the refusal’s sentence and the tab shows it', async () => {
+    let painted = '';
+    const e = load<{ renderPanelProcs(): void; __get(n: string): any }>(
+      [...TAB_FNS, 'procsFailText', 'paintPanelProcs', 'procsFetch', 'procsControl', 'renderPanelProcs'],
+      ['PROCS_POLL_MS', 'PROCS_READ_TIMEOUT_MS', 'PROCS_CONTROL_TIMEOUT_MS', '_procs', 'PROC_STATE_LABEL'],
+      {
+        document: { getElementById: () => ({ _wired: true, addEventListener: () => {} }), hidden: false },
+        fetch: () => Promise.resolve({ status: 409, ok: false, json: async () => REFUSED }),
+        writePanelPart: (_el: unknown, html: string) => {
+          painted = html;
+        },
+        isSiblingSession: () => false,
+        dashToast: () => {},
+        refreshCsrfToken: async () => {},
+        _panelMid: 'procs',
+        panelSessionKey: 'k1',
+        _sessionCache: { k1: { ownerId: 'U1' } },
+        _csrfToken: 't',
+        currentUserId: 'U1',
+      },
+    );
+    e.renderPanelProcs();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(e.__get('_procs').status).toBe(409);
+    expect(painted).toContain('노드 카드에서는 아직 지원 안 함');
+    expect(painted).not.toContain('다른 soma-work 인스턴스');
+    clearInterval(e.__get('_procs').timer);
+  });
+});

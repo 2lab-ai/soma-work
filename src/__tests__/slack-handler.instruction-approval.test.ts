@@ -8,6 +8,7 @@ vi.mock('../slack/autoskill-fire', () => ({
 }));
 
 import type { FollowupQueueSnapshot } from '@soma/slack/followup-queue';
+import { replayAdmission } from '@soma/slack/replay-admission';
 import { InstructionApprovals } from '../instruction-approval';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { SlackHandler } from '../slack-handler';
@@ -360,6 +361,44 @@ describe('SlackHandler — someone else’s instruction waits for the owner (#76
       await handler.handleMessage(message({ user: 'U_OTHER', ts: '303.5', text: '!' }), say);
       expect(abort).not.toHaveBeenCalled();
       expect(approvals.pendingFor(SESSION_KEY)[0]).toMatchObject({ requesterId: 'U_OTHER', count: 1 });
+    });
+  });
+
+  // #1533 (review R2 of #1553): a node card's emergency /compact replay runs as the person who sent the overflowed turn
+  // — a turn the gate already let through. The host's mark admits that very message only: bound to its session, its
+  // sender, its ts and the sha256 of its words. Edited words, another message or a bare claim go through the gate.
+  describe('the admitted replay of a node card', () => {
+    const replay = (over: Record<string, unknown> = {}, admission?: string) => {
+      const base = { user: 'U_OTHER', ts: '301.5', text: '관리자 지시', ...over } as Record<string, any>;
+      const mark =
+        admission ??
+        replayAdmission({
+          channel: base.channel ?? message().channel,
+          threadTs: base.thread_ts ?? message().thread_ts,
+          user: 'U_OTHER',
+          ts: '301.5',
+          text: '관리자 지시',
+        });
+      return message({ ...base, routeContext: { admittedReplay: mark } } as any);
+    };
+
+    it('the untouched replay runs as its sender, not held again', async () => {
+      await handler.handleMessage(replay(), say);
+      expect(approvals.pendingFor(SESSION_KEY)).toEqual([]);
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+    });
+
+    it('edited words (a queued replay’s Edit) go through the gate', async () => {
+      await handler.handleMessage(replay({ text: '고친 지시' }), say);
+      expect(startWithContinuation).not.toHaveBeenCalled();
+      expect(approvals.pendingFor(SESSION_KEY)[0]).toMatchObject({ requesterId: 'U_OTHER', preview: '고친 지시' });
+    });
+
+    it('the same mark on another message, or a mark that is not the admission, admits nothing', async () => {
+      await handler.handleMessage(replay({ ts: '301.9' }), say);
+      await handler.handleMessage(replay({ ts: '302.1' }, 'true'), say);
+      expect(startWithContinuation).not.toHaveBeenCalled();
+      expect(approvals.pendingFor(SESSION_KEY)[0]).toMatchObject({ requesterId: 'U_OTHER', count: 2 });
     });
   });
 

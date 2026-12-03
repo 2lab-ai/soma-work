@@ -45,6 +45,17 @@ describe('withoutHostOnlyFields', () => {
     expect(withoutHostOnlyFields(untouched)).toBe(untouched);
   });
 
+  // #1533 (review R1 of #1553) — the admitted-replay mark lets a message skip the owner's approval: host-only.
+  it('drops the admitted-replay mark a Slack event claims', () => {
+    const clean = withoutHostOnlyFields({
+      user: 'U_OTHER',
+      channel: 'C1',
+      ts: '1.1',
+      routeContext: { admittedReplay: true, verbatimPrompt: true },
+    }) as Record<string, any>;
+    expect(clean.routeContext).toEqual({ verbatimPrompt: true });
+  });
+
   it('an event with none of them is returned as is', () => {
     const event = { user: 'U1', channel: 'C1', ts: '1.1', text: 'hi' };
     expect(withoutHostOnlyFields(event)).toBe(event);
