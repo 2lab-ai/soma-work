@@ -8,7 +8,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AGENT_ENV_ALLOWLIST, NodeConfigError, nodeCliEnv, readNodeConfig, runnablePath } from '../node-env';
+import {
+  AGENT_ENV_ALLOWLIST,
+  NodeConfigError,
+  nodeCliEnv,
+  pathWithin,
+  readNodeConfig,
+  runnablePath,
+} from '../node-env';
 import { agentPaths } from '../paths';
 
 const dirs: string[] = [];
@@ -174,6 +181,35 @@ describe('runnablePath — the CLI PATH holds no folder a turn writes', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // Required bot review of #1564 at 06d81e7d (P1): a hard link is another name for the same program — one inside a
+  // writable root lets a turn rewrite the PATH program through it, though the program's own folder is elsewhere.
+  it('drops a PATH folder holding a program that has a hard link inside a writable root', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runnable-hardlink-')));
+    const work = path.join(root, 'soma-work');
+    const bin = path.join(root, 'bin');
+    const plain = path.join(root, 'plain-bin');
+    for (const folder of [work, bin, plain]) fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.linkSync(path.join(bin, 'git'), path.join(work, 'git-alias'));
+    fs.writeFileSync(path.join(plain, 'tool'), '#!/bin/sh\n', { mode: 0o755 });
+    try {
+      expect(runnablePath([bin, plain, '/usr/bin'].join(':'), [work])).toBe([plain, '/usr/bin'].join(':'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Required bot review of #1564 at 06d81e7d (P1): macOS file systems match names regardless of Unicode normalization —
+  // `café` written precomposed and decomposed is one folder, so it is one folder for the writable-root test too.
+  it.runIf(process.platform === 'darwin')(
+    'on macOS a path is within a root whatever the Unicode normalization of either',
+    () => {
+      expect(pathWithin('/Users/x/caf\u0065\u0301/bin', '/Users/x/caf\u00e9')).toBe(true);
+      expect(pathWithin('/Users/x/caf\u00e9/bin', '/Users/x/caf\u0065\u0301')).toBe(true);
+      expect(pathWithin('/Users/x/cafe/bin', '/Users/x/caf\u00e9')).toBe(false);
+    },
+  );
 
   // Bot review at 38427036 (P1): the whole class of links on a PATH entry's way — the CLI gets each folder as the file
   // system resolves it now, so no link a turn could make or swap later stays on its PATH: one resolving into the work
