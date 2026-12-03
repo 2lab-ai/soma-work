@@ -138,18 +138,6 @@ export function runnablePath(
   // sandbox-off turn writes the whole work root): its folder goes too. Review round 4 (astra P1) — so does a folder
   // whose programs could not all be looked at (its listing, an entry's lstat or a link's readlink failed): the CLI runs
   // a program it knows by name from a folder it cannot list.
-  // Required bot review of #1564 at 06d81e7d (P1): a hard link is the same program under another name — one inside a
-  // writable root lets a turn rewrite it there. A link can only share the device it is on, so a program with more than
-  // one name, on the device of a writable root, that this user may write, counts as reachable from it (the other name
-  // is not looked for).
-  const rootDevices = new Set<number>();
-  for (const root of roots) {
-    try {
-      rootDevices.add(fs.statSync(root).dev);
-    } catch {
-      // Not there (yet): nothing is linked into it.
-    }
-  }
   const unsafeFolder = (folder: string) => {
     let names: string[];
     try {
@@ -164,16 +152,7 @@ export function runnablePath(
           const places = resolutionPlaces(entry, { everyStep: true });
           if (places === undefined || places.some(writes)) return true;
         }
-        const program = fs.statSync(entry);
-        if (!program.isFile() || program.nlink < 2 || !rootDevices.has(program.dev)) return false;
-        // Rewriting it through another name still needs write permission on the program itself: a system program this
-        // user cannot write (macOS reports its sealed system volume with the data volume's device) stays.
-        try {
-          fs.accessSync(entry, fs.constants.W_OK);
-          return true;
-        } catch {
-          return false;
-        }
+        return rewritableThroughHardLink(entry, roots);
       } catch {
         return true;
       }
@@ -208,6 +187,38 @@ export function runnablePath(
     );
   }
   return system.join(path.delimiter);
+}
+
+/**
+ * Required bot reviews of #1564 at 06d81e7d · 7560a189 (P1) — whether a turn could rewrite `file` through a hard link: a
+ * hard link is the same program under another name, and one inside a writable root lets a turn rewrite it there. A link
+ * can only share the device it is on, so a file with more than one name, on the device of one of `roots`, that this user
+ * may write, counts as reachable from them (the other name is not looked for). A file this user cannot write stays —
+ * macOS reports its sealed system volume with the data volume's device, so `/usr/bin`'s multi-linked programs share it.
+ * A file that cannot be looked at counts as reachable (fail closed).
+ */
+export function rewritableThroughHardLink(file: string, roots: readonly string[]): boolean {
+  const devices = new Set<number>();
+  for (const root of roots) {
+    try {
+      devices.add(fs.statSync(root).dev);
+    } catch {
+      // Not there (yet): nothing is linked into it.
+    }
+  }
+  let program: fs.Stats;
+  try {
+    program = fs.statSync(file);
+  } catch {
+    return true;
+  }
+  if (!program.isFile() || program.nlink < 2 || !devices.has(program.dev)) return false;
+  try {
+    fs.accessSync(file, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

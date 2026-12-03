@@ -41,7 +41,7 @@ import {
   packPluginBundle,
   unpackPluginBundle,
 } from '@soma/remote-node/plugin-bundle';
-import { pathWithin, resolutionPlaces, TURN_TEMP_ROOTS } from './node-env';
+import { pathWithin, resolutionPlaces, rewritableThroughHardLink, TURN_TEMP_ROOTS } from './node-env';
 import type { AgentHome } from './paths';
 
 export class NodeProfileError extends Error {
@@ -295,6 +295,8 @@ export function programFolders(
       for (const place of resolutionPlaces(spelling) ?? ['/.']) add(path.dirname(place));
       const steps = resolutionPlaces(spelling, { everyStep: true }) ?? [];
       if (steps.some((step) => roots.some((root) => pathWithin(step, root)))) add('/');
+      // Required bot review of #1564 at 7560a189 (P1) — a program a turn could rewrite through a hard link: `/` too.
+      if (rewritableThroughHardLink(spelling, roots)) add('/');
     }
   }
   if (env.CLAUDE_CONFIG_DIR !== undefined && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) add(env.CLAUDE_CONFIG_DIR);
