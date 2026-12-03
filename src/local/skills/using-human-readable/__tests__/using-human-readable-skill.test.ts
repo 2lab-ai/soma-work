@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+// @ts-expect-error — plain ESM script shipped with the skill, no type declarations
 import { CHECK_IDS, MAX_EXEC_LETTERS, MAX_TABLE_ROWS } from '../scripts/check-first-screen.mjs';
 
 const ROOT = resolve(__dirname, '..');
