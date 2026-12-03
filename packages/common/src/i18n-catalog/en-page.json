@@ -508,6 +508,7 @@
   "대기 중인 goal ": "Queued goals: ",
   "대기열": "Queued",
   "대기열에 넣음 (세션 사용 중 — 이후 실행 결과는 기록 없음)": "Queued (session busy — later run results are not recorded)",
+  "건너뜀 (사전 검사: 할 일 없음)": "Skipped (precheck: nothing to do)",
   "대로 작업을 시작합니다": " — starts the work as planned",
   "대시보드": "Dashboard",
   "대시보드 · 이슈 · PR · 종료": "Dashboard · Issue · PR · End",

@@ -577,6 +577,21 @@ describe('laneData — the CRON plan as the element’s lane', () => {
     );
   });
 
+  it('a precheck skip is not a run: never counted, shown as skipped in the strip; a failed precheck is a failure', () => {
+    const f = laneFns();
+    const rows = [
+      run(5 * M, { status: 'skipped', executionPath: 'precheck', repeats: 12 }),
+      run(20 * M, { status: 'failed', executionPath: 'precheck', error: 'precheck: exit 2' }),
+    ];
+    const plan = f.planCronLane(empty, [job('job-pre', 'nightly-check', 10 * M, rows, { historyCap: 20 })], null);
+    expect(f.cronDayRuns(plan).map((r: any) => [r.at, r.status])).toEqual([[NOWC - 20 * M, 'failed']]);
+    const strip = f.laneData(plan).lane.jobs[0].runs;
+    expect(strip[0]).toMatchObject({ at: NOWC - 5 * M, status: 'unknown' });
+    expect(strip[0].label).toContain('건너뜀');
+    expect(strip[0].label).toContain('12');
+    expect(strip[1]).toMatchObject({ status: 'failed', error: 'precheck: exit 2' });
+  });
+
   it('a live card with no record is not counted; an idle one is +미확인, never a success (review R1)', () => {
     const f = laneFns();
     const idle = card('k-old', 'job-qa', 'nightly-qa', { lastActivity: new Date(NOWC - 3 * HR).toISOString() });

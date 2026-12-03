@@ -16,6 +16,7 @@
   "\n남은 시간: ~{0}": "\nTime remaining: ~{0}",
   "\n스레드 헤더는 대시보드 설정 › 대시보드 화면 › 스레드 카드를 따릅니다. 이 테마를 헤더에도 쓰려면 거기서 \"서버 슬랙 테마\"를 고르세요.": "\nThread headers follow Dashboard settings › Dashboard view › Thread card. To use this theme for headers too, choose \"Server Slack theme\" there.",
   "\n실행 허용: {0}": "\nAllowed to run: {0}",
+  "\n사전 검사 (호스트 설정): `{0}`": "\nPrecheck (host-set): `{0}`",
   "\n예상 시간: {0}": "\nEstimated: {0}",
   "\n진행률: {0}%": "\nProgress: {0}%",
   "\n프롬프트를 함께 전달하려면: `new {0}`": "\nTo include a prompt: `new {0}`",

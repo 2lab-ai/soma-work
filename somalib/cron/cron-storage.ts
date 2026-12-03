@@ -33,6 +33,19 @@ export interface CronModelConfig {
   model?: string;
 }
 
+/**
+ * A host-side check a scheduled fire runs before it starts a session: exit 0 fires, exit 1 skips quietly, anything
+ * else (or a timeout, or a path outside `SOMA_CRON_PRECHECK_DIR`) does not fire. Set only by editing the jobs file on
+ * the host — no storage write path (and so no cron tool) sets, changes or drops it.
+ */
+export interface CronPrecheck {
+  /** Absolute path of an executable inside `SOMA_CRON_PRECHECK_DIR` (after symlinks are resolved). */
+  path: string;
+  args?: string[];
+  /** Default 20 000; capped at 120 000. */
+  timeoutMs?: number;
+}
+
 export interface CronJob {
   id: string;
   name: string;
@@ -66,6 +79,20 @@ export interface CronJob {
    * carries the grants and a delete disposes of them.
    */
   runAllowlist?: string[];
+  /** Host-only gate run before each SCHEDULED fire (a manual run skips it). See {@link CronPrecheck}. */
+  precheck?: CronPrecheck;
+}
+
+/**
+ * A job's precheck as one line (`<path> <args…>`) for read-only listings, or undefined when it has none. The jobs
+ * file is hand-edited, so a malformed value still renders instead of throwing.
+ */
+export function describeCronPrecheck(precheck: unknown): string | undefined {
+  if (precheck === undefined) return undefined;
+  const p = precheck as Partial<CronPrecheck> | null;
+  if (!p || typeof p.path !== 'string') return '(invalid — the job does not fire)';
+  const args = Array.isArray(p.args) ? p.args.map(String) : [];
+  return [p.path, ...args].join(' ');
 }
 
 /** May `userId` fire this job on demand? Owner always may; others need the allowlist. */
@@ -105,8 +132,10 @@ export interface CronExecutionRecord {
   jobId: string;
   jobName: string;
   executedAt: string;
-  status: 'success' | 'failed' | 'queued';
-  executionPath: 'idle_inject' | 'busy_queue' | 'new_thread' | 'dm' | 'thread_reply';
+  /** `skipped` — the job's precheck said there is nothing to do (exit 1): no session, no post. */
+  status: 'success' | 'failed' | 'queued' | 'skipped';
+  /** `precheck` — the fire stopped at its precheck (skipped, or failed closed). */
+  executionPath: 'idle_inject' | 'busy_queue' | 'new_thread' | 'dm' | 'thread_reply' | 'precheck';
   error?: string;
   sessionKey?: string;
   /**
@@ -117,6 +146,12 @@ export interface CronExecutionRecord {
   triggeredBy?: string;
   /** Fired by hand (Slack ▶, `cron run`, the dashboard's 지금 실행) — the owner's own press too. Absent for a scheduled fire. */
   manual?: true;
+  /**
+   * How many consecutive precheck rows of the same status this row stands for; `executedAt` and `error` are the
+   * newest. Absent = 1. A job that checks every few minutes would otherwise push its real runs out of the kept history.
+   * Not keyed on `error`: a failing script's stderr can carry a timestamp.
+   */
+  repeats?: number;
 }
 
 interface CronHistoryData {
@@ -181,8 +216,14 @@ export class CronStorage {
     return this.load().jobs.filter((j) => j.owner === owner);
   }
 
-  /** Add a new job. Throws on duplicate name for same owner. */
-  addJob(job: Omit<CronJob, 'id' | 'createdAt' | 'lastRunAt' | 'lastRunMinute' | 'lastRunDate'>): CronJob {
+  /**
+   * Add a new job. Throws on duplicate name for same owner. A `precheck` in the input is dropped: it is host-only
+   * (see {@link CronPrecheck}), and callers pass tool arguments through here.
+   */
+  addJob(
+    input: Omit<CronJob, 'id' | 'createdAt' | 'lastRunAt' | 'lastRunMinute' | 'lastRunDate' | 'precheck'>,
+  ): CronJob {
+    const { precheck: _hostOnly, ...job } = input as typeof input & { precheck?: unknown };
     const data = this.load();
 
     // Check duplicate
@@ -321,6 +362,19 @@ export class CronStorage {
     return job;
   }
 
+  /**
+   * Advance only the dedup minute: the minute was handled (a precheck skipped it or failed closed) but nothing fired,
+   * so `lastRunAt` — the last real fire — stays as it was.
+   */
+  markMinuteHandled(jobId: string, now: Date): void {
+    const data = this.load();
+    const job = data.jobs.find((j) => j.id === jobId);
+    if (!job) return;
+
+    job.lastRunMinute = now.toISOString().slice(0, 16);
+    this.save(data);
+  }
+
   /** Update lastRunAt and lastRunMinute for a job. */
   updateLastRun(jobId: string, now: Date): void {
     const data = this.load();
@@ -386,11 +440,20 @@ export class CronStorage {
    */
   addExecution(record: Omit<CronExecutionRecord, 'executedAt'>): void {
     const data = this.loadHistory();
+    const executedAt = new Date().toISOString();
 
-    data.history.push({
-      ...record,
-      executedAt: new Date().toISOString(),
-    });
+    // A precheck row with the same status as the job's newest row replaces it (moved to the end — the newest event).
+    let repeats: number | undefined;
+    if (record.executionPath === 'precheck') {
+      let at = data.history.length - 1;
+      while (at >= 0 && data.history[at].jobId !== record.jobId) at--;
+      const prev = at >= 0 ? data.history[at] : undefined;
+      if (prev?.executionPath === 'precheck' && prev.status === record.status) {
+        repeats = (prev.repeats ?? 1) + 1;
+        data.history.splice(at, 1);
+      }
+    }
+    data.history.push({ ...record, executedAt, ...(repeats ? { repeats } : {}) });
 
     // S3: FIFO trim — keep only last MAX_HISTORY_PER_JOB per job
     const byJob = new Map<string, CronExecutionRecord[]>();
