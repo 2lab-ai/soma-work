@@ -37,3 +37,37 @@ Loop: ./loop.md · 라운드를 닫을 때마다 맨 아래에 블록 하나를 
 | 두 번째 dev 호스트 | 0 | 0 | 있음 (`data/gh`) | — |
 
 결정 10 ④는 `github` 절이 있는 유일한 호스트에서 선다. D3 실측(시험 회선)은 소유자 dev 호스트에서 한다.
+
+## R2 — closed 2026-12-03
+
+- 측정: D2 ✅ · D3 ✅ · 결과: 스킬 · 배포 프롬프트가 봇 `gh`로 읽고, 옛 GitHub 도구에 안내가 붙고, 전화가 `phone` MCP로 옮겨져 dev 호스트 셋에 배포됨 · 닫은 행: D2, D3 · PR #1588, #1590
+
+### Closed rows
+
+| ID | 단위 | 끝 조건 | Status | 리시트 |
+|---|---|---|---|---|
+| D2 | 호출처 전환 · 옛 도구 안내 (44 §3) | S8, 스킬 시험, dev 배포 뒤 옛 도구 응답에 안내 블록 | ✅ | #1588 `8de8dd422` · 게이트 1376 · 외부 리뷰 APPROVE · CI 녹색 · 배포 run 47036781498 · 실측 위 라운드 절 |
+| D3 | 전화 → `phone` MCP (44 §4) | S9, dev 배포 뒤 `tools/list` · `calls` 실측 | ✅ | #1590 `098916216` · 게이트 2117 · lean `--check` ok · 외부 리뷰 APPROVE · CI 녹색(재실행 1) · 배포 run 47045370645 · 실측 위 라운드 절 |
+
+### Round section (as it was in loop.md)
+
+## 라운드 2 — D2 · D3
+
+- D2: 게이트 1376 통과 · 외부 리뷰 APPROVE · CI 대기 → 머지 · dev 배포 · 실측.
+- D3: 게이트 1830 + phone 서비스 161 통과 · 외부 리뷰 APPROVE(권고: 비밀 두 개짜리 절 시험 → 추가) · CI 대기 → 머지 · dev 배포 · 실측.
+- 결과: D2 #1588 머지 `8de8dd422` · 배포 run 47036781498 · 실측(고객 dev 호스트): 옛 도구 설명 앞 "Going away", `gh_pr view` 2블록(첫 블록 JSON 그대로), 배포된 스킬 · 프롬프트에 `gh_read` 0. D3 #1590 머지 `098916216` · 배포 run 47045370645 · 실측: 두 호스트 server-tools `tools/list`에 전화 도구 없음(13개), phone `call` · `calls`(line) 노출, 회선 있는 호스트에서 `calls` 읽기 OK, 회선 없는 호스트 거절. 실제 발신 없음.
+- 리뷰: D2 · D3 외부 리뷰 APPROVE(D3 권고 — 비밀 두 개 절 시험 추가). D3 CI quality-gates 1회 실패 = 무관한 `session-registry-sleep-warning-ts` 뒷정리 경쟁(ENOTEMPTY), 재실행 통과.
+
+## R3 — closed 2026-12-03
+
+- 측정: D3-call ⚫ · 결과: 실제 발신 시험을 소유자 결정으로 하지 않음 · 닫은 행: D3-call
+
+### Closed rows
+
+| ID | 단위 | 끝 조건 | Status | 리시트 |
+|---|---|---|---|---|
+| D3-call | 전화 실제 발신 1회 (S9 끝) | 소유자가 정한 번호로 `call` → 대화록 · 원장 `phone.call` | ⚫ | 소유자 SSOT_6 "걸지 마라" — S9는 `calls` 읽기 · 도구 목록 · 권한 시험으로 닫음 |
+
+### Round section (as it was in loop.md)
+
+- D3-call은 문이었다: 실제 전화는 돈이 들고 사람에게 닿는다 — 번호는 소유자가 정한다. 2026-12-03 소유자가 걸지 않기로 했다.

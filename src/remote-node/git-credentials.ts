@@ -22,6 +22,12 @@
  * to a bound ({@link DEFAULT_REVOKE_RETRY}), until GitHub revokes it or it expires. Revocations of one ledger run one
  * at a time in this process, so two never pick the same token.
  *
+ * A turn's tokens are reused and capped (#1550): while a token of the turn for its repository has more than
+ * {@link GIT_TOKEN_REUSE_MARGIN_MS} left, the helper's next request gets the same one (a `git push` asks several
+ * times), one turn's requests are served one at a time (concurrent ones get the one token), and a turn is given at most
+ * {@link MAX_GIT_TOKENS_PER_TURN} over its life. Ended entries (`revoked`, `expired`) older than
+ * {@link GIT_TOKEN_LEDGER_RETENTION_MS} are dropped when the ledger is written; a usable one never is.
+ *
  * What the node does with a token it was given cannot be taken back before the revoke — the owner of the node can read
  * the helper's output (D2's cost, ADR 0004).
  */
@@ -35,6 +41,13 @@ import type { TurnBinding } from './turn-tokens';
 export const GIT_TOKEN_LEDGER_FILE = NODE_GIT_TOKEN_LEDGER_FILE;
 /** How a revoke GitHub refused is tried again: first after `firstMs`, then twice as long each time, never past `maxMs`. */
 export const DEFAULT_REVOKE_RETRY = Object.freeze({ firstMs: 30_000, maxMs: 10 * 60_000 });
+/** #1550 — a turn's token is handed out again while it has more than this left; nearer its expiry a new one is minted. */
+export const GIT_TOKEN_REUSE_MARGIN_MS = 5 * 60_000;
+/** #1550 — the most tokens one turn is given over its life (reuse makes one the rule; an hour-long turn needs two). */
+export const MAX_GIT_TOKENS_PER_TURN = 4;
+/** #1550 — how long an ended entry (`revoked`, `expired`) stays in the ledger before a write drops it. */
+export const GIT_TOKEN_LEDGER_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
 /** What a node turn's git token may do: the repository's contents and its pull requests. Nothing else. */
 export const GIT_TOKEN_PERMISSIONS = Object.freeze({ contents: 'write', pull_requests: 'write' } as const);
 export type GitTokenPermissions = typeof GIT_TOKEN_PERMISSIONS;
@@ -179,18 +192,21 @@ function repositoryOfPath(gitPath: string): string | undefined {
   return REPO.test(trimmed) ? trimmed.toLowerCase() : undefined;
 }
 
-/** Revocations of one ledger file, one at a time in this process (keyed by the file): two never pick the same token. */
+/**
+ * Work on one key, one at a time in this process: revocations of one ledger file (two never pick the same token), and
+ * (#1550) the issues of one turn (concurrent helper requests get one token).
+ */
 const ledgerQueues = new Map<string, Promise<unknown>>();
 
-function oneAtATime<T>(file: string, run: () => Promise<T>): Promise<T> {
-  const next = (ledgerQueues.get(file) ?? Promise.resolve()).then(run, run);
+function oneAtATime<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const next = (ledgerQueues.get(key) ?? Promise.resolve()).then(run, run);
   const settled = next.then(
     () => undefined,
     () => undefined,
   );
-  ledgerQueues.set(file, settled);
+  ledgerQueues.set(key, settled);
   void settled.then(() => {
-    if (ledgerQueues.get(file) === settled) ledgerQueues.delete(file);
+    if (ledgerQueues.get(key) === settled) ledgerQueues.delete(key);
   });
   return next;
 }
@@ -238,6 +254,27 @@ export class GitCredentials {
       throw new GitCredentialRefusedError(`only the session repository ${repo} is served`);
     }
     if (!this.isTurnLive(turn)) throw new GitCredentialRefusedError('the turn is not running');
+    // #1550 — one turn's requests one at a time: the second of two concurrent ones finds the first's token.
+    return oneAtATime(`${this.file}\u0000${turn.nodeId}\u0000${turn.sessionKey}\u0000${turn.turnId}`, () =>
+      this.issueForTurn(turn, repo),
+    );
+  }
+
+  private async issueForTurn(turn: GitTurn, repo: string): Promise<GitCredentialAnswer> {
+    const ofTurn = this.load().entries.filter(
+      (e) => e.nodeId === turn.nodeId && e.sessionKey === turn.sessionKey && e.turnId === turn.turnId,
+    );
+    // #1550 — the turn's live token for this repository, while it has time left: the same one again.
+    const reusable = ofTurn.find(
+      (e) => e.state === 'live' && e.repo === repo && e.secret && e.expiresAt - this.now() > GIT_TOKEN_REUSE_MARGIN_MS,
+    );
+    if (reusable?.secret) {
+      if (!this.isTurnLive(turn)) throw new GitCredentialRefusedError('the turn ended');
+      return { username: 'x-access-token', password: reusable.secret, expiresAt: reusable.expiresAt };
+    }
+    if (ofTurn.length >= MAX_GIT_TOKENS_PER_TURN) {
+      throw new GitCredentialRefusedError(`this turn has had its ${MAX_GIT_TOKENS_PER_TURN} git tokens`);
+    }
     const [owner, name] = repo.split('/');
     const minted = await this.authority.mint({ owner, name }, GIT_TOKEN_PERMISSIONS);
     const entry: StoredEntry = {
@@ -390,6 +427,11 @@ export class GitCredentials {
    * older state of a token (live where the live file says revoked): read from, it revokes once more, which is harmless.
    */
   private save(ledger: LedgerFile, options: { readonly bothCopies?: boolean } = {}): void {
+    // #1550 — ended entries past the retention go; a usable one (live, revoke_pending) always stays.
+    const cutoff = this.now() - GIT_TOKEN_LEDGER_RETENTION_MS;
+    ledger.entries = ledger.entries.filter(
+      (e) => e.state === 'live' || e.state === 'revoke_pending' || (e.revokedAt ?? e.expiresAt) > cutoff,
+    );
     const write = () =>
       atomicWriteJson(this.file, ledger, {
         warn,

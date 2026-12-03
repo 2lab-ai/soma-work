@@ -16,8 +16,8 @@ afterEach(() => setRemoteNodesConfig({ registration: false }));
 
 describe('remoteNodes config', () => {
   it('is off when the section is absent, and the process starts off', () => {
-    expect(parseRemoteNodesConfig(undefined)).toEqual({ registration: false });
-    expect(getRemoteNodesConfig()).toEqual({ registration: false });
+    expect(parseRemoteNodesConfig(undefined)).toEqual({ registration: false, dispatch: false });
+    expect(getRemoteNodesConfig()).toEqual({ registration: false, dispatch: false });
     expect(isNodeRegistrationOn()).toBe(false);
   });
 
@@ -26,7 +26,7 @@ describe('remoteNodes config', () => {
     const parsed = parseRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example.com/' }, (m) =>
       warnings.push(m),
     );
-    expect(parsed).toEqual({ registration: true, publicUrl: 'https://soma.example.com' });
+    expect(parsed).toEqual({ registration: true, dispatch: false, publicUrl: 'https://soma.example.com' });
     expect(warnings).toEqual([]);
     setRemoteNodesConfig(parsed);
     expect(isNodeRegistrationOn()).toBe(true);
@@ -59,6 +59,7 @@ describe('remoteNodes config', () => {
       const warnings: string[] = [];
       expect(parseRemoteNodesConfig({ registration: true, publicUrl }, (m) => warnings.push(m))).toEqual({
         registration: false,
+        dispatch: false,
       });
       expect(warnings.join('\n')).toContain('remoteNodes.publicUrl');
     }
@@ -69,24 +70,33 @@ describe('remoteNodes config', () => {
       const warnings: string[] = [];
       expect(
         parseRemoteNodesConfig({ registration, publicUrl: 'https://soma.example.com' }, (m) => warnings.push(m)),
-      ).toEqual({ registration: false });
+      ).toEqual({ registration: false, dispatch: false });
       expect(warnings.join('\n')).toContain('remoteNodes.registration');
     }
     expect(parseRemoteNodesConfig({ registration: false, publicUrl: 'https://x.example.com' })).toEqual({
       registration: false,
+      dispatch: false,
     });
     const warnings: string[] = [];
-    expect(parseRemoteNodesConfig(['registration'], (m) => warnings.push(m))).toEqual({ registration: false });
+    expect(parseRemoteNodesConfig(['registration'], (m) => warnings.push(m))).toEqual({
+      registration: false,
+      dispatch: false,
+    });
     expect(warnings).toHaveLength(1);
   });
 
-  it('dispatch (RN-5) does not exist yet: a true value is reported and changes nothing', () => {
+  it('dispatch (#1534, RN-5) takes effect with registration on; alone, or not a boolean, it is off with a warning', () => {
     const warnings: string[] = [];
     expect(
       parseRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example.com', dispatch: true }, (m) =>
         warnings.push(m),
       ),
-    ).toEqual({ registration: true, publicUrl: 'https://soma.example.com' });
+    ).toEqual({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
+    expect(warnings).toEqual([]);
+    expect(parseRemoteNodesConfig({ dispatch: true }, (m) => warnings.push(m))).toEqual({
+      registration: false,
+      dispatch: false,
+    });
     expect(warnings.join('\n')).toContain('remoteNodes.dispatch');
   });
 });

@@ -1,13 +1,19 @@
 /**
- * The remote-node registration switch (#1529, .prd/42 §7): `config.json`
+ * The remote-node switches (#1529, #1534, .prd/42 §7): `config.json`
  *
- *   "remoteNodes": { "registration": true, "publicUrl": "https://soma.example.com" }
+ *   "remoteNodes": { "registration": true, "dispatch": true, "publicUrl": "https://soma.example.com" }
  *
  * `registration` (default false) opens what lets a user register their own machine as a node: the `agent install`
  * Slack command, `GET /agent/install.sh`, `POST /api/agent/register`, the control and data endpoints
  * (`/agent/connect`, `/agent/channel/<id>`) and the settings page's 노드 tab. Off, none of them exists — the routes
  * answer 404 and the words `agent install` are not a command. Registering is not running: no card runs on a node
- * until `dispatch` (RN-5), which does not exist yet.
+ * unless `dispatch` is on too.
+ *
+ * `dispatch` (default false, #1534 RN-5) sends a placed card's turns to its real node. It means something only with
+ * `registration` on (alone it is off, with a warning). On, only an admin's placement runs there — `agent place`, an
+ * admin's own card on the admin's own node (the user's own placements are RN-3); off, a placed card does not start at
+ * all (never on the main host instead) and `agent place` is not a command. `src/remote-node-dispatch.ts` decides it per
+ * turn.
  *
  * `publicUrl` is the main origin a node dials — https, or plain http on this machine only — and is baked into the
  * install line and the install script. Registration without a usable one stays off (with a warning): a half-on switch
@@ -20,11 +26,13 @@
 
 export interface RemoteNodesConfig {
   readonly registration: boolean;
+  /** #1534 — placed cards' turns go to their real nodes (only with `registration` on; absent = false). */
+  readonly dispatch?: boolean;
   /** Set exactly when `registration` is on: the origin, no trailing slash. */
   readonly publicUrl?: string;
 }
 
-const OFF: RemoteNodesConfig = { registration: false };
+const OFF: RemoteNodesConfig = { registration: false, dispatch: false };
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 let current: RemoteNodesConfig = OFF;
@@ -53,11 +61,16 @@ export function parseRemoteNodesConfig(raw: unknown, warn: (message: string) => 
     return OFF;
   }
   const section = raw as Record<string, unknown>;
-  if (section.dispatch !== undefined && section.dispatch !== false) {
-    warn('config.json#remoteNodes.dispatch is not available yet (RN-5) — ignored; no card runs on a node');
+  let dispatch = section.dispatch === true;
+  if (section.dispatch !== undefined && typeof section.dispatch !== 'boolean') {
+    warn('config.json#remoteNodes.dispatch must be true or false — no card runs on a node');
+    dispatch = false;
   }
   const registration = section.registration;
-  if (registration === undefined || registration === false) return OFF;
+  if (registration === undefined || registration === false) {
+    if (dispatch) warn('config.json#remoteNodes.dispatch needs registration on as well — no card runs on a node');
+    return OFF;
+  }
   if (registration !== true) {
     warn('config.json#remoteNodes.registration must be true or false — remote node registration is off');
     return OFF;
@@ -69,12 +82,15 @@ export function parseRemoteNodesConfig(raw: unknown, warn: (message: string) => 
     );
     return OFF;
   }
-  return { registration: true, publicUrl };
+  return { registration: true, dispatch, publicUrl };
 }
 
-/** Install the switch (boot, once). */
+/** Install the switches (boot, once). */
 export function setRemoteNodesConfig(config: RemoteNodesConfig): void {
-  current = config.registration && config.publicUrl ? { registration: true, publicUrl: config.publicUrl } : OFF;
+  current =
+    config.registration && config.publicUrl
+      ? { registration: true, dispatch: config.dispatch === true, publicUrl: config.publicUrl }
+      : OFF;
 }
 
 export function getRemoteNodesConfig(): RemoteNodesConfig {
@@ -83,4 +99,9 @@ export function getRemoteNodesConfig(): RemoteNodesConfig {
 
 export function isNodeRegistrationOn(): boolean {
   return current.registration;
+}
+
+/** #1534 — placed cards' turns go to their real nodes (both switches on). */
+export function isNodeDispatchOn(): boolean {
+  return current.registration && current.dispatch === true;
 }

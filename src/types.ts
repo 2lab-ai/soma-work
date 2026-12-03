@@ -249,6 +249,11 @@ export interface NodePlacement {
   readonly workDir: string;
   /** `owner/name` — the session's repository, the only one the node turn's git token opens. */
   readonly repo?: string;
+  /**
+   * #1534 — who placed the card (the Slack id). With `remoteNodes.dispatch` on, only a placement an admin made goes to
+   * the node (RN-3 brings the user's own placements); a placement naming no one, or a non-admin, is refused.
+   */
+  readonly placedBy?: string;
 }
 
 export interface ConversationSession {
@@ -523,8 +528,9 @@ export interface ConversationSession {
   incidentRequest?: SessionIncidentRequest;
   /**
    * #1531 — the card runs on a remote execution node: its turns go there, never to the main host (R17). Persisted from
-   * the moment it is set and restored as it was (a damaged value does not start, `assertNodePlacement`). Until RN-5
-   * only the test harness sets it (`node-placement.no-dispatch.test.ts`). Named apart from an epic child's `placedDir`.
+   * the moment it is set and restored as it was (a damaged value does not start, `assertNodePlacement`). In production
+   * only `agent place` sets it (#1534 — an admin's own card on the admin's own node, `node-placement.no-dispatch.test.ts`).
+   * Named apart from an epic child's `placedDir`.
    */
   nodePlacement?: NodePlacement;
   /**

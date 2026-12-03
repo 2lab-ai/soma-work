@@ -56,15 +56,26 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+type HelperLogger = { error(message: string, meta?: unknown): void };
+
+const errorCode = (error: unknown): string =>
+  (error as NodeJS.ErrnoException)?.code ?? (error as Error)?.name ?? 'unknown';
+
 /**
  * Remove helper files no turn has touched for a week (but `keep`). Best effort — a failure here never costs the turn its
- * file; a folder that does not exist has nothing to prune.
+ * file; a folder that does not exist has nothing to prune. Any other failure is logged: left alone, old tenants' key
+ * files would stay on disk unnoticed.
  */
-function pruneUnused(dir: string, keep: string | null, now: number): void {
+function pruneUnused(dir: string, keep: string | null, now: number, logger?: HelperLogger): void {
   let names: string[];
   try {
     names = fs.readdirSync(dir);
-  } catch {
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') {
+      logger?.error('llmux key helper folder could not be listed; old key files are not pruned', {
+        error: errorCode(error),
+      });
+    }
     return;
   }
   for (const name of names) {
@@ -72,20 +83,22 @@ function pruneUnused(dir: string, keep: string | null, now: number): void {
     if (file === keep) continue;
     try {
       if (now - fs.statSync(file).mtimeMs > UNUSED_FILE_TTL_MS) fs.unlinkSync(file);
-    } catch {
-      /* gone already, or not ours to judge */
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') {
+        logger?.error('llmux key helper file could not be pruned', { error: errorCode(error) });
+      }
     }
   }
 }
 
 /** Write the helper file for `secret` (its mtime says when a turn last used it); its path. Throws on a filesystem error. */
-function helperFileFor(secret: string): string {
+function helperFileFor(secret: string, logger?: HelperLogger): string {
   const dir = llmuxKeyHelperDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   const file = path.join(dir, `${createHash('sha256').update(secret).digest('hex').slice(0, 32)}.key`);
   atomicWriteFile(file, secret, { mode: 0o600 });
-  pruneUnused(dir, file, Date.now());
+  pruneUnused(dir, file, Date.now(), logger);
   return file;
 }
 
@@ -94,10 +107,7 @@ function helperFileFor(secret: string): string {
  * `false` when there is no key in the env (CCT mode) or the file could not be written (the key then stays in the env).
  * Never throws; never logs the key.
  */
-export function moveLlmuxKeyToHelper(
-  options: Options,
-  logger?: { error(message: string, meta?: unknown): void },
-): boolean {
+export function moveLlmuxKeyToHelper(options: Options, logger?: HelperLogger): boolean {
   const env = options.env as Record<string, string | undefined> | undefined;
   const secret = env?.ANTHROPIC_API_KEY;
   if (typeof options.settings === 'string') {
@@ -113,15 +123,15 @@ export function moveLlmuxKeyToHelper(
   options.settings = { ...base, permissions: { ...(base.permissions ?? {}), deny } };
   if (!env || !secret) {
     // No key this turn (CCT mode): still drop files no turn has used for a week, so keys left from llmux days go.
-    pruneUnused(llmuxKeyHelperDir(), null, Date.now());
+    pruneUnused(llmuxKeyHelperDir(), null, Date.now(), logger);
     return false;
   }
   let file: string;
   try {
-    file = helperFileFor(secret);
+    file = helperFileFor(secret, logger);
   } catch (error) {
     logger?.error('llmux key helper file not written; the key stays in the agent env this turn', {
-      error: (error as NodeJS.ErrnoException)?.code ?? (error as Error)?.name,
+      error: errorCode(error),
     });
     return false;
   }

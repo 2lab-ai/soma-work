@@ -149,6 +149,7 @@ interface MockedRow {
     | 'plan-pending'
     | 'env-plugin-mcp'
     | 'node-turn'
+    | 'node-boundary'
     | 'node-card'
     | 'dev-tools-gh';
   mode: PermissionMode;
@@ -169,12 +170,13 @@ interface MockedRow {
    */
   checkPlanPending?: string | null;
   /**
-   * Present only on `node-turn` rows (#1531) and `node-card` rows (#1532, with `stage`): `ctx.nodeTurn`. An endpoint
-   * stage's `cleared` is what its lookup returns. Absent means the property stays undefined.
+   * Present only on `node-turn` rows (#1531), `node-boundary` rows (#1534, with `checkNativeWrite`) and `node-card`
+   * rows (#1532, with `stage`): `ctx.nodeTurn`. An endpoint stage's `cleared` is what its lookup returns; a hook stage's
+   * `ownerTurn` (#1534) whether the speaker is the node's owner. Absent means the property stays undefined.
    */
   nodeTurn?: {
     nodeId: string;
-    stage?: { at: 'hook' } | { at: 'endpoint'; turnAlive: boolean; cleared: string | null };
+    stage?: { at: 'hook'; ownerTurn: boolean } | { at: 'endpoint'; turnAlive: boolean; cleared: string | null };
   };
   calls: MockedCall[];
 }
@@ -201,6 +203,7 @@ const MOCKED_KINDS = [
   'plan-pending',
   'env-plugin-mcp',
   'node-turn',
+  'node-boundary',
   'node-card',
   'dev-tools-gh',
 ];
@@ -322,7 +325,7 @@ function contextOf(row: MockedRow): ToolPolicyContext {
 function nodeTurnOf(nodeTurn: NonNullable<MockedRow['nodeTurn']>): NonNullable<ToolPolicyContext['nodeTurn']> {
   const { stage } = nodeTurn;
   if (!stage) return { nodeId: nodeTurn.nodeId };
-  if (stage.at === 'hook') return { nodeId: nodeTurn.nodeId, stage: { at: 'hook' } };
+  if (stage.at === 'hook') return { nodeId: nodeTurn.nodeId, stage: { at: 'hook', ownerTurn: stage.ownerTurn } };
   return {
     nodeId: nodeTurn.nodeId,
     stage: { at: 'endpoint', turnAlive: stage.turnAlive, cleared: () => stage.cleared },
@@ -419,6 +422,7 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
           row.kind !== 'plan-pending' &&
           row.kind !== 'env-plugin-mcp' &&
           row.kind !== 'node-turn' &&
+          row.kind !== 'node-boundary' &&
           row.kind !== 'node-card' &&
           row.kind !== 'dev-tools-gh',
       ),
@@ -431,7 +435,9 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
   });
 
   it('set checkNativeWrite on exactly the native-write rows, in every mode, for admins and non-admins', () => {
-    expect(rows.filter((row) => 'checkNativeWrite' in row !== (row.kind === 'native-write'))).toEqual([]);
+    expect(
+      rows.filter((row) => 'checkNativeWrite' in row !== (row.kind === 'native-write' || row.kind === 'node-boundary')),
+    ).toEqual([]);
     const nativeWrite = rowsOf('native-write');
     expect(
       new Set(nativeWrite.map((row) => `${row.mode}/${row.isAdmin}/${row.incidentReadOnly !== undefined}`)).size,
@@ -470,9 +476,13 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
     expect(new Set(envMcp.map((row) => row.prims.envMcpDenied))).toEqual(new Set([null, 'acme-env', '']));
   });
 
-  it('set nodeTurn on exactly the node-turn rows, where Write, Edit and NotebookEdit are always denied (step 0, #1531)', () => {
+  it('set nodeTurn on exactly the node rows; without the write boundary Write, Edit and NotebookEdit are always denied (step 0, #1531)', () => {
     expect(
-      rows.filter((row) => (row.nodeTurn !== undefined) !== (row.kind === 'node-turn' || row.kind === 'node-card')),
+      rows.filter(
+        (row) =>
+          (row.nodeTurn !== undefined) !==
+          (row.kind === 'node-turn' || row.kind === 'node-boundary' || row.kind === 'node-card'),
+      ),
     ).toEqual([]);
     const node = rowsOf('node-turn');
     expect(new Set(node.map((row) => `${row.mode}/${row.isAdmin}/${row.incidentReadOnly !== undefined}`)).size).toBe(
@@ -490,6 +500,27 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
     expect(others.filter((call) => String(call.expect.reason).startsWith('node-turn: '))).toEqual([]);
   });
 
+  it('on node-boundary rows the write boundary decides the writers, as for any session, admins too (#1534, D7)', () => {
+    const bounded = rowsOf('node-boundary');
+    expect(new Set(bounded.map((row) => `${row.mode}/${row.isAdmin}/${row.checkNativeWrite}`)).size).toBe(18);
+    const writes = bounded.flatMap((row) =>
+      row.calls
+        .filter((c) => ['Write', 'Edit', 'NotebookEdit'].includes(c.tool) && c.input)
+        .map((call) => ({ row, call })),
+    );
+    // Step 0 is silent with the boundary; the boundary's refusal is the write-boundary deny.
+    expect(writes.filter(({ call }) => String(call.expect.reason).startsWith('node-turn: '))).toEqual([]);
+    expect(
+      writes.some(
+        ({ row, call }) =>
+          row.checkNativeWrite === 'outside-reason' && call.expect.reason === 'write-boundary: outside-reason',
+      ),
+    ).toBe(true);
+    expect(writes.some(({ row, call }) => row.checkNativeWrite === null && call.expect.decision === 'allow')).toBe(
+      true,
+    );
+  });
+
   it('set nodeTurn.stage on exactly the node-card rows: no pass at the hook, only allow or deny at an endpoint (#1532)', () => {
     expect(rows.filter((row) => (row.nodeTurn?.stage !== undefined) !== (row.kind === 'node-card'))).toEqual([]);
     const card = rowsOf('node-card');
@@ -500,7 +531,7 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
             `${JSON.stringify(row.nodeTurn?.stage)}/${row.mode}/${row.isAdmin}/${row.incidentReadOnly !== undefined}`,
         ),
       ).size,
-    ).toBe(5 * 12);
+    ).toBe(6 * 12);
     const decisions = new Set<string>();
     for (const row of card) {
       const stage = row.nodeTurn?.stage;
@@ -518,6 +549,16 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
     // Every outcome is reached: the hook asks, allows and denies; an endpoint allows and denies.
     for (const seen of ['hook:ask', 'hook:allow', 'hook:deny', 'hook:classify', 'endpoint:allow', 'endpoint:deny']) {
       expect(decisions, seen).toContain(seen);
+    }
+    // #1534 — a listed MCP tool the tiers pass is allowed at the hook only on the owner's own turn.
+    for (const row of card.filter((r) => r.nodeTurn?.stage?.at === 'hook')) {
+      const stage = row.nodeTurn?.stage as { at: 'hook'; ownerTurn: boolean };
+      for (const call of row.calls.filter((c) => c.tool === 'mcp__model-command__list')) {
+        if (String(call.expect.reason).startsWith('node-card: ') && call.expect.decision === 'allow') {
+          expect(stage.ownerTurn).toBe(true);
+        }
+        if (!stage.ownerTurn) expect(call.expect.decision).not.toBe('allow');
+      }
     }
   });
 

@@ -16,14 +16,17 @@
  *   • ACP mode (P9, later): the ACP `requestPermission` handler calls the same
  *     function and maps the decision onto an ACP `PermissionOption`.
  *
- * Tiers, in order: hard-deny (its step 0: a turn placed on a remote node is
- * refused the native file writers, #1531) → incident READ-ONLY (only when the
- * session is an incident receiver; it decides every call and the tier below
- * never runs) → allow/classify by permission mode. Then, on a node card only
- * (#1532, `ctx.nodeTurn.stage`), the node-card case: at the hook a `pass` is an
- * `ask` (a call nobody allowed is put to the person), and at a node endpoint (an
- * MCP relay, an in-process SDK MCP server) only a call the hook cleared or the
- * policy allows outright runs — see {@link evaluateNodeCard}.
+ * Tiers, in order: hard-deny (its step 0: a turn placed on a remote node with
+ * no write boundary for the node's files is refused the native file writers,
+ * #1531 — with one, #1534 RN-5, the boundary judges the node's facts at step 3b
+ * like any session's) → incident READ-ONLY (only when the session is an incident
+ * receiver; it decides every call and the tier below never runs) →
+ * allow/classify by permission mode. Then, on a node card only (#1532,
+ * `ctx.nodeTurn.stage`), the node-card case: at the hook a `pass` is an `ask` (a
+ * call nobody allowed is put to the person) — unless it is a tool of
+ * {@link NODE_CARD_MCP_ALLOW} on the node owner's own turn (#1534) — and at a node
+ * endpoint (an MCP relay, an in-process SDK MCP server) only a call the hook
+ * cleared or the policy allows outright runs — see {@link evaluateNodeCard}.
  *
  * Precedence (highest wins): **deny > classify/allow > pass**. `pass` means
  * "no policy opinion" — in SDK mode it maps to `{ continue: true }` (defer to
@@ -52,6 +55,7 @@ import {
 import type { HandoffContext } from '../../types';
 import { checkDevopsSecretCommand, checkDevopsSecretGlob, checkDevopsSecretPath } from './devops-secret-guard';
 import { NATIVE_WRITE_TOOLS, type NativeWriteCheck } from './native-write-boundary';
+import { NODE_AGENT_HOME_REASON, type PathFactsHost, PathFactsUnknown } from './path-facts';
 import type { PermissionMode } from './permission-mode';
 
 const PR_CREATE_MCP_TOOL = 'mcp__github__create_pull_request';
@@ -134,6 +138,17 @@ export interface ToolPolicyContext {
    */
   checkNativeWrite?: NativeWriteCheck;
   /**
+   * #1534 (D7) — where step 1b's secret-path checks read the file system: a remote node's facts for a card placed there
+   * (the node answers, this function judges). **Absent → this host's file system** (every card not on a node).
+   */
+  pathFacts?: PathFactsHost;
+  /**
+   * Review round 1 of #1564 — on a node card, the card's folder on the node (the turn's current directory there): step
+   * 1b judges a relative path where it lands from it. **Absent → a relative path is left to the CLI's own deny rules**
+   * (every card not on a node, as before).
+   */
+  pathCwd?: string;
+  /**
    * Returns a deny reason when a call of one of `ENV_GATED_TOOLS` reaches a deploy-time
    * environment plugin that `ctx.user` holds no admin grant for — the `Skill` tool naming one of
    * its skills, or a read of its files — else null. Consulted for non-admins only (step 6b):
@@ -163,9 +178,10 @@ export interface ToolPolicyContext {
    */
   checkPlanPending?: (toolName: string, toolInput: Record<string, unknown>) => string | null;
   /**
-   * The turn runs on a remote execution node (#1531, R15): set by the options builder for a placed card. Until the
-   * node's write boundary exists (RN-5, D7), the native file writers are refused there — step 0, every mode, admins
-   * too. **Absent → not a node turn: nothing changes.**
+   * The turn runs on a remote execution node (#1531, R15): set by the options builder for a placed card. Without the
+   * node's write boundary in `checkNativeWrite` the native file writers are refused there — step 0, every mode, admins
+   * too; with it (#1534, RN-5, D7 — the node's facts, this host's judgment) step 3b decides them. **Absent → not a node
+   * turn: nothing changes.**
    */
   nodeTurn?: NodeTurnContext;
 }
@@ -189,7 +205,16 @@ export interface NodeTurnContext {
  * outright.
  */
 export type NodeTurnStage =
-  | { readonly at: 'hook' }
+  | {
+      readonly at: 'hook';
+      /**
+       * #1534 — the turn's speaker is the node's owner (and so the card's: RN-5 checks the two are one at the spawn). On
+       * such a turn a tool of {@link NODE_CARD_MCP_ALLOW} the tiers pass is allowed; on anyone else's (an admin's
+       * instruction, D4 — the owner's node must not run calls on the speaker's authority unasked) it is asked. Absent:
+       * not the owner's.
+       */
+      readonly ownerTurn?: boolean;
+    }
   | {
       readonly at: 'endpoint';
       /** The turn's data connection is still open. */
@@ -198,8 +223,24 @@ export type NodeTurnStage =
       readonly cleared: (toolName: string, toolInput: Record<string, unknown>) => string | null;
     };
 
-/** The native file writers a node turn is refused until RN-5 (R15). */
+/** The native file writers a node turn is refused without the node's write boundary (R15; RN-5 brings the boundary). */
 export const NODE_TURN_REFUSED_TOOLS: readonly string[] = ['Write', 'Edit', 'NotebookEdit'];
+
+/**
+ * #1534 (the #1534 comment, .prd/42 §4.1) — the MCP tools a node card runs with no person asked, on the node owner's
+ * own turn only: read-only tools of soma's own servers, each answering with the speaker's own data only, admins included
+ * (the card's thread, their model commands, their cron jobs' runs, their tool grants) — none sends, changes, runs a
+ * command, reaches a host or uses a main-side secret. Not `cron_list` (an admin's is every user's jobs) nor
+ * `queue_list` (the whole host's queue) — review round 1 of #1564. Exact names, matched exactly. At the hook a `pass` of
+ * one of these is an `allow` (whose clearance record the endpoint consumes, once); at an endpoint the list allows
+ * nothing on its own.
+ */
+export const NODE_CARD_MCP_ALLOW: readonly string[] = [
+  'mcp__slack-mcp__get_thread_messages',
+  'mcp__model-command__list',
+  'mcp__cron__cron_history',
+  'mcp__mcp-tool-permission__check_permission',
+];
 
 /** #1532 — surfaced to the model when a node endpoint refuses a call because the turn is over. */
 export const NODE_CARD_TURN_ENDED_MESSAGE =
@@ -209,9 +250,9 @@ export const NODE_CARD_TURN_ENDED_MESSAGE =
 export const NODE_CARD_NO_CLEARANCE_MESSAGE =
   'Blocked: on a remote node the main host runs an MCP tool call only when this turn’s permission check allowed exactly this call (or a person approved it), once. This call was not cleared, or its clearance was already used. Do not retry it the same way; call the tool again normally so it is checked, or report the step as blocked.';
 
-/** Surfaced to the model when step 0 refuses a node turn's file write. */
+/** Surfaced to the model when step 0 refuses a node turn's file write (no write boundary for the node's files). */
 export const NODE_TURN_WRITE_DENY_MESSAGE =
-  'Blocked: this task runs on a remote node, where Write, Edit and NotebookEdit are not available yet. Read files with Read, Grep and Glob; change them with shell commands in the task folder (Bash), or report that the change waits until node file writes are supported. Do not retry the tool.';
+  'Blocked: this task runs on a remote node, and the main host could not check where this file change would land on that node, so Write, Edit and NotebookEdit are refused for this turn. Do not retry the tool; report that the file change could not be made.';
 
 /**
  * The incident session's entire tool surface: a list of exact MCP tool names.
@@ -272,6 +313,33 @@ const APPROVAL_RECORD_DENY_MESSAGE =
   'Blocked: approval and grant records are written only by the bot (the approval buttons and the dashboard), never by a model. Ask for the approval instead of editing the record.';
 
 /**
+ * #1534 — step 1b's reason when a remote node's path facts it needs are not there (the node did not answer in time,
+ * or incompletely): the call is refused, never judged on a guess.
+ */
+export const NODE_PATH_FACTS_REASON = 'node path facts unavailable';
+
+/** #1534 — step 1b's message for {@link NODE_PATH_FACTS_REASON}. */
+export const NODE_PATH_FACTS_DENY_MESSAGE =
+  "Blocked: the main host did not get the node's answer about where this path is (late or incomplete), so it cannot check the call and refuses it. Do not retry the same call right away; if it keeps happening, report that the node is not answering.";
+
+/**
+ * Review round 1 of #1564 — step 1b's reason when a node card's call names more paths than the node is asked about at
+ * once (`MAX_PATH_FACTS_PER_ROUND` of `src/remote-node/workspace-host.ts`): refused for that, never judged on part of them.
+ */
+export const NODE_PATH_FACTS_LIMIT_REASON = 'node path facts over the limit';
+
+/** Review round 1 of #1564 — step 1b's message for {@link NODE_PATH_FACTS_LIMIT_REASON} (the limit as a number). */
+export const NODE_PATH_FACTS_LIMIT_DENY_MESSAGE =
+  'Blocked: this call names more paths than the main host checks on a remote node at once (232), so it is refused as a whole. Split it into smaller calls that each name fewer paths.';
+
+/**
+ * Review round 1 of #1564 — step 1b's message for a node agent's own home (`NODE_AGENT_HOME_REASON`): its key and
+ * settings, closed to every node turn, admins included.
+ */
+export const NODE_AGENT_HOME_DENY_MESSAGE =
+  "Blocked: this is the node agent's own folder (its key and settings). No task on a node reads or changes it, admins included, whatever the node's sandbox. Do not retry it another way; work in the card's folder.";
+
+/**
  * The message step 1b gives the model for a reason of `checkDevopsSecretForTool`. A dev-tools gh reason is the
  * classifier's own sentence (what is refused, and what to use instead), so it is passed on.
  */
@@ -279,6 +347,9 @@ function devopsSecretDenyMessage(toolName: string, reason: string): string {
   if (toolName === DEV_TOOLS_GH_TOOL) return `Blocked: ${reason}`;
   if (reason === 'secret store path') return SECRET_STORE_DENY_MESSAGE;
   if (reason === 'approval record') return APPROVAL_RECORD_DENY_MESSAGE;
+  if (reason === NODE_PATH_FACTS_REASON) return NODE_PATH_FACTS_DENY_MESSAGE;
+  if (reason === NODE_PATH_FACTS_LIMIT_REASON) return NODE_PATH_FACTS_LIMIT_DENY_MESSAGE;
+  if (reason === NODE_AGENT_HOME_REASON) return NODE_AGENT_HOME_DENY_MESSAGE;
   return DEVOPS_SECRET_DENY_MESSAGE;
 }
 
@@ -321,33 +392,49 @@ export const PLAN_PENDING_DENY_MESSAGE =
  * depth: the real boundary is the devops broker's separate OS user, not this check; for dev-tools gh,
  * the server refuses the same argv itself.
  */
-function checkDevopsSecretForTool(toolName: string, input: Record<string, unknown>): string | null {
-  switch (toolName) {
-    case DEV_TOOLS_GH_TOOL: {
-      // An `account` key, whatever its value, is the environment's account (.prd/44 §2.1): the name's shape, then the
-      // two forms — never the bot classifier, so a call that names an account cannot run as the bot. Whether the name
-      // is configured is step 4's (non-admins) and the server's. Admins too: this is step 1b.
-      if (hasAccountKey(input)) {
-        if (!isAccountName(input.account)) return ACCOUNT_NAME_REASON;
-        const verdict = classifyAccountGhArgv(input.args);
+function checkDevopsSecretForTool(
+  toolName: string,
+  input: Record<string, unknown>,
+  facts: PathFactsHost | undefined,
+  cwd: string | undefined,
+): string | null {
+  try {
+    switch (toolName) {
+      case DEV_TOOLS_GH_TOOL: {
+        // An `account` key, whatever its value, is the environment's account (.prd/44 §2.1): the name's shape, then the
+        // two forms — never the bot classifier, so a call that names an account cannot run as the bot. Whether the name
+        // is configured is step 4's (non-admins) and the server's. Admins too: this is step 1b.
+        if (hasAccountKey(input)) {
+          if (!isAccountName(input.account)) return ACCOUNT_NAME_REASON;
+          const verdict = classifyAccountGhArgv(input.args);
+          return verdict.ok ? null : verdict.reason;
+        }
+        // A missing or non-array `args` is refused too. `ok`, not the reason's truthiness, decides.
+        const verdict = classifyGhArgv(input.args);
         return verdict.ok ? null : verdict.reason;
       }
-      // A missing or non-array `args` is refused too. `ok`, not the reason's truthiness, decides.
-      const verdict = classifyGhArgv(input.args);
-      return verdict.ok ? null : verdict.reason;
+      case 'Bash':
+        return checkDevopsSecretCommand(asStr(input.command), facts, cwd);
+      case 'Read':
+        return checkDevopsSecretPath(asStr(input.file_path), facts, { cwd });
+      case 'Edit':
+      case 'Write':
+        return checkDevopsSecretPath(asStr(input.file_path), facts, { cwd, write: true });
+      case 'Grep':
+        return checkDevopsSecretPath(asStr(input.path), facts, { cwd });
+      case 'Glob':
+        return checkDevopsSecretGlob(asStr(input.pattern), asStr(input.path), facts, cwd);
+      default:
+        return null;
     }
-    case 'Bash':
-      return checkDevopsSecretCommand(asStr(input.command));
-    case 'Read':
-    case 'Edit':
-    case 'Write':
-      return checkDevopsSecretPath(asStr(input.file_path));
-    case 'Grep':
-      return checkDevopsSecretPath(asStr(input.path));
-    case 'Glob':
-      return checkDevopsSecretGlob(asStr(input.pattern), asStr(input.path));
-    default:
-      return null;
+  } catch (error) {
+    // #1534 — a remote node's fact this host does not have: the call is refused, never judged on a guess. (Why the
+    // facts are missing is logged where they were asked, `workspace-host.ts`.) Review round 1 of #1564: a call that
+    // names more paths than the node is asked about at once says so.
+    if (error instanceof PathFactsUnknown) {
+      return error.overLimit ? NODE_PATH_FACTS_LIMIT_REASON : NODE_PATH_FACTS_REASON;
+    }
+    throw error;
   }
 }
 
@@ -394,7 +481,8 @@ export function evaluateToolPolicy(
  * (`pass`, `classify`) — and that only with a clearance record, which the hook made from the tiers' `allow` or a
  * person made by approving.
  *
- * - hook: `pass` → `ask` (legacy, auto and bypass alike); anything else as the tiers decided.
+ * - hook: `pass` → `allow` for a tool of {@link NODE_CARD_MCP_ALLOW} on the node owner's own turn (#1534), else `ask`
+ *   (legacy, auto and bypass alike); anything else as the tiers decided.
  * - endpoint: the turn over → deny; the tiers' deny → that deny; a clearance record of this call → `allow` naming it
  *   (looked up first, even when the tiers allow: a record left unconsumed would let the call run once more after a
  *   later `pass`); else the tiers' `allow` → that allow (no record); else (`pass`, `classify`) → deny.
@@ -408,6 +496,9 @@ function evaluateNodeCard(
 ): ToolPolicyResult {
   if (stage.at === 'hook') {
     if (result.decision !== 'pass') return result;
+    if (stage.ownerTurn === true && NODE_CARD_MCP_ALLOW.includes(toolName)) {
+      return { decision: 'allow', reason: `node-card: ${toolName} on node ${nodeId} is on the node owner’s list` };
+    }
     return { decision: 'ask', reason: `node-card: ${toolName} has no policy allow on node ${nodeId}; ask the person` };
   }
   if (!stage.turnAlive) {
@@ -443,13 +534,13 @@ function evaluateTiers(
   // Any guard that fires denies, and the first to fire returns its whole result: reordering
   // the guards never changes the decision, but can change the reported reason and denyMessage.
 
-  // 0. Node turn (#1531, R15 — every mode, admins too): the native file writers wait for the node's write boundary
-  //    (RN-5). First: no later step may allow them, and the write boundary's root check knows main paths only. (The
-  //    abort guard below is for Bash alone, so the order between the two never matters.)
-  if (ctx.nodeTurn && NODE_TURN_REFUSED_TOOLS.includes(toolName)) {
+  // 0. Node turn (#1531, R15 — every mode, admins too): without the node's write boundary (#1534, RN-5: the node's
+  //    facts, judged at step 3b) the native file writers are refused. First: no later step may allow them. (The abort
+  //    guard below is for Bash alone, so the order between the two never matters.)
+  if (ctx.nodeTurn && !ctx.checkNativeWrite && NODE_TURN_REFUSED_TOOLS.includes(toolName)) {
     return {
       decision: 'deny',
-      reason: `node-turn: ${toolName} on node ${ctx.nodeTurn.nodeId} waits for the node write boundary (RN-5)`,
+      reason: `node-turn: ${toolName} on node ${ctx.nodeTurn.nodeId} has no write boundary for the node's files`,
       denyMessage: NODE_TURN_WRITE_DENY_MESSAGE,
     };
   }
@@ -463,7 +554,7 @@ function evaluateTiers(
   // 1b. devops-secret (every mode, admins too): stored GitHub/keychain credentials, the devops
   //     broker's paths, and a dev-tools gh argv its classifier refuses (gh runs as the bot, outside
   //     the sandbox). Not a dangerous-command rule, which auto mode classifies and bypass allows.
-  const devopsSecret = checkDevopsSecretForTool(toolName, input);
+  const devopsSecret = checkDevopsSecretForTool(toolName, input, ctx.pathFacts, ctx.pathCwd);
   if (devopsSecret !== null) {
     return {
       decision: 'deny',

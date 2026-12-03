@@ -16,6 +16,8 @@
  *         becomes an `mcp` frame on the turn's connection; the main side's answer is the response body.
  *   files (#1532) the main side's `rpc` `file-read` calls on the turn's connection are answered from the turn's
  *         folder only (`turn-files.ts`).
+ *   facts (#1534) the main side's `rpc` `path-facts` calls are answered with what this machine's file system says
+ *         about the paths asked (`path-facts.ts`) — the main side's write boundary and secret paths judge them.
  *
  * Bound to 127.0.0.1 only: no other machine reaches it. Another program of the node's owner could — the node is the
  * owner's machine (ADR 0004 R3); what keeps the main side safe is the main side's own checks.
@@ -23,6 +25,7 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   API_METHODS,
@@ -39,14 +42,13 @@ import {
   toWireData,
 } from '@soma/remote-node/frames';
 import { MCP_RELAY_ROUTE } from './mcp-relay';
+import { answerPathFacts } from './path-facts';
+import { type AgentHome, TURN_BIN_DIR } from './paths';
 import { pinTurnFolder, readTurnFile, releaseTurnFolder, type TurnFolder } from './turn-files';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
-/**
- * The folder (in the agent's run folder) with the git credential helper and the gh wrapper. Not named `turn-*`: in the
- * run folder that prefix is a turn's record, and whatever lists the records by it would take this folder for one.
- */
-export const TURN_BIN_DIR = 'proxy-bin';
+/** The folder (in the agent's run folder) with the git credential helper and the gh wrapper (`paths.ts`). */
+export { TURN_BIN_DIR };
 export const GIT_HELPER_NAME = 'git-credential-soma';
 /** The most a request body may hold here (the main side holds it to the same bound). */
 export const MAX_TURN_REQUEST_BYTES = 32 * 1024 * 1024;
@@ -232,6 +234,10 @@ export async function startTurnProxy(options: {
   readonly log?: (line: string) => void;
   /** #1532 — this agent's own program (`[node, script]`), run by `proxy-bin/soma-agent` for a relayed MCP server. */
   readonly selfCommand?: readonly string[];
+  /** #1534 — the home directory the turns' CLIs expand `~` with (their env's HOME), for `path-facts` (default: this process's). */
+  readonly home?: string;
+  /** Review round 1 of #1564 — this agent's own home (its key), for `path-facts`: the main side keeps turns out of it. */
+  readonly agentHome?: AgentHome;
 }): Promise<TurnProxy> {
   const log = options.log ?? (() => undefined);
   /**
@@ -515,7 +521,10 @@ export async function startTurnProxy(options: {
     turn.relayed.clear();
   };
 
-  /** #1532 — the main side's own `rpc` call on a turn's connection: a piece of a file of the turn's folder. */
+  /**
+   * The main side's own `rpc` calls on a turn's connection: #1532 a piece of a file of the turn's folder; #1534 facts
+   * about paths on this machine (`path-facts.ts` — facts only, the main side judges them).
+   */
   const answerCall = (turn: Turn, frame: RpcCallFrame) => {
     // The answer goes out now or after the read: a send that throws ends that answer, never the agent (an exception
     // in a promise callback is an unhandled rejection, which ends the process).
@@ -523,12 +532,24 @@ export async function startTurnProxy(options: {
       try {
         turn.link.send(out);
       } catch (error) {
-        log(`turn proxy: a file-read answer could not be sent: ${(error as Error)?.message ?? String(error)}`);
+        log(`turn proxy: a ${frame.method} answer could not be sent: ${(error as Error)?.message ?? String(error)}`);
       }
     };
     const fail = (message: string) => reply({ ch: 'rpc', type: 'fail', id: frame.id, message });
-    if (frame.method !== 'file-read') return fail(`${frame.method} is not a call this node answers`);
+    if (frame.method !== 'file-read' && frame.method !== 'path-facts') {
+      return fail(`${frame.method} is not a call this node answers`);
+    }
     if (frame.token !== turn.token) return fail('this turn token does not open this turn');
+    if (frame.method === 'path-facts') {
+      void answerPathFacts(frame.params, {
+        home: options.home ?? os.homedir(),
+        ...(options.agentHome !== undefined ? { agentHome: options.agentHome } : {}),
+      }).then(
+        (result) => reply({ ch: 'rpc', type: 'result', id: frame.id, result }),
+        (error: Error) => fail(error?.message ?? 'the path facts could not be read'),
+      );
+      return;
+    }
     if (!turn.folder) return fail('this turn has no folder');
     // Asynchronous: the read is a helper process (`readAnchored`) — the agent's loop goes on meanwhile.
     void readTurnFile(turn.folder, frame.params).then(

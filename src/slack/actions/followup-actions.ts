@@ -114,7 +114,7 @@ export function provenFollowupClick(clicker: string): ProvenFollowupClick {
  */
 export interface FollowupActionsQueuePort {
   get(sessionKey: string, itemId: string): FollowupItem | undefined;
-  /** The only exit from `paused` (A17). Clears the session freeze too. */
+  /** The exit from `paused` for every parked row (A17). Clears the session freeze too. */
   resume(sessionKey: string): void;
   retry(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   /**
@@ -440,6 +440,20 @@ export async function handleSendNow(
     return;
   }
 
+  // A parked row (`paused` — a stop, a restart, or a newer message that ran ahead of it) leaves the hold only by an
+  // explicit act on it (A17), and Send now on THAT row is one (04 A42): the dispatcher releases it in the same
+  // synchronous stretch as its reservation and parks it again on every path that does not dispatch it. The
+  // dashboard's queue offers no Resume, so this press was its only door out — and it answered `frozen`
+  // (dev 2026-12-03). Pressed under Resume's own gates first: who may steer, and no question open on the session.
+  const parked = item.item.state === 'paused';
+  if (parked) {
+    const gate = await mayReleaseParkedRow(deps, value, click.clicker);
+    if (!gate.ok) {
+      await refuse(respond, `Send now rejected: ${gate.detail}. The item stays parked.`);
+      return;
+    }
+  }
+
   let result: SendNowResult;
   try {
     // The clicker travels as `requestedBy` ONLY. Author, text, files and
@@ -466,7 +480,10 @@ export async function handleSendNow(
     // refusal on the next click. The panel repaint in the `finally` above cannot
     // fix it — the panel no longer renders the queue (A39).
     await refreshItemMessage(deps, value.sessionKey, value.itemId);
-    await refuse(respond, `Send now rejected (${result.reason}): ${result.detail}. The item stays in the queue.`);
+    await refuse(
+      respond,
+      `Send now rejected (${result.reason}): ${result.detail}. The item stays ${parked ? 'parked' : 'in the queue'}.`,
+    );
     return;
   }
 
@@ -504,6 +521,27 @@ export async function handleSendNow(
     (error) =>
       `Send now follow-through could not finish (${errorText(error)}). Your message was already sent — check the queue state; nothing further was dispatched automatically.`,
   );
+}
+
+/**
+ * Send now's gates for a parked row — the ones Resume applies ({@link handleResume}): the clicker may steer the
+ * session, and no question is open on it. The release itself is the dispatcher's (`sendNow`), fenced with the
+ * reservation; a refusal here leaves the row parked.
+ */
+async function mayReleaseParkedRow(
+  deps: FollowupActionsDeps,
+  value: FollowupItemActionValue,
+  clicker: string,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  if (!(await deps.canInterrupt(value.sessionKey, clicker))) {
+    return { ok: false, detail: 'you are not allowed to steer this session' };
+  }
+  // Re-read AFTER the await, as Resume does: the session may have picked up a question meanwhile.
+  const live = deps.getSessionByKey(value.sessionKey);
+  if (!live) return { ok: false, detail: 'the session went away while the click was being checked' };
+  const blocking = pendingApproval(live);
+  if (blocking) return { ok: false, detail: `${blocking}. Answer it first` };
+  return { ok: true };
 }
 
 /**
@@ -1017,7 +1055,7 @@ function verifyItem(deps: FollowupActionsDeps, value: FollowupItemActionValue): 
  * A question/approval the user has not answered yet. While one is outstanding
  * the session is parked ON THE USER, so the queue must not be released.
  */
-function pendingApproval(session: FollowupActionSession): string | undefined {
+export function pendingApproval(session: FollowupActionSession): string | undefined {
   const panel = session.actionPanel;
   if (!panel) return undefined;
   if (panel.waitingForChoice === true) return 'a question is still waiting for an answer';

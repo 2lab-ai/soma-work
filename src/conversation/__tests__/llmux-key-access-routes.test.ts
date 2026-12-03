@@ -47,11 +47,15 @@ vi.mock('../../auth/auth-runtime', async (importOriginal) => ({
 
 const held: Record<string, { id: string; issuedAtMs: number; rotatedAtMs?: number }> = {};
 const retireHeldTenantKey = vi.fn();
+const listUnheldTenantKeys = vi.fn();
+const rotateUnheldTenantKey = vi.fn();
 vi.mock('../../auth/llmux-tenant-keys', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../auth/llmux-tenant-keys')>()),
   describeTenantKey: (userId: string) =>
     held[userId] ? { ...held[userId], keyPrefix: 'lmk-xxxx', name: userId, baseUrl: 'http://127.0.0.1:3456' } : null,
   retireHeldTenantKey: (...args: unknown[]) => retireHeldTenantKey(...args),
+  listUnheldTenantKeys: (...args: unknown[]) => listUnheldTenantKeys(...args),
+  rotateUnheldTenantKey: (...args: unknown[]) => rotateUnheldTenantKey(...args),
 }));
 
 describe('llmux key access routes (Claude Code 키 tab)', () => {
@@ -68,6 +72,10 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     held.U_ALICE = { id: 'k-alice', issuedAtMs: 1_000, rotatedAtMs: 2_000 };
     retireHeldTenantKey.mockReset();
     retireHeldTenantKey.mockImplementation(async (userId: string) => (held[userId] ? 'rotated' : 'none'));
+    listUnheldTenantKeys.mockReset();
+    listUnheldTenantKeys.mockResolvedValue({ ok: true, keys: [{ id: 'k-hand', name: 'jamie-laptop' }] });
+    rotateUnheldTenantKey.mockReset();
+    rotateUnheldTenantKey.mockResolvedValue('rotated');
     access = {};
     pending = {};
     writes = [];
@@ -257,6 +265,58 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     expect((await call('PUT', '/api/settings/llmux-keys/U_PENDING', h, { access: true })).status).toBe(404);
     expect((await call('PUT', '/api/settings/llmux-keys/U_NOBODY', h, { access: true })).status).toBe(404);
     expect(writes).toEqual([]);
+  });
+
+  it('lists the llmux keys soma-work does not hold (ids and names) — or says llmux could not be read', async () => {
+    const admin = await signIn('U_ADMIN');
+    const res = await call('GET', '/api/settings/llmux-keys/unheld', admin);
+    expect(res).toEqual({ status: 200, body: { keys: [{ id: 'k-hand', name: 'jamie-laptop' }] } });
+    listUnheldTenantKeys.mockResolvedValueOnce({ ok: false, reason: 'ECONNREFUSED' });
+    const down = await call('GET', '/api/settings/llmux-keys/unheld', admin);
+    expect(down.status).toBe(502);
+    expect(down.body.error).toContain('llmux');
+  });
+
+  it('rotates one of them on request — admin mode and CSRF — and says what happened', async () => {
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
+    const res = await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', h, {});
+    expect(res).toEqual({ status: 200, body: { ok: true, result: 'rotated' } });
+    expect(rotateUnheldTenantKey).toHaveBeenCalledWith('k-hand');
+
+    rotateUnheldTenantKey.mockResolvedValueOnce('refused');
+    expect((await call('POST', '/api/settings/llmux-keys/unheld/k-held/rotate', h, {})).status).toBe(409);
+    rotateUnheldTenantKey.mockResolvedValueOnce('failed');
+    const failed = await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', h, {});
+    expect(failed.status).toBe(502);
+    expect(failed.body.error).toContain('이전 키가 아직 쓰입니다');
+    // Sent but unanswered: it may have happened — the answer does not promise the old key still works.
+    rotateUnheldTenantKey.mockResolvedValueOnce('unconfirmed');
+    const unsure = await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', h, {});
+    expect(unsure.status).toBe(502);
+    expect(unsure.body.error).toContain('이미 교체됐을 수 있습니다');
+    expect(unsure.body.error).not.toContain('아직 쓰입니다');
+  });
+
+  it('the unheld keys: not an admin, the viewer token, no admin mode or a wrong CSRF token — refused, nothing rotated', async () => {
+    const alice = await signIn('U_ALICE');
+    expect((await call('GET', '/api/settings/llmux-keys/unheld', alice)).status).toBe(403);
+    expect(
+      (await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', { ...alice, 'x-admin-mode': 'on' }, {}))
+        .status,
+    ).toBe(403);
+    const token = await inject({
+      method: 'GET',
+      url: '/api/settings/llmux-keys/unheld',
+      headers: { Authorization: 'Bearer test-token' },
+    });
+    expect(token.statusCode).toBe(403);
+    expect(
+      (await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', await signIn('U_ADMIN'), {})).status,
+    ).toBe(403);
+    const noCsrf = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on', 'x-csrf-token': 'wrong' };
+    expect((await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', noCsrf, {})).status).toBe(403);
+    expect(listUnheldTenantKeys).not.toHaveBeenCalled();
+    expect(rotateUnheldTenantKey).not.toHaveBeenCalled();
   });
 
   it('a person who is not an admin, the viewer token, and a change without admin mode are refused', async () => {

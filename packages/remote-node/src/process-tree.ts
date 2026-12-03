@@ -70,6 +70,40 @@ export function processTable(): ProcessRow[] {
   return parseTable(out);
 }
 
+/** The PATH values whose `ps` gave the listing (a success is not checked again). */
+const listable = new Set<string>();
+
+/**
+ * #1545 (b) — why this node cannot take the process listing its cleanup needs (`ps` with exactly the arguments the
+ * cleanup uses, its output parsed), or undefined when it can. A `ps` on PATH is not enough: one that refuses those
+ * arguments or prints something else would leave the cleanup blind after the CLI started. Run before the node takes
+ * work; a success is remembered per PATH.
+ */
+export function processListingProblem(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const key = env.PATH ?? '';
+  if (listable.has(key)) return undefined;
+  let out: string;
+  try {
+    out = execFileSync('ps', PS_ARGS, {
+      encoding: 'utf8',
+      maxBuffer: 1 << 26,
+      timeout: 15_000,
+      env: { ...env, LC_ALL: 'C' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    return `ps ${PS_ARGS.join(' ')} failed: ${((error as Error).message ?? String(error)).split('\n')[0]}`;
+  }
+  try {
+    const rows = parseTable(out);
+    if (!rows.some((row) => row.pid === process.pid)) return 'ps did not list this very process';
+  } catch (error) {
+    return `ps gave no process listing it could read: ${(error as Error).message}`;
+  }
+  listable.add(key);
+  return undefined;
+}
+
 /** {@link processTable} without blocking the event loop (other channels keep flowing while `ps` runs). */
 export function processTableAsync(): Promise<ProcessRow[]> {
   return new Promise((resolve, reject) => {
@@ -311,13 +345,36 @@ const APP_VERIFY_TIMEOUT_MS = 60_000;
  * ad hoc fails the anchor. Run each time it is asked (the exception is rare): no verdict is kept, so a bundle changed
  * after a check is judged as it is.
  */
-export function isTrustedAppBundle(bundle: string, requirement = 'anchor apple generic'): Promise<boolean> {
+export function isTrustedAppBundle(
+  bundle: string,
+  requirement = 'anchor apple generic',
+  options: {
+    /** #1545 (b) — stop the check (the scan's deadline passed): the verifier is killed, the answer is false. */
+    readonly signal?: AbortSignal;
+    /** The verifier program (default Apple's `/usr/bin/codesign`; tests stand one in). */
+    readonly program?: string;
+  } = {},
+): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
-    execFile(
-      '/usr/bin/codesign',
+    if (options.signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const child = execFile(
+      options.program ?? '/usr/bin/codesign',
       ['--verify', '--strict', `-R=${requirement}`, bundle],
-      { timeout: APP_VERIFY_TIMEOUT_MS },
+      { timeout: APP_VERIFY_TIMEOUT_MS, killSignal: 'SIGKILL' },
       (error) => resolve(!error),
+    );
+    // Stopped: the verifier is SIGKILLed (execFile's own `signal` option sends SIGTERM, which a program may ignore —
+    // review of #1564), and the answer is false.
+    options.signal?.addEventListener(
+      'abort',
+      () => {
+        child.kill('SIGKILL');
+        resolve(false);
+      },
+      { once: true },
     );
   });
 }
@@ -390,7 +447,8 @@ export function classifyEnvironmentScan(
 
 /**
  * The app bundles, among the unreadable same-user orphans started during the turn, whose signature verifies (see
- * {@link isTrustedAppBundle}) before `deadline` — a check still running then counts as not verified for this scan.
+ * {@link isTrustedAppBundle}) before `deadline` — a check still running then counts as not verified for this scan, and
+ * (#1545 b) is stopped: its verifier is killed rather than left running past the scan.
  */
 export async function verifiedAppBundles(
   lines: readonly string[],
@@ -400,6 +458,8 @@ export async function verifiedAppBundles(
     readonly since: number;
     readonly home: string;
     readonly deadline: number;
+    /** The verifier program (default Apple's `codesign`; tests stand one in). */
+    readonly verifier?: string;
   },
 ): Promise<Set<string>> {
   const bundles = new Set<string>();
@@ -414,12 +474,17 @@ export async function verifiedAppBundles(
   const trusted = new Set<string>();
   await Promise.all(
     [...bundles].map(async (bundle) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<boolean>((resolve) => {
-        timer = setTimeout(resolve, Math.max(options.deadline - Date.now(), 1), false);
-      });
-      if (await Promise.race([isTrustedAppBundle(bundle), late])) trusted.add(bundle);
-      clearTimeout(timer);
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort('verify-timeout'), Math.max(options.deadline - Date.now(), 1));
+      try {
+        const verified = await isTrustedAppBundle(bundle, undefined, {
+          signal: stop.signal,
+          ...(options.verifier ? { program: options.verifier } : {}),
+        });
+        if (verified && !stop.signal.aborted) trusted.add(bundle);
+      } finally {
+        clearTimeout(timer);
+      }
     }),
   );
   return trusted;

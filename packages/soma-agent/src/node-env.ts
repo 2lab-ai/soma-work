@@ -12,6 +12,8 @@
  * The executor of `@soma/remote-node` then merges the session keys the main side sent over this, minus every forbidden
  * key — so nothing from the main side replaces the node's endpoint, key, home or PATH.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { readJsonFile } from './fs-util';
 import type { AgentPaths } from './paths';
 
@@ -97,3 +99,190 @@ export function nodeCliEnv(
   if (config.llm?.apiKey) env.ANTHROPIC_API_KEY = config.llm.apiKey;
   return env;
 }
+
+/**
+ * Review round 2 of #1564 — the temp folders an owner's sandbox-off node turn writes besides its work root (the main
+ * side's `NODE_SANDBOX_OFF_TEMP_ROOTS`, `build-stream-options.ts`, names the same).
+ */
+export const TURN_TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp'];
+
+/**
+ * Bot review of #1564 at 718a1319 (P1) — the CLI's PATH with no folder a turn can write: the CLI runs programs by name
+ * outside the sandbox (its own git, its hooks' and MCP servers' programs), so a program planted on its PATH would run
+ * there and read the agent's key. Each absolute entry is handed over as the file system resolves it when the agent
+ * starts (no link a turn could make or swap later stays on the way — bot review at 38427036), and kept only when that
+ * folder is neither inside nor above a `writable` root and holds no program whose link resolves into one, or does not
+ * resolve (`resolutionPlaces`) — every entry of it looked at (review round 4 of #1564: a folder that cannot be listed, or
+ * an entry that cannot be, goes). Dropped: relative and empty entries (the folder the CLI stands in — the card's), those
+ * that do not resolve, and the rest; none kept, the system folders that pass the same rule (none: `NodeConfigError`).
+ * Undefined stays undefined.
+ */
+export function runnablePath(
+  pathEnv: string | undefined,
+  writable: readonly string[],
+  systemPath: string = SYSTEM_PATH,
+): string | undefined {
+  if (pathEnv === undefined) return undefined;
+  const spellings = (p: string) => {
+    const resolved = path.resolve(p);
+    try {
+      return [resolved, fs.realpathSync(resolved)];
+    } catch {
+      return [resolved];
+    }
+  };
+  const roots = writable.flatMap(spellings);
+  const within = (p: string, root: string) => pathWithin(p, root);
+  const writes = (p: string) => roots.some((root) => within(p, root));
+  // Review round 3 of #1564 — a program that is a link into a writable root is one a turn could replace (an owner's
+  // sandbox-off turn writes the whole work root): its folder goes too. Review round 4 (astra P1) — so does a folder
+  // whose programs could not all be looked at (its listing, an entry's lstat or a link's readlink failed): the CLI runs
+  // a program it knows by name from a folder it cannot list.
+  const unsafeFolder = (folder: string) => {
+    let names: string[];
+    try {
+      names = fs.readdirSync(folder);
+    } catch {
+      return true;
+    }
+    return names.some((name) => {
+      const entry = path.join(folder, name);
+      try {
+        if (fs.lstatSync(entry).isSymbolicLink()) {
+          const places = resolutionPlaces(entry, { everyStep: true });
+          if (places === undefined || places.some(writes)) return true;
+        }
+        return rewritableThroughHardLink(entry, roots);
+      } catch {
+        return true;
+      }
+    });
+  };
+  // Bot review at 38427036 (P1): each folder as the file system resolves it now — the CLI is handed that, so no link a
+  // turn could make or swap later stays on its PATH; one that does not resolve goes.
+  const safeReal = (entry: string): string | undefined => {
+    if (!path.isAbsolute(entry)) return undefined;
+    let real: string;
+    try {
+      real = fs.realpathSync(entry);
+    } catch {
+      return undefined;
+    }
+    if (roots.some((root) => within(real, root) || within(root, real))) return undefined;
+    return unsafeFolder(real) ? undefined : real;
+  };
+  const kept: string[] = [];
+  for (const entry of pathEnv.split(path.delimiter)) {
+    const real = safeReal(entry);
+    if (real !== undefined && !kept.includes(real)) kept.push(real);
+  }
+  if (kept.length > 0) return kept.join(path.delimiter);
+  // Bot review at 328de021 (P1): nothing left is not an empty PATH — that searches the folder the CLI stands in. Bot
+  // review at 112fd9b1 (P1): the system folders instead, each judged by the same rule (handed over as the system names
+  // them); none safe, the agent does not start rather than give the CLI a folder a turn reaches.
+  const system = systemPath.split(path.delimiter).filter((entry) => safeReal(entry) !== undefined);
+  if (system.length === 0) {
+    throw new NodeConfigError(
+      'no folder of the PATH or of the system is safe to run programs from: each is or holds a way into a folder a turn writes',
+    );
+  }
+  return system.join(path.delimiter);
+}
+
+/**
+ * Required bot reviews of #1564 at 06d81e7d · 7560a189 (P1) — whether a turn could rewrite `file` through a hard link: a
+ * hard link is the same program under another name, and one inside a writable root lets a turn rewrite it there. A link
+ * can only share the device it is on, so a file with more than one name, on the device of one of `roots`, that this user
+ * may write, counts as reachable from them (the other name is not looked for). A file this user cannot write stays —
+ * macOS reports its sealed system volume with the data volume's device, so `/usr/bin`'s multi-linked programs share it.
+ * A file that cannot be looked at counts as reachable (fail closed).
+ */
+export function rewritableThroughHardLink(file: string, roots: readonly string[]): boolean {
+  const devices = new Set<number>();
+  for (const root of roots) {
+    try {
+      devices.add(fs.statSync(root).dev);
+    } catch {
+      // Not there (yet): nothing is linked into it.
+    }
+  }
+  let program: fs.Stats;
+  try {
+    program = fs.statSync(file);
+  } catch {
+    return true;
+  }
+  if (!program.isFile() || program.nlink < 2 || !devices.has(program.dev)) return false;
+  try {
+    fs.accessSync(file, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Bot reviews of #1564 at f3af6e14 · 1c1eb4b4 (P1) — every place a path's resolution passes through, name by name: each
+ * link met on the way (wherever it sits — a turn could replace a link in a folder it writes) and where it lands.
+ * Undefined when it cannot be followed to its end (a name not there, any error on a name, a cycle, a chain past 40
+ * links, a link that cannot be read): a place nobody can name. Bot review at fb541cc1 (P1) — the path as written, as the
+ * OS walks it: a `..` is applied after the step before it (`/opt/jump/../x` with `jump` a link is the link's `../x`), not
+ * collapsed first.
+ */
+export function resolutionPlaces(p: string, options: { readonly everyStep?: boolean } = {}): string[] | undefined {
+  const places: string[] = [];
+  let pending = (path.isAbsolute(p) ? p : `${process.cwd()}/${p}`).split('/').filter(Boolean);
+  let at = '/';
+  let links = 0;
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    if (name === '.') continue;
+    if (name === '..') {
+      at = path.dirname(at);
+      continue;
+    }
+    const next = path.join(at, name);
+    let isLink: boolean;
+    try {
+      isLink = fs.lstatSync(next).isSymbolicLink();
+    } catch {
+      // Astra after review round 5 of #1564 (P1): not followed to its end — a name not there (yet), or any error — is a
+      // place nobody can name: what comes after (a `..`) lands wherever that name later turns out to be (the work root
+      // not made yet when the agent starts).
+      return undefined;
+    }
+    if (!isLink) {
+      // Bot review at 007934b6 (P1): every folder on the way, when asked — a turn could swap one it writes for a link.
+      if (options.everyStep) places.push(next);
+      at = next;
+      continue;
+    }
+    places.push(next);
+    if (++links > 40) return undefined;
+    let target: string;
+    try {
+      target = fs.readlinkSync(next);
+    } catch {
+      return undefined;
+    }
+    if (path.isAbsolute(target)) at = '/';
+    pending = [...target.split('/').filter(Boolean), ...pending];
+  }
+  places.push(at);
+  return places;
+}
+
+/**
+ * `p` is `root` or below it — on macOS case-blind and normalization-blind, as its file systems are (bot review at
+ * 0c20ced4: a link spelled `SOMA-WORK` reaches `soma-work`).
+ */
+export function pathWithin(p: string, root: string): boolean {
+  // Required bot review of #1564 at 06d81e7d (P1): and blind to Unicode normalization — `café` precomposed and
+  // decomposed name one folder there.
+  const fold = (s: string) => s.normalize('NFD').toLowerCase();
+  const [a, b] = process.platform === 'darwin' ? [fold(p), fold(root)] : [p, root];
+  return a === b || a.startsWith(b === '/' ? '/' : `${b}/`);
+}
+
+/** The system's own program folders: the CLI's PATH when none of the configured ones may be run from. */
+const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';

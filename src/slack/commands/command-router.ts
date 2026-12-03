@@ -3,6 +3,7 @@ import type { ClaudeHandler } from '../../claude-handler';
 import { getReportDeps } from '../../metrics';
 import { AdminHandler } from './admin-handler';
 import { AgentInstallHandler } from './agent-install-handler';
+import { AgentPlaceHandler } from './agent-place-handler';
 import { AuthHandler } from './auth-handler';
 import { AutoCompactHandler } from './autocompact-handler';
 import { AutoskillHandler } from './autoskill-handler';
@@ -97,6 +98,14 @@ setCommandRouterProviders({
         new DashboardHandler(),
         // `agent install` (#1529): only while config.json remoteNodes.registration is on — off, not a command.
         new AgentInstallHandler(),
+        // `agent place <node>` (#1534): an admin's own card on the admin's own node — only while dispatch is on.
+        new AgentPlaceHandler({
+          sessions: {
+            get: (channel, threadTs) => claudeHandler.getSession(channel, threadTs),
+            keyOf: (channel, threadTs) => claudeHandler.getSessionKey(channel, threadTs),
+            save: () => claudeHandler.saveSessions(),
+          },
+        }),
         new MarketplaceHandler(deps as any),
         pluginsHandler,
         // Must precede `skillForceHandler`: `set autoskill $a, $b` contains

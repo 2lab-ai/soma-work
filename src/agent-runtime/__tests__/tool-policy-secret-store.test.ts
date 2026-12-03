@@ -346,11 +346,94 @@ describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept lik
     expect(secretStoreDenyRules()).toEqual(expect.arrayContaining([`Read(/${helperDir})`, `Read(/${helperDir}/**)`]));
   });
 
+  it('denies a relative spelling that climbs with `..` into it, for Bash and the file tools, users and admins', () => {
+    const relative = path.join('..', '..', path.basename(DATA_DIR), LLMUX_KEY_HELPER_DIRNAME, 'x.key');
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['Bash', { command: `cat ${relative}` }],
+      ['Read', { file_path: relative }],
+    ];
+    for (const [tool, input] of calls) {
+      for (const { label, ctx } of CONTEXTS) {
+        expect(evaluateToolPolicy(tool, input, ctx).reason, `${tool} ${label}`).toBe(
+          'devops-secret: secret store path',
+        );
+      }
+    }
+  });
+
   it('leaves the rest of DATA_DIR and a folder that only shares the name alone', () => {
     const ctx = makeCtx();
     const reasonOf = (command: string) => evaluateToolPolicy('Bash', { command }, ctx).reason ?? '';
     expect(reasonOf(`ls ${path.join(DATA_DIR, 'llmux-key-helpers')}`)).not.toMatch(/^devops-secret/);
     expect(reasonOf(`ls ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)}`)).not.toMatch(/^devops-secret/);
+  });
+
+  it('denies a shell that changes into DATA_DIR first and names the folder relatively, or changes into it', () => {
+    for (const command of [
+      `cd ${DATA_DIR} && cat ${LLMUX_KEY_HELPER_DIRNAME}/0123456789abcdef.key`,
+      `cd ${DATA_DIR}; ls ${LLMUX_KEY_HELPER_DIRNAME}/`,
+      `cd ${DATA_DIR} && cd ${LLMUX_KEY_HELPER_DIRNAME} && cat *`,
+      // As an option's value, not a word of its own.
+      `cd ${DATA_DIR} && tar --directory=${LLMUX_KEY_HELPER_DIRNAME}/ -cf /tmp/keys.tar .`,
+    ]) {
+      for (const { label, ctx } of CONTEXTS) {
+        expect(evaluateToolPolicy('Bash', { command }, ctx).reason, label).toBe('devops-secret: secret store path');
+      }
+    }
+  });
+
+  it('leaves working on the source that names the folder alone (grep, the helper module)', () => {
+    const ctx = makeCtx({ isAdmin: true, user: 'U000ADMIN' });
+    for (const command of [
+      'grep -rn llmux-key-helper src',
+      'cat src/auth/llmux-key-helper.ts',
+      'vitest run src/auth/__tests__/llmux-key-helper.test.ts',
+      // A folder whose name only ends with the helper's name is not it; neither is an unrelated absolute one.
+      'cd /tmp/test-llmux-key-helper && pwd',
+      `ls ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)}/`,
+      `cd ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)} && ls`,
+      `tar --directory=${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)}/ -cf /tmp/U000ALICE/x.tar .`,
+      'cat src/auth/llmux-tenant-keys.ts',
+    ]) {
+      expect(evaluateToolPolicy('Bash', { command }, ctx).reason ?? '', command).not.toMatch(/^devops-secret/);
+    }
+  });
+});
+
+describe('evaluateToolPolicy — the llmux tenant key store is kept like the secret store', () => {
+  // DATA_DIR/llmux-tenant-keys.json holds every tenant's llmux key in plaintext (src/auth/llmux-tenant-keys.ts). A
+  // sandboxed shell cannot read DATA_DIR; this tier holds for a shell with the sandbox off (admins).
+  const store = path.join(DATA_DIR, 'llmux-tenant-keys.json');
+
+  it('denies Bash, Read and Grep of it, and a relative spelling that climbs into it — users and admins', () => {
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['Bash', { command: `cat ${store}` }],
+      ['Bash', { command: `jq . ${store}` }],
+      // By its file name after a `cd` (the path checks do not follow `cd`), its .bak and a temp copy too.
+      ['Bash', { command: `cd ${DATA_DIR} && cat llmux-tenant-keys.json` }],
+      ['Bash', { command: `cd ${DATA_DIR}; cp llmux-tenant-keys.json.bak /tmp/x` }],
+      ['Bash', { command: `cd ${DATA_DIR} && cat ./llmux-tenant-keys.json.tmp-4242` }],
+      ['Bash', { command: `cat ${path.join('..', '..', path.basename(DATA_DIR), 'llmux-tenant-keys.json')}` }],
+      ['Read', { file_path: store }],
+      ['Grep', { pattern: 'lmk-', path: store }],
+      // Its .bak and the temp copy it writes while saving hold the same keys — through the file tools too.
+      ['Read', { file_path: `${store}.bak` }],
+      ['Read', { file_path: `${store}.tmp-4242` }],
+      ['Grep', { pattern: 'lmk-', path: `${store}.tmp-4242` }],
+    ];
+    for (const [tool, input] of calls) {
+      for (const { label, ctx } of CONTEXTS) {
+        expect(evaluateToolPolicy(tool, input, ctx).reason, `${tool} ${label}`).toBe(
+          'devops-secret: secret store path',
+        );
+      }
+    }
+  });
+
+  it('is in the CLI deny rules every session gets', () => {
+    expect(secretStoreDenyRules()).toEqual(
+      expect.arrayContaining([`Read(/${store})`, `Read(/${store}.*)`, `Edit(/${store}.*)`]),
+    );
   });
 });
 

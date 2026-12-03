@@ -63,6 +63,8 @@ export interface RemoteClaudeProcessOptions {
   readonly secretValues?: readonly string[];
   /** The main side's own locations and LLM endpoint: none may appear anywhere in the spawn frame. */
   readonly mainPaths?: readonly string[];
+  /** Review round 3 of #1564 — the node's own paths (its registered work root): never taken for main ones. */
+  readonly nodePaths?: readonly string[];
   /** Default {@link DEFAULT_KILL_EXIT_DEADLINE_MS}. */
   readonly killExitDeadlineMs?: number;
   /** Default {@link DEFAULT_MAX_BUFFERED_STDOUT}. */
@@ -132,6 +134,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
     const findings = inspectSpawnFrame(options.spawn, {
       secretValues: options.secretValues,
       mainPaths: options.mainPaths,
+      nodePaths: options.nodePaths ?? [],
     });
     if (findings.length > 0) {
       // Nothing was sent and nothing will be: close the channel now, fail once the SDK has its listeners on.
@@ -294,6 +297,8 @@ export interface RemoteSpawnTarget {
    */
   readonly secretValues?: readonly string[];
   readonly mainPaths?: readonly string[];
+  /** Review round 3 of #1564 — the node's own paths (its registered work root): never taken for main ones. */
+  readonly nodePaths?: readonly string[];
   readonly killExitDeadlineMs?: number;
   readonly maxBufferedStdout?: number;
 }
@@ -316,7 +321,7 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
     };
     const secretValues = [...secretValuesOf(options.env), ...(target.secretValues ?? [])];
     const mainPaths = [...mainPathsOf(options.env), ...(target.mainPaths ?? [])];
-    const findings = inspectSpawnFrame(frame, { secretValues, mainPaths });
+    const findings = inspectSpawnFrame(frame, { secretValues, mainPaths, nodePaths: target.nodePaths ?? [] });
     // Before any channel is opened: the SDK's spawn hook throwing fails the turn, and the node never hears of it.
     if (findings.length > 0) throw new RemoteSpawnRefusedError(findings);
     const turnToken = target.turnToken?.(turnId);
@@ -326,6 +331,7 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
       spawn,
       secretValues,
       mainPaths,
+      nodePaths: target.nodePaths ?? [],
       signal: options.signal,
       onStderr,
       killExitDeadlineMs: target.killExitDeadlineMs,

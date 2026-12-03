@@ -1,6 +1,6 @@
 # 43 — dev-tools 분리: GitHub·전화 도구를 server-tools에서 뺀다
 
-Status: planned · Date: 2026-12-03 · 에픽 #1578
+Status: in-progress — D0–D3 shipped (2026-12-03, dev 호스트 셋), OPS1 · D5 남음 · Date: 2026-12-03 · 에픽 #1578
 SSOT = [`dev-tools-split/ssot.md`](dev-tools-split/ssot.md) · 한 층 아래(어떻게) = [`44-dev-tools-split-architecture.md`](44-dev-tools-split-architecture.md) ·
 이 문서가 바꾸는 앞선 결정 = [`24`](24-env-access-to-be.md) §2 T4 · T6(환경의 GitHub 승인 · 머지를 server-tools 환경 도구로),
 [`30`](30-phone-calls-spec.md) §3.1(전화 도구를 server-tools에)
@@ -90,6 +90,9 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 11. **설정은 옮기지 않는다.** 환경 GitHub 계정과 전화 회선은 지금처럼 server-tools 서버의 `github` · `phone` 절에 있다. 환경 정의
     (`envUser`)가 그 서버들에 있고 이름이 같아서 사용자에게 보이는 차이가 없는데, 옮기면 호환 리더 · 이름 충돌 규칙 · 운영 호스트
     이전이 생긴다. (R1 리뷰로 계획의 설정 이동 단위를 이 에픽에서 뺐다.)
+12. **고를 수 있는 계정은 도구가 알려 준다(소유자 2026-12-03).** `gh`의 도구 설명이 이 호스트에서 `account`로 고를 수 있는 이름과
+    승인 · 머지 base를 나열한다(D1c). 봇 PR을 승인할 계정을 더할 때는 환경 계정과 같은 자리(`github` 절, 환경 사용자 없이도 됨)에
+    둔다 — 그러면 목록에 나오고 같은 조건 · 원장 · 권한으로 쓴다.
 
 ## 5. 지켜야 할 것
 

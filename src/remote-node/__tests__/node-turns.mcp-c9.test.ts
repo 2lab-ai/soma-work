@@ -55,6 +55,7 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
     let ran = 0;
     const turns = createNodeTurns({
       nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
+      notifyOwner: async () => undefined,
       hub: { openChannel: async () => webSocketFrameChannel(new WebSocket(url)) },
       tokens,
       git: new GitCredentials({
@@ -75,6 +76,7 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
       }),
     });
     const prepared = turns.prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: 'work:C9:1.1',
       placement: { nodeId: 'node_c9', workDir: '/Users/owner/soma-work/c9' },
       mainEnv: { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key-c9' },
@@ -92,7 +94,7 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
           nodeTurn: { nodeId: 'node_c9', stage },
         }),
     });
-    const relayId = (prepared.mcpServers['model-command'] as { args: string[] }).args[1];
+    const relayId = (prepared.mcpServers['model-command'] as { args: string[] }).args.slice(-1)[0];
     const options: SpawnOptions = {
       command: 'claude',
       args: ['--output-format', 'stream-json'],
