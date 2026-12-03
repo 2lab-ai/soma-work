@@ -130,6 +130,19 @@ const CLIS = {
     process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
     process.stdin.resume();
     process.stdin.on('end', () => process.exit(0));`,
+  pausedChild: `
+    // RN-6 (#1537) — a child in the CLI's own process group that notes every SIGCONT and SIGTERM it acts on, in order;
+    // the CLI leaves at stdin EOF. argv: <flag file>.
+    const { spawn } = require('node:child_process');
+    const flag = process.argv[2];
+    const body = 'const fs = require("node:fs"); const flag = process.argv[1];'
+      + ' process.on("SIGCONT", () => fs.appendFileSync(flag, "CONT\\\\n"));'
+      + ' process.on("SIGTERM", () => { fs.appendFileSync(flag, "TERM\\\\n"); process.exit(0); });'
+      + ' fs.writeFileSync(flag + ".ready", "1"); setInterval(() => {}, 1000);';
+    const child = spawn(process.execPath, ['-e', body, flag], { stdio: 'ignore' });
+    process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
+    process.stdin.resume();
+    process.stdin.on('end', () => process.exit(0));`,
   lastWords: `
     // A child in the CLI's session, sharing its stdout and stderr, that answers SIGTERM 2.5 s later with a last stderr
     // line before it ends; the CLI leaves at stdin EOF.
@@ -274,6 +287,7 @@ function serve(
     backlogHighBytes?: number;
     backlogTimeoutMs?: number;
     backlogHardBytes?: number;
+    onEvent?: (event: NodeExecutorEvent) => void;
   } = {},
 ): Session {
   const { main, node } = channelPair();
@@ -319,6 +333,7 @@ function serve(
     onEvent: (event) => {
       events.push(event);
       if (event.type === 'spawned') started.add(event.pid);
+      overrides.onEvent?.(event);
     },
   });
   return {
@@ -403,7 +418,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 10_000, 'exit');
     expect(fs.realpathSync(JSON.parse(session.stdout()).cwd)).toBe(fs.realpathSync(cwd));
-    expect(session.events.map((e) => e.type)).toEqual(['created-cwd', 'spawned', 'exited']);
+    expect(session.events.map((e) => e.type)).toEqual(['created-cwd', 'spawned', 'cleanup-starting', 'exited']);
   });
 
   it.each([
@@ -1167,6 +1182,34 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toMatchObject({ code: 0, cleared: true });
     expect(session.aliveAt.get('exit')).toBe(false);
     expect(fs.readFileSync(flag, 'utf8')).toBe('TERM');
+  });
+
+  it('RN-6 — on the CLI’s own exit the cleanup is announced before its first signal: a paused child continued then gets SIGCONT before SIGTERM', async () => {
+    const flag = path.join(dir, `paused-${Date.now()}`);
+    let child = 0;
+    const order: string[] = [];
+    const session = serve('pausedChild', {
+      killGraceMs: 1_500,
+      onEvent: (event) => {
+        order.push(event.type);
+        // What the node agent does for the turn's paused processes (`turn-processes.ts` release): continue them.
+        if (event.type === 'cleanup-starting' && child) process.kill(child, 'SIGCONT');
+      },
+    });
+    session.main.send(spawnFrame(dir, { args: [flag] }));
+    await until(() => session.stdout().includes('pids'), 10_000, 'pids');
+    child = (JSON.parse(session.stdout()) as { pids: number[] }).pids[0];
+    await until(() => fs.existsSync(`${flag}.ready`), 10_000, 'the child to be ready');
+    // A person paused it on the dashboard.
+    process.kill(child, 'SIGSTOP');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 15_000, 'exit');
+    expect(order).toContain('cleanup-starting');
+    expect(order.indexOf('cleanup-starting')).toBeLessThan(order.indexOf('exited'));
+    // Continued first, so it heard the SIGTERM and ended on it (a stopped process would only meet the SIGKILL).
+    expect(fs.existsSync(flag) ? fs.readFileSync(flag, 'utf8') : '').toBe('CONT\nTERM\n');
+    expect(session.exit()).toMatchObject({ code: 0, cleared: true });
   });
 
   it('one empty scan is not a confirmation: a process the first scan missed is still found and ended before cleared', async () => {

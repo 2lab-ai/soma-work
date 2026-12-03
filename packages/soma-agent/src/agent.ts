@@ -752,8 +752,15 @@ export function startAgent(options: AgentOptions): RunningAgent {
             `channel ${frame.channelId}: cleanup-blind — could not confirm CLI pid ${event.pid}'s session: ${event.reason}`,
           );
           return;
+        case 'cleanup-starting':
+          // RN-6 — the CLI exited and the executor is about to end what it left: what a person paused in the turn runs
+          // again first, so it hears the SIGTERM (a stopped process would only meet the SIGKILL after the grace), and
+          // nothing is paused after. Its pid is no longer the CLI's to root the tree at.
+          turn.cliExited = true;
+          processes.release();
+          return;
         case 'exited':
-          // RN-6 — the CLI is gone (its pid may be another program's soon), and what was paused under it runs again.
+          // RN-6 — the CLI is gone (its pid may be another program's soon); a release still owed is retried here.
           turn.cliExited = true;
           processes.release();
           log(`channel ${frame.channelId}: CLI pid ${event.pid} exited (${event.code ?? event.signal})`);
@@ -762,6 +769,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           log(`channel ${frame.channelId}: spawn refused: ${event.reason}`);
           return;
         case 'channel-lost':
+          // RN-6 — the tree is about to get SIGTERM: what the turn paused runs again first.
+          processes.release();
           log(`channel ${frame.channelId}: lost (${event.reason}); ending CLI pid ${event.pid}`);
           return;
       }
