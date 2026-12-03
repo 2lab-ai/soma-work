@@ -16,6 +16,11 @@
  *      requests are aborted (the node told), its clearance records go, its relayed servers close, its file copies are
  *      removed, its git tokens are revoked through GitHub. Later signals are no-ops.
  *
+ * The node profile (#1533): the card's folder goes relative to the node's work root (its registry row — no node path on
+ * the wire), the plugins the turn runs with by content hash and the turn's uploads by id (`spawn.profile`); their bytes
+ * are served to that turn only (`rpc` `profile-read`, the turn token checked); the sandbox is the node's default unless
+ * the owner switched it off and the turn is the owner's own (D3 · R16).
+ *
  * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own and those it
  * fills an env or a header of are relayed (the node gets `soma-agent mcp-relay <relayId>`), in-process servers are
  * gated (`sdk-mcp-gate.ts`), the rest go as they are — and every call that reaches the main side is judged by the
@@ -25,13 +30,29 @@
  * port to the options builder before RN-5 (`node-placement.no-dispatch.test.ts`).
  */
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import type { RpcCallFrame, RpcFrame, RpcMethod } from '@soma/remote-node/frames';
+import {
+  isNodeRelativePath,
+  MAX_FRAME_DATA_BYTES,
+  MAX_PROFILE_FILE_BYTES,
+  type RpcCallFrame,
+  type RpcFrame,
+  type RpcMethod,
+  type SpawnProfile,
+  toWireData,
+} from '@soma/remote-node/frames';
+import { PluginBundleError, packPluginBundle } from '@soma/remote-node/plugin-bundle';
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { mainPathsOf, secretValuesOf } from '@soma/remote-node/wire-guard';
-import type { NodeTurnRequest, NodeTurnsPort, PreparedNodeTurn } from '../agent-runtime/node-placement';
+import {
+  type NodeTurnRequest,
+  type NodeTurnsPort,
+  NodeTurnUnavailableError,
+  type PreparedNodeTurn,
+} from '../agent-runtime/node-placement';
 import { createRemoteProcessFactory } from '../agent-runtime/remote/remote-claude-process';
 import { buildRemoteQueryEnv } from '../auth/query-env-builder';
 import { Logger } from '../logger';
@@ -80,8 +101,102 @@ export function relayedValues(config: Readonly<Record<string, unknown>>): string
 
 const logger = new Logger('RemoteNodeTurns');
 
+/** #1533 — what the port reads of a node's registry row: its owner, its work root, the owner's sandbox switch. */
+export interface NodeRow {
+  readonly owner: string;
+  readonly workRoot: string;
+  readonly revokedAt?: string;
+  readonly sandboxOff?: boolean;
+}
+
+/**
+ * #1533 (carried from #1545 a) — the card's folder relative to the node's work root, or a refusal: a folder that is not
+ * strictly below the root (or the root itself) does not start.
+ */
+export function nodeRelativeFolder(workRoot: string, workDir: string): string {
+  const relative = path.posix.relative(path.posix.normalize(workRoot), path.posix.normalize(workDir));
+  if (!path.posix.isAbsolute(workRoot) || !isNodeRelativePath(relative)) {
+    throw new NodeTurnUnavailableError('카드 폴더가 노드의 작업 루트 안에 있지 않습니다');
+  }
+  return relative;
+}
+
+/** The piece a `profile-read` asks for: whole numbers, the length at most one frame. */
+function pieceRange(params: Readonly<Record<string, string>>): { offset: number; length: number } {
+  const offset = Number(params.offset);
+  const length = Number(params.length);
+  if (
+    !/^\d+$/.test(params.offset ?? '') ||
+    !/^\d+$/.test(params.length ?? '') ||
+    !Number.isSafeInteger(offset) ||
+    length > MAX_FRAME_DATA_BYTES
+  ) {
+    throw new Error('offset and length must be whole numbers, the length at most one frame');
+  }
+  return { offset, length };
+}
+
+/** A piece of `bytes` as a `profile-read` answer. */
+function piece(bytes: Buffer, params: Readonly<Record<string, string>>): Record<string, string> {
+  const { offset, length } = pieceRange(params);
+  const data = bytes.subarray(offset, offset + length);
+  return { size: String(bytes.length), data: toWireData(data), eof: offset + data.length >= bytes.length ? '1' : '0' };
+}
+
+/**
+ * Review R1 of #1553 — why an upload could not be served, as the node hears it: a code, never a path of this host (the
+ * reason with the path stays in this host's log).
+ */
+class UploadReadError extends Error {
+  constructor(readonly code: 'upload-unreadable' | 'upload-changed') {
+    super(
+      code === 'upload-changed' ? 'the upload changed since it was offered' : 'the main host could not read the upload',
+    );
+    this.name = 'UploadReadError';
+  }
+}
+
+/**
+ * The file calls serving an upload makes: plain descriptors, not `FileHandle`s — a handle the garbage collector meets
+ * still open throws an uncaught error (it would end the daemon); a descriptor of a turn that never ended only leaks.
+ * Tests count the calls through this object.
+ */
+export const uploadIo = {
+  open: promisify(fs.open) as (file: string, flags: number) => Promise<number>,
+  fstat: promisify(fs.fstat) as (fd: number) => Promise<fs.Stats>,
+  read: (fd: number, into: Buffer, length: number, position: number): Promise<number> =>
+    new Promise((resolve, reject) =>
+      fs.read(fd, into, 0, length, position, (error, bytesRead) => (error ? reject(error) : resolve(bytesRead))),
+    ),
+  close: promisify(fs.close) as (fd: number) => Promise<void>,
+};
+
+/**
+ * The bot's copy of an upload, opened once for the turn (not followed through a link) and held to the size offered:
+ * every piece the node asks for is read from this one open file, at its offset — never the whole file per piece.
+ */
+async function openUpload(upload: { source: string; size: number }): Promise<number> {
+  let fd: number;
+  try {
+    fd = await uploadIo.open(upload.source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  } catch (error) {
+    logger.warn('A node turn’s upload could not be opened', { code: (error as NodeJS.ErrnoException)?.code });
+    throw new UploadReadError('upload-unreadable');
+  }
+  try {
+    const stat = await uploadIo.fstat(fd);
+    if (!stat.isFile() || stat.size !== upload.size) throw new UploadReadError('upload-changed');
+    return fd;
+  } catch (error) {
+    await uploadIo.close(fd).catch(() => undefined);
+    throw error instanceof UploadReadError ? error : new UploadReadError('upload-unreadable');
+  }
+}
+
 export interface NodeTurnsOptions {
   readonly hub: { openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel> };
+  /** #1533 — the node's registry row (`RemoteNodeRegistry.get`): a node not there, or deleted, runs no turn. */
+  readonly nodes: (nodeId: string) => NodeRow | undefined;
   readonly tokens: TurnTokens;
   readonly git: GitCredentials;
   /** The Claude Code version the SDK pins (default: the SDK's manifest). */
@@ -105,7 +220,7 @@ let pinned: { sdkVersion: string; cliVersion: string } | undefined;
 function pinnedVersions(): { sdkVersion: string; cliVersion: string } {
   if (!pinned) {
     const dir = path.dirname(require.resolve('@anthropic-ai/claude-agent-sdk'));
-    const version = (file: string) => String(JSON.parse(readFileSync(path.join(dir, file), 'utf8')).version);
+    const version = (file: string) => String(JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).version);
     pinned = { sdkVersion: version('package.json'), cliVersion: version('manifest.json') };
   }
   return pinned;
@@ -131,6 +246,46 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
   return {
     prepare(request: NodeTurnRequest): PreparedNodeTurn {
       const { placement, sessionKey } = request;
+      // #1533 — the node as registered: the card's folder goes relative to its work root, and its owner's sandbox
+      // switch applies to the owner's own turns only (D3 · R16).
+      const row = options.nodes(placement.nodeId);
+      if (!row || row.revokedAt !== undefined) throw new NodeTurnUnavailableError('배치된 노드가 등록부에 없습니다');
+      const cwd = nodeRelativeFolder(row.workRoot, placement.workDir);
+      // The owner's own turn: its known speaker is the owner (a turn nobody known said has none — review R1 of #1553).
+      const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
+      const sandbox: 'on' | 'off' = row.sandboxOff === true && ownerTurn ? 'off' : 'on';
+      // #1533 — the profile: the plugins by content hash (their bytes kept here for this turn's `profile-read`), the
+      // uploads by an id of this turn. A plugin that cannot be bundled refuses the turn — never one without it.
+      const bundles = new Map<string, Buffer>();
+      const mcpOff = new Set(request.mcpOffPluginDirs ?? []);
+      const noMcp = new Set<string>();
+      for (const dir of request.pluginDirs ?? []) {
+        try {
+          const bundle = packPluginBundle(dir);
+          bundles.set(bundle.hash, bundle.bytes);
+          // Review R1 of #1553 — its MCP servers could not be wrapped here: the node loads it without them.
+          if (mcpOff.has(dir)) noMcp.add(bundle.hash);
+        } catch (error) {
+          const reason = error instanceof PluginBundleError ? error.message : (error as Error)?.message;
+          logger.warn('A plugin of a node turn could not be bundled', { nodeId: placement.nodeId, reason });
+          throw new NodeTurnUnavailableError('플러그인을 노드에 보낼 묶음으로 만들 수 없습니다');
+        }
+      }
+      const uploads = new Map<string, { source: string; size: number }>();
+      const offered: SpawnProfile['uploads'][number][] = [];
+      for (const upload of request.uploads ?? []) {
+        if (!isNodeRelativePath(upload.target) || upload.size > MAX_PROFILE_FILE_BYTES) {
+          throw new NodeTurnUnavailableError('업로드를 노드의 카드 폴더에 둘 수 없습니다');
+        }
+        const id = `upload_${randomBytes(9).toString('base64url')}`;
+        uploads.set(id, { source: upload.source, size: upload.size });
+        offered.push({ id, path: upload.target, size: upload.size });
+      }
+      const profile: SpawnProfile = {
+        plugins: [...bundles.keys()],
+        uploads: offered,
+        ...(noMcp.size > 0 ? { noMcp: [...noMcp] } : {}),
+      };
       const { env, upstream } = buildRemoteQueryEnv(request.mainEnv, isForbiddenWireEnvKey);
       const models = [...new Set([...(request.model ? [request.model] : []), ...catalog()])];
       const { sdkVersion, cliVersion } = versions();
@@ -158,6 +313,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
 
       const factory = createRemoteProcessFactory({
         cliVersion,
+        cwd,
+        profile,
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
         secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers), ...relayedSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
@@ -177,8 +334,61 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             ...(options.fetch ? { fetch: options.fetch } : {}),
           });
           const reply = (frame: RpcFrame) => split.sendTurnFrame(frame);
+          /** Review R1 of #1553 — the turn's uploads, each opened once (on its first piece) and closed at the turn's end. */
+          const openUploads = new Map<string, Promise<number>>();
+          /** #1533 — a piece of what this turn's profile offers: a plugin bundle (by hash) or an upload (by id). */
+          const serveProfile = async (call: RpcCallFrame) => {
+            const fail = (message: string) => reply({ ch: 'rpc', type: 'fail', id: call.id, message });
+            if (!options.tokens.check(call.token, binding).ok) return fail('this turn token does not open this turn');
+            const { kind, id } = call.params;
+            try {
+              if (kind === 'plugin') {
+                const bytes = id === undefined ? undefined : bundles.get(id);
+                if (!bytes) return fail('this turn was given no such plugin bundle');
+                return reply({ ch: 'rpc', type: 'result', id: call.id, result: piece(bytes, call.params) });
+              }
+              if (kind === 'upload') {
+                const upload = id === undefined ? undefined : uploads.get(id);
+                if (!upload || id === undefined) return fail('this turn was given no such upload');
+                const { offset, length } = pieceRange(call.params);
+                let opening = openUploads.get(id);
+                if (!opening) {
+                  if (ended) return fail('the turn ended');
+                  opening = openUpload(upload);
+                  openUploads.set(id, opening);
+                }
+                const fd = await opening;
+                // The turn may have ended while the file opened (fable P3): its descriptor is closed, or about to be.
+                if (ended) return fail('the turn ended');
+                const want = Math.max(0, Math.min(length, upload.size - offset));
+                const data = Buffer.alloc(want);
+                const bytesRead = want > 0 ? await uploadIo.read(fd, data, want, offset) : 0;
+                if (bytesRead !== want) throw new UploadReadError('upload-changed');
+                return reply({
+                  ch: 'rpc',
+                  type: 'result',
+                  id: call.id,
+                  result: {
+                    size: String(upload.size),
+                    data: toWireData(data),
+                    eof: offset + want >= upload.size ? '1' : '0',
+                  },
+                });
+              }
+              return fail('profile-read reads a plugin or an upload');
+            } catch (error) {
+              // A code the node may hear, never a path of this host.
+              if (error instanceof UploadReadError) return fail(`${error.message} (${error.code})`);
+              if (kind === 'upload') return fail('the main host could not read the upload (upload-unreadable)');
+              return fail(`the main host could not read it: ${(error as Error)?.message ?? 'error'}`);
+            }
+          };
           const serveRpc = async (call: RpcCallFrame) => {
-            // A node asks the main side for one thing only: a git token. `file-read` goes the other way.
+            // A node asks the main side for a git token and (#1533) for its profile. `file-read` goes the other way.
+            if (call.method === 'profile-read') {
+              await serveProfile(call);
+              return;
+            }
             if (call.method !== 'git-credential') {
               reply({
                 ch: 'rpc',
@@ -295,6 +505,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             clearance.end();
             mcp?.close();
             files.dispose();
+            for (const opening of openUploads.values()) {
+              void opening.then((fd) => uploadIo.close(fd)).catch(() => undefined);
+            }
+            openUploads.clear();
             for (const call of calls.values()) {
               clearTimeout(call.timer);
               call.reject(new Error('the turn ended'));
@@ -315,7 +529,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           return split.stdio;
         },
       });
-      return { env, factory, mcpServers, clearances: clearance };
+      return { env, factory, mcpServers, clearances: clearance, cwd, sandbox, ownerTurn };
     },
     endTurn(binding: TurnBinding): boolean {
       const end = live.get(bindingKey(binding));

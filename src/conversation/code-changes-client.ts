@@ -26,6 +26,8 @@ var CHG_EMPTY = '아직 변경 기록이 없습니다';
 // A server on an older build still answers 403 to anyone but the owner and admins (this build: whoever sees the card).
 var CHG_DENIED = '이 작업의 변경점은 볼 수 없어요';
 var CHG_FAILED = '변경점을 불러오지 못했어요';
+// #1533 (R21) — a node card: its checkouts are on its node. The server's 409 says it (in the reader's language).
+var CHG_NODE_CARD = '노드 카드에서는 아직 지원 안 함';
 var CHG_LOADING = '불러오는 중…';
 var CHG_SCOPE_ALL = '전체';
 var CHG_REFRESH = '새로 고침';
@@ -252,7 +254,7 @@ function chgOpen(cid) {
     _chg = { cid: cid, doc: null, state: 'loading', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '' };
   }
   chgPaint();
-  chgLoad(cid, false).then(function() { return chgLoad(cid, true); });
+  chgLoad(cid, false).then(function() { if (_chg.state !== 'node') return chgLoad(cid, true); });
 }
 function chgLoad(cid, refresh) {
   var gen = _chg.gen;
@@ -260,12 +262,19 @@ function chgLoad(cid, refresh) {
   return fetch(url, { credentials: 'same-origin' })
     .then(function(r) {
       if (r.status === 403) return { denied: true };
+      if (r.status === 409) {
+        return r.json().then(function(b) {
+          if (b && b.code === 'node_card_unsupported') return { nodeCard: String(b.error || CHG_NODE_CARD) };
+          throw new Error('HTTP 409');
+        });
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     })
     .then(function(body) {
       if (gen !== _chg.gen || _chg.cid !== cid) return;
       if (body && body.denied) { _chg.state = 'denied'; chgPaint(); return; }
+      if (body && body.nodeCard) { _chg.state = 'node'; _chg.note = body.nodeCard; _chg.doc = null; chgPaint(); return; }
       var doc = body && body.doc;
       // No document (not collected yet) never clears one that is shown.
       if (!doc && _chg.doc) return;
@@ -285,7 +294,7 @@ function chgLoad(cid, refresh) {
 }
 // A card push says the session's changes moved (codeChangesAt): read the stored list again.
 function chgNoteCard(cid, at) {
-  if (!cid || cid !== _chg.cid || !at || _chg.state === 'denied') return;
+  if (!cid || cid !== _chg.cid || !at || _chg.state === 'denied' || _chg.state === 'node') return;
   if (_chg.doc && Number(at) <= Number(_chg.doc.updatedAt)) return;
   chgLoad(cid, false);
 }
@@ -474,6 +483,8 @@ function chgPaint() {
   if (!el) return;
   var html;
   if (_chg.state === 'denied') html = '<div class="chg-empty">' + chgEsc(CHG_DENIED) + '</div>';
+  // A node card: nothing of this host is its changes — the feature is not there yet, said so (never "no changes yet").
+  else if (_chg.state === 'node') html = '<div class="chg-empty">' + chgEsc(_chg.note || CHG_NODE_CARD) + '</div>';
   // No changes document (still loading, none, or its read failed): the card's issue tree still shows, from the board.
   else if (_chg.state === 'error') html = '<div class="chg-empty">' + chgEsc(CHG_FAILED) + '</div>' + chgIssueTreeHtml(null);
   else if (!_chg.doc) html = '<div class="chg-empty">' + chgEsc(_chg.state === 'loading' ? CHG_LOADING : CHG_EMPTY) + '</div>' + chgIssueTreeHtml(null);

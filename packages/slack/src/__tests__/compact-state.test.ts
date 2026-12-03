@@ -241,3 +241,30 @@ describe('host turns stay host turns through the replay queue', () => {
     expect(s.compactPendingDispatches).toEqual([{ ctx: host, text: '[goal-continuation] Continue' }]);
   });
 });
+
+// #1533 (review R1 of #1553): a turn whose speaker is not known (a dashboard send with no signed-in actor, run as the
+// owner) keeps saying so through the replay — merged with the owner's own words, one of them would run as the other.
+describe('a turn with no known speaker stays so through the replay queue', () => {
+  const unknown = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '1.0', actorUnknown: true };
+  const owner = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '2.0' };
+
+  it('gets its own entry, and the owner who writes next gets theirs', () => {
+    const s: CompactStateSession = {};
+    stashUserMessageDuringCompaction(s, unknown, '대시보드 지시');
+    stashUserMessageDuringCompaction(s, owner, '이것도 해줘');
+    expect(s.compactPendingDispatches).toEqual([
+      { ctx: unknown, text: '대시보드 지시' },
+      { ctx: owner, text: '이것도 해줘' },
+    ]);
+  });
+
+  it('the owner’s words never merge into an intercepted one (pendingUserText), nor it into the owner’s', () => {
+    const s: CompactStateSession = { pendingUserText: '대시보드 지시', pendingEventContext: unknown };
+    stashUserMessageDuringCompaction(s, owner, '이것도 해줘');
+    expect(s.pendingUserText).toBe('대시보드 지시');
+    const t: CompactStateSession = { pendingUserText: '이것도 해줘', pendingEventContext: owner };
+    stashUserMessageDuringCompaction(t, unknown, '대시보드 지시');
+    expect(t.pendingUserText).toBe('이것도 해줘');
+    expect(t.compactPendingDispatches).toEqual([{ ctx: unknown, text: '대시보드 지시' }]);
+  });
+});

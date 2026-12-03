@@ -54,6 +54,7 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
     const tokens = new TurnTokens();
     let ran = 0;
     const turns = createNodeTurns({
+      nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
       hub: { openChannel: async () => webSocketFrameChannel(new WebSocket(url)) },
       tokens,
       git: new GitCredentials({

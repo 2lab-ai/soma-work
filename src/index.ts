@@ -123,7 +123,11 @@ import {
   stopWebServer,
 } from './conversation';
 import { getArtifactStore } from './conversation/artifacts';
-import { setCodeChangesRefresher } from './conversation/code-changes-routes';
+import {
+  conversationCardFinder,
+  setCodeChangesRefresher,
+  setCodeChangesSessionOf,
+} from './conversation/code-changes-routes';
 import { setInstructionProgressListener } from './conversation/instruction-progress';
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
@@ -139,6 +143,7 @@ import { isPrivateTask } from './conversation/task-visibility';
 import { flushWorkLog, readWorkLog, setOnWorkLogAppendedCallback, type WorkLogInput } from './conversation/work-log';
 import { setWorkerNodeSource } from './conversation/workers-routes';
 import { CronScheduler, type SyntheticMessageEvent, setActiveCronScheduler } from './cron-scheduler';
+import { injectedRouteContext } from './dashboard-inject-route';
 import { forceMigrateOpus1m } from './deploy/force-migrate-opus-1m';
 import { GPT_5_6_UPSTREAM_SLUG, syncLlmuxCodexModel } from './deploy/llmux-codex-model-sync';
 import { migrateAllUsersMinimalOnce } from './deploy/migrate-all-users-minimal-once';
@@ -153,7 +158,7 @@ import { envSkillRegistry } from './env-skill-registry';
 import { discoverInstallations, getGitHubAppAuth, isGitHubAppConfigured } from './github-auth.js';
 import { createGithubReceiptChecker } from './github-receipt';
 import { noteHostBoot, settleHostBootRecovery } from './host-boot';
-import { ADMIN_MODE_ROUTE, InstructionApprovals, setInstructionApprovals } from './instruction-approval';
+import { InstructionApprovals, setInstructionApprovals } from './instruction-approval';
 import {
   fetchGitHubCheckRuns,
   fetchGitHubPullActivity,
@@ -1273,6 +1278,7 @@ async function start() {
       const unwatch = extra.onAccepted
         ? slackHandler.onTurnAccepted(session.channelId, ts, extra.onAccepted)
         : undefined;
+      const route = injectedRouteContext(extra, actorUserId, session);
       try {
         await slackHandler.handleMessage(
           {
@@ -1284,15 +1290,9 @@ async function start() {
             ts,
             ...(files ? { files } : {}),
             ...(clientRef ? { dashboardClientRef: clientRef } : {}),
-            ...(extra.verbatim || extra.adminMode
-              ? {
-                  routeContext: {
-                    ...(extra.verbatim ? { verbatimPrompt: true } : {}),
-                    ...(extra.verbatim && extra.hostTurn ? { hostTurn: true } : {}),
-                    ...(extra.adminMode ? ADMIN_MODE_ROUTE : {}),
-                  },
-                }
-              : {}),
+            // #1533 — on a node card, a send with no signed-in actor runs as the owner but is marked `actorUnknown`
+            // (no owner's sandbox-off for it); any other card's route context is as before #1533.
+            ...(route ? { routeContext: route } : {}),
           } as any,
           dashboardSay,
         );
@@ -2038,6 +2038,15 @@ async function start() {
       },
     });
     setCodeChangesRefresher((conversationId) => codeChanges.refresh(conversationId));
+    // #1533 (R21) — the 변경점 routes answer a node card "노드 카드에서는 아직 지원 안 함": its checkouts are on its node.
+    // Closed or archived, a node card stays one (review R2 of #1553).
+    setCodeChangesSessionOf(
+      conversationCardFinder({
+        sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
+        sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
+        archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
+      }),
+    );
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
     // fire no more events: read the loaded sessions' spend once, in the
     // background, so every card shows its subagents' spend after a restart.

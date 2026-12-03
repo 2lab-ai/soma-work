@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
+const routeHelper = fs.readFileSync(path.join(__dirname, '..', 'dashboard-inject-route.ts'), 'utf8');
 
 function section(from: string, to: string, text = source): string {
   const start = text.indexOf(from);
@@ -38,9 +39,12 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
     );
     // An epic's wake and its word to a child are host turns (review #872 astra): never the owner's answer.
     expect(send).toMatch(/\.\.\.\(opts\.hostTurn \? \{ hostTurn: true as const \} : \{\}\)/);
-    // The injection's route context: verbatim, and a host turn when the host says so.
-    expect(source).toMatch(/\.\.\.\(extra\.verbatim \? \{ verbatimPrompt: true \} : \{\}\),/);
-    expect(source).toMatch(/\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true \} : \{\}\),/);
+    // The injection's route context: verbatim, and a host turn when the host says so — built in one helper (#1533).
+    expect(source).toMatch(/const route = injectedRouteContext\(extra, actorUserId, session\);/);
+    expect(routeHelper).toMatch(/\.\.\.\(extra\.verbatim \? \{ verbatimPrompt: true as const \} : \{\}\),/);
+    expect(routeHelper).toMatch(
+      /\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true as const \} : \{\}\),/,
+    );
   });
 
   it('W1b (#1020) — the host finds the owner’s tasks in the registry and adopts through it, in the report timezone', () => {

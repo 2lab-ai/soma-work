@@ -113,6 +113,7 @@ vi.mock('../../../token-manager', () => ({
 }));
 
 import { getVerbosityFlags, LOG_DETAIL, LOG_MINIMAL, OutputFlag } from '@soma/slack/output-flags';
+import { replayAdmission } from '@soma/slack/replay-admission';
 import type { Continuation } from '../../../types';
 import { userSettingsStore } from '../../../user-settings-store';
 import { type ExecuteResult, StreamExecutor } from '../stream-executor';
@@ -7251,6 +7252,88 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
     expect(session.fallbackCompactPendingUserText).toBe('new dashboard 구현');
     // Replayed after the emergency /compact as the user's words, not as `new`.
     expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_TEST', verbatimPrompt: true });
+  });
+
+  /**
+   * #1533 (review R1 · R2 of #1553): on a NODE card the overflowed turn is replayed after the emergency /compact as the
+   * person who sent it — an admin's instruction on the owner's card stays the admin's (its sandbox goes by the speaker),
+   * marked an admitted turn bound to its words; a turn whose speaker was not known stays so. Any other card replays
+   * exactly as before this PR (as the owner, no mark).
+   */
+  const PLACEMENT = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+  async function overflow(user: string, extra: Record<string, unknown> = {}, nodeCard = true) {
+    vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com');
+    const deps = createPtlDeps();
+    // A node card's prompt names its uploads on the node (none here).
+    deps.fileHandler.placeUploadsOnNode = vi.fn((files: unknown[]) => ({ files, uploads: [] }));
+    const executor = new StreamExecutor(deps);
+    const session = {
+      sessionId: 'sess_ptl_r2',
+      ownerId: 'U_OWNER',
+      logVerbosity: LOG_DETAIL,
+      usage: {},
+      terminated: false,
+      model: 'gpt-5.5',
+      ...(nodeCard ? { nodePlacement: PLACEMENT } : {}),
+    } as any;
+    await executor.execute({
+      session,
+      sessionKey: 'C555:t555',
+      userName: 'someone',
+      workingDirectory: '/tmp/test',
+      abortController: new AbortController(),
+      processedFiles: [],
+      text: '관리자 지시',
+      channel: 'C555',
+      threadTs: 't555',
+      user,
+      say: vi.fn().mockResolvedValue({ ts: 'msg_ts' }),
+      isUserInput: true,
+      ...extra,
+    } as any);
+    return { session, slackContext: deps.claudeHandler.streamAgentEvents.mock.calls[0][4] };
+  }
+
+  it('a node card: the replay keeps the overflowed turn’s sender, marked admitted for exactly its words', async () => {
+    const { session, slackContext } = await overflow('U_ADMIN');
+    const ctx = session.fallbackCompactPendingEventContext;
+    expect(ctx).toMatchObject({ user: 'U_ADMIN' });
+    expect(ctx.actorUnknown).toBeUndefined();
+    expect(ctx.admittedReplay).toBe(
+      replayAdmission({ channel: 'C555', threadTs: 't555', user: 'U_ADMIN', ts: ctx.ts, text: '관리자 지시' }),
+    );
+    expect(slackContext).toMatchObject({ user: 'U_ADMIN' });
+    expect(slackContext.actorUnknown).toBeUndefined();
+    // The owner's own turn needs no admission.
+    const own = await overflow('U_OWNER');
+    expect(own.session.fallbackCompactPendingEventContext.admittedReplay).toBeUndefined();
+  });
+
+  it('a node card: a turn whose speaker is not known says so to the options, and its replay keeps saying so', async () => {
+    const { session, slackContext } = await overflow('U_OWNER', { actorUnknown: true });
+    expect(slackContext).toMatchObject({ user: 'U_OWNER', actorUnknown: true });
+    expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_OWNER', actorUnknown: true });
+    expect(session.fallbackCompactPendingEventContext.admittedReplay).toBeUndefined();
+  });
+
+  it('a node card: a host turn (and a synthetic one) has no known speaker either', async () => {
+    for (const extra of [{ hostTurn: true }, { isUserInput: false }]) {
+      const { slackContext } = await overflow('U_OWNER', extra);
+      expect(slackContext, JSON.stringify(extra)).toMatchObject({ actorUnknown: true });
+    }
+  });
+
+  it('golden: any other card replays exactly as before this PR — as the owner, no mark, nothing new in the context', async () => {
+    for (const extra of [{}, { actorUnknown: true }, { hostTurn: true }]) {
+      const { session, slackContext } = await overflow('U_ADMIN', extra, false);
+      expect(session.fallbackCompactPendingEventContext, JSON.stringify(extra)).toEqual({
+        channel: 'C555',
+        threadTs: 't555',
+        user: 'U_OWNER',
+        ts: expect.any(String),
+      });
+      expect('actorUnknown' in slackContext, JSON.stringify(extra)).toBe(false);
+    }
   });
 
   it('does NOT misfire on long prose that merely mentions the phrase', () => {

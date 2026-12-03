@@ -144,6 +144,8 @@ describe('SlackHandler — follow-up queue host', () => {
       setSteerSignals: vi.fn(),
       setHoldReleaseGate: vi.fn(),
       requestHoldRelease: vi.fn(),
+      // #1533 (review R4 of #1553) — who the running CLI turn runs as: the owner, whose turn `startBusyTurn` starts.
+      liveTurnSpeaker: vi.fn(() => 'U_OWNER'),
     };
 
     const store = {
@@ -3859,6 +3861,53 @@ describe('SlackHandler — follow-up queue host', () => {
       });
 
       /**
+       * #1533 (review R3 of #1553): a node card's rows waiting for the run's input to open keep their own line (#962).
+       * The owner's words sent after a refused one join that line — they do not wait for the next turn — and an
+       * attachment sent after them, which waits for the next turn, does not hold them back.
+       */
+      it('a node card: words wait for the open behind a refused one; a later attachment does not hold them', async () => {
+        const steerTurn = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+        claudeHandler.steerTurn = steerTurn;
+        // Review R4 — no CLI turn runs before the open: nobody to compare the speaker with, the push is refused.
+        let opened = false;
+        claudeHandler.liveTurnSpeaker = vi.fn(() => (opened ? 'U_OWNER' : undefined));
+        registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+        try {
+          const turn = turnStillSettingUp();
+          await tick();
+          await handler.handleMessage(message({ ts: '333.444', text: '먼저 이것' }), say());
+          await handler.handleMessage(message({ ts: '333.555', text: '그리고 이것' }), say());
+          await handler.handleMessage(
+            message({
+              ts: '333.666',
+              text: '이 사진 봐줘',
+              files: [
+                { id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' },
+              ],
+            }),
+            say(),
+          );
+          const row = (ts: string) => items().find((item: any) => item.message.ts === ts);
+          expect(steerTurn).toHaveBeenCalledTimes(1);
+
+          opened = true;
+          reachModel(turn.epoch());
+          for (let i = 0; i < 6; i++) await tick();
+
+          expect(steerTurn.mock.calls.slice(1).map((call: any[]) => call[1].text)).toEqual([
+            '먼저 이것',
+            '그리고 이것',
+          ]);
+          expect(row('333.444').state).toBe('steered');
+          expect(row('333.555').state).toBe('steered');
+          expect(row('333.666').state).toBe('queued');
+          await turn.release();
+        } finally {
+          delete registrySession.nodePlacement;
+        }
+      });
+
+      /**
        * 2026-11-12: a steer is also refused while a `result` the CLI already
        * sent waits for the host to process it. When that result does not end
        * the turn (a held turn, a result for something else), the turn's input
@@ -4278,6 +4327,285 @@ describe('SlackHandler — follow-up queue host', () => {
       // Still on disk: the model reads the paths at the next tool boundary.
       expect(cleanupTempFiles).not.toHaveBeenCalled();
       await settle();
+    });
+
+    /**
+     * #1533 (RN-4c, review R1 of #1553): a node card's attachments go to its folder on the node, which a turn gets only
+     * before its CLI starts. Pushed into the running turn, the prompt would name this host's copies, which the node does
+     * not have: the message waits for the next turn instead (that turn's options hand the uploads to the node).
+     */
+    it('a node card’s message with files is not steered: it waits for the next turn, files and all', async () => {
+      const steerTurn = withLiveTurn();
+      processFiles.mockResolvedValue({
+        files: [{ name: 'shot.png', path: '/main/data/U1/shot.png' }],
+        shouldContinue: true,
+      });
+      const formatFilePrompt = vi.fn().mockResolvedValue('이 사진 봐줘\n\nUploaded files:\n/main/data/U1/shot.png');
+      handlerAny.fileHandler = { formatFilePrompt, cleanupTempFiles: vi.fn().mockResolvedValue(undefined) };
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        processFiles.mockClear();
+        await handler.handleMessage(
+          message({
+            ts: '333.444',
+            text: '이 사진 봐줘',
+            files: [{ id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' }],
+          }),
+          say(),
+        );
+        expect(steerTurn).not.toHaveBeenCalled();
+        // Nothing of this host's copies went into a prompt: the files were not even fetched for the running turn.
+        expect(processFiles).not.toHaveBeenCalled();
+        expect(formatFilePrompt).not.toHaveBeenCalled();
+        const queued = items();
+        expect(queued).toHaveLength(1);
+        expect(queued[0].state).toBe('queued');
+        expect(queued[0].message.files).toHaveLength(1);
+        processFiles.mockResolvedValue({ files: [], shouldContinue: true });
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    /**
+     * #1533 (review R2 of #1553): a running node card's turn has its speaker's sandbox. Input that would start its own
+     * turn with other powers — nobody known said it (a dashboard send with no signed-in actor), or someone other than
+     * the card's owner — does not join it: it waits for the next turn, which gets its own speaker's sandbox. So an idle
+     * card and a running one give the same input the same powers.
+     */
+    it('a running node card: a message nobody known sent waits for the next turn, and runs there as such', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(
+          message({ ts: '333.444', text: '대시보드에서 온 지시', routeContext: { actorUnknown: true } }),
+          say(),
+        );
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+        // The next turn: the same powers an idle card would give it.
+        expect(createAgentSession.mock.calls[1][2].actorUnknown).toBe(true);
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card: someone other than its owner waits too; on any other card they still steer', async () => {
+      const steerTurn = withLiveTurn();
+      vi.spyOn(handlerAny, 'authorizeFollowupInterrupt').mockReturnValue({ allowed: true });
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', user: 'U_ADMIN', text: '관리자 지시' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+      const again = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.555', user: 'U_ADMIN', text: '관리자 지시' }), say());
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      await again.settle();
+    });
+
+    it('a node card’s message without files still steers', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    /**
+     * #1533 (review R3 of #1553): a running node card keeps its line in the order it was sent. A message the running
+     * turn does not take (its files go to the card's folder on the node before a turn's CLI starts) waits for the next
+     * turn — and the owner's words sent after it wait behind it instead of joining the running turn ahead of it. The
+     * next boundary runs them in that order, each once.
+     */
+    it('a running node card: the owner’s words sent after a waiting attachment wait behind it, and run after it', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(
+          message({
+            ts: '333.444',
+            text: '이 사진 봐줘',
+            files: [{ id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' }],
+          }),
+          say(),
+        );
+        await handler.handleMessage(message({ ts: '333.555', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items().map((item: any) => [item.message.ts, item.state])).toEqual([
+          ['333.444', 'queued'],
+          ['333.555', 'queued'],
+        ]);
+        await settle();
+        // The boundary: the attachment's turn, then the words sent after it — each once, nothing pushed in between.
+        expect(steerTurn).not.toHaveBeenCalled();
+        const drained = startWithContinuation.mock.calls.slice(1).map((call: any[]) => String(call[0]));
+        expect(drained).toHaveLength(2);
+        expect(drained[0]).toContain('이 사진 봐줘');
+        expect(drained[1]).toContain('이것도 같이 봐줘');
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card: the owner’s words sent after a waiting command wait behind it too', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '$autoz 이거 해줘' }), say());
+        await handler.handleMessage(message({ ts: '333.555', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items().map((item: any) => [item.message.ts, item.state])).toEqual([
+          ['333.444', 'queued'],
+          ['333.555', 'queued'],
+        ]);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('any other card: a plain message still joins the running turn past a queued command (as before #1533)', async () => {
+      const steerTurn = withLiveTurn();
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: '$autoz 이거 해줘' }), say());
+      await handler.handleMessage(message({ ts: '333.555', text: '이것도 같이 봐줘' }), say());
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      expect(steerTurn.mock.calls[0][1]).toMatchObject({ text: '이것도 같이 봐줘' });
+      await settle();
+    });
+
+    /**
+     * #1533 (review R3 of #1553): what a running node card does not take waits for the next turn, so a turn held open
+     * only for background work ends its hold for it — the same rule as a command waiting at the head of the line
+     * (#1472). Its gate says yes for such a row.
+     */
+    it.each([
+      [
+        'an attachment',
+        {
+          text: '이 사진 봐줘',
+          files: [{ id: 'F1', name: 'shot.png', mimetype: 'image/png', filetype: 'png', url_private: 'https://x/1' }],
+        },
+      ],
+      ['a send nobody known made', { text: '대시보드에서 온 지시', routeContext: { actorUnknown: true } }],
+    ])('a running node card held for background work: %s waiting for the next turn ends the hold', async (_what, over) => {
+      withLiveTurn();
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        const gate = claudeHandler.setHoldReleaseGate.mock.calls[0][0] as (key: string) => boolean;
+        expect(gate(SESSION_KEY)).toBe(false);
+        await handler.handleMessage(message({ ts: '333.444', ...over }), say());
+        expect(items()[0].state).toBe('queued');
+        expect(claudeHandler.requestHoldRelease).toHaveBeenCalledWith(SESSION_KEY);
+        expect(gate(SESSION_KEY)).toBe(true);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    /**
+     * #1533 (review R4 of #1553): the CLI turn running on a node card has the powers of the person it runs as — the
+     * main MCP policy's user and admin bit are captured when its options are built, the node's sandbox goes by its
+     * speaker (`ClaudeHandler.liveTurnSpeaker`). So only that same person's words join it: the owner's words wait for
+     * the next turn when an admin started the running one (or nobody known did), and an admin's wait when the owner
+     * did. The next turn runs them once, as their own sender.
+     */
+    it.each([
+      ['an admin started it: the owner’s words', 'U_ADMIN', 'U_OWNER'],
+      ['nobody known started it: the owner’s words', null, 'U_OWNER'],
+      ['the owner started it: an admin’s words', 'U_OWNER', 'U_ADMIN'],
+    ])('a running node card turn — %s wait for the next turn and run there once, as their sender', async (_what, running, sender) => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => running);
+      vi.spyOn(handlerAny, 'authorizeFollowupInterrupt').mockReturnValue({ allowed: true });
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', user: sender, text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+        expect(steerTurn).not.toHaveBeenCalled();
+        const drained = startWithContinuation.mock.calls.slice(1).map((call: any[]) => String(call[0]));
+        expect(drained).toHaveLength(1);
+        expect(drained[0]).toContain('이것도 같이 봐줘');
+        expect(createAgentSession.mock.calls[1][2].user).toBe(sender);
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card turn the owner started: the owner’s words still join it', async () => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_OWNER');
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('a running node card whose handler cannot say whom its turn runs as: the owner’s words wait (fail closed)', async () => {
+      const steerTurn = withLiveTurn();
+      delete claudeHandler.liveTurnSpeaker;
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(steerTurn).not.toHaveBeenCalled();
+        expect(items()[0].state).toBe('queued');
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
+    });
+
+    it('any other card: the owner’s words join a turn an admin started, as before #1533 (golden)', async () => {
+      const steerTurn = withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_ADMIN');
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      await settle();
+    });
+
+    it('a running node card turn an admin started, held for background work: the owner’s waiting words end the hold', async () => {
+      withLiveTurn();
+      claudeHandler.liveTurnSpeaker = vi.fn(() => 'U_ADMIN');
+      registrySession.nodePlacement = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+      try {
+        const { settle } = await startBusyTurn();
+        const gate = claudeHandler.setHoldReleaseGate.mock.calls[0][0] as (key: string) => boolean;
+        await handler.handleMessage(message({ ts: '333.444', text: '이것도 같이 봐줘' }), say());
+        expect(items()[0].state).toBe('queued');
+        expect(gate(SESSION_KEY)).toBe(true);
+        await settle();
+      } finally {
+        delete registrySession.nodePlacement;
+      }
     });
 
     /**

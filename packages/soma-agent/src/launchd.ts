@@ -249,7 +249,7 @@ async function endLeftTurns(options: UninstallOptions, stillRun: () => void): Pr
 }
 
 /** What an agent home holds of the agent's — `run`, which holds the lock, and the marker, `owned.json`, go last. */
-const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'logs'];
+const AGENT_FILES = ['credentials.json', 'config.json', 'state.json', 'cli', 'logs', 'plugins', 'project-config'];
 const LOCK_FILE = 'agent.lock';
 
 /** A real folder's identity (device and inode) as it is now — undefined for a link, a file, or nothing. */

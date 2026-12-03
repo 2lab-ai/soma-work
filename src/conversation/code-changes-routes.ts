@@ -13,9 +13,13 @@
  * 있게 해줘") — any signed-in viewer for a public channel's task, its owner and admins for a private one. A task this
  * viewer may not see answers 404, as the private-task gate does for every session route: as if it did not exist.
  * Unknown conversation → 404. Every answer carries no-store.
+ *
+ * A node card (#1533, R21): its checkouts are on its node, not here — both routes answer 409 `node_card_unsupported`
+ * with "노드 카드에서는 아직 지원 안 함 — …" (RN-7) and read nothing (no refresh, no store), after the same 404 gate.
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { nodeCardUnsupported } from '../agent-runtime/node-placement';
 import { fileSources, listView } from '../code-changes/collector';
 import { getCodeChangesStore, isStoreKey } from '../code-changes/store';
 import { Logger } from '../logger';
@@ -33,6 +37,38 @@ export function setCodeChangesRefresher(fn: Refresher | undefined): void {
   refresher = fn;
 }
 
+/** What the route reads of a card: whether it is (or was) placed on a node. */
+type CardLike = { readonly conversationId?: string; readonly nodePlacement?: unknown };
+type SessionOf = (
+  conversationId: string,
+  record: { readonly channelId: string; readonly threadTs: string },
+) => CardLike | undefined;
+let sessionOf: SessionOf | undefined;
+
+/** #1533 — the host's card of a conversation (index.ts, {@link conversationCardFinder}): a node card's changes are not read here. */
+export function setCodeChangesSessionOf(fn: SessionOf | undefined): void {
+  sessionOf = fn;
+}
+
+/**
+ * #1533 (review R2 of #1553) — the card a conversation is, closed or not: its session in the registry (a terminated one
+ * too — it stays a node card after the close), else the newest archive of this very conversation among its thread's
+ * archives (review R3: a thread keeps every archive of its key, and another conversation of the thread may have been
+ * archived after it — `SessionArchiveStore.latestOfConversation`; the archive keeps the placement). A node card never
+ * answers with this host's changes.
+ */
+export function conversationCardFinder(deps: {
+  readonly sessions: () => Iterable<readonly [string, CardLike]>;
+  readonly sessionKeyOf: (channelId: string, threadTs: string) => string;
+  readonly archiveOf: (sessionKey: string, conversationId: string) => CardLike | null | undefined;
+}): SessionOf {
+  return (conversationId, record) => {
+    for (const [, session] of deps.sessions()) if (session.conversationId === conversationId) return session;
+    const archived = deps.archiveOf(deps.sessionKeyOf(record.channelId, record.threadTs), conversationId);
+    return archived?.conversationId === conversationId ? archived : undefined;
+  };
+}
+
 const MAX_PARAM = 2048;
 
 export async function registerCodeChangesRoutes(
@@ -44,7 +80,7 @@ export async function registerCodeChangesRoutes(
     return payload;
   };
 
-  /** 404 answered here; true when the viewer may read the conversation's changes. */
+  /** 404 (or a node card's 409) answered here; true when the viewer may read the conversation's changes. */
   async function readable(request: FastifyRequest, reply: FastifyReply, conversationId: string): Promise<boolean> {
     if (!isStoreKey(conversationId)) {
       reply.status(404).send({ error: 'Conversation not found' });
@@ -59,6 +95,12 @@ export async function registerCodeChangesRoutes(
     const auth = (request as FastifyRequest & { authContext?: AuthContext }).authContext;
     if (!auth || !canViewTask(auth, record)) {
       reply.status(404).send({ error: 'Conversation not found' });
+      return false;
+    }
+    // #1533 (R21) — a node card's checkouts are on its node: nothing of this host answers for them (RN-7).
+    const onNode = nodeCardUnsupported(sessionOf?.(conversationId, record), 'code-changes');
+    if (onNode) {
+      reply.status(409).send({ error: onNode, code: 'node_card_unsupported' });
       return false;
     }
     return true;

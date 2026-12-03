@@ -528,6 +528,12 @@ export interface ConversationSession {
    */
   nodePlacement?: NodePlacement;
   /**
+   * #1533 (V4c.2) — the Slack uploads the next turn of a node card brings: the bot's copy, its place in the card's folder
+   * on the node, its size (`placeUploadsOnNode`). Set by the pipeline as it builds the prompt; the turn's options hand
+   * them to the node-turn port and clear them. Runtime-only — NOT persisted.
+   */
+  nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
+  /**
    * `attempt_id` of the incident attempt whose run the HOST observed finish
    * (completion path only — never the model, message text, or a command).
    * The ingress requires it to equal the currently owning attempt before it
@@ -931,6 +937,10 @@ export interface ConversationSession {
     user: string;
     ts: string;
     verbatimPrompt?: boolean;
+    /** #1533 — nobody known said the overflowed turn (`routeContext.actorUnknown`): its replay says so too. */
+    actorUnknown?: boolean;
+    /** #1533 — a node card's replay admitted for exactly its words (`@soma/slack/replay-admission`). */
+    admittedReplay?: string;
   } | null;
   // Wall-clock ms of the last transcript empty-text-block repair attempt
   // (proactive at fallback-compact arming, or reactive on a content-shaped
@@ -953,6 +963,8 @@ export interface ConversationSession {
     hostTurn?: boolean;
     /** #785: the dashboard send it was — the post-compact replay carries it on. */
     dashboardClientRef?: string;
+    /** #1533 — nobody known said it (`routeContext.actorUnknown`): the replay says so too. */
+    actorUnknown?: boolean;
   } | null;
   // Deferred post-compact re-dispatch queue (arrival order, one entry per
   // author burst). `postCompactCompleteIfNeeded` promotes
@@ -964,7 +976,15 @@ export interface ConversationSession {
   // control abort the still-running /compact process and lose the compaction
   // entirely (observed as `now ~85% ← was ~85%` immediate re-compact loops).
   compactPendingDispatches?: Array<{
-    ctx: { channel: string; threadTs: string; user: string; ts: string; verbatimPrompt?: boolean; hostTurn?: boolean };
+    ctx: {
+      channel: string;
+      threadTs: string;
+      user: string;
+      ts: string;
+      verbatimPrompt?: boolean;
+      hostTurn?: boolean;
+      actorUnknown?: boolean;
+    };
     text: string;
   }> | null;
   // Runtime-only exact-once guard while the queue is handed back to EventRouter.

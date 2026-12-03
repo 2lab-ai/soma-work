@@ -17,10 +17,16 @@ export interface ProcessedFile {
   permalink?: string;
   /** The bot could not fetch the file: over the download cap, or the download failed. `path` is ''. */
   unavailable?: 'too_large' | 'download_failed';
+  /** #1533 — a node card's upload: its place in the card's folder on the node (the prompt names it). */
+  nodePath?: string;
 }
 
 export interface ConversationSession {
   channelId: string;
+  /** #1531 — the card runs on a remote node: its folder there (the main host's `NodePlacement`). */
+  nodePlacement?: { readonly nodeId: string; readonly workDir: string };
+  /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
+  nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */
   codeChanges?: import('./code-changes-context').CodeChangesContextInput;
   threadTs?: string;
@@ -204,6 +210,19 @@ export interface MessageEvent {
      * the executor record the turn as soma-work's (`origin.by: 'system'`).
      */
     hostTurn?: boolean;
+    /**
+     * #1533 (review R1 of #1553) — nobody known said this turn: a dashboard send with no signed-in actor or the host's
+     * own injection, run as the card's owner (`injectedRouteContext`). A node card's turn then takes no owner's
+     * sandbox-off switch. Only narrows (a Slack event carrying it only sandboxes itself); survives the replays.
+     */
+    actorUnknown?: boolean;
+    /**
+     * #1533 (review R1 · R2 of #1553) — set only by the host on a node card's emergency /compact replay of an overflowed
+     * turn: a turn the owner-approval gate already let through, replayed as the person who sent it. The admission of
+     * that very message (`replay-admission.ts`: its session, sender, ts and words) — edited words admit nothing.
+     * Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    admittedReplay?: string;
     /**
      * True only for goal auto-continuation injections. Such a turn must
      * NEVER supersede a live request: if the slot is busy when this event

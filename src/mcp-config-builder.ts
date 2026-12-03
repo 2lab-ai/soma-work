@@ -187,6 +187,11 @@ export interface SlackContext {
   confluenceUrl?: string;
   /** #1074 — the session's conversation: slack-mcp reads its artifact index to say an upload's version. */
   conversationId?: string;
+  /**
+   * #1533 (review R1 of #1553) — `user` did not say this turn (a host turn, a synthetic one, a send with no signed-in
+   * actor — run as the card's owner): a node card's turn names no speaker, so it takes no owner's sandbox-off switch.
+   */
+  actorUnknown?: boolean;
 }
 
 /**

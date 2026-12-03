@@ -2298,6 +2298,7 @@
   "노드 삭제": "Delete node",
   " 노드를 지우지 못했습니다 — ": " — could not delete the node — ",
   " 노드를 지웠습니다": " — node deleted",
+  "노드 카드에서는 아직 지원 안 함": "Not supported on a node card yet",
   "Claude Code 키 영역": "Claude Code keys area",
   "Claude Code 키": "Claude Code keys",
   " — key로 Claude Code 키 받기": " — get a Claude Code key with key",

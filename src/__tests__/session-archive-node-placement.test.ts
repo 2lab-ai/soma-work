@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../agent-runtime/claude-code/build-stream-options';
 import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import type { McpConfig, SlackContext } from '../mcp-config-builder';
-import { getArchiveStore } from '../session-archive';
+import { getArchiveStore, SessionArchiveStore } from '../session-archive';
 import { SessionRegistry } from '../session-registry';
 
 const OWNER = 'U0ARCHIVED1';
@@ -62,6 +62,10 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
       factory: (() => undefined) as never,
       mcpServers: {},
       clearances: { clear: () => undefined, pend: () => undefined },
+      // #1533 — the folder relative to the node's work root, as the port gives it.
+      cwd: 'soma-work/session-revived',
+      sandbox: 'on' as const,
+      ownerTurn: true,
     }));
     const { options } = await buildStreamOptions(
       {
@@ -75,7 +79,7 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
     );
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(prepare.mock.calls[0][0]).toMatchObject({ sessionKey: key, placement: PLACEMENT });
-    expect(options.cwd).toBe(PLACEMENT.workDir);
+    expect(options.cwd).toBe('soma-work/session-revived');
   });
 
   it('a damaged placement is archived as it was (the revived card still refuses to run on the main host)', () => {
@@ -85,5 +89,35 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
     const key = registry.getSessionKey('C1549', '2.2');
     registry.terminateSession(key);
     expect(getArchiveStore().latest(key)?.nodePlacement).toEqual({ nodeId: 7 });
+  });
+});
+
+/**
+ * Review R3 of #1553: a thread keeps every archive of its key. A node card's conversation closed, then another
+ * conversation of the same thread closed after it: each conversation still finds its own archive (the 변경점 routes ask
+ * by conversation id whether the card was a node card) — the thread's newest one is the other conversation's.
+ */
+describe('the archive of one conversation among a thread’s archives (review R3 of #1553)', () => {
+  it('finds each conversation’s own newest archive; the thread’s newest stays the latest', () => {
+    const store = new SessionArchiveStore(fs.mkdtempSync(path.join(os.tmpdir(), 'archive-by-conv-')));
+    const key = 'C1553:3.1';
+    const base = { ownerId: OWNER, channelId: 'C1553', threadTs: '3.1', lastActivity: new Date(0) };
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_700_000_000_000);
+      store.archive({ ...base, conversationId: 'conv-a', nodePlacement: PLACEMENT } as any, key, 'terminated');
+      now.mockReturnValue(1_700_000_001_000);
+      store.archive({ ...base, conversationId: 'conv-b' } as any, key, 'terminated');
+    } finally {
+      now.mockRestore();
+    }
+    expect(store.latest(key)?.conversationId).toBe('conv-b');
+    expect(store.latestOfConversation(key, 'conv-a')).toMatchObject({
+      conversationId: 'conv-a',
+      nodePlacement: PLACEMENT,
+    });
+    expect(store.latestOfConversation(key, 'conv-b')?.nodePlacement).toBeUndefined();
+    expect(store.latestOfConversation(key, 'conv-c')).toBeNull();
+    expect(store.latestOfConversation('C1553:9.9', 'conv-a')).toBeNull();
   });
 });

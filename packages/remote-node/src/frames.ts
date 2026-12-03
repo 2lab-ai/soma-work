@@ -23,9 +23,43 @@ export type RemoteSignal = (typeof REMOTE_SIGNALS)[number];
 /** The most bytes one `stdin`/`stdout`/`stderr` frame carries (before base64). */
 export const MAX_FRAME_DATA_BYTES = 64 * 1024;
 
+/**
+ * #1533 (RN-4c) — one Slack upload of a node turn: the folder gets it before the CLI starts (the node fetches it with
+ * `profile-read`), at `path` relative to the turn's folder.
+ */
+export interface SpawnUpload {
+  /** The main side's id for it in this turn ({@link PROFILE_ID}). */
+  readonly id: string;
+  /** Where in the turn's folder ({@link isNodeRelativePath}). */
+  readonly path: string;
+  /** Its size in bytes, at most {@link MAX_PROFILE_FILE_BYTES}. */
+  readonly size: number;
+}
+
+/**
+ * #1533 (RN-4c) — the node profile a turn asks for, with no path of either side in it: the node makes it out of its own
+ * paths before the CLI starts — its copy of each plugin bundle (by content hash: its cache, or fetched and checked), a
+ * project config root of its own, and the uploads in the turn's folder. A node that cannot make one refuses the spawn.
+ */
+export interface SpawnProfile {
+  /** The plugin bundles, by the SHA-256 (hex) of their canonical bytes (`plugin-bundle.ts`). */
+  readonly plugins: readonly string[];
+  readonly uploads: readonly SpawnUpload[];
+  /**
+   * Review R1 of #1553 — those of {@link plugins} whose MCP servers stay off (the main side could not wrap their stdio
+   * servers to start from `/`): the node loads them with `--plugin-dir-no-mcp`. Absent: none.
+   */
+  readonly noMcp?: readonly string[];
+}
+
 export interface SpawnFrame {
   readonly type: 'spawn';
-  /** The working folder on the node. It must already exist there; nobody creates it on the way. */
+  /**
+   * The working folder on the node: relative to the node's work root (#1533 — no node path on the wire, so a main side
+   * whose HOME is spelled like the node's sends nothing its main-path guard refuses). The node joins it to its root and
+   * takes only a folder whose real path lies below the root, making a missing one there. An absolute one is accepted
+   * under the same rule, and — on a node without a work root (RN-1's loopback) — only when it already exists.
+   */
   readonly cwd: string;
   /** The CLI's arguments (the SDK's flags), without the executable. */
   readonly args: readonly string[];
@@ -41,6 +75,8 @@ export interface SpawnFrame {
    * turn), dead when the turn ends. Not an env value: the node puts it where its own proxy expects it.
    */
   readonly turnToken?: string;
+  /** #1533 — the node profile this turn runs with (absent: a main side before RN-4c — none is made). */
+  readonly profile?: SpawnProfile;
 }
 export interface StdinFrame {
   readonly type: 'stdin';
@@ -105,10 +141,12 @@ export const MAX_API_HEADER_NAME = 256;
 export const MAX_API_HEADER_VALUE = 16 * 1024;
 export const MAX_API_PATH = 8 * 1024;
 /**
- * The calls an `rpc` frame may name: `git-credential` (node → main, RN-4a: the git credential helper's) and
- * `file-read` (main → node, #1532: the file bridge — one piece of a file in the turn's folder).
+ * The calls an `rpc` frame may name: `git-credential` (node → main, RN-4a: the git credential helper's),
+ * `file-read` (main → node, #1532: the file bridge — one piece of a file in the turn's folder) and `profile-read`
+ * (node → main, #1533: one piece of a plugin bundle or an upload the turn's profile names — `{kind, id, offset,
+ * length}` → `{size, data, eof}`).
  */
-export const RPC_METHODS = ['git-credential', 'file-read'] as const;
+export const RPC_METHODS = ['git-credential', 'file-read', 'profile-read'] as const;
 export type RpcMethod = (typeof RPC_METHODS)[number];
 /** The most entries an `rpc` call's params or answer carries, and the longest value. */
 export const MAX_RPC_ENTRIES = 32;
@@ -120,6 +158,27 @@ export const MAX_RPC_VALUE = 16 * 1024;
 const MAX_RPC_DATA_TEXT = Math.ceil(MAX_FRAME_DATA_BYTES / 3) * 4;
 /** The longest JSON-RPC message one `mcp` frame carries (#1532). */
 export const MAX_MCP_MESSAGE = 4 * 1024 * 1024;
+/** #1533 — the most plugin bundles and uploads one profile names, and the largest upload. */
+export const MAX_PROFILE_PLUGINS = 32;
+export const MAX_PROFILE_UPLOADS = 32;
+export const MAX_PROFILE_FILE_BYTES = 64 * 1024 * 1024;
+/** #1533 — a plugin bundle's name: the SHA-256 of its canonical bytes, in hex. */
+export const PLUGIN_BUNDLE_HASH = /^[0-9a-f]{64}$/;
+/** #1533 — an upload's id in a profile. */
+export const PROFILE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+/** The longest path relative to a node's work root or a turn's folder. */
+const MAX_NODE_RELATIVE_PATH = 1024;
+
+/**
+ * #1533 — `text` is a path that stays below the folder it is relative to: not empty, not absolute, no `.`, `..` or
+ * empty step, no backslash, no control character.
+ */
+export function isNodeRelativePath(text: string): boolean {
+  if (text.length === 0 || text.length > MAX_NODE_RELATIVE_PATH || text.startsWith('/')) return false;
+  if (/[\\\x00-\x1f\x7f]/.test(text)) return false;
+  return text.split('/').every((step) => step !== '' && step !== '.' && step !== '..');
+}
+
 /** A relay's id, as the main side names it in the node CLI's MCP config (`soma-agent mcp-relay <relayId>`). */
 export const RELAY_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
@@ -374,6 +433,53 @@ function decodeApiFrame(value: Fields): ApiFrame {
   }
 }
 
+/** #1533 — a spawn frame's profile, strictly: bundle hashes once each, uploads with an id, a place and a size. */
+function spawnProfile(raw: unknown): SpawnProfile {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    throw new FrameProtocolError('spawn.profile must be an object');
+  const value = raw as Fields;
+  only({ ...value, type: 'spawn.profile' }, ['type', 'plugins', 'uploads', 'noMcp']);
+  const { plugins, uploads, noMcp } = value;
+  if (!Array.isArray(plugins) || plugins.length > MAX_PROFILE_PLUGINS)
+    throw new FrameProtocolError(`spawn.profile.plugins must be a list of at most ${MAX_PROFILE_PLUGINS}`);
+  if (!plugins.every((hash) => typeof hash === 'string' && PLUGIN_BUNDLE_HASH.test(hash)))
+    throw new FrameProtocolError('spawn.profile.plugins must be bundle hashes');
+  if (new Set(plugins).size !== plugins.length) throw new FrameProtocolError('spawn.profile.plugins repeats a bundle');
+  if (
+    noMcp !== undefined &&
+    (!Array.isArray(noMcp) ||
+      !noMcp.every((hash) => typeof hash === 'string' && plugins.includes(hash)) ||
+      new Set(noMcp).size !== noMcp.length)
+  ) {
+    throw new FrameProtocolError('spawn.profile.noMcp must name bundles of the profile, once each');
+  }
+  if (!Array.isArray(uploads) || uploads.length > MAX_PROFILE_UPLOADS)
+    throw new FrameProtocolError(`spawn.profile.uploads must be a list of at most ${MAX_PROFILE_UPLOADS}`);
+  const places = new Set<string>();
+  const ids = new Set<string>();
+  const out: SpawnUpload[] = uploads.map((item) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item))
+      throw new FrameProtocolError('spawn.profile.uploads holds a non-object');
+    const upload = item as Fields;
+    only({ ...upload, type: 'spawn.profile.upload' }, ['type', 'id', 'path', 'size']);
+    const { id, path, size } = upload;
+    if (typeof id !== 'string' || !PROFILE_ID.test(id) || ids.has(id))
+      throw new FrameProtocolError('spawn.profile.upload.id is not a new upload id');
+    if (typeof path !== 'string' || !isNodeRelativePath(path) || places.has(path))
+      throw new FrameProtocolError('spawn.profile.upload.path must be a new place inside the folder');
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > MAX_PROFILE_FILE_BYTES)
+      throw new FrameProtocolError(`spawn.profile.upload.size must be 0 to ${MAX_PROFILE_FILE_BYTES}`);
+    ids.add(id);
+    places.add(path);
+    return { id, path, size };
+  });
+  return {
+    plugins: [...plugins] as string[],
+    uploads: out,
+    ...(noMcp === undefined ? {} : { noMcp: [...(noMcp as string[])] }),
+  };
+}
+
 function decodeRpcFrame(value: Fields): RpcFrame {
   switch (value.type) {
     case 'call': {
@@ -457,7 +563,7 @@ export function decodeFrame(text: string): Frame {
   }
   switch (value.type) {
     case 'spawn': {
-      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId', 'turnToken']);
+      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId', 'turnToken', 'profile']);
       const args = value.args;
       if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) {
         throw new FrameProtocolError('spawn.args must be a list of strings');
@@ -476,10 +582,11 @@ export function decodeFrame(text: string): Frame {
         cliVersion: str(value, 'cliVersion'),
         turnId: str(value, 'turnId'),
       };
-      if (value.turnToken === undefined) return frame;
+      const withProfile = value.profile === undefined ? frame : { ...frame, profile: spawnProfile(value.profile) };
+      if (value.turnToken === undefined) return withProfile;
       const turnToken = str(value, 'turnToken');
       if (!TURN_TOKEN.test(turnToken)) throw new FrameProtocolError('spawn.turnToken is not a token');
-      return { ...frame, turnToken };
+      return { ...withProfile, turnToken };
     }
     case 'stdin':
     case 'stdout':
