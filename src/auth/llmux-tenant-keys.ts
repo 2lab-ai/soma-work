@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { atomicWriteJson } from '@soma/common/atomic-write';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { getAuthMode, getLlmuxAdminKey, getLlmuxSettings } from './auth-runtime';
@@ -105,6 +106,34 @@ const _negativeCache = new Map<string, number>();
  * a rotation is about to kill. Only the settled moment matters, not the value.
  */
 const _inFlight = new Map<string, Promise<unknown>>();
+/**
+ * An admin rotation of a key this soma-work does not hold ({@link rotateUnheldTenantKey}), while it runs. Every
+ * issuance and rotation waits for it: an issuance may adopt a key by name (`rotateExisting`), and an adoption landing
+ * between that rotation's check and its POST would store a secret the admin rotation then kills.
+ */
+let _unheldRotation: Promise<void> | null = null;
+
+/** How long a key whose admin rotation went unanswered is kept from adoption — far past any POST still in flight. */
+const UNCONFIRMED_QUARANTINE_MS = 60_000;
+/**
+ * `baseUrl\nkeyId` → until when (epoch ms) no issuance adopts that key: its admin rotation was sent but unanswered
+ * (`unconfirmed`), so llmux may still apply it — after an adoption had stored a new secret, killing that one.
+ */
+const _unconfirmedUnheld = new Map<string, number>();
+
+function quarantined(baseUrl: string, keyId: string): boolean {
+  const key = `${baseUrl}\n${keyId}`;
+  const until = _unconfirmedUnheld.get(key);
+  if (until === undefined) return false;
+  if (Date.now() < until) return true;
+  _unconfirmedUnheld.delete(key);
+  return false;
+}
+
+/** What a user's issuance or rotation at `cacheKey` must wait for before it starts (`undefined`: nothing). */
+function pendingFor(cacheKey: string): Promise<unknown> | undefined {
+  return _inFlight.get(cacheKey) ?? _unheldRotation ?? undefined;
+}
 
 /**
  * Both per-user caches are scoped to the DAEMON as well as the user: a key is
@@ -365,6 +394,10 @@ async function rotateExisting(
   email: string | undefined,
   target: ControlPlaneTarget,
 ): Promise<TenantKeyLease | null> {
+  if (quarantined(target.baseUrl, key.id)) {
+    // An admin rotation of this key went unanswered a moment ago and may still land: adopt it later.
+    return fail(userId, target.baseUrl, 'its llmux key is under an unconfirmed admin rotation');
+  }
   const rotated = await llmuxPost<{ key?: LlmuxIssuedKey }>(target, '/llmux/keys/rotate', { id: key.id });
   const secret = nonEmptyString(rotated.body?.key?.key);
   if (rotated.status !== 200 || !secret) {
@@ -477,7 +510,7 @@ export async function ensureTenantKey(
   // negative cache) the same way, so concurrent first dispatches share it.
   // The wait loop is inline on purpose: from its last empty check to the
   // `_inFlight.set` below nothing awaits, so no other caller can slip between.
-  for (let pending = _inFlight.get(cacheKey); pending; pending = _inFlight.get(cacheKey)) await pending;
+  for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
 
   // Store hit only counts for the daemon that issued the key.
   const existing = state().tenants[userId]?.[baseUrl];
@@ -577,7 +610,7 @@ export async function rotateTenantKey(
 
   // Same inline wait as ensureTenantKey: nothing awaits between the loop's
   // last empty check and the `_inFlight.set` below.
-  for (let pending = _inFlight.get(cacheKey); pending; pending = _inFlight.get(cacheKey)) await pending;
+  for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
   _negativeCache.delete(cacheKey);
 
   const attempt = rotateStored(userId, target, profile).finally(() => _inFlight.delete(cacheKey));
@@ -603,7 +636,7 @@ export async function retireHeldTenantKey(
   const target: ControlPlaneTarget = { baseUrl, adminKey: getLlmuxAdminKey(baseUrl) };
   const cacheKey = tenantCacheKey(baseUrl, userId);
   // Same inline wait as ensureTenantKey: nothing awaits between the loop's last empty check and the `_inFlight.set`.
-  for (let pending = _inFlight.get(cacheKey); pending; pending = _inFlight.get(cacheKey)) await pending;
+  for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
   if (!state().tenants[userId]?.[baseUrl]) return 'none';
   _negativeCache.delete(cacheKey);
   const attempt = rotateStored(userId, target, profile).finally(() => _inFlight.delete(cacheKey));
@@ -718,10 +751,216 @@ export async function planTenantKeyRotation(): Promise<
   }
 }
 
+/**
+ * When an admin rotated a key this soma-work does not hold ({@link rotateUnheldTenantKey}), per daemon:
+ * `DATA_DIR/llmux-unheld-key-rotations.json` (beside the tenant key store), `{ [baseUrl]: { [keyId]: epoch ms } }`.
+ * Ids and times only — the new secret is never kept. Shown on the Claude Code 키 tab so an admin sees which keys were
+ * already rotated.
+ */
+function unheldRotationsPath(): string {
+  return path.join(path.dirname(storePath()), 'llmux-unheld-key-rotations.json');
+}
+
+type UnheldRotations = Record<string, Record<string, number>>;
+
+function parseUnheldRotations(file: string): UnheldRotations {
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { rotations?: unknown };
+  const rotations = parsed?.rotations;
+  if (!rotations || typeof rotations !== 'object' || Array.isArray(rotations)) throw new Error('no rotations object');
+  // Every daemon bucket an object of numbers — anything else is a damaged record, so the caller tries the .bak.
+  for (const bucket of Object.values(rotations)) {
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) throw new Error('malformed rotations bucket');
+    if (Object.values(bucket).some((at) => typeof at !== 'number')) throw new Error('malformed rotation time');
+  }
+  return rotations as UnheldRotations;
+}
+
+const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+
+/**
+ * The record — from its `.bak` when the file itself is missing or unreadable — or `null` when something is there but
+ * nothing readable: a caller must then not write over it (that would drop every earlier rotation). Empty only when
+ * neither file exists.
+ */
+function readUnheldRotations(): UnheldRotations | null {
+  const file = unheldRotationsPath();
+  let mainError: unknown;
+  try {
+    return parseUnheldRotations(file);
+  } catch (err) {
+    mainError = err;
+  }
+  try {
+    const recovered = parseUnheldRotations(`${file}.bak`);
+    logger.warn(`llmux-unheld-key-rotations.json ${isMissing(mainError) ? 'missing' : 'unreadable'}; using its .bak`);
+    return recovered;
+  } catch (bakError) {
+    if (isMissing(mainError) && isMissing(bakError)) return {};
+    logger.error(`llmux-unheld-key-rotations.json unreadable (${(mainError as Error)?.message}) and no usable .bak`);
+    return null;
+  }
+}
+
+function recordUnheldRotation(baseUrl: string, keyId: string, atMs: number): void {
+  try {
+    const rotations = readUnheldRotations();
+    // Unreadable: leave the file for an operator rather than replace its history with this one entry.
+    if (rotations === null) return;
+    rotations[baseUrl] = { ...(rotations[baseUrl] ?? {}), [keyId]: atMs };
+    atomicWriteJson(
+      unheldRotationsPath(),
+      { version: 1, rotations },
+      { mode: 0o600, backup: true, tightenExistingDir: false },
+    );
+  } catch (err) {
+    // The rotation itself happened; only the tab's "rotated at" is lost.
+    logger.error(`Failed to record an llmux unheld key rotation: ${(err as Error).message}`, { keyId });
+  }
+}
+
+/** Ids of the keys this soma-work holds at `baseUrl`. */
+function heldKeyIds(baseUrl: string): Set<string> {
+  const ids = new Set<string>();
+  for (const byDaemon of Object.values(state().tenants)) {
+    const id = byDaemon?.[baseUrl]?.id;
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+/** A live, non-admin row of `GET /llmux/keys` this soma-work does not hold — `{ id, name }`, or `null`. */
+function unheldRow(entry: LlmuxIssuedKey | null | undefined, held: Set<string>): { id: string; name: string } | null {
+  const id = nonEmptyString(entry?.id);
+  if (!id || !entry || entry.kind === 'admin' || held.has(id)) return null;
+  if (entry.revoked_at_ms !== null && entry.revoked_at_ms !== undefined) return null;
+  return { id, name: typeof entry.name === 'string' ? entry.name : '' };
+}
+
+/** A live, non-admin llmux key this soma-work does not hold. `rotatedAtMs`: when an admin last rotated it here. */
+export interface UnheldTenantKey {
+  id: string;
+  name: string;
+  rotatedAtMs?: number;
+}
+
+/**
+ * The live, non-admin llmux keys at the current daemon this soma-work does not hold (hand-issued keys, another
+ * soma-work's tenants, a service's key) — what the one-time rotation pass leaves for an admin to decide on, key by
+ * key. Ids, names and when an admin last rotated it here. One `GET /llmux/keys`; any auth mode (llmux accepts its keys whatever mode soma-work is
+ * in). Never throws.
+ */
+export async function listUnheldTenantKeys(): Promise<
+  { ok: true; keys: UnheldTenantKey[] } | { ok: false; reason: string }
+> {
+  const baseUrl = currentBaseUrl();
+  try {
+    const listed = await llmuxGetKeys({ baseUrl, adminKey: getLlmuxAdminKey(baseUrl) });
+    if (listed.status !== 200 || !Array.isArray(listed.body?.keys)) {
+      return { ok: false, reason: `GET /llmux/keys → ${listed.status}` };
+    }
+    const held = heldKeyIds(baseUrl);
+    const rotatedAt = readUnheldRotations()?.[baseUrl] ?? {};
+    const keys: UnheldTenantKey[] = [];
+    for (const entry of listed.body.keys) {
+      const row = unheldRow(entry, held);
+      if (!row) continue;
+      const at = rotatedAt[row.id];
+      keys.push(typeof at === 'number' ? { ...row, rotatedAtMs: at } : row);
+    }
+    return { ok: true, keys };
+  } catch (err) {
+    return { ok: false, reason: (err as Error).message };
+  }
+}
+
+/**
+ * Outcome of {@link rotateUnheldTenantKey}:
+ * - `rotated`   — llmux answered 200 to the rotation: the old secret no longer works.
+ * - `refused`   — not a live, non-admin key this soma-work does not hold (it holds it, it is an admin key, it is revoked,
+ *                 or llmux does not list it — also when it disappeared before the POST): nothing was rotated.
+ * - `failed`    — llmux could not be listed, or answered the rotation with an error: nothing was rotated.
+ * - `unconfirmed` — the rotation was sent but no answer came back (connection lost, timeout): llmux may have rotated
+ *                 the key. Rotating again is safe — the new secret goes to nobody either way.
+ */
+export type RotateUnheldTenantKeyResult = 'rotated' | 'refused' | 'failed' | 'unconfirmed';
+
+/**
+ * Rotate one llmux key this soma-work does not hold, at the current daemon: llmux keeps the id (usage history
+ * continues) and issues a new secret, which is dropped here — sent to nobody, stored nowhere — so whoever holds the
+ * old secret can no longer use it from another machine. Only a key {@link listUnheldTenantKeys} would list; a key this
+ * soma-work holds has its own path ({@link retireHeldTenantKey}), and an admin key is never touched.
+ *
+ * Ordering: it takes the barrier (`_unheldRotation`) FIRST, so every issuance or rotation that has not started yet
+ * waits behind it, then waits for the ones already running (and an earlier admin rotation) — a steady stream of new
+ * issuances cannot keep it waiting. Never throws; never logs a secret.
+ */
+export async function rotateUnheldTenantKey(keyId: string): Promise<RotateUnheldTenantKeyResult> {
+  if (!keyId.trim()) return 'refused';
+  const earlier = _unheldRotation;
+  const running = [..._inFlight.values()];
+  let release: () => void = () => undefined;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  _unheldRotation = barrier;
+  try {
+    await Promise.allSettled([earlier, ...running]);
+    return await rotateUnheldNow(keyId);
+  } finally {
+    if (_unheldRotation === barrier) _unheldRotation = null;
+    release();
+  }
+}
+
+async function rotateUnheldNow(keyId: string): Promise<RotateUnheldTenantKeyResult> {
+  const baseUrl = currentBaseUrl();
+  const target: ControlPlaneTarget = { baseUrl, adminKey: getLlmuxAdminKey(baseUrl) };
+  let row: { id: string; name: string } | null;
+  try {
+    const listed = await llmuxGetKeys(target);
+    if (listed.status !== 200 || !Array.isArray(listed.body?.keys)) {
+      logger.warn('llmux unheld key rotation: listing failed', { keyId, status: listed.status });
+      return 'failed';
+    }
+    row = unheldRow(
+      listed.body.keys.find((entry) => entry?.id === keyId),
+      heldKeyIds(baseUrl),
+    );
+  } catch (err) {
+    logger.warn('llmux unheld key rotation: listing failed', { keyId, reason: (err as Error).message });
+    return 'failed';
+  }
+  if (!row) return 'refused';
+  let status: number;
+  try {
+    status = (await llmuxPost<unknown>(target, '/llmux/keys/rotate', { id: keyId })).status;
+  } catch (err) {
+    // Sent, but no answer: llmux may have rotated it. The tab says so rather than promising the old key still works.
+    logger.warn('llmux unheld key rotation: no answer', { keyId, reason: (err as Error).message });
+    _unconfirmedUnheld.set(`${baseUrl}\n${keyId}`, Date.now() + UNCONFIRMED_QUARANTINE_MS);
+    return 'unconfirmed';
+  }
+  if (status === 404) return 'refused';
+  if (status !== 200) {
+    logger.warn('llmux unheld key rotation refused by llmux', { keyId, status });
+    return 'failed';
+  }
+  // 200 is the rotation; the new secret in the body is not read — it goes to nobody.
+  recordUnheldRotation(baseUrl, keyId, Date.now());
+  logger.info('llmux key this soma-work does not hold rotated; its new secret was dropped', {
+    keyId,
+    name: row.name,
+    baseUrl,
+  });
+  return 'rotated';
+}
+
 /** Test-only: reset module state (and optionally point the store elsewhere). */
 export function resetLlmuxTenantKeysForTests(overridePath?: string): void {
   _state = null;
   _storePath = overridePath ?? null;
   _negativeCache.clear();
   _inFlight.clear();
+  _unheldRotation = null;
+  _unconfirmedUnheld.clear();
 }
