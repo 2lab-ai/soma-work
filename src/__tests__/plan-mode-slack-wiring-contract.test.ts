@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
+const routeHelper = fs.readFileSync(path.join(__dirname, '..', 'dashboard-inject-route.ts'), 'utf8');
 
 function section(from: string, to: string): string {
   const start = source.indexOf(from);
@@ -53,10 +54,13 @@ describe('index.ts — plan mode on every session (#853)', () => {
     );
     // Verbatim on request; a host turn too when the host says so (#854 — an epic's wake or instruction); the 관리자 모드
     // flag when an admin in the mode sent it (Z 2026-11-27) — all three in one route context.
-    expect(inject).toMatch(/\.\.\.\(extra\.verbatim \|\| extra\.adminMode\s*\?\s*\{\s*routeContext: \{/);
-    expect(inject).toMatch(/\.\.\.\(extra\.verbatim \? \{ verbatimPrompt: true \} : \{\}\),/);
-    expect(inject).toMatch(/\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true \} : \{\}\),/);
-    expect(inject).toMatch(/\.\.\.\(extra\.adminMode \? ADMIN_MODE_ROUTE : \{\}\),/);
+    // The route context is built in one helper (#1533 — it also marks a node card's actor-less send `actorUnknown`):
+    // the injection asks it with the send's flags, its actor and the card, and passes what it returns.
+    expect(inject).toMatch(/const route = injectedRouteContext\(extra, actorUserId, session\);/);
+    expect(inject).toMatch(/\.\.\.\(route \? \{ routeContext: route \} : \{\}\),/);
+    expect(routeHelper).toMatch(/\.\.\.\(extra\.verbatim \? \{ verbatimPrompt: true as const \} : \{\}\),/);
+    expect(routeHelper).toMatch(/\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true as const \} : \{\}\),/);
+    expect(routeHelper).toMatch(/\.\.\.\(extra\.adminMode \? ADMIN_MODE_ROUTE : \{\}\),/);
     expect(inject).toMatch(/\} finally \{\s*unwatch\?\.\(\);\s*\}/);
   });
 });
