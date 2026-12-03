@@ -89,8 +89,8 @@ describe('classifyAccountGhArgv: the two forms', () => {
       ]),
     ).toEqual({ ok: true, op: { op: 'merge', repo: 'Acme.Org/my_app-2', pr: 9, sha: SHA, method: 'rebase' } });
     expect(
-      classifyAccountGhArgv(['pr', 'merge', '--match-head-commit', SHA, '--merge', '-R', 'acme/app', '1234567890']),
-    ).toEqual({ ok: true, op: { op: 'merge', repo: 'acme/app', pr: 1234567890, sha: SHA, method: 'merge' } });
+      classifyAccountGhArgv(['pr', 'merge', '--match-head-commit', SHA, '--merge', '-R', 'acme/app', '999999999']),
+    ).toEqual({ ok: true, op: { op: 'merge', repo: 'acme/app', pr: 999999999, sha: SHA, method: 'merge' } });
   });
 });
 
@@ -154,6 +154,10 @@ describe('classifyAccountGhArgv: everything else is refused', () => {
     // the merge form, wrong
     ['PR 0', swap(MERGE, '12', ['0'])],
     ['PR 012', swap(MERGE, '12', ['012'])],
+    // A PR number is 1-9 digits: env-github's prNumber refuses anything above 1e9, so the parser never hands it one.
+    ['PR 10 digits', swap(MERGE, '12', ['1234567890'])],
+    ['PR 1e9', swap(MERGE, '12', ['1000000000'])],
+    ['PR 10 digits (approve path)', swap(APPROVE, REVIEWS, ['repos/acme/app/pulls/1234567890/reviews'])],
     ['PR 11 digits', swap(MERGE, '12', ['12345678901'])],
     ['PR a URL', swap(MERGE, '12', ['https://github.com/acme/app/pull/12'])],
     ['no PR', MERGE.filter((t) => t !== '12')],

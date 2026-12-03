@@ -15,8 +15,10 @@ export function loadEnvGithub(name: string, entry: unknown): EnvGithubConfig {
   // A string where a list belongs would match by substring (`"bot"` in `"renovate[bot]"`): refuse the section.
   const isList = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
   for (const key of ['approveWhen', 'mergeWhen'] as const) {
-    const when = github[key] as Record<string, unknown> | undefined;
+    const when = github[key] as Record<string, unknown> | null | undefined;
     if (when === undefined) continue;
+    // `null` is not "no conditions": the key is there, malformed (and `null.authors` would throw a bare TypeError).
+    if (when === null) throw new Error(`Server ${name}: github.${key} must be an object`);
     for (const field of ['authors', 'bases']) {
       if (typeof when !== 'object' || !isList(when[field])) {
         throw new Error(`Server ${name}: github.${key}.${field} must be a list`);

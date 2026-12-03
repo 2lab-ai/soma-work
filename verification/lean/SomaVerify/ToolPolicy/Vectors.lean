@@ -89,7 +89,10 @@ Replayed by `tool-policy.concrete.lean-conformance.test.ts` against the real mod
   model's input is built from the same values, so a vector cannot assert one thing and model
   another. The sensitive-path entry is the model's `sensitiveCall` for the case's input, and the
   devops-secret entry, listed first for every case whose tool consults that check, the model's
-  `devopsCall`; neither is written by hand.
+  `devopsCall`; neither is written by hand. The last of them (`accountCases`, #1578 D1) call the
+  dev-tools gh tool with an `account` key: the two forms allowed, out-of-form argvs and malformed
+  names refused, for admins too. Their `ghArgv` is the refusal the real `isAccountName` and
+  `classifyAccountGhArgv` give, byte for byte, which only an unmocked replay can hold them to.
 
 Run by `scripts/verification/lean-verify.sh` (`lake env lean --run`); the output is
 `verification/vectors/tool-policy.json`.
@@ -986,6 +989,96 @@ def concreteCases : List Concrete :=
      input := .obj [], mode := .auto,
      prims := { quiet with mcpDenied := some "gated server", envMcpDenied := some "acme-env" }, pre := [] }]
 
+/-! ## The dev-tools gh tool with `account` (#1578 D1, step 1b)
+
+An `account` key sends the dev-tools gh arm of step 1b to `isAccountName` and `classifyAccountGhArgv`
+(`packages/process-shared/src/dev-tools/gh-account-argv.ts`) instead of `classifyGhArgv`. The mocked
+replay answers `classifyGhArgv` only, so these calls are concrete: each case's `ghArgv` is the
+refusal the real checks give for its input, written out here, and the replay of the real
+`evaluateToolPolicy` fails if a single byte differs. -/
+
+/-- `ACCOUNT_GH_FORMS`: every argv refusal of an `account` call ends with it. -/
+def accountGhForms : String :=
+  "With account, gh does one of two things. Approve: [\"api\",\"-X\",\"POST\"," ++
+  "\"repos/<owner>/<repo>/pulls/<n>/reviews\",\"-f\",\"event=APPROVE\",\"-f\",\"commit_id=<head SHA>\"] " ++
+  "(optional \"-f\",\"body=<text>\"). Merge: [\"pr\",\"merge\",\"<n>\",\"-R\",\"<owner>/<repo>\"," ++
+  "\"--match-head-commit\",\"<head SHA>\",\"--squash\"] (or --merge or --rebase). The head SHA is the " ++
+  "full 40-character lowercase SHA."
+
+/-- `ACCOUNT_NAME_REASON`: the refusal of an `account` that `isAccountName` rejects. -/
+def accountNameReason : String :=
+  "account must be the name of a server with a GitHub account: a letter or digit, then up to 62 " ++
+  "letters, digits, \".\", \"_\" or \"-\". Leave account out to run gh as the bot."
+
+/-- A refusal of `classifyAccountGhArgv`: what is wrong, then both forms. -/
+def accountArgvReason (problem : String) : String :=
+  problem ++ " " ++ accountGhForms
+
+def accountSha : String := "0123456789abcdef0123456789abcdef01234567"
+
+/-- The approve form. -/
+def accountApprove : List String :=
+  ["api", "-X", "POST", "repos/acme/app/pulls/12/reviews", "-f", "event=APPROVE", "-f",
+    "commit_id=" ++ accountSha]
+
+/-- The merge form. -/
+def accountMerge : List String :=
+  ["pr", "merge", "12", "-R", "acme/app", "--match-head-commit", accountSha, "--squash"]
+
+def accountInput (account : Json) (args : List String) : Json :=
+  .obj [("account", account), ("args", strs args)]
+
+/-- The two forms pass step 1b, and a non-admin's call then meets step 4 like any `mcp__` call;
+anything else with an `account` is refused at step 1b in every mode, for admins too, before step 4:
+an argv outside the forms (a review, a merge flag the form lacks, a key given twice, a read), and a
+name that is empty, has a space, or is not a string. -/
+def accountCases : List Concrete :=
+  [{ name := "gh-account-approve-nonadmin-auto", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") accountApprove, mode := .auto, pre := [] },
+   { name := "gh-account-merge-nonadmin-legacy", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") accountMerge, mode := .legacy, pre := [] },
+   { name := "gh-account-merge-admin-bypass", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") accountMerge, isAdmin := true, mode := .bypass, pre := [] },
+   { name := "gh-account-approve-grant-denied-nonadmin-bypass", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") accountApprove, mode := .bypass,
+     prims := { quiet with mcpDenied := some "no active grant" }, pre := [] },
+   { name := "gh-account-approve-grant-denied-admin-auto", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") accountApprove, isAdmin := true, mode := .auto,
+     prims := { quiet with mcpDenied := some "no active grant" }, pre := [] },
+   { name := "gh-account-pr-review-admin-bypass", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") ["pr", "review", "12", "--approve"], isAdmin := true,
+     mode := .bypass,
+     prims := { quiet with ghArgv := some (accountArgvReason "gh \"pr\" \"review\" is not one of the two forms.") },
+     pre := [] },
+   { name := "gh-account-merge-admin-flag-nonadmin-auto", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") (accountMerge ++ ["--admin"]), mode := .auto,
+     prims := { quiet with mcpDenied := some "no active grant",
+                           ghArgv := some (accountArgvReason "\"--admin\" is not part of the merge form.") },
+     pre := [] },
+   { name := "gh-account-repo-twice-admin-legacy", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2")
+       ["pr", "merge", "12", "-R", "acme/app", "--repo", "acme/other", "--match-head-commit", accountSha,
+        "--squash"],
+     isAdmin := true, mode := .legacy,
+     prims := { quiet with ghArgv := some (accountArgvReason "\"repo\" is given more than once.") }, pre := [] },
+   { name := "gh-account-read-admin-auto", tool := devToolsGhTool,
+     input := accountInput (.str "acme-dev2") ["pr", "view", "12", "-R", "acme/app"], isAdmin := true,
+     mode := .auto,
+     prims := { quiet with ghArgv := some (accountArgvReason "gh \"pr\" \"view\" is not one of the two forms.") },
+     pre := [] },
+   { name := "gh-account-name-empty-admin-bypass", tool := devToolsGhTool,
+     input := accountInput (.str "") accountApprove, isAdmin := true, mode := .bypass,
+     prims := { quiet with ghArgv := some accountNameReason }, pre := [] },
+   { name := "gh-account-name-space-nonadmin-auto", tool := devToolsGhTool,
+     input := accountInput (.str "a b") accountMerge, mode := .auto,
+     prims := { quiet with ghArgv := some accountNameReason }, pre := [] },
+   { name := "gh-account-name-null-admin-legacy", tool := devToolsGhTool,
+     input := accountInput .null accountApprove, isAdmin := true, mode := .legacy,
+     prims := { quiet with ghArgv := some accountNameReason }, pre := [] },
+   { name := "gh-account-name-number-nonadmin-bypass", tool := devToolsGhTool,
+     input := accountInput (.num 1) accountMerge, mode := .bypass,
+     prims := { quiet with ghArgv := some accountNameReason }, pre := [] }]
+
 /-- The cases written to `verification/vectors/tool-policy.json`. -/
 def cases : List Json :=
   tableRows.map (rowJson "table" tableCalls) ++
@@ -999,7 +1092,8 @@ def cases : List Json :=
   nodeRows.map (rowJson "node-turn" nativeWriteCalls) ++
   devToolsGhRows.map (rowJson "dev-tools-gh" devToolsGhCalls) ++
   [constantsJson] ++
-  concreteCases.map concreteJson
+  concreteCases.map concreteJson ++
+  accountCases.map concreteJson
 
 end SomaVerify.ToolPolicy.Vectors
 

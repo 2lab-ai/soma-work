@@ -57,7 +57,8 @@ const MAX_ARGV = 100;
 const MAX_TOKEN_LENGTH = 65_536;
 
 const SHA = /^[0-9a-f]{40}$/;
-const PR_NUMBER = /^[1-9][0-9]{0,9}$/;
+/** 1-9 digits: env-github's `prNumber` refuses a number above 1e9, so the parser never hands one over. */
+const PR_NUMBER = /^[1-9][0-9]{0,8}$/;
 const NAME = /^[A-Za-z0-9._-]+$/;
 const REVIEWS_PATH = /^repos\/([^/]+)\/([^/]+)\/pulls\/([^/]+)\/reviews$/;
 
