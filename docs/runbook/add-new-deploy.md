@@ -543,19 +543,26 @@ Deploy 스텝은 이 스크립트를 두 번 부른다:
   끝까지 하고 최종 리포트를 그 스레드에 올린다. QA를 안 한 repo는 이유를 한 줄씩 적는다. 스킬이 오류로 끝나거나 최종
   리포트 없이 끝나면 워크플로우가 직접 `deployed, QA incomplete`를 보고한다(재실행 인자는 관리자용 참고 한 줄).
 - 사전 조건 게이트(`deploy-qa` 5.5단계): 대상 이슈를 모두 `qa-issue --plan`으로 계획하고 사전 조건(계정·테스트 데이터·
-  쓰기 권한·설정·외부 시스템·시간 제어)을 읽기 전용으로 확인한다. 부족한 것이 있으면 미충족 표를 스레드에 올리고 잠금을
-  풀고 요청자에게 질문을 한 번 한 뒤 `deployed, QA incomplete: waiting for precondition confirmation`으로 끝난다. 이것은
-  실패가 아니다. 요청자가 스레드에서 답하면 그 세션이 답을 게이트 파일(`<lockDir>/gates/…json`)에 기록하고 같은 인자에
-  `decisions=<게이트 파일>`을 붙여 다시 부른다. 답 전에는 케이스 실행·트래커 쓰기가 없다. 예외는 `$autoz`로 요청한
-  배포다(자동화가 보내므로 답할 사람이 없다). 워크플로우가 `waive=autoz`를 넘기면 그 요청을 요청자의 "없이 진행"
-  답으로 보아, 같은 실행 안에서 열린 사전 조건을 모두 `waived`로 기록(`--by` 요청자, `--ref` 요청 메시지 ts)하고
-  잠금을 쥔 채 질문 없이 QA를 계속한다. QA를 건너뛰거나 줄이는 것이 아니다 — 돌릴 수 있는 케이스는 모두 돌고, waived
-  케이스는 blocked로 남아 PASS가 될 수 없으며, 리포트는 미충족 표를 `waived by $autoz` 표시와 함께 맨 앞에 둔다.
-  환경 스킬이 `waive=`를 받지 않으면 `--preflight`를 다시 통과한 뒤 `zworkflow:deploy-qa`를 직접 부른다. `$autoz`가
-  없으면 지금처럼 묻고 기다린다. 도구 문제(어댑터·스크린샷 폴더·lockDir)는 이 질문에 넣지 않고 축소 모드로
-  처리한다. 프로필에 `qaEnv.accounts`(역할 → 계정 참조),
+  쓰기 권한·설정·외부 시스템·시간 제어)을 읽기 전용으로 확인한다. 기본은 묻지도 기다리지도 않는다: 부족한 것이 있으면
+  미충족 표를 스레드에 올리고(`proceeding without: manual QA`), 열린 사전 조건을 모두 `waived`로 기록(`--by deploy-qa`,
+  `--ref` 실행 id)한 뒤 잠금을 쥔 채 QA를 계속한다. QA를 건너뛰거나 줄이는 것이 아니다 — 돌릴 수 있는 케이스는 모두
+  돌고, waived 케이스는 blocked로 남아 PASS가 될 수 없으며, 그 이슈는 필요한 것(`needs`)과 함께 수동 QA 목록에
+  오른다. `ask=true`를 넘길 때만 잠금을 풀고 요청자에게 질문을 한 번 한 뒤
+  `deployed, QA incomplete: waiting for precondition confirmation`으로 끝난다(실패가 아니다). 요청자가 스레드에서
+  답하면 그 세션이 답을 게이트 파일(`<lockDir>/gates/…json`)에 기록하고 같은 인자에 `decisions=<게이트 파일>`을 붙여
+  다시 부른다. `$autoz`로 요청한 배포에 워크플로우가 넘기는 `waive=autoz`는 그대로 받는다: waiver의 `--by`를 요청자,
+  `--ref`를 요청 메시지 ts로 남기고 미충족 표에 `waived by $autoz`를 붙이며, `ask=true`보다 우선한다. 환경 스킬이
+  `waive=`를 받지 않으면 `--preflight`를 다시 통과한 뒤 `zworkflow:deploy-qa`를 직접 부른다. 도구 문제(어댑터·스크린샷
+  폴더·lockDir)는 사전 조건이 아니라 축소 모드로 처리한다. 프로필에 `qaEnv.accounts`(역할 → 계정 참조),
   `qaEnv.writes`(`allowed`/`forbidden`), `qaEnv.seed`(허용된 준비 동작과 정리), `qaEnv.logs`(서버 오류 로그 읽는 법)를
-  적으면 그만큼 질문이 줄어든다. 없는 필드는 오류가 아니라 그 사전 조건이 `missing`이라는 뜻이다.
+  적으면 그만큼 수동 QA로 넘어가는 케이스가 줄어든다. 없는 필드는 오류가 아니라 그 사전 조건이 `missing`이라는 뜻이다.
+- QA 원장(`deploy-qa` Ledger, `scripts/ledger.mjs`): 환경마다 QA가 아직 끝나지 않은 이슈를 (이슈 키, 머지 묶음)당 한
+  항목으로 기록한다. 프로필 `ledger`(원장 파일 경로, 기본 `<lockDir>/ledger.json`)와 `autoLimit`(한 실행이 자동 QA할
+  최대 이슈 수, 기본 제한 없음)은 선택이다. 매 실행은 이번 배포 범위의 키를 넣고(배포 확인 = complete, CD 실패·미확인 =
+  incomplete, 되돌림 = rolled-back), 아직 자동 QA를 시도하지 않은 이전 배포의 키까지 대상으로 삼는다. 최종 글은 이번
+  결과, 수동 QA 목록(이유·필요한 것, 프로필 `report.mention`의 QA 그룹 멘션), 다음 자동 실행 대기 목록, 원장 대조 줄을
+  싣고, 두 목록이 모두 비었을 때만 `QA complete`다. 트래커의 carry 라벨은 사람이 보는 표시로 남고, 무엇을 QA할지는
+  원장이 정한다.
 - 스킬 본문은 그 호스트의 적용표·프로필(`## Environment`)·정책(`## Policy`)을 들고, 절차는
   soma-work 번들 `zworkflow` 스킬 `deploy-qa` / `qa-issue` / `qa-report`를 호출한다.
 - 이 스킬이 없는 호스트에서는 배포가 `ℹ️ no post-deploy QA on this host` 한 줄을 남기고 QA 없이 진행한다.

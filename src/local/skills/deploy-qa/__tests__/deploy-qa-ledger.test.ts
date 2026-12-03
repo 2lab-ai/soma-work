@@ -137,6 +137,20 @@ describe('ledger ingest', () => {
     expect(runKeys(l)).toEqual(['PROJ-1']);
   });
 
+  it('a merge set promoted to complete later supersedes the older open entry it contains, and takes its place', () => {
+    let l = ingestAt(L.emptyLedger(), [['PROJ-2', [C]]]);
+    l = ingestAt(l, [['PROJ-1', [A]]], 'complete', 'r1', T0);
+    l = recordAt(l, 'PROJ-1', [A], 'partial', { needs: 'test data' });
+    l = ingestAt(l, [['PROJ-1', [A, B]]], 'incomplete', 'r2', T1);
+    expect(l.envs.staging.entries.map((e) => e.status)).toEqual(['open', 'open', 'open']);
+    l = ingestAt(l, [['PROJ-1', [A, B]]], 'complete', 'r3', T2);
+    expect(l.envs.staging.entries.map((e) => e.status)).toEqual(['open', 'superseded', 'open']);
+    expect(l.envs.staging.entries[1]).toMatchObject({ outcome: 'partial', supersededBy: [A, B] });
+    expect(manualKeys(l)).toEqual([]);
+    expect(runKeys(l)).toEqual(['PROJ-2', 'PROJ-1']);
+    expect(L.targets(l, 'staging').run[1].mergeSet).toEqual([A, B]);
+  });
+
   it('a merge set that does not contain the older one leaves both open', () => {
     let l = ingestAt(L.emptyLedger(), [['PROJ-1', [A]]]);
     l = recordAt(l, 'PROJ-1', [A], 'blocked');

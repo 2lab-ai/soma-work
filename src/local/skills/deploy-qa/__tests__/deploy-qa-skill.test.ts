@@ -999,7 +999,7 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
   it('records every attempted key, and only those: an unattempted key stays an automatic target', () => {
     expect(outcomes).toContain('- **In the ledger** (step 7 `ledger record`, for every key this run attempted');
     expect(outcomes).toContain(
-      'A key no run attempted (open PR, in QA in another run, `PR list incomplete`, lock busy, queued, past `autoLimit`) is not recorded: it stays an automatic target for the next run.',
+      'A key no run attempted (open PR, in QA in another run, `PR list incomplete`, lock busy, queued, past `autoLimit`, or `not-run` waiting for precondition confirmation with `ask=true`) is not recorded: it stays an automatic target for the next run.',
     );
     expect(step7).toContain("**Ledger record.** As soon as a key's outcome is known, `ledger record` it");
     expect(step7).toContain('so a run cut short keeps what it finished');
@@ -1029,6 +1029,49 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
       '`QA complete` only when every target key is pass, fail, or report-only, every step-8 write was read back, and the Manual QA and queued lists are both empty (`ledger check` with differences 0).',
     );
     expect(final).toContain('(only the lists left: `manual QA: <n>, queued: <m>`)');
+  });
+
+  it('a deploy that is not confirmed reaches the ledger steps before it ends (exception first)', () => {
+    const head = step1.slice(0, step1.indexOf('Poll in the foreground'));
+    expect(head).toContain(
+      'Every end below for a deploy that is not confirmed (failed, not confirmed, not confirmed in time) comes only after the ledger steps under **Ledger state** at the end of this step (not with `--confirm`).',
+    );
+  });
+
+  it('a key on both lists is listed under Manual QA only; the claim of never both is bounded to nested merge sets', () => {
+    expect(ledger).toContain(
+      'so a key whose new merges include its old ones is never both a target and on the Manual QA list. Merge sets that do not nest both stay open; step 9 then lists the key under Manual QA only.',
+    );
+    expect(ledger).not.toContain('so one key is never both a target and on the Manual QA list');
+    expect(step9).toContain('(a key on both — two open entries whose merge sets do not nest — under Manual QA only)');
+  });
+
+  it('a key waiting for the requester (ask=true) is not recorded, so the decisions= resume still targets it', () => {
+    expect(outcomes).toMatch(
+      /A key no run attempted \([^)]*`not-run` waiting for precondition confirmation with `ask=true`\) is not recorded/,
+    );
+  });
+
+  it('an explicit keys= re-run reaches the Manual QA entries of a complete deploy', () => {
+    expect(args).toContain(
+      "An explicit `keys=` also reaches those keys' Manual QA entries of a complete deploy (step 4.5), so a maintainer's re-run retries them.",
+    );
+    expect(step45).toContain(
+      "With `keys=`, the candidates are those keys' entries in `targets` and in `manual` except reason `deploy not complete` / `rolled back`, the newest entry per key.",
+    );
+  });
+
+  it('a resumed run keeps the target set it admitted, not one re-derived after its own records', () => {
+    expect(step45).toContain('A run with a lock writes its admitted targets (key + mergeSet) to `R/targets.json` once');
+    expect(step45).toContain('never from `targets` again (its own records have changed the ledger)');
+    const cont = md.slice(md.indexOf('## Continuation'), md.indexOf('## Hard rules'));
+    expect(cont).toContain('redo steps 1–5 with the target set from `R/targets.json` (step 4.5)');
+  });
+
+  it('says plainly that ingest runs outside the lane and the lock, and what a lost write looks like', () => {
+    expect(ledger).not.toContain('the lane and the lock serialize QA');
+    expect(ledger).toContain('There is no ledger lock: ingest runs outside the lane and the lock');
+    expect(ledger).toContain('never as a key silently closed');
   });
 
   it('keeps the carry label as the human-visible marker, the ledger as the source of truth', () => {

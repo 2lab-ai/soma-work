@@ -14,8 +14,9 @@
  * One entry per (env, key, mergeSet); mergeSet = the sorted `<owner/repo>:<merge sha>` list of the key's merges.
  * - ingest adds an entry per new (key, mergeSet); the same mergeSet again changes nothing, except that an OPEN entry
  *   takes the deploy state of the latest ingest (complete / incomplete / rolled-back). A closed entry never reopens.
- *   A `complete` ingest supersedes every older open entry of the same key whose mergeSet it contains: that entry keeps
- *   its outcome, leaves the open set, and passes its queue place to the new one. `lastIngestedHead` is recorded per env.
+ *   An entry a `complete` ingest adds or promotes supersedes every other open entry of the same key whose mergeSet it
+ *   contains: that entry keeps its outcome, leaves the open set, and passes its queue place on. Merge sets that do not
+ *   nest both stay open (the caller lists such a key under manual QA). `lastIngestedHead` is recorded per env.
  * - record: pass / fail / report-only / human-done close the entry; partial / blocked / not-run keep it open with one
  *   more automatic attempt (the same --run recording the same outcome again counts once).
  * - targets = open, never auto-attempted entries of a complete deploy, oldest first, split into `run` (≤ limit) and
@@ -25,8 +26,10 @@
  * Pure functions are exported (ingest / record / targets / manual / check take and return plain objects); the CLI
  * below loads, applies, and saves. Writes are atomic (temp file + fsync + rename, the previous valid generation kept
  * as `<f>.bak`); a torn live file is read from `.bak`, and both unreadable is an error, never an empty ledger.
- * Single writer per ledger file is assumed (a deploy-qa run writes it in its own few calls); a lost update shows up
- * as a `check` difference (missing source key) or as one more automatic attempt, never as a silently closed key.
+ * No file lock: each command is one short read-modify-write, and deploy-qa ingests outside its lane and lock (a run
+ * that ends queued must keep its keys), so two runs can write at nearly the same moment. A lost write can only drop a
+ * change: it shows up as a `check` difference (a source key missing, which the run ingests again) or as one more
+ * automatic attempt, never as a key silently closed.
  *
  * Every command prints one JSON line. Exit codes: 0 ok · 1 check found differences · 2 bad input or unreadable ledger.
  */
@@ -81,6 +84,21 @@ function envOf(ledger, env) {
   return ledger.envs[env];
 }
 
+/**
+ * A merge set now deployed in full replaces every other open entry of the same key whose merges it contains: that
+ * entry keeps its outcome, leaves the open set, and passes its queue place on. Runs when a `complete` ingest adds the
+ * entry and when it promotes an open entry to `complete`.
+ */
+function supersede(e, entry, result) {
+  for (const old of e.entries) {
+    if (old === entry || old.key !== entry.key || old.status !== 'open' || !contains(entry.mergeSet, old.mergeSet)) continue;
+    old.status = 'superseded';
+    old.supersededBy = entry.mergeSet;
+    entry.order = Math.min(entry.order, old.order);
+    result.superseded.push({ key: old.key, mergeSet: old.mergeSet });
+  }
+}
+
 /** Add or update the entries of one deploy's keys. */
 export function ingest(ledger, { env, run, head, state, keys }, now) {
   need(env, 'env');
@@ -105,6 +123,7 @@ export function ingest(ledger, { env, run, head, state, keys }, now) {
       if (found.status === 'open' && found.deployState !== state) {
         found.deployState = state;
         result.updated.push({ key, mergeSet, deployState: state });
+        if (state === 'complete') supersede(e, found, result);
       } else result.unchanged++;
       if (found.lastSeen.run !== run || found.lastSeen.head !== head) found.lastSeen = { run, head, at: now };
       continue;
@@ -122,15 +141,7 @@ export function ingest(ledger, { env, run, head, state, keys }, now) {
       firstSeen: { run, head, at: now },
       lastSeen: { run, head, at: now },
     };
-    if (state === 'complete') {
-      for (const old of e.entries) {
-        if (old.key !== key || old.status !== 'open' || !contains(mergeSet, old.mergeSet)) continue;
-        old.status = 'superseded';
-        old.supersededBy = mergeSet;
-        entry.order = Math.min(entry.order, old.order);
-        result.superseded.push({ key, mergeSet: old.mergeSet });
-      }
-    }
+    if (state === 'complete') supersede(e, entry, result);
     e.entries.push(entry);
     result.added.push({ key, mergeSet });
   }
