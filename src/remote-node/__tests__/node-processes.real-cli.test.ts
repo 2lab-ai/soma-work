@@ -266,7 +266,7 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
     /** Every pid this test asked to pause: continued below whatever the checks found. */
     const touched = new Set<number>();
     let failure: unknown;
-    const host = main.services.nodeProcesses;
+    const host = await main.services.nodeProcesses();
     // Both switches are on for this host (`dispatch: true`): the node process source exists.
     if (!host) throw new Error('no node process source with both switches on');
     const sleepOf = async (card: Card): Promise<ProcessSample | undefined> => {

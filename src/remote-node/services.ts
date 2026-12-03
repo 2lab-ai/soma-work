@@ -27,7 +27,7 @@ import { isNodeDispatchOn } from '../remote-nodes-config';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
-import { NodeProcessHost } from './node-processes';
+import type { NodeProcessHost } from './node-processes';
 import { createNodeTurns, type NodeTurnNotice } from './node-turns';
 import { RegistrationTokens } from './registration-tokens';
 import { RemoteNodeRegistry } from './registry';
@@ -61,9 +61,10 @@ export interface RemoteNodeServices {
   /**
    * RN-6 (#1537) — the node cards' processes, read from their nodes through each live turn (the 프로세스 tab, the card's
    * badge, pause and resume): the dashboard's node source. Its 5-second rounds run once `start()`ed. Only with both
-   * remote-node switches on: undefined with `dispatch` off (the web server builds the services with registration alone).
+   * remote-node switches on: undefined with `dispatch` off (the web server builds the services with registration
+   * alone), and its module is loaded only then — when it is first asked for (one host for the services).
    */
-  readonly nodeProcesses?: NodeProcessHost;
+  readonly nodeProcesses: () => Promise<NodeProcessHost | undefined>;
 }
 
 export interface RemoteNodeServicesOptions {
@@ -149,17 +150,23 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       if (!kept) throw new Error('the audit ledger could not be written');
     },
   });
-  // RN-6 — only with both switches on: with dispatch off no card runs on a node, and nothing is installed (golden).
-  const nodeProcesses =
-    (options.dispatch ?? isNodeDispatchOn())
-      ? new NodeProcessHost({
+  // RN-6 — only with both switches on: with dispatch off no card runs on a node, nothing is installed and the module is
+  // never loaded (golden: `services.node-processes.test.ts`).
+  let nodeProcessHost: Promise<NodeProcessHost> | undefined;
+  const nodeProcesses = async (): Promise<NodeProcessHost | undefined> => {
+    if (!(options.dispatch ?? isNodeDispatchOn())) return undefined;
+    nodeProcessHost ??= import('./node-processes').then(
+      ({ NodeProcessHost }) =>
+        new NodeProcessHost({
           callers: () => nodeTurns.liveCallers(),
           nodeName: (id) => registry.get(id)?.name,
           redact: (text) => String(redactSecrets(text)),
           now,
           logger,
-        })
-      : undefined;
+        }),
+    );
+    return nodeProcessHost;
+  };
   return {
     dataDir: options.dataDir,
     tokens: new RegistrationTokens({ dataDir: options.dataDir, now }),
@@ -180,7 +187,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       isOnline: (id) => hub.isOnline(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
     },
-    ...(nodeProcesses ? { nodeProcesses } : {}),
+    nodeProcesses,
   };
 }
 

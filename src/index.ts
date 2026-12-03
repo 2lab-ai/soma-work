@@ -2691,7 +2691,7 @@ async function start() {
     if (isNodeDispatchOn()) {
       try {
         const { getRemoteNodeServices } = await import('./remote-node/services');
-        const nodeProcesses = getRemoteNodeServices().nodeProcesses;
+        const nodeProcesses = await getRemoteNodeServices().nodeProcesses();
         if (!nodeProcesses) throw new Error('the remote-node services have no node process source');
         setDashboardNodeProcessSource(nodeProcesses);
         nodeProcesses.start();
