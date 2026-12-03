@@ -11,25 +11,31 @@ A report exists so a person can see what happened and what to do next. If the re
 
 The caller gives the reader and the decision the page serves, plus the facts (source files, logs, measurements).
 
-Write two lines and keep them on screen while you build:
-- **Reader and decision:** who opens this page and what they decide from it ("the owner decides whether to wait, step in, or approve").
-- **The one sentence:** if the reader saw only one sentence, which one? That sentence is the headline.
+Write `key.json` from those facts, before any page exists, and do not change it after you have seen the page:
+
+```json
+{ "state": "<one line: on track / needs you / blocked / done, in the page's words>",
+  "conclusion": "<one line: the one sentence the reader must take away>",
+  "action": "<one line: who must do what by when, or \"no action needed\">" }
+```
+
+The conclusion is the headline. The gate's reader stage tests the page against this key.
 
 ## The shape (top-down, self-contained)
 
-One HTML file. Everything it claims is on the page; nothing says "see the thread". Pictures are drawn in the file (inline SVG or `data:`), never loaded from another address. From top to bottom:
+One HTML file. Everything it claims is on the page; nothing says "see the thread". Nothing is loaded from another address: pictures are inline SVG or `data:`, styles and scripts are in the file, and fonts are inline or a system stack. From top to bottom:
 
-1. **Infographic first: the first screen, `#exec`.** It goes above every other element except the title. It holds:
-   - a **band** (`data-hr="band"`): the state in one or two words (on track / needs you / blocked / done), plus "as of" with an absolute date, time and zone;
-   - **the headline**, one plain sentence that states the conclusion, marked `data-hr="headline"`;
-   - **2 to 5 big numbers**, each with a plain label (`data-hr="big"`);
-   - **graphic marks**: bars, progress, a flow or a timeline strip. At least 3 drawn marks (`data-hr="mark"`, SVG shapes, `<progress>` or `<meter>` inside `#exec`);
-   - **the ask** (`data-hr="ask"`): what a person must do — who, what, by when. Or the words "nothing needed from you".
+1. **Infographic first: the first screen, `#exec`.** It goes above every other element except the title, and its whole box fits one screen at 1440×900 and at 390×844. It holds:
+   - a **band**: the state in one or two words (on track / needs you / blocked / done), plus "as of" with an absolute date, time and zone;
+   - **the headline**, one plain sentence that states the conclusion;
+   - **2 to 5 big numbers**, each with a plain label;
+   - **graphic marks**: bars, progress, a flow or a timeline strip;
+   - **the ask**: what a person must do — who, what, by when. Or the words "nothing needed from you".
 
-   The test: from this screen alone the reader understands about 80% of the page.
+   Only `id="exec"` is required. You may mark the parts with `data-hr="band|headline|big|mark|ask"`; the checker then names them in its failure lines. The test: from this screen alone the reader understands about 80% of the page.
 2. **The map:** the whole picture in a few rows. Each area, workstream or item gets one row with its state as a mark and one plain sentence. This is not a drawn map; it is every part at one altitude, so nothing important hides below.
 3. **Progressively more detail, each section still a summary.** Each section below is more specific than the one above. It is a conclusion sentence plus marks, a short list or a few rows. Explanations, step lists, logs and anything long do not go here: they go folded into the record.
-4. **The record at the bottom, folded.** It holds every detail: long lists, tables, logs, event history, evidence, ids, commits, paths, setting names and error codes. It is the last thing on the page and carries `data-raw`. Its content sits in closed `<details>` or in a tab view whose panels (`role="tabpanel"`) start `hidden`; only its headings and fold or tab labels show before a click, and those are plain words too. A reader who never opens it still has the whole story.
+4. **The record at the bottom, folded.** It holds every detail: long lists, tables, logs, event history, evidence, ids, commits, paths, setting names and error codes. It is the last thing on the page: a group of closed `<details>`, or tabs (`role="tab"` naming a `role="tabpanel"`) whose panels all start hidden. Before a click only the fold and tab labels show, and those are plain words too. Nothing follows it. A reader who never opens it still has the whole story.
 
 ## Rules
 
@@ -42,35 +48,59 @@ One HTML file. Everything it claims is on the page; nothing says "see the thread
 ## Look
 
 Load `ui-ux` and apply its default reference, `openai`:
-- **Palette:** a white canvas and black ink, with no chromatic accent. Grey tiers come only from opacity of the ink.
+- **Palette:** a white canvas and black ink, with no chromatic accent. Grey tiers come only from opacity of the ink. That includes what the browser colours by itself: set links, `<progress>`, `<meter>`, form controls and focus rings to ink.
 - **Emphasis:** weight, size, inversion (a black fill with white text) and hatching. State is carried by words plus marks, never by colour alone.
-- **Shape and type:** 0px corners and hairline rules. One grotesque sans (Inter as the stand-in), with tabular numbers.
+- **Shape and type:** 0px corners and hairline rules. One grotesque sans from a system stack, with tabular numbers.
 - **Dark theme:** the same page inverted (black canvas, white ink), defined as tokens.
-- **Phone width:** about 400px, without horizontal scroll. Wide tables scroll inside their own box.
+- **Phone width:** 390px, without horizontal scroll and without boxes that scroll inside themselves above the record.
 
 ## Gate (before every publish)
 
-All three steps are required. A miss in any of them blocks publishing.
+Two stages. Both are required; a page that has not been through both is not published.
 
-1. `node "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/scripts/check-first-screen.mjs" <page.html>` must print `PASS` (exit 0). On `FAIL` (exit 1) it prints one line per failed check with the offending text; exit 2 means it could not read the file. `$CLAUDE_PLUGIN_ROOT` is two directories above this skill's base directory; shells usually do not set it, so write the absolute path. It reads the HTML as written, so the first screen must be in the file, not added by a script at load time. It checks:
-   - the markup reads the way a browser reads it (`parse`);
-   - an `h1`;
-   - `#exec` exists once, is not hidden, and comes before any other section: above it there is only the title;
-   - inside `#exec`: one `data-hr="band"` with an absolute date and a time, one `data-hr="headline"`, 2 to 5 `data-hr="big"`, at least 3 marks, and a `data-hr="ask"`;
-   - `#exec` text is at most 1000 letters, and everything that shows before a click is at most 3000. Spaces do not count; a Hangul, kana or CJK letter counts 2;
-   - no internal tokens in the text above the record or in the record's headings and fold or tab labels: a hex run of 7 or more characters with a digit and a letter, a bare number of 12 or more digits, a `snake_case` or `SCREAMING_SNAKE` name, a file path, `NAME=value`, or a URL written out (a link's words are checked, not its address). Markup inside a word does not hide it, and neither do invisible characters: a word is read as it shows, so leave a space between a number and its label (`<b>120</b> <span>added</span>`);
-   - no table of 7 or more rows above the record;
-   - every `data-raw` element is a real record (`record`): it is not in or around `#exec`, no text follows it, and outside its fold labels it shows at most 120 letters before a click;
-   - every `<details>` and `role="tabpanel"` is in or after the first `data-raw` element;
-   - no `<details open>`;
-   - no picture, frame, video or sound loaded from outside the file (`self-contained`); stylesheets and scripts may load from outside;
-   - no colour (`mono`): every colour in a `<style>`, a `style` attribute or an SVG colour attribute is black, white or a grey, at any opacity.
+### 1. Machine stage
 
-   `--selftest` proves the checker on its own fixtures. The checker is a floor: it cannot tell a ticket key or an internal codename from plain writing, and it does not read stylesheets loaded from outside, so the rules above still apply to what it lets through.
-2. Render the page at 1440px and at 400px wide, and **look at both screenshots yourself** before publishing. Look for:
-   - overlapping labels;
-   - words broken mid-word;
-   - a band that wraps into noise;
-   - contrast below AA;
-   - any colour the browser adds by itself: unstyled links, `<progress>`, `<meter>` and form controls must be set to ink, because the checker reads only the colours written in the file.
-3. **The first-screen read.** Capture `#exec` alone at 1440px and give only that picture to a fresh agent that has seen nothing else about the work: no page text, no brief, no thread. Ask it three questions: what is the state, what is the conclusion, and what must the reader do. Compare its answers with the band, the headline and the ask. If any of the three is missed or wrong, the first screen has failed: rebuild it and run the gate again.
+```bash
+node "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/scripts/check-page.mjs" <page.html> --captures <dir>
+```
+
+`$CLAUDE_PLUGIN_ROOT` is two directories above this skill's base directory; shells usually do not set it, so write the absolute path. The checker renders the page in headless Chromium and measures what is painted, so a first screen drawn by a script is measured like any other. It prints one of three things:
+
+- **`MEASURED <sha256 of the file>`** (exit 0): every rule was measured and none failed. With `--captures` it also writes the two light-theme first-screen pictures and prints `capture <size> <sha256> <path>` for each. This is a measurement, not approval: the reader stage follows.
+- **`FAIL <sha256>`** (exit 1) and one line per failure: `<rule>: <what> — <element> @x,y [<sizes and themes>]`. Fix the page and run again.
+- **`NOT_VERIFIED <reason>`** (exit 2): the page could not be measured. Nothing was decided; do not publish on it. Causes: no browser or no Playwright, a page that never holds still, text over a picture or gradient whose background cannot be worked out.
+
+It loads the page offline at 1440×900 and 390×844, in the light and the dark theme, waits until `#exec` has held still for half a second (10 s at most), and measures:
+
+- **First screen** (`exec`, `exec-fold`, `exec-first`, `exec-text`, `exec-date`, `exec-graphic`): `#exec` exists once; its whole box is inside the first screen at both sizes with only the title above it; every piece of its text is rendered, not hidden, at least 12px, not cut off and not covered; its text has an absolute date and a time; it holds at least one drawn graphic.
+- **Record** (`record`, `table-rows`): every `<details>` is closed and every tab panel hidden at load; only fold and tab labels show; no text follows the record; no table of 7 or more rows shows above it.
+- **Interaction** (`interaction`): every fold and every tab is pressed by click and by keyboard; the content must appear and then hide again.
+- **Black and white** (`mono`): every pixel of the page as loaded, with every fold open and with each tab shown, in both themes. One coloured pixel fails.
+- **Contrast** (`contrast`): text at 4.5:1, large text at 3:1, against what is painted under it.
+- **Words** (`token-hex`, `token-id`, `token-code`, `token-path`, `token-env`, `token-url`): the text a reader sees above the record and in the fold and tab labels, joined across inline markup, with SVG labels and CSS-generated text: no hex run of 7 or more characters with a digit and a letter, bare number of 12 or more digits, `snake_case` or `SCREAMING_SNAKE` name, file path, `NAME=value`, or URL written out. Inside an opened fold they are allowed.
+- **Width** (`overflow`, `clip`): no sideways scroll, no box scrolling inside itself above the record, no text cut off by a box.
+- **Self-contained** (`self-contained`): the page asks for nothing: no font, stylesheet, script, image or frame from another address or file. A link the reader may follow is fine.
+
+Playwright is looked for in two fixed places only: the plugin's own `node_modules` (`$CLAUDE_PLUGIN_ROOT/node_modules/playwright`), then the `package.json` of the repository the plugin ships inside. It is never downloaded during a check; when it or its Chromium is missing the result is `NOT_VERIFIED`. To give a plugin its own copy, once: `npm install --prefix "$CLAUDE_PLUGIN_ROOT" playwright && npx --prefix "$CLAUDE_PLUGIN_ROOT" playwright install --only-shell chromium`.
+
+`--selftest` proves the checker on its own fixtures in the same browser.
+
+### 2. Reader stage
+
+A proxy test of first-look comprehension. It does not measure what a person understands; it catches a first screen that does not say what the author meant.
+
+1. After `MEASURED`, dispatch a fresh agent that has seen nothing about the work: no brief, no page text, no thread, no `key.json`.
+2. Give it the two captures, `first-screen-1440x900.png` and `first-screen-390x844.png`, one at a time, and for each ask three questions: what is the state, what is the conclusion, and what must the reader do.
+3. Compare each of the six answers with `key.json`. The result is `match` only when all three answers agree with the key on both captures; anything missed or wrong is `miss`.
+4. Write `verdict.json` next to the page:
+
+   ```json
+   { "file_sha256": "<from the MEASURED line>",
+     "captures": { "1440x900": "<sha256>", "390x844": "<sha256>" },
+     "key": { "state": "…", "conclusion": "…", "action": "…" },
+     "answers": { "1440x900": { "state": "…", "conclusion": "…", "action": "…" },
+                  "390x844":  { "state": "…", "conclusion": "…", "action": "…" } },
+     "result": "match | miss" }
+   ```
+5. On `miss`, rebuild the first screen (not the key) and run both stages again.
+6. Publish only when `node "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/scripts/check-page.mjs" --verdict verdict.json <page.html>` prints `VERDICT_OK`. Any change to the file makes the verdict void.

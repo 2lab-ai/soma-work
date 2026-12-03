@@ -34,6 +34,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { EXIT_UNAVAILABLE, launchChromium, loadChromium, RenderUnavailable } from './launch.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = resolve(__dirname, '..');
@@ -114,16 +115,25 @@ async function main() {
 
   const geom = resolveGeometry(args);
 
-  let chromium;
+  // The launch path is shared with the using-human-readable page gate (launch.mjs). Playwright is looked for at
+  // its explicit places first, then where this file's own imports resolve, as before.
+  let browser;
   try {
-    ({ chromium } = await import('playwright'));
+    let chromium;
+    try {
+      chromium = loadChromium();
+    } catch {
+      ({ chromium } = await import('playwright'));
+    }
+    browser = await launchChromium(chromium);
   } catch (err) {
-    console.error('playwright is not installed. add to dependencies: npm install playwright');
+    if (!(err instanceof RenderUnavailable)) {
+      console.error('playwright is not installed. add to dependencies: npm install playwright');
+    }
     console.error(err.message);
-    process.exit(2);
+    process.exit(EXIT_UNAVAILABLE);
   }
 
-  const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext({
       viewport: { width: geom.width, height: geom.height },

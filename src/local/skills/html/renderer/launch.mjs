@@ -1,0 +1,91 @@
+/**
+ * One way to reach headless Chromium, shared by the html renderer (render.mjs) and the page gate of
+ * using-human-readable (check-page.mjs): find Playwright, launch, open an offline context, take a screenshot.
+ *
+ * Playwright is found by `createRequire` anchored at two explicit places, in this order:
+ *   1. the plugin's own copy — `<plugin root>/node_modules/playwright` (the plugin root is three folders above
+ *      this file: `…/skills/html/renderer`);
+ *   2. the repository the plugin ships inside — `<repo>/package.json`, two folders above the plugin root, and
+ *      only when that package.json names playwright as a dependency.
+ * Nothing else is tried: no walk up from the working directory, no NODE_PATH, no download. When neither place has
+ * it, or the browser cannot start, callers get a RenderUnavailable and exit with EXIT_UNAVAILABLE.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const EXIT_UNAVAILABLE = 2;
+
+/** The page could not be rendered at all: no module, no browser, or the browser died. */
+export class RenderUnavailable extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = 'RenderUnavailable';
+  }
+}
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const PLUGIN_ROOT = resolve(HERE, '..', '..', '..');
+const REPO_ROOT = resolve(PLUGIN_ROOT, '..', '..');
+
+/** The explicit places Playwright may be required from, in order. Each is a file `createRequire` is anchored at. */
+export function playwrightAnchors() {
+  const anchors = [];
+  if (existsSync(join(PLUGIN_ROOT, 'node_modules', 'playwright'))) anchors.push(join(PLUGIN_ROOT, 'package.json'));
+  const repoPackage = join(REPO_ROOT, 'package.json');
+  try {
+    const pkg = JSON.parse(readFileSync(repoPackage, 'utf8'));
+    if (pkg.dependencies?.playwright || pkg.devDependencies?.playwright) anchors.push(repoPackage);
+  } catch {
+    // no package.json there, or not JSON: not an anchor
+  }
+  return anchors;
+}
+
+/** Playwright's `chromium`, from the first anchor that has it. Throws RenderUnavailable when none does. */
+export function loadChromium() {
+  const anchors = playwrightAnchors();
+  const tried = [];
+  for (const anchor of anchors) {
+    try {
+      const { chromium } = createRequire(anchor)('playwright');
+      if (chromium) return chromium;
+    } catch (err) {
+      tried.push(`${anchor}: ${err?.code ?? err?.message ?? err}`);
+    }
+  }
+  throw new RenderUnavailable(
+    `playwright not found (looked in ${join(PLUGIN_ROOT, 'node_modules')} and ${REPO_ROOT})${tried.length ? ` — ${tried.join('; ')}` : ''}`,
+  );
+}
+
+/** Launch headless Chromium. Throws RenderUnavailable when the module or the browser is missing. */
+export async function launchChromium(chromium = loadChromium()) {
+  try {
+    return await chromium.launch({ headless: true });
+  } catch (err) {
+    throw new RenderUnavailable(`chromium did not start: ${String(err?.message ?? err).split('\n')[0]}`, { cause: err });
+  }
+}
+
+/**
+ * A fresh context that reaches nothing outside the document: every request `allow(url)` rejects is aborted and
+ * reported to `onBlocked(url, resourceType)`. The request for a main-frame document is always allowed.
+ */
+export async function offlineContext(browser, { viewport, colorScheme = 'light', allow = () => false, onBlocked = () => {} }) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, serviceWorkers: 'block' });
+  await context.route('**/*', (route) => {
+    const request = route.request();
+    if (request.isNavigationRequest() && request.frame().parentFrame() === null) return route.continue();
+    if (allow(request.url())) return route.continue();
+    onBlocked(request.url(), request.resourceType());
+    return route.abort('blockedbyclient');
+  });
+  return context;
+}
+
+/** A PNG of the page as composited, with nothing moving: animations ended and the text caret hidden. */
+export function screenshotPng(page, { fullPage = false } = {}) {
+  return page.screenshot({ type: 'png', fullPage, animations: 'disabled', caret: 'hide', scale: 'css' });
+}

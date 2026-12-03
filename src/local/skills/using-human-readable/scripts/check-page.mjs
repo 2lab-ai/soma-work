@@ -1,0 +1,1130 @@
+#!/usr/bin/env node
+// The machine stage of the using-human-readable gate: render a page in headless Chromium and measure what is
+// painted. It never reads the HTML as text; a first screen drawn by a script is measured like any other.
+//
+// Usage: node check-page.mjs <page.html> [--captures <dir>]
+//        node check-page.mjs --selftest [fixtures-dir] [--json]
+//        node check-page.mjs --verdict <verdict.json> <page.html>
+//
+// Exit 0  prints `MEASURED <sha256 of the file>`: every rule was measured and none failed. With --captures, also
+//         one `capture <size> <sha256> <path>` line for each light-theme first-screen picture it wrote.
+// Exit 1  prints `FAIL <sha256>` and one line per failure: `<rule>: <what> — <element> @x,y [<passes>]`.
+// Exit 2  prints `NOT_VERIFIED <reason>`: the page could not be measured (no browser, no module, the page never
+//         held still, or a background that cannot be determined). It is never a result.
+//
+// A floor, not proof: the reader stage in SKILL.md decides whether a person understands the first screen.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inflateSync } from 'node:zlib';
+
+export const EXIT_MEASURED = 0;
+export const EXIT_FAIL = 1;
+export const EXIT_NOT_VERIFIED = 2;
+export const VIEWPORTS = [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+];
+export const THEMES = ['light', 'dark'];
+export const READY_STILL_MS = 500;
+export const READY_CAP_MS = 10_000;
+export const MAX_TABLE_ROWS = 6;
+export const MIN_FONT_PX = 12;
+const MAX_LINES_PER_RULE = 5;
+/** Every rule, in the order failures are printed. */
+export const RULE_IDS = [
+  'exec',
+  'exec-fold',
+  'exec-first',
+  'exec-text',
+  'exec-date',
+  'exec-graphic',
+  'record',
+  'table-rows',
+  'interaction',
+  'mono',
+  'contrast',
+  'token-hex',
+  'token-id',
+  'token-code',
+  'token-path',
+  'token-env',
+  'token-url',
+  'overflow',
+  'clip',
+  'self-contained',
+];
+
+/** The page could not be measured. Carries the reason printed after NOT_VERIFIED. */
+class NotVerified extends Error {}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Words: text that only means something to the people who built the thing.
+
+const WORD = 'A-Za-z0-9_';
+// A bare host is read as an address only under an ending people use for sites; "Node.js/Bun" is not one.
+const SITE_ENDINGS =
+  'com|org|net|io|dev|ai|app|co|edu|gov|me|sh|so|to|tv|ly|gg|xyz|info|biz|cloud|site|tech|page|blog|example|test|local|internal|localhost|us|uk|eu|de|fr|es|it|nl|se|no|fi|pl|ch|at|be|ru|cn|jp|kr|in|br|ca|au|nz|sg|hk|tw';
+const HEX_RUN = new RegExp(`(?<![${WORD}.])(?=[0-9a-f]*[0-9])[0-9a-f]{7,}(?![${WORD}])(?!\\.[0-9])`, 'gi');
+/** A hex run that is a token: it has a letter, or it is a bare number of 12 or more digits. */
+function hexToken(w) {
+  for (const [run] of w.matchAll(HEX_RUN)) if (!/^[0-9]+$/.test(run) || run.length >= 12) return true;
+  return false;
+}
+const TOKEN_KINDS = [
+  // An address written out: a scheme, a www. name, or host.ending/path.
+  [
+    'token-url',
+    (w) =>
+      /[a-z][a-z0-9+.-]*:\/\/\S/i.test(w) ||
+      /^www\.\S/i.test(w) ||
+      new RegExp(`^[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:${SITE_ENDINGS})(?::\\d+)?/\\S*$`, 'i').test(w),
+  ],
+  // NAME=value, the way a setting is written in an environment file.
+  ['token-env', (w) => new RegExp(`(?<![${WORD}])[A-Z][A-Z0-9_]+=[^\\s=]`).test(w)],
+  // a/b.ext, ./x, ../x, ~/x, /abs/path.
+  [
+    'token-path',
+    (w) =>
+      /^(?:[\w.@~-]+\/)+[\w.@-]*\.[A-Za-z][A-Za-z0-9]{1,9}(?![A-Za-z0-9])/.test(w) ||
+      /^(?:\.{1,2}|~)\/[\w.@-]/.test(w) ||
+      /^\/[\w.@-]+\/[\w.@:{-]/.test(w),
+  ],
+  // SCREAMING_SNAKE of two or more parts.
+  ['token-code', (w) => new RegExp(`(?<![${WORD}])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![${WORD}])`).test(w)],
+  // snake_case with a lower-case start.
+  ['token-id', (w) => new RegExp(`(?<![${WORD}])[a-z][a-z0-9]*_[${WORD}]*[A-Za-z0-9](?![${WORD}])`).test(w)],
+  // A hex run of 7 or more with a digit in it.
+  ['token-hex', hexToken],
+];
+
+/** The kind of internal token a word is, or null. A word is classed once, by the first kind that matches. */
+export function tokenKind(word) {
+  const w = word.replace(/^[([{<"'“‘«]+/, '').replace(/[.,;:!?)\]}>"'”’»…]+$/, '');
+  if (w === '') return null;
+  for (const [id, test] of TOKEN_KINDS) if (test(w)) return { id, word: w };
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Colour: the page is black, white and greys.
+
+/** A pixel is a colour when its channels spread by 8 or more and its HSL saturation is above 10%. */
+export function hasColour([r, g, b]) {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  if (max - min < 8) return false;
+  return (max - min) / (255 - Math.abs(max + min - 255)) > 0.1;
+}
+
+/** Decode a PNG as Chromium writes it (8-bit RGB or RGBA, not interlaced) into rows of RGB(A) bytes. */
+export function decodePng(png) {
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const colourType = png[25];
+  if (png[24] !== 8 || (colourType !== 2 && colourType !== 6) || png[28] !== 0)
+    throw new NotVerified('a screenshot is in a PNG form this check does not read');
+  const channels = colourType === 6 ? 4 : 3;
+  const idat = [];
+  for (let at = 8; at < png.length; ) {
+    const length = png.readUInt32BE(at);
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') idat.push(png.subarray(at + 8, at + 8 + length));
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const data = Buffer.alloc(stride * height);
+  // One loop per filter kind: this runs over every byte of every screenshot.
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const line = y * (stride + 1) + 1;
+    const out = y * stride;
+    const up = out - stride;
+    if (filter === 0) raw.copy(data, out, line, line + stride);
+    else if (filter === 1) {
+      for (let x = 0; x < channels; x++) data[out + x] = raw[line + x];
+      for (let x = channels; x < stride; x++) data[out + x] = (raw[line + x] + data[out + x - channels]) & 255;
+    } else if (filter === 2) {
+      if (y === 0) raw.copy(data, out, line, line + stride);
+      else for (let x = 0; x < stride; x++) data[out + x] = (raw[line + x] + data[up + x]) & 255;
+    } else if (filter === 3) {
+      for (let x = 0; x < stride; x++) {
+        const left = x >= channels ? data[out + x - channels] : 0;
+        data[out + x] = (raw[line + x] + ((left + (y > 0 ? data[up + x] : 0)) >> 1)) & 255;
+      }
+    } else if (filter === 4) {
+      for (let x = 0; x < stride; x++) {
+        const a = x >= channels ? data[out + x - channels] : 0;
+        const b = y > 0 ? data[up + x] : 0;
+        const c = y > 0 && x >= channels ? data[up + x - channels] : 0;
+        const p = a + b - c;
+        const pa = p > a ? p - a : a - p;
+        const pb = p > b ? p - b : b - p;
+        const pc = p > c ? p - c : c - p;
+        data[out + x] = (raw[line + x] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
+      }
+    } else throw new NotVerified('a screenshot uses a PNG filter this check does not read');
+  }
+  return { width, height, channels, data };
+}
+
+/** Every coloured pixel of a screenshot: how many, and the first one in reading order. */
+export function colouredPixels(png) {
+  const { width, height, channels, data } = decodePng(png);
+  let count = 0;
+  let first = null;
+  for (let i = 0, n = width * height; i < n; i++) {
+    const at = i * channels;
+    const r = data[at];
+    const g = data[at + 1];
+    const b = data[at + 2];
+    // the common case first: a grey pixel
+    if (r === g && g === b) continue;
+    if (!hasColour([r, g, b])) continue;
+    count++;
+    if (!first) first = { x: i % width, y: Math.floor(i / width), rgb: [r, g, b] };
+  }
+  return { count, first };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// In the page: this one function runs inside Chromium, on the rendered document. It may use nothing from above.
+
+/**
+ * Measure the rendered page. `phase` is "closed" (as loaded, nothing clicked) or "opened" (every fold open, or
+ * one tab shown). Returns failures, things that could not be determined, the visible words, and facts.
+ */
+function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSource, timeSource }) {
+  const INVISIBLE = new RegExp(invisibleSource, 'g');
+  const DATE = new RegExp(dateSource, 'i');
+  const TIME = new RegExp(timeSource, 'i');
+  const out = { failures: [], unverified: [], words: [], facts: {} };
+  const vw = document.documentElement.clientWidth;
+  const vh = window.innerHeight;
+  const clean = (text) => text.replace(INVISIBLE, '');
+  const short = (text, n = 40) => {
+    const t = clean(text).replace(/\s+/g, ' ').trim();
+    return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+  };
+
+  /** A short DOM path a person can find: the nearest id, then tags with their marker or position. */
+  const pathOf = (el) => {
+    const parts = [];
+    for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
+      let part = n.tagName.toLowerCase();
+      const marker =
+        n.getAttribute('data-hr') ?? (n.hasAttribute('data-raw') ? `raw:${n.getAttribute('data-raw')}` : null);
+      if (n.id) {
+        parts.unshift(`${part}#${n.id}`);
+        break;
+      }
+      if (marker) part += `[${marker}]`;
+      else if (n.parentElement) {
+        const same = [...n.parentElement.children].filter((c) => c.tagName === n.tagName);
+        if (same.length > 1) part += `:nth-of-type(${same.indexOf(n) + 1})`;
+      }
+      parts.unshift(part);
+      if (parts.length >= 4) break;
+    }
+    return parts.join(' > ');
+  };
+  const fail = (id, what, el, rect) => {
+    const r = rect ?? el?.getBoundingClientRect();
+    out.failures.push({
+      id,
+      what,
+      path: el ? pathOf(el) : 'document',
+      x: r ? Math.max(0, Math.round(r.left + window.scrollX)) : 0,
+      y: r ? Math.max(0, Math.round(r.top + window.scrollY)) : 0,
+    });
+  };
+
+  const NOT_TEXT = 'script, style, template, noscript, svg title, svg desc, svg defs, svg metadata';
+  const FOLDS = 'details, [role="tabpanel"], [role="tablist"]';
+  const execs = [...document.querySelectorAll('#exec')];
+  const exec = execs.length === 1 ? execs[0] : null;
+  const recordStart = document.querySelector(FOLDS);
+  const inRecord = (node) => !!(node.nodeType === 1 ? node : node.parentElement)?.closest(FOLDS);
+  const isLabel = (el) => !!el.closest('summary, [role="tab"]');
+  const after = (anchor, node) =>
+    !!anchor && !!(anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) && !anchor.contains(node);
+  const before = (anchor, node) =>
+    !!anchor && !!(anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING) && !node.contains(anchor);
+  const opacityOf = (el) => {
+    let o = 1;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+    return o;
+  };
+  const textRects = (node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+  };
+  /** The ancestor that cuts a rect off (overflow hidden or clip), or null. */
+  const clipperOf = (el, rects) => {
+    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      const cutX = cs.overflowX === 'hidden' || cs.overflowX === 'clip';
+      const cutY = cs.overflowY === 'hidden' || cs.overflowY === 'clip';
+      if (!cutX && !cutY) continue;
+      const box = n.getBoundingClientRect();
+      for (const r of rects) {
+        if (cutX && (r.left < box.left - 1 || r.right > box.right + 1)) return n;
+        if (cutY && (r.top < box.top - 1 || r.bottom > box.bottom + 1)) return n;
+      }
+    }
+    return null;
+  };
+
+  // --- every piece of text, with whether a reader sees it ---------------------------------------------------
+  const texts = [];
+  const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!el || el.closest(NOT_TEXT) || clean(node.data).trim() === '') continue;
+    const rects = textRects(node);
+    const cs = getComputedStyle(el);
+    // closed <details> content keeps its boxes in Chromium (content-visibility); checkVisibility knows it is not drawn
+    const rendered = rects.length > 0 && el.checkVisibility();
+    const shown = rendered && cs.visibility === 'visible' && opacityOf(el) > 0.01;
+    texts.push({ node, el, cs, rects, rendered, shown, inExec: !!exec && exec.contains(node), inRecord: inRecord(node) });
+  }
+  const fontPx = (t) => {
+    let scale = 1;
+    if (t.el.ownerSVGElement && t.el.getScreenCTM) {
+      const m = t.el.getScreenCTM();
+      if (m) scale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1;
+    }
+    return Number.parseFloat(t.cs.fontSize) * scale;
+  };
+
+  // --- the first screen ----------------------------------------------------------------------------------------
+  if (phase === 'closed') {
+    if (!exec) {
+      fail(
+        'exec',
+        execs.length === 0 ? 'no element with id="exec" is on the page' : `${execs.length} elements have id="exec"`,
+        execs[0],
+      );
+    } else {
+      const box = exec.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) fail('exec', '#exec has no box: it is not rendered', exec);
+      else if (box.top < -0.5 || box.left < -0.5 || box.right > vw + 0.5 || box.bottom > vh + 0.5)
+        fail(
+          'exec-fold',
+          `#exec is ${Math.round(box.width)}x${Math.round(box.height)} at ${Math.round(box.left)},${Math.round(box.top)} and ends at y=${Math.round(box.bottom)}, outside the ${vw}x${vh} first screen`,
+          exec,
+        );
+
+      // Above #exec only the title may stand.
+      for (const t of texts) {
+        if (t.shown && before(exec, t.node) && !t.el.closest('h1'))
+          fail('exec-first', `"${short(t.node.data)}" is above #exec`, t.el, t.rects[0]);
+      }
+      for (const el of document.querySelectorAll('img, svg, canvas, video, table, progress, meter')) {
+        const r = el.getBoundingClientRect();
+        if (before(exec, el) && !el.closest('h1') && r.width * r.height >= 16 && getComputedStyle(el).visibility === 'visible')
+          fail('exec-first', `<${el.tagName.toLowerCase()}> is drawn above #exec`, el);
+      }
+
+      // Every piece of text in #exec is there for the reader.
+      let execText = '';
+      for (const t of texts.filter((x) => x.inExec)) {
+        const quoted = `"${short(t.node.data)}"`;
+        if (!t.rendered) fail('exec-text', `${quoted} is in #exec but not rendered`, t.el);
+        else if (t.cs.visibility !== 'visible') fail('exec-text', `${quoted} is hidden (visibility)`, t.el, t.rects[0]);
+        else if (opacityOf(t.el) <= 0.01) fail('exec-text', `${quoted} is hidden (opacity 0)`, t.el, t.rects[0]);
+        else {
+          execText += ` ${clean(t.node.data)}`;
+          const size = fontPx(t);
+          const clipper = clipperOf(t.el, t.rects);
+          if (size < minFontPx - 0.05)
+            fail('exec-text', `${quoted} is ${Math.round(size * 10) / 10}px, under ${minFontPx}px`, t.el, t.rects[0]);
+          else if (clipper) fail('exec-text', `${quoted} is cut off by ${pathOf(clipper)}`, t.el, t.rects[0]);
+          else {
+            for (const r of t.rects) {
+              const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
+              if (cx < 0 || cy < 0 || cx >= vw || cy >= vh) continue;
+              const top = document.elementFromPoint(cx, cy);
+              // its own element or an ancestor is the text itself; anything else lies on top of it
+              if (top && top !== t.el && !top.contains(t.el)) {
+                fail('exec-text', `${quoted} is covered by ${pathOf(top)}`, t.el, r);
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (!DATE.test(execText) || !TIME.test(execText))
+        fail('exec-date', `the visible text of #exec has no absolute date and time: "${short(execText, 50)}"`, exec);
+
+      // At least one drawn graphic with area.
+      const painted = (el) => {
+        const cs = getComputedStyle(el);
+        const bg = cs.backgroundColor.match(/[\d.]+/g)?.map(Number) ?? [];
+        return (bg.length >= 3 && (bg[3] ?? 1) > 0) || cs.backgroundImage !== 'none';
+      };
+      const graphic = [...exec.querySelectorAll('*')].find((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width * r.height < 16 || getComputedStyle(el).visibility !== 'visible') return false;
+        if (el.closest('svg defs')) return false;
+        if (/^(svg|canvas|progress|meter|img)$/i.test(el.tagName)) return true;
+        return !el.ownerSVGElement && clean(el.textContent).trim() === '' && painted(el);
+      });
+      if (!graphic)
+        fail(
+          'exec-graphic',
+          '#exec has no drawn graphic with area (svg, canvas, progress, meter, or a filled box without text)',
+          exec,
+        );
+    }
+  }
+
+  // --- the record: the trailing group of folds and tabs ------------------------------------------------------
+  if (phase === 'closed') {
+    for (const d of document.querySelectorAll('details')) if (d.open) fail('record', '<details> is open at load', d);
+    for (const p of document.querySelectorAll('[role="tabpanel"]')) {
+      const r = p.getBoundingClientRect();
+      if (r.width * r.height > 0 && getComputedStyle(p).visibility === 'visible')
+        fail('record', 'a tab panel shows at load', p);
+    }
+    const reported = new Set();
+    for (const t of texts.filter((x) => x.shown)) {
+      if (t.inRecord) {
+        // before any click only fold and tab labels show
+        const owner = t.el.closest(FOLDS);
+        const alreadyFailed = owner.matches('details')
+          ? owner.open || !!owner.closest('details[open]')
+          : owner.matches('[role="tabpanel"]');
+        if (!isLabel(t.el) && !alreadyFailed && !reported.has(owner)) {
+          reported.add(owner);
+          fail('record', `"${short(t.node.data)}" shows in the record before any click`, t.el, t.rects[0]);
+        }
+      } else if (after(recordStart, t.node)) {
+        const block = t.el.closest('p, li, h1, h2, h3, h4, h5, h6, td, th, div, section') ?? t.el;
+        if (!reported.has(block)) {
+          reported.add(block);
+          fail('record', `"${short(t.node.data)}" comes after the record starts and is not folded`, t.el, t.rects[0]);
+        }
+      }
+    }
+    for (const table of document.querySelectorAll('table')) {
+      if (inRecord(table) || !table.checkVisibility() || table.getBoundingClientRect().height === 0) continue;
+      const rows = [...table.querySelectorAll('tr')].filter(
+        (tr) =>
+          tr.closest('table') === table &&
+          !tr.closest('thead, tfoot') &&
+          tr.querySelector('td') &&
+          tr.getBoundingClientRect().height > 0,
+      );
+      if (rows.length > maxTableRows)
+        fail('table-rows', `a table of ${rows.length} rows shows above the record, over ${maxTableRows}`, table);
+    }
+  }
+
+  // --- overflow ------------------------------------------------------------------------------------------------
+  const scroller = document.scrollingElement ?? document.documentElement;
+  if (scroller.scrollWidth > scroller.clientWidth + 1) {
+    let widest = null;
+    let right = 0;
+    for (const el of document.body.querySelectorAll('*')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.right > right) {
+        right = r.right;
+        widest = el;
+      }
+    }
+    fail(
+      'overflow',
+      `the page scrolls sideways: ${scroller.scrollWidth}px wide in a ${scroller.clientWidth}px window`,
+      widest,
+    );
+  }
+  for (const el of document.body.querySelectorAll('*')) {
+    if (inRecord(el)) continue;
+    const cs = getComputedStyle(el);
+    const scrollsX = /auto|scroll/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1;
+    const scrollsY = /auto|scroll/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1;
+    if ((scrollsX || scrollsY) && el.clientWidth > 0) fail('overflow', 'a box above the record scrolls inside itself', el);
+  }
+  // text in #exec cut off by a box is reported there, as exec-text
+  for (const t of texts.filter((x) => x.shown && !x.inExec)) {
+    const clipper = clipperOf(t.el, t.rects);
+    if (clipper) fail('clip', `"${short(t.node.data)}" is cut off by ${pathOf(clipper)}`, t.el, t.rects[0]);
+  }
+
+  // --- contrast ------------------------------------------------------------------------------------------------
+  const parseColour = (value) => {
+    const m = value.match(/^rgba?\(([^)]+)\)$/);
+    if (!m) return null;
+    const p = m[1]
+      .split(/[\s,/]+/)
+      .filter(Boolean)
+      .map(Number);
+    return p.length >= 3 && p.every(Number.isFinite) ? { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 } : null;
+  };
+  const over = (top, under) => ({
+    r: top.r * top.a + under.r * (1 - top.a),
+    g: top.g * top.a + under.g * (1 - top.a),
+    b: top.b * top.a + under.b * (1 - top.a),
+    a: 1,
+  });
+  const luminance = ({ r, g, b }) => {
+    const f = (v) => {
+      const c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const rgb = (c) => `rgb(${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)})`;
+  const SVG_SHAPES = /^(rect|circle|ellipse|path|polygon|polyline|line)$/i;
+  const rootDark =
+    /dark/.test(getComputedStyle(document.documentElement).colorScheme) &&
+    matchMedia('(prefers-color-scheme: dark)').matches;
+  const canvas = rootDark ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
+  const undetermined = new Set();
+  const cannot = (t, why) => {
+    const key = `${pathOf(t.el)}|${why}`;
+    if (undetermined.has(key)) return;
+    undetermined.add(key);
+    out.unverified.push(`the background of "${short(t.node.data, 30)}" cannot be determined (${why}) — ${pathOf(t.el)}`);
+  };
+  for (const t of texts.filter((x) => x.shown)) {
+    const inSvg = !!t.el.ownerSVGElement;
+    const ink = parseColour(inSvg ? t.cs.fill : t.cs.color);
+    if (!ink) {
+      if (!(inSvg && t.cs.fill === 'none')) cannot(t, `its colour is ${inSvg ? t.cs.fill : t.cs.color}`);
+      continue;
+    }
+    ink.a *= Math.min(1, opacityOf(t.el));
+    // bring it into the window, then ask what is painted under its centre
+    t.el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    const now = textRects(t.node)[0];
+    if (!now) continue;
+    const [cx, cy] = [now.left + now.width / 2, now.top + now.height / 2];
+    if (cx < 0 || cy < 0 || cx >= vw || cy >= vh) continue;
+    let stack = document.elementsFromPoint(cx, cy);
+    const own = stack.indexOf(t.el);
+    if (own === -1) {
+      // not hit at its own centre (pointer-events none): judge it against its ancestors
+      stack = [];
+      for (let n = t.el; n; n = n.parentElement) stack.push(n);
+    } else {
+      // something painted above it means a reader does not see this text here
+      const covered = stack.slice(0, own).some((el) => {
+        const cs = getComputedStyle(el);
+        const bg = parseColour(cs.backgroundColor);
+        return /^(img|canvas|video)$/i.test(el.tagName) || (bg && bg.a > 0) || cs.backgroundImage !== 'none';
+      });
+      if (covered) continue;
+      stack = stack.slice(own);
+    }
+    const layers = [];
+    let why = null;
+    for (const el of stack) {
+      const cs = getComputedStyle(el);
+      if (/^(img|canvas|video|picture|iframe)$/i.test(el.tagName)) why = `it lies over <${el.tagName.toLowerCase()}>`;
+      else if (el.ownerSVGElement) {
+        if (el === t.el || !SVG_SHAPES.test(el.tagName) || cs.fill === 'none') continue;
+        const fill = parseColour(cs.fill);
+        if (!fill) why = `it lies over a shape filled with ${cs.fill}`;
+        else layers.push({ ...fill, a: fill.a * Number(cs.fillOpacity || 1) });
+      } else if (cs.backgroundImage !== 'none') why = 'a background image or gradient is under it';
+      else {
+        const bg = parseColour(cs.backgroundColor);
+        if (!bg) why = `a background of ${cs.backgroundColor} is under it`;
+        else if (bg.a > 0) layers.push(bg);
+      }
+      if (why || layers.at(-1)?.a === 1) break;
+    }
+    if (why) {
+      cannot(t, why);
+      continue;
+    }
+    let bg = canvas;
+    for (const layer of layers.reverse()) bg = over(layer, bg);
+    const fg = over(ink, bg);
+    const [l1, l2] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+    const ratio = (l1 + 0.05) / (l2 + 0.05);
+    const size = fontPx(t);
+    const need = size >= 24 || (Number(t.cs.fontWeight) >= 700 && size >= 18.66) ? 3 : 4.5;
+    if (ratio < need - 0.005)
+      fail(
+        'contrast',
+        `"${short(t.node.data, 30)}" is ${Math.round(ratio * 100) / 100}:1, under ${need}:1 (${rgb(fg)} on ${rgb(bg)})`,
+        t.el,
+        now,
+      );
+  }
+  window.scrollTo(0, 0);
+
+  // --- the words a reader sees, joined across inline markup --------------------------------------------------
+  if (phase === 'closed') {
+    const shown = new Set(texts.filter((t) => t.shown).map((t) => t.node));
+    let parts = [];
+    let partEl = null;
+    const flush = () => {
+      const words = clean(parts.join('')).match(/\S+/g) ?? [];
+      if (words.length) {
+        const r = partEl.getBoundingClientRect();
+        const at = { path: pathOf(partEl), x: Math.round(r.left + window.scrollX), y: Math.round(r.top + window.scrollY) };
+        for (const word of words) out.words.push({ word, ...at });
+      }
+      parts = [];
+      partEl = null;
+    };
+    const push = (text, el) => {
+      parts.push(text);
+      partEl ??= el;
+    };
+    const pseudo = (el, which) => {
+      const m = getComputedStyle(el, which).content.match(/^"((?:[^"\\]|\\.)*)"$/);
+      if (m) push(m[1].replace(/\\(.)/g, '$1'), el);
+    };
+    const visit = (el) => {
+      pseudo(el, '::before');
+      for (const child of el.childNodes) {
+        if (child.nodeType === 3) {
+          // text that shows inside a fold has already failed `record`; only labels are read there
+          if (shown.has(child) && (!inRecord(child) || isLabel(el))) push(child.data, el);
+        } else if (child.nodeType === 1 && !child.matches(NOT_TEXT)) {
+          const cs = getComputedStyle(child);
+          if (cs.display === 'none' || child.tagName === 'WBR') continue;
+          if (child.tagName === 'BR') push(' ', el);
+          else if ((cs.display === 'inline' || cs.display === 'contents') && !/^text$/i.test(child.tagName)) visit(child);
+          else {
+            flush();
+            visit(child);
+            flush();
+          }
+        }
+      }
+      pseudo(el, '::after');
+    };
+    if (document.body) visit(document.body);
+    flush();
+  }
+
+  out.facts.details = document.querySelectorAll('details').length;
+  out.facts.tabpanels = document.querySelectorAll('[role="tabpanel"]').length;
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Driving the browser.
+
+const INVISIBLE_SOURCE = '[\\u00ad\\u034f\\u061c\\u180e\\u200b-\\u200f\\u2060-\\u2064\\ufeff]';
+const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
+const DATE_SOURCE = `\\b\\d{4}[-./]\\d{1,2}[-./]\\d{1,2}\\b|\\b\\d{1,2}\\s+${MONTH}\\s+\\d{4}\\b|\\b${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b|\\d{4}\\s*[\\ub144\\u5e74]\\s*\\d{1,2}\\s*[\\uc6d4\\u6708]\\s*\\d{1,2}\\s*[\\uc77c\\u65e5]`;
+const TIME_SOURCE = '\\b\\d{1,2}:\\d{2}\\b|\\b\\d{1,2}\\s?(?:am|pm)\\b|\\d{1,2}\\s*[\\uc2dc\\u6642]';
+const MEASURE_ARGS = {
+  maxTableRows: MAX_TABLE_ROWS,
+  minFontPx: MIN_FONT_PX,
+  invisibleSource: INVISIBLE_SOURCE,
+  dateSource: DATE_SOURCE,
+  timeSource: TIME_SOURCE,
+};
+
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const passLabel = (viewport, theme) => `${viewport.width}x${viewport.height} ${theme}`;
+const firstLine = (err) => String(err?.message ?? err).split('\n')[0];
+
+/** Wait until the document, its fonts and images are in and #exec has held still. Throws NotVerified at the cap. */
+async function waitUntilReady(page, url) {
+  const started = Date.now();
+  try {
+    await page.goto(url, { waitUntil: 'load', timeout: READY_CAP_MS });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all([...document.images].map((img) => (img.complete ? null : img.decode().catch(() => null))));
+    });
+  } catch (err) {
+    throw new NotVerified(`the page did not finish loading within ${READY_CAP_MS / 1000} s (${firstLine(err)})`);
+  }
+  const signature = () =>
+    page.evaluate(() => {
+      const exec = document.getElementById('exec');
+      if (!exec) return `no #exec|${document.body ? document.body.innerText.length : 0}`;
+      const boxes = [exec, ...exec.querySelectorAll('*')].map((el) => {
+        const r = el.getBoundingClientRect();
+        return `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}`;
+      });
+      return `${exec.innerText}|${boxes.join(';')}`;
+    });
+  let last = await signature();
+  let stillSince = Date.now();
+  while (Date.now() - stillSince < READY_STILL_MS) {
+    if (Date.now() - started > READY_CAP_MS)
+      throw new NotVerified(`#exec did not hold still for ${READY_STILL_MS} ms within ${READY_CAP_MS / 1000} s`);
+    await sleep(100);
+    const now = await signature();
+    if (now !== last) {
+      last = now;
+      stillSince = Date.now();
+    }
+  }
+}
+
+/** Take the pointer and the focus away, so nothing this check did leaves a hover or focus style on screen. */
+async function settle(page) {
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    window.scrollTo(0, 0);
+  });
+}
+
+/** Scroll the whole page past the window once, so anything that loads lazily asks for it now. */
+async function scrollThrough(page) {
+  await page.evaluate(async () => {
+    const step = Math.max(200, window.innerHeight - 100);
+    for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
+      window.scrollTo(0, y);
+      await new Promise((ok) => requestAnimationFrame(() => ok()));
+    }
+    window.scrollTo(0, 0);
+  });
+  await sleep(50);
+}
+
+/**
+ * Check one page in one viewport and theme. Adds failures to `sink` and returns what could not be determined and,
+ * in the light theme, the first-screen capture.
+ */
+async function runPass(browser, helper, file, viewport, theme, sink) {
+  const label = passLabel(viewport, theme);
+  const add = (f) => sink.push({ ...f, pass: label });
+  const unverified = [];
+  const requested = new Map();
+  const inline = (u) => u.startsWith('data:') || u.startsWith('blob:');
+  const context = await helper.offlineContext(browser, {
+    viewport,
+    colorScheme: theme,
+    allow: inline,
+    onBlocked: (u, type) => requested.set(u, type),
+  });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(3000);
+    // The route stops requests; this listener is the record of them, whether or not a route saw them.
+    page.on('request', (request) => {
+      const u = request.url();
+      if (inline(u) || u === 'about:blank') return;
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) return;
+      requested.set(u, request.resourceType());
+    });
+    await waitUntilReady(page, pathToFileURL(file).toString());
+
+    // First, before any scroll or click: the first screen as a reader meets it.
+    const capture = theme === 'light' ? await helper.screenshotPng(page) : null;
+    const closed = await page.evaluate(measureInPage, { phase: 'closed', ...MEASURE_ARGS });
+    for (const f of closed.failures) add(f);
+    unverified.push(...closed.unverified);
+    for (const w of closed.words) {
+      const kind = tokenKind(w.word);
+      if (kind) add({ id: kind.id, what: `"${kind.word}" reads as an internal token`, path: w.path, x: w.x, y: w.y });
+    }
+
+    const mono = async (state) => {
+      await settle(page);
+      const { count, first } = colouredPixels(await helper.screenshotPng(page, { fullPage: true }));
+      if (count === 0) return;
+      const where = await page.evaluate(({ x, y }) => {
+        window.scrollTo(0, Math.max(0, y - window.innerHeight / 2));
+        const el = document.elementFromPoint(x - window.scrollX, y - window.scrollY);
+        window.scrollTo(0, 0);
+        if (!el) return 'document';
+        const cs = getComputedStyle(el);
+        const name = (n) => `${n.tagName.toLowerCase()}${n.id ? `#${n.id}` : ''}`;
+        const parent = el.parentElement && !el.id ? `${name(el.parentElement)} > ` : '';
+        return `${parent}${name(el)} (color ${cs.color}, background ${cs.backgroundColor})`;
+      }, first);
+      add({
+        id: 'mono',
+        what: `${count} coloured pixels ${state}, the first is rgb(${first.rgb.join(', ')})`,
+        // one line per coloured element, whatever the state and the count
+        key: `${where}|${first.rgb.join()}`,
+        path: where,
+        x: first.x,
+        y: first.y,
+      });
+    };
+    await scrollThrough(page);
+    await mono('as loaded');
+
+    const where = (selector, index) =>
+      page.evaluate(
+        ({ selector: s, index: i }) => {
+          const el = document.querySelectorAll(s)[i];
+          const r = el.getBoundingClientRect();
+          const text = (el.querySelector('summary') ?? el).textContent.replace(/\s+/g, ' ').trim().slice(0, 30);
+          return {
+            path: `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''} "${text}"`,
+            x: Math.max(0, Math.round(r.left + scrollX)),
+            y: Math.max(0, Math.round(r.top + scrollY)),
+          };
+        },
+        { selector, index },
+      );
+
+    // Every fold opens and closes again, by click and by keyboard.
+    const foldState = (i) =>
+      page.evaluate((index) => {
+        const d = document.querySelectorAll('details')[index];
+        return {
+          open: d.open,
+          shows: [...d.children].some(
+            (c) => c.tagName !== 'SUMMARY' && c.checkVisibility() && c.getBoundingClientRect().height > 0,
+          ),
+        };
+      }, i);
+    for (let i = 0; i < closed.facts.details; i++) {
+      const problem = async (what) => add({ id: 'interaction', what, ...(await where('details', i)) });
+      // an inner fold can only be pressed once the folds around it are open
+      await page.evaluate((index) => {
+        let n = document.querySelectorAll('details')[index].parentElement?.closest('details');
+        for (; n; n = n.parentElement?.closest('details')) n.open = true;
+      }, i);
+      const summary = page.locator('details').nth(i).locator(':scope > summary').first();
+      try {
+        if ((await summary.count()) === 0) {
+          await problem('a fold has no <summary> to press');
+        } else {
+          await summary.scrollIntoViewIfNeeded();
+          await summary.click();
+          let s = await foldState(i);
+          if (!s.open || !s.shows) await problem('a click on the fold does not show its content');
+          await summary.click();
+          if ((await foldState(i)).open) await problem('a second click on the fold does not hide its content');
+          await summary.focus();
+          await page.keyboard.press('Enter');
+          s = await foldState(i);
+          if (!s.open || !s.shows) await problem('Enter on the fold does not show its content');
+          await page.keyboard.press('Enter');
+          if ((await foldState(i)).open) await problem('a second Enter on the fold does not hide its content');
+        }
+      } catch (err) {
+        await problem(`the fold cannot be pressed (${firstLine(err).slice(0, 60)})`);
+      }
+      await page.evaluate(() => {
+        for (const d of document.querySelectorAll('details')) d.open = false;
+      });
+    }
+
+    // Every tab panel is shown by its tab and hidden again, by click and by keyboard.
+    const panelShows = (i) =>
+      page.evaluate((index) => {
+        const p = document.querySelectorAll('[role="tabpanel"]')[index];
+        const r = p.getBoundingClientRect();
+        return r.width * r.height > 0 && getComputedStyle(p).visibility === 'visible';
+      }, i);
+    const tabOf = (i) =>
+      page.evaluate((index) => {
+        const p = document.querySelectorAll('[role="tabpanel"]')[index];
+        return [...document.querySelectorAll('[role="tab"]')].findIndex(
+          (t) => (p.id && t.getAttribute('aria-controls') === p.id) || (t.id && p.getAttribute('aria-labelledby') === t.id),
+        );
+      }, i);
+    const tabCount = await page.locator('[role="tab"]').count();
+    const workingTabs = [];
+    for (let i = 0; i < closed.facts.tabpanels; i++) {
+      const problem = async (what) => add({ id: 'interaction', what, ...(await where('[role="tabpanel"]', i)) });
+      // a panel that shows at load has already failed `record`
+      if (await panelShows(i)) continue;
+      const tabIndex = await tabOf(i);
+      if (tabIndex === -1) {
+        await problem('a tab panel has no tab that names it (aria-controls or aria-labelledby)');
+        continue;
+      }
+      const tab = page.locator('[role="tab"]').nth(tabIndex);
+      const other = tabCount > 1 ? page.locator('[role="tab"]').nth(tabIndex === 0 ? 1 : 0) : null;
+      try {
+        await tab.scrollIntoViewIfNeeded();
+        await tab.click();
+        if (!(await panelShows(i))) {
+          await problem('a click on the tab does not show its panel');
+          continue;
+        }
+        // a panel hides when its tab is pressed again, or when another tab is chosen
+        await tab.click();
+        if ((await panelShows(i)) && other) await other.click();
+        if (await panelShows(i)) {
+          await problem('the panel never hides again once shown');
+          continue;
+        }
+        if (other) await other.click().then(() => other.click());
+        await tab.focus();
+        await page.keyboard.press('Enter');
+        if (!(await panelShows(i))) await problem('Enter on the tab does not show its panel');
+        await page.keyboard.press('Enter');
+        if ((await panelShows(i)) && other) {
+          await other.focus();
+          await page.keyboard.press('Enter');
+        }
+        if (await panelShows(i)) await problem('the panel never hides again after the keyboard showed it');
+        else workingTabs.push(tabIndex);
+      } catch (err) {
+        await problem(`the tab cannot be pressed (${firstLine(err).slice(0, 60)})`);
+      }
+    }
+
+    // The all-opened state: every fold open, then each tab's panel in turn.
+    const opened = async (state) => {
+      await settle(page);
+      const m = await page.evaluate(measureInPage, { phase: 'opened', ...MEASURE_ARGS });
+      for (const f of m.failures) add(f);
+      unverified.push(...m.unverified);
+      await scrollThrough(page);
+      await mono(state);
+    };
+    if (closed.facts.details > 0) {
+      await page.evaluate(() => {
+        for (const d of document.querySelectorAll('details')) d.open = true;
+      });
+      await opened('with every fold open');
+    }
+    for (const tabIndex of workingTabs) {
+      const tab = page.locator('[role="tab"]').nth(tabIndex);
+      if (!(await page.evaluate((i) => {
+        const t = document.querySelectorAll('[role="tab"]')[i];
+        const p = document.getElementById(t.getAttribute('aria-controls') ?? '');
+        return !!p && p.getBoundingClientRect().height > 0;
+      }, tabIndex)))
+        await tab.click();
+      await opened(`with the "${((await tab.textContent()) ?? '').trim().slice(0, 20)}" tab shown`);
+    }
+
+    for (const [u, type] of requested)
+      add({
+        id: 'self-contained',
+        what: `the page asks for ${type} ${u.length > 70 ? `${u.slice(0, 69)}…` : u}`,
+        path: 'document',
+        x: 0,
+        y: 0,
+      });
+    return { unverified, capture };
+  } finally {
+    await context.close();
+  }
+}
+
+/** Check one file in every viewport and theme. */
+async function checkFile(browser, helper, file) {
+  // The four passes share nothing (each has its own context), so they run side by side.
+  const passes = VIEWPORTS.flatMap((viewport) => THEMES.map((theme) => ({ viewport, theme, failures: [] })));
+  const results = await Promise.allSettled(
+    passes.map((p) => runPass(browser, helper, file, p.viewport, p.theme, p.failures)),
+  );
+  const failed = results.find((r) => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  const unverified = [];
+  const captures = {};
+  results.forEach(({ value }, i) => {
+    const { viewport, theme } = passes[i];
+    unverified.push(...value.unverified.map((u) => `${u} [${passLabel(viewport, theme)}]`));
+    if (value.capture) captures[`${viewport.width}x${viewport.height}`] = value.capture;
+  });
+  return { failures: passes.flatMap((p) => p.failures), unverified: [...new Set(unverified)], captures };
+}
+
+/** The printed lines of a result: one per distinct failure, with every pass it was seen in. */
+export function resultLines({ failures, unverified }) {
+  const lines = [];
+  for (const id of RULE_IDS) {
+    const seen = new Map();
+    for (const f of failures.filter((x) => x.id === id)) {
+      const key = f.key ?? `${f.what}|${f.path}`;
+      if (!seen.has(key)) seen.set(key, { ...f, passes: [] });
+      seen.get(key).passes.push(f.pass);
+    }
+    const all = [...seen.values()];
+    for (const f of all.slice(0, MAX_LINES_PER_RULE))
+      lines.push(`${id}: ${f.what} — ${f.path} @${f.x},${f.y} [${[...new Set(f.passes)].join(', ')}]`);
+    if (all.length > MAX_LINES_PER_RULE) lines.push(`${id}: and ${all.length - MAX_LINES_PER_RULE} more`);
+  }
+  for (const u of unverified.slice(0, MAX_LINES_PER_RULE)) lines.push(`not-verified: ${u}`);
+  if (unverified.length > MAX_LINES_PER_RULE)
+    lines.push(`not-verified: and ${unverified.length - MAX_LINES_PER_RULE} more`);
+  return lines;
+}
+
+/** The outcome of a check: a rule failure is certain and comes first; an undetermined measure blocks MEASURED. */
+function outcomeOf(result) {
+  const ids = RULE_IDS.filter((id) => result.failures.some((f) => f.id === id));
+  if (ids.length) return { word: `FAIL ${ids.join(',')}`, exit: EXIT_FAIL };
+  if (result.unverified.length) return { word: 'NOT_VERIFIED', exit: EXIT_NOT_VERIFIED };
+  return { word: 'MEASURED', exit: EXIT_MEASURED };
+}
+
+function readPage(file) {
+  try {
+    if (!statSync(file).isFile()) throw new Error('not a file');
+    return readFileSync(file);
+  } catch (err) {
+    throw new NotVerified(`cannot read ${file}: ${err?.code ?? firstLine(err)}`);
+  }
+}
+
+/** The shared launch helper, from the html skill, and a running browser. */
+async function openBrowser() {
+  const here = dirname(fileURLToPath(import.meta.url));
+  let helper;
+  try {
+    helper = await import(pathToFileURL(resolve(here, '..', '..', 'html', 'renderer', 'launch.mjs')).toString());
+  } catch (err) {
+    throw new NotVerified(`the shared browser launch helper is missing (${err?.code ?? firstLine(err)})`);
+  }
+  try {
+    return { helper, browser: await helper.launchChromium() };
+  } catch (err) {
+    throw new NotVerified(firstLine(err));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Selftest: pass*.html must be MEASURED, fail-<rule>[.<variant>].html must fail that rule and no other, and
+// unverified-*.html must be NOT_VERIFIED.
+
+async function selftest(dir, asJson) {
+  let names = [];
+  try {
+    names = readdirSync(dir)
+      .filter((n) => n.endsWith('.html'))
+      .sort();
+  } catch {
+    names = [];
+  }
+  const { helper, browser } = await openBrowser();
+  const rows = new Array(names.length);
+  try {
+    let next = 0;
+    const worker = async () => {
+      while (next < names.length) {
+        const i = next++;
+        const name = names[i];
+        const failId = name.startsWith('fail-') ? name.slice(5, -5).split('.')[0] : null;
+        const expected = failId
+          ? `FAIL ${failId}`
+          : name.startsWith('pass')
+            ? 'MEASURED'
+            : name.startsWith('unverified-')
+              ? 'NOT_VERIFIED'
+              : '(unknown name)';
+        let got;
+        let lines = [];
+        try {
+          const result = await checkFile(browser, helper, join(dir, name));
+          got = outcomeOf(result).word;
+          lines = resultLines(result);
+        } catch (err) {
+          if (!(err instanceof NotVerified)) throw err;
+          got = 'NOT_VERIFIED';
+          lines = [`not-verified: ${err.message}`];
+        }
+        rows[i] = { name, expected, got, ok: got === expected && (failId === null || RULE_IDS.includes(failId)), lines };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, names.length) }, worker));
+  } finally {
+    await browser.close();
+  }
+  const covered = new Set(
+    rows.filter((r) => r.ok && r.name.startsWith('fail-')).map((r) => r.name.slice(5, -5).split('.')[0]),
+  );
+  const missing = RULE_IDS.filter((id) => !covered.has(id));
+  if (!rows.some((r) => r.ok && r.expected === 'MEASURED')) missing.unshift('a measured page');
+  const ok = rows.length > 0 && rows.every((r) => r.ok) && missing.length === 0;
+  const width = (key) => Math.max(key.length, ...rows.map((r) => r[key].length));
+  const [w1, w2, w3] = [width('name'), width('expected'), width('got')];
+  const out = [`${'fixture'.padEnd(w1)}  ${'expected'.padEnd(w2)}  ${'got'.padEnd(w3)}  result`];
+  for (const r of rows) {
+    out.push(`${r.name.padEnd(w1)}  ${r.expected.padEnd(w2)}  ${r.got.padEnd(w3)}  ${r.ok ? 'ok' : 'WRONG'}`);
+    if (!r.ok) for (const line of r.lines) out.push(`    ${line}`);
+  }
+  for (const id of missing) out.push(`no working fixture for: ${id}`);
+  out.push(ok ? `selftest ok: ${rows.length} fixtures` : 'selftest FAILED');
+  console.log(asJson ? JSON.stringify({ ok, rows, missing, table: out }) : out.join('\n'));
+  return ok ? 0 : 1;
+}
+
+/** Is this reader verdict for these bytes, with a match on both captures? */
+function checkVerdict(verdictFile, pageFile) {
+  const sha = sha256(readPage(pageFile));
+  let v;
+  try {
+    v = JSON.parse(readFileSync(verdictFile, 'utf8'));
+  } catch (err) {
+    throw new NotVerified(`cannot read ${verdictFile}: ${err?.code ?? firstLine(err)}`);
+  }
+  const sizes = VIEWPORTS.map((s) => `${s.width}x${s.height}`);
+  const three = (o) => ['state', 'conclusion', 'action'].every((k) => typeof o?.[k] === 'string' && o[k].trim() !== '');
+  let why = null;
+  if (v?.file_sha256 !== sha) why = 'the page changed after the verdict was written';
+  else if (!three(v.key)) why = 'the key does not hold a state, a conclusion and an action';
+  else if (!sizes.every((s) => /^[0-9a-f]{64}$/.test(v.captures?.[s] ?? ''))) why = 'a capture hash is missing';
+  else if (!sizes.every((s) => three(v.answers?.[s]))) why = 'an answer is missing for one of the two captures';
+  else if (v.result !== 'match') why = `the result is "${v.result}", not "match"`;
+  console.log(why ? `VERDICT_VOID ${why}` : `VERDICT_OK ${sha}`);
+  return why ? EXIT_FAIL : EXIT_MEASURED;
+}
+
+const USAGE =
+  'usage: check-page.mjs <page.html> [--captures <dir>] | --selftest [dir] [--json] | --verdict <verdict.json> <page.html>';
+
+async function main(argv) {
+  if (argv[0] === '--selftest') {
+    const rest = argv.slice(1).filter((a) => a !== '--json');
+    return selftest(rest[0] ?? join(dirname(fileURLToPath(import.meta.url)), 'fixtures'), argv.includes('--json'));
+  }
+  if (argv[0] === '--verdict') {
+    if (argv.length !== 3) throw new NotVerified(USAGE);
+    return checkVerdict(argv[1], argv[2]);
+  }
+  const at = argv.indexOf('--captures');
+  const capturesDir = at === -1 ? null : argv[at + 1];
+  const files = argv.filter((a, i) => !a.startsWith('--') && (at === -1 || i !== at + 1));
+  if (files.length !== 1 || (at !== -1 && !capturesDir)) throw new NotVerified(USAGE);
+  const file = resolve(files[0]);
+  const sha = sha256(readPage(file));
+  const { helper, browser } = await openBrowser();
+  let result;
+  try {
+    result = await checkFile(browser, helper, file);
+  } finally {
+    await browser.close();
+  }
+  const outcome = outcomeOf(result);
+  if (outcome.exit === EXIT_NOT_VERIFIED) throw new NotVerified(result.unverified.join('; '));
+  if (outcome.exit === EXIT_FAIL) {
+    console.log([`FAIL ${sha}`, ...resultLines(result)].join('\n'));
+    return EXIT_FAIL;
+  }
+  const lines = [`MEASURED ${sha}`];
+  if (capturesDir) {
+    mkdirSync(capturesDir, { recursive: true });
+    for (const [size, png] of Object.entries(result.captures)) {
+      const path = join(resolve(capturesDir), `first-screen-${size}.png`);
+      writeFileSync(path, png);
+      lines.push(`capture ${size} ${sha256(png)} ${path}`);
+    }
+  }
+  console.log(lines.join('\n'));
+  return EXIT_MEASURED;
+}
+
+const invoked = process.argv[1] ? realpathSync(process.argv[1]) : '';
+if (invoked === fileURLToPath(import.meta.url)) {
+  // Anything unexpected is "not verified", never a rule failure: Node's own exit code for a crash is 1.
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (err) {
+    const reason =
+      err instanceof NotVerified
+        ? err.message
+        : `the check itself failed: ${String(err?.stack ?? err).split('\n').slice(0, 2).join(' ')}`;
+    console.log(`NOT_VERIFIED ${reason.replace(/\s+/g, ' ')}`);
+    process.exitCode = EXIT_NOT_VERIFIED;
+  }
+}
