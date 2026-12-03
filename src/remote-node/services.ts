@@ -23,6 +23,7 @@ import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { notifyNodeOwner } from '../remote-node-dispatch';
 import type { UserNodeDirectory } from '../remote-node-placement';
+import { isNodeDispatchOn } from '../remote-nodes-config';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
@@ -59,9 +60,10 @@ export interface RemoteNodeServices {
   readonly userNodes: UserNodeDirectory;
   /**
    * RN-6 (#1537) — the node cards' processes, read from their nodes through each live turn (the 프로세스 tab, the card's
-   * badge, pause and resume): the dashboard's node source. Its 5-second rounds run once `start()`ed.
+   * badge, pause and resume): the dashboard's node source. Its 5-second rounds run once `start()`ed. Only with both
+   * remote-node switches on: undefined with `dispatch` off (the web server builds the services with registration alone).
    */
-  readonly nodeProcesses: NodeProcessHost;
+  readonly nodeProcesses?: NodeProcessHost;
 }
 
 export interface RemoteNodeServicesOptions {
@@ -81,6 +83,8 @@ export interface RemoteNodeServicesOptions {
   readonly llmModels?: () => readonly string[];
   /** #1534 (V5.6) — tell a node's owner of a turn someone else started (default: the daemon's, `notifyNodeOwner`). */
   readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
+  /** The dispatch switch (default: this host's `remoteNodes`, `isNodeDispatchOn`) — RN-6's node process source needs it. */
+  readonly dispatch?: boolean;
 }
 
 function releaseHeldSession(sessionKey: string, turnId: string): void {
@@ -145,13 +149,17 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       if (!kept) throw new Error('the audit ledger could not be written');
     },
   });
-  const nodeProcesses = new NodeProcessHost({
-    callers: () => nodeTurns.liveCallers(),
-    nodeName: (id) => registry.get(id)?.name,
-    redact: (text) => String(redactSecrets(text)),
-    now,
-    logger,
-  });
+  // RN-6 — only with both switches on: with dispatch off no card runs on a node, and nothing is installed (golden).
+  const nodeProcesses =
+    (options.dispatch ?? isNodeDispatchOn())
+      ? new NodeProcessHost({
+          callers: () => nodeTurns.liveCallers(),
+          nodeName: (id) => registry.get(id)?.name,
+          redact: (text) => String(redactSecrets(text)),
+          now,
+          logger,
+        })
+      : undefined;
   return {
     dataDir: options.dataDir,
     tokens: new RegistrationTokens({ dataDir: options.dataDir, now }),
@@ -172,7 +180,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       isOnline: (id) => hub.isOnline(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
     },
-    nodeProcesses,
+    ...(nodeProcesses ? { nodeProcesses } : {}),
   };
 }
 

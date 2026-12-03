@@ -2692,11 +2692,12 @@ async function start() {
       try {
         const { getRemoteNodeServices } = await import('./remote-node/services');
         const nodeProcesses = getRemoteNodeServices().nodeProcesses;
+        if (!nodeProcesses) throw new Error('the remote-node services have no node process source');
         setDashboardNodeProcessSource(nodeProcesses);
         nodeProcesses.start();
       } catch (error) {
         setDashboardNodeProcessSource(null);
-        logger.error('Node card processes not started — a node card’s process tab says the monitor is off', {
+        logger.error('Node card processes not started — a node card’s process tab says it is not supported yet', {
           error: (error as Error)?.message ?? String(error),
         });
       }

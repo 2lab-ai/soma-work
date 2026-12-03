@@ -1390,9 +1390,16 @@ function placedNodeOf(sessionKey: string): string | undefined {
 }
 
 /**
+ * RN-6 — a node card on a host with no node process source (a remote-node switch off): its processes are answered as
+ * before RN-6 — 409 `node_card_unsupported` (#1533, R21), never this host's monitor. True when it answered.
+ */
+function refuseNodeCardProcesses(reply: any, sessionKey: string): boolean {
+  return !_nodeProcessSource && refuseNodeCard(reply, sessionKey, 'processes');
+}
+
+/**
  * RN-6 — the source a card's processes are read from and paused through: a card placed on a node, its node's (never
- * this host's monitor — none of its processes are here); any other card, this host's monitor. Null: none here (the
- * monitor's 503 — for a node card, the remote-node switches off).
+ * this host's monitor — none of its processes are here); any other card, this host's monitor. Null: none here.
  */
 function processSourceOf(
   sessionKey: string,
@@ -5338,6 +5345,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
+      if (refuseNodeCardProcesses(reply, originalKey)) return;
       try {
         // RN-6 (#1537) — a node card's tree is read from its node (`readCardProcesses`).
         const read = await readCardProcesses(originalKey);
@@ -5378,6 +5386,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
+      if (refuseNodeCardProcesses(reply, originalKey)) return;
       const rawPid = request.params.pid ?? '';
       const pid = /^[1-9]\d{0,9}$/.test(rawPid) ? Number(rawPid) : Number.NaN;
       const startToken = request.query?.start;
@@ -5432,6 +5441,7 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
+      if (refuseNodeCardProcesses(reply, resolved.originalKey)) return;
       // RN-6 (V6.1) — a node card's pause goes to its node with the pid and the start time; the node checks both
       // against that card's own tree before it signals (ADR 0003). This host signals nothing for it.
       const source = processSourceOf(resolved.originalKey);

@@ -1,9 +1,10 @@
 /**
  * V4c.3 (#1533, RN-4c, R21): the dashboard's context rollback answers a node card with "노드 카드에서는 아직 지원 안 함"
  * (409 `node_card_unsupported`) — not with this host's transcript. Re-summarizing a turn is not refused: it reads the
- * main host's own record, which a node card's turns are in too. The process view, detail and pause are no longer
- * refused: since RN-6 (#1537) they read the card's node (`dashboard-processes.node-card.test.ts`) — never this host's
- * monitor, which a node card's processes are not on.
+ * main host's own record, which a node card's turns are in too. The process view, detail and pause read the card's
+ * node since RN-6 (#1537) on a host with both remote-node switches on (`dashboard-processes.node-card.test.ts`); a host
+ * with no node process source — a switch off, as here — answers them exactly as before RN-6: 409
+ * `node_card_unsupported`, never this host's monitor, which a node card's processes are not on.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -101,10 +102,12 @@ describe('Dashboard — a node card’s unsupported features (R21)', () => {
     ['GET', `/api/dashboard/session/${KEY}/processes`, undefined],
     ['GET', `/api/dashboard/session/${KEY}/processes/123/detail?start=s`, undefined],
     ['POST', `/api/dashboard/session/${KEY}/processes/123/pause`, { startToken: 's' }],
-  ])('%s %s is no longer refused as unsupported (RN-6), and never reads this host’s monitor', async (method, url, payload) => {
+  ])('%s %s with no node process source (a switch off): as before RN-6, not supported on a node card, and this host’s monitor is never read', async (method, url, payload) => {
     const res = await web.injectWebServer({ method, url, headers: AUTH_HEADER, ...(payload ? { payload } : {}) });
-    expect(res.statusCode).not.toBe(409);
-    expect(res.body).not.toContain('node_card_unsupported');
+    expect(res.statusCode).toBe(409);
+    const body = JSON.parse(res.body);
+    expect(body.code).toBe('node_card_unsupported');
+    expect(body.error).toBe('노드 카드에서는 아직 지원 안 함 — 프로세스 보기 · 일시정지 (RN-6)');
     expect(fresh).not.toHaveBeenCalled();
     expect(control).not.toHaveBeenCalled();
     expect(inspect).not.toHaveBeenCalled();

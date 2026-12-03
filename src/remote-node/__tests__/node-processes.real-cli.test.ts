@@ -267,6 +267,8 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
     const touched = new Set<number>();
     let failure: unknown;
     const host = main.services.nodeProcesses;
+    // Both switches are on for this host (`dispatch: true`): the node process source exists.
+    if (!host) throw new Error('no node process source with both switches on');
     const sleepOf = async (card: Card): Promise<ProcessSample | undefined> => {
       const snap = await host.fresh(card.sessionKey, 0).catch(() => null);
       return snap?.sessions[0]?.processes.find((p) => p.name === 'sleep');

@@ -218,10 +218,12 @@ export function assertNodeTurnTenantEnv(
  * processes, transcript or disk, which a node card's are not — and each has a surface here that would otherwise answer
  * wrongly. (Re-summarizing a turn reads the main host's own record, which a node card's turns are in too: it works. The
  * existing-checkout picker has no surface yet — RN-9 brings it with its own answer. The processes — view, pause, resume —
- * are read from the card's node since RN-6, #1537.) Each answer is one whole sentence, so the English catalog
- * (`en-text.json`) has it as it is.
+ * are read from the card's node since RN-6, #1537, on a host with both remote-node switches on: only a host with no node
+ * process source still answers `processes` with its sentence, as before.) Each answer is one whole sentence, so the
+ * English catalog (`en-text.json`) has it as it is.
  */
 export const NODE_CARD_UNSUPPORTED = {
+  processes: { text: '노드 카드에서는 아직 지원 안 함 — 프로세스 보기 · 일시정지 (RN-6)', by: 'RN-6' },
   'code-changes': { text: '노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)', by: 'RN-7' },
   rollback: { text: '노드 카드에서는 아직 지원 안 함 — 문맥 되감기 (RN-8)', by: 'RN-8' },
 } as const;

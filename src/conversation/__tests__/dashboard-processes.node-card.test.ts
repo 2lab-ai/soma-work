@@ -6,7 +6,8 @@ import { registerPublicChannel } from '../__fixtures__/public-channel';
  * 프로세스 tab, the card's node badge, pause and resume — read from its node (the node process source, `rpc` on the
  * turn's connection), never from this host's monitor. The same rules as a main card: commands to the owner and admins
  * only, pause and resume by the owner (or an admin in admin mode) with CSRF. A process in depth is not read on a node
- * (`unsupported`). A host with no node process source (the remote-node switches off) answers the monitor's 503.
+ * (`unsupported`). A host with no node process source (a remote-node switch off) answers as before RN-6: 409
+ * `node_card_unsupported`.
  */
 
 const mockConfig = {
@@ -223,16 +224,23 @@ describe('Dashboard — a node card’s 프로세스 tab, badge, pause and resum
     ]);
   });
 
-  it('a node card between turns: its node, no tree; no node source here: the monitor’s 503', async () => {
+  it('a node card between turns: its node, no tree; no node source here (a switch off): not supported, as before RN-6', async () => {
     dashboard.setDashboardNodeProcessSource(nodeSource(false));
     const idle = JSON.parse((await get()).body);
     expect(idle.session).toBeNull();
     expect(idle.node).toMatchObject({ nodeId: 'node_a', name: 'owner-mac' });
     dashboard.setDashboardNodeProcessSource(null);
-    dashboard.setDashboardProcessSource(localSource());
+    const local = localSource();
+    dashboard.setDashboardProcessSource(local);
     const off = await get();
-    expect(off.statusCode).toBe(503);
-    expect(JSON.parse(off.body).code).toBe('monitor_off');
+    expect(off.statusCode).toBe(409);
+    expect(JSON.parse(off.body)).toMatchObject({ code: 'node_card_unsupported' });
+    const paused = await control('pause', 400, { startToken: START }, await signIn('U1'));
+    expect(paused.statusCode).toBe(409);
+    expect(local.fresh).not.toHaveBeenCalled();
+    expect(local.control).not.toHaveBeenCalled();
+    // A main card on the same host still reads its monitor.
+    expect((await get(AUTH_HEADER, MAIN_KEY)).statusCode).not.toBe(409);
   });
 
   it('V6.1 — pause and resume go to the node source with the pid and the start time; this host signals nothing', async () => {
