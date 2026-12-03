@@ -50,6 +50,19 @@ function isBrokerPath(p: string): boolean {
 const SECRET_STORE_REASON = 'secret store path';
 const APPROVAL_RECORD_REASON = 'approval record';
 
+/**
+ * `DATA_DIR/<this>`: where the CLI's `apiKeyHelper` reads each local turn's llmux key (#1581,
+ * `src/auth/llmux-key-helper.ts` — same name, pinned by `tool-policy-secret-store.test.ts`). It holds every
+ * tenant's key for up to a week, so it is kept like the secret store: a sandboxed shell cannot read `DATA_DIR`
+ * at all, and these checks hold for a shell with the sandbox off (admins on hosts that allow it).
+ */
+const LLMUX_KEY_HELPER_DIRNAME = 'llmux-key-helper';
+
+/** The folders no model reaches with any tool: the secret store and the llmux key helper folder. */
+function protectedStores(secretsDir: string = SECRETS_DIR, dataDir: string = DATA_DIR): string[] {
+  return [secretsDir, posixPath.join(dataDir, LLMUX_KEY_HELPER_DIRNAME)];
+}
+
 /** The approval and grant records in `DATA_DIR` that only the bot's buttons and dashboard write. */
 const APPROVAL_RECORD_FILES: readonly string[] = [
   'env-skill-grants.json',
@@ -114,7 +127,7 @@ export function approvalRecordPaths(dataDir: string = DATA_DIR): string[] {
  */
 export function secretStoreDenyRules(secretsDir: string = SECRETS_DIR, dataDir: string = DATA_DIR): string[] {
   const rule = (tool: string, p: string) => `${tool}(/${p})`;
-  const stores = rootsOf(secretsDir, localPathFacts);
+  const stores = protectedStores(secretsDir, dataDir).flatMap((store) => rootsOf(store, localPathFacts));
   const records = rootsOf(dataDir, localPathFacts).flatMap((root) => [
     ...APPROVAL_RECORD_FILES.map((file) => posixPath.join(root, file)),
     posixPath.join(root, '*', PER_OWNER_APPROVAL_RECORD),
@@ -235,7 +248,7 @@ function relativeHits(raw: string): 'store' | 'record' | null {
   if (trimmed === '' || posixPath.isAbsolute(trimmed) || trimmed.startsWith('~')) return null;
   const rel = `/${posixPath.normalize(trimmed).toLowerCase().replace(/\/+$/, '')}/`;
   if (!rel.split('/').includes('..')) return null;
-  if (rel.includes(`/${tailOf(SECRETS_DIR)}/`)) return 'store';
+  if (protectedStores().some((store) => rel.includes(`/${tailOf(store)}/`))) return 'store';
   const data = posixPath.basename(DATA_DIR).toLowerCase();
   const names = rel.split('/').filter(Boolean);
   const name = names[names.length - 1] ?? '';
@@ -245,9 +258,11 @@ function relativeHits(raw: string): 'store' | 'record' | null {
   return names[names.length - 3] === data && isRecordName(name, PER_OWNER_APPROVAL_RECORD) ? 'record' : null;
 }
 
-/** The spellings of the secret store, lower-cased, resolved now (it may not exist yet). */
+/** The spellings of the protected stores, lower-cased, resolved now (they may not exist yet). */
 function storeRoots(facts: PathFactsHost): string[] {
-  return rootsOf(SECRETS_DIR, facts).map(normalizeCase);
+  return protectedStores()
+    .flatMap((store) => rootsOf(store, facts))
+    .map(normalizeCase);
 }
 
 /**
@@ -372,12 +387,10 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** The secret store named in a string (lower-cased match), not continued by another name character. */
+/** A protected store named in a string (lower-cased match), not continued by another name character. */
 function namesSecretStore(text: string, facts: PathFactsHost): boolean {
   const lower = text.toLowerCase();
-  return rootsOf(SECRETS_DIR, facts)
-    .map(normalizeCase)
-    .some((root) => new RegExp(`${escapeRegExp(root)}(?![\\w.-])`).test(lower));
+  return storeRoots(facts).some((root) => new RegExp(`${escapeRegExp(root)}(?![\\w.-])`).test(lower));
 }
 
 /** What separates the words of a shell string. A plain split: linear on any input. */

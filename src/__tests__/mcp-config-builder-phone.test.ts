@@ -27,6 +27,7 @@ import { CONFIG_FILE, DATA_DIR } from '../env-paths';
 import { isInternalMcpServerName, NODE_MCP_RELAY_COMMAND } from '../internal-mcp-server-resolver';
 import { BUILDER_NON_SECRET_ENV_NAMES, McpConfigBuilder, splitNodeMcpServers } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
+import { launchedFrom, MCP_LAUNCH_DIR } from '../sandbox/mcp-launch-dir';
 
 function mcpManager(): McpManager {
   return {
@@ -76,11 +77,14 @@ describe('phone server wiring', () => {
     const config = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
     expect(isInternalMcpServerName('phone')).toBe(true);
     const split = splitNodeMcpServers(config.mcpServers ?? {}, () => 'relay-phone');
-    expect(split.servers.phone).toEqual({
-      type: 'stdio',
-      command: NODE_MCP_RELAY_COMMAND,
-      args: ['mcp-relay', 'relay-phone'],
-    });
+    // The relay the node's CLI starts, started from `/` like every stdio server a node card gets (#1534 review round 4).
+    expect(split.servers.phone).toEqual(
+      launchedFrom(MCP_LAUNCH_DIR, {
+        type: 'stdio',
+        command: NODE_MCP_RELAY_COMMAND,
+        args: ['mcp-relay', 'relay-phone'],
+      }),
+    );
     expect(split.relays.find((r) => r.server === 'phone')?.config).toEqual(config.mcpServers?.phone);
   });
 

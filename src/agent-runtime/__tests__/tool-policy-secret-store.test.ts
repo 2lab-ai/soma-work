@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { LLMUX_KEY_HELPER_DIRNAME, llmuxKeyHelperDir } from '../../auth/llmux-key-helper';
 import { DATA_DIR, SECRETS_DIR } from '../../env-paths';
 import { approvalRecordPaths, checkDevopsSecretCommand, secretStoreDenyRules } from '../policy/devops-secret-guard';
 import type { PermissionMode } from '../policy/permission-mode';
@@ -296,6 +297,75 @@ describe('evaluateToolPolicy — secret store: spellings the SDK expands (trinit
     expect(
       evaluateToolPolicy('Glob', { pattern: '{src,test}/**/*.{ts,tsx}', path: '/tmp/U000ALICE' }, ctx).reason ?? '',
     ).not.toMatch(/^devops-secret/);
+  });
+});
+
+describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept like the secret store', () => {
+  // The CLI reads each turn's llmux key from here through apiKeyHelper; the files hold every tenant's key for up to
+  // a week. A sandboxed shell cannot read DATA_DIR; this tier holds for a shell with the sandbox off (admins).
+  const helperDir = path.join(DATA_DIR, LLMUX_KEY_HELPER_DIRNAME);
+  const keyFile = path.join(helperDir, '0123456789abcdef.key');
+
+  it('is the folder the helper writes', () => {
+    expect(llmuxKeyHelperDir()).toBe(helperDir);
+  });
+
+  const DENIED = [
+    ['print a key file', `cat ${keyFile}`],
+    ['print every key file', `/bin/cat ${helperDir}/*.key`],
+    ['list the folder', `ls ${helperDir}`],
+    ['pack the folder', `tar czf /tmp/x.tgz ${helperDir}`],
+    ['print a quoted key file after a cd', `cd /tmp && cat "${keyFile}"`],
+  ];
+  for (const [what, command] of DENIED) {
+    it(`denies Bash that would ${what}, in every mode, for users and admins`, () => {
+      for (const { label, ctx } of CONTEXTS) {
+        const result = evaluateToolPolicy('Bash', { command }, ctx);
+        expect(result.decision, label).toBe('deny');
+        expect(result.reason, label).toBe('devops-secret: secret store path');
+      }
+    });
+  }
+
+  it('denies Read, Grep and Glob of it for users and admins', () => {
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['Read', { file_path: keyFile }],
+      ['Grep', { pattern: 'lmk-', path: helperDir }],
+      ['Glob', { pattern: `${helperDir}/**` }],
+    ];
+    for (const [tool, input] of calls) {
+      for (const { label, ctx } of CONTEXTS) {
+        expect(evaluateToolPolicy(tool, input, ctx).reason, `${tool} ${label}`).toBe(
+          'devops-secret: secret store path',
+        );
+      }
+    }
+  });
+
+  it('is in the CLI deny rules every session gets', () => {
+    expect(secretStoreDenyRules()).toEqual(expect.arrayContaining([`Read(/${helperDir})`, `Read(/${helperDir}/**)`]));
+  });
+
+  it('denies a relative spelling that climbs with `..` into it, for Bash and the file tools, users and admins', () => {
+    const relative = path.join('..', '..', path.basename(DATA_DIR), LLMUX_KEY_HELPER_DIRNAME, 'x.key');
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['Bash', { command: `cat ${relative}` }],
+      ['Read', { file_path: relative }],
+    ];
+    for (const [tool, input] of calls) {
+      for (const { label, ctx } of CONTEXTS) {
+        expect(evaluateToolPolicy(tool, input, ctx).reason, `${tool} ${label}`).toBe(
+          'devops-secret: secret store path',
+        );
+      }
+    }
+  });
+
+  it('leaves the rest of DATA_DIR and a folder that only shares the name alone', () => {
+    const ctx = makeCtx();
+    const reasonOf = (command: string) => evaluateToolPolicy('Bash', { command }, ctx).reason ?? '';
+    expect(reasonOf(`ls ${path.join(DATA_DIR, 'llmux-key-helpers')}`)).not.toMatch(/^devops-secret/);
+    expect(reasonOf(`ls ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)}`)).not.toMatch(/^devops-secret/);
   });
 });
 

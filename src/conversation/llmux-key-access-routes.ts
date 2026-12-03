@@ -3,8 +3,10 @@
  * `key` / `key rotate` (Claude Code / Codex on their own machine). Off for everyone — admins included — until an
  * admin turns it on here. Their soma-work work keeps its own per-user key (and per-user metering) either way.
  *
- *   GET /api/settings/llmux-keys          → { authMode, users: [LlmuxKeyAccessRow], bulkRotation }
- *   PUT /api/settings/llmux-keys/:userId  { access: boolean } → { user, rotation }
+ *   GET  /api/settings/llmux-keys                          → { authMode, users: [LlmuxKeyAccessRow], bulkRotation }
+ *   PUT  /api/settings/llmux-keys/:userId                  { access: boolean } → { user, rotation }
+ *   GET  /api/settings/llmux-keys/unheld                   → { keys: [{ id, name, rotatedAtMs? }] }
+ *   POST /api/settings/llmux-keys/unheld/:keyId/rotate     → { ok, result: 'rotated' } (409 refused, 502 failed/unconfirmed)
  *
  * Turning a person off who was on rotates the key soma-work holds for them (`retireHeldTenantKey`, in any auth mode —
  * llmux keeps accepting the key from other machines whatever mode soma-work is in): the secret they took stops
@@ -16,13 +18,23 @@
  * `bulkRotation` is the 2026-12-03 one-time pass that rotated everyone's key (`deploy/rotate-llmux-tenant-keys-once.ts`)
  * as its marker records it — who was rotated, who failed, which llmux keys it left alone — or `null` before it ran.
  *
+ * `unheld` is every live, non-admin llmux key this soma-work does not hold — hand-issued keys, another bot's tenants, a
+ * service's key — which the one-time pass leaves alone. An admin rotates them one at a time (`rotateUnheldTenantKey`):
+ * llmux keeps the id and issues a new secret that goes to nobody, so whoever holds the key stops being able to use it.
+ *
  * Only an admin signed in with Slack reads it; a change needs admin mode and CSRF (`namedAdmin`). Only accepted users
  * (the picker's list) can be changed — a write never creates a user record.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isAdminUser } from '../admin-utils';
 import { getAuthMode } from '../auth/auth-runtime';
-import { describeTenantKey, type RetireHeldTenantKeyResult, retireHeldTenantKey } from '../auth/llmux-tenant-keys';
+import {
+  describeTenantKey,
+  listUnheldTenantKeys,
+  type RetireHeldTenantKeyResult,
+  retireHeldTenantKey,
+  rotateUnheldTenantKey,
+} from '../auth/llmux-tenant-keys';
 import {
   isLlmuxTenantKeysRotationMarkerUnreadable,
   readLlmuxTenantKeysRotationMarker,
@@ -161,6 +173,53 @@ export function registerLlmuxKeyAccessRoutes(
       }
       logger.info('llmux key access changed', { userId, access, rotation, by: admin });
       reply.send({ ok: true, user: rowOf(userId, known.name), rotation });
+    },
+  );
+
+  server.get('/api/settings/llmux-keys/unheld', read, async (request, reply) => {
+    if (!namedAdmin(request, reply, false, REFUSAL)) return;
+    reply.header('Cache-Control', 'no-store');
+    const listed = await listUnheldTenantKeys();
+    if (!listed.ok) {
+      logger.warn('llmux keys soma-work does not hold: listing failed', { reason: listed.reason });
+      reply
+        .status(502)
+        .send({ error: 'llmux에서 키 목록을 읽지 못했습니다 — llmux가 떠 있는지 확인하고 다시 시도하세요' });
+      return;
+    }
+    reply.send({ keys: listed.keys });
+  });
+
+  server.post<{ Params: { keyId: string } }>(
+    '/api/settings/llmux-keys/unheld/:keyId/rotate',
+    write,
+    async (request, reply) => {
+      const admin = namedAdmin(request, reply, true, REFUSAL);
+      if (!admin) return;
+      const keyId = String(request.params.keyId || '').trim();
+      const result = await rotateUnheldTenantKey(keyId);
+      logger.info('llmux key soma-work does not hold: rotation', { keyId, result, by: admin });
+      if (result === 'refused') {
+        reply.status(409).send({
+          error:
+            '이 soma-work가 가지지 않은 살아 있는 llmux 키가 아닙니다(이미 가졌거나, 관리자 키거나, 폐기됐거나, 없음) — 목록을 새로 고치세요',
+        });
+        return;
+      }
+      if (result === 'unconfirmed') {
+        reply.status(502).send({
+          error:
+            'llmux가 답하지 않아 교체됐는지 확인하지 못했습니다 — 이미 교체됐을 수 있습니다. 다시 교체해도 됩니다(새 키는 아무에게도 가지 않습니다)',
+        });
+        return;
+      }
+      if (result === 'failed') {
+        reply
+          .status(502)
+          .send({ error: 'llmux가 키를 교체하지 않았습니다 — 이전 키가 아직 쓰입니다. 다시 시도하세요' });
+        return;
+      }
+      reply.send({ ok: true, result });
     },
   );
 }
