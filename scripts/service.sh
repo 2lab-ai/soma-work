@@ -1402,10 +1402,11 @@ log_line_epoch() {
 # After a verified restart: what the 2026-12-03 one-time llmux key rotation did on this host
 # (src/deploy/rotate-llmux-tenant-keys-once.ts), so a host nobody may log into is checked from its deploy run.
 # It runs at boot before Slack starts, so by the "bot is running" line it has finished. Two lines:
-#   this boot  — the outcome and counts of this boot's "llmux tenant key one-time rotation:" log line;
-#   marker     — done / runs / last pass / totals from data/<marker>.
+#   this boot  — the outcome word of this boot's "llmux tenant key one-time rotation:" log line;
+#   marker     — done / runs / last pass / totals from data/<marker>, by its structured fields.
 # Counts only: the boot line also names people and llmux keys, and this repository's deploy logs are public — the
-# outcome must be one of the known words and only "<label> <number>" pieces are kept. Never fails the deploy.
+# outcome must be one of the known words, nothing else of that line is printed, and every marker field is checked
+# for its shape (a count, an integer, an ISO time) or printed as "?". Never fails the deploy.
 LLMUX_ROTATION_MARKER=".llmux-tenant-keys-rotate-once-2026-12-03.json"
 
 # A node to read the marker with. The deploy job's Verify step does not inherit the Deploy step's PATH (self-hosted
@@ -1420,20 +1421,20 @@ report_node_bin() {
 }
 
 report_llmux_key_rotation() {
-    local since="$1" line epoch outcome counts marker summary node_bin
+    local since="$1" line epoch outcome marker summary node_bin
     line="$(grep -F 'llmux tenant key one-time rotation: ' "$LOGS_DIR/stdout.log" 2>/dev/null | tail -1)"
     epoch=""
     [[ -n "$line" ]] && { epoch="$(log_line_epoch "$line")" || epoch=""; }
     if [[ "$epoch" =~ ^[0-9]+$ && "$epoch" -ge "$since" ]]; then
+        # The outcome word only, and only a known one: the rest of the line names people and keys (a key name can
+        # even look like a count). The numbers come from the marker's structured fields below.
         outcome="${line#*one-time rotation: }"
         outcome="${outcome%% *}"
         case "$outcome" in
             done|partial|gave-up|marker-present|marker-unreadable|not-llmux|llmux-unreachable|failed) ;;
             *) outcome="unrecognized" ;;
         esac
-        counts="$(printf '%s' "$line" | sed -E 's/\[[^]]*\]//g' \
-            | grep -oE '(rotated|revoked|failed|untouched llmux keys) [0-9]+' | paste -sd ',' - | sed 's/,/, /g')"
-        echo "  llmux key rotation (this boot): $outcome${counts:+ ($counts)}"
+        echo "  llmux key rotation (this boot): $outcome"
     else
         echo "  llmux key rotation (this boot): no line since this restart"
     fi
@@ -1445,7 +1446,7 @@ report_llmux_key_rotation() {
     elif summary="$("$node_bin" -e '
         const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
         const n = (v) => (Array.isArray(v) ? v.length : "?");
-        const at = typeof m.at === "string" && /^[0-9TZ:.-]+$/.test(m.at) ? m.at : "?";
+        const at = typeof m.at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(m.at) ? m.at : "?";
         process.stdout.write(`done=${m.done === true} runs=${Number.isInteger(m.runs) ? m.runs : "?"} at=${at} rotated=${n(m.rotated)} revoked=${n(m.revoked)} failed=${n(m.failed)} untouched=${n(m.untouched)}`);
     ' "$marker" 2>/dev/null)"; then
         echo "  llmux key rotation (marker): $summary"
