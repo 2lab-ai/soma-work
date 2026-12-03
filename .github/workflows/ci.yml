@@ -60,9 +60,11 @@ jobs:
       (github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-latest
-    # A hosted macOS runner has 3 cores; test:release is serial (one worker). 30 leaves room for the
-    # first runs on it while its real duration is measured.
-    timeout-minutes: 30
+    # A hosted macOS runner has 3 cores; test:release is serial (one worker). Measured on
+    # 2026-12-03: a fast hosted VM builds in ~60 s and tests in ~18-21 min, a slow one builds in
+    # ~140-180 s and tests in ~26 min, so a slow VM ends near 29 min and 30 cancelled PRs that
+    # pass. 45 keeps a hung run bounded with room for the slow VM.
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
