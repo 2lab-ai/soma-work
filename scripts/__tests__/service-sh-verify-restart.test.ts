@@ -303,7 +303,7 @@ describe('scripts/service.sh verify-restart — the deploy must prove the restar
  * this repository are public. It never fails the deploy.
  */
 describe('scripts/service.sh verify-restart — the one-time llmux key rotation, in counts', () => {
-  const MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03.json';
+  const MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03-r2.json';
   // A key name can look like a count ("] failed 123456"): nothing of this line but the outcome word may be printed.
   const rotationLine = (epochSeconds: number, outcome = 'partial') =>
     `[${new Date(epochSeconds * 1000).toISOString()}] [WARN ] [Index] llmux tenant key one-time rotation: ${outcome} (rotated 2, revoked 0, failed 1 [U_ALICE], untouched llmux keys 1 [k-hand jamie-laptop ] failed 123456], marker=/x/${MARKER})`;

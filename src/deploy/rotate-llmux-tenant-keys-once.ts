@@ -13,7 +13,7 @@
  * user's name — listed as `untouched` in the log, the marker and the Claude Code 키 tab; admin and revoked keys.
  *
  * Runs at boot in llmux mode, before Slack starts, so no turn is running on an old secret. Per DATA_DIR once: the
- * marker (`.llmux-tenant-keys-rotate-once-2026-12-03.json`) records who was rotated. A key llmux refused to rotate
+ * marker (`.llmux-tenant-keys-rotate-once-2026-12-03-r2.json`, round 2 — see the constant) records who was rotated. A key llmux refused to rotate
  * keeps its old secret, is reported through `onResult` (the daemon marks the person's switch-off pending, so the tab
  * offers 다시 교체), and is retried on the next boot (only the ones left) — three tries per person, people never tried
  * first. After three failures in a row in one pass the rest wait for the next boot instead of holding up startup;
@@ -31,8 +31,15 @@ import { Logger } from '../logger';
 
 const logger = new Logger('RotateLlmuxTenantKeysOnce');
 
-/** Presence of this file with `done: true` in DATA_DIR = the pass is over. */
-export const ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03.json';
+/**
+ * Presence of this file with `done: true` in DATA_DIR = the pass is over.
+ *
+ * Round 2 (`-r2`): round 1 (`.llmux-tenant-keys-rotate-once-2026-12-03.json`) ran on some hosts while the key was
+ * still in the sessions' environment (#1581, fixed by #1592), so a key it rotated could have been printed from a
+ * session and taken. A new marker makes every host run the pass once more, after #1592; the round-1 file stays as
+ * history and is no longer read.
+ */
+export const ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03-r2.json';
 
 /** Tries per person before the pass stops retrying their key (it stays pending on the tab for a manual retry). */
 const MAX_ATTEMPTS = 3;

@@ -184,6 +184,36 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     expect(llmux.calls).toEqual([]);
   });
 
+  it('round 2: a host that finished round 1 — when the key was still in the agent env (#1581) — rotates everyone once more', async () => {
+    // Round 1 ran on some hosts before #1592 took the key out of the sessions' env: a key it rotated could have been
+    // printed from a session. Round 2 (its own marker) kills those; the round-1 marker stays as history.
+    const u1 = await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    const round1 = path.join(dir, '.llmux-tenant-keys-rotate-once-2026-12-03.json');
+    const round1Text = JSON.stringify({
+      version: 1,
+      done: true,
+      runs: 1,
+      at: '2026-12-03T04:40:40.117Z',
+      rotated: ['U1', 'U2'],
+      revoked: [],
+      failed: [],
+      untouched: [],
+    });
+    fs.writeFileSync(round1, round1Text);
+    expect(ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER).not.toBe(path.basename(round1));
+
+    const result = await rotateLlmuxTenantKeysOnce(params());
+
+    expect(result.outcome).toBe('done');
+    expect(result.rotated).toEqual(['U1', 'U2']);
+    expect((await ensureTenantKey('U1'))?.secret).not.toBe(u1?.secret);
+    expect(fs.readFileSync(round1, 'utf8')).toBe(round1Text);
+    expect(readLlmuxTenantKeysRotationMarker(dir)).toMatchObject({ done: true, runs: 1, rotated: ['U1', 'U2'] });
+    // And only once.
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-present');
+  });
+
   it('does nothing outside llmux mode and leaves no marker (a later llmux boot still rotates)', async () => {
     setAuthMode('ccp');
     expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('not-llmux');

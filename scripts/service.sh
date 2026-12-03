@@ -1407,7 +1407,7 @@ log_line_epoch() {
 # Counts only: the boot line also names people and llmux keys, and this repository's deploy logs are public — the
 # outcome must be one of the known words, nothing else of that line is printed, and every marker field is checked
 # for its shape (a count, an integer, an ISO time) or printed as "?". Never fails the deploy.
-LLMUX_ROTATION_MARKER=".llmux-tenant-keys-rotate-once-2026-12-03.json"
+LLMUX_ROTATION_MARKER=".llmux-tenant-keys-rotate-once-2026-12-03-r2.json"
 
 # A node to read the marker with. The deploy job's Verify step does not inherit the Deploy step's PATH (self-hosted
 # runners start non-login shells), so look where the deploy job and the plist look: PATH, $NODE_PATH, Homebrew, nvm.
