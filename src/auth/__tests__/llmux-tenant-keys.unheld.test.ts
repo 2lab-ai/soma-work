@@ -205,6 +205,58 @@ describe('keys this soma-work does not hold', () => {
     ]);
   });
 
+  it('after a refused, failed or unconfirmed rotation, an issuance for someone new still reaches llmux', async () => {
+    const outcomes: Array<[string, (() => Response) | null, string]> = [
+      ['k-nope', null, 'refused'],
+      ['k-hand', () => json({ error: 'boom' }, 500), 'failed'],
+      [
+        'k-hand',
+        () => {
+          throw new Error('socket hang up');
+        },
+        'unconfirmed',
+      ],
+    ];
+    for (const [i, [keyId, reply, outcome]] of outcomes.entries()) {
+      rotateReply = reply;
+      await expect(rotateUnheldTenantKey(keyId)).resolves.toBe(outcome);
+      rotateReply = null;
+      calls.length = 0;
+      await expect(ensureTenantKey(`U9${i}`, { name: `New${i}` })).resolves.not.toBeNull();
+      expect(calls).toContain('POST /llmux/keys/new');
+    }
+  });
+
+  it('an unanswered rotation keeps issuance from adopting that key for a while (the POST may still land)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      keys.push({ id: 'k-u2', name: 'Bo (U2)', key_prefix: 'lmk-u2', revoked_at_ms: null });
+      rotateReply = () => {
+        throw new Error('socket hang up');
+      };
+      await expect(rotateUnheldTenantKey('k-u2')).resolves.toBe('unconfirmed');
+      rotateReply = null;
+      calls.length = 0;
+      // Right after: no adoption of k-u2 (the dispatch falls back to the shared key).
+      await expect(ensureTenantKey('U2', { name: 'Bo' })).resolves.toBeNull();
+      expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
+      // Later (past the quarantine and the failed-issuance pause): adopted as usual.
+      vi.setSystemTime(Date.now() + 11 * 60 * 1000);
+      await expect(ensureTenantKey('U2', { name: 'Bo' })).resolves.not.toBeNull();
+      expect(calls).toContain('POST /llmux/keys/rotate k-u2');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a record whose daemon bucket is malformed is treated as damaged: the .bak is used', async () => {
+    const record = path.join(dir, 'llmux-unheld-key-rotations.json');
+    fs.writeFileSync(record, JSON.stringify({ version: 1, rotations: { [LOCAL]: null } }));
+    fs.writeFileSync(`${record}.bak`, JSON.stringify({ version: 1, rotations: { [LOCAL]: { 'k-old': 5 } } }));
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('rotated');
+    expect(JSON.parse(fs.readFileSync(record, 'utf8')).rotations[LOCAL]['k-old']).toBe(5);
+  });
+
   it('a missing record with a readable .bak is recovered, not started over', async () => {
     const record = path.join(dir, 'llmux-unheld-key-rotations.json');
     fs.writeFileSync(`${record}.bak`, JSON.stringify({ version: 1, rotations: { [LOCAL]: { 'k-old': 9 } } }));

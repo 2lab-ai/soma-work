@@ -113,6 +113,23 @@ const _inFlight = new Map<string, Promise<unknown>>();
  */
 let _unheldRotation: Promise<void> | null = null;
 
+/** How long a key whose admin rotation went unanswered is kept from adoption — far past any POST still in flight. */
+const UNCONFIRMED_QUARANTINE_MS = 60_000;
+/**
+ * `baseUrl\nkeyId` → until when (epoch ms) no issuance adopts that key: its admin rotation was sent but unanswered
+ * (`unconfirmed`), so llmux may still apply it — after an adoption had stored a new secret, killing that one.
+ */
+const _unconfirmedUnheld = new Map<string, number>();
+
+function quarantined(baseUrl: string, keyId: string): boolean {
+  const key = `${baseUrl}\n${keyId}`;
+  const until = _unconfirmedUnheld.get(key);
+  if (until === undefined) return false;
+  if (Date.now() < until) return true;
+  _unconfirmedUnheld.delete(key);
+  return false;
+}
+
 /** What a user's issuance or rotation at `cacheKey` must wait for before it starts (`undefined`: nothing). */
 function pendingFor(cacheKey: string): Promise<unknown> | undefined {
   return _inFlight.get(cacheKey) ?? _unheldRotation ?? undefined;
@@ -377,6 +394,10 @@ async function rotateExisting(
   email: string | undefined,
   target: ControlPlaneTarget,
 ): Promise<TenantKeyLease | null> {
+  if (quarantined(target.baseUrl, key.id)) {
+    // An admin rotation of this key went unanswered a moment ago and may still land: adopt it later.
+    return fail(userId, target.baseUrl, 'its llmux key is under an unconfirmed admin rotation');
+  }
   const rotated = await llmuxPost<{ key?: LlmuxIssuedKey }>(target, '/llmux/keys/rotate', { id: key.id });
   const secret = nonEmptyString(rotated.body?.key?.key);
   if (rotated.status !== 200 || !secret) {
@@ -746,6 +767,11 @@ function parseUnheldRotations(file: string): UnheldRotations {
   const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { rotations?: unknown };
   const rotations = parsed?.rotations;
   if (!rotations || typeof rotations !== 'object' || Array.isArray(rotations)) throw new Error('no rotations object');
+  // Every daemon bucket an object of numbers — anything else is a damaged record, so the caller tries the .bak.
+  for (const bucket of Object.values(rotations)) {
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) throw new Error('malformed rotations bucket');
+    if (Object.values(bucket).some((at) => typeof at !== 'number')) throw new Error('malformed rotation time');
+  }
   return rotations as UnheldRotations;
 }
 
@@ -911,6 +937,7 @@ async function rotateUnheldNow(keyId: string): Promise<RotateUnheldTenantKeyResu
   } catch (err) {
     // Sent, but no answer: llmux may have rotated it. The tab says so rather than promising the old key still works.
     logger.warn('llmux unheld key rotation: no answer', { keyId, reason: (err as Error).message });
+    _unconfirmedUnheld.set(`${baseUrl}\n${keyId}`, Date.now() + UNCONFIRMED_QUARANTINE_MS);
     return 'unconfirmed';
   }
   if (status === 404) return 'refused';
@@ -935,4 +962,5 @@ export function resetLlmuxTenantKeysForTests(overridePath?: string): void {
   _negativeCache.clear();
   _inFlight.clear();
   _unheldRotation = null;
+  _unconfirmedUnheld.clear();
 }
