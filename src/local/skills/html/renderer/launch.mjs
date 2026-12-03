@@ -73,14 +73,25 @@ export async function launchChromium(chromium = loadChromium(), { args = [] } = 
 }
 
 /**
- * A fresh context that reaches nothing outside the document: every request `allow(url)` rejects is aborted and
- * reported to `onBlocked(url, resourceType)`. The request for a main-frame document is always allowed.
+ * A fresh context that reaches nothing outside one document: the network is off, and every request other than
+ * the load of `document` itself (a URL; a `#fragment` is ignored) is aborted and reported to
+ * `onBlocked(url, resourceType)` unless `allow(url)` accepts it. A page that sends itself elsewhere is stopped too.
  */
-export async function offlineContext(browser, { viewport, colorScheme = 'light', allow = () => false, onBlocked = () => {} }) {
-  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, serviceWorkers: 'block' });
+export async function offlineContext(
+  browser,
+  { document, viewport, colorScheme = 'light', allow = () => false, onBlocked = () => {} },
+) {
+  const context = await browser.newContext({
+    viewport,
+    deviceScaleFactor: 1,
+    colorScheme,
+    serviceWorkers: 'block',
+    offline: true,
+  });
   await context.route('**/*', (route) => {
     const request = route.request();
-    if (request.isNavigationRequest() && request.frame().parentFrame() === null) return route.continue();
+    const own = request.isNavigationRequest() && request.frame().parentFrame() === null;
+    if (own && request.url().split('#')[0] === document) return route.continue();
     if (allow(request.url())) return route.continue();
     onBlocked(request.url(), request.resourceType());
     return route.abort('blockedbyclient');

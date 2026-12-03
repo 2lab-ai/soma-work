@@ -31,7 +31,6 @@ export const READY_STILL_MS = 500;
 export const READY_CAP_MS = 10_000;
 export const MAX_TABLE_ROWS = 6;
 export const MIN_FONT_PX = 12;
-const MAX_LINES_PER_RULE = 5;
 /** Every rule, in the order failures are printed. */
 export const RULE_IDS = [
   'exec',
@@ -356,6 +355,33 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
           }
         }
       }
+      // Two pieces of text drawn on top of each other: neither can be read.
+      const drawn = texts
+        .filter((x) => x.inExec && x.shown)
+        .flatMap((t) => t.rects.map((r) => ({ t, r, area: r.width * r.height })));
+      const collided = new Set();
+      for (let i = 0; i < drawn.length; i++) {
+        for (let j = i + 1; j < drawn.length; j++) {
+          const [a, b] = [drawn[i], drawn[j]];
+          if (a.t === b.t || collided.has(a.t) || a.t.el.contains(b.t.el) || b.t.el.contains(a.t.el)) continue;
+          const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+          const h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+          if (w > 2 && h > 2 && w * h > 0.25 * Math.min(a.area, b.area)) {
+            collided.add(a.t);
+            fail('exec-text', `"${short(a.t.node.data, 20)}" is drawn over "${short(b.t.node.data, 20)}"`, a.t.el, a.r);
+          }
+        }
+      }
+
+      // A part the author marked is checked by name, also when it holds no text.
+      for (const el of document.querySelectorAll('[data-hr]')) {
+        const kind = el.getAttribute('data-hr');
+        const r = el.getBoundingClientRect();
+        const off = !el.checkVisibility() || getComputedStyle(el).visibility !== 'visible' || opacityOf(el) <= 0.01;
+        const empty = kind !== 'mark' && r.width * r.height === 0;
+        if ((off || empty) && !texts.some((t) => el.contains(t.node)))
+          fail('exec-text', `the part marked data-hr="${kind}" is not shown`, el);
+      }
       if (!DATE.test(execText) || !TIME.test(execText))
         fail('exec-date', `the visible text of #exec has no absolute date and time: "${short(execText, 50)}"`, exec);
 
@@ -501,13 +527,17 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     // bring it into the window, then ask what is painted under its centre
     t.el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     const now = textRects(t.node)[0];
-    if (!now) continue;
+    if (!now) {
+      cannot(t, 'it has no box once scrolled to');
+      continue;
+    }
     const [cx, cy] = [now.left + now.width / 2, now.top + now.height / 2];
-    if (cx < 0 || cy < 0 || cx >= vw || cy >= vh) continue;
-    let stack = document.elementsFromPoint(cx, cy);
+    const inWindow = cx >= 0 && cy >= 0 && cx < vw && cy < vh;
+    let stack = inWindow ? document.elementsFromPoint(cx, cy) : [];
     const own = stack.indexOf(t.el);
     if (own === -1) {
-      // not hit at its own centre (pointer-events none): judge it against its ancestors
+      // not hit at its own centre (outside the window in a wide scrolling box, or pointer-events none):
+      // judge it against its ancestors
       stack = [];
       for (let n = t.el; n; n = n.parentElement) stack.push(n);
     } else {
@@ -695,11 +725,16 @@ async function scrollThrough(page) {
  */
 async function runPass(browser, helper, file, viewport, theme, sink) {
   const label = passLabel(viewport, theme);
-  const add = (f) => sink.push({ ...f, pass: label });
+  const found = [];
+  const add = (f) => found.push({ ...f, pass: label });
+  // set when the page tries to leave for another document: what is on screen after that is not this page
+  let leftFor = null;
   const unverified = [];
   const requested = new Map();
   const inline = (u) => u.startsWith('data:') || u.startsWith('blob:');
+  const url = pathToFileURL(file).toString();
   const context = await helper.offlineContext(browser, {
+    document: url,
     viewport,
     colorScheme: theme,
     allow: inline,
@@ -707,15 +742,18 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
   });
   try {
     const page = await context.newPage();
-    page.setDefaultTimeout(3000);
+    page.setDefaultTimeout(5000);
     // The route stops requests; this listener is the record of them, whether or not a route saw them.
     page.on('request', (request) => {
       const u = request.url();
       if (inline(u) || u === 'about:blank') return;
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) return;
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        if (u.split('#')[0] === url) return;
+        leftFor ??= u;
+      }
       requested.set(u, request.resourceType());
     });
-    await waitUntilReady(page, pathToFileURL(file).toString());
+    await waitUntilReady(page, url);
 
     // First, before any scroll or click: the first screen as a reader meets it.
     const capture = theme === 'light' ? await helper.screenshotPng(page) : null;
@@ -769,6 +807,15 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         { selector, index },
       );
 
+    /** Can a reader reach this label: scrolled to, is its middle inside the window? */
+    const onScreen = (locator) =>
+      locator.evaluate((el) => {
+        el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        const r = el.getBoundingClientRect();
+        const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
+        return r.width * r.height > 0 && cx >= 0 && cy >= 0 && cx < document.documentElement.clientWidth && cy < innerHeight;
+      });
+
     // Every fold opens and closes again, by click and by keyboard.
     const foldState = (i) =>
       page.evaluate((index) => {
@@ -791,6 +838,8 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       try {
         if ((await summary.count()) === 0) {
           await problem('a fold has no <summary> to press');
+        } else if (!(await onScreen(summary))) {
+          await problem("the fold's label is off the screen");
         } else {
           await summary.scrollIntoViewIfNeeded();
           await summary.click();
@@ -841,6 +890,10 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       const tab = page.locator('[role="tab"]').nth(tabIndex);
       const other = tabCount > 1 ? page.locator('[role="tab"]').nth(tabIndex === 0 ? 1 : 0) : null;
       try {
+        if (!(await onScreen(tab))) {
+          await problem("the tab's label is off the screen");
+          continue;
+        }
         await tab.scrollIntoViewIfNeeded();
         await tab.click();
         if (!(await panelShows(i))) {
@@ -896,17 +949,23 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       await opened(`with the "${((await tab.textContent()) ?? '').trim().slice(0, 20)}" tab shown`);
     }
 
-    for (const [u, type] of requested)
-      add({
-        id: 'self-contained',
-        what: `the page asks for ${type} ${u.length > 70 ? `${u.slice(0, 69)}…` : u}`,
-        path: 'document',
-        x: 0,
-        y: 0,
-      });
-    return { unverified, capture };
+    return { unverified: leftFor ? [] : unverified, capture };
+  } catch (err) {
+    // a page that sent itself elsewhere cannot be measured further; that it left is the finding
+    if (!leftFor) throw err;
+    return { unverified: [], capture: null };
   } finally {
     await context.close();
+    const asked = (u, type) => ({
+      id: 'self-contained',
+      what: `the page asks for ${type} ${u.length > 70 ? `${u.slice(0, 69)}…` : u}`,
+      path: 'document',
+      x: 0,
+      y: 0,
+      pass: label,
+    });
+    if (leftFor) sink.push({ ...asked(leftFor, 'document'), what: `the page sends itself to ${leftFor.slice(0, 70)}` });
+    else sink.push(...found, ...[...requested].map(([u, type]) => asked(u, type)));
   }
 }
 
@@ -939,14 +998,10 @@ export function resultLines({ failures, unverified }) {
       if (!seen.has(key)) seen.set(key, { ...f, passes: [] });
       seen.get(key).passes.push(f.pass);
     }
-    const all = [...seen.values()];
-    for (const f of all.slice(0, MAX_LINES_PER_RULE))
+    for (const f of seen.values())
       lines.push(`${id}: ${f.what} — ${f.path} @${f.x},${f.y} [${[...new Set(f.passes)].join(', ')}]`);
-    if (all.length > MAX_LINES_PER_RULE) lines.push(`${id}: and ${all.length - MAX_LINES_PER_RULE} more`);
   }
-  for (const u of unverified.slice(0, MAX_LINES_PER_RULE)) lines.push(`not-verified: ${u}`);
-  if (unverified.length > MAX_LINES_PER_RULE)
-    lines.push(`not-verified: and ${unverified.length - MAX_LINES_PER_RULE} more`);
+  for (const u of unverified) lines.push(`not-verified: ${u}`);
   return lines;
 }
 
