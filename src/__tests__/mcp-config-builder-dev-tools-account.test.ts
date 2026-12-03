@@ -132,6 +132,17 @@ describe('dev-tools wiring for gh with account', () => {
     }
   });
 
+  it('writes to the same audit ledger, config and secret store as server-tools (gh_pr and gh account rows land together)', async () => {
+    writeConfig(WITH_GITHUB);
+    const config = await new McpConfigBuilder(mcpManager()).buildConfig({ ...slack, user: 'U1' });
+    const devTools = config.mcpServers?.['dev-tools'].env;
+    const serverTools = config.mcpServers?.['server-tools'].env;
+    for (const key of ['SOMA_AUDIT_DIR', 'SOMA_CONFIG_FILE', 'SOMA_SECRETS_DIR'] as const) {
+      expect(devTools?.[key], key).toBeTruthy();
+      expect(devTools?.[key], key).toBe(serverTools?.[key]);
+    }
+  });
+
   it('puts no secret value in any server config: only paths and ids', async () => {
     await serveBotGhConfig();
     writeConfig(WITH_GITHUB);

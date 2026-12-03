@@ -188,6 +188,19 @@ describe('classifyAccountGhArgv: everything else is refused', () => {
     refusal(args);
   });
 
+  it('a line break or line separator after any checked value is refused (the patterns match the whole value)', () => {
+    for (const end of ['\n', '\r', '\r\n', ' ', ' ']) {
+      expect(isAccountName(`acme-dev2${end}`), JSON.stringify(end)).toBe(false);
+      refusal(['api', '-X', 'POST', `${REVIEWS}${end}`, '-f', 'event=APPROVE', '-f', `commit_id=${SHA}`]);
+      refusal(['api', '-X', 'POST', REVIEWS, '-f', 'event=APPROVE', '-f', `commit_id=${SHA}${end}`]);
+      refusal(['api', '-X', `POST${end}`, REVIEWS, '-f', 'event=APPROVE', '-f', `commit_id=${SHA}`]);
+      refusal(['api', '-X', 'POST', REVIEWS, '-f', `event=APPROVE${end}`, '-f', `commit_id=${SHA}`]);
+      refusal(['pr', 'merge', `12${end}`, '-R', 'acme/app', '--match-head-commit', SHA, '--squash']);
+      refusal(['pr', 'merge', '12', '-R', `acme/app${end}`, '--match-head-commit', SHA, '--squash']);
+      refusal(['pr', 'merge', '12', '-R', 'acme/app', '--match-head-commit', `${SHA}${end}`, '--squash']);
+    }
+  });
+
   it('names what went wrong before the forms', () => {
     expect(refusal([...MERGE, '--repo', 'acme/other']).code).toBe('flag-duplicate');
     expect(refusal(['pr', 'merge', '12', '-Racme/app', '--match-head-commit', SHA, '--squash']).code).toBe('flag-form');
