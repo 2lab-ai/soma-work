@@ -128,8 +128,8 @@ export async function endTurnProcesses(
     blind = true;
     options.onBlind?.(reason);
   };
-  /** What is being ended: pid → its start time (when known) and when it was first signalled. */
-  const targets = new Map<number, { started?: string; termAt?: number }>();
+  /** What is being ended: pid → its start time (when known), when it was first signalled and when it got SIGKILL. */
+  const targets = new Map<number, { started?: string; termAt?: number; killedAt?: number }>();
   let signalled = false;
   let groupTermAt: number | undefined;
   const grace = () => Math.max(options.killGraceMs, MIN_CONFIRMATION_SCANS * slowestScanMs);
@@ -209,12 +209,21 @@ export async function endTurnProcesses(
       if (blind) lookups.signalGroup?.('SIGKILL');
       return blind ? 'blind' : 'left';
     }
-    const due = [...targets].filter(([, known]) => known.termAt !== undefined && now - known.termAt >= grace());
-    await signalTargets(
+    // One SIGKILL per target before the deadline. A blind turn's group grace starts a moment after its targets'
+    // (the group signal goes out after theirs), so a target is due a little before the group; without this mark it got
+    // SIGKILL again on every round of that gap. A target still listed after SIGKILL gets one more at the deadline.
+    const due = [...targets].filter(
+      ([, known]) => known.termAt !== undefined && known.killedAt === undefined && now - known.termAt >= grace(),
+    );
+    const killed = await signalTargets(
       due.map(([target]) => target),
       'SIGKILL',
       current,
     );
+    for (const target of killed) {
+      const known = targets.get(target);
+      if (known) known.killedAt = now;
+    }
     const fresh = [...targets].filter(([, known]) => known.termAt === undefined).map(([target]) => target);
     const termed = await signalTargets(fresh, first, current);
     // A grace starts when its first signal goes out, not when this round began: the reads before it may have been slow.
