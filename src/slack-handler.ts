@@ -123,6 +123,7 @@ import {
   handleCancel as handleFollowupCancel,
   handleRetry as handleFollowupRetry,
   handleSendNow as handleFollowupSendNow,
+  pendingApproval,
   provenFollowupClick,
   registerFollowupActions,
 } from './slack/actions/followup-actions';
@@ -1269,6 +1270,12 @@ export class SlackHandler {
         this.requestCoordinator.abortSession(this.canonicalFollowupKey(sessionKey), 'user-interrupted');
       },
       authorizeInterrupt: ({ sessionKey, requestedBy }) => this.authorizeFollowupInterrupt(sessionKey, requestedBy),
+      // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
+      // awaits): a question the running turn opened meanwhile keeps the row parked.
+      parkedReleaseBlock: (sessionKey) => {
+        const session = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+        return session ? pendingApproval(session) : undefined;
+      },
       // The item's CONTEXT travels with the message: the enqueue-time working
       // directory is part of what is being authorized, not a detail the
       // execution path may resolve on its own (A30).
@@ -8523,14 +8530,9 @@ export class SlackHandler {
             item.stateReason !== FOLLOWUP_REDELIVER_AFTER_RESTART_REASON,
         );
       if (stranded.length === 0) continue;
+      const ids = stranded.map((item) => item.id);
       try {
-        parked.push(
-          ...queue.parkItems(
-            key,
-            stranded.map((item) => item.id),
-            SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON,
-          ),
-        );
+        parked.push(...queue.parkItems(key, ids, SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON));
       } catch (error) {
         // Best effort: the rows stay `queued` (the old order) rather than this message not running.
         this.logger.warn('Rows left behind on an idle thread could not be parked', {
@@ -8542,7 +8544,7 @@ export class SlackHandler {
       this.logger.info('Parked rows left behind on an idle thread — a newer message runs first', {
         sessionKey: key,
         idleMs: Date.now() - idleSince,
-        items: stranded.map((item) => item.id),
+        items: ids,
       });
     }
     return parked;

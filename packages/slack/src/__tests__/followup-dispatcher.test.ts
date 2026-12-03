@@ -75,6 +75,8 @@ function portOf(queue: FollowupQueue, extras: Partial<FollowupQueuePort> = {}): 
     unsteerAll: (s, r) => queue.unsteerAll(s, r),
     markDelivered: (s, i, e) => queue.markDelivered(s, i, e),
     resumeInterrupted: (s, i, e) => queue.resumeInterrupted(s, i, e),
+    resumeItem: (s, i, e) => queue.resumeItem(s, i, e),
+    parkItems: (s, ids, r) => queue.parkItems(s, ids, r),
     ...extras,
   };
 }
@@ -1822,25 +1824,18 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
 describe('FollowupDispatcher send now on a parked row (04 A42)', () => {
   function parkedHarness(overrides: Partial<FollowupDispatcherDeps> = {}, extras: Partial<FollowupQueuePort> = {}) {
     const h = harness(overrides);
-    const parkItems = vi.fn((s: string, ids: readonly string[], reason: string) => h.queue.parkItems(s, ids, reason));
-    const port = portOf(h.queue, {
-      resumeItem: (s, i, e) => h.queue.resumeItem(s, i, e),
-      parkItems,
-      ...extras,
-    });
-    const dispatcher = new FollowupDispatcher({ ...depsOf(h), queue: port, ...overrides });
-    return { ...h, dispatcher, queuePort: port, parkItems };
-  }
-  /** The deps the base harness built, minus its queue. */
-  function depsOf(h: ReturnType<typeof harness>): Omit<FollowupDispatcherDeps, 'queue'> {
-    return {
+    const port = portOf(h.queue, extras);
+    const dispatcher = new FollowupDispatcher({
       dispatch: h.dispatch,
       interrupt: h.interrupt,
       invalidateSurface: h.invalidateSurface,
       authorizeInterrupt: h.authorizeInterrupt,
       authorizeDispatch: h.authorizeDispatch,
       notify: (notice) => h.notices.push(notice),
-    };
+      ...overrides,
+      queue: port,
+    });
+    return { ...h, dispatcher, queuePort: port };
   }
   function parkTwo(h: ReturnType<typeof parkedHarness>): [FollowupItem, FollowupItem] {
     const a = enqueue(h.queue, event({ ts: '1.1', text: 'older' }));
@@ -1903,14 +1898,43 @@ describe('FollowupDispatcher send now on a parked row (04 A42)', () => {
     expect(h.dispatcher.drainHalt(SESSION)).toBeUndefined();
   });
 
-  it('without a per-row release in the queue, the press keeps its old answer: frozen', async () => {
-    const h = harness();
-    const a = enqueue(h.queue, event({ ts: '1.1' }));
-    h.queue.parkItems(SESSION, [a.id], 'held');
+  it('a question the running turn opened while the press was being authorized keeps the row parked', async () => {
+    const gate = deferred<{ allowed: true }>();
+    let question: string | undefined;
+    const h = parkedHarness({
+      authorizeInterrupt: vi.fn(() => gate.promise) as any,
+      parkedReleaseBlock: () => question,
+    });
+    h.dispatcher.runInitial(SESSION, event({ ts: '1.0', text: 'running turn' }));
+    const [, b] = parkTwo(h);
 
-    const result = await click(h, a.id);
+    const sending = click(h, b.id);
+    await tick();
+    // The turn asks its person something while the press waits for authorization.
+    question = 'a question is still waiting for an answer';
+    gate.resolve({ allowed: true });
+    const result = await sending;
 
-    expect(result).toMatchObject({ status: 'rejected', reason: 'frozen' });
-    expect(h.queue.get(SESSION, a.id)?.state).toBe('paused');
+    expect(result).toMatchObject({ status: 'rejected', reason: 'interrupt-denied' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    expect(h.interrupt).not.toHaveBeenCalled();
+    expect(h.dispatcher.isBusy(SESSION)).toBe(true);
+  });
+
+  it('an interrupt that fails puts the row back on hold; the live turn keeps its slot and its drain takes nothing', async () => {
+    const h = parkedHarness({ interrupt: vi.fn(async () => Promise.reject(new Error('no handle'))) as any });
+    h.dispatcher.runInitial(SESSION, event({ ts: '1.0', text: 'running turn' }));
+    const [, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result).toMatchObject({ status: 'rejected', reason: 'interrupt-failed' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    expect(h.dispatcher.isBusy(SESSION)).toBe(true);
+    // The live turn ends healthy: its boundary drains nothing — the row stays held.
+    h.pending[0].settle({ result: 'safe' });
+    await tick();
+    expect(await h.dispatcher.drainNext(SESSION)).toMatchObject({ status: 'idle' });
+    expect(h.queue.get(SESSION, b.id)?.state).toBe('paused');
   });
 });

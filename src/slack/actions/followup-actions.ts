@@ -1055,7 +1055,7 @@ function verifyItem(deps: FollowupActionsDeps, value: FollowupItemActionValue): 
  * A question/approval the user has not answered yet. While one is outstanding
  * the session is parked ON THE USER, so the queue must not be released.
  */
-function pendingApproval(session: FollowupActionSession): string | undefined {
+export function pendingApproval(session: FollowupActionSession): string | undefined {
   const panel = session.actionPanel;
   if (!panel) return undefined;
   if (panel.waitingForChoice === true) return 'a question is still waiting for an answer';

@@ -2257,17 +2257,8 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     it('a message sent soon after the failure but held for hours (the task queue) is judged at its send time', async () => {
-      const gate = deferred<any>();
-      startWithContinuation.mockImplementationOnce(() => gate.promise);
-      const turn = handler.handleMessage(message(), say());
-      await tick();
-      await handler.handleMessage(message({ ts: '333.444', text: '어제 보낸 지시' }), say());
-      lastTurnSucceeded = false;
-      gate.resolve({ hasPendingChoice: false });
-      await turn;
-      lastTurnSucceeded = true;
-      const failedAt = Date.now();
-      idleFor(2);
+      await strandRow({ idleHours: 2 });
+      const failedAt = registrySession.activityStateChangedAt;
 
       // Written 5 minutes after the failure ("다시 해봐"), run 2 hours later.
       await handler.handleMessage(
@@ -2294,6 +2285,32 @@ describe('SlackHandler — follow-up queue host', () => {
       for (let i = 0; i < 6; i++) await tick();
 
       expect(row().state).not.toBe('paused');
+    });
+
+    it('a row left under the migration counterpart key (a mention whose first turn moved threads) is parked too', async () => {
+      const SOURCE_KEY = 'C123:999.000';
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const turn = handler.handleMessage(message(), say());
+      await tick();
+      // The first turn's reply stored under the source key while the run held the work-thread key.
+      await handlerAny.enqueueFollowup(SOURCE_KEY, message({ ts: '444.111', text: '소스 키에 남은 지시' }), say());
+      lastTurnSucceeded = false;
+      gate.resolve({ hasPendingChoice: false });
+      await turn;
+      lastTurnSucceeded = true;
+      idleFor(18);
+      handlerAny.followupMigration = {
+        bySlot: new Map([[SOURCE_KEY, SESSION_KEY]]),
+        byCanonical: new Map([[SESSION_KEY, SOURCE_KEY]]),
+      };
+      const stranded = () => handlerAny.getFollowupQueue().list(SOURCE_KEY)[0];
+      expect(stranded().state).toBe('queued');
+
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(stranded()).toMatchObject({ state: 'paused', stateReason: SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON });
     });
 
     it("a goal's opening turn in the line is the goal's: it is not parked", async () => {

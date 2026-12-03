@@ -289,13 +289,10 @@ export interface FollowupQueuePort {
   reopenConsumed(sessionKey: string, uuid: string, reason?: string): FollowupOpResult;
   /** End-of-turn sweep: every `steered` item of the session back to `queued`, returned. */
   unsteerAll(sessionKey: string, reason: string): FollowupItem[];
-  /**
-   * `paused → queued` for ONE row — `Send now` on a parked row (04 A42). Optional: a queue without it keeps the
-   * old answer, `frozen`, for that press.
-   */
-  resumeItem?(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
+  /** `paused → queued` for ONE row — `Send now` on a parked row (04 A42). */
+  resumeItem(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   /** Named `queued` rows back to `paused` — a `Send now` that released one and did not dispatch it. */
-  parkItems?(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[];
+  parkItems(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[];
 }
 
 export interface FollowupDispatcherDeps {
@@ -309,6 +306,13 @@ export interface FollowupDispatcherDeps {
   interrupt: (context: InterruptContext) => void | Promise<void>;
   /** Click-time `canInterrupt` check (A12/§3.4). A throw is a denial (fail closed). */
   authorizeInterrupt: (context: InterruptAuthContext) => AuthDecision | Promise<AuthDecision>;
+  /**
+   * Why a parked row may not be released right now — a question or approval open on the session (Resume's gate,
+   * 04 A42) — or `undefined`. Asked SYNCHRONOUSLY at the release itself, after every await of `sendNow`: a
+   * question the running turn opened while the press was being authorized moves no epoch, so only a check at the
+   * fence sees it. Absent: no such gate.
+   */
+  parkedReleaseBlock?: (sessionKey: string) => string | undefined;
   /** Dispatch-time execution check on the ORIGINAL author (§3.4). A throw is a denial. */
   authorizeDispatch: (context: DispatchAuthContext) => AuthDecision | Promise<AuthDecision>;
   /** Fence the superseded turn's surface before the interrupt lands (A28). */
@@ -1405,15 +1409,13 @@ export class FollowupDispatcher {
   /**
    * `Send now` pre-step for a parked row: `paused → queued` (that row only), returning the epoch `reserve` must use
    * and the reason it was parked under. Every other state passes through untouched — `reserve` decides it as
-   * before, `frozen` included when the queue cannot release a single row.
+   * before. A question open on the session at this instant (`parkedReleaseBlock`) leaves the row parked.
    */
   private unparkForSendNow(
     sessionKey: string,
     itemId: string,
     expectedEpoch: number,
   ): { ok: true; epoch: number; parkedReason?: string } | { ok: false; rejection: SendNowResult } {
-    const resumeItem = this.deps.queue.resumeItem?.bind(this.deps.queue);
-    if (!resumeItem) return { ok: true, epoch: expectedEpoch };
     let current: FollowupItem | undefined;
     try {
       current = this.deps.queue.get(sessionKey, itemId);
@@ -1421,7 +1423,15 @@ export class FollowupDispatcher {
       return { ok: false, rejection: { status: 'rejected', reason: 'dispatch-unavailable', detail: errorText(error) } };
     }
     if (current?.state !== 'paused') return { ok: true, epoch: expectedEpoch };
-    const released = this.attempt(() => resumeItem(sessionKey, itemId, expectedEpoch));
+    let blocked: string | undefined;
+    try {
+      blocked = this.deps.parkedReleaseBlock?.(sessionKey);
+    } catch (error) {
+      // Fail closed: a gate that cannot answer does not release the row.
+      blocked = `release gate threw: ${errorText(error)}`;
+    }
+    if (blocked) return { ok: false, rejection: { status: 'rejected', reason: 'interrupt-denied', detail: blocked } };
+    const released = this.attempt(() => this.deps.queue.resumeItem(sessionKey, itemId, expectedEpoch));
     if (!released.ok) {
       const reason = released.reason ? this.reserveRejection(released.reason) : 'dispatch-unavailable';
       return { ok: false, rejection: { status: 'rejected', reason, detail: released.detail } };
@@ -1435,7 +1445,7 @@ export class FollowupDispatcher {
    * rather than let a drain run what the press did not start (fail closed).
    */
   private repark(sessionKey: string, itemId: string, parkedReason: string | undefined): string | undefined {
-    if (parkedReason === undefined || !this.deps.queue.parkItems) return undefined;
+    if (parkedReason === undefined) return undefined;
     try {
       this.deps.queue.parkItems(sessionKey, [itemId], parkedReason);
       return undefined;
