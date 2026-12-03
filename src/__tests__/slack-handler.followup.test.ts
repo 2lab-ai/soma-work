@@ -2103,13 +2103,15 @@ describe('SlackHandler — follow-up queue host', () => {
       idleFor(opts.idleHours ?? 18);
     }
     const row = () => items().find((item: any) => item.message.ts === '333.444');
+    /** A Slack ts for a message sent now (the park reads the idle age at the message's send time). */
+    const nowTs = () => (Date.now() / 1000).toFixed(6);
     const prompts = () => startWithContinuation.mock.calls.map((call: any[]) => String(call[0] ?? ''));
 
     it('parks the stranded row when a person writes again — it does not run after the new message', async () => {
       await strandRow();
       const before = startWithContinuation.mock.calls.length;
 
-      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
       for (let i = 0; i < 6; i++) await tick();
 
       // Only the new message ran; the healthy run lifted the halt, and the drain found nothing in line.
@@ -2131,7 +2133,7 @@ describe('SlackHandler — follow-up queue host', () => {
           getRetryAfterMs: () => undefined,
         };
       });
-      const turn = handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      const turn = handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
       await tick();
       const before = startWithContinuation.mock.calls.length;
       controller?.abort('auto-compact');
@@ -2147,7 +2149,7 @@ describe('SlackHandler — follow-up queue host', () => {
 
     it('Send now on the parked row runs that row, and only it', async () => {
       await strandRow();
-      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
       for (let i = 0; i < 6; i++) await tick();
       expect(row().state).toBe('paused');
       const before = startWithContinuation.mock.calls.length;
@@ -2168,9 +2170,66 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(handlerAny.getFollowupQueue().freezeReason(SESSION_KEY)).toBeUndefined();
     });
 
+    it('Send now on one of two parked rows runs that row only; the other stays held', async () => {
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const turn = handler.handleMessage(message(), say());
+      await tick();
+      await handler.handleMessage(message({ ts: '333.444', text: '어제 보낸 지시' }), say());
+      await handler.handleMessage(message({ ts: '333.555', text: '그 다음 지시' }), say());
+      lastTurnSucceeded = false;
+      gate.resolve({ hasPendingChoice: false });
+      await turn;
+      lastTurnSucceeded = true;
+      idleFor(18);
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+      const later = () => items().find((item: any) => item.message.ts === '333.555');
+      expect(row().state).toBe('paused');
+      expect(later().state).toBe('paused');
+      const before = startWithContinuation.mock.calls.length;
+
+      const res = await handler.handleDashboardFollowupAction({
+        sessionKey: SESSION_KEY,
+        itemId: later().id,
+        op: 'promote',
+        epoch: later().epoch,
+        turnEpoch: handlerAny.followupDispatcher.snapshot(SESSION_KEY).turnEpoch,
+      });
+      for (let i = 0; i < 8; i++) await tick();
+
+      expect(res).toMatchObject({ ok: true });
+      expect(startWithContinuation.mock.calls.length).toBe(before + 1);
+      expect(later().state).toBe('resolved');
+      expect(row().state).toBe('paused');
+      expect(handlerAny.getFollowupQueue().freezeReason(SESSION_KEY)).toBe(SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON);
+    });
+
+    it('Send now on a parked row while a question is open is refused; the row is untouched', async () => {
+      await strandRow();
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+      const held = row();
+      registrySession.actionPanel = { waitingForChoice: true };
+      const before = startWithContinuation.mock.calls.length;
+
+      const res = await handler.handleDashboardFollowupAction({
+        sessionKey: SESSION_KEY,
+        itemId: held.id,
+        op: 'promote',
+        epoch: held.epoch,
+        turnEpoch: handlerAny.followupDispatcher.snapshot(SESSION_KEY).turnEpoch,
+      });
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(res).toMatchObject({ ok: false });
+      expect(row()).toMatchObject({ state: 'paused', epoch: held.epoch });
+      expect(startWithContinuation.mock.calls.length).toBe(before);
+    });
+
     it('Send now by someone who may not steer the session leaves the parked row parked', async () => {
       await strandRow();
-      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
       for (let i = 0; i < 6; i++) await tick();
       claudeHandler.canInterrupt.mockReturnValue(false);
       const before = startWithContinuation.mock.calls.length;
@@ -2191,10 +2250,41 @@ describe('SlackHandler — follow-up queue host', () => {
 
     it('a thread that went quiet minutes ago keeps the row: it runs after the new message (#911)', async () => {
       await strandRow({ idleHours: 0.25 });
-      await handler.handleMessage(message({ ts: '555.666', text: '다시 해봐' }), say());
+      await handler.handleMessage(message({ ts: nowTs(), text: '다시 해봐' }), say());
       for (let i = 0; i < 6; i++) await tick();
 
       expect(row().state).toBe('resolved');
+    });
+
+    it('a message sent soon after the failure but held for hours (the task queue) is judged at its send time', async () => {
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const turn = handler.handleMessage(message(), say());
+      await tick();
+      await handler.handleMessage(message({ ts: '333.444', text: '어제 보낸 지시' }), say());
+      lastTurnSucceeded = false;
+      gate.resolve({ hasPendingChoice: false });
+      await turn;
+      lastTurnSucceeded = true;
+      const failedAt = Date.now();
+      idleFor(2);
+
+      // Written 5 minutes after the failure ("다시 해봐"), run 2 hours later.
+      await handler.handleMessage(
+        message({ ts: ((failedAt + 5 * 60_000) / 1000).toFixed(6), text: '다시 해봐' }),
+        say(),
+      );
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(row().state).toBe('resolved');
+    });
+
+    it("the answer to the model's question never parks the rows it continues (#911)", async () => {
+      await strandRow();
+      await handler.handleMessage(message({ ts: nowTs(), text: '1번으로 해줘', questionAnswer: true }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(row().state).not.toBe('paused');
     });
 
     it("a goal's opening turn in the line is the goal's: it is not parked", async () => {
@@ -2214,7 +2304,7 @@ describe('SlackHandler — follow-up queue host', () => {
       lastTurnSucceeded = true;
       idleFor(18);
 
-      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
       for (let i = 0; i < 6; i++) await tick();
 
       expect(items().find((item: any) => item.message.ts === '777.888').state).not.toBe('paused');
@@ -2222,7 +2312,7 @@ describe('SlackHandler — follow-up queue host', () => {
 
     it('a refused Send now puts the released row back on hold', async () => {
       await strandRow();
-      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
       for (let i = 0; i < 6; i++) await tick();
       expect(row().state).toBe('paused');
       const before = startWithContinuation.mock.calls.length;

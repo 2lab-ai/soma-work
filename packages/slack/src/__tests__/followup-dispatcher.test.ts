@@ -1812,3 +1812,104 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
     expect(h.dispatcher.drainHalt(SESSION)).toEqual({ reason: 'blocked', detail: 'awaiting user choice' });
   });
 });
+
+/**
+ * 04 A42 (dev 2026-12-03) — Send now on a parked row releases THAT row inside the dispatcher's synchronous fence,
+ * together with its reservation, and parks it again on every path that does not dispatch it. Released earlier (by
+ * the caller, before the awaits), a drain at a turn boundary could claim the plain `queued` row and run a press the
+ * dispatcher then refused (review-of-legends P1 on #1587).
+ */
+describe('FollowupDispatcher send now on a parked row (04 A42)', () => {
+  function parkedHarness(overrides: Partial<FollowupDispatcherDeps> = {}, extras: Partial<FollowupQueuePort> = {}) {
+    const h = harness(overrides);
+    const parkItems = vi.fn((s: string, ids: readonly string[], reason: string) => h.queue.parkItems(s, ids, reason));
+    const port = portOf(h.queue, {
+      resumeItem: (s, i, e) => h.queue.resumeItem(s, i, e),
+      parkItems,
+      ...extras,
+    });
+    const dispatcher = new FollowupDispatcher({ ...depsOf(h), queue: port, ...overrides });
+    return { ...h, dispatcher, queuePort: port, parkItems };
+  }
+  /** The deps the base harness built, minus its queue. */
+  function depsOf(h: ReturnType<typeof harness>): Omit<FollowupDispatcherDeps, 'queue'> {
+    return {
+      dispatch: h.dispatch,
+      interrupt: h.interrupt,
+      invalidateSurface: h.invalidateSurface,
+      authorizeInterrupt: h.authorizeInterrupt,
+      authorizeDispatch: h.authorizeDispatch,
+      notify: (notice) => h.notices.push(notice),
+    };
+  }
+  function parkTwo(h: ReturnType<typeof parkedHarness>): [FollowupItem, FollowupItem] {
+    const a = enqueue(h.queue, event({ ts: '1.1', text: 'older' }));
+    const b = enqueue(h.queue, event({ ts: '1.2', text: 'newer' }));
+    h.queue.parkItems(SESSION, [a.id, b.id], 'held');
+    return [a, b];
+  }
+
+  it('dispatches only the clicked row; its parked sibling and the freeze stay', async () => {
+    const h = parkedHarness();
+    const [a, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result.status).toBe('dispatched');
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(h.dispatch.mock.calls[0][0].message.text).toBe('newer');
+    expect(h.queue.get(SESSION, b.id)?.state).toBe('dispatched');
+    expect(h.queue.get(SESSION, a.id)?.state).toBe('paused');
+    expect(h.queue.freezeReason(SESSION)).toBe('held');
+  });
+
+  it('is never claimable while the press awaits: a drain at a boundary in between finds the row parked', async () => {
+    const gate = deferred<{ allowed: true }>();
+    const h = parkedHarness({ authorizeInterrupt: vi.fn(() => gate.promise) as any });
+    const [, b] = parkTwo(h);
+
+    const sending = click(h, b.id);
+    await tick();
+    // A turn boundary drains while the press is still being authorized.
+    expect(await h.dispatcher.drainNext(SESSION)).toMatchObject({ status: 'idle' });
+    expect(h.queue.get(SESSION, b.id)?.state).toBe('paused');
+
+    gate.resolve({ allowed: true });
+    expect((await sending).status).toBe('dispatched');
+  });
+
+  it('a reservation refused after the release parks the row again under its reason', async () => {
+    const h = parkedHarness({}, { reserve: () => ({ ok: false, reason: 'busy' }) });
+    const [, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result).toMatchObject({ status: 'rejected' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('a dispatch the author may not run parks the row again (not back in line), and the lane halts as before', async () => {
+    const h = parkedHarness({
+      authorizeDispatch: vi.fn(async () => ({ allowed: false, reason: 'cwd changed' })) as any,
+    });
+    const [, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result).toMatchObject({ status: 'rejected', reason: 'dispatch-denied' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    expect(h.dispatcher.drainHalt(SESSION)).toMatchObject({ reason: 'authorization' });
+  });
+
+  it('without a per-row release in the queue, the press keeps its old answer: frozen', async () => {
+    const h = harness();
+    const a = enqueue(h.queue, event({ ts: '1.1' }));
+    h.queue.parkItems(SESSION, [a.id], 'held');
+
+    const result = await click(h, a.id);
+
+    expect(result).toMatchObject({ status: 'rejected', reason: 'frozen' });
+    expect(h.queue.get(SESSION, a.id)?.state).toBe('paused');
+  });
+});

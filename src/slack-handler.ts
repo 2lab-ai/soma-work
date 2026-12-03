@@ -8473,7 +8473,10 @@ export class SlackHandler {
    *  - a goal's opening turn (`goalOpeningId`): it is the goal's, and the goal waits for it;
    *  - a row a restart sent back in line to be sent (`FOLLOWUP_REDELIVER_AFTER_RESTART_REASON`, SSOT 2026-11-03);
    *  - anything when the message is a host turn (auto-retry, restart resume, goal or auto-compact continuation, a cron
-   *    fire, an epic child) — those carry the thread's own work on.
+   *    fire, an epic child) — those carry the thread's own work on — or the answer to the model's question.
+   *
+   * The idle age is taken at the message's send time (its Slack ts): a message held by the person's task queue or
+   * the owner's approval runs later than it was written.
    *
    * Returns the rows it parked, for {@link showParkedRows}.
    */
@@ -8487,13 +8490,19 @@ export class SlackHandler {
       route?.autoResume ||
       route?.compactRedispatch ||
       route?.goalContinuation ||
-      event.epicChild
+      event.epicChild ||
+      // The answer to the model's question continues the work the rows wait behind (#911), however late it runs.
+      event.questionAnswer === true
     ) {
       return [];
     }
     const session = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
     const idleSince = session?.activityState === 'idle' ? session.activityStateChangedAt : undefined;
-    if (typeof idleSince !== 'number' || Date.now() - idleSince < SlackHandler.FOLLOWUP_STRANDED_IDLE_MS) return [];
+    // Judged at the moment the person SENT it (its Slack ts), not when it finally runs: a message the person's task
+    // queue or the owner's approval held for hours was still written minutes after the failure (review R2).
+    const sentMs = Number(event.ts) * 1000;
+    const sentAt = Number.isFinite(sentMs) && sentMs > 0 ? Math.min(Date.now(), sentMs) : Date.now();
+    if (typeof idleSince !== 'number' || sentAt - idleSince < SlackHandler.FOLLOWUP_STRANDED_IDLE_MS) return [];
     // A mention's first turn may have stored rows under the work-thread key while it ran under the source key.
     const other = this.migrationCounterpart(sessionKey);
     const keys = other !== undefined && other !== sessionKey ? [sessionKey, other] : [sessionKey];

@@ -289,6 +289,13 @@ export interface FollowupQueuePort {
   reopenConsumed(sessionKey: string, uuid: string, reason?: string): FollowupOpResult;
   /** End-of-turn sweep: every `steered` item of the session back to `queued`, returned. */
   unsteerAll(sessionKey: string, reason: string): FollowupItem[];
+  /**
+   * `paused → queued` for ONE row — `Send now` on a parked row (04 A42). Optional: a queue without it keeps the
+   * old answer, `frozen`, for that press.
+   */
+  resumeItem?(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
+  /** Named `queued` rows back to `paused` — a `Send now` that released one and did not dispatch it. */
+  parkItems?(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[];
 }
 
 export interface FollowupDispatcherDeps {
@@ -339,6 +346,12 @@ interface LiveRun {
   adopted?: AdoptedItem[];
   /** Set once the run has settled; a finished run is never restored as the slot owner. */
   done?: boolean;
+  /**
+   * A `Send now` run whose row was parked (`paused`) before the press: the reason it was parked under. Every path
+   * that gives the row back without dispatching it parks it again under that reason (04 A42) — a refused press
+   * leaves a row where it was, and a plain `queued` row would run at the next drain on its own.
+   */
+  parkedReason?: string;
   settled: Promise<RunReport>;
   finish: (report: RunReport) => void;
 }
@@ -836,9 +849,16 @@ export class FollowupDispatcher {
     // Kept for every failure path below: while this is set, the SDK is holding a
     // copy of the message that only this uuid can settle (`restoreSteer`).
     const steerUuid = prepared.steerUuid;
+    // A parked row (`paused`) leaves its hold only by an explicit act on it (A17), and this press is one (04 A42).
+    // Released here, in the same synchronous stretch as the reservation: no drain can see it as plain `queued`
+    // between the two, and every path below that does not dispatch it parks it again.
+    const unparked = this.unparkForSendNow(sessionKey, itemId, prepared.epoch);
+    if (!unparked.ok) return unparked.rejection;
+    const parkedReason = unparked.parkedReason;
 
-    const reserved = this.attempt(() => this.deps.queue.reserve(sessionKey, itemId, prepared.epoch, expectedTurnEpoch));
+    const reserved = this.attempt(() => this.deps.queue.reserve(sessionKey, itemId, unparked.epoch, expectedTurnEpoch));
     if (!reserved.ok) {
+      this.repark(sessionKey, itemId, parkedReason);
       // Nothing was interrupted and nothing was dispatched, so the pushed copy
       // is still in the live turn's channel — the row must name it again or the
       // drain will send the same message a second time.
@@ -854,6 +874,7 @@ export class FollowupDispatcher {
     // Reserve the replacement slot now (serialisation), but do NOT open a
     // generation yet: nothing has been superseded until the abort lands.
     const run = this.takeSlot(sessionKey, 'send-now', victim?.turnEpoch ?? expectedTurnEpoch, itemId);
+    run.parkedReason = parkedReason;
     // --- awaits from here ---
 
     if (victim) {
@@ -870,7 +891,13 @@ export class FollowupDispatcher {
         // was opened and no fence was raised, the still-running turn keeps its
         // render authority exactly as it was.
         this.restoreOwner(run, victim);
-        const orphan = this.returnToQueue(sessionKey, itemId, 'reserved', `interrupt failed: ${interruptFailure}`);
+        const orphan = this.returnToQueue(
+          sessionKey,
+          itemId,
+          'reserved',
+          `interrupt failed: ${interruptFailure}`,
+          run.parkedReason,
+        );
         if (orphan) {
           this.haltDrain(sessionKey, 'error', `interrupt failed: ${interruptFailure}; rollback failed: ${orphan}`);
         }
@@ -896,7 +923,7 @@ export class FollowupDispatcher {
         // The old turn is dying but no new turn can open. Give the session back
         // to it until it settles (no overlap), put the item back, and say so.
         this.restoreOwner(run, victim);
-        const orphan = this.returnToQueue(sessionKey, itemId, 'reserved', started.detail);
+        const orphan = this.returnToQueue(sessionKey, itemId, 'reserved', started.detail, run.parkedReason);
         if (orphan) this.haltDrain(sessionKey, 'error', `${started.detail}; rollback failed: ${orphan}`);
         return this.abandon(run, started.detail, (detail) => ({
           status: 'rejected',
@@ -921,7 +948,7 @@ export class FollowupDispatcher {
       const started = this.startGeneration(run);
       if (!started.ok) {
         this.releaseSlot(run);
-        const orphan = this.returnToQueue(sessionKey, itemId, 'reserved', started.detail);
+        const orphan = this.returnToQueue(sessionKey, itemId, 'reserved', started.detail, run.parkedReason);
         if (orphan) this.haltDrain(sessionKey, 'error', `${started.detail}; rollback failed: ${orphan}`);
         return { status: 'rejected', reason: 'dispatch-unavailable', detail: started.detail };
       }
@@ -955,7 +982,13 @@ export class FollowupDispatcher {
       // The reservation is ours and nothing ran: give it back at the same seq.
       // Left `reserved` it would refuse every later claim and reservation while
       // `isBusy` says idle — the queue and the lane disagreeing in silence.
-      const orphan = this.returnToQueue(sessionKey, itemId, 'reserved', `dispatch aborted: ${promoted.detail}`);
+      const orphan = this.returnToQueue(
+        sessionKey,
+        itemId,
+        'reserved',
+        `dispatch aborted: ${promoted.detail}`,
+        run.parkedReason,
+      );
       if (orphan) this.haltDrain(sessionKey, 'error', `${promoted.detail}; rollback failed: ${orphan}`);
       return this.abandon(run, promoted.detail, (detail) => ({
         status: 'rejected',
@@ -965,7 +998,13 @@ export class FollowupDispatcher {
     }
     const marked = this.attempt(() => this.deps.queue.markDispatched(sessionKey, itemId, promoted.item.epoch));
     if (!marked.ok) {
-      const orphan = this.returnToQueue(sessionKey, itemId, 'claimed', `dispatch aborted: ${marked.detail}`);
+      const orphan = this.returnToQueue(
+        sessionKey,
+        itemId,
+        'claimed',
+        `dispatch aborted: ${marked.detail}`,
+        run.parkedReason,
+      );
       if (orphan) this.haltDrain(sessionKey, 'error', `${marked.detail}; rollback failed: ${orphan}`);
       return this.abandon(run, marked.detail, (detail) => ({
         status: 'rejected',
@@ -1324,7 +1363,7 @@ export class FollowupDispatcher {
     reason: string,
     shape: (detail: string) => T,
   ): T {
-    const orphan = this.returnToQueue(run.sessionKey, itemId, expectedState, reason);
+    const orphan = this.returnToQueue(run.sessionKey, itemId, expectedState, reason, run.parkedReason);
     this.haltDrain(run.sessionKey, 'authorization', orphan ? `${reason}; rollback failed: ${orphan}` : reason);
     this.safeNotify({ type: 'item-denied', sessionKey: run.sessionKey, itemId, stage: 'dispatch', detail: reason });
     this.closeSlot(run, this.report(run, { result: 'denied', reason }, 'none'));
@@ -1342,6 +1381,8 @@ export class FollowupDispatcher {
     itemId: string,
     expectedState: 'reserved' | 'claimed',
     reason: string,
+    /** A `Send now` of a parked row: back to `paused` under this reason, not to the line (04 A42). */
+    parkedReason?: string,
   ): string | undefined {
     let item: FollowupItem | undefined;
     try {
@@ -1352,7 +1393,52 @@ export class FollowupDispatcher {
     if (!item || item.state !== expectedState) return undefined;
     const epoch = item.epoch;
     const rolled = this.attempt(() => this.deps.queue.rollback(sessionKey, itemId, epoch, reason));
-    return rolled.ok ? undefined : rolled.detail;
+    if (!rolled.ok) return rolled.detail;
+    return this.repark(sessionKey, itemId, parkedReason);
+  }
+
+  /**
+   * `Send now` pre-step for a parked row: `paused → queued` (that row only), returning the epoch `reserve` must use
+   * and the reason it was parked under. Every other state passes through untouched — `reserve` decides it as
+   * before, `frozen` included when the queue cannot release a single row.
+   */
+  private unparkForSendNow(
+    sessionKey: string,
+    itemId: string,
+    expectedEpoch: number,
+  ): { ok: true; epoch: number; parkedReason?: string } | { ok: false; rejection: SendNowResult } {
+    const resumeItem = this.deps.queue.resumeItem?.bind(this.deps.queue);
+    if (!resumeItem) return { ok: true, epoch: expectedEpoch };
+    let current: FollowupItem | undefined;
+    try {
+      current = this.deps.queue.get(sessionKey, itemId);
+    } catch (error) {
+      return { ok: false, rejection: { status: 'rejected', reason: 'dispatch-unavailable', detail: errorText(error) } };
+    }
+    if (current?.state !== 'paused') return { ok: true, epoch: expectedEpoch };
+    const released = this.attempt(() => resumeItem(sessionKey, itemId, expectedEpoch));
+    if (!released.ok) {
+      const reason = released.reason ? this.reserveRejection(released.reason) : 'dispatch-unavailable';
+      return { ok: false, rejection: { status: 'rejected', reason, detail: released.detail } };
+    }
+    return { ok: true, epoch: released.item.epoch, parkedReason: current.stateReason ?? 'parked' };
+  }
+
+  /**
+   * Park a released row again after a `Send now` that did not dispatch it. Only a row still `queued` moves.
+   * Returns a detail string when the write failed — the row is then plain `queued`, and the caller halts the lane
+   * rather than let a drain run what the press did not start (fail closed).
+   */
+  private repark(sessionKey: string, itemId: string, parkedReason: string | undefined): string | undefined {
+    if (parkedReason === undefined || !this.deps.queue.parkItems) return undefined;
+    try {
+      this.deps.queue.parkItems(sessionKey, [itemId], parkedReason);
+      return undefined;
+    } catch (error) {
+      const detail = `re-park failed: ${errorText(error)}`;
+      this.haltDrain(sessionKey, 'error', detail);
+      return detail;
+    }
   }
 
   /**

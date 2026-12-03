@@ -116,13 +116,6 @@ export interface FollowupActionsQueuePort {
   get(sessionKey: string, itemId: string): FollowupItem | undefined;
   /** The exit from `paused` for every parked row (A17). Clears the session freeze too. */
   resume(sessionKey: string): void;
-  /**
-   * The exit from `paused` for ONE row — Send now on it (dev 2026-12-03). The other parked rows stay; the freeze ends
-   * with its last one. Absent on a queue that predates it: Send now on a parked row is then refused (`frozen`).
-   */
-  resumeItem?(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
-  /** Park `queued` rows again (`paused`, `reason`) — a Send now that released one and was then refused. */
-  parkItems?(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[];
   retry(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   /**
    * Explicit, user-initiated cancellation of ONE item. Allowed from the states
@@ -448,27 +441,24 @@ export async function handleSendNow(
   }
 
   // A parked row (`paused` — a stop, a restart, or a newer message that ran ahead of it) leaves the hold only by an
-  // explicit act on it (A17), and Send now on THAT row is one: it goes back in line alone and is sent at once. The
+  // explicit act on it (A17), and Send now on THAT row is one (04 A42): the dispatcher releases it in the same
+  // synchronous stretch as its reservation and parks it again on every path that does not dispatch it. The
   // dashboard's queue offers no Resume, so this press was its only door out — and it answered `frozen`
-  // (dev 2026-12-03). Released under Resume's own gates: who may steer, and no question open on the session.
-  let epoch = value.epoch;
-  /** The reason the row was parked under, while this press holds it released (put back if the send is refused). */
-  let parkedReason: string | undefined;
-  if (item.item.state === 'paused' && deps.queue.resumeItem) {
-    const released = await releaseParkedRow(deps, value, click.clicker, deps.queue.resumeItem.bind(deps.queue));
-    if (!released.ok) {
-      await refuse(respond, `Send now rejected: ${released.detail}. The item stays parked.`);
+  // (dev 2026-12-03). Pressed under Resume's own gates first: who may steer, and no question open on the session.
+  const parked = item.item.state === 'paused';
+  if (parked) {
+    const gate = await mayReleaseParkedRow(deps, value, click.clicker);
+    if (!gate.ok) {
+      await refuse(respond, `Send now rejected: ${gate.detail}. The item stays parked.`);
       return;
     }
-    epoch = released.epoch;
-    parkedReason = item.item.stateReason ?? 'parked';
   }
 
   let result: SendNowResult;
   try {
     // The clicker travels as `requestedBy` ONLY. Author, text, files and
     // working directory all come from the stored item (A30).
-    result = await deps.dispatcher.sendNow(value.sessionKey, value.itemId, epoch, click.clicker, value.turnEpoch);
+    result = await deps.dispatcher.sendNow(value.sessionKey, value.itemId, value.epoch, click.clicker, value.turnEpoch);
   } finally {
     // Whatever the dispatcher decided, the item is no longer `steered` in the
     // shape the host remembered it — report it before the refresh so a repaint
@@ -484,15 +474,6 @@ export async function handleSendNow(
   }
 
   if (result.status === 'rejected') {
-    // The press released a parked row and the send was refused: the row goes back to held, as a refusal leaves a
-    // row where it was — left `queued`, the next boundary's drain would run it on its own.
-    if (parkedReason !== undefined) {
-      try {
-        deps.queue.parkItems?.(value.sessionKey, [value.itemId], parkedReason);
-      } catch (error) {
-        report(deps, 'Send now re-park', error);
-      }
-    }
     // S2 — the item did not move, but the MESSAGE the user clicked did: most of
     // these refusals ARE a generation mismatch (a stale item epoch, a turn that
     // has since ended), so re-offering the same button guarantees the identical
@@ -501,7 +482,7 @@ export async function handleSendNow(
     await refreshItemMessage(deps, value.sessionKey, value.itemId);
     await refuse(
       respond,
-      `Send now rejected (${result.reason}): ${result.detail}. The item stays ${parkedReason !== undefined ? 'parked' : 'in the queue'}.`,
+      `Send now rejected (${result.reason}): ${result.detail}. The item stays ${parked ? 'parked' : 'in the queue'}.`,
     );
     return;
   }
@@ -543,16 +524,15 @@ export async function handleSendNow(
 }
 
 /**
- * Send now's first step on a parked row: the same gates Resume applies ({@link handleResume}) — the clicker may steer
- * the session and no question is open on it — then that one row back in line. The answer is the row's new
- * generation, which the send carries; a refusal leaves the row parked.
+ * Send now's gates for a parked row — the ones Resume applies ({@link handleResume}): the clicker may steer the
+ * session, and no question is open on it. The release itself is the dispatcher's (`sendNow`), fenced with the
+ * reservation; a refusal here leaves the row parked.
  */
-async function releaseParkedRow(
+async function mayReleaseParkedRow(
   deps: FollowupActionsDeps,
   value: FollowupItemActionValue,
   clicker: string,
-  resumeItem: NonNullable<FollowupActionsQueuePort['resumeItem']>,
-): Promise<{ ok: true; epoch: number } | { ok: false; detail: string }> {
+): Promise<{ ok: true } | { ok: false; detail: string }> {
   if (!(await deps.canInterrupt(value.sessionKey, clicker))) {
     return { ok: false, detail: 'you are not allowed to steer this session' };
   }
@@ -561,9 +541,7 @@ async function releaseParkedRow(
   if (!live) return { ok: false, detail: 'the session went away while the click was being checked' };
   const blocking = pendingApproval(live);
   if (blocking) return { ok: false, detail: `${blocking}. Answer it first` };
-  const released = resumeItem(value.sessionKey, value.itemId, value.epoch);
-  if (!released.ok) return { ok: false, detail: `the queue refused to release it (${released.reason})` };
-  return { ok: true, epoch: released.item.epoch };
+  return { ok: true };
 }
 
 /**
