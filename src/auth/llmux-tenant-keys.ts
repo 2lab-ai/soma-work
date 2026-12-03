@@ -583,6 +583,34 @@ export async function rotateTenantKey(
   return attempt;
 }
 
+/** Outcome of {@link retireHeldTenantKey}. `none`: no key held for the user at the current daemon. */
+export type RetireHeldTenantKeyResult = 'rotated' | 'revoked' | 'failed' | 'none';
+
+/**
+ * Kill the secret a person may have taken out with `key`: rotate the key soma-work holds for them at the current
+ * daemon and store the new secret — sent to nobody, used for their soma-work work. Unlike {@link rotateTenantKey} it
+ * runs in any auth mode: llmux keeps accepting the key from other machines whatever mode soma-work is in. It waits
+ * for an issuance or rotation in flight first, so a key being issued right now is the one rotated. Never throws.
+ */
+export async function retireHeldTenantKey(
+  userId: string,
+  profile?: { name?: string; email?: string },
+): Promise<RetireHeldTenantKeyResult> {
+  if (!userId.trim()) return 'none';
+  const baseUrl = currentBaseUrl();
+  const target: ControlPlaneTarget = { baseUrl, adminKey: getLlmuxAdminKey(baseUrl) };
+  const cacheKey = tenantCacheKey(baseUrl, userId);
+  // Same inline wait as ensureTenantKey: nothing awaits between the loop's last empty check and the `_inFlight.set`.
+  for (let pending = _inFlight.get(cacheKey); pending; pending = _inFlight.get(cacheKey)) await pending;
+  if (!state().tenants[userId]?.[baseUrl]) return 'none';
+  _negativeCache.delete(cacheKey);
+  const attempt = rotateStored(userId, target, profile).finally(() => _inFlight.delete(cacheKey));
+  _inFlight.set(cacheKey, attempt);
+  const result = await attempt;
+  if (result.ok) return 'rotated';
+  return result.reason === 'revoked' ? 'revoked' : 'failed';
+}
+
 /**
  * What llmux thinks of a stored secret:
  * - `valid`   — llmux lists the stored id, not revoked, with the secret's prefix.

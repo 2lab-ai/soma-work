@@ -2520,5 +2520,12 @@
   "노드를 지우지 못했습니다": "Could not delete the node",
   "노드는 지웠지만 감사 기록을 남기지 못했습니다 — 호스트의 데이터 디렉터리를 확인하세요": "The node was deleted but the audit record could not be written — check the host's data directory",
   "❌ 등록 토큰을 만들지 못했습니다. 잠시 뒤 다시 해 보세요.": "❌ Could not make a registration token. Try again in a moment.",
-  "등록 토큰은 한 시간에 몇 번까지만 만들 수 있습니다. {0}분 뒤에 다시 해 보세요.": "Only a few registration tokens can be made per hour. Try again in {0} min."
+  "등록 토큰은 한 시간에 몇 번까지만 만들 수 있습니다. {0}분 뒤에 다시 해 보세요.": "Only a few registration tokens can be made per hour. Try again in {0} min.",
+  "Claude Code 키 권한은 Slack 계정으로 로그인한 관리자만 보고 바꿉니다": "Only an admin signed in with Slack sees and changes Claude Code key access",
+  "관리자 모드를 켜야 Claude Code 키 권한을 바꿀 수 있습니다": "Turn on admin mode to change Claude Code key access",
+  "그런 사용자가 없습니다": "No such user",
+  "access는 true 또는 false입니다": "access is true or false",
+  "Claude Code 키 권한을 저장하지 못했습니다": "Could not save Claude Code key access",
+  "Claude Code 키": "Claude Code keys",
+  "⛔ 이 계정은 `key`로 llmux 키(로컬 Claude Code / Codex용)를 받을 수 없습니다 — 관리자가 대시보드 설정의 *Claude Code 키* 탭에서 켜 줘야 합니다. soma-work에서 하는 작업은 그대로 됩니다.": "⛔ This account cannot get its llmux key (for Claude Code / Codex on your machine) with `key` — an admin has to turn it on in the dashboard settings *Claude Code keys* tab. Your work in soma-work is not affected."
 }
