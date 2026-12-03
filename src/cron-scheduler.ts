@@ -15,6 +15,8 @@ import {
   matchesCronExpression,
 } from 'somalib/cron/cron-storage';
 import { auxModelFor } from './agent-runtime/aux-model';
+import { getCronPrecheckDir } from './config';
+import { type CronPrecheckOutcome, runCronPrecheck } from './cron-precheck';
 import { Logger } from './logger';
 import { buildWorkSessionKey } from './session-identity';
 import type { SessionRegistry } from './session-registry';
@@ -378,14 +380,52 @@ export class CronScheduler {
   /** Run one scheduled fire in the background; the job counts as running until its turn ends. */
   private launch(job: CronJob, now: Date): void {
     this.inFlight.add(job.id);
-    const run: Promise<void> = this.executeJob(job, now)
-      .then(() => undefined)
+    const run: Promise<void> = this.fireScheduled(job, now)
       .catch((error: any) => this.recordTickFailure(job, now, error))
       .finally(() => {
         this.inFlight.delete(job.id);
         this.runs.delete(run);
       });
     this.runs.add(run);
+  }
+
+  /**
+   * A scheduled fire. A job with a precheck runs it first and starts a session only when it exits 0 (exit 1 = no
+   * work, skipped quietly; anything else fails closed). A manual run (`runJobNow`) is a person asking and does not
+   * consult it.
+   */
+  private async fireScheduled(job: CronJob, now: Date): Promise<void> {
+    if (job.precheck !== undefined) {
+      const outcome = await runCronPrecheck(job.precheck, getCronPrecheckDir());
+      if (outcome.kind !== 'fire') {
+        this.recordPrecheckStop(job, now, outcome);
+        return;
+      }
+      // The precheck can take minutes: fire the job as it is now — a delete or an edit may have landed meanwhile,
+      // and a fire that landed meanwhile (a manual run) already took this turn.
+      const current = this.deps.storage.getAll().find((j) => j.id === job.id);
+      if (!current) return;
+      if (current.lastRunMinute !== job.lastRunMinute) {
+        logger.info('Cron job fired while its precheck ran — this fire is dropped', { name: job.name });
+        return;
+      }
+      job = current;
+    }
+    await this.executeJob(job, now);
+  }
+
+  /** A fire its precheck stopped: the minute is handled (no re-fire), the last real fire stays as it was. */
+  private recordPrecheckStop(job: CronJob, now: Date, outcome: Exclude<CronPrecheckOutcome, { kind: 'fire' }>): void {
+    try {
+      this.deps.storage.markMinuteHandled(job.id, now);
+    } catch {}
+    if (outcome.kind === 'skip') {
+      logger.debug('Cron precheck found no work — fire skipped', { name: job.name, owner: job.owner });
+      this.recordExecution(job, 'skipped', 'precheck');
+      return;
+    }
+    logger.warn(`Cron precheck failed — job not fired: ${outcome.reason}`, { name: job.name, owner: job.owner });
+    this.recordExecution(job, 'failed', 'precheck', undefined, `precheck: ${outcome.reason}`);
   }
 
   /** Resolves once every fire launched by a tick so far has finished its turn. */

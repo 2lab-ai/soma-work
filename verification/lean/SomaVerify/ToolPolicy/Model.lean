@@ -177,9 +177,12 @@ structure Primitives where
   with the environment plugin MCP step (step 6d); only `evaluateToolPolicyMcp` reads it, and it
   defaults to `none`, a check that comes back clear. -/
   envMcpDenied : Option String := none
-  /-- `classifyGhArgv(input.args)` for the dev-tools gh tool — the refusal's `reason`, or `none` when
-  the classifier allows the argv (`ok`). Added with the dev-tools gh arm of step 1b (phase 9); only
-  `evaluateToolPolicyGh` reads it, and it defaults to `none`, an argv the classifier allows. -/
+  /-- What the dev-tools gh arm of step 1b gives for the dev-tools gh tool — the refusal's `reason`,
+  or `none` when it allows the call (`ok`). Without an `account` key in the input that is
+  `classifyGhArgv(input.args)`; with one (#1578 D1), `ACCOUNT_NAME_REASON` when
+  `isAccountName(input.account)` fails, else `classifyAccountGhArgv(input.args)`. Added with the
+  dev-tools gh arm of step 1b (phase 9); only `evaluateToolPolicyGh` reads it, and it defaults to
+  `none`, a call the arm allows. -/
   ghArgv : Option String := none
   deriving DecidableEq, Repr
 
@@ -864,6 +867,14 @@ the empty one included, is a deny with reason `devops-secret: <reason>` and the 
 `Blocked: <reason>` (`devopsSecretDenyMessage(toolName, reason)`), in every mode, for admins and in
 incident sessions alike. Every other tool is as before.
 
+#1578 D1 widens what the arm consults, not what it decides. With an `account` key in the input
+(`Object.hasOwn(input, 'account')`, whatever its value) the arm checks the name (`isAccountName`,
+refused with `ACCOUNT_NAME_REASON`) and then the two account forms (`classifyAccountGhArgv`) instead
+of `classifyGhArgv`; without one it is as before. Either way its value is one refusal reason or
+none, so `Primitives.ghArgv` stands for whichever check runs and every theorem below holds as it is.
+The mocked rows hold no `account` key (there `ghArgv` is `classifyGhArgv`'s, as `ghArgvCall` says);
+the `account` calls are concrete cases, replayed through the real checks.
+
 `evaluateToolPolicySsh` above is the function without the arm and keeps its name, so every theorem
 about it stands. `evaluateToolPolicyGh` is the TS function now: step 1 (Bash only, so silent for this
 tool), the new arm, then `evaluateToolPolicySsh`, whose own step 1b is silent for this tool, which is
@@ -875,8 +886,9 @@ conformance vectors are its output. -/
 /-- `DEV_TOOLS_GH_TOOL`. -/
 def devToolsGhTool : String := "mcp__dev-tools__gh"
 
-/-- Whether step 1b calls `classifyGhArgv` for the call: exactly for the dev-tools gh tool (the abort
-guard before it only stops Bash). -/
+/-- Whether step 1b consults the dev-tools gh check for the call: exactly for the dev-tools gh tool
+(the abort guard before it only stops Bash). For an input without an `account` key, which every
+mocked row is, that check is `classifyGhArgv`. -/
 def ghArgvCall (i : Input) : Bool :=
   decide (i.toolName = devToolsGhTool)
 

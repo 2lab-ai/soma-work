@@ -165,9 +165,9 @@ describe('qa-issue procedure and results carry the gate', () => {
 });
 
 /**
- * A broker installed before compare was allowed refuses every compare `policy-denied` (2026-11-06), and the broker is
+ * A broker installed before compare was allowed refused every compare `policy-denied` (2026-11-06), and the broker was
  * updated apart from this plugin. The deploy check and the done check then take the containment answer from the
- * commits list through gh_read, which works inside the sandbox; the git fallback of #1015 could not run there.
+ * commits list, which a GitHub read gets inside the sandbox; the git fallback of #1015 could not run there.
  * deploy-qa-skill.test.ts runs the range rule against a real history.
  */
 describe('qa-issue computes a refused compare from the commits list', () => {
@@ -221,7 +221,7 @@ describe('qa-issue computes a refused compare from the commits list', () => {
 
 /**
  * A job log read with `api … actions/jobs/<id>/logs` never answers: gh refuses to print a body with terminal escape
- * sequences, the override flag is outside the gh_read policy, and `--jq` cannot parse the text. `run view --job --log`
+ * sequences, the override flag is outside the read policy, and `--jq` cannot parse the text. `run view --job --log`
  * is allowed and prints the same log, a few hundred KB, so the skill names it and the step-name column.
  */
 describe('qa-issue reads a job log with run view, never through api', () => {

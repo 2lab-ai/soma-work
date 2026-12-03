@@ -137,7 +137,9 @@ describe('server-tools routes (secret-access WU3)', () => {
     expect(dev2.environmentUsers).toEqual(['U_B']);
     const phone = r.body.servers.find((s: any) => s.name === 'phoneonly');
     expect(phone.envUser).toBeUndefined();
-    expect(phone.tools).toEqual(expect.arrayContaining(['phone_call', 'phone_calls', 'list']));
+    // #1578 D3: the line is dialed by the phone MCP — the section still shows, no server-tools tool runs on it.
+    expect(phone.sections).toEqual(['phone']);
+    expect(phone.tools).toEqual(['list']);
     expect(r.body.users).toEqual([
       { id: 'U_B', name: '비' },
       { id: 'U_A', name: '에이' },

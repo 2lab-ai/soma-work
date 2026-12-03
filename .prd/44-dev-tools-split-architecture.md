@@ -48,7 +48,7 @@ Status: planned · Date: 2026-12-03 · 에픽 #1578
 | 머지 | `pr` `merge` · `<n>`(정확히 하나) · `repo` · `sha` · `mergeMethod`(정확히 하나) | `{op: 'merge', repo, pr, sha, method}` — `method`는 `'merge' \| 'squash' \| 'rebase'`(플래그에서 `--`를 뗀 것, 설정 `mergeMethods`의 값과 같은 글자) |
 
 - SHA = 정확히 40자 소문자 hex(`/^[0-9a-f]{40}$/`), 두 형태 같다. 대문자는 거절한다 — API의 head와 그대로 비교하기 때문이다.
-- `<n>` = `/^[1-9][0-9]{0,9}$/`. `<owner>/<repo>` = GitHub 이름 글자(`[A-Za-z0-9._-]`)의 두 조각, `..` 금지.
+- `<n>` = `/^[1-9][0-9]{0,8}$/`(1–9자리). `env-github`의 `prNumber`가 1e9를 넘는 수를 거절하므로 해석기가 그런 수를 넘기지 않는다. `<owner>/<repo>` = GitHub 이름 글자(`[A-Za-z0-9._-]`)의 두 조각, `..` 금지.
 - 승인 경로의 `<owner>/<repo>`가 곧 `repo`다. 레포를 다른 데서 또 받지 않는다.
 - `-F`/`--field`(타입 변환 · `@파일`), `--input`, `-H`, `--hostname`, `--paginate` 등은 표에 없으니 거절이다.
 - 거절 문구는 두 형태를 예시로 그대로 보여 준다.

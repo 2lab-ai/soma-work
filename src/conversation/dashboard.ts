@@ -26451,6 +26451,8 @@ function cronRunGlyph(run) {
   // A queue entry is an event, not a state: the drain that follows is not
   // recorded, and the thread's current activity is not this entry's run.
   if (run && run.status === 'queued') return { tone: '', glyph: 'circle-dashed', label: '대기열에 넣음 (세션 사용 중 — 이후 실행 결과는 기록 없음)' };
+  // Its precheck found no work: no session started — never a success, whatever the job's thread is doing.
+  if (run && run.status === 'skipped') return { tone: '', glyph: 'circle-dashed', label: '건너뜀 (사전 검사: 할 일 없음)' + (run.repeats > 1 ? ' ×' + run.repeats : '') };
   // A recorded failure stands even if the thread still reads as busy.
   if (run && run.status === 'failed') return { tone: 'fail', glyph: 'cross', label: '실패' };
   var s = run && run.session;
@@ -26557,7 +26559,8 @@ function cronDayRuns(plan) {
   var out = [];
   ((plan && plan.groups) || []).forEach(function(g) {
     cronGroupRuns(g).forEach(function(r) {
-      if (r.status === 'queued') return;
+      // A precheck skip is not a run either: no session started.
+      if (r.status === 'queued' || r.status === 'skipped') return;
       var s = r.session;
       var live = !!(s && s.live && (s.activityState === 'working' || s.activityState === 'waiting'));
       if (r.status === 'unrecorded') {

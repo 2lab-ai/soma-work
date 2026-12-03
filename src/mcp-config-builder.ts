@@ -60,6 +60,18 @@ const NATIVE_INTERACTIVE_TOOLS = ['AskUserQuestion'];
 const NATIVE_CRON_TOOLS = ['CronCreate', 'CronDelete', 'CronList'];
 
 /**
+ * Who a session runs for, as the audit ledger records it (server-tools, the dev-tools account path and phone): a
+ * well-formed Slack user ID (as Slack signed it), or a configured environment user (`env:<name>`). Only the host starts
+ * an environment user's session — an approved handoff of its skill or a fire of its cron — and no Slack ID contains
+ * ':'. Without a requester, PR approvals and merges, login, cf_api writes and phone calls refuse, so an environment
+ * user could not do the work it exists for.
+ */
+function sessionRequester(slackContext?: { user?: string }): string | undefined {
+  const user = slackContext?.user;
+  return user && (/^[UW][A-Z0-9]+$/.test(user) || isEnvironmentUser(user)) ? user : undefined;
+}
+
+/**
  * #1532 — the env names this builder fills with identifiers, paths and contexts — never a credential. Of a node
  * card's relayed servers, every other env value is a secret of the spawn frame (deny by default: a credential under any
  * name — `DATABASE_URL`, an unknown one — is searched for and refused, `relayedValues` in `remote-node/node-turns.ts`).
@@ -407,10 +419,15 @@ export class McpConfigBuilder {
       internalServers['user-action'] = { command, args };
       // .prd/36 — lanes (deploy, QA, …) are lined up by keys in one ledger; this thread is the holder.
       internalServers['work-queue'] = this.buildWorkQueueServer(slackContext);
-      // gh as the bot, outside the sandbox (a non-admin sandbox cannot run gh) — only while the bot has a GitHub
-      // identity to give it. Allowed below for every user, like the default `github` MCP, which also acts as the bot.
-      const devTools = this.buildDevToolsServer();
+      // gh as the bot, outside the sandbox (a non-admin sandbox cannot run gh) — while the bot has a GitHub identity
+      // to give it, or some server has an environment GitHub account (`account`, #1578). Allowed below for every user,
+      // like the default `github` MCP, which also acts as the bot; the policy's step 4 holds the account calls.
+      const devTools = this.buildDevToolsServer(slackContext);
       if (devTools) internalServers['dev-tools'] = devTools;
+      // An environment's phone line (`call` · `calls`, .prd/44 §4, #1578 D3) — while some server has a `phone` section.
+      // Allowed below for every user; the policy's step 4 holds the calls (an admin's, or the line's environment's).
+      // Only with a Slack context: both tools refuse a session that has no requester.
+      if (this.hasServerToolsPhone()) internalServers.phone = this.buildPhoneServer(slackContext);
     }
 
     // slack-mcp on every Slack turn with a thread (hasSlackThread): its file and link tools feed 산출물.
@@ -513,6 +530,7 @@ export class McpConfigBuilder {
     if (internalServers[EPIC_SERVER]) config.allowedTools.push(`mcp__${EPIC_SERVER}`);
     if (internalServers[PLAN_SERVER]) config.allowedTools.push(`mcp__${PLAN_SERVER}`);
     if (internalServers['dev-tools']) config.allowedTools.push('mcp__dev-tools');
+    if (internalServers.phone) config.allowedTools.push('mcp__phone');
 
     this.logger.debug('Added MCP configuration', {
       serverCount: Object.keys(config.mcpServers ?? {}).length,
@@ -629,17 +647,39 @@ export class McpConfigBuilder {
   }
 
   /**
-   * The dev-tools server (`gh` as the bot), or none when the bot has no GitHub identity. The server has one identity
-   * source: a bot-owned config dir, named in its own `env` (spread over the agent environment it inherits, where the
-   * operator's claude.env may set GITHUB_TOKEN, GH_TOKEN or GH_CONFIG_DIR to anyone's — so it reads none of those).
-   * The dir is the served App dir when there is one (rewritten on every token refresh), else {@link devToolsGhDir}.
-   * Only a path goes in the config: the SDK puts every server config on the CLI's command line (`--mcp-config`).
+   * The dev-tools server (`gh` as the bot, and an environment's GitHub account with `account`), or none when the bot
+   * has no GitHub identity and no server has a `github` section. The bot path has one identity source: a bot-owned
+   * config dir, named in its own `env` (spread over the agent environment it inherits, where the operator's claude.env
+   * may set GITHUB_TOKEN, GH_TOKEN or GH_CONFIG_DIR to anyone's — so it reads none of those). The dir is the served App
+   * dir when there is one (rewritten on every token refresh), else {@link devToolsGhDir}; without one the bot path
+   * refuses ("no bot GitHub identity"). When some server has a `github` section (.prd/44 §1.5) the server is also told
+   * what server-tools is told for the same section: the config file, the secret store it resolves that section's
+   * `$secret`s from, the audit ledger and the requester. Only paths and ids go in the config: the SDK puts every
+   * server config on the CLI's command line (`--mcp-config`).
    */
-  private buildDevToolsServer(): { command: string; args: string[]; env: Record<string, string> } | undefined {
+  private buildDevToolsServer(
+    slackContext: SlackContext,
+  ): { command: string; args: string[]; env: Record<string, string> } | undefined {
     const configDir = getAgentGhConfigDir() ?? this.devToolsGhDir();
-    if (!configDir) return undefined;
+    const accounts = this.hasServerToolsGithub();
+    if (!configDir && !accounts) return undefined;
+    const requester = sessionRequester(slackContext);
     const command = this.getInternalServerCommand('dev-tools');
-    return { command: command.command, args: command.args, env: { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir } };
+    return {
+      command: command.command,
+      args: command.args,
+      env: {
+        ...(configDir ? { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir } : {}),
+        ...(accounts
+          ? {
+              SOMA_CONFIG_FILE: CONFIG_FILE,
+              SOMA_SECRETS_DIR: SECRETS_DIR,
+              SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
+              ...(requester ? { SOMA_REQUESTER: requester } : {}),
+            }
+          : {}),
+      },
+    };
   }
 
   /**
@@ -647,7 +687,7 @@ export class McpConfigBuilder {
    * touches — written to a bot-owned `hosts.yml` under `DATA_DIR/dev-tools-gh`, rewritten only when it changed. No model
    * session reads it: DATA_DIR is closed to every sandbox (`denyRead`, docs/current/spec/07-permission-system.md) and
    * to the file tools. It is not served to agent shells: they keep what buildQueryEnv gives them. A write that fails
-   * (a planted symlink, a malformed token) offers no dev-tools this turn.
+   * (a planted symlink, a malformed token) offers no bot gh this turn (dev-tools then starts only for `account`).
    */
   private devToolsGhDir(): string | undefined {
     const token = process.env.GITHUB_TOKEN;
@@ -656,7 +696,7 @@ export class McpConfigBuilder {
       return writeGhHostsFile(path.join(DATA_DIR, 'dev-tools-gh'), token, { onlyIfChanged: true });
     } catch (error) {
       // The writer's messages name paths, never the token.
-      this.logger.warn('dev-tools: could not write the bot gh config; gh is not offered this turn', {
+      this.logger.warn('dev-tools: could not write the bot gh config; gh as the bot is not offered this turn', {
         error: error instanceof Error ? error.message : String(error),
       });
       return undefined;
@@ -1015,16 +1055,71 @@ export class McpConfigBuilder {
   }
 
   /**
+   * Whether some server-tools server has a `github` section (an object; `permission` is not a server) — an
+   * environment's GitHub account the dev-tools `gh` tool may act as with `account`.
+   */
+  private hasServerToolsGithub(): boolean {
+    const serverTools = this.getRawConfig()?.['server-tools'];
+    if (!serverTools || typeof serverTools !== 'object' || Array.isArray(serverTools)) return false;
+    return Object.entries(serverTools as Record<string, unknown>).some(([name, entry]) => {
+      if (name === 'permission' || !entry || typeof entry !== 'object') return false;
+      const github = (entry as { github?: unknown }).github;
+      return !!github && typeof github === 'object' && !Array.isArray(github);
+    });
+  }
+
+  /** Whether some server-tools server has a `phone` section (an object; `permission` is not a server). */
+  private hasServerToolsPhone(): boolean {
+    const serverTools = this.getRawConfig()?.['server-tools'];
+    if (!serverTools || typeof serverTools !== 'object' || Array.isArray(serverTools)) return false;
+    return Object.entries(serverTools as Record<string, unknown>).some(([name, entry]) => {
+      if (name === 'permission' || !entry || typeof entry !== 'object') return false;
+      const phone = (entry as { phone?: unknown }).phone;
+      return !!phone && typeof phone === 'object' && !Array.isArray(phone);
+    });
+  }
+
+  /**
+   * The phone server (`call` · `calls` on an environment's line, .prd/44 §4, #1578 D3). Told what server-tools was told
+   * for the line: the config file (the `phone` sections), the audit ledger, the line's request and call files, where a
+   * call's card goes and for whom the session runs. Never the secret store: the line's key is the daemon's. Only paths
+   * and ids go in the config: the SDK puts every server config on the CLI's command line (`--mcp-config`).
+   */
+  private buildPhoneServer(slackContext: SlackContext): {
+    command: string;
+    args: string[];
+    env: Record<string, string>;
+  } {
+    const command = this.getInternalServerCommand('phone');
+    const requester = sessionRequester(slackContext);
+    return {
+      command: command.command,
+      args: command.args,
+      env: {
+        SOMA_CONFIG_FILE: CONFIG_FILE,
+        // A call is audited before and after (.prd/30 D9), in the ledger server-tools writes. Under DATA_DIR, which
+        // no model session writes.
+        SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
+        // The line's request and call files (.prd/31-phone-calls-architecture.md §4.2) — the daemon holds the line;
+        // `call` hands it a request here. Under DATA_DIR, which no model session writes.
+        SOMA_PHONE_DIR: path.join(DATA_DIR, 'phone'),
+        // Where a call's card goes: this session's thread and conversation.
+        SOMA_PHONE_CONTEXT: JSON.stringify({
+          channel: slackContext.channel,
+          ...(slackContext.threadTs ? { threadTs: slackContext.threadTs } : {}),
+          ...(slackContext.conversationId ? { conversationId: slackContext.conversationId } : {}),
+        }),
+        ...(requester ? { SOMA_REQUESTER: requester } : {}),
+      },
+    };
+  }
+
+  /**
    * Build server-tools MCP server configuration
    */
   private buildServerToolsServer(slackContext?: SlackContext): Record<string, any> {
     const command = this.getInternalServerCommand('server-tools');
-    // Who this session runs for, as recorded in the audit ledger: a well-formed Slack user ID (as Slack signed it), or
-    // a configured environment user (`env:<name>`). Only the host starts an environment user's session — an approved
-    // handoff of its skill or a fire of its cron — and no Slack ID contains ':'. Without a requester, gh_pr approve and
-    // merge, login and cf_api writes refuse, so an environment user could not do the work it exists for.
-    const user = slackContext?.user;
-    const requester = user && (/^[UW][A-Z0-9]+$/.test(user) || isEnvironmentUser(user)) ? user : undefined;
+    const requester = sessionRequester(slackContext);
     return {
       command: command.command,
       args: command.args,
@@ -1036,19 +1131,6 @@ export class McpConfigBuilder {
         // Where an environment user's writes (gh_pr approve/merge) are audited (env-access WU3, #1211). Under
         // DATA_DIR, which no model session writes.
         SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
-        // The phone line's request and call files (.prd/31-phone-calls-architecture.md §4.2) — the daemon holds
-        // the line; `phone_call` hands it a request here. Under DATA_DIR, which no model session writes.
-        SOMA_PHONE_DIR: path.join(DATA_DIR, 'phone'),
-        // Where a call's card goes: this session's thread and conversation.
-        ...(slackContext
-          ? {
-              SOMA_PHONE_CONTEXT: JSON.stringify({
-                channel: slackContext.channel,
-                ...(slackContext.threadTs ? { threadTs: slackContext.threadTs } : {}),
-                ...(slackContext.conversationId ? { conversationId: slackContext.conversationId } : {}),
-              }),
-            }
-          : {}),
         ...(requester ? { SOMA_REQUESTER: requester } : {}),
         // Its host commands run outside every sandbox: a host key held only by the agent reaches them here, since
         // the agent's own environment (which this server inherits) no longer carries the agent socket.

@@ -525,6 +525,17 @@ export interface UserSettings {
   /** Whether sandbox is disabled for this user. Default: false (sandbox ON). Admin-only toggle. */
   sandboxDisabled?: boolean;
   /**
+   * Whether `key` / `key rotate` may hand this user their llmux client key — the one their soma-work work is metered
+   * by — for Claude Code / Codex on their own machine. Default: false (off, admins included). Admin-only toggle: the
+   * dashboard settings "Claude Code 키" tab. Their soma-work work keeps its per-user key either way.
+   */
+  llmuxKeyAccess?: boolean;
+  /**
+   * An admin turned this user's key access off but the key they may have taken could not be rotated yet (llmux
+   * refused or was unreachable). Shown on the Claude Code 키 tab with a retry; cleared once the key is rotated.
+   */
+  llmuxKeyRevokePending?: boolean;
+  /**
    * Whether sandbox network access is disabled for this user. Default: false
    * (network ON — preset dev-domain allowlist applied). Any user may toggle.
    * No effect while `sandboxDisabled` is true.
@@ -1123,6 +1134,31 @@ export class UserSettingsStore {
   setUserNetworkDisabled(userId: string, disabled: boolean): void {
     this.patchUserSettings(userId, { networkDisabled: disabled });
     logger.info('Set user network disabled', { userId, disabled });
+  }
+
+  /**
+   * Whether `key` / `key rotate` may hand this user their llmux client key (for Claude Code / Codex on their own
+   * machine). Off unless an admin turned it on — admins included.
+   */
+  getLlmuxKeyAccess(userId: string): boolean {
+    return this.settings[userId]?.llmuxKeyAccess === true;
+  }
+
+  /** Admin-only (the dashboard's Claude Code 키 tab). */
+  setLlmuxKeyAccess(userId: string, allowed: boolean): void {
+    this.patchUserSettings(userId, { llmuxKeyAccess: allowed });
+    logger.info('Set llmux key access', { userId, allowed });
+  }
+
+  /** A switch-off whose key rotation has not succeeded yet (see {@link UserSettings.llmuxKeyRevokePending}). */
+  getLlmuxKeyRevokePending(userId: string): boolean {
+    return this.settings[userId]?.llmuxKeyRevokePending === true;
+  }
+
+  setLlmuxKeyRevokePending(userId: string, pending: boolean): void {
+    if (this.getLlmuxKeyRevokePending(userId) === pending) return;
+    this.patchUserSettings(userId, { llmuxKeyRevokePending: pending });
+    logger.info('Set llmux key revoke pending', { userId, pending });
   }
 
   /**

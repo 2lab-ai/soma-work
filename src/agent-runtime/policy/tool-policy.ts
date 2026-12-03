@@ -36,8 +36,14 @@
  * SDK-agnostic: this file imports only the pure guard primitives (no SDK type).
  */
 
+import {
+  ACCOUNT_NAME_REASON,
+  classifyAccountGhArgv,
+  isAccountName,
+} from '@soma/process-shared/dev-tools/gh-account-argv.js';
 import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
 import { bypassBashPermissionDecision, isCrossUserAccess, isSshCommand } from '../../dangerous-command-filter';
+import { hasAccountKey } from '../../env-tool-scope';
 import { NATIVE_BYPASS_TOOLS } from '../../hooks/bypass-permission-guard';
 import { handlePrIssuePrecondition } from '../../hooks/pr-issue-guard';
 import {
@@ -55,8 +61,10 @@ import type { PermissionMode } from './permission-mode';
 const PR_CREATE_MCP_TOOL = 'mcp__github__create_pull_request';
 
 /**
- * The dev-tools MCP server's `gh` tool (`packages/mcp-servers/dev-tools`, input `{ args: string[] }`): gh run as the
- * bot outside the sandbox. Step 1b checks its argv with the classifier the server runs again before it spawns gh.
+ * The dev-tools MCP server's `gh` tool (`packages/mcp-servers/dev-tools`, input `{ args: string[], account? }`): gh run
+ * as the bot outside the sandbox. Step 1b checks its argv with the classifier the server runs again before it spawns gh.
+ * With an `account` key (#1578) it is an environment's GitHub account approving or merging one PR instead, and step 1b
+ * checks the name and the two forms the server parses before it acts.
  */
 export const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
 
@@ -380,9 +388,9 @@ export const PLAN_PENDING_DENY_MESSAGE =
 
 /**
  * Devops-secret check dispatch — Bash→command, Read/Edit/Write→file_path, Grep→path,
- * Glob→pattern+path, the dev-tools gh tool→args; any other tool → null. Defense in depth: the real
- * boundary is the devops broker's separate OS user, not this check; for dev-tools gh, the server
- * refuses the same argv itself.
+ * Glob→pattern+path, the dev-tools gh tool→args (and `account`); any other tool → null. Defense in
+ * depth: the real boundary is the devops broker's separate OS user, not this check; for dev-tools gh,
+ * the server refuses the same argv itself.
  */
 function checkDevopsSecretForTool(
   toolName: string,
@@ -393,6 +401,14 @@ function checkDevopsSecretForTool(
   try {
     switch (toolName) {
       case DEV_TOOLS_GH_TOOL: {
+        // An `account` key, whatever its value, is the environment's account (.prd/44 §2.1): the name's shape, then the
+        // two forms — never the bot classifier, so a call that names an account cannot run as the bot. Whether the name
+        // is configured is step 4's (non-admins) and the server's. Admins too: this is step 1b.
+        if (hasAccountKey(input)) {
+          if (!isAccountName(input.account)) return ACCOUNT_NAME_REASON;
+          const verdict = classifyAccountGhArgv(input.args);
+          return verdict.ok ? null : verdict.reason;
+        }
         // A missing or non-array `args` is refused too. `ok`, not the reason's truthiness, decides.
         const verdict = classifyGhArgv(input.args);
         return verdict.ok ? null : verdict.reason;

@@ -1,13 +1,25 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
+import { ACCOUNT_GH_FORMS } from '@soma/process-shared/dev-tools/gh-account-argv.js';
+import { appendAudit } from '@soma/process-shared/env-github/env-audit.js';
+import {
+  allowedRepo,
+  type EnvGithubConfig,
+  type Fetch,
+  GithubError,
+  prNumber,
+  prState,
+  repoRead,
+} from '@soma/process-shared/env-github/env-github.js';
+import { loadEnvGithub } from '@soma/process-shared/env-github/env-github-config.js';
+import { runEnvPrAction } from '@soma/process-shared/env-github/env-pr-action.js';
 import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { ConfigCache } from '@soma/process-shared/mcp/config-cache.js';
 import { isSecretRef, resolveSecretRefs, SecretRefError } from '@soma/process-shared/secret-ref.js';
 import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 import { type ChildProcess, execFileSync, type SpawnSyncReturns, spawn, spawnSync } from 'child_process';
-import { appendAudit } from './env-audit.js';
 import { sourceCommit, sourceDir, sourceFile, sourcePath, sourceRef, staticAssets } from './env-cf-sources.js';
 import {
   type CfAccountConfig,
@@ -23,23 +35,7 @@ import {
   cloudflareAccounts,
   type EnvCloudflareConfig,
 } from './env-cloudflare.js';
-import {
-  allowedRepo,
-  approvalProblem,
-  approve,
-  type EnvGithubConfig,
-  type Fetch,
-  GithubError,
-  headSha,
-  merge,
-  mergeProblem,
-  OutcomeUnknownError,
-  prNumber,
-  prState,
-  repoRead,
-} from './env-github.js';
 import { defaultLoginFetch, LoginError, type LoginFetch, login, loginSpec } from './env-login.js';
-import { envPhone, PhoneToolError, phoneCallArgs, phoneContextFromEnv, readCalls, requestCall } from './env-phone.js';
 import { redactLogSecrets } from './redact-logs.js';
 
 const configLogger = new StderrLogger('server-tools:config');
@@ -109,7 +105,10 @@ interface ServerConfig {
   cloudflare?: EnvCloudflareConfig;
   /** The environment's web app accounts (`login`, WU3b): url, body (its password a `$secret`), where the session is. */
   web?: { logins?: Record<string, unknown> };
-  /** The environment's phone line (`phone_call` · `phone_calls`, .prd/30-phone-calls-spec.md): its key a `$secret`. */
+  /**
+   * The environment's phone line (.prd/30-phone-calls-spec.md): its key a `$secret`, held by the daemon. Dialed and read
+   * by the phone MCP's `call` · `calls` (#1578 D3); here it is only listed.
+   */
   phone?: Record<string, unknown>;
 }
 
@@ -839,40 +838,19 @@ const SSH_EXEC_MAX_TIMEOUT_S = 600;
 
 const GH_PR_ACTIONS = ['view', 'approve', 'merge'] as const;
 
+// dev-tools split D2 (#1578, .prd/43 S8): gh_read and gh_pr work as before until they are removed; a success gets
+// one more content block, after the unchanged answer, naming the replacement. Errors are not changed.
+const GH_READ_NOTICE =
+  'gh_read is going away: read with mcp__dev-tools__gh (the bot reads the same repositories), e.g. ' +
+  '{"args": ["api", "repos/<owner>/<repo>/…"]}.';
+const GH_PR_VIEW_NOTICE =
+  'gh_pr is going away: use mcp__dev-tools__gh {"args": ["pr", "view", "<n>", "-R", "<owner>/<repo>", "--json", "…"]}.';
+const GH_PR_WRITE_NOTICE = `gh_pr is going away: approve and merge with mcp__dev-tools__gh and account "<server>" — ${ACCOUNT_GH_FORMS}`;
+
 function envGithub(server: unknown): { name: string; config: ServerConfig; github: EnvGithubConfig } {
   const config = loadConfig();
   if (typeof server !== 'string' || !Object.keys(config).includes(server)) throw new Error(`Unknown server: ${server}`);
-  const github = config[server].github;
-  if (!github || typeof github.token !== 'string' || !Array.isArray(github.repos)) {
-    throw new Error(`Server ${server} has no github section (token and repos)`);
-  }
-  // A string where a list belongs would match by substring (`"bot"` in `"renovate[bot]"`): refuse the section.
-  const isList = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
-  for (const key of ['approveWhen', 'mergeWhen'] as const) {
-    const when = github[key] as Record<string, unknown> | undefined;
-    if (when === undefined) continue;
-    for (const field of ['authors', 'bases']) {
-      if (typeof when !== 'object' || !isList(when[field])) {
-        throw new Error(`Server ${server}: github.${key}.${field} must be a list`);
-      }
-    }
-  }
-  if (!isList(github.repos) || !isList(github.mergeMethods) || !isList(github.requiredChecks)) {
-    throw new Error(`Server ${server}: github.repos, github.mergeMethods and github.requiredChecks must be lists`);
-  }
-  // trinity R6 (astra): the branches a commit must be on before gh_read hands out its content by SHA.
-  const refName = /^(?!.*\.\.)[A-Za-z0-9._/-]+$/;
-  if (
-    github.readRefs !== undefined &&
-    !(
-      Array.isArray(github.readRefs) &&
-      github.readRefs.length > 0 &&
-      github.readRefs.every((r) => typeof r === 'string' && refName.test(r))
-    )
-  ) {
-    throw new Error(`Server ${server}: github.readRefs must be a list of branch names`);
-  }
-  return { name: server, config: config[server], github };
+  return { name: server, config: config[server], github: loadEnvGithub(server, config[server]) };
 }
 
 /**
@@ -886,7 +864,12 @@ export async function handleGhRead(
   const env = envGithub(args.server);
   try {
     const answer = await repoRead(fetchImpl, env.github, args.path, args.query, args.fields);
-    return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
+    return {
+      content: [
+        { type: 'text' as const, text: JSON.stringify(answer) },
+        { type: 'text' as const, text: GH_READ_NOTICE },
+      ],
+    };
   } catch (err) {
     if (err instanceof GithubError) throw new Error(err.message);
     throw new Error(`gh_read failed on ${env.name}`);
@@ -1148,178 +1131,39 @@ export async function handleGhPr(
     throw new Error(`Invalid action: one of ${GH_PR_ACTIONS.join(', ')}`);
   }
   const env = envGithub(args.server);
-  try {
-    const repo = allowedRepo(env.github, args.repo);
-    const number = prNumber(args.pr);
-    const state = await prState(fetchImpl, env.github, repo, number);
-    if (action === 'view') return { content: [{ type: 'text' as const, text: JSON.stringify(state) }] };
-
-    const done = action === 'approve' ? 'approved' : 'merged';
-    const sha = headSha(args.sha);
-    const method = action === 'merge' ? (typeof args.method === 'string' ? args.method : 'merge') : undefined;
-    const problem =
-      action === 'approve'
-        ? approvalProblem(env.github, state, sha)
-        : mergeProblem(env.github, state, sha, method ?? 'merge');
-    if (problem) throw new GithubError(`not ${done}: ${problem}`);
-    const requester = process.env.SOMA_REQUESTER;
-    if (!requester) throw new GithubError(`not ${done}: the session has no requester to record`);
-
-    const audit = {
-      server: env.name,
-      ...(env.config.envUser ? { envUser: env.config.envUser } : {}),
-      requester,
-      tool: 'gh_pr',
-      action,
-    };
-    const detail = { repo, pr: number, sha, base: state.base, ...(method ? { method } : {}) };
+  if (action === 'view') {
     try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
+      const repo = allowedRepo(env.github, args.repo);
+      const number = prNumber(args.pr);
+      const state = await prState(fetchImpl, env.github, repo, number);
+      return {
+        content: [
+          { type: 'text' as const, text: JSON.stringify(state) },
+          { type: 'text' as const, text: GH_PR_VIEW_NOTICE },
+        ],
+      };
     } catch (err) {
-      throw new GithubError(`not ${done}: ${(err as Error).message}`);
+      // Only messages this module wrote: never a token, never a raw response.
+      if (err instanceof GithubError) throw new Error(err.message);
+      throw new Error(`gh_pr failed on ${env.name}`);
     }
-
-    let result: string;
-    try {
-      if (action === 'approve') {
-        const body =
-          typeof args.body === 'string' && args.body.trim() !== '' ? args.body : 'Approved by environment user.';
-        await approve(fetchImpl, env.github, repo, number, sha, state.base, body);
-        result = `approved ${repo}#${number} at ${sha}`;
-      } else {
-        const merged = await merge(fetchImpl, env.github, repo, number, sha, state.base, method ?? 'merge');
-        result = `merged ${repo}#${number} at ${sha} as ${merged}`;
-      }
-    } catch (err) {
-      // No answer and no way to look it up: the write may have been made. Say so, and record it as such.
-      const unknown = err instanceof OutcomeUnknownError;
-      const reason = err instanceof GithubError ? err.message : `gh_pr failed on ${env.name}`;
-      const message = unknown ? `${action}: the outcome is unknown — ${reason}` : reason;
-      try {
-        appendAudit(process.env.SOMA_AUDIT_DIR, {
-          ...audit,
-          phase: unknown ? 'unknown' : 'failed',
-          detail: { ...detail, error: message },
-        });
-      } catch (auditErr) {
-        throw new GithubError(
-          `${message}; the audit ledger could not record the failure (${(auditErr as Error).message})`,
-        );
-      }
-      throw new GithubError(message);
-    }
-    try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'done', detail: { ...detail, result } });
-    } catch (err) {
-      throw new GithubError(
-        `${result}, but the audit ledger could not record it (${(err as Error).message}). It was made: do not retry.`,
-      );
-    }
-    return { content: [{ type: 'text' as const, text: result }] };
-  } catch (err) {
-    // Only messages this module wrote: never a token, never a raw response.
-    if (err instanceof GithubError) throw new Error(err.message);
-    throw new Error(`gh_pr failed on ${env.name}`);
   }
-}
-
-// ── phone_call · phone_calls: an environment's phone line (.prd/30-phone-calls-spec.md) ──
-
-function phoneServer(server: unknown): { name: string; config: ServerConfig } {
-  const config = loadConfig();
-  if (typeof server !== 'string' || !Object.keys(config).includes(server)) throw new Error(`Unknown server: ${server}`);
-  return { name: server, config: config[server] };
-}
-
-/**
- * Dial a number on the environment's line. The daemon holds the line, so this hands it a request file and waits
- * for the call id. A real call costs money and reaches a person: it needs a requester and is audited before and
- * after, like the other environment writes. `phoneDir` is for tests.
- */
-export async function handlePhoneCall(args: Record<string, unknown>, phoneDir = process.env.SOMA_PHONE_DIR) {
-  const env = phoneServer(args.server);
-  let audit: Omit<Parameters<typeof appendAudit>[1], 'phase'> | undefined;
-  let detail: Record<string, unknown> = {};
-  try {
-    const cfg = envPhone(env.name, env.config.phone);
-    const call = phoneCallArgs(cfg, args);
-    if (!phoneDir) throw new PhoneToolError('not dialed: the phone service is not configured (SOMA_PHONE_DIR)');
-    const requester = process.env.SOMA_REQUESTER;
-    if (!requester) throw new PhoneToolError('not dialed: the session has no requester to record');
-    audit = {
-      server: env.name,
-      ...(env.config.envUser ? { envUser: env.config.envUser } : {}),
-      requester,
-      tool: 'phone_call',
-      action: 'dial',
-    };
-    detail = {
-      to: call.to,
-      title: call.title,
-      maxMinutes: call.maxMinutes,
-      purposeSha256: createHash('sha256').update(call.purpose).digest('hex'),
-    };
-    try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
-    } catch (err) {
-      audit = undefined;
-      throw new PhoneToolError(`not dialed: ${(err as Error).message}`);
-    }
-    const placed = await requestCall(phoneDir, {
-      env: env.name,
-      ...call,
-      requester,
-      context: phoneContextFromEnv(process.env.SOMA_PHONE_CONTEXT),
-    });
-    // The call is placed: from here on nothing may turn it into a failure (a retry would dial a second call).
-    let warning: string | undefined;
-    try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, {
-        ...audit,
-        phase: 'done',
-        detail: { ...detail, callId: placed.callId },
-      });
-    } catch (err) {
-      warning = `the call is placed, but its audit line was not written: ${(err as Error).message}`;
-      configLogger.warn('phone_call: closing audit line not written', { callId: placed.callId, error: warning });
-    }
-    audit = undefined;
-    const answer = {
-      callId: placed.callId,
-      status: 'dialing',
-      to: call.to,
-      title: call.title,
-      maxMinutes: call.maxMinutes,
-      next: 'The call runs on its own. Follow it with phone_calls {server, call_id, wait_seconds}; it ends with a transcript.',
-      ...(placed.notice ? { notice: placed.notice } : {}),
-      ...(warning ? { warning } : {}),
-    };
-    return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
-  } catch (err) {
-    const message = err instanceof PhoneToolError ? err.message : `phone_call failed on ${env.name}`;
-    if (audit) {
-      try {
-        appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'failed', detail: { ...detail, error: message } });
-      } catch {
-        // The intent is on the ledger; the failure is reported to the caller either way.
-      }
-    }
-    throw new Error(message);
-  }
-}
-
-/** The environment's recent calls, or one call with its transcript (optionally waiting for it to end). */
-export async function handlePhoneCalls(args: Record<string, unknown>, phoneDir = process.env.SOMA_PHONE_DIR) {
-  const env = phoneServer(args.server);
-  try {
-    envPhone(env.name, env.config.phone);
-    if (!phoneDir) throw new PhoneToolError('the phone service is not configured (SOMA_PHONE_DIR)');
-    const answer = await readCalls(phoneDir, env.name, args, process.env.SOMA_REQUESTER, false);
-    return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
-  } catch (err) {
-    if (err instanceof PhoneToolError) throw new Error(err.message);
-    throw new Error(`phone_calls failed on ${env.name}`);
-  }
+  const result = await runEnvPrAction({
+    env: { name: env.name, envUser: env.config.envUser, github: env.github },
+    op: { op: action as 'approve' | 'merge', repo: args.repo, pr: args.pr, sha: args.sha, method: args.method },
+    body: args.body,
+    fetch: fetchImpl,
+    auditTool: 'gh_pr',
+    label: 'gh_pr',
+    requester: process.env.SOMA_REQUESTER,
+    auditDir: process.env.SOMA_AUDIT_DIR,
+  });
+  return {
+    content: [
+      { type: 'text' as const, text: result },
+      { type: 'text' as const, text: GH_PR_WRITE_NOTICE },
+    ],
+  };
 }
 
 // ── login: an environment user's web session (env-access WU3b, #1211) ──
@@ -1746,7 +1590,7 @@ export async function handleClickHouseQuery(args: Record<string, unknown>) {
 
 // ── MCP Server ─────────────────────────────────────────────
 
-class ServerToolsMCPServer extends BaseMcpServer {
+export class ServerToolsMCPServer extends BaseMcpServer {
   constructor() {
     super('server-tools-mcp-server');
   }
@@ -1880,6 +1724,7 @@ class ServerToolsMCPServer extends BaseMcpServer {
       {
         name: 'gh_read',
         description:
+          'Going away — use mcp__dev-tools__gh (the bot reads the same repositories). ' +
           "GET one path of a server's environment repository with the environment's own GitHub token (never shown): " +
           'commits, compare, pulls, issues, actions runs/jobs/workflows, check-runs, statuses, branches, contents, ' +
           'releases, tags, deployments. Returns {path, truncated, body} (body is the JSON answer, or its first ' +
@@ -1909,6 +1754,7 @@ class ServerToolsMCPServer extends BaseMcpServer {
       {
         name: 'gh_pr',
         description:
+          'Going away — use mcp__dev-tools__gh (view as the bot; approve and merge with account). ' +
           "Act on one GitHub PR as a server's environment user, with that environment's own token (no model reads it). " +
           "view: the PR's state, author, base, head SHA and checks. approve: only when the environment's approveWhen " +
           'holds (author, base, all checks green) and `sha` is still the head. merge: only into one of the ' +
@@ -1926,55 +1772,6 @@ class ServerToolsMCPServer extends BaseMcpServer {
             body: { type: 'string', description: 'approve: review text.' },
           },
           required: ['server', 'action', 'repo', 'pr'],
-        },
-      },
-      {
-        name: 'phone_call',
-        description:
-          "Call a phone number from a server's environment phone line (its `phone` section; see list). An AI voice agent " +
-          'talks to the person: it follows `purpose` (and `scenario`), speaks in the configured voice, answers through ' +
-          "soma-work's own model path, and hangs up when done or at the time limit. Returns {callId, status} at once — " +
-          'the call runs on its own and shows as a card in this conversation on the dashboard. Follow it with ' +
-          'phone_calls (call_id, wait_seconds). A real call costs money and reaches a person: audited. Admins, or a ' +
-          "user the environment's admin approved.",
-        inputSchema: {
-          type: 'object',
-          properties: {
-            server: { type: 'string', description: 'Server name from config (see list) whose phone line to use.' },
-            to: { type: 'string', description: 'Korean phone number to call, e.g. 010-1234-5678 or 1544-0000.' },
-            title: { type: 'string', description: "Short title for the call's card, e.g. '반품 접수 재통화'." },
-            purpose: {
-              type: 'string',
-              description:
-                'What the call is for and what to find out or get done — the agent follows it. Include the facts it ' +
-                'needs (order numbers, dates, names) and what counts as done.',
-            },
-            scenario: {
-              type: 'string',
-              description: 'Optional conversation scenario: steps, what to say if refused, when to give up.',
-            },
-            max_minutes: {
-              type: 'number',
-              description: 'Hang up after this many minutes. Default 5, capped by the line.',
-            },
-          },
-          required: ['server', 'to', 'purpose'],
-        },
-      },
-      {
-        name: 'phone_calls',
-        description:
-          "List a server's recent phone calls you placed (status, duration, lines), or read one call by call_id: " +
-          'status, endedStatus (completed only when answered), duration and the transcript (상대 = the other party, ' +
-          '에이전트 = the voice agent). With wait_seconds (≤ 300) it waits for the call to end first.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            server: { type: 'string', description: 'Server name from config (see list) whose phone line to read.' },
-            call_id: { type: 'string', description: 'One call (from phone_call). Omit to list recent calls.' },
-            wait_seconds: { type: 'number', description: 'With call_id: wait up to this long for the call to end.' },
-          },
-          required: ['server'],
         },
       },
       {
@@ -2110,10 +1907,6 @@ class ServerToolsMCPServer extends BaseMcpServer {
         return await handleGhRead(args);
       case 'gh_pr':
         return await handleGhPr(args);
-      case 'phone_call':
-        return await handlePhoneCall(args);
-      case 'phone_calls':
-        return await handlePhoneCalls(args);
       case 'db_query':
         return await handleDbQuery(args);
       case 'redis_query':

@@ -11,7 +11,12 @@ import * as path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { CronStorage, isValidCronExpression, isValidCronName } from '@soma/process-shared/cron/cron-storage.js';
+import {
+  CronStorage,
+  describeCronPrecheck,
+  isValidCronExpression,
+  isValidCronName,
+} from '@soma/process-shared/cron/cron-storage.js';
 import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 
 const logger = new StderrLogger('CronMcpServer');
@@ -431,7 +436,7 @@ export function handleUpdate(
   };
 }
 
-function handleHistory(
+export function handleHistory(
   args: Record<string, any>,
   context: CronContext,
   storage: CronStorage,
@@ -446,10 +451,12 @@ function handleHistory(
   }
 
   const lines = history.map((r) => {
-    const status = r.status === 'success' ? '✅' : r.status === 'failed' ? '❌' : '⏳';
+    const status = r.status === 'success' ? '✅' : r.status === 'failed' ? '❌' : r.status === 'skipped' ? '⏭️' : '⏳';
     const time = r.executedAt.slice(0, 19).replace('T', ' ');
+    // A collapsed precheck row stands for this many consecutive fires; `time` is the newest.
+    const repeatPart = r.repeats ? ` ×${r.repeats}` : '';
     const errPart = r.error ? ` | err: ${r.error.substring(0, 80)}` : '';
-    return `${status} ${time} | **${r.jobName}** | ${r.executionPath}${errPart}`;
+    return `${status} ${time} | **${r.jobName}** | ${r.executionPath}${repeatPart}${errPart}`;
   });
 
   const header = name ? `Execution history for '${name}'` : 'Cron execution history';
@@ -475,7 +482,12 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
     // listing is unchanged, shown otherwise — a grant nobody can see is a
     // grant nobody audits.
     const allowStr = j.runAllowlist?.length ? ` | run-allow:${j.runAllowlist.map((u) => `<@${u}>`).join(',')}` : '';
-    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${allowStr} | last: ${j.lastRunMinute || 'never'}\n  prompt: ${j.prompt.substring(0, 100)}`;
+    // Set only in the jobs file on the host; no cron tool can change it. Shown so a job that seldom fires explains itself.
+    const precheck = describeCronPrecheck(j.precheck);
+    const precheckStr = precheck ? ` | precheck:${precheck} (host-set, read-only)` : '';
+    // The last real fire. lastRunMinute is the dedup key, which a precheck skip also advances.
+    const last = j.lastRunAt ? j.lastRunAt.slice(0, 16) : 'never';
+    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${allowStr}${precheckStr} | last: ${last}\n  prompt: ${j.prompt.substring(0, 100)}`;
   });
 
   const header = isAdmin

@@ -556,6 +556,30 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
   });
 
+  // Bot review of #1553 at 789802b3 (P1): without a work root the folder is taken by its real path too — a link to an
+  // existing folder, or a trailing slash, is not a folder that "changed" while the profile was made.
+  it.each([
+    ['a link to it', 'link'],
+    ['a trailing slash', 'slash'],
+  ])('no work root, an existing folder named through %s: the profile is made on its real path and the CLI starts', async (_what, how) => {
+    const real = fs.mkdtempSync(path.join(dir, 'rootless-'));
+    const named = how === 'link' ? `${real}-link` : `${real}${path.sep}`;
+    if (how === 'link') fs.symlinkSync(real, named);
+    const seen: string[] = [];
+    const session = serve('envDump', {
+      materialize: async (_frame, cwd) => {
+        seen.push(cwd);
+        return [];
+      },
+    });
+    session.main.send(spawnFrame(named));
+    session.main.send({ type: 'stdin-end' });
+    await until(() => session.exit(), 10_000, 'exit');
+    expect(seen).toEqual([fs.realpathSync(real)]);
+    expect(session.received.some((f) => f.type === 'error')).toBe(false);
+    expect(session.events.some((e) => e.type === 'spawned')).toBe(true);
+  });
+
   it('a spawn frame with a profile is refused by a node that cannot make one', async () => {
     const root = fs.mkdtempSync(path.join(dir, 'root-'));
     const session = serve('envDump', { workRoot: root });
