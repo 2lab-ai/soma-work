@@ -56,6 +56,7 @@ afterEach(() => {
 function port() {
   return createNodeTurns({
     nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
+    notifyOwner: async () => undefined,
     hub: {
       openChannel: (nodeId: string, request: ChannelRequest): Promise<FrameChannel> => {
         if (!online) return services.hub.openChannel(nodeId, request);
@@ -74,7 +75,12 @@ function port() {
 
 /** One SDK spawn of the card's turn, through the tracked spawner (the registry owns the child). */
 function spawnTurn() {
-  const prepared = port().prepare({ sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV });
+  const prepared = port().prepare({
+    sessionOwner: 'U0OWNER',
+    sessionKey: SESSION,
+    placement: PLACEMENT,
+    mainEnv: MAIN_ENV,
+  });
   const spawner = createTrackedClaudeProcessSpawner(undefined, { sessionKey: SESSION }, prepared.factory);
   const options: SpawnOptions = {
     command: '/main/only/claude',

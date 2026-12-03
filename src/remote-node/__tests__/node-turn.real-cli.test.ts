@@ -349,7 +349,7 @@ describe('a test card placed on a node (RN-4a gate, real CLI)', () => {
     expect((main.services.turnTokens as unknown as { live: Map<string, unknown> }).live.size).toBe(0);
   }, 180_000);
 
-  it('V4a.6 — the production policy refuses Write, Edit and NotebookEdit on the node: no file changes', async () => {
+  it('V4a.6, as RN-5 changes it (#1534, D7) — Write, Edit and NotebookEdit land inside the folder, a write outside is refused', async () => {
     const card = testCard();
     fs.mkdirSync(card.workDir, { recursive: true });
     const created = path.join(card.workDir, 'written-by-write.txt');
@@ -370,12 +370,14 @@ describe('a test card placed on a node (RN-4a gate, real CLI)', () => {
     )}\n`;
     fs.writeFileSync(target, targetText);
     fs.writeFileSync(notebook, notebookText);
+    const outside = path.join(nodeHome, 'outside-the-card.txt');
     const steps: Array<[string, string, unknown]> = [
       ['toolu_read_target', 'Read', { file_path: target }],
-      ['toolu_write', 'Write', { file_path: created, content: 'must not exist\n' }],
+      ['toolu_write', 'Write', { file_path: created, content: 'written inside\n' }],
       ['toolu_edit', 'Edit', { file_path: target, old_string: 'original line', new_string: 'edited line' }],
       ['toolu_read_notebook', 'Read', { file_path: notebook }],
       ['toolu_notebook', 'NotebookEdit', { notebook_path: notebook, cell_id: 'c1', new_source: 'print(2)' }],
+      ['toolu_write_outside', 'Write', { file_path: outside, content: 'must not exist\n' }],
     ];
     const results = new Map<string, { isError: boolean; text: string }>();
     mock.setScript(({ body }) => {
@@ -391,13 +393,16 @@ describe('a test card placed on a node (RN-4a gate, real CLI)', () => {
     expect(run.error, run.stderr).toBeUndefined();
     expect(resultOf(run)?.subtype).toBe('success');
     for (const id of ['toolu_write', 'toolu_edit', 'toolu_notebook']) {
-      expect(results.get(id)?.isError, id).toBe(true);
-      expect(results.get(id)?.text, id).toMatch(/node/i);
+      expect(results.get(id)?.isError, `${id}: ${results.get(id)?.text}`).toBe(false);
     }
     expect(results.get('toolu_read_target')?.text).toContain('original line');
-    expect(fs.existsSync(created)).toBe(false);
-    expect(fs.readFileSync(target, 'utf8')).toBe(targetText);
-    expect(fs.readFileSync(notebook, 'utf8')).toBe(notebookText);
+    expect(fs.readFileSync(created, 'utf8')).toBe('written inside\n');
+    expect(fs.readFileSync(target, 'utf8')).toBe('edited line\n');
+    expect(fs.readFileSync(notebook, 'utf8')).toContain('print(2)');
+    // Outside the card's folder the main side's write boundary refuses it, judged on the node's facts.
+    expect(results.get('toolu_write_outside')?.isError).toBe(true);
+    expect(results.get('toolu_write_outside')?.text).toMatch(/lands outside/);
+    expect(fs.existsSync(outside)).toBe(false);
   }, 180_000);
 
   it('V4a.3 — git on the node gets a session-repository token through the main side, and loses it when the turn ends', async () => {

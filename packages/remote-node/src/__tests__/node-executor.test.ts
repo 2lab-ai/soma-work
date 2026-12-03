@@ -812,6 +812,23 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     }
   });
 
+  it('refuses work when the ps on PATH cannot give the listing the cleanup takes (#1545 b)', async () => {
+    const saved = process.env.PATH;
+    const bin = path.join(dir, 'broken-ps-bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\necho "ps: illegal option" >&2\nexit 1\n', { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${saved ?? '/usr/bin:/bin'}`;
+    try {
+      const session = serve('echo', { baseEnv: { PATH: saved ?? '/usr/bin:/bin' } });
+      session.main.send(spawnFrame(dir));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/cannot list its processes.*ps .*failed/);
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
+
   it.runIf(process.platform === 'darwin')(
     'refuses work when its Perl cannot run syscall, and the refusal says why',
     async () => {

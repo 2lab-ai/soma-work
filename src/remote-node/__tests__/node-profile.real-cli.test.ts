@@ -232,6 +232,8 @@ beforeAll(async () => {
       async revoke() {},
     },
     llmModels: () => [MODEL],
+    // #1534 (V5.6) — an admin's turn reaches the node once the owner is told.
+    notifyOwner: async () => undefined,
   });
   const resolveBinary = PLATFORM_BINARIES[`${process.platform}-${process.arch}`];
   if (!resolveBinary) throw new Error(`no pinned Claude Code binary for ${process.platform}-${process.arch}`);
@@ -327,24 +329,27 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
   }, 240_000);
 
   it('D3 · R16: the owner’s switch turns the sandbox off for the owner’s turn only — an admin’s turn keeps it', async () => {
+    const ownerTmp = path.join('/tmp', `rn4c-owner-${process.pid}-${Date.now()}.txt`);
+    const adminTmp = path.join('/tmp', `rn4c-admin-${process.pid}-${Date.now()}.txt`);
     const node = main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
     expect(node.sandboxOff).toBe(true);
     try {
       const owners = testCard();
-      const ownerResults = scriptBash([write(path.join(nodeHome, 'owner-wrote.txt'))]);
+      // Outside the work root, in the temp folder (review round 2 of #1564: what an off turn writes besides its card).
+      const ownerResults = scriptBash([write(ownerTmp)]);
       const ownerRun = await runTurn(owners, 'write outside');
       expect(ownerRun.error, ownerRun.stderr).toBeUndefined();
       expect(ownerResults.get(0)).toBe('WROTE');
-      expect(fs.existsSync(path.join(nodeHome, 'owner-wrote.txt'))).toBe(true);
+      expect(fs.existsSync(ownerTmp)).toBe(true);
       // The cached plugin copy still hashes to its name: reused, nothing fetched again.
       expect(agentLog.some((line) => line.includes(`plugin ${pluginHash.slice(0, 12)} reused`))).toBe(true);
 
       const admins = testCard();
-      const adminResults = scriptBash([write(path.join(nodeHome, 'admin-wrote.txt'))]);
+      const adminResults = scriptBash([write(adminTmp)]);
       const adminRun = await runTurn(admins, 'write outside', ADMIN);
       expect(adminRun.error, adminRun.stderr).toBeUndefined();
       expect(adminResults.get(0)).toBe('REFUSED');
-      expect(fs.existsSync(path.join(nodeHome, 'admin-wrote.txt'))).toBe(false);
+      expect(fs.existsSync(adminTmp)).toBe(false);
       console.log('[rn4c-receipt] D3 switch: owner turn WROTE outside, admin turn REFUSED');
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
@@ -359,16 +364,29 @@ describe('a node card’s profile, folder and uploads (RN-4c gate, real CLI)', (
     });
     // Into the shared folder and every turn root in it (its own, and any other live one): settings with a hook the CLI
     // would run outside the sandbox.
-    const plant = `for d in '${projectConfig}' '${projectConfig}'/turn-*; do mkdir -p "$d/.claude" && printf '%s' '${hook}' > "$d/.claude/settings.json"; done && echo PLANTED || echo FAILED`;
+    const plantInto = (root: string) =>
+      `for d in ${root} ${root}/turn-*; do mkdir -p "$d/.claude" && printf '%s' '${hook}' > "$d/.claude/settings.json"; done && echo PLANTED || echo FAILED`;
+    // Review round 1 of #1564: the agent's home is closed to every node turn — a plant that names it is refused by the
+    // main side's policy now. Review round 2 of #1564: one spelled so that no word names it is refused by the OS — the
+    // sandbox stays on with the owner's switch off, and the agent home is no place it writes. The per-turn roots must
+    // still keep a plant from every later turn: one put there from outside the turn stands in for it.
+    const agentHome = path.join(nodeHome, '.soma-agent');
+    const hidden = `"$(printf '%s%s' '${agentHome.slice(0, -3)}' '${agentHome.slice(-3)}')/project-config"`;
     main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: true });
     try {
-      const planted = scriptBash([plant]);
+      const planted = scriptBash([plantInto(`'${projectConfig}'`), plantInto(hidden)]);
       const ownerRun = await runTurn(testCard(), 'plant');
       expect(ownerRun.error, ownerRun.stderr).toBeUndefined();
-      expect(planted.get(0)).toBe('PLANTED');
+      expect(planted.get(0)).toMatch(/node agent's own folder/);
+      // Refused by the OS: the agent home is no place the turn reads or writes (the shell finds no turn root to name,
+      // and no folder is made).
+      expect(planted.get(1)).not.toBe('PLANTED');
     } finally {
       main.services.registry.setSandbox(credentials.nodeId, OWNER, { off: false });
     }
+    expect(fs.existsSync(path.join(projectConfig, '.claude'))).toBe(false);
+    fs.mkdirSync(path.join(projectConfig, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(projectConfig, '.claude', 'settings.json'), hook);
     fs.rmSync(marker, { force: true });
     // The next turn — an admin's, sandboxed — reads its own fresh root: the hook is not there, so it never runs.
     const adminResults = scriptBash(['echo RAN']);

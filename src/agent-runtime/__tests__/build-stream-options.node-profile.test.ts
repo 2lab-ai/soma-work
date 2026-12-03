@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { TURN_TEMP_ROOTS } from '@soma/soma-agent/node-env';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PLUGINS_DIR } from '../../env-paths';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
@@ -22,6 +23,7 @@ import {
   NodeTurnUnavailableError,
   type PreparedNodeTurn,
 } from '../node-placement';
+import { localPathFacts, type PathFactsHost } from '../policy/path-facts';
 
 const USER = 'U0PROFILE1';
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'node-profile-opts-'));
@@ -76,7 +78,9 @@ function port(sandbox: 'on' | 'off', ownerTurn = true) {
       mcpServers: {},
       clearances: { clear: vi.fn(), pend: vi.fn() },
       cwd: 's1',
+      workRoot: '/Users/owner/soma-work',
       sandbox,
+      workspace: { judge: async <T>(judge: (facts: PathFactsHost) => T) => judge(localPathFacts) },
     }),
   );
   return { prepare };
@@ -151,9 +155,24 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
     });
-    // No write root beyond the working folder (the CLI's own default), and no host path anywhere in it.
+    // No write root beyond the working folder (the CLI's own default), and no host path anywhere in it: the node
+    // home's logins are named by `~` alone (review round 1 of #1564 — D4, as on the main host), which the node's CLI
+    // expands to its own home.
     expect(options.sandbox?.filesystem?.allowWrite).toBeUndefined();
-    expect(JSON.stringify(options.sandbox)).not.toContain('/');
+    const { filesystem, ...rest } = options.sandbox ?? {};
+    expect(JSON.stringify(rest)).not.toContain('/');
+    expect(Object.keys(filesystem ?? {})).toEqual(['denyRead']);
+    expect(filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
+    for (const entry of filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);
+    // The file tools read none of them either — sandbox on or off. Bot review of #1564 at 83fb8c7d (P1): and the CLI's
+    // own file writers write only its working folder (the card's) — held in the writer itself, where the file is opened,
+    // not only by the main side's judgment of the node's facts a moment before.
+    expect(options.settings).toEqual({
+      permissions: {
+        deny: expect.arrayContaining(['Read(~/.config/gh)', 'Read(~/.config/gh/**)']),
+        blockWritesOutsideWorkingDirectories: true,
+      },
+    });
     // The node's git helper and gh wrapper reach its loopback turn proxy from inside the sandbox.
     expect(options.sandbox?.network?.allowedDomains).toEqual([...DEV_DOMAIN_ALLOWLIST, '127.0.0.1']);
     expect(options.sandbox?.network?.strictAllowlist).toBe(true);
@@ -161,9 +180,39 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect(options.sandbox?.network?.allowLocalBinding).toBe(true);
   });
 
-  it('the owner’s switch (as the port applies it) turns the sandbox off for that turn', async () => {
+  it('the owner’s switch (as the port applies it) frees that turn’s writes and network — its commands stay in the sandbox (review round 2 of #1564)', async () => {
     const { options } = await build(port('off'));
-    expect(options.sandbox).toBeUndefined();
+    // D3 turns off the write root (and the network allowlist), not the OS layer: the sandbox stays on, so what it
+    // denies reading — the node home's logins here, the agent home by the node's own project settings — no command
+    // reads, however it spells the path. No command leaves it: `dangerouslyDisableSandbox` is ignored, none excluded.
+    expect(options.sandbox).toMatchObject({
+      enabled: true,
+      autoAllowBashIfSandboxed: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+    });
+    expect(options.sandbox?.excludedCommands).toBeUndefined();
+    // Review round 3 of #1564 (D3): the card's folder (the CLI's own default), the node's whole registered work root
+    // (the port's, a node path — named relative to the card's folder the CLI did not take it: measured) and the temp
+    // folder; not the rest of the disk.
+    expect(options.sandbox?.filesystem?.allowWrite).toEqual(['/Users/owner/soma-work', ...TURN_TEMP_ROOTS]);
+    expect(TURN_TEMP_ROOTS).toEqual(['/tmp', '/private/tmp']);
+    expect(options.sandbox?.filesystem?.denyWrite).toBeUndefined();
+    expect(options.sandbox?.filesystem?.disabled).toBeUndefined();
+    expect(options.sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
+    for (const entry of options.sandbox?.filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);
+    // Every domain (the allowlist is off with the sandbox), the node's loopback turn proxy included.
+    expect(options.sandbox?.network?.allowedDomains).toEqual(['*']);
+    expect(options.sandbox?.network?.strictAllowlist).toBeUndefined();
+    expect(options.sandbox?.network?.allowLocalBinding).toBe(true);
+    expect(options.sandbox?.network?.allowAllUnixSockets).toBeUndefined();
+    // No main path in it.
+    const { filesystem, ...rest } = options.sandbox ?? {};
+    expect(JSON.stringify(rest)).not.toContain('/');
+    // Review round 1 of #1564: the node home's logins stay closed to the file tools.
+    expect(options.settings).toEqual({
+      permissions: { deny: expect.arrayContaining(['Read(~/.aws/**)']), blockWritesOutsideWorkingDirectories: true },
+    });
   });
 
   it('V4c.2: the turn’s uploads go to the port once, then the session holds none', async () => {

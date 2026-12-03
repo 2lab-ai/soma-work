@@ -53,12 +53,17 @@
  * the path between the two — by a concurrent command the session runs inside
  * its own root — is not seen. Closing that needs the write itself confined
  * (the SDK process sandboxed, or a separate OS user), not a check before it.
+ *
+ * Every fact the check reads — an entry, a link, a real path, a folder's git
+ * repository, the home directory — comes from a {@link PathFactsHost}: this
+ * host's file system by default, a remote node's for a card placed there
+ * (#1534, D7 — the node answers the facts, this code judges them,
+ * `src/remote-node/workspace-host.ts`). A fact the host cannot give refuses
+ * the write.
  */
 
-import { spawnSync } from 'node:child_process';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { localPathFacts, type PathFactsHost, PathFactsUnknown } from './path-facts';
 
 /**
  * The native tools that can write a local path the call chooses (`writeTargets`).
@@ -80,10 +85,6 @@ export type NativeWriteCheck = (toolName: string, input: Record<string, unknown>
 type Targets = { ok: true; targets: string[] } | { ok: false; reason: string };
 type Resolved = { ok: true; path: string } | { ok: false; reason: string };
 
-function errorCode(error: unknown): string | undefined {
-  return (error as NodeJS.ErrnoException | undefined)?.code;
-}
-
 function requiredPath(toolName: string, input: Record<string, unknown>, property: string): Targets {
   const raw = input[property];
   if (typeof raw !== 'string' || raw.trim() === '') {
@@ -100,14 +101,14 @@ function requiredPath(toolName: string, input: Record<string, unknown>, property
  * spelling as written is kept as well. A write is allowed only when all land
  * inside a root, so no reading the SDK might use is left unchecked.
  */
-function readings(raw: string, cwd: string): string[] {
+function readings(raw: string, cwd: string, facts: PathFactsHost): string[] {
   const against = (p: string) => (path.isAbsolute(p) ? p : `${cwd}/${p}`);
   const trimmed = raw.trim();
   const expanded =
     trimmed === '~'
-      ? os.homedir()
+      ? facts.homedir()
       : trimmed.startsWith('~/')
-        ? path.join(os.homedir(), trimmed.slice(2))
+        ? path.join(facts.homedir(), trimmed.slice(2))
         : against(trimmed);
   const out = new Set<string>();
   for (const p of [against(raw), expanded]) {
@@ -124,36 +125,23 @@ function readings(raw: string, cwd: string): string[] {
  * Outside a repository the SDK cannot create one, so nothing is written; when
  * git cannot say, the write is refused.
  */
-function worktreeTargets(toolName: string, cwd: string, name: unknown): Targets {
+function worktreeTargets(toolName: string, cwd: string, name: unknown, facts: PathFactsHost): Targets {
   if (name !== undefined && (typeof name !== 'string' || name === '')) {
     return { ok: false, reason: `${toolName} names no usable worktree (name)` };
   }
-  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {
-    cwd,
-    encoding: 'utf8',
-    timeout: 5000,
-    env: { ...process.env, LC_ALL: 'C' },
-  });
-  if (git.error)
-    return { ok: false, reason: `${toolName}: cannot tell where the worktree goes (${git.error.message})` };
-  if (git.status !== 0) {
-    return /not a git repository/i.test(git.stderr)
-      ? { ok: true, targets: [] }
-      : {
-          ok: false,
-          reason: `${toolName}: cannot tell where the worktree goes (${git.stderr.trim() || `git exit ${git.status}`})`,
-        };
+  const git = facts.gitRepository(cwd);
+  if (git.repository === 'no') return { ok: true, targets: [] };
+  if (git.repository === 'unknown') {
+    return { ok: false, reason: `${toolName}: cannot tell where the worktree goes (${git.reason})` };
   }
-  const [top, common] = git.stdout.trim().split('\n');
   const repositories = new Set<string>();
-  if (top) repositories.add(top);
-  if (common) repositories.add(path.basename(common) === '.git' ? path.dirname(common) : common);
-  if (repositories.size === 0) return { ok: false, reason: `${toolName}: cannot tell where the worktree goes` };
+  repositories.add(git.top);
+  repositories.add(path.basename(git.common) === '.git' ? path.dirname(git.common) : git.common);
   return { ok: true, targets: [...repositories].map((r) => `${r}/.claude/worktrees/${name ?? 'new-worktree'}`) };
 }
 
 /** The local paths a call writes, as the call names them (relative ones against `cwd`). */
-function writeTargets(toolName: string, input: Record<string, unknown>, cwd: string): Targets {
+function writeTargets(toolName: string, input: Record<string, unknown>, cwd: string, facts: PathFactsHost): Targets {
   switch (toolName) {
     case 'Write':
     case 'Edit':
@@ -177,14 +165,14 @@ function writeTargets(toolName: string, input: Record<string, unknown>, cwd: str
       // working directory moves there, and sandboxed Bash writes its working directory.
       return input.path !== undefined && input.name === undefined
         ? requiredPath(toolName, input, 'path')
-        : worktreeTargets(toolName, cwd, input.name);
+        : worktreeTargets(toolName, cwd, input.name, facts);
     case 'Agent': {
       // `cwd` (in the CLI's schema; the public 0.3.284 one omits it) is the subagent's
       // working directory, which its sandboxed Bash writes, as above.
       const targets: string[] = [];
       for (const part of [
         input.cwd === undefined ? null : requiredPath(toolName, input, 'cwd'),
-        input.isolation === 'worktree' ? worktreeTargets(toolName, cwd, undefined) : null,
+        input.isolation === 'worktree' ? worktreeTargets(toolName, cwd, undefined, facts) : null,
       ]) {
         if (part === null) continue;
         if (!part.ok) return part;
@@ -201,30 +189,21 @@ function writeTargets(toolName: string, input: Record<string, unknown>, cwd: str
  * Where a write to `target` (absolute, lexically normalized) lands: the deepest
  * existing ancestor through `realpath`, then the missing names as written.
  */
-function resolveWriteTarget(target: string): Resolved {
+function resolveWriteTarget(target: string, facts: PathFactsHost): Resolved {
   const missing: string[] = [];
   let current = target;
   for (;;) {
-    try {
-      const real = fs.realpathSync.native(current);
-      return { ok: true, path: missing.length ? path.join(real, ...missing.reverse()) : real };
-    } catch (error) {
-      const code = errorCode(error);
-      if (code !== 'ENOENT') {
-        // ELOOP, EACCES, ENOTDIR, …: where the write would land is unknown.
-        return { ok: false, reason: `cannot resolve ${current} (${code ?? 'error'})` };
-      }
+    const real = facts.realpath(current);
+    if (real.ok) return { ok: true, path: missing.length ? path.join(real.value, ...missing.reverse()) : real.value };
+    if (real.code !== 'ENOENT') {
+      // ELOOP, EACCES, ENOTDIR, …: where the write would land is unknown.
+      return { ok: false, reason: `cannot resolve ${current} (${real.code})` };
     }
     // `current` does not resolve. A name that exists but does not resolve is a
     // dangling symbolic link: a write through it creates the link's target.
-    try {
-      fs.lstatSync(current);
-      return { ok: false, reason: `${current} is a symbolic link to a missing target` };
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') {
-        return { ok: false, reason: `cannot inspect ${current} (${errorCode(error) ?? 'error'})` };
-      }
-    }
+    const own = facts.lstat(current);
+    if (own.ok) return { ok: false, reason: `${current} is a symbolic link to a missing target` };
+    if (own.code !== 'ENOENT') return { ok: false, reason: `cannot inspect ${current} (${own.code})` };
     const parent = path.dirname(current);
     if (parent === current) return { ok: false, reason: `nothing of ${target} exists` };
     missing.push(path.basename(current));
@@ -249,13 +228,11 @@ const MAX_LINKS = 40;
  * could have put it there — refuses the root. So does a root that is itself a
  * symbolic link. A missing rest is appended as named.
  */
-function canonicalRoot(root: string, known: readonly string[]): Resolved {
+function canonicalRoot(root: string, known: readonly string[], facts: PathFactsHost): Resolved {
   const self = path.resolve(root);
-  try {
-    if (fs.lstatSync(self).isSymbolicLink()) return { ok: false, reason: `${self} is a symbolic link` };
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') return { ok: false, reason: `cannot inspect ${self}` };
-  }
+  const own = facts.lstat(self);
+  if (own.ok && own.value.kind === 'symlink') return { ok: false, reason: `${self} is a symbolic link` };
+  if (!own.ok && own.code !== 'ENOENT') return { ok: false, reason: `cannot inspect ${self}` };
   const pending = self.split(path.sep).filter(Boolean);
   let current: string = path.sep;
   let links = 0;
@@ -267,33 +244,25 @@ function canonicalRoot(root: string, known: readonly string[]): Resolved {
       continue;
     }
     const next = path.join(current, name);
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(next);
-    } catch (error) {
-      if (errorCode(error) === 'ENOENT') return { ok: true, path: path.join(next, ...pending) };
-      return { ok: false, reason: `cannot inspect ${next} (${errorCode(error) ?? 'error'})` };
+    const entry = facts.lstat(next);
+    if (!entry.ok) {
+      if (entry.code === 'ENOENT') return { ok: true, path: path.join(next, ...pending) };
+      return { ok: false, reason: `cannot inspect ${next} (${entry.code})` };
     }
-    if (stat.isSymbolicLink()) {
+    if (entry.value.kind === 'symlink') {
       if (known.some((r) => isInside(next, r))) {
         return { ok: false, reason: `${next} is a symbolic link at or inside a writable directory` };
       }
       if (++links > MAX_LINKS) return { ok: false, reason: `too many symbolic links in ${self}` };
-      let target: string;
-      try {
-        target = fs.readlinkSync(next);
-      } catch (error) {
-        return { ok: false, reason: `cannot read ${next} (${errorCode(error) ?? 'error'})` };
-      }
-      pending.unshift(...target.split(path.sep).filter(Boolean));
-      if (path.isAbsolute(target)) current = path.sep;
+      const target = facts.readlink(next);
+      if (!target.ok) return { ok: false, reason: `cannot read ${next} (${target.code})` };
+      pending.unshift(...target.value.split(path.sep).filter(Boolean));
+      if (path.isAbsolute(target.value)) current = path.sep;
       continue;
     }
-    try {
-      current = fs.realpathSync.native(next);
-    } catch (error) {
-      return { ok: false, reason: `cannot resolve ${next} (${errorCode(error) ?? 'error'})` };
-    }
+    const real = facts.realpath(next);
+    if (!real.ok) return { ok: false, reason: `cannot resolve ${next} (${real.code})` };
+    current = real.value;
   }
   return { ok: true, path: current };
 }
@@ -307,12 +276,12 @@ type Roots = { ok: true; paths: string[] } | { ok: false; reason: string };
  * that cannot be trusted makes none of them trusted: where it really is, and so
  * which links inside it the session made, is no longer known.
  */
-function canonicalRoots(roots: readonly string[]): Roots {
+function canonicalRoots(roots: readonly string[], facts: PathFactsHost): Roots {
   let known: string[] = [];
   for (let round = 0; round <= roots.length + 1; round++) {
     const paths: string[] = [];
     for (const root of roots) {
-      const resolved = canonicalRoot(root, known);
+      const resolved = canonicalRoot(root, known, facts);
       if (!resolved.ok) return resolved;
       paths.push(resolved.path);
     }
@@ -329,9 +298,10 @@ function checkTarget(
   roots: readonly string[],
   cwd: string,
   shown: string,
+  facts: PathFactsHost,
 ): string | null {
-  for (const joined of readings(raw, cwd)) {
-    const outside = checkReading(toolName, raw, joined, roots, shown);
+  for (const joined of readings(raw, cwd, facts)) {
+    const outside = checkReading(toolName, raw, joined, roots, shown, facts);
     if (outside !== null) return outside;
   }
   return null;
@@ -344,25 +314,24 @@ function checkReading(
   joined: string,
   roots: readonly string[],
   shown: string,
+  facts: PathFactsHost,
 ): string | null {
   // The OS climbs `..` from a symbolic link's target, `path.resolve` from the
   // link's own name: the two can land in different directories.
   if (joined.split('/').includes('..')) return `${toolName} to ${raw}: a path with \`..\` is not allowed`;
-  const target = resolveWriteTarget(path.resolve(joined));
+  const target = resolveWriteTarget(path.resolve(joined), facts);
   if (!target.ok) return `${toolName} to ${raw}: ${target.reason}`;
   const insideRoot = roots.some((root) => isInside(target.path, root));
   if (!insideRoot) {
     return `${toolName} to ${raw} lands outside the session's writable directories (${shown})`;
   }
-  try {
-    const stat = fs.statSync(target.path);
-    if (stat.isFile() && stat.nlink > 1) {
-      return `${toolName} to ${raw}: the file has ${stat.nlink} hard links, so writing it changes a file elsewhere`;
+  const stat = facts.stat(target.path);
+  if (stat.ok) {
+    if (stat.value.kind === 'file' && stat.value.nlink > 1) {
+      return `${toolName} to ${raw}: the file has ${stat.value.nlink} hard links, so writing it changes a file elsewhere`;
     }
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') {
-      return `${toolName} to ${raw}: cannot inspect the target (${errorCode(error) ?? 'error'})`;
-    }
+  } else if (stat.code !== 'ENOENT') {
+    return `${toolName} to ${raw}: cannot inspect the target (${stat.code})`;
   }
   return null;
 }
@@ -374,20 +343,32 @@ function checkReading(
  * Roots are resolved on every call, so a root created after the session
  * started (the working directory, recreated) counts once it exists.
  */
-export function createNativeWriteCheck(roots: readonly string[], cwd: string): NativeWriteCheck {
+export function createNativeWriteCheck(
+  roots: readonly string[],
+  cwd: string,
+  facts: PathFactsHost = localPathFacts,
+): NativeWriteCheck {
   const shown = roots.length ? roots.join(', ') : '(none)';
   return (toolName, input) => {
-    const targets = writeTargets(toolName, input, cwd);
-    if (!targets.ok) return targets.reason;
-    if (targets.targets.length === 0) return null;
-    const canonical = canonicalRoots(roots);
-    if (!canonical.ok) {
-      return `${toolName}: the session's writable directories (${shown}) cannot be trusted — ${canonical.reason}; no native write is allowed until they are restored`;
+    try {
+      const targets = writeTargets(toolName, input, cwd, facts);
+      if (!targets.ok) return targets.reason;
+      if (targets.targets.length === 0) return null;
+      const canonical = canonicalRoots(roots, facts);
+      if (!canonical.ok) {
+        return `${toolName}: the session's writable directories (${shown}) cannot be trusted — ${canonical.reason}; no native write is allowed until they are restored`;
+      }
+      for (const raw of targets.targets) {
+        const outside = checkTarget(toolName, raw, canonical.paths, cwd, shown, facts);
+        if (outside !== null) return outside;
+      }
+      return null;
+    } catch (error) {
+      // A remote node's fact this host does not have (#1534): the write is refused, never judged on a guess.
+      if (error instanceof PathFactsUnknown) {
+        return `${toolName}: where it writes is not known — the node's answer about the path is incomplete (${error.message}); the write is refused`;
+      }
+      throw error;
     }
-    for (const raw of targets.targets) {
-      const outside = checkTarget(toolName, raw, canonical.paths, cwd, shown);
-      if (outside !== null) return outside;
-    }
-    return null;
   };
 }

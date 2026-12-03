@@ -30,6 +30,11 @@ vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: tenantMock }));
 vi.mock('../auth/query-env-builder', () => ({ buildQueryEnv: buildQueryEnvMock }));
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({ buildStreamOptions: buildStreamOptionsMock }));
+// #1534 — the dispatch gate lets this placed card through (its own test: claude-handler.node-dispatch.test.ts).
+vi.mock('../remote-node-dispatch', () => ({
+  resolveNodeDispatch: async (session?: { nodePlacement?: unknown }) =>
+    session?.nodePlacement === undefined ? { kind: 'local' } : { kind: 'node', port: { prepare: () => undefined } },
+}));
 
 import { NodeTurnUnavailableError } from '../agent-runtime/node-placement';
 import { ClaudeHandler } from '../claude-handler';

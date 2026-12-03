@@ -5,6 +5,7 @@
  * those values (a frame that did carry one is not sent); the relay's `mcp` frames and the file bridge's `rpc` calls ride
  * the turn's one data connection; the turn's end ends its records and servers. A turn without the policy gets no server.
  */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -18,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeTurnPolicy } from '../../agent-runtime/node-placement';
 import { evaluateToolPolicy } from '../../agent-runtime/policy/tool-policy';
 import { RemoteSpawnRefusedError } from '../../agent-runtime/remote/remote-claude-process';
+import { LAUNCH_SCRIPT } from '../../sandbox/mcp-launch-dir';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import type { CallClearance } from '../call-clearance';
 import { GitCredentials } from '../git-credentials';
@@ -99,6 +101,7 @@ function nodeTurns() {
   return createNodeTurns({
     // #1533 — the node's registry row: its owner and work root (the card's folder goes relative to it).
     nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
+    notifyOwner: async () => undefined,
     hub: {
       openChannel: (_nodeId: string, request: { sessionKey: string; turnId: string }): Promise<FrameChannel> => {
         const { main, node } = channelPair();
@@ -158,6 +161,7 @@ async function waitFor<T>(probe: () => T | undefined | false, what: string, ms =
 describe('a node turn’s MCP servers (V4b.3)', () => {
   it('relays the main side’s servers, keeps in-process ones (gated), and passes on only what carries nothing of ours', () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -166,21 +170,26 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
       policy,
     });
     const servers = prepared.mcpServers as Record<string, Record<string, unknown>>;
+    // Every stdio server the node starts, starts from / (review round 4 of #1564).
+    const fromRoot = ['-c', LAUNCH_SCRIPT, 'mcp-launch', '/'];
     for (const name of ['github', 'slack-mcp', 'remote-api', 'model-command']) {
       expect(servers[name], name).toEqual({
         type: 'stdio',
-        command: 'soma-agent',
-        args: ['mcp-relay', expect.stringMatching(/^[A-Za-z0-9_-]{16}$/)],
+        command: '/bin/sh',
+        args: [...fromRoot, 'soma-agent', 'mcp-relay', expect.stringMatching(/^[A-Za-z0-9_-]{16}$/)],
       });
     }
-    const ids = ['github', 'slack-mcp', 'remote-api', 'model-command'].map((n) => (servers[n].args as string[])[1]);
+    const ids = ['github', 'slack-mcp', 'remote-api', 'model-command'].map(
+      (n) => (servers[n].args as string[]).slice(-1)[0],
+    );
     expect(new Set(ids).size).toBe(4);
-    expect(servers.context7).toEqual({ command: 'npx', args: ['-y', '@upstash/context7-mcp'] });
+    expect(servers.context7).toEqual({ command: '/bin/sh', args: [...fromRoot, 'npx', '-y', '@upstash/context7-mcp'] });
     expect(servers['permission-prompt'].type).toBe('sdk');
   });
 
   it('the spawn frame — env and --mcp-config — holds no forbidden key and no main secret value', async () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -206,8 +215,31 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
     expect(inspectSpawnFrame(spawn, { secretValues: Object.values(SERVER_SECRETS) })).toEqual([]);
   });
 
+  // Review round 1 of #1564 (astra P1): `--token=-…` — a credential flag's value that starts with `-` — kept the server
+  // on the node, value and all. Now it is relayed, and the final spawn frame holds nothing of the value.
+  it('a credential flag whose value starts with - is relayed: the spawn frame holds none of the value', async () => {
+    const VALUE = '-abcSECRET1534xyz-dash-led';
+    const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: { dashed: { command: 'x-mcp', args: [`--token=${VALUE}`] } },
+      policy,
+    });
+    const servers = prepared.mcpServers as Record<string, Record<string, unknown>>;
+    expect((servers.dashed.args as string[]).slice(4, 6)).toEqual(['soma-agent', 'mcp-relay']);
+    prepared.factory(spawnOptions(prepared.env, sdkArgs(prepared.mcpServers)));
+    const turn = await waitFor(() => opened[0], 'the channel');
+    const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
+    const raw = JSON.stringify(spawn);
+    expect(raw).not.toContain(VALUE);
+    expect(raw).not.toContain('abcSECRET1534xyz');
+  });
+
   it('the wire guard knows the relayed servers’ values: a frame that carried one is not sent', () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -259,6 +291,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
         headers: { Cookie: 'session=cookie-SECRET-1532-05' },
       };
       const prepared = nodeTurns().prepare({
+        sessionOwner: 'U0OWNER',
         sessionKey: SESSION,
         placement: PLACEMENT,
         mainEnv: MAIN_ENV,
@@ -279,6 +312,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
       headers: { Cookie: 'session=cookie-SECRET-1532-05' },
     };
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -292,6 +326,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
 
   it('without the turn’s policy no MCP server reaches the node', () => {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -304,6 +339,7 @@ describe('a node turn’s MCP servers (V4b.3)', () => {
 describe('a node turn’s relay and file bridge on the data connection (V4b.1 · V4b.4 wiring)', () => {
   async function startTurn() {
     const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
       sessionKey: SESSION,
       placement: PLACEMENT,
       mainEnv: MAIN_ENV,
@@ -316,7 +352,7 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
     (child as unknown as { on(event: 'error', listener: () => void): void }).on('error', () => undefined);
     const turn = await waitFor(() => opened[0], 'the channel');
     const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
-    const relayOf = (name: string) => servers[name].args[1];
+    const relayOf = (name: string) => servers[name].args.slice(-1)[0];
     return { prepared, turn, spawn, relayOf, clearance: prepared.clearances as CallClearance };
   }
 
@@ -409,5 +445,60 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
     const answer = await waitFor(() => turn.node.received.find((f) => 'ch' in f && f.ch === 'mcp'), 'the relay answer');
     expect(JSON.parse((answer as { message: string }).message).result.isError).toBe(true);
     expect(relayCalls).toHaveLength(0);
+  });
+});
+
+/**
+ * Review round 4 of #1564 (astra P1) — the node's CLI starts each stdio MCP server it is given outside the sandbox, in
+ * the card's folder, which the turn writes: a launcher there (npx, uvx …) reads package-manager config the turn planted
+ * (`src/sandbox/mcp-launch-dir.ts`). An external server with no secret went to the node as configured, so it started
+ * there. Now every stdio server of the node's config — external and relayed — starts from `/`, as on the main host, and
+ * one that cannot be wrapped does not go to the node at all.
+ */
+describe('every stdio MCP server the node starts, starts from / (review round 4 of #1564, astra P1)', () => {
+  async function spawnedConfig(servers: Record<string, unknown>) {
+    const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: servers,
+      policy,
+    });
+    prepared.factory(spawnOptions(prepared.env, sdkArgs(prepared.mcpServers)));
+    const turn = await waitFor(() => opened[0], 'the channel');
+    const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
+    const config = JSON.parse(spawn.args[spawn.args.indexOf('--mcp-config') + 1]) as {
+      mcpServers: Record<string, { type?: string; command?: string; args?: string[] }>;
+    };
+    return { prepared, servers: config.mcpServers };
+  }
+
+  it('an external server with no secret starts from /, not the card’s folder — in the final spawn frame', async () => {
+    const { servers } = await spawnedConfig({ ...mcpServers(), probe: { command: 'pwd' } });
+    for (const [name, server] of Object.entries(servers)) {
+      if (server.type === 'sdk') continue;
+      expect(server.command, name).toBe('/bin/sh');
+      expect(server.args?.slice(0, 4), name).toEqual(['-c', LAUNCH_SCRIPT, 'mcp-launch', '/']);
+    }
+    expect(servers.context7.args?.slice(4)).toEqual(['npx', '-y', '@upstash/context7-mcp']);
+    expect(servers['model-command'].args?.slice(4, 6)).toEqual(['soma-agent', 'mcp-relay']);
+    // Started as the node's CLI starts it — standing in the card's folder: it runs in /.
+    const card = fs.mkdtempSync(path.join(dataDir, 'card-'));
+    const run = spawnSync(servers.probe.command as string, servers.probe.args ?? [], { cwd: card, encoding: 'utf8' });
+    expect(run.stdout.trim()).toBe('/');
+  });
+
+  it('a stdio server that cannot be wrapped goes nowhere on the node: not as it is, not from the card’s folder', async () => {
+    const { prepared, servers } = await spawnedConfig({
+      'args-not-a-list': { command: 'x-mcp', args: 'serve --stdio' },
+      'command-not-a-string': { type: 'stdio', command: ['x-mcp'] },
+      context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp'] },
+      // No process: an HTTP server with nothing secret goes as it is.
+      web: { type: 'http', url: 'https://mcp.example.test/mcp' },
+    });
+    expect(Object.keys(servers)).toEqual(['context7', 'web']);
+    expect(Object.keys(prepared.mcpServers)).toEqual(['context7', 'web']);
+    expect(servers.web).toEqual({ type: 'http', url: 'https://mcp.example.test/mcp' });
   });
 });

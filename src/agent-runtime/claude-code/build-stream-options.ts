@@ -66,6 +66,7 @@ import {
   adminSandboxProfile,
   credentialPaths,
   credentialReadDenyRules,
+  homeCredentialReadDenyRules,
   protectedWriteDenyRules,
 } from '../../sandbox/admin-sandbox-profile';
 import { extendSandboxWithGrant, loadDeploySandboxGrant } from '../../sandbox/deploy-sandbox-grant';
@@ -99,10 +100,12 @@ import {
   type NodeTurnPolicy,
   type NodeTurnsPort,
   NodeTurnUnavailableError,
+  type NodeTurnWorkspace,
   type NodeUpload,
 } from '../node-placement';
 import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
+import { noPathFacts, type PathFactsHost } from '../policy/path-facts';
 import { permissionAdviceBoard } from '../policy/permission-advice';
 import { checkPlanPendingCall } from '../policy/plan-pending-guard';
 import type { SafetyClassifier, SafetyVerdict } from '../policy/safety-classifier';
@@ -249,8 +252,11 @@ export interface EnvSkillDenial {
   threadTs?: string;
 }
 
-/** #1532 — where the PreToolUse hook judges a node card's calls. */
+/** #1532 — where the PreToolUse hook judges a node card's calls (#1534: on a turn not the node owner's). */
 const NODE_HOOK_STAGE: NodeTurnStage = { at: 'hook' };
+
+/** #1534 — the path facts of a node card's call before the node can be asked: none (every path check refuses). */
+const NO_NODE_FACTS: PathFactsHost = noPathFacts('the node turn is not connected yet');
 
 /** The reason prefix step 6b of `evaluateToolPolicy` denies with (`env-skill: <plugin:skill>`). */
 const ENV_SKILL_REASON_PREFIX = 'env-skill: ';
@@ -337,6 +343,9 @@ export async function buildStreamOptions(
   // the node-turn port when the turn is prepared, before the CLI starts — so before the hook ever runs).
   let nodeTurnPolicy: NodeTurnPolicy | undefined;
   let nodeClearances: NodeTurnClearances | undefined;
+  // #1534 — what the port prepared for the turn (before the CLI starts, so before the hook runs): whether the speaker is
+  // the node's owner (the MCP list applies on their turns only) and where the node's path facts come from (D7).
+  let nodePrepared: { readonly ownerTurn: boolean; readonly workspace: NodeTurnWorkspace } | undefined;
 
   // SDK 0.3 child-process env, set BEFORE the incident branch on purpose: both
   // flags remove behaviour rather than grant capability, and the incident path
@@ -500,7 +509,13 @@ export async function buildStreamOptions(
 
     // #1532 — the policy context of one call: the hook's, and (on a node card) a node endpoint's. One context, one
     // function: the endpoints decide nothing themselves (rules/permission.md).
-    const policyContext = (hookCwd: string, nodeStage: NodeTurnStage): ToolPolicyContext => ({
+    // #1534 (D7) — on a node card the path checks read the node's facts (`facts`, the turn's workspace), and the native
+    // writers are held to the card's folder on the node — for admins too, whatever the node's sandbox (D3 off ≠ D7 off).
+    const policyContext = (
+      hookCwd: string,
+      nodeStage: NodeTurnStage,
+      facts: PathFactsHost = NO_NODE_FACTS,
+    ): ToolPolicyContext => ({
       // The /tmp root the cross-user guard holds the turn to: the speaker's.
       user: policyUser,
       isAdmin: policyIsAdmin,
@@ -541,7 +556,16 @@ export async function buildStreamOptions(
         }
         return denied;
       },
-      ...(nativeWriteRoots ? { checkNativeWrite: createNativeWriteCheck(nativeWriteRoots, hookCwd) } : {}),
+      ...(nodePlacement
+        ? {
+            checkNativeWrite: createNativeWriteCheck([nodePlacement.workDir], hookCwd, facts),
+            pathFacts: facts,
+            // Review round 1 of #1564 — a relative path is judged where it lands from the card's folder on the node.
+            pathCwd: hookCwd,
+          }
+        : nativeWriteRoots
+          ? { checkNativeWrite: createNativeWriteCheck(nativeWriteRoots, hookCwd) }
+          : {}),
       checkEnvSkillPermission: (tool, toolInput) =>
         envRegistry
           ? checkEnvSkillAccess(tool, toolInput, policyUser, envSkillScope, envRegistry, workingDirectory)
@@ -549,15 +573,19 @@ export async function buildStreamOptions(
       checkEnvPluginMcpPermission: (tool) =>
         checkEnvPluginMcpAccess(tool, policyUser, envSkillScope, getEnvMcpRegistry()),
       ...(planPending ? { checkPlanPending: checkPlanPendingCall } : {}),
-      // #1531 (R15): the node-turn case of the policy — Write, Edit and NotebookEdit are refused until RN-5.
+      // #1531 (R15): the node-turn case of the policy (the native writers refused without the node's boundary).
       // #1532 (R4 · R5): and where the call is judged — the hook here, a node endpoint for the port.
       ...(nodePlacement ? { nodeTurn: { nodeId: nodePlacement.nodeId, stage: nodeStage } } : {}),
     });
     if (nodePlacement) {
-      // The node endpoints' policy (#1532): the turn's own context at the stage the endpoint gives.
+      // The node endpoints' policy (#1532): the turn's own context at the stage the endpoint gives. An endpoint judges
+      // MCP calls only — no path fact is asked there (any such check refuses).
       nodeTurnPolicy = (tool, toolInput, stage) =>
-        evaluateToolPolicy(tool, toolInput, policyContext(workingDirectory || process.cwd(), stage));
+        evaluateToolPolicy(tool, toolInput, policyContext(nodePlacement.workDir, stage));
     }
+    /** #1534 — the hook's stage: on a node card, whether the speaker is the node's owner (the MCP list is theirs only). */
+    const hookStage = (): NodeTurnStage =>
+      nodePrepared?.ownerTurn === true ? { at: 'hook', ownerTurn: true } : NODE_HOOK_STAGE;
 
     const policyHook = async (
       input: HookInput,
@@ -567,11 +595,14 @@ export async function buildStreamOptions(
       const toolName = (input as { tool_name?: string }).tool_name || '';
       const toolInput = (input as { tool_input?: Record<string, unknown> }).tool_input;
       // The session's directory now (a worktree switch moves it): relative targets and
-      // the repository of a new worktree are resolved from it, as the SDK does.
-      const hookCwd = (input as { cwd?: string }).cwd || workingDirectory || process.cwd();
-      const ctx = policyContext(hookCwd, NODE_HOOK_STAGE);
-
-      const result = evaluateToolPolicy(toolName, toolInput, ctx);
+      // the repository of a new worktree are resolved from it, as the SDK does. On a node card: the node's.
+      const hookCwd =
+        (input as { cwd?: string }).cwd || (nodePlacement ? nodePlacement.workDir : workingDirectory || process.cwd());
+      // #1534 (D7) — a node card's call is judged on the node's path facts, asked over the turn's connection; without
+      // them (the turn not prepared) every path check refuses.
+      const judge = (facts?: PathFactsHost) =>
+        evaluateToolPolicy(toolName, toolInput, policyContext(hookCwd, hookStage(), facts));
+      const result = nodePlacement && nodePrepared ? await nodePrepared.workspace.judge(judge) : judge();
       // #1532 (R4) — on a node card the hook records what the policy (or the guardian) allowed, and what it puts to
       // the person; the node endpoints run an MCP call only against such a record (or a policy allow). Without the
       // records (the turn not prepared) nothing could run there: the call is denied.
@@ -1198,9 +1229,14 @@ export async function buildStreamOptions(
       onClearances: (clearances) => {
         nodeClearances = clearances;
       },
+      onPrepared: (prepared) => {
+        nodePrepared = prepared;
+      },
       // Review R1 of #1553 — a turn nobody known said (a host turn, a send with no signed-in actor) names no speaker:
-      // the owner's sandbox-off switch never applies to it.
+      // the owner's sandbox-off switch never applies to it (#1534: it is not the owner's turn — notice and record).
       ...(contextUser && slackContext?.actorUnknown !== true ? { speaker: contextUser } : {}),
+      ...(session?.ownerId ? { sessionOwner: session.ownerId } : {}),
+      ...(slackContext ? { thread: { channel: slackContext.channel, threadTs: slackContext.threadTs } } : {}),
       pluginDirs,
       mcpOffPluginDirs,
       uploads,
@@ -1477,17 +1513,46 @@ const NODE_TURN_OPTION_KEYS = [
  * sandbox runs none (fail closed). The network is the dev allowlist, strict — or every domain when the node's owner, in
  * their own turn, turned the allowlist off (review R1 of #1553: never another speaker's switch) — plus the node's
  * loopback turn proxy (its git helper and gh wrapper reach the main side through it); weaker network isolation lets gh
- * check TLS on macOS.
+ * check TLS on macOS. Review round 1 of #1564 (D4: as on the main host) — no command reads a login of the node's home
+ * (its keys, the gh login, cloud logins: `credentialPaths`, by `~`, which the node's CLI expands); the agent's own home
+ * is closed by the node itself (it alone knows where it is — `node-profile.ts`).
+ *
+ * Review round 2 of #1564 — the owner's switch (`sandboxOff`, D3 "the owner can turn it off") turns off the card
+ * folder as the only place written and the network allowlist, not the OS layer: on the owner's sandbox-off turn the
+ * commands still run in the sandbox, reach every domain, read nothing the default profile denies — the node key stays
+ * unreadable however a command spells its path — and write the card's folder, the node's whole registered work root
+ * (review round 3 of #1564: D3 "writes held to the work root, the owner can turn it off" — other cards' folders too;
+ * the node runs nothing from there: `runnablePath`, `node-profile.ts`) and the temp folder ({@link
+ * NODE_SANDBOX_OFF_WRITE}). Not the rest of the disk (bot reviews at 83fb8c7d · 718a1319): the node runs code
+ * outside the sandbox from places there — its CLI's own git, plugin hooks and MCP servers by PATH, the agent, links from
+ * those into the home, settings they read — that no list could name all of; a program planted in one reads the key. No
+ * command leaves the sandbox: `allowUnsandboxedCommands: false` ignores `dangerouslyDisableSandbox`, nothing is
+ * excluded (a project's `excludedCommands` are ignored under this `--settings`, and a node turn loads no user settings —
+ * `settingSources: ['project']`), and unix sockets stay shut (a socket of a program outside the sandbox — a terminal
+ * multiplexer, a container daemon — would run a command outside it).
  */
-function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']> {
+function nodeSandboxProfile(options: {
+  /** The owner's own turn with the owner's sandbox switch off (the port's `sandbox: 'off'`). */
+  readonly ownerSwitchOff: boolean;
+  /** The node's registered work root (the port's — a node path), written by the owner's sandbox-off turn. */
+  readonly workRoot?: string;
+  /** The speaker's network allowlist switch, on the node owner's own turn only. */
+  readonly networkOff: boolean;
+}): NonNullable<Options['sandbox']> {
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     enableWeakerNetworkIsolation: true,
+    filesystem: {
+      ...(options.ownerSwitchOff
+        ? { allowWrite: [...(options.workRoot ? [options.workRoot] : []), ...NODE_SANDBOX_OFF_WRITE] }
+        : {}),
+      denyRead: credentialPaths('~'),
+    },
     network: {
-      ...(networkOff
+      ...(options.networkOff || options.ownerSwitchOff
         ? { allowedDomains: ['*'] }
         : { allowedDomains: [...DEV_DOMAIN_ALLOWLIST, NODE_TURN_PROXY_HOST], strictAllowlist: true }),
       // The git helper connects to the turn proxy directly (`curl --noproxy '*'`, so the turn token passes no other
@@ -1502,10 +1567,18 @@ function nodeSandboxProfile(networkOff: boolean): NonNullable<Options['sandbox']
 const NODE_TURN_PROXY_HOST = '127.0.0.1';
 
 /**
+ * Review round 2 of #1564 — where an owner's sandbox-off node turn writes besides the card's folder (the CLI's own
+ * default): the temp folder, outside the work root and the home (the node agent's `TURN_TEMP_ROOTS`,
+ * `packages/soma-agent/src/node-env.ts`, names the same; the CLI's PATH there holds none of it).
+ */
+const NODE_SANDBOX_OFF_WRITE = ['/tmp', '/private/tmp'] as const;
+
+/**
  * A node turn's options: the card's folder relative to the node's work root (#1533 — the port's), the env the port cut
  * (no main credential or path — the node's proxy is the CLI's LLM), the listed options of the ordinary assembly, project
- * settings from the root the node makes (#1533), the node's sandbox profile unless the port says the owner's switch
- * applies (D3), its policy hook (which refuses the native file writers, R15), and the port's remote spawner. The
+ * settings from the root the node makes (#1533), the node's sandbox profile — its write root and network allowlist off
+ * where the port says the owner's switch applies (D3; review round 2 of #1564: the sandbox itself stays on) — its
+ * policy hook (which refuses the native file writers, R15), and the port's remote spawner. The
  * plugins go to the port by their paths here; the node puts its own copies in.
  */
 function nodeTurnOptions(
@@ -1520,6 +1593,12 @@ function nodeTurnOptions(
     readonly policy?: NodeTurnPolicy;
     /** #1532 — where the hook finds the turn's clearance records. */
     readonly onClearances: (clearances: NodeTurnClearances) => void;
+    /** #1534 — where the hook finds whether the turn is the node owner's and the node's path facts. */
+    readonly onPrepared: (prepared: { readonly ownerTurn: boolean; readonly workspace: NodeTurnWorkspace }) => void;
+    /** #1534 (V5.5) — the session's owner: the port checks the node is theirs. */
+    readonly sessionOwner?: string;
+    /** #1534 (V5.6) — the turn's Slack thread, for the owner's notice. */
+    readonly thread?: { readonly channel: string; readonly threadTs?: string };
     /** #1533 — the turn's speaker (the owner's sandbox switch is the owner's turns only). */
     readonly speaker?: string;
     /** #1533 — the plugin folders here, environment plugins left out. */
@@ -1540,16 +1619,36 @@ function nodeTurnOptions(
     ...(ordinary.permissionPromptToolName ? { permissionPromptToolName: ordinary.permissionPromptToolName } : {}),
     ...(args.policy ? { policy: args.policy } : {}),
     ...(args.speaker ? { speaker: args.speaker } : {}),
+    ...(args.sessionOwner ? { sessionOwner: args.sessionOwner } : {}),
+    ...(args.thread ? { thread: args.thread } : {}),
     pluginDirs: args.pluginDirs,
     ...(args.mcpOffPluginDirs.length > 0 ? { mcpOffPluginDirs: args.mcpOffPluginDirs } : {}),
     uploads: args.uploads,
   });
   args.onClearances(prepared.clearances);
+  args.onPrepared({ ownerTurn: prepared.ownerTurn, workspace: prepared.workspace });
   // Project settings from the root the node makes (its `--project-config-root`): CLAUDE.md still from the folder.
-  const options: Options = { settingSources: ['project'], plugins: [], env: prepared.env, cwd: prepared.cwd };
+  // Review round 1 of #1564 — every node turn, its sandbox on or off: the file tools read no login of the node's home
+  // (the same deny rules as every main-host session, by `~`). The main side's own paths (its secret store, its records)
+  // mean nothing there and are not named to the node: the policy judges them on the node's facts (step 1b).
+  // Bot review of #1564 at 83fb8c7d (P1) — the CLI's own file writers write only its working folder (the card's): held
+  // in the writer, on the node, as it writes — the main side's judgment (D7) reads the node's facts a moment before,
+  // and a folder of the card the turn's own command swaps for a link in between is not what it judged.
+  const options: Options = {
+    settingSources: ['project'],
+    plugins: [],
+    env: prepared.env,
+    cwd: prepared.cwd,
+    settings: { permissions: { deny: homeCredentialReadDenyRules(), blockWritesOutsideWorkingDirectories: true } },
+  };
   // Review R1 of #1553 (P2) — the speaker's network switch on the node owner's own turn only: anyone else's turn on it
-  // (an admin's instruction, a turn nobody known said) keeps the default allowlist.
-  if (prepared.sandbox === 'on') options.sandbox = nodeSandboxProfile(args.networkOff && prepared.ownerTurn);
+  // (an admin's instruction, a turn nobody known said) keeps the default allowlist. Review round 2 of #1564 — every node
+  // turn is sandboxed; the owner's switch (the port says when it applies) frees the writes and the network only.
+  options.sandbox = nodeSandboxProfile({
+    ownerSwitchOff: prepared.sandbox === 'off',
+    ...(prepared.workRoot ? { workRoot: prepared.workRoot } : {}),
+    networkOff: args.networkOff && prepared.ownerTurn,
+  });
   const from = ordinary as Record<string, unknown>;
   const to = options as Record<string, unknown>;
   for (const key of NODE_TURN_OPTION_KEYS) if (from[key] !== undefined) to[key] = from[key];
@@ -1568,6 +1667,7 @@ function nodeTurnOptions(
     sessionKey: args.sessionKey,
     model: options.model,
     sandbox: prepared.sandbox,
+    ownerTurn: prepared.ownerTurn,
     plugins: args.pluginDirs.length,
     uploads: args.uploads.length,
   });

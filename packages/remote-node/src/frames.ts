@@ -142,11 +142,13 @@ export const MAX_API_HEADER_VALUE = 16 * 1024;
 export const MAX_API_PATH = 8 * 1024;
 /**
  * The calls an `rpc` frame may name: `git-credential` (node → main, RN-4a: the git credential helper's),
- * `file-read` (main → node, #1532: the file bridge — one piece of a file in the turn's folder) and `profile-read`
+ * `file-read` (main → node, #1532: the file bridge — one piece of a file in the turn's folder), `profile-read`
  * (node → main, #1533: one piece of a plugin bundle or an upload the turn's profile names — `{kind, id, offset,
- * length}` → `{size, data, eof}`).
+ * length}` → `{size, data, eof}`) and `path-facts` (main → node, #1534: facts about paths on the node — lstat, stat,
+ * a link's target, realpath, a folder's git repository, the home — for the main side's write boundary and secret
+ * paths; `path-facts.ts` holds its shape).
  */
-export const RPC_METHODS = ['git-credential', 'file-read', 'profile-read'] as const;
+export const RPC_METHODS = ['git-credential', 'file-read', 'profile-read', 'path-facts'] as const;
 export type RpcMethod = (typeof RPC_METHODS)[number];
 /** The most entries an `rpc` call's params or answer carries, and the longest value. */
 export const MAX_RPC_ENTRIES = 32;

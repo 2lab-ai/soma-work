@@ -80,12 +80,16 @@ other.
 
 * `node-turn` (#1531): rows with `ctx.nodeTurn` set and no stage, as `nodeTurn`: every pattern of
   `patterns`, in every mode, for admins and non-admins, with and without the live incident context,
-  over the calls of the `native-write` rows. Write, Edit and NotebookEdit are denied on every row.
+  over the calls of the `native-write` rows. Write, Edit and NotebookEdit are denied on every row
+  without `checkNativeWrite`.
+* `node-boundary` (#1534): `node-turn` rows with the node's write boundary (`checkNativeWrite`: every
+  value of `nativeWriteValues`), without the incident context: the boundary decides the writers.
 
-* `node-card` (#1532): the only rows with `ctx.nodeTurn.stage` set — the hook, and an endpoint alive
-  or not with the lookup finding a record or none (`cleared`: what the replay's lookup returns) —
-  over every pattern, mode and admin flag, with and without the live incident context, on MCP tools,
-  native tools, the other steps' tools and the empty name.
+* `node-card` (#1532): the only rows with `ctx.nodeTurn.stage` set — the hook (#1534: on the node
+  owner's own turn or not, `ownerTurn`), and an endpoint alive or not with the lookup finding a
+  record or none (`cleared`: what the replay's lookup returns) — over every pattern, mode and admin
+  flag, with and without the live incident context, on MCP tools (a tool of `NODE_CARD_MCP_ALLOW`
+  and near misses of it among them), native tools, the other steps' tools and the empty name.
 
 Replayed by `tool-policy.concrete.lean-conformance.test.ts` against the real modules, no mocks:
 
@@ -194,7 +198,7 @@ def planProp : Option (Option String) → List (String × Json)
 
 /-- `NodeTurnStage` as the replay builds it: `cleared` is what its lookup returns (`null` for none). -/
 def stageJson : NodeStage → Json
-  | .hook => .obj [("at", .str "hook")]
+  | .hook ownerTurn => .obj [("at", .str "hook"), ("ownerTurn", .bool ownerTurn)]
   | .endpoint alive cleared =>
     .obj [("at", .str "endpoint"), ("turnAlive", .bool alive), ("cleared", (cleared.map .str).getD .null)]
 
@@ -611,19 +615,30 @@ def nodeRows : List Row :=
   patterns.map fun (aborted, handoff, prims) =>
     { mode, isAdmin, aborted, handoff, prims, incident, node := some "node_vector" }
 
+/-- #1534 — node turns with the node's write boundary: every `nativeWriteValues` × `patterns` × mode ×
+`isAdmin`, without the incident context. -/
+def nodeBoundaryRows : List Row :=
+  nativeWriteValues.flatMap fun v =>
+  modes.flatMap fun mode =>
+  bools.flatMap fun isAdmin =>
+  patterns.map fun (aborted, handoff, prims) =>
+    { mode, isAdmin, aborted, handoff, prims, nativeWrite := some v, node := some "node_vector" }
+
 /-! ## Node cards (the node-card case, #1532) -/
 
 /-- The stages a node card's call is judged at: the hook, and an endpoint alive or not, the lookup
 finding a record or none. -/
 def nodeStages : List NodeStage :=
-  [.hook, .endpoint true none, .endpoint true (some "rec_vector"), .endpoint false none,
+  [.hook false, .hook true, .endpoint true none, .endpoint true (some "rec_vector"), .endpoint false none,
     .endpoint false (some "rec_vector")]
 
-/-- MCP tools (one the tiers pass, the evidence tool the incident tier allows, a grant-checked one,
-the PR-create tool), native tools (one the mode allows, a refused writer, Bash for the classifier),
+/-- MCP tools (one the tiers pass, the evidence tool the incident tier allows, #1534's listed tools and
+near misses of one, a grant-checked one, the PR-create tool), native tools (one the mode allows, a refused writer, Bash for the classifier),
 `Skill`, and the empty name. -/
 def nodeCardCalls : List Call :=
   [⟨"mcp__model-command__run", some (.obj [("command", .str "GET_SESSION")])⟩, ⟨evidenceTool, empty⟩,
+    ⟨"mcp__model-command__list", empty⟩, ⟨"mcp__slack-mcp__get_thread_messages", empty⟩,
+    ⟨"mcp__model-command__lis", empty⟩, ⟨"MCP__model-command__list", empty⟩, ⟨"mcp__model-command__list ", empty⟩,
     ⟨"mcp__server-tools__db_query", empty⟩, ⟨prCreateMcpTool, empty⟩,
     ⟨"Read", some (.obj [("file_path", .str "/tmp/U0VECTOR01/a.txt")])⟩, ⟨"Write", empty⟩,
     ⟨"Bash", empty⟩, ⟨"Skill", empty⟩, ⟨"", empty⟩]
@@ -1150,6 +1165,7 @@ def cases : List Json :=
   planRows.map (rowJson "plan-pending" nativeWriteCalls) ++
   envMcpRows.map (rowJson "env-plugin-mcp" envMcpCalls) ++
   nodeRows.map (rowJson "node-turn" nativeWriteCalls) ++
+  nodeBoundaryRows.map (rowJson "node-boundary" nativeWriteCalls) ++
   nodeCardRows.map (rowJson "node-card" nodeCardCalls) ++
   devToolsGhRows.map (rowJson "dev-tools-gh" devToolsGhCalls) ++
   [constantsJson] ++

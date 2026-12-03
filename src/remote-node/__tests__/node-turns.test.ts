@@ -61,6 +61,7 @@ function nodeTurns() {
   return createNodeTurns({
     // #1533 — the node's registry row: its owner and work root (the card's folder goes relative to it).
     nodes: () => ({ owner: 'U0OWNER', workRoot: '/Users/owner/soma-work' }),
+    notifyOwner: async () => undefined,
     hub: {
       openChannel: (nodeId: string, request: { sessionKey: string; turnId: string }): Promise<FrameChannel> => {
         if (refuse) return Promise.reject(new Error(`node ${nodeId} is not online`));
@@ -103,6 +104,7 @@ async function waitFor<T>(probe: () => T | undefined | false, what: string, ms =
 
 async function startTurn() {
   const prepared = nodeTurns().prepare({
+    sessionOwner: 'U0OWNER',
     sessionKey: SESSION,
     placement: PLACEMENT,
     mainEnv: MAIN_ENV,
@@ -124,7 +126,12 @@ async function startTurn() {
 
 describe('node turns (main side)', () => {
   it('the env given to the SDK holds no main credential and no main path', () => {
-    const { env } = nodeTurns().prepare({ sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV });
+    const { env } = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+    });
     for (const key of Object.keys(env)) expect(isForbiddenWireEnvKey(key), key).toBe(false);
     const text = JSON.stringify(env);
     for (const value of Object.values(MAIN_ENV).filter((v) => v.includes('SECRET'))) expect(text).not.toContain(value);
@@ -241,7 +248,12 @@ describe('node turns (main side)', () => {
 
   it('a node the hub cannot reach fails the turn, and its token dies with it', async () => {
     refuse = true;
-    const prepared = nodeTurns().prepare({ sessionKey: SESSION, placement: PLACEMENT, mainEnv: MAIN_ENV });
+    const prepared = nodeTurns().prepare({
+      sessionOwner: 'U0OWNER',
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+    });
     const child = prepared.factory(spawnOptions(prepared.env));
     const errors: Error[] = [];
     const exits: unknown[] = [];

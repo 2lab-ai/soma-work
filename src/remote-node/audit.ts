@@ -1,6 +1,7 @@
 /**
  * The remote-node audit ledger (#1529): one JSON line per registration token handed out, node registered, node
- * deleted, and refusal (a registration, a node login, or a control connection that broke the protocol).
+ * deleted, and refusal (a registration, a node login, or a control connection that broke the protocol) — and (#1534)
+ * per card placed on a node and per node turn started (who spoke, on whose node).
  * `DATA_DIR/remote-node-audit.jsonl`, 0600, opened with O_APPEND and O_NOFOLLOW, synced. No model writes it (`approvalRecordPaths`).
  *
  * Never a value: no token, no key, no signature. The record type has no field for one, and the writer copies only
@@ -23,7 +24,14 @@ export type RemoteNodeAuditAction =
   /** A control login refused: `reason` (unknown-node · revoked · bad-signature · stale · …). */
   | 'auth.refused'
   /** A control connection closed for breaking the protocol: `reason` is the decoder's words (field names, never values). */
-  | 'control.refused';
+  | 'control.refused'
+  /** #1534 — `agent place`: `actor` (an admin) placed the card `session` on their node `nodeId`. */
+  | 'card.place'
+  /**
+   * #1534 — a node turn about to start: `actor` spoke, on `owner`'s node `nodeId`, in `session`; `reason` is
+   * `owner-turn` or `admin-turn` (someone other than the owner — the owner is told before it runs, V5.6).
+   */
+  | 'turn.start';
 
 export interface RemoteNodeAuditRecord {
   action: RemoteNodeAuditAction;
@@ -37,9 +45,11 @@ export interface RemoteNodeAuditRecord {
   reason?: string;
   /** The peer address a refused request came from. */
   remote?: string;
+  /** #1534 — the session (card) a placement or a turn belongs to. */
+  session?: string;
 }
 
-const FIELDS = ['action', 'actor', 'nodeId', 'owner', 'name', 'reason', 'remote'] as const;
+const FIELDS = ['action', 'actor', 'nodeId', 'owner', 'name', 'reason', 'remote', 'session'] as const;
 const MAX_FIELD = 256;
 
 /** Append one record. Throws when it cannot be written and synced — the caller decides what that means. */

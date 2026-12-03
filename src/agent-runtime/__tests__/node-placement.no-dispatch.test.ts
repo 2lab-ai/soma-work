@@ -1,11 +1,13 @@
 /**
- * V4a.5 (#1531, .prd/42 §7, R1 · R2): an ordinary card never spawns on a node, whatever brings its turn — Slack, the
- * dashboard, a cron job, a queue replay. Until RN-5 opens dispatch, a turn reaches a node only when two things meet,
- * and production code makes neither:
+ * V4a.5 (#1531, .prd/42 §7, R1 · R2) and V5.4 (#1534, RN-5): an ordinary card never spawns on a node, whatever brings
+ * its turn — Slack, the dashboard, a cron job, a queue replay. A turn reaches a node only when two things meet:
  *
- *   1. a placement on the session (`nodePlacement`) — written by the test harness only; the session registry keeps and
- *      restores what is there, nothing else in production writes it;
- *   2. the node-turn port in the options builder's deps (`nodeTurns`) — supplied by the test harness only.
+ *   1. a placement on the session (`nodePlacement`) — in production written only by `agent place` (an admin's own card
+ *      on the admin's own node, while `remoteNodes.dispatch` is on); the session registry and its archive keep and
+ *      restore what is there;
+ *   2. the node-turn port in the options builder's deps (`nodeTurns`) — handed over only by the Claude handler, only as
+ *      the dispatch gate (`resolveNodeDispatch`, `src/remote-node-dispatch.ts`) decides: the switch on and the
+ *      placement an admin's.
  *
  * Read from the syntax tree of every production file, so a new writer anywhere fails here. And for every kind of
  * ordinary card the builder neither asks the port nor hands the SDK anything but the local spawner.
@@ -79,11 +81,15 @@ function writersOf(name: string): string[] {
   return out;
 }
 
-describe('V4a.5 — no production path places a card on a node or hands the builder a node-turn port', () => {
-  it('only the session registry and its archive write nodePlacement (they keep and restore what the harness set)', () => {
+describe('V4a.5 · V5.4 — only `agent place` places a card, only the dispatch gate hands the builder a port', () => {
+  it('only `agent place`, the session registry and its archive write nodePlacement', () => {
     const writers = writersOf('nodePlacement');
     const files = [...new Set(writers.map((at) => at.slice(0, at.lastIndexOf(':'))))];
-    expect(files.sort()).toEqual(['src/session-archive.ts', 'src/session-registry.ts']);
+    expect(files.sort()).toEqual([
+      'src/session-archive.ts',
+      'src/session-registry.ts',
+      'src/slack/commands/agent-place-handler.ts',
+    ]);
     // The archive (review round 1 of #1549, P1 ② a) only copies what the session holds — it makes no placement.
     const archiveSource = fs.readFileSync(path.join(REPO_ROOT, 'src/session-archive.ts'), 'utf8').split('\n');
     for (const at of writers.filter((w) => w.startsWith('src/session-archive.ts:'))) {
@@ -92,15 +98,28 @@ describe('V4a.5 — no production path places a card on a node or hands the buil
     }
   }, 30_000);
 
-  it('no production code hands the node-turn port to anything: only the remote side makes it, nobody passes it on', () => {
-    // The services (src/remote-node, loaded behind the registration switch) make the port; no other module writes it…
-    expect(writersOf('nodeTurns').filter((at) => !at.startsWith('src/remote-node/'))).toEqual([]);
-    // …and only the options builder reads it — from its own deps, which no production caller fills with it.
+  it('the node-turn port reaches the builder only from the dispatch gate, through the Claude handler', () => {
+    // The services (src/remote-node, loaded behind the switches) make the port; outside them only the Claude handler
+    // writes it — once, from the dispatch gate's decision…
+    const writers = writersOf('nodeTurns').filter((at) => !at.startsWith('src/remote-node/'));
+    expect(writers.map((at) => at.slice(0, at.lastIndexOf(':')))).toEqual(['src/claude-handler.ts']);
+    const handler = fs.readFileSync(path.join(REPO_ROOT, 'src/claude-handler.ts'), 'utf8').split('\n');
+    const line = handler[Number(writers[0].slice(writers[0].lastIndexOf(':') + 1)) - 1];
+    expect(line).toContain('dispatch.port');
+    expect(fs.readFileSync(path.join(REPO_ROOT, 'src/claude-handler.ts'), 'utf8')).toContain('resolveNodeDispatch(');
+    // …and only the builder (its own deps) and the gate (the services' port) read it.
     const readers = readersOf('nodeTurns', (file) => file.startsWith('src/remote-node/'));
-    expect([...new Set(readers.map((at) => at.slice(0, at.lastIndexOf(':'))))]).toEqual([
+    expect([...new Set(readers.map((at) => at.slice(0, at.lastIndexOf(':'))))].sort()).toEqual([
       'src/agent-runtime/claude-code/build-stream-options.ts',
+      'src/remote-node-dispatch.ts',
     ]);
   }, 30_000);
+
+  it('the dispatch gate loads the remote code only lazily (no static import of src/remote-node)', () => {
+    const gate = fs.readFileSync(path.join(REPO_ROOT, 'src/remote-node-dispatch.ts'), 'utf8');
+    expect(gate).not.toMatch(/^import [^;]*from '\.\/remote-node\//m);
+    expect(gate).toContain("import('./remote-node/services')");
+  });
 });
 
 describe('V4a.5 — every kind of ordinary card runs locally', () => {

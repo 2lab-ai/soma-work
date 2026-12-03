@@ -8,18 +8,21 @@
  * its git tokens through GitHub (`revokeNodeGitTokens` — the delete route waits for GitHub's answer and reports what is
  * still pending; the ledger retries those on its own). The services sweep nothing when they load: the start's sweep is
  * the daemon's, whatever the switch says (`src/remote-node-git-sweep.ts`) — a sweep here, loaded later, could revoke a
- * token a running turn holds. The node-turn port is the test harness's until RN-5: nothing in production hands it to
- * the options builder.
+ * token a running turn holds. Production hands the node-turn port to the options builder only through the dispatch
+ * gate (#1534, `src/remote-node-dispatch.ts`: `remoteNodes.dispatch` on, an admin's placement). Every node turn is
+ * recorded in the audit ledger (`turn.start`: speaker, owner, node, session) before it starts, and a turn someone
+ * other than the node's owner speaks in reaches the node only once the owner was told (`notifyOwner`, V5.6).
  */
 
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
 import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
+import { notifyNodeOwner } from '../remote-node-dispatch';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
-import { createNodeTurns } from './node-turns';
+import { createNodeTurns, type NodeTurnNotice } from './node-turns';
 import { RegistrationTokens } from './registration-tokens';
 import { RemoteNodeRegistry } from './registry';
 import { TurnTokens } from './turn-tokens';
@@ -35,7 +38,7 @@ export interface RemoteNodeServices {
   readonly turnTokens: TurnTokens;
   /** Node turns' git tokens and their ledger (#1531). */
   readonly gitCredentials: GitCredentials;
-  /** The node-turn port (#1531) — the test harness hands it to the options builder; production does not (RN-5). */
+  /** The node-turn port (#1531) — production hands it to the options builder only through the dispatch gate (#1534). */
   readonly nodeTurns: NodeTurnsPort;
   /**
    * Revoke a deleted node's git tokens through GitHub: resolves once GitHub answered for each — what it revoked, and
@@ -61,6 +64,8 @@ export interface RemoteNodeServicesOptions {
   readonly gitAuthority?: GitTokenAuthority;
   /** The models a node turn may call besides its own (default: the model catalog). */
   readonly llmModels?: () => readonly string[];
+  /** #1534 (V5.6) — tell a node's owner of a turn someone else started (default: the daemon's, `notifyNodeOwner`). */
+  readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
 }
 
 function releaseHeldSession(sessionKey: string, turnId: string): void {
@@ -111,6 +116,19 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     tokens: turnTokens,
     git: gitCredentials,
     ...(options.llmModels ? { models: options.llmModels } : {}),
+    notifyOwner: options.notifyOwner ?? notifyNodeOwner,
+    // #1534 — every node turn on the record before it starts: who spoke, on whose node. Not written: not started.
+    record: (turn) => {
+      const kept = audit({
+        action: 'turn.start',
+        actor: turn.speaker,
+        nodeId: turn.nodeId,
+        owner: turn.owner,
+        session: turn.sessionKey,
+        reason: turn.ownerTurn ? 'owner-turn' : 'admin-turn',
+      });
+      if (!kept) throw new Error('the audit ledger could not be written');
+    },
   });
   return {
     dataDir: options.dataDir,

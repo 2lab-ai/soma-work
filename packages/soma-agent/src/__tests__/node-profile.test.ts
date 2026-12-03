@@ -13,7 +13,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { packPluginBundle } from '@soma/remote-node/plugin-bundle';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { materializeProfile, NodeProfileError, type ProfileRead } from '../node-profile';
+import { materializeProfile, NodeProfileError, type ProfileRead, programFolders } from '../node-profile';
+import { agentHomeOf, agentPaths } from '../paths';
 
 let dir: string;
 let source: string;
@@ -186,6 +187,363 @@ describe('materializeProfile', () => {
     second.release();
     expect(fs.existsSync(firstRoot)).toBe(false);
     expect(fs.existsSync(secondRoot)).toBe(false);
+  });
+
+  /**
+   * Review round 1 of #1564 (grok · astra P1): a node turn must not read the agent's own home — its key above all. The
+   * main side cannot name it (`SOMA_AGENT_HOME` is the node's), so the node closes it in the turn's own project
+   * settings: its sandbox's `denyRead` (every command, any spelling) with the parts a turn must reach re-opened
+   * (`allowRead`: the plugin copies its skills point into, the CLI's folder, the git helper and gh wrapper), and the file
+   * tools' `deny` rules for its settings files and records. A carve-out of the project's own `denyRead` is one the CLI
+   * keeps (the main side's `--settings` names nothing of it).
+   */
+  it('review round 1 of #1564 (P1): the turn’s project settings close the agent home — but for what the turn must reach', async () => {
+    const n = node('agent-home');
+    const agentHome = path.dirname(n.pluginsDir);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(agentHome)),
+      read: mainSide({}).read,
+    });
+    const root = after(made.args, '--project-config-root');
+    const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+    const real = fs.realpathSync(agentHome);
+    expect(settings.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining([agentHome, real]));
+    expect(settings.sandbox.filesystem.allowRead).toEqual(
+      expect.arrayContaining([path.join(real, 'plugins'), path.join(real, 'cli'), path.join(real, 'run', 'proxy-bin')]),
+    );
+    for (const spelling of [agentHome, real]) {
+      expect(settings.permissions.deny).toEqual(
+        expect.arrayContaining([`Read(/${spelling}/*.json)`, `Edit(/${spelling}/**)`]),
+      );
+    }
+    // Nothing else: no hook, no MCP server, no allow rule.
+    expect(Object.keys(settings).sort()).toEqual(['permissions', 'sandbox']);
+    expect(Object.keys(settings.permissions)).toEqual(['deny']);
+    made.release();
+    expect(fs.existsSync(root)).toBe(false);
+  });
+
+  // Bot review of #1564 at 75e2a7b9 (P2): an agent home reached through a link — its configured and its real spelling
+  // differ — is closed by both, and its turn's root goes with the turn.
+  it('review round 1 of #1564: a linked agent home is closed by both spellings', async () => {
+    const n = node('linked-home');
+    const realHome = path.join(dir, 'linked-home', 'real-agent-home');
+    fs.mkdirSync(realHome, { recursive: true });
+    const linked = path.join(dir, 'linked-home', 'agent-home-link');
+    fs.symlinkSync(realHome, linked);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(linked)),
+      read: mainSide({}).read,
+    });
+    const root = after(made.args, '--project-config-root');
+    const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+    expect(settings.sandbox.filesystem.denyRead).toEqual([linked, realHome]);
+    expect(settings.sandbox.filesystem.allowRead).toEqual(
+      expect.arrayContaining([path.join(linked, 'plugins'), path.join(realHome, 'plugins')]),
+    );
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining([`Read(/${linked}/*.json)`, `Read(/${realHome}/*.json)`, `Edit(/${realHome}/**)`]),
+    );
+    made.release();
+
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
+  /**
+   * Review round 2 of #1564 (astra P1 · fable): an owner's sandbox-off turn writes the home — so a program, a library or
+   * a setting it planted where this node runs code outside the sandbox (its CLI's own git, its hooks' and MCP servers'
+   * programs by `PATH`, the agent's Node.js, the CLI's settings) would read the key from outside. The turn's settings
+   * deny every write there; a folder holding the work root or the turn's folder is left writable (and logged).
+   */
+  it('review round 2 of #1564: the folders the node runs programs from are written by no command of a turn', async () => {
+    const n = node('programs');
+    const home = path.join(dir, 'programs');
+    const agentHome = path.dirname(n.pluginsDir);
+    // The agent's Node.js: there (a program that cannot be followed to its end stands for `/`).
+    const nodeBin = path.join(dir, 'opt-node', 'bin');
+    fs.mkdirSync(nodeBin, { recursive: true });
+    fs.writeFileSync(path.join(nodeBin, 'node'), '');
+    const folders = programFolders(
+      {
+        HOME: home,
+        PATH: [path.join(home, 'n', 'bin'), path.join(home, 'bin'), '/usr/bin', 'relative/bin', '', n.workRoot].join(
+          ':',
+        ),
+        CLAUDE_CONFIG_DIR: path.join(home, 'claude-config'),
+      },
+      [path.join(nodeBin, 'node')],
+    );
+    // Each PATH folder (relative ones name nothing), the home's entry holding one below it (`~/n/bin` → `~/n`: its
+    // programs are links into `lib/`), the agent's Node.js folder, the CLI's settings folder.
+    expect(folders).toEqual([
+      path.join(home, 'n', 'bin'),
+      path.join(home, 'n'),
+      path.join(home, 'bin'),
+      '/usr/bin',
+      n.workRoot,
+      nodeBin,
+      path.join(home, 'claude-config'),
+    ]);
+    // Bot review at 718a1319 (P1): a program folder that holds the work root or the turn's folder (a turn writes there)
+    // refuses the spawn — never left writable while the node runs programs from it.
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(agentHome)),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/holds the work root or the turn's folder/);
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(agentHome)),
+      programFolders: folders.filter((folder) => folder !== n.workRoot),
+      read: mainSide({}).read,
+    });
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(after(made.args, '--project-config-root'), '.claude', 'settings.json'), 'utf8'),
+    );
+    for (const folder of [path.join(home, 'n'), path.join(home, 'bin'), '/usr/bin', nodeBin]) {
+      expect(settings.permissions.deny).toEqual(expect.arrayContaining([`Edit(/${folder})`, `Edit(/${folder}/**)`]));
+    }
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining([`Edit(/${path.join(home, 'claude-config')}/**)`]),
+    );
+    expect(settings.permissions.deny.filter((rule: string) => rule.includes('soma-work'))).toEqual([]);
+    made.release();
+  });
+
+  // Review round 3 of #1564: an owner's sandbox-off turn writes the whole work root — the CLI's settings folder or the
+  // agent's Node.js inside it is one a turn could rewrite: the spawn is refused.
+  it('review round 3 of #1564: a program folder inside the work root refuses the spawn', async () => {
+    const n = node('inside-work');
+    const settingsInside = path.join(n.workRoot, 'claude-config');
+    fs.mkdirSync(settingsInside, { recursive: true });
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: [settingsInside],
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root/);
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+  });
+
+  // Bot review at f3af6e14 (P1): the agent's own entry point (`selfCommand` — what a relayed MCP server starts outside the
+  // sandbox) is a program folder too.
+  it('review round 3 of #1564: the agent script is a program folder — inside the work root it refuses the spawn', async () => {
+    const n = node('script-inside-work');
+    const script = path.join(n.workRoot, 'agent', 'dist', 'cli.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, '');
+    const folders = programFolders({ HOME: path.join(dir, 'script-inside-work') }, ['/usr/bin/env', script]);
+    expect(folders).toEqual(expect.arrayContaining(['/usr/bin', path.dirname(script)]));
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root/);
+  });
+
+  // Bot review at 1c1eb4b4 (P1): an entry point that is a link to a script in the work root — its folder outside it.
+  it('review round 3 of #1564: an agent script linked into the work root refuses the spawn', async () => {
+    const n = node('script-linked-into-work');
+    const target = path.join(n.workRoot, 'agent', 'cli.js');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, '');
+    const outsideBin = path.join(dir, 'script-linked-into-work', 'opt-agent');
+    fs.mkdirSync(outsideBin);
+    fs.symlinkSync(target, path.join(outsideBin, 'cli.js'));
+    const folders = programFolders({}, ['/usr/bin/env', path.join(outsideBin, 'cli.js')]);
+    expect(folders).toEqual(expect.arrayContaining([outsideBin, path.dirname(target)]));
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root/);
+  });
+
+  // Bot review at 007934b6 (P1): an entry point whose link climbs through a folder of the work root — refused.
+  it('review round 3 of #1564: an agent script linked through the work root refuses the spawn', async () => {
+    const n = node('script-through-work');
+    const home = path.join(dir, 'script-through-work');
+    fs.mkdirSync(path.join(n.workRoot, 'p'), { recursive: true });
+    fs.mkdirSync(path.join(home, 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'tools', 'cli.js'), '');
+    fs.mkdirSync(path.join(home, 'opt-agent'));
+    fs.symlinkSync(`${n.workRoot}/p/../../tools/cli.js`, path.join(home, 'opt-agent', 'cli.js'));
+    const folders = programFolders({}, ['/usr/bin/env', path.join(home, 'opt-agent', 'cli.js')], [n.workRoot]);
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: folders,
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(NodeProfileError);
+  });
+
+  // Bot review at a6cac007 (P1): an owner's sandbox-off turn writes the temp folder too — a program installed there (an
+  // agent run from `/tmp/agent/dist/cli.js`, its `node_modules` beside it) refuses the spawn.
+  it('review round 3 of #1564: a program folder inside the temp folder refuses the spawn', async () => {
+    const n = node('inside-temp');
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        programFolders: [`/tmp/agent-${process.pid}/dist`],
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(/inside the work root or the temp folder/);
+  });
+
+  // Bot review at 0c20ced4 (P1): every turn-writable root, the temp folder too — an entry point linked through it.
+  it('review round 3 of #1564: an agent program linked through the temp folder refuses the spawn', async () => {
+    const hop = fs.mkdtempSync(path.join('/tmp', 'rn5-hop-'));
+    fs.mkdirSync(path.join(hop, 'p'));
+    const home = path.join(dir, 'program-through-temp');
+    fs.mkdirSync(home, { recursive: true });
+    const link = path.join(home, 'node-link');
+    fs.symlinkSync(`${hop}/p/../../../usr/bin/true`, link);
+    try {
+      expect(programFolders({}, [link], [path.join(home, 'soma-work'), '/tmp', '/private/tmp'])).toContain('/');
+    } finally {
+      fs.rmSync(hop, { recursive: true, force: true });
+    }
+  });
+
+  // Bot review at fb541cc1 (P1): a program spelled through a link and `..` is where the OS goes — `/opt/jump/../agent`
+  // with `jump` a link into the work root is the work root's `agent`, not `/opt/agent` read lexically.
+  it('review round 4 of #1564: an agent program spelled through a link into the work root and `..` stands for /', () => {
+    const n = node('spelled-through-work');
+    const home = path.join(dir, 'spelled-through-work');
+    fs.mkdirSync(path.join(n.workRoot, 'sub'));
+    fs.mkdirSync(path.join(n.workRoot, 'agent'));
+    fs.writeFileSync(path.join(n.workRoot, 'agent', 'cli.js'), '');
+    // Where the spelling reads lexically, a harmless copy.
+    fs.mkdirSync(path.join(home, 'opt', 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'opt', 'agent', 'cli.js'), '');
+    fs.symlinkSync(path.join(n.workRoot, 'sub'), path.join(home, 'opt', 'jump'));
+    const program = `${home}/opt/jump/../agent/cli.js`;
+    // The OS's own resolution (`realpath(3)`) — Node's `fs.realpathSync` collapses `..` first.
+    expect(fs.realpathSync.native(program)).toBe(path.join(n.workRoot, 'agent', 'cli.js'));
+    const folders = programFolders({}, ['/usr/bin/env', program], [n.workRoot]);
+    expect(folders).toContain('/');
+    expect(folders).toContain(path.join(n.workRoot, 'agent'));
+  });
+
+  // Required bot review of #1564 at 7560a189 (P1): the hard-link rule of the CLI's PATH holds for the programs the node
+  // runs by path too — an entry point this user may write, with another name inside the work root, stands for `/`.
+  it('an agent script with a hard link inside the work root stands for / (refused); one with a single name does not', () => {
+    const n = node('hardlinked-entry');
+    const home = path.join(dir, 'hardlinked-entry');
+    fs.mkdirSync(path.join(home, 'opt', 'agent'), { recursive: true });
+    const program = path.join(home, 'opt', 'agent', 'cli.js');
+    fs.writeFileSync(program, '');
+    expect(programFolders({}, ['/usr/bin/env', program], [n.workRoot])).not.toContain('/');
+    fs.linkSync(program, path.join(n.workRoot, 'cli-alias.js'));
+    expect(programFolders({}, ['/usr/bin/env', program], [n.workRoot])).toContain('/');
+  });
+
+  // … and as Node.js reads a script's path (`..` collapsed first): lexically inside the work root, though the OS's walk
+  // through the link lands on a harmless copy elsewhere.
+  it('review round 4 of #1564: an agent script whose collapsed spelling lies in the work root stands for /', () => {
+    const n = node('collapsed-into-work');
+    const home = path.join(dir, 'collapsed-into-work');
+    fs.mkdirSync(path.join(n.workRoot, 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(n.workRoot, 'agent', 'cli.js'), '');
+    fs.mkdirSync(path.join(home, 'safe', 'deep'), { recursive: true });
+    fs.mkdirSync(path.join(home, 'safe', 'soma-work', 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'safe', 'soma-work', 'agent', 'cli.js'), '');
+    fs.symlinkSync(path.join(home, 'safe', 'deep'), path.join(home, 'jump'));
+    const program = `${home}/jump/../soma-work/agent/cli.js`;
+    expect(fs.realpathSync.native(program)).toBe(path.join(home, 'safe', 'soma-work', 'agent', 'cli.js'));
+    expect(path.resolve(program)).toBe(path.join(n.workRoot, 'agent', 'cli.js'));
+    expect(programFolders({}, ['/usr/bin/env', program], [n.workRoot])).toContain('/');
+  });
+
+  // Astra after review round 5 of #1564 (P1): the work root missing at the agent's start — an entry point whose
+  // resolution cannot be followed to its end stands for `/` (refused), not for where it would land lexically.
+  it('work root missing at agent start: an agent program that cannot be followed to its end stands for /', () => {
+    const home = path.join(dir, 'missing-work-root');
+    const work = path.join(home, 'soma-work');
+    fs.mkdirSync(path.join(home, 'agent'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'agent', 'cli.js'), '');
+    fs.symlinkSync(`${work}/x/../../agent/cli.js`, path.join(home, 'cli-link.js'));
+    expect(fs.existsSync(work)).toBe(false);
+    expect(programFolders({}, ['/usr/bin/env', path.join(home, 'cli-link.js')], [work])).toContain('/');
+  });
+
+  it('review round 3 of #1564: an agent home inside the work root refuses the spawn', async () => {
+    const n = node('home-inside-work');
+    const inside = path.join(n.workRoot, '.soma-agent');
+    await expect(
+      materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        pluginsDir: path.join(inside, 'plugins'),
+        projectConfigDir: path.join(inside, 'project-config'),
+        agentHome: agentHomeOf(agentPaths(inside)),
+        read: mainSide({}).read,
+      }),
+    ).rejects.toThrow(NodeProfileError);
+  });
+
+  it('review round 2 of #1564: a program folder reached through a link is denied by both spellings', async () => {
+    const n = node('linked-programs');
+    const realBin = path.join(dir, 'linked-programs', 'tools', 'real-bin');
+    fs.mkdirSync(realBin, { recursive: true });
+    const linkedBin = path.join(dir, 'linked-programs', 'bin-link');
+    fs.symlinkSync(realBin, linkedBin);
+    const made = await materializeProfile({
+      profile: { plugins: [], uploads: [] },
+      ...n,
+      agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+      programFolders: [linkedBin],
+      read: mainSide({}).read,
+    });
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(after(made.args, '--project-config-root'), '.claude', 'settings.json'), 'utf8'),
+    );
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining([`Edit(/${linkedBin}/**)`, `Edit(/${realBin}/**)`, `Edit(/${realBin})`]),
+    );
+    made.release();
+  });
+
+  // Review round 2 of #1564 (P2/P3, astra · fable): the turn's settings cannot be written — the spawn is refused with
+  // the node's own words, and the turn's root does not stay behind.
+  it('review round 2 of #1564: settings that cannot be written refuse the spawn and leave no root', async () => {
+    const n = node('settings-fail');
+    const failing = {
+      home: path.dirname(n.pluginsDir),
+      get reachable(): string[] {
+        throw new Error('injected: the settings could not be made');
+      },
+    };
+    await expect(
+      materializeProfile({ profile: { plugins: [], uploads: [] }, ...n, agentHome: failing, read: mainSide({}).read }),
+    ).rejects.toThrow(new NodeProfileError("the turn's project settings could not be written"));
+    expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
   });
 
   it('review R1 of #1553: a project MCP config above the root, a root that is a link or inside the work root: the spawn is refused', async () => {

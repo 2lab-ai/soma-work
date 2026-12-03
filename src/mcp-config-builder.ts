@@ -43,6 +43,7 @@ import {
   type PermissionLevel,
 } from './mcp-tool-permission-config';
 import { isSafePathSegment, normalizeTmpPath } from './path-utils';
+import { launchedFrom, launchFrom, MCP_LAUNCH_DIR } from './sandbox/mcp-launch-dir';
 import { sandboxOffFor } from './sandbox/sandbox-state';
 import { userUploadsDir } from './sandbox/tenant-read-boundary';
 import { attachesEpicServer, buildEpicServer, EPIC_SERVER } from './task-turn/epic-server';
@@ -113,21 +114,114 @@ export interface NodeMcpRelay {
 
 /** #1532 — a node card's MCP servers, split by where they run. */
 export interface NodeMcpServers {
-  /** What the node CLI's config gets: in-process (SDK) servers, the relays, and servers that carry nothing of ours. */
+  /**
+   * What the node CLI's config gets: in-process (SDK) servers, the relays, and servers that carry nothing of ours —
+   * every stdio one started from `/` (review round 4 of #1564).
+   */
   readonly servers: Record<string, unknown>;
   readonly relays: NodeMcpRelay[];
+  /** Review round 4 of #1564 — the stdio servers that could not be made to start from `/`: not given to the node. */
+  readonly turnedOff: readonly string[];
 }
 
 function hasEntries(value: unknown): boolean {
   return typeof value === 'object' && value !== null && Object.keys(value).length > 0;
 }
 
+/** A word naming a credential, in a flag or a URL query name. */
+const CREDENTIAL_WORD =
+  /(?:token|secret|passw(?:or)?d|passwd|pwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|auth|credential|signature|session[-_]?id|client[-_]?secret|bearer|\bkey\b|[-_]key$|^key)/i;
+/** Values that look like a credential by their shape alone (GitHub, Slack, OpenAI-style, AWS access key ids, JWTs). */
+const CREDENTIAL_SHAPE =
+  /^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abpors]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})$/;
+
+/** The credentials a URL carries: its user info and the values of query names that name a credential. */
+function urlCredentials(text: string): string[] {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  // User info is a credential whether or not a password follows (`https://<token>@host`, review of #1564), kept as
+  // written too when it does not decode (`%FF`) — never an exception that ends the turn.
+  for (const part of [url.username, url.password]) {
+    if (!part) continue;
+    out.push(part);
+    try {
+      out.push(decodeURIComponent(part));
+    } catch {
+      // Not percent-decodable: the raw spelling is the value.
+    }
+  }
+  for (const [name, value] of url.searchParams) {
+    if (value && (CREDENTIAL_WORD.test(name) || CREDENTIAL_SHAPE.test(value))) out.push(value);
+  }
+  return out;
+}
+
+/** A long option (`--name`, `--name=…`): never taken for the value of the flag before it. */
+const LONG_OPTION = /^--[A-Za-z0-9]/;
+
+/** The arguments' credentials, and whether a flag that names one is there at all (its value whatever it is). */
+function scanArguments(config: Readonly<Record<string, unknown>>): { values: string[]; credentialFlag: boolean } {
+  const out: string[] = [];
+  let credentialFlag = false;
+  if (typeof config.url === 'string') out.push(...urlCredentials(config.url));
+  const args = Array.isArray(config.args) ? config.args.filter((a): a is string => typeof a === 'string') : [];
+  args.forEach((arg, i) => {
+    const flag = /^--?([A-Za-z0-9][A-Za-z0-9_.-]*)(?:=(.*))?$/s.exec(arg);
+    if (flag && CREDENTIAL_WORD.test(flag[1])) {
+      // Review round 1 of #1564 (astra P1): the flag says it carries a credential — the server stays on the main side
+      // whatever its value looks like. `--token=-abc`: the `-` is the value's own; a following argument is the value
+      // unless it is the next long option.
+      credentialFlag = true;
+      const value = flag[2] ?? (LONG_OPTION.test(args[i + 1] ?? '') ? undefined : args[i + 1]);
+      if (value !== undefined && value !== '') out.push(value);
+      return;
+    }
+    // The argument itself and — a `name=value` or `--option=value` whose name says nothing (review of #1564) — its
+    // value: a token shape, or a URL carrying user info or a credential query.
+    const eq = arg.indexOf('=');
+    for (const piece of eq > 0 ? [arg, arg.slice(eq + 1)] : [arg]) {
+      if (CREDENTIAL_SHAPE.test(piece)) out.push(piece);
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) out.push(...urlCredentials(piece));
+    }
+  });
+  return { values: [...new Set(out)], credentialFlag };
+}
+
 /**
- * #1532 (R6, .prd/42 §2) — a node card's MCP config. soma-work's own stdio servers and every server whose `env` or
- * `headers` the main side fills (a token, a context) stay on the main side: the node CLI gets
+ * #1552 — the credentials an MCP server's arguments or URL carry: a flag that names one and its value
+ * (`--api-key x`, `--token=x`, `--token=-x`), a value shaped like a known token, a URL's user info or credential query
+ * values (in its `url`, in an argument, or as the value of any `--option=value` / `name=value` argument). A server with
+ * any of them — or with a flag that names a credential at all (`carriesArgumentCredentials`) — stays on the main side
+ * (relayed) like one whose `env` or `headers` the main side fills, and the values join what the wire guard refuses in a
+ * spawn frame (`relayedValues`).
+ */
+export function argumentCredentials(config: Readonly<Record<string, unknown>>): string[] {
+  return scanArguments(config).values;
+}
+
+/** Whether the server's arguments or URL carry a credential: a credential's value, or a flag that names one. */
+export function carriesArgumentCredentials(config: Readonly<Record<string, unknown>>): boolean {
+  const scanned = scanArguments(config);
+  return scanned.credentialFlag || scanned.values.length > 0;
+}
+
+/**
+ * #1532 (R6, .prd/42 §2) — a node card's MCP config. soma-work's own stdio servers, every server whose `env` or
+ * `headers` the main side fills (a token, a context) and (#1552) every server whose arguments or URL carry a credential
+ * (`argumentCredentials`) stay on the main side: the node CLI gets
  * `soma-agent mcp-relay <relayId>` in their place, so nothing of theirs crosses the wire. In-process (SDK) servers stay
  * — their calls come back to the main side as control messages, and the node-turn port gates them. A server with
- * neither (an external server the node can start itself) goes to the node as it is.
+ * neither (an external server the node can start itself) goes to the node.
+ *
+ * Review round 4 of #1564 — the node's CLI starts every stdio server outside the sandbox: each one the node gets (an
+ * external server, a relay) starts from `/` (`launchedFrom`), as on the main host, not from the card's folder the turn
+ * writes. A stdio server that cannot be wrapped (`args` not a list of strings, a command that is not a string) does not
+ * go at all ({@link NodeMcpServers.turnedOff}).
  */
 export function splitNodeMcpServers(
   servers: Readonly<Record<string, unknown>>,
@@ -135,21 +229,33 @@ export function splitNodeMcpServers(
 ): NodeMcpServers {
   const out: Record<string, unknown> = {};
   const relays: NodeMcpRelay[] = [];
+  const turnedOff: string[] = [];
   for (const [name, config] of Object.entries(servers)) {
     const fields = (typeof config === 'object' && config !== null ? config : {}) as Record<string, unknown>;
     if (fields.type === 'sdk') {
       out[name] = config;
       continue;
     }
-    if (isInternalMcpServerName(name) || hasEntries(fields.env) || hasEntries(fields.headers)) {
+    if (
+      isInternalMcpServerName(name) ||
+      hasEntries(fields.env) ||
+      hasEntries(fields.headers) ||
+      carriesArgumentCredentials(fields)
+    ) {
       const relayId = newRelayId();
       relays.push({ relayId, server: name, config: fields });
-      out[name] = { type: 'stdio', command: NODE_MCP_RELAY_COMMAND, args: [NODE_MCP_RELAY_SUBCOMMAND, relayId] };
+      out[name] = launchFrom(MCP_LAUNCH_DIR, {
+        type: 'stdio',
+        command: NODE_MCP_RELAY_COMMAND,
+        args: [NODE_MCP_RELAY_SUBCOMMAND, relayId],
+      });
       continue;
     }
-    out[name] = config;
+    const launched = launchedFrom(MCP_LAUNCH_DIR, config);
+    if (launched === undefined) turnedOff.push(name);
+    else out[name] = launched;
   }
-  return { servers: out, relays };
+  return { servers: out, relays, turnedOff };
 }
 
 /** True when the bot was mentioned inside an existing thread (not at the root). */

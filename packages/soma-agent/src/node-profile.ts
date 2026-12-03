@@ -17,7 +17,15 @@
  * - the uploads: each fetched, then written through the turn's folder held open — every step opened from the one
  *   before without following a link, the file staged and renamed there (`ANCHORED_WRITE`) — so a folder swapped for a
  *   link while the bytes arrive is refused; the bytes must be the size offered, and the file appears whole or not at
- *   all.
+ *   all;
+ * - (review round 1 of #1564) the agent's own home closed to the turn: the root's project settings — the only file in
+ *   it — deny its commands reading the home (the sandbox's `denyRead`, every spelling a command may use) but for what a
+ *   turn must reach there (`allowRead`: the plugin copies its skills point into, the CLI's folder, the git helper and gh
+ *   wrapper), and deny its file tools the agent's settings files and records and any write there. The main side cannot
+ *   name the home (`SOMA_AGENT_HOME` is this node's); its policy refuses the same on the facts this node answers.
+ *   (Review round 2 of #1564) The same settings deny every write to the folders this node runs programs from outside the
+ *   sandbox — the CLI's PATH, the agent's Node.js, the CLI's settings folder (`programFolders`): code planted there would
+ *   read the key from outside the sandbox. One that holds the work root or the turn's folder refuses the spawn.
  *
  * The CLI gets `--plugin-dir <copy>` (or `--plugin-dir-no-mcp <copy>`) per bundle and `--project-config-root <root>`
  * after the frame's own arguments.
@@ -33,6 +41,8 @@ import {
   packPluginBundle,
   unpackPluginBundle,
 } from '@soma/remote-node/plugin-bundle';
+import { pathWithin, resolutionPlaces, rewritableThroughHardLink, TURN_TEMP_ROOTS } from './node-env';
+import type { AgentHome } from './paths';
 
 export class NodeProfileError extends Error {
   constructor(message: string) {
@@ -51,6 +61,13 @@ export type ProfileRead = (
 
 export interface MaterializeInput {
   readonly profile: SpawnProfile | undefined;
+  /** Review round 1 of #1564 — this agent's home (and what a turn reaches in it): closed to the turn by its project settings. */
+  readonly agentHome?: AgentHome;
+  /**
+   * Review round 2 of #1564 — the folders this node runs code from outside the sandbox ({@link programFolders}): no
+   * command of a turn writes them (a program planted there would read the agent's key from outside the sandbox).
+   */
+  readonly programFolders?: readonly string[];
   /** The turn's folder (its real path, made by the executor). */
   readonly folder: string;
   readonly pluginsDir: string;
@@ -232,6 +249,134 @@ function makeProjectConfigRoot(input: MaterializeInput): string {
   return root;
 }
 
+/**
+ * Review round 1 of #1564 (P1) — the project settings that close the agent home to the turn, in its fresh root: the
+ * sandbox's `denyRead` of the home with `allowRead` for what a turn reaches there (`turnReachable` — a carve-out of the
+ * project's own deny, which the CLI keeps), and the file tools' `deny` rules — the settings files (`*.json`: the key,
+ * the node's own config), the turn records, the logs, the project roots — and no edit anywhere in it. Every spelling:
+ * as configured, and the real path.
+ */
+/**
+ * Review round 2 of #1564 — the folders this node runs code from outside the sandbox, absolute: each folder of the
+ * CLI's `PATH` (its own git, its hooks' and MCP servers' programs, by name), the folders of `programs` (the agent's
+ * Node.js and entry point — what a relayed MCP server starts — bot review at f3af6e14) and the CLI's
+ * settings folder when the env names one (else it is `~/.claude`, a hidden entry the main side's sandbox-off profile
+ * already keeps). A program folder below the home widens to the home's entry holding it (`~/n/bin` → `~/n`: a program
+ * there is often a link into its siblings — `lib/`). Relative `PATH` entries name nothing to deny and are left out.
+ */
+export function programFolders(
+  env: Readonly<Record<string, string | undefined>>,
+  programs: readonly string[],
+  /**
+   * Bot reviews of #1564 at 007934b6 · 0c20ced4 — the turn-writable roots (the work root, the temp folders): a program
+   * whose resolution passes through one stands for `/` (refused).
+   */
+  writable: readonly string[] = [],
+): string[] {
+  const home = env.HOME !== undefined && path.isAbsolute(env.HOME) ? path.resolve(env.HOME) : undefined;
+  const folders = new Set<string>();
+  const add = (folder: string) => {
+    const resolved = path.resolve(folder);
+    folders.add(resolved);
+    if (home !== undefined && resolved !== home && isWithin(resolved, home)) {
+      folders.add(path.join(home, path.relative(home, resolved).split(path.sep)[0]));
+    }
+  };
+  for (const entry of (env.PATH ?? '').split(path.delimiter)) if (path.isAbsolute(entry)) add(entry);
+  // Bot review of #1564 at 1c1eb4b4 — a program reached through links: the folder of each link on the way and of
+  // where it lands; one that does not resolve is `/` (which holds the work root: the spawn is refused).
+  // Bot review at fb541cc1 (P1) — both readings of a spelling with `..`: as the OS walks it (the link's `..`) and as
+  // Node.js collapses a script's path first.
+  const roots = writable.flatMap((root) => [root, realOr(root)]);
+  for (const program of programs) {
+    if (!path.isAbsolute(program)) continue;
+    for (const spelling of new Set([program, path.resolve(program)])) {
+      add(path.dirname(spelling));
+      for (const place of resolutionPlaces(spelling) ?? ['/.']) add(path.dirname(place));
+      const steps = resolutionPlaces(spelling, { everyStep: true }) ?? [];
+      if (steps.some((step) => roots.some((root) => pathWithin(step, root)))) add('/');
+      // Required bot review of #1564 at 7560a189 (P1) — a program a turn could rewrite through a hard link: `/` too.
+      if (rewritableThroughHardLink(spelling, roots)) add('/');
+    }
+  }
+  if (env.CLAUDE_CONFIG_DIR !== undefined && path.isAbsolute(env.CLAUDE_CONFIG_DIR)) add(env.CLAUDE_CONFIG_DIR);
+  return [...folders];
+}
+
+/**
+ * Review round 2 of #1564 — the `Edit` deny rules (the CLI adds their paths to the sandbox's `denyWrite`) for each
+ * program folder, as given and as it really is. One that holds the work root or the turn's folder refuses the spawn (bot
+ * review at 718a1319): a turn writes there, and it must never be both written by a turn and run from by the node (the
+ * CLI's PATH leaves such folders out already — `runnablePath`).
+ */
+function programFolderRules(input: MaterializeInput): string[] {
+  const keep = [input.workRoot, input.folder].filter((p): p is string => p !== undefined).map((p) => realOr(p));
+  const writable = [...keep, ...TURN_TEMP_ROOTS.flatMap((p) => [p, realOr(p)])];
+  const rules: string[] = [];
+  for (const folder of input.programFolders ?? []) {
+    for (const spelling of new Set([folder, realOr(folder)])) {
+      if (keep.some((p) => isWithin(p, spelling))) {
+        throw new NodeProfileError(`a folder this node runs programs from holds the work root or the turn's folder`);
+      }
+      // Review round 3 of #1564 — an owner's sandbox-off turn writes the whole work root and the temp folder.
+      if (writable.some((p) => isWithin(spelling, p))) {
+        throw new NodeProfileError(
+          `a folder this node runs programs from lies inside the work root or the temp folder`,
+        );
+      }
+      rules.push(`Edit(/${spelling})`, `Edit(/${spelling}/**)`);
+    }
+  }
+  return rules;
+}
+
+/** `p`'s real path, or `p` resolved when it is not there. */
+function realOr(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function writeAgentHomeSettings(root: string, agentHome: AgentHome, programRules: readonly string[] = []): void {
+  let real = agentHome.home;
+  try {
+    real = fs.realpathSync(agentHome.home);
+  } catch {
+    // Not there: the configured spelling alone.
+  }
+  const spellings = [...new Set([agentHome.home, real])];
+  const parts = agentHome.reachable.map((folder) => path.relative(agentHome.home, folder));
+  const settings = {
+    permissions: {
+      deny: spellings
+        .flatMap((home) => [
+          `Read(/${home}/*.json)`,
+          `Read(/${home}/*.json.*)`,
+          `Read(/${home}/run/*.json)`,
+          `Read(/${home}/logs/**)`,
+          `Read(/${home}/project-config/**)`,
+          `Edit(/${home})`,
+          `Edit(/${home}/**)`,
+        ])
+        .concat(programRules),
+    },
+    sandbox: {
+      filesystem: {
+        denyRead: spellings,
+        allowRead: [...new Set(spellings.flatMap((home) => parts.map((part) => path.join(home, part))))],
+      },
+    },
+  };
+  const dir = path.join(root, '.claude');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`, {
+    mode: 0o600,
+    flag: 'wx',
+  });
+}
+
 function launchDirWritable(): boolean {
   try {
     fs.accessSync(MCP_LAUNCH_DIR, fs.constants.W_OK);
@@ -380,6 +525,16 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
         throw new NodeProfileError(`plugin ${hash.slice(0, 12)} changed while the turn's profile was made`);
     }
     const root = makeProjectConfigRoot(input);
+    if (input.agentHome !== undefined) {
+      try {
+        writeAgentHomeSettings(root, input.agentHome, programFolderRules(input));
+      } catch (error) {
+        fs.rmSync(root, { recursive: true, force: true });
+        throw error instanceof NodeProfileError
+          ? error
+          : new NodeProfileError("the turn's project settings could not be written");
+      }
+    }
     args.push('--project-config-root', root);
     let released = false;
     return {
