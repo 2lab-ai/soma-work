@@ -1889,7 +1889,7 @@ describe('FollowupDispatcher send now on a parked row (04 A42)', () => {
     expect(h.dispatch).not.toHaveBeenCalled();
   });
 
-  it('a dispatch the author may not run parks the row again (not back in line), and the lane halts as before', async () => {
+  it('a dispatch the author may not run parks the row again (not back in line) — and halts nothing', async () => {
     const h = parkedHarness({
       authorizeDispatch: vi.fn(async () => ({ allowed: false, reason: 'cwd changed' })) as any,
     });
@@ -1899,7 +1899,8 @@ describe('FollowupDispatcher send now on a parked row (04 A42)', () => {
 
     expect(result).toMatchObject({ status: 'rejected', reason: 'dispatch-denied' });
     expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
-    expect(h.dispatcher.drainHalt(SESSION)).toMatchObject({ reason: 'authorization' });
+    // The held row is out of line; an `authorization` halt (no healthy run lifts it) would only strand later rows.
+    expect(h.dispatcher.drainHalt(SESSION)).toBeUndefined();
   });
 
   it('without a per-row release in the queue, the press keeps its old answer: frozen', async () => {

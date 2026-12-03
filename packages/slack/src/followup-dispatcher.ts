@@ -1364,7 +1364,12 @@ export class FollowupDispatcher {
     shape: (detail: string) => T,
   ): T {
     const orphan = this.returnToQueue(run.sessionKey, itemId, expectedState, reason, run.parkedReason);
-    this.haltDrain(run.sessionKey, 'authorization', orphan ? `${reason}; rollback failed: ${orphan}` : reason);
+    // The halt stops a drain re-claiming the denied row. A row parked again (`Send now` on a held row, 04 A42) is out
+    // of line — nothing can claim it — so a halt would only stop the rows behind it, and no healthy run lifts an
+    // `authorization` halt (review R3).
+    if (run.parkedReason === undefined || orphan) {
+      this.haltDrain(run.sessionKey, 'authorization', orphan ? `${reason}; rollback failed: ${orphan}` : reason);
+    }
     this.safeNotify({ type: 'item-denied', sessionKey: run.sessionKey, itemId, stage: 'dispatch', detail: reason });
     this.closeSlot(run, this.report(run, { result: 'denied', reason }, 'none'));
     return shape(reason);
