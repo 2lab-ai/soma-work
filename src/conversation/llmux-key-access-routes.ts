@@ -19,7 +19,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isAdminUser } from '../admin-utils';
 import { getAuthMode } from '../auth/auth-runtime';
-import { describeTenantKey, retireHeldTenantKey } from '../auth/llmux-tenant-keys';
+import { describeTenantKey, type RetireHeldTenantKeyResult, retireHeldTenantKey } from '../auth/llmux-tenant-keys';
 import { Logger } from '../logger';
 import { userSettingsStore } from '../user-settings-store';
 import { knownUsers, namedAdmin } from './secrets-routes';
@@ -34,7 +34,7 @@ const REFUSAL = {
 };
 
 /** What happened to the person's key when the change was saved. */
-export type KeyAccessRotation = 'rotated' | 'revoked' | 'failed' | 'none';
+export type KeyAccessRotation = RetireHeldTenantKeyResult;
 
 export interface LlmuxKeyAccessRow {
   id: string;
@@ -137,9 +137,11 @@ export function registerLlmuxKeyAccessRoutes(
       let rotation: KeyAccessRotation = 'none';
       try {
         if (!access && (was || pending)) {
+          // Pending is saved before the rotation: a restart mid-rotation still shows the retry.
+          store().setLlmuxKeyRevokePending(userId, true);
           rotation = await rotateHeldKey(userId);
-          // A failure is remembered so it can be retried (switching off again) — never silently dropped.
-          store().setLlmuxKeyRevokePending(userId, rotation === 'failed');
+          // A failure stays pending (retry by switching off again) — unless an admin turned them on meanwhile.
+          store().setLlmuxKeyRevokePending(userId, rotation === 'failed' && !store().getLlmuxKeyAccess(userId));
         } else if (access && pending) {
           // On again: they may take the current key with `key` anyway, so there is nothing left to revoke.
           store().setLlmuxKeyRevokePending(userId, false);

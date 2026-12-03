@@ -143,8 +143,9 @@ async function lkToggle(input) {
   }
   var access = !!input.checked;
   var who = u.name || id;
-  // Turning off someone who is on kills the key they took: ask first, with a button that says so.
-  if (!access && u.access && u.key) {
+  // Turning off someone who is on kills the key they took: ask first, with a button that says so — even when the page
+  // shows no key (one may have been issued since it loaded).
+  if (!access && u.access) {
     var ok = await confirmDialog({
       title: who + '의 Claude Code 키를 끌까요?',
       body: '지금 가진 키를 바로 교체해서, 자기 컴퓨터의 Claude Code · Codex에서 더는 쓸 수 없게 됩니다. soma-work 작업은 새 키로 그대로 됩니다.',

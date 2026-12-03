@@ -181,6 +181,30 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     expect(on.body).toMatchObject({ rotation: 'none', user: { access: true, revokePending: false } });
   });
 
+  it('saves off and a pending revocation before rotating, so a restart mid-rotation still shows the retry', async () => {
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
+    access.U_ALICE = true;
+    const seen: Array<[boolean | undefined, boolean | undefined]> = [];
+    retireHeldTenantKey.mockImplementationOnce(async () => {
+      seen.push([access.U_ALICE, pending.U_ALICE]);
+      return 'rotated';
+    });
+    await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
+    expect(seen).toEqual([[false, true]]);
+    expect(pending.U_ALICE).toBe(false);
+  });
+
+  it('a failed rotation does not mark pending when the person was turned back on meanwhile', async () => {
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
+    access.U_ALICE = true;
+    retireHeldTenantKey.mockImplementationOnce(async () => {
+      access.U_ALICE = true; // an admin switched them on again while llmux was slow
+      return 'failed';
+    });
+    await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
+    expect(pending.U_ALICE).toBe(false);
+  });
+
   it('rotates in any auth mode — llmux accepts the key from other machines whatever mode soma-work is in', async () => {
     const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
     access.U_ALICE = true;

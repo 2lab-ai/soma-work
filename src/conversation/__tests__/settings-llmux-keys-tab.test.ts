@@ -146,6 +146,13 @@ describe('Claude Code 키 tab — switching', () => {
     expect(last(h.statuses)?.[0]).toContain('가진 키를 교체했습니다');
   });
 
+  it('turning off someone who is on asks first even when the page shows no key (one may have been issued since)', async () => {
+    const h = harness();
+    h.r.setLk({ users: [person({ access: true, key: null })] });
+    await h.r.lkToggle(input(false));
+    expect(h.confirmDialog).toHaveBeenCalled();
+  });
+
   it('cancelling the question puts the switch back and saves nothing', async () => {
     const h = harness({ confirm: false });
     h.r.setLk({ users: [person({ access: true })] });
