@@ -1,0 +1,134 @@
+/**
+ * #1581 — the llmux key a turn authenticates with never sits in the agent's environment.
+ *
+ * `options.env` is the CLI's whole environment, and the shell, the hooks and the stdio MCP servers inherit it: with the
+ * person's llmux key in `ANTHROPIC_API_KEY`, anyone could ask their session to print it and run Claude Code on their
+ * own machine with it — around the `key` switch (dashboard "Claude Code 키"). Instead the key goes into a file under
+ * `DATA_DIR/llmux-key-helper/`, and the CLI reads it through its `apiKeyHelper` setting (`cat '<file>'`). The CLI runs
+ * that helper itself, outside the sandbox; the sandboxed shell cannot read `DATA_DIR` (the tenant read boundary), and
+ * `Read(//<dir>)` · `Read(//<dir>/**)` deny rules keep the file tools off it even with the sandbox off (`//` = a
+ * filesystem-absolute path; one leading `/` would be relative to the project root — the same form as
+ * `admin-sandbox-profile.ts`). A shell with the sandbox off (admins, on hosts that allow it) is held by tool policy 1b:
+ * `devops-secret-guard.ts` keeps this folder like the secret store — any Bash command, Read, Grep or Glob naming it is
+ * refused in every mode. Measured on the real CLI
+ * (2.1.321): `apiKeySource: apiKeyHelper`, the shell's `printenv` holds no key, the sandbox refuses the file to the
+ * shell while the helper reads it, and the call is served by llmux.
+ *
+ * Files are named by a hash of the key (the name says nothing about it), so a rotation never rewrites a file a running
+ * turn reads; owner-only (0600 in a 0700 folder). Every turn rewrites its file (atomically — a running `cat` reads
+ * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed — by
+ * any local turn, an OAuth one too. When the file cannot be written the key stays in the env and the turn runs —
+ * availability over this defence, said in the log.
+ */
+
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Options } from '@anthropic-ai/claude-agent-sdk';
+import { atomicWriteFile } from '@soma/common/atomic-write';
+import { DATA_DIR } from '../env-paths';
+
+/** Also named in `agent-runtime/policy/devops-secret-guard.ts` (pinned equal by `tool-policy-secret-store.test.ts`). */
+export const LLMUX_KEY_HELPER_DIRNAME = 'llmux-key-helper';
+
+/** A helper file no turn has used for this long is removed. */
+const UNUSED_FILE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+let _dir: string | null = null;
+
+/** Tests: where the helper files go (`null` = `DATA_DIR/llmux-key-helper`). */
+export function setLlmuxKeyHelperDirForTests(dir: string | null): void {
+  _dir = dir;
+}
+
+/** The folder of the helper files (under `DATA_DIR`, which the sandboxed shell cannot read). */
+export function llmuxKeyHelperDir(): string {
+  return _dir ?? path.join(DATA_DIR, LLMUX_KEY_HELPER_DIRNAME);
+}
+
+/** The file-tool deny rules for the helper folder, filesystem-absolute (`Read(//abs)` — see the module comment). */
+export function llmuxKeyHelperDenyRules(): string[] {
+  const dir = llmuxKeyHelperDir();
+  return [`Read(/${dir})`, `Read(/${dir}/**)`];
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Remove helper files no turn has touched for a week (but `keep`). Best effort — a failure here never costs the turn its
+ * file; a folder that does not exist has nothing to prune.
+ */
+function pruneUnused(dir: string, keep: string | null, now: number): void {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    if (file === keep) continue;
+    try {
+      if (now - fs.statSync(file).mtimeMs > UNUSED_FILE_TTL_MS) fs.unlinkSync(file);
+    } catch {
+      /* gone already, or not ours to judge */
+    }
+  }
+}
+
+/** Write the helper file for `secret` (its mtime says when a turn last used it); its path. Throws on a filesystem error. */
+function helperFileFor(secret: string): string {
+  const dir = llmuxKeyHelperDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const file = path.join(dir, `${createHash('sha256').update(secret).digest('hex').slice(0, 32)}.key`);
+  atomicWriteFile(file, secret, { mode: 0o600 });
+  pruneUnused(dir, file, Date.now());
+  return file;
+}
+
+/**
+ * Move the llmux key out of `options.env` into an `apiKeyHelper` file (see the module comment). `true` when moved;
+ * `false` when there is no key in the env (CCT mode) or the file could not be written (the key then stays in the env).
+ * Never throws; never logs the key.
+ */
+export function moveLlmuxKeyToHelper(
+  options: Options,
+  logger?: { error(message: string, meta?: unknown): void },
+): boolean {
+  const env = options.env as Record<string, string | undefined> | undefined;
+  const secret = env?.ANTHROPIC_API_KEY;
+  if (typeof options.settings === 'string') {
+    // A settings FILE cannot be merged here without dropping what it says; soma-work always passes inline settings.
+    logger?.error('llmux key helper skipped: settings are a file path; the key stays in the agent env this turn', {
+      error: 'settings-file',
+    });
+    return false;
+  }
+  // Every turn — an OAuth (CCT) turn too — gets the deny rules: the folder holds other turns' keys for up to a week.
+  const base = options.settings && typeof options.settings === 'object' ? options.settings : {};
+  const deny = [...new Set([...(base.permissions?.deny ?? []), ...llmuxKeyHelperDenyRules()])];
+  options.settings = { ...base, permissions: { ...(base.permissions ?? {}), deny } };
+  if (!env || !secret) {
+    // No key this turn (CCT mode): still drop files no turn has used for a week, so keys left from llmux days go.
+    pruneUnused(llmuxKeyHelperDir(), null, Date.now());
+    return false;
+  }
+  let file: string;
+  try {
+    file = helperFileFor(secret);
+  } catch (error) {
+    logger?.error('llmux key helper file not written; the key stays in the agent env this turn', {
+      error: (error as NodeJS.ErrnoException)?.code ?? (error as Error)?.name,
+    });
+    return false;
+  }
+  // Unset, not deleted: a spawner that merged the bot's own env under `options.env` would otherwise let an
+  // `ANTHROPIC_API_KEY` there through (the SDK replaces the env today; Node's spawn drops an undefined value).
+  env.ANTHROPIC_API_KEY = undefined;
+  // Absolute: the CLI runs the helper outside the sandbox with the turn's PATH, which may name a folder the agent writes.
+  options.settings = { ...options.settings, apiKeyHelper: `/bin/cat ${shellQuote(file)}` };
+  return true;
+}
