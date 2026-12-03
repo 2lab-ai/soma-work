@@ -26,7 +26,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 import { getAuthMode } from '../auth/auth-runtime';
-import { planTenantKeyRotation, rotateTenantKey } from '../auth/llmux-tenant-keys';
+import { describeTenantKey, planTenantKeyRotation, rotateTenantKey } from '../auth/llmux-tenant-keys';
+import { Logger } from '../logger';
+
+const logger = new Logger('RotateLlmuxTenantKeysOnce');
 
 /** Presence of this file with `done: true` in DATA_DIR = the pass is over. */
 export const ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03.json';
@@ -101,7 +104,11 @@ function isMarker(value: unknown): value is LlmuxTenantKeysRotationMarker {
     Array.isArray(m.rotated) &&
     Array.isArray(m.revoked) &&
     Array.isArray(m.failed) &&
-    Array.isArray(m.untouched)
+    Array.isArray(m.untouched) &&
+    (m.attempts === undefined ||
+      (typeof m.attempts === 'object' &&
+        m.attempts !== null &&
+        Object.values(m.attempts).every((n) => Number.isInteger(n) && n >= 0)))
   );
 }
 
@@ -163,6 +170,39 @@ export async function rotateLlmuxTenantKeysOnce(
   const rotated: string[] = [];
   const revoked: string[] = [];
   const failed: string[] = [];
+  const runs = (previous?.runs ?? 0) + 1;
+  const now = (): Date => (params.now ? params.now() : new Date());
+  // People the planner skipped for using up their tries stay listed as failed.
+  const exhausted = planned.plan.held.filter((userId) => !handled.has(userId) && triesOf(userId) >= MAX_ATTEMPTS);
+
+  // Written after every person (a crash mid-pass keeps what was done) and once more at the end.
+  const save = (done: boolean, stillFailing: readonly string[]): LlmuxTenantKeysRotationMarker => {
+    const marker: LlmuxTenantKeysRotationMarker = {
+      version: 1,
+      done,
+      runs,
+      at: now().toISOString(),
+      rotated: union(previous?.rotated ?? [], rotated),
+      revoked: union(previous?.revoked ?? [], revoked),
+      failed: [...stillFailing].sort(),
+      attempts,
+      untouched: planned.plan.untouched,
+    };
+    atomicWriteJson(markerFile, marker);
+    return marker;
+  };
+  const report = (userId: string, kind: 'rotated' | 'revoked' | 'failed'): void => {
+    try {
+      params.onResult?.(userId, kind);
+    } catch (err) {
+      // The caller's bookkeeping must not stop the pass — but it must not vanish either.
+      logger.warn('llmux key rotation: recording the result failed', { userId, kind, error: (err as Error).message });
+    }
+  };
+
+  // A key rotated after the last pass (다시 교체 on the tab, `key rotate`) is already new: rotating it again would
+  // kill a key someone may have just been handed.
+  const lastPassAt = previous ? Date.parse(previous.at) : Number.NaN;
   let inARow = 0;
   let cutShort = false;
   for (const [i, userId] of targets.entries()) {
@@ -172,41 +212,30 @@ export async function rotateLlmuxTenantKeysOnce(
       cutShort = true;
       break;
     }
-    const result = await rotateTenantKey(userId, params.profileOf(userId));
-    const kind = result.ok ? 'rotated' : result.reason === 'revoked' ? 'revoked' : 'failed';
+    const rotatedAtMs = describeTenantKey(userId)?.rotatedAtMs;
+    let kind: 'rotated' | 'revoked' | 'failed';
+    if (Number.isFinite(lastPassAt) && rotatedAtMs !== undefined && rotatedAtMs > lastPassAt) {
+      kind = 'rotated';
+    } else {
+      const result = await rotateTenantKey(userId, params.profileOf(userId));
+      kind = result.ok ? 'rotated' : result.reason === 'revoked' ? 'revoked' : 'failed';
+    }
     if (kind === 'rotated') rotated.push(userId);
     else if (kind === 'revoked') revoked.push(userId);
     else failed.push(userId);
     if (kind === 'failed') attempts[userId] = triesOf(userId) + 1;
     else delete attempts[userId];
     inARow = kind === 'failed' ? inARow + 1 : 0;
-    try {
-      params.onResult?.(userId, kind);
-    } catch {
-      /* the caller's bookkeeping must not stop the pass */
-    }
+    save(false, [...new Set([...failed, ...exhausted])]);
+    report(userId, kind);
   }
 
-  const runs = (previous?.runs ?? 0) + 1;
-  // People the planner skipped for using up their tries stay listed as failed.
-  const exhausted = planned.plan.held.filter((userId) => !handled.has(userId) && triesOf(userId) >= MAX_ATTEMPTS);
   const stillFailing = [...new Set([...failed, ...exhausted])];
   // Closed only when nobody is left to try: every remaining failure has used up its tries.
   const anyLeft = stillFailing.some((userId) => triesOf(userId) < MAX_ATTEMPTS);
   const outcome: RotateLlmuxTenantKeysOutcome =
     stillFailing.length === 0 ? 'done' : anyLeft || cutShort ? 'partial' : 'gave-up';
-  const marker: LlmuxTenantKeysRotationMarker = {
-    version: 1,
-    done: outcome !== 'partial',
-    runs,
-    at: (params.now ? params.now() : new Date()).toISOString(),
-    rotated: union(previous?.rotated ?? [], rotated),
-    revoked: union(previous?.revoked ?? [], revoked),
-    failed: [...stillFailing].sort(),
-    attempts,
-    untouched: planned.plan.untouched,
-  };
-  atomicWriteJson(markerFile, marker);
+  const marker = save(outcome !== 'partial', stillFailing);
   return {
     outcome,
     rotated: marker.rotated,

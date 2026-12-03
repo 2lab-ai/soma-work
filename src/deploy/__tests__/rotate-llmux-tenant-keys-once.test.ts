@@ -21,7 +21,12 @@ vi.mock('../../config', () => ({
 }));
 
 import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../../auth/auth-runtime';
-import { describeTenantKey, ensureTenantKey, resetLlmuxTenantKeysForTests } from '../../auth/llmux-tenant-keys';
+import {
+  describeTenantKey,
+  ensureTenantKey,
+  resetLlmuxTenantKeysForTests,
+  rotateTenantKey,
+} from '../../auth/llmux-tenant-keys';
 import {
   ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER,
   readLlmuxTenantKeysRotationMarker,
@@ -315,5 +320,38 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     const result = await rotateLlmuxTenantKeysOnce(params());
     expect(result.rotated).toEqual(['U1']);
     expect(llmux.calls.filter((c) => c.startsWith('POST /llmux/keys/rotate'))).toHaveLength(1);
+  });
+  it('a key rotated by hand since the last pass (다시 교체, `key rotate`) counts as done — the next boot does not kill it', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    llmux.failRotate.add('k-new2');
+    const clock = { t: Date.parse('2026-12-03T10:01:00Z') };
+    const at = () => new Date(clock.t);
+    expect((await rotateLlmuxTenantKeysOnce({ ...params(), now: at })).failed).toEqual(['U2']);
+    // An admin retries by hand later; it works this time and soma-work stores the new secret.
+    llmux.failRotate.delete('k-new2');
+    vi.setSystemTime(new Date(clock.t + 60_000));
+    expect((await rotateTenantKey('U2', { name: 'Bob' })).ok).toBe(true);
+    vi.useRealTimers();
+    const handSecret = llmux.keys.find((k) => k.id === 'k-new2')?.secret;
+    llmux.calls.length = 0;
+    const next = await rotateLlmuxTenantKeysOnce({ ...params(), now: () => new Date(clock.t + 120_000) });
+    expect(next).toMatchObject({ outcome: 'done', rotated: ['U1', 'U2'] });
+    expect(llmux.calls.filter((c) => c.startsWith('POST /llmux/keys/rotate'))).toEqual([]);
+    expect(llmux.keys.find((k) => k.id === 'k-new2')?.secret).toBe(handSecret);
+  });
+
+  it('progress is saved after each person, so a crash mid-pass does not rotate the done ones again', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    let seenMidPass: string[] | undefined;
+    await rotateLlmuxTenantKeysOnce({
+      ...params(),
+      onResult: (userId: string) => {
+        if (userId === 'U2') seenMidPass = readLlmuxTenantKeysRotationMarker(dir)?.rotated;
+      },
+    });
+    // When U2's result arrives, U1's rotation is already on disk.
+    expect(seenMidPass).toContain('U1');
   });
 });
