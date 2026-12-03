@@ -368,11 +368,34 @@ describe('Claude Code 키 tab — rotating a key this soma-work does not hold', 
     ]);
   });
 
-  it('a second press while one is on its way sends nothing', async () => {
-    const h = harness();
-    h.r.unheldBusy()['k-hand'] = true;
-    await h.r.lkRotateUnheld(btn);
-    expect(h.confirmDialog).not.toHaveBeenCalled();
-    expect(h.apiWrite).not.toHaveBeenCalled();
+  it('a second press while one is on its way sends nothing; once it returns the button works again', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    const apiWrite = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const confirmDialog = vi.fn(async () => true);
+    const r = load<any>(['lkRotateUnheld', 'lkUnheldKey'], {
+      apiWrite,
+      confirmDialog,
+      loadLlmuxUnheld: async () => undefined,
+      renderLlmuxKeys: () => undefined,
+      lkStatus: () => undefined,
+    });
+    r.setUnheld({ keys: [{ id: 'k-hand', name: 'jamie-laptop' }] });
+    const first = r.lkRotateUnheld(btn);
+    await vi.waitFor(() => expect(apiWrite).toHaveBeenCalledTimes(1));
+    await r.lkRotateUnheld(btn);
+    expect(confirmDialog).toHaveBeenCalledTimes(1);
+    expect(apiWrite).toHaveBeenCalledTimes(1);
+    finish({ ok: true, data: { ok: true, result: 'rotated' } });
+    await first;
+    expect(r.unheldBusy()['k-hand']).toBeUndefined();
+    const again = r.lkRotateUnheld(btn);
+    await vi.waitFor(() => expect(apiWrite).toHaveBeenCalledTimes(2));
+    finish({ ok: true, data: { ok: true, result: 'rotated' } });
+    await again;
   });
 });

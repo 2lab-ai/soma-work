@@ -6,7 +6,7 @@
  *   GET  /api/settings/llmux-keys                          → { authMode, users: [LlmuxKeyAccessRow], bulkRotation }
  *   PUT  /api/settings/llmux-keys/:userId                  { access: boolean } → { user, rotation }
  *   GET  /api/settings/llmux-keys/unheld                   → { keys: [{ id, name, rotatedAtMs? }] }
- *   POST /api/settings/llmux-keys/unheld/:keyId/rotate     → { ok, result: 'rotated' } (409 refused, 502 failed)
+ *   POST /api/settings/llmux-keys/unheld/:keyId/rotate     → { ok, result: 'rotated' } (409 refused, 502 failed/unconfirmed)
  *
  * Turning a person off who was on rotates the key soma-work holds for them (`retireHeldTenantKey`, in any auth mode —
  * llmux keeps accepting the key from other machines whatever mode soma-work is in): the secret they took stops
@@ -203,6 +203,13 @@ export function registerLlmuxKeyAccessRoutes(
         reply.status(409).send({
           error:
             '이 soma-work가 가지지 않은 살아 있는 llmux 키가 아닙니다(이미 가졌거나, 관리자 키거나, 폐기됐거나, 없음) — 목록을 새로 고치세요',
+        });
+        return;
+      }
+      if (result === 'unconfirmed') {
+        reply.status(502).send({
+          error:
+            'llmux가 답하지 않아 교체됐는지 확인하지 못했습니다 — 이미 교체됐을 수 있습니다. 다시 교체해도 됩니다(새 키는 아무에게도 가지 않습니다)',
         });
         return;
       }

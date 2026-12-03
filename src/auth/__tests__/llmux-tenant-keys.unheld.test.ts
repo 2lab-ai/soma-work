@@ -31,6 +31,8 @@ describe('keys this soma-work does not hold', () => {
   let dir: string;
   let keys: Array<Record<string, unknown>>;
   let calls: string[];
+  /** When set, answers `POST /llmux/keys/rotate` instead of the fake llmux (a Response, or throws). */
+  let rotateReply: (() => Response) | null;
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmux-unheld-'));
@@ -41,6 +43,7 @@ describe('keys this soma-work does not hold', () => {
     setAuthMode('llmux');
     keys = [];
     calls = [];
+    rotateReply = null;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
@@ -54,6 +57,7 @@ describe('keys this soma-work does not hold', () => {
           return json({ ...k, key: 'lmk-held-secret' });
         }
         if (route === '/llmux/keys/rotate') {
+          if (rotateReply) return rotateReply();
           const k = keys.find((x) => x.id === body.id && x.revoked_at_ms === null);
           if (!k) return json({ error: 'not found' }, 404);
           return json({ ok: true, key: { id: k.id, name: k.name, key_prefix: 'lmk-new', key: 'lmk-new-secret' } });
@@ -121,6 +125,55 @@ describe('keys this soma-work does not hold', () => {
       'GET /llmux/keys',
       'POST /llmux/keys/rotate k-u2',
     ]);
+  });
+
+  it('a steady stream of new issuances cannot starve it: one that starts after it waits behind it', async () => {
+    keys.push(
+      { id: 'k-u2', name: 'Bo (U2)', key_prefix: 'lmk-u2', revoked_at_ms: null },
+      { id: 'k-u3', name: 'Cy (U3)', key_prefix: 'lmk-u3', revoked_at_ms: null },
+    );
+    const first = ensureTenantKey('U2', { name: 'Bo' }); // running when the admin presses
+    const rotating = rotateUnheldTenantKey('k-hand');
+    const later = ensureTenantKey('U3', { name: 'Cy' }); // arrives while it waits
+    await Promise.all([first, rotating, later]);
+    expect(calls).toEqual([
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-u2',
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-hand',
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-u3',
+    ]);
+  });
+
+  it('what llmux answers to the rotation: 404 refused, an error failed, 200 rotated (secret or not), no answer unconfirmed', async () => {
+    const record = path.join(dir, 'llmux-unheld-key-rotations.json');
+    rotateReply = () => json({ error: 'gone' }, 404);
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('refused');
+    rotateReply = () => json({ error: 'boom' }, 500);
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('failed');
+    rotateReply = () => {
+      throw new Error('socket hang up');
+    };
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('unconfirmed');
+    // None of those is recorded as a rotation.
+    expect(fs.existsSync(record)).toBe(false);
+    rotateReply = () => json({ ok: true });
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('rotated');
+    expect(fs.existsSync(record)).toBe(true);
+  });
+
+  it('an unreadable record is not written over (its history would be lost); a readable .bak is used instead', async () => {
+    const record = path.join(dir, 'llmux-unheld-key-rotations.json');
+    fs.writeFileSync(record, '{ not json');
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('rotated');
+    expect(fs.readFileSync(record, 'utf8')).toBe('{ not json');
+
+    fs.writeFileSync(`${record}.bak`, JSON.stringify({ version: 1, rotations: { [LOCAL]: { 'k-old': 7 } } }));
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('rotated');
+    const saved = JSON.parse(fs.readFileSync(record, 'utf8'));
+    expect(saved.rotations[LOCAL]['k-old']).toBe(7);
+    expect(saved.rotations[LOCAL]['k-hand']).toBeGreaterThan(0);
   });
 
   it('llmux unreachable or refusing: failed', async () => {

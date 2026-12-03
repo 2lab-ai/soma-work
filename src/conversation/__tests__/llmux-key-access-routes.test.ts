@@ -289,6 +289,12 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     const failed = await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', h, {});
     expect(failed.status).toBe(502);
     expect(failed.body.error).toContain('이전 키가 아직 쓰입니다');
+    // Sent but unanswered: it may have happened — the answer does not promise the old key still works.
+    rotateUnheldTenantKey.mockResolvedValueOnce('unconfirmed');
+    const unsure = await call('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', h, {});
+    expect(unsure.status).toBe(502);
+    expect(unsure.body.error).toContain('이미 교체됐을 수 있습니다');
+    expect(unsure.body.error).not.toContain('아직 쓰입니다');
   });
 
   it('the unheld keys: not an admin, the viewer token, no admin mode or a wrong CSRF token — refused, nothing rotated', async () => {
