@@ -1,5 +1,16 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -53,9 +64,16 @@ interface Mod {
   check: (
     l: Ledger,
     env: string,
-    source: string[],
+    source: (string | { key: string; mergeShas: string[] })[],
     post: string[],
-  ) => { ok: boolean; missingFromLedger: string[]; openNotInPost: string[]; postNotOpen: string[]; line: string };
+  ) => {
+    ok: boolean;
+    missingFromLedger: string[];
+    missingMergeSets: { key: string; mergeSet: string[] }[];
+    openNotInPost: string[];
+    postNotOpen: string[];
+    line: string;
+  };
 }
 
 let L: Mod;
@@ -571,5 +589,328 @@ describe('ledger CLI', () => {
     const r = cli(['targets', '--ledger', f, '--env', 'staging']);
     expect(r.status).toBe(2);
     expect(r.stderr).toMatch(/^ledger: /);
+  });
+});
+
+/**
+ * Review of PR #1601. (1) A `record` that read the ledger before a concurrent `ingest` saved could save its older
+ * snapshot over the ingest, erasing a new merge set, and a key-only `check` still passed because an older entry of the
+ * same key existed. The CLI now serializes every read-modify-write under a lock next to the ledger, and `check` takes
+ * source items with their merge shas. (2) An environment named like an inherited property (`constructor`,
+ * `__proto__`) resolved to Object's own members and crashed the script.
+ */
+describe('ledger: a lost update is caught, and the CLI cannot lose one', () => {
+  const K1 = 'acme/app:1111111a';
+  const K2 = 'acme/app:2222222b';
+  const N1 = 'acme/app:3333333c';
+
+  it('the review scenario: a record saved after a concurrent ingest erases the new merge set — check says so', () => {
+    let base = ingestAt(L.emptyLedger(), [
+      ['K-1', [K1]],
+      ['L-1', [N1]],
+    ]);
+    base = recordAt(base, 'K-1', [K1], 'pass');
+    // Both read the same snapshot; the ingest saves first, the record saves its older snapshot last.
+    const ingested = L.ingest(
+      base,
+      { env: 'staging', run: 'r2', head: 'abc1234', state: 'complete', keys: keys([['K-1', [K1, K2]]]) },
+      T2,
+    ).ledger;
+    const recorded = L.record(
+      base,
+      { env: 'staging', key: 'L-1', mergeSet: [N1], outcome: 'partial', reason: 'x' },
+      T2,
+    ).ledger;
+    expect(ingested.envs.staging.entries).toHaveLength(3);
+    const saved = recorded;
+    expect(saved.envs.staging.entries.map((e) => e.mergeSet)).toEqual([[K1], [N1]]);
+    // Key-only reconciliation (the old behaviour) cannot see it: the closed K-1 entry has the key.
+    expect(L.check(saved, 'staging', ['K-1'], ['L-1']).ok).toBe(true);
+    // Merge-set reconciliation does.
+    const r = L.check(saved, 'staging', [{ key: 'K-1', mergeShas: [K2, K1] }], ['L-1']);
+    expect(r.ok).toBe(false);
+    expect(r.missingFromLedger).toEqual(['K-1']);
+    expect(r.missingMergeSets).toEqual([{ key: 'K-1', mergeSet: [K1, K2] }]);
+    expect(r.line).toBe('ledger check: source 1 · ledger open 1 · post 1 · differences 1');
+    // The save that keeps the ingest passes the same check.
+    const merged = L.record(
+      ingested,
+      { env: 'staging', key: 'L-1', mergeSet: [N1], outcome: 'partial', reason: 'x' },
+      T2,
+    ).ledger;
+    expect(L.check(merged, 'staging', [{ key: 'K-1', mergeShas: [K1, K2] }], ['K-1', 'L-1']).ok).toBe(true);
+  });
+
+  it('a source merge set is satisfied by an entry of its key whose merge set contains it, in any state', () => {
+    let l = ingestAt(L.emptyLedger(), [['K-1', [K1, K2]]]);
+    l = recordAt(l, 'K-1', [K1, K2], 'pass');
+    expect(L.check(l, 'staging', [{ key: 'K-1', mergeShas: [K1] }], []).ok).toBe(true);
+    expect(L.check(l, 'staging', [{ key: 'K-1', mergeShas: [K1, K2] }], []).ok).toBe(true);
+    expect(L.check(l, 'staging', [{ key: 'K-1', mergeShas: [N1] }], []).missingMergeSets).toEqual([
+      { key: 'K-1', mergeSet: [N1] },
+    ]);
+    // Plain keys and merge-set items mix; the count is of distinct items.
+    expect(L.check(l, 'staging', ['K-1', { key: 'K-1', mergeShas: [K1] }], []).line).toContain('source 2');
+  });
+
+  it('refuses a source item that is neither a key nor {key, mergeShas}', () => {
+    const l = ingestAt(L.emptyLedger(), [['K-1', [K1]]]);
+    for (const bad of [[{ key: 'K-1' }], [{ key: 'K-1', mergeShas: [] }], [{ key: 'K-1', mergeShas: ['x'] }], [7]]) {
+      expect(() => L.check(l, 'staging', bad as never, [])).toThrow(/--source/);
+    }
+  });
+
+  const run = (args: string[], env: Record<string, string> = {}) =>
+    new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
+      const p = spawn(process.execPath, [LEDGER, ...args], { env: { ...process.env, ...env } });
+      let stdout = '';
+      let stderr = '';
+      p.stdout.on('data', (d) => {
+        stdout += d;
+      });
+      p.stderr.on('data', (d) => {
+        stderr += d;
+      });
+      p.on('close', (status) => done({ status, stdout, stderr }));
+    });
+  const ingestCli = (f: string, key: string, sha: string, run = 'r1') => [
+    'ingest',
+    '--ledger',
+    f,
+    '--env',
+    'staging',
+    '--run',
+    run,
+    '--head',
+    'abc1234',
+    '--state',
+    'complete',
+    '--keys',
+    JSON.stringify(keys([[key, [sha]]])),
+  ];
+  const keysIn = (f: string) =>
+    (JSON.parse(readFileSync(f, 'utf8')) as Ledger).envs.staging.entries.map((e) => e.key).sort();
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('a writer waits while the lock is held, then lands', { timeout: 20_000 }, async () => {
+    const f = fresh();
+    mkdirSync(`${f}.lock`);
+    const p = run(ingestCli(f, 'K-1', K1));
+    await wait(700);
+    expect(existsSync(f)).toBe(false);
+    rmSync(`${f}.lock`, { recursive: true });
+    const r = await p;
+    expect(r.status, r.stderr).toBe(0);
+    expect(keysIn(f)).toEqual(['K-1']);
+    expect(existsSync(`${f}.lock`)).toBe(false);
+  });
+
+  it('two writers at once both land: the second waits for the first to save', { timeout: 20_000 }, async () => {
+    const f = fresh();
+    // The first holds its read-modify-write open for 1.5 s; the second starts inside that window.
+    const first = run(ingestCli(f, 'K-1', K1, 'r1'), { DEPLOY_QA_LEDGER_HOLD_MS: '1500' });
+    await wait(400);
+    const second = run(ingestCli(f, 'L-1', N1, 'r2'));
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.status, a.stderr).toBe(0);
+    expect(b.status, b.stderr).toBe(0);
+    expect(keysIn(f)).toEqual(['K-1', 'L-1']);
+    expect(existsSync(`${f}.lock`)).toBe(false);
+  });
+
+  it('a lock older than a minute is taken over', { timeout: 20_000 }, async () => {
+    const f = fresh();
+    mkdirSync(`${f}.lock`);
+    const old = (Date.now() - 120_000) / 1000;
+    utimesSync(`${f}.lock`, old, old);
+    const r = await run(ingestCli(f, 'K-1', K1));
+    expect(r.status, r.stderr).toBe(0);
+    expect(keysIn(f)).toEqual(['K-1']);
+    expect(existsSync(`${f}.lock`)).toBe(false);
+  });
+
+  it('a lock still held past the wait exits 3, writing nothing', { timeout: 20_000 }, async () => {
+    const f = fresh();
+    mkdirSync(`${f}.lock`);
+    const r = await run(ingestCli(f, 'K-1', K1), { DEPLOY_QA_LEDGER_LOCK_WAIT_MS: '500' });
+    expect(r.status).toBe(3);
+    expect(r.stderr).toMatch(/^ledger: .*locked/);
+    expect(existsSync(f)).toBe(false);
+    expect(existsSync(`${f}.lock`)).toBe(true);
+  });
+
+  it('a refused write inside the lock still releases it', () => {
+    const f = fresh();
+    cli(ingestCli(f, 'K-1', K1));
+    const r = cli([
+      'record',
+      '--ledger',
+      f,
+      '--env',
+      'staging',
+      '--key',
+      'NOPE-1',
+      '--merge-set',
+      JSON.stringify([K1]),
+      '--outcome',
+      'pass',
+      '--reason',
+      'x',
+    ]);
+    expect(r.status).toBe(2);
+    expect(existsSync(`${f}.lock`)).toBe(false);
+  });
+
+  it('check --source takes merge-set items on the command line', () => {
+    const f = fresh();
+    cli(ingestCli(f, 'K-1', K1));
+    const r = cli([
+      'check',
+      '--ledger',
+      f,
+      '--env',
+      'staging',
+      '--source',
+      JSON.stringify([{ key: 'K-1', mergeShas: [K1, K2] }]),
+      '--post',
+      '["K-1"]',
+    ]);
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout).missingMergeSets).toEqual([{ key: 'K-1', mergeSet: [K1, K2] }]);
+  });
+});
+
+describe('ledger: names that are inherited properties', () => {
+  const RESERVED = ['constructor', '__proto__', 'prototype', 'toString', 'hasOwnProperty'];
+
+  it('every command refuses or safely handles such an environment, exit 2 at most, never a crash', () => {
+    for (const env of RESERVED) {
+      const f = fresh();
+      const commands: string[][] = [
+        ['targets', '--ledger', f, '--env', env],
+        ['manual', '--ledger', f, '--env', env],
+        ['check', '--ledger', f, '--env', env, '--source', '["K-1"]', '--post', '[]'],
+        [
+          'ingest',
+          '--ledger',
+          f,
+          '--env',
+          env,
+          '--run',
+          'r1',
+          '--head',
+          'abc1234',
+          '--state',
+          'complete',
+          '--keys',
+          JSON.stringify(keys([['K-1', [A]]])),
+        ],
+        [
+          'record',
+          '--ledger',
+          f,
+          '--env',
+          env,
+          '--key',
+          'K-1',
+          '--merge-set',
+          JSON.stringify([A]),
+          '--outcome',
+          'pass',
+          '--reason',
+          'x',
+        ],
+      ];
+      for (const args of commands) {
+        const r = cli(args);
+        const label = `${args[0]} --env ${env}`;
+        expect(r.stderr, label).not.toMatch(/TypeError|at .*ledger\.mjs/);
+        if (['constructor', '__proto__', 'prototype'].includes(env)) {
+          expect(r.status, label).toBe(2);
+          expect(r.stderr, label).toMatch(/^ledger: --env/);
+        } else {
+          expect([0, 1], label).toContain(r.status);
+        }
+      }
+      if (['constructor', '__proto__', 'prototype'].includes(env)) expect(existsSync(f)).toBe(false);
+    }
+  });
+
+  it('an environment named like an inherited property is its own scope', () => {
+    let l = L.ingest(
+      L.emptyLedger(),
+      { env: 'toString', run: 'r1', head: 'abc1234', state: 'complete', keys: keys([['K-1', [A]]]) },
+      T0,
+    ).ledger;
+    l = L.ingest(l, { env: 'staging', run: 'r1', head: 'abc1234', state: 'complete', keys: [] }, T0).ledger;
+    expect(L.targets(l, 'toString').run.map((e) => e.key)).toEqual(['K-1']);
+    expect(L.targets(l, 'hasOwnProperty').run).toEqual([]);
+    expect(L.targets(l, 'staging').run).toEqual([]);
+    for (const env of ['constructor', '__proto__', 'prototype']) {
+      expect(() => L.targets(L.emptyLedger(), env)).toThrow(/--env/);
+    }
+  });
+
+  it('an unknown command named like an inherited property exits 2', () => {
+    const r = cli(['constructor', '--ledger', fresh()]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/^ledger: usage/);
+  });
+
+  it('a stored ledger with a reserved environment, or an entry the state machine cannot read, falls back to .bak', () => {
+    const f = fresh();
+    cli([
+      'ingest',
+      '--ledger',
+      f,
+      '--env',
+      'staging',
+      '--run',
+      'r1',
+      '--head',
+      'abc1234',
+      '--state',
+      'complete',
+      '--keys',
+      JSON.stringify(keys([['K-1', [A]]])),
+    ]);
+    cli([
+      'ingest',
+      '--ledger',
+      f,
+      '--env',
+      'staging',
+      '--run',
+      'r2',
+      '--head',
+      'abc1234',
+      '--state',
+      'complete',
+      '--keys',
+      JSON.stringify(keys([['K-2', [B]]])),
+    ]);
+    const good = JSON.parse(readFileSync(f, 'utf8')) as Ledger;
+    const broken: unknown[] = [
+      { version: 1, envs: JSON.parse('{"__proto__": {"entries": []}}') },
+      { version: 1, envs: { constructor: { entries: [] } } },
+      { ...good, envs: { staging: { ...good.envs.staging, entries: [{ key: 'K-1' }] } } },
+      {
+        ...good,
+        envs: { staging: { ...good.envs.staging, entries: [{ ...good.envs.staging.entries[0], attempts: 'x' }] } },
+      },
+      {
+        ...good,
+        envs: {
+          staging: { ...good.envs.staging, entries: [{ ...good.envs.staging.entries[0], deployState: 'constructor' }] },
+        },
+      },
+    ];
+    for (const b of broken) {
+      writeFileSync(f, JSON.stringify(b));
+      const t = cli(['targets', '--ledger', f, '--env', 'staging']);
+      expect(t.status, JSON.stringify(b).slice(0, 80)).toBe(0);
+      expect(t.stderr).toMatch(/using .*\.bak/);
+      expect(JSON.parse(t.stdout).run.map((e: Listed) => e.key)).toEqual(['K-1']);
+    }
   });
 });

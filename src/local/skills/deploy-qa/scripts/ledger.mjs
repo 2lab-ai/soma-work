@@ -9,7 +9,8 @@
  *                           [--needs <text>] [--run <id>]
  *   node ledger.mjs targets --ledger <f> --env <name> [--limit N]
  *   node ledger.mjs manual  --ledger <f> --env <name>
- *   node ledger.mjs check   --ledger <f> --env <name> --source '["PROJ-12"]' --post '["PROJ-12"]'
+ *   node ledger.mjs check   --ledger <f> --env <name> --post '["PROJ-12"]'
+ *                           --source '[{"key":"PROJ-12","mergeShas":["o/r:sha"]}]'   (or plain keys: '["PROJ-12"]')
  *
  * One entry per (env, key, mergeSet); mergeSet = the sorted `<owner/repo>:<merge sha>` list of the key's merges.
  * - ingest adds an entry per new (key, mergeSet); the same mergeSet again changes nothing, except that an OPEN entry
@@ -21,32 +22,54 @@
  *   more automatic attempt (the same --run recording the same outcome again counts once).
  * - targets = open, never auto-attempted entries of a complete deploy, oldest first, split into `run` (≤ limit) and
  *   `next`. manual = every other open entry (attempted but unfinished, deploy not complete, rolled back).
- * - check: every source key has an entry, and the post lists exactly the open keys.
+ * - check: every source item is in the ledger, and the post lists exactly the open keys. A source item with merge shas
+ *   is satisfied only by an entry of its key whose mergeSet contains every one of them (in any state: open, closed, or
+ *   superseded by a larger set); a plain key by any entry of that key (the weaker, key-only check).
+ * - Environment names are own properties only: `__proto__`, `constructor` and `prototype` are refused (exit 2).
  *
  * Pure functions are exported (ingest / record / targets / manual / check take and return plain objects); the CLI
  * below loads, applies, and saves. Writes are atomic (temp file + fsync + rename, the previous valid generation kept
  * as `<f>.bak`); a torn live file is read from `.bak`, and both unreadable is an error, never an empty ledger.
- * No file lock: each command is one short read-modify-write, and deploy-qa ingests outside its lane and lock (a run
- * that ends queued must keep its keys), so two runs can write at nearly the same moment. A lost write can only drop a
- * change: it shows up as a `check` difference (a source key missing, which the run ingests again) or as one more
- * automatic attempt, never as a key silently closed.
+ * ingest and record run their load → change → save under `<f>.lock` (a directory, created atomically, holding the
+ * owner's pid and time): a second writer waits up to 10 s with a short backoff and then exits 3; a lock older than 60 s
+ * is a crashed writer's and is taken over. deploy-qa ingests outside its lane and QA lock (a run that ends queued must
+ * keep its keys), so two runs can write one ledger at once; the lock makes the later one read the earlier one's save.
+ * Reads take no lock (the rename makes every read see one whole generation). Test seams, both off by default:
+ * DEPLOY_QA_LEDGER_HOLD_MS holds a writer inside the lock; DEPLOY_QA_LEDGER_LOCK_WAIT_MS shortens the wait.
  *
- * Every command prints one JSON line. Exit codes: 0 ok · 1 check found differences · 2 bad input or unreadable ledger.
+ * Every command prints one JSON line. Exit codes: 0 ok · 1 check found differences · 2 bad input or unreadable ledger ·
+ * 3 the ledger stayed locked by another writer (run the same command again).
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const STATES = ['complete', 'incomplete', 'rolled-back'];
 export const TERMINAL = ['pass', 'fail', 'report-only', 'human-done'];
 export const OPEN_OUTCOMES = ['partial', 'blocked', 'not-run'];
+const STATUSES = ['open', 'closed', 'superseded'];
+// Names that resolve to Object's own members instead of a stored environment.
+const RESERVED = ['__proto__', 'constructor', 'prototype'];
 const STATE_REASON = { incomplete: 'deploy not complete', 'rolled-back': 'rolled back' };
 const MERGE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:[0-9a-f]{7,40}$/;
 const SHA = /^[0-9a-f]{7,40}$/;
 const TOKEN = /^\S{1,200}$/;
 
 class InputError extends Error {}
+class LockBusy extends Error {}
 const bad = (msg) => {
   throw new InputError(msg);
 };
@@ -55,15 +78,38 @@ export function emptyLedger() {
   return { version: 1, envs: {} };
 }
 
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const seenAt = (v) => isObj(v) && typeof v.run === 'string' && typeof v.head === 'string';
+
+/** Every field the state machine reads, so a hand-edited or truncated-but-parseable file falls back to `.bak`. */
+function validEntry(x) {
+  return (
+    isObj(x) &&
+    typeof x.key === 'string' &&
+    TOKEN.test(x.key) &&
+    Array.isArray(x.mergeSet) &&
+    x.mergeSet.length > 0 &&
+    x.mergeSet.every((m) => typeof m === 'string' && MERGE.test(m)) &&
+    STATUSES.includes(x.status) &&
+    (x.outcome === null || TERMINAL.includes(x.outcome) || OPEN_OUTCOMES.includes(x.outcome)) &&
+    Number.isInteger(x.attempts) &&
+    x.attempts >= 0 &&
+    STATES.includes(x.deployState) &&
+    Number.isFinite(x.order) &&
+    seenAt(x.firstSeen) &&
+    seenAt(x.lastSeen)
+  );
+}
+
 function validLedger(v) {
   return (
-    !!v &&
-    typeof v === 'object' &&
+    isObj(v) &&
     v.version === 1 &&
-    !!v.envs &&
-    typeof v.envs === 'object' &&
-    !Array.isArray(v.envs) &&
-    Object.values(v.envs).every((e) => e && Array.isArray(e.entries))
+    isObj(v.envs) &&
+    Object.keys(v.envs).every((name) => !RESERVED.includes(name)) &&
+    Object.values(v.envs).every(
+      (e) => isObj(e) && Number.isInteger(e.nextOrder) && Array.isArray(e.entries) && e.entries.every(validEntry),
+    )
   );
 }
 
@@ -79,8 +125,16 @@ const need = (v, name, re = TOKEN) => {
   return v;
 };
 
+/** An environment name that is a stored scope, never an inherited member of Object. */
+function envName(env) {
+  need(env, 'env');
+  if (RESERVED.includes(env)) bad(`--env must not be ${env} (a reserved name)`);
+  return env;
+}
+const envGet = (ledger, env) => (Object.hasOwn(ledger.envs, env) ? ledger.envs[env] : undefined);
+
 function envOf(ledger, env) {
-  if (!ledger.envs[env]) ledger.envs[env] = { lastIngestedHead: '', nextOrder: 0, entries: [] };
+  if (!Object.hasOwn(ledger.envs, env)) ledger.envs[env] = { lastIngestedHead: '', nextOrder: 0, entries: [] };
   return ledger.envs[env];
 }
 
@@ -101,7 +155,7 @@ function supersede(e, entry, result) {
 
 /** Add or update the entries of one deploy's keys. */
 export function ingest(ledger, { env, run, head, state, keys }, now) {
-  need(env, 'env');
+  envName(env);
   need(run, 'run');
   need(head, 'head', SHA);
   if (!STATES.includes(state)) bad(`--state must be one of ${STATES.join(', ')}`);
@@ -151,13 +205,13 @@ export function ingest(ledger, { env, run, head, state, keys }, now) {
 
 /** Record one automatic QA result (or a person's close-out) for one entry. */
 export function record(ledger, { env, key, mergeSet, outcome, reason, needs = '', run = '' }, now) {
-  need(env, 'env');
+  envName(env);
   need(key, 'key');
   const set = mergeSetOf(mergeSet, '--merge-set');
   if (![...TERMINAL, ...OPEN_OUTCOMES].includes(outcome)) bad(`--outcome must be one of ${[...TERMINAL, ...OPEN_OUTCOMES].join(', ')}`);
   if (typeof reason !== 'string' || !reason.trim()) bad('--reason is required');
   const next = structuredClone(ledger);
-  const entry = next.envs[env]?.entries.find((x) => x.key === key && sameSet(x.mergeSet, set));
+  const entry = envGet(next, env)?.entries.find((x) => x.key === key && sameSet(x.mergeSet, set));
   if (!entry) bad(`no ledger entry for ${key} with that merge set in ${env} (ingest it first)`);
   const terminal = TERMINAL.includes(outcome);
   if (entry.status === 'closed' && !terminal) bad(`${key} is closed (${entry.outcome}); a new merge set opens a new entry`);
@@ -176,7 +230,7 @@ export function record(ledger, { env, key, mergeSet, outcome, reason, needs = ''
 const view = (x) => ({
   key: x.key,
   mergeSet: x.mergeSet,
-  reason: STATE_REASON[x.deployState] || x.reason || (x.attempts ? '' : 'not QA\'d yet'),
+  reason: (Object.hasOwn(STATE_REASON, x.deployState) && STATE_REASON[x.deployState]) || x.reason || (x.attempts ? '' : "not QA'd yet"),
   needs: x.needs,
   attempts: x.attempts,
   outcome: x.outcome,
@@ -184,7 +238,7 @@ const view = (x) => ({
   lastSeen: x.lastSeen,
 });
 const openOf = (ledger, env) =>
-  (ledger.envs[env]?.entries || []).filter((x) => x.status === 'open').sort((a, b) => a.order - b.order);
+  (envGet(ledger, envName(env))?.entries || []).filter((x) => x.status === 'open').sort((a, b) => a.order - b.order);
 const eligible = (x) => x.attempts === 0 && x.deployState === 'complete';
 
 /** Open entries an automatic run may take, oldest first: `run` = the first `limit`, `next` = the rest. */
@@ -200,29 +254,41 @@ export function manual(ledger, env) {
   return { env, manual: openOf(ledger, env).filter((x) => !eligible(x)).map(view) };
 }
 
-/** Source keys all in the ledger, and the post's lists = the open keys. */
-export function check(ledger, env, source, post) {
-  for (const [name, v] of [
-    ['source', source],
-    ['post', post],
-  ]) {
-    if (!Array.isArray(v) || !v.every((k) => typeof k === 'string' && TOKEN.test(k))) bad(`--${name} must be a JSON array of keys`);
+/** A source item: a plain key (key-only check) or {key, mergeShas} (merge-set check). */
+function sourceItem(x) {
+  if (typeof x === 'string' && TOKEN.test(x)) return { key: x, mergeSet: null };
+  if (isObj(x) && typeof x.key === 'string' && TOKEN.test(x.key)) {
+    return { key: x.key, mergeSet: mergeSetOf(x.mergeShas, `--source ${x.key}`) };
   }
-  const entries = ledger.envs[env]?.entries || [];
-  const known = new Set(entries.map((x) => x.key));
+  bad('--source must be a JSON array of keys or {key, mergeShas}');
+}
+
+/** Every source item in the ledger, and the post's lists = the open keys. */
+export function check(ledger, env, source, post) {
+  envName(env);
+  if (!Array.isArray(source)) bad('--source must be a JSON array of keys or {key, mergeShas}');
+  if (!Array.isArray(post) || !post.every((k) => typeof k === 'string' && TOKEN.test(k))) bad('--post must be a JSON array of keys');
+  const items = new Map();
+  for (const it of source.map(sourceItem)) items.set(it.mergeSet ? `${it.key} ${it.mergeSet.join(',')}` : it.key, it);
+  const entries = envGet(ledger, env)?.entries || [];
+  const covered = (it) =>
+    entries.some((x) => x.key === it.key && (it.mergeSet === null || contains(x.mergeSet, it.mergeSet)));
+  const missing = [...items.values()].filter((it) => !covered(it));
   const open = new Set(entries.filter((x) => x.status === 'open').map((x) => x.key));
   const posted = new Set(post);
-  const missingFromLedger = [...new Set(source)].filter((k) => !known.has(k)).sort();
+  const missingFromLedger = [...new Set(missing.map((it) => it.key))].sort();
+  const missingMergeSets = missing.filter((it) => it.mergeSet).map((it) => ({ key: it.key, mergeSet: it.mergeSet }));
   const openNotInPost = [...open].filter((k) => !posted.has(k)).sort();
   const postNotOpen = [...posted].filter((k) => !open.has(k)).sort();
-  const differences = missingFromLedger.length + openNotInPost.length + postNotOpen.length;
+  const differences = missing.length + openNotInPost.length + postNotOpen.length;
   return {
     env,
     ok: differences === 0,
     missingFromLedger,
+    missingMergeSets,
     openNotInPost,
     postNotOpen,
-    line: `ledger check: source ${new Set(source).size} · ledger open ${open.size} · post ${posted.size} · differences ${differences}`,
+    line: `ledger check: source ${items.size} · ledger open ${open.size} · post ${posted.size} · differences ${differences}`,
   };
 }
 
@@ -284,6 +350,68 @@ export function saveLedger(path, ledger) {
   writeAtomic(path, `${JSON.stringify(ledger, null, 2)}\n`);
 }
 
+const LOCK_STALE_MS = 60_000;
+const LOCK_WAIT_MS = 10_000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const envMs = (name, max) => {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? Math.min(v, max) : 0;
+};
+
+function lockOwner(lock) {
+  try {
+    return readFileSync(join(lock, 'owner'), 'utf8').trim() || 'owner unknown';
+  } catch {
+    return 'owner unknown';
+  }
+}
+
+/**
+ * Run `fn` holding `<path>.lock`. mkdir is the atomic test-and-set; the owner file names who holds it. A lock older
+ * than LOCK_STALE_MS belongs to a writer that died: it is renamed aside (one rename wins) and removed. The lock is
+ * released in `finally`, and only while it still holds this writer's token.
+ */
+function withLock(path, fn) {
+  const lock = `${path}.lock`;
+  mkdirSync(dirname(path), { recursive: true });
+  const token = `pid ${process.pid} since ${new Date().toISOString()} ${randomBytes(4).toString('hex')}`;
+  const deadline = Date.now() + (envMs('DEPLOY_QA_LEDGER_LOCK_WAIT_MS', LOCK_WAIT_MS) || LOCK_WAIT_MS);
+  let delay = 20;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      writeFileSync(join(lock, 'owner'), token);
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') bad(`cannot lock ${path} (${e.code || e.name})`);
+    }
+    let age;
+    try {
+      age = Date.now() - statSync(lock).mtimeMs;
+    } catch {
+      continue; // released meanwhile: try again at once
+    }
+    if (age > LOCK_STALE_MS) {
+      const aside = `${lock}.stale.${process.pid}.${randomBytes(4).toString('hex')}`;
+      try {
+        renameSync(lock, aside);
+        rmSync(aside, { recursive: true, force: true });
+      } catch {
+        /* another writer took it over first */
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) throw new LockBusy(`${path} is locked by another writer (${lockOwner(lock)}); run the same command again`);
+    sleep(delay);
+    delay = Math.min(delay * 2, 200);
+  }
+  try {
+    return fn();
+  } finally {
+    if (lockOwner(lock) === token) rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 const OPTIONS = {
   ingest: { required: ['ledger', 'env', 'run', 'head', 'state', 'keys'], optional: [] },
   record: { required: ['ledger', 'env', 'key', 'merge-set', 'outcome', 'reason'], optional: ['needs', 'run'] },
@@ -294,17 +422,17 @@ const OPTIONS = {
 
 function parse(argv) {
   const [cmd, ...rest] = argv;
-  const spec = OPTIONS[cmd];
+  const spec = Object.hasOwn(OPTIONS, cmd) ? OPTIONS[cmd] : undefined;
   if (!spec) bad(`usage: ledger.mjs ${Object.keys(OPTIONS).join('|')} --ledger <file> --env <name> …`);
   const out = {};
   for (let i = 0; i < rest.length; i++) {
     const name = rest[i].startsWith('--') ? rest[i].slice(2) : '';
     if (![...spec.required, ...spec.optional].includes(name)) bad(`unknown argument for ${cmd}: ${rest[i]}`);
     if (i + 1 >= rest.length) bad(`--${name} needs a value`);
-    if (name in out) bad(`--${name} given twice`);
+    if (Object.hasOwn(out, name)) bad(`--${name} given twice`);
     out[name] = rest[++i];
   }
-  const missing = spec.required.filter((n) => !(n in out));
+  const missing = spec.required.filter((n) => !Object.hasOwn(out, n));
   if (missing.length) bad(`${cmd} needs ${missing.map((n) => `--${n}`).join(' ')}`);
   return { cmd, o: out };
 }
@@ -319,12 +447,19 @@ function json(text, name) {
 
 function main(argv) {
   const { cmd, o } = parse(argv);
-  need(o.env, 'env');
+  envName(o.env);
   const now = new Date().toISOString();
   if (cmd === 'ingest' || cmd === 'record') {
     const input = cmd === 'ingest' ? { ...o, keys: json(o.keys, 'keys') } : { ...o, mergeSet: json(o['merge-set'], 'merge-set') };
-    const { ledger, result } = (cmd === 'ingest' ? ingest : record)(loadLedger(o.ledger), input, now);
-    saveLedger(o.ledger, ledger);
+    const apply = cmd === 'ingest' ? ingest : record;
+    const result = withLock(o.ledger, () => {
+      const loaded = loadLedger(o.ledger);
+      const hold = envMs('DEPLOY_QA_LEDGER_HOLD_MS', LOCK_WAIT_MS);
+      if (hold) sleep(hold);
+      const done = apply(loaded, input, now);
+      saveLedger(o.ledger, done.ledger);
+      return done.result;
+    });
     return { out: result, code: 0 };
   }
   const ledger = loadLedger(o.ledger);
@@ -351,8 +486,8 @@ if (isMain()) {
     process.stdout.write(`${JSON.stringify(out)}\n`);
     process.exitCode = code;
   } catch (e) {
-    if (!(e instanceof InputError)) throw e;
+    if (!(e instanceof InputError) && !(e instanceof LockBusy)) throw e;
     process.stderr.write(`ledger: ${e.message}\n`);
-    process.exitCode = 2;
+    process.exitCode = e instanceof LockBusy ? 3 : 2;
   }
 }

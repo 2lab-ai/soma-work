@@ -1014,8 +1014,14 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
     expect(step9).toContain('its `outcomes` entry gets `list` (`manual` or `queued`) and `needs`');
     expect(step9).toContain('any other key goes in `nonQa` with its ledger `reason`, `needs`, `list`');
     expect(step9).toContain(
-      "`ledger check --source '[<step 4's range keys>]' --post '[<every key on the two lists>]'`",
+      "`ledger check --source '<the items step 4.5 passed to --keys>' --post '[<every key on the two lists>]'`",
     );
+    // Merge-set aware (review of PR #1601): a key-only source is satisfied by an older entry of the same key.
+    expect(step9).toContain(
+      'so a merge set some other write erased shows up even when an older entry of the key exists',
+    );
+    expect(step9).toContain('ingest the missing items (`missingMergeSets`)');
+    expect(ledger).toContain('an older entry of the same key does not count');
     expect(step9).toContain('Its `line` goes into `meta.notes`');
     expect(step9).toContain(
       '(b) **Manual QA** — one line per key with its reason and what is needed, led by `report.mention` when set',
@@ -1068,10 +1074,17 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
     expect(cont).toContain('redo steps 1–5 with the target set from `R/targets.json` (step 4.5)');
   });
 
-  it('says plainly that ingest runs outside the lane and the lock, and what a lost write looks like', () => {
+  it('serializes writers under the ledger lock, because ingest runs outside the lane and the QA lock', () => {
     expect(ledger).not.toContain('the lane and the lock serialize QA');
-    expect(ledger).toContain('There is no ledger lock: ingest runs outside the lane and the lock');
-    expect(ledger).toContain('never as a key silently closed');
+    expect(ledger).not.toContain('There is no ledger lock');
+    expect(ledger).toContain('Ingest runs outside the lane and the QA lock');
+    expect(ledger).toContain(
+      "`ingest` and `record` therefore load, change and save under the ledger's own lock (`<ledger>.lock`, next to the file)",
+    );
+    expect(ledger).toContain(
+      "exit 3 = another writer held the ledger's lock for the whole wait (run the same command again)",
+    );
+    expect(ledger).toContain('(`__proto__`, `constructor` and `prototype` are refused)');
   });
 
   it('one key without a merge yet never blocks the ingest of the others', () => {
