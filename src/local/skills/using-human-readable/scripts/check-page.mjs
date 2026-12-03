@@ -4,7 +4,7 @@
 //
 // Usage: node check-page.mjs <page.html> [--captures <dir>]
 //        node check-page.mjs --selftest [fixtures-dir] [--json]
-//        node check-page.mjs --verdict <verdict.json> <page.html>
+//        node check-page.mjs --verdict <verdict.json> <page.html> <captures-dir>
 //
 // Exit 0  prints `MEASURED <sha256 of the file>`: every rule was measured and none failed. With --captures, also
 //         one `capture <size> <sha256> <path>` line for each light-theme first-screen picture it wrote.
@@ -14,8 +14,9 @@
 //
 // A floor, not proof: the reader stage in SKILL.md decides whether a person understands the first screen.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
@@ -29,6 +30,8 @@ export const VIEWPORTS = [
 export const THEMES = ['light', 'dark'];
 export const READY_STILL_MS = 500;
 export const READY_CAP_MS = 10_000;
+// One viewport and theme of one page: far above any real page, so a page that never ends is NOT_VERIFIED.
+export const PASS_CAP_MS = 120_000;
 export const MAX_TABLE_ROWS = 6;
 export const MIN_FONT_PX = 12;
 /** Every rule, in the order failures are printed. */
@@ -308,8 +311,9 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       );
     } else {
       const box = exec.getBoundingClientRect();
+      const fits = box.top >= -0.5 && box.left >= -0.5 && box.right <= vw + 0.5 && box.bottom <= vh + 0.5;
       if (box.width === 0 || box.height === 0) fail('exec', '#exec has no box: it is not rendered', exec);
-      else if (box.top < -0.5 || box.left < -0.5 || box.right > vw + 0.5 || box.bottom > vh + 0.5)
+      else if (!fits)
         fail(
           'exec-fold',
           `#exec is ${Math.round(box.width)}x${Math.round(box.height)} at ${Math.round(box.left)},${Math.round(box.top)} and ends at y=${Math.round(box.bottom)}, outside the ${vw}x${vh} first screen`,
@@ -344,7 +348,11 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
           else {
             for (const r of t.rects) {
               const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
-              if (cx < 0 || cy < 0 || cx >= vw || cy >= vh) continue;
+              if (cx < 0 || cy < 0 || cx >= vw || cy >= vh) {
+                // when the whole box is off the first screen that is one failure (exec-fold), not one per text
+                if (fits) fail('exec-text', `${quoted} is drawn outside the first screen`, t.el, r);
+                break;
+              }
               const top = document.elementFromPoint(cx, cy);
               // its own element or an ancestor is the text itself; anything else lies on top of it
               if (top && top !== t.el && !top.contains(t.el)) {
@@ -508,7 +516,15 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
   const rootDark =
     /dark/.test(getComputedStyle(document.documentElement).colorScheme) &&
     matchMedia('(prefers-color-scheme: dark)').matches;
-  const canvas = rootDark ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
+  // what is painted behind everything: the root's background, or the body's when the root has none
+  const rootBg = [document.documentElement, document.body]
+    .filter(Boolean)
+    .map((el) => parseColour(getComputedStyle(el).backgroundColor))
+    .find((c) => c && c.a > 0);
+  const canvas = over(
+    rootBg ?? { r: 0, g: 0, b: 0, a: 0 },
+    rootDark ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 },
+  );
   const undetermined = new Set();
   const cannot = (t, why) => {
     const key = `${pathOf(t.el)}|${why}`;
@@ -609,6 +625,8 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       partEl ??= el;
     };
     const pseudo = (el, which) => {
+      // generated text is read where ordinary text would be: drawn, and outside a fold unless it is a label
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) || (inRecord(el) && !isLabel(el))) return;
       const m = getComputedStyle(el, which).content.match(/^"((?:[^"\\]|\\.)*)"$/);
       if (m) push(m[1].replace(/\\(.)/g, '$1'), el);
     };
@@ -634,6 +652,13 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     };
     if (document.body) visit(document.body);
     flush();
+  }
+
+  // A frame is a second document: its text, sizes and contrast are not in these measurements.
+  for (const el of document.querySelectorAll('iframe, frame, object, embed')) {
+    const r = el.getBoundingClientRect();
+    if (el.checkVisibility() && r.width * r.height > 0)
+      out.unverified.push(`the content of <${el.tagName.toLowerCase()}> is a second document and is not measured — ${pathOf(el)}`);
   }
 
   out.facts.details = document.querySelectorAll('details').length;
@@ -710,7 +735,8 @@ async function settle(page) {
 async function scrollThrough(page) {
   await page.evaluate(async () => {
     const step = Math.max(200, window.innerHeight - 100);
-    for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
+    // bounded: a page that grows as it is scrolled is not followed for ever
+    for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 80; y += step, n++) {
       window.scrollTo(0, y);
       await new Promise((ok) => requestAnimationFrame(() => ok()));
     }
@@ -820,12 +846,27 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
     const foldState = (i) =>
       page.evaluate((index) => {
         const d = document.querySelectorAll('details')[index];
-        return {
-          open: d.open,
-          shows: [...d.children].some(
-            (c) => c.tagName !== 'SUMMARY' && c.checkVisibility() && c.getBoundingClientRect().height > 0,
-          ),
-        };
+        // content a reader sees: text (also bare text beside the summary) or a picture, drawn and not transparent
+        const summary = [...d.children].find((c) => c.tagName === 'SUMMARY');
+        const seen = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+        let shows = [...d.querySelectorAll('img, svg, canvas, video')].some(
+          (el) => !summary?.contains(el) && seen(el) && el.getBoundingClientRect().height > 0,
+        );
+        // text a stylesheet generates counts too
+        shows ||= [...d.querySelectorAll('*')].some(
+          (el) =>
+            !summary?.contains(el) &&
+            seen(el) &&
+            ['::before', '::after'].some((which) => /^"(?:[^"\\]|\\.)*\S/.test(getComputedStyle(el, which).content)),
+        );
+        const walker = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node && !shows; node = walker.nextNode()) {
+          if (summary?.contains(node) || node.data.trim() === '' || !seen(node.parentElement)) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          shows = [...range.getClientRects()].some((r) => r.width > 0 && r.height > 0);
+        }
+        return { open: d.open, shows };
       }, i);
     for (let i = 0; i < closed.facts.details; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('details', i)) });
@@ -877,11 +918,14 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         );
       }, i);
     const tabCount = await page.locator('[role="tab"]').count();
-    const workingTabs = [];
+    // what showed at load is fixed now: pressing one tab can leave another panel showing
+    const shownAtLoad = [];
+    for (let i = 0; i < closed.facts.tabpanels; i++) shownAtLoad.push(await panelShows(i));
+    const showable = [];
     for (let i = 0; i < closed.facts.tabpanels; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('[role="tabpanel"]', i)) });
       // a panel that shows at load has already failed `record`
-      if (await panelShows(i)) continue;
+      if (shownAtLoad[i]) continue;
       const tabIndex = await tabOf(i);
       if (tabIndex === -1) {
         await problem('a tab panel has no tab that names it (aria-controls or aria-labelledby)');
@@ -889,41 +933,50 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       }
       const tab = page.locator('[role="tab"]').nth(tabIndex);
       const other = tabCount > 1 ? page.locator('[role="tab"]').nth(tabIndex === 0 ? 1 : 0) : null;
+      // a panel hides when its tab is pressed again, or when another tab is chosen
+      const hide = async (press) => {
+        if (!(await panelShows(i))) return true;
+        await press(tab);
+        if ((await panelShows(i)) && other) await press(other);
+        return !(await panelShows(i));
+      };
+      const click = (t) => t.click();
+      const enter = async (t) => {
+        await t.focus();
+        await page.keyboard.press('Enter');
+      };
       try {
         if (!(await onScreen(tab))) {
           await problem("the tab's label is off the screen");
           continue;
         }
         await tab.scrollIntoViewIfNeeded();
-        await tab.click();
+        if (!(await hide(click))) {
+          await problem('the panel cannot be hidden');
+          continue;
+        }
+        await click(tab);
         if (!(await panelShows(i))) {
           await problem('a click on the tab does not show its panel');
           continue;
         }
-        // a panel hides when its tab is pressed again, or when another tab is chosen
-        await tab.click();
-        if ((await panelShows(i)) && other) await other.click();
-        if (await panelShows(i)) {
+        showable.push({ panel: i, tabIndex });
+        if (!(await hide(click))) {
           await problem('the panel never hides again once shown');
           continue;
         }
-        if (other) await other.click().then(() => other.click());
-        await tab.focus();
-        await page.keyboard.press('Enter');
-        if (!(await panelShows(i))) await problem('Enter on the tab does not show its panel');
-        await page.keyboard.press('Enter');
-        if ((await panelShows(i)) && other) {
-          await other.focus();
-          await page.keyboard.press('Enter');
+        await enter(tab);
+        if (!(await panelShows(i))) {
+          await problem('Enter on the tab does not show its panel');
+          continue;
         }
-        if (await panelShows(i)) await problem('the panel never hides again after the keyboard showed it');
-        else workingTabs.push(tabIndex);
+        if (!(await hide(enter))) await problem('the panel never hides again after the keyboard showed it');
       } catch (err) {
         await problem(`the tab cannot be pressed (${firstLine(err).slice(0, 60)})`);
       }
     }
 
-    // The all-opened state: every fold open, then each tab's panel in turn.
+    // The all-opened state: every fold open, then every panel that can be shown, each in turn.
     const opened = async (state) => {
       await settle(page);
       const m = await page.evaluate(measureInPage, { phase: 'opened', ...MEASURE_ARGS });
@@ -938,15 +991,11 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       });
       await opened('with every fold open');
     }
-    for (const tabIndex of workingTabs) {
+    for (const { panel, tabIndex } of showable) {
       const tab = page.locator('[role="tab"]').nth(tabIndex);
-      if (!(await page.evaluate((i) => {
-        const t = document.querySelectorAll('[role="tab"]')[i];
-        const p = document.getElementById(t.getAttribute('aria-controls') ?? '');
-        return !!p && p.getBoundingClientRect().height > 0;
-      }, tabIndex)))
-        await tab.click();
-      await opened(`with the "${((await tab.textContent()) ?? '').trim().slice(0, 20)}" tab shown`);
+      if (!(await panelShows(panel))) await tab.click();
+      if (await panelShows(panel))
+        await opened(`with the "${((await tab.textContent()) ?? '').trim().slice(0, 20)}" tab shown`);
     }
 
     return { unverified: leftFor ? [] : unverified, capture };
@@ -969,23 +1018,45 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
   }
 }
 
-/** Check one file in every viewport and theme. */
-async function checkFile(browser, helper, file) {
-  // The four passes share nothing (each has its own context), so they run side by side.
-  const passes = VIEWPORTS.flatMap((viewport) => THEMES.map((theme) => ({ viewport, theme, failures: [] })));
-  const results = await Promise.allSettled(
-    passes.map((p) => runPass(browser, helper, file, p.viewport, p.theme, p.failures)),
-  );
-  const failed = results.find((r) => r.status === 'rejected');
-  if (failed) throw failed.reason;
-  const unverified = [];
-  const captures = {};
-  results.forEach(({ value }, i) => {
-    const { viewport, theme } = passes[i];
-    unverified.push(...value.unverified.map((u) => `${u} [${passLabel(viewport, theme)}]`));
-    if (value.capture) captures[`${viewport.width}x${viewport.height}`] = value.capture;
-  });
-  return { failures: passes.flatMap((p) => p.failures), unverified: [...new Set(unverified)], captures };
+/**
+ * Check one page in every viewport and theme. `bytes` are the page as hashed: they are written to a private copy
+ * and that copy is rendered, so what is measured is what the hash names even if the file changes meanwhile.
+ */
+async function checkFile(browser, helper, bytes, name) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-page-'));
+  const file = join(dir, basename(name));
+  writeFileSync(file, bytes);
+  try {
+    // The four passes share nothing (each has its own context), so they run side by side.
+    const passes = VIEWPORTS.flatMap((viewport) => THEMES.map((theme) => ({ viewport, theme, failures: [] })));
+    const capped = (work) => {
+      let timer;
+      const cap = new Promise((_, no) => {
+        timer = setTimeout(() => no(new NotVerified(`a pass did not end within ${PASS_CAP_MS / 1000} s`)), PASS_CAP_MS);
+      });
+      return Promise.race([work, cap]).finally(() => clearTimeout(timer));
+    };
+    const results = await Promise.allSettled(
+      passes.map((p) => capped(runPass(browser, helper, file, p.viewport, p.theme, p.failures))),
+    );
+    const unverified = [];
+    const captures = {};
+    results.forEach((result, i) => {
+      const { viewport, theme } = passes[i];
+      const label = passLabel(viewport, theme);
+      if (result.status === 'rejected') {
+        // one pass that could not be measured does not erase what the others found
+        if (!(result.reason instanceof NotVerified)) throw result.reason;
+        unverified.push(`${result.reason.message} [${label}]`);
+        return;
+      }
+      unverified.push(...result.value.unverified.map((u) => `${u} [${label}]`));
+      if (result.value.capture) captures[`${viewport.width}x${viewport.height}`] = result.value.capture;
+    });
+    return { failures: passes.flatMap((p) => p.failures), unverified: [...new Set(unverified)], captures };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** The printed lines of a result: one per distinct failure, with every pass it was seen in. */
@@ -1073,7 +1144,7 @@ async function selftest(dir, asJson) {
         let got;
         let lines = [];
         try {
-          const result = await checkFile(browser, helper, join(dir, name));
+          const result = await checkFile(browser, helper, readPage(join(dir, name)), name);
           got = outcomeOf(result).word;
           lines = resultLines(result);
         } catch (err) {
@@ -1088,12 +1159,7 @@ async function selftest(dir, asJson) {
   } finally {
     await browser.close();
   }
-  const covered = new Set(
-    rows.filter((r) => r.ok && r.name.startsWith('fail-')).map((r) => r.name.slice(5, -5).split('.')[0]),
-  );
-  const missing = RULE_IDS.filter((id) => !covered.has(id));
-  if (!rows.some((r) => r.ok && r.expected === 'MEASURED')) missing.unshift('a measured page');
-  const ok = rows.length > 0 && rows.every((r) => r.ok) && missing.length === 0;
+  const { ok, missing } = judgeSelftest(rows);
   const width = (key) => Math.max(key.length, ...rows.map((r) => r[key].length));
   const [w1, w2, w3] = [width('name'), width('expected'), width('got')];
   const out = [`${'fixture'.padEnd(w1)}  ${'expected'.padEnd(w2)}  ${'got'.padEnd(w3)}  result`];
@@ -1107,8 +1173,21 @@ async function selftest(dir, asJson) {
   return ok ? 0 : 1;
 }
 
-/** Is this reader verdict for these bytes, with a match on both captures? */
-function checkVerdict(verdictFile, pageFile) {
+/**
+ * The selftest's own verdict: every fixture behaved, at least one page was measured, and every rule has a fixture
+ * that fails it and nothing else. `rows` are { name, expected, ok }.
+ */
+export function judgeSelftest(rows) {
+  const covered = new Set(
+    rows.filter((r) => r.ok && r.name.startsWith('fail-')).map((r) => r.name.slice(5, -5).split('.')[0]),
+  );
+  const missing = RULE_IDS.filter((id) => !covered.has(id));
+  if (!rows.some((r) => r.ok && r.expected === 'MEASURED')) missing.unshift('a measured page');
+  return { ok: rows.length > 0 && rows.every((r) => r.ok) && missing.length === 0, missing };
+}
+
+/** Is this reader verdict for these bytes and these captures, with a match on both? */
+function checkVerdict(verdictFile, pageFile, capturesDir) {
   const sha = sha256(readPage(pageFile));
   let v;
   try {
@@ -1122,6 +1201,16 @@ function checkVerdict(verdictFile, pageFile) {
   if (v?.file_sha256 !== sha) why = 'the page changed after the verdict was written';
   else if (!three(v.key)) why = 'the key does not hold a state, a conclusion and an action';
   else if (!sizes.every((s) => /^[0-9a-f]{64}$/.test(v.captures?.[s] ?? ''))) why = 'a capture hash is missing';
+  else if (
+    !sizes.every((s) => {
+      try {
+        return sha256(readFileSync(join(capturesDir, `first-screen-${s}.png`))) === v.captures[s];
+      } catch {
+        return false;
+      }
+    })
+  )
+    why = `the pictures in ${capturesDir} are not the ones the verdict names`;
   else if (!sizes.every((s) => three(v.answers?.[s]))) why = 'an answer is missing for one of the two captures';
   else if (v.result !== 'match') why = `the result is "${v.result}", not "match"`;
   console.log(why ? `VERDICT_VOID ${why}` : `VERDICT_OK ${sha}`);
@@ -1129,7 +1218,7 @@ function checkVerdict(verdictFile, pageFile) {
 }
 
 const USAGE =
-  'usage: check-page.mjs <page.html> [--captures <dir>] | --selftest [dir] [--json] | --verdict <verdict.json> <page.html>';
+  'usage: check-page.mjs <page.html> [--captures <dir>] | --selftest [dir] [--json] | --verdict <verdict.json> <page.html> <captures-dir>';
 
 async function main(argv) {
   if (argv[0] === '--selftest') {
@@ -1137,19 +1226,20 @@ async function main(argv) {
     return selftest(rest[0] ?? join(dirname(fileURLToPath(import.meta.url)), 'fixtures'), argv.includes('--json'));
   }
   if (argv[0] === '--verdict') {
-    if (argv.length !== 3) throw new NotVerified(USAGE);
-    return checkVerdict(argv[1], argv[2]);
+    if (argv.length !== 4) throw new NotVerified(USAGE);
+    return checkVerdict(argv[1], argv[2], argv[3]);
   }
   const at = argv.indexOf('--captures');
   const capturesDir = at === -1 ? null : argv[at + 1];
   const files = argv.filter((a, i) => !a.startsWith('--') && (at === -1 || i !== at + 1));
   if (files.length !== 1 || (at !== -1 && !capturesDir)) throw new NotVerified(USAGE);
   const file = resolve(files[0]);
-  const sha = sha256(readPage(file));
+  const bytes = readPage(file);
+  const sha = sha256(bytes);
   const { helper, browser } = await openBrowser();
   let result;
   try {
-    result = await checkFile(browser, helper, file);
+    result = await checkFile(browser, helper, bytes, file);
   } finally {
     await browser.close();
   }

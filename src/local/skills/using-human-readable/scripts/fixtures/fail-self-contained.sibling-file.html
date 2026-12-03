@@ -64,67 +64,7 @@ pre { white-space:pre-wrap; word-break:break-all; margin:0 0 10px; }
     <li><span data-hr="mark" class="bar" style="width:40%"></span> Refunds: in progress, finishes Friday.</li>
   </ul>
 </section>
-<section id="replay">
-  <h2>The replay found no mismatch in any region</h2>
-  <table>
-    <thead><tr><th>Region</th><th>Orders</th><th>Mismatches</th></tr></thead>
-    <tbody>
-      <tr><td>North</td><td>310,000</td><td>0</td></tr>
-      <tr><td>South</td><td>270,000</td><td>0</td></tr>
-      <tr><td>East</td><td>240,000</td><td>0</td></tr>
-      <tr><td>West</td><td>190,000</td><td>0</td></tr>
-      <tr><td>Central</td><td>150,000</td><td>0</td></tr>
-      <tr><td>Islands</td><td>90,000</td><td>0</td></tr>
-    </tbody>
-  </table>
-</section>
-<div class="record" data-raw="record">
-<details>
-  <summary>Every run, commit and setting</summary>
-  <p>Built from commit 4f9a2c71d0e3 of services/checkout/src/totals.ts with REPLAY_BATCH_SIZE=500.</p>
-  <table>
-    <thead><tr><th>Run</th><th>Commit</th><th>Result</th></tr></thead>
-    <tbody>
-      <tr><td>run_8f21a</td><td>4f9a2c71d0e3</td><td>REPLAY_OK</td></tr>
-      <tr><td>run_8f21b</td><td>4f9a2c71d0e3</td><td>REPLAY_OK</td></tr>
-      <tr><td>run_8f21c</td><td>4f9a2c71d0e3</td><td>REPLAY_OK</td></tr>
-      <tr><td>run_8f21d</td><td>4f9a2c71d0e3</td><td>REPLAY_OK</td></tr>
-      <tr><td>run_8f21e</td><td>4f9a2c71d0e3</td><td>REPLAY_OK</td></tr>
-      <tr><td>run_8f21f</td><td>b07c55e19a42</td><td>REPLAY_OK</td></tr>
-      <tr><td>run_8f220</td><td>b07c55e19a42</td><td>REPLAY_OK</td></tr>
-      <tr><td>run_8f221</td><td>b07c55e19a42</td><td>REPLAY_OK</td></tr>
-    </tbody>
-  </table>
-  <details><summary>Log of the last run</summary><pre>GET https://checkout.example.com/api/replay 200</pre></details>
-</details>
-<div role="tablist" aria-label="More of the record">
-  <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false">Settings</button>
-  <button type="button" role="tab" id="tab-events" aria-controls="panel-events" aria-selected="false">Events</button>
-</div>
-<div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden><p>Settings file: ./config/replay.json</p></div>
-<div role="tabpanel" id="panel-events" aria-labelledby="tab-events" hidden><p>EVENT_LOG_FULL at 2031-03-03T00:30:00Z</p></div>
-</div>
 </main>
 <script src="report-data.js"></script>
-<script>
-// Tabs: a press shows the tab's panel, a second press hides it again.
-(function () {
-  var tabs = document.querySelectorAll('[role="tab"]');
-  tabs.forEach(function (tab) {
-    tab.addEventListener('click', function () {
-      var panel = document.getElementById(tab.getAttribute('aria-controls'));
-      if (!panel) return;
-      var show = panel.hidden;
-      tabs.forEach(function (other) {
-        other.setAttribute('aria-selected', 'false');
-        var p = document.getElementById(other.getAttribute('aria-controls'));
-        if (p) p.hidden = true;
-      });
-      panel.hidden = !show;
-      tab.setAttribute('aria-selected', String(show));
-    });
-  });
-})();
-</script>
 </body>
 </html>

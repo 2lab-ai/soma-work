@@ -2,7 +2,7 @@
  * One way to reach headless Chromium, shared by the html renderer (render.mjs) and the page gate of
  * using-human-readable (check-page.mjs): find Playwright, launch, open an offline context, take a screenshot.
  *
- * Playwright is found by `createRequire` anchored at two explicit places, in this order:
+ * Playwright is required by absolute path from two explicit places, in this order:
  *   1. the plugin's own copy — `<plugin root>/node_modules/playwright` (the plugin root is three folders above
  *      this file: `…/skills/html/renderer`);
  *   2. the repository the plugin ships inside — `<repo>/package.json`, two folders above the plugin root, and
@@ -29,30 +29,32 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = resolve(HERE, '..', '..', '..');
 const REPO_ROOT = resolve(PLUGIN_ROOT, '..', '..');
 
-/** The explicit places Playwright may be required from, in order. Each is a file `createRequire` is anchored at. */
-export function playwrightAnchors() {
-  const anchors = [];
-  if (existsSync(join(PLUGIN_ROOT, 'node_modules', 'playwright'))) anchors.push(join(PLUGIN_ROOT, 'package.json'));
-  const repoPackage = join(REPO_ROOT, 'package.json');
+/**
+ * The explicit folders Playwright may be loaded from, in order: `<root>/node_modules/playwright` and nothing else.
+ * It is required by that absolute path, so Node's own search (parent folders, NODE_PATH, global folders) never runs.
+ */
+export function playwrightFolders() {
+  const folders = [join(PLUGIN_ROOT, 'node_modules', 'playwright')];
   try {
-    const pkg = JSON.parse(readFileSync(repoPackage, 'utf8'));
-    if (pkg.dependencies?.playwright || pkg.devDependencies?.playwright) anchors.push(repoPackage);
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+    if (pkg.dependencies?.playwright || pkg.devDependencies?.playwright)
+      folders.push(join(REPO_ROOT, 'node_modules', 'playwright'));
   } catch {
-    // no package.json there, or not JSON: not an anchor
+    // no package.json there, or not JSON: not a place to look
   }
-  return anchors;
+  return folders;
 }
 
 /** Playwright's `chromium`, from the first anchor that has it. Throws RenderUnavailable when none does. */
 export function loadChromium() {
-  const anchors = playwrightAnchors();
   const tried = [];
-  for (const anchor of anchors) {
+  for (const folder of playwrightFolders()) {
+    if (!existsSync(join(folder, 'package.json'))) continue;
     try {
-      const { chromium } = createRequire(anchor)('playwright');
+      const { chromium } = createRequire(import.meta.url)(folder);
       if (chromium) return chromium;
     } catch (err) {
-      tried.push(`${anchor}: ${err?.code ?? err?.message ?? err}`);
+      tried.push(`${folder}: ${err?.code ?? err?.message ?? err}`);
     }
   }
   throw new RenderUnavailable(

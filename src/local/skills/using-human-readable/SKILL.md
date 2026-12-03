@@ -68,11 +68,11 @@ node "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/scripts/check-page.mjs" <p
 
 - **`MEASURED <sha256 of the file>`** (exit 0): every rule was measured and none failed. With `--captures` it also writes the two light-theme first-screen pictures and prints `capture <size> <sha256> <path>` for each. This is a measurement, not approval: the reader stage follows.
 - **`FAIL <sha256>`** (exit 1) and one line per failure: `<rule>: <what> — <element> @x,y [<sizes and themes>]`. Fix the page and run again.
-- **`NOT_VERIFIED <reason>`** (exit 2): the page could not be measured. Nothing was decided; do not publish on it. Causes: no browser or no Playwright, a page that never holds still, text over a picture or gradient whose background cannot be worked out.
+- **`NOT_VERIFIED <reason>`** (exit 2): the page could not be measured. Nothing was decided; do not publish on it. Causes: no browser or no Playwright, a page that never holds still, text over a picture or gradient whose background cannot be worked out, a frame (its content is a second document and is not measured).
 
 It loads the page offline at 1440×900 and 390×844, in the light and the dark theme, waits until `#exec` has held still for half a second (10 s at most), and measures:
 
-- **First screen** (`exec`, `exec-fold`, `exec-first`, `exec-text`, `exec-date`, `exec-graphic`): `#exec` exists once; its whole box is inside the first screen at both sizes with only the title above it; every piece of its text is rendered, not hidden, at least 12px, not cut off, not covered and not drawn over other text; its text has an absolute date and a time; it holds at least one drawn graphic.
+- **First screen** (`exec`, `exec-fold`, `exec-first`, `exec-text`, `exec-date`, `exec-graphic`): `#exec` exists once; its whole box is inside the first screen at both sizes with only the title above it; every piece of its text is rendered, inside the first screen, not hidden, at least 12px, not cut off, not covered and not drawn over other text; its text has an absolute date and a time; it holds at least one drawn graphic.
 - **Record** (`record`, `table-rows`): every `<details>` is closed and every tab panel hidden at load; only fold and tab labels show; no text follows the record; no table of 7 or more rows shows above it.
 - **Interaction** (`interaction`): every fold and every tab is pressed by click and by keyboard; the content must appear and then hide again.
 - **Black and white** (`mono`): every pixel of the page as loaded, with every fold open and with each tab shown, in both themes. One coloured pixel fails.
@@ -81,7 +81,7 @@ It loads the page offline at 1440×900 and 390×844, in the light and the dark t
 - **Width** (`overflow`, `clip`): no sideways scroll, no box scrolling inside itself above the record, no text cut off by a box.
 - **Self-contained** (`self-contained`): the page asks for nothing: no font, stylesheet, script, image or frame from another address or file. A link the reader may follow is fine.
 
-Playwright is looked for in two fixed places only: the plugin's own `node_modules` (`$CLAUDE_PLUGIN_ROOT/node_modules/playwright`), then the `package.json` of the repository the plugin ships inside. It is never downloaded during a check; when it or its Chromium is missing the result is `NOT_VERIFIED`. To give a plugin its own copy, once: `npm install --prefix "$CLAUDE_PLUGIN_ROOT" playwright`, then `"$CLAUDE_PLUGIN_ROOT/node_modules/.bin/playwright" install --only-shell chromium`.
+Playwright is loaded from two fixed folders only: the plugin's own (`$CLAUDE_PLUGIN_ROOT/node_modules/playwright`), then the `node_modules/playwright` of the repository the plugin ships inside, when its `package.json` names it. It is never downloaded during a check; when it or its Chromium is missing the result is `NOT_VERIFIED`. To give a plugin its own copy, once: `npm install --prefix "$CLAUDE_PLUGIN_ROOT" playwright`, then `"$CLAUDE_PLUGIN_ROOT/node_modules/.bin/playwright" install --only-shell chromium`.
 
 `--selftest` proves the checker on its own fixtures in the same browser.
 
@@ -103,4 +103,4 @@ A proxy test of first-look comprehension. It does not measure what a person unde
      "result": "match | miss" }
    ```
 5. On `miss`, rebuild the first screen (not the key) and run both stages again.
-6. Publish only when `node "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/scripts/check-page.mjs" --verdict verdict.json <page.html>` prints `VERDICT_OK`. Any change to the file makes the verdict void.
+6. Publish only when `node "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/scripts/check-page.mjs" --verdict verdict.json <page.html> <dir>` prints `VERDICT_OK`, where `<dir>` is the captures folder. Any change to the file, or pictures other than the ones the verdict names, makes it void.

@@ -29,28 +29,7 @@ const SKILLS = resolve(ROOT, '..');
 const REPO = resolve(SKILLS, '..', '..', '..');
 const CHECKER = resolve(ROOT, 'scripts', 'check-page.mjs');
 const FIXTURES = resolve(ROOT, 'scripts', 'fixtures');
-const RULE_IDS = [
-  'exec',
-  'exec-fold',
-  'exec-first',
-  'exec-text',
-  'exec-date',
-  'exec-graphic',
-  'record',
-  'table-rows',
-  'interaction',
-  'mono',
-  'contrast',
-  'token-hex',
-  'token-id',
-  'token-code',
-  'token-path',
-  'token-env',
-  'token-url',
-  'overflow',
-  'clip',
-  'self-contained',
-];
+const { RULE_IDS } = checker;
 const BROWSER_RUN = 420_000;
 
 const run = (args: string[], env: NodeJS.ProcessEnv = process.env, script = CHECKER) =>
@@ -110,21 +89,33 @@ describe('the fixture set, rendered in the browser', () => {
     expect(selftest.table.filter((l) => / ok$/.test(l)).length).toBe(fixtureNames().length);
   });
 
-  it(
-    'exits 1 when a fixture misbehaves or a rule has no fixture',
-    () => {
-      const bad = join(dir, 'bad-fixtures');
-      mkdirSync(bad);
-      // a page named for one rule that fails another
-      cpSync(join(FIXTURES, 'fail-exec-date.html'), join(bad, 'fail-mono.html'));
-      cpSync(join(FIXTURES, 'pass.minimal.html'), join(bad, 'pass.html'));
-      const r = run(['--selftest', bad]);
-      expect(r.status).toBe(1);
-      expect(r.stdout).toMatch(/fail-mono\.html\s.*\sWRONG$/m);
-      expect(r.stdout).toContain('no working fixture for: contrast');
-    },
-    BROWSER_RUN,
-  );
+  it('the selftest fails on one misbehaving fixture even when every rule is covered, and on a rule with no fixture', () => {
+    const good = selftest.rows.map(({ name, expected, ok }) => ({ name, expected, ok }));
+    expect(checker.judgeSelftest(good)).toEqual({ ok: true, missing: [] });
+    // full coverage, plus one page named for a rule it does not fail
+    expect(
+      checker.judgeSelftest([...good, { name: 'fail-mono.extra.html', expected: 'FAIL mono', ok: false }]),
+    ).toEqual({
+      ok: false,
+      missing: [],
+    });
+    // every fixture behaves, but nothing fails `contrast`
+    const noContrast = good.filter((r) => !r.name.startsWith('fail-contrast'));
+    expect(checker.judgeSelftest(noContrast)).toEqual({ ok: false, missing: ['contrast'] });
+    expect(checker.judgeSelftest(good.filter((r) => r.expected !== 'MEASURED')).missing).toEqual(['a measured page']);
+    expect(checker.judgeSelftest([]).ok).toBe(false);
+  });
+
+  it('a failure says which part of the interaction or which state it was found in', () => {
+    const lines = (name: string) => (selftest.rows.find((r) => r.name === name)?.lines ?? []).join('\n');
+    expect(lines('fail-interaction.keyboard-tab.html')).toMatch(
+      /^interaction: Enter on the tab does not show its panel/m,
+    );
+    expect(lines('fail-interaction.keyboard-tab.html')).not.toMatch(/a click on the tab/);
+    expect(lines('fail-interaction.invisible-fold.html')).toMatch(/a click on the fold does not show its content/);
+    expect(lines('fail-mono.second-tab.html')).toMatch(/coloured pixels with the "Events" tab shown/);
+    expect(lines('fail-exec-text.offscreen.html')).toMatch(/is drawn outside the first screen/);
+  });
 });
 
 describe('one page', () => {
@@ -166,20 +157,21 @@ describe('one page', () => {
   );
 
   it(
-    'a page with both a failure and an undeterminable background exits 1 and says both',
+    'a failure measured at one size is kept when another size cannot be measured: exit 1, and both are said',
     () => {
-      const page = join(dir, 'both.html');
+      // no date at any size, and at phone width the first screen never holds still
+      const page = join(dir, 'mixed.html');
       writeFileSync(
         page,
-        readFileSync(join(FIXTURES, 'unverified-background.html'), 'utf8').replace(
+        readFileSync(join(FIXTURES, 'unverified-one-size.html'), 'utf8').replace(
           'as of 3 March 2031, 09:30 (Asia/Seoul)',
           'as of today',
         ),
       );
       const r = run([page]);
-      expect(r.status).toBe(1);
-      expect(r.stdout).toMatch(/^exec-date: /m);
-      expect(r.stdout).toMatch(/^not-verified: /m);
+      expect(r.status, r.stdout).toBe(1);
+      expect(r.stdout).toMatch(/^exec-date: .*\[1440x900 light, 1440x900 dark\]$/m);
+      expect(r.stdout).toMatch(/^not-verified: #exec did not hold still .*\[390x844 light\]$/m);
     },
     BROWSER_RUN,
   );
@@ -227,6 +219,19 @@ describe('run from a copy outside the repository', () => {
     expect(r.stdout).toMatch(/^NOT_VERIFIED playwright not found/);
   });
 
+  it('a repository that names Playwright but does not hold it exits 2: NODE_PATH and parent folders are not searched', () => {
+    // the plugin as it sits in a repository: <repo>/src/local/skills, with <repo>/package.json naming the dependency
+    const repo = mkdtempSync(join(dir, 'repo-'));
+    const { plugin } = copyPlugin();
+    mkdirSync(join(repo, 'src'));
+    cpSync(plugin, join(repo, 'src', 'local'), { recursive: true });
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'elsewhere', dependencies: { playwright: '*' } }));
+    const script = join(repo, 'src', 'local', 'skills', 'using-human-readable', 'scripts', 'check-page.mjs');
+    const r = spawnSync(process.execPath, [script, page], { encoding: 'utf8', env, cwd: REPO, timeout: BROWSER_RUN });
+    expect(r.status, r.stdout + r.stderr).toBe(2);
+    expect(r.stdout).toMatch(/^NOT_VERIFIED playwright not found/);
+  });
+
   it(
     "with Playwright in the plugin's own node_modules it measures the page",
     () => {
@@ -243,24 +248,29 @@ describe('run from a copy outside the repository', () => {
 describe('the reader verdict', () => {
   const page = () => join(FIXTURES, 'pass.minimal.html');
   const answers = { state: 'Done', conclusion: 'The backup finished and was read back.', action: 'No action needed.' };
-  function verdict(over: Record<string, unknown> = {}) {
-    const file = join(dir, `verdict-${Math.random().toString(36).slice(2)}.json`);
+  const SIZES = ['1440x900', '390x844'];
+  /** A captures folder with two pictures, and a verdict that names them. */
+  function setup(over: Record<string, unknown> = {}) {
+    const captures = mkdtempSync(join(dir, 'verdict-captures-'));
+    for (const size of SIZES) writeFileSync(join(captures, `first-screen-${size}.png`), `picture ${size}`);
+    const file = join(captures, 'verdict.json');
     writeFileSync(
       file,
       JSON.stringify({
         file_sha256: sha256(page()),
-        captures: { '1440x900': 'a'.repeat(64), '390x844': 'b'.repeat(64) },
+        captures: Object.fromEntries(SIZES.map((size) => [size, sha256(join(captures, `first-screen-${size}.png`))])),
         key: answers,
-        answers: { '1440x900': answers, '390x844': answers },
+        answers: Object.fromEntries(SIZES.map((size) => [size, answers])),
         result: 'match',
         ...over,
       }),
     );
-    return file;
+    return { file, captures };
   }
 
-  it('a verdict for this file with a match is accepted', () => {
-    const r = run(['--verdict', verdict(), page()]);
+  it('a verdict for this file and these pictures, with a match, is accepted', () => {
+    const { file, captures } = setup();
+    const r = run(['--verdict', file, page(), captures]);
     expect(r.status, r.stdout).toBe(0);
     expect(r.stdout.trim()).toBe(`VERDICT_OK ${sha256(page())}`);
   });
@@ -273,11 +283,22 @@ describe('the reader verdict', () => {
       { key: { state: 'Done', conclusion: '', action: 'No action needed.' } },
       { captures: { '1440x900': 'a'.repeat(64) } },
     ]) {
-      const r = run(['--verdict', verdict(over), page()]);
+      const { file, captures } = setup(over);
+      const r = run(['--verdict', file, page(), captures]);
       expect(r.status, JSON.stringify(over)).toBe(1);
       expect(r.stdout).toMatch(/^VERDICT_VOID /);
     }
-    expect(run(['--verdict', join(dir, 'absent.json'), page()]).status).toBe(2);
+  });
+
+  it('pictures replaced after the verdict was written, or missing, void it', () => {
+    const { file, captures } = setup();
+    writeFileSync(join(captures, 'first-screen-390x844.png'), 'another run');
+    expect(run(['--verdict', file, page(), captures]).stdout).toMatch(
+      /^VERDICT_VOID the pictures in .* are not the ones/,
+    );
+    expect(run(['--verdict', file, page(), join(dir, 'absent-captures')]).status).toBe(1);
+    expect(run(['--verdict', join(dir, 'absent.json'), page(), captures]).status).toBe(2);
+    expect(run(['--verdict', file, page()]).status).toBe(2);
   });
 });
 
