@@ -1,6 +1,7 @@
 /**
  * RN-6 gate (#1537, .prd/42 §9 V6.1, real CLI): two cards placed on one node run at once with the pinned Claude Code
- * CLI, each turn's Bash holding a `sleep`. Through the main side's node process host (`services.nodeProcesses` — the
+ * CLI, each turn's Bash holding a `sleep` (through a script in the card's folder: the CLI's Bash tool refuses a command
+ * that starts with a long foreground `sleep` — "Blocked: sleep 25 followed by: …" — so the command names no `sleep`). Through the main side's node process host (`services.nodeProcesses` — the
  * dashboard's node source: `rpc` `processes` / `process-control` on each turn's own connection) to the RN-2a node
  * agent, which samples its turn's CLI tree with the shared sampler and signals on the node:
  *
@@ -143,6 +144,8 @@ interface Card {
 function placedCard(name: 'A' | 'B'): Card {
   const folder = path.join(credentials.workRoot, `card-${name}`);
   fs.mkdirSync(folder, { recursive: true });
+  // What the turn's Bash runs: a `sleep` the node's tree shows by name, held by a script the CLI does not read as one.
+  fs.writeFileSync(path.join(folder, 'hold.sh'), `sleep ${SLEEP_SECONDS}\n`);
   const session = {
     ownerId: OWNER,
     userId: OWNER,
@@ -239,6 +242,8 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
   it('pause and resume reach the chosen card’s process on the node only; a wrong identity sends no signal', async () => {
     const a = placedCard('A');
     const b = placedCard('B');
+    /** Each card's Bash result as the CLI reported it (its next request): the turn's `sleep` is over by then. */
+    const toolResults = new Map<'a' | 'b', { isError: boolean; text: string }>();
     mock.setScript(({ body }) => {
       const first = contentText(body.messages[0]?.content);
       const card = first.includes('card A') ? 'a' : first.includes('card B') ? 'b' : undefined;
@@ -250,28 +255,60 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
               type: 'tool_use',
               id: `toolu_sleep_${card}`,
               name: 'Bash',
-              input: { command: `sleep ${SLEEP_SECONDS} && echo slept-${card}`, timeout: 120_000 },
+              input: { command: `sh ./hold.sh && echo slept-${card}`, timeout: 120_000 },
             },
           ],
           stopReason: 'tool_use',
         };
       }
-      if (lastToolResults(body)[0]?.toolUseId === `toolu_sleep_${card}`) {
+      const last = lastToolResults(body)[0];
+      if (last?.toolUseId === `toolu_sleep_${card}`) {
+        toolResults.set(card, { isError: last.isError, text: last.text });
         return { blocks: [{ type: 'text', text: 'done' }], stopReason: 'end_turn' };
       }
       return undefined;
     });
 
-    const turns = [runTurn(a), runTurn(b)];
+    /** Each card's turn once it settled: a turn over before its sleep was seen fails the wait at once. */
+    const settled = new Map<string, Awaited<ReturnType<typeof runTurn>>>();
+    const turns = [a, b].map((card) =>
+      runTurn(card).then((turn) => {
+        settled.set(card.name, turn);
+        return turn;
+      }),
+    );
     /** Every pid this test asked to pause: continued below whatever the checks found. */
     const touched = new Set<number>();
     let failure: unknown;
     const host = await main.services.nodeProcesses();
     // Both switches are on for this host (`dispatch: true`): the node process source exists.
     if (!host) throw new Error('no node process source with both switches on');
+    /** What each card's last process read answered (printed when the test fails). */
+    const lastRead = new Map<string, string>();
     const sleepOf = async (card: Card): Promise<ProcessSample | undefined> => {
-      const snap = await host.fresh(card.sessionKey, 0).catch(() => null);
-      return snap?.sessions[0]?.processes.find((p) => p.name === 'sleep');
+      const snap = await host.fresh(card.sessionKey, 0).catch((error: Error) => {
+        lastRead.set(card.name, `read failed: ${error.message}`);
+        return null;
+      });
+      if (snap) {
+        const tree = snap.sessions[0]?.processes.map((p) => `${p.pid}:${p.name}:${p.state}`) ?? [];
+        lastRead.set(card.name, tree.length ? tree.join(' ') : 'no tree (no live turn, or its CLI is not running)');
+      }
+      const found = snap?.sessions[0]?.processes.find((p) => p.name === 'sleep');
+      const over = settled.get(card.name);
+      if (!found && over) {
+        throw new Error(
+          `card ${card.name}'s turn ended before its sleep was seen: ${over.error ? over.error.message : `result ${over.messages.find((m) => m.type === 'result')?.subtype ?? 'none'}`}`,
+        );
+      }
+      // The turn's Bash already came back: no `sleep` is coming — fail now, with what the CLI said.
+      const back = toolResults.get(card.name === 'A' ? 'a' : 'b');
+      if (!found && back) {
+        throw new Error(
+          `card ${card.name}'s Bash came back before its sleep was seen (${back.isError ? 'error' : 'ok'}): ${back.text.slice(0, 400)}`,
+        );
+      }
+      return found;
     };
     try {
       const sleepA = await waitFor(() => sleepOf(a), 90_000, 'card A’s sleep on the node');
@@ -354,7 +391,24 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
       console.log(`[rn6-receipt] agent log tail:\n${agentLog.slice(-30).join('\n')}`);
       failure ??= waitError;
     });
-    if (failure) throw failure;
+    if (failure) {
+      console.log(
+        [
+          '[rn6-receipt] V6.1 failed — what the test saw:',
+          `  Bash results: ${JSON.stringify(Object.fromEntries(toolResults))}`,
+          `  last process reads: ${JSON.stringify(Object.fromEntries(lastRead))}`,
+          ...done.map(
+            (turn, i) =>
+              `  turn ${i === 0 ? 'A' : 'B'}: ${turn.error ? `error ${turn.error.message}` : 'no error'}; result ${
+                turn.messages.find((m) => m.type === 'result')?.subtype ?? 'none'
+              }; stderr tail ${JSON.stringify(turn.stderr().slice(-600))}`,
+          ),
+          '  agent log tail:',
+          ...agentLog.slice(-30).map((line) => `    ${line}`),
+        ].join('\n'),
+      );
+      throw failure;
+    }
     for (const turn of done) {
       expect(turn.error, turn.stderr()).toBeUndefined();
       expect(turn.messages.find((m) => m.type === 'result')?.subtype).toBe('success');
