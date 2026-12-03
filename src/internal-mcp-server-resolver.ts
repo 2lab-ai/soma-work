@@ -74,6 +74,18 @@ const INTERNAL_MCP_SERVER_SPECS: Record<InternalMcpServerName, InternalMcpServer
   },
 };
 
+/** Whether `name` is one of soma-work's own MCP servers (a node card relays them to the main side, #1532). */
+export function isInternalMcpServerName(name: string): name is InternalMcpServerName {
+  return Object.keys(INTERNAL_MCP_SERVER_SPECS).includes(name);
+}
+
+/**
+ * #1532 (R6) — the command a node CLI starts a relayed MCP server with: `soma-agent mcp-relay <relayId>`. The node
+ * agent puts `soma-agent` on the turn's PATH; the server itself runs on the main side.
+ */
+export const NODE_MCP_RELAY_COMMAND = 'soma-agent';
+export const NODE_MCP_RELAY_SUBCOMMAND = 'mcp-relay';
+
 export interface InternalMcpServerCommand {
   command: 'node' | 'npx';
   args: string[];

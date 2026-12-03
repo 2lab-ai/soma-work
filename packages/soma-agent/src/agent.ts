@@ -40,6 +40,8 @@
  * - a turn whose spawn carries a turn token (#1531) gets its LLM and git through the agent's loopback turn proxy
  *   (`turn-proxy.ts`, 127.0.0.1 only): its CLI's env points there, and the proxy's requests and the main side's answers
  *   ride the turn's data connection as `api` and `rpc` frames. The token opens nothing once the connection is gone.
+ *   Its relayed MCP servers (`soma-agent mcp-relay`, #1532) reach the main side the same way (`mcp` frames), and the
+ *   main side's file bridge reads files of the turn's folder only (`rpc` `file-read`).
  */
 
 import * as fs from 'node:fs';
@@ -196,6 +198,12 @@ export interface AgentOptions {
   readonly machine?: MachineInfo;
   readonly processes?: AgentProcessHooks;
   readonly log?: (line: string) => void;
+  /**
+   * #1532 — how to run this agent's own program (`[node, script]`): a turn's CLI starts `soma-agent mcp-relay <id>`
+   * for a relayed MCP server, and the turn proxy puts a `soma-agent` that runs this on the turn's PATH. Absent: no
+   * relay can start on this node (the CLI reports the server failed; nothing else changes).
+   */
+  readonly selfCommand?: readonly string[];
 }
 
 export interface RunningAgent {
@@ -278,7 +286,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
   /** The loopback turn proxy, started with the first turn and kept for the agent's life. */
   let turnProxy: Promise<TurnProxy> | undefined;
   const ensureTurnProxy = (): Promise<TurnProxy> => {
-    turnProxy ??= startTurnProxy({ runDir: paths.run, log }).catch((error: Error) => {
+    turnProxy ??= startTurnProxy({
+      runDir: paths.run,
+      log,
+      ...(options.selfCommand ? { selfCommand: options.selfCommand } : {}),
+    }).catch((error: Error) => {
       turnProxy = undefined;
       throw error;
     });
@@ -673,12 +685,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
         if (spawn.turnToken === undefined) return {};
         if (!proxy) throw new Error('its loopback turn proxy is not running');
         proxied?.end();
-        proxied = proxy.addTurn(spawn.turnToken, {
-          send: (out) => inner.send(out),
-          get isClosed() {
-            return inner.isClosed;
+        proxied = proxy.addTurn(
+          spawn.turnToken,
+          {
+            send: (out) => inner.send(out),
+            get isClosed() {
+              return inner.isClosed;
+            },
           },
-        });
+          // The turn's folder: the only place the main side may read a file from (#1532, the file bridge).
+          { workDir: spawn.cwd },
+        );
         return proxied.env(env);
       },
       workRoot: credentials.workRoot,

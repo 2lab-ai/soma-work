@@ -57,7 +57,12 @@ describe('a node card through archive and revive (P1 ② a, review round 1 of #1
     const revived = registry.getSession('C1549', '2.1');
     expect(revived?.nodePlacement).toEqual(PLACEMENT);
 
-    const prepare = vi.fn((_request: unknown) => ({ env: {}, factory: (() => undefined) as never }));
+    const prepare = vi.fn((_request: unknown) => ({
+      env: {},
+      factory: (() => undefined) as never,
+      mcpServers: {},
+      clearances: { clear: () => undefined, pend: () => undefined },
+    }));
     const { options } = await buildStreamOptions(
       {
         queryEnv: { ANTHROPIC_API_KEY: 'owner-tenant-key' },
