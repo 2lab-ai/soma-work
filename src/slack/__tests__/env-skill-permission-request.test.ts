@@ -38,6 +38,9 @@ describe('the four answers (env-access WU4, #1212)', () => {
       [`${ENV_SKILL_PERM_ACTION_ID_PREFIX}env_skill_env`, '🌐 `acme-dev2` 전체 항상'],
     ]);
     expect(JSON.stringify(msg.blocks)).toContain('acme-env:qa');
+    // dev-tools split D2 (#1578): the card names what is opened, not the server-tools tool that is going away.
+    expect(JSON.stringify(msg.blocks)).toContain('GitHub 승인 · 머지');
+    expect(JSON.stringify(msg.blocks)).not.toContain('gh_pr');
   });
 
   it('asks with the environment the skill belongs to', async () => {
