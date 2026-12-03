@@ -373,6 +373,8 @@ describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept lik
       `cd ${DATA_DIR} && cat ${LLMUX_KEY_HELPER_DIRNAME}/0123456789abcdef.key`,
       `cd ${DATA_DIR}; ls ${LLMUX_KEY_HELPER_DIRNAME}/`,
       `cd ${DATA_DIR} && cd ${LLMUX_KEY_HELPER_DIRNAME} && cat *`,
+      // As an option's value, not a word of its own.
+      `cd ${DATA_DIR} && tar --directory=${LLMUX_KEY_HELPER_DIRNAME}/ -cf /tmp/keys.tar .`,
     ]) {
       for (const { label, ctx } of CONTEXTS) {
         expect(evaluateToolPolicy('Bash', { command }, ctx).reason, label).toBe('devops-secret: secret store path');
@@ -390,6 +392,7 @@ describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept lik
       'cd /tmp/test-llmux-key-helper && pwd',
       `ls ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)}/`,
       `cd ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)} && ls`,
+      `tar --directory=${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)}/ -cf /tmp/U000ALICE/x.tar .`,
       'cat src/auth/llmux-tenant-keys.ts',
     ]) {
       expect(evaluateToolPolicy('Bash', { command }, ctx).reason ?? '', command).not.toMatch(/^devops-secret/);
