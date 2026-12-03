@@ -1399,6 +1399,62 @@ log_line_epoch() {
     return 1
 }
 
+# After a verified restart: what the 2026-12-03 one-time llmux key rotation did on this host
+# (src/deploy/rotate-llmux-tenant-keys-once.ts), so a host nobody may log into is checked from its deploy run.
+# It runs at boot before Slack starts, so by the "bot is running" line it has finished. Two lines:
+#   this boot  — the outcome and counts of this boot's "llmux tenant key one-time rotation:" log line;
+#   marker     — done / runs / last pass / totals from data/<marker>.
+# Counts only: the boot line also names people and llmux keys, and this repository's deploy logs are public — the
+# outcome must be one of the known words and only "<label> <number>" pieces are kept. Never fails the deploy.
+LLMUX_ROTATION_MARKER=".llmux-tenant-keys-rotate-once-2026-12-03.json"
+
+# A node to read the marker with. The deploy job's Verify step does not inherit the Deploy step's PATH (self-hosted
+# runners start non-login shells), so look where the deploy job and the plist look: PATH, $NODE_PATH, Homebrew, nvm.
+report_node_bin() {
+    local candidate
+    for candidate in "$(command -v node 2>/dev/null)" "$NODE_PATH/node" /opt/homebrew/bin/node /usr/local/bin/node \
+        "$(ls -1d "$HOME"/.nvm/versions/node/v*/bin/node 2>/dev/null | sort -V | tail -1)"; do
+        [[ -n "$candidate" && -x "$candidate" ]] && { printf '%s' "$candidate"; return 0; }
+    done
+    return 1
+}
+
+report_llmux_key_rotation() {
+    local since="$1" line epoch outcome counts marker summary node_bin
+    line="$(grep -F 'llmux tenant key one-time rotation: ' "$LOGS_DIR/stdout.log" 2>/dev/null | tail -1)"
+    epoch=""
+    [[ -n "$line" ]] && { epoch="$(log_line_epoch "$line")" || epoch=""; }
+    if [[ "$epoch" =~ ^[0-9]+$ && "$epoch" -ge "$since" ]]; then
+        outcome="${line#*one-time rotation: }"
+        outcome="${outcome%% *}"
+        case "$outcome" in
+            done|partial|gave-up|marker-present|marker-unreadable|not-llmux|llmux-unreachable|failed) ;;
+            *) outcome="unrecognized" ;;
+        esac
+        counts="$(printf '%s' "$line" | sed -E 's/\[[^]]*\]//g' \
+            | grep -oE '(rotated|revoked|failed|untouched llmux keys) [0-9]+' | paste -sd ',' - | sed 's/,/, /g')"
+        echo "  llmux key rotation (this boot): $outcome${counts:+ ($counts)}"
+    else
+        echo "  llmux key rotation (this boot): no line since this restart"
+    fi
+    marker="$PROJECT_DIR/data/$LLMUX_ROTATION_MARKER"
+    if [[ ! -f "$marker" ]]; then
+        echo "  llmux key rotation (marker): none (not in llmux mode, or the pass has not finished a run)"
+    elif ! node_bin="$(report_node_bin)"; then
+        echo "  llmux key rotation (marker): present, but no node found to read it"
+    elif summary="$("$node_bin" -e '
+        const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        const n = (v) => (Array.isArray(v) ? v.length : "?");
+        const at = typeof m.at === "string" && /^[0-9TZ:.-]+$/.test(m.at) ? m.at : "?";
+        process.stdout.write(`done=${m.done === true} runs=${Number.isInteger(m.runs) ? m.runs : "?"} at=${at} rotated=${n(m.rotated)} revoked=${n(m.revoked)} failed=${n(m.failed)} untouched=${n(m.untouched)}`);
+    ' "$marker" 2>/dev/null)"; then
+        echo "  llmux key rotation (marker): $summary"
+    else
+        echo "  llmux key rotation (marker): unreadable"
+    fi
+    return 0
+}
+
 cmd_verify_restart() {
     # 180s, not 60: measured on owner-mac 2026-09-17, the supervisor took 5–8s
     # to log "bot is running" on a warm start but 88s and 129s on two cold
@@ -1482,6 +1538,7 @@ cmd_verify_restart() {
         if [[ "$pid_ok" -eq 1 && "$log_ok" -eq 1 ]]; then
             print_success "Restart verified (PID: $pid, started $start_time)"
             echo "  matched: $log_line"
+            report_llmux_key_rotation "$since" || true
             return 0
         fi
 
