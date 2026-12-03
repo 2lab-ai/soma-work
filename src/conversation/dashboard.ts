@@ -17237,6 +17237,10 @@ var STEER_CHIP_STEERED = '처리 중 · 진행 중인 작업에 전달했어요,
 var STEER_CHIP_STARTING = '처리 중 · 이 메시지로 새 작업을 시작하고 있어요';
 var STEER_CHIP_FAILED = '보내지 못했어요 · 입력창의 대기열에서 다시 보내거나 취소하세요';
 var STEER_CHIP_APPLIED = '반영됨 · 진행 중이던 작업이 이 메시지를 읽었어요';
+// dev 2026-12-03 — a parked message (paused: a stop, a restart, a newer message that ran ahead of it) never runs when
+// the work ends; it read 대기 중 · 진행 중인 작업이 끝나면 실행돼요, for days. It waits for a person: Send now runs
+// it, Cancel drops it.
+var STEER_CHIP_HELD = '보류됨 · 자동으로 실행되지 않아요 — 입력창의 대기열에서 지금 보내기나 취소를 누르세요';
 // kind → [tone, words]. Tones: wait (nothing runs it yet), work (on its way into a turn), fail, done.
 // #1466 — the stages the server reports for an instruction sent to a card with no turn running (convProgressChips).
 var STEER_CHIP_RECEIVED = '접수됨 · 서버가 받았어요, 시작할 수 있는지 확인하고 있어요';
@@ -17246,7 +17250,7 @@ var STEER_CHIP_USERQUEUE_AT = '작업 큐 대기 · {0}번째 — 내 다른 작
 var STEER_CHIP_SAMEWORK = '시작 안 함 · 같은 작업이 다른 스레드에서 이미 진행 중이에요';
 var STEER_CHIP_DELIVERED = '모델이 받았어요 · 답을 쓰고 있어요';
 var STEER_CHIP_UNDELIVERED = '모델에 전달되지 않았어요 · 스레드의 메시지를 확인하세요';
-var STEER_CHIP = { sending: ['wait', STEER_CHIP_SENDING], queued: ['wait', STEER_CHIP_QUEUED], steered: ['work', STEER_CHIP_STEERED], starting: ['work', STEER_CHIP_STARTING], failed: ['fail', STEER_CHIP_FAILED], applied: ['done', STEER_CHIP_APPLIED], received: ['wait', STEER_CHIP_RECEIVED], approval: ['wait', STEER_CHIP_APPROVAL], userqueue: ['wait', STEER_CHIP_USERQUEUE], samework: ['fail', STEER_CHIP_SAMEWORK], delivered: ['work', STEER_CHIP_DELIVERED], undelivered: ['fail', STEER_CHIP_UNDELIVERED] };
+var STEER_CHIP = { sending: ['wait', STEER_CHIP_SENDING], queued: ['wait', STEER_CHIP_QUEUED], held: ['wait', STEER_CHIP_HELD], steered: ['work', STEER_CHIP_STEERED], starting: ['work', STEER_CHIP_STARTING], failed: ['fail', STEER_CHIP_FAILED], applied: ['done', STEER_CHIP_APPLIED], received: ['wait', STEER_CHIP_RECEIVED], approval: ['wait', STEER_CHIP_APPROVAL], userqueue: ['wait', STEER_CHIP_USERQUEUE], samework: ['fail', STEER_CHIP_SAMEWORK], delivered: ['work', STEER_CHIP_DELIVERED], undelivered: ['fail', STEER_CHIP_UNDELIVERED] };
 // The element's five states (STEER_STATE) as the chat's kinds.
 var STEER_CHIP_OF = { queued: 'queued', steered: 'steered', sending: 'starting', failed: 'failed' };
 // The state above a turn's words (the turn's media slot — the page's own light DOM).
@@ -17308,7 +17312,8 @@ function convQueueTurns(list, fu, ownerName) {
   for (var i = 0; i < list.length; i++) if (list[i] && list[i]._optimistic) own[String(list[i].id)] = list[i];
   var rows = [];
   ((fu && fu.settled) || []).forEach(function(f) { rows.push({ f: f, kind: f && f.outcome === 'cancelled' ? 'cancelled' : 'applied' }); });
-  ((fu && fu.items) || []).forEach(function(f) { rows.push({ f: f, kind: (f && STEER_CHIP_OF[STEER_STATE[f.state]]) || '' }); });
+  // A parked row (paused) is held, not waiting: no turn's end runs it (STEER_CHIP_HELD).
+  ((fu && fu.items) || []).forEach(function(f) { rows.push({ f: f, kind: f && f.state === 'paused' ? 'held' : (f && STEER_CHIP_OF[STEER_STATE[f.state]]) || '' }); });
   var held = Object.create(null);
   var used = Object.create(null);
   for (var r = 0; r < rows.length; r++) {

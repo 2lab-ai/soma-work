@@ -124,6 +124,7 @@ import {
   handleCancel as handleFollowupCancel,
   handleRetry as handleFollowupRetry,
   handleSendNow as handleFollowupSendNow,
+  pendingApproval,
   provenFollowupClick,
   registerFollowupActions,
 } from './slack/actions/followup-actions';
@@ -1287,6 +1288,12 @@ export class SlackHandler {
         this.requestCoordinator.abortSession(this.canonicalFollowupKey(sessionKey), 'user-interrupted');
       },
       authorizeInterrupt: ({ sessionKey, requestedBy }) => this.authorizeFollowupInterrupt(sessionKey, requestedBy),
+      // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
+      // awaits): a question the running turn opened meanwhile keeps the row parked.
+      parkedReleaseBlock: (sessionKey) => {
+        const session = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+        return session ? pendingApproval(session) : undefined;
+      },
       // The item's CONTEXT travels with the message: the enqueue-time working
       // directory is part of what is being authorized, not a detail the
       // execution path may resolve on its own (A30).
@@ -2340,6 +2347,10 @@ export class SlackHandler {
       return;
     }
 
+    // A person's message is about to run ahead of whatever a broken run left in line: those rows are parked first,
+    // so they never run after it (dev 2026-12-03). Synchronous, inside the fence.
+    const leftBehind = this.parkRowsLeftBehind(sessionKey, event);
+
     // Bolt's `say` cannot ride inside the dispatch request (the dispatcher
     // clones the message as JSON), so it is handed over here. The dispatch hook
     // consumes it synchronously — `runInitial` calls it before its first await
@@ -2359,6 +2370,9 @@ export class SlackHandler {
       noteInstructionStage(sessionKey, event.dashboardClientRef, 'starting', Date.now(), started.run.turnEpoch);
     }
     // --- end of fence ---
+
+    // Their messages and the thread panel say what the park did — detached, a surface write never holds the run.
+    if (leftBehind.length > 0) this.showParkedRows(sessionKey, leftBehind);
 
     if (started.status !== 'dispatched') {
       // The say was never consumed — drop it so it cannot leak into a later run.
@@ -8542,6 +8556,121 @@ export class SlackHandler {
         error: (error as Error)?.message ?? String(error),
       });
     });
+  }
+
+  /** Why a row a person's newer message ran ahead of is parked — on the row, as every freeze reason is. */
+  static readonly FOLLOWUP_LEFT_BEHIND_REASON =
+    '나중에 보낸 메시지가 먼저 실행돼 보류됨 — 자동으로 실행되지 않습니다 (지금 보내기 · 재개 · 취소)';
+
+  /**
+   * How long a thread sits idle before the rows still in its line count as left behind (04 A42): the gap the host's
+   * own error retry waits before it runs the work again (`delayMs` 3,600,000). A thread quiet for longer has no run
+   * that will carry those rows: the work they waited for failed and the host is done retrying it.
+   */
+  static readonly FOLLOWUP_STRANDED_IDLE_MS = 60 * 60_000;
+
+  /**
+   * 04 A42 (dev 2026-12-03) — a person's message is about to run on a thread that has sat idle for longer than
+   * {@link FOLLOWUP_STRANDED_IDLE_MS} with rows still `queued` in its line. Nothing ran them: the turn they waited
+   * for failed (an item-less error halt, whose auto-retries failed too), or its halt sits on a key the line no longer
+   * drains. This message's run is a healthy run — it lifts that halt, and at its boundary the drain hands the rows
+   * out: words sent long before this message answered after it. Live: a message sent 25 hours earlier ran right after
+   * the one just sent, in place of the auto-compact continuation of its work, and the paste sent with the new
+   * message waited behind it.
+   *
+   * Those rows are parked instead (`queued` → `paused`, with the session frozen if it is not), as a restart parks a
+   * row the process left in line (`RESTART_TRANSITIONS`): kept and shown as held, run only when a person sends one now
+   * (that row), resumes (all of them) or cancels it. Not a FIFO re-order — the person just wrote what they want now;
+   * a day-old row run first would answer the wrong message.
+   *
+   * Not parked:
+   *  - rows of a thread that went quiet recently — the person writing soon after a failure carries that work on
+   *    ("다시 해봐"), and the rows sent before it still run after it (dev 2026-11-13, #911);
+   *  - a thread whose person is being asked something (`SessionOccupancy.ownerQuestionOpen`): this message answers
+   *    the question, and the rows run after the work it continues (#911);
+   *  - a goal's opening turn (`goalOpeningId`): it is the goal's, and the goal waits for it;
+   *  - a row a restart sent back in line to be sent (`FOLLOWUP_REDELIVER_AFTER_RESTART_REASON`, SSOT 2026-11-03);
+   *  - anything when the message is a host turn (auto-retry, restart resume, goal or auto-compact continuation, a cron
+   *    fire, an epic child) — those carry the thread's own work on — or the answer to the model's question.
+   *
+   * The idle age is taken at the message's send time (its Slack ts): a message held by the person's task queue or
+   * the owner's approval runs later than it was written.
+   *
+   * Returns the rows it parked, for {@link showParkedRows}.
+   */
+  private parkRowsLeftBehind(sessionKey: string, event: MessageEvent): FollowupItem[] {
+    const queue = this.followupQueue;
+    if (!queue || this.followupReadFailed) return [];
+    const route = event.routeContext;
+    if (
+      event.synthetic === true ||
+      route?.hostTurn ||
+      route?.autoResume ||
+      route?.compactRedispatch ||
+      route?.goalContinuation ||
+      event.epicChild ||
+      // The answer to the model's question continues the work the rows wait behind (#911), however late it runs.
+      event.questionAnswer === true
+    ) {
+      return [];
+    }
+    const canonical = this.canonicalFollowupKey(sessionKey);
+    const session = this.claudeHandler?.getSessionByKey?.(canonical);
+    // Not while the person is being asked something (this message answers it, #911) or a turn holds the session.
+    // The display state (`activityState`) is not read as a condition (.prd/40 §6 rule 1): its last change — the end
+    // of the last turn, on a session no turn holds — is only the stamp the quiet time is counted from.
+    if (!session || SessionOccupancy.ownerQuestionOpen(session) || this.occupancy.turnHeld(canonical)) return [];
+    const idleSince = session.activityStateChangedAt;
+    // Judged at the moment the person SENT it (its Slack ts), not when it finally runs: a message the person's task
+    // queue or the owner's approval held for hours was still written minutes after the failure (review R2).
+    const sentMs = Number(event.ts) * 1000;
+    const sentAt = Number.isFinite(sentMs) && sentMs > 0 ? Math.min(Date.now(), sentMs) : Date.now();
+    if (typeof idleSince !== 'number' || sentAt - idleSince < SlackHandler.FOLLOWUP_STRANDED_IDLE_MS) return [];
+    // A mention's first turn may have stored rows under the work-thread key while it ran under the source key.
+    const other = this.migrationCounterpart(sessionKey);
+    const keys = other !== undefined && other !== sessionKey ? [sessionKey, other] : [sessionKey];
+    const parked: FollowupItem[] = [];
+    for (const key of keys) {
+      const stranded = queue
+        .list(key)
+        .filter(
+          (item) =>
+            item.state === 'queued' &&
+            item.enqueuedAt <= idleSince &&
+            item.message?.routeContext?.goalOpeningId === undefined &&
+            item.stateReason !== FOLLOWUP_REDELIVER_AFTER_RESTART_REASON,
+        );
+      if (stranded.length === 0) continue;
+      const ids = stranded.map((item) => item.id);
+      try {
+        parked.push(...queue.parkItems(key, ids, SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON));
+      } catch (error) {
+        // Best effort: the rows stay `queued` (the old order) rather than this message not running.
+        this.logger.warn('Rows left behind on an idle thread could not be parked', {
+          sessionKey: key,
+          error: (error as Error)?.message ?? String(error),
+        });
+        continue;
+      }
+      this.logger.info('Parked rows left behind on an idle thread — a newer message runs first', {
+        sessionKey: key,
+        idleMs: Date.now() - idleSince,
+        items: ids,
+      });
+    }
+    return parked;
+  }
+
+  /** The parked rows' reactions and the thread panel, after {@link parkRowsLeftBehind}. Detached. */
+  private showParkedRows(sessionKey: string, parked: readonly FollowupItem[]): void {
+    void this.syncFollowupReactionsFor(parked).catch((error) => {
+      this.logger.warn('Parked-row reactions failed', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+    });
+    // `renderFollowupFor` logs its own failure.
+    void this.refreshFollowupSurface(this.canonicalFollowupKey(sessionKey));
   }
 
   /**

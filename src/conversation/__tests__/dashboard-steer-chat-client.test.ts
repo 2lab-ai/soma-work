@@ -158,7 +158,8 @@ describe('the queue as turns of the chat (convQueueTurns)', () => {
       },
       'Owner',
     );
-    expect(q.chips).toEqual({ 'queue-k#1': 'starting', 'queue-k#2': 'starting', 'queue-k#3': 'queued' });
+    // dev 2026-12-03 — a parked row is held: no turn's end runs it, so it never reads 대기 중 (runs when the work ends).
+    expect(q.chips).toEqual({ 'queue-k#1': 'starting', 'queue-k#2': 'starting', 'queue-k#3': 'held' });
     expect(q.extra.map((t) => t.userName)).toEqual(['Mina', 'Owner', '나']);
   });
 
@@ -342,6 +343,7 @@ describe('what is happening to a message, above its words', () => {
     'STEER_CHIP_STARTING',
     'STEER_CHIP_FAILED',
     'STEER_CHIP_APPLIED',
+    'STEER_CHIP_HELD',
     'STEER_CHIP_RECEIVED',
     'STEER_CHIP_APPROVAL',
     'STEER_CHIP_USERQUEUE',
@@ -362,7 +364,10 @@ describe('what is happening to a message, above its words', () => {
     expect(steerChipHtml('starting')).toContain('처리 중');
     expect(steerChipHtml('failed')).toContain('보내지 못했어요');
     expect(steerChipHtml('applied')).toContain('반영됨');
-    expect(['sending', 'queued', 'steered', 'starting', 'failed', 'applied'].map(tone)).toEqual([
+    expect(steerChipHtml('held')).toContain('자동으로 실행되지 않아요');
+    expect(steerChipHtml('held')).not.toContain('끝나면 실행돼요');
+    expect(['sending', 'queued', 'held', 'steered', 'starting', 'failed', 'applied'].map(tone)).toEqual([
+      'wait',
       'wait',
       'wait',
       'work',
