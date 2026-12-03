@@ -364,14 +364,17 @@ export class CronStorage {
 
   /**
    * Advance only the dedup minute: the minute was handled (a precheck skipped it or failed closed) but nothing fired,
-   * so `lastRunAt` — the last real fire — stays as it was.
+   * so `lastRunAt` — the last real fire — stays as it was. Never moves it backwards: a precheck can finish after a
+   * fire in a later minute (a manual run) took that minute, and pulling the key back would let the tick fire again.
    */
   markMinuteHandled(jobId: string, now: Date): void {
     const data = this.load();
     const job = data.jobs.find((j) => j.id === jobId);
     if (!job) return;
 
-    job.lastRunMinute = now.toISOString().slice(0, 16);
+    const minute = now.toISOString().slice(0, 16);
+    if (job.lastRunMinute && job.lastRunMinute >= minute) return;
+    job.lastRunMinute = minute;
     this.save(data);
   }
 

@@ -311,6 +311,41 @@ describe('CronScheduler — precheck gate', () => {
     expect(run.threadCreator).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['skips', 'exit 1'],
+    ['fails', 'exit 2'],
+  ])('a manual run in the next minute survives a precheck that %s afterwards for the older minute — the next tick does not fire again', async (_label, exit) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-02T03:04:10Z'));
+      const every = storage.addJob({
+        name: 'every-minute',
+        expression: '* * * * *',
+        prompt: 'x',
+        owner: 'U123',
+        channel: 'C456',
+        threadTs: null,
+      });
+      storage.removeJob('U123', 'nightly-check');
+      setPrecheck(jobsFile, every.id, { path: script(allowed, 'work-due.sh', `sleep 0.5\n${exit}`) });
+      const run = schedulerFor(storage);
+      await run.scheduler.tick(); // minute 03:04 — the precheck is still running
+
+      vi.setSystemTime(new Date('2026-01-02T03:05:10Z'));
+      expect((await run.scheduler.runJobNow('U123', 'every-minute')).ok).toBe(true); // takes minute 03:05
+      await run.scheduler.settled(); // the 03:04 precheck stops now — it must not pull lastRunMinute back
+      expect(storage.getAll()[0].lastRunMinute).toBe('2026-01-02T03:05');
+
+      setPrecheck(jobsFile, every.id, { path: script(allowed, 'work-due.sh', 'exit 0') });
+      vi.setSystemTime(new Date('2026-01-02T03:05:20Z'));
+      await run.scheduler.tick(); // minute 03:05 again — already taken by the manual run
+      await run.scheduler.settled();
+      expect(run.threadCreator).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a manual run that lands while the precheck runs takes the turn — the scheduled fire does not fire again', async () => {
     setPrecheck(jobsFile, jobId, { path: script(allowed, 'work-due.sh', 'sleep 0.5\nexit 0') });
     const run = schedulerFor(storage);
@@ -351,6 +386,25 @@ describe('CronStorage — precheck is host-only', () => {
     storage.addJob(input as Parameters<CronStorage['addJob']>[0]);
     expect(storage.getAll()[0].precheck).toBeUndefined();
     expect(JSON.parse(fs.readFileSync(jobsFile, 'utf-8')).jobs[0].precheck).toBeUndefined();
+  });
+
+  it('markMinuteHandled never moves lastRunMinute backwards', () => {
+    const job = storage.addJob({
+      name: 'nightly-check',
+      expression: '* * * * *',
+      prompt: 'x',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: null,
+    });
+    storage.markMinuteHandled(job.id, new Date('2026-01-02T03:04:00Z'));
+    expect(storage.getAll()[0].lastRunMinute).toBe('2026-01-02T03:04');
+    storage.updateLastRun(job.id, new Date('2026-01-02T03:05:00Z'));
+    storage.markMinuteHandled(job.id, new Date('2026-01-02T03:04:00Z'));
+    expect(storage.getAll()[0]).toMatchObject({
+      lastRunMinute: '2026-01-02T03:05',
+      lastRunAt: '2026-01-02T03:05:00.000Z',
+    });
   });
 
   it('updateJob keeps a host-set precheck when other fields change, and ignores a precheck in the patch', () => {
