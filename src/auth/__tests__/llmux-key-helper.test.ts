@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -51,8 +52,9 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(fs.readFileSync(file as string, 'utf8')).toBe('lmk-tenant-secret');
     expect(fs.statSync(file as string).mode & 0o777).toBe(0o600);
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
-    // The file name says nothing about the secret.
-    expect(path.basename(file as string)).not.toContain('lmk');
+    // The file name says nothing about the secret: it is the SHA-256 digest of the key (first 32 hex digits).
+    const digest = createHash('sha256').update('lmk-tenant-secret').digest('hex').slice(0, 32);
+    expect(path.basename(file as string)).toBe(`${digest}.key`);
     // Existing settings stay; the file tools may not read the folder even with the sandbox off — filesystem-absolute
     // (`//`), since one leading `/` is relative to the project root.
     expect(settings.permissions?.deny).toEqual(
@@ -124,9 +126,13 @@ describe('moveLlmuxKeyToHelper', () => {
       throw Object.assign(new Error('EIO'), { code: 'EIO' });
     });
     const options = optionsWith({ ANTHROPIC_API_KEY: 'lmk-q' });
-    expect(moveLlmuxKeyToHelper(options)).toBe(true);
+    const errors: unknown[] = [];
+    expect(moveLlmuxKeyToHelper(options, { error: (...a: unknown[]) => errors.push(a) })).toBe(true);
     expect(options.env?.ANTHROPIC_API_KEY).toBeUndefined();
     expect(vi.mocked(fs.readdirSync)).toHaveBeenCalled();
+    // Said in the log (old key files would otherwise stay unnoticed), without the key.
+    expect(JSON.stringify(errors)).toContain('EIO');
+    expect(JSON.stringify(errors)).not.toContain('lmk-q');
   });
 
   it("no key in the env (CCT mode, the OAuth path): no helper, but the folder is still denied — it holds other turns' keys", () => {
