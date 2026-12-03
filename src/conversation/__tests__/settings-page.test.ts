@@ -86,6 +86,8 @@ describe('settings page shell', () => {
       { id: 'task-queue', label: '작업 큐', icon: 'list', adminOnly: true },
       // the machines tasks run on (process-monitor nodes) and each one's nickname
       { id: 'workers', label: '작업 워커', icon: 'tree', adminOnly: true },
+      // who may take their llmux key out with `key` — a switch per person, off by default
+      { id: 'llmux-keys', label: 'Claude Code 키', icon: 'user', adminOnly: true },
       { id: 'layout', label: '대시보드 화면', icon: 'board' },
       { id: 'dictation', label: '받아쓰기', icon: 'mic' },
     ]);
