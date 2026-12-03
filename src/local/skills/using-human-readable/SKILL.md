@@ -79,7 +79,7 @@ It loads the page offline at 1440×900 and 390×844, in the light and the dark t
 - **Contrast** (`contrast`): text at 4.5:1, large text at 3:1, against what is painted under it.
 - **Words** (`token-hex`, `token-id`, `token-code`, `token-path`, `token-env`, `token-url`): the text a reader sees above the record and in the fold and tab labels, joined across inline markup, with SVG labels and CSS-generated text: no hex run of 7 or more characters with a digit and a letter, bare number of 12 or more digits, `snake_case` or `SCREAMING_SNAKE` name, file path, `NAME=value`, or URL written out. Inside an opened fold they are allowed.
 - **Width** (`overflow`, `clip`): no sideways scroll, no box scrolling inside itself above the record, no text cut off by a box.
-- **Self-contained** (`self-contained`): the page asks for nothing: no font, stylesheet, script, image or frame from another address or file. A link the reader may follow is fine.
+- **Self-contained** (`self-contained`): the page asks for nothing: no font, stylesheet, script, image or frame from another address or file, and no socket or peer connection. A link the reader may follow is fine.
 
 Playwright is loaded from two fixed folders only: the plugin's own (`$CLAUDE_PLUGIN_ROOT/node_modules/playwright`), then the `node_modules/playwright` of the repository the plugin ships inside, when its `package.json` names it. It is never downloaded during a check; when it or its Chromium is missing the result is `NOT_VERIFIED`. To give a plugin its own copy, once: `npm install --prefix "$CLAUDE_PLUGIN_ROOT" playwright`, then `"$CLAUDE_PLUGIN_ROOT/node_modules/.bin/playwright" install --only-shell chromium`.
 

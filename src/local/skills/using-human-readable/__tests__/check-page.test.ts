@@ -229,6 +229,28 @@ describe('run from a copy outside the repository', () => {
     expect(r.stdout).toMatch(/^NOT_VERIFIED playwright not found/);
   });
 
+  it('Playwright in a folder above the copy is not found either: no search through parent folders', () => {
+    // <top>/node_modules/playwright exists, and the copy sits four folders below it
+    const top = mkdtempSync(join(dir, 'top-'));
+    mkdirSync(join(top, 'node_modules', 'playwright'), { recursive: true });
+    writeFileSync(
+      join(top, 'node_modules', 'playwright', 'package.json'),
+      JSON.stringify({ name: 'playwright', main: 'index.js' }),
+    );
+    writeFileSync(
+      join(top, 'node_modules', 'playwright', 'index.js'),
+      'exports.chromium = { launch() { throw new Error("found through a parent folder"); } };',
+    );
+    const { plugin } = copyPlugin();
+    const deep = join(top, 'a', 'b', 'c');
+    mkdirSync(deep, { recursive: true });
+    cpSync(plugin, join(deep, 'plugin'), { recursive: true });
+    const script = join(deep, 'plugin', 'skills', 'using-human-readable', 'scripts', 'check-page.mjs');
+    const r = spawnSync(process.execPath, [script, page], { encoding: 'utf8', env, cwd: top, timeout: BROWSER_RUN });
+    expect(r.status, r.stdout + r.stderr).toBe(2);
+    expect(r.stdout).toMatch(/^NOT_VERIFIED playwright not found/);
+  });
+
   it('a repository that names Playwright but does not hold it exits 2: NODE_PATH and parent folders are not searched', () => {
     // the plugin as it sits in a repository: <repo>/src/local/skills, with <repo>/package.json naming the dependency
     const repo = mkdtempSync(join(dir, 'repo-'));

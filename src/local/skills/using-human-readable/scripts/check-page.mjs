@@ -325,6 +325,13 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
         if (t.shown && before(exec, t.node) && !t.el.closest('h1'))
           fail('exec-first', `"${short(t.node.data)}" is above #exec`, t.el, t.rects[0]);
       }
+      // ...and what is painted above it, wherever it sits in the source (a reordered layout)
+      for (const t of texts) {
+        const r = t.rects[0];
+        if (!t.shown || t.inExec || before(exec, t.node) || t.el.closest('h1') || !fits) continue;
+        if (r.bottom <= box.top + 0.5 && r.right > box.left && r.left < box.right)
+          fail('exec-first', `"${short(t.node.data)}" is painted above #exec`, t.el, r);
+      }
       for (const el of document.querySelectorAll('img, svg, canvas, video, table, progress, meter')) {
         const r = el.getBoundingClientRect();
         if (before(exec, el) && !el.closest('h1') && r.width * r.height >= 16 && getComputedStyle(el).visibility === 'visible')
@@ -403,7 +410,21 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
         const r = el.getBoundingClientRect();
         if (r.width * r.height < 16 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
         if (el.closest('svg defs') || opacityOf(el) <= 0.01) return false;
-        if (/^(svg|canvas|progress|meter|img)$/i.test(el.tagName)) return true;
+        // a drawing surface with nothing drawn on it is not a graphic
+        if (/^svg$/i.test(el.tagName))
+          return [...el.querySelectorAll('rect, circle, ellipse, path, line, polyline, polygon, use, image, text')].some(
+            (d) => !d.closest('defs, symbol, clipPath, mask, pattern, marker') && d.getBoundingClientRect().width + d.getBoundingClientRect().height > 0,
+          );
+        if (/^canvas$/i.test(el.tagName)) {
+          try {
+            const data = el.getContext('2d')?.getImageData(0, 0, el.width, el.height).data;
+            if (data) return data.some((v, k) => k % 4 === 3 && v > 0);
+          } catch {
+            // a canvas this check cannot read (another kind of context) is taken as drawn
+          }
+          return true;
+        }
+        if (/^(progress|meter|img)$/i.test(el.tagName)) return true;
         return !el.ownerSVGElement && clean(el.textContent).trim() === '' && painted(el);
       });
       if (!graphic)
@@ -442,6 +463,14 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
           fail('record', `"${short(t.node.data)}" comes after the record starts and is not folded`, t.el, t.rects[0]);
         }
       }
+    }
+    // a tab that names no panel opens nothing
+    const panels = [...document.querySelectorAll('[role="tabpanel"]')];
+    for (const tab of document.querySelectorAll('[role="tab"]')) {
+      const named = panels.some(
+        (p) => (p.id && tab.getAttribute('aria-controls') === p.id) || (tab.id && p.getAttribute('aria-labelledby') === tab.id),
+      );
+      if (!named) fail('interaction', 'a tab names no panel (aria-controls or aria-labelledby)', tab);
     }
     for (const table of document.querySelectorAll('table')) {
       if (inRecord(table) || !table.checkVisibility() || table.getBoundingClientRect().height === 0) continue;
@@ -498,12 +527,6 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       .map(Number);
     return p.length >= 3 && p.every(Number.isFinite) ? { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 } : null;
   };
-  const over = (top, under) => ({
-    r: top.r * top.a + under.r * (1 - top.a),
-    g: top.g * top.a + under.g * (1 - top.a),
-    b: top.b * top.a + under.b * (1 - top.a),
-    a: 1,
-  });
   /** `top` painted over `under`, both possibly see-through. */
   const blend = (top, under) => {
     const a = top.a + under.a * (1 - top.a);
@@ -524,11 +547,11 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     /dark/.test(getComputedStyle(document.documentElement).colorScheme) &&
     matchMedia('(prefers-color-scheme: dark)').matches;
   // what is painted behind everything: the root's background, or the body's when the root has none
-  const rootBg = [document.documentElement, document.body]
+  const rootEl = [document.documentElement, document.body]
     .filter(Boolean)
-    .map((el) => parseColour(getComputedStyle(el).backgroundColor))
-    .find((c) => c && c.a > 0);
-  const canvas = over(
+    .find((el) => (parseColour(getComputedStyle(el).backgroundColor)?.a ?? 0) > 0);
+  const rootBg = rootEl ? parseColour(getComputedStyle(rootEl).backgroundColor) : null;
+  const canvas = blend(
     rootBg ?? { r: 0, g: 0, b: 0, a: 0 },
     rootDark ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 },
   );
@@ -542,6 +565,7 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
   for (const t of texts.filter((x) => x.shown)) {
     const inSvg = !!t.el.ownerSVGElement;
     const ink = parseColour(inSvg ? t.cs.fill : t.cs.color);
+    if (ink && inSvg) ink.a *= Math.min(1, Number(t.cs.fillOpacity || 1));
     if (!ink) {
       if (!(inSvg && t.cs.fill === 'none')) cannot(t, `its colour is ${inSvg ? t.cs.fill : t.cs.color}`);
       continue;
@@ -593,7 +617,8 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
         }
       } else if (cs.backgroundImage !== 'none') {
         if (seeThrough) why = 'a background image or gradient is under it';
-      } else {
+      } else if (el !== rootEl) {
+        // the root's background is already in the canvas
         layer = parseColour(cs.backgroundColor);
         if (!layer && seeThrough) why = `a background of ${cs.backgroundColor} is under it`;
       }
@@ -781,15 +806,19 @@ async function settle(page) {
 
 /** Scroll the whole page past the window once, so anything that loads lazily asks for it now. */
 async function scrollThrough(page) {
-  await page.evaluate(async () => {
+  const reachedEnd = await page.evaluate(async () => {
     const step = Math.max(200, window.innerHeight - 100);
     // bounded: a page that grows as it is scrolled is not followed for ever
-    for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 80; y += step, n++) {
+    let y = 0;
+    for (let n = 0; y < document.documentElement.scrollHeight && n < 200; y += step, n++) {
       window.scrollTo(0, y);
       await new Promise((ok) => requestAnimationFrame(() => ok()));
     }
+    const done = y >= document.documentElement.scrollHeight;
     window.scrollTo(0, 0);
+    return done;
   });
+  if (!reachedEnd) throw new NotVerified('the page is too long to scroll through (or grows as it is scrolled)');
   await sleep(50);
 }
 
@@ -838,18 +867,27 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       }
       asked(u, request.resourceType());
     });
+    // Connections that are not URL loads (sockets, peer connections) never reach the request listener, so the
+    // page gets stand-ins that note the attempt and refuse it.
+    await page.addInitScript(() => {
+      const attempts = [];
+      Object.defineProperty(window, '__checkPageAttempts', { value: attempts });
+      for (const name of ['WebSocket', 'WebTransport', 'RTCPeerConnection', 'webkitRTCPeerConnection']) {
+        if (!(name in window)) continue;
+        window[name] = function (target) {
+          attempts.push([name, typeof target === 'string' ? target : '']);
+          throw new DOMException('this page must not open connections', 'SecurityError');
+        };
+      }
+    });
+    const noteAttempts = async () => {
+      const attempts = await page.evaluate(() => window.__checkPageAttempts ?? []).catch(() => []);
+      for (const [kind, target] of attempts) asked(target || `a ${kind}`, kind);
+    };
     await waitUntilReady(page, url);
 
     // First, before any scroll or click: the first screen as a reader meets it.
     const capture = theme === 'light' ? await helper.screenshotPng(page) : null;
-    const closed = await page.evaluate(measureInPage, { phase: 'closed', ...MEASURE_ARGS });
-    for (const f of closed.failures) add(f);
-    unverified.push(...closed.unverified);
-    for (const w of closed.words) {
-      const kind = tokenKind(w.word);
-      if (kind) add({ id: kind.id, what: `"${kind.word}" reads as an internal token`, path: w.path, x: w.x, y: w.y });
-    }
-
     const mono = async (state) => {
       await settle(page);
       const { count, first } = colouredPixels(await helper.screenshotPng(page, { fullPage: true }));
@@ -874,8 +912,19 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         y: first.y,
       });
     };
-    await scrollThrough(page);
+    // the pixels as loaded, before anything is scrolled; then again once the whole page has been scrolled past
     await mono('as loaded');
+    const closed = await page.evaluate(measureInPage, { phase: 'closed', ...MEASURE_ARGS });
+    for (const f of closed.failures) add(f);
+    unverified.push(...closed.unverified);
+    for (const w of closed.words) {
+      const kind = tokenKind(w.word);
+      if (kind) add({ id: kind.id, what: `"${kind.word}" reads as an internal token`, path: w.path, x: w.x, y: w.y });
+    }
+
+    await noteAttempts();
+    await scrollThrough(page);
+    await mono('after scrolling through the page');
 
     const where = (selector, index) =>
       page.evaluate(
@@ -902,6 +951,26 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       });
 
     // Every fold opens and closes again, by click and by keyboard.
+    // a panel shows when it has a box and holds content a reader sees
+    const panelShows = (i) =>
+      page.evaluate(
+        `(() => {
+          const p = document.querySelectorAll('[role="tabpanel"]')[${i}];
+          const r = p.getBoundingClientRect();
+          return r.width * r.height > 0 && (${showsContent})(p, null);
+        })()`,
+      );
+    // what `record` means by "shows at load": any box at all
+    const panelHasBox = (i) =>
+      page.evaluate((index) => {
+        const p = document.querySelectorAll('[role="tabpanel"]')[index];
+        const r = p.getBoundingClientRect();
+        return p.checkVisibility() && r.width * r.height > 0;
+      }, i);
+    // what showed at load is fixed now, before anything is pressed
+    const shownAtLoad = [];
+    for (let i = 0; i < closed.facts.tabpanels; i++) shownAtLoad.push(await panelHasBox(i));
+
     const foldState = (i) =>
       page.evaluate(
         `(() => {
@@ -912,10 +981,17 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       );
     for (let i = 0; i < closed.facts.details; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('details', i)) });
-      // an inner fold can only be pressed once the folds around it are open
+      // an inner fold can only be pressed once the folds around it are open and the tab panel it is in is shown
       await page.evaluate((index) => {
-        let n = document.querySelectorAll('details')[index].parentElement?.closest('details');
-        for (; n; n = n.parentElement?.closest('details')) n.open = true;
+        const d = document.querySelectorAll('details')[index];
+        for (let n = d.parentElement?.closest('details'); n; n = n.parentElement?.closest('details')) n.open = true;
+        const panel = d.closest('[role="tabpanel"]');
+        if (panel && panel.getBoundingClientRect().height === 0) {
+          const tab = [...document.querySelectorAll('[role="tab"]')].find(
+            (t) => (panel.id && t.getAttribute('aria-controls') === panel.id) || (t.id && panel.getAttribute('aria-labelledby') === t.id),
+          );
+          tab?.click();
+        }
       }, i);
       const summary = page.locator('details').nth(i).locator(':scope > summary').first();
       try {
@@ -946,22 +1022,6 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
     }
 
     // Every tab panel is shown by its tab and hidden again, by click and by keyboard.
-    // a panel shows when it has a box and holds content a reader sees
-    const panelShows = (i) =>
-      page.evaluate(
-        `(() => {
-          const p = document.querySelectorAll('[role="tabpanel"]')[${i}];
-          const r = p.getBoundingClientRect();
-          return r.width * r.height > 0 && (${showsContent})(p, null);
-        })()`,
-      );
-    // what `record` means by "shows at load": any box at all
-    const panelHasBox = (i) =>
-      page.evaluate((index) => {
-        const p = document.querySelectorAll('[role="tabpanel"]')[index];
-        const r = p.getBoundingClientRect();
-        return p.checkVisibility() && r.width * r.height > 0;
-      }, i);
     const tabOf = (i) =>
       page.evaluate((index) => {
         const p = document.querySelectorAll('[role="tabpanel"]')[index];
@@ -969,9 +1029,6 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
           (t) => (p.id && t.getAttribute('aria-controls') === p.id) || (t.id && p.getAttribute('aria-labelledby') === t.id),
         );
       }, i);
-    // what showed at load is fixed now: pressing one tab can leave another panel showing
-    const shownAtLoad = [];
-    for (let i = 0; i < closed.facts.tabpanels; i++) shownAtLoad.push(await panelHasBox(i));
     const showable = [];
     for (let i = 0; i < closed.facts.tabpanels; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('[role="tabpanel"]', i)) });
@@ -1043,19 +1100,19 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       // Folds that share a name are an accordion: the browser keeps one of them open. So the opened state is
       // taken as many times as the largest such group has members, each time with the next member open.
       const rounds = await page.evaluate(() => {
-        const sizes = {};
-        for (const d of document.querySelectorAll('details[name]')) sizes[d.name] = (sizes[d.name] ?? 0) + 1;
-        return Math.max(1, ...Object.values(sizes));
+        const sizes = new Map();
+        for (const d of document.querySelectorAll('details[name]')) sizes.set(d.name, (sizes.get(d.name) ?? 0) + 1);
+        return Math.max(1, ...sizes.values());
       });
       for (let round = 0; round < rounds; round++) {
         await page.evaluate((n) => {
-          const seenOfName = {};
+          const seenOfName = new Map();
           for (const d of document.querySelectorAll('details')) d.open = false;
           for (const d of document.querySelectorAll('details')) {
             if (!d.name) d.open = true;
             else {
-              const k = seenOfName[d.name] ?? 0;
-              seenOfName[d.name] = k + 1;
+              const k = seenOfName.get(d.name) ?? 0;
+              seenOfName.set(d.name, k + 1);
               if (k === n) d.open = true;
             }
           }
@@ -1070,6 +1127,7 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         await opened(`with the "${((await tab.textContent()) ?? '').trim().slice(0, 20)}" tab shown`);
     }
 
+    await noteAttempts();
     return { unverified: leftFor ? [] : unverified, capture };
   } catch (err) {
     // a page that sent itself elsewhere cannot be measured further; that it left is the finding
