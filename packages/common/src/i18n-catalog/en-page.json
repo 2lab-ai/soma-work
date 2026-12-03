@@ -2329,5 +2329,16 @@
   "<span class=\"lk-pending\" role=\"alert\">키 교체 실패 — 이전 키가 아직 쓰입니다": "<span class=\"lk-pending\" role=\"alert\">Key rotation failed — the old key still works",
   ">다시 교체</button></span>": ">Rotate again</button></span>",
   " — 다만 키 교체에 실패해 이전 키가 아직 쓰입니다. 줄의 다시 교체로 다시 시도하세요": " — but rotating the key failed, so the old key still works. Try again with Rotate again on the row",
-  " — soma-work가 이 llmux에서 가진 키가 없어 교체할 키가 없습니다": " — soma-work holds no key for them on this llmux, so there was nothing to rotate"
+  " — soma-work가 이 llmux에서 가진 키가 없어 교체할 키가 없습니다": " — soma-work holds no key for them on this llmux, so there was nothing to rotate",
+  "<div class=\"lk-banner\" role=\"note\"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux 모드로 다음에 시작할 때 한 번 돕니다.</span></div>": "<div class=\"lk-banner\" role=\"note\"><span>The one-time rotation of everyone's key has not run yet — it runs once at the next start in llmux mode.</span></div>",
+  "모든 사람의 키 일괄 교체 · ": "Everyone's keys rotated once · ",
+  "명 교체": " rotated",
+  " · 이미 폐기된 키 ": " · already revoked ",
+  " · 교체 못 함 ": " · not rotated ",
+  "명(": " (",
+  " — 다음 시작 때 다시 합니다": " — retried at the next start",
+  " · 손대지 않은 llmux 키 ": " · llmux keys left alone: ",
+  " — 세 번 시도하고 멈췄습니다. 그 사람 줄의 다시 교체로 다시 시도하세요": " — stopped after three tries. Try again with Rotate again on their row",
+  "개(이 soma-work가 가진 키가 아님): ": " (keys this soma-work does not hold): ",
+  "<div class=\"lk-banner\" role=\"alert\"><span>모든 사람의 키를 한 번 교체하는 작업의 기록 파일을 읽을 수 없어 그 작업을 건너뜁니다 — 데이터 폴더의 .llmux-tenant-keys-rotate-once-2026-12-03.json을 확인하세요.</span></div>": "<div class=\"lk-banner\" role=\"alert\"><span>The record of the one-time rotation of everyone's key cannot be read, so that rotation is skipped — check .llmux-tenant-keys-rotate-once-2026-12-03.json in the data folder.</span></div>"
 }
