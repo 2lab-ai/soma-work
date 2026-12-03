@@ -2350,7 +2350,7 @@
   " 키 교체": " — rotate key",
   "\" onclick=\"lkRotateUnheld(this)\">키 교체</button></li>": "\" onclick=\"lkRotateUnheld(this)\">Rotate key</button></li>",
   "이 soma-work가 가지지 않은 llmux 키": "llmux keys this soma-work does not hold",
-  " 키를 교체할까요?": ": rotate this key?",
+  " 키를 교체할까요?": " — rotate this key?",
   "이 키를 쓰는 곳(누군가의 컴퓨터, 다른 봇, 서비스)은 바로 더는 쓰지 못합니다. 새 키는 아무에게도 보내지 않습니다 — 계속 써야 하는 곳이면 llmux에서 키를 새로 발급해 주세요.": "Whatever uses this key (someone's computer, another bot, a service) stops working with it at once. The new secret is sent to nobody — if something must keep using llmux, issue it a new key in llmux.",
   "키 교체": "Rotate key",
   ": 교체하지 못했습니다 — ": ": not rotated — ",
