@@ -26,6 +26,15 @@
  *                                               data connection's `exit`) — it ignores repeats
  *   main → node   turn-ended-ack {sessionKey, turnId, cleared}
  *                                               the main side has that report: the node stops sending it
+ *   main → node   read {id, query}              RN-7 (#1538): read something of a node card's folder (`node-reads.ts` —
+ *                                               its checkouts, its work branches, a file), turn or no turn. The node
+ *                                               answers with the first `read-piece` (or `read-failed`) and holds the
+ *                                               answer while the main side reads it
+ *   main → node   read-next {id, offset}        the next piece of that answer, from `offset`
+ *   node → main   read-piece {id, size, offset, data}
+ *                                               one piece (base64, at most 64 KiB) of an answer of `size` bytes
+ *   node → main   read-failed {id, reason}      the read is refused (out of the card folder, a link, too large, …) or
+ *                                               its answer is no longer held
  *   main → node   revoked {}                    the node is gone from the main host (deleted, or unknown): end every
  *                                               CLI at once, delete the credentials, exit — and do not come back
  *   either        bye {reason}                  closing on purpose (a refused auth, a shutdown)
@@ -35,6 +44,7 @@
  * checked to a narrow alphabet because they become URL path segments and file names on the node.
  */
 import { FrameProtocolError } from './frames';
+import { MAX_NODE_READ_ANSWER_BYTES, MAX_NODE_READ_PIECE_BYTES, MAX_NODE_READ_QUERY_BYTES } from './node-reads';
 
 export interface ChallengeFrame {
   readonly type: 'challenge';
@@ -100,6 +110,35 @@ export interface TurnEndedAckFrame {
   readonly turnId: string;
   readonly cleared: boolean;
 }
+/** RN-7 (#1538) — main → node: read something of a node card's folder (`node-reads.ts`). */
+export interface ReadFrame {
+  readonly type: 'read';
+  /** The main side's number for this read, unique on the connection. */
+  readonly id: number;
+  /** The query (`encodeNodeReadQuery`): JSON text. */
+  readonly query: string;
+}
+/** main → node: the next piece of a read's answer, from `offset`. */
+export interface ReadNextFrame {
+  readonly type: 'read-next';
+  readonly id: number;
+  readonly offset: number;
+}
+/** node → main: one piece of a read's answer — `size` is the whole answer's. */
+export interface ReadPieceFrame {
+  readonly type: 'read-piece';
+  readonly id: number;
+  readonly size: number;
+  readonly offset: number;
+  /** Base64 of at most {@link MAX_NODE_READ_PIECE_BYTES} bytes ('' for an empty answer). */
+  readonly data: string;
+}
+/** node → main: the read is refused, or its answer is no longer held. */
+export interface ReadFailedFrame {
+  readonly type: 'read-failed';
+  readonly id: number;
+  readonly reason: string;
+}
 export interface RevokedFrame {
   readonly type: 'revoked';
 }
@@ -118,7 +157,11 @@ export type ControlFrame =
   | RevokedFrame
   | ByeFrame
   | TurnEndedFrame
-  | TurnEndedAckFrame;
+  | TurnEndedAckFrame
+  | ReadFrame
+  | ReadNextFrame
+  | ReadPieceFrame
+  | ReadFailedFrame;
 
 export type ControlSide = 'main' | 'node';
 
@@ -134,6 +177,10 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   bye: 'either',
   'turn-ended': 'node',
   'turn-ended-ack': 'main',
+  read: 'main',
+  'read-next': 'main',
+  'read-piece': 'node',
+  'read-failed': 'node',
 };
 
 /** Each frame's fields besides `type`, in order — what the decoder accepts, and the table `.prd/42` §3 shows. */
@@ -148,6 +195,10 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
   bye: ['reason'],
   'turn-ended': ['sessionKey', 'turnId', 'cleared'],
   'turn-ended-ack': ['sessionKey', 'turnId', 'cleared'],
+  read: ['id', 'query'],
+  'read-next': ['id', 'offset'],
+  'read-piece': ['id', 'size', 'offset', 'data'],
+  'read-failed': ['id', 'reason'],
 };
 
 const SENDER_LABEL: Readonly<Record<ControlSide | 'either', string>> = {
@@ -188,6 +239,11 @@ const PLATFORM_WORD = /^[a-z0-9_]{1,32}$/;
 const MAX_CLI_VERSIONS = 64;
 const MAX_REASON = 512;
 const MAX_PATH = 4096;
+/** A read's id: a positive whole number below 2³¹. */
+const MAX_READ_ID = 0x7fffffff;
+/** A read piece's data: base64 (possibly empty) of at most one piece. */
+const PIECE_DATA = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const MAX_PIECE_TEXT = Math.ceil(MAX_NODE_READ_PIECE_BYTES / 3) * 4;
 
 /**
  * Whether `text` is a release version (`2.1.321`, `0.3.321`, `1.0.0-beta.1`): digits and dots, an optional
@@ -247,6 +303,12 @@ function turnRef(value: unknown, where: string): TurnRef {
     fail(`${where}.sessionKey must be a session key`);
   if (typeof turnId !== 'string' || !TURN_ID.test(turnId)) fail(`${where}.turnId must be a turn id`);
   return { sessionKey, turnId };
+}
+
+function readId(value: Fields): number {
+  const id = count(value, 'id', MAX_READ_ID);
+  if (id === 0) fail(`${String(value.type)}.id must be a positive whole number`);
+  return id;
 }
 
 function version(value: Fields, key: string): string {
@@ -341,5 +403,28 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
     case 'bye':
       only(value, ['type', ...CONTROL_FRAME_FIELDS.bye]);
       return { type: 'bye', reason: bounded(value, 'reason', MAX_REASON) };
+    case 'read':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS.read]);
+      return { type: 'read', id: readId(value), query: bounded(value, 'query', MAX_NODE_READ_QUERY_BYTES) };
+    case 'read-next':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['read-next']]);
+      return { type: 'read-next', id: readId(value), offset: count(value, 'offset', MAX_NODE_READ_ANSWER_BYTES) };
+    case 'read-piece': {
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['read-piece']]);
+      const data = value.data;
+      if (typeof data !== 'string' || data.length > MAX_PIECE_TEXT || !PIECE_DATA.test(data)) {
+        fail(`read-piece.data must be base64 of at most ${MAX_NODE_READ_PIECE_BYTES} bytes`);
+      }
+      return {
+        type: 'read-piece',
+        id: readId(value),
+        size: count(value, 'size', MAX_NODE_READ_ANSWER_BYTES),
+        offset: count(value, 'offset', MAX_NODE_READ_ANSWER_BYTES),
+        data,
+      };
+    }
+    case 'read-failed':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['read-failed']]);
+      return { type: 'read-failed', id: readId(value), reason: bounded(value, 'reason', MAX_REASON) };
   }
 }
