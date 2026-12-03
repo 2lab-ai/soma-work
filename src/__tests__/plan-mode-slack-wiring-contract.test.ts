@@ -59,7 +59,9 @@ describe('index.ts — plan mode on every session (#853)', () => {
     expect(inject).toMatch(/const route = injectedRouteContext\(extra, actorUserId, session\);/);
     expect(inject).toMatch(/\.\.\.\(route \? \{ routeContext: route \} : \{\}\),/);
     expect(routeHelper).toMatch(/\.\.\.\(extra\.verbatim \? \{ verbatimPrompt: true as const \} : \{\}\),/);
-    expect(routeHelper).toMatch(/\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true as const \} : \{\}\),/);
+    expect(routeHelper).toMatch(
+      /\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true as const \} : \{\}\),/,
+    );
     expect(routeHelper).toMatch(/\.\.\.\(extra\.adminMode \? ADMIN_MODE_ROUTE : \{\}\),/);
     expect(inject).toMatch(/\} finally \{\s*unwatch\?\.\(\);\s*\}/);
   });

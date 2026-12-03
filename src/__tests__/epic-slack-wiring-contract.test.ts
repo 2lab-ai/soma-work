@@ -42,7 +42,9 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
     // The injection's route context: verbatim, and a host turn when the host says so — built in one helper (#1533).
     expect(source).toMatch(/const route = injectedRouteContext\(extra, actorUserId, session\);/);
     expect(routeHelper).toMatch(/\.\.\.\(extra\.verbatim \? \{ verbatimPrompt: true as const \} : \{\}\),/);
-    expect(routeHelper).toMatch(/\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true as const \} : \{\}\),/);
+    expect(routeHelper).toMatch(
+      /\.\.\.\(extra\.verbatim && extra\.hostTurn \? \{ hostTurn: true as const \} : \{\}\),/,
+    );
   });
 
   it('W1b (#1020) — the host finds the owner’s tasks in the registry and adopts through it, in the report timezone', () => {
