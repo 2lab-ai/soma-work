@@ -68,11 +68,7 @@ const REVIEWS_PATH = /^repos\/([^/]+)\/([^/]+)\/pulls\/([^/]+)\/reviews$/;
  */
 function isRepo(value: string): boolean {
   const parts = value.split('/');
-  return (
-    parts.length === 2 &&
-    parts.every((part) => NAME.test(part) && part !== '.') &&
-    !value.includes('..')
-  );
+  return parts.length === 2 && parts.every((part) => NAME.test(part) && part !== '.') && !value.includes('..');
 }
 
 type Key = 'repo' | 'method' | 'event' | 'commit_id' | 'body' | 'mergeMethod' | 'sha';
