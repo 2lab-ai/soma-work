@@ -12,6 +12,9 @@
     "*": {
       "dev-tools/*": [
         "dist/dev-tools/*"
+      ],
+      "env-github/*": [
+        "dist/env-github/*"
       ]
     }
   },

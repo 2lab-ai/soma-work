@@ -13,15 +13,31 @@
  *      so none of those — nor a HOME login — is ever read, and no token variable reaches gh;
  *   3. gh itself — an absolute path, an argv (no shell), stdin closed, a fresh empty private directory as cwd and HOME
  *      (removed afterwards), an environment built from scratch, a time limit, capped and scrubbed output.
+ *
+ * With `account` (.prd/44 §1.4) a call is not gh at all: an environment's GitHub account — the `github` section of the
+ * server-tools server of that name — approves or merges one PR. The argv is parsed into that one op
+ * (`classifyAccountGhArgv`, the tool policy's check too), and the op runs through server-tools `gh_pr`'s own
+ * approve/merge code and audit ledger (`runEnvPrAction`). The environment's token stays in this process: nothing is
+ * spawned on that path.
  */
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  ACCOUNT_GH_FORMS,
+  ACCOUNT_NAME_REASON,
+  classifyAccountGhArgv,
+  isAccountName,
+} from '@soma/process-shared/dev-tools/gh-account-argv.js';
 import { classifyGhArgv, GH_ARGV_GH_VERSION } from '@soma/process-shared/dev-tools/gh-argv.js';
+import type { EnvGithubConfig, Fetch } from '@soma/process-shared/env-github/env-github.js';
+import { loadEnvGithub } from '@soma/process-shared/env-github/env-github-config.js';
+import { runEnvPrAction } from '@soma/process-shared/env-github/env-pr-action.js';
 import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { isSecretRef, resolveSecretRefs, SecretRefError } from '@soma/process-shared/secret-ref.js';
 import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 
 const logger = new StderrLogger('DevToolsMCP');
@@ -55,7 +71,7 @@ export const GH_TOOL: ToolDefinition & {
     'secrets, keys, gists, codespaces, repo writes, pr create/merge, run rerun/cancel, workflow run, release writes ' +
     'and --web. A -f key=value value is literal text (it may start with @); file inputs are refused (-F key=@file, ' +
     '--body-file, --input, - for stdin). Returns {exitCode, stdout, stderr, truncated}; a non-zero exit is an error ' +
-    'result.',
+    "result. With account, gh instead approves or merges one PR as that environment's GitHub account (see account).",
   inputSchema: {
     type: 'object',
     properties: {
@@ -63,6 +79,14 @@ export const GH_TOOL: ToolDefinition & {
         type: 'array',
         items: { type: 'string' },
         description: 'The gh arguments, one array item per shell word, without `gh` itself.',
+      },
+      account: {
+        type: 'string',
+        description:
+          "Act as an environment's GitHub account instead of the bot: the name of the server whose github section " +
+          `holds it. ${ACCOUNT_GH_FORMS} Each runs only under that environment's approve or merge conditions, pinned ` +
+          'to the head SHA, and is recorded in its audit ledger; any other argv with account is refused, and gh ' +
+          "itself never runs. A review sent without `account` is the bot's own review (no conditions, no ledger).",
       },
     },
     required: ['args'],
@@ -436,16 +460,126 @@ export interface GhToolDeps {
   removeDir?: (dir: string) => void;
   /** Told gh's pid once it is spawned (a test checks the killed process is gone). */
   onSpawn?: (pid: number) => void;
+  /** Reaches GitHub on the account path (a test fakes it). Default: the global fetch. */
+  fetch?: Fetch;
 }
 
 function errorResult(text: string): ToolResult {
   return { content: [{ type: 'text', text }], isError: true };
 }
 
-/** The `gh` tool: argv check, then identity, then gh. */
+// ── account ───────────────────────────────────────────────
+
+/** The answer for an account name that names no GitHub account: no such server, or one without a github section. */
+function noGithubAccount(name: string): string {
+  return `no GitHub account ${name}`;
+}
+
+interface AccountGithub {
+  /** The server's environment user, for the ledger. */
+  envUser?: string;
+  /** The `github` section with its `$secret`s resolved; {@link loadEnvGithub} checks it. */
+  github: unknown;
+}
+
+/**
+ * The `github` section of server-tools server `name`, read from `SOMA_CONFIG_FILE` on every call (as server-tools reads
+ * it: `permission` is not a server, and a token written into the file instead of `{"$secret": …}` is never used). Only
+ * that section's `$secret`s are resolved, from `SOMA_SECRETS_DIR` — no other section's secret is read. What reaches the
+ * caller never quotes the file or names a secret.
+ */
+function readAccountGithub(
+  env: NodeJS.ProcessEnv,
+  name: string,
+): { ok: true; account: AccountGithub } | { ok: false; reason: string } {
+  const none = { ok: false as const, reason: noGithubAccount(name) };
+  const file = env.SOMA_CONFIG_FILE;
+  if (!file) return none;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return none;
+    // Never the error itself: a JSON parse error quotes the text around the fault, and this file holds secrets.
+    logger.warn('the config could not be read', { error: (error as Error)?.name ?? 'Error', code });
+    return { ok: false, reason: `${noGithubAccount(name)}: the config could not be read` };
+  }
+  const servers = (raw as Record<string, unknown> | null)?.['server-tools'];
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers) || name === 'permission') return none;
+  const entry = Object.hasOwn(servers, name) ? (servers as Record<string, unknown>)[name] : undefined;
+  if (!entry || typeof entry !== 'object' || !Object.hasOwn(entry, 'github')) return none;
+  const github = (entry as { github?: unknown }).github;
+  if (!github || typeof github !== 'object') return none;
+  if (!isSecretRef((github as { token?: unknown }).token)) {
+    logger.warn(`server "${name}": github left out — github.token must be {"$secret": "<name>"}`);
+    return none;
+  }
+  let resolved: unknown;
+  try {
+    resolved = resolveSecretRefs(github, env.SOMA_SECRETS_DIR);
+  } catch (error) {
+    // The secret's name goes to the log only, as server-tools logs it; the caller learns that the token is missing.
+    logger.warn(`server "${name}": github left out: ${error instanceof SecretRefError ? error.message : 'error'}`);
+    return { ok: false, reason: `${noGithubAccount(name)}: its token could not be read from the secret store` };
+  }
+  const envUser = (entry as { envUser?: unknown }).envUser;
+  return { ok: true, account: { ...(typeof envUser === 'string' ? { envUser } : {}), github: resolved } };
+}
+
+/**
+ * A `gh` call with `account`: name, then argv, then the account and its section, then the op — each refused before
+ * anything runs. Never spawns gh. Never throws.
+ */
+async function accountCall(deps: GhToolDeps, input: { account?: unknown; args?: unknown }): Promise<ToolResult> {
+  const name = input.account;
+  if (!isAccountName(name)) {
+    logger.info('gh account refused', { code: 'account-name' });
+    return errorResult(ACCOUNT_NAME_REASON);
+  }
+  const verdict = classifyAccountGhArgv(input.args);
+  if (!verdict.ok) {
+    logger.info('gh account refused', { code: verdict.code });
+    return errorResult(verdict.reason);
+  }
+  const read = readAccountGithub(deps.env, name);
+  if (!read.ok) return errorResult(read.reason);
+  let github: EnvGithubConfig;
+  try {
+    github = loadEnvGithub(name, { github: read.account.github });
+  } catch (error) {
+    // gh_pr's words for a section it refuses (they name the server and the field, never a value).
+    return errorResult(error instanceof Error ? error.message : noGithubAccount(name));
+  }
+  const op = verdict.op;
+  try {
+    const result = await runEnvPrAction({
+      env: { name, ...(read.account.envUser ? { envUser: read.account.envUser } : {}), github },
+      op: { op: op.op, repo: op.repo, pr: op.pr, sha: op.sha, ...(op.op === 'merge' ? { method: op.method } : {}) },
+      body: op.op === 'approve' ? op.body : undefined,
+      fetch: deps.fetch ?? (globalThis.fetch as unknown as Fetch),
+      auditTool: 'dev-tools.gh',
+      label: 'gh',
+      requester: deps.env.SOMA_REQUESTER,
+      auditDir: deps.env.SOMA_AUDIT_DIR,
+    });
+    logger.info('gh account ran', { account: name, op: op.op, repo: op.repo, pr: op.pr });
+    return { content: [{ type: 'text', text: result }], isError: false };
+  } catch (error) {
+    // runEnvPrAction throws only messages it wrote: never a token, never a raw response.
+    logger.info('gh account failed', { account: name, op: op.op });
+    return errorResult(error instanceof Error ? error.message : `gh failed on ${name}`);
+  }
+}
+
+/** The `gh` tool: argv check, then identity, then gh — or, when the input has an `account` key, the account path. */
 export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<ToolResult> } {
   return {
     async call(input: unknown): Promise<ToolResult> {
+      // The key, whatever its value: a call that names an account never falls back to the bot.
+      if (typeof input === 'object' && input !== null && Object.hasOwn(input, 'account')) {
+        return accountCall(deps, input as { account?: unknown; args?: unknown });
+      }
       const args = typeof input === 'object' && input !== null ? (input as { args?: unknown }).args : undefined;
       const verdict = classifyGhArgv(args);
       if (!verdict.ok) {
