@@ -1,0 +1,29 @@
+# loop — dev-tools split
+
+Status: in-progress · 2026-12-03 · 에픽 #1578 · 스펙 [`43`](../43-dev-tools-split-spec.md) · 구조 [`44`](../44-dev-tools-split-architecture.md)
+
+## 작업 단위
+
+| ID | 단위 | 브랜치 · 워크트리 | 끝 조건 | Status |
+|---|---|---|---|---|
+| D0 | 스펙 43 · 44 · 워크스트림 + 3엔진 리뷰 | `docs/1578-dev-tools-split-prd` · `.worktrees/docs-1578-dev-tools-split-prd` | 만장일치 · 머지 | 🟡 |
+| D1 | dev-tools `gh`의 `account` (44 §1–2) | 미정 | S2–S7 RED→GREEN, A3 무변경, dev 배포 뒤 S4 · S6 · S7 실측 | 🔴 |
+| D2 | 호출처 전환 · 옛 도구 안내 (44 §3) | 미정 | S8, 스킬 시험, dev 배포 | 🔴 |
+| D3 | 전화 → `phone` MCP (44 §4) | 미정 | S9, 시험 회선 실측 | 🔴 |
+| D4 | 설정 이동 (44 §5) | 미정 | A7, dev 호스트 설정 이전 뒤 재실측 | 🔴 |
+| D5 | 옛 GitHub 도구 제거 (44 §6) | 미정 | 43 A8 두 출처 7일 0 | 🚪 |
+| OPS1 | 운영: 개발 봇 호스트의 환경 스킬 승인 · 머지를 `account`로 (레포 밖) | — | 첫 정상 환경 배포의 원장 행 `tool: dev-tools.gh` | 🔴 |
+| OPS2 | 운영: 개발 봇 호스트 설정 이전 (D4 스크립트) | — | 백업 · 이전 · S2 · S9 재실측 | 🔴 |
+
+D5는 시간 조건(7일)을 기다리는 문이다 — 열리기 전에는 끝났다고 하지 않는다.
+
+## 라운드 1 — D0
+
+- 43 · 44 · ssot · loop 작성 (2026-12-03).
+- 3엔진 리뷰(grok-4.7 · gpt-6-astra · fable) — 만장일치까지.
+- 머지 뒤 D1 시작.
+
+## Build facts
+
+- 게이트(문서 PR): `npm run lint:sanitize` 계열 · 문서 링크 검사는 CI가 한다. 코드 단위 게이트는 D1에서 실측해 적는다.
+- dev 배포: `deploy-dev` 디스패치, 대상 셋은 `PREVIEW_DEPLOY_TARGETS`.
