@@ -749,24 +749,29 @@ function parseUnheldRotations(file: string): UnheldRotations {
   return rotations as UnheldRotations;
 }
 
+const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+
 /**
- * The record, or `null` when it exists but neither it nor its `.bak` can be read — a caller must then not write over
- * it (that would drop every earlier rotation). A missing record is an empty one.
+ * The record — from its `.bak` when the file itself is missing or unreadable — or `null` when something is there but
+ * nothing readable: a caller must then not write over it (that would drop every earlier rotation). Empty only when
+ * neither file exists.
  */
 function readUnheldRotations(): UnheldRotations | null {
   const file = unheldRotationsPath();
+  let mainError: unknown;
   try {
     return parseUnheldRotations(file);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    try {
-      const recovered = parseUnheldRotations(`${file}.bak`);
-      logger.warn(`llmux-unheld-key-rotations.json unreadable (${(err as Error).message}); using its .bak`);
-      return recovered;
-    } catch {
-      logger.error(`llmux-unheld-key-rotations.json unreadable (${(err as Error).message}) and no usable .bak`);
-      return null;
-    }
+    mainError = err;
+  }
+  try {
+    const recovered = parseUnheldRotations(`${file}.bak`);
+    logger.warn(`llmux-unheld-key-rotations.json ${isMissing(mainError) ? 'missing' : 'unreadable'}; using its .bak`);
+    return recovered;
+  } catch (bakError) {
+    if (isMissing(mainError) && isMissing(bakError)) return {};
+    logger.error(`llmux-unheld-key-rotations.json unreadable (${(mainError as Error)?.message}) and no usable .bak`);
+    return null;
   }
 }
 

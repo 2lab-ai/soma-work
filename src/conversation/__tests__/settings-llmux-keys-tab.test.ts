@@ -370,21 +370,13 @@ describe('Claude Code 키 tab — rotating a key this soma-work does not hold', 
 
   it('a second press while one is on its way sends nothing; once it returns the button works again', async () => {
     let finish: (v: unknown) => void = () => undefined;
-    const apiWrite = vi.fn(
+    const { r, apiWrite, confirmDialog } = harness();
+    apiWrite.mockImplementation(
       () =>
         new Promise((resolve) => {
           finish = resolve;
-        }),
+        }) as never,
     );
-    const confirmDialog = vi.fn(async () => true);
-    const r = load<any>(['lkRotateUnheld', 'lkUnheldKey'], {
-      apiWrite,
-      confirmDialog,
-      loadLlmuxUnheld: async () => undefined,
-      renderLlmuxKeys: () => undefined,
-      lkStatus: () => undefined,
-    });
-    r.setUnheld({ keys: [{ id: 'k-hand', name: 'jamie-laptop' }] });
     const first = r.lkRotateUnheld(btn);
     await vi.waitFor(() => expect(apiWrite).toHaveBeenCalledTimes(1));
     await r.lkRotateUnheld(btn);

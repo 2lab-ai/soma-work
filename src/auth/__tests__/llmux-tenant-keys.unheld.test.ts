@@ -31,8 +31,8 @@ describe('keys this soma-work does not hold', () => {
   let dir: string;
   let keys: Array<Record<string, unknown>>;
   let calls: string[];
-  /** When set, answers `POST /llmux/keys/rotate` instead of the fake llmux (a Response, or throws). */
-  let rotateReply: (() => Response) | null;
+  /** When set, answers `POST /llmux/keys/rotate` (a Response, or throws); `null` from it = the fake llmux answers. */
+  let rotateReply: ((id: string) => Response | Promise<Response | null> | null) | null;
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmux-unheld-'));
@@ -57,7 +57,8 @@ describe('keys this soma-work does not hold', () => {
           return json({ ...k, key: 'lmk-held-secret' });
         }
         if (route === '/llmux/keys/rotate') {
-          if (rotateReply) return rotateReply();
+          const replied = rotateReply ? await rotateReply(body.id) : null;
+          if (replied) return replied;
           const k = keys.find((x) => x.id === body.id && x.revoked_at_ms === null);
           if (!k) return json({ error: 'not found' }, 404);
           return json({ ok: true, key: { id: k.id, name: k.name, key_prefix: 'lmk-new', key: 'lmk-new-secret' } });
@@ -161,6 +162,54 @@ describe('keys this soma-work does not hold', () => {
     rotateReply = () => json({ ok: true });
     await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('rotated');
     expect(fs.existsSync(record)).toBe(true);
+  });
+
+  it('two admin rotations in a row: the second waits for the first, and an issuance arriving in between waits for the second', async () => {
+    keys.push({ id: 'k-u2', name: 'Bo (U2)', key_prefix: 'lmk-u2', revoked_at_ms: null });
+    const gates: Record<string, () => void> = {};
+    const gated: Record<string, Promise<void>> = {};
+    for (const id of ['k-hand', 'k-u2']) {
+      gated[id] = new Promise<void>((resolve) => {
+        gates[id] = resolve;
+      });
+    }
+    let adminPosts = 0;
+    rotateReply = async (id) => {
+      // The two admin rotations are held at their POST until released; the issuance's adoption is not.
+      if (adminPosts >= 2 && id === 'k-u2') return null;
+      adminPosts += 1;
+      await gated[id];
+      return id === 'k-u2' ? null : json({ ok: true });
+    };
+    const a = rotateUnheldTenantKey('k-hand');
+    const b = rotateUnheldTenantKey('k-u2');
+    await vi.waitFor(() => expect(calls).toContain('POST /llmux/keys/rotate k-hand'));
+    expect(calls).toEqual(['GET /llmux/keys', 'POST /llmux/keys/rotate k-hand']); // B waits for A
+    gates['k-hand']();
+    await expect(a).resolves.toBe('rotated');
+    await vi.waitFor(() => expect(calls).toContain('POST /llmux/keys/rotate k-u2'));
+    // A is done, B is mid-rotation: an issuance that would adopt k-u2 must wait for B, not slip in.
+    const issuing = ensureTenantKey('U2', { name: 'Bo' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toHaveLength(4);
+    gates['k-u2']();
+    await expect(b).resolves.toBe('rotated');
+    await expect(issuing).resolves.not.toBeNull();
+    expect(calls).toEqual([
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-hand',
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-u2',
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-u2',
+    ]);
+  });
+
+  it('a missing record with a readable .bak is recovered, not started over', async () => {
+    const record = path.join(dir, 'llmux-unheld-key-rotations.json');
+    fs.writeFileSync(`${record}.bak`, JSON.stringify({ version: 1, rotations: { [LOCAL]: { 'k-old': 9 } } }));
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('rotated');
+    expect(JSON.parse(fs.readFileSync(record, 'utf8')).rotations[LOCAL]['k-old']).toBe(9);
   });
 
   it('an unreadable record is not written over (its history would be lost); a readable .bak is used instead', async () => {
