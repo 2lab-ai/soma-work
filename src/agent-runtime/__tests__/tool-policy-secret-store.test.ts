@@ -346,6 +346,21 @@ describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept lik
     expect(secretStoreDenyRules()).toEqual(expect.arrayContaining([`Read(/${helperDir})`, `Read(/${helperDir}/**)`]));
   });
 
+  it('denies a relative spelling that climbs with `..` into it, for Bash and the file tools, users and admins', () => {
+    const relative = path.join('..', '..', path.basename(DATA_DIR), LLMUX_KEY_HELPER_DIRNAME, 'x.key');
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['Bash', { command: `cat ${relative}` }],
+      ['Read', { file_path: relative }],
+    ];
+    for (const [tool, input] of calls) {
+      for (const { label, ctx } of CONTEXTS) {
+        expect(evaluateToolPolicy(tool, input, ctx).reason, `${tool} ${label}`).toBe(
+          'devops-secret: secret store path',
+        );
+      }
+    }
+  });
+
   it('leaves the rest of DATA_DIR and a folder that only shares the name alone', () => {
     const ctx = makeCtx();
     const reasonOf = (command: string) => evaluateToolPolicy('Bash', { command }, ctx).reason ?? '';
