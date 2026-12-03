@@ -121,7 +121,12 @@ describe('the fixture set, rendered in the browser', () => {
     expect(lines('fail-interaction.invisible-fold.html')).toMatch(/a click on the fold does not show its content/);
     expect(lines('fail-mono.second-tab.html')).toMatch(/coloured pixels with the "Events" tab shown/);
     expect(lines('fail-exec-text.offscreen.html')).toMatch(/is drawn outside the first screen/);
-    expect(lines('fail-mono.named-fold.html')).toMatch(/named folds: member 1/);
+    expect(lines('fail-mono.named-fold.html')).toMatch(/with the fold "Chart colours" open/);
+    expect(lines('fail-mono.fold-in-tab.html')).toMatch(
+      /with the "Events" tab shown and the fold "Chart colours" open/,
+    );
+    expect(lines('fail-interaction.hidden-by-visibility.html')).toMatch(/a click on the tab does not show its panel/);
+    expect(lines('fail-interaction.fold-in-tab.html')).toMatch(/details "More events"/);
     expect(lines('fail-contrast.group-opacity.html')).toMatch(/is (3\.9|4\.0)\d?:1, under 4\.5:1/);
     expect(lines('fail-interaction.transparent-panel.html')).toMatch(/a click on the tab does not show its panel/);
   });
@@ -182,6 +187,27 @@ describe('one page', () => {
       expect(r.stdout).toMatch(/^exec-date: .*\[1440x900 light, 1440x900 dark\]$/m);
       expect(r.stdout).toMatch(/^mono: .*\[1440x900 light/m);
       expect(r.stdout).toMatch(/^not-verified: #exec did not hold still .*\[390x844 light\]$/m);
+    },
+    BROWSER_RUN,
+  );
+
+  it(
+    'a pass that does not end is cut short, its context is closed, and the run ends: not verified',
+    () => {
+      // pressing the fold never returns: the page spins for ever
+      const page = join(dir, 'spins.html');
+      writeFileSync(
+        page,
+        readFileSync(join(FIXTURES, 'pass.html'), 'utf8').replace(
+          '</main>',
+          '</main>\n<script>document.querySelector("summary").addEventListener("click", function () { for (;;) {} });</script>',
+        ),
+      );
+      const started = Date.now();
+      const r = run([page], { ...process.env, CHECK_PAGE_PASS_CAP_MS: '8000' });
+      expect(r.status, r.stdout).toBe(2);
+      expect(r.stdout).toMatch(/^NOT_VERIFIED .*a pass did not end within 8 s/);
+      expect(Date.now() - started).toBeLessThan(60_000);
     },
     BROWSER_RUN,
   );

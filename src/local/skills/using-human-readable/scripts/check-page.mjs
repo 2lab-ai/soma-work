@@ -12,6 +12,8 @@
 // Exit 2  prints `NOT_VERIFIED <reason>`: the page could not be measured (no browser, no module, the page never
 //         held still, or a background that cannot be determined). It is never a result.
 //
+// CHECK_PAGE_PASS_CAP_MS (for tests) shortens the time one viewport-and-theme pass may take (default 120 s).
+//
 // A floor, not proof: the reader stage in SKILL.md decides whether a person understands the first screen.
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -441,7 +443,8 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     for (const d of document.querySelectorAll('details')) if (d.open) fail('record', '<details> is open at load', d);
     for (const p of document.querySelectorAll('[role="tabpanel"]')) {
       const r = p.getBoundingClientRect();
-      if (r.width * r.height > 0 && getComputedStyle(p).visibility === 'visible')
+      // the one definition of "a panel shows": it has a box and is not hidden by display, visibility or a fold
+      if (r.width * r.height > 0 && p.checkVisibility({ checkVisibilityCSS: true }))
         fail('record', 'a tab panel shows at load', p);
     }
     const reported = new Set();
@@ -826,7 +829,7 @@ async function scrollThrough(page) {
  * Check one page in one viewport and theme. Adds failures to `sink` and returns what could not be determined and,
  * in the light theme, the first-screen capture.
  */
-async function runPass(browser, helper, file, viewport, theme, sink) {
+async function runPass(browser, helper, file, viewport, theme, sink, handle = {}) {
   const label = passLabel(viewport, theme);
   // failures go to the sink as they are found, so a pass that is cut short keeps what it measured
   const add = (f) => sink.push({ ...f, pass: label });
@@ -854,6 +857,7 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
     allow: inline,
     onBlocked: (u, type) => asked(u, type),
   });
+  handle.context = context;
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
@@ -950,8 +954,34 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         return r.width * r.height > 0 && cx >= 0 && cy >= 0 && cx < document.documentElement.clientWidth && cy < innerHeight;
       });
 
-    // Every fold opens and closes again, by click and by keyboard.
-    // a panel shows when it has a box and holds content a reader sees
+    // ---- the disclosure tree: folds and tab panels, each reached with everything around it open ----
+    // Runs in the page: the folds and tab panels around an element, outermost first, as [kind, index] pairs.
+    const CHAIN = `(el) => {
+      const folds = [...document.querySelectorAll('details')];
+      const panels = [...document.querySelectorAll('[role="tabpanel"]')];
+      const around = 'details, [role="tabpanel"]';
+      const chain = [];
+      for (let n = el.parentElement?.closest(around); n; n = n.parentElement?.closest(around))
+        chain.unshift(n.tagName === 'DETAILS' ? ['fold', folds.indexOf(n)] : ['panel', panels.indexOf(n)]);
+      return chain;
+    }`;
+    const chainOf = (selector, index) =>
+      page.evaluate(`(${CHAIN})(document.querySelectorAll(${JSON.stringify(selector)})[${index}])`);
+    const tabOf = (i) =>
+      page.evaluate((index) => {
+        const p = document.querySelectorAll('[role="tabpanel"]')[index];
+        return [...document.querySelectorAll('[role="tab"]')].findIndex(
+          (t) => (p.id && t.getAttribute('aria-controls') === p.id) || (t.id && p.getAttribute('aria-labelledby') === t.id),
+        );
+      }, i);
+    // "a panel shows": the same definition the record rule uses
+    const panelVisible = (i) =>
+      page.evaluate((index) => {
+        const p = document.querySelectorAll('[role="tabpanel"]')[index];
+        const r = p.getBoundingClientRect();
+        return r.width * r.height > 0 && p.checkVisibility({ checkVisibilityCSS: true });
+      }, i);
+    // ...and holds content a reader sees
     const panelShows = (i) =>
       page.evaluate(
         `(() => {
@@ -960,17 +990,42 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
           return r.width * r.height > 0 && (${showsContent})(p, null);
         })()`,
       );
-    // what `record` means by "shows at load": any box at all
-    const panelHasBox = (i) =>
-      page.evaluate((index) => {
-        const p = document.querySelectorAll('[role="tabpanel"]')[index];
-        const r = p.getBoundingClientRect();
-        return p.checkVisibility() && r.width * r.height > 0;
-      }, i);
     // what showed at load is fixed now, before anything is pressed
     const shownAtLoad = [];
-    for (let i = 0; i < closed.facts.tabpanels; i++) shownAtLoad.push(await panelHasBox(i));
+    for (let i = 0; i < closed.facts.tabpanels; i++) shownAtLoad.push(await panelVisible(i));
 
+    const setFolds = (unnamedOpen) =>
+      page.evaluate((open) => {
+        for (const d of document.querySelectorAll('details')) d.open = open && !d.name;
+      }, unnamedOpen);
+    /** Open what is around a fold or tab, outermost first. False when a panel on the way cannot be shown. */
+    const openChain = async (chain) => {
+      for (const [kind, index] of chain) {
+        if (kind === 'fold') {
+          await page.evaluate((i) => {
+            document.querySelectorAll('details')[i].open = true;
+          }, index);
+        } else if (!(await panelVisible(index))) {
+          const t = await tabOf(index);
+          if (t === -1) return false;
+          await page
+            .locator('[role="tab"]')
+            .nth(t)
+            .click()
+            .catch(() => {});
+          if (!(await panelVisible(index))) return false;
+        }
+      }
+      return true;
+    };
+    /** What is around a tab and around its panel. */
+    const tabChain = async (panelIndex, tabIndex) => {
+      const aroundTab = await chainOf('[role="tab"]', tabIndex);
+      const known = new Set(aroundTab.map(String));
+      return [...aroundTab, ...(await chainOf('[role="tabpanel"]', panelIndex)).filter((x) => !known.has(String(x)))];
+    };
+
+    // Every fold opens and closes again, by click and by keyboard, with everything around it open.
     const foldState = (i) =>
       page.evaluate(
         `(() => {
@@ -981,18 +1036,9 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       );
     for (let i = 0; i < closed.facts.details; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('details', i)) });
-      // an inner fold can only be pressed once the folds around it are open and the tab panel it is in is shown
-      await page.evaluate((index) => {
-        const d = document.querySelectorAll('details')[index];
-        for (let n = d.parentElement?.closest('details'); n; n = n.parentElement?.closest('details')) n.open = true;
-        const panel = d.closest('[role="tabpanel"]');
-        if (panel && panel.getBoundingClientRect().height === 0) {
-          const tab = [...document.querySelectorAll('[role="tab"]')].find(
-            (t) => (panel.id && t.getAttribute('aria-controls') === panel.id) || (t.id && panel.getAttribute('aria-labelledby') === t.id),
-          );
-          tab?.click();
-        }
-      }, i);
+      await setFolds(false);
+      // a fold in a panel that cannot be shown is unreachable; the tab's own failure says so
+      if (!(await openChain(await chainOf('details', i)))) continue;
       const summary = page.locator('details').nth(i).locator(':scope > summary').first();
       try {
         if ((await summary.count()) === 0) {
@@ -1006,29 +1052,18 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
           if (!s.open || !s.shows) await problem('a click on the fold does not show its content');
           await summary.click();
           if ((await foldState(i)).open) await problem('a second click on the fold does not hide its content');
-          await summary.focus();
-          await page.keyboard.press('Enter');
+          await summary.press('Enter');
           s = await foldState(i);
           if (!s.open || !s.shows) await problem('Enter on the fold does not show its content');
-          await page.keyboard.press('Enter');
+          await summary.press('Enter');
           if ((await foldState(i)).open) await problem('a second Enter on the fold does not hide its content');
         }
       } catch (err) {
         await problem(`the fold cannot be pressed (${firstLine(err).slice(0, 60)})`);
       }
-      await page.evaluate(() => {
-        for (const d of document.querySelectorAll('details')) d.open = false;
-      });
     }
 
     // Every tab panel is shown by its tab and hidden again, by click and by keyboard.
-    const tabOf = (i) =>
-      page.evaluate((index) => {
-        const p = document.querySelectorAll('[role="tabpanel"]')[index];
-        return [...document.querySelectorAll('[role="tab"]')].findIndex(
-          (t) => (p.id && t.getAttribute('aria-controls') === p.id) || (t.id && p.getAttribute('aria-labelledby') === t.id),
-        );
-      }, i);
     const showable = [];
     for (let i = 0; i < closed.facts.tabpanels; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('[role="tabpanel"]', i)) });
@@ -1039,6 +1074,9 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         await problem('a tab panel has no tab that names it (aria-controls or aria-labelledby)');
         continue;
       }
+      await setFolds(false);
+      // a tab inside a panel that cannot be shown is unreachable; that panel's own failure says so
+      if (!(await openChain(await tabChain(i, tabIndex)))) continue;
       const tab = page.locator('[role="tab"]').nth(tabIndex);
       // the tab to fall back on is another one of the same tab list
       const otherIndex = await page.evaluate((index) => {
@@ -1049,10 +1087,10 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       const other = otherIndex === -1 ? null : page.locator('[role="tab"]').nth(otherIndex);
       // a panel hides when its tab is pressed again, or when another tab is chosen
       const hide = async (press) => {
-        if (!(await panelShows(i))) return true;
+        if (!(await panelVisible(i))) return true;
         await press(tab);
-        if ((await panelShows(i)) && other) await press(other);
-        return !(await panelShows(i));
+        if ((await panelVisible(i)) && other) await press(other);
+        return !(await panelVisible(i));
       };
       const click = (t) => t.click();
       const enter = (t) => t.press('Enter');
@@ -1087,7 +1125,9 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       }
     }
 
-    // The all-opened state: every fold open, then every panel that can be shown, each in turn.
+    // The opened states. Folds without a name all open together. Folds that share a name are an accordion, of
+    // which the browser keeps one open: each member gets a state of its own, with what is around it open. The
+    // same is done inside every tab panel that can be shown, with that panel shown.
     const opened = async (state) => {
       await settle(page);
       const m = await page.evaluate(measureInPage, { phase: 'opened', ...MEASURE_ARGS });
@@ -1096,35 +1136,48 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       await scrollThrough(page);
       await mono(state);
     };
-    if (closed.facts.details > 0) {
-      // Folds that share a name are an accordion: the browser keeps one of them open. So the opened state is
-      // taken as many times as the largest such group has members, each time with the next member open.
-      const rounds = await page.evaluate(() => {
-        const sizes = new Map();
-        for (const d of document.querySelectorAll('details[name]')) sizes.set(d.name, (sizes.get(d.name) ?? 0) + 1);
-        return Math.max(1, ...sizes.values());
-      });
-      for (let round = 0; round < rounds; round++) {
-        await page.evaluate((n) => {
-          const seenOfName = new Map();
-          for (const d of document.querySelectorAll('details')) d.open = false;
-          for (const d of document.querySelectorAll('details')) {
-            if (!d.name) d.open = true;
-            else {
-              const k = seenOfName.get(d.name) ?? 0;
-              seenOfName.set(d.name, k + 1);
-              if (k === n) d.open = true;
-            }
-          }
-        }, round);
-        await opened(rounds === 1 ? 'with every fold open' : `with every fold open (named folds: member ${round + 1})`);
+    /** The named folds a state must visit: inside the given panel, or (null) outside every panel. */
+    const namedFolds = (panelIndex) =>
+      page.evaluate((pi) => {
+        const scope = pi === null ? null : document.querySelectorAll('[role="tabpanel"]')[pi];
+        return [...document.querySelectorAll('details')]
+          .map((d, i) => ({
+            i,
+            label: (d.querySelector(':scope > summary')?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 20),
+            wanted: !!d.name && (scope ? scope.contains(d) : !d.closest('[role="tabpanel"]')),
+          }))
+          .filter((f) => f.wanted);
+      }, panelIndex);
+    const foldStates = async (base, withFold, panelIndex, prepare) => {
+      await setFolds(true);
+      if (!(await prepare())) return;
+      await opened(base);
+      for (const fold of await namedFolds(panelIndex)) {
+        await setFolds(true);
+        if (!(await prepare())) return;
+        if (await openChain([...(await chainOf('details', fold.i)), ['fold', fold.i]])) await opened(withFold(fold.label));
       }
-    }
+    };
+    if (closed.facts.details > 0)
+      await foldStates(
+        'with every fold open',
+        (label) => `with the fold "${label}" open`,
+        null,
+        async () => true,
+      );
     for (const { panel, tabIndex } of showable) {
       const tab = page.locator('[role="tab"]').nth(tabIndex);
-      if (!(await panelShows(panel))) await tab.click();
-      if (await panelShows(panel))
-        await opened(`with the "${((await tab.textContent()) ?? '').trim().slice(0, 20)}" tab shown`);
+      const name = ((await tab.textContent()) ?? '').trim().slice(0, 20);
+      await foldStates(
+        `with the "${name}" tab shown`,
+        (label) => `with the "${name}" tab shown and the fold "${label}" open`,
+        panel,
+        async () => {
+          if (!(await openChain(await tabChain(panel, tabIndex)))) return false;
+          if (!(await panelVisible(panel))) await tab.click();
+          return panelVisible(panel);
+        },
+      );
     }
 
     await noteAttempts();
@@ -1154,16 +1207,33 @@ async function checkFile(browser, helper, bytes, name) {
   try {
     // The four passes share nothing (each has its own context), so they run side by side.
     const passes = VIEWPORTS.flatMap((viewport) => THEMES.map((theme) => ({ viewport, theme, failures: [] })));
-    const capped = (work) => {
+    const cap = Number(process.env.CHECK_PAGE_PASS_CAP_MS) || PASS_CAP_MS;
+    const CUT = Symbol('cut');
+    const capped = async (p) => {
+      const handle = {};
+      const work = runPass(browser, helper, file, p.viewport, p.theme, p.failures, handle).then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
       let timer;
-      const cap = new Promise((_, no) => {
-        timer = setTimeout(() => no(new NotVerified(`a pass did not end within ${PASS_CAP_MS / 1000} s`)), PASS_CAP_MS);
-      });
-      return Promise.race([work, cap]).finally(() => clearTimeout(timer));
+      const first = await Promise.race([
+        work,
+        new Promise((ok) => {
+          timer = setTimeout(() => ok(CUT), cap);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (first !== CUT) {
+        if (first.error) throw first.error;
+        return first.value;
+      }
+      // Cut short: close the pass's context so nothing of it keeps running, and wait for it to wind down, so it
+      // cannot touch the next page that is checked.
+      await Promise.race([handle.context?.close().catch(() => {}), sleep(5000)]);
+      await Promise.race([work, sleep(5000)]);
+      throw new NotVerified(`a pass did not end within ${cap / 1000} s`);
     };
-    const results = await Promise.allSettled(
-      passes.map((p) => capped(runPass(browser, helper, file, p.viewport, p.theme, p.failures))),
-    );
+    const results = await Promise.allSettled(passes.map(capped));
     const unverified = [];
     const captures = {};
     results.forEach((result, i) => {
