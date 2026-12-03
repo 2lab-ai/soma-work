@@ -1,0 +1,411 @@
+/**
+ * A node turn's MCP on the main side (#1532, .prd/42 §2 · §3 · §5, R6 · R10 — V4b.3 and the wiring of V4b.1 · V4b.4):
+ * the servers the main side keeps are relayed (the node gets `soma-agent mcp-relay <relayId>`, nothing of theirs), so
+ * the spawn frame — env and `--mcp-config` — carries no forbidden key and no main secret value, and the wire guard knows
+ * those values (a frame that did carry one is not sent); the relay's `mcp` frames and the file bridge's `rpc` calls ride
+ * the turn's one data connection; the turn's end ends its records and servers. A turn without the policy gets no server.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import type { FrameChannel } from '@soma/remote-node/channel';
+import { type Frame, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
+import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
+import { inspectSpawnFrame } from '@soma/remote-node/wire-guard';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NodeTurnPolicy } from '../../agent-runtime/node-placement';
+import { evaluateToolPolicy } from '../../agent-runtime/policy/tool-policy';
+import { RemoteSpawnRefusedError } from '../../agent-runtime/remote/remote-claude-process';
+import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
+import type { CallClearance } from '../call-clearance';
+import { GitCredentials } from '../git-credentials';
+import type { RelayedServerClient } from '../mcp-relay';
+import { createNodeTurns } from '../node-turns';
+import { TurnTokens } from '../turn-tokens';
+
+const SESSION = 'work:C1:1.1';
+const PLACEMENT = { nodeId: 'node_a', workDir: '/Users/owner/soma-work/session-1', repo: 'owner/repo' };
+const MAIN_ENV: Record<string, string> = {
+  PATH: '/usr/bin:/bin',
+  HOME: '/main/home-SECRET',
+  ANTHROPIC_API_KEY: 'owner-tenant-key-SECRET-1532',
+  DISABLE_AUTO_COMPACT: '1',
+};
+/** The values the main side fills into its servers: none may cross. */
+const SERVER_SECRETS = {
+  github: 'ghs_installation_token_SECRET_1532_01',
+  slack: 'xoxb-bot-token-SECRET-1532-02',
+  bearer: 'Bearer remote-api-key-SECRET-1532-03',
+  context: '{"user":"U0OWNER","channel":"C1","threadTs":"1.1","SECRET":"ctx-1532-04"}',
+};
+
+function mcpServers(): Record<string, unknown> {
+  return {
+    github: {
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-github'],
+      env: { GITHUB_PERSONAL_ACCESS_TOKEN: SERVER_SECRETS.github },
+    },
+    'slack-mcp': {
+      command: 'node',
+      args: ['/main/app/packages/mcp-servers/slack-mcp/slack-mcp-server.js'],
+      env: { SLACK_BOT_TOKEN: SERVER_SECRETS.slack, SLACK_MCP_CONTEXT: SERVER_SECRETS.context },
+    },
+    'remote-api': {
+      type: 'http',
+      url: 'https://mcp.example.test/mcp',
+      headers: { Authorization: SERVER_SECRETS.bearer },
+    },
+    'model-command': { command: 'node', args: ['/main/app/model-command.js'] },
+    context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp'] },
+    'permission-prompt': createSdkMcpServer({ name: 'permission-prompt', tools: [] }),
+  };
+}
+
+const policy: NodeTurnPolicy = (tool, input, stage) =>
+  evaluateToolPolicy(tool, input, {
+    user: 'U0OWNER',
+    isAdmin: false,
+    mode: 'bypass',
+    aborted: false,
+    isDangerousRuleDisabled: () => false,
+    checkMcpToolPermission: () => null,
+    checkEnvSkillPermission: () => null,
+    checkEnvPluginMcpPermission: () => null,
+    nodeTurn: { nodeId: PLACEMENT.nodeId, stage },
+  });
+
+let dataDir: string;
+let tokens: TurnTokens;
+let opened: Array<{ request: { turnId: string }; node: RecordingChannel }>;
+let relayCalls: Array<{ server: string; name: string; args: Record<string, unknown>; env: unknown }>;
+let relayCloses: number;
+
+beforeEach(() => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'node-turns-mcp-'));
+  tokens = new TurnTokens();
+  opened = [];
+  relayCalls = [];
+  relayCloses = 0;
+});
+
+afterEach(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+function nodeTurns() {
+  return createNodeTurns({
+    hub: {
+      openChannel: (_nodeId: string, request: { sessionKey: string; turnId: string }): Promise<FrameChannel> => {
+        const { main, node } = channelPair();
+        opened.push({ request, node });
+        return Promise.resolve(main);
+      },
+    },
+    tokens,
+    git: new GitCredentials({
+      dataDir,
+      authority: { mint: vi.fn(), revoke: vi.fn() } as never,
+      isTurnLive: (b) => tokens.isLive(b),
+    }),
+    cliVersion: '2.1.321',
+    sdkVersion: '0.3.1',
+    models: () => ['claude-sonnet-4-5'],
+    connectRelay:
+      () =>
+      async (relay): Promise<RelayedServerClient> => ({
+        listTools: async () => [{ name: 'send_file' }],
+        callTool: async (name, args) => {
+          relayCalls.push({ server: relay.server, name, args, env: relay.config.env });
+          return { content: [{ type: 'text', text: `ok ${name}` }] };
+        },
+        close: async () => {
+          relayCloses += 1;
+        },
+      }),
+  });
+}
+
+/** The SDK's spawn arguments for these servers: `--mcp-config` with each server's config, as the SDK writes it. */
+function sdkArgs(servers: Record<string, unknown>): string[] {
+  const wire = Object.fromEntries(
+    Object.entries(servers).map(([name, config]) => {
+      const c = config as Record<string, unknown>;
+      return [name, c.type === 'sdk' ? { type: 'sdk', name } : c];
+    }),
+  );
+  return ['--output-format', 'stream-json', '--mcp-config', JSON.stringify({ mcpServers: wire })];
+}
+
+function spawnOptions(env: Record<string, string>, args: string[]): SpawnOptions {
+  return { command: '/main/only/claude', args, cwd: PLACEMENT.workDir, env, signal: new AbortController().signal };
+}
+
+async function waitFor<T>(probe: () => T | undefined | false, what: string, ms = 5_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe('a node turn’s MCP servers (V4b.3)', () => {
+  it('relays the main side’s servers, keeps in-process ones (gated), and passes on only what carries nothing of ours', () => {
+    const prepared = nodeTurns().prepare({
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: mcpServers(),
+      permissionPromptToolName: 'mcp__permission-prompt__permission_prompt',
+      policy,
+    });
+    const servers = prepared.mcpServers as Record<string, Record<string, unknown>>;
+    for (const name of ['github', 'slack-mcp', 'remote-api', 'model-command']) {
+      expect(servers[name], name).toEqual({
+        type: 'stdio',
+        command: 'soma-agent',
+        args: ['mcp-relay', expect.stringMatching(/^[A-Za-z0-9_-]{16}$/)],
+      });
+    }
+    const ids = ['github', 'slack-mcp', 'remote-api', 'model-command'].map((n) => (servers[n].args as string[])[1]);
+    expect(new Set(ids).size).toBe(4);
+    expect(servers.context7).toEqual({ command: 'npx', args: ['-y', '@upstash/context7-mcp'] });
+    expect(servers['permission-prompt'].type).toBe('sdk');
+  });
+
+  it('the spawn frame — env and --mcp-config — holds no forbidden key and no main secret value', async () => {
+    const prepared = nodeTurns().prepare({
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: mcpServers(),
+      policy,
+    });
+    prepared.factory(spawnOptions(prepared.env, sdkArgs(prepared.mcpServers)));
+    const turn = await waitFor(() => opened[0], 'the channel');
+    const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
+    const raw = JSON.stringify(spawn);
+    for (const value of [...Object.values(SERVER_SECRETS), MAIN_ENV.ANTHROPIC_API_KEY, MAIN_ENV.HOME]) {
+      expect(raw).not.toContain(value);
+    }
+    for (const key of Object.keys(spawn.env)) expect(isForbiddenWireEnvKey(key), key).toBe(false);
+    const config = JSON.parse(spawn.args[spawn.args.indexOf('--mcp-config') + 1]) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    for (const [name, server] of Object.entries(config.mcpServers)) {
+      expect(server.env, name).toBeUndefined();
+      expect(server.headers, name).toBeUndefined();
+    }
+    // The guard's own structural check, as the node runs it: nothing to find.
+    expect(inspectSpawnFrame(spawn, { secretValues: Object.values(SERVER_SECRETS) })).toEqual([]);
+  });
+
+  it('the wire guard knows the relayed servers’ values: a frame that carried one is not sent', () => {
+    const prepared = nodeTurns().prepare({
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: mcpServers(),
+      policy,
+    });
+    // The servers as they were, unrelayed — what a builder bug would put on the wire.
+    const leaking = { ...prepared.mcpServers, github: { command: 'x', args: [SERVER_SECRETS.github] } };
+    expect(() => prepared.factory(spawnOptions(prepared.env, sdkArgs(leaking)))).toThrow(RemoteSpawnRefusedError);
+    expect(opened).toHaveLength(0);
+  });
+
+  it('every header value and every credential-named env value of a relayed server is a secret of the whole frame (review rounds 1–2, P1)', () => {
+    const bareKey = SERVER_SECRETS.bearer.slice('Bearer '.length);
+    // A server the node runs as it is, holding what one of the relayed servers carries — in its args, in the CLI's env.
+    const leaks: Array<[string, (servers: Record<string, unknown>, env: Record<string, string>) => void]> = [
+      [
+        'an Authorization header value in another server’s args',
+        (s) => {
+          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', '--auth', SERVER_SECRETS.bearer] };
+        },
+      ],
+      [
+        'the credential of an Authorization header in another server’s args',
+        (s) => {
+          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', '--api-key', bareKey] };
+        },
+      ],
+      [
+        'a credential-named env value (the github token) in another server’s args',
+        (s) => {
+          s.context7 = { command: 'npx', args: ['-y', '@upstash/context7-mcp', SERVER_SECRETS.github] };
+        },
+      ],
+      [
+        'an Authorization header value in the CLI’s env',
+        (_s, env) => {
+          // A key the wire env lets through (the guard reads the env as it goes).
+          env.CLAUDE_CODE_STREAM_CLOSE_TIMEOUT = SERVER_SECRETS.bearer;
+        },
+      ],
+    ];
+    for (const [what, leak] of leaks) {
+      opened = [];
+      const servers = mcpServers();
+      servers['other-api'] = {
+        type: 'http',
+        url: 'https://other.example.test/mcp',
+        headers: { Cookie: 'session=cookie-SECRET-1532-05' },
+      };
+      const prepared = nodeTurns().prepare({
+        sessionKey: SESSION,
+        placement: PLACEMENT,
+        mainEnv: MAIN_ENV,
+        mcpServers: servers,
+        policy,
+      });
+      const wire = { ...prepared.mcpServers } as Record<string, unknown>;
+      const env = { ...prepared.env } as Record<string, string>;
+      leak(wire, env);
+      expect(() => prepared.factory(spawnOptions(env, sdkArgs(wire))), what).toThrow(RemoteSpawnRefusedError);
+      expect(opened, what).toHaveLength(0);
+    }
+    // A Cookie header's value, too.
+    const servers = mcpServers();
+    servers['other-api'] = {
+      type: 'http',
+      url: 'https://other.example.test/mcp',
+      headers: { Cookie: 'session=cookie-SECRET-1532-05' },
+    };
+    const prepared = nodeTurns().prepare({
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: servers,
+      policy,
+    });
+    const wire = { ...prepared.mcpServers, context7: { command: 'x', args: ['session=cookie-SECRET-1532-05'] } };
+    expect(() => prepared.factory(spawnOptions(prepared.env, sdkArgs(wire)))).toThrow(RemoteSpawnRefusedError);
+    expect(opened).toHaveLength(0);
+  });
+
+  it('without the turn’s policy no MCP server reaches the node', () => {
+    const prepared = nodeTurns().prepare({
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: mcpServers(),
+    });
+    expect(prepared.mcpServers).toEqual({});
+  });
+});
+
+describe('a node turn’s relay and file bridge on the data connection (V4b.1 · V4b.4 wiring)', () => {
+  async function startTurn() {
+    const prepared = nodeTurns().prepare({
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: MAIN_ENV,
+      mcpServers: mcpServers(),
+      policy,
+    });
+    const servers = prepared.mcpServers as Record<string, { args: string[] }>;
+    const child = prepared.factory(spawnOptions(prepared.env, sdkArgs(prepared.mcpServers)));
+    // The test ends the turn by closing the connection under the CLI: that is the process's error, expected here.
+    (child as unknown as { on(event: 'error', listener: () => void): void }).on('error', () => undefined);
+    const turn = await waitFor(() => opened[0], 'the channel');
+    const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'spawn')) as SpawnFrame;
+    const relayOf = (name: string) => servers[name].args[1];
+    return { prepared, turn, spawn, relayOf, clearance: prepared.clearances as CallClearance };
+  }
+
+  it('a cleared slack-mcp upload brings the node’s file over the same connection and runs once on the copy', async () => {
+    const { turn, spawn, relayOf, clearance } = await startTurn();
+    const nodeFile = `${PLACEMENT.workDir}/out/report.txt`;
+    const args = { file_path: nodeFile, title: 'report' };
+    clearance.clear('mcp__slack-mcp__send_file', args);
+    // The node answers the main side's file-read calls (its agent would, from the turn's folder).
+    turn.node.onFrame((frame: Frame) => {
+      if ('ch' in frame && frame.ch === 'rpc' && frame.type === 'call') {
+        expect(frame.method).toBe('file-read');
+        expect(frame.token).toBe(spawn.turnToken);
+        expect(frame.params.path).toBe(nodeFile);
+        turn.node.send({
+          ch: 'rpc',
+          type: 'result',
+          id: frame.id,
+          result: { size: '5', data: toWireData(Buffer.from('hello')), eof: '1' },
+        });
+      }
+    });
+    turn.node.send({
+      ch: 'mcp',
+      type: 'request',
+      id: 1,
+      relayId: relayOf('slack-mcp'),
+      token: spawn.turnToken as string,
+      message: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: { name: 'send_file', arguments: args },
+      }),
+    });
+    const answer = await waitFor(
+      () => turn.node.received.find((f) => 'ch' in f && f.ch === 'mcp' && f.type === 'response'),
+      'the relay answer',
+    );
+    expect(JSON.parse((answer as { message: string }).message)).toMatchObject({
+      id: 7,
+      result: { content: [{ text: 'ok send_file' }] },
+    });
+    expect(relayCalls).toHaveLength(1);
+    const copied = String(relayCalls[0].args.file_path);
+    expect(copied).not.toBe(nodeFile);
+    expect(fs.readFileSync(copied, 'utf8')).toBe('hello');
+    // The server got the staging folder among its upload roots? (its env had none: unchanged)
+    expect(relayCalls[0].env).toMatchObject({ SLACK_BOT_TOKEN: SERVER_SECRETS.slack });
+    // The turn ends: its records, its servers and its copies go.
+    turn.node.close('done');
+    await waitFor(() => !clearance.alive, 'the turn end');
+    await waitFor(() => relayCloses === 1, 'the relayed server closed');
+    await waitFor(() => !fs.existsSync(copied), 'the copy removed');
+  });
+
+  it('a node’s rpc call for a method only the main side calls (file-read) is refused — no git token is asked for (review round 1, P2)', async () => {
+    const issue = vi.spyOn(GitCredentials.prototype, 'issue');
+    try {
+      const { turn, spawn } = await startTurn();
+      turn.node.send({
+        ch: 'rpc',
+        type: 'call',
+        id: 41,
+        method: 'file-read',
+        token: spawn.turnToken as string,
+        params: { path: '/etc/hosts', offset: '0', length: '10' },
+      });
+      const answer = await waitFor(
+        () => turn.node.received.find((f) => 'ch' in f && f.ch === 'rpc' && f.id === 41),
+        'the rpc answer',
+      );
+      expect(answer).toMatchObject({ type: 'fail', message: expect.stringMatching(/file-read/) });
+      expect(issue).not.toHaveBeenCalled();
+    } finally {
+      issue.mockRestore();
+    }
+  });
+
+  it('a relayed call nobody cleared runs nothing', async () => {
+    const { turn, spawn, relayOf } = await startTurn();
+    turn.node.send({
+      ch: 'mcp',
+      type: 'request',
+      id: 1,
+      relayId: relayOf('model-command'),
+      token: spawn.turnToken as string,
+      message: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run', arguments: {} } }),
+    });
+    const answer = await waitFor(() => turn.node.received.find((f) => 'ch' in f && f.ch === 'mcp'), 'the relay answer');
+    expect(JSON.parse((answer as { message: string }).message).result.isError).toBe(true);
+    expect(relayCalls).toHaveLength(0);
+  });
+});

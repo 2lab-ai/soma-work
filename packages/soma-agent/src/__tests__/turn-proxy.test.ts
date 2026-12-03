@@ -6,8 +6,10 @@
  */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   type ApiFrame,
   fromWireData,
@@ -261,4 +263,102 @@ describe('the node’s loopback turn proxy', () => {
       expect(config).toContainEqual(['credential.useHttpPath', 'true']);
     });
   });
+});
+
+describe('a request the proxy cannot make sense of ends that request, never the agent (review round 3, P1)', () => {
+  const HOST = fileURLToPath(new URL('../__fixtures__/turn-proxy-host.ts', import.meta.url));
+  const QUIET = 'swtt_quiet_turn_token_0123456789abcdef';
+  const ANSWERING = 'swtt_answering_turn_token_0123456789abcdef';
+  const THROWING = 'swtt_throwing_turn_token_0123456789abcdef';
+  const LATE = 'swtt_late_throwing_turn_token_0123456789abcdef';
+  const MALFORMED = 'swtt_malformed_answers_turn_token_0123456789abcdef';
+
+  /** POST `pathAndQuery` (sent as written — no client-side encoding) with `token`; the status, or the error's code. */
+  function post(url: string, pathAndQuery: string, token: string | undefined, body = '{}'): Promise<number | string> {
+    return new Promise((resolve) => {
+      const target = new URL(url);
+      const req = http.request(
+        {
+          host: target.hostname,
+          port: target.port,
+          method: 'POST',
+          path: pathAndQuery,
+          headers: { 'content-type': 'application/json', ...(token ? { 'x-api-key': token } : {}) },
+          timeout: 10_000,
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on('timeout', () => req.destroy(new Error('timeout')));
+      req.on('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+      req.end(body);
+    });
+  }
+
+  it('malformed percent-encoding on every route is a 400, a throwing connection a 5xx — and the process keeps serving other turns', async () => {
+    const host = spawn(process.execPath, ['--import', 'tsx', HOST, runDir], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let exited: number | null | undefined;
+    host.on('exit', (code) => {
+      exited = code;
+    });
+    try {
+      let out = '';
+      host.stdout.on('data', (chunk) => {
+        out += chunk;
+      });
+      const url = await new Promise<string>((resolve, reject) => {
+        const poll = setInterval(() => {
+          if (out.includes('\n')) {
+            clearInterval(poll);
+            resolve(out.split('\n')[0]);
+          }
+        }, 5);
+        host.on('exit', (code) => {
+          clearInterval(poll);
+          reject(new Error(`the proxy host exited (${code})`));
+        });
+      });
+      // Without a live turn's token the relay route says so first; with one, a bad escape is the client's error.
+      expect(await post(url, '/mcp-relay/%', undefined)).toBe(401);
+      for (const route of ['/mcp-relay/%', '/mcp-relay/%E0%A4%A', '/git-credential?%', '/v1/messages?beta=%']) {
+        expect(await post(url, route, QUIET), route).toBe(400);
+      }
+      // A connection that throws on send — on the first frame, or after it: that request fails, on every route.
+      for (const [token, route] of [
+        [THROWING, '/v1/messages'],
+        [THROWING, '/mcp-relay/relay_abcdefgh1234'],
+        [THROWING, '/git-credential'],
+        [LATE, '/v1/messages'],
+      ] as const) {
+        const status = await post(url, route, token, '{"jsonrpc":"2.0","id":1,"method":"ping"}');
+        expect(typeof status === 'number' && status >= 500 && status < 600, `${token} ${route}: ${status}`).toBe(true);
+      }
+      // … and with no body at all, so the request's end is what sends next.
+      const bodiless = await post(url, '/v1/messages', LATE, '');
+      expect(typeof bodiless === 'number' && bodiless >= 500 && bodiless < 600, `bodiless: ${bodiless}`).toBe(true);
+      // An answer the proxy cannot use: that request ends (a 5xx, or its connection), not the process.
+      for (const route of ['/mcp-relay/relay_abcdefgh1234', '/git-credential']) {
+        const status = await post(url, route, MALFORMED, '{"jsonrpc":"2.0","id":1,"method":"ping"}');
+        expect(status === 500 || status === 'ECONNRESET', `${route}: ${status}`).toBe(true);
+      }
+      // The asynchronous answers to the main side's file-read calls met a throwing send — a result and a refusal:
+      // they end there, not in an unhandled rejection that ends the process.
+      for (let i = 0; i < 2000 && !(out.includes('send result') && out.includes('send fail')); i += 1) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(out).toContain('send result');
+      expect(out).toContain('send fail');
+      await new Promise((r) => setTimeout(r, 300));
+      // The process is alive and another turn is served.
+      expect(exited).toBeUndefined();
+      expect(
+        await post(url, '/mcp-relay/relay_abcdefgh1234', ANSWERING, '{"jsonrpc":"2.0","id":7,"method":"ping"}'),
+      ).toBe(200);
+      expect(exited).toBeUndefined();
+    } finally {
+      host.kill('SIGKILL');
+    }
+  }, 60_000);
 });

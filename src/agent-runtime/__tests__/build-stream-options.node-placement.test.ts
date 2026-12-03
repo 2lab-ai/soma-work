@@ -83,7 +83,12 @@ function fakePort() {
     throw new Error('the test does not spawn');
   });
   const port: NodeTurnsPort & { prepare: ReturnType<typeof vi.fn> } = {
-    prepare: vi.fn(() => ({ env: { DISABLE_AUTO_COMPACT: '1' }, factory: factory as never })),
+    prepare: vi.fn(() => ({
+      env: { DISABLE_AUTO_COMPACT: '1' },
+      factory: factory as never,
+      mcpServers: {},
+      clearances: { clear: vi.fn(), pend: vi.fn() },
+    })),
   };
   return { port, factory };
 }

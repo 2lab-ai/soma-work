@@ -19,7 +19,11 @@
  * Tiers, in order: hard-deny (its step 0: a turn placed on a remote node is
  * refused the native file writers, #1531) → incident READ-ONLY (only when the
  * session is an incident receiver; it decides every call and the tier below
- * never runs) → allow/classify by permission mode.
+ * never runs) → allow/classify by permission mode. Then, on a node card only
+ * (#1532, `ctx.nodeTurn.stage`), the node-card case: at the hook a `pass` is an
+ * `ask` (a call nobody allowed is put to the person), and at a node endpoint (an
+ * MCP relay, an in-process SDK MCP server) only a call the hook cleared or the
+ * policy allows outright runs — see {@link evaluateNodeCard}.
  *
  * Precedence (highest wins): **deny > classify/allow > pass**. `pass` means
  * "no policy opinion" — in SDK mode it maps to `{ continue: true }` (defer to
@@ -29,8 +33,14 @@
  * SDK-agnostic: this file imports only the pure guard primitives (no SDK type).
  */
 
+import {
+  ACCOUNT_NAME_REASON,
+  classifyAccountGhArgv,
+  isAccountName,
+} from '@soma/process-shared/dev-tools/gh-account-argv.js';
 import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
 import { bypassBashPermissionDecision, isCrossUserAccess, isSshCommand } from '../../dangerous-command-filter';
+import { hasAccountKey } from '../../env-tool-scope';
 import { NATIVE_BYPASS_TOOLS } from '../../hooks/bypass-permission-guard';
 import { handlePrIssuePrecondition } from '../../hooks/pr-issue-guard';
 import {
@@ -47,8 +57,10 @@ import type { PermissionMode } from './permission-mode';
 const PR_CREATE_MCP_TOOL = 'mcp__github__create_pull_request';
 
 /**
- * The dev-tools MCP server's `gh` tool (`packages/mcp-servers/dev-tools`, input `{ args: string[] }`): gh run as the
- * bot outside the sandbox. Step 1b checks its argv with the classifier the server runs again before it spawns gh.
+ * The dev-tools MCP server's `gh` tool (`packages/mcp-servers/dev-tools`, input `{ args: string[], account? }`): gh run
+ * as the bot outside the sandbox. Step 1b checks its argv with the classifier the server runs again before it spawns gh.
+ * With an `account` key (#1578) it is an environment's GitHub account approving or merging one PR instead, and step 1b
+ * checks the name and the two forms the server parses before it acts.
  */
 export const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
 
@@ -58,7 +70,7 @@ export const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
  * consult the async safety classifier (guardian). The async PreToolUse hook
  * maps `classify` onto `allow` / `ask`; it never reaches the SDK directly.
  */
-export type ToolPolicyDecision = 'allow' | 'deny' | 'classify' | 'pass';
+export type ToolPolicyDecision = 'allow' | 'deny' | 'classify' | 'pass' | 'ask';
 
 export interface ToolPolicyResult {
   decision: ToolPolicyDecision;
@@ -76,6 +88,11 @@ export interface ToolPolicyResult {
    * caller can hand them to the safety classifier as context.
    */
   matchedRuleIds?: readonly string[];
+  /**
+   * #1532 — set only on a node endpoint's `allow` that a clearance record made: that record's id. The endpoint
+   * consumes exactly it (once) before it runs the call; a record already consumed refuses the call.
+   */
+  clearance?: string;
 }
 
 /**
@@ -153,13 +170,44 @@ export interface ToolPolicyContext {
   nodeTurn?: NodeTurnContext;
 }
 
-/** What the policy knows of a node turn (RN-4b and RN-5 add their facts here). */
+/** What the policy knows of a node turn (RN-5 adds its facts here). */
 export interface NodeTurnContext {
   readonly nodeId: string;
+  /**
+   * #1532 — where the call is judged: at the turn's PreToolUse hook, or at a node endpoint (the main side's end of an
+   * MCP relay or of an in-process SDK MCP server), where the node's CLI asks the main host to run the call. **Absent →
+   * step 0 only** (the node case as #1531 left it).
+   */
+  readonly stage?: NodeTurnStage;
 }
+
+/**
+ * #1532 (R4 · R5) — the node-card case's two places. At the `hook`, a `pass` (no policy opinion) is an `ask`: on a
+ * node card nothing runs at a main-side endpoint without a policy allow or a person's approval. At an `endpoint`, the
+ * call runs only when the turn is alive and the policy did not deny it, and either the clearance lookup finds a
+ * record of it (the hook's allow, or a person's approval — the result then names that record) or the policy allows it
+ * outright.
+ */
+export type NodeTurnStage =
+  | { readonly at: 'hook' }
+  | {
+      readonly at: 'endpoint';
+      /** The turn's data connection is still open. */
+      readonly turnAlive: boolean;
+      /** The id of an unconsumed clearance record of exactly this call (tool, input digest), or null. */
+      readonly cleared: (toolName: string, toolInput: Record<string, unknown>) => string | null;
+    };
 
 /** The native file writers a node turn is refused until RN-5 (R15). */
 export const NODE_TURN_REFUSED_TOOLS: readonly string[] = ['Write', 'Edit', 'NotebookEdit'];
+
+/** #1532 — surfaced to the model when a node endpoint refuses a call because the turn is over. */
+export const NODE_CARD_TURN_ENDED_MESSAGE =
+  'Blocked: this task turn on the remote node has ended, so the main host runs none of its calls any more. Do not retry the call.';
+
+/** #1532 — surfaced to the model when a node endpoint refuses a call nobody cleared. */
+export const NODE_CARD_NO_CLEARANCE_MESSAGE =
+  'Blocked: on a remote node the main host runs an MCP tool call only when this turn’s permission check allowed exactly this call (or a person approved it), once. This call was not cleared, or its clearance was already used. Do not retry it the same way; call the tool again normally so it is checked, or report the step as blocked.';
 
 /** Surfaced to the model when step 0 refuses a node turn's file write. */
 export const NODE_TURN_WRITE_DENY_MESSAGE =
@@ -269,13 +317,21 @@ export const PLAN_PENDING_DENY_MESSAGE =
 
 /**
  * Devops-secret check dispatch — Bash→command, Read/Edit/Write→file_path, Grep→path,
- * Glob→pattern+path, the dev-tools gh tool→args; any other tool → null. Defense in depth: the real
- * boundary is the devops broker's separate OS user, not this check; for dev-tools gh, the server
- * refuses the same argv itself.
+ * Glob→pattern+path, the dev-tools gh tool→args (and `account`); any other tool → null. Defense in
+ * depth: the real boundary is the devops broker's separate OS user, not this check; for dev-tools gh,
+ * the server refuses the same argv itself.
  */
 function checkDevopsSecretForTool(toolName: string, input: Record<string, unknown>): string | null {
   switch (toolName) {
     case DEV_TOOLS_GH_TOOL: {
+      // An `account` key, whatever its value, is the environment's account (.prd/44 §2.1): the name's shape, then the
+      // two forms — never the bot classifier, so a call that names an account cannot run as the bot. Whether the name
+      // is configured is step 4's (non-admins) and the server's. Admins too: this is step 1b.
+      if (hasAccountKey(input)) {
+        if (!isAccountName(input.account)) return ACCOUNT_NAME_REASON;
+        const verdict = classifyAccountGhArgv(input.args);
+        return verdict.ok ? null : verdict.reason;
+      }
       // A missing or non-array `args` is refused too. `ok`, not the reason's truthiness, decides.
       const verdict = classifyGhArgv(input.args);
       return verdict.ok ? null : verdict.reason;
@@ -317,9 +373,65 @@ function evaluateIncidentReadOnly(toolName: string, incident: IncidentReadOnlyCo
 
 /**
  * Evaluate the policy for a single tool call. Pure — same inputs always yield
- * the same decision. Precedence: deny > classify/allow > pass.
+ * the same decision. Precedence: deny > classify/allow > pass; on a node card
+ * the node-card case comes last ({@link evaluateNodeCard}).
  */
 export function evaluateToolPolicy(
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+  ctx: ToolPolicyContext,
+): ToolPolicyResult {
+  const result = evaluateTiers(toolName, toolInput, ctx);
+  const stage = ctx.nodeTurn?.stage;
+  return ctx.nodeTurn && stage
+    ? evaluateNodeCard(toolName, toolInput ?? {}, ctx.nodeTurn.nodeId, stage, result)
+    : result;
+}
+
+/**
+ * The node-card case (#1532, .prd/42 §4.1, R4 · R5), applied to the tiers' result `result` for a call of a node
+ * card. It only narrows, but for one thing: an endpoint's `allow` of a call the tiers left to the SDK or the person
+ * (`pass`, `classify`) — and that only with a clearance record, which the hook made from the tiers' `allow` or a
+ * person made by approving.
+ *
+ * - hook: `pass` → `ask` (legacy, auto and bypass alike); anything else as the tiers decided.
+ * - endpoint: the turn over → deny; the tiers' deny → that deny; a clearance record of this call → `allow` naming it
+ *   (looked up first, even when the tiers allow: a record left unconsumed would let the call run once more after a
+ *   later `pass`); else the tiers' `allow` → that allow (no record); else (`pass`, `classify`) → deny.
+ */
+function evaluateNodeCard(
+  toolName: string,
+  input: Record<string, unknown>,
+  nodeId: string,
+  stage: NodeTurnStage,
+  result: ToolPolicyResult,
+): ToolPolicyResult {
+  if (stage.at === 'hook') {
+    if (result.decision !== 'pass') return result;
+    return { decision: 'ask', reason: `node-card: ${toolName} has no policy allow on node ${nodeId}; ask the person` };
+  }
+  if (!stage.turnAlive) {
+    return {
+      decision: 'deny',
+      reason: `node-card: the turn on node ${nodeId} has ended`,
+      denyMessage: NODE_CARD_TURN_ENDED_MESSAGE,
+    };
+  }
+  if (result.decision === 'deny') return result;
+  const cleared = stage.cleared(toolName, input);
+  if (cleared !== null) {
+    return { decision: 'allow', reason: `node-card: cleared by record ${cleared}`, clearance: cleared };
+  }
+  if (result.decision === 'allow') return result;
+  return {
+    decision: 'deny',
+    reason: `node-card: no clearance for ${toolName} on node ${nodeId} (policy: ${result.decision})`,
+    denyMessage: NODE_CARD_NO_CLEARANCE_MESSAGE,
+  };
+}
+
+/** The tiers of the policy, without the node-card case: what every card is decided by. */
+function evaluateTiers(
   toolName: string,
   toolInput: Record<string, unknown> | undefined,
   ctx: ToolPolicyContext,

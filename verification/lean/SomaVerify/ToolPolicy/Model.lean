@@ -3,6 +3,7 @@
 -- models: src/agent-runtime/policy/tool-policy.ts:211-212 (devopsSecretDenyMessage: the dev-tools gh message)
 -- models: src/agent-runtime/policy/tool-policy.ts:259-263 (checkDevopsSecretForTool: the dev-tools gh arm, classifyGhArgv)
 -- models: src/agent-runtime/policy/tool-policy.ts (NODE_TURN_REFUSED_TOOLS, NODE_TURN_WRITE_DENY_MESSAGE, step 0: #1531)
+-- models: src/agent-runtime/policy/tool-policy.ts (NodeTurnStage, evaluateNodeCard, NODE_CARD_*_MESSAGE: #1532)
 -- models: src/agent-runtime/policy/tool-policy.ts:52-69 (ToolPolicyDecision, ToolPolicyResult)
 -- models: src/agent-runtime/policy/tool-policy.ts:76-114 (ToolPolicyContext: the fields the policy reads)
 -- models: src/agent-runtime/policy/tool-policy.ts:129-137 (IncidentReadOnlyContext)
@@ -176,9 +177,12 @@ structure Primitives where
   with the environment plugin MCP step (step 6d); only `evaluateToolPolicyMcp` reads it, and it
   defaults to `none`, a check that comes back clear. -/
   envMcpDenied : Option String := none
-  /-- `classifyGhArgv(input.args)` for the dev-tools gh tool — the refusal's `reason`, or `none` when
-  the classifier allows the argv (`ok`). Added with the dev-tools gh arm of step 1b (phase 9); only
-  `evaluateToolPolicyGh` reads it, and it defaults to `none`, an argv the classifier allows. -/
+  /-- What the dev-tools gh arm of step 1b gives for the dev-tools gh tool — the refusal's `reason`,
+  or `none` when it allows the call (`ok`). Without an `account` key in the input that is
+  `classifyGhArgv(input.args)`; with one (#1578 D1), `ACCOUNT_NAME_REASON` when
+  `isAccountName(input.account)` fails, else `classifyAccountGhArgv(input.args)`. Added with the
+  dev-tools gh arm of step 1b (phase 9); only `evaluateToolPolicyGh` reads it, and it defaults to
+  `none`, a call the arm allows. -/
   ghArgv : Option String := none
   deriving DecidableEq, Repr
 
@@ -838,6 +842,14 @@ the empty one included, is a deny with reason `devops-secret: <reason>` and the 
 `Blocked: <reason>` (`devopsSecretDenyMessage(toolName, reason)`), in every mode, for admins and in
 incident sessions alike. Every other tool is as before.
 
+#1578 D1 widens what the arm consults, not what it decides. With an `account` key in the input
+(`Object.hasOwn(input, 'account')`, whatever its value) the arm checks the name (`isAccountName`,
+refused with `ACCOUNT_NAME_REASON`) and then the two account forms (`classifyAccountGhArgv`) instead
+of `classifyGhArgv`; without one it is as before. Either way its value is one refusal reason or
+none, so `Primitives.ghArgv` stands for whichever check runs and every theorem below holds as it is.
+The mocked rows hold no `account` key (there `ghArgv` is `classifyGhArgv`'s, as `ghArgvCall` says);
+the `account` calls are concrete cases, replayed through the real checks.
+
 `evaluateToolPolicySsh` above is the function without the arm and keeps its name, so every theorem
 about it stands. `evaluateToolPolicyGh` is the TS function now: step 1 (Bash only, so silent for this
 tool), the new arm, then `evaluateToolPolicySsh`, whose own step 1b is silent for this tool, which is
@@ -849,8 +861,9 @@ conformance vectors are its output. -/
 /-- `DEV_TOOLS_GH_TOOL`. -/
 def devToolsGhTool : String := "mcp__dev-tools__gh"
 
-/-- Whether step 1b calls `classifyGhArgv` for the call: exactly for the dev-tools gh tool (the abort
-guard before it only stops Bash). -/
+/-- Whether step 1b consults the dev-tools gh check for the call: exactly for the dev-tools gh tool
+(the abort guard before it only stops Bash). For an input without an `account` key, which every
+mocked row is, that check is `classifyGhArgv`. -/
 def ghArgvCall (i : Input) : Bool :=
   decide (i.toolName = devToolsGhTool)
 
@@ -918,5 +931,103 @@ def evaluateToolPolicyNode (node : Option String) (nativeWrite : Option (Option 
   match nodeTurnGuard node i with
   | some r => r
   | none => evaluateToolPolicyGh nativeWrite plan incident i
+
+
+/-! ## Node cards (#1532, the node-card case)
+
+`evaluateToolPolicy` now ends with the node-card case when `ctx.nodeTurn.stage` is set
+(`evaluateNodeCard` in the TS): the tiers' result `r` (what `evaluateToolPolicyNode` decides) is
+narrowed by where the call is judged.
+
+* `hook`: a `pass` is an `ask` — a decision the TS type gained for this — and the rest is `r`.
+* `endpoint alive cleared`: `cleared` is what the clearance lookup (`stage.cleared(toolName,
+  input)`) returns. The turn over: deny. The tiers' deny: `r`. A record: an allow that names it (the
+  result's `clearance`). The tiers' allow: `r`. Anything else: deny.
+
+Results here are `CardResult`: `Result` with `ask` among the decisions and the `clearance` property.
+Every earlier function is unchanged; `Result.toCard` embeds their results. `ProofsNodeCard.lean`
+proves what the case does, and that no allow comes from anywhere but the tiers or a record. -/
+
+/-- `ToolPolicyDecision` with #1532's `ask`. -/
+inductive CardDecision where
+  | allow
+  | deny
+  | classify
+  | pass
+  | ask
+  deriving DecidableEq, Repr
+
+/-- `ToolPolicyResult` with #1532's `clearance`. -/
+structure CardResult where
+  decision : CardDecision
+  reason : String
+  denyMessage : Option String := none
+  matchedRuleIds : Option (List String) := none
+  clearance : Option String := none
+  deriving DecidableEq, Repr
+
+def Decision.toCard : Decision → CardDecision
+  | .allow => .allow
+  | .deny => .deny
+  | .classify => .classify
+  | .pass => .pass
+
+/-- A result of the tiers, as `evaluateToolPolicy` returns it unchanged. -/
+def Result.toCard (r : Result) : CardResult :=
+  { decision := r.decision.toCard, reason := r.reason, denyMessage := r.denyMessage,
+    matchedRuleIds := r.matchedRuleIds }
+
+/-- `NodeTurnStage`: the hook, or an endpoint with the turn's liveness and what its lookup returns. -/
+inductive NodeStage where
+  | hook
+  | endpoint (turnAlive : Bool) (cleared : Option String)
+  deriving DecidableEq, Repr
+
+/-- `NODE_CARD_TURN_ENDED_MESSAGE`. -/
+def nodeCardTurnEndedMessage : String :=
+  "Blocked: this task turn on the remote node has ended, so the main host runs none of its calls any more. Do not retry the call."
+
+/-- `NODE_CARD_NO_CLEARANCE_MESSAGE`. -/
+def nodeCardNoClearanceMessage : String :=
+  "Blocked: on a remote node the main host runs an MCP tool call only when this turn’s permission check allowed exactly this call (or a person approved it), once. This call was not cleared, or its clearance was already used. Do not retry it the same way; call the tool again normally so it is checked, or report the step as blocked."
+
+/-- The decision's name in a reason (`result.decision` in a template string). -/
+def decisionWord : Decision → String
+  | .allow => "allow"
+  | .deny => "deny"
+  | .classify => "classify"
+  | .pass => "pass"
+
+/-- `evaluateNodeCard(toolName, input, nodeId, stage, result)`. -/
+def nodeCard (toolName nodeId : String) (stage : NodeStage) (r : Result) : CardResult :=
+  match stage with
+  | .hook =>
+    if r.decision = .pass then
+      { decision := .ask,
+        reason := "node-card: " ++ toolName ++ " has no policy allow on node " ++ nodeId ++ "; ask the person" }
+    else r.toCard
+  | .endpoint turnAlive cleared =>
+    if turnAlive = false then
+      { decision := .deny, reason := "node-card: the turn on node " ++ nodeId ++ " has ended",
+        denyMessage := some nodeCardTurnEndedMessage }
+    else if r.decision = .deny then r.toCard
+    else
+      match cleared with
+      | some id => { decision := .allow, reason := "node-card: cleared by record " ++ id, clearance := some id }
+      | none =>
+        if r.decision = .allow then r.toCard
+        else
+          { decision := .deny,
+            reason := "node-card: no clearance for " ++ toolName ++ " on node " ++ nodeId ++ " (policy: " ++
+              decisionWord r.decision ++ ")",
+            denyMessage := some nodeCardNoClearanceMessage }
+
+/-- `evaluateToolPolicy`, all of it (#1532): the tiers (`evaluateToolPolicyNode`), then the node-card case when the
+node turn has a stage. Its first two arguments are `ctx.nodeTurn?.nodeId` and `ctx.nodeTurn?.stage`. -/
+def evaluateToolPolicyCard (node : Option String) (stage : Option NodeStage) (nativeWrite : Option (Option String))
+    (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) : CardResult :=
+  match node, stage with
+  | some nodeId, some s => nodeCard i.toolName nodeId s (evaluateToolPolicyNode node nativeWrite plan incident i)
+  | _, _ => (evaluateToolPolicyNode node nativeWrite plan incident i).toCard
 
 end SomaVerify.ToolPolicy

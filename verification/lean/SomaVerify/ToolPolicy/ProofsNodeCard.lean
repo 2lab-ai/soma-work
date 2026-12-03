@@ -1,0 +1,165 @@
+import SomaVerify.ToolPolicy.ProofsNode
+
+/-!
+# Proofs of the node-card case (#1532)
+
+Proved for `nodeCard` over every tiers' result, and for `evaluateToolPolicyCard` over every input:
+every tool name, tool input, mode, admin flag, abort and handoff state, native write boundary
+value, plan check value, incident context, every combination of primitive values, every node id,
+and every stage — the hook, or an endpoint with any liveness and any lookup result.
+
+* Without a node or without a stage the result is the tiers' (`evaluateToolPolicyCard_none`,
+  `evaluateToolPolicyCard_nostage`): every earlier theorem stands for it.
+* At the hook a `pass` is an `ask`, and nothing else changes (`hook_pass_is_ask`,
+  `hook_keeps_others`); a `pass` never leaves the hook (`hook_never_passes`).
+* At an endpoint the decision is an allow or a deny (`endpoint_allow_or_deny`); the turn over denies
+  (`endpoint_turn_ended`); the tiers' deny wins over a record (`endpoint_tiers_deny`); a record makes
+  an allow that names it — even when the tiers allow (`endpoint_record_first`); without a record only
+  the tiers' allow is an allow (`endpoint_no_record`).
+* No allow outside the policy (rules/permission.md check 1): every endpoint allow is the tiers'
+  allow, unchanged and naming no record, or names the very record the lookup returned
+  (`endpoint_allow_source`); the hook allows only what the tiers allow (`hook_allow_is_tiers`).
+* Step 0 holds at every stage: on a node, Write, Edit and NotebookEdit are denied
+  (`card_refuses_writers`).
+-/
+
+namespace SomaVerify.ToolPolicy
+
+/-- Without a node, the result is the tiers'. -/
+theorem evaluateToolPolicyCard_none (stage : Option NodeStage) (nativeWrite : Option (Option String))
+    (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) :
+    evaluateToolPolicyCard none stage nativeWrite plan incident i =
+      (evaluateToolPolicyGh nativeWrite plan incident i).toCard := by
+  cases stage <;> rfl
+
+/-- Without a stage, the result is the tiers' (the node case as #1531 left it). -/
+theorem evaluateToolPolicyCard_nostage (node : Option String) (nativeWrite : Option (Option String))
+    (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) :
+    evaluateToolPolicyCard node none nativeWrite plan incident i =
+      (evaluateToolPolicyNode node nativeWrite plan incident i).toCard := by
+  cases node <;> rfl
+
+/-- On a node with a stage, the result is the node-card case of the tiers' result. -/
+theorem evaluateToolPolicyCard_some (n : String) (s : NodeStage) (nativeWrite : Option (Option String))
+    (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) :
+    evaluateToolPolicyCard (some n) (some s) nativeWrite plan incident i =
+      nodeCard i.toolName n s (evaluateToolPolicyNode (some n) nativeWrite plan incident i) :=
+  rfl
+
+theorem toCard_decision (r : Result) : r.toCard.decision = r.decision.toCard := rfl
+
+theorem toCard_clearance (r : Result) : r.toCard.clearance = none := rfl
+
+theorem Decision.toCard_ne_ask (d : Decision) : d.toCard ≠ .ask := by
+  cases d <;> simp [Decision.toCard]
+
+theorem Decision.toCard_eq_allow (d : Decision) : d.toCard = .allow ↔ d = .allow := by
+  cases d <;> simp [Decision.toCard]
+
+theorem Decision.toCard_eq_pass (d : Decision) : d.toCard = .pass ↔ d = .pass := by
+  cases d <;> simp [Decision.toCard]
+
+/-! ## The hook -/
+
+/-- At the hook, the tiers' `pass` is an `ask`. -/
+theorem hook_pass_is_ask (t n : String) (r : Result) (h : r.decision = .pass) :
+    nodeCard t n .hook r =
+      { decision := .ask, reason := "node-card: " ++ t ++ " has no policy allow on node " ++ n ++ "; ask the person" } := by
+  simp [nodeCard, h]
+
+/-- At the hook, any other decision of the tiers stands as it is. -/
+theorem hook_keeps_others (t n : String) (r : Result) (h : r.decision ≠ .pass) : nodeCard t n .hook r = r.toCard := by
+  simp [nodeCard, h]
+
+/-- A `pass` never leaves the hook of a node card — in legacy, auto and bypass alike (the mode is in `r`). -/
+theorem hook_never_passes (t n : String) (r : Result) : (nodeCard t n .hook r).decision ≠ .pass := by
+  by_cases h : r.decision = .pass
+  · simp [nodeCard, h]
+  · rw [hook_keeps_others t n r h, toCard_decision]
+    exact fun e => h ((Decision.toCard_eq_pass _).mp e)
+
+/-- The hook allows exactly what the tiers allow. -/
+theorem hook_allow_is_tiers (t n : String) (r : Result) :
+    (nodeCard t n .hook r).decision = .allow ↔ r.decision = .allow := by
+  by_cases h : r.decision = .pass
+  · simp [nodeCard, h]
+  · rw [hook_keeps_others t n r h, toCard_decision, Decision.toCard_eq_allow]
+
+/-! ## An endpoint -/
+
+/-- At an endpoint, a call is allowed or denied — never passed, asked or classified. -/
+theorem endpoint_allow_or_deny (t n : String) (alive : Bool) (cleared : Option String) (r : Result) :
+    (nodeCard t n (.endpoint alive cleared) r).decision = .allow ∨
+      (nodeCard t n (.endpoint alive cleared) r).decision = .deny := by
+  cases alive <;> cases cleared <;> cases hd : r.decision <;>
+    simp [nodeCard, hd, Result.toCard, Decision.toCard]
+
+/-- The turn over: deny, whatever the record and the tiers. -/
+theorem endpoint_turn_ended (t n : String) (cleared : Option String) (r : Result) :
+    nodeCard t n (.endpoint false cleared) r =
+      { decision := .deny, reason := "node-card: the turn on node " ++ n ++ " has ended",
+        denyMessage := some nodeCardTurnEndedMessage } := by
+  simp [nodeCard]
+
+/-- The tiers' deny wins over a record. -/
+theorem endpoint_tiers_deny (t n : String) (cleared : Option String) (r : Result) (h : r.decision = .deny) :
+    nodeCard t n (.endpoint true cleared) r = r.toCard := by
+  simp [nodeCard, h]
+
+/-- A record makes an allow that names it — even when the tiers allow outright (it is consumed with the first run). -/
+theorem endpoint_record_first (t n id : String) (r : Result) (h : r.decision ≠ .deny) :
+    nodeCard t n (.endpoint true (some id)) r =
+      { decision := .allow, reason := "node-card: cleared by record " ++ id, clearance := some id } := by
+  simp [nodeCard, h]
+
+/-- Without a record, the tiers' allow stands and anything else (`pass`, `classify`) is denied. -/
+theorem endpoint_no_record (t n : String) (r : Result) (h : r.decision ≠ .deny) :
+    nodeCard t n (.endpoint true none) r =
+      if r.decision = .allow then r.toCard
+      else
+        { decision := .deny,
+          reason := "node-card: no clearance for " ++ t ++ " on node " ++ n ++ " (policy: " ++
+            decisionWord r.decision ++ ")",
+          denyMessage := some nodeCardNoClearanceMessage } := by
+  simp [nodeCard, h]
+
+/-- No allow outside the policy (rules/permission.md check 1, V4b.5): an endpoint allow happens only with the turn
+alive and the tiers not denying, and it is either the very record the lookup returned or the tiers' own allow,
+unchanged, naming no record. -/
+theorem endpoint_allow_source (t n : String) (alive : Bool) (cleared : Option String) (r : Result)
+    (h : (nodeCard t n (.endpoint alive cleared) r).decision = .allow) :
+    alive = true ∧ r.decision ≠ .deny ∧
+      ((∃ id, cleared = some id ∧ (nodeCard t n (.endpoint alive cleared) r).clearance = some id) ∨
+        (cleared = none ∧ r.decision = .allow ∧ nodeCard t n (.endpoint alive cleared) r = r.toCard)) := by
+  cases alive with
+  | false => simp [nodeCard] at h
+  | true =>
+    by_cases hd : r.decision = .deny
+    · rw [endpoint_tiers_deny t n cleared r hd, toCard_decision, hd] at h
+      simp [Decision.toCard] at h
+    · refine ⟨rfl, hd, ?_⟩
+      cases cleared with
+      | some id => exact Or.inl ⟨id, rfl, by simp [nodeCard, hd]⟩
+      | none =>
+        by_cases ha : r.decision = .allow
+        · exact Or.inr ⟨rfl, ha, by simp [nodeCard, ha]⟩
+        · simp [nodeCard, hd, ha] at h
+
+/-- Step 0 at every stage: on a node with a stage, Write, Edit and NotebookEdit are denied. -/
+theorem card_refuses_writers (n : String) (s : NodeStage) (nativeWrite : Option (Option String))
+    (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input)
+    (h : i.toolName = "Write" ∨ i.toolName = "Edit" ∨ i.toolName = "NotebookEdit") :
+    (evaluateToolPolicyCard (some n) (some s) nativeWrite plan incident i).decision = .deny := by
+  have hd := node_refuses_each n nativeWrite plan incident i h
+  rw [evaluateToolPolicyCard_some]
+  cases s with
+  | hook =>
+    have hp : (evaluateToolPolicyNode (some n) nativeWrite plan incident i).decision ≠ .pass := by
+      rw [hd]; decide
+    rw [hook_keeps_others _ _ _ hp, toCard_decision, hd]; rfl
+  | endpoint alive cleared =>
+    cases alive with
+    | false => simp [nodeCard]
+    | true => rw [endpoint_tiers_deny _ _ _ _ hd, toCard_decision, hd]; rfl
+
+end SomaVerify.ToolPolicy

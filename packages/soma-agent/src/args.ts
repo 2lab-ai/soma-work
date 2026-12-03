@@ -1,3 +1,5 @@
+import { RELAY_ID } from '@soma/remote-node/frames';
+
 /**
  * The grammar of `soma-agent` (#1528). Each command takes exactly its own flags, each at most once; anything else is a
  * usage error (no flag is silently ignored — `--sudo` is not a thing here).
@@ -14,6 +16,7 @@ export type Command =
   | { readonly name: 'install-service' }
   | { readonly name: 'uninstall'; readonly removeWorkRoot: boolean }
   | { readonly name: 'status'; readonly json: boolean }
+  | { readonly name: 'mcp-relay'; readonly relayId: string }
   | { readonly name: 'help' }
   | { readonly name: 'version' };
 
@@ -36,6 +39,8 @@ export const USAGE = `soma-agent — run soma-work turns on this machine
       Stop and remove the service, the credentials and the CLI cache. The work root stays unless asked.
   soma-agent run
       Run the agent in the foreground (what the service runs).
+  soma-agent mcp-relay <relayId>
+      (Started by a turn's CLI, not by hand.) A stdio MCP server that relays to the main host through this turn.
 `;
 
 /** Read `--flag value` pairs and bare `--switch`es; each at most once, nothing else. */
@@ -103,6 +108,13 @@ export function parseArgs(argv: readonly string[]): Command {
       };
     case 'status':
       return { name: 'status', json: flags(rest, [], ['--json']).on.has('--json') };
+    case 'mcp-relay': {
+      const [relayId, ...extra] = rest;
+      if (relayId === undefined || !RELAY_ID.test(relayId) || extra.length > 0) {
+        throw new UsageError('mcp-relay takes one relay id');
+      }
+      return { name: 'mcp-relay', relayId };
+    }
     default:
       throw new UsageError(`unknown command ${JSON.stringify(command)}`);
   }
