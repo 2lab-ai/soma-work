@@ -83,7 +83,7 @@ function lkRow(u, editable) {
 // llmux keys it did not touch (not this soma-work's people) — by name.
 function lkBulkHtml(b, users, unreadable) {
   if (!b && unreadable) {
-    return '<div class="lk-banner" role="alert"><span>모든 사람의 키를 한 번 교체하는 작업의 기록 파일을 읽을 수 없어 그 작업을 건너뜁니다 — 데이터 폴더의 .llmux-tenant-keys-rotate-once-2026-12-03.json을 확인하세요.</span></div>';
+    return '<div class="lk-banner" role="alert"><span>모든 사람의 키를 한 번 교체하는 작업의 기록 파일을 읽을 수 없어 그 작업을 건너뜁니다 — 데이터 폴더의 .llmux-tenant-keys-rotate-once-2026-12-03-r2.json을 확인하세요.</span></div>';
   }
   if (!b) {
     return '<div class="lk-banner" role="note"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux 모드로 다음에 시작할 때 한 번 돕니다.</span></div>';
