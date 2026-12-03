@@ -592,3 +592,93 @@ describe('qa-report build.mjs — the first screen is a summary picture', () => 
     expect(left).toContain('No case results came back.');
   });
 });
+
+/**
+ * deploy-qa's ledger lists (the Manual QA list for a person, and the keys queued for the next automatic run) ride on
+ * the existing rows: a key QA'd in this run carries `list` and `needs` on its `outcomes` entry, any other key on its
+ * `nonQa` entry. Each key still appears exactly once.
+ */
+describe('qa-report build.mjs — Manual QA and queued lists', { timeout: 30_000 }, () => {
+  const input = (lang?: string) => ({
+    meta: {
+      repo: 'acme/app',
+      target: 'deploy/staging',
+      status: 'deployed, QA incomplete: manual QA needed',
+      notes: ['ledger check: source 2 · ledger open 3 · post 3 · differences 0'],
+      ...(lang ? { lang } : {}),
+    },
+    issues: [{ ...passIssue('PROJ-1', true), verdict: 'partial', statusTransition: null }],
+    nonQa: [
+      {
+        key: 'PROJ-2',
+        status: 'blocked',
+        reason: 'no-transition',
+        needs: 'move the issue to QA by hand',
+        list: 'manual',
+      },
+      { key: 'PROJ-3', status: 'not-run', reason: 'queued for the next automatic run', list: 'queued' },
+      { key: 'PROJ-4', status: 'report-only', reason: 'docs only' },
+    ],
+    outcomes: {
+      'PROJ-1': {
+        outcome: 'partial',
+        reason: 'precondition-waived:P1',
+        needs: 'a second player account',
+        list: 'manual',
+      } as Record<string, string>,
+      'PROJ-2': { outcome: 'blocked', reason: 'no-transition' },
+      'PROJ-3': { outcome: 'not-run', reason: 'queued for the next automatic run' },
+      'PROJ-4': { outcome: 'report-only', reason: 'docs only' },
+    },
+  });
+
+  it('counts both lists and shows them on the first screen with what each key needs', () => {
+    const { run, out } = build(input());
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({ keys: 4, manual: 2, queued: 1 });
+    const { left } = runReport(readFileSync(out, 'utf8'));
+    const exec = left.slice(left.indexOf('<section id="exec"'), left.indexOf('</section>'));
+    expect(exec).toContain('QA 2 issues by hand');
+    expect(exec).toContain('Manual QA');
+    expect(exec).toMatch(/PROJ-1[^<]*<\/span> · precondition-waived:P1 · needs: a second player account/);
+    expect(exec).toMatch(/PROJ-2[^<]*<\/span> · no-transition · needs: move the issue to QA by hand/);
+    expect(exec).toContain('Queued for the next automatic run');
+    expect(exec).toMatch(/PROJ-3[^<]*<\/span> · queued for the next automatic run/);
+    expect(exec.indexOf('Manual QA')).toBeLessThan(exec.indexOf('Queued for the next automatic run'));
+    // The row says what is needed too; a key on no list is on neither block.
+    expect(left).toContain('no-transition · needs: move the issue to QA by hand');
+    expect(exec).not.toContain('PROJ-4');
+    expect(left).toContain('ledger check: source 2');
+  });
+
+  it('renders the lists in Korean when the report language is ko', () => {
+    const { run, out } = build(input('ko'));
+    expect(run.status, run.stderr).toBe(0);
+    const { left } = runReport(readFileSync(out, 'utf8'));
+    expect(left).toContain('사람이 QA할 이슈 2개');
+    expect(left).toContain('다음 자동 회차 대기');
+  });
+
+  it('a report without lists shows neither block', () => {
+    const plain = input();
+    plain.nonQa = plain.nonQa.map(({ key, status, reason }) => ({ key, status, reason }));
+    plain.outcomes['PROJ-1'] = { outcome: 'partial', reason: 'precondition-waived:P1' };
+    const { run, out } = build(plain);
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({ manual: 0, queued: 0 });
+    const { left } = runReport(readFileSync(out, 'utf8'));
+    expect(left).not.toContain('Manual QA');
+    expect(left).not.toContain('Queued for the next automatic run');
+  });
+
+  it('refuses a list other than manual or queued', () => {
+    const bad = input();
+    (bad.nonQa[1] as Record<string, string>).list = 'later';
+    const { run } = build(bad);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('list must be manual or queued (PROJ-3)');
+    const badOutcome = input();
+    (badOutcome.outcomes['PROJ-1'] as Record<string, string>).list = 'manaul';
+    expect(build(badOutcome).run.stderr).toContain('list must be manual or queued (PROJ-1)');
+  });
+});
