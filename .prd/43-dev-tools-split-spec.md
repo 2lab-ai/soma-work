@@ -59,8 +59,8 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 
 | 호출 | 환경 grant만 | 비밀 grant만 | 둘 다 없음 | 오라클 |
 |---|---|---|---|---|
-| `gh` + `account` (환경 서버든 아니든) | 환경 서버면 허용 | 그 서버 `github` 절의 비밀이 모두 grant면 허용 | 거절 | 같은 서버 · 같은 grant의 `gh_pr` 판정 · 문구 · 카드와 같음 |
-| `phone.call` + `line` | 환경 회선이면 허용 | 그 서버 `phone` 절의 비밀이 모두 grant면 허용 | 거절 | 같은 서버 · 같은 grant의 `phone_call`과 같음(D3이 옛 도구를 지우기 전에 기대값을 고정) |
+| `gh` + `account` (환경 서버든 아니든) | 환경 서버면 허용 | 그 서버 `github` 절의 비밀이 모두 grant면 허용 | 거절 | 같은 서버 · 같은 grant의 `gh_pr`와 판정 · 문구 · 카드가 도구 이름을 뺀 나머지까지 같음 |
+| `phone.call` + `line` | 환경 회선이면 허용 | 그 서버 `phone` 절의 비밀이 모두 grant면 허용 | 거절 | 같은 서버 · 같은 grant의 `phone_call`과 도구 이름을 뺀 나머지가 같음(D3이 옛 도구를 지우기 전에 기대값을 고정) |
 | `phone.calls` + 환경 회선 | 허용 | 거절 — 비밀을 쓰지 않으니 비밀 grant로 열리지 않는다 | 거절(환경 gate 문구) | 명시 규칙. 옛 `phone_calls`는 일반 grant를 따랐다 — 새 도구가 더 좁다(호출 0, §1) |
 | `phone.calls` + 환경에 속하지 않은 서버 | — | 거절 | 거절(어드민 전용 문구) | 명시 규칙 |
 | `phone.*`, `line` 없음 · 문자열 아님 | — | 거절 | 거절(어드민 전용 문구) | 명시 규칙 |
@@ -77,7 +77,7 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 5. **승인은 REST 리뷰 형태다.** `gh pr review`에는 커밋 고정이 없어서(§1), 리뷰를 그 SHA에 묶는 `commit_id`를 쓴다.
 6. **`account` 이름 = `github` 절을 가진 server-tools 서버 이름.** 이름이 같아서 환경 grant · 비밀 grant · 카드가 그대로 이어진다.
 7. **권한 판정은 한 곳.** 호출을 "어느 서버 설정의 무엇"으로 바꾸는 한 함수(server-tools `server`, dev-tools `account`, phone `line`)를
-   step 4가 쓴다. 판정 규칙 자체는 바꾸지 않는다(A7).
+   step 4가 쓴다. 판정 규칙 자체는 바꾸지 않는다(A7) — 예외는 `phone.calls` 하나로, 옛 `phone_calls`보다 좁다(S5 판정표 3행).
 8. **GitHub은 호환 우선, 전화는 바로 옮긴다.** `gh_read` · `gh_pr`는 운영 단계에서 환경 스킬을 바꾸고 원장으로 실측할 때까지 동작한다
    (안내 블록 하나). 전화 도구는 호출이 0회였으므로(§1) D3에서 server-tools에서 빼고 `phone`으로 옮긴다.
 9. **원장의 `tool` 값이 경로를 가른다.** `dev-tools.gh` · `phone.call`은 새 경로, `gh_pr` · `phone_call`은 옛 경로다.
@@ -120,7 +120,7 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 |---|---|---|
 | D0 | 이 문서 · [`44`](44-dev-tools-split-architecture.md) · 워크스트림 + 3엔진 리뷰 | 만장일치 |
 | D1 | dev-tools `gh`의 `account`: 해석기, `envGithub` 검증 · `env-github` · 원장 공유, 정책 step 1b · 4, Lean | S2–S7 · S5 판정표 RED→GREEN, A3 · A7 무수정 통과 |
-| D2 | 호출처: 스킬 · 배포 프롬프트의 `github.server` 읽기를 봇 `gh`로, 옛 도구 응답에 안내 블록 | S8, 스킬 시험 |
+| D2 | 호출처: 스킬 · 배포 프롬프트의 `github.server` 읽기를 봇 `gh`로, 옛 도구 응답에 안내 블록 | S8, 스킬 시험. 결정 10 ④가 `github` 절이 있는 모든 배포 대상 호스트에서 선 뒤에만 배포한다 — 하나라도 아니면 공유 호출처를 바꾸지 않는다 |
 | D3 | 전화: `phone` MCP(`call` · `calls`), S5 판정표의 전화 행, server-tools에서 전화 도구 제거 | S9 · 전화 판정 시험, 코드 · 스킬 · 프롬프트에서 `phone_call` · `phone_calls` 호출 참조 0(문서 · 이력 제외) |
 | D5 | 제거: server-tools `gh_read` · `gh_pr`, 카탈로그 · 문서 | 결정 10 |
 
