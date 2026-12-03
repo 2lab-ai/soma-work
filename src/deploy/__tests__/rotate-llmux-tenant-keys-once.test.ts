@@ -58,6 +58,8 @@ function fakeLlmux(keys: FakeKey[]) {
   let usage: Array<{ tenant: string; name?: string; email?: string; requests: unknown }> | null = null;
   /** key id → `retired_secret` on `GET /llmux/keys` (requests that presented its pre-rotation secret). */
   const retired: Record<string, unknown> = {};
+  /** The usage read fails at the network (llmux answered the plan, then went away). */
+  let usageThrows = false;
   const handler = async (url: string, init?: RequestInit) => {
     const route = url.replace(LOCAL, '');
     calls.push(`${init?.method ?? 'GET'} ${route}`);
@@ -68,6 +70,7 @@ function fakeLlmux(keys: FakeKey[]) {
       });
     }
     if (route.startsWith('/llmux/keys/usage')) {
+      if (usageThrows) throw new Error('socket hang up');
       if (!usage) return json({ error: 'unknown route' }, 404);
       // Slower than the list, so a caller that does not wait for it would rotate first.
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -106,6 +109,9 @@ function fakeLlmux(keys: FakeKey[]) {
     },
     setUsage: (rows: typeof usage) => {
       usage = rows;
+    },
+    setUsageThrows: (v: boolean) => {
+      usageThrows = v;
     },
     handler,
   };
@@ -296,6 +302,13 @@ describe('rotateLlmuxTenantKeysOnce', () => {
       () => {
         llmux.setUsage([{ tenant: 'k-new2' as string, requests: undefined }]);
       },
+      () => {
+        // A row that names no tenant could be a held key's.
+        llmux.setUsage([
+          { tenant: 'k-new1', requests: 4 },
+          { tenant: 42 as unknown as string, requests: 9 },
+        ]);
+      },
     ];
     for (const arrange of cases) {
       fs.rmSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), { force: true });
@@ -316,6 +329,18 @@ describe('rotateLlmuxTenantKeysOnce', () => {
       requests: 4,
       retiredSecretRequests: 0,
     });
+  });
+
+  it('a usage read that fails after the plan succeeded still rotates everyone; the use is unknown (null)', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    llmux.setUsageThrows(true);
+
+    const result = await rotateLlmuxTenantKeysOnce(params());
+
+    expect(result.outcome).toBe('done');
+    expect(result.rotated).toEqual(['U1', 'U2']);
+    expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toBeNull();
   });
 
   it('a later boot after an unavailable first snapshot keeps it unknown (null) and does not read the use again', async () => {

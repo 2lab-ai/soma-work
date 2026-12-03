@@ -824,7 +824,9 @@ export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage |
     let keysWithRequests = 0;
     let requests = 0;
     for (const row of rows) {
-      if (typeof row?.tenant !== 'string' || !heldIds.has(row.tenant)) continue;
+      // A row that names no tenant may be a held key's: skipping it could hide that key's requests.
+      if (typeof row?.tenant !== 'string') return malformed('tenant');
+      if (!heldIds.has(row.tenant)) continue;
       const n = countOf(row.requests);
       if (n === null) return malformed('requests');
       if (n > 0) keysWithRequests += 1;
