@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -447,11 +447,12 @@ describe('deploy-qa $autoz waiver (waive=autoz)', () => {
 
   it('waives every open precondition inside the same run, keeps the lock and goes on to step 6', () => {
     expect(gate).toContain('`waive=autoz`');
-    // The ask bullet names its exception first, so a top-down reader never asks before reading it.
+    // The ask bullet names its exception first, so a top-down reader never asks before reading it. It applies only
+    // with `ask=true`: the default, and `waive=autoz`, take the no-waiting bullet after it.
     expect(gate).toContain(
-      '- `ask: true` → (without `waive=autoz`; with it, the next bullet applies) post the gap table',
+      '- `ask: true` → (only with `ask=true` and without `waive=autoz`; otherwise the next bullet applies) post the gap table',
     );
-    expect(gate.indexOf('- **`waive=autoz`**')).toBeGreaterThan(gate.indexOf('- `ask: true` →'));
+    expect(gate.indexOf('- **No waiting**')).toBeGreaterThan(gate.indexOf('- `ask: true` →'));
     expect(gate).toContain(
       '`node "…/gate.mjs" answer --gate <G> --key all --decision waived --by <the requester> --ref <the deploy request\'s message ts>`',
     );
@@ -845,5 +846,194 @@ describe('deploy-qa lines up in the work queue', () => {
 
   it('the lane is the QA exclusivity: a wrapper that tells it to take its own lock and stop when busy lines up instead', () => {
     expect(queue).toMatch(/own lock[^\n]*queue_enter/);
+  });
+});
+
+/**
+ * Ledger-based QA lane. The owner's requirement, generalized: every deployed issue of a pre-production environment is
+ * QA'd, and each final post lists every deployed issue that is not finished — never attempted, or attempted but
+ * incomplete — so the human QA group knows what is theirs. A run QA'd only `before..after` and kept no ledger (an issue
+ * skipped once survived only as a tracker label), and a missing precondition stopped the run to wait for an answer,
+ * which is where most runs stalled. The ledger (scripts/ledger.mjs, tested in deploy-qa-ledger.test.ts) keeps one
+ * entry per (environment, key, merge set); the run takes its targets from it and never waits unless asked to.
+ */
+describe('deploy-qa runs a ledger-based QA lane', () => {
+  const md = read('deploy-qa');
+  const args = md.slice(md.indexOf('## Args'), md.indexOf('## Profile'));
+  const profile = md.slice(md.indexOf('## Profile'), md.indexOf('## Preflight'));
+  const outcomes = md.slice(md.indexOf('## Outcomes'), md.indexOf('## Ledger'));
+  const ledger = md.slice(md.indexOf('## Ledger'), md.indexOf('## Steps'));
+  const steps = md.slice(md.indexOf('## Steps'), md.indexOf('## Final report'));
+  const step1 = steps.slice(steps.indexOf('1. **Confirm the deploy**'), steps.indexOf('2. **Commits.**'));
+  const step45 = steps.slice(steps.indexOf('4.5. **Ledger ingest.**'), steps.indexOf('5. **Admission.**'));
+  const gate = steps.slice(steps.indexOf('5.5. **Precondition gate.**'), steps.indexOf('6. **Move to QA.**'));
+  const step7 = steps.slice(steps.indexOf('7. **QA, one issue at a time**'), steps.indexOf('8. **Carry-over.**'));
+  const step9 = steps.slice(steps.indexOf('9. **Report.**'));
+  const final = md.slice(md.indexOf('## Final report'), md.indexOf('## Continuation'));
+  const hard = md.slice(md.indexOf('## Hard rules'), md.indexOf('## Boundaries'));
+
+  it('takes its target set from the ledger, never from the range alone', () => {
+    expect(md).not.toContain('nothing else (no ledger)');
+    expect(args).toContain('The range `before..after` is the new range this run ingests into the ledger.');
+    expect(args).toContain(
+      "The run's target set is the ledger's `targets` — this range's keys plus every earlier open entry no automatic run has attempted yet — never the range alone",
+    );
+    expect(steps).toContain("The target set is step 4.5's `targets`, intersected with `keys=` when given.");
+  });
+
+  it('orders the steps: confirm → range keys → ingest → admission → QA → record → report', () => {
+    const at = (s: string) => steps.indexOf(s);
+    const order = [
+      '1. **Confirm the deploy**',
+      '4. **Keys.**',
+      '4.5. **Ledger ingest.**',
+      '5. **Admission.**',
+      '5.5. **Precondition gate.**',
+      '7. **QA, one issue at a time**',
+      '**Ledger record.**',
+      '9. **Report.**',
+    ].map(at);
+    for (const i of order) expect(i).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("maps the confirmed deploy to the ledger state; only a complete deploy is QA'd, the others still list their keys", () => {
+    expect(step1).toContain(
+      '**Ledger state** of this deploy (not with `--confirm`, which writes nothing): confirmed → `complete`.',
+    );
+    expect(step1).toMatch(/not confirmed \(in time\) → `incomplete`/);
+    expect(step1).toMatch(/older than `after`[^\n]*→ `rolled-back`/);
+    expect(step1).toContain(
+      'An `incomplete` or `rolled-back` run does not end at once: it first does steps 2–4 read-only and step 4.5 with that state',
+    );
+    expect(step1).toContain(
+      "no case runs, nothing is written to the tracker, and the range's keys are on the Manual QA list",
+    );
+    expect(hard).toContain(
+      '- Touch the tracker only for a range whose deploy step 1 confirmed; an unconfirmed or rolled-back range is only ingested into the ledger, open, for manual QA.',
+    );
+  });
+
+  it('ingests every run that reaches the keys, lock or not, and walks targets up to autoLimit', () => {
+    expect(step45).toContain("with or without the lock, the Work queue's read-only pass included");
+    expect(step45).toContain('except `--plan-only` and a run whose `ledger` check failed');
+    expect(step45).toContain("`ledger ingest --run <run id> --head <after> --state <step 1's state> --keys");
+    // An earlier deploy that is now running is picked up again as complete.
+    expect(step45).toMatch(/reason `deploy not complete` or `rolled back` whose mergeShas are all contained/);
+    // A deferred key does not use up the limit, so it can never starve the queue behind it.
+    expect(step45).toContain('`ledger targets --limit <autoLimit>`');
+    expect(step45).toMatch(/walks its `run`, then its `next`, oldest first, until `autoLimit` keys are admitted/);
+    expect(step45).toContain('a key admission defers does not count');
+    expect(step45).toContain("A target's mergeShas are its entry's `mergeSet`.");
+    const queue = md.slice(md.indexOf('## Work queue'), md.indexOf('## Lock'));
+    expect(queue).toContain("the one write is step 4.5's ledger ingest, so a run that ends queued keeps its keys");
+    expect(args).toContain('no ledger write');
+  });
+
+  it('documents the ledger script, its identity and its commands', () => {
+    expect(ledger).toContain(
+      '`node "$CLAUDE_PLUGIN_ROOT/skills/deploy-qa/scripts/ledger.mjs" <command> --ledger <ledger> --env <E> …`',
+    );
+    expect(ledger).toContain('One entry per (environment, key, mergeSet)');
+    expect(ledger).toContain('the work-queue lane without `qa-`');
+    expect(ledger).toContain(
+      'The ledger is the source of truth for what is still owed; the carry label is the marker a person sees on the issue.',
+    );
+    for (const cmd of ['ingest', 'record', 'targets', 'manual', 'check'])
+      expect(ledger).toMatch(new RegExp(`^- \`${cmd}[ \`]`, 'm'));
+    expect(md).toContain('`…/deploy-qa/scripts/ledger.mjs`');
+    expect(existsSync(resolve(SKILLS_DIR, 'deploy-qa', 'scripts', 'ledger.mjs'))).toBe(true);
+  });
+
+  it('every option the Ledger section documents is one the script accepts', () => {
+    const script = resolve(SKILLS_DIR, 'deploy-qa', 'scripts', 'ledger.mjs');
+    for (const cmd of ['ingest', 'record', 'targets', 'manual', 'check']) {
+      const bullet = ledger.split('\n').find((l) => new RegExp(`^- \`${cmd}[ \`]`).test(l)) ?? '';
+      expect(bullet, cmd).not.toBe('');
+      const flags = [...new Set([...bullet.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1]))];
+      // `manual` takes only --ledger and --env, which every command takes.
+      if (cmd !== 'manual') expect(flags.length, cmd).toBeGreaterThan(0);
+      for (const flag of [...flags, 'ledger', 'env']) {
+        const r = spawnSync(process.execPath, [script, cmd, `--${flag}`, 'x'], { encoding: 'utf8' });
+        expect(r.stderr, `${cmd} --${flag}`).not.toMatch(/unknown argument/);
+      }
+    }
+  });
+
+  it('profile: ledger and autoLimit are optional with defaults; report.mention names the human QA group', () => {
+    expect(profile).toContain(
+      "- Optional, with defaults (never a `missing:` answer): `ledger` — the ledger file's absolute path (default `<lockDir>/ledger.json`); `autoLimit` — the most keys one run admits for automatic QA (default: no limit).",
+    );
+    expect(profile).toContain('`mention` (the human QA group the Manual QA list mentions');
+    const pre = md.slice(md.indexOf('## Preflight'), md.indexOf('## Reduced mode'));
+    expect(pre).toContain("and so is the `ledger` file's directory (check name `ledger`");
+    expect(pre).toContain('A failed `ledger` check counts as a `lockDir` check.');
+    const reduced = md.slice(md.indexOf('## Reduced mode'), md.indexOf('## Excluded PRs'));
+    expect(reduced).toContain('A failed `ledger` check takes this same branch, with `ledger unavailable`');
+  });
+
+  it('never waits on a person by default: missing preconditions block cases and send the key to Manual QA', () => {
+    expect(md).toMatch(/^argument-hint: "[^"]*\[ask=true\][^"]*"$/m);
+    expect(args).toContain('- `ask=true`: the only way the run stops to ask.');
+    expect(args).toContain('Without it, the run never waits on a person');
+    expect(gate).toContain(
+      'The run asks the requester at most one question for the whole run, and only with `ask=true`',
+    );
+    expect(gate).toContain('- **No waiting** (the default;');
+    expect(gate).toContain('(by default `--by deploy-qa --ref <run id>`)');
+    expect(gate).toContain('`proceeding without: manual QA`');
+    expect(gate).toMatch(/`--needs` = the `need` of each of its open preconditions in `G`[^\n]*Manual QA list/);
+    expect(gate).toContain('Never post the question with `waive=autoz`, or without `ask=true`');
+    expect(step7).toMatch(/With `waive=autoz`, or without `ask=true`, waive that new gate/);
+    expect(final).toMatch(
+      /A run with `waive=autoz`, or without `ask=true`, never ends `deployed, QA incomplete: waiting/,
+    );
+  });
+
+  it('keeps waive=autoz as a no-op alias that is still accepted', () => {
+    const line = args.split('\n').find((l) => l.startsWith('- `waive=autoz`')) ?? '';
+    expect(line).toContain('so this is a no-op alias of that default, still accepted from callers that pass it');
+    expect(line).toContain('it wins over `ask=true`');
+  });
+
+  it('records every attempted key, and only those: an unattempted key stays an automatic target', () => {
+    expect(outcomes).toContain('- **In the ledger** (step 7 `ledger record`, for every key this run attempted');
+    expect(outcomes).toContain(
+      'A key no run attempted (open PR, in QA in another run, `PR list incomplete`, lock busy, queued, past `autoLimit`) is not recorded: it stays an automatic target for the next run.',
+    );
+    expect(step7).toContain("**Ledger record.** As soon as a key's outcome is known, `ledger record` it");
+    expect(step7).toContain('so a run cut short keeps what it finished');
+  });
+
+  it('the final post lists Manual QA (with the mention), the queue, and the ledger check', () => {
+    expect(step9).toContain('`ledger manual` is the **Manual QA** list');
+    expect(step9).toContain(
+      '`ledger targets --limit <autoLimit>` (`run`, then `next`) is the list **Queued for the next automatic run**',
+    );
+    expect(step9).toContain('Every key on either list is in the report exactly once');
+    expect(step9).toContain('its `outcomes` entry gets `list` (`manual` or `queued`) and `needs`');
+    expect(step9).toContain('any other key goes in `nonQa` with its ledger `reason`, `needs`, `list`');
+    expect(step9).toContain(
+      "`ledger check --source '[<step 4's range keys>]' --post '[<every key on the two lists>]'`",
+    );
+    expect(step9).toContain('Its `line` goes into `meta.notes`');
+    expect(step9).toContain(
+      '(b) **Manual QA** — one line per key with its reason and what is needed, led by `report.mention` when set',
+    );
+    expect(step9).toContain('(c) **Queued for the next automatic run**');
+    expect(step9).toContain('(d) the `ledger check` line');
+  });
+
+  it('QA complete only when the Manual QA and queued lists are both empty', () => {
+    expect(final).toContain(
+      '`QA complete` only when every target key is pass, fail, or report-only, every step-8 write was read back, and the Manual QA and queued lists are both empty (`ledger check` with differences 0).',
+    );
+    expect(final).toContain('(only the lists left: `manual QA: <n>, queued: <m>`)');
+  });
+
+  it('keeps the carry label as the human-visible marker, the ledger as the source of truth', () => {
+    expect(steps).toContain(
+      '8. **Carry-over.** The label is the marker a person sees on the issue; the ledger, not the label, decides what later runs QA.',
+    );
   });
 });
