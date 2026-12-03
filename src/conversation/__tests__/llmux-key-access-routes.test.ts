@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -131,9 +133,34 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
           key: { id: 'k-alice', issuedAtMs: 1_000, rotatedAtMs: 2_000 },
         },
       ],
+      bulkRotation: null,
     });
     // Metadata only — never the secret or its prefix.
     expect(JSON.stringify(res.body)).not.toContain('lmk-');
+  });
+
+  it('carries the one-time rotation pass as its marker records it, once it ran', async () => {
+    const { DATA_DIR } = await import('../../env-paths');
+    const { ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER } = await import('../../deploy/rotate-llmux-tenant-keys-once');
+    const marker = {
+      version: 1,
+      done: true,
+      runs: 1,
+      at: '2026-12-03T10:01:00.000Z',
+      rotated: ['U_ALICE'],
+      revoked: [],
+      failed: [],
+      untouched: [{ id: 'k-hand', name: 'jamie-laptop' }],
+    };
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const file = path.join(DATA_DIR, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER);
+    fs.writeFileSync(file, JSON.stringify(marker));
+    try {
+      const res = await call('GET', '/api/settings/llmux-keys', await signIn('U_ADMIN'));
+      expect(res.body.bulkRotation).toEqual(marker);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
   });
 
   it('turning a person on saves it and touches no key', async () => {

@@ -3,7 +3,7 @@
  * `key` / `key rotate` (Claude Code / Codex on their own machine). Off for everyone — admins included — until an
  * admin turns it on here. Their soma-work work keeps its own per-user key (and per-user metering) either way.
  *
- *   GET /api/settings/llmux-keys          → { authMode, users: [LlmuxKeyAccessRow] }
+ *   GET /api/settings/llmux-keys          → { authMode, users: [LlmuxKeyAccessRow], bulkRotation }
  *   PUT /api/settings/llmux-keys/:userId  { access: boolean } → { user, rotation }
  *
  * Turning a person off who was on rotates the key soma-work holds for them (`retireHeldTenantKey`, in any auth mode —
@@ -13,6 +13,9 @@
  * reached — the old key still works) or `none` (no key held at the current llmux). A `failed` rotation is remembered
  * (`revokePending` on the row): switching the person off again retries it, and turning them on clears it.
  *
+ * `bulkRotation` is the 2026-12-03 one-time pass that rotated everyone's key (`deploy/rotate-llmux-tenant-keys-once.ts`)
+ * as its marker records it — who was rotated, who failed, which llmux keys it left alone — or `null` before it ran.
+ *
  * Only an admin signed in with Slack reads it; a change needs admin mode and CSRF (`namedAdmin`). Only accepted users
  * (the picker's list) can be changed — a write never creates a user record.
  */
@@ -20,6 +23,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isAdminUser } from '../admin-utils';
 import { getAuthMode } from '../auth/auth-runtime';
 import { describeTenantKey, type RetireHeldTenantKeyResult, retireHeldTenantKey } from '../auth/llmux-tenant-keys';
+import { readLlmuxTenantKeysRotationMarker } from '../deploy/rotate-llmux-tenant-keys-once';
+import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { userSettingsStore } from '../user-settings-store';
 import { knownUsers, namedAdmin } from './secrets-routes';
@@ -105,6 +110,7 @@ export function registerLlmuxKeyAccessRoutes(
     reply.header('Cache-Control', 'no-store').send({
       authMode: getAuthMode(),
       users: knownUsers().map((u) => rowOf(u.id, u.name)),
+      bulkRotation: readLlmuxTenantKeysRotationMarker(DATA_DIR),
     });
   });
 

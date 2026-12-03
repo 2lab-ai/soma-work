@@ -86,6 +86,8 @@ interface LlmuxIssuedKey {
   /** Plaintext secret — shown ONCE, at issuance/rotation. */
   key?: unknown;
   revoked_at_ms?: unknown;
+  /** `default` or `admin` (list rows). */
+  kind?: unknown;
 }
 
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -667,6 +669,74 @@ export function describeTenantKey(userId: string): TenantKeyDescription | null {
   if (!record) return null;
   const { id, keyPrefix, name, baseUrl, issuedAtMs, rotatedAtMs } = record;
   return { id, keyPrefix, name, baseUrl, issuedAtMs, ...(rotatedAtMs !== undefined ? { rotatedAtMs } : {}) };
+}
+
+/**
+ * Who a one-time "rotate everyone" pass rotates at the current daemon (see `deploy/rotate-llmux-tenant-keys-once.ts`).
+ * Every id is a Slack user id (or an environment user id) — nothing secret.
+ */
+export interface TenantKeyRotationPlan {
+  /** Users this soma-work holds a key for at the current daemon. */
+  held: string[];
+  /**
+   * Known users whose live key llmux holds but this store does not (the record was lost): rotating reclaims the key
+   * by name — same llmux id — and stores the new secret, so the copy they may have taken dies too.
+   */
+  reclaim: string[];
+  /**
+   * Live, non-admin llmux keys this pass does not rotate: keys of no known user (another soma-work's tenants, keys
+   * issued by hand — their secret is held elsewhere, and rotating would cut that holder off) and a second live key
+   * under a held user's name. Listed for the operator.
+   */
+  untouched: Array<{ id: string; name: string }>;
+}
+
+/** The Slack id a key name carries (`Name (U…)` or a bare id) — the inverse of {@link keyName}. */
+function userIdOfKeyName(name: string): string {
+  const marked = /\(([^()\s]+)\)$/.exec(name);
+  return marked ? marked[1] : name;
+}
+
+/**
+ * Plan a rotation of every per-user key at the current daemon: one `GET /llmux/keys`. `{ ok: false }` (never a throw)
+ * when not in llmux mode or llmux cannot be listed — the caller rotates nothing then.
+ */
+export async function planTenantKeyRotation(
+  knownUserIds: ReadonlySet<string>,
+): Promise<{ ok: true; plan: TenantKeyRotationPlan } | { ok: false; reason: string }> {
+  if (getAuthMode() !== 'llmux') return { ok: false, reason: 'not in llmux mode' };
+  const baseUrl = currentBaseUrl();
+  const held = Object.keys(state().tenants)
+    .filter((userId) => state().tenants[userId]?.[baseUrl])
+    .sort();
+  try {
+    const listed = await llmuxGetKeys({ baseUrl, adminKey: getLlmuxAdminKey(baseUrl) });
+    if (listed.status !== 200 || !Array.isArray(listed.body?.keys)) {
+      return { ok: false, reason: `GET /llmux/keys → ${listed.status}` };
+    }
+    const heldSet = new Set(held);
+    const reclaim = new Set<string>();
+    const untouched: Array<{ id: string; name: string }> = [];
+    for (const entry of listed.body.keys) {
+      const id = nonEmptyString(entry?.id);
+      const name = typeof entry?.name === 'string' ? entry.name : '';
+      if (!id || entry.kind === 'admin') continue;
+      if (entry.revoked_at_ms !== null && entry.revoked_at_ms !== undefined) continue;
+      const userId = userIdOfKeyName(name);
+      // The held key itself is rotated by id. Another live key under a held user's name is not the one soma-work
+      // holds — it is listed, not guessed at.
+      if (heldSet.has(userId) && state().tenants[userId]?.[baseUrl]?.id === id) continue;
+      // One reclaim per user (it rotates the first live key under the name, as issuance does); a second is listed.
+      if (!heldSet.has(userId) && !reclaim.has(userId) && knownUserIds.has(userId) && isUsersKeyName(name, userId)) {
+        reclaim.add(userId);
+        continue;
+      }
+      untouched.push({ id, name });
+    }
+    return { ok: true, plan: { held, reclaim: [...reclaim].sort(), untouched } };
+  } catch (err) {
+    return { ok: false, reason: (err as Error).message };
+  }
 }
 
 /** Test-only: reset module state (and optionally point the store elsewhere). */

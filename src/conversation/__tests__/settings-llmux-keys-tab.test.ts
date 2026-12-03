@@ -110,6 +110,53 @@ describe('Claude Code 키 tab — a person', () => {
   });
 });
 
+describe('Claude Code 키 tab — the one-time rotation of everyone’s key', () => {
+  const r = load<any>(['lkBulkHtml', 'lkDate', 'esc', 'escAttr']);
+  const users = [person(), person({ id: 'U_BOB', name: 'Bob' })];
+
+  it('before it ran: says it runs once, at the next start in llmux mode', () => {
+    expect(r.lkBulkHtml(null, users)).toContain('아직 안 했습니다');
+  });
+
+  it('done: when, how many were rotated, and the llmux keys it left alone by name', () => {
+    const html = r.lkBulkHtml(
+      {
+        done: true,
+        runs: 1,
+        at: new Date(2026, 11, 3, 19, 1).toISOString(),
+        rotated: ['U_ALICE', 'U_BOB'],
+        revoked: [],
+        failed: [],
+        untouched: [{ id: 'k-hand', name: '<jamie>' }],
+      },
+      users,
+    );
+    expect(html).toContain('2026-12-03 19:01');
+    expect(html).toContain('2명 교체');
+    expect(html).toContain('손대지 않은 llmux 키 1개');
+    expect(html).toContain('&lt;jamie&gt;');
+    expect(html).not.toContain('<jamie>');
+  });
+
+  it('failures are named (by the people’s names) and read as an alert', () => {
+    const html = r.lkBulkHtml(
+      {
+        done: false,
+        runs: 1,
+        at: new Date().toISOString(),
+        rotated: ['U_BOB'],
+        revoked: [],
+        failed: ['U_ALICE'],
+        untouched: [],
+      },
+      users,
+    );
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('Alice');
+    expect(html).toContain('다음 시작 때 다시');
+  });
+});
+
 describe('Claude Code 키 tab — switching', () => {
   function harness(opts: { confirm?: boolean; write?: unknown } = {}) {
     const statuses: Array<[string, boolean]> = [];

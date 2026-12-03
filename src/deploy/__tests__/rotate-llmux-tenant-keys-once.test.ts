@@ -1,0 +1,237 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * 2026-12-03 one-time pass: rotate every person's llmux key once, after `key` stopped handing keys out by default.
+ * The keys people already took to their own machines die; soma-work stores the new secrets (nobody is sent one), so
+ * each person's soma-work work keeps its own key and per-person metering. Keys llmux holds that are not this
+ * soma-work's users' (another soma-work's tenants, hand-issued keys, admin keys) are left alone and listed.
+ */
+
+vi.mock('../../config', () => ({
+  config: {
+    auth: {
+      mode: 'ccp',
+      llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
+    },
+  },
+  LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
+}));
+
+import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../../auth/auth-runtime';
+import { describeTenantKey, ensureTenantKey, resetLlmuxTenantKeysForTests } from '../../auth/llmux-tenant-keys';
+import {
+  ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER,
+  readLlmuxTenantKeysRotationMarker,
+  rotateLlmuxTenantKeysOnce,
+} from '../rotate-llmux-tenant-keys-once';
+
+const LOCAL = 'http://localhost:3456';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+interface FakeKey {
+  id: string;
+  name: string;
+  kind?: string;
+  key_prefix: string;
+  revoked_at_ms: number | null;
+  secret: string;
+}
+
+/** A small llmux: list, create, rotate — enough for issuance and rotation. */
+function fakeLlmux(keys: FakeKey[]) {
+  let n = 0;
+  const calls: string[] = [];
+  const failRotate = new Set<string>();
+  let down = false;
+  const handler = async (url: string, init?: RequestInit) => {
+    const route = url.replace(LOCAL, '');
+    calls.push(`${init?.method ?? 'GET'} ${route}`);
+    if (down) throw new Error('connect ECONNREFUSED');
+    if (route === '/llmux/keys') {
+      return json({ keys: keys.map(({ secret: _s, ...k }) => k) });
+    }
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    if (route === '/llmux/keys/new') {
+      n += 1;
+      const secret = `lmk-new${n}-secret`;
+      const key = { id: `k-new${n}`, name: body.name, key_prefix: secret.slice(0, 8), revoked_at_ms: null, secret };
+      keys.push(key);
+      return json({ ...key, key: secret });
+    }
+    if (route === '/llmux/keys/rotate') {
+      const key = keys.find((k) => k.id === body.id && k.revoked_at_ms === null);
+      if (!key) return json({ error: 'not found' }, 404);
+      if (failRotate.has(key.id)) return json({ error: 'boom' }, 500);
+      n += 1;
+      key.secret = `lmk-rot${n}-secret`;
+      key.key_prefix = key.secret.slice(0, 8);
+      return json({
+        ok: true,
+        key: { id: key.id, name: key.name, key_prefix: key.key_prefix, revoked_at_ms: null, key: key.secret },
+      });
+    }
+    return json({ error: 'unknown route' }, 404);
+  };
+  return {
+    keys,
+    calls,
+    failRotate,
+    setDown: (v: boolean) => {
+      down = v;
+    },
+    handler,
+  };
+}
+
+describe('rotateLlmuxTenantKeysOnce', () => {
+  let dir: string;
+  let llmux: ReturnType<typeof fakeLlmux>;
+  const known = ['U1', 'U2', 'U3'];
+  const params = () => ({
+    dataDir: dir,
+    knownUserIds: () => known,
+    profileOf: (id: string) => ({ name: `${id} name` }),
+    now: () => new Date('2026-12-03T10:01:00Z'),
+  });
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotate-llmux-once-'));
+    resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
+    resetLlmuxTenantKeysForTests(path.join(dir, 'llmux-tenant-keys.json'));
+    delete process.env.AUTH_MODE;
+    setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
+    setAuthMode('llmux');
+    llmux = fakeLlmux([]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => llmux.handler(url, init)),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetAuthRuntimeForTests();
+    resetLlmuxTenantKeysForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('rotates every key it holds in place (same llmux id, new secret stored), reclaims a known user’s key it lost, and leaves everything else alone', async () => {
+    // U1 and U2 got their keys through soma-work (and may have taken them home with `key`).
+    const u1 = await ensureTenantKey('U1', { name: 'Ann' });
+    const u2 = await ensureTenantKey('U2', { name: 'Bob' });
+    expect(u1?.secret).toBe('lmk-new1-secret');
+    // llmux also holds: U3's key this store lost, a revoked key, an admin key, another soma-work's tenant, a hand-issued key.
+    llmux.keys.push(
+      { id: 'k-u3', name: 'Cid (U3)', key_prefix: 'lmk-u3', revoked_at_ms: null, secret: 'lmk-u3-old' },
+      { id: 'k-gone', name: 'Old (U1)', key_prefix: 'lmk-gone', revoked_at_ms: 5, secret: 'lmk-gone' },
+      { id: 'k-adm', name: 'ops (U2)', kind: 'admin', key_prefix: 'lmk-adm', revoked_at_ms: null, secret: 'lmk-adm' },
+      { id: 'k-other', name: 'Dee (U9OTHER)', key_prefix: 'lmk-oth', revoked_at_ms: null, secret: 'lmk-oth' },
+      { id: 'k-hand', name: 'jamie-laptop', key_prefix: 'lmk-hand', revoked_at_ms: null, secret: 'lmk-hand' },
+    );
+    llmux.calls.length = 0;
+
+    const result = await rotateLlmuxTenantKeysOnce(params());
+
+    expect(result.outcome).toBe('done');
+    expect(result.rotated).toEqual(['U1', 'U2', 'U3']);
+    expect(result.failed).toEqual([]);
+    expect(result.untouched).toEqual([
+      { id: 'k-other', name: 'Dee (U9OTHER)' },
+      { id: 'k-hand', name: 'jamie-laptop' },
+    ]);
+    // Same ids — usage history continues — and the old secrets are gone from llmux.
+    expect(describeTenantKey('U1')).toMatchObject({ id: 'k-new1', rotatedAtMs: expect.any(Number) });
+    expect(describeTenantKey('U3')).toMatchObject({ id: 'k-u3' });
+    const secretOf = (id: string) => llmux.keys.find((k) => k.id === id)?.secret;
+    expect(secretOf('k-new1')).not.toBe(u1?.secret);
+    expect(secretOf('k-new2')).not.toBe(u2?.secret);
+    expect(secretOf('k-u3')).not.toBe('lmk-u3-old');
+    // Nothing else was touched; nothing was created.
+    expect(secretOf('k-adm')).toBe('lmk-adm');
+    expect(secretOf('k-other')).toBe('lmk-oth');
+    expect(secretOf('k-hand')).toBe('lmk-hand');
+    expect(llmux.calls.filter((c) => c.endsWith('/llmux/keys/new'))).toEqual([]);
+    // The dispatch path now serves the new secrets.
+    expect((await ensureTenantKey('U1'))?.secret).toBe(secretOf('k-new1'));
+
+    // The marker says what happened — no secret in it — and a second boot does nothing.
+    const marker = readLlmuxTenantKeysRotationMarker(dir);
+    expect(marker).toMatchObject({ done: true, runs: 1, rotated: ['U1', 'U2', 'U3'], at: '2026-12-03T10:01:00.000Z' });
+    expect(fs.readFileSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), 'utf8')).not.toContain('lmk-');
+    llmux.calls.length = 0;
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-present');
+    expect(llmux.calls).toEqual([]);
+  });
+
+  it('does nothing outside llmux mode and leaves no marker (a later llmux boot still rotates)', async () => {
+    setAuthMode('ccp');
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('not-llmux');
+    expect(readLlmuxTenantKeysRotationMarker(dir)).toBeNull();
+  });
+
+  it('llmux unreachable: nothing rotated, no marker — the next boot tries again', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    llmux.setDown(true);
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('llmux-unreachable');
+    expect(readLlmuxTenantKeysRotationMarker(dir)).toBeNull();
+  });
+
+  it('a failed rotation keeps the old key; the next boot retries only what failed, and gives up after three boots', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    llmux.failRotate.add('k-new2');
+
+    const first = await rotateLlmuxTenantKeysOnce(params());
+    expect(first).toMatchObject({ outcome: 'partial', rotated: ['U1'], failed: ['U2'] });
+    expect(readLlmuxTenantKeysRotationMarker(dir)).toMatchObject({
+      done: false,
+      runs: 1,
+      rotated: ['U1'],
+      failed: ['U2'],
+    });
+
+    llmux.calls.length = 0;
+    const second = await rotateLlmuxTenantKeysOnce(params());
+    expect(second.outcome).toBe('partial');
+    // U1 is not rotated again.
+    expect(llmux.calls.filter((c) => c.startsWith('POST /llmux/keys/rotate'))).toHaveLength(1);
+
+    const third = await rotateLlmuxTenantKeysOnce(params());
+    expect(third.outcome).toBe('gave-up');
+    expect(readLlmuxTenantKeysRotationMarker(dir)).toMatchObject({
+      done: true,
+      runs: 3,
+      rotated: ['U1'],
+      failed: ['U2'],
+    });
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-present');
+
+    llmux.failRotate.clear();
+  });
+
+  it('a key an admin revoked stays revoked and counts as handled', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    const k = llmux.keys.find((x) => x.id === 'k-new1');
+    if (k) k.revoked_at_ms = 7;
+    const result = await rotateLlmuxTenantKeysOnce(params());
+    expect(result).toMatchObject({ outcome: 'done', rotated: [], revoked: ['U1'], failed: [] });
+  });
+
+  it('stops after three failures in a row (llmux went away mid-pass) so boot is not held up', async () => {
+    for (const u of known) await ensureTenantKey(u, { name: u });
+    const extra = ['U4', 'U5'];
+    for (const u of extra) await ensureTenantKey(u, { name: u });
+    for (const k of llmux.keys) llmux.failRotate.add(k.id);
+    llmux.calls.length = 0;
+    const result = await rotateLlmuxTenantKeysOnce({ ...params(), knownUserIds: () => [...known, ...extra] });
+    expect(result.outcome).toBe('partial');
+    expect(llmux.calls.filter((c) => c.startsWith('POST /llmux/keys/rotate'))).toHaveLength(3);
+    expect(result.failed).toEqual(['U1', 'U2', 'U3', 'U4', 'U5']);
+  });
+});
