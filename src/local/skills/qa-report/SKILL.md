@@ -24,8 +24,10 @@ Files: [`template.html`](./template.html) holds the layout. The left pane opens 
   "links": { "PROJ-123": { "issue": "https://tracker.example.com/browse/PROJ-123",
                            "prs": [{ "repo": "acme/app", "number": 42, "url": "optional" }],
                            "commits": [{ "repo": "acme/app", "sha": "<merge commit>", "url": "optional" }] } },
-  "nonQa": [{ "key": "PROJ-124", "status": "pass|deferred|not-run|report-only|blocked", "reason": "already passed | open PR | …" }],
-  "outcomes": { "PROJ-123": { "outcome": "pass|fail|blocked|partial|deferred|not-run|report-only", "reason": "…" } },
+  "nonQa": [{ "key": "PROJ-124", "status": "pass|deferred|not-run|report-only|blocked", "reason": "already passed | open PR | …",
+             "needs": "<optional: what a person needs>", "list": "<optional: manual|queued>" }],
+  "outcomes": { "PROJ-123": { "outcome": "pass|fail|blocked|partial|deferred|not-run|report-only", "reason": "…",
+                              "needs": "<optional>", "list": "<optional: manual|queued>" } },
   "preconditions": [{ "key": "PROJ-123", "id": "P1", "kind": "write-permission", "need": "…", "cases": ["QA-3"],
                      "status": "met|provisionable|missing", "decision": "provided|waived|skipped|pending",
                      "confirmedBy": "…", "confirmRef": "…", "confirmedAt": "…" }],
@@ -41,6 +43,7 @@ Files: [`template.html`](./template.html) holds the layout. The left pane opens 
   - `deploy_fail` → fail;
   - `blocked` with a reason starting `superseded:` → superseded;
   - anything else as given; a `nonQa` entry shows its `status`.
+- `list` and `needs` are the caller's ledger lists (deploy-qa): `manual` = a person QA's that key, `needs` says what they need; `queued` = the next automatic run takes it. A key's `outcomes` entry wins over its `nonQa` entry. The summary shows both lists under what a person must do, and a row shows its `needs`; any other `list` value is refused.
 - `preconditions` is the run gate's list (deploy-qa writes it, each entry with its `key`); each qa-issue JSON may carry its own `preconditions[]`, which wins for the same key and id. The report renders them first, as a table — what was needed, which cases it blocked, its status, and the requester's decision with who, where (`confirmRef`, the answer's message ts) and when — so the reason QA could not test something is the first thing a reader sees. A precondition is open while its status is not `met` or `provisionable`. A precondition for a key with no row is refused. A case carrying `precondition` shows that it was not run for real; a case with `evidence.mocked` shows that it does not prove server behaviour.
 - Every key the caller handled appears exactly once, in `issues` or in `nonQa`. The build refuses duplicate keys and outcomes for keys with no row.
 - `links` is provenance the caller already holds; `qa-issue` does not return it. Render only what is given. A PR or commit without `url` links to `https://github.com/<owner/repo>/pull|commit/…`. Only `http(s)` links become anchors. An absent link shows "no … link". Never look one up or guess one here.
@@ -57,7 +60,7 @@ node "$CLAUDE_PLUGIN_ROOT/skills/qa-report/scripts/build.mjs" --input <report-in
   --out "$(pwd)/qa-report-<slug>-<YYYYMMDD-HHMMSS>.html" --shots <screenshots dir> [--title "<text>"]
 ```
 
-It prints one JSON line: `html`, `keys`, `pass`, `fail`, `other`, `missingFields`, `masked`, `shots`, `shotProblems`, `preconditions`, `preconditionsOpen`. A non-zero exit means bad input (the message says which). Fix the input; never hand-write the HTML instead.
+It prints one JSON line: `html`, `keys`, `pass`, `fail`, `other`, `missingFields`, `masked`, `shots`, `shotProblems`, `preconditions`, `preconditionsOpen`, `manual`, `queued`. A non-zero exit means bad input (the message says which). Fix the input; never hand-write the HTML instead.
 
 **2. Return one line**, with every count copied from step 1's output (never counted by eye):
 `qa-report: html=<abs> keys=<n> pass=<n> fail=<n> other=<n> missing-fields=<n> masked=<n> shot-problems=<n> preconditions-open=<n>`
