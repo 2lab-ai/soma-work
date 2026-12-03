@@ -718,25 +718,61 @@ describe('ledger: a lost update is caught, and the CLI cannot lose one', () => {
     expect(existsSync(`${f}.lock`)).toBe(false);
   });
 
-  it('a lock older than a minute is taken over', { timeout: 20_000 }, async () => {
+  // Re-review of PR #1601: taking over a stale lock is not atomic — two writers that both saw it stale can each remove
+  // the other's fresh lock and write from the same generation. A lock is therefore never taken over automatically.
+  it('an abandoned lock (older than a minute) is never taken over: exit 3 naming it, the ledger unchanged', {
+    timeout: 20_000,
+  }, async () => {
     const f = fresh();
-    mkdirSync(`${f}.lock`);
+    cli(ingestCli(f, 'K-1', K1));
+    const before = readFileSync(f, 'utf8');
+    const lock = `${f}.lock`;
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner'), 'pid 4242 since 2026-01-01T00:00:00.000Z token abcd1234');
     const old = (Date.now() - 120_000) / 1000;
-    utimesSync(`${f}.lock`, old, old);
-    const r = await run(ingestCli(f, 'K-1', K1));
-    expect(r.status, r.stderr).toBe(0);
-    expect(keysIn(f)).toEqual(['K-1']);
-    expect(existsSync(`${f}.lock`)).toBe(false);
+    utimesSync(lock, old, old);
+    const r = await run(ingestCli(f, 'L-1', N1, 'r2'), { DEPLOY_QA_LEDGER_LOCK_WAIT_MS: '500' });
+    expect(r.status).toBe(3);
+    expect(r.stderr).toBe(
+      `ledger: ${lock} looks abandoned (pid 4242, since 2026-01-01T00:00:00.000Z); if no ledger command is running, remove that directory and run the same command again\n`,
+    );
+    expect(r.stdout).toBe('');
+    expect(readFileSync(f, 'utf8')).toBe(before);
+    expect(existsSync(lock)).toBe(true);
+    expect(readFileSync(join(lock, 'owner'), 'utf8')).toContain('pid 4242');
+    // Nothing was renamed aside or left behind next to the ledger.
+    expect(readdirSync(join(f, '..')).sort()).toEqual(['ledger.json', 'ledger.json.lock']);
   });
 
-  it('a lock still held past the wait exits 3, writing nothing', { timeout: 20_000 }, async () => {
+  it('an abandoned lock without an owner file is named by its directory time', { timeout: 20_000 }, async () => {
     const f = fresh();
-    mkdirSync(`${f}.lock`);
+    const lock = `${f}.lock`;
+    mkdirSync(lock);
+    const old = (Date.now() - 120_000) / 1000;
+    utimesSync(lock, old, old);
     const r = await run(ingestCli(f, 'K-1', K1), { DEPLOY_QA_LEDGER_LOCK_WAIT_MS: '500' });
     expect(r.status).toBe(3);
-    expect(r.stderr).toMatch(/^ledger: .*locked/);
+    expect(r.stderr).toMatch(
+      new RegExp(
+        `^ledger: ${lock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} looks abandoned \\(pid unknown, since \\d{4}-\\d\\d-\\d\\dT`,
+      ),
+    );
     expect(existsSync(f)).toBe(false);
-    expect(existsSync(`${f}.lock`)).toBe(true);
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it('a lock still held past the wait exits 3 as busy, writing nothing', { timeout: 20_000 }, async () => {
+    const f = fresh();
+    const lock = `${f}.lock`;
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner'), 'pid 777 since 2026-01-01T00:00:00.000Z token ffff0000');
+    const r = await run(ingestCli(f, 'K-1', K1), { DEPLOY_QA_LEDGER_LOCK_WAIT_MS: '500' });
+    expect(r.status).toBe(3);
+    expect(r.stderr).toBe(
+      `ledger: ${lock} is held by another ledger command (pid 777, since 2026-01-01T00:00:00.000Z); run the same command again\n`,
+    );
+    expect(existsSync(f)).toBe(false);
+    expect(existsSync(lock)).toBe(true);
   });
 
   it('a refused write inside the lock still releases it', () => {

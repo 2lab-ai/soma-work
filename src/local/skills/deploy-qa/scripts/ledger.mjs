@@ -31,14 +31,16 @@
  * below loads, applies, and saves. Writes are atomic (temp file + fsync + rename, the previous valid generation kept
  * as `<f>.bak`); a torn live file is read from `.bak`, and both unreadable is an error, never an empty ledger.
  * ingest and record run their load → change → save under `<f>.lock` (a directory, created atomically, holding the
- * owner's pid and time): a second writer waits up to 10 s with a short backoff and then exits 3; a lock older than 60 s
- * is a crashed writer's and is taken over. deploy-qa ingests outside its lane and QA lock (a run that ends queued must
- * keep its keys), so two runs can write one ledger at once; the lock makes the later one read the earlier one's save.
+ * owner's pid and time): a second writer waits up to 10 s with a short backoff and then exits 3. A lock is never taken
+ * over automatically — two writers that both saw it stale could each remove the other's fresh lock and write from the
+ * same generation — so one older than 60 s is reported as abandoned (its path and owner), for a person to remove.
+ * deploy-qa ingests outside its lane and QA lock (a run that ends queued must keep its keys), so two runs can write one
+ * ledger at once; the lock makes the later one read the earlier one's save.
  * Reads take no lock (the rename makes every read see one whole generation). Test seams, both off by default:
  * DEPLOY_QA_LEDGER_HOLD_MS holds a writer inside the lock; DEPLOY_QA_LEDGER_LOCK_WAIT_MS shortens the wait.
  *
  * Every command prints one JSON line. Exit codes: 0 ok · 1 check found differences · 2 bad input or unreadable ledger ·
- * 3 the ledger stayed locked by another writer (run the same command again).
+ * 3 the ledger's lock stayed held: busy (run the same command again) or abandoned (the message names the lock).
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -360,21 +362,38 @@ const envMs = (name, max) => {
 
 function lockOwner(lock) {
   try {
-    return readFileSync(join(lock, 'owner'), 'utf8').trim() || 'owner unknown';
+    return readFileSync(join(lock, 'owner'), 'utf8').trim();
   } catch {
-    return 'owner unknown';
+    return '';
   }
 }
 
+/** Why the lock is still held, for exit 3: busy, or abandoned (older than LOCK_STALE_MS) with its owner. */
+function lockHeld(lock) {
+  const owner = lockOwner(lock);
+  let mtime = null;
+  try {
+    mtime = statSync(lock).mtimeMs;
+  } catch {
+    /* released at the last moment: still report it, the caller runs again */
+  }
+  const pid = owner.match(/\bpid (\d+)/)?.[1] || 'unknown';
+  const since = owner.match(/\bsince (\S+)/)?.[1] || (mtime === null ? 'unknown' : new Date(mtime).toISOString());
+  if (mtime !== null && Date.now() - mtime > LOCK_STALE_MS) {
+    return `${lock} looks abandoned (pid ${pid}, since ${since}); if no ledger command is running, remove that directory and run the same command again`;
+  }
+  return `${lock} is held by another ledger command (pid ${pid}, since ${since}); run the same command again`;
+}
+
 /**
- * Run `fn` holding `<path>.lock`. mkdir is the atomic test-and-set; the owner file names who holds it. A lock older
- * than LOCK_STALE_MS belongs to a writer that died: it is renamed aside (one rename wins) and removed. The lock is
- * released in `finally`, and only while it still holds this writer's token.
+ * Run `fn` holding `<path>.lock`. mkdir is the atomic test-and-set; the owner file names who holds it. A held lock is
+ * waited on, never taken over (a takeover cannot be made atomic); still held at the deadline → LockBusy, which says
+ * whether it looks abandoned. The lock is released in `finally`, and only while it still holds this writer's token.
  */
 function withLock(path, fn) {
   const lock = `${path}.lock`;
   mkdirSync(dirname(path), { recursive: true });
-  const token = `pid ${process.pid} since ${new Date().toISOString()} ${randomBytes(4).toString('hex')}`;
+  const token = `pid ${process.pid} since ${new Date().toISOString()} token ${randomBytes(4).toString('hex')}`;
   const deadline = Date.now() + (envMs('DEPLOY_QA_LEDGER_LOCK_WAIT_MS', LOCK_WAIT_MS) || LOCK_WAIT_MS);
   let delay = 20;
   for (;;) {
@@ -385,23 +404,7 @@ function withLock(path, fn) {
     } catch (e) {
       if (e.code !== 'EEXIST') bad(`cannot lock ${path} (${e.code || e.name})`);
     }
-    let age;
-    try {
-      age = Date.now() - statSync(lock).mtimeMs;
-    } catch {
-      continue; // released meanwhile: try again at once
-    }
-    if (age > LOCK_STALE_MS) {
-      const aside = `${lock}.stale.${process.pid}.${randomBytes(4).toString('hex')}`;
-      try {
-        renameSync(lock, aside);
-        rmSync(aside, { recursive: true, force: true });
-      } catch {
-        /* another writer took it over first */
-      }
-      continue;
-    }
-    if (Date.now() >= deadline) throw new LockBusy(`${path} is locked by another writer (${lockOwner(lock)}); run the same command again`);
+    if (Date.now() >= deadline) throw new LockBusy(lockHeld(lock));
     sleep(delay);
     delay = Math.min(delay * 2, 200);
   }

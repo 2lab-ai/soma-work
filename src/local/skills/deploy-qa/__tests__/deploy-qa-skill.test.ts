@@ -1081,8 +1081,16 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
     expect(ledger).toContain(
       "`ingest` and `record` therefore load, change and save under the ledger's own lock (`<ledger>.lock`, next to the file)",
     );
+    expect(ledger).toContain("exit 3 = the ledger's lock stayed held for the whole wait (below)");
+    // Re-review of PR #1601: a stale lock is never taken over; busy and abandoned are told apart and reported.
+    expect(ledger).not.toContain('is taken over');
+    expect(ledger).toContain('The lock is never taken over, because a takeover cannot be made atomic.');
+    expect(ledger).toMatch(/\*\*busy\*\* \(`… is held by another ledger command[^\n]*→ run the same command once more/);
+    expect(ledger).toMatch(
+      /\*\*abandoned\*\* \(`… looks abandoned[^\n]*the run never removes the lock and never guesses the lists/,
+    );
     expect(ledger).toContain(
-      "exit 3 = another writer held the ledger's lock for the whole wait (run the same command again)",
+      "its final post carries the message exactly as printed (the lock's path and owner) and the status line `deployed, QA incomplete: ledger locked`",
     );
     expect(ledger).toContain('(`__proto__`, `constructor` and `prototype` are refused)');
   });
