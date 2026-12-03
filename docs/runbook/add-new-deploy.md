@@ -595,7 +595,7 @@ Deploy 스텝은 이 스크립트를 두 번 부른다:
 - 어드민 버튼(env-access WU4, #1212): **✅ 수락 (이 스레드)** = 그 요청자가 그 스레드에서만 12시간 동안 그 스킬을 쓴다
   (한 배포가 같은 스킬을 여러 번 부르므로 그 실행 한 번이다. 메모리에만 있어 재시작하면 사라진다). **❌ 거절** = 허용 없음.
   **📋 이 스킬 항상** = 그 요청자에게 그 스킬을 영구 허용. **🌐 `<환경>` 전체 항상** = 그 스킬이 속한 환경(아래)의 모든
-  스킬과 그 환경 서버의 server-tools 도구(`ssh_exec`·`gh_pr` 포함)를 그 요청자에게 영구 허용 — 스킬이 어느 환경에도
+  스킬과 그 환경 서버의 server-tools 도구(`ssh_exec`·GitHub 승인 · 머지 포함)를 그 요청자에게 영구 허용 — 스킬이 어느 환경에도
   속하지 않으면 이 버튼은 없다. WU4 전에 나간 카드의 **🌐 모든 환경 스킬 항상 허용**은 계속 처리된다.
   영구 허용은 `DATA_DIR/env-skill-grants.json`(`{allowAll, perSkill, perEnvironment}`)에 원자적으로 저장된다.
 - 환경 = `config.json` `server-tools`의 한 절에 `envUser`(`env:<org>-dev2`)와 `skills`(`plugin:skill` 또는 `plugin:*`)를
