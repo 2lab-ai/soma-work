@@ -283,16 +283,21 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
     const host = await main.services.nodeProcesses();
     // Both switches are on for this host (`dispatch: true`): the node process source exists.
     if (!host) throw new Error('no node process source with both switches on');
-    /** What each card's last process read answered (printed when the test fails). */
-    const lastRead = new Map<string, string>();
+    /** Every process read the waits made, in order (printed when the test fails): when, how long, what came back. */
+    const reads: string[] = [];
+    const testStart = Date.now();
     const sleepOf = async (card: Card): Promise<ProcessSample | undefined> => {
+      const asked = Date.now();
+      const stamp = () => `+${asked - testStart}ms ${card.name} (${Date.now() - asked}ms)`;
       const snap = await host.fresh(card.sessionKey, 0).catch((error: Error) => {
-        lastRead.set(card.name, `read failed: ${error.message}`);
+        reads.push(`${stamp()} failed: ${error.message}`);
         return null;
       });
       if (snap) {
-        const tree = snap.sessions[0]?.processes.map((p) => `${p.pid}:${p.name}:${p.state}`) ?? [];
-        lastRead.set(card.name, tree.length ? tree.join(' ') : 'no tree (no live turn, or its CLI is not running)');
+        const tree = snap.sessions[0]?.processes.map((p) => `${p.pid}<${p.ppid} ${p.name} ${p.state}`) ?? [];
+        reads.push(`${stamp()} ok: ${tree.length ? tree.join(', ') : 'no tree (its CLI is not running)'}`);
+      } else if (!reads[reads.length - 1]?.includes(' failed: ')) {
+        reads.push(`${stamp()} no live node turn for the card yet`);
       }
       const found = snap?.sessions[0]?.processes.find((p) => p.name === 'sleep');
       const over = settled.get(card.name);
@@ -396,7 +401,8 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
         [
           '[rn6-receipt] V6.1 failed — what the test saw:',
           `  Bash results: ${JSON.stringify(Object.fromEntries(toolResults))}`,
-          `  last process reads: ${JSON.stringify(Object.fromEntries(lastRead))}`,
+          `  process reads (${reads.length}):`,
+          ...(reads.length > 80 ? [...reads.slice(0, 20), '    …', ...reads.slice(-60)] : reads).map((r) => `    ${r}`),
           ...done.map(
             (turn, i) =>
               `  turn ${i === 0 ? 'A' : 'B'}: ${turn.error ? `error ${turn.error.message}` : 'no error'}; result ${
@@ -404,7 +410,7 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
               }; stderr tail ${JSON.stringify(turn.stderr().slice(-600))}`,
           ),
           '  agent log tail:',
-          ...agentLog.slice(-30).map((line) => `    ${line}`),
+          ...agentLog.slice(-60).map((line) => `    ${line}`),
         ].join('\n'),
       );
       throw failure;

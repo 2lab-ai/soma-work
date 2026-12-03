@@ -627,6 +627,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
         } else if (received.ch === 'rpc' && received.type === 'call' && !proxied) {
           // RN-6 — a call the main side made before this turn's spawn reached the node (its process tree, a file): the
           // turn proxy does not serve the turn yet. Answered now, so the main side never waits out its timeout for it.
+          log(`channel ${frame.channelId}: a ${received.method} call came before the turn started here; answered so`);
           inner.send({
             ch: 'rpc',
             type: 'fail',

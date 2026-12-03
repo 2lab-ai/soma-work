@@ -564,7 +564,11 @@ export async function startTurnProxy(options: {
       if (!turn.processes) return fail('this turn has no process host');
       void turn.processes.answer(frame.method, frame.params).then(
         (result) => reply({ ch: 'rpc', type: 'result', id: frame.id, result }),
-        (error: Error) => fail(error?.message ?? 'the turn’s processes could not be read'),
+        (error: Error) => {
+          const message = error?.message ?? 'the turn’s processes could not be read';
+          log(`turn proxy: a ${frame.method} call failed: ${message}`);
+          fail(message);
+        },
       );
       return;
     }
