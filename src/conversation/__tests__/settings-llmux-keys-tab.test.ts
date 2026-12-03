@@ -118,6 +118,13 @@ describe('Claude Code 키 tab — the one-time rotation of everyone’s key', ()
     expect(r.lkBulkHtml(null, users)).toContain('아직 안 했습니다');
   });
 
+  it('a marker that cannot be read says the pass is skipped, as an alert — not that it will run', () => {
+    const html = r.lkBulkHtml(null, users, true);
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('기록 파일을 읽을 수 없어');
+    expect(html).not.toContain('아직 안 했습니다');
+  });
+
   it('done: when, how many were rotated, and the llmux keys it left alone by name', () => {
     const html = r.lkBulkHtml(
       {

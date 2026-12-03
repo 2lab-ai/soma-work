@@ -134,6 +134,7 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
         },
       ],
       bulkRotation: null,
+      bulkRotationUnreadable: false,
     });
     // Metadata only — never the secret or its prefix.
     expect(JSON.stringify(res.body)).not.toContain('lmk-');

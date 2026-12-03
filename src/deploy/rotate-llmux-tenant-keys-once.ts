@@ -15,9 +15,9 @@
  * Runs at boot in llmux mode, before Slack starts, so no turn is running on an old secret. Per DATA_DIR once: the
  * marker (`.llmux-tenant-keys-rotate-once-2026-12-03.json`) records who was rotated. A key llmux refused to rotate
  * keeps its old secret, is reported through `onResult` (the daemon marks the person's switch-off pending, so the tab
- * offers 다시 교체), and is retried on the next boot (only the ones left), up to three boots. After three failures in
- * a row in one pass the rest wait for the next boot instead of holding up startup — such a pass never closes the
- * pass, so nobody untried is written off. llmux unreachable or not in llmux mode: nothing is written, the next boot
+ * offers 다시 교체), and is retried on the next boot (only the ones left) — three tries per person, people never tried
+ * first. After three failures in a row in one pass the rest wait for the next boot instead of holding up startup;
+ * their tries are not counted, so nobody untried is written off. llmux unreachable or not in llmux mode: nothing is written, the next boot
  * tries again. A marker that exists but cannot be read skips the pass (never rotates everyone again). Never throws
  * for llmux trouble; the marker holds only user ids, key ids and names — no secret.
  */
@@ -31,14 +31,14 @@ import { planTenantKeyRotation, rotateTenantKey } from '../auth/llmux-tenant-key
 /** Presence of this file with `done: true` in DATA_DIR = the pass is over. */
 export const ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03.json';
 
-/** Boots that may retry the keys llmux refused before the pass is closed with them listed as failed. */
-const MAX_RUNS = 3;
+/** Tries per person before the pass stops retrying their key (it stays pending on the tab for a manual retry). */
+const MAX_ATTEMPTS = 3;
 /** Failures in a row that end one pass early (llmux went away): the rest wait for the next boot. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 export interface LlmuxTenantKeysRotationMarker {
   version: 1;
-  /** The pass is over: every key was handled, or {@link MAX_RUNS} boots tried. */
+  /** The pass is over: every held key was handled, or tried {@link MAX_ATTEMPTS} times. */
   done: boolean;
   /** Boots that ran the pass. */
   runs: number;
@@ -50,6 +50,8 @@ export interface LlmuxTenantKeysRotationMarker {
   revoked: string[];
   /** Users whose key still has its old secret (llmux refused, or not reached this pass). */
   failed: string[];
+  /** Tries so far per user whose key is not handled yet — a pass cut short does not count for people it never tried. */
+  attempts?: Record<string, number>;
   /** llmux keys this pass does not rotate (see the module comment). */
   untouched: Array<{ id: string; name: string }>;
 }
@@ -59,7 +61,7 @@ export type RotateLlmuxTenantKeysOutcome =
   | 'done'
   /** Some keys keep their old secret; the next boot retries them. */
   | 'partial'
-  /** Some keys still keep their old secret after {@link MAX_RUNS} boots; the pass is closed. */
+  /** Some keys still keep their old secret after {@link MAX_ATTEMPTS} tries each; the pass is closed. */
   | 'gave-up'
   | 'marker-present'
   /** The marker exists but cannot be read: the pass is skipped rather than run again for everyone. */
@@ -123,6 +125,11 @@ function readMarker(dataDir: string): MarkerRead {
   }
 }
 
+/** Whether the marker exists but cannot be read — the pass is then skipped (the tab says so). Never throws. */
+export function isLlmuxTenantKeysRotationMarkerUnreadable(dataDir: string): boolean {
+  return readMarker(dataDir).state === 'unreadable';
+}
+
 /** The marker of the pass in `dataDir`, or `null` when it never ran or cannot be read. Never throws. */
 export function readLlmuxTenantKeysRotationMarker(dataDir: string): LlmuxTenantKeysRotationMarker | null {
   const read = readMarker(dataDir);
@@ -146,7 +153,12 @@ export async function rotateLlmuxTenantKeysOnce(
   if (!planned.ok) return { outcome: 'llmux-unreachable', ...empty, reason: planned.reason };
 
   const handled = new Set([...(previous?.rotated ?? []), ...(previous?.revoked ?? [])]);
-  const targets = planned.plan.held.filter((userId) => !handled.has(userId));
+  const attempts: Record<string, number> = { ...(previous?.attempts ?? {}) };
+  const triesOf = (userId: string): number => attempts[userId] ?? 0;
+  // People never tried go first, so a few keys llmux keeps refusing never block everyone behind them.
+  const targets = planned.plan.held
+    .filter((userId) => !handled.has(userId) && triesOf(userId) < MAX_ATTEMPTS)
+    .sort((a, b) => triesOf(a) - triesOf(b) || a.localeCompare(b));
 
   const rotated: string[] = [];
   const revoked: string[] = [];
@@ -165,6 +177,8 @@ export async function rotateLlmuxTenantKeysOnce(
     if (kind === 'rotated') rotated.push(userId);
     else if (kind === 'revoked') revoked.push(userId);
     else failed.push(userId);
+    if (kind === 'failed') attempts[userId] = triesOf(userId) + 1;
+    else delete attempts[userId];
     inARow = kind === 'failed' ? inARow + 1 : 0;
     try {
       params.onResult?.(userId, kind);
@@ -174,9 +188,13 @@ export async function rotateLlmuxTenantKeysOnce(
   }
 
   const runs = (previous?.runs ?? 0) + 1;
-  // A pass cut short never closes the pass: the people it never tried must not be written off.
+  // People the planner skipped for using up their tries stay listed as failed.
+  const exhausted = planned.plan.held.filter((userId) => !handled.has(userId) && triesOf(userId) >= MAX_ATTEMPTS);
+  const stillFailing = [...new Set([...failed, ...exhausted])];
+  // Closed only when nobody is left to try: every remaining failure has used up its tries.
+  const anyLeft = stillFailing.some((userId) => triesOf(userId) < MAX_ATTEMPTS);
   const outcome: RotateLlmuxTenantKeysOutcome =
-    failed.length === 0 ? 'done' : runs >= MAX_RUNS && !cutShort ? 'gave-up' : 'partial';
+    stillFailing.length === 0 ? 'done' : anyLeft || cutShort ? 'partial' : 'gave-up';
   const marker: LlmuxTenantKeysRotationMarker = {
     version: 1,
     done: outcome !== 'partial',
@@ -184,7 +202,8 @@ export async function rotateLlmuxTenantKeysOnce(
     at: (params.now ? params.now() : new Date()).toISOString(),
     rotated: union(previous?.rotated ?? [], rotated),
     revoked: union(previous?.revoked ?? [], revoked),
-    failed: [...failed].sort(),
+    failed: [...stillFailing].sort(),
+    attempts,
     untouched: planned.plan.untouched,
   };
   atomicWriteJson(markerFile, marker);

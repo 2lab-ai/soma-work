@@ -77,7 +77,10 @@ function lkRow(u, editable) {
 }
 // The one-time pass that rotated everyone's key (its marker): when, how many, who still has the old key, and the
 // llmux keys it did not touch (not this soma-work's people) — by name.
-function lkBulkHtml(b, users) {
+function lkBulkHtml(b, users, unreadable) {
+  if (!b && unreadable) {
+    return '<div class="lk-banner" role="alert"><span>모든 사람의 키를 한 번 교체하는 작업의 기록 파일을 읽을 수 없어 그 작업을 건너뜁니다 — 데이터 폴더의 .llmux-tenant-keys-rotate-once-2026-12-03.json을 확인하세요.</span></div>';
+  }
   if (!b) {
     return '<div class="lk-banner" role="note"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux 모드로 다음에 시작할 때 한 번 돕니다.</span></div>';
   }
@@ -137,7 +140,7 @@ function renderLlmuxKeys() {
     return !q || String(u.name || '').toLowerCase().indexOf(q) >= 0 || String(u.id).toLowerCase().indexOf(q) >= 0;
   });
   var editable = adminModeOn();
-  el.innerHTML = lkBanner() + lkBulkHtml(_lk.bulkRotation, all) + groupCard('key로 Claude Code 키 받기', all.length + '명 중 ' + on + '명 켜짐 — 켜져 있던 사람을 끄면 그 사람이 가진 키는 바로 교체되어 더는 쓸 수 없습니다. 다시 켜면 <code>key</code>로 새 키를 받습니다.',
+  el.innerHTML = lkBanner() + lkBulkHtml(_lk.bulkRotation, all, _lk.bulkRotationUnreadable) + groupCard('key로 Claude Code 키 받기', all.length + '명 중 ' + on + '명 켜짐 — 켜져 있던 사람을 끄면 그 사람이 가진 키는 바로 교체되어 더는 쓸 수 없습니다. 다시 켜면 <code>key</code>로 새 키를 받습니다.',
     users.length
       ? '<ul class="lk-rows">' + users.map(function(u) { return lkRow(u, editable); }).join('') + '</ul>'
       : all.length

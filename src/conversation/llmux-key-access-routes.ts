@@ -23,7 +23,10 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isAdminUser } from '../admin-utils';
 import { getAuthMode } from '../auth/auth-runtime';
 import { describeTenantKey, type RetireHeldTenantKeyResult, retireHeldTenantKey } from '../auth/llmux-tenant-keys';
-import { readLlmuxTenantKeysRotationMarker } from '../deploy/rotate-llmux-tenant-keys-once';
+import {
+  isLlmuxTenantKeysRotationMarkerUnreadable,
+  readLlmuxTenantKeysRotationMarker,
+} from '../deploy/rotate-llmux-tenant-keys-once';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { userSettingsStore } from '../user-settings-store';
@@ -111,6 +114,7 @@ export function registerLlmuxKeyAccessRoutes(
       authMode: getAuthMode(),
       users: knownUsers().map((u) => rowOf(u.id, u.name)),
       bulkRotation: readLlmuxTenantKeysRotationMarker(DATA_DIR),
+      bulkRotationUnreadable: isLlmuxTenantKeysRotationMarkerUnreadable(DATA_DIR),
     });
   });
 

@@ -832,7 +832,8 @@ async function start() {
         if (
           rotation.outcome === 'partial' ||
           rotation.outcome === 'gave-up' ||
-          rotation.outcome === 'llmux-unreachable'
+          rotation.outcome === 'llmux-unreachable' ||
+          rotation.outcome === 'marker-unreadable'
         ) {
           logger.warn(summary);
         } else {

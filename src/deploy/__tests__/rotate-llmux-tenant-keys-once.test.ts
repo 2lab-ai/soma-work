@@ -266,4 +266,54 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-unreadable');
     expect(llmux.calls).toEqual([]);
   });
+  it('people never tried go first: three who keep failing do not block the rest at every boot', async () => {
+    for (const u of ['U1', 'U2', 'U3', 'U4', 'U5']) await ensureTenantKey(u, { name: u });
+    // U1–U3 always fail; U4, U5 would succeed but sit behind them.
+    for (const id of ['k-new1', 'k-new2', 'k-new3']) llmux.failRotate.add(id);
+    const first = await rotateLlmuxTenantKeysOnce(params());
+    expect(first).toMatchObject({ outcome: 'partial', rotated: [] });
+    const second = await rotateLlmuxTenantKeysOnce(params());
+    expect(second.rotated).toEqual(['U4', 'U5']);
+  });
+
+  it('the retry budget is per person: a pass cut short does not use up the attempts of people it never tried', async () => {
+    for (const u of ['U1', 'U2', 'U3', 'U4']) await ensureTenantKey(u, { name: u });
+    for (const id of ['k-new1', 'k-new2', 'k-new3', 'k-new4']) llmux.failRotate.add(id);
+    // Boot 1: U1–U3 fail, U4 never tried. Boots 2 and 3: U4 first (untried), then the cut-short again.
+    await rotateLlmuxTenantKeysOnce(params());
+    await rotateLlmuxTenantKeysOnce(params());
+    await rotateLlmuxTenantKeysOnce(params());
+    const marker = readLlmuxTenantKeysRotationMarker(dir);
+    // U4 was tried twice — not three times — so the pass is not closed for it.
+    expect(marker?.attempts?.U4).toBe(2);
+    expect(marker?.done).toBe(false);
+    llmux.failRotate.delete('k-new4');
+    const fourth = await rotateLlmuxTenantKeysOnce(params());
+    expect(fourth.rotated).toContain('U4');
+  });
+
+  it('only keys held for the current llmux address are rotated; a key held for another address is left as it is', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    const other = 'http://10.9.9.9:3456';
+    setLlmuxSettings({ baseUrl: other, apiKey: 'admin-key' });
+    // Nothing held at the other address yet; switch back and rotate at the original one.
+    setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
+    const store = JSON.parse(fs.readFileSync(path.join(dir, 'llmux-tenant-keys.json'), 'utf8'));
+    store.tenants.U2 = {
+      [other]: {
+        id: 'k-elsewhere',
+        secret: 'lmk-elsewhere',
+        keyPrefix: 'lmk-else',
+        name: 'U2',
+        baseUrl: other,
+        issuedAtMs: 1,
+      },
+    };
+    fs.writeFileSync(path.join(dir, 'llmux-tenant-keys.json'), JSON.stringify(store));
+    resetLlmuxTenantKeysForTests(path.join(dir, 'llmux-tenant-keys.json'));
+    llmux.calls.length = 0;
+    const result = await rotateLlmuxTenantKeysOnce(params());
+    expect(result.rotated).toEqual(['U1']);
+    expect(llmux.calls.filter((c) => c.startsWith('POST /llmux/keys/rotate'))).toHaveLength(1);
+  });
 });
