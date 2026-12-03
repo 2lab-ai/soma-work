@@ -20,6 +20,8 @@
  * The node answers facts and does what it is asked about its own turn's processes; who may ask is the main side's
  * judgment (the owner, or an admin — the dashboard's rule).
  */
+
+import { execFileSync } from 'node:child_process';
 import { createCwdReader, type ReadCwds } from '@soma/common/process-sampler/cwd-reader';
 import { createNodeCapacityReader } from '@soma/common/process-sampler/node-capacity';
 import { readLinuxCpuSeconds, runPs, runReadOnly } from '@soma/common/process-sampler/read-only';
@@ -34,7 +36,7 @@ import {
 import { type ReadCpuSeconds, type RunPs, TreeSampler } from '@soma/common/process-sampler/tree-sampler';
 import type { NodeCapacity, ProcessControlResult, ProcessState } from '@soma/common/process-sampler/types';
 import { isProcessAlive } from '@soma/remote-node/process-tree';
-import { isSameProcess, processStartTime } from './cli-processes';
+import { isSameProcess } from './cli-processes';
 
 /**
  * What an identity read says of a pid and a start time: the same process; another program has the pid now; no process
@@ -46,24 +48,57 @@ export type ProcessIdentity = 'same' | 'other' | 'gone' | 'unknown';
 const RELEASE_RETRY_MS = 500;
 const RELEASE_RETRIES = 6;
 
-/** This node's identity read: `kill(pid, 0)` for gone, then `ps` for the start time (a failure reads `unknown`). */
-export function readProcessIdentity(pid: number, startedAt: string): ProcessIdentity {
-  const exists = (): boolean | undefined => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      return code === 'ESRCH' ? false : code === 'EPERM' ? true : undefined;
+/** How long the turn-end identity read may take (ms): it runs right before the cleanup's first signal. */
+const IDENTITY_READ_TIMEOUT_MS = 300;
+
+/** Runs `ps` with these arguments, synchronously, given up (thrown) after `timeoutMs`. */
+export type RunPsSync = (args: readonly string[], timeoutMs: number) => string;
+
+const runPsSync: RunPsSync = (args, timeoutMs) =>
+  execFileSync('ps', [...args], {
+    encoding: 'utf8',
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: timeoutMs,
+    killSignal: 'SIGKILL',
+  });
+
+/**
+ * This node's identity read for many pids at once (ADR 0003: one `ps`, bounded): each pid's start time against the one
+ * recorded — `same`, `other` (another program has the pid now), `gone` (not listed by a `ps` that answered), or
+ * `unknown` for every pid when `ps` failed or timed out (not a process gone).
+ */
+export function readProcessIdentities(
+  wanted: ReadonlyMap<number, string>,
+  run: RunPsSync = runPsSync,
+  timeoutMs = IDENTITY_READ_TIMEOUT_MS,
+): Map<number, ProcessIdentity> {
+  const out = new Map<number, ProcessIdentity>();
+  if (wanted.size === 0) return out;
+  let text: string;
+  try {
+    text = run(['-o', 'pid=,lstart=', '-p', [...wanted.keys()].join(',')], timeoutMs);
+  } catch (error) {
+    const failed = error as { status?: unknown; signal?: unknown; stdout?: unknown; stderr?: unknown };
+    // `ps` exits 1, saying nothing on stderr, when a listed pid is gone (macOS: when none is left); what it printed for
+    // the others stands. A complaint on stderr, a timeout or any other failure: nothing is known.
+    const quiet = failed?.stderr === undefined || String(failed.stderr).trim() === '';
+    if (failed?.status === 1 && !failed.signal && quiet && typeof failed.stdout === 'string') text = failed.stdout;
+    else {
+      for (const pid of wanted.keys()) out.set(pid, 'unknown');
+      return out;
     }
-  };
-  const before = exists();
-  if (before === false) return 'gone';
-  if (before === undefined) return 'unknown';
-  const now = processStartTime(pid);
-  if (now !== undefined) return now === startedAt ? 'same' : 'other';
-  // No start time: gone between the two reads, or `ps` failed.
-  return exists() === false ? 'gone' : 'unknown';
+  }
+  const started = new Map<number, string>();
+  for (const line of text.split('\n')) {
+    const m = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(line);
+    if (m) started.set(Number(m[1]), m[2].replace(/\s+/g, ' '));
+  }
+  for (const [pid, startedAt] of wanted) {
+    const now = started.get(pid);
+    out.set(pid, now === undefined ? 'gone' : now === startedAt ? 'same' : 'other');
+  }
+  return out;
 }
 
 /** The turn's CLI as recorded when it started: with the pid, its start time names it (RN-1). */
@@ -85,10 +120,10 @@ export interface TurnProcessDeps {
   readonly isSameProcess?: (pid: number, startedAt: string) => boolean;
   readonly isProcessAlive?: (pid: number) => boolean;
   /**
-   * The identity read a pause is kept or dropped by (default {@link readProcessIdentity}; with `isSameProcess` given,
-   * one read from it and `isProcessAlive`).
+   * The identity read a pause is kept or dropped by, for all the pids it asks about at once (default
+   * {@link readProcessIdentities} — one bounded `ps`; with `isSameProcess` given, each read from it and `isProcessAlive`).
    */
-  readonly readIdentity?: (pid: number, startedAt: string) => ProcessIdentity;
+  readonly readIdentities?: (wanted: ReadonlyMap<number, string>) => Map<number, ProcessIdentity>;
   readonly releaseRetryMs?: number;
   readonly releaseRetries?: number;
   readonly now?: () => number;
@@ -130,12 +165,17 @@ export function createTurnProcessHost(
   const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
   const same = deps.isSameProcess ?? isSameProcess;
   const alive = deps.isProcessAlive ?? isProcessAlive;
-  const identity =
-    deps.readIdentity ??
+  const identities =
+    deps.readIdentities ??
     (deps.isSameProcess
-      ? (pid: number, startedAt: string): ProcessIdentity =>
-          same(pid, startedAt) ? 'same' : alive(pid) ? 'other' : 'gone'
-      : readProcessIdentity);
+      ? (wanted: ReadonlyMap<number, string>) =>
+          new Map(
+            [...wanted].map(([pid, startedAt]): [number, ProcessIdentity] => [
+              pid,
+              same(pid, startedAt) ? 'same' : alive(pid) ? 'other' : 'gone',
+            ]),
+          )
+      : (wanted: ReadonlyMap<number, string>) => readProcessIdentities(wanted));
   const platform = deps.platform ?? process.platform;
   const newSampler = () => new TreeSampler(deps.runPs, now, deps.readCpuSeconds, deps.readCwds);
   let sampler = newSampler();
@@ -174,11 +214,11 @@ export function createTurnProcessHost(
 
   /** A pause whose process is gone (not in the tree, and confirmed gone or another program now) is dropped. */
   const forgetGone = (processes: readonly { pid: number; startToken: string }[]) => {
-    for (const [pid, startToken] of paused) {
-      if (processes.some((p) => p.pid === pid && p.startToken === startToken)) continue;
-      const who = identity(pid, startToken);
-      if (who === 'gone' || who === 'other') paused.delete(pid);
-    }
+    const missing = new Map(
+      [...paused].filter(([pid, startToken]) => !processes.some((p) => p.pid === pid && p.startToken === startToken)),
+    );
+    if (missing.size === 0) return;
+    for (const [pid, who] of identities(missing)) if (who === 'gone' || who === 'other') paused.delete(pid);
   };
 
   const control = async (call: ProcessControlCall): Promise<ProcessControlResult> => {
@@ -213,8 +253,10 @@ export function createTurnProcessHost(
 
   const release = () => {
     ended = true;
-    for (const [pid, startToken] of paused) {
-      const who = identity(pid, startToken);
+    // Every pause's identity in one bounded read: this runs right before the cleanup's first signal.
+    const read = paused.size > 0 ? identities(new Map(paused)) : new Map<number, ProcessIdentity>();
+    for (const [pid] of paused) {
+      const who = read.get(pid) ?? 'unknown';
       // Confirmed gone, or its pid is another program's now: nothing of the turn to continue.
       if (who === 'gone' || who === 'other') {
         paused.delete(pid);

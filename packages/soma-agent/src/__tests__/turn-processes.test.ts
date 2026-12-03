@@ -9,7 +9,13 @@
 import { FakePs } from '@soma/test-utils/fake-ps';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeProcessControlAnswer, decodeTurnProcessSnapshot } from '../../../common/src/process-sampler/rpc';
-import { createTurnProcessHost, type ProcessIdentity, type TurnCli } from '../turn-processes';
+import {
+  createTurnProcessHost,
+  type ProcessIdentity,
+  type RunPsSync,
+  readProcessIdentities,
+  type TurnCli,
+} from '../turn-processes';
 
 const START_A = 'Mon Dec 1 10:00:00 2026';
 const START_B = 'Mon Dec 1 10:00:05 2026';
@@ -207,11 +213,15 @@ describe('a node turn’s processes (RN-6)', () => {
         // The real rule's answers when `ps` fails: not the same process, not alive — and the identity unknown.
         isSameProcess: (pid: number, startedAt: string) => can(pid) && ps.procs.get(pid)?.start === startedAt,
         isProcessAlive: (pid: number) => can(pid) && ps.procs.has(pid),
-        readIdentity: (pid: number, startedAt: string): ProcessIdentity => {
+        readIdentities: (wanted: ReadonlyMap<number, string>) => {
           state.reads += 1;
-          if (!can(pid)) return 'unknown';
-          const proc = ps.procs.get(pid);
-          return !proc ? 'gone' : proc.start === startedAt ? 'same' : 'other';
+          return new Map(
+            [...wanted].map(([pid, startedAt]): [number, ProcessIdentity] => {
+              if (!can(pid)) return [pid, 'unknown'];
+              const proc = ps.procs.get(pid);
+              return [pid, !proc ? 'gone' : proc.start === startedAt ? 'same' : 'other'];
+            }),
+          );
         },
       });
       return { ps, signals, host, state };
@@ -297,6 +307,113 @@ describe('a node turn’s processes (RN-6)', () => {
       vi.advanceTimersByTime(60_000);
       expect(second.signals).toEqual([
         [400, 'SIGSTOP'],
+        [400, 'SIGCONT'],
+      ]);
+    });
+  });
+
+  describe('review round 2 (astra) — the turn-end identities are read in one bounded `ps`', () => {
+    /** A stand-in for `ps -o pid=,lstart= -p …` over the rig's table: what it was asked, and a switch to time it out. */
+    function fakePs(ps: FakePs) {
+      const calls: Array<{ args: readonly string[]; timeoutMs: number }> = [];
+      const state = { timeout: false };
+      const run: RunPsSync = (args, timeoutMs) => {
+        calls.push({ args, timeoutMs });
+        if (state.timeout)
+          throw Object.assign(new Error('spawnSync ps ETIMEDOUT'), { code: 'ETIMEDOUT', signal: 'SIGKILL' });
+        const pids = String(args[args.indexOf('-p') + 1])
+          .split(',')
+          .map(Number);
+        const lines = pids.flatMap((pid) => {
+          const p = ps.procs.get(pid);
+          return p ? [`${String(pid).padStart(5)} ${p.start}`] : [];
+        });
+        const out = lines.length ? `${lines.join('\n')}\n` : '';
+        // `ps` may exit 1 when a listed pid is gone (macOS: when none is left), with nothing on stderr; what it printed
+        // for the others stands.
+        if (lines.length < pids.length)
+          throw Object.assign(new Error('Command failed'), { status: 1, signal: null, stdout: out, stderr: '' });
+        return out;
+      };
+      return { run, calls, state };
+    }
+
+    it('N pids: one `ps` with a timeout — the same process, another program on the pid, or gone', () => {
+      const ps = machine();
+      ps.set(300, { ppid: 1, start: 'Tue Dec 2 11:00:00 2026', args: '/usr/bin/other' });
+      const { run, calls } = fakePs(ps);
+      const read = readProcessIdentities(
+        new Map([
+          [400, START_CHILD],
+          [300, START_CHILD],
+          [999, START_CHILD],
+        ]),
+        run,
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0].args).toEqual(['-o', 'pid=,lstart=', '-p', '400,300,999']);
+      expect(calls[0].timeoutMs).toBeGreaterThan(0);
+      expect(calls[0].timeoutMs).toBeLessThanOrEqual(1_000);
+      expect(Object.fromEntries(read)).toEqual({ 400: 'same', 300: 'other', 999: 'gone' });
+    });
+
+    it('a `ps` that exits 1 with a complaint (not merely a pid gone): every identity unknown, none gone', () => {
+      const run: RunPsSync = () => {
+        throw Object.assign(new Error('Command failed'), {
+          status: 1,
+          signal: null,
+          stdout: '',
+          stderr: 'ps: process id too large: 999999\n',
+        });
+      };
+      expect(Object.fromEntries(readProcessIdentities(new Map([[400, START_CHILD]]), run))).toEqual({ 400: 'unknown' });
+    });
+
+    it('a `ps` that times out: every identity unknown', () => {
+      const { run, state } = fakePs(machine());
+      state.timeout = true;
+      const read = readProcessIdentities(
+        new Map([
+          [400, START_CHILD],
+          [300, START_CHILD],
+        ]),
+        run,
+      );
+      expect(Object.fromEntries(read)).toEqual({ 400: 'unknown', 300: 'unknown' });
+    });
+
+    it('the turn’s end reads every paused pid in one `ps`; one that times out drops nothing and signals nothing', async () => {
+      const { ps, signals } = rig();
+      const reads = fakePs(ps);
+      const host = createTurnProcessHost('C1:a', () => ({ pid: 200, startedAt: START_A }), {
+        nodeId: 'node_a',
+        runPs: ps.run,
+        readCapacity: capacity,
+        platform: 'darwin',
+        kill: (pid: number, signal: NodeJS.Signals) => {
+          signals.push([pid, signal]);
+        },
+        isSameProcess: (pid: number, startedAt: string) => ps.procs.get(pid)?.start === startedAt,
+        isProcessAlive: (pid: number) => ps.procs.has(pid),
+        readIdentities: (wanted) => readProcessIdentities(wanted, reads.run),
+        releaseRetries: 0,
+      });
+      await host.control({ pid: 300, startToken: START_CHILD, action: 'pause' });
+      await host.control({ pid: 400, startToken: START_CHILD, action: 'pause' });
+      reads.state.timeout = true;
+      host.release();
+      expect(reads.calls).toHaveLength(1);
+      expect(signals).toEqual([
+        [300, 'SIGSTOP'],
+        [400, 'SIGSTOP'],
+      ]);
+      reads.state.timeout = false;
+      host.release();
+      expect(reads.calls).toHaveLength(2);
+      expect(signals).toEqual([
+        [300, 'SIGSTOP'],
+        [400, 'SIGSTOP'],
+        [300, 'SIGCONT'],
         [400, 'SIGCONT'],
       ]);
     });
