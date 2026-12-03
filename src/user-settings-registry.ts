@@ -329,6 +329,10 @@ export const SLACK_SETTER_COVERAGE: Readonly<Record<string, SettingKey | { exclu
   setUserEpicCostLimitUsd: {
     excluded: 'E4 ③ — read by the epic cost cap; shown and edited with the epic lane (E4 ⑨), no Slack command yet',
   },
+  setUserDefaultRunNode: {
+    excluded:
+      '#1535 — the default run location: the settings page Nodes tab sets it (`PUT /api/remote-nodes/default-location`), only on a host with both remote-node switches on',
+  },
   acceptUser: { excluded: 'admin action on another user (accept / deny), not a personal setting' },
   settlePendingUser: { excluded: 'admin decision on a pending sign-up (accept / deny), not a personal setting' },
   removeUserSettings: { excluded: 'admin action on another user (deny), not a personal setting' },

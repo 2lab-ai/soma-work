@@ -301,6 +301,12 @@ interface SessionInitializerDeps {
    * ignored and the session gets a fresh folder). Absent → no override is ever taken.
    */
   placedDirOf?(user: string, dir: string): string | undefined;
+  /**
+   * #1535 (RN-3, R17) — the host's step before a new card's first turn: place it on the node the ingress planned for it
+   * (`routeContext.nodeRun`, host-only) — the owner's own card on the owner's own node, or not at all (true when
+   * placed). Absent → no card is ever placed here.
+   */
+  placeNewCardOnNode?(session: ConversationSession, sessionKey: string, nodeId: string): boolean;
 }
 
 /**
@@ -338,6 +344,59 @@ export class SessionInitializer {
     if (failedDirs.length > 0) {
       sourceSession.sourceWorkingDirs = failedDirs;
     }
+  }
+
+  /**
+   * The session's own folder on the main host (`{BASE_DIRECTORY}/{owner}/session_*`), registered for cleanup when the
+   * session ends. A folder that cannot be registered is removed (no orphan); none made → the shared owner folder.
+   * True when the session has its folder.
+   */
+  private makeMainFolder(
+    session: ConversationSession,
+    owner: string,
+    channel: string,
+    threadTs: string,
+    sessionKey: string,
+  ): boolean {
+    const sessionDir = this.deps.workingDirManager.createSessionBaseDir(owner);
+    if (!sessionDir) {
+      this.logger.warn('Failed to create session working directory, falling back to shared user dir', {
+        sessionKey,
+        user: owner,
+      });
+      return false;
+    }
+    session.sessionWorkingDir = sessionDir;
+    // Auto-register for cleanup on session end
+    if (this.deps.claudeHandler.addSourceWorkingDir(channel, threadTs, sessionDir)) {
+      this.logger.info('Session working directory created', { sessionKey, sessionDir });
+      return true;
+    }
+    // Registration failed -- remove orphan directory to prevent disk leak
+    this.logger.warn('Failed to register session dir for cleanup, removing orphan', { sessionKey, sessionDir });
+    try {
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+    } catch (rmErr) {
+      this.logger.error('Failed to remove orphan session dir', { sessionDir, error: rmErr });
+    }
+    session.sessionWorkingDir = undefined;
+    return false;
+  }
+
+  /**
+   * #1535 (review round 1 of #1571, ADR 0004 §8 · V3.4) — a card made for its owner's node has no main session folder
+   * (its folder is on the node). When it becomes a main card before its first node turn — its node offline at the
+   * ingress plan or at the dispatch gate — it gets one now, as a new main card does. Once: a card with its folder keeps
+   * it; a card still placed on a node gets none. True when the card has its main folder.
+   */
+  giveMainFolder(session: ConversationSession, sessionKey: string): boolean {
+    if (session.nodePlacement) return false;
+    if (session.sessionWorkingDir) return true;
+    const owner = session.ownerId;
+    const channel = session.channelId;
+    const threadTs = session.threadTs;
+    if (!owner || !channel || !threadTs) return false;
+    return this.makeMainFolder(session, owner, channel, threadTs, sessionKey);
   }
 
   /**
@@ -480,6 +539,39 @@ export class SessionInitializer {
       });
     }
 
+    // #1535 (RN-3, R17) — the placement is decided before the first turn: a new card the ingress planned onto its
+    // owner's node (`routeContext.nodeRun`, host-only — a Slack event's is dropped at the door) is placed there now,
+    // before anything can start its turn. An incident or an epic child is never planned there.
+    const nodeRun = event.routeContext?.nodeRun;
+    if (isNewSession && typeof nodeRun === 'string' && nodeRun && !session.incidentRequest && !event.epicChild) {
+      const placed = this.deps.placeNewCardOnNode?.(session, sessionKey, nodeRun) ?? false;
+      this.logger.info(placed ? 'New card placed on its owner’s node' : 'New card not placed on a node', {
+        sessionKey,
+        nodeId: nodeRun,
+      });
+      // Bot review of #1571 — the gate admitted it outside the owner's limit as a node card: it never runs on the main
+      // host instead. Not started; sent again, it is gated as any new card.
+      if (!placed) {
+        await this.deps.slackApi
+          .postMessage(
+            channel,
+            '⚠️ 이 카드를 내 노드에 배치하지 못해 시작하지 않았습니다 — 다시 보내면 메인에서 시작합니다(메인 작업 한도 적용).',
+            { threadTs },
+          )
+          .catch(() => undefined);
+        this.deps.claudeHandler.terminateSession(sessionKey);
+        return {
+          session,
+          sessionKey,
+          isNewSession,
+          userName,
+          workingDirectory,
+          abortController: new AbortController(),
+          halted: true,
+        };
+      }
+    }
+
     // Apply model override to existing sessions too (cron may inject into idle session)
     if (!isNewSession && event.modelOverride && session.model !== event.modelOverride) {
       session.model = event.modelOverride;
@@ -507,32 +599,15 @@ export class SessionInitializer {
           sessionKey,
         });
       }
-      const sessionDir = placedDir ? undefined : this.deps.workingDirManager.createSessionBaseDir(user);
       if (placedDir) {
         session.sessionWorkingDir = placedDir;
         this.logger.info('Session works in the folder its epic placed it in', { sessionKey, dir: placedDir });
-      } else if (sessionDir) {
-        session.sessionWorkingDir = sessionDir;
-        // Auto-register for cleanup on session end
-        const registered = this.deps.claudeHandler.addSourceWorkingDir(channel, threadTs, sessionDir);
-        if (registered) {
-          this.logger.info('Session working directory created', { sessionKey, sessionDir });
-        } else {
-          // Registration failed -- remove orphan directory to prevent disk leak
-          this.logger.warn('Failed to register session dir for cleanup, removing orphan', { sessionKey, sessionDir });
-          try {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-          } catch (rmErr) {
-            this.logger.error('Failed to remove orphan session dir', { sessionDir, error: rmErr });
-          }
-          session.sessionWorkingDir = undefined;
-        }
+      } else if (session.nodePlacement) {
+        // #1535 (review round 1 of #1571, ADR 0004 §8) — a node card's folder is on its node: none on the main host.
+        // It gets one if it becomes a main card before its first node turn (`giveMainFolder`).
+        this.logger.info('A node card — its folder is on its node, none on the main host', { sessionKey });
       } else {
-        this.logger.warn('Failed to create session working directory, falling back to shared user dir', {
-          sessionKey,
-          user,
-          workingDirectory,
-        });
+        this.makeMainFolder(session, user, channel, threadTs, sessionKey);
       }
 
       // Create conversation record and assign ID to session
@@ -1471,6 +1546,8 @@ export class SessionInitializer {
     botSession.workingDirectory = session.workingDirectory;
     botSession.activityState = session.activityState;
     botSession.sessionWorkingDir = session.sessionWorkingDir;
+    // #1535 (RN-3) — a new card placed on its owner's node before its first turn goes on in its new thread on that node.
+    if (session.nodePlacement) botSession.nodePlacement = session.nodePlacement;
     // A safeguards halt travels with the work: the migrated session runs the
     // same blocked content, so it stays locked until an admin lifts it.
     if (session.safeguardHalt) botSession.safeguardHalt = { ...session.safeguardHalt };

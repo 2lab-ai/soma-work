@@ -13,8 +13,15 @@
  *                                       (ended even when the registry write fails; a retry on a deleted node ends
  *                                       them again and answers 200)
  *
+ *
+ * With `remoteNodes.dispatch` on too (#1535, RN-3 — the user's own placements), the 노드 tab's user surfaces:
+ *
+ *   GET    /api/remote-nodes            + `placement: {defaultNode}` and, per node, `mine` · `sandboxOff`
+ *   PUT    /api/remote-nodes/default-location   {nodeId | null}: my default run location — my own live node, or main
+ *   POST   /api/remote-nodes/:id/sandbox        {off}: the node's sandbox switch — its owner only (admin mode neither)
+ *
  * The four node-facing paths take no dashboard sign-in: the registration token, the node's key and the channel token
- * are their credentials. The two `/api/remote-nodes` paths are the dashboard's (its sign-in, admin mode and CSRF).
+ * are their credentials. The `/api/remote-nodes` paths are the dashboard's (its sign-in, admin mode and CSRF).
  *
  * The WebSocket paths are upgraded here, with this module's own `ws` servers — small payload limits, no compression —
  * rather than by `@fastify/websocket` (whose server takes the dashboard's 100 MiB default and deflate): the upgrade
@@ -28,6 +35,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { WebSocketServer } from 'ws';
 import { isEnvironmentId } from '../env-users';
 import { Logger } from '../logger';
+import { type RunLocationDefaults, setDefaultRunLocation } from '../remote-node-placement';
 import type { RemoteNodesConfig } from '../remote-nodes-config';
 import { userSettingsStore } from '../user-settings-store';
 import { defaultAgentBundlePath, readAgentBundle } from './agent-bundle';
@@ -48,6 +56,8 @@ export interface RemoteNodeRouteDeps {
   readonly bundlePath?: string;
   /** Registration attempts per peer address per window. */
   readonly registerRateLimit?: { readonly max: number; readonly windowMs: number };
+  /** #1535 — where the default run locations are kept (the user settings store by default). */
+  readonly runLocation?: RunLocationDefaults;
 }
 
 /** The longest data frame the main side takes from a node (an RN-1 frame carries at most 64 KiB of data). */
@@ -341,6 +351,13 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
     };
   };
 
+  // #1535 (RN-3) — the user surfaces exist only with dispatch on as well (the user's own placements).
+  const userPlacement = config.dispatch === true;
+  const runLocation: RunLocationDefaults = deps.runLocation ?? {
+    get: (userId) => userSettingsStore.getUserDefaultRunNode(userId),
+    set: (userId, nodeId) => userSettingsStore.setUserDefaultRunNode(userId, nodeId),
+  };
+
   server.get('/api/remote-nodes', read, async (request, reply) => {
     const person = personOf(request, reply);
     if (!person) return;
@@ -350,12 +367,81 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
         .active()
         .filter((n) => all || n.owner === person.userId)
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-      reply.header('Cache-Control', 'no-store').send({ nodes: nodes.map(view), all });
+      if (!userPlacement) {
+        reply.header('Cache-Control', 'no-store').send({ nodes: nodes.map(view), all });
+        return;
+      }
+      const defaultNode = runLocation.get(person.userId);
+      reply.header('Cache-Control', 'no-store').send({
+        nodes: nodes.map((n) => ({ ...view(n), mine: n.owner === person.userId, sandboxOff: n.sandboxOff === true })),
+        all,
+        placement: {
+          defaultNode: nodes.some((n) => n.id === defaultNode && n.owner === person.userId) ? defaultNode : null,
+        },
+      });
     } catch (error) {
       logger.error('Listing nodes failed', { error: (error as Error)?.name });
       reply.status(500).send({ error: '노드 목록을 읽지 못했습니다' });
     }
   });
+
+  if (userPlacement) {
+    // My default run location: my own live node, or the main host (`null`). Nobody sets anyone else's.
+    server.put('/api/remote-nodes/default-location', write, async (request, reply) => {
+      const person = personOf(request, reply);
+      if (!person) return;
+      const nodeId = (request.body as { nodeId?: unknown } | null)?.nodeId;
+      if (nodeId !== null && (typeof nodeId !== 'string' || !NODE_ID.test(nodeId))) {
+        reply.status(400).send({ error: 'nodeId는 내 노드의 id이거나 null(메인)이어야 합니다' });
+        return;
+      }
+      const result = setDefaultRunLocation(services.userNodes, runLocation, person.userId, nodeId);
+      if (!result.ok) {
+        reply.status(403).send({ error: result.reason });
+        return;
+      }
+      logger.info('Default run location set', { userId: person.userId, nodeId: result.node?.id ?? 'main' });
+      reply.send({ ok: true, defaultNode: result.node?.id ?? null });
+    });
+
+    // The node's sandbox switch (D3, RN-4c's store): its owner only — an admin in admin mode neither.
+    server.post<{ Params: { id: string } }>('/api/remote-nodes/:id/sandbox', write, async (request, reply) => {
+      const person = personOf(request, reply);
+      if (!person) return;
+      const { id } = request.params;
+      const off = (request.body as { off?: unknown } | null)?.off;
+      if (typeof off !== 'boolean') {
+        reply.status(400).send({ error: 'off는 true 또는 false여야 합니다' });
+        return;
+      }
+      let node: RemoteNodeRecord | undefined;
+      try {
+        node = NODE_ID.test(id) ? services.registry.get(id) : undefined;
+      } catch (error) {
+        logger.error('Reading the node registry failed', { error: (error as Error)?.name });
+        reply.status(500).send({ error: '노드 목록을 읽지 못했습니다' });
+        return;
+      }
+      if (!node || node.revokedAt !== undefined) {
+        reply.status(404).send({ error: '그런 노드가 없습니다' });
+        return;
+      }
+      if (node.owner !== person.userId) {
+        reply
+          .status(403)
+          .send({ error: '노드의 샌드박스는 그 노드의 주인만 바꿉니다 — 관리자 모드로도 바꿀 수 없습니다' });
+        return;
+      }
+      try {
+        const next = services.registry.setSandbox(id, person.userId, { off });
+        logger.info('Node sandbox switched', { nodeId: id, owner: person.userId, off });
+        reply.send({ ok: true, sandboxOff: next.sandboxOff === true });
+      } catch (error) {
+        logger.error('Switching a node’s sandbox failed', { nodeId: id, error: (error as Error)?.name });
+        reply.status(500).send({ error: '노드의 샌드박스 설정을 바꾸지 못했습니다' });
+      }
+    });
+  }
 
   /** A deleted node's git tokens, revoked through GitHub: what the delete's answer says about them. */
   const revokeGitTokensOf = async (

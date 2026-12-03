@@ -188,6 +188,39 @@ describe('ending a turn', () => {
     expect(groupSignals).toEqual(['SIGTERM', 'SIGKILL']);
   });
 
+  it("a blind turn whose group signal goes out later than its targets' still sends each target one SIGKILL before the deadline", async () => {
+    // The group's grace starts when its SIGTERM goes out, a moment after the targets' — here 15 ms later. In that gap
+    // the target is due and the group is not; the target must not get SIGKILL again on every round of the gap.
+    const world: World = { session: [10], marked: [], rows: [], signals: [] };
+    const groupSignals: string[] = [];
+    const end = await endTurnProcesses(
+      { sid: 10, marker: 'm', since: 0 },
+      {
+        ...lookups(world),
+        findMarked: async () => {
+          throw new Error('scan incomplete');
+        },
+        signalGroup: (signal) => {
+          groupSignals.push(signal);
+          if (signal === 'SIGTERM') {
+            const until = Date.now() + 15;
+            while (Date.now() < until) {
+              // the group signal is slow to go out
+            }
+          }
+        },
+        sleep: async () => {},
+      },
+      { killGraceMs: 30 },
+    );
+    expect(end).toBe('blind');
+    expect(world.signals).toEqual([
+      [10, 'SIGTERM'],
+      [10, 'SIGKILL'],
+    ]);
+    expect(groupSignals).toEqual(['SIGTERM', 'SIGKILL']);
+  });
+
   it('an incomplete marker scan still names what it found marked: those are ended too, and the turn is not confirmed', async () => {
     const world: World = { session: [], marked: [], rows: [row(30, 'T30')], signals: [] };
     world.onSignal = (pid, signal) => {

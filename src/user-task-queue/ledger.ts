@@ -8,7 +8,8 @@
  * - `resume`  — a task that was stopped so another could go first (먼저 진행); a host turn carries it on.
  *
  * `waiting` entries stand in line. `admitted` ones were started and are on their way to their turn: they still hold
- * a place until the turn takes it (`take`), so a second release cannot start a task into the same free slot.
+ * a place until the turn takes it (`take`), so a second release cannot start a task into the same free slot — save one
+ * sent to its owner's node (`node`, #1535): a node card holds no slot (D5).
  *
  * It is a line like a lane's (`somalib/work-queue/line.ts`, .prd/36 v2): an entry names its work by keys, and what
  * leaves the line leaves a record — the person's queue history.
@@ -18,6 +19,22 @@ import { isLineRecord, personQueueId } from 'somalib/work-queue/line';
 
 export type UserTaskKind = 'request' | 'resume';
 export type UserTaskState = 'waiting' | 'admitted';
+/**
+ * #1535 (review round 3 of #1571) — where a node card's request is between its gate and its node turn, as the line keeps
+ * it (persisted): `taken` (held to be sent to the node — an admitted entry, no slot, no expiry) → `started` (its node
+ * turn surely started: written before the card is pinned) | `handedToMain` (handed back as a waiting main request — its
+ * card's placement yields to it). Let go (it did not start and the person was told, or its message lives elsewhere now)
+ * is no entry at all.
+ */
+export type NodeRequestState = 'taken' | 'started' | 'handedToMain';
+// Review round 4 of #1571: a request handed back to main is the line's again (`taken`, no node) from its replay's
+// admission until its main turn opens (`started`) — the dispatch keeps the message only in memory until then.
+const NODE_REQUEST_STATES: readonly NodeRequestState[] = ['taken', 'started', 'handedToMain'];
+
+/** The line holds the entry for its node turn (`taken` or `started`): no slot, no expiry, one admission taken already. */
+export function heldForNode(e: Pick<UserTaskEntry, 'nodeRequest'>): boolean {
+  return e.nodeRequest === 'taken' || e.nodeRequest === 'started';
+}
 
 export interface UserTaskThread {
   sessionKey: string;
@@ -45,6 +62,19 @@ export interface UserTaskEntry extends UserTaskThread {
   bypass?: boolean;
   /** The work keys the request names (`keysInText`); absent on an entry saved before keys. */
   keys?: string[];
+  /**
+   * #1535 (RN-3, V3.1) — 내 맥에서 실행: the person sent this waiting card to their own node (its id). Admitted at once,
+   * outside their limit (it holds no slot, D5); its replay carries the node (`routeContext.nodeRun`). A restart keeps it
+   * (review round 1 of #1571): the entry is tried on that node again, once, outside the limit — the ingress checks the
+   * node is still the person's and online, else tells the thread and gates it as a main request.
+   */
+  node?: string;
+  /**
+   * #1535 (review rounds 2–3 of #1571) — a node card's request in the line's one state for it ({@link NodeRequestState}):
+   * held from its replay's admission (or, for a turn that may be its card's first on the node, from its gate) until its
+   * node turn starts, it comes back as a main request, or its run ends — so no restart loses it or runs it twice.
+   */
+  nodeRequest?: NodeRequestState;
 }
 
 export interface UserTaskLedger {
@@ -98,8 +128,9 @@ export function waitingOf(ledger: UserTaskLedger, userId: string): UserTaskEntry
   return ledger.entries.filter((e) => e.userId === userId && e.state === 'waiting');
 }
 
+/** The person's admitted entries that hold a slot: on their way to a main turn (not one sent to a node, #1535). */
 export function admittedOf(ledger: UserTaskLedger, userId: string): UserTaskEntry[] {
-  return ledger.entries.filter((e) => e.userId === userId && e.state === 'admitted');
+  return ledger.entries.filter((e) => e.userId === userId && e.state === 'admitted' && e.node === undefined);
 }
 
 /** 1-based place among the person's waiting entries; 0 when the entry does not wait. */
@@ -136,16 +167,33 @@ export function update(ledger: UserTaskLedger, id: string, patch: Partial<UserTa
 }
 
 /**
+ * Review round 4 of #1571 — a request the line held on its way to its turn (`taken`) is back in line: it waits again —
+ * on its node, or (no node: handed back to main) as the handed main request it is.
+ */
+export function backInLine(e: UserTaskEntry): UserTaskEntry {
+  const { admittedAt: _dropped, ...rest } = e;
+  if (rest.nodeRequest === 'taken') {
+    if (rest.node) delete rest.nodeRequest;
+    else rest.nodeRequest = 'handedToMain';
+  }
+  return { ...rest, state: 'waiting' };
+}
+
+/**
  * After a restart nothing admitted can still be on its way (the process that started it is gone): it waits again,
- * where it stood.
+ * where it stood — one sent to its owner's node keeps that node (#1535, review round 1 of #1571): the line starts it
+ * there again, once, outside the limit. A node request does one thing per state (review round 3 of #1571): `started`
+ * — its node turn ran: never entered again, it stays as the word that its card ran there (a restart may have cut the
+ * pin's save — bot review at 75b7c8df) until the host pins the card from it and lets it go; `taken` — no sign it
+ * started, tried once more as it was sent; `handedToMain` — a main request, as it stood.
  */
 export function recoverAfterRestart(ledger: UserTaskLedger): UserTaskLedger {
   return {
     ...ledger,
-    entries: ledger.entries.map((e) => {
-      if (e.state !== 'admitted') return e;
-      const { admittedAt: _dropped, ...rest } = e;
-      return { ...rest, state: 'waiting' as const };
+    entries: ledger.entries.flatMap((e) => {
+      if (e.state !== 'admitted') return [e];
+      if (e.nodeRequest === 'started') return [e];
+      return [backInLine(e)];
     }),
   };
 }
@@ -169,6 +217,12 @@ export function parseLedger(raw: unknown): UserTaskLedger {
     if (entry.state !== 'waiting' && entry.state !== 'admitted') throw new Error('entry state unknown');
     if (entry.keys !== undefined && (!Array.isArray(entry.keys) || !entry.keys.every((k) => typeof k === 'string'))) {
       throw new Error('entry keys is not a list of keys');
+    }
+    if (entry.nodeRequest !== undefined && !NODE_REQUEST_STATES.includes(entry.nodeRequest)) {
+      throw new Error('entry node request state unknown');
+    }
+    if (entry.node !== undefined && (typeof entry.node !== 'string' || !entry.node)) {
+      throw new Error('entry node is not a node id');
     }
     // A request is replayed as it arrived: one without its message could never run.
     if (entry.kind === 'request') {

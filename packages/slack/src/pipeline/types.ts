@@ -224,6 +224,17 @@ export interface MessageEvent {
      */
     admittedReplay?: string;
     /**
+     * #1535 (RN-3) — the node a new card's first turn runs on: its owner's own, chosen by 내 맥에서 실행 (the replay of
+     * the entry it claimed) or the owner's default run location, checked by the host's ingress plan. The session
+     * initializer places the new session there before its first turn. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    nodeRun?: string;
+    /**
+     * #1535 (review round 2 of #1571) — the request of a node card that fell back to main before its first node turn,
+     * handed back by the line (a replay with its admission). Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    mainFallback?: boolean;
+    /**
      * True only for goal auto-continuation injections. Such a turn must
      * NEVER supersede a live request: if the slot is busy when this event
      * reaches concurrency control, the continuation is dropped (the active

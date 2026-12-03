@@ -3,11 +3,12 @@
  * its turn — Slack, the dashboard, a cron job, a queue replay. A turn reaches a node only when two things meet:
  *
  *   1. a placement on the session (`nodePlacement`) — in production written only by `agent place` (an admin's own card
- *      on the admin's own node, while `remoteNodes.dispatch` is on); the session registry and its archive keep and
- *      restore what is there;
+ *      on the admin's own node, while `remoteNodes.dispatch` is on) and (#1535, RN-3) the user placement rules
+ *      (`src/remote-node-placement.ts` — a person's own card on their own node, with both switches on); the session
+ *      registry and its archive keep and restore what is there;
  *   2. the node-turn port in the options builder's deps (`nodeTurns`) — handed over only by the Claude handler, only as
  *      the dispatch gate (`resolveNodeDispatch`, `src/remote-node-dispatch.ts`) decides: the switch on and the
- *      placement an admin's.
+ *      placement an admin's or the card owner's own.
  *
  * Read from the syntax tree of every production file, so a new writer anywhere fails here. And for every kind of
  * ordinary card the builder neither asks the port nor hands the SDK anything but the local spawner.
@@ -82,14 +83,32 @@ function writersOf(name: string): string[] {
 }
 
 describe('V4a.5 · V5.4 — only `agent place` places a card, only the dispatch gate hands the builder a port', () => {
-  it('only `agent place`, the session registry and its archive write nodePlacement', () => {
+  it('only `agent place`, the user placement rules (RN-3), the session registry and its archive write nodePlacement', () => {
     const writers = writersOf('nodePlacement');
     const files = [...new Set(writers.map((at) => at.slice(0, at.lastIndexOf(':'))))];
     expect(files.sort()).toEqual([
+      'packages/slack/src/pipeline/session-initializer.ts',
+      'src/remote-node-placement.ts',
       'src/session-archive.ts',
       'src/session-registry.ts',
       'src/slack/commands/agent-place-handler.ts',
     ]);
+    // #1535 — the bot-thread migration only carries the placement of the session it moves (the card's work goes on in
+    // the bot's own thread): it makes none.
+    const initializerSource = fs
+      .readFileSync(path.join(REPO_ROOT, 'packages/slack/src/pipeline/session-initializer.ts'), 'utf8')
+      .split('\n');
+    for (const at of writers.filter((w) => w.startsWith('packages/slack/src/pipeline/session-initializer.ts:'))) {
+      const line = initializerSource[Number(at.slice(at.lastIndexOf(':') + 1)) - 1];
+      expect(line, at).toContain('= session.nodePlacement');
+    }
+    // #1535 — the user placement module writes a placement only from its own-card-own-node rule, a pin of the one there,
+    // or none (the node offline before the first turn): every write names one of those.
+    const placementSource = fs.readFileSync(path.join(REPO_ROOT, 'src/remote-node-placement.ts'), 'utf8').split('\n');
+    for (const at of writers.filter((w) => w.startsWith('src/remote-node-placement.ts:'))) {
+      const line = placementSource[Number(at.slice(at.lastIndexOf(':') + 1)) - 1];
+      expect(line, at).toMatch(/own\.placement|pinnedAt|= undefined/);
+    }
     // The archive (review round 1 of #1549, P1 ② a) only copies what the session holds — it makes no placement.
     const archiveSource = fs.readFileSync(path.join(REPO_ROOT, 'src/session-archive.ts'), 'utf8').split('\n');
     for (const at of writers.filter((w) => w.startsWith('src/session-archive.ts:'))) {

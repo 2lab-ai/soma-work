@@ -102,10 +102,18 @@ describe('index.ts — epics as Slack sessions (#854)', () => {
       path.join(__dirname, '..', '..', 'packages', 'slack', 'src', 'pipeline', 'session-initializer.ts'),
       'utf8',
     );
-    const block = section('const placedDir = event.workingDirectoryOverride', '} else if (sessionDir) {', init);
-    expect(block).toMatch(/createSessionBaseDir\(user\)/);
+    // #1535 — the main folder is made in one place (`makeMainFolder`: made for the owner, registered for cleanup); a
+    // placed child takes its epic's folder before that and is not registered.
+    const block = section(
+      'const placedDir = event.workingDirectoryOverride',
+      'this.makeMainFolder(session, user, channel, threadTs, sessionKey);',
+      init,
+    );
     expect(block).toMatch(/if \(placedDir\) \{\s*session\.sessionWorkingDir = placedDir;/);
     expect(block).not.toMatch(/addSourceWorkingDir/);
+    const made = section('private makeMainFolder(', '\n  }\n', init);
+    expect(made).toMatch(/createSessionBaseDir\(owner\)/);
+    expect(made).toMatch(/addSourceWorkingDir\(channel, threadTs, sessionDir\)/);
   });
 });
 

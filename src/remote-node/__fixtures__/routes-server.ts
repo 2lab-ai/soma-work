@@ -9,6 +9,7 @@
  */
 import * as net from 'node:net';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import type { RunLocationDefaults } from '../../remote-node-placement';
 import type { RemoteNodesConfig } from '../../remote-nodes-config';
 import { registerRemoteNodeRoutes } from '../routes';
 import { createRemoteNodeServices, type RemoteNodeServices, type RemoteNodeServicesOptions } from '../services';
@@ -25,6 +26,10 @@ export interface RoutesServerOptions extends Omit<RemoteNodeServicesOptions, 'da
   /** The agent bundle to serve (`dist/agent/soma-agent.mjs` by default). */
   readonly bundlePath?: string;
   readonly registerRateLimit?: { readonly max: number; readonly windowMs: number };
+  /** #1535 — the dispatch switch too (the user's placement routes: default run location, the sandbox switch). */
+  readonly dispatch?: boolean;
+  /** #1535 — where the default run locations are kept (the user settings store by default). */
+  readonly runLocation?: RunLocationDefaults;
 }
 
 /** A port nothing listens on right now. */
@@ -66,7 +71,11 @@ async function testCsrf(request: FastifyRequest, reply: FastifyReply): Promise<v
 export async function startRoutesServer(options: RoutesServerOptions): Promise<RoutesServer> {
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
-  const config: RemoteNodesConfig = { registration: true, publicUrl: url };
+  const config: RemoteNodesConfig = {
+    registration: true,
+    publicUrl: url,
+    ...(options.dispatch ? { dispatch: true } : {}),
+  };
   const services = createRemoteNodeServices({ ...options, dataDir: options.dataDir });
   const server = Fastify({ logger: false });
   // As dashboard.ts registers it: every upgrade is routed through Fastify.
@@ -80,6 +89,7 @@ export async function startRoutesServer(options: RoutesServerOptions): Promise<R
     csrfMiddleware: testCsrf,
     ...(options.bundlePath ? { bundlePath: options.bundlePath } : {}),
     ...(options.registerRateLimit ? { registerRateLimit: options.registerRateLimit } : {}),
+    ...(options.runLocation ? { runLocation: options.runLocation } : {}),
   });
   await server.listen({ port, host: '127.0.0.1' });
   return {

@@ -31,7 +31,12 @@ export type RemoteNodeAuditAction =
    * #1534 — a node turn about to start: `actor` spoke, on `owner`'s node `nodeId`, in `session`; `reason` is
    * `owner-turn` or `admin-turn` (someone other than the owner — the owner is told before it runs, V5.6).
    */
-  | 'turn.start';
+  | 'turn.start'
+  /**
+   * #1546 (carried into #1535) — `agent release`: `actor` (an admin) released `session`, held by the node turns named in
+   * `reason` whose exits the node never confirmed.
+   */
+  | 'session.release';
 
 export interface RemoteNodeAuditRecord {
   action: RemoteNodeAuditAction;

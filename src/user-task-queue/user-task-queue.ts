@@ -9,7 +9,9 @@
  * What passes the gate:
  * - a replay that carries its admission (`takeAdmission` already took it);
  * - a host continuation of a task that already runs (goal loop, auto-resume, a host wake) — it is not a new task;
- * - anything while the person is under the limit and has nothing waiting (no jumping the line).
+ * - anything while the person is under the limit and has nothing waiting (no jumping the line);
+ * - (#1535, D5) a turn of a card on the person's own node (`offLimit`): a personal node card is outside the limit and
+ *   holds no slot — the main cards keep their limit. 내 맥에서 실행 (`runOnNode`) sends a waiting request there.
  *
  * A thread that has an entry waiting holds everything sent to it: a goal continuation is dropped (the waiting entry
  * carries the task on), anything else waits behind it.
@@ -41,8 +43,10 @@ import {
 import {
   admittedOf,
   append,
+  backInLine,
   emptyLedger,
   findEntry,
+  heldForNode,
   lineItemOf,
   positionOf,
   putFirst,
@@ -78,6 +82,12 @@ export interface RunningTask extends UserTaskThread {
   guard?: string;
   /** The work keys the task registered (its requests' keys, its card's issue and PR). */
   keys?: string[];
+  /**
+   * #1535 (RN-3, D5) — a card on its owner's personal node: it runs outside the person's limit, so it holds no slot and
+   * is never the task 먼저 진행 stops to free one. It still counts as the person's work (the same-work check, its own
+   * thread's turn).
+   */
+  offLimit?: boolean;
 }
 
 export interface GateInput extends UserTaskThread {
@@ -107,6 +117,17 @@ export interface GateInput extends UserTaskThread {
    * is never refused as the same work another thread runs. A Slack resend of it is still a resend.
    */
   answersQuestion?: boolean;
+  /**
+   * #1535 (RN-3, D5) — the turn is a personal node card's (its owner's own node, the ingress plan): it runs outside the
+   * person's limit. A Slack redelivery is still a duplicate and the same work is still refused.
+   */
+  offLimit?: boolean;
+  /**
+   * Bot review of #1571 — the replay of a waiting card its owner sent to their node (내 맥에서 실행) that the node can no
+   * longer take: its admission was node-only, so it is gated again as a main request. Its message left the line when it
+   * was claimed — that is no Slack redelivery, so the redelivery check passes it.
+   */
+  requeue?: boolean;
 }
 
 export type GateResult =
@@ -130,8 +151,11 @@ export interface QueuedNoticeContext {
 export interface UserTaskQueueNotifier {
   /** The entry joined the line (a person's request, not a host continuation's). */
   queued(entry: UserTaskEntry, ctx: QueuedNoticeContext): void;
-  /** Its turn came: `turn` — a running task ended; `bypass` — the person let it go first. */
-  started(entry: UserTaskEntry, how: 'turn' | 'bypass'): void;
+  /**
+   * Its turn came: `turn` — a running task ended; `bypass` — the person let it go first; `node` — the person sent it to
+   * their own node (내 맥에서 실행, #1535).
+   */
+  started(entry: UserTaskEntry, how: 'turn' | 'bypass' | 'node'): void;
   /** It left the line: `person` — 대기 취소; `closed` — its thread's session was closed. */
   cancelled(entry: UserTaskEntry, why?: 'person' | 'closed'): void;
   /** `victim` was stopped so `first` could go first; it carries on after. */
@@ -187,7 +211,22 @@ export interface UserQueueView {
 }
 
 /** What the ingress needs of the queue (`SlackHandler.handleMessage`). */
-export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'dropSession'>;
+export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'dropSession'> &
+  // #1535 (review rounds 2–3 of #1571) — a node card's request held by the line, in its one state (optional: a port
+  // without them holds none).
+  Partial<
+    Pick<
+      UserTaskQueue,
+      | 'entry'
+      | 'holdForNode'
+      | 'nodeRequestStarted'
+      | 'startedNodeRequests'
+      | 'handOffToMain'
+      | 'releaseNodeRequest'
+      | 'putBackNodeRequest'
+      | 'handedToMain'
+    >
+  >;
 
 export type StopOutcome = 'stopped' | 'pending' | 'gone';
 
@@ -265,6 +304,9 @@ export class UserTaskQueue {
         this.hostReservations.delete(input.sessionKey);
         return { action: 'run' };
       }
+      // #1535 (D5, review round 1 of #1571) — a personal node card's host turn: outside the limit, it needs no slot
+      // (pr-watch sends it without reserving one).
+      if (input.offLimit) return { action: 'run' };
       // Its reservation is gone (taken, or expired on the way): it runs only into a free slot. It never lines up as a
       // request — in the ledger a merged PR or a closed session could no longer take it back.
       return this.hasFreeSlot(input.userId, input.sessionKey) ? { action: 'run' } : { action: 'drop' };
@@ -273,7 +315,7 @@ export class UserTaskQueue {
     // already in line — or one that just left it — is not a second request.
     const key = messageKeyOf(input.sessionKey, input.message);
     // 그래도 시작's resend is that request sent on by the host, once — not a Slack retry of it.
-    if (key && !input.sameWorkOk) {
+    if (key && !input.sameWorkOk && !input.requeue) {
       if (this.ledger.entries.some((e) => messageKeyOf(e.sessionKey, e.message) === key))
         return { action: 'duplicate' };
       this.pruneRecentlyLeft();
@@ -289,6 +331,8 @@ export class UserTaskQueue {
         if (claimed.length > 0 && free.length === 0) return this.refuseSameWork(input, keys, claimed);
       }
     }
+    // #1535 (D5) — a personal node card is outside the limit: it neither waits for a slot nor takes one.
+    if (input.offLimit) return { action: 'run' };
     const limit = this.deps.limitFor(input.userId);
     if (limit === UNLIMITED) return { action: 'run' };
 
@@ -299,7 +343,7 @@ export class UserTaskQueue {
       return this.enqueue(
         input,
         limit,
-        this.othersRunning(input.userId, input.sessionKey),
+        this.slotHolders(input.userId, input.sessionKey),
         input.continuation === 'none',
       );
     }
@@ -311,7 +355,7 @@ export class UserTaskQueue {
       return { action: 'drop' };
     }
 
-    const running = this.othersRunning(input.userId, input.sessionKey);
+    const running = this.slotHolders(input.userId, input.sessionKey);
     const holding = this.holdingElsewhere(input.userId, input.sessionKey);
     if (holding < limit && waitingOf(this.ledger, input.userId).length === 0) return { action: 'run' };
     return this.enqueue(input, limit, running, true);
@@ -323,10 +367,120 @@ export class UserTaskQueue {
    */
   takeAdmission(entryId: string, sessionKey: string): boolean {
     const entry = findEntry(this.ledger, entryId);
-    if (!entry || entry.state !== 'admitted' || entry.sessionKey !== sessionKey) return false;
-    this.commit(remove(this.ledger, entryId));
+    if (!entry || entry.state !== 'admitted' || entry.sessionKey !== sessionKey || heldForNode(entry)) return false;
+    // #1535 (review round 2 of #1571) — a request sent to a node stays held (`taken`) until its node turn starts, it
+    // comes back as a main request or its run ends: the line, not the process, keeps it. Review round 4: so does one
+    // handed back to main, until its main turn opens.
+    const held = entry.node !== undefined || entry.nodeRequest === 'handedToMain';
+    this.commit(held ? update(this.ledger, entryId, { nodeRequest: 'taken' }) : remove(this.ledger, entryId));
     this.rememberLeft(entry);
     return true;
+  }
+
+  /**
+   * #1535 (review rounds 2–3 of #1571) — a turn the gate planned as its card's first on the node (a new card on its
+   * owner's default node, a placed card not yet pinned): its request is held like a claimed one (`taken`, holding no
+   * slot) until its node turn starts. Its entry's id.
+   */
+  holdForNode(
+    input: Pick<GateInput, 'userId' | 'sessionKey' | 'channel' | 'threadTs' | 'text' | 'message'>,
+    nodeId: string,
+  ): string {
+    const now = this.now();
+    const entry: UserTaskEntry = {
+      id: this.newId(),
+      userId: input.userId,
+      kind: 'request',
+      sessionKey: input.sessionKey,
+      channel: input.channel,
+      threadTs: input.threadTs,
+      preview: previewOf(input.text),
+      enqueuedAt: now,
+      state: 'admitted',
+      admittedAt: now,
+      node: nodeId,
+      nodeRequest: 'taken',
+      message: JSON.parse(JSON.stringify(input.message)) as Record<string, unknown>,
+    };
+    this.commit(append(this.ledger, entry));
+    return entry.id;
+  }
+
+  /**
+   * Review round 3 of #1571 — the node turn of the request held for these threads surely started (its CLI opened on the
+   * node): `started`, persisted before the card is pinned — from here a restart never enters it again. `cardKey` — the
+   * key its card is found under (its work thread after a bot-thread migration): a restart pins that card from it.
+   */
+  nodeRequestStarted(sessionKeys: readonly string[], cardKey?: string): void {
+    const held = this.ledger.entries.filter((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
+    if (held.length === 0) return;
+    let next = this.ledger;
+    for (const e of held)
+      next = update(next, e.id, { nodeRequest: 'started', ...(cardKey ? { sessionKey: cardKey } : {}) });
+    this.commit(next);
+  }
+
+  /**
+   * Bot review of #1571 at 75b7c8df — the requests whose node turn started (of these threads, or all): the word that
+   * their card ran on its node, which a restart keeps until the host has pinned the card from it.
+   */
+  startedNodeRequests(sessionKeys?: readonly string[]): UserTaskEntry[] {
+    return this.ledger.entries.filter(
+      (e) => e.nodeRequest === 'started' && (!sessionKeys || sessionKeys.includes(e.sessionKey)),
+    );
+  }
+
+  /**
+   * Review round 4 of #1571 — a held request the ingress cannot send now (the host prepares to shut down): back in line
+   * as a restart would put it (`backInLine` — its node kept), the line its only owner. False when it holds no such entry.
+   */
+  putBackNodeRequest(entryId: string): boolean {
+    const entry = findEntry(this.ledger, entryId);
+    if (entry?.nodeRequest !== 'taken') return false;
+    this.commit({ ...this.ledger, entries: this.ledger.entries.map((e) => (e.id === entryId ? backInLine(e) : e)) });
+    return true;
+  }
+
+  /**
+   * Review round 3 of #1571 — the run of a held node request is over, or it never went (the person was told, or its
+   * message lives elsewhere now): a `taken` or `started` entry leaves. Never one handed back to main (a main request now).
+   */
+  releaseNodeRequest(entryId: string): void {
+    const entry = findEntry(this.ledger, entryId);
+    if (!entry || !heldForNode(entry)) return;
+    this.commit(remove(this.ledger, entryId));
+  }
+
+  /**
+   * #1535 (review round 2 of #1571, V3.4) — the node card falls back to main: the request held for it comes back, in
+   * one write, as a main request ahead of its owner's others — on the card's own thread `to` (a bot-thread migration
+   * moved it), its message as `rewrite` makes it. False when nothing is held for these threads.
+   */
+  handOffToMain(
+    sessionKeys: readonly string[],
+    to: { readonly sessionKey: string; readonly channel: string; readonly threadTs: string },
+    rewrite: (message: Record<string, unknown>) => Record<string, unknown> = (m) => m,
+  ): boolean {
+    const held = this.ledger.entries.find((e) => e.nodeRequest === 'taken' && sessionKeys.includes(e.sessionKey));
+    if (!held?.message) return false;
+    const { node: _node, admittedAt: _admitted, ...rest } = held;
+    const main: UserTaskEntry = {
+      ...rest,
+      ...to,
+      state: 'waiting',
+      nodeRequest: 'handedToMain',
+      message: JSON.parse(JSON.stringify(rewrite(held.message))) as Record<string, unknown>,
+    };
+    this.commit(putFirst(this.ledger, main));
+    return true;
+  }
+
+  /**
+   * Review round 3 of #1571 — a request of these threads was handed back to main and is on its way: its card is a main card
+   * (the plan drops a placement a restart left behind), and the thread's follow-ups do not go ahead of it.
+   */
+  handedToMain(sessionKeys: readonly string[]): boolean {
+    return this.ledger.entries.some((e) => e.nodeRequest === 'handedToMain' && sessionKeys.includes(e.sessionKey));
   }
 
   /** Start what may start: for one person, or for everyone who waits. */
@@ -344,7 +498,7 @@ export class UserTaskQueue {
 
     this.expireAdmissions();
     const limit = this.deps.limitFor(entry.userId);
-    const running = this.othersRunning(entry.userId, entry.sessionKey);
+    const running = this.slotHolders(entry.userId, entry.sessionKey);
     const holding = this.holdingElsewhere(entry.userId, entry.sessionKey);
     if (holding < limit) {
       this.admitAndStart(entry, 'bypass', true);
@@ -416,6 +570,30 @@ export class UserTaskQueue {
       return;
     }
     this.release(this.ownerOf(pending));
+  }
+
+  /**
+   * #1535 (RN-3, V3.1) — 내 맥에서 실행: the person's waiting request leaves the line and starts now on their own node
+   * (`nodeId`, checked by the caller — own node, online), outside their limit. Synchronous check-and-set, so the line's
+   * own release and a second click in the same tick find it no longer waiting: it starts once. The owner only — an admin
+   * neither (R16: nobody sends someone else's card to a node).
+   */
+  runOnNode(entryId: string, by: string, nodeId: string): QueueActionResult {
+    const entry = findEntry(this.ledger, entryId);
+    if (!entry) return { ok: false, reason: 'not-found' };
+    if (entry.userId !== by) return { ok: false, reason: 'forbidden' };
+    if (entry.state !== 'waiting' || entry.kind !== 'request') return { ok: false, reason: 'not-waiting' };
+    this.startOnNode(entry, nodeId);
+    return { ok: true };
+  }
+
+  /** The waiting request leaves the line and starts on the node, outside the limit (it takes no slot, D5). */
+  private startOnNode(entry: UserTaskEntry, nodeId: string): void {
+    const now = this.now();
+    const admitted: UserTaskEntry = { ...entry, state: 'admitted', admittedAt: now, node: nodeId };
+    const started = recordOf(entry, 'started', now, { reason: 'node', startedAt: now });
+    this.commit(this.withRecords(update(this.ledger, entry.id, admitted), started));
+    this.startAdmitted(admitted, 'node');
   }
 
   /** Take a waiting entry out of line. */
@@ -676,12 +854,20 @@ export class UserTaskQueue {
   }
 
   private releaseUser(userId: string): void {
+    // #1535 (review round 1 of #1571) — a request its owner sent to their node before a restart: tried on that node
+    // again, once, outside the limit (the ingress checks the node is still theirs and online).
+    for (const entry of waitingOf(this.ledger, userId)) {
+      if (entry.kind === 'request' && entry.node) this.startOnNode(entry, entry.node);
+    }
     const limit = this.deps.limitFor(userId);
     // Bounded: every pass admits or drops one entry.
     for (let guard = 0; guard < 1000; guard++) {
       const line = waitingOf(this.ledger, userId);
       let next: UserTaskEntry | undefined;
       for (const candidate of line) {
+        // A request sent to a node starts on its node (above), never into a main slot — one put back during a
+        // shutdown is not tried again here (review round 4 of #1571).
+        if (candidate.node) continue;
         if (limit !== UNLIMITED) {
           // Reservations of host events on their way hold their slots too.
           if (this.holdingElsewhere(userId, candidate.sessionKey) >= limit) return;
@@ -717,7 +903,7 @@ export class UserTaskQueue {
     this.startAdmitted(admitted, how);
   }
 
-  private startAdmitted(entry: UserTaskEntry, how: 'turn' | 'bypass'): void {
+  private startAdmitted(entry: UserTaskEntry, how: 'turn' | 'bypass' | 'node'): void {
     this.safe(() => this.deps.notify?.started(entry, how));
     try {
       this.deps.start(entry);
@@ -735,13 +921,18 @@ export class UserTaskQueue {
     return this.deps.runningTasks(userId).filter((t) => t.sessionKey !== sessionKey);
   }
 
+  /** What of the person runs in other threads and holds a slot: not a personal node card's task (#1535, D5). */
+  private slotHolders(userId: string, sessionKey: string): RunningTask[] {
+    return this.othersRunning(userId, sessionKey).filter((t) => !t.offLimit);
+  }
+
   /**
    * The slots the person's other threads hold: running, admitted on their way, or reserved by a host event — one per
    * thread, however many of these it is at once (a thread admitted and reserved holds one slot).
    */
   private holdingElsewhere(userId: string, sessionKey: string): number {
     const held = new Set<string>();
-    for (const t of this.othersRunning(userId, sessionKey)) held.add(t.sessionKey);
+    for (const t of this.slotHolders(userId, sessionKey)) held.add(t.sessionKey);
     for (const e of admittedOf(this.ledger, userId)) if (e.sessionKey !== sessionKey) held.add(e.sessionKey);
     for (const [key, r] of this.hostReservations) if (r.userId === userId && key !== sessionKey) held.add(key);
     return held.size;
@@ -750,7 +941,10 @@ export class UserTaskQueue {
   private expireAdmissions(): void {
     const cutoff = this.now() - ADMISSION_TTL_MS;
     for (const [key, r] of this.hostReservations) if (r.at < cutoff) this.hostReservations.delete(key);
-    const stale = this.ledger.entries.filter((e) => e.state === 'admitted' && (e.admittedAt ?? 0) < cutoff);
+    // A held node request (`taken`, `started`) is not an admission on its way: it waits for its node turn, not a slot.
+    const stale = this.ledger.entries.filter(
+      (e) => e.state === 'admitted' && !heldForNode(e) && (e.admittedAt ?? 0) < cutoff,
+    );
     if (stale.length === 0) return;
     let next = this.ledger;
     for (const e of stale) next = remove(next, e.id);

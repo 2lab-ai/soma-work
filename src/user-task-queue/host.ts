@@ -85,12 +85,19 @@ export function resumeEvent(entry: UserTaskEntry): Record<string, unknown> {
   };
 }
 
-/** The held request as it arrived, with its admission. */
+/**
+ * The held request as it arrived, with its admission — and (#1535, 내 맥에서 실행) the node its owner sent it to: the
+ * ingress checks it again and the session initializer places the new card there before its first turn.
+ */
 export function replayEvent(entry: UserTaskEntry): Record<string, unknown> {
   const message = entry.message;
   if (!message) throw new Error('queued request has no message');
-  const route = (message.routeContext as Record<string, unknown> | undefined) ?? {};
-  return { ...message, routeContext: { ...route, userTaskEntryId: entry.id } };
+  // A node named in the stored message is never trusted: only the one its owner sent this entry to.
+  const { nodeRun: _stored, ...route } = (message.routeContext as Record<string, unknown> | undefined) ?? {};
+  return {
+    ...message,
+    routeContext: { ...route, userTaskEntryId: entry.id, ...(entry.node ? { nodeRun: entry.node } : {}) },
+  };
 }
 
 export function createUserTaskQueueHost(deps: UserTaskQueueHostDeps): UserTaskQueueHost {

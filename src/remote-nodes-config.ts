@@ -10,10 +10,12 @@
  * unless `dispatch` is on too.
  *
  * `dispatch` (default false, #1534 RN-5) sends a placed card's turns to its real node. It means something only with
- * `registration` on (alone it is off, with a warning). On, only an admin's placement runs there — `agent place`, an
- * admin's own card on the admin's own node (the user's own placements are RN-3); off, a placed card does not start at
- * all (never on the main host instead) and `agent place` is not a command. `src/remote-node-dispatch.ts` decides it per
- * turn.
+ * `registration` on (alone it is off, with a warning). On, an admin's placement runs there — `agent place`, an admin's
+ * own card on the admin's own node — and (#1535, RN-3) the user surfaces open: a person's own placements (Slack `node`,
+ * the board's 내 맥에서 실행, the default run location in the settings page's 노드 tab), a personal node card outside the
+ * task-queue and CPU limits, and the node owner's sandbox switch (`src/remote-node-placement.ts`). Off, a placed card
+ * does not start at all (never on the main host instead) and neither `agent place` nor `node` is a command.
+ * `src/remote-node-dispatch.ts` decides it per turn.
  *
  * `publicUrl` is the main origin a node dials — https, or plain http on this machine only — and is baked into the
  * install line and the install script. Registration without a usable one stays off (with a warning): a half-on switch

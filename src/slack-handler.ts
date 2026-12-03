@@ -69,6 +69,7 @@ import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
+import { type NodeRunPlanner, pinNodePlacement, setNodeRunLine, type TurnPlan } from './remote-node-placement';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
 import {
@@ -202,6 +203,7 @@ import { TodoManager } from './todo-manager';
 import { TurnNotifier } from './turn-notifier';
 import type { ConversationSession, SessionGoal, SessionGoalStall, SessionIncidentRequest } from './types';
 import { userSettingsStore } from './user-settings-store';
+import type { UserTaskEntry } from './user-task-queue/ledger';
 import type { GateInput, RunningTask, UserTaskGatePort } from './user-task-queue/user-task-queue';
 import { hostWaitFor, waitsOnHost } from './work-queue/host-wait';
 
@@ -395,6 +397,14 @@ interface FollowupSteerOnOpenRow {
   turnEpoch?: number;
   /** Log label: why the row is waiting. */
   what: string;
+}
+
+/**
+ * #1535 (review round 3 of #1571) — the line's hold on the node request a message is (its entry's id, `taken` in the
+ * task-queue ledger) while the ingress has the message: cleared once the hold ends or is handed back to main.
+ */
+interface NodeRequestHold {
+  id?: string;
 }
 
 export class SlackHandler {
@@ -938,6 +948,14 @@ export class SlackHandler {
         } catch {
           return undefined;
         }
+      },
+      // #1535 (RN-3) — a new card the ingress planned onto its owner's node is placed there before its first turn
+      // (the owner's own card on the owner's own node, or not at all — then it runs on the main host).
+      placeNewCardOnNode: (session, sessionKey, nodeId) => {
+        const placed = this.nodeRunPlanner?.placeNewCard(session, sessionKey, nodeId) ?? false;
+        if (!placed)
+          this.logger.warn('A new card planned onto a node was not placed — it runs on the main host', { sessionKey });
+        return placed;
       },
     });
 
@@ -2059,7 +2077,25 @@ export class SlackHandler {
     // shutdown, or queued behind a busy slot, has used its entry and is never replayed a second time. And it is no
     // Slack redelivery: the goal-command dedupe below saw this very ts when it was queued.
     const userTaskAdmitted = this.takeUserTaskAdmission(event, this.resolveFollowupSessionKey(event));
+    // #1535 (review round 3 of #1571) — the node request this message is, held by the line (`taken`), and every way out
+    // of the ingress ends that hold: its run ends it (started, or let go), the fallback hands it back to main, or it is
+    // let go here — before the message is handed anywhere else (one owner), and at the latest when this returns.
+    const nodeHold: NodeRequestHold = { id: userTaskAdmitted ? this.heldNodeRequestOf(event) : undefined };
+    try {
+      await this.admitMessage(event, say, hasSlackMessage, userTaskAdmitted, nodeHold);
+    } finally {
+      this.letGoNodeRequest(nodeHold);
+    }
+  }
 
+  /** {@link handleMessage} past the admission — its synchronous fence included (no `await` before it, as there). */
+  private async admitMessage(
+    event: MessageEvent,
+    say: Parameters<SlackHandler['handleMessage']>[1],
+    hasSlackMessage: boolean,
+    userTaskAdmitted: boolean,
+    nodeHold: NodeRequestHold,
+  ): Promise<void> {
     // First admission point: restored items are only trustworthy once the
     // startup reconcile has run against the registry.
     this.warnIfReconcileSkipped();
@@ -2105,6 +2141,8 @@ export class SlackHandler {
     // shutdown parking too — the hold is durable on its own.
     const ownerHold = this.ownerApprovalHold(event);
     if (ownerHold) {
+      // The approval keeps the message now: a node request's hold ends first (review round 3 of #1571).
+      this.letGoNodeRequest(nodeHold);
       await this.holdForOwnerApproval(event, ownerHold);
       return;
     }
@@ -2113,6 +2151,13 @@ export class SlackHandler {
     // turn the process is about to kill. The instruction itself is still
     // parked durably — see below.
     if (this.followupShutdownPreparing) {
+      // Review round 4 of #1571 — a held request stays the line's: back in line (its node kept), tried once after the
+      // restart. Parked in the follow-up queue, a session-less card's thread would be cancelled by the boot's reconcile.
+      if (this.putBackNodeRequest(nodeHold)) {
+        this.noteTurnAccepted(event.channel, event.ts);
+        return;
+      }
+      this.letGoNodeRequest(nodeHold);
       await this.parkDuringShutdownPreparation(event);
       return;
     }
@@ -2143,6 +2188,7 @@ export class SlackHandler {
     // No dispatcher / no session identity (legacy mocks, DM cleanup-only
     // handlers) → exactly the pre-queue behavior.
     if (!dispatcher || !sessionKey) {
+      this.letGoNodeRequest(nodeHold);
       await this.processMessage(event, say);
       return;
     }
@@ -2163,6 +2209,9 @@ export class SlackHandler {
     const busy = slotOwner !== undefined;
     const queueable = this.isQueueableFollowup(event);
     if (busy) {
+      // Review round 3 of #1571 — a node request that meets a busy thread is steered, queued behind it or dropped: the
+      // line lets go of it first (the follow-up queue keeps it now, or it went into the running turn).
+      this.letGoNodeRequest(nodeHold);
       if (event.synthetic) {
         // A synthetic continuation must never supersede a live or reserved
         // dispatch, and it is not user input, so it is dropped — not queued
@@ -2216,6 +2265,7 @@ export class SlackHandler {
     }
 
     if (!queueable && !event.synthetic) {
+      this.letGoNodeRequest(nodeHold);
       // `goal done` can promote the next goal: its opening turn must take the
       // slot through the fence, not dispatch from an immediate control that
       // holds none.
@@ -2229,9 +2279,40 @@ export class SlackHandler {
       return;
     }
 
+    // #1535 (RN-3) — where this turn runs, decided once, before the gate: a card on its owner's own node is outside the
+    // task-queue limit (D5); a new card's first turn goes to the node its owner chose (`routeContext.nodeRun`, which the
+    // session initializer applies before the turn); a node offline before the first turn makes it a main card (V3.4).
+    // Synchronous, inside the fence. No planner (either switch off): nothing changes.
+    const nodeRun = this.planNodeRun(event, sessionKey, userTaskAdmitted);
+    event = nodeRun.event;
+    // Review round 3 of #1571 — the request the line tried again reached a card that already ran it on its node (a
+    // restart cut the line's word of its start): not dispatched a second time; its hold is let go.
+    if (nodeRun.alreadyStarted) {
+      this.logger.info('A node card’s request whose node turn already started — not run again', { sessionKey });
+      this.noteTurnAccepted(event.channel, event.ts);
+      return;
+    }
     // The per-user task queue: a person at their limit (another thread of theirs runs) does not start this one now —
     // it waits in their queue and the host starts it when a running task ends. Synchronous, inside the fence.
-    const userTask = this.gateUserTask(event, sessionKey, userTaskAdmitted);
+    // Review round 2 of #1571 — a claimed card whose node is gone: the request the line held for it comes back as a main
+    // request, ahead of the person's others (persisted), and runs when a main slot is free.
+    if (nodeRun.claimLost && nodeHold.id) {
+      if (this.handOffHeldRequest(sessionKey, event)) {
+        nodeHold.id = undefined;
+        this.noteTurnAccepted(event.channel, event.ts);
+        return;
+      }
+      // Not taken back: it is gated as a main request below — the line lets go of its hold first (one owner).
+      this.letGoNodeRequest(nodeHold);
+    }
+    // Bot review of #1571 — a claimed card whose node is gone took no main slot: gated again as a main request.
+    const userTask = this.gateUserTask(
+      event,
+      sessionKey,
+      userTaskAdmitted && !nodeRun.claimLost,
+      nodeRun.offLimit,
+      nodeRun.claimLost === true,
+    );
     if (userTask === 'drop') {
       this.logger.info(
         'Turn dropped by the user task queue — its thread or cron job already waits, or a host event lost its slot',
@@ -2274,10 +2355,16 @@ export class SlackHandler {
     // clones the message as JSON), so it is handed over here. The dispatch hook
     // consumes it synchronously — `runInitial` calls it before its first await
     // (`followup-dispatcher.ts:329`, `:567`) — so this never leaks across runs.
+    // Review rounds 2–3 of #1571 — a turn that may be its card's first on the node (a new card planned there, a placed
+    // card not yet pinned): the line holds its request until its node turn starts (a claimed one is held already, from
+    // its replay's admission).
+    if (nodeRun.firstNodeTurn && !nodeHold.id) {
+      nodeHold.id = this.holdNodeRequest(sessionKey, event, nodeRun.firstNodeTurn);
+    }
     this.rememberInitialSay(sessionKey, say);
     const started = dispatcher.runInitial(sessionKey, event, this.captureFollowupContext(event));
     if (started.status === 'dispatched') {
-      this.noteUserTaskSlot(sessionKey, event);
+      this.noteUserTaskSlot(sessionKey, event, nodeRun.offLimit);
       // #1466 — its turn is dispatched: the session is set up next, then the prompt reaches the model (that run's
       // first SDK event — bound to its epoch, so a late event of another run never says the model has this one).
       noteInstructionStage(sessionKey, event.dashboardClientRef, 'starting', Date.now(), started.run.turnEpoch);
@@ -2290,6 +2377,9 @@ export class SlackHandler {
     if (started.status !== 'dispatched') {
       // The say was never consumed — drop it so it cannot leak into a later run.
       this.takeInitialSay(sessionKey);
+      // Review round 3 of #1571 — not dispatched: a held node request is let go before the message goes anywhere else
+      // (the thread's follow-up queue keeps it, or the person is told to send it again).
+      this.letGoNodeRequest(nodeHold);
       if (started.status === 'busy') {
         // Lost the slot inside the same tick: park it instead of racing — or,
         // for a goal command, run it now exactly like the busy branch does.
@@ -2325,13 +2415,21 @@ export class SlackHandler {
     const report = await started.run.settled;
     // #1466 — the run ended: a dashboard send still starting never reached the model (an error, a stop).
     noteInstructionRunEnded(sessionKey, event.dashboardClientRef, started.run.turnEpoch);
+    // Review round 3 of #1571 — the request's own run is over: a hold still on it ends (`started` — it ran; `taken` — it
+    // did not start and its error was the thread's); one handed back to main stays the main request it is now.
+    this.letGoNodeRequest(nodeHold);
     // Items parked during a migrating turn were stored under the CANONICAL
     // (work-thread) key, because that is the session that still exists — drain
     // there, not under the source key whose session the pipeline deleted.
     const drainKey = this.canonicalFollowupKey(sessionKey);
-    await this.sweepSteerBuckets(sessionKey, drainKey);
-    this.releaseFollowupMigration(sessionKey);
-    await this.drainFollowups(drainKey, report);
+    try {
+      await this.sweepSteerBuckets(sessionKey, drainKey);
+      this.releaseFollowupMigration(sessionKey);
+      await this.drainFollowups(drainKey, report);
+    } finally {
+      // #1535 (review round 2 of #1571) — the run is over: nothing of it is kept in memory.
+      this.endNodeRun(sessionKey, drainKey);
+    }
 
     const failure = this.takeInitialError(sessionKey);
     if (failure) throw failure;
@@ -2819,6 +2917,14 @@ export class SlackHandler {
     // prompt built later). `continueWithPrompt` still wins when the
     // goal+skill split produced one.
     const effectiveText = continueWithPrompt ?? setGoalObjective ?? event.text ?? '';
+    // #1535 (review round 2 of #1571) — what this run asks, after routing: if its card falls back to main before its
+    // first node turn, this (not the command again) is the request handed back to the line.
+    if (this.nodeRunPlanner) {
+      this.nodeRunPrompts.set(this.claudeHandler.getSessionKey(channel, originalThreadTs), {
+        text: effectiveText,
+        routed: continueWithPrompt !== undefined || setGoalObjective !== undefined || routedObjective === true,
+      });
+    }
 
     // Step 3: Validate working directory
     const cwdResult = await this.sessionInitializer.validateWorkingDirectory(event, wrappedSay);
@@ -7589,7 +7695,12 @@ export class SlackHandler {
     // the slot with pushed copies of its own, and sweeping those back to
     // `queued` would have the drain below deliver them a second time (§3.2).
     await this.sweepSteerBucketsIfIdle(sessionKey);
-    const last = report.canDrain ? await this.runFollowupDrainLoop(sessionKey) : undefined;
+    // #1535 (review round 2 of #1571) — the thread's own request waits in the line (its card fell back to main): what was
+    // sent to the thread meanwhile stays behind it — it runs after that request's run, never ahead of it on main. Only a
+    // request handed back so, and only with the planner (review round 3, fable P2: with a switch off, golden).
+    const handedWaits =
+      !!this.nodeRunPlanner && this.userTaskQueue?.handedToMain?.(this.nodeRunKeys(sessionKey)) === true;
+    const last = report.canDrain && !handedWaits ? await this.runFollowupDrainLoop(sessionKey) : undefined;
     const final = last ?? report;
     // Read AFTER the drain: a stop inside a run the drain started belongs to
     // that run, and only the boundary of the run that held the slot takes it.
@@ -10232,6 +10343,10 @@ export class SlackHandler {
   setUserTaskQueue(queue: UserTaskGatePort | undefined, onChainSettled?: (sessionKey: string) => void): void {
     this.userTaskQueue = queue;
     this.userTaskChainSettled = onChainSettled;
+    this.installNodeRunLine();
+    // Bot review of #1571 at 75b7c8df — a node card whose node turn started before a restart is pinned from the line's
+    // word now (the sessions are loaded first, at boot), before any of its messages is planned.
+    this.pinFromStartedNodeRequests();
   }
   private userTaskQueue?: UserTaskGatePort;
   private userTaskChainSettled?: (sessionKey: string) => void;
@@ -10248,8 +10363,301 @@ export class SlackHandler {
    */
   private readonly userTaskSlots = new Map<
     string,
-    { userId: string; channel: string; threadTs: string; startedAt: number }
+    // `offLimit` (#1535): the ingress plan said this turn is a personal node card's — it holds no slot (D5).
+    { userId: string; channel: string; threadTs: string; startedAt: number; offLimit?: true }
   >();
+
+  /**
+   * #1535 (RN-3) — where a turn runs (`src/remote-node-placement.ts`): installed at boot only with both remote-node
+   * switches on. Absent: nothing is planned, every turn runs as before (golden).
+   */
+  setNodeRunPlanner(planner: NodeRunPlanner | undefined): void {
+    this.nodeRunPlanner = planner;
+    this.installNodeRunLine();
+  }
+
+  /**
+   * Review round 2 of #1571 — the line a node card's first request is held in and handed back to (the task queue).
+   * Review round 5: its record of a turn's start is installed with the task queue alone — a request handed back to main
+   * before a switch went off is tracked to its end; a card falls back to main (`handOff`, `mainCard`) only with the
+   * planner (both switches on), so no switch off ever starts anything new on a node. Nothing held: nothing is written.
+   */
+  private installNodeRunLine(): void {
+    const planner = this.nodeRunPlanner;
+    setNodeRunLine(
+      planner || this.userTaskQueue
+        ? {
+            handOff: (session, key) =>
+              planner ? this.handOffHeldRequest(key, undefined, session as ConversationSession) : false,
+            started: (key) => this.nodeRequestStarted(key),
+            ...(planner
+              ? { mainCard: (session: object, key: string) => this.giveMainFolder(session as ConversationSession, key) }
+              : {}),
+          }
+        : undefined,
+    );
+  }
+
+  /**
+   * Review round 3 of #1571 — the card's node turn started (its CLI opened there): the request the line holds for it is
+   * `started` — persisted before the claude handler saves the pin. A line that cannot write it throws to the caller,
+   * which goes on (the pinned card never runs the request again: `alreadyStarted`).
+   */
+  private nodeRequestStarted(workKey: string): void {
+    this.userTaskQueue?.nodeRequestStarted?.(this.nodeRunKeys(workKey), workKey);
+  }
+
+  /**
+   * Bot review of #1571 at 75b7c8df (R17) — the line says these node requests' node turns started (`started`, written
+   * before the pin's save — a restart may have cut that save): their cards ran on their nodes. Each card not pinned is
+   * pinned from that word, the sessions are saved, and only then the words go (a card gone: its word just goes). A
+   * thread whose run is live keeps its word (that run lets it go). Never throws.
+   */
+  private pinFromStartedNodeRequests(only?: readonly UserTaskEntry[]): void {
+    const queue = this.userTaskQueue;
+    if (!queue || typeof queue.startedNodeRequests !== 'function') return;
+    try {
+      const started = only ?? queue.startedNodeRequests().filter((e) => !this.isFollowupTurnBusy(e.sessionKey));
+      if (started.length === 0) return;
+      // Review round 4 of #1571 — every node card among them is saved now, pinned already in memory or not: its pin on
+      // disk is what the word gives way to (a card back on main has nothing to pin).
+      let pinned = false;
+      for (const entry of started) {
+        const card = this.claudeHandler?.getSessionByKey?.(entry.sessionKey);
+        if (!card?.nodePlacement) continue;
+        pinNodePlacement(card);
+        pinned = true;
+      }
+      // The pins reach disk before the words go: a failed write keeps them for the next try (the boot).
+      if (pinned) {
+        if (typeof this.claudeHandler.saveSessionsOrThrow === 'function') this.claudeHandler.saveSessionsOrThrow();
+        else this.claudeHandler.saveSessions();
+      }
+      for (const entry of started) queue.releaseNodeRequest?.(entry.id);
+      if (pinned) this.logger.info('Node cards pinned from the line’s word that their node turn started', {});
+    } catch (error) {
+      this.logger.warn('Node cards could not be pinned from the line’s word — kept for the next start', {
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+  private nodeRunPlanner?: NodeRunPlanner;
+
+  /**
+   * #1535 — this turn's run location, before the gate: a personal node card's turn is outside the limit (`offLimit`);
+   * a new card's first turn carries the node its owner chose (`routeContext.nodeRun`). A planner that fails plans
+   * nothing (the turn runs on the main host, gated as always) — and never sends anything to a node.
+   */
+  private planNodeRun(
+    event: MessageEvent,
+    sessionKey: string,
+    admitted: boolean,
+  ): Pick<TurnPlan<MessageEvent>, 'event' | 'offLimit' | 'claimLost' | 'firstNodeTurn' | 'alreadyStarted'> {
+    const planner = this.nodeRunPlanner;
+    if (!planner) {
+      // A node carried from before a restart (an entry sent to a node while both switches were on): with no planner it
+      // goes nowhere — its node-only admission is no main one, it is gated as a main request (review round 1 of #1571).
+      if (!event.routeContext?.nodeRun) return { event, offLimit: false };
+      const { nodeRun: _gone, ...route } = event.routeContext;
+      return { event: { ...event, routeContext: route }, offLimit: false, claimLost: true };
+    }
+    const userId = this.userTaskOwnerOf(sessionKey, event);
+    if (!userId) return { event, offLimit: false };
+    try {
+      const session =
+        typeof this.claudeHandler?.getSessionByKey === 'function'
+          ? this.claudeHandler.getSessionByKey(sessionKey)
+          : undefined;
+      // Review round 3 of #1571 — the line handed a request of this card back to main (this one, or one on its way): the
+      // hand-off wins over a placement a restart left behind.
+      const handedToMain =
+        event.routeContext?.mainFallback === true ||
+        this.userTaskQueue?.handedToMain?.(this.nodeRunKeys(sessionKey)) === true;
+      const plan = planner.plan({ sessionKey, userId, session, event, admitted, handedToMain });
+      // Review round 1 of #1571 — the card became a main card (its node offline before its first node turn): its main
+      // session folder is made now; none was made while it was a node card (ADR 0004 §8).
+      if (plan.mainFallback && session) this.giveMainFolder(session, sessionKey);
+      return plan;
+    } catch (error) {
+      this.logger.error('Node run plan failed — the turn runs on the main host', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+      const { nodeRun: dropped, ...route } = event.routeContext ?? {};
+      return {
+        event: event.routeContext ? { ...event, routeContext: route } : event,
+        offLimit: false,
+        // A claimed card's node-only admission is not a main one (bot review of #1571).
+        ...(dropped ? { claimLost: true } : {}),
+      };
+    }
+  }
+
+  /** Review round 1 of #1571 — a card that became a main card gets its main session folder (the initializer's). */
+  private giveMainFolder(session: ConversationSession, sessionKey: string): void {
+    try {
+      const initializer = this.sessionInitializer as Partial<Pick<SessionInitializer, 'giveMainFolder'>> | undefined;
+      if (typeof initializer?.giveMainFolder === 'function') initializer.giveMainFolder(session, sessionKey);
+    } catch (error) {
+      this.logger.warn('A card back on the main host got no session folder — it works in the owner’s folder', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  /** Review round 2 of #1571 — this run's prompt after routing (its text, already routed), by the run's key. */
+  private readonly nodeRunPrompts = new Map<string, { text: string; routed: boolean }>();
+
+  /** The threads a run's card may be found under: the run's own and its work thread (a bot-thread migration). */
+  private nodeRunKeys(workKey: string): string[] {
+    const source = this.followupMigration?.byCanonical.get(workKey);
+    return source && source !== workKey ? [workKey, source] : [workKey];
+  }
+
+  /**
+   * Review rounds 2–3 of #1571 — a turn that may be its card's first on `nodeId`: its request is held by the line
+   * (`taken`). The entry's id, or undefined when the line could not hold it.
+   */
+  private holdNodeRequest(sessionKey: string, event: MessageEvent, nodeId: string): string | undefined {
+    const queue = this.userTaskQueue;
+    const userId = this.userTaskOwnerOf(sessionKey, event);
+    if (!queue || typeof queue.holdForNode !== 'function' || !userId) return undefined;
+    try {
+      return queue.holdForNode(
+        {
+          userId,
+          sessionKey,
+          channel: event.channel,
+          threadTs: event.thread_ts || event.ts,
+          text: event.text,
+          message: JSON.parse(JSON.stringify(event)) as Record<string, unknown>,
+        },
+        nodeId,
+      );
+    } catch (error) {
+      this.logger.warn('A node card’s request could not be held by the line', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+      return undefined;
+    }
+  }
+
+  /** Review round 3 of #1571 — the admission this replay took is a node request's the line now holds (`taken`). */
+  private heldNodeRequestOf(event: MessageEvent): string | undefined {
+    const id = event.routeContext?.userTaskEntryId;
+    if (!id) return undefined;
+    try {
+      return this.userTaskQueue?.entry?.(id)?.nodeRequest === 'taken' ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Review round 4 of #1571 — the held request goes back in line (the line keeps it); true when it did. */
+  private putBackNodeRequest(hold: NodeRequestHold): boolean {
+    const id = hold.id;
+    if (!id) return false;
+    try {
+      if (this.userTaskQueue?.putBackNodeRequest?.(id) !== true) return false;
+    } catch (error) {
+      this.logger.warn('A node card’s held request could not be put back in line', {
+        entryId: id,
+        error: (error as Error)?.message ?? String(error),
+      });
+      return false;
+    }
+    hold.id = undefined;
+    return true;
+  }
+
+  /**
+   * Review round 3 of #1571 — the ingress is done with a held node request without handing it to main: the line lets
+   * it go (`taken` or `started` — never one handed back to main), once. Review round 4: a `started` one goes only once
+   * its card's pin is on disk (`pinFromStartedNodeRequests` — a failed save keeps it for the boot).
+   */
+  private letGoNodeRequest(hold: NodeRequestHold): void {
+    const id = hold.id;
+    if (!id) return;
+    hold.id = undefined;
+    try {
+      const entry = this.userTaskQueue?.entry?.(id);
+      if (entry?.nodeRequest === 'started') {
+        this.pinFromStartedNodeRequests([entry]);
+        return;
+      }
+      this.userTaskQueue?.releaseNodeRequest?.(id);
+    } catch (error) {
+      this.logger.warn('A node card’s held request could not be let go', {
+        entryId: id,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  /**
+   * Review round 2 of #1571 (V3.4) — the card falls back to main: the request the line held for it comes back as a main
+   * request ahead of its owner's others, on the card's own thread, as the run had it after routing (a command such as
+   * `goal <objective>` already ran — its goal is set — so what comes back is the run's prompt, never the command again),
+   * marked host-only (`mainFallback`). The thread is told. True when it was handed.
+   */
+  private handOffHeldRequest(workKey: string, event?: MessageEvent, session?: ConversationSession): boolean {
+    const queue = this.userTaskQueue;
+    if (!queue || typeof queue.handOffToMain !== 'function') return false;
+    const keys = this.nodeRunKeys(workKey);
+    const prompt = keys.map((k) => this.nodeRunPrompts.get(k)).find(Boolean);
+    const channel = session?.channelId || event?.channel;
+    const threadTs = session?.threadTs || event?.thread_ts || event?.ts;
+    if (!channel || !threadTs) return false;
+    let handed = false;
+    try {
+      handed = queue.handOffToMain(keys, { sessionKey: workKey, channel, threadTs }, (message) => {
+        const {
+          nodeRun: _node,
+          userTaskEntryId: _entry,
+          ...route
+        } = (message.routeContext ?? {}) as Record<string, unknown>;
+        return {
+          ...message,
+          channel,
+          thread_ts: threadTs,
+          ...(prompt?.routed ? { text: prompt.text } : {}),
+          routeContext: { ...route, mainFallback: true, ...(prompt?.routed ? { verbatimPrompt: true } : {}) },
+        };
+      });
+    } catch (error) {
+      this.logger.error('A node card’s request could not be handed back to the line', {
+        sessionKey: workKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+      return false;
+    }
+    if (handed) {
+      this.logger.info('A node card falls back to main — its request waits in the line as a main request', {
+        sessionKey: workKey,
+      });
+      void this.slackApi
+        ?.postSystemMessage?.(
+          channel,
+          '⚠️ 노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 요청은 메인 작업 한도로 줄을 섰고, 차례가 오면 시작합니다.',
+          { threadTs },
+        )
+        ?.catch?.(() => undefined);
+    }
+    return handed;
+  }
+
+  /** Review round 2 of #1571 — the run is over: its prompt is forgotten (its hold ended with its own run). */
+  private endNodeRun(sessionKey: string, workKey: string): void {
+    for (const k of new Set([sessionKey, workKey])) this.nodeRunPrompts.delete(k);
+  }
+
+  /** #1535 — the session is a card on its owner's own node (its task holds no slot, D5). */
+  private isNodeCardTask(...sessions: Array<{ nodePlacement?: unknown } | undefined>): boolean {
+    const planner = this.nodeRunPlanner;
+    return !!planner && sessions.some((s) => planner.isNodeCard(s));
+  }
 
   /** Whose task a thread is: its session's owner, or — for a thread with no session yet — the sender. */
   private userTaskOwnerOf(sessionKey: string, event: MessageEvent): string | undefined {
@@ -10283,6 +10691,8 @@ export class SlackHandler {
     event: MessageEvent,
     sessionKey: string,
     admitted: boolean,
+    offLimit = false,
+    requeue = false,
   ): 'run' | 'queued' | 'drop' | 'duplicate' | 'same-work' {
     const queue = this.userTaskQueue;
     if (!queue) return 'run';
@@ -10325,6 +10735,9 @@ export class SlackHandler {
         // person's typed reply while the question is open. Only that check: a Slack resend of it is still one
         // (round 9/10, astra).
         answersQuestion: event.questionAnswer === true || markAnswer,
+        // #1535 (D5) — a card on its owner's own node runs outside the limit.
+        ...(offLimit ? { offLimit: true } : {}),
+        ...(requeue ? { requeue: true } : {}),
       });
       if (result.action === 'same-work') {
         this.logger.info('User task queue: the same work is already running or waiting — not started', {
@@ -10387,7 +10800,7 @@ export class SlackHandler {
     return [...new Set([...(this.userTaskKeys.get(sessionKey) ?? []), ...fromLinks])];
   }
 
-  private noteUserTaskSlot(sessionKey: string, event: MessageEvent): void {
+  private noteUserTaskSlot(sessionKey: string, event: MessageEvent, offLimit = false): void {
     const userId = this.userTaskOwnerOf(sessionKey, event);
     if (!userId) return;
     if (!event.synthetic) this.noteUserTaskKeys(sessionKey, event.text);
@@ -10396,6 +10809,7 @@ export class SlackHandler {
       channel: event.channel,
       threadTs: event.thread_ts || event.ts,
       startedAt: Date.now(),
+      ...(offLimit ? { offLimit: true as const } : {}),
     });
   }
 
@@ -10452,6 +10866,8 @@ export class SlackHandler {
           ]),
         ],
         ...guardOf(channel, threadTs),
+        // #1535 (D5) — a card on its owner's own node holds no slot: planned so at its gate, or placed since.
+        ...(slot.offLimit || this.isNodeCardTask(sessionOf(canonical), sessionOf(key)) ? { offLimit: true } : {}),
       });
     }
     const sessions =
@@ -10470,6 +10886,7 @@ export class SlackHandler {
         startedAt: Number(s.activityStateChangedAt) || undefined,
         keys: this.userTaskKeysOf(key, s),
         ...guardOf(s.channelId, s.threadTs),
+        ...(this.isNodeCardTask(s) ? { offLimit: true } : {}),
       });
     }
     return out;

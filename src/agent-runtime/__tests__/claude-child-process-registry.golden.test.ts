@@ -207,12 +207,17 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     expect(staticImports).toEqual([]);
     expect(loaders.sort()).toEqual([
       'src/conversation/web-server.ts',
+      // #1535 — the daemon installs the user surfaces' node directory, with dispatch on.
+      'src/index.ts',
       'src/remote-node-dispatch.ts',
       'src/remote-node-git-sweep.ts',
       'src/slack/commands/agent-install-handler.ts',
       'src/slack/commands/agent-place-handler.ts',
+      // #1546 — `agent release` records in the audit ledger, with dispatch on.
+      'src/slack/commands/agent-release-handler.ts',
     ]);
-    // Each loader reads a switch before it loads anything (#1534: the dispatch gate and `agent place` read dispatch)…
+    // Each loader reads a switch before it loads anything (#1534: the dispatch gate and `agent place` read dispatch;
+    // #1535: the daemon's boot reads it before it installs the user surfaces)…
     for (const file of loaders.filter((f) => f !== 'src/remote-node-git-sweep.ts')) {
       const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
       expect(source, file).toMatch(/getRemoteNodesConfig\(\)|isNodeRegistrationOn\(\)|isNodeDispatchOn\(\)/);

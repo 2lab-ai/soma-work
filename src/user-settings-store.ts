@@ -541,6 +541,11 @@ export interface UserSettings {
    * No effect while `sandboxDisabled` is true.
    */
   networkDisabled?: boolean;
+  /**
+   * #1535 (RN-3) — the default run location of the person's new cards: one of their own nodes (its id), or absent (the
+   * main host). `node default`, the settings page 노드 tab.
+   */
+  defaultRunNode?: string;
   lastUpdated: string;
   // Jira integration
   jiraAccountId?: string;
@@ -1278,6 +1283,36 @@ export class UserSettingsStore {
     existing.lastUpdated = new Date().toISOString();
     this.saveSettings();
     logger.info('Set user display language', { userId, lang });
+  }
+
+  /**
+   * #1535 (RN-3) — the person's default run location: the id of one of their own nodes, or undefined (the main host).
+   * Only read on a host with both remote-node switches on (`src/remote-node-placement.ts` checks the node is still the
+   * person's own and online for each new card).
+   */
+  getUserDefaultRunNode(userId: string): string | undefined {
+    const nodeId = this.settings[userId]?.defaultRunNode;
+    return typeof nodeId === 'string' && nodeId ? nodeId : undefined;
+  }
+
+  /**
+   * Save the default run location (`undefined` = the main host). No prompt reads it, so no cached prompt is dropped.
+   * Saved only on a record that exists, and its approval is left as it is: a record made here would be `accepted`
+   * (`patchUserSettings`), and the new-user gate would let the person through without an admin (review round 1 of
+   * #1571). False when nothing was saved for that reason (no record).
+   */
+  setUserDefaultRunNode(userId: string, nodeId: string | undefined): boolean {
+    const existing = this.settings[userId];
+    if (!existing) {
+      if (nodeId) logger.warn('Default run location not saved — the person has no settings record', { userId });
+      return false;
+    }
+    if (nodeId) existing.defaultRunNode = nodeId;
+    else delete existing.defaultRunNode;
+    existing.lastUpdated = new Date().toISOString();
+    this.saveSettings();
+    logger.info('Set user default run location', { userId, nodeId: nodeId ?? 'main' });
+    return true;
   }
 
   /** The web dashboard's view (SSOT 2026-11-01). Default — and any value it does not know — `minimal`. */

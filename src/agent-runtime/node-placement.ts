@@ -10,6 +10,9 @@
  *   options builder the {@link NodeTurnsPort} only for an admin's placement with the switch on
  *   (`src/remote-node-dispatch.ts`; `node-placement.no-dispatch.test.ts` holds both to those places). A placed card on a
  *   host without the port does not start ({@link NodeTurnUnavailableError}) — never on the main host.
+ * - RN-3 (#1535) opens the user's own placements (`src/remote-node-placement.ts` — a person's own card on their own
+ *   node, with both switches on), and the pin (`pinnedAt`): once the card's first node turn opened the CLI there, the
+ *   card stays on that node.
  */
 import * as path from 'node:path';
 import type { NodePlacement } from '../types';
@@ -144,10 +147,14 @@ export interface NodeTurnsPort {
   prepare(request: NodeTurnRequest): PreparedNodeTurn;
 }
 
-/** A placed card cannot run here: no node-turn port on this host, or the placement is damaged. */
+/**
+ * A placed card cannot run here: no node-turn port on this host, or the placement is damaged. `whole` — the reason is
+ * the whole message (#1535, review round 3 of #1571: a card that falls back to main does run on main, so the words do
+ * not open with "it does not run on main").
+ */
 export class NodeTurnUnavailableError extends Error {
-  constructor(reason: string) {
-    super(`이 카드는 원격 노드에 배치되어 있어 메인에서 실행하지 않습니다 — ${reason}`);
+  constructor(reason: string, options: { readonly whole?: boolean } = {}) {
+    super(options.whole ? reason : `이 카드는 원격 노드에 배치되어 있어 메인에서 실행하지 않습니다 — ${reason}`);
     this.name = 'NodeTurnUnavailableError';
   }
 }
@@ -172,11 +179,15 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   if (p.placedBy !== undefined && (typeof p.placedBy !== 'string' || !SLACK_ID.test(p.placedBy))) {
     throw new NodeTurnUnavailableError('배치 기록의 배치한 사람이 손상됨');
   }
+  if (p.pinnedAt !== undefined && (typeof p.pinnedAt !== 'number' || !Number.isFinite(p.pinnedAt))) {
+    throw new NodeTurnUnavailableError('배치 기록의 고정 시각이 손상됨');
+  }
   return {
     nodeId: p.nodeId,
     workDir: p.workDir,
     ...(p.repo !== undefined ? { repo: p.repo as string } : {}),
     ...(p.placedBy !== undefined ? { placedBy: p.placedBy as string } : {}),
+    ...(p.pinnedAt !== undefined ? { pinnedAt: p.pinnedAt as number } : {}),
   };
 }
 

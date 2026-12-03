@@ -196,7 +196,7 @@ import { acquirePidLock, releasePidLock } from './pid-lock';
 import { BUNDLED_PLUGINS } from './plugin/bundled';
 import { PluginManager } from './plugin/plugin-manager';
 import { runReadOnly, startProcessMonitor } from './process-monitor';
-import { setActiveCpuLimits, UserCpuLimits } from './process-monitor/cpu-limits';
+import { setActiveCpuLimits, taskCpuCap, UserCpuLimits } from './process-monitor/cpu-limits';
 import { createCwdReader } from './process-monitor/cwd-reader';
 import { findTaskOfFolder, LeftoverKeeper } from './process-monitor/leftover-keeper';
 import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
@@ -206,6 +206,7 @@ import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-st
 import { getVersionInfo, notifyRelease } from './release-notifier';
 import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
+import { createNodeRunPlanner, setUserNodeDirectory, userNodeDirectory } from './remote-node-placement';
 import {
   getRemoteNodesConfig,
   isNodeDispatchOn,
@@ -1033,10 +1034,8 @@ async function start() {
       // 작업 큐 tab per person). The monitor holds a task over it with a duty cycle (src/process-monitor/cpu-throttler.ts).
       const cpuLimits = new UserCpuLimits(DATA_DIR, isAdminUser);
       setActiveCpuLimits(cpuLimits);
-      monitor.setCpuCaps((key) => {
-        const ownerId = claudeHandler.getSessionRegistry().getSessionByKey(key)?.ownerId;
-        return ownerId ? cpuLimits.capFor(ownerId) : null;
-      });
+      // #1535 (D5) — a card on its owner's personal node has none: nothing of it runs here.
+      monitor.setCpuCaps((key) => taskCpuCap(cpuLimits, claudeHandler.getSessionRegistry().getSessionByKey(key)));
       setDashboardProcessSource(monitor);
       // The work workers (this node, for now) and the nickname each is read by — the settings page's 작업 워커 tab;
       // the task card's node badge shows the nickname (src/process-monitor/worker-nicknames.ts).
@@ -2684,6 +2683,38 @@ async function start() {
       logger.error('User task queue not started — every request runs at once', {
         error: (error as Error)?.message ?? String(error),
       });
+    }
+    // #1535 (RN-3) — the user's own placements, only with both remote-node switches on: 내 맥에서 실행, the default
+    // run location, personal-node cards outside the task-queue limit (D5). Off: no planner, nothing changes.
+    if (isNodeDispatchOn()) {
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        setUserNodeDirectory(getRemoteNodeServices().userNodes);
+        const slackApi = slackHandler.getSlackApi();
+        slackHandler.setNodeRunPlanner(
+          createNodeRunPlanner({
+            directory: () => userNodeDirectory(),
+            defaults: {
+              get: (userId) => userSettingsStore.getUserDefaultRunNode(userId),
+              set: (userId, nodeId) => userSettingsStore.setUserDefaultRunNode(userId, nodeId),
+            },
+            notify: (channel, threadTs, text) => {
+              void slackApi
+                .postSystemMessage(channel, text, { threadTs })
+                .catch((error: unknown) =>
+                  logger.warn('A node run notice could not be posted', { error: (error as Error)?.name }),
+                );
+            },
+            save: () => claudeHandler.saveSessions(),
+          }),
+        );
+        timing('User node placement on (the node command, run-on-my-node, the default run location)');
+      } catch (error) {
+        setUserNodeDirectory(undefined);
+        logger.error('User node placement not started — every card runs on the main host', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
 
     setStreamExecutorProviders({

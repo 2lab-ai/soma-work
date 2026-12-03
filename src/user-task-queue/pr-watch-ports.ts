@@ -7,8 +7,13 @@
  * So it waits where those checks run: `state` reads `busy` until the owner has a free slot, and `inject` reserves that
  * slot as it sends (`reserveHostTurn`) — a request, or a second pr-watch message, that arrives before this one reaches
  * the gate waits behind it — and marks the event `userTaskReady`, which the gate lets through on that reservation.
+ *
+ * A card on its owner's personal node runs outside the limit (#1535, D5 — review round 1 of #1571): while its node is
+ * online its message needs no main slot — none is waited for or reserved, and its gate lets it through as the node
+ * card's (`offLimit`). A card that ran on its node waits for the node while it is offline (never run on main).
  */
 import type { SyntheticMessageEvent } from '../cron-scheduler';
+import { hostTurnPlace } from '../remote-node-placement';
 import type { DeliveryState } from '../session-pr-watch';
 import { releaseUserTaskHostTurn, reserveUserTaskHostTurn, userTaskSlotFree } from './active';
 
@@ -18,6 +23,9 @@ export interface PrWatchSession {
   ownerId?: string;
   terminated?: boolean;
   activityState?: string;
+  /** #1535 — the card's node placement, if it is a node card (`hostTurnPlace`). */
+  nodePlacement?: unknown;
+  sessionId?: string;
 }
 
 export interface PrWatchPortsDeps {
@@ -36,14 +44,17 @@ export function prWatchDeliveryPorts(deps: PrWatchPortsDeps): {
       const s = deps.getSession(sessionKey);
       if (!s?.channelId || s.terminated) return 'gone';
       if (s.activityState && s.activityState !== 'idle') return 'busy';
-      if (!userTaskSlotFree(s.ownerId, sessionKey)) return 'busy';
+      const place = hostTurnPlace(s);
+      if (place === 'wait') return 'busy';
+      if (place === 'main' && !userTaskSlotFree(s.ownerId, sessionKey)) return 'busy';
       return deps.isHostTurnFree(s.channelId, s.threadTs) ? 'ready' : 'busy';
     },
     inject: async (sessionKey, text) => {
       const s = deps.getSession(sessionKey);
       if (!s?.channelId) return;
-      // In the same tick as the `ready` it follows: nothing took the slot in between.
-      reserveUserTaskHostTurn(s.ownerId, sessionKey);
+      // In the same tick as the `ready` it follows: nothing took the slot in between. A node card takes none.
+      const reserved = hostTurnPlace(s) === 'main';
+      if (reserved) reserveUserTaskHostTurn(s.ownerId, sessionKey);
       try {
         await deps.inject({
           user: s.ownerId ?? '',
@@ -57,7 +68,7 @@ export function prWatchDeliveryPorts(deps: PrWatchPortsDeps): {
         });
       } catch (error) {
         // It never reached the gate: the slot it held goes back (a request would otherwise wait out the expiry).
-        releaseUserTaskHostTurn(sessionKey);
+        if (reserved) releaseUserTaskHostTurn(sessionKey);
         throw error;
       }
     },
