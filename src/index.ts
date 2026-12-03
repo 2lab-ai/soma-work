@@ -816,10 +816,16 @@ async function start() {
       try {
         const rotation = await rotateLlmuxTenantKeysOnce({
           dataDir: DATA_DIR,
-          knownUserIds: () => userSettingsStore.getAllUsers().map((u) => u.userId),
           profileOf: (userId) => {
             const settings = userSettingsStore.getUserSettings(userId);
             return { name: settings?.slackName, email: settings?.email };
+          },
+          // A key llmux refused stays a pending revocation on the Claude Code 키 tab (다시 교체), for someone switched
+          // off; a rotated or revoked key leaves nothing pending.
+          onResult: (userId, result) => {
+            if (result !== 'failed') userSettingsStore.setLlmuxKeyRevokePending(userId, false);
+            else if (!userSettingsStore.getLlmuxKeyAccess(userId))
+              userSettingsStore.setLlmuxKeyRevokePending(userId, true);
           },
         });
         const summary = `llmux tenant key one-time rotation: ${rotation.outcome} (rotated ${rotation.rotated.length}, revoked ${rotation.revoked.length}, failed ${rotation.failed.length}${rotation.failed.length ? ` [${rotation.failed.join(', ')}]` : ''}, untouched llmux keys ${rotation.untouched.length}${rotation.untouched.length ? ` [${rotation.untouched.map((k) => `${k.id} ${k.name}`).join('; ')}]` : ''}${rotation.reason ? `, reason=${rotation.reason}` : ''}, marker=${rotation.markerFile})`;

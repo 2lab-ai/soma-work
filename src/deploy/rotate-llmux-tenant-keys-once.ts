@@ -7,18 +7,19 @@
  * person's usage history and per-person metering continue), the new secret is stored for their soma-work work, and
  * nobody is sent one. A person an admin turns on gets the new key with `key`.
  *
- * What it rotates at the current llmux daemon (`planTenantKeyRotation`):
- *   - every key the store holds (`held`);
- *   - a known user's live key the store lost (`reclaim` — rotated by name, as issuance reclaims).
- * What it never rotates (listed as `untouched`, in the log and the marker): keys of no known user (another
- * soma-work's tenants, hand-issued keys — rotating them would cut that holder off), admin keys, revoked keys.
+ * What it rotates at the current llmux daemon (`planTenantKeyRotation`): every key the store holds, by stored id.
+ * What it never rotates: every other live llmux key — another soma-work's tenants (a dev and a prod bot in one
+ * workspace name their keys alike, so a name is no proof of ownership), hand-issued keys, a second key under a held
+ * user's name — listed as `untouched` in the log, the marker and the Claude Code 키 tab; admin and revoked keys.
  *
  * Runs at boot in llmux mode, before Slack starts, so no turn is running on an old secret. Per DATA_DIR once: the
  * marker (`.llmux-tenant-keys-rotate-once-2026-12-03.json`) records who was rotated. A key llmux refused to rotate
- * keeps its old secret and is retried on the next boot (only the ones left), up to three boots; after three failures
- * in a row in one pass the rest wait for the next boot instead of holding up startup. llmux unreachable or not in
- * llmux mode: nothing is written, the next boot tries again. Never throws for llmux trouble; the marker holds only
- * user ids, key ids and names — no secret.
+ * keeps its old secret, is reported through `onResult` (the daemon marks the person's switch-off pending, so the tab
+ * offers 다시 교체), and is retried on the next boot (only the ones left), up to three boots. After three failures in
+ * a row in one pass the rest wait for the next boot instead of holding up startup — such a pass never closes the
+ * pass, so nobody untried is written off. llmux unreachable or not in llmux mode: nothing is written, the next boot
+ * tries again. A marker that exists but cannot be read skips the pass (never rotates everyone again). Never throws
+ * for llmux trouble; the marker holds only user ids, key ids and names — no secret.
  */
 
 import fs from 'node:fs';
@@ -61,6 +62,8 @@ export type RotateLlmuxTenantKeysOutcome =
   /** Some keys still keep their old secret after {@link MAX_RUNS} boots; the pass is closed. */
   | 'gave-up'
   | 'marker-present'
+  /** The marker exists but cannot be read: the pass is skipped rather than run again for everyone. */
+  | 'marker-unreadable'
   | 'not-llmux'
   /** llmux could not be listed: nothing rotated, nothing written. */
   | 'llmux-unreachable';
@@ -68,10 +71,10 @@ export type RotateLlmuxTenantKeysOutcome =
 export interface RotateLlmuxTenantKeysOnceParams {
   /** Directory the marker lives in (DATA_DIR). */
   dataDir: string;
-  /** Every user this soma-work knows (the user settings store) — whose lost keys may be reclaimed. */
-  knownUserIds: () => readonly string[];
-  /** Name/email hints for a reclaimed key, as issuance uses. */
+  /** Name/email hints, as issuance uses (a key llmux no longer has is re-issued under them). */
   profileOf: (userId: string) => { name?: string; email?: string };
+  /** Each tried person's result — the daemon keeps a failed person's switch-off pending (retry on the tab). */
+  onResult?: (userId: string, result: 'rotated' | 'revoked' | 'failed') => void;
   /** Injected clock for deterministic marker timestamps in tests. */
   now?: () => Date;
 }
@@ -100,14 +103,30 @@ function isMarker(value: unknown): value is LlmuxTenantKeysRotationMarker {
   );
 }
 
-/** The marker of the pass in `dataDir`, or `null` when it never ran (or the file is unreadable). Never throws. */
-export function readLlmuxTenantKeysRotationMarker(dataDir: string): LlmuxTenantKeysRotationMarker | null {
+type MarkerRead =
+  | { state: 'missing' }
+  | { state: 'unreadable' }
+  | { state: 'ok'; marker: LlmuxTenantKeysRotationMarker };
+
+function readMarker(dataDir: string): MarkerRead {
+  let text: string;
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(dataDir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), 'utf8'));
-    return isMarker(parsed) ? parsed : null;
-  } catch {
-    return null;
+    text = fs.readFileSync(path.join(dataDir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), 'utf8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'missing' } : { state: 'unreadable' };
   }
+  try {
+    const parsed = JSON.parse(text);
+    return isMarker(parsed) ? { state: 'ok', marker: parsed } : { state: 'unreadable' };
+  } catch {
+    return { state: 'unreadable' };
+  }
+}
+
+/** The marker of the pass in `dataDir`, or `null` when it never ran or cannot be read. Never throws. */
+export function readLlmuxTenantKeysRotationMarker(dataDir: string): LlmuxTenantKeysRotationMarker | null {
+  const read = readMarker(dataDir);
+  return read.state === 'ok' ? read.marker : null;
 }
 
 const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])].sort();
@@ -117,41 +136,47 @@ export async function rotateLlmuxTenantKeysOnce(
 ): Promise<RotateLlmuxTenantKeysOnceResult> {
   const markerFile = path.join(params.dataDir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER);
   const empty = { rotated: [], revoked: [], failed: [], untouched: [], markerFile };
-  const previous = readLlmuxTenantKeysRotationMarker(params.dataDir);
+  const read = readMarker(params.dataDir);
+  if (read.state === 'unreadable') return { outcome: 'marker-unreadable', ...empty };
+  const previous = read.state === 'ok' ? read.marker : null;
   if (previous?.done) return { outcome: 'marker-present', ...empty };
   if (getAuthMode() !== 'llmux') return { outcome: 'not-llmux', ...empty };
 
-  const planned = await planTenantKeyRotation(new Set(params.knownUserIds()));
+  const planned = await planTenantKeyRotation();
   if (!planned.ok) return { outcome: 'llmux-unreachable', ...empty, reason: planned.reason };
 
   const handled = new Set([...(previous?.rotated ?? []), ...(previous?.revoked ?? [])]);
-  const targets = union(planned.plan.held, planned.plan.reclaim).filter((userId) => !handled.has(userId));
+  const targets = planned.plan.held.filter((userId) => !handled.has(userId));
 
   const rotated: string[] = [];
   const revoked: string[] = [];
   const failed: string[] = [];
   let inARow = 0;
+  let cutShort = false;
   for (const [i, userId] of targets.entries()) {
     if (inARow >= MAX_CONSECUTIVE_FAILURES) {
       // llmux stopped answering: the rest keep their old secret until the next boot.
       failed.push(...targets.slice(i));
+      cutShort = true;
       break;
     }
     const result = await rotateTenantKey(userId, params.profileOf(userId));
-    if (result.ok) {
-      rotated.push(userId);
-      inARow = 0;
-    } else if (result.reason === 'revoked') {
-      revoked.push(userId);
-      inARow = 0;
-    } else {
-      failed.push(userId);
-      inARow += 1;
+    const kind = result.ok ? 'rotated' : result.reason === 'revoked' ? 'revoked' : 'failed';
+    if (kind === 'rotated') rotated.push(userId);
+    else if (kind === 'revoked') revoked.push(userId);
+    else failed.push(userId);
+    inARow = kind === 'failed' ? inARow + 1 : 0;
+    try {
+      params.onResult?.(userId, kind);
+    } catch {
+      /* the caller's bookkeeping must not stop the pass */
     }
   }
 
   const runs = (previous?.runs ?? 0) + 1;
-  const outcome: RotateLlmuxTenantKeysOutcome = failed.length === 0 ? 'done' : runs >= MAX_RUNS ? 'gave-up' : 'partial';
+  // A pass cut short never closes the pass: the people it never tried must not be written off.
+  const outcome: RotateLlmuxTenantKeysOutcome =
+    failed.length === 0 ? 'done' : runs >= MAX_RUNS && !cutShort ? 'gave-up' : 'partial';
   const marker: LlmuxTenantKeysRotationMarker = {
     version: 1,
     done: outcome !== 'partial',

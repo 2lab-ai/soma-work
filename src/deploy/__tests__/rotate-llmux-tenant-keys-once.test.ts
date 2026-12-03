@@ -93,10 +93,13 @@ describe('rotateLlmuxTenantKeysOnce', () => {
   let dir: string;
   let llmux: ReturnType<typeof fakeLlmux>;
   const known = ['U1', 'U2', 'U3'];
+  let results: Array<[string, string]>;
   const params = () => ({
     dataDir: dir,
-    knownUserIds: () => known,
     profileOf: (id: string) => ({ name: `${id} name` }),
+    onResult: (id: string, result: string) => {
+      results.push([id, result]);
+    },
     now: () => new Date('2026-12-03T10:01:00Z'),
   });
 
@@ -108,6 +111,7 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
     setAuthMode('llmux');
     llmux = fakeLlmux([]);
+    results = [];
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string, init?: RequestInit) => llmux.handler(url, init)),
@@ -121,12 +125,13 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('rotates every key it holds in place (same llmux id, new secret stored), reclaims a known user’s key it lost, and leaves everything else alone', async () => {
+  it('rotates every key it holds in place (same llmux id, new secret stored) and leaves every other llmux key alone, listed', async () => {
     // U1 and U2 got their keys through soma-work (and may have taken them home with `key`).
     const u1 = await ensureTenantKey('U1', { name: 'Ann' });
     const u2 = await ensureTenantKey('U2', { name: 'Bob' });
     expect(u1?.secret).toBe('lmk-new1-secret');
-    // llmux also holds: U3's key this store lost, a revoked key, an admin key, another soma-work's tenant, a hand-issued key.
+    // llmux also holds: a known user's key this store does not hold (it may be another soma-work's on a shared llmux),
+    // a revoked key, an admin key, another soma-work's tenant, a hand-issued key.
     llmux.keys.push(
       { id: 'k-u3', name: 'Cid (U3)', key_prefix: 'lmk-u3', revoked_at_ms: null, secret: 'lmk-u3-old' },
       { id: 'k-gone', name: 'Old (U1)', key_prefix: 'lmk-gone', revoked_at_ms: 5, secret: 'lmk-gone' },
@@ -139,20 +144,25 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     const result = await rotateLlmuxTenantKeysOnce(params());
 
     expect(result.outcome).toBe('done');
-    expect(result.rotated).toEqual(['U1', 'U2', 'U3']);
+    expect(result.rotated).toEqual(['U1', 'U2']);
     expect(result.failed).toEqual([]);
     expect(result.untouched).toEqual([
+      { id: 'k-u3', name: 'Cid (U3)' },
       { id: 'k-other', name: 'Dee (U9OTHER)' },
       { id: 'k-hand', name: 'jamie-laptop' },
     ]);
+    expect(results).toEqual([
+      ['U1', 'rotated'],
+      ['U2', 'rotated'],
+    ]);
     // Same ids — usage history continues — and the old secrets are gone from llmux.
     expect(describeTenantKey('U1')).toMatchObject({ id: 'k-new1', rotatedAtMs: expect.any(Number) });
-    expect(describeTenantKey('U3')).toMatchObject({ id: 'k-u3' });
+    expect(describeTenantKey('U3')).toBeNull();
     const secretOf = (id: string) => llmux.keys.find((k) => k.id === id)?.secret;
     expect(secretOf('k-new1')).not.toBe(u1?.secret);
     expect(secretOf('k-new2')).not.toBe(u2?.secret);
-    expect(secretOf('k-u3')).not.toBe('lmk-u3-old');
     // Nothing else was touched; nothing was created.
+    expect(secretOf('k-u3')).toBe('lmk-u3-old');
     expect(secretOf('k-adm')).toBe('lmk-adm');
     expect(secretOf('k-other')).toBe('lmk-oth');
     expect(secretOf('k-hand')).toBe('lmk-hand');
@@ -162,7 +172,7 @@ describe('rotateLlmuxTenantKeysOnce', () => {
 
     // The marker says what happened — no secret in it — and a second boot does nothing.
     const marker = readLlmuxTenantKeysRotationMarker(dir);
-    expect(marker).toMatchObject({ done: true, runs: 1, rotated: ['U1', 'U2', 'U3'], at: '2026-12-03T10:01:00.000Z' });
+    expect(marker).toMatchObject({ done: true, runs: 1, rotated: ['U1', 'U2'], at: '2026-12-03T10:01:00.000Z' });
     expect(fs.readFileSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), 'utf8')).not.toContain('lmk-');
     llmux.calls.length = 0;
     expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-present');
@@ -229,9 +239,31 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     for (const u of extra) await ensureTenantKey(u, { name: u });
     for (const k of llmux.keys) llmux.failRotate.add(k.id);
     llmux.calls.length = 0;
-    const result = await rotateLlmuxTenantKeysOnce({ ...params(), knownUserIds: () => [...known, ...extra] });
+    const result = await rotateLlmuxTenantKeysOnce(params());
     expect(result.outcome).toBe('partial');
     expect(llmux.calls.filter((c) => c.startsWith('POST /llmux/keys/rotate'))).toHaveLength(3);
     expect(result.failed).toEqual(['U1', 'U2', 'U3', 'U4', 'U5']);
+    // Only the three it tried are reported as failed to the caller; the rest were never tried.
+    expect(results).toEqual([
+      ['U1', 'failed'],
+      ['U2', 'failed'],
+      ['U3', 'failed'],
+    ]);
+    // A pass cut short never closes the pass: people never tried must not be written off.
+    await rotateLlmuxTenantKeysOnce(params());
+    const third = await rotateLlmuxTenantKeysOnce(params());
+    expect(third.outcome).toBe('partial');
+    expect(readLlmuxTenantKeysRotationMarker(dir)).toMatchObject({ done: false, runs: 3 });
+  });
+
+  it('an unreadable marker skips the pass instead of rotating everyone again', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    fs.writeFileSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), '{ not json');
+    llmux.calls.length = 0;
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-unreadable');
+    expect(llmux.calls).toEqual([]);
+    fs.writeFileSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), JSON.stringify({ version: 2, done: false }));
+    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-unreadable');
+    expect(llmux.calls).toEqual([]);
   });
 });

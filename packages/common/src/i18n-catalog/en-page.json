@@ -2336,8 +2336,8 @@
   " · 이미 폐기된 키 ": " · already revoked ",
   " · 교체 못 함 ": " · not rotated ",
   "명(": " (",
-  " — 세 번 시도하고 멈췄습니다. 끄고 켜거나 llmux에서 확인하세요": " — stopped after three tries. Turn them off and on, or check llmux",
   " — 다음 시작 때 다시 합니다": " — retried at the next start",
   " · 손대지 않은 llmux 키 ": " · llmux keys left alone: ",
-  "개(이 soma-work 사람의 키가 아님): ": " (not this soma-work's people): "
+  " — 세 번 시도하고 멈췄습니다. 그 사람 줄의 다시 교체로 다시 시도하세요": " — stopped after three tries. Try again with Rotate again on their row",
+  "개(이 soma-work가 가진 키가 아님): ": " (keys this soma-work does not hold): "
 }

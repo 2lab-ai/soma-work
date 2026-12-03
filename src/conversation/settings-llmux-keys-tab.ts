@@ -90,9 +90,9 @@ function lkBulkHtml(b, users) {
   var text = '모든 사람의 키 일괄 교체 · ' + lkDate(Date.parse(b.at)) + ' — ' + (b.rotated || []).length + '명 교체'
     + ((b.revoked || []).length ? ' · 이미 폐기된 키 ' + b.revoked.length + '명' : '')
     + (failed.length
-      ? ' · 교체 못 함 ' + failed.length + '명(' + failed.map(nameOf).join(', ') + ')' + (b.done ? ' — 세 번 시도하고 멈췄습니다. 끄고 켜거나 llmux에서 확인하세요' : ' — 다음 시작 때 다시 합니다')
+      ? ' · 교체 못 함 ' + failed.length + '명(' + failed.map(nameOf).join(', ') + ')' + (b.done ? ' — 세 번 시도하고 멈췄습니다. 그 사람 줄의 다시 교체로 다시 시도하세요' : ' — 다음 시작 때 다시 합니다')
       : '')
-    + (untouched.length ? ' · 손대지 않은 llmux 키 ' + untouched.length + '개(이 soma-work 사람의 키가 아님): ' + untouched.map(function(k) { return k.name || k.id; }).join(', ') : '');
+    + (untouched.length ? ' · 손대지 않은 llmux 키 ' + untouched.length + '개(이 soma-work가 가진 키가 아님): ' + untouched.map(function(k) { return k.name || k.id; }).join(', ') : '');
   return '<div class="lk-banner"' + (failed.length ? ' role="alert"' : ' role="note"') + '><span>' + esc(text) + '</span></div>';
 }
 function lkBanner() {
