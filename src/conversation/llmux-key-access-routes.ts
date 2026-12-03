@@ -1,0 +1,136 @@
+/**
+ * The settings page "Claude Code 키" tab's HTTP surface: who may take their llmux client key out of soma-work with
+ * `key` / `key rotate` (Claude Code / Codex on their own machine). Off for everyone — admins included — until an
+ * admin turns it on here. Their soma-work work keeps its own per-user key (and per-user metering) either way.
+ *
+ *   GET /api/settings/llmux-keys          → { authMode, users: [LlmuxKeyAccessRow] }
+ *   PUT /api/settings/llmux-keys/:userId  { access: boolean } → { user, rotation }
+ *
+ * Turning a person off who was on rotates the key soma-work holds for them (`rotateTenantKey`): the secret they took
+ * stops working, and their soma-work work goes on with the new one, which nobody is sent. `rotation` says what
+ * happened: `rotated`, `revoked` (an admin revoked the key in llmux; it stays revoked), `failed` (llmux refused or
+ * could not be reached — the old key still works) or `none` (nothing to rotate: no key held, or not in llmux mode).
+ *
+ * Only an admin signed in with Slack reads it; a change needs admin mode and CSRF (`namedAdmin`). Only accepted users
+ * (the picker's list) can be changed — a write never creates a user record.
+ */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { isAdminUser } from '../admin-utils';
+import { getAuthMode } from '../auth/auth-runtime';
+import { describeTenantKey, rotateTenantKey } from '../auth/llmux-tenant-keys';
+import { Logger } from '../logger';
+import { userSettingsStore } from '../user-settings-store';
+import { knownUsers, namedAdmin } from './secrets-routes';
+
+type Middleware = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+
+const logger = new Logger('LlmuxKeyAccessRoutes');
+
+const REFUSAL = {
+  read: 'Claude Code 키 권한은 Slack 계정으로 로그인한 관리자만 보고 바꿉니다',
+  change: '관리자 모드를 켜야 Claude Code 키 권한을 바꿀 수 있습니다',
+};
+
+/** What happened to the person's key when the change was saved. */
+export type KeyAccessRotation = 'rotated' | 'revoked' | 'failed' | 'none';
+
+export interface LlmuxKeyAccessRow {
+  id: string;
+  name: string;
+  admin: boolean;
+  /** May `key` / `key rotate` hand them their key. */
+  access: boolean;
+  /** The key soma-work holds for them on the current llmux (non-secret metadata), `null` when none. */
+  key: { id: string; issuedAtMs: number; rotatedAtMs?: number } | null;
+}
+
+/** The store the switch reads and writes (the user settings store; a test double in tests). */
+export interface LlmuxKeyAccessStore {
+  getLlmuxKeyAccess(userId: string): boolean;
+  setLlmuxKeyAccess(userId: string, allowed: boolean): void;
+  getUserSettings(userId: string): { slackName?: string; email?: string } | undefined;
+}
+
+let _store: LlmuxKeyAccessStore | null = null;
+
+/** Tests: the store behind the switch (`null` = the user settings store). */
+export function setLlmuxKeyAccessStoreForTests(store: LlmuxKeyAccessStore | null): void {
+  _store = store;
+}
+
+function store(): LlmuxKeyAccessStore {
+  return _store ?? userSettingsStore;
+}
+
+function rowOf(id: string, name: string): LlmuxKeyAccessRow {
+  const held = describeTenantKey(id);
+  return {
+    id,
+    name,
+    admin: isAdminUser(id),
+    access: store().getLlmuxKeyAccess(id),
+    key: held
+      ? {
+          id: held.id,
+          issuedAtMs: held.issuedAtMs,
+          ...(held.rotatedAtMs !== undefined ? { rotatedAtMs: held.rotatedAtMs } : {}),
+        }
+      : null,
+  };
+}
+
+/** Kill the key a person took with them: rotate the one soma-work holds (and keeps using). Never throws. */
+async function rotateHeldKey(userId: string): Promise<KeyAccessRotation> {
+  if (getAuthMode() !== 'llmux' || !describeTenantKey(userId)) return 'none';
+  const settings = store().getUserSettings(userId);
+  const result = await rotateTenantKey(userId, { name: settings?.slackName, email: settings?.email });
+  if (result.ok) return 'rotated';
+  return result.reason === 'revoked' ? 'revoked' : 'failed';
+}
+
+export function registerLlmuxKeyAccessRoutes(
+  server: FastifyInstance,
+  authMiddleware: Middleware,
+  csrfMiddleware?: Middleware,
+): void {
+  const read = { preHandler: [authMiddleware] };
+  const write = { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] };
+
+  server.get('/api/settings/llmux-keys', read, async (request, reply) => {
+    if (!namedAdmin(request, reply, false, REFUSAL)) return;
+    reply.header('Cache-Control', 'no-store').send({
+      authMode: getAuthMode(),
+      users: knownUsers().map((u) => rowOf(u.id, u.name)),
+    });
+  });
+
+  server.put<{ Params: { userId: string }; Body: { access?: unknown } }>(
+    '/api/settings/llmux-keys/:userId',
+    write,
+    async (request, reply) => {
+      const admin = namedAdmin(request, reply, true, REFUSAL);
+      if (!admin) return;
+      const userId = String(request.params.userId || '').trim();
+      const known = knownUsers().find((u) => u.id === userId);
+      if (!known) {
+        reply.status(404).send({ error: '그런 사용자가 없습니다' });
+        return;
+      }
+      const access = request.body?.access;
+      if (typeof access !== 'boolean') {
+        reply.status(400).send({ error: 'access는 true 또는 false입니다' });
+        return;
+      }
+      const was = store().getLlmuxKeyAccess(userId);
+      try {
+        store().setLlmuxKeyAccess(userId, access);
+      } catch (error) {
+        reply.status(500).send({ error: (error as Error)?.message ?? 'Claude Code 키 권한을 저장하지 못했습니다' });
+        return;
+      }
+      const rotation: KeyAccessRotation = was && !access ? await rotateHeldKey(userId) : 'none';
+      logger.info('llmux key access changed', { userId, access, rotation, by: admin });
+      reply.send({ ok: true, user: rowOf(userId, known.name), rotation });
+    },
+  );
+}

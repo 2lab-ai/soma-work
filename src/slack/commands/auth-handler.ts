@@ -27,6 +27,8 @@ export interface AuthHandlerDeps {
   };
   userSettingsStore?: {
     getUserSettings(userId: string): { slackName?: string; email?: string } | undefined;
+    /** Whether an admin let this user receive their key (dashboard settings "Claude Code 키" tab). Off by default. */
+    getLlmuxKeyAccess(userId: string): boolean;
   };
 }
 
@@ -40,10 +42,12 @@ export interface AuthHandlerDeps {
  *     (`set auth llmux|cct` is an accepted alias.)
  *   - `auth switch <name>`       — llmux manual account switch (admin only).
  *   - `auth key` / bare `key`    — DM the caller their personal llmux client
- *                                  key + local Claude Code / Codex setup (any user:
- *                                  it is THEIR key; llmux meters them by it).
+ *                                  key + local Claude Code / Codex setup (their
+ *                                  own key; llmux meters them by it) — only for a
+ *                                  user an admin gave key access (off by default,
+ *                                  dashboard settings "Claude Code 키" tab).
  *   - `auth key rotate` / `key rotate` — revoke the caller's current secret and
- *                                  DM a new one (any user, their own key only).
+ *                                  DM a new one (same key access, own key only).
  *
  * llmux settings (`ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`) and account
  * add/remove are card-modal only — secrets must not transit chat text. The
@@ -128,6 +132,16 @@ export class AuthHandler implements CommandHandler {
     if (getAuthMode() !== 'llmux') {
       await say({
         text: '❌ 지금은 llmux 모드가 아닙니다 — 클라이언트 키는 `auth llmux` 상태에서만 발급됩니다.',
+        thread_ts: threadTs,
+      });
+      return { handled: true };
+    }
+
+    // Key access (off by default, admins included): who may take their key out of soma-work to run Claude Code /
+    // Codex on their own machine. Their soma-work work keeps its per-user key either way. No store wired = no.
+    if (this.deps?.userSettingsStore?.getLlmuxKeyAccess(user) !== true) {
+      await say({
+        text: '⛔ 이 계정은 `key`로 llmux 키(로컬 Claude Code / Codex용)를 받을 수 없습니다 — 관리자가 대시보드 설정의 *Claude Code 키* 탭에서 켜 줘야 합니다. soma-work에서 하는 작업은 그대로 됩니다.',
         thread_ts: threadTs,
       });
       return { handled: true };

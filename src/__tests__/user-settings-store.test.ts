@@ -518,6 +518,26 @@ describe('Sandbox + network toggles', () => {
   });
 });
 
+describe('llmux key access (the `key` command; dashboard Claude Code 키 tab)', () => {
+  it('is off by default — for every user, a record without the field included', () => {
+    const store = makeStore();
+    expect(store.getLlmuxKeyAccess('U1')).toBe(false);
+    store.setUserSandboxDisabled('U1', false);
+    expect(store.getLlmuxKeyAccess('U1')).toBe(false);
+  });
+
+  it('an admin turns one person on and off; it survives a reload and leaves the others off', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uss-llmux-key-'));
+    const s1 = new UserSettingsStore(dir);
+    s1.setLlmuxKeyAccess('U1', true);
+    expect(s1.getLlmuxKeyAccess('U1')).toBe(true);
+    expect(s1.getLlmuxKeyAccess('U2')).toBe(false);
+    expect(new UserSettingsStore(dir).getLlmuxKeyAccess('U1')).toBe(true);
+    s1.setLlmuxKeyAccess('U1', false);
+    expect(new UserSettingsStore(dir).getLlmuxKeyAccess('U1')).toBe(false);
+  });
+});
+
 describe('updateUserJiraInfo (regression: must not reset unrelated fields)', () => {
   // Before the patchUserSettings refactor, updateUserJiraInfo overwrote the
   // whole settings record — silently zeroing out sandboxDisabled,

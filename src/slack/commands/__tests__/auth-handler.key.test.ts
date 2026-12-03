@@ -61,6 +61,8 @@ function makeDeps() {
     },
     userSettingsStore: {
       getUserSettings: vi.fn(() => ({ slackName: 'Z', email: 'z@2lab.ai' })),
+      // An admin turned this user's key access on (the dashboard's Claude Code 키 tab) — off by default.
+      getLlmuxKeyAccess: vi.fn((_userId: string) => true),
     },
   };
 }
@@ -168,6 +170,49 @@ describe('AuthHandler — `key` (personal llmux key DM)', () => {
     const result = await handler.execute(ctx);
     expect(result.handled).toBe(true);
     expect(deps.slackApi.postMessage).toHaveBeenCalled();
+  });
+});
+
+describe('AuthHandler — `key` / `key rotate` need key access an admin turned on', () => {
+  for (const text of ['key', 'auth key', 'key rotate', 'auth key rotate']) {
+    it(`\`${text}\` with access off: no key is issued, rotated or DMed; the user is told an admin turns it on`, async () => {
+      const deps = makeDeps();
+      deps.userSettingsStore.getLlmuxKeyAccess.mockReturnValue(false);
+      const ctx = makeCtx({ text });
+
+      const result = await new AuthHandler(deps).execute(ctx);
+
+      expect(result.handled).toBe(true);
+      expect(deps.userSettingsStore.getLlmuxKeyAccess).toHaveBeenCalledWith('U123');
+      expect(ensureTenantKey).not.toHaveBeenCalled();
+      expect(rotateTenantKey).not.toHaveBeenCalled();
+      expect(checkTenantKey).not.toHaveBeenCalled();
+      expect(deps.slackApi.openDmChannel).not.toHaveBeenCalled();
+      expect(deps.slackApi.postMessage).not.toHaveBeenCalled();
+      const said = ctx.saidTexts.join('\n');
+      expect(said).toContain('관리자');
+      expect(said).toContain('Claude Code 키');
+    });
+  }
+
+  it('with no settings store wired the answer is no (fail closed)', async () => {
+    const deps = makeDeps();
+    const ctx = makeCtx();
+
+    await new AuthHandler({ slackApi: deps.slackApi }).execute(ctx);
+
+    expect(ensureTenantKey).not.toHaveBeenCalled();
+    expect(deps.slackApi.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('with access on, `key rotate` still rotates and DMs only the new key', async () => {
+    const deps = makeDeps();
+    const ctx = makeCtx({ text: 'key rotate' });
+
+    await new AuthHandler(deps).execute(ctx);
+
+    expect(rotateTenantKey).toHaveBeenCalledWith('U123', { name: 'Z', email: 'z@2lab.ai' });
+    expect(deps.slackApi.postMessage.mock.calls[0][1]).toContain('lmk-rotated-2');
   });
 });
 
