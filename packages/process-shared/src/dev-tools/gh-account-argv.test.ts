@@ -188,6 +188,17 @@ describe('classifyAccountGhArgv: everything else is refused', () => {
     refusal(args);
   });
 
+  it('a repository segment that is "." or ".." is refused (a URL would drop or climb it); dotted names stay', () => {
+    for (const repo of ['./app', 'acme/.', '../app', 'acme/..', 'a..b/app']) {
+      refusal(['api', '-X', 'POST', `repos/${repo}/pulls/12/reviews`, '-f', 'event=APPROVE', '-f', `commit_id=${SHA}`]);
+      refusal(['pr', 'merge', '12', '-R', repo, '--match-head-commit', SHA, '--squash']);
+    }
+    for (const repo of ['acme/.github', 'acme/my.repo', '.acme/app']) {
+      const merge = classifyAccountGhArgv(['pr', 'merge', '12', '-R', repo, '--match-head-commit', SHA, '--squash']);
+      expect(merge.ok && merge.op.repo, repo).toBe(repo);
+    }
+  });
+
   it('a line break or line separator after any checked value is refused (the patterns match the whole value)', () => {
     for (const end of ['\n', '\r', '\r\n', ' ', ' ']) {
       expect(isAccountName(`acme-dev2${end}`), JSON.stringify(end)).toBe(false);

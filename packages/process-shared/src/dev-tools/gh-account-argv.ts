@@ -62,10 +62,17 @@ const PR_NUMBER = /^[1-9][0-9]{0,8}$/;
 const NAME = /^[A-Za-z0-9._-]+$/;
 const REVIEWS_PATH = /^repos\/([^/]+)\/([^/]+)\/pulls\/([^/]+)\/reviews$/;
 
-/** `owner/name`: two GitHub name segments, no `..`. */
+/**
+ * `owner/name`: two GitHub name segments, no `..` anywhere and neither segment `.` — a URL drops a `.` segment
+ * (`repos/./app` is `repos/app`), so the checked name and the requested one would differ.
+ */
 function isRepo(value: string): boolean {
   const parts = value.split('/');
-  return parts.length === 2 && parts.every((part) => NAME.test(part)) && !value.includes('..');
+  return (
+    parts.length === 2 &&
+    parts.every((part) => NAME.test(part) && part !== '.') &&
+    !value.includes('..')
+  );
 }
 
 type Key = 'repo' | 'method' | 'event' | 'commit_id' | 'body' | 'mergeMethod' | 'sha';
