@@ -1,9 +1,10 @@
 /**
- * `phone_call` · `phone_calls` — an environment's phone line (.prd/30-phone-calls-spec.md §3.1, .prd/31 §1).
+ * `call` · `calls` — an environment's phone line (.prd/30-phone-calls-spec.md §3.1, .prd/31 §1; the phone MCP since
+ * #1578 D3, .prd/44 §4 — before, server-tools `phone_call` · `phone_calls`).
  *
  * The line itself lives in the daemon: the platform keeps one connection per number, and this stdio server lives
- * only as long as one session. So `phone_call` writes a request file into `<phone dir>/requests/` (a directory no
- * model can write) and waits for the daemon's answer file; `phone_calls` reads the daemon's call records.
+ * only as long as one session. So `call` writes a request file into `<phone dir>/requests/` (a directory no
+ * model can write) and waits for the daemon's answer file; `calls` reads the daemon's call records.
  */
 
 import fs from 'node:fs';
@@ -130,7 +131,7 @@ export async function requestCall(
   } catch (err) {
     if (err instanceof PhoneToolError) throw err;
     throw new PhoneToolError(
-      'the phone service took the request but did not answer in time — check phone_calls before calling again',
+      'the phone service took the request but did not answer in time — check calls before calling again',
     );
   }
 }
@@ -162,7 +163,7 @@ const UNREADABLE = Symbol('unreadable');
 
 /**
  * One call record, as the daemon's store reads it: the live file, else its last good copy (`.bak`, kept by the
- * store's atomic writes) with a warning — a torn file must not make a call vanish from `phone_calls`. `null` = no
+ * store's atomic writes) with a warning — a torn file must not make a call vanish from `calls`. `null` = no
  * such call; {@link UNREADABLE} = the call exists but neither copy can be read.
  */
 function readRecord(phoneDir: string, id: string): CallRecordLike | null | typeof UNREADABLE {
@@ -172,7 +173,7 @@ function readRecord(phoneDir: string, id: string): CallRecordLike | null | typeo
   if (live || !fs.existsSync(file)) return live;
   const backup = parseRecord(`${file}.bak`);
   process.stderr.write(
-    `[server-tools] phone call record ${id} is unreadable — ${backup ? 'read from its .bak' : 'and so is its .bak'}\n`,
+    `[phone] phone call record ${id} is unreadable — ${backup ? 'read from its .bak' : 'and so is its .bak'}\n`,
   );
   return backup ?? UNREADABLE;
 }
@@ -197,8 +198,7 @@ export async function readCalls(
   isAdmin: boolean,
 ): Promise<unknown> {
   // A call's words are its requester's: a session with no requester reads nothing (fail closed).
-  if (!requester && !isAdmin)
-    throw new PhoneToolError('phone_calls: the session has no requester, so no call is visible');
+  if (!requester && !isAdmin) throw new PhoneToolError('calls: the session has no requester, so no call is visible');
   const visible = (r: CallRecordLike) => r.env === server && (isAdmin || r.requester === requester);
   if (typeof args.call_id === 'string' && args.call_id) {
     const id = args.call_id;
@@ -206,7 +206,7 @@ export async function readCalls(
     const deadline = Date.now() + wait * 1000;
     const read = () => {
       const r = readRecord(phoneDir, id);
-      if (r === UNREADABLE) throw new PhoneToolError(`phone_calls: call ${id} exists but its record is unreadable`);
+      if (r === UNREADABLE) throw new PhoneToolError(`calls: call ${id} exists but its record is unreadable`);
       return r;
     };
     let rec = read();
@@ -223,7 +223,7 @@ export async function readCalls(
   } catch (err) {
     // No directory yet = no calls yet. Anything else must not look like "no call was placed".
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { calls: [] };
-    throw new PhoneToolError(`phone_calls: the call records are unreadable (${(err as NodeJS.ErrnoException).code})`);
+    throw new PhoneToolError(`calls: the call records are unreadable (${(err as NodeJS.ErrnoException).code})`);
   }
   const read = names.map((n) => readRecord(phoneDir, n.slice(0, -5)));
   // An unreadable record's owner cannot be known: it is counted, never listed or hidden as if absent.

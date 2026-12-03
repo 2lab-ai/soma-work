@@ -85,8 +85,6 @@ export function secretsForCall(
     refsIn(entry.github, found);
   } else if (tool === 'login') {
     for (const login of pickedEntries(obj(entry.web)?.logins, input?.account)) refsIn(login, found);
-  } else if (tool === 'phone_call') {
-    refsIn(entry.phone, found);
   } else if (tool === 'cf_api') {
     const cloudflare = obj(entry.cloudflare);
     const accounts =

@@ -136,11 +136,11 @@ Slack 네이티브 버튼/폼 UX로 권한 승인, 선택지, 세션 관리를 �
 
 `client`(기본 `~/.config/agent-mailbox/client.json`, 우편함 CLI 자신의 설정)에 서버 URL·토큰·주소가 있다. `allowFrom`(필수)은 턴을 열 수 있는 보낸 사람, `cli`는 턴 안내문에 쓸 CLI, `intervalSeconds`(기본 15)는 바쁜 세션을 기다리는 간격. `mailbox` 키가 없으면 poller도 없다. 코드: `src/mailbox/`, `src/conversation/mailbox-routes.ts`.
 
-### 📞 전화 걸고 받기 (server-tools)
+### 📞 전화 걸고 받기 (phone MCP)
 
 에이전트가 server-tools 환경의 번호([한국AI통신](https://platform.koreaaitel.com/docs/getting-started), 구 ClawOps)로 전화를 걸고 받는다. 듣기는 음성 서비스의 받아쓰기, 생각은 soma-work의 모든 모델 호출과 같은 길(Agent SDK `query()` → llmux, 요청자의 키), 말하기는 음성 서비스의 스트리밍 합성(Drama 3, 기본 `cwon`)이다.
 
-- **걸기**: `phone_call {server, to, title, purpose, scenario?, max_minutes?}`가 통화 ID를 바로 돌려주고 통화는 따로 진행된다. `phone_calls {server, call_id, wait_seconds}`로 상태 · 시간 · 전사를 읽는다(끝날 때까지 최대 300초 기다림). `phone_call`은 어드민 도구(또는 환경 허용이 연 도구)이고, 요청자가 있어야 하며 감사 원장에 전후로 남는다.
+- **걸기**: `mcp__phone__call {line, to, title, purpose, scenario?, max_minutes?}`가 통화 ID를 바로 돌려주고 통화는 따로 진행된다. `line`은 그 `phone` 절이 있는 server-tools 환경 이름이다. `mcp__phone__calls {line, call_id, wait_seconds}`로 상태 · 시간 · 전사를 읽는다(끝날 때까지 최대 300초 기다림). 둘 다 어드민 도구(또는 그 회선 환경의 허용이 연 도구)이고, `call`은 요청자가 있어야 하며 감사 원장(`tool: phone.call`)에 전후로 남는다. #1578 전에는 server-tools `phone_call` · `phone_calls`였다.
 - **채팅 안에서**: 통화는 그 통화를 건 턴의 답 아래 카드로 뜬다 — 제목 · 번호 · 통화 시간 · 상태 · 마지막 몇 마디(상대 왼쪽, 에이전트 오른쪽), 통화 중에는 실시간. 누르면 통화 보기: **통화**(통화를 채팅처럼) · **작업**(통화 에이전트의 작업 기록 — 받은 지시, 받아쓰기, 모델 응답, 도구 호출, 음성 합성과 각각의 시간).
 - **받기**: 그 번호로 온 전화는 환경의 수신 지시와 미리 합성한 인사로 받는다. 끝나면 회선 owner에게 슬랙 DM으로 요약과 `/dashboard?phoneCall=<id>` 링크를 보낸다.
 - **번호당 한 통화**(통화 중 걸려 온 전화는 통화중). 회선은 MCP 서버가 아니라 데몬이 든다 — 플랫폼이 번호당 연결 하나만 둔다.

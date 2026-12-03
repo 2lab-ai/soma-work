@@ -10,6 +10,7 @@ const bins = [
   ['mcp-tool-permission', '@soma/mcp-server-mcp-tool-permission/bin', 'mcp-tool-permission-mcp-server.js'],
   ['model-command', '@soma/mcp-server-model-command/bin', 'model-command-mcp-server.js'],
   ['permission', '@soma/mcp-server-permission/bin', 'permission-mcp-server.js'],
+  ['phone', '@soma/mcp-server-phone/bin', 'phone-mcp-server.js'],
   ['server-tools', '@soma/mcp-server-server-tools/bin', 'server-tools-mcp-server.js'],
   ['slack-mcp', '@soma/mcp-server-slack-mcp/bin', 'slack-mcp-server.js'],
   ['user-action', '@soma/mcp-server-user-action/bin', 'user-action-mcp-server.js'],
