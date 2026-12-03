@@ -46,8 +46,10 @@ export interface NodeProcessHostOptions {
 
 type Listener = (snapshots: readonly NodeProcessSnapshot[]) => void;
 
-/** One node card's tree, as last read from its node. */
+/** One node card's tree, as last read from its node — through which turn. */
 interface Kept {
+  /** The turn it was read through (`NodeTurns` makes one caller per turn): another turn of the card does not see it. */
+  readonly caller: NodeTurnCaller;
   readonly snapshot: NodeProcessSnapshot;
   /** When this host read it (the node's clock is not this host's). */
   readonly at: number;
@@ -55,8 +57,10 @@ interface Kept {
 
 export class NodeProcessHost {
   private readonly now: () => number;
+  /** By card; each entry names the turn it came from, so a card's next turn never shows its previous turn's tree. */
   private readonly kept = new Map<string, Kept>();
-  private readonly reading = new Map<string, Promise<NodeProcessSnapshot>>();
+  /** By turn: a card's next turn never joins its previous turn's read in flight. */
+  private readonly reading = new Map<NodeTurnCaller, Promise<NodeProcessSnapshot>>();
   private readonly listeners = new Set<Listener>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -69,9 +73,11 @@ export class NodeProcessHost {
     return this.options.nodeName?.(nodeId);
   }
 
-  /** The card's tree as last read, or null (no live turn, or its last read failed). */
+  /** The card's tree as last read through its live turn, or null (no live turn, or its last read failed). */
   latest(sessionKey: string): NodeProcessSnapshot | null {
-    return this.kept.get(sessionKey)?.snapshot ?? null;
+    const kept = this.kept.get(sessionKey);
+    if (!kept) return null;
+    return kept.caller === this.callerOf(sessionKey) ? kept.snapshot : null;
   }
 
   /**
@@ -85,7 +91,7 @@ export class NodeProcessHost {
       return null;
     }
     const kept = this.kept.get(sessionKey);
-    if (kept && this.now() - kept.at <= maxAgeMs) return kept.snapshot;
+    if (kept && kept.caller === caller && this.now() - kept.at <= maxAgeMs) return kept.snapshot;
     return this.read(caller);
   }
 
@@ -131,8 +137,8 @@ export class NodeProcessHost {
   /** Ask every live node turn now. A card whose turn ended, or whose read failed, keeps no tree. */
   async sampleAll(): Promise<NodeProcessSnapshot[]> {
     const callers = this.options.callers();
-    const live = new Set(callers.map((c) => c.sessionKey));
-    for (const key of [...this.kept.keys()]) if (!live.has(key)) this.kept.delete(key);
+    const live = new Set(callers);
+    for (const [key, kept] of [...this.kept]) if (!live.has(kept.caller)) this.kept.delete(key);
     const reads = await Promise.allSettled(callers.map((caller) => this.read(caller)));
     reads.forEach((read, i) => {
       if (read.status === 'rejected') {
@@ -167,7 +173,8 @@ export class NodeProcessHost {
   }
 
   private emit(): NodeProcessSnapshot[] {
-    const snapshots = [...this.kept.values()].map((k) => k.snapshot);
+    const live = new Set(this.options.callers());
+    const snapshots = [...this.kept.values()].filter((k) => live.has(k.caller)).map((k) => k.snapshot);
     for (const listener of [...this.listeners]) {
       try {
         listener(snapshots);
@@ -178,14 +185,20 @@ export class NodeProcessHost {
     return snapshots;
   }
 
-  /** One read of a card's tree from its turn (a read already running for the card is joined). */
+  /**
+   * One read of a card's tree from its turn (a read already running for that turn is joined). An answer that comes
+   * after the card's next turn started is the previous turn's: not kept, not pushed — the read fails.
+   */
   private read(caller: NodeTurnCaller): Promise<NodeProcessSnapshot> {
-    const running = this.reading.get(caller.sessionKey);
+    const running = this.reading.get(caller);
     if (running) return running;
     const reading = (async () => {
       try {
         const answer = await caller.call('processes', {});
         const decoded = decodeTurnProcessSnapshot(answer, { sessionKey: caller.sessionKey });
+        if (this.callerOf(caller.sessionKey) !== caller) {
+          throw new Error('the card’s turn changed while its processes were read');
+        }
         const at = this.now();
         const redact = this.options.redact ?? ((text: string) => text);
         const snapshot: NodeProcessSnapshot = {
@@ -207,17 +220,17 @@ export class NodeProcessHost {
             : [],
           unattributed: { processCount: 0, cpuPercent: 0, rssBytes: 0 },
         };
-        this.kept.set(caller.sessionKey, { snapshot, at });
+        this.kept.set(caller.sessionKey, { caller, snapshot, at });
         return snapshot;
       } catch (error) {
-        // Not a sample: the card shows no tree rather than an old one as if it were now.
-        this.kept.delete(caller.sessionKey);
+        // Not a sample: the card shows no tree rather than an old one as if it were now (another turn's stays).
+        if (this.kept.get(caller.sessionKey)?.caller === caller) this.kept.delete(caller.sessionKey);
         throw error;
       } finally {
-        this.reading.delete(caller.sessionKey);
+        this.reading.delete(caller);
       }
     })();
-    this.reading.set(caller.sessionKey, reading);
+    this.reading.set(caller, reading);
     return reading;
   }
 }

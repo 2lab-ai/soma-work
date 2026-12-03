@@ -189,6 +189,47 @@ describe('the node card’s processes, from its node (RN-6)', () => {
     });
   });
 
+  it('review round 1 (astra) — a new turn of the same card is asked itself: the previous turn’s tree is never shown for it', async () => {
+    const first = nodeTurn('C1:a', 'node_a', [
+      proc(200),
+      proc(400, { ppid: 200, depth: 1, role: 'child', name: 'sleep' }),
+    ]);
+    const callers = [first.caller];
+    const h = host([], { callers: () => callers, now: () => 1_000 });
+    expect((await h.fresh('C1:a', 10_000))?.sessions[0].processes.map((p) => p.pid)).toEqual([200, 400]);
+    // The turn ends and the card's next turn starts within the cache window: its own CLI, its own tree.
+    const second = nodeTurn('C1:a', 'node_a', [proc(700)]);
+    callers.splice(0, 1, second.caller);
+    expect(h.latest('C1:a')).toBeNull();
+    expect((await h.fresh('C1:a', 10_000))?.sessions[0].processes.map((p) => p.pid)).toEqual([700]);
+    expect(second.call).toHaveBeenCalledWith('processes', {});
+  });
+
+  it('review round 1 (astra) — a read of the previous turn that answers after the next turn started is neither kept nor joined nor pushed', async () => {
+    const first = nodeTurn('C1:a', 'node_a', [proc(200)]);
+    let answer: (value: Record<string, string>) => void = () => {};
+    first.call.mockImplementationOnce(
+      () =>
+        new Promise<Record<string, string>>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const callers = [first.caller];
+    const h = host([], { callers: () => callers });
+    const pushed: number[][] = [];
+    h.onSample((snaps) => pushed.push(snaps.flatMap((s) => s.sessions.flatMap((x) => x.processes.map((p) => p.pid)))));
+    const old = h.fresh('C1:a');
+    const second = nodeTurn('C1:a', 'node_a', [proc(700)]);
+    callers.splice(0, 1, second.caller);
+    // Not joined to the previous turn's read in flight: the new turn is asked.
+    expect((await h.fresh('C1:a'))?.sessions[0].processes.map((p) => p.pid)).toEqual([700]);
+    answer(encodeTurnProcessSnapshot(snapshotOf('C1:a', [proc(200)])));
+    await expect(old).rejects.toThrow();
+    expect(h.latest('C1:a')?.sessions[0].processes.map((p) => p.pid)).toEqual([700]);
+    await h.sampleAll();
+    expect(pushed.flat()).not.toContain(200);
+  });
+
   it('a round asks every live node turn and hands every card’s tree to the listeners; an ended turn’s card drops', async () => {
     const a = nodeTurn('C1:a', 'node_a', [proc(200)]);
     const b = nodeTurn('C1:b', 'node_a', [proc(250)]);
