@@ -977,7 +977,10 @@ async function openBrowser() {
     throw new NotVerified(`the shared browser launch helper is missing (${err?.code ?? firstLine(err)})`);
   }
   try {
-    return { helper, browser: await helper.launchChromium() };
+    // Text is drawn in greys only. On some systems Chromium colours the edges of glyphs for LCD screens (measured:
+    // 2679 orange and blue edge pixels in one monospace block on Linux, none on macOS); that is the screen's
+    // doing, not the page's, and it would make every pixel count depend on the machine.
+    return { helper, browser: await helper.launchChromium(undefined, { args: ['--disable-lcd-text'] }) };
   } catch (err) {
     throw new NotVerified(firstLine(err));
   }

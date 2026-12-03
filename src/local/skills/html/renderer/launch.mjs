@@ -60,10 +60,13 @@ export function loadChromium() {
   );
 }
 
-/** Launch headless Chromium. Throws RenderUnavailable when the module or the browser is missing. */
-export async function launchChromium(chromium = loadChromium()) {
+/**
+ * Launch headless Chromium. Throws RenderUnavailable when the module or the browser is missing.
+ * `args` are extra Chromium switches (the page gate turns off subpixel text colouring to count pixels).
+ */
+export async function launchChromium(chromium = loadChromium(), { args = [] } = {}) {
   try {
-    return await chromium.launch({ headless: true });
+    return await chromium.launch({ headless: true, args });
   } catch (err) {
     throw new RenderUnavailable(`chromium did not start: ${String(err?.message ?? err).split('\n')[0]}`, { cause: err });
   }
