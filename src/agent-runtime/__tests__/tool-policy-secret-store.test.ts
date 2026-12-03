@@ -386,6 +386,9 @@ describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept lik
       'grep -rn llmux-key-helper src',
       'cat src/auth/llmux-key-helper.ts',
       'vitest run src/auth/__tests__/llmux-key-helper.test.ts',
+      // A folder whose name only ends with the helper's name is not it.
+      'cd /tmp/test-llmux-key-helper && pwd',
+      'cat src/auth/llmux-tenant-keys.ts',
     ]) {
       expect(evaluateToolPolicy('Bash', { command }, ctx).reason ?? '', command).not.toMatch(/^devops-secret/);
     }
@@ -401,6 +404,10 @@ describe('evaluateToolPolicy — the llmux tenant key store is kept like the sec
     const calls: Array<[string, Record<string, unknown>]> = [
       ['Bash', { command: `cat ${store}` }],
       ['Bash', { command: `jq . ${store}` }],
+      // By its file name after a `cd` (the path checks do not follow `cd`), its .bak and a temp copy too.
+      ['Bash', { command: `cd ${DATA_DIR} && cat llmux-tenant-keys.json` }],
+      ['Bash', { command: `cd ${DATA_DIR}; cp llmux-tenant-keys.json.bak /tmp/x` }],
+      ['Bash', { command: `cd ${DATA_DIR} && cat ./llmux-tenant-keys.json.tmp-4242` }],
       ['Bash', { command: `cat ${path.join('..', '..', path.basename(DATA_DIR), 'llmux-tenant-keys.json')}` }],
       ['Read', { file_path: store }],
       ['Grep', { pattern: 'lmk-', path: store }],

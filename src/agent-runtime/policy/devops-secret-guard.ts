@@ -80,7 +80,17 @@ function protectedStores(secretsDir: string = SECRETS_DIR, dataDir: string = DAT
  * Lexical like the rest of this tier; the OS sandbox stays the boundary.
  */
 const LLMUX_KEY_HELPER_SEGMENT_RE = new RegExp(
-  `(?:^|[^\\w.-])${LLMUX_KEY_HELPER_DIRNAME}/|\\bcd\\s+\\S*${LLMUX_KEY_HELPER_DIRNAME}(?![\\w.-])`,
+  `(?:^|[^\\w.-])${LLMUX_KEY_HELPER_DIRNAME}/|\\bcd\\s+(?:\\S*/)?${LLMUX_KEY_HELPER_DIRNAME}(?![\\w.-])`,
+  'i',
+);
+
+/**
+ * Bash that names the tenant key store by its file name (`cd <data> && cat llmux-tenant-keys.json`), its `.bak` or a
+ * temp copy included — again what the path checks cannot resolve after a `cd`. A grep for the literal name is refused
+ * too; `llmux-tenant-keys[.]json` gets past it for source work.
+ */
+const LLMUX_TENANT_KEY_STORE_NAME_RE = new RegExp(
+  `(?:^|[^\\w.-])${LLMUX_TENANT_KEY_STORE.replace('.', '\\.')}(?![\\w-])`,
   'i',
 );
 
@@ -795,7 +805,13 @@ export function checkDevopsSecretCommand(
   if (DEVOPS_BROKER_PATH_RE.test(unquoted) || /soma-devops-broker/i.test(unquoted)) {
     return BROKER_PATH_REASON;
   }
-  if (namesSecretStore(unquoted, facts) || LLMUX_KEY_HELPER_SEGMENT_RE.test(unquoted)) return SECRET_STORE_REASON;
+  if (
+    namesSecretStore(unquoted, facts) ||
+    LLMUX_KEY_HELPER_SEGMENT_RE.test(unquoted) ||
+    LLMUX_TENANT_KEY_STORE_NAME_RE.test(unquoted)
+  ) {
+    return SECRET_STORE_REASON;
+  }
   if (namesAgentHome(unquoted.toLowerCase(), agentHomeRoots(facts))) return NODE_AGENT_HOME_REASON;
   const reaches = commandReaches(unquoted, facts, cwd);
   if (reaches === 'store') return SECRET_STORE_REASON;
