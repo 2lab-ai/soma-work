@@ -205,6 +205,22 @@ describe('AuthHandler — `key` / `key rotate` need key access an admin turned o
     expect(deps.slackApi.postMessage).not.toHaveBeenCalled();
   });
 
+  for (const text of ['key', 'key rotate']) {
+    it(`\`${text}\`: switched off while the key was being issued or rotated — the key is not DMed`, async () => {
+      const deps = makeDeps();
+      // On when the command starts; an admin switches the person off before the DM goes out.
+      deps.userSettingsStore.getLlmuxKeyAccess.mockReturnValueOnce(true).mockReturnValue(false);
+      const ctx = makeCtx({ text });
+
+      await new AuthHandler(deps).execute(ctx);
+
+      expect(deps.slackApi.postMessage).not.toHaveBeenCalled();
+      const said = ctx.saidTexts.join('\n');
+      expect(said).toContain('Claude Code 키');
+      expect(said).not.toContain('lmk-');
+    });
+  }
+
   it('with access on, `key rotate` still rotates and DMs only the new key', async () => {
     const deps = makeDeps();
     const ctx = makeCtx({ text: 'key rotate' });

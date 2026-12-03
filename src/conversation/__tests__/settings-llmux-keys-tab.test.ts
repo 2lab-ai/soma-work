@@ -92,6 +92,17 @@ describe('Claude Code 키 tab — a person', () => {
     delete r.busy().U_ALICE;
   });
 
+  it('a switch-off whose key could not be rotated yet says so and offers a retry', () => {
+    const html = r.lkRow(person({ revokePending: true }), true);
+    expect(html).toContain('lk-pending');
+    expect(html).toContain('이전 키가 아직 쓰입니다');
+    expect(html).toMatch(
+      /<button type="button" class="btn" data-user="U_ALICE" onclick="lkRetry\(this\)">다시 교체<\/button>/,
+    );
+    expect(r.lkRow(person({ revokePending: true }), false)).toContain(' disabled');
+    expect(r.lkRow(person(), true)).not.toContain('lk-pending');
+  });
+
   it('escapes what the server sends', () => {
     const html = r.lkRow(person({ name: '<b>x</b>', key: { id: '<i>', issuedAtMs: 0 } }), true);
     expect(html).not.toContain('<b>x</b>');
@@ -106,7 +117,7 @@ describe('Claude Code 키 tab — switching', () => {
       async () => opts.write ?? { ok: true, data: { user: person({ access: false }), rotation: 'rotated' } },
     );
     const confirmDialog = vi.fn(async () => opts.confirm ?? true);
-    const r = load<any>(['lkToggle', 'lkUser', 'lkRotationText'], {
+    const r = load<any>(['lkToggle', 'lkRetry', 'lkSave', 'lkUser', 'lkRotationText'], {
       apiWrite,
       confirmDialog,
       renderLlmuxKeys: () => undefined,
@@ -144,12 +155,58 @@ describe('Claude Code 키 tab — switching', () => {
     expect(h.apiWrite).not.toHaveBeenCalled();
   });
 
+  it('a second switch while a save is on its way sends nothing; the switch works again once it returns', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    const apiWrite = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const r = load<any>(['lkToggle', 'lkSave', 'lkUser', 'lkRotationText'], {
+      apiWrite,
+      confirmDialog: async () => true,
+      renderLlmuxKeys: () => undefined,
+      lkStatus: () => undefined,
+    });
+    r.setLk({ users: [person()] });
+    const first = r.lkToggle(input(true));
+    await Promise.resolve();
+    expect(r.busy().U_ALICE).toBe(true);
+    await r.lkToggle(input(false));
+    expect(apiWrite).toHaveBeenCalledTimes(1);
+    finish({ ok: false, error: '연결 오류' });
+    await first;
+    expect(r.busy().U_ALICE).toBeUndefined();
+    const third = r.lkToggle(input(true));
+    await Promise.resolve();
+    expect(apiWrite).toHaveBeenCalledTimes(2);
+    finish({ ok: true, data: { user: person({ access: true }), rotation: 'none' } });
+    await third;
+    expect(r.getLk().users[0].access).toBe(true);
+  });
+
+  it('turning off someone who was on, with nothing rotated, says no key was held', async () => {
+    const h = harness({ write: { ok: true, data: { user: person({ key: null }), rotation: 'none' } } });
+    h.r.setLk({ users: [person({ access: true, key: null })] });
+    await h.r.lkToggle(input(false));
+    expect(last(h.statuses)?.[0]).toContain('교체할 키가 없습니다');
+  });
+
+  it('retry sends the switch-off again', async () => {
+    const h = harness();
+    h.r.setLk({ users: [person({ revokePending: true })] });
+    await h.r.lkRetry({ getAttribute: () => 'U_ALICE' });
+    expect(h.apiWrite).toHaveBeenCalledWith('PUT', '/api/settings/llmux-keys/U_ALICE', { access: false });
+  });
+
   it('a failed rotation is reported as an error; a refused save says why', async () => {
     const h = harness({ write: { ok: true, data: { user: person(), rotation: 'failed' } } });
     h.r.setLk({ users: [person({ access: true })] });
     await h.r.lkToggle(input(false));
     expect(last(h.statuses)?.[1]).toBe(true);
     expect(last(h.statuses)?.[0]).toContain('키 교체에 실패');
+    expect(last(h.statuses)?.[0]).toContain('다시 교체');
 
     const refused = harness({
       write: { ok: false, error: '관리자 모드를 켜야 Claude Code 키 권한을 바꿀 수 있습니다' },

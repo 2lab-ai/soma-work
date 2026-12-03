@@ -30,6 +30,8 @@ export const LLMUX_KEYS_TAB_CSS = `
 .lk-name { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
 .lk-sub { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .lk-row > .ui-switch { flex: none; }
+.lk-pending { font-size: 12px; color: var(--tint-fail-fg); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.lk-pending .btn { font-size: 12px; padding: 2px 8px; }
 `;
 
 export const LLMUX_KEYS_CLIENT_JS = String.raw`
@@ -61,10 +63,15 @@ function lkRow(u, editable) {
     + '<input type="checkbox" role="switch" data-user="' + escAttr(u.id) + '"' + (u.access ? ' checked' : '') + off
     + ' aria-label="' + escAttr(name + ' — key로 Claude Code 키 받기') + '" onchange="lkToggle(this)">'
     + '<span aria-hidden="true">' + (u.access ? '켜짐' : '꺼짐') + '</span></label>';
+  // Switched off, but the key they may have taken could not be rotated yet: it still works — say so, offer a retry.
+  var pending = u.revokePending
+    ? '<span class="lk-pending" role="alert">키 교체 실패 — 이전 키가 아직 쓰입니다'
+      + ' <button type="button" class="btn" data-user="' + escAttr(u.id) + '" onclick="lkRetry(this)"' + off + '>다시 교체</button></span>'
+    : '';
   return '<li class="lk-row" data-user="' + escAttr(u.id) + '"><div class="lk-who">'
     + '<span class="lk-name">' + esc(name) + (u.admin ? ' <span class="ui-chip is-sm">관리자</span>' : '') + '</span>'
     + '<span class="lk-sub">' + esc(u.id) + '</span>'
-    + '<span class="lk-sub">' + esc(lkKeyText(u.key)) + '</span></div>' + sw + '</li>';
+    + '<span class="lk-sub">' + esc(lkKeyText(u.key)) + '</span>' + pending + '</div>' + sw + '</li>';
 }
 function lkBanner() {
   var out = '';
@@ -87,7 +94,7 @@ async function loadLlmuxKeys() {
     var res = await fetch('/api/settings/llmux-keys');
     var data = null;
     try { data = await res.json(); } catch (_e) {}
-    if (!res.ok) {
+    if (!res.ok || !data || !Array.isArray(data.users)) {
       el.innerHTML = '<div class="notice is-error" role="alert">' + esc((data && data.error) || ('Claude Code 키 권한을 불러오지 못했습니다 (HTTP ' + res.status + ')')) + '</div>';
       return;
     }
@@ -118,17 +125,22 @@ function renderLlmuxKeys() {
 function lkUser(id) {
   return ((_lk && _lk.users) || []).find(function(u) { return u.id === id; }) || null;
 }
-// What the save did to the person's key, in words.
-function lkRotationText(rotation) {
+// What the save did to the person's key, in words. wasOn: the person was on before this save.
+function lkRotationText(rotation, wasOn) {
   if (rotation === 'rotated') return ' — 가진 키를 교체했습니다(이전 키는 더는 쓸 수 없습니다)';
   if (rotation === 'revoked') return ' — 키는 llmux에서 이미 폐기된 상태입니다';
-  if (rotation === 'failed') return ' — 다만 키 교체에 실패해 이전 키가 아직 쓰입니다. 다시 껐다 켜지 말고 llmux 상태를 확인하세요';
+  if (rotation === 'failed') return ' — 다만 키 교체에 실패해 이전 키가 아직 쓰입니다. 줄의 다시 교체로 다시 시도하세요';
+  if (wasOn) return ' — soma-work가 이 llmux에서 가진 키가 없어 교체할 키가 없습니다';
   return '';
 }
 async function lkToggle(input) {
   var id = input.getAttribute('data-user');
   var u = lkUser(id);
-  if (!id || !u || _lkBusy[id]) return;
+  if (!id || !u || _lkBusy[id]) {
+    // A change is on its way: the switch keeps showing what is saved.
+    if (u) input.checked = !!u.access;
+    return;
+  }
   var access = !!input.checked;
   var who = u.name || id;
   // Turning off someone who is on kills the key they took: ask first, with a button that says so.
@@ -143,6 +155,16 @@ async function lkToggle(input) {
       return;
     }
   }
+  await lkSave(id, access, who, !!u.access);
+}
+// Retry a pending revocation: the same switch-off again (the server rotates while one is pending).
+async function lkRetry(btn) {
+  var id = btn.getAttribute('data-user');
+  var u = lkUser(id);
+  if (!id || !u || _lkBusy[id]) return;
+  await lkSave(id, false, u.name || id, true);
+}
+async function lkSave(id, access, who, wasOn) {
   _lkBusy[id] = true;
   renderLlmuxKeys();
   var r;
@@ -162,6 +184,6 @@ async function lkToggle(input) {
     return;
   }
   var rotation = r.data && r.data.rotation;
-  lkStatus(who + ': ' + (access ? 'key로 Claude Code 키를 받을 수 있습니다' : 'key로 Claude Code 키를 받을 수 없습니다') + lkRotationText(rotation), rotation === 'failed');
+  lkStatus(who + ': ' + (access ? 'key로 Claude Code 키를 받을 수 있습니다' : 'key로 Claude Code 키를 받을 수 없습니다') + lkRotationText(rotation, !access && wasOn), rotation === 'failed');
 }
 `;

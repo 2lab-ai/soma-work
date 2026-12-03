@@ -139,13 +139,16 @@ export class AuthHandler implements CommandHandler {
 
     // Key access (off by default, admins included): who may take their key out of soma-work to run Claude Code /
     // Codex on their own machine. Their soma-work work keeps its per-user key either way. No store wired = no.
-    if (this.deps?.userSettingsStore?.getLlmuxKeyAccess(user) !== true) {
+    // Checked again right before the DM: an admin may switch the person off while the key is issued or rotated.
+    const hasKeyAccess = (): boolean => this.deps?.userSettingsStore?.getLlmuxKeyAccess(user) === true;
+    const noKeyAccess = async (): Promise<CommandResult> => {
       await say({
         text: '⛔ 이 계정은 `key`로 llmux 키(로컬 Claude Code / Codex용)를 받을 수 없습니다 — 관리자가 대시보드 설정의 *Claude Code 키* 탭에서 켜 줘야 합니다. soma-work에서 하는 작업은 그대로 됩니다.',
         thread_ts: threadTs,
       });
       return { handled: true };
-    }
+    };
+    if (!hasKeyAccess()) return noKeyAccess();
 
     const slackApi = this.deps?.slackApi;
     if (!slackApi) {
@@ -234,13 +237,19 @@ export class AuthHandler implements CommandHandler {
     // swallowed (constant user-facing reply, no diagnostics emitted here) —
     // and the console redaction layer additionally masks any `lmk-…` that
     // would slip through a future logging path.
+    let denied = false;
     try {
       const dmChannel = await slackApi.openDmChannel(user);
-      await slackApi.postMessage(dmChannel, dmText);
+      // Nothing awaits between this check and the send.
+      if (!hasKeyAccess()) {
+        denied = true;
+      } else {
+        await slackApi.postMessage(dmChannel, dmText);
+      }
 
       // Invoked from a channel → confirm there WITHOUT the secret. Invoked
       // from the DM itself → the key message above IS the response.
-      if (channel !== dmChannel) {
+      if (!denied && channel !== dmChannel) {
         await say({
           text:
             mode === 'rotate'
@@ -258,6 +267,7 @@ export class AuthHandler implements CommandHandler {
         thread_ts: threadTs,
       });
     }
+    if (denied) return noKeyAccess();
     return { handled: true };
   }
 }

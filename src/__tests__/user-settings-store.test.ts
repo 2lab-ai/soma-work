@@ -536,6 +536,18 @@ describe('llmux key access (the `key` command; dashboard Claude Code 키 tab)', 
     s1.setLlmuxKeyAccess('U1', false);
     expect(new UserSettingsStore(dir).getLlmuxKeyAccess('U1')).toBe(false);
   });
+
+  it('a pending revocation is remembered across a reload; clearing it for an unknown user creates no record', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uss-llmux-revoke-'));
+    const s1 = new UserSettingsStore(dir);
+    expect(s1.getLlmuxKeyRevokePending('U1')).toBe(false);
+    s1.setLlmuxKeyRevokePending('U1', true);
+    expect(new UserSettingsStore(dir).getLlmuxKeyRevokePending('U1')).toBe(true);
+    s1.setLlmuxKeyRevokePending('U1', false);
+    expect(new UserSettingsStore(dir).getLlmuxKeyRevokePending('U1')).toBe(false);
+    s1.setLlmuxKeyRevokePending('U_NOBODY', false);
+    expect(s1.getAllUsers().some((u) => u.userId === 'U_NOBODY')).toBe(false);
+  });
 });
 
 describe('updateUserJiraInfo (regression: must not reset unrelated fields)', () => {

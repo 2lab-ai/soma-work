@@ -6,10 +6,12 @@
  *   GET /api/settings/llmux-keys          → { authMode, users: [LlmuxKeyAccessRow] }
  *   PUT /api/settings/llmux-keys/:userId  { access: boolean } → { user, rotation }
  *
- * Turning a person off who was on rotates the key soma-work holds for them (`rotateTenantKey`): the secret they took
- * stops working, and their soma-work work goes on with the new one, which nobody is sent. `rotation` says what
- * happened: `rotated`, `revoked` (an admin revoked the key in llmux; it stays revoked), `failed` (llmux refused or
- * could not be reached — the old key still works) or `none` (nothing to rotate: no key held, or not in llmux mode).
+ * Turning a person off who was on rotates the key soma-work holds for them (`retireHeldTenantKey`, in any auth mode —
+ * llmux keeps accepting the key from other machines whatever mode soma-work is in): the secret they took stops
+ * working, and their soma-work work goes on with the new one, which nobody is sent. `rotation` says what happened:
+ * `rotated`, `revoked` (an admin revoked the key in llmux; it stays revoked), `failed` (llmux refused or could not be
+ * reached — the old key still works) or `none` (no key held at the current llmux). A `failed` rotation is remembered
+ * (`revokePending` on the row): switching the person off again retries it, and turning them on clears it.
  *
  * Only an admin signed in with Slack reads it; a change needs admin mode and CSRF (`namedAdmin`). Only accepted users
  * (the picker's list) can be changed — a write never creates a user record.
@@ -17,7 +19,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isAdminUser } from '../admin-utils';
 import { getAuthMode } from '../auth/auth-runtime';
-import { describeTenantKey, rotateTenantKey } from '../auth/llmux-tenant-keys';
+import { describeTenantKey, retireHeldTenantKey } from '../auth/llmux-tenant-keys';
 import { Logger } from '../logger';
 import { userSettingsStore } from '../user-settings-store';
 import { knownUsers, namedAdmin } from './secrets-routes';
@@ -40,6 +42,8 @@ export interface LlmuxKeyAccessRow {
   admin: boolean;
   /** May `key` / `key rotate` hand them their key. */
   access: boolean;
+  /** Switched off, but the key they may have taken could not be rotated yet — the old key still works. */
+  revokePending: boolean;
   /** The key soma-work holds for them on the current llmux (non-secret metadata), `null` when none. */
   key: { id: string; issuedAtMs: number; rotatedAtMs?: number } | null;
 }
@@ -48,6 +52,8 @@ export interface LlmuxKeyAccessRow {
 export interface LlmuxKeyAccessStore {
   getLlmuxKeyAccess(userId: string): boolean;
   setLlmuxKeyAccess(userId: string, allowed: boolean): void;
+  getLlmuxKeyRevokePending(userId: string): boolean;
+  setLlmuxKeyRevokePending(userId: string, pending: boolean): void;
   getUserSettings(userId: string): { slackName?: string; email?: string } | undefined;
 }
 
@@ -69,6 +75,7 @@ function rowOf(id: string, name: string): LlmuxKeyAccessRow {
     name,
     admin: isAdminUser(id),
     access: store().getLlmuxKeyAccess(id),
+    revokePending: store().getLlmuxKeyRevokePending(id),
     key: held
       ? {
           id: held.id,
@@ -81,11 +88,8 @@ function rowOf(id: string, name: string): LlmuxKeyAccessRow {
 
 /** Kill the key a person took with them: rotate the one soma-work holds (and keeps using). Never throws. */
 async function rotateHeldKey(userId: string): Promise<KeyAccessRotation> {
-  if (getAuthMode() !== 'llmux' || !describeTenantKey(userId)) return 'none';
   const settings = store().getUserSettings(userId);
-  const result = await rotateTenantKey(userId, { name: settings?.slackName, email: settings?.email });
-  if (result.ok) return 'rotated';
-  return result.reason === 'revoked' ? 'revoked' : 'failed';
+  return retireHeldTenantKey(userId, { name: settings?.slackName, email: settings?.email });
 }
 
 export function registerLlmuxKeyAccessRoutes(
@@ -122,13 +126,27 @@ export function registerLlmuxKeyAccessRoutes(
         return;
       }
       const was = store().getLlmuxKeyAccess(userId);
+      const pending = store().getLlmuxKeyRevokePending(userId);
       try {
+        // Off is saved first: from here `key` refuses, before the rotation below kills what they hold.
         store().setLlmuxKeyAccess(userId, access);
       } catch (error) {
         reply.status(500).send({ error: (error as Error)?.message ?? 'Claude Code 키 권한을 저장하지 못했습니다' });
         return;
       }
-      const rotation: KeyAccessRotation = was && !access ? await rotateHeldKey(userId) : 'none';
+      let rotation: KeyAccessRotation = 'none';
+      try {
+        if (!access && (was || pending)) {
+          rotation = await rotateHeldKey(userId);
+          // A failure is remembered so it can be retried (switching off again) — never silently dropped.
+          store().setLlmuxKeyRevokePending(userId, rotation === 'failed');
+        } else if (access && pending) {
+          // On again: they may take the current key with `key` anyway, so there is nothing left to revoke.
+          store().setLlmuxKeyRevokePending(userId, false);
+        }
+      } catch (error) {
+        logger.warn('llmux key revoke state not saved', { userId, error: (error as Error)?.message });
+      }
       logger.info('llmux key access changed', { userId, access, rotation, by: admin });
       reply.send({ ok: true, user: rowOf(userId, known.name), rotation });
     },

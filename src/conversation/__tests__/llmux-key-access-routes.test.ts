@@ -44,18 +44,19 @@ vi.mock('../../auth/auth-runtime', async (importOriginal) => ({
 }));
 
 const held: Record<string, { id: string; issuedAtMs: number; rotatedAtMs?: number }> = {};
-const rotateTenantKey = vi.fn();
+const retireHeldTenantKey = vi.fn();
 vi.mock('../../auth/llmux-tenant-keys', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../auth/llmux-tenant-keys')>()),
   describeTenantKey: (userId: string) =>
     held[userId] ? { ...held[userId], keyPrefix: 'lmk-xxxx', name: userId, baseUrl: 'http://127.0.0.1:3456' } : null,
-  rotateTenantKey: (...args: unknown[]) => rotateTenantKey(...args),
+  retireHeldTenantKey: (...args: unknown[]) => retireHeldTenantKey(...args),
 }));
 
 describe('llmux key access routes (Claude Code 키 tab)', () => {
   let stopWebServer: any;
   let inject: any;
   let access: Record<string, boolean>;
+  let pending: Record<string, boolean>;
   let writes: Array<[string, boolean]>;
 
   beforeEach(async () => {
@@ -63,9 +64,10 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     authMode.value = 'llmux';
     for (const k of Object.keys(held)) delete held[k];
     held.U_ALICE = { id: 'k-alice', issuedAtMs: 1_000, rotatedAtMs: 2_000 };
-    rotateTenantKey.mockReset();
-    rotateTenantKey.mockResolvedValue({ ok: true, lease: { secret: 'lmk-new', baseUrl: 'http://127.0.0.1:3456' } });
+    retireHeldTenantKey.mockReset();
+    retireHeldTenantKey.mockImplementation(async (userId: string) => (held[userId] ? 'rotated' : 'none'));
     access = {};
+    pending = {};
     writes = [];
     const webServer = await import('../web-server');
     stopWebServer = webServer.stopWebServer;
@@ -82,6 +84,10 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
       setLlmuxKeyAccess: (id: string, on: boolean) => {
         writes.push([id, on]);
         access[id] = on;
+      },
+      getLlmuxKeyRevokePending: (id: string) => pending[id] === true,
+      setLlmuxKeyRevokePending: (id: string, on: boolean) => {
+        pending[id] = on;
       },
       getUserSettings: (id: string) => ({ slackName: `${id} name`, email: `${id}@example.com` }),
     });
@@ -115,12 +121,13 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     expect(res.body).toEqual({
       authMode: 'llmux',
       users: [
-        { id: 'U_ADMIN', name: 'Admin', admin: true, access: false, key: null },
+        { id: 'U_ADMIN', name: 'Admin', admin: true, access: false, revokePending: false, key: null },
         {
           id: 'U_ALICE',
           name: 'Alice',
           admin: false,
           access: false,
+          revokePending: false,
           key: { id: 'k-alice', issuedAtMs: 1_000, rotatedAtMs: 2_000 },
         },
       ],
@@ -135,7 +142,7 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ ok: true, rotation: 'none', user: { id: 'U_ALICE', access: true } });
     expect(writes).toEqual([['U_ALICE', true]]);
-    expect(rotateTenantKey).not.toHaveBeenCalled();
+    expect(retireHeldTenantKey).not.toHaveBeenCalled();
   });
 
   it('turning off a person who was on rotates the key soma-work holds for them (the one they took dies)', async () => {
@@ -144,30 +151,50 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     const res = await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ rotation: 'rotated', user: { id: 'U_ALICE', access: false } });
-    expect(rotateTenantKey).toHaveBeenCalledWith('U_ALICE', { name: 'U_ALICE name', email: 'U_ALICE@example.com' });
-    expect(JSON.stringify(res.body)).not.toContain('lmk-new');
+    expect(retireHeldTenantKey).toHaveBeenCalledWith('U_ALICE', { name: 'U_ALICE name', email: 'U_ALICE@example.com' });
+    expect(pending.U_ALICE).toBe(false);
   });
 
-  it('says when the rotation failed or the key was revoked, and keeps the switch off', async () => {
+  it('a failed rotation keeps the switch off and is remembered; switching off again retries it until it works', async () => {
     const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
     access.U_ALICE = true;
-    rotateTenantKey.mockResolvedValueOnce({ ok: false, reason: 'failed' });
-    expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false })).body.rotation).toBe('failed');
+    retireHeldTenantKey.mockResolvedValueOnce('failed');
+    const first = await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
+    expect(first.body).toMatchObject({ rotation: 'failed', user: { access: false, revokePending: true } });
     expect(access.U_ALICE).toBe(false);
-    access.U_ALICE = true;
-    rotateTenantKey.mockResolvedValueOnce({ ok: false, reason: 'revoked' });
-    expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false })).body.rotation).toBe('revoked');
+
+    // Off → off is not a no-op while a revocation is pending: it retries.
+    const retry = await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
+    expect(retry.body).toMatchObject({ rotation: 'rotated', user: { revokePending: false } });
+    expect(retireHeldTenantKey).toHaveBeenCalledTimes(2);
   });
 
-  it('nothing to rotate: off → off, no key held, or not in llmux mode', async () => {
+  it('an admin-revoked key counts as handled; turning someone back on clears a pending revocation', async () => {
     const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
-    expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false })).body.rotation).toBe('none');
-    access.U_ADMIN = true;
-    expect((await call('PUT', '/api/settings/llmux-keys/U_ADMIN', h, { access: false })).body.rotation).toBe('none');
+    access.U_ALICE = true;
+    retireHeldTenantKey.mockResolvedValueOnce('revoked');
+    const res = await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
+    expect(res.body).toMatchObject({ rotation: 'revoked', user: { revokePending: false } });
+
+    pending.U_ALICE = true;
+    const on = await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: true });
+    expect(on.body).toMatchObject({ rotation: 'none', user: { access: true, revokePending: false } });
+  });
+
+  it('rotates in any auth mode — llmux accepts the key from other machines whatever mode soma-work is in', async () => {
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
     access.U_ALICE = true;
     authMode.value = 'ccp';
+    expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false })).body.rotation).toBe('rotated');
+  });
+
+  it('nothing to rotate: off → off with nothing pending touches no key; no key held answers none', async () => {
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
     expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false })).body.rotation).toBe('none');
-    expect(rotateTenantKey).not.toHaveBeenCalled();
+    expect(retireHeldTenantKey).not.toHaveBeenCalled();
+    access.U_ADMIN = true;
+    expect((await call('PUT', '/api/settings/llmux-keys/U_ADMIN', h, { access: false })).body.rotation).toBe('none');
+    expect(pending.U_ADMIN).toBe(false);
   });
 
   it('refuses a body that is not a boolean and a person who is not an accepted user', async () => {
@@ -184,6 +211,9 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     const alice = await signIn('U_ALICE');
     expect((await call('GET', '/api/settings/llmux-keys', alice)).status).toBe(403);
     expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', alice, { access: true })).status).toBe(403);
+    // Valid session, valid CSRF and admin mode on — still not an admin.
+    const aliceInMode = { ...alice, 'x-admin-mode': 'on' };
+    expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', aliceInMode, { access: true })).status).toBe(403);
     const token = await inject({
       method: 'GET',
       url: '/api/settings/llmux-keys',

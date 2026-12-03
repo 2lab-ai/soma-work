@@ -531,6 +531,11 @@ export interface UserSettings {
    */
   llmuxKeyAccess?: boolean;
   /**
+   * An admin turned this user's key access off but the key they may have taken could not be rotated yet (llmux
+   * refused or was unreachable). Shown on the Claude Code 키 tab with a retry; cleared once the key is rotated.
+   */
+  llmuxKeyRevokePending?: boolean;
+  /**
    * Whether sandbox network access is disabled for this user. Default: false
    * (network ON — preset dev-domain allowlist applied). Any user may toggle.
    * No effect while `sandboxDisabled` is true.
@@ -1143,6 +1148,17 @@ export class UserSettingsStore {
   setLlmuxKeyAccess(userId: string, allowed: boolean): void {
     this.patchUserSettings(userId, { llmuxKeyAccess: allowed });
     logger.info('Set llmux key access', { userId, allowed });
+  }
+
+  /** A switch-off whose key rotation has not succeeded yet (see {@link UserSettings.llmuxKeyRevokePending}). */
+  getLlmuxKeyRevokePending(userId: string): boolean {
+    return this.settings[userId]?.llmuxKeyRevokePending === true;
+  }
+
+  setLlmuxKeyRevokePending(userId: string, pending: boolean): void {
+    if (this.getLlmuxKeyRevokePending(userId) === pending) return;
+    this.patchUserSettings(userId, { llmuxKeyRevokePending: pending });
+    logger.info('Set llmux key revoke pending', { userId, pending });
   }
 
   /**

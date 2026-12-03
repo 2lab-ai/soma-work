@@ -20,6 +20,7 @@ import {
   describeTenantKey,
   ensureTenantKey,
   resetLlmuxTenantKeysForTests,
+  retireHeldTenantKey,
   rotateTenantKey,
 } from '../llmux-tenant-keys';
 
@@ -295,5 +296,55 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     await expect(checkTenantKey('U1')).resolves.toBe('unknown');
     fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
     await expect(checkTenantKey('U1')).resolves.toBe('unknown');
+  });
+  // ===== retireHeldTenantKey (the dashboard switch-off) =====
+
+  it('retireHeldTenantKey rotates the held key in place in any auth mode and stores the new secret', async () => {
+    await seedIssuedKey();
+    setAuthMode('ccp');
+    fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new1-secret')));
+
+    await expect(retireHeldTenantKey('U1', { name: 'Zhuge' })).resolves.toBe('rotated');
+
+    expect(urlsOf()).toEqual([ROTATE_URL]);
+    expect(describeTenantKey('U1')).toMatchObject({ id: 'k-1', keyPrefix: 'lmk-new1' });
+    setAuthMode('llmux');
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
+  });
+
+  it('retireHeldTenantKey with no key held asks llmux nothing and creates nothing', async () => {
+    await expect(retireHeldTenantKey('U1')).resolves.toBe('none');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('retireHeldTenantKey waits for a first issuance in flight and rotates that key — the one about to be DMed', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === KEYS_URL) return okResponse({ keys: [] });
+      if (url === NEW_URL) {
+        await gate;
+        return okResponse(ISSUED);
+      }
+      return okResponse(rotatedDoc('k-1', 'lmk-new1-secret'));
+    });
+    const issuing = ensureTenantKey('U1', { name: 'Zhuge' });
+    await new Promise((r) => setTimeout(r, 0));
+    const retiring = retireHeldTenantKey('U1');
+    release();
+
+    await expect(issuing).resolves.toEqual({ secret: 'lmk-old1-secret', baseUrl: LOCAL });
+    await expect(retiring).resolves.toBe('rotated');
+    expect(urlsOf()).toEqual([KEYS_URL, NEW_URL, ROTATE_URL]);
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
+  });
+
+  it('retireHeldTenantKey reports a refused rotation as failed and keeps the stored key', async () => {
+    await seedIssuedKey();
+    fetchMock.mockResolvedValue(okResponse({ error: 'boom' }, 500));
+    await expect(retireHeldTenantKey('U1')).resolves.toBe('failed');
+    expect(describeTenantKey('U1')).toMatchObject({ id: 'k-1', keyPrefix: 'lmk-old1' });
   });
 });

@@ -2324,7 +2324,10 @@
   "<p class=\"lock\">사람이 없습니다.</p>": "<p class=\"lock\">No people.</p>",
   " — 가진 키를 교체했습니다(이전 키는 더는 쓸 수 없습니다)": " — their key was rotated (the old one no longer works)",
   " — 키는 llmux에서 이미 폐기된 상태입니다": " — the key was already revoked in llmux",
-  " — 다만 키 교체에 실패해 이전 키가 아직 쓰입니다. 다시 껐다 켜지 말고 llmux 상태를 확인하세요": " — but rotating the key failed, so the old key still works. Check llmux before switching again",
   "끄고 키 교체": "Turn off and rotate the key",
-  ": 저장하지 못했습니다 — ": ": could not save — "
+  ": 저장하지 못했습니다 — ": ": could not save — ",
+  "<span class=\"lk-pending\" role=\"alert\">키 교체 실패 — 이전 키가 아직 쓰입니다": "<span class=\"lk-pending\" role=\"alert\">Key rotation failed — the old key still works",
+  ">다시 교체</button></span>": ">Rotate again</button></span>",
+  " — 다만 키 교체에 실패해 이전 키가 아직 쓰입니다. 줄의 다시 교체로 다시 시도하세요": " — but rotating the key failed, so the old key still works. Try again with Rotate again on the row",
+  " — soma-work가 이 llmux에서 가진 키가 없어 교체할 키가 없습니다": " — soma-work holds no key for them on this llmux, so there was nothing to rotate"
 }
