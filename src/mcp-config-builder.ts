@@ -27,6 +27,9 @@ import { NATIVE_BYPASS_TOOLS } from './hooks/bypass-permission-guard';
 import {
   type InternalMcpServerCommand,
   type InternalMcpServerName,
+  isInternalMcpServerName,
+  NODE_MCP_RELAY_COMMAND,
+  NODE_MCP_RELAY_SUBCOMMAND,
   resolveInternalMcpServerCommand,
 } from './internal-mcp-server-resolver';
 import { Logger } from './logger';
@@ -54,6 +57,88 @@ const NATIVE_INTERACTIVE_TOOLS = ['AskUserQuestion'];
  * Trace: docs/archive/features/cron-scheduler/trace.md, Scenario 1
  */
 const NATIVE_CRON_TOOLS = ['CronCreate', 'CronDelete', 'CronList'];
+
+/**
+ * #1532 — the env names this builder fills with identifiers, paths and contexts — never a credential. Of a node
+ * card's relayed servers, every other env value is a secret of the spawn frame (deny by default: a credential under any
+ * name — `DATABASE_URL`, an unknown one — is searched for and refused, `relayedValues` in `remote-node/node-turns.ts`).
+ * A new env name the builder emits for something that is not a credential goes here, or every Slack node turn whose
+ * frame happens to carry that value (server-tools' `SOMA_REQUESTER` is the speaker's id, also in `/tmp/<id>`) is
+ * refused. `node-turns.mcp-builder.test.ts` holds the builder's output to this list.
+ */
+export const BUILDER_NON_SECRET_ENV_NAMES: ReadonlySet<string> = new Set([
+  'ADMIN_USERS',
+  'SLACK_CONTEXT',
+  'SLACK_MCP_CONTEXT',
+  'SOMA_AGENT_CONFIGS',
+  'SOMA_ARTIFACT_INDEX',
+  'SOMA_AUDIT_DIR',
+  'SOMA_COMMAND_CONTEXT',
+  'SOMA_CONFIG_FILE',
+  'SOMA_CRON_CONTEXT',
+  'SOMA_DATA_DIR',
+  'SOMA_DISPLAY_LANG',
+  'SOMA_DOWNLOAD_DIR',
+  'SOMA_PHONE_CONTEXT',
+  'SOMA_PHONE_DIR',
+  'SOMA_REQUESTER',
+  'SOMA_SECRETS_DIR',
+  'SOMA_UPLOAD_EXTRA_ROOTS',
+  'SOMA_UPLOAD_ROOTS',
+  'SOMA_WORK_QUEUE_CONTEXT',
+  'SSH_AUTH_SOCK',
+]);
+
+/** #1532 — one MCP server of a node card that runs on the main side, reached through a relay. */
+export interface NodeMcpRelay {
+  /** The id the node CLI's config names it by (`soma-agent mcp-relay <relayId>`). */
+  readonly relayId: string;
+  /** The server's name in the turn's MCP config: its tools are `mcp__<server>__<tool>`. */
+  readonly server: string;
+  /** The server's real config — its command, URL, env and headers. Never sent to the node. */
+  readonly config: Readonly<Record<string, unknown>>;
+}
+
+/** #1532 — a node card's MCP servers, split by where they run. */
+export interface NodeMcpServers {
+  /** What the node CLI's config gets: in-process (SDK) servers, the relays, and servers that carry nothing of ours. */
+  readonly servers: Record<string, unknown>;
+  readonly relays: NodeMcpRelay[];
+}
+
+function hasEntries(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && Object.keys(value).length > 0;
+}
+
+/**
+ * #1532 (R6, .prd/42 §2) — a node card's MCP config. soma-work's own stdio servers and every server whose `env` or
+ * `headers` the main side fills (a token, a context) stay on the main side: the node CLI gets
+ * `soma-agent mcp-relay <relayId>` in their place, so nothing of theirs crosses the wire. In-process (SDK) servers stay
+ * — their calls come back to the main side as control messages, and the node-turn port gates them. A server with
+ * neither (an external server the node can start itself) goes to the node as it is.
+ */
+export function splitNodeMcpServers(
+  servers: Readonly<Record<string, unknown>>,
+  newRelayId: () => string,
+): NodeMcpServers {
+  const out: Record<string, unknown> = {};
+  const relays: NodeMcpRelay[] = [];
+  for (const [name, config] of Object.entries(servers)) {
+    const fields = (typeof config === 'object' && config !== null ? config : {}) as Record<string, unknown>;
+    if (fields.type === 'sdk') {
+      out[name] = config;
+      continue;
+    }
+    if (isInternalMcpServerName(name) || hasEntries(fields.env) || hasEntries(fields.headers)) {
+      const relayId = newRelayId();
+      relays.push({ relayId, server: name, config: fields });
+      out[name] = { type: 'stdio', command: NODE_MCP_RELAY_COMMAND, args: [NODE_MCP_RELAY_SUBCOMMAND, relayId] };
+      continue;
+    }
+    out[name] = config;
+  }
+  return { servers: out, relays };
+}
 
 /** True when the bot was mentioned inside an existing thread (not at the root). */
 export function isMidThreadMention(ctx?: { mentionTs?: string; threadTs?: string } | null): boolean {

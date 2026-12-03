@@ -92,6 +92,8 @@ import { type ExecutionContext, executionContextFromSlack } from '../execution-c
 import {
   assertNodePlacement,
   type NodePlacement,
+  type NodeTurnClearances,
+  type NodeTurnPolicy,
   type NodeTurnsPort,
   NodeTurnUnavailableError,
 } from '../node-placement';
@@ -103,6 +105,7 @@ import type { SafetyClassifier, SafetyVerdict } from '../policy/safety-classifie
 import {
   evaluateToolPolicy,
   INCIDENT_TOOL_POLICY_MATCHERS,
+  type NodeTurnStage,
   TOOL_POLICY_MATCHERS,
   type ToolPolicyContext,
 } from '../policy/tool-policy';
@@ -242,6 +245,9 @@ export interface EnvSkillDenial {
   threadTs?: string;
 }
 
+/** #1532 — where the PreToolUse hook judges a node card's calls. */
+const NODE_HOOK_STAGE: NodeTurnStage = { at: 'hook' };
+
 /** The reason prefix step 6b of `evaluateToolPolicy` denies with (`env-skill: <plugin:skill>`). */
 const ENV_SKILL_REASON_PREFIX = 'env-skill: ';
 
@@ -322,6 +328,10 @@ export async function buildStreamOptions(
 
   // A node card's folder is the node's: nothing here makes or confines a folder on the main host for it.
   const workingDirectory = nodePlacement ? undefined : input.workingDirectory;
+  // #1532 — a node card's policy at its endpoints (set with the hook below) and the turn's clearance records (set by
+  // the node-turn port when the turn is prepared, before the CLI starts — so before the hook ever runs).
+  let nodeTurnPolicy: NodeTurnPolicy | undefined;
+  let nodeClearances: NodeTurnClearances | undefined;
 
   // SDK 0.3 child-process env, set BEFORE the incident branch on purpose: both
   // flags remove behaviour rather than grant capability, and the incident path
@@ -483,6 +493,65 @@ export async function buildStreamOptions(
     // Plan mode (SSOT 2026-11-02; any session since #853): a plan not started researches; step 6c refuses the work.
     const planPending = execCtx.planPending === true;
 
+    // #1532 — the policy context of one call: the hook's, and (on a node card) a node endpoint's. One context, one
+    // function: the endpoints decide nothing themselves (rules/permission.md).
+    const policyContext = (hookCwd: string, nodeStage: NodeTurnStage): ToolPolicyContext => ({
+      // The /tmp root the cross-user guard holds the turn to: the speaker's.
+      user: policyUser,
+      isAdmin: policyIsAdmin,
+      mode: somaPermissionMode,
+      aborted: abortController?.signal.aborted ?? false,
+      isDangerousRuleDisabled: (ruleId) => deps.sessionRegistry.isDangerousRuleDisabled(hookSessionKey, ruleId),
+      handoffContext: slackContext
+        ? deps.sessionRegistry.getSession(slackContext.channel, slackContext.threadTs)?.handoffContext
+        : deps.sessionRegistry.getSessionByKey(execCtx.sessionKey)?.handoffContext,
+      // Step 4 runs for non-admins only. Host commands (`ssh_exec`, env-access WU2 #1210) and an environment
+      // user's PR approvals and merges (`gh_pr`, WU3 #1211) are an admin's, whatever the server-tools grants
+      // say; the other tools follow the grants. A secret grant (secret-access WU2) opens any server-tools call
+      // whose every secret it covers — never one that uses none.
+      checkMcpToolPermission: (name, toolInput) => {
+        // An environment's grant opens every tool on its servers, admin-only ones included (WU4, #1212).
+        const environment = envSkillScope
+          ? checkEnvironmentToolAccess(name, toolInput, policyUser, envSkillScope, loadEnvironments())
+          : undefined;
+        if (environment === null) return null;
+        // Without it, an admin-only tool stays shut (naming the environment, when it is one's server) …
+        const adminOnly = ADMIN_ONLY_SERVER_TOOLS.get(name);
+        // … and an ordinary tool keeps following the server-tools grants, on an environment's server too.
+        const denied =
+          adminOnly !== undefined
+            ? (environment ?? adminOnly)
+            : gatedServerNames.length > 0
+              ? (deps.checkMcpToolPermission(name, policyUser, cachedPermConfig, gatedServerNames) ?? null)
+              : null;
+        if (denied === null) return null;
+        // One more way in (secret-access WU2, #1338): every secret the call uses is granted to the requester —
+        // always, or in this thread. A call that uses no secret (a host command) never opens this way.
+        if (name.startsWith('mcp__server-tools__')) {
+          const access = checkSecretAccess(name, toolInput, policyUser, envSkillScope, loadServerToolsSection());
+          if (access.kind === 'covered') return null;
+          if (access.kind === 'missing') return `${SECRET_USE_REASON}${access.names.join(',')}`;
+        }
+        return denied;
+      },
+      ...(nativeWriteRoots ? { checkNativeWrite: createNativeWriteCheck(nativeWriteRoots, hookCwd) } : {}),
+      checkEnvSkillPermission: (tool, toolInput) =>
+        envRegistry
+          ? checkEnvSkillAccess(tool, toolInput, policyUser, envSkillScope, envRegistry, workingDirectory)
+          : null,
+      checkEnvPluginMcpPermission: (tool) =>
+        checkEnvPluginMcpAccess(tool, policyUser, envSkillScope, getEnvMcpRegistry()),
+      ...(planPending ? { checkPlanPending: checkPlanPendingCall } : {}),
+      // #1531 (R15): the node-turn case of the policy — Write, Edit and NotebookEdit are refused until RN-5.
+      // #1532 (R4 · R5): and where the call is judged — the hook here, a node endpoint for the port.
+      ...(nodePlacement ? { nodeTurn: { nodeId: nodePlacement.nodeId, stage: nodeStage } } : {}),
+    });
+    if (nodePlacement) {
+      // The node endpoints' policy (#1532): the turn's own context at the stage the endpoint gives.
+      nodeTurnPolicy = (tool, toolInput, stage) =>
+        evaluateToolPolicy(tool, toolInput, policyContext(workingDirectory || process.cwd(), stage));
+    }
+
     const policyHook = async (
       input: HookInput,
       _toolUseId?: string,
@@ -493,58 +562,25 @@ export async function buildStreamOptions(
       // The session's directory now (a worktree switch moves it): relative targets and
       // the repository of a new worktree are resolved from it, as the SDK does.
       const hookCwd = (input as { cwd?: string }).cwd || workingDirectory || process.cwd();
-      const ctx: ToolPolicyContext = {
-        // The /tmp root the cross-user guard holds the turn to: the speaker's.
-        user: policyUser,
-        isAdmin: policyIsAdmin,
-        mode: somaPermissionMode,
-        aborted: abortController?.signal.aborted ?? false,
-        isDangerousRuleDisabled: (ruleId) => deps.sessionRegistry.isDangerousRuleDisabled(hookSessionKey, ruleId),
-        handoffContext: slackContext
-          ? deps.sessionRegistry.getSession(slackContext.channel, slackContext.threadTs)?.handoffContext
-          : deps.sessionRegistry.getSessionByKey(execCtx.sessionKey)?.handoffContext,
-        // Step 4 runs for non-admins only. Host commands (`ssh_exec`, env-access WU2 #1210) and an environment
-        // user's PR approvals and merges (`gh_pr`, WU3 #1211) are an admin's, whatever the server-tools grants
-        // say; the other tools follow the grants. A secret grant (secret-access WU2) opens any server-tools call
-        // whose every secret it covers — never one that uses none.
-        checkMcpToolPermission: (name, toolInput) => {
-          // An environment's grant opens every tool on its servers, admin-only ones included (WU4, #1212).
-          const environment = envSkillScope
-            ? checkEnvironmentToolAccess(name, toolInput, policyUser, envSkillScope, loadEnvironments())
-            : undefined;
-          if (environment === null) return null;
-          // Without it, an admin-only tool stays shut (naming the environment, when it is one's server) …
-          const adminOnly = ADMIN_ONLY_SERVER_TOOLS.get(name);
-          // … and an ordinary tool keeps following the server-tools grants, on an environment's server too.
-          const denied =
-            adminOnly !== undefined
-              ? (environment ?? adminOnly)
-              : gatedServerNames.length > 0
-                ? (deps.checkMcpToolPermission(name, policyUser, cachedPermConfig, gatedServerNames) ?? null)
-                : null;
-          if (denied === null) return null;
-          // One more way in (secret-access WU2, #1338): every secret the call uses is granted to the requester —
-          // always, or in this thread. A call that uses no secret (a host command) never opens this way.
-          if (name.startsWith('mcp__server-tools__')) {
-            const access = checkSecretAccess(name, toolInput, policyUser, envSkillScope, loadServerToolsSection());
-            if (access.kind === 'covered') return null;
-            if (access.kind === 'missing') return `${SECRET_USE_REASON}${access.names.join(',')}`;
-          }
-          return denied;
-        },
-        ...(nativeWriteRoots ? { checkNativeWrite: createNativeWriteCheck(nativeWriteRoots, hookCwd) } : {}),
-        checkEnvSkillPermission: (tool, toolInput) =>
-          envRegistry
-            ? checkEnvSkillAccess(tool, toolInput, policyUser, envSkillScope, envRegistry, workingDirectory)
-            : null,
-        checkEnvPluginMcpPermission: (tool) =>
-          checkEnvPluginMcpAccess(tool, policyUser, envSkillScope, getEnvMcpRegistry()),
-        ...(planPending ? { checkPlanPending: checkPlanPendingCall } : {}),
-        // #1531 (R15): the node-turn case of the policy — Write, Edit and NotebookEdit are refused until RN-5.
-        ...(nodePlacement ? { nodeTurn: { nodeId: nodePlacement.nodeId } } : {}),
-      };
+      const ctx = policyContext(hookCwd, NODE_HOOK_STAGE);
 
       const result = evaluateToolPolicy(toolName, toolInput, ctx);
+      // #1532 (R4) — on a node card the hook records what the policy (or the guardian) allowed, and what it puts to
+      // the person; the node endpoints run an MCP call only against such a record (or a policy allow). Without the
+      // records (the turn not prepared) nothing could run there: the call is denied.
+      const record = (kind: 'clear' | 'pend'): boolean => {
+        if (!nodePlacement) return true;
+        if (!nodeClearances) return false;
+        nodeClearances[kind](toolName, toolInput);
+        return true;
+      };
+      const unrecorded: HookJSONOutput = {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: 'Blocked: this node turn is not ready to record its calls.',
+        },
+      };
       switch (result.decision) {
         case 'deny': {
           logger.warn('Tool policy denied call', { tool: toolName, user: policyUser, reason: result.reason });
@@ -679,6 +715,7 @@ export async function buildStreamOptions(
               rule: result.reason,
               reason: verdict.reason,
             });
+            if (!record('clear')) return unrecorded;
             return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
           }
           logger.warn('Auto-mode classifier escalating to Slack permission UI', {
@@ -690,10 +727,16 @@ export async function buildStreamOptions(
           // SSOT 2026-11-02 T2 — the prompt the SDK raises for this `ask` shows the
           // guardian's advice; null tells it the guardian gave none (no second call).
           permissionAdviceBoard.put(hookSessionKey, toolName, toolInput ?? {}, advice);
+          if (!record('pend')) return unrecorded;
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } };
         }
         case 'allow':
+          if (!record('clear')) return unrecorded;
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
+        case 'ask':
+          // #1532 — the node-card case: a call nobody allowed goes to the person (pass is not an allow on a node).
+          if (!record('pend')) return unrecorded;
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } };
         default:
           // 'pass' → no policy opinion; defer to the SDK's own permission logic.
           return { continue: true };
@@ -1118,6 +1161,10 @@ export async function buildStreamOptions(
       sessionKey,
       logger,
       processOwner,
+      ...(nodeTurnPolicy ? { policy: nodeTurnPolicy } : {}),
+      onClearances: (clearances) => {
+        nodeClearances = clearances;
+      },
     });
   }
 
@@ -1357,9 +1404,10 @@ function attachStderrCapture(
 
 /**
  * #1531 — the options a node turn keeps from the ordinary assembly: they mean the same on the node. Everything else
- * stays behind — MCP servers (RN-4b relays them), plugins, project config, the sandbox profile and the system prompt
- * (RN-4c builds the node's), the main host's folders and read boundary. Fail closed: an option added to the ordinary
- * assembly later does not reach a node turn until it is listed here.
+ * stays behind — plugins, project config, the sandbox profile and the system prompt (RN-4c builds the node's), the
+ * main host's folders and read boundary; the MCP servers and the permission prompt go through the node-turn port
+ * (#1532: relayed and gated). Fail closed: an option added to the ordinary assembly later does not reach a node turn
+ * until it is listed here.
  */
 const NODE_TURN_OPTION_KEYS = [
   'model',
@@ -1388,6 +1436,10 @@ function nodeTurnOptions(
     readonly sessionKey: string;
     readonly logger: BuildStreamOptionsDeps['logger'];
     readonly processOwner?: ClaudeProcessOwner;
+    /** #1532 — the turn's policy at a node stage (absent: no context, no MCP server reaches the node). */
+    readonly policy?: NodeTurnPolicy;
+    /** #1532 — where the hook finds the turn's clearance records. */
+    readonly onClearances: (clearances: NodeTurnClearances) => void;
   },
 ): BuildStreamOptionsResult {
   const prepared = args.port.prepare({
@@ -1395,12 +1447,25 @@ function nodeTurnOptions(
     placement: args.placement,
     mainEnv: ordinary.env ?? {},
     ...(ordinary.model ? { model: ordinary.model } : {}),
+    ...(ordinary.mcpServers ? { mcpServers: ordinary.mcpServers } : {}),
+    ...(ordinary.permissionPromptToolName ? { permissionPromptToolName: ordinary.permissionPromptToolName } : {}),
+    ...(args.policy ? { policy: args.policy } : {}),
   });
+  args.onClearances(prepared.clearances);
   const options: Options = { settingSources: [], plugins: [], env: prepared.env, cwd: args.placement.workDir };
   const from = ordinary as Record<string, unknown>;
   const to = options as Record<string, unknown>;
   for (const key of NODE_TURN_OPTION_KEYS) if (from[key] !== undefined) to[key] = from[key];
   if (ordinary.hooks?.PreToolUse) options.hooks = { PreToolUse: ordinary.hooks.PreToolUse };
+  // #1532 (R6) — the MCP servers as the port made them: relays for the main side's, its in-process ones gated.
+  if (Object.keys(prepared.mcpServers).length > 0) {
+    options.mcpServers = prepared.mcpServers as Options['mcpServers'];
+    // The prompt asks about a call only when it is one of the servers the node gets (gated: R5).
+    const promptServer = ordinary.permissionPromptToolName?.split('__')[1];
+    if (promptServer && prepared.mcpServers[promptServer] !== undefined) {
+      options.permissionPromptToolName = ordinary.permissionPromptToolName;
+    }
+  }
   args.logger.info('A node card’s turn runs on its node', {
     nodeId: args.placement.nodeId,
     sessionKey: args.sessionKey,

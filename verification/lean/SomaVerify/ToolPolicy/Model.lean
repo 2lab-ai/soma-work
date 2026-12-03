@@ -3,6 +3,7 @@
 -- models: src/agent-runtime/policy/tool-policy.ts:211-212 (devopsSecretDenyMessage: the dev-tools gh message)
 -- models: src/agent-runtime/policy/tool-policy.ts:259-263 (checkDevopsSecretForTool: the dev-tools gh arm, classifyGhArgv)
 -- models: src/agent-runtime/policy/tool-policy.ts (NODE_TURN_REFUSED_TOOLS, NODE_TURN_WRITE_DENY_MESSAGE, step 0: #1531)
+-- models: src/agent-runtime/policy/tool-policy.ts (NodeTurnStage, evaluateNodeCard, NODE_CARD_*_MESSAGE: #1532)
 -- models: src/agent-runtime/policy/tool-policy.ts:52-69 (ToolPolicyDecision, ToolPolicyResult)
 -- models: src/agent-runtime/policy/tool-policy.ts:76-114 (ToolPolicyContext: the fields the policy reads)
 -- models: src/agent-runtime/policy/tool-policy.ts:129-137 (IncidentReadOnlyContext)
@@ -918,5 +919,103 @@ def evaluateToolPolicyNode (node : Option String) (nativeWrite : Option (Option 
   match nodeTurnGuard node i with
   | some r => r
   | none => evaluateToolPolicyGh nativeWrite plan incident i
+
+
+/-! ## Node cards (#1532, the node-card case)
+
+`evaluateToolPolicy` now ends with the node-card case when `ctx.nodeTurn.stage` is set
+(`evaluateNodeCard` in the TS): the tiers' result `r` (what `evaluateToolPolicyNode` decides) is
+narrowed by where the call is judged.
+
+* `hook`: a `pass` is an `ask` — a decision the TS type gained for this — and the rest is `r`.
+* `endpoint alive cleared`: `cleared` is what the clearance lookup (`stage.cleared(toolName,
+  input)`) returns. The turn over: deny. The tiers' deny: `r`. A record: an allow that names it (the
+  result's `clearance`). The tiers' allow: `r`. Anything else: deny.
+
+Results here are `CardResult`: `Result` with `ask` among the decisions and the `clearance` property.
+Every earlier function is unchanged; `Result.toCard` embeds their results. `ProofsNodeCard.lean`
+proves what the case does, and that no allow comes from anywhere but the tiers or a record. -/
+
+/-- `ToolPolicyDecision` with #1532's `ask`. -/
+inductive CardDecision where
+  | allow
+  | deny
+  | classify
+  | pass
+  | ask
+  deriving DecidableEq, Repr
+
+/-- `ToolPolicyResult` with #1532's `clearance`. -/
+structure CardResult where
+  decision : CardDecision
+  reason : String
+  denyMessage : Option String := none
+  matchedRuleIds : Option (List String) := none
+  clearance : Option String := none
+  deriving DecidableEq, Repr
+
+def Decision.toCard : Decision → CardDecision
+  | .allow => .allow
+  | .deny => .deny
+  | .classify => .classify
+  | .pass => .pass
+
+/-- A result of the tiers, as `evaluateToolPolicy` returns it unchanged. -/
+def Result.toCard (r : Result) : CardResult :=
+  { decision := r.decision.toCard, reason := r.reason, denyMessage := r.denyMessage,
+    matchedRuleIds := r.matchedRuleIds }
+
+/-- `NodeTurnStage`: the hook, or an endpoint with the turn's liveness and what its lookup returns. -/
+inductive NodeStage where
+  | hook
+  | endpoint (turnAlive : Bool) (cleared : Option String)
+  deriving DecidableEq, Repr
+
+/-- `NODE_CARD_TURN_ENDED_MESSAGE`. -/
+def nodeCardTurnEndedMessage : String :=
+  "Blocked: this task turn on the remote node has ended, so the main host runs none of its calls any more. Do not retry the call."
+
+/-- `NODE_CARD_NO_CLEARANCE_MESSAGE`. -/
+def nodeCardNoClearanceMessage : String :=
+  "Blocked: on a remote node the main host runs an MCP tool call only when this turn’s permission check allowed exactly this call (or a person approved it), once. This call was not cleared, or its clearance was already used. Do not retry it the same way; call the tool again normally so it is checked, or report the step as blocked."
+
+/-- The decision's name in a reason (`result.decision` in a template string). -/
+def decisionWord : Decision → String
+  | .allow => "allow"
+  | .deny => "deny"
+  | .classify => "classify"
+  | .pass => "pass"
+
+/-- `evaluateNodeCard(toolName, input, nodeId, stage, result)`. -/
+def nodeCard (toolName nodeId : String) (stage : NodeStage) (r : Result) : CardResult :=
+  match stage with
+  | .hook =>
+    if r.decision = .pass then
+      { decision := .ask,
+        reason := "node-card: " ++ toolName ++ " has no policy allow on node " ++ nodeId ++ "; ask the person" }
+    else r.toCard
+  | .endpoint turnAlive cleared =>
+    if turnAlive = false then
+      { decision := .deny, reason := "node-card: the turn on node " ++ nodeId ++ " has ended",
+        denyMessage := some nodeCardTurnEndedMessage }
+    else if r.decision = .deny then r.toCard
+    else
+      match cleared with
+      | some id => { decision := .allow, reason := "node-card: cleared by record " ++ id, clearance := some id }
+      | none =>
+        if r.decision = .allow then r.toCard
+        else
+          { decision := .deny,
+            reason := "node-card: no clearance for " ++ toolName ++ " on node " ++ nodeId ++ " (policy: " ++
+              decisionWord r.decision ++ ")",
+            denyMessage := some nodeCardNoClearanceMessage }
+
+/-- `evaluateToolPolicy`, all of it (#1532): the tiers (`evaluateToolPolicyNode`), then the node-card case when the
+node turn has a stage. Its first two arguments are `ctx.nodeTurn?.nodeId` and `ctx.nodeTurn?.stage`. -/
+def evaluateToolPolicyCard (node : Option String) (stage : Option NodeStage) (nativeWrite : Option (Option String))
+    (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) : CardResult :=
+  match node, stage with
+  | some nodeId, some s => nodeCard i.toolName nodeId s (evaluateToolPolicyNode node nativeWrite plan incident i)
+  | _, _ => (evaluateToolPolicyNode node nativeWrite plan incident i).toCard
 
 end SomaVerify.ToolPolicy

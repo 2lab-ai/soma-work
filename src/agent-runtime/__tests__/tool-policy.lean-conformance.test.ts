@@ -25,6 +25,8 @@
  * step 6d does). The `dev-tools-gh` rows are the only ones whose `classifyGhArgv` (the dev-tools gh arm of
  * step 1b) refuses; the replay fails when the policy asks it about another tool or another argument, or
  * does not ask it when the model says it does (`ProofsDevToolsGh.lean` proves what the arm does).
+ * The `node-card` rows (#1532) are the only ones with `ctx.nodeTurn.stage` set: the hook, or an
+ * endpoint whose lookup answers with the row's value (`ProofsNodeCard.lean` proves what the node-card case does).
  *
  * The sensitive-path and devops-secret checks are held to their arguments as well: each call
  * carries the check and arguments the model says the policy passes (`sensitiveCall`,
@@ -147,6 +149,7 @@ interface MockedRow {
     | 'plan-pending'
     | 'env-plugin-mcp'
     | 'node-turn'
+    | 'node-card'
     | 'dev-tools-gh';
   mode: PermissionMode;
   isAdmin: boolean;
@@ -165,8 +168,14 @@ interface MockedRow {
    * property stays undefined.
    */
   checkPlanPending?: string | null;
-  /** Present only on `node-turn` rows (#1531): `ctx.nodeTurn`. Absent means the property stays undefined. */
-  nodeTurn?: { nodeId: string };
+  /**
+   * Present only on `node-turn` rows (#1531) and `node-card` rows (#1532, with `stage`): `ctx.nodeTurn`. An endpoint
+   * stage's `cleared` is what its lookup returns. Absent means the property stays undefined.
+   */
+  nodeTurn?: {
+    nodeId: string;
+    stage?: { at: 'hook' } | { at: 'endpoint'; turnAlive: boolean; cleared: string | null };
+  };
   calls: MockedCall[];
 }
 
@@ -192,6 +201,7 @@ const MOCKED_KINDS = [
   'plan-pending',
   'env-plugin-mcp',
   'node-turn',
+  'node-card',
   'dev-tools-gh',
 ];
 const rows = vectors.cases.filter((c) => MOCKED_KINDS.includes(c.kind)) as MockedRow[];
@@ -304,7 +314,18 @@ function contextOf(row: MockedRow): ToolPolicyContext {
         }
       : {}),
     ...('checkPlanPending' in row ? { checkPlanPending: () => row.checkPlanPending ?? null } : {}),
-    ...(row.nodeTurn ? { nodeTurn: row.nodeTurn } : {}),
+    ...(row.nodeTurn ? { nodeTurn: nodeTurnOf(row.nodeTurn) } : {}),
+  };
+}
+
+/** The row's `ctx.nodeTurn`: an endpoint stage's lookup answers every call with the row's value. */
+function nodeTurnOf(nodeTurn: NonNullable<MockedRow['nodeTurn']>): NonNullable<ToolPolicyContext['nodeTurn']> {
+  const { stage } = nodeTurn;
+  if (!stage) return { nodeId: nodeTurn.nodeId };
+  if (stage.at === 'hook') return { nodeId: nodeTurn.nodeId, stage: { at: 'hook' } };
+  return {
+    nodeId: nodeTurn.nodeId,
+    stage: { at: 'endpoint', turnAlive: stage.turnAlive, cleared: () => stage.cleared },
   };
 }
 
@@ -398,6 +419,7 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
           row.kind !== 'plan-pending' &&
           row.kind !== 'env-plugin-mcp' &&
           row.kind !== 'node-turn' &&
+          row.kind !== 'node-card' &&
           row.kind !== 'dev-tools-gh',
       ),
     ).toEqual([]);
@@ -449,7 +471,9 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
   });
 
   it('set nodeTurn on exactly the node-turn rows, where Write, Edit and NotebookEdit are always denied (step 0, #1531)', () => {
-    expect(rows.filter((row) => (row.nodeTurn !== undefined) !== (row.kind === 'node-turn'))).toEqual([]);
+    expect(
+      rows.filter((row) => (row.nodeTurn !== undefined) !== (row.kind === 'node-turn' || row.kind === 'node-card')),
+    ).toEqual([]);
     const node = rowsOf('node-turn');
     expect(new Set(node.map((row) => `${row.mode}/${row.isAdmin}/${row.incidentReadOnly !== undefined}`)).size).toBe(
       12,
@@ -464,6 +488,37 @@ describe('tool-policy Lean conformance vectors (mocked primitives)', () => {
     const others = node.flatMap((row) => row.calls.filter((c) => !['Write', 'Edit', 'NotebookEdit'].includes(c.tool)));
     expect(others.some((call) => !String(call.expect.reason).startsWith('node-turn: '))).toBe(true);
     expect(others.filter((call) => String(call.expect.reason).startsWith('node-turn: '))).toEqual([]);
+  });
+
+  it('set nodeTurn.stage on exactly the node-card rows: no pass at the hook, only allow or deny at an endpoint (#1532)', () => {
+    expect(rows.filter((row) => (row.nodeTurn?.stage !== undefined) !== (row.kind === 'node-card'))).toEqual([]);
+    const card = rowsOf('node-card');
+    expect(
+      new Set(
+        card.map(
+          (row) =>
+            `${JSON.stringify(row.nodeTurn?.stage)}/${row.mode}/${row.isAdmin}/${row.incidentReadOnly !== undefined}`,
+        ),
+      ).size,
+    ).toBe(5 * 12);
+    const decisions = new Set<string>();
+    for (const row of card) {
+      const stage = row.nodeTurn?.stage;
+      for (const call of row.calls) {
+        decisions.add(`${stage?.at}:${call.expect.decision}`);
+        if (stage?.at === 'hook') expect(call.expect.decision).not.toBe('pass');
+        if (stage?.at === 'endpoint') {
+          expect(['allow', 'deny']).toContain(call.expect.decision);
+          // An endpoint allow names the row's record exactly when the lookup found one.
+          if (call.expect.decision === 'allow') expect(call.expect.clearance ?? null).toBe(stage.cleared);
+          if (!stage.turnAlive) expect(call.expect.decision).toBe('deny');
+        }
+      }
+    }
+    // Every outcome is reached: the hook asks, allows and denies; an endpoint allows and denies.
+    for (const seen of ['hook:ask', 'hook:allow', 'hook:deny', 'hook:classify', 'endpoint:allow', 'endpoint:deny']) {
+      expect(decisions, seen).toContain(seen);
+    }
   });
 
   it('fire the environment plugin MCP step (6d) on non-admin `mcp__plugin_` calls only, outside incidents', () => {

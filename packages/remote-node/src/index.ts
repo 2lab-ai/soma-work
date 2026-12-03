@@ -34,6 +34,7 @@ export {
   fromWireData,
   isTurnChannelFrame,
   MAX_FRAME_DATA_BYTES,
+  type McpFrame,
   REMOTE_SIGNALS,
   type RemoteSignal,
   type RpcFrame,
