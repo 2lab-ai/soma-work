@@ -29,7 +29,7 @@ vi.mock('@soma/process-shared/stderr-logger.js', () => ({
   },
 }));
 
-import type { Fetch } from './env-github.js';
+import type { Fetch } from '@soma/process-shared/env-github/env-github.js';
 import { handleGhRead, loadConfig, resetConfigCache } from './server-tools-mcp-server.js';
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-gh-read-'));

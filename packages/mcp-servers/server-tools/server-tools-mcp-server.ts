@@ -1,13 +1,24 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
+import { appendAudit } from '@soma/process-shared/env-github/env-audit.js';
+import {
+  allowedRepo,
+  type EnvGithubConfig,
+  type Fetch,
+  GithubError,
+  prNumber,
+  prState,
+  repoRead,
+} from '@soma/process-shared/env-github/env-github.js';
+import { loadEnvGithub } from '@soma/process-shared/env-github/env-github-config.js';
+import { runEnvPrAction } from '@soma/process-shared/env-github/env-pr-action.js';
 import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { ConfigCache } from '@soma/process-shared/mcp/config-cache.js';
 import { isSecretRef, resolveSecretRefs, SecretRefError } from '@soma/process-shared/secret-ref.js';
 import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 import { type ChildProcess, execFileSync, type SpawnSyncReturns, spawn, spawnSync } from 'child_process';
-import { appendAudit } from './env-audit.js';
 import { sourceCommit, sourceDir, sourceFile, sourcePath, sourceRef, staticAssets } from './env-cf-sources.js';
 import {
   type CfAccountConfig,
@@ -23,21 +34,6 @@ import {
   cloudflareAccounts,
   type EnvCloudflareConfig,
 } from './env-cloudflare.js';
-import {
-  allowedRepo,
-  approvalProblem,
-  approve,
-  type EnvGithubConfig,
-  type Fetch,
-  GithubError,
-  headSha,
-  merge,
-  mergeProblem,
-  OutcomeUnknownError,
-  prNumber,
-  prState,
-  repoRead,
-} from './env-github.js';
 import { defaultLoginFetch, LoginError, type LoginFetch, login, loginSpec } from './env-login.js';
 import { envPhone, PhoneToolError, phoneCallArgs, phoneContextFromEnv, readCalls, requestCall } from './env-phone.js';
 import { redactLogSecrets } from './redact-logs.js';
@@ -842,37 +838,7 @@ const GH_PR_ACTIONS = ['view', 'approve', 'merge'] as const;
 function envGithub(server: unknown): { name: string; config: ServerConfig; github: EnvGithubConfig } {
   const config = loadConfig();
   if (typeof server !== 'string' || !Object.keys(config).includes(server)) throw new Error(`Unknown server: ${server}`);
-  const github = config[server].github;
-  if (!github || typeof github.token !== 'string' || !Array.isArray(github.repos)) {
-    throw new Error(`Server ${server} has no github section (token and repos)`);
-  }
-  // A string where a list belongs would match by substring (`"bot"` in `"renovate[bot]"`): refuse the section.
-  const isList = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
-  for (const key of ['approveWhen', 'mergeWhen'] as const) {
-    const when = github[key] as Record<string, unknown> | undefined;
-    if (when === undefined) continue;
-    for (const field of ['authors', 'bases']) {
-      if (typeof when !== 'object' || !isList(when[field])) {
-        throw new Error(`Server ${server}: github.${key}.${field} must be a list`);
-      }
-    }
-  }
-  if (!isList(github.repos) || !isList(github.mergeMethods) || !isList(github.requiredChecks)) {
-    throw new Error(`Server ${server}: github.repos, github.mergeMethods and github.requiredChecks must be lists`);
-  }
-  // trinity R6 (astra): the branches a commit must be on before gh_read hands out its content by SHA.
-  const refName = /^(?!.*\.\.)[A-Za-z0-9._/-]+$/;
-  if (
-    github.readRefs !== undefined &&
-    !(
-      Array.isArray(github.readRefs) &&
-      github.readRefs.length > 0 &&
-      github.readRefs.every((r) => typeof r === 'string' && refName.test(r))
-    )
-  ) {
-    throw new Error(`Server ${server}: github.readRefs must be a list of branch names`);
-  }
-  return { name: server, config: config[server], github };
+  return { name: server, config: config[server], github: loadEnvGithub(server, config[server]) };
 }
 
 /**
@@ -1148,79 +1114,29 @@ export async function handleGhPr(
     throw new Error(`Invalid action: one of ${GH_PR_ACTIONS.join(', ')}`);
   }
   const env = envGithub(args.server);
-  try {
-    const repo = allowedRepo(env.github, args.repo);
-    const number = prNumber(args.pr);
-    const state = await prState(fetchImpl, env.github, repo, number);
-    if (action === 'view') return { content: [{ type: 'text' as const, text: JSON.stringify(state) }] };
-
-    const done = action === 'approve' ? 'approved' : 'merged';
-    const sha = headSha(args.sha);
-    const method = action === 'merge' ? (typeof args.method === 'string' ? args.method : 'merge') : undefined;
-    const problem =
-      action === 'approve'
-        ? approvalProblem(env.github, state, sha)
-        : mergeProblem(env.github, state, sha, method ?? 'merge');
-    if (problem) throw new GithubError(`not ${done}: ${problem}`);
-    const requester = process.env.SOMA_REQUESTER;
-    if (!requester) throw new GithubError(`not ${done}: the session has no requester to record`);
-
-    const audit = {
-      server: env.name,
-      ...(env.config.envUser ? { envUser: env.config.envUser } : {}),
-      requester,
-      tool: 'gh_pr',
-      action,
-    };
-    const detail = { repo, pr: number, sha, base: state.base, ...(method ? { method } : {}) };
+  if (action === 'view') {
     try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
+      const repo = allowedRepo(env.github, args.repo);
+      const number = prNumber(args.pr);
+      const state = await prState(fetchImpl, env.github, repo, number);
+      return { content: [{ type: 'text' as const, text: JSON.stringify(state) }] };
     } catch (err) {
-      throw new GithubError(`not ${done}: ${(err as Error).message}`);
+      // Only messages this module wrote: never a token, never a raw response.
+      if (err instanceof GithubError) throw new Error(err.message);
+      throw new Error(`gh_pr failed on ${env.name}`);
     }
-
-    let result: string;
-    try {
-      if (action === 'approve') {
-        const body =
-          typeof args.body === 'string' && args.body.trim() !== '' ? args.body : 'Approved by environment user.';
-        await approve(fetchImpl, env.github, repo, number, sha, state.base, body);
-        result = `approved ${repo}#${number} at ${sha}`;
-      } else {
-        const merged = await merge(fetchImpl, env.github, repo, number, sha, state.base, method ?? 'merge');
-        result = `merged ${repo}#${number} at ${sha} as ${merged}`;
-      }
-    } catch (err) {
-      // No answer and no way to look it up: the write may have been made. Say so, and record it as such.
-      const unknown = err instanceof OutcomeUnknownError;
-      const reason = err instanceof GithubError ? err.message : `gh_pr failed on ${env.name}`;
-      const message = unknown ? `${action}: the outcome is unknown — ${reason}` : reason;
-      try {
-        appendAudit(process.env.SOMA_AUDIT_DIR, {
-          ...audit,
-          phase: unknown ? 'unknown' : 'failed',
-          detail: { ...detail, error: message },
-        });
-      } catch (auditErr) {
-        throw new GithubError(
-          `${message}; the audit ledger could not record the failure (${(auditErr as Error).message})`,
-        );
-      }
-      throw new GithubError(message);
-    }
-    try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'done', detail: { ...detail, result } });
-    } catch (err) {
-      throw new GithubError(
-        `${result}, but the audit ledger could not record it (${(err as Error).message}). It was made: do not retry.`,
-      );
-    }
-    return { content: [{ type: 'text' as const, text: result }] };
-  } catch (err) {
-    // Only messages this module wrote: never a token, never a raw response.
-    if (err instanceof GithubError) throw new Error(err.message);
-    throw new Error(`gh_pr failed on ${env.name}`);
   }
+  const result = await runEnvPrAction({
+    env: { name: env.name, envUser: env.config.envUser, github: env.github },
+    op: { op: action as 'approve' | 'merge', repo: args.repo, pr: args.pr, sha: args.sha, method: args.method },
+    body: args.body,
+    fetch: fetchImpl,
+    auditTool: 'gh_pr',
+    label: 'gh_pr',
+    requester: process.env.SOMA_REQUESTER,
+    auditDir: process.env.SOMA_AUDIT_DIR,
+  });
+  return { content: [{ type: 'text' as const, text: result }] };
 }
 
 // ── phone_call · phone_calls: an environment's phone line (.prd/30-phone-calls-spec.md) ──
