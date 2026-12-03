@@ -221,7 +221,6 @@ describe('internal tokens', () => {
       'Search: runs on Node.js/Bun and on client/server alike.',
       'Search: the error rate fell to 0.0001234 and the cost to 1234567.89.',
       'Search: order 20310303093 shipped.',
-      'Search: <b>120</b><span>added</span> and <b>12</b><span>decade</span> old.',
     ])
       expect(check(inMap(text)).lines, text).toEqual(PASS);
   });
@@ -250,6 +249,62 @@ describe('internal tokens', () => {
     expect(ids('Search: at <span>tracker.example</span>.com/<i>items</i>/14.')).toEqual(['token-url']);
     expect(check(inMap('Search: stall<br>_timeout.')).lines).toEqual(PASS);
     expect(check(inMap('<div>Search: job</div><div>_77ac is a name.</div>')).lines).toEqual(PASS);
+  });
+
+  it('a word reads the same with and without markup inside it', () => {
+    const pairs: [string, string][] = [
+      ['abcdef1', '<em>abcdef</em>1'],
+      ['9c41e07', '9c41<b>e07</b>'],
+      ['120added', '<b>120</b><span>added</span>'],
+      ['12decade', '<b>12</b><span>decade</span>'],
+      ['1250000', '<b>1250</b>000'],
+      ['120 added', '<b>120</b> <span>added</span>'],
+      ['job_77ac', '<i>job</i>_<i>77ac</i>'],
+      ['well-known', 'well-<i>known</i>'],
+      ['IN_PROGRESS', 'IN<wbr>_<wbr>PROGRESS'],
+      ['a/b.ts', 'a/<code>b.ts</code>'],
+      ['RETRIES=3', 'RETRIES<b>=</b>3'],
+    ];
+    for (const [plain, marked] of pairs) {
+      const a = check(inMap(`Search: ${plain} here.`));
+      const b = check(inMap(`Search: ${marked} here.`));
+      expect(b.lines, marked).toEqual(a.lines);
+    }
+    expect(check(inMap('Search: 120added here.')).ids).toEqual(['token-hex']);
+    expect(check(inMap('Search: <b>120</b> <span>added</span> here.')).lines).toEqual(PASS);
+  });
+
+  it('invisible characters do not hide a token, typed raw or as a reference', () => {
+    for (const hidden of [
+      '​',
+      '‌',
+      '‍',
+      '⁠',
+      '﻿',
+      '‎',
+      '‏',
+      '­',
+      '&ZeroWidthSpace;',
+      '&NoBreak;',
+      '&zwnj;',
+      '&zwj;',
+      '&lrm;',
+      '&rlm;',
+      '&shy;',
+      '&#x200B;',
+      '&#8203;',
+    ])
+      expect(check(inMap(`Search: waiting on job${hidden}_77ac.`)).ids, JSON.stringify(hidden)).toEqual(['token-id']);
+  });
+
+  it('references are decoded as a browser decodes them; an unknown one stays as written', () => {
+    expect(check(inMap('Search: waiting on job&UnderBar;77ac.')).ids).toEqual(['token-id']);
+    expect(check(inMap('Search: see services&sol;search&sol;index&period;ts.')).ids).toEqual(['token-path']);
+    // a legacy name is read without its semicolon; the others are not
+    expect(check(inMap('Search: R&ampD and caf&eacute are done.')).lines).toEqual(PASS);
+    expect(check(inMap('Search: waiting on job&lowbar77ac.')).lines).toEqual(PASS);
+    // code points a browser replaces
+    expect(check(inMap('Search: done &#150; all of it &#0; &#x110000; &#xD800;.')).lines).toEqual(PASS);
   });
 
   it('reports the offending text and how many more there are', () => {
@@ -436,9 +491,13 @@ describe('the first screen', () => {
     expect(base).toBeGreaterThan(100);
     expect(check(pad(1000 - base)).lines).toEqual(PASS);
     expect(check(pad(1001 - base)).lines).toEqual(['FAIL', 'exec-length: 1001 letters in #exec, over 1000']);
-    // a named reference is one letter, also one this reader does not know
-    expect(check(pad(1000 - base, '&eacute; ')).lines).toEqual(PASS);
-    expect(check(pad(1001 - base, '&eacute; ')).ids).toEqual(['exec-length']);
+    // a named reference is the one letter it stands for; one that names nothing is counted as written
+    for (const ref of ['&eacute; ', '&hellip; ', '&#233; ']) {
+      expect(check(pad(1000 - base, ref)).lines, ref).toEqual(PASS);
+      expect(check(pad(1001 - base, ref)).ids, ref).toEqual(['exec-length']);
+    }
+    expect(check(pad(50, '&zzzzzzzz; ')).lines).toEqual(PASS);
+    expect(check(pad(Math.ceil((1001 - base) / 10), '&zzzzzzzz; ')).ids).toEqual(['exec-length']);
   });
 
   it('Hangul, kana and CJK letters count 2 each', () => {
@@ -569,6 +628,27 @@ describe('mono', () => {
       'color:hwb(160 10% 20%)',
     ])
       expect(css(decl).ids, decl).toEqual(['mono']);
+  });
+
+  it('declarations are read at every nesting level', () => {
+    for (const rule of [
+      '.t { color:#10a37f; &:hover { opacity:.8 } }',
+      '.t { &:hover { opacity:.8 } color:#10a37f }',
+      '.t { opacity:1; .u { color:tomato } }',
+      '.t { .u { .v { background:rgb(239,68,68) } } }',
+      '@media (min-width:600px) { .t { color:#10a37f; .u { opacity:1 } } }',
+      '@supports (display:grid) { @media print { .t { border-color:red } } }',
+    ])
+      expect(check(swap('.scroll { overflow-x:auto; }', `.scroll { overflow-x:auto; } ${rule}`)).ids, rule).toEqual([
+        'mono',
+      ]);
+    for (const rule of [
+      '.t { color:#000; &:hover { opacity:.8 } .red & { color:#fff } }',
+      '@media (prefers-color-scheme: dark) { .t { color:white; a:hover, #bad { color:gray } } }',
+    ])
+      expect(check(swap('.scroll { overflow-x:auto; }', `.scroll { overflow-x:auto; } ${rule}`)).lines, rule).toEqual(
+        PASS,
+      );
   });
 
   it('colour in a style attribute or an svg attribute fails', () => {

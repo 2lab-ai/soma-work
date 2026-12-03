@@ -58,7 +58,7 @@ All three steps are required. A miss in any of them blocks publishing.
    - `#exec` exists once, is not hidden, and comes before any other section: above it there is only the title;
    - inside `#exec`: one `data-hr="band"` with an absolute date and a time, one `data-hr="headline"`, 2 to 5 `data-hr="big"`, at least 3 marks, and a `data-hr="ask"`;
    - `#exec` text is at most 1000 letters, and everything that shows before a click is at most 3000. Spaces do not count; a Hangul, kana or CJK letter counts 2;
-   - no internal tokens in the text above the record or in the record's headings and fold or tab labels: a hex run of 7 or more characters with a digit and a letter, a bare number of 12 or more digits, a `snake_case` or `SCREAMING_SNAKE` name, a file path, `NAME=value`, or a URL written out (a link's words are checked, not its address). Inline markup inside a word does not hide it;
+   - no internal tokens in the text above the record or in the record's headings and fold or tab labels: a hex run of 7 or more characters with a digit and a letter, a bare number of 12 or more digits, a `snake_case` or `SCREAMING_SNAKE` name, a file path, `NAME=value`, or a URL written out (a link's words are checked, not its address). Markup inside a word does not hide it, and neither do invisible characters: a word is read as it shows, so leave a space between a number and its label (`<b>120</b> <span>added</span>`);
    - no table of 7 or more rows above the record;
    - every `data-raw` element is a real record (`record`): it is not in or around `#exec`, no text follows it, and outside its fold labels it shows at most 120 letters before a click;
    - every `<details>` and `role="tabpanel"` is in or after the first `data-raw` element;
@@ -71,5 +71,6 @@ All three steps are required. A miss in any of them blocks publishing.
    - overlapping labels;
    - words broken mid-word;
    - a band that wraps into noise;
-   - contrast below AA.
+   - contrast below AA;
+   - any colour the browser adds by itself: unstyled links, `<progress>`, `<meter>` and form controls must be set to ink, because the checker reads only the colours written in the file.
 3. **The first-screen read.** Capture `#exec` alone at 1440px and give only that picture to a fresh agent that has seen nothing else about the work: no page text, no brief, no thread. Ask it three questions: what is the state, what is the conclusion, and what must the reader do. Compare its answers with the band, the headline and the ask. If any of the three is missed or wrong, the first screen has failed: rebuild it and run the gate again.

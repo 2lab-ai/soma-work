@@ -8,6 +8,7 @@
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NAMED_REFERENCES } from './named-references.mjs';
 
 export const MAX_EXEC_LETTERS = 1000;
 export const MAX_PAGE_LETTERS = 3000;
@@ -71,112 +72,30 @@ const ITEM_SCOPE = new Set([
 const ROW_GROUPS = set('thead tbody tfoot');
 const TABLE_SCOPE = set('table template');
 
-const ENTITIES = {
-  amp: '&',
-  AMP: '&',
-  lt: '<',
-  LT: '<',
-  gt: '>',
-  GT: '>',
-  quot: '"',
-  QUOT: '"',
-  apos: "'",
-  nbsp: ' ',
-  ensp: ' ',
-  emsp: ' ',
-  thinsp: ' ',
-  Tab: '\t',
-  NewLine: '\n',
-  excl: '!',
-  num: '#',
-  dollar: '$',
-  percnt: '%',
-  lpar: '(',
-  rpar: ')',
-  ast: '*',
-  midast: '*',
-  plus: '+',
-  comma: ',',
-  period: '.',
-  sol: '/',
-  colon: ':',
-  semi: ';',
-  equals: '=',
-  quest: '?',
-  commat: '@',
-  lsqb: '[',
-  lbrack: '[',
-  bsol: '\\',
-  rsqb: ']',
-  rbrack: ']',
-  Hat: '^',
-  lowbar: '_',
-  UnderBar: '_',
-  grave: '`',
-  DiacriticalGrave: '`',
-  fjlig: 'fj',
-  lbrace: '{',
-  lcub: '{',
-  verbar: '|',
-  vert: '|',
-  VerticalLine: '|',
-  rbrace: '}',
-  rcub: '}',
-  hyphen: '‐',
-  dash: '‐',
-  middot: '·',
-  bull: '•',
-  mdash: '—',
-  ndash: '–',
-  hellip: '…',
-  lsquo: '‘',
-  rsquo: '’',
-  ldquo: '“',
-  rdquo: '”',
-  laquo: '«',
-  raquo: '»',
-  rarr: '→',
-  larr: '←',
-  uarr: '↑',
-  darr: '↓',
-  times: '×',
-  divide: '÷',
-  plusmn: '±',
-  le: '≤',
-  ge: '≥',
-  ne: '≠',
-  deg: '°',
-  check: '✓',
-  cross: '✗',
-  copy: '©',
-  reg: '®',
-  trade: '™',
-  euro: '€',
-  pound: '£',
-  yen: '¥',
-  cent: '¢',
-  sect: '§',
-  para: '¶',
-  shy: '­',
-  zwnj: '‌',
-  zwj: '‍',
-};
-// Stands for a named reference this reader does not know: one letter that is part of no token.
-const UNKNOWN_LETTER = '�';
+// Code points a browser reads as Windows-1252 when written as a numeric reference.
+const C1_REMAP = { 128: 0x20ac, 130: 0x201a, 131: 0x192, 132: 0x201e, 133: 0x2026, 134: 0x2020, 135: 0x2021, 136: 0x2c6, 137: 0x2030, 138: 0x160, 139: 0x2039, 140: 0x152, 142: 0x17d, 145: 0x2018, 146: 0x2019, 147: 0x201c, 148: 0x201d, 149: 0x2022, 150: 0x2013, 151: 0x2014, 152: 0x2dc, 153: 0x2122, 154: 0x161, 155: 0x203a, 156: 0x153, 158: 0x17e, 159: 0x178 };
+const LEGACY_NAMES = Object.keys(NAMED_REFERENCES).filter((name) => !name.endsWith(';'));
+const LONGEST_LEGACY = Math.max(...LEGACY_NAMES.map((name) => name.length));
 
 /**
- * Text with character references replaced. Every reference that can spell part of a token (ASCII punctuation) is
- * known; any other `&name;` becomes one placeholder letter, so it counts as the one letter a reader sees.
+ * Text with character references replaced, as a browser replaces them in text: every HTML named reference, the
+ * legacy names also without their semicolon, and numeric references. A reference that names nothing stays as
+ * written, so a reader of this check counts it at the length a reader of the page sees.
  */
 export function decodeEntities(text) {
-  return text.replace(/&(#[xX][0-9a-fA-F]+|#[0-9]+|[A-Za-z][A-Za-z0-9]*)(;?)/g, (whole, body, semi) => {
-    if (body[0] !== '#') {
-      if (Object.hasOwn(ENTITIES, body)) return ENTITIES[body];
-      return semi ? UNKNOWN_LETTER : whole;
+  return text.replace(/&(?:#([xX][0-9a-fA-F]+|[0-9]+);?|([A-Za-z][A-Za-z0-9]*;?))/g, (whole, numeric, name) => {
+    if (numeric !== undefined) {
+      const code = /^[xX]/.test(numeric) ? Number.parseInt(numeric.slice(1), 16) : Number.parseInt(numeric, 10);
+      if (!Number.isFinite(code) || code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return '�';
+      return String.fromCodePoint(C1_REMAP[code] ?? code);
     }
-    const code = body[1] === 'x' || body[1] === 'X' ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
-    if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return UNKNOWN_LETTER;
-    return String.fromCodePoint(code);
+    if (Object.hasOwn(NAMED_REFERENCES, name)) return NAMED_REFERENCES[name];
+    // "&ampx" reads as "&" then "x": the longest legacy name the text starts with.
+    for (let n = Math.min(LONGEST_LEGACY, name.length); n >= 2; n--) {
+      const head = name.slice(0, n);
+      if (Object.hasOwn(NAMED_REFERENCES, head)) return NAMED_REFERENCES[head] + name.slice(n);
+    }
+    return whole;
   });
 }
 
@@ -374,8 +293,10 @@ const switchedOff = (el) =>
   hasAttr(el, 'hidden') || /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(el.attrs.style ?? '');
 const ariaHidden = (el) => hasAttr(el, 'aria-hidden') && !attrIs(el, 'aria-hidden', 'false');
 
-// Characters a reader cannot see and a writer can hide a token behind.
-const INVISIBLE = /[­​-‍⁠﻿]/g;
+// Format characters a reader cannot see and a writer can hide a token behind: soft hyphen, zero-width space and
+// joiners, direction marks, word joiner and invisible operators, byte order mark. Removed before any text is
+// matched or counted, whether typed raw or as a reference.
+const INVISIBLE = /[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufeff]/g;
 
 /** The text nodes a reader sees under `node`, in order, with invisible characters removed. */
 function seenText(node) {
@@ -410,17 +331,8 @@ const SITE_ENDINGS =
   'com|org|net|io|dev|ai|app|co|edu|gov|me|sh|so|to|tv|ly|gg|xyz|info|biz|cloud|site|tech|page|blog|example|test|local|internal|localhost|us|uk|eu|de|fr|es|it|nl|se|no|fi|pl|ch|at|be|ru|cn|jp|kr|in|br|ca|au|nz|sg|hk|tw';
 const HEX_RUN = new RegExp(`(?<![${WORD}.])(?=[0-9a-f]*[0-9])[0-9a-f]{7,}(?![${WORD}])(?!\\.[0-9])`, 'gi');
 /** A hex run that is a token: it has a letter, or it is a bare number of 12 or more digits. */
-function hexToken(w, joined) {
-  for (const [run] of w.matchAll(HEX_RUN)) {
-    if (/^[0-9]+$/.test(run)) {
-      if (run.length >= 12) return true;
-      continue;
-    }
-    // A word put together from several pieces of markup ("12" + "added") needs to look like a hash: it changes
-    // between digits and letters at least twice.
-    if (joined && (run.match(/[0-9](?=[a-f])|[a-f](?=[0-9])/gi) ?? []).length < 2) continue;
-    return true;
-  }
+function hexToken(w) {
+  for (const [run] of w.matchAll(HEX_RUN)) if (!/^[0-9]+$/.test(run) || run.length >= 12) return true;
   return false;
 }
 const TOKEN_KINDS = [
@@ -450,14 +362,11 @@ const TOKEN_KINDS = [
   ['token-hex', hexToken],
 ];
 
-/**
- * The kind of internal token a word is, or null. A word is classed once, by the first kind that matches.
- * `joined` says the word was put together from more than one piece of inline markup.
- */
-export function tokenKind(word, joined = false) {
+/** The kind of internal token a word is, or null. A word is classed once, by the first kind that matches. */
+export function tokenKind(word) {
   const w = word.replace(/^[([{<"'“‘«]+/, '').replace(/[.,;:!?)\]}>"'”’»…]+$/, '');
   if (w === '') return null;
-  for (const [id, test] of TOKEN_KINDS) if (test(w, joined)) return { id, word: w };
+  for (const [id, test] of TOKEN_KINDS) if (test(w)) return { id, word: w };
   return null;
 }
 
@@ -468,29 +377,21 @@ const INLINE = set(
 
 /**
  * The words a reader sees under `root`, with the text of inline markup joined first (so "job_<em>77</em>" is one
- * word). Text for which `checked` is false is left out and breaks a run. Each word says whether it was joined.
+ * word, exactly as if it were typed without the markup). Text for which `checked` is false is left out and
+ * breaks a run.
  */
 function seenWords(root, checked) {
   const words = [];
   let parts = [];
   const flush = () => {
-    const text = parts.join('');
-    const cuts = [];
-    let at = 0;
-    for (const p of parts) {
-      at += p.length;
-      cuts.push(at);
-    }
-    for (const m of text.matchAll(/\S+/g)) {
-      const end = m.index + m[0].length;
-      words.push({ word: m[0], joined: cuts.some((c) => c > m.index && c < end) });
-    }
+    // Invisible characters are removed after joining, so one that sits between two pieces of markup goes too.
+    words.push(...(parts.join('').replace(INVISIBLE, '').match(/\S+/g) ?? []));
     parts = [];
   };
   const visit = (n) => {
     for (const child of n.children) {
       if (!isElement(child)) {
-        if (checked(child)) parts.push(child.text.replace(INVISIBLE, ''));
+        if (checked(child)) parts.push(child.text);
         else flush();
       } else if (UNSEEN.has(child.tag)) {
         // not rendered: it neither adds text nor breaks the run
@@ -619,10 +520,22 @@ function coloursInDeclarations(list) {
   return out;
 }
 const withoutCssNoise = (css) => css.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/"[^"]*"|'[^']*'/g, '""');
-/** The colours in a stylesheet: every declaration block is read; selectors are not. */
+/**
+ * The colours in a stylesheet, at every nesting level. The text is cut at "{", ";" and "}": a piece that ends at
+ * "{" is a selector or an at-rule heading and is not read; a piece that ends at ";" or "}" is a declaration.
+ */
 function coloursInStylesheet(css) {
   const out = [];
-  for (const block of withoutCssNoise(css).matchAll(/\{([^{}]*)\}/g)) out.push(...coloursInDeclarations(block[1]));
+  let piece = '';
+  for (const c of withoutCssNoise(css)) {
+    if (c === '{') piece = '';
+    else if (c === ';' || c === '}') {
+      out.push(...coloursInDeclarations(piece));
+      piece = '';
+    } else piece += c;
+  }
+  // A last declaration in a block that is never closed.
+  out.push(...coloursInDeclarations(piece));
   return out;
 }
 
@@ -801,8 +714,8 @@ export function checkHtml(html) {
     const owner = ownerOf.has(node) ? ownerOf.get(node) : rawOwner(node);
     return owner === null || checkedInRecord.has(node);
   };
-  for (const { word, joined } of seenWords(root, checked)) {
-    const kind = tokenKind(word, joined);
+  for (const word of seenWords(root, checked)) {
+    const kind = tokenKind(word);
     if (kind) fail(kind.id, kind.word);
   }
 
