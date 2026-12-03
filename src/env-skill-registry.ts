@@ -20,6 +20,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CONFIG_FILE, PLUGINS_DIR } from './env-paths';
+import { envToolScope } from './env-tool-scope';
 import {
   type Environment,
   environmentLabel,
@@ -221,15 +222,13 @@ export function checkEnvPluginMcpAccess(
   return null;
 }
 
-/** The prefix of server-tools' tools as the SDK names them. */
-const SERVER_TOOLS_PREFIX = 'mcp__server-tools__';
-
 /**
  * The environment gate on server-tools (env-access WU4, #1212), for a non-admin `requesterId` in `scope`'s
- * thread. A server-tools call that names (`server`) a server an environment acts as runs on that environment's
- * grant — the whole environment, or one of its skills, always or in this thread — and on nothing else: then this
- * returns null (allowed, admin-only tools included) or the deny reason. A call that names no environment's server
- * is not this gate's: `undefined`, and the other server-tools rules decide.
+ * thread. A call that acts on a server an environment acts as — a server-tools call by `server`, a dev-tools `gh`
+ * call by `account`, a phone call by `line` ({@link envToolScope}, #1578) — runs on that environment's grant — the
+ * whole environment, or one of its skills, always or in this thread — and on nothing else: then this returns null
+ * (allowed, admin-only tools included) or the deny reason. A call that names no environment's server is not this
+ * gate's: `undefined`, and the other step-4 rules decide.
  */
 export function checkEnvironmentToolAccess(
   toolName: string,
@@ -238,9 +237,9 @@ export function checkEnvironmentToolAccess(
   scope: GrantScope,
   environments: readonly Environment[],
 ): string | null | undefined {
-  if (!toolName.startsWith(SERVER_TOOLS_PREFIX) || environments.length === 0) return undefined;
-  const server = toolInput?.server;
-  if (typeof server !== 'string') return undefined;
+  if (environments.length === 0) return undefined;
+  const server = envToolScope(toolName, toolInput)?.server;
+  if (server === undefined) return undefined;
   const environment = environmentOfServer(server, environments);
   if (!environment) return undefined;
   const owns = (key: string) => environmentOfSkill(key, environments)?.id === environment.id;
