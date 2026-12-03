@@ -139,6 +139,20 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth');
   });
 
+  it('an OAuth-only turn still drops files no turn has used for a week (keys left from llmux days)', () => {
+    moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-left-over' }));
+    const [old] = fs.readdirSync(dir);
+    const weekAgo = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    fs.utimesSync(path.join(dir, old), weekAgo, weekAgo);
+    moveLlmuxKeyToHelper(optionsWith({ CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }));
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('an OAuth-only turn with no helper folder yet changes nothing on disk', () => {
+    expect(moveLlmuxKeyToHelper(optionsWith({ CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }))).toBe(false);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
   it('the helper command reads the key back through a shell, even from a folder named with a space and a quote', () => {
     const odd = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "it's a dir-")), "key's helper");
     setLlmuxKeyHelperDirForTests(odd);

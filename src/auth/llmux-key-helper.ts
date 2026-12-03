@@ -8,14 +8,17 @@
  * that helper itself, outside the sandbox; the sandboxed shell cannot read `DATA_DIR` (the tenant read boundary), and
  * `Read(//<dir>)` · `Read(//<dir>/**)` deny rules keep the file tools off it even with the sandbox off (`//` = a
  * filesystem-absolute path; one leading `/` would be relative to the project root — the same form as
- * `admin-sandbox-profile.ts`). Measured on the real CLI
+ * `admin-sandbox-profile.ts`). A shell with the sandbox off (admins, on hosts that allow it) is held by tool policy 1b:
+ * `devops-secret-guard.ts` keeps this folder like the secret store — any Bash command, Read, Grep or Glob naming it is
+ * refused in every mode. Measured on the real CLI
  * (2.1.321): `apiKeySource: apiKeyHelper`, the shell's `printenv` holds no key, the sandbox refuses the file to the
  * shell while the helper reads it, and the call is served by llmux.
  *
  * Files are named by a hash of the key (the name says nothing about it), so a rotation never rewrites a file a running
  * turn reads; owner-only (0600 in a 0700 folder). Every turn rewrites its file (atomically — a running `cat` reads
- * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed. When the file cannot
- * be written the key stays in the env and the turn runs — availability over this defence, said in the log.
+ * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed — by
+ * any local turn, an OAuth one too. When the file cannot be written the key stays in the env and the turn runs —
+ * availability over this defence, said in the log.
  */
 
 import { createHash } from 'node:crypto';
@@ -25,6 +28,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { atomicWriteFile } from '@soma/common/atomic-write';
 import { DATA_DIR } from '../env-paths';
 
+/** Also named in `agent-runtime/policy/devops-secret-guard.ts` (pinned equal by `tool-policy-secret-store.test.ts`). */
 export const LLMUX_KEY_HELPER_DIRNAME = 'llmux-key-helper';
 
 /** A helper file no turn has used for this long is removed. */
@@ -52,8 +56,11 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Remove helper files no turn has touched for a week. Best effort — a failure here never costs the turn its file. */
-function pruneUnused(dir: string, keep: string, now: number): void {
+/**
+ * Remove helper files no turn has touched for a week (but `keep`). Best effort — a failure here never costs the turn its
+ * file; a folder that does not exist has nothing to prune.
+ */
+function pruneUnused(dir: string, keep: string | null, now: number): void {
   let names: string[];
   try {
     names = fs.readdirSync(dir);
@@ -102,10 +109,13 @@ export function moveLlmuxKeyToHelper(
   }
   // Every turn — an OAuth (CCT) turn too — gets the deny rules: the folder holds other turns' keys for up to a week.
   const base = options.settings && typeof options.settings === 'object' ? options.settings : {};
-  const deny = [...(base.permissions?.deny ?? [])];
-  for (const rule of llmuxKeyHelperDenyRules()) if (!deny.includes(rule)) deny.push(rule);
+  const deny = [...new Set([...(base.permissions?.deny ?? []), ...llmuxKeyHelperDenyRules()])];
   options.settings = { ...base, permissions: { ...(base.permissions ?? {}), deny } };
-  if (!env || !secret) return false;
+  if (!env || !secret) {
+    // No key this turn (CCT mode): still drop files no turn has used for a week, so keys left from llmux days go.
+    pruneUnused(llmuxKeyHelperDir(), null, Date.now());
+    return false;
+  }
   let file: string;
   try {
     file = helperFileFor(secret);
