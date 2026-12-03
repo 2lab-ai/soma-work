@@ -127,6 +127,9 @@ createGhTool.call(input)                                   dev-tools-mcp-server.
 문자열이 아닌 `phone` 호출은 비어드민에게 거절이다. 결과가 43 S5 판정표다. 비밀 카드(`:572–590`)의 `tool` · `server`도 범위에서
 읽는다(`gh` · `call`과 그 서버 이름).
 
+집행점은 이 콜백 하나다 — `checkMcpToolPermission`을 만드는 곳은 `build-stream-options.ts:510`뿐이고, 사고(incident) 세션의 `() => null`
+(`src/incident/sdk-options.ts:388`)은 그 모드가 허용 목록의 증거 도구 밖을 모두 거절하므로(`evaluateIncidentReadOnly`) `gh` + `account`를 열지 않는다.
+
 `checkEnvironmentToolAccess` · `secretsForCall`의 시그니처는 그대로 두고, 안에서 `envToolScope`로 서버 이름 · 쓰는 절을 얻는다 —
 server-tools 호출의 결과가 같으므로 기존 시험이 무수정 통과한다(43 A7).
 
@@ -148,7 +151,8 @@ server-tools 호출의 결과가 같으므로 기존 시험이 무수정 통과�
 
 - 새 패키지 `@soma/mcp-server-phone`(`packages/mcp-servers/phone/`): `env-phone.ts`를 옮기고 `call` · `calls` 두 도구. 입력은 지금
   `phone_call` · `phone_calls`(server-tools `:1932–1980`)에서 `server`를 `line`으로 바꾼 것, 설정은 지금처럼 server-tools 서버의 `phone`
-  절. 서버 env = `SOMA_CONFIG_FILE` · `SOMA_SECRETS_DIR` · `SOMA_AUDIT_DIR` · `SOMA_PHONE_DIR` · `SOMA_PHONE_CONTEXT` · `SOMA_REQUESTER`.
+  절. 서버 env = `SOMA_CONFIG_FILE` · `SOMA_AUDIT_DIR` · `SOMA_PHONE_DIR` · `SOMA_PHONE_CONTEXT` · `SOMA_REQUESTER`. 비밀 저장소는 주지 않는다 —
+  전화 키는 데몬이 쥐고 MCP 서버는 풀지 않는다(server-tools `:236–245`).
 - 서버는 `phone` 절이 있는 서버가 하나라도 있을 때만 뜬다. 회선 · 요청 파일 · 기록 · 대시보드 통화 카드는 그대로(데몬 쪽 무변경).
 - 원장 `tool: 'phone.call'`. server-tools에서 두 도구와 카탈로그 항목을 지운다. 대시보드 server-tools 탭은 서버의 절을 설정에서 읽으므로
   (`server-tools-routes.ts:102`) `phone` 절은 그대로 보이고, 그 서버의 도구 목록(`:103`)에서만 전화 도구가 빠진다. D5의 GitHub 도구도 같다. 등록: `internal-mcp-server-resolver.ts` ·
@@ -161,7 +165,7 @@ server-tools 호출의 결과가 같으므로 기존 시험이 무수정 통과�
 
 ## 6. D5 — 제거
 
-조건 = 43 결정 10. 지우는 것: `gh_read` · `gh_pr` 도구 · `GH_PR_ACTIONS` · 카탈로그 두 항목 · 비밀 표의 두 갈래 · 스킬 · 문서의 옛 이름 ·
+조건 = 43 결정 10. S5 GitHub 행의 비교 시험은 지우지 않고 그때의 기대값으로 고정해 남긴다(비교 대상이 사라져도 새 경로의 권한 시험은 남는다). 지우는 것: `gh_read` · `gh_pr` 도구 · `GH_PR_ACTIONS` · 카탈로그 두 항목 · 비밀 표의 두 갈래 · 스킬 · 문서의 옛 이름 ·
 안내 블록, `readRefs`(그때 `loadEnvGithub`에서도 뺀다).
 
 ## 7. 원격 노드 (43 S10)
@@ -169,7 +173,7 @@ server-tools 호출의 결과가 같으므로 기존 시험이 무수정 통과�
 dev-tools · phone은 soma 내부 stdio 서버라 노드 카드에서는 중계되고 메인에서 돈다([`42`](42-remote-node-architecture.md) R6,
 #1551). 메인 종단은 `evaluateToolPolicy` 판정을 집행하므로 §2가 그대로 적용된다. #1551의 비밀 아닌 env 이름 목록에 dev-tools · phone이
 새로 받는 경로 · 식별자 env(`SOMA_CONFIG_FILE` · `SOMA_SECRETS_DIR` 경로 · `SOMA_AUDIT_DIR` · `SOMA_PHONE_DIR` · `SOMA_PHONE_CONTEXT` ·
-`SOMA_REQUESTER`)를 server-tools와 같게 둔다 — 값(토큰 · 키)은 env에 없다. 늦게 머지되는 쪽이 맞춘다. 목록이 빠진 채면 노드 경로가
+`SOMA_REQUESTER`; 비밀 저장소 경로는 dev-tools에만)를 server-tools와 같게 둔다 — 값(토큰 · 키)은 env에 없다. 늦게 머지되는 쪽이 맞춘다. 목록이 빠진 채면 노드 경로가
 실패로 닫힌다(유출 아님).
 
 ## 8. 시험 (시나리오 → 시험)
@@ -178,7 +182,7 @@ dev-tools · phone은 soma 내부 stdio 서버라 노드 카드에서는 중계�
 |---|---|---|
 | S2 · S3 | 가짜 GitHub(fetch 주입)으로 승인 · 머지, 리뷰 SHA 고정 · 직전 재확인 · 원장 intent/done 행(`tool: 'dev-tools.gh'`) | D1 |
 | S4 · S4a | SHA 다름 · 체크 빨강/대기 · 작성자/base/레포 목록 밖 · 메서드 밖 → 쓰기 0 · 원장 0, 어드민 요청자도 같음 | D1 |
-| S5 | 판정표의 모든 칸. GitHub · `phone.call` 행은 같은 서버 · 같은 grant의 `gh_pr` · `phone_call` 호출과 판정 · 문구 · 비밀 카드 인자를 나란히 비교(전화는 D3 전에 옛 도구로 기대값 고정), `phone.calls` 행은 명시 규칙 | D1(GitHub 행) · D3(전화 행) |
+| S5 | 판정표의 모든 칸. GitHub · `phone.call` 행은 같은 서버 · 같은 grant의 `gh_pr` · `phone_call` 호출과 판정 · 문구 · 비밀 카드 인자를 도구 이름만 빼고 나란히 비교(전화는 D3 전에 옛 도구로 기대값 고정), `phone.calls` 행은 명시 규칙 | D1(GitHub 행) · D3(전화 행) |
 | S6a · S6b | `""` · `1` · `null` · 이름 글자 밖 → step 1b · 서버 거절 / ⓐ 서버 이름 아님 → 비어드민 step 4 거절 · 어드민 서버 거절 / ⓑ `github` 절 없는 환경 서버 + 환경 grant → 정책 허용 · 서버 거절. 모두 fetch 0 · spawn 0 | D1 |
 | S7 | `pr review --approve` · `pr merge --admin` · `--repo=o/r` · `-Rofoo` · `-F` · `-R o/a --repo o/b` · 대문자 SHA · 같은 필드 두 번 · 읽기 → 거절 | D1 |
 | 설정 검증 | `account` 경로에서 `approveWhen.authors`가 문자열 → 거절(지금 `gh_pr` 시험과 같은 입력) | D1 |
