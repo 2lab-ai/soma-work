@@ -6,12 +6,15 @@
  * own machine with it — around the `key` switch (dashboard "Claude Code 키"). Instead the key goes into a file under
  * `DATA_DIR/llmux-key-helper/`, and the CLI reads it through its `apiKeyHelper` setting (`cat '<file>'`). The CLI runs
  * that helper itself, outside the sandbox; the sandboxed shell cannot read `DATA_DIR` (the tenant read boundary), and
- * a `Read(<dir>/**)` deny rule keeps the file tools off it even with the sandbox off. Measured on the real CLI
+ * `Read(//<dir>)` · `Read(//<dir>/**)` deny rules keep the file tools off it even with the sandbox off (`//` = a
+ * filesystem-absolute path; one leading `/` would be relative to the project root — the same form as
+ * `admin-sandbox-profile.ts`). Measured on the real CLI
  * (2.1.321): `apiKeySource: apiKeyHelper`, the shell's `printenv` holds no key, the sandbox refuses the file to the
  * shell while the helper reads it, and the call is served by llmux.
  *
  * Files are named by a hash of the key (the name says nothing about it), so a rotation never rewrites a file a running
- * turn reads; owner-only (0600 in a 0700 folder). A file no turn has used for a week is removed. When the file cannot
+ * turn reads; owner-only (0600 in a 0700 folder). Every turn rewrites its file (atomically — a running `cat` reads
+ * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed. When the file cannot
  * be written the key stays in the env and the turn runs — availability over this defence, said in the log.
  */
 
@@ -39,6 +42,12 @@ export function llmuxKeyHelperDir(): string {
   return _dir ?? path.join(DATA_DIR, LLMUX_KEY_HELPER_DIRNAME);
 }
 
+/** The file-tool deny rules for the helper folder, filesystem-absolute (`Read(//abs)` — see the module comment). */
+export function llmuxKeyHelperDenyRules(): string[] {
+  const dir = llmuxKeyHelperDir();
+  return [`Read(/${dir})`, `Read(/${dir}/**)`];
+}
+
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -56,26 +65,14 @@ function pruneUnused(dir: string, keep: string, now: number): void {
   }
 }
 
-/** Write (or touch) the helper file for `secret`; its path. Throws on a filesystem error. */
+/** Write the helper file for `secret` (its mtime says when a turn last used it); its path. Throws on a filesystem error. */
 function helperFileFor(secret: string): string {
   const dir = llmuxKeyHelperDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   const file = path.join(dir, `${createHash('sha256').update(secret).digest('hex').slice(0, 32)}.key`);
-  const now = Date.now();
-  let current: string | null = null;
-  try {
-    current = fs.readFileSync(file, 'utf8');
-  } catch {
-    /* not written yet */
-  }
-  if (current === secret) {
-    // In use again: keep it from the pruning below.
-    fs.utimesSync(file, now / 1000, now / 1000);
-  } else {
-    atomicWriteFile(file, secret, { mode: 0o600 });
-  }
-  pruneUnused(dir, file, now);
+  atomicWriteFile(file, secret, { mode: 0o600 });
+  pruneUnused(dir, file, Date.now());
   return file;
 }
 
@@ -100,11 +97,12 @@ export function moveLlmuxKeyToHelper(
     });
     return false;
   }
-  delete env.ANTHROPIC_API_KEY;
+  // Unset, not deleted: a spawner that merged the bot's own env under `options.env` would otherwise let an
+  // `ANTHROPIC_API_KEY` there through (the SDK replaces the env today; Node's spawn drops an undefined value).
+  env.ANTHROPIC_API_KEY = undefined;
   const base = options.settings && typeof options.settings === 'object' ? options.settings : {};
-  const dirRule = `Read(${llmuxKeyHelperDir()}/**)`;
   const deny = [...(base.permissions?.deny ?? [])];
-  if (!deny.includes(dirRule)) deny.push(dirRule);
+  for (const rule of llmuxKeyHelperDenyRules()) if (!deny.includes(rule)) deny.push(rule);
   options.settings = {
     ...base,
     apiKeyHelper: `cat ${shellQuote(file)}`,

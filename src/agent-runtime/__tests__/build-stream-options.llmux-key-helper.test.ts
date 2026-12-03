@@ -5,8 +5,10 @@
  */
 
 import * as fs from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
-import { llmuxKeyHelperDir } from '../../auth/llmux-key-helper';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { llmuxKeyHelperDenyRules, llmuxKeyHelperDir, setLlmuxKeyHelperDirForTests } from '../../auth/llmux-key-helper';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
 
@@ -43,6 +45,16 @@ function deps(): BuildStreamOptionsDeps {
 const slackContext = { user: 'U_SOMEONE', channel: 'C777', threadTs: '1.2', repos: [] } as unknown as SlackContext;
 
 describe('buildStreamOptions — the llmux key reaches the CLI through apiKeyHelper, not the agent env', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'bso-key-helper-'));
+    setLlmuxKeyHelperDirForTests(path.join(root, 'llmux-key-helper'));
+  });
+  afterEach(() => {
+    setLlmuxKeyHelperDirForTests(null);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   it('a turn in llmux mode: no ANTHROPIC_API_KEY in options.env; apiKeyHelper reads it from the helper folder', async () => {
     const queryEnv: Record<string, string | undefined> = {
       ANTHROPIC_BASE_URL: 'http://localhost:3456',
@@ -56,7 +68,8 @@ describe('buildStreamOptions — the llmux key reaches the CLI through apiKeyHel
     const file = /^cat '([^']+)'$/.exec(settings.apiKeyHelper ?? '')?.[1] as string;
     expect(file.startsWith(`${llmuxKeyHelperDir()}/`)).toBe(true);
     expect(fs.readFileSync(file, 'utf8')).toBe('lmk-person-secret');
-    expect(settings.permissions?.deny).toContain(`Read(${llmuxKeyHelperDir()}/**)`);
+    expect(settings.permissions?.deny).toEqual(expect.arrayContaining(llmuxKeyHelperDenyRules()));
+    expect(llmuxKeyHelperDenyRules()).toEqual([`Read(/${llmuxKeyHelperDir()})`, `Read(/${llmuxKeyHelperDir()}/**)`]);
     // The key appears nowhere in what the CLI is handed as text.
     expect(JSON.stringify({ env: options.env, settings: options.settings })).not.toContain('lmk-person-secret');
   });

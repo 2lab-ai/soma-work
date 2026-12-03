@@ -33,6 +33,8 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(moveLlmuxKeyToHelper(options)).toBe(true);
 
     expect(options.env?.ANTHROPIC_API_KEY).toBeUndefined();
+    // Unset, not just absent: a spawner that merged a parent env holding a key under it still sends none.
+    expect({ ANTHROPIC_API_KEY: 'lmk-parent', ...options.env }.ANTHROPIC_API_KEY).toBeUndefined();
     expect(options.env?.ANTHROPIC_BASE_URL).toBe('http://localhost:3456');
     const settings = options.settings as { apiKeyHelper?: string; permissions?: { deny?: string[] } };
     const file = /^cat '([^']+)'$/.exec(settings.apiKeyHelper ?? '')?.[1];
@@ -43,8 +45,12 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
     // The file name says nothing about the secret.
     expect(path.basename(file as string)).not.toContain('lmk');
-    // Existing settings stay; the file tools may not read the folder even with the sandbox off.
-    expect(settings.permissions?.deny).toEqual(expect.arrayContaining(['Read(/secrets/**)', `Read(${dir}/**)`]));
+    // Existing settings stay; the file tools may not read the folder even with the sandbox off — filesystem-absolute
+    // (`//`), since one leading `/` is relative to the project root.
+    expect(settings.permissions?.deny).toEqual(
+      expect.arrayContaining(['Read(/secrets/**)', `Read(/${dir})`, `Read(/${dir}/**)`]),
+    );
+    expect(settings.permissions?.deny?.filter((r) => r.includes(dir)).every((r) => r.startsWith('Read(//'))).toBe(true);
   });
 
   it('the same key reuses its file; another key gets its own (a rotation never rewrites a file a running turn reads)', () => {
@@ -70,6 +76,20 @@ describe('moveLlmuxKeyToHelper', () => {
 
     expect(fs.readdirSync(dir)).toHaveLength(1);
     expect(fs.readdirSync(dir)).not.toContain(old);
+  });
+
+  it('a key a turn uses again is kept, however old its file was — only files no turn used for a week go', () => {
+    moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-a' }));
+    const [a] = fs.readdirSync(dir);
+    const weekAgo = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    fs.utimesSync(path.join(dir, a), weekAgo, weekAgo);
+
+    moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-a' })); // used again
+    moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-b' })); // prunes
+
+    expect(fs.readdirSync(dir)).toContain(a);
+    expect(fs.readFileSync(path.join(dir, a), 'utf8')).toBe('lmk-a');
+    expect(fs.readdirSync(dir)).toHaveLength(2);
   });
 
   it('no key in the env: nothing changes (CCT mode, the OAuth path)', () => {
