@@ -8445,28 +8445,41 @@ export class SlackHandler {
     '나중에 보낸 메시지가 먼저 실행돼 보류됨 — 자동으로 실행되지 않습니다 (지금 보내기 · 재개 · 취소)';
 
   /**
-   * dev 2026-12-03 — a person's message is about to run on an idle lane that an error halted, an error no queue
-   * item carries (`DrainHalt.withoutItem`: an item-less run failed — a rate limit, an exhausted auto-retry). That
-   * halt is the one a healthy run lifts (`liftRecoveredHalt`), and this message's run is that healthy run: at its
-   * boundary the drain hands out the rows the broken run left `queued` — words sent before this message answered
-   * after it. Live: a message sent 25 hours earlier ran right after the one just sent, in place of the
-   * auto-compact continuation of its work, and the paste sent with the new message waited behind it.
+   * How long a thread sits idle before the rows still in its line count as left behind (04 A42): the gap the host's
+   * own error retry waits before it runs the work again (`delayMs` 3,600,000). A thread quiet for longer has no run
+   * that will carry those rows: the work they waited for failed and the host is done retrying it.
+   */
+  static readonly FOLLOWUP_STRANDED_IDLE_MS = 60 * 60_000;
+
+  /**
+   * 04 A42 (dev 2026-12-03) — a person's message is about to run on a thread that has sat idle for longer than
+   * {@link FOLLOWUP_STRANDED_IDLE_MS} with rows still `queued` in its line. Nothing ran them: the turn they waited
+   * for failed (an item-less error halt, whose auto-retries failed too), or its halt sits on a key the line no longer
+   * drains. This message's run is a healthy run — it lifts that halt, and at its boundary the drain hands the rows
+   * out: words sent long before this message answered after it. Live: a message sent 25 hours earlier ran right after
+   * the one just sent, in place of the auto-compact continuation of its work, and the paste sent with the new
+   * message waited behind it.
    *
-   * Those rows are parked instead (a STOP freeze: `queued` → `paused`), as a restart parks a row the process left
-   * in line (`RESTART_TRANSITIONS`): kept and shown as held, run only when a person sends one now (that row),
-   * resumes (all of them) or cancels it. Not a FIFO re-order — the person just wrote what they want now; a day-old
-   * row run first would answer the wrong message.
+   * Those rows are parked instead (`queued` → `paused`, with the session frozen if it is not), as a restart parks a
+   * row the process left in line (`RESTART_TRANSITIONS`): kept and shown as held, run only when a person sends one now
+   * (that row), resumes (all of them) or cancels it. Not a FIFO re-order — the person just wrote what they want now;
+   * a day-old row run first would answer the wrong message.
    *
-   * Only a person's message, which is the one that takes the slot here: a host turn (auto-retry, restart resume,
-   * goal or auto-compact continuation, a cron fire) carries the halted lane's own work on, and the rows waiting for
-   * that work still run after it. Every other halt keeps its rows: the ask pause (the answer is this message, and
-   * the rows run after the work it continues), an item's failure or a refusal (those rows wait for Retry/Resume and
-   * the run does not lift them). Returns the rows it parked (as they were), for {@link showParkedRows}.
+   * Not parked:
+   *  - rows of a thread that went quiet recently — the person writing soon after a failure carries that work on
+   *    ("다시 해봐"), and the rows sent before it still run after it (dev 2026-11-13, #911);
+   *  - a thread waiting on its person (`waiting`): this message answers the question, and the rows run after the work
+   *    it continues (#911);
+   *  - a goal's opening turn (`goalOpeningId`): it is the goal's, and the goal waits for it;
+   *  - a row a restart sent back in line to be sent (`FOLLOWUP_REDELIVER_AFTER_RESTART_REASON`, SSOT 2026-11-03);
+   *  - anything when the message is a host turn (auto-retry, restart resume, goal or auto-compact continuation, a cron
+   *    fire, an epic child) — those carry the thread's own work on.
+   *
+   * Returns the rows it parked, for {@link showParkedRows}.
    */
   private parkRowsLeftBehind(sessionKey: string, event: MessageEvent): FollowupItem[] {
     const queue = this.followupQueue;
-    const dispatcher = this.followupDispatcher;
-    if (!queue || !dispatcher || this.followupReadFailed) return [];
+    if (!queue || this.followupReadFailed) return [];
     const route = event.routeContext;
     if (
       event.synthetic === true ||
@@ -8478,28 +8491,44 @@ export class SlackHandler {
     ) {
       return [];
     }
-    // After a bot-thread migration the halt and the rows can sit under the slot's (source) key.
-    const slotKey = this.followupMigration?.byCanonical.get(sessionKey);
-    const keys = slotKey !== undefined && slotKey !== sessionKey ? [sessionKey, slotKey] : [sessionKey];
-    if (!keys.some((key) => dispatcher.drainHalt(key)?.withoutItem === true)) return [];
+    const session = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    const idleSince = session?.activityState === 'idle' ? session.activityStateChangedAt : undefined;
+    if (typeof idleSince !== 'number' || Date.now() - idleSince < SlackHandler.FOLLOWUP_STRANDED_IDLE_MS) return [];
+    // A mention's first turn may have stored rows under the work-thread key while it ran under the source key.
+    const other = this.migrationCounterpart(sessionKey);
+    const keys = other !== undefined && other !== sessionKey ? [sessionKey, other] : [sessionKey];
     const parked: FollowupItem[] = [];
     for (const key of keys) {
-      const waiting = queue.list(key).filter((item) => item.state === 'queued');
-      if (waiting.length === 0) continue;
+      const stranded = queue
+        .list(key)
+        .filter(
+          (item) =>
+            item.state === 'queued' &&
+            item.enqueuedAt <= idleSince &&
+            item.message?.routeContext?.goalOpeningId === undefined &&
+            item.stateReason !== FOLLOWUP_REDELIVER_AFTER_RESTART_REASON,
+        );
+      if (stranded.length === 0) continue;
       try {
-        queue.freeze(key, SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON);
+        parked.push(
+          ...queue.parkItems(
+            key,
+            stranded.map((item) => item.id),
+            SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON,
+          ),
+        );
       } catch (error) {
         // Best effort: the rows stay `queued` (the old order) rather than this message not running.
-        this.logger.warn('Rows a halted lane left behind could not be parked', {
+        this.logger.warn('Rows left behind on an idle thread could not be parked', {
           sessionKey: key,
           error: (error as Error)?.message ?? String(error),
         });
         continue;
       }
-      parked.push(...waiting);
-      this.logger.info('Parked rows a halted lane left behind — a newer message runs first', {
+      this.logger.info('Parked rows left behind on an idle thread — a newer message runs first', {
         sessionKey: key,
-        items: waiting.map((item) => item.id),
+        idleMs: Date.now() - idleSince,
+        items: stranded.map((item) => item.id),
       });
     }
     return parked;

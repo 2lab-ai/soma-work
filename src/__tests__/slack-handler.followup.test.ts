@@ -2067,11 +2067,23 @@ describe('SlackHandler — follow-up queue host', () => {
    * dev 2026-12-03 — a run failed with a message waiting in line behind it (an error no item carries: the lane's
    * halt is the one a healthy run lifts). A day later the person wrote again on the idle thread: their new message
    * ran, and at its boundary the drain handed out the day-old row — older words answered after newer ones, and in
-   * place of the new message's auto-compact continuation. The row is parked at that send instead.
+   * place of the new message's auto-compact continuation. The row is parked at that send instead (04 A42) — once
+   * the thread has sat idle longer than the host's own retry gap. Sooner, the rows still run after it (#911 above).
    */
   describe('a newer message never lets an older stranded row run after it (dev 2026-12-03)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    /** The thread went idle when the turn failed, and stays so for `hours` (only `Date` is faked). */
+    function idleFor(hours: number): void {
+      const failedAt = Date.now();
+      registrySession.activityState = 'idle';
+      registrySession.activityStateChangedAt = failedAt;
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(failedAt + hours * 60 * 60_000);
+    }
     /** A turn runs, a message waits behind it (not steerable here), and the turn fails — the lane halts. */
-    async function strandRow(): Promise<void> {
+    async function strandRow(opts: { idleHours?: number } = {}): Promise<void> {
       const gate = deferred<any>();
       startWithContinuation.mockImplementationOnce(() => gate.promise);
       const turn = handler.handleMessage(message(), say());
@@ -2087,6 +2099,8 @@ describe('SlackHandler — follow-up queue host', () => {
         withoutItem: true,
       });
       expect(items().find((item: any) => item.message.ts === '333.444').state).toBe('queued');
+      // 18 hours later in the incident: the auto-retries had failed too.
+      idleFor(opts.idleHours ?? 18);
     }
     const row = () => items().find((item: any) => item.message.ts === '333.444');
     const prompts = () => startWithContinuation.mock.calls.map((call: any[]) => String(call[0] ?? ''));
@@ -2172,6 +2186,60 @@ describe('SlackHandler — follow-up queue host', () => {
 
       expect(res).toMatchObject({ ok: false });
       expect(row().state).toBe('paused');
+      expect(startWithContinuation.mock.calls.length).toBe(before);
+    });
+
+    it('a thread that went quiet minutes ago keeps the row: it runs after the new message (#911)', async () => {
+      await strandRow({ idleHours: 0.25 });
+      await handler.handleMessage(message({ ts: '555.666', text: '다시 해봐' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(row().state).toBe('resolved');
+    });
+
+    it("a goal's opening turn in the line is the goal's: it is not parked", async () => {
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const turn = handler.handleMessage(message(), say());
+      await tick();
+      // Parked directly as the goal command leaves its opening turn (routeContext.goalOpeningId).
+      await handlerAny.enqueueFollowup(
+        SESSION_KEY,
+        message({ ts: '777.888', text: '목표 시작', routeContext: { goalOpeningId: 'g-open' } }),
+        say(),
+      );
+      lastTurnSucceeded = false;
+      gate.resolve({ hasPendingChoice: false });
+      await turn;
+      lastTurnSucceeded = true;
+      idleFor(18);
+
+      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(items().find((item: any) => item.message.ts === '777.888').state).not.toBe('paused');
+    });
+
+    it('a refused Send now puts the released row back on hold', async () => {
+      await strandRow();
+      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+      expect(row().state).toBe('paused');
+      const before = startWithContinuation.mock.calls.length;
+
+      // A panel rendered generations ago: the dispatcher refuses the stale turn after the row was released.
+      const res = await handler.handleDashboardFollowupAction({
+        sessionKey: SESSION_KEY,
+        itemId: row().id,
+        op: 'promote',
+        epoch: row().epoch,
+        turnEpoch: handlerAny.followupDispatcher.snapshot(SESSION_KEY).turnEpoch + 5,
+      });
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(res).toMatchObject({ ok: false });
+      expect(row().state).toBe('paused');
+      expect(row().stateReason).toBe(SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON);
       expect(startWithContinuation.mock.calls.length).toBe(before);
     });
 

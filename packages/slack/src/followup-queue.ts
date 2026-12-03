@@ -1101,6 +1101,24 @@ export class FollowupQueue {
   }
 
   /**
+   * Park the named `queued` rows (`queued` → `paused`, `reason` on each) and freeze the session if it is not frozen
+   * already — one write. The rows a freeze holds are its parked rows, so this is a freeze scoped to rows the caller
+   * chose (04 A42: a person's newer message ran ahead of them), where {@link freeze} takes every row a stop leaves.
+   * A row that is not `queued` (any more) is left as it is. Returns the rows it parked, as they are now.
+   */
+  parkItems(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[] {
+    const next = cloneJson(this.state);
+    const session = this.findSession(next, sessionKey);
+    if (!session) return [];
+    const parked = session.items.filter((item) => item.state === 'queued' && itemIds.includes(item.id));
+    if (parked.length === 0) return []; // nothing to commit — no write, no epoch bump
+    for (const item of parked) this.enter(item, 'paused', reason);
+    session.freeze ??= { reason, at: Date.now() };
+    this.commit(next);
+    return cloneJson(parked);
+  }
+
+  /**
    * One `paused` row back in line — the explicit act on THAT row (A17): a person pressed Send now on it. The
    * session's other parked rows stay where they are; Resume is still the door for all of them. The freeze ends with
    * its last parked row (`settleFreeze`), in the same write.

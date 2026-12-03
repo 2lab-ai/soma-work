@@ -121,6 +121,8 @@ export interface FollowupActionsQueuePort {
    * with its last one. Absent on a queue that predates it: Send now on a parked row is then refused (`frozen`).
    */
   resumeItem?(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
+  /** Park `queued` rows again (`paused`, `reason`) — a Send now that released one and was then refused. */
+  parkItems?(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[];
   retry(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   /**
    * Explicit, user-initiated cancellation of ONE item. Allowed from the states
@@ -450,6 +452,8 @@ export async function handleSendNow(
   // dashboard's queue offers no Resume, so this press was its only door out — and it answered `frozen`
   // (dev 2026-12-03). Released under Resume's own gates: who may steer, and no question open on the session.
   let epoch = value.epoch;
+  /** The reason the row was parked under, while this press holds it released (put back if the send is refused). */
+  let parkedReason: string | undefined;
   if (item.item.state === 'paused' && deps.queue.resumeItem) {
     const released = await releaseParkedRow(deps, value, click.clicker, deps.queue.resumeItem.bind(deps.queue));
     if (!released.ok) {
@@ -457,6 +461,7 @@ export async function handleSendNow(
       return;
     }
     epoch = released.epoch;
+    parkedReason = item.item.stateReason ?? 'parked';
   }
 
   let result: SendNowResult;
@@ -479,13 +484,25 @@ export async function handleSendNow(
   }
 
   if (result.status === 'rejected') {
+    // The press released a parked row and the send was refused: the row goes back to held, as a refusal leaves a
+    // row where it was — left `queued`, the next boundary's drain would run it on its own.
+    if (parkedReason !== undefined) {
+      try {
+        deps.queue.parkItems?.(value.sessionKey, [value.itemId], parkedReason);
+      } catch (error) {
+        report(deps, 'Send now re-park', error);
+      }
+    }
     // S2 — the item did not move, but the MESSAGE the user clicked did: most of
     // these refusals ARE a generation mismatch (a stale item epoch, a turn that
     // has since ended), so re-offering the same button guarantees the identical
     // refusal on the next click. The panel repaint in the `finally` above cannot
     // fix it — the panel no longer renders the queue (A39).
     await refreshItemMessage(deps, value.sessionKey, value.itemId);
-    await refuse(respond, `Send now rejected (${result.reason}): ${result.detail}. The item stays in the queue.`);
+    await refuse(
+      respond,
+      `Send now rejected (${result.reason}): ${result.detail}. The item stays ${parkedReason !== undefined ? 'parked' : 'in the queue'}.`,
+    );
     return;
   }
 

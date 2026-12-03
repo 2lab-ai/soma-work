@@ -717,6 +717,27 @@ describe('FollowupQueue freeze and resume', () => {
     expect(queue.freezeReason(SESSION)).toBeUndefined();
   });
 
+  it('parkItems parks only the named queued rows, freezes once, and writes nothing when none moves', () => {
+    const queue = new FollowupQueue();
+    for (const ts of ['1.1', '1.2', '1.3']) queue.enqueue(SESSION, event({ ts }));
+    const [first, second, third] = queue.list(SESSION);
+
+    const parked = queue.parkItems(SESSION, [first.id, second.id], 'a newer message ran first');
+
+    expect(parked.map((item) => item.id)).toEqual([first.id, second.id]);
+    expect(queue.get(SESSION, first.id)).toMatchObject({ state: 'paused', stateReason: 'a newer message ran first' });
+    expect(queue.get(SESSION, third.id)?.state).toBe('queued');
+    expect(queue.freezeReason(SESSION)).toBe('a newer message ran first');
+    // The unnamed row is ordinary work; the parked ones wait for a person.
+    const claimed = queue.claimNext(SESSION);
+    expect(claimed.ok && claimed.item.id).toBe(third.id);
+
+    // An existing freeze keeps its own reason; a row no longer queued is left alone.
+    const again = queue.parkItems(SESSION, [first.id, third.id], 'other');
+    expect(again).toEqual([]);
+    expect(queue.freezeReason(SESSION)).toBe('a newer message ran first');
+  });
+
   it('resumeItem refuses a row that is not paused, and a stale generation', () => {
     const queue = new FollowupQueue();
     queue.enqueue(SESSION, event({ ts: '1.1' }));
