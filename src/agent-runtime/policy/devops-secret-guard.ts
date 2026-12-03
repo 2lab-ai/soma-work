@@ -74,15 +74,26 @@ function protectedStores(secretsDir: string = SECRETS_DIR, dataDir: string = DAT
 }
 
 /**
- * Bash that descends into a folder named like the key helper folder by a relative name (`cd <data> && cat
- * llmux-key-helper/x`) or changes into one — what the path checks cannot resolve, since they do not follow `cd`. The
- * name as a path segment only: the source module (`llmux-key-helper.ts`) and a grep for the name are left alone.
+ * Bash that reaches a folder named like the key helper folder by a RELATIVE name — descends into it (`cd <data> && cat
+ * llmux-key-helper/x`) or changes into it (`cd llmux-key-helper`) — what the path checks cannot resolve, since they do
+ * not follow `cd`. Absolute paths are left to the path checks (an unrelated `/tmp/x/llmux-key-helper/` is not it); the
+ * name as a whole path segment only, so the source module (`llmux-key-helper.ts`) and a grep for the name pass.
  * Lexical like the rest of this tier; the OS sandbox stays the boundary.
  */
-const LLMUX_KEY_HELPER_SEGMENT_RE = new RegExp(
-  `(?:^|[^\\w.-])${LLMUX_KEY_HELPER_DIRNAME}/|\\bcd\\s+(?:\\S*/)?${LLMUX_KEY_HELPER_DIRNAME}(?![\\w.-])`,
-  'i',
-);
+function reachesHelperFolderRelatively(unquoted: string): boolean {
+  const words = unquoted.split(/[\s;&|()`<>]+/).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    for (const piece of words[i].split(/[=:,@]/)) {
+      if (piece === '' || piece.startsWith('/') || piece.startsWith('~') || piece.startsWith('$')) continue;
+      const segments = piece.split('/');
+      const at = segments.findIndex((segment) => segment.toLowerCase() === LLMUX_KEY_HELPER_DIRNAME);
+      if (at === -1) continue;
+      // Into it (`llmux-key-helper/x`, `llmux-key-helper/`), or `cd` to it.
+      if (at < segments.length - 1 || words[i - 1] === 'cd') return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Bash that names the tenant key store by its file name (`cd <data> && cat llmux-tenant-keys.json`), its `.bak` or a
@@ -818,7 +829,7 @@ export function checkDevopsSecretCommand(
   }
   if (
     namesSecretStore(unquoted, facts) ||
-    LLMUX_KEY_HELPER_SEGMENT_RE.test(unquoted) ||
+    reachesHelperFolderRelatively(unquoted) ||
     LLMUX_TENANT_KEY_STORE_NAME_RE.test(unquoted)
   ) {
     return SECRET_STORE_REASON;

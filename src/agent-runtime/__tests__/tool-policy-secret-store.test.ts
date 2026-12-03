@@ -386,8 +386,10 @@ describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept lik
       'grep -rn llmux-key-helper src',
       'cat src/auth/llmux-key-helper.ts',
       'vitest run src/auth/__tests__/llmux-key-helper.test.ts',
-      // A folder whose name only ends with the helper's name is not it.
+      // A folder whose name only ends with the helper's name is not it; neither is an unrelated absolute one.
       'cd /tmp/test-llmux-key-helper && pwd',
+      `ls ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)}/`,
+      `cd ${path.join('/tmp/U000ALICE', LLMUX_KEY_HELPER_DIRNAME)} && ls`,
       'cat src/auth/llmux-tenant-keys.ts',
     ]) {
       expect(evaluateToolPolicy('Bash', { command }, ctx).reason ?? '', command).not.toMatch(/^devops-secret/);
