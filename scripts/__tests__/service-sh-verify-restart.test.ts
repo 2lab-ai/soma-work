@@ -23,7 +23,7 @@
  * pins that gate), so every run sets it explicitly.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -125,33 +125,26 @@ function runVerify(
   const homeStub = path.join(workDir, 'home');
   mkdirSync(path.join(homeStub, 'Library', 'LaunchAgents'), { recursive: true });
   const harness = opts.withoutHarnessFlag ? {} : { SOMA_TEST_HARNESS: '1' };
-  try {
-    const stdout = execFileSync('bash', [SERVICE_SH, 'dev', 'verify-restart', ...args], {
-      env: {
-        ...process.env,
-        PATH: `${extraPath}:${opts.basePath ?? process.env.PATH ?? ''}`,
-        HOME: homeStub,
-        // Force system-daemon mode OFF for every run in this suite, harness
-        // flag or not. The harness gate hides SOMA_SYSTEM_DAEMON_PLIST_OVERRIDE
-        // but not the real /Library/LaunchDaemons/<label>.plist, so on a host
-        // that actually carries it the withoutHarnessFlag case below would fire
-        // `sudo -n /bin/launchctl print system/<label>` at real root from a
-        // unit test (and exit 1 before verify-restart ever ran).
-        SOMA_LAUNCHD_SYSTEM: '0',
-        ...harness,
-        SOMA_PROJECT_DIR_OVERRIDE: projectDir,
-        SOMA_PID_FILE_OVERRIDE: path.join(workDir, 'nonexistent.pid'),
-      },
-      encoding: 'utf-8',
-    });
-    return { status: 0, stdout, stderr: '' };
-  } catch (err: any) {
-    return {
-      status: err.status ?? -1,
-      stdout: String(err.stdout ?? ''),
-      stderr: String(err.stderr ?? ''),
-    };
-  }
+  // spawnSync, not execFileSync: the deploy log carries stderr too, and execFileSync drops it on a zero exit.
+  const r = spawnSync('bash', [SERVICE_SH, 'dev', 'verify-restart', ...args], {
+    env: {
+      ...process.env,
+      PATH: `${extraPath}:${opts.basePath ?? process.env.PATH ?? ''}`,
+      HOME: homeStub,
+      // Force system-daemon mode OFF for every run in this suite, harness
+      // flag or not. The harness gate hides SOMA_SYSTEM_DAEMON_PLIST_OVERRIDE
+      // but not the real /Library/LaunchDaemons/<label>.plist, so on a host
+      // that actually carries it the withoutHarnessFlag case below would fire
+      // `sudo -n /bin/launchctl print system/<label>` at real root from a
+      // unit test (and exit 1 before verify-restart ever ran).
+      SOMA_LAUNCHD_SYSTEM: '0',
+      ...harness,
+      SOMA_PROJECT_DIR_OVERRIDE: projectDir,
+      SOMA_PID_FILE_OVERRIDE: path.join(workDir, 'nonexistent.pid'),
+    },
+    encoding: 'utf-8',
+  });
+  return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
 describe('scripts/service.sh verify-restart — the deploy must prove the restart', () => {
@@ -354,19 +347,22 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
       failed: [],
       untouched: [],
     };
-    const verify = () =>
-      runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir).stdout;
+    // The deploy log carries both streams: an identifier must appear in neither.
+    const verify = () => {
+      const r = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+      return { stdout: r.stdout, log: r.stdout + r.stderr };
+    };
 
     writeMarker(projectDir, {
       ...base,
       usageBefore: { window: '24h', heldKeys: 19, keysWithRequests: 17, requests: 4210, retiredSecretRequests: 0 },
     });
-    expect(verify()).toContain(
+    expect(verify().stdout).toContain(
       'llmux key use before the pass (marker): window=24h keys-with-requests=17/19 requests=4210 old-secret-requests=0\n',
     );
 
     writeMarker(projectDir, { ...base, usageBefore: null });
-    expect(verify()).toContain('llmux key use before the pass (marker): unavailable');
+    expect(verify().stdout).toContain('llmux key use before the pass (marker): unavailable');
 
     writeMarker(projectDir, {
       ...base,
@@ -379,14 +375,14 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
       },
     });
     const odd = verify();
-    expect(odd).toContain('window=? keys-with-requests=?/? requests=? old-secret-requests=?');
-    for (const name of ['U_WIN', 'U_HELD']) expect(odd).not.toContain(name);
+    expect(odd.stdout).toContain('window=? keys-with-requests=?/? requests=? old-secret-requests=?');
+    for (const name of ['U_WIN', 'U_HELD']) expect(odd.log).not.toContain(name);
 
     // A marker written before the count existed: no line.
     writeMarker(projectDir, base);
     const none = verify();
-    expect(none).toContain('llmux key rotation (marker): done=true');
-    expect(none).not.toContain('llmux key use before the pass');
+    expect(none.stdout).toContain('llmux key rotation (marker): done=true');
+    expect(none.log).not.toContain('llmux key use before the pass');
   }, 30_000);
 
   it('prints for how many people the `key` handout is on — counts only — so a host nobody may log into shows it is off by default', () => {
@@ -394,10 +390,13 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
     const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
     const projectDir = writeLog([startupLine(since + 9, VERSION)]);
     const settings = path.join(projectDir, 'data', 'user-settings.json');
-    const verify = () =>
-      runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir).stdout;
+    // The deploy log carries both streams: an identifier must appear in neither.
+    const verify = () => {
+      const r = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+      return { stdout: r.stdout, log: r.stdout + r.stderr };
+    };
 
-    expect(verify()).toContain('llmux key handout (settings): no settings file');
+    expect(verify().stdout).toContain('llmux key handout (settings): no settings file');
 
     mkdirSync(path.join(projectDir, 'data'), { recursive: true });
     writeFileSync(
@@ -410,13 +409,15 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
       }),
     );
     const out = verify();
-    expect(out).toContain('llmux key handout (settings): on for 1 of 4 people\n');
-    for (const name of ['U_ALICE', 'U_BOB', 'U_CAROL', 'U_DAVE', 'alice-name']) expect(out).not.toContain(name);
+    expect(out.stdout).toContain('llmux key handout (settings): on for 1 of 4 people\n');
+    for (const name of ['U_ALICE', 'U_BOB', 'U_CAROL', 'U_DAVE', 'alice-name']) expect(out.log).not.toContain(name);
 
-    writeFileSync(settings, '{ not json U_SENTINEL');
+    // At the start: Node's JSON error quotes the first characters of the input, so a reader that let its stderr
+    // through would put it in the log.
+    writeFileSync(settings, 'U_SENTINEL { not json');
     const bad = verify();
-    expect(bad).toContain('llmux key handout (settings): unreadable');
-    expect(bad).not.toContain('U_SENTINEL');
+    expect(bad.stdout).toContain('llmux key handout (settings): unreadable');
+    expect(bad.log).not.toContain('U_SENTINEL');
   }, 30_000);
 
   it('an unknown outcome and marker fields of the wrong shape are printed as placeholders, never verbatim', () => {
