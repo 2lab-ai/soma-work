@@ -162,9 +162,7 @@ export function decodeProcessControlCall(params: Readonly<Record<string, string>
 }
 
 export function encodeProcessControlAnswer(result: ProcessControlResult): Record<string, string> {
-  return result.ok
-    ? { ok: '1', pid: String(result.pid), state: result.state }
-    : { ok: '0', reason: result.reason };
+  return result.ok ? { ok: '1', pid: String(result.pid), state: result.state } : { ok: '0', reason: result.reason };
 }
 
 /**
@@ -266,7 +264,8 @@ function nodeCapacity(raw: unknown): NodeCapacity {
     nodeId: text(v.nodeId, 'processes.node.nodeId', 256),
     platform: text(v.platform, 'processes.node.platform', 32),
     cpuCount: int(v.cpuCount, 'processes.node.cpuCount', 0, 65_536),
-    cpuBusyPercent: v.cpuBusyPercent === null ? null : finite(v.cpuBusyPercent, 'processes.node.cpuBusyPercent', 0, 100),
+    cpuBusyPercent:
+      v.cpuBusyPercent === null ? null : finite(v.cpuBusyPercent, 'processes.node.cpuBusyPercent', 0, 100),
     loadAvg1: finite(v.loadAvg1, 'processes.node.loadAvg1', 0, 1_000_000),
     totalMemBytes: int(v.totalMemBytes, 'processes.node.totalMemBytes', 0),
     availableMemBytes: int(v.availableMemBytes, 'processes.node.availableMemBytes', 0),

@@ -1349,8 +1349,39 @@ let _processUnsubscribe: (() => void) | null = null;
 /** sessionKey → the card's last pushed usage, so only a card whose node badge changes is pushed again. */
 const _procPushed = new Map<string, string>();
 
+/**
+ * RN-6 (#1537) — the processes of the cards placed on remote nodes (`src/remote-node/node-processes.ts`): each card's
+ * tree is read from its node through its live turn, and a pause or resume goes back the same way. Per card, because
+ * each card's node is its own. Installed by the daemon with both remote-node switches on (`index.ts`); absent, a node
+ * card's 프로세스 tab answers the monitor's 503. A node card never reads this host's monitor: none of its processes
+ * are here.
+ */
+export interface DashboardNodeProcessSource {
+  /** The card's tree as last read (null: no live node turn, or its last read failed). */
+  latest(sessionKey: string): NodeProcessSnapshot | null;
+  /** No older than `maxAgeMs`; null when the card has no live node turn; rejects when the node did not answer right. */
+  fresh(sessionKey: string, maxAgeMs?: number): Promise<NodeProcessSnapshot | null>;
+  control(input: ProcessControlInput): Promise<ProcessControlResult>;
+  inspect(input: ProcessInspectInput): Promise<ProcessInspectResult>;
+  /** A node's name as registered (the badge and the tab's node line read it). */
+  nameOf?(nodeId: string): string | undefined;
+  /** After every round, with every node card's tree read in it. */
+  onSample(listener: (snapshots: readonly NodeProcessSnapshot[]) => void): () => void;
+}
+let _nodeProcessSource: DashboardNodeProcessSource | null = null;
+let _nodeProcessUnsubscribe: (() => void) | null = null;
+/** As `_procPushed`, for the node cards. */
+const _nodeProcPushed = new Map<string, string>();
+
+/** The node a card is placed on (RN-3 · RN-5), or undefined for a card that runs here. */
+function placedNodeOf(sessionKey: string): string | undefined {
+  const placement = (_getSessionsFn?.()?.get(sessionKey) as { nodePlacement?: { nodeId?: unknown } } | undefined)
+    ?.nodePlacement;
+  return placement && typeof placement.nodeId === 'string' ? placement.nodeId : undefined;
+}
+
 /** What the card shows changes only at this grain: whole CPU percents, 10 MB of memory, the counts. */
-function procSignature(u: SessionProcessUsage, node?: NodeCapacity): string {
+function procSignature(u: SessionProcessUsage, node?: NodeCapacity, nodeName?: string): string {
   // CPU in 5-point buckets (whole points under 10%): a busy tree's CPU moves every sample, and a push per sample per
   // card to every viewer costs more than the badge's last few points are worth.
   const cpu = u.cpuPercent < 10 ? Math.round(u.cpuPercent) : 10 + Math.round((u.cpuPercent - 10) / 5);
@@ -1372,8 +1403,8 @@ function procSignature(u: SessionProcessUsage, node?: NodeCapacity): string {
     gauges.mem === null ? -1 : gaugeStep(gauges.mem),
     u.cpuCapPercent ?? '',
     u.throttling ? 1 : 0,
-    // A worker renamed in settings: its cards' badges change on the next sample.
-    getActiveWorkerNicknames()?.nicknameOf(u.nodeId) ?? '',
+    // A worker renamed in settings (a node card: its node renamed): its cards' badges change on the next sample.
+    nodeName ?? getActiveWorkerNicknames()?.nicknameOf(u.nodeId) ?? '',
   ].join('|');
 }
 
@@ -1420,6 +1451,27 @@ export function setDashboardProcessSource(
 }
 
 /**
+ * RN-6 — wire the node cards' process source. Every round pushes the node cards whose badge changed, and once more a
+ * card whose turn ended (its badge goes away) — the same per-viewer single-card push as the monitor's.
+ */
+export function setDashboardNodeProcessSource(
+  source: DashboardNodeProcessSource | null,
+  pushCard: (sessionKey: string) => void = scheduleLiveSessionUpdate,
+): void {
+  _nodeProcessUnsubscribe?.();
+  _nodeProcessUnsubscribe = null;
+  _nodeProcessSource = source;
+  _nodeProcPushed.clear();
+  if (!source) return;
+  _nodeProcessUnsubscribe = source.onSample((snapshots) => {
+    const all = snapshots.flatMap((snap) =>
+      snap.sessions.map((session) => ({ session, node: snap.node, name: source.nameOf?.(snap.node.nodeId) })),
+    );
+    for (const key of cardsToPush(_nodeProcPushed, all)) pushCard(key);
+  });
+}
+
+/**
  * The cards a sample changes: a session whose badge reads differently now, and a session that had a badge and has no
  * process left. Updates `pushed` (sessionKey → the signature last pushed) in place.
  */
@@ -1427,11 +1479,22 @@ export function procCardsToPush(
   pushed: Map<string, string>,
   snapshot: Pick<NodeProcessSnapshot, 'sessions'> & Partial<Pick<NodeProcessSnapshot, 'node'>>,
 ): string[] {
+  return cardsToPush(
+    pushed,
+    snapshot.sessions.map((session) => ({ session, node: snapshot.node })),
+  );
+}
+
+/** {@link procCardsToPush} over sessions that each carry their own node (RN-6: node cards, one node each). */
+function cardsToPush(
+  pushed: Map<string, string>,
+  sessions: ReadonlyArray<{ session: SessionProcessUsage; node?: NodeCapacity; name?: string }>,
+): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const s of snapshot.sessions) {
+  for (const { session: s, node, name } of sessions) {
     seen.add(s.sessionKey);
-    const sig = procSignature(s, snapshot.node);
+    const sig = procSignature(s, node, name);
     if (pushed.get(s.sessionKey) === sig) continue;
     pushed.set(s.sessionKey, sig);
     out.push(s.sessionKey);
@@ -1445,10 +1508,14 @@ export function procCardsToPush(
 }
 
 function procUsageField(key: string): { procUsage?: KanbanProcUsage } {
-  const snapshot = _processSource?.latest();
+  // RN-6 — a node card's tree is its node's (only node cards have one there); any other card's, this host's monitor's.
+  const nodeSnapshot = _nodeProcessSource?.latest(key) ?? null;
+  const snapshot = nodeSnapshot ?? _processSource?.latest();
   const u = snapshot?.sessions.find((x) => x.sessionKey === key);
   if (!snapshot || !u) return {};
-  const nodeName = getActiveWorkerNicknames()?.nicknameOf(u.nodeId);
+  const nodeName = nodeSnapshot
+    ? _nodeProcessSource?.nameOf?.(u.nodeId)
+    : getActiveWorkerNicknames()?.nicknameOf(u.nodeId);
   return {
     procUsage: {
       nodeId: u.nodeId,

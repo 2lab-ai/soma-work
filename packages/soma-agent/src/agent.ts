@@ -84,6 +84,7 @@ import { runnablePath, TURN_TEMP_ROOTS } from './node-env';
 import { materializeProfile, programFolders } from './node-profile';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { type AgentPaths, agentHomeOf } from './paths';
+import { createTurnProcessHost, nodeTurnProcessDeps, type TurnProcessDeps } from './turn-processes';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
 import { AGENT_VERSION } from './version';
@@ -212,6 +213,8 @@ export interface AgentOptions {
    * relay can start on this node (the CLI reports the server failed; nothing else changes).
    */
   readonly selfCommand?: readonly string[];
+  /** RN-6 — how a turn's processes are read and signalled (tests); default this node's `ps`, `vm_stat` and signals. */
+  readonly turnProcesses?: TurnProcessDeps;
 }
 
 export interface RunningAgent {
@@ -256,6 +259,9 @@ interface TurnState {
   /** The turn marker and when the CLI started (from the executor's `spawned`) — kept with the turn's result. */
   marker?: string;
   since?: number;
+  /** RN-6 — the CLI's start time as recorded (with `pid`, its identity), and whether it has exited. */
+  startedAt?: string;
+  cliExited?: boolean;
   /** The node's one answer on the turn's end — undefined while it is not over. */
   cleared?: boolean;
 }
@@ -273,6 +279,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
     return PATH === undefined ? options.cliEnv : { ...options.cliEnv, PATH };
   })();
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`));
+  /** RN-6 — this node's process readers, made on the first turn (one capacity reader: its CPU is a change between reads). */
+  let processDeps: TurnProcessDeps | undefined;
+  const turnProcessDeps = () => {
+    processDeps ??= options.turnProcesses ?? nodeTurnProcessDeps(credentials.nodeId);
+    return processDeps;
+  };
   const machine = options.machine ?? machineInfo();
   const ledger = createCliProcessLedger(paths.run);
   const reports = createTurnReportStore(paths.run);
@@ -527,6 +539,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
       noSpawn: false,
     };
     turns.set(frame.channelId, turn);
+    // RN-6 — the turn's processes: its CLI's tree only (the CLI while it is the recorded process), and what it paused
+    // continued at its end.
+    const processes = createTurnProcessHost(
+      turn.ref.sessionKey,
+      () =>
+        turn.pid !== undefined && turn.startedAt !== undefined && turn.cliExited !== true
+          ? { pid: turn.pid, startedAt: turn.startedAt }
+          : undefined,
+      turnProcessDeps(),
+    );
     channels.add(inner);
     writeState();
 
@@ -547,6 +569,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const deliver = (received: Frame) => {
       // No CLI starts on a connection that is no longer good; one already running keeps its frames (its grace).
       if (turn.pid === undefined && !usable()) return;
+      // RN-6 — the main side ends the turn: what a person paused in it runs again first, so the signal is heard (a
+      // stopped process does not act on SIGTERM) — and nothing is paused after.
+      if (received.type === 'kill') processes.release();
       for (const listener of listeners) listener(received);
     };
     const refuseInput = (why: string) => {
@@ -611,6 +636,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       }
     });
     inner.onClose((info) => {
+      processes.release();
       proxied?.end();
       for (const call of [...profileCalls.values()]) call.settle(undefined);
       releaseProfile?.();
@@ -704,6 +730,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
             signalPids([event.pid], 'SIGKILL');
             return;
           }
+          // RN-6 — the identity the turn's process host roots its tree at (the recorded one).
+          turn.startedAt = startedAt;
           log(
             `channel ${frame.channelId}: CLI ${frame.cliVersion} started (pid ${event.pid}, turn ${turn.ref.turnId})`,
           );
@@ -719,6 +747,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
           );
           return;
         case 'exited':
+          // RN-6 — the CLI is gone (its pid may be another program's soon), and what was paused under it runs again.
+          turn.cliExited = true;
+          processes.release();
           log(`channel ${frame.channelId}: CLI pid ${event.pid} exited (${event.code ?? event.signal})`);
           return;
         case 'refused':
@@ -749,7 +780,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
             },
           },
           // The turn's folder: the only place the main side may read a file from (#1532, the file bridge).
-          { workDir: spawn.cwd },
+          { workDir: spawn.cwd, processes },
         );
         return proxied.env(env);
       },

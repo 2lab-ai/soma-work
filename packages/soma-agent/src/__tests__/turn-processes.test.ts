@@ -125,8 +125,8 @@ describe('a node turn’s processes (RN-6)', () => {
       kill: (pid: number, signal: NodeJS.Signals) => {
         signals.push([pid, signal]);
       },
-      // The live read right before the signal names another process.
-      isSameProcess: () => false,
+      // The live read right before the signal says pid 400 is another process now (the CLI is still itself).
+      isSameProcess: (pid: number, startedAt: string) => pid !== 400 && ps.procs.get(pid)?.start === startedAt,
       isProcessAlive: () => true,
     });
     expect(await host.control({ pid: 400, startToken: START_CHILD, action: 'pause' })).toEqual({

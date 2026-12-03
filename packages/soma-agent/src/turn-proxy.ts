@@ -18,6 +18,8 @@
  *         folder only (`turn-files.ts`).
  *   facts (#1534) the main side's `rpc` `path-facts` calls are answered with what this machine's file system says
  *         about the paths asked (`path-facts.ts`) — the main side's write boundary and secret paths judge them.
+ *   procs (RN-6, #1537) the main side's `rpc` `processes` and `process-control` calls are answered by the turn's own
+ *         process host (`turn-processes.ts`): its CLI's tree, and a pause or resume of one process of it.
  *
  * Bound to 127.0.0.1 only: no other machine reaches it. Another program of the node's owner could — the node is the
  * owner's machine (ADR 0004 R3); what keeps the main side safe is the main side's own checks.
@@ -141,9 +143,23 @@ export interface TurnProxy {
   readonly port: number;
   /** The address the server is bound to (always {@link TURN_PROXY_HOST}). */
   readonly address: string;
-  /** Serve a turn: its token, its connection, and (#1532) its folder — the only one the file bridge reads from. */
-  addTurn(token: string, link: TurnLink, scope?: { readonly workDir: string }): TurnHandle;
+  /**
+   * Serve a turn: its token, its connection, (#1532) its folder — the only one the file bridge reads from — and (RN-6)
+   * its process host, which answers the main side's process calls about that turn's tree only.
+   */
+  addTurn(token: string, link: TurnLink, scope?: TurnScope): TurnHandle;
   close(): Promise<void>;
+}
+
+/** RN-6 — what answers the main side's `processes` and `process-control` calls for one turn (`turn-processes.ts`). */
+export interface TurnProcessAnswer {
+  answer(method: string, params: Readonly<Record<string, string>>): Promise<Record<string, string>>;
+}
+
+/** What a turn is served with besides its token and connection. */
+export interface TurnScope {
+  readonly workDir: string;
+  readonly processes?: TurnProcessAnswer;
 }
 
 interface Exchange {
@@ -160,6 +176,8 @@ interface Turn {
   readonly link: TurnLink;
   /** The turn's folder, held open from the turn's start (#1532) — none: the file bridge reads nothing for it. */
   readonly folder?: TurnFolder;
+  /** RN-6 — the turn's process host; none: the main side's process calls fail. */
+  readonly processes?: TurnProcessAnswer;
   nextId: number;
   readonly exchanges: Map<number, Exchange>;
   readonly calls: Map<number, PendingCall>;
@@ -523,7 +541,8 @@ export async function startTurnProxy(options: {
 
   /**
    * The main side's own `rpc` calls on a turn's connection: #1532 a piece of a file of the turn's folder; #1534 facts
-   * about paths on this machine (`path-facts.ts` — facts only, the main side judges them).
+   * about paths on this machine (`path-facts.ts` — facts only, the main side judges them); RN-6 the turn's processes
+   * and a pause or resume of one of them (the turn's process host).
    */
   const answerCall = (turn: Turn, frame: RpcCallFrame) => {
     // The answer goes out now or after the read: a send that throws ends that answer, never the agent (an exception
@@ -536,10 +555,19 @@ export async function startTurnProxy(options: {
       }
     };
     const fail = (message: string) => reply({ ch: 'rpc', type: 'fail', id: frame.id, message });
-    if (frame.method !== 'file-read' && frame.method !== 'path-facts') {
+    const processCall = frame.method === 'processes' || frame.method === 'process-control';
+    if (frame.method !== 'file-read' && frame.method !== 'path-facts' && !processCall) {
       return fail(`${frame.method} is not a call this node answers`);
     }
     if (frame.token !== turn.token) return fail('this turn token does not open this turn');
+    if (processCall) {
+      if (!turn.processes) return fail('this turn has no process host');
+      void turn.processes.answer(frame.method, frame.params).then(
+        (result) => reply({ ch: 'rpc', type: 'result', id: frame.id, result }),
+        (error: Error) => fail(error?.message ?? 'the turn’s processes could not be read'),
+      );
+      return;
+    }
     if (frame.method === 'path-facts') {
       void answerPathFacts(frame.params, {
         home: options.home ?? os.homedir(),
@@ -580,6 +608,7 @@ export async function startTurnProxy(options: {
         token,
         link,
         ...(folder ? { folder } : {}),
+        ...(scope?.processes ? { processes: scope.processes } : {}),
         nextId: 0,
         exchanges: new Map(),
         calls: new Map(),
