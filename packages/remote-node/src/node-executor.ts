@@ -186,7 +186,7 @@ function isBelow(root: string, target: string): boolean {
  * one is taken as written): the folder must lie below the root as written and, once links are followed, as it really
  * is; a missing one is made there (its nearest existing ancestor checked first). #1533 (carried from #1545 b): an
  * EXISTING folder is held to the root too — before, only a missing one was. Without a root, only an existing absolute
- * folder is taken.
+ * folder is taken, by its real path.
  */
 function prepareWorkingDirectory(
   cwd: string,
@@ -202,9 +202,13 @@ function prepareWorkingDirectory(
     } catch {
       return { problem: `working directory ${cwd} does not exist on this node` };
     }
-    return stat.isDirectory()
-      ? { path: cwd, created: false }
-      : { problem: `working directory ${cwd} is not a directory` };
+    if (!stat.isDirectory()) return { problem: `working directory ${cwd} is not a directory` };
+    // Its real path, as with a work root: the folder checks after the profile compare real paths (bot review of #1553).
+    try {
+      return { path: fs.realpathSync(cwd), created: false };
+    } catch {
+      return { problem: `working directory ${cwd} could not be resolved on this node` };
+    }
   }
   if (!path.isAbsolute(cwd) && !isNodeRelativePath(cwd))
     return { problem: `working directory ${JSON.stringify(cwd)} does not stay inside this node's work root` };

@@ -203,7 +203,7 @@ function skEnvList() {
   var desc = '이 호스트의 환경 플러그인 스킬입니다. 테스트 계정이나 대상 같은 호스트 환경 값이 들어 있어, 관리자가 허용한 사람만 실행하고 내용을 볼 수 있습니다.';
   var html = skEnvBanner();
   if (skIsAdmin()) html += '<div class="sk-box"><h3>모든 환경 스킬을 실행할 수 있는 사람</h3>' + skGrantEditor('env', null, env.allowAll || [], skCanEditEnv()) + '</div>';
-  // env-access WU4: an environment held whole opens its skills and its servers' tools (ssh_exec, gh_pr too).
+  // env-access WU4: a whole environment opens its skills and its servers' tools (ssh_exec, GitHub approve/merge too).
   var envs = (skIsAdmin() && env.environments) || [];
   for (var e = 0; e < envs.length; e++) {
     // A grant left for an environment no longer in config: marked, and it can only be taken back.

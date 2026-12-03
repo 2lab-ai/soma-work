@@ -56,7 +56,6 @@ describe('secretsForCall', () => {
     ['gh_read', { server: 'dev2', path: 'repos/acme/app' }, ['gh-org-admin']],
     ['login', { server: 'dev2', account: 'player' }, ['dev2-player']],
     ['login', { server: 'dev2' }, ['dev2-bo', 'dev2-player']],
-    ['phone_call', { server: 'dev2', to: '010' }, ['phone-key']],
     ['cf_api', { server: 'stage0', account: 'side', method: 'GET', path: 'x' }, ['cf-side']],
     // an account that deploys from a repository reads it with the environment's GitHub token too
     ['cf_api', { server: 'stage0', account: 'main' }, ['cf-main', 'gh-stage0']],
@@ -70,11 +69,16 @@ describe('secretsForCall', () => {
     ['ssh_exec', { server: 'dev2', command: 'id' }],
     ['list_service', { server: 'dev2' }],
     ['list_stack', { server: 'dev2' }],
-    ['phone_calls', { server: 'dev2' }],
     ['list', {}],
     ['db_query', { server: 'nowhere', database: 'app' }],
   ])('%s uses no secret', (tool, input) => {
     expect(secretsForCall(SECTION, T(tool), input)).toEqual([]);
+  });
+
+  // #1578 D3: the line's tools are the phone MCP's; `line` names the server, and only `call` uses its key.
+  it('a phone call reads the phone section of the server its line names; reading calls uses no secret', () => {
+    expect(secretsForCall(SECTION, 'mcp__phone__call', { line: 'dev2', to: '010' })).toEqual(['phone-key']);
+    expect(secretsForCall(SECTION, 'mcp__phone__calls', { line: 'dev2' })).toEqual([]);
   });
 
   it('a tool it does not know reads the whole server section (fail closed)', () => {

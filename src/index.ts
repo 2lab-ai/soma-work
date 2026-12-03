@@ -151,6 +151,7 @@ import { migrateAllUsersOpusOnce } from './deploy/migrate-all-users-opus-once';
 import { migrateCronOpusOnce } from './deploy/migrate-cron-opus-once';
 import { migrateDefaultGptToOpusOnce } from './deploy/migrate-default-gpt-to-opus-once';
 import { migrateThreadHeaderDashboardLinkOnce } from './deploy/migrate-threadheader-dashboard-link-once';
+import { rotateLlmuxTenantKeysOnce } from './deploy/rotate-llmux-tenant-keys-once';
 import { initializeDispatchService } from './dispatch-service';
 import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR } from './env-paths';
 import { envSkillRegistry } from './env-skill-registry';
@@ -823,6 +824,43 @@ async function start() {
         );
       }
       timing('llmux codex pin sync evaluated');
+
+      // 2026-12-03 one-time pass: rotate every person's llmux key once, now that `key` hands keys out only to people
+      // an admin turned on. The copies people took home die; the new secrets are stored for their soma-work work
+      // (per-person metering continues) and sent to nobody. Before Slack starts, so no turn runs on an old secret.
+      // Fail-soft: llmux trouble leaves the marker unwritten (or partial) and the next boot retries.
+      try {
+        const rotation = await rotateLlmuxTenantKeysOnce({
+          dataDir: DATA_DIR,
+          profileOf: (userId) => {
+            const settings = userSettingsStore.getUserSettings(userId);
+            return { name: settings?.slackName, email: settings?.email };
+          },
+          // A key llmux refused stays a pending revocation on the Claude Code 키 tab (다시 교체), for someone switched
+          // off; a rotated or revoked key leaves nothing pending.
+          onResult: (userId, result) => {
+            if (result !== 'failed') userSettingsStore.setLlmuxKeyRevokePending(userId, false);
+            else if (!userSettingsStore.getLlmuxKeyAccess(userId))
+              userSettingsStore.setLlmuxKeyRevokePending(userId, true);
+          },
+        });
+        const summary = `llmux tenant key one-time rotation: ${rotation.outcome} (rotated ${rotation.rotated.length}, revoked ${rotation.revoked.length}, failed ${rotation.failed.length}${rotation.failed.length ? ` [${rotation.failed.join(', ')}]` : ''}, untouched llmux keys ${rotation.untouched.length}${rotation.untouched.length ? ` [${rotation.untouched.map((k) => `${k.id} ${k.name}`).join('; ')}]` : ''}${rotation.reason ? `, reason=${rotation.reason}` : ''}, marker=${rotation.markerFile})`;
+        if (
+          rotation.outcome === 'partial' ||
+          rotation.outcome === 'gave-up' ||
+          rotation.outcome === 'llmux-unreachable' ||
+          rotation.outcome === 'marker-unreadable'
+        ) {
+          logger.warn(summary);
+        } else {
+          logger.info(summary);
+        }
+      } catch (error) {
+        logger.warn(
+          `llmux tenant key one-time rotation: failed (non-fatal, retried next boot): ${(error as Error).message}`,
+        );
+      }
+      timing('llmux tenant key one-time rotation evaluated');
     }
 
     // Fetch the llmux model catalog (GET /llmux/models) so catalog models
