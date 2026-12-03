@@ -33,10 +33,10 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 | **A2** | 환경의 승인 · 머지는 `mcp__dev-tools__gh {account, args}`의 두 형태로만 한다(§3 S2 · S3). 설정 검증 · 조건 · 고정 · 재확인은 `gh_pr`와 같은 코드이고, 감사 원장 행의 `tool`은 `dev-tools.gh`다 | 단위 시험 + `team-host`의 첫 정상 환경 배포 뒤 원장 행 |
 | **A3** | `account` 없는 `gh`는 지금과 한 글자도 다르지 않다(봇 신원, 머지 거절 그대로) | 기존 dev-tools · `gh-argv` 시험 무수정 통과 |
 | **A4** | 전화는 `mcp__phone__call` · `mcp__phone__calls {line, …}`로 한다. 회선은 지금처럼 데몬이 쥔다 | 시험 회선으로 걸기 · 기록 읽기, 실제 발신은 소유자가 정한 번호로만 |
-| **A5** | 권한은 지금 `gh_pr` · `phone_call`과 같은 세 길이다: 어드민, 그 환경의 grant, (그 호출이 비밀을 쓸 때) 그 비밀의 grant. 아무것도 없으면 거절하고 지금과 같은 카드가 간다 | §3 S5 판정표의 정책 시험 |
+| **A5** | 권한은 지금 `gh_pr` · `phone_call`과 같은 세 길이다: 어드민, 그 환경의 grant, (그 호출이 비밀을 쓸 때) 그 비밀의 grant. 거절의 문구 · 카드도 같다 | §3 S5 — 같은 서버 · 같은 grant에서 옛 도구와 판정을 나란히 비교하는 정책 시험 |
 | **A6** | 레포의 호출처(스킬 · 배포 프롬프트)가 `gh_read` 대신 봇 `gh`로 읽는다. 환경 스킬은 운영 단계에서 `account`로 바뀐다 | 스킬 시험 + 운영 기록 |
-| **A7** | 지금 동작은 바뀌지 않는다: 옛 `gh_pr`(D5 전까지) · server-tools 호출 · 범위 없는 `mcp__` 호출의 판정과 결과 | 기존 `gh_pr` · step 4 콜백 · `checkEnvironmentToolAccess` · `secretsForCall` 시험과 server-tools 정책 벡터 무수정 통과 |
-| **A8** | 옛 GitHub 도구는 쓰기 경로가 새 경로로 넘어간 것이 관측된 뒤에만 지운다(§4 결정 10) | 원장 집계 + 호출처 참조 0 |
+| **A7** | 지금 동작은 바뀌지 않는다: 옛 `gh_pr`(D5 전까지) · server-tools 호출 · 범위 없는 `mcp__` 호출의 판정과 결과. 예외는 D2가 옛 도구 응답 끝에 더하는 안내 블록 하나(첫 블록은 그대로) | 기존 `gh_pr` · step 4 콜백 · `checkEnvironmentToolAccess` · `secretsForCall` 시험과 server-tools 정책 벡터 무수정 통과 |
+| **A8** | 옛 GitHub 도구는 쓰기 경로가 새 경로로 넘어간 것과 봇 읽기가 되는 것이 호스트마다 관측된 뒤에만 지운다(§4 결정 10). 관측이 없거나 원장을 못 읽으면 "모름"이고 지우지 않는다 | 결정 10의 ①–④ |
 
 ## 3. 시나리오 (실행 → 기대 관측)
 
@@ -47,23 +47,23 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 | **S3 환경 머지** | 같은 유저가 `gh {account, args: ["pr","merge","12","-R","o/r","--match-head-commit","<SHA>","--squash"]}` | `mergeWhen` · 허용 메서드가 맞으면 직전 재확인 뒤 그 SHA로 머지. 원장 두 행 |
 | **S4 조건 불충족** | S2 · S3에서 SHA가 head가 아님 · 체크가 녹색 아님 · 작성자나 base가 목록 밖 · 메서드가 목록 밖 · 레포가 그 계정 목록 밖 | "not approved/merged: <이유>"로 거절. GitHub 쓰기 0회, 원장 행 0 |
 | **S4a 어드민도 조건** | 어드민이 S4의 호출 | S4와 같다. 어드민이 건너뛰는 것은 정책 step 4(grant)뿐이고 계정의 조건 · 고정 · 재확인은 서버가 언제나 본다 |
-| **S5 권한 판정** | 비어드민의 S2 · S3 · S9(`call` · `calls`), 아래 판정표 | 표대로. 거절이면 MCP 서버 호출 0회, 지금 `gh_pr` · `phone_call`과 같은 문구 · 카드 |
+| **S5 권한 판정** | 비어드민의 S2 · S3 · S9(`call` · `calls`), 아래 판정표 | 표대로. 거절이면 MCP 서버 호출 0회 |
 | **S6a account 꼴 아님** | `account`가 빈 문자열 · 문자열 아님 · `null` · 이름 글자 밖 | 정책 step 1b(어드민 포함)와 서버 둘 다 거절. 봇 경로로 넘어가지 않고 fetch 0 · spawn 0 |
-| **S6b 없는 account** | 꼴은 맞지만 `github` 절이 있는 서버 이름이 아님 | 비어드민: step 4 거절(어드민 전용 문구). 어드민: 서버가 "no GitHub account <name>"로 거절. 둘 다 fetch 0 · spawn 0 |
+| **S6b 없는 account** | 꼴은 맞지만 ⓐ 어떤 server-tools 서버 이름도 아님, 또는 ⓑ 서버는 있으나 `github` 절이 없음 | ⓐ 비어드민: step 4 거절(같은 입력의 `gh_pr`와 같은 판정). ⓑ 그 서버 환경의 grant가 있으면 정책은 허용하고 서버가 거절, 없으면 step 4 거절. 어드민은 ⓐ · ⓑ 모두 서버가 "no GitHub account <name>"로 거절. 어느 경우든 fetch 0 · spawn 0 |
 | **S7 형태 밖** | `account`와 함께 `pr review 12 --approve`, `pr merge … --admin`, `--repo=o/r` 꼴, `-F`, 같은 키 두 번(`-R o/a --repo o/b` 포함), 어떤 읽기든 | 두 형태를 알려 주며 거절. 실행은 해석 결과 구조체로만 — 환경 토큰은 `gh` 바이너리 · `hosts.yml` · 자식 env에 닿지 않는다 |
 | **S8 옛 도구** | D2 뒤 `gh_read` · `gh_pr view` · `gh_pr approve/merge` | 지금처럼 동작하고 응답에 안내 content 블록 하나가 더 붙는다(본문 JSON은 그대로) |
 | **S9 전화** | 환경 grant가 있는 유저가 `mcp__phone__call {line: "<org>-dev2", to, purpose}` 뒤 `mcp__phone__calls {line, call_id, wait_seconds}` | 요청 파일 → 데몬 → `callId`, 이어서 기록 · 대화록. 원장 `tool: phone.call` |
 | **S10 노드 카드** | 원격 노드 카드에서 S2 · S9 (#1551 머지 뒤) | dev-tools · phone은 메인에서 돌고 중계된다([`41`](41-remote-node-spec.md) R6). 판정은 메인 정책 하나 |
 
-**S5 판정표** (비어드민 · step 4. 어드민은 step 4를 건너뛴다 — S4a):
+**S5 판정표** (비어드민 · step 4. 어드민은 step 4를 건너뛴다 — S4a). 시험 오라클은 오른쪽 열의 비교다 — 표의 말이 아니라 옛 도구의 실제 판정과 같아야 한다.
 
-| 호출 | 환경 grant만 | 비밀 grant만 | 둘 다 없음 |
-|---|---|---|---|
-| `gh` + 환경 서버 이름의 `account` | 허용 | 그 계정 `github` 절의 비밀이 모두 grant면 허용, 아니면 비밀 카드 | 거절 + 환경 카드 |
-| `gh` + 환경에 속하지 않은 서버의 `account` | — | 위와 같음 | 거절(어드민 전용 문구) |
-| `phone.call` + 환경 회선 | 허용 | 그 회선 `phone` 절의 비밀이 모두 grant면 허용 | 거절 + 환경 카드 |
-| `phone.calls` + 환경 회선 | 허용 | 거절(비밀을 쓰지 않으니 비밀 grant로 열리지 않는다) | 거절 + 환경 카드 |
-| `phone.*` + 환경에 속하지 않은 회선 · `line` 없음 · 문자열 아님 | — | `call`만 위와 같음 | 거절 |
+| 호출 | 환경 grant만 | 비밀 grant만 | 둘 다 없음 | 오라클 |
+|---|---|---|---|---|
+| `gh` + `account` (환경 서버든 아니든) | 환경 서버면 허용 | 그 서버 `github` 절의 비밀이 모두 grant면 허용 | 거절 | 같은 서버 · 같은 grant의 `gh_pr` 판정 · 문구 · 카드와 같음 |
+| `phone.call` + `line` | 환경 회선이면 허용 | 그 서버 `phone` 절의 비밀이 모두 grant면 허용 | 거절 | 같은 서버 · 같은 grant의 `phone_call`과 같음(D3이 옛 도구를 지우기 전에 기대값을 고정) |
+| `phone.calls` + 환경 회선 | 허용 | 거절 — 비밀을 쓰지 않으니 비밀 grant로 열리지 않는다 | 거절(환경 gate 문구) | 명시 규칙. 옛 `phone_calls`는 일반 grant를 따랐다 — 새 도구가 더 좁다(호출 0, §1) |
+| `phone.calls` + 환경에 속하지 않은 서버 | — | 거절 | 거절(어드민 전용 문구) | 명시 규칙 |
+| `phone.*`, `line` 없음 · 문자열 아님 | — | 거절 | 거절(어드민 전용 문구) | 명시 규칙 |
 
 ## 4. 결정 (되돌릴 수 있음 — 근거와 함께)
 
@@ -81,10 +81,12 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 8. **GitHub은 호환 우선, 전화는 바로 옮긴다.** `gh_read` · `gh_pr`는 운영 단계에서 환경 스킬을 바꾸고 원장으로 실측할 때까지 동작한다
    (안내 블록 하나). 전화 도구는 호출이 0회였으므로(§1) D3에서 server-tools에서 빼고 `phone`으로 옮긴다.
 9. **원장의 `tool` 값이 경로를 가른다.** `dev-tools.gh` · `phone.call`은 새 경로, `gh_pr` · `phone_call`은 옛 경로다.
-10. **제거는 쓰기 경로를 잰다.** 읽기는 지워져도 봇 `gh`가 받으므로 끊길 것이 없다. 끊기면 사고인 것은 승인 · 머지다. D5 조건 =
-    `github` 절이 있는 모든 배포 대상 호스트에서 ① 원장의 `gh_pr` approve/merge 행이 7일 연속 0, ② 같은 창에 `dev-tools.gh` done
-    행이 1개 이상(양성 대조), ③ 레포와 그 호스트의 스킬 · 프롬프트에서 `gh_read` · `gh_pr` 참조 0. 원장을 못 읽거나 ②가 없으면 0이
-    아니라 "모름"이다 — 지우지 않는다.
+10. **제거는 쓰기 경로와 대체 읽기를 잰다.** 읽기는 봇 `gh`가 받을 수 있을 때만 끊길 것이 없고, 끊기면 사고인 것은 승인 · 머지다.
+    D5 조건 = `github` 절이 있는 모든 배포 대상 호스트에서 ① 원장의 `gh_pr` approve/merge 행이 7일 연속 0, ② 같은 창에
+    `dev-tools.gh` done 행이 1개 이상(양성 대조), ③ 레포와 그 호스트의 스킬 · 프롬프트에서 `gh_read` · `gh_pr` 호출 참조 0, ④ 그
+    호스트에 봇 신원이 있고 그 `github.repos` 레포마다 봇 GET 200(loop OPS0). 원장을 못 읽거나 ② · ④가 없으면 0이 아니라
+    "모름"이다 — 지우지 않는다. 승인이 없어 ②가 영영 안 서는 호스트는 소유자가 그 절을 지우거나 대상에서 뺀다. 같은 ④가 D2 · 운영
+    단계에서 그 호스트의 읽기 호출처를 봇 `gh`로 바꾸는 조건이기도 하다.
 11. **설정은 옮기지 않는다.** 환경 GitHub 계정과 전화 회선은 지금처럼 server-tools 서버의 `github` · `phone` 절에 있다. 환경 정의
     (`envUser`)가 그 서버들에 있고 이름이 같아서 사용자에게 보이는 차이가 없는데, 옮기면 호환 리더 · 이름 충돌 규칙 · 운영 호스트
     이전이 생긴다. (R1 리뷰로 계획의 설정 이동 단위를 이 에픽에서 뺐다.)
@@ -119,7 +121,7 @@ server-tools는 환경 서버를 다루는 도구만 남는다. GitHub은 `mcp__
 | D0 | 이 문서 · [`44`](44-dev-tools-split-architecture.md) · 워크스트림 + 3엔진 리뷰 | 만장일치 |
 | D1 | dev-tools `gh`의 `account`: 해석기, `envGithub` 검증 · `env-github` · 원장 공유, 정책 step 1b · 4, Lean | S2–S7 · S5 판정표 RED→GREEN, A3 · A7 무수정 통과 |
 | D2 | 호출처: 스킬 · 배포 프롬프트의 `github.server` 읽기를 봇 `gh`로, 옛 도구 응답에 안내 블록 | S8, 스킬 시험 |
-| D3 | 전화: `phone` MCP(`call` · `calls`), S5 판정표의 전화 행, server-tools에서 전화 도구 제거 | S9 · 전화 판정 시험, 레포에서 `phone_call` · `phone_calls` 참조 0 |
+| D3 | 전화: `phone` MCP(`call` · `calls`), S5 판정표의 전화 행, server-tools에서 전화 도구 제거 | S9 · 전화 판정 시험, 코드 · 스킬 · 프롬프트에서 `phone_call` · `phone_calls` 호출 참조 0(문서 · 이력 제외) |
 | D5 | 제거: server-tools `gh_read` · `gh_pr`, 카탈로그 · 문서 | 결정 10 |
 
 운영 단계(레포 밖): D1 · D2 dev 배포 뒤 `team-host` 환경 스킬의 승인 · 머지를 `account`로 바꾸고 원장으로 실측.

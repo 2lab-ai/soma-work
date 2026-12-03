@@ -45,7 +45,7 @@ Status: planned · Date: 2026-12-03 · 에픽 #1578
 | 형태 | 토큰 (순서 자유, 하위 명령만 앞) | `op` |
 |---|---|---|
 | 승인 | `api` · 경로 `repos/<owner>/<repo>/pulls/<n>/reviews`(정확히 하나) · `method`=`POST` · `event`=`APPROVE` · `commit_id`=SHA · 선택 `body` | `{op: 'approve', repo, pr, sha, body?}` |
-| 머지 | `pr` `merge` · `<n>`(정확히 하나) · `repo` · `sha` · `mergeMethod`(정확히 하나) | `{op: 'merge', repo, pr, sha, method}` |
+| 머지 | `pr` `merge` · `<n>`(정확히 하나) · `repo` · `sha` · `mergeMethod`(정확히 하나) | `{op: 'merge', repo, pr, sha, method}` — `method`는 `'merge' \| 'squash' \| 'rebase'`(플래그에서 `--`를 뗀 것, 설정 `mergeMethods`의 값과 같은 글자) |
 
 - SHA = 정확히 40자 소문자 hex(`/^[0-9a-f]{40}$/`), 두 형태 같다. 대문자는 거절한다 — API의 head와 그대로 비교하기 때문이다.
 - `<n>` = `/^[1-9][0-9]{0,9}$/`. `<owner>/<repo>` = GitHub 이름 글자(`[A-Za-z0-9._-]`)의 두 조각, `..` 금지.
@@ -108,7 +108,9 @@ createGhTool.call(input)                                   dev-tools-mcp-server.
 
 지금 콜백(`build-stream-options.ts:510–535`)의 순서는 그대로다: ① 환경 gate(`checkEnvironmentToolAccess`) — 허용이면 끝 ② "어드민
 전용"이면 ①의 거절 문구(없으면 어드민 전용 문구)로 막고, 아니면 일반 MCP grant 검사 ③ 막혔으면 비밀 grant로 한 번 더(`checkSecretAccess`
-— 그 호출이 비밀을 쓸 때만). **"어드민 전용"의 뜻은 지금과 같다: 그 환경의 grant나 비밀 grant가 없으면 비어드민에게 닫힌다.**
+— 그 호출이 비밀을 쓸 때만). **"어드민 전용"의 뜻은 지금과 같다: 그 환경의 grant가 없고, 비밀을 쓰는 호출이면 그 비밀의 grant도
+없으면, 비어드민에게 닫힌다.** 거절일 때 돌려주는 문구도 지금 콜백 그대로다 — ③에서 빠진 비밀이 있으면 비밀 사용 문구(비밀 카드),
+아니면 ①의 환경 문구 또는 어드민 전용 문구(`:517–532`).
 
 바뀌는 것은 ①–③이 "이 호출의 서버 이름과 쓰는 절"을 어디서 얻느냐뿐이다:
 
@@ -125,8 +127,8 @@ createGhTool.call(input)                                   dev-tools-mcp-server.
 문자열이 아닌 `phone` 호출은 비어드민에게 거절이다. 결과가 43 S5 판정표다. 비밀 카드(`:572–590`)의 `tool` · `server`도 범위에서
 읽는다(`gh` · `call`과 그 서버 이름).
 
-`checkEnvironmentToolAccess` · `secretsForCall`은 시그니처를 범위로 바꾸되 server-tools 호출의 결과는 같다 — 기존 시험이 무수정
-통과해야 한다(43 A7).
+`checkEnvironmentToolAccess` · `secretsForCall`의 시그니처는 그대로 두고, 안에서 `envToolScope`로 서버 이름 · 쓰는 절을 얻는다 —
+server-tools 호출의 결과가 같으므로 기존 시험이 무수정 통과한다(43 A7).
 
 ### 2.3 Lean
 
@@ -148,7 +150,8 @@ createGhTool.call(input)                                   dev-tools-mcp-server.
   `phone_call` · `phone_calls`(server-tools `:1932–1980`)에서 `server`를 `line`으로 바꾼 것, 설정은 지금처럼 server-tools 서버의 `phone`
   절. 서버 env = `SOMA_CONFIG_FILE` · `SOMA_SECRETS_DIR` · `SOMA_AUDIT_DIR` · `SOMA_PHONE_DIR` · `SOMA_PHONE_CONTEXT` · `SOMA_REQUESTER`.
 - 서버는 `phone` 절이 있는 서버가 하나라도 있을 때만 뜬다. 회선 · 요청 파일 · 기록 · 대시보드 통화 카드는 그대로(데몬 쪽 무변경).
-- 원장 `tool: 'phone.call'`. server-tools에서 두 도구와 카탈로그 항목을 지운다. 등록: `internal-mcp-server-resolver.ts` ·
+- 원장 `tool: 'phone.call'`. server-tools에서 두 도구와 카탈로그 항목을 지운다. 대시보드 server-tools 탭은 서버의 절을 설정에서 읽으므로
+  (`server-tools-routes.ts:102`) `phone` 절은 그대로 보이고, 그 서버의 도구 목록(`:103`)에서만 전화 도구가 빠진다. D5의 GitHub 도구도 같다. 등록: `internal-mcp-server-resolver.ts` ·
   `scripts/smoke/mcp-bins.js` · `mcp-config-builder.ts`(allowedTools `mcp__phone`). `.prd/30` · `31`의 도구 이름을 갱신한다.
 
 ## 5. 설정 — 옮기지 않는다
@@ -175,8 +178,8 @@ dev-tools · phone은 soma 내부 stdio 서버라 노드 카드에서는 중계�
 |---|---|---|
 | S2 · S3 | 가짜 GitHub(fetch 주입)으로 승인 · 머지, 리뷰 SHA 고정 · 직전 재확인 · 원장 intent/done 행(`tool: 'dev-tools.gh'`) | D1 |
 | S4 · S4a | SHA 다름 · 체크 빨강/대기 · 작성자/base/레포 목록 밖 · 메서드 밖 → 쓰기 0 · 원장 0, 어드민 요청자도 같음 | D1 |
-| S5 | 판정표의 모든 칸(정책 시험, 비밀 카드 인자 `tool` · `server` 포함) | D1(GitHub 행) · D3(전화 행) |
-| S6a · S6b | `""` · `1` · `null` · 이름 글자 밖 → step 1b · 서버 거절 / 없는 이름 → 비어드민 step 4 · 어드민 서버 거절, fetch 0 · spawn 0 | D1 |
+| S5 | 판정표의 모든 칸. GitHub · `phone.call` 행은 같은 서버 · 같은 grant의 `gh_pr` · `phone_call` 호출과 판정 · 문구 · 비밀 카드 인자를 나란히 비교(전화는 D3 전에 옛 도구로 기대값 고정), `phone.calls` 행은 명시 규칙 | D1(GitHub 행) · D3(전화 행) |
+| S6a · S6b | `""` · `1` · `null` · 이름 글자 밖 → step 1b · 서버 거절 / ⓐ 서버 이름 아님 → 비어드민 step 4 거절 · 어드민 서버 거절 / ⓑ `github` 절 없는 환경 서버 + 환경 grant → 정책 허용 · 서버 거절. 모두 fetch 0 · spawn 0 | D1 |
 | S7 | `pr review --approve` · `pr merge --admin` · `--repo=o/r` · `-Rofoo` · `-F` · `-R o/a --repo o/b` · 대문자 SHA · 같은 필드 두 번 · 읽기 → 거절 | D1 |
 | 설정 검증 | `account` 경로에서 `approveWhen.authors`가 문자열 → 거절(지금 `gh_pr` 시험과 같은 입력) | D1 |
 | A3 | 기존 dev-tools · `gh-argv` 시험 무수정, `gh` 자식 env에 `SOMA_*` 0 | D1 |
