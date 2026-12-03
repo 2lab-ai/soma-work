@@ -12,6 +12,7 @@ import {
   encodeProcessControlAnswer,
   encodeProcessControlCall,
   encodeTurnProcessSnapshot,
+  PROCESS_RPC_MAX_ANSWER_BYTES,
   PROCESS_RPC_MAX_ENTRIES,
   PROCESS_RPC_MAX_VALUE,
   ProcessRpcError,
@@ -102,6 +103,32 @@ describe('rpc processes — the turn’s CLI tree as the node answers it', () =>
     expect(shown.length).toBeGreaterThan(100);
     expect(shown.length).toBeLessThan(4000);
     expect(shown.map((p) => p.pid)).toEqual(huge.slice(0, shown.length).map((p) => p.pid));
+  });
+
+  it('review round 1 (astra) — the whole answer frame stays under the data socket’s 1 MiB in UTF-8 bytes, non-ASCII text and its escapes included', () => {
+    // Korean commands (3 bytes a character) and quotes (escaped twice on the wire): few characters, many bytes.
+    const tree = Array.from({ length: 1500 }, (_, i) =>
+      proc(1000 + i, {
+        ppid: 1000,
+        depth: i === 0 ? 0 : 1,
+        role: i === 0 ? 'root' : 'child',
+        command: `"${'한글명령'.repeat(60)}"`,
+        cwd: `/w/${'폴더'.repeat(40)}`,
+      }),
+    );
+    expect(PROCESS_RPC_MAX_ANSWER_BYTES).toBeLessThan(1024 * 1024);
+    const wire = encodeTurnProcessSnapshot(snapshot(tree));
+    // The frame the node sends on the turn's data connection, as the main side's socket receives it.
+    const frame = JSON.stringify({ ch: 'rpc', type: 'result', id: 2_147_483_647, result: wire });
+    expect(Buffer.byteLength(frame, 'utf8')).toBeLessThan(1024 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(wire), 'utf8')).toBeLessThanOrEqual(PROCESS_RPC_MAX_ANSWER_BYTES);
+    for (const v of Object.values(wire)) expect(v.length).toBeLessThanOrEqual(PROCESS_RPC_MAX_VALUE);
+    const back = decodeTurnProcessSnapshot(wire, { sessionKey: 'C1:t1' });
+    expect(back.session?.processCount).toBe(1500);
+    const shown = back.session?.processes ?? [];
+    expect(shown.length).toBeGreaterThan(100);
+    expect(shown.length).toBeLessThan(1500);
+    expect(shown.map((p) => p.pid)).toEqual(tree.slice(0, shown.length).map((p) => p.pid));
   });
 
   it('a piece is never cut between the two halves of a character pair, and reads back as the same text', () => {

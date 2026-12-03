@@ -29,6 +29,12 @@ import type {
 export const PROCESS_RPC_MAX_ENTRIES = 32;
 /** The longest value of one entry (`MAX_RPC_VALUE` of the wire's frames). */
 export const PROCESS_RPC_MAX_VALUE = 16 * 1024;
+/**
+ * The most UTF-8 bytes the answer's entries may take, as they are written into the frame (JSON, each piece escaped
+ * again): under the 1 MiB the main side's data socket receives in one message (`DATA_MAX_PAYLOAD` of
+ * `src/remote-node/routes.ts`), with room left for the frame around them.
+ */
+export const PROCESS_RPC_MAX_ANSWER_BYTES = 1024 * 1024 - 16 * 1024;
 /** Pieces of a snapshot: every entry but `n`. */
 const MAX_PIECES = PROCESS_RPC_MAX_ENTRIES - 1;
 /** The most processes one snapshot lists — far past any tree a turn makes, and the decoder's bound. */
@@ -70,26 +76,31 @@ const ACTIONS: readonly ProcessControlAction[] = ['pause', 'resume'];
 // ── processes ──
 
 /**
- * The snapshot as `rpc` answer entries. A tree whose text does not fit in {@link MAX_PIECES} values lists its first
- * processes in tree order (each right after its parent) — as many as fit; `processCount` still counts them all.
+ * The snapshot as `rpc` answer entries. A tree that does not fit — in {@link MAX_PIECES} values, and in
+ * {@link PROCESS_RPC_MAX_ANSWER_BYTES} UTF-8 bytes as written into the frame — lists its first processes in tree order
+ * (each right after its parent), as many as fit; `processCount` still counts them all.
  */
 export function encodeTurnProcessSnapshot(value: TurnProcessSnapshot): Record<string, string> {
-  const budget = MAX_PIECES * PROCESS_RPC_MAX_VALUE;
-  let text = JSON.stringify(value);
+  const whole = entriesThatFit(value);
+  if (whole) return whole;
   const session = value.session;
-  if (text.length > budget && session) {
-    // Each process's own text, to find how many fit without serializing the whole tree again for every count.
-    const fixed = JSON.stringify({ ...value, session: { ...session, processes: [] } }).length;
-    let room = budget - fixed;
-    let keep = 0;
-    for (const p of session.processes) {
-      const cost = JSON.stringify(p).length + 1;
-      if (cost > room) break;
-      room -= cost;
-      keep += 1;
-    }
-    text = JSON.stringify({ ...value, session: { ...session, processes: session.processes.slice(0, keep) } });
+  const keeping = (keep: number) =>
+    entriesThatFit({ ...value, session: session && { ...session, processes: session.processes.slice(0, keep) } });
+  // The most processes that fit (more processes never take fewer bytes): `lo` fits, `hi` does not.
+  let lo = 0;
+  let hi = session?.processes.length ?? 0;
+  if (!session || !keeping(0)) throw new ProcessRpcError('the snapshot does not fit in one answer');
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >>> 1;
+    if (keeping(mid)) lo = mid;
+    else hi = mid;
   }
+  return keeping(lo) as Record<string, string>;
+}
+
+/** The entries for `value`, or undefined when they would not fit in one answer (pieces, or bytes on the wire). */
+function entriesThatFit(value: TurnProcessSnapshot): Record<string, string> | undefined {
+  const text = JSON.stringify(value);
   const pieces: string[] = [];
   for (let at = 0; at < text.length; ) {
     let end = Math.min(text.length, at + PROCESS_RPC_MAX_VALUE);
@@ -97,13 +108,15 @@ export function encodeTurnProcessSnapshot(value: TurnProcessSnapshot): Record<st
     if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
     pieces.push(text.slice(at, end));
     at = end;
+    if (pieces.length > MAX_PIECES) return undefined;
   }
   if (pieces.length === 0) pieces.push('');
-  if (pieces.length > MAX_PIECES) throw new ProcessRpcError('the snapshot does not fit in one answer');
   const out: Record<string, string> = { n: String(pieces.length) };
   pieces.forEach((piece, i) => {
     out[`p${i}`] = piece;
   });
+  // As the frame carries them: JSON again (quotes and backslashes escaped), in UTF-8.
+  if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PROCESS_RPC_MAX_ANSWER_BYTES) return undefined;
   return out;
 }
 
