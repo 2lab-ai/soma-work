@@ -59,11 +59,11 @@ const NATIVE_INTERACTIVE_TOOLS = ['AskUserQuestion'];
 const NATIVE_CRON_TOOLS = ['CronCreate', 'CronDelete', 'CronList'];
 
 /**
- * Who a session runs for, as the audit ledger records it (server-tools and the dev-tools account path): a well-formed
- * Slack user ID (as Slack signed it), or a configured environment user (`env:<name>`). Only the host starts an
- * environment user's session — an approved handoff of its skill or a fire of its cron — and no Slack ID contains ':'.
- * Without a requester, PR approvals and merges, login and cf_api writes refuse, so an environment user could not do
- * the work it exists for.
+ * Who a session runs for, as the audit ledger records it (server-tools, the dev-tools account path and phone): a
+ * well-formed Slack user ID (as Slack signed it), or a configured environment user (`env:<name>`). Only the host starts
+ * an environment user's session — an approved handoff of its skill or a fire of its cron — and no Slack ID contains
+ * ':'. Without a requester, PR approvals and merges, login, cf_api writes and phone calls refuse, so an environment
+ * user could not do the work it exists for.
  */
 function sessionRequester(slackContext?: { user?: string }): string | undefined {
   const user = slackContext?.user;
@@ -313,6 +313,10 @@ export class McpConfigBuilder {
       // like the default `github` MCP, which also acts as the bot; the policy's step 4 holds the account calls.
       const devTools = this.buildDevToolsServer(slackContext);
       if (devTools) internalServers['dev-tools'] = devTools;
+      // An environment's phone line (`call` · `calls`, .prd/44 §4, #1578 D3) — while some server has a `phone` section.
+      // Allowed below for every user; the policy's step 4 holds the calls (an admin's, or the line's environment's).
+      // Only with a Slack context: both tools refuse a session that has no requester.
+      if (this.hasServerToolsPhone()) internalServers.phone = this.buildPhoneServer(slackContext);
     }
 
     // slack-mcp on every Slack turn with a thread (hasSlackThread): its file and link tools feed 산출물.
@@ -415,6 +419,7 @@ export class McpConfigBuilder {
     if (internalServers[EPIC_SERVER]) config.allowedTools.push(`mcp__${EPIC_SERVER}`);
     if (internalServers[PLAN_SERVER]) config.allowedTools.push(`mcp__${PLAN_SERVER}`);
     if (internalServers['dev-tools']) config.allowedTools.push('mcp__dev-tools');
+    if (internalServers.phone) config.allowedTools.push('mcp__phone');
 
     this.logger.debug('Added MCP configuration', {
       serverCount: Object.keys(config.mcpServers ?? {}).length,
@@ -952,6 +957,52 @@ export class McpConfigBuilder {
     });
   }
 
+  /** Whether some server-tools server has a `phone` section (an object; `permission` is not a server). */
+  private hasServerToolsPhone(): boolean {
+    const serverTools = this.getRawConfig()?.['server-tools'];
+    if (!serverTools || typeof serverTools !== 'object' || Array.isArray(serverTools)) return false;
+    return Object.entries(serverTools as Record<string, unknown>).some(([name, entry]) => {
+      if (name === 'permission' || !entry || typeof entry !== 'object') return false;
+      const phone = (entry as { phone?: unknown }).phone;
+      return !!phone && typeof phone === 'object' && !Array.isArray(phone);
+    });
+  }
+
+  /**
+   * The phone server (`call` · `calls` on an environment's line, .prd/44 §4, #1578 D3). Told what server-tools was told
+   * for the line: the config file (the `phone` sections), the audit ledger, the line's request and call files, where a
+   * call's card goes and for whom the session runs. Never the secret store: the line's key is the daemon's. Only paths
+   * and ids go in the config: the SDK puts every server config on the CLI's command line (`--mcp-config`).
+   */
+  private buildPhoneServer(slackContext: SlackContext): {
+    command: string;
+    args: string[];
+    env: Record<string, string>;
+  } {
+    const command = this.getInternalServerCommand('phone');
+    const requester = sessionRequester(slackContext);
+    return {
+      command: command.command,
+      args: command.args,
+      env: {
+        SOMA_CONFIG_FILE: CONFIG_FILE,
+        // A call is audited before and after (.prd/30 D9), in the ledger server-tools writes. Under DATA_DIR, which
+        // no model session writes.
+        SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
+        // The line's request and call files (.prd/31-phone-calls-architecture.md §4.2) — the daemon holds the line;
+        // `call` hands it a request here. Under DATA_DIR, which no model session writes.
+        SOMA_PHONE_DIR: path.join(DATA_DIR, 'phone'),
+        // Where a call's card goes: this session's thread and conversation.
+        SOMA_PHONE_CONTEXT: JSON.stringify({
+          channel: slackContext.channel,
+          ...(slackContext.threadTs ? { threadTs: slackContext.threadTs } : {}),
+          ...(slackContext.conversationId ? { conversationId: slackContext.conversationId } : {}),
+        }),
+        ...(requester ? { SOMA_REQUESTER: requester } : {}),
+      },
+    };
+  }
+
   /**
    * Build server-tools MCP server configuration
    */
@@ -969,19 +1020,6 @@ export class McpConfigBuilder {
         // Where an environment user's writes (gh_pr approve/merge) are audited (env-access WU3, #1211). Under
         // DATA_DIR, which no model session writes.
         SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
-        // The phone line's request and call files (.prd/31-phone-calls-architecture.md §4.2) — the daemon holds
-        // the line; `phone_call` hands it a request here. Under DATA_DIR, which no model session writes.
-        SOMA_PHONE_DIR: path.join(DATA_DIR, 'phone'),
-        // Where a call's card goes: this session's thread and conversation.
-        ...(slackContext
-          ? {
-              SOMA_PHONE_CONTEXT: JSON.stringify({
-                channel: slackContext.channel,
-                ...(slackContext.threadTs ? { threadTs: slackContext.threadTs } : {}),
-                ...(slackContext.conversationId ? { conversationId: slackContext.conversationId } : {}),
-              }),
-            }
-          : {}),
         ...(requester ? { SOMA_REQUESTER: requester } : {}),
         // Its host commands run outside every sandbox: a host key held only by the agent reaches them here, since
         // the agent's own environment (which this server inherits) no longer carries the agent socket.

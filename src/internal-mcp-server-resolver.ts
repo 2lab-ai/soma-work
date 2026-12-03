@@ -8,6 +8,7 @@ export type InternalMcpServerName =
   | 'mcp-tool-permission'
   | 'model-command'
   | 'permission'
+  | 'phone'
   | 'server-tools'
   | 'slack-mcp'
   | 'user-action'
@@ -51,6 +52,11 @@ const INTERNAL_MCP_SERVER_SPECS: Record<InternalMcpServerName, InternalMcpServer
     dir: 'permission',
     basename: 'permission-mcp-server',
     packageBinSpecifier: '@soma/mcp-server-permission/bin',
+  },
+  phone: {
+    dir: 'phone',
+    basename: 'phone-mcp-server',
+    packageBinSpecifier: '@soma/mcp-server-phone/bin',
   },
   'server-tools': {
     dir: 'server-tools',

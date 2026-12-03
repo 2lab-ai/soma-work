@@ -2,7 +2,8 @@
 
 Status: in-progress
 
-> 한 줄 결론: server-tools에 `phone_call` · `phone_calls`를 더한다. 환경(예: `2lab-ai-dev`)에 한국AI통신 번호를 두면
+> 한 줄 결론: 내부 MCP `phone`의 `call` · `calls`로 건다(처음엔 server-tools `phone_call` · `phone_calls`였다 —
+> [`43`](43-dev-tools-split-spec.md) D3, #1578이 옮겼다). 환경(예: `<org>-dev`)에 한국AI통신 번호를 두면
 > soma-work가 그 번호로 걸고 받는다. 목소리는 사내 음성 서비스의 cwon(Drama 3), 대화 두뇌는 soma-work가 쓰는 같은
 > 모델 경로(llmux)다. 건 통화는 그 세션의 대시보드 대화 안에 카드로 뜨고, 누르면 통화 내용이 채팅처럼, 통화
 > 에이전트의 작업이 작업 로그처럼 열린다.
@@ -33,7 +34,7 @@ Status: in-progress
 
 목표
 
-- G1. 모델이 대화 중 `phone_call`로 전화를 걸고, 상대와 음성으로 대화하고, 결과를 `phone_calls`로 읽는다.
+- G1. 모델이 대화 중 `mcp__phone__call`로 전화를 걸고, 상대와 음성으로 대화하고, 결과를 `mcp__phone__calls`로 읽는다.
 - G2. 같은 번호로 걸려 온 전화를 soma-work가 받아 설정한 지시대로 대화한다.
 - G3. 목소리는 cwon(Drama 3), 말은 soma-work의 모델 경로(`query()` → llmux)로 만든다.
 - G4. 건 통화는 그 세션의 대시보드 대화 안에 카드(제목 · 번호 · 통화 시간 · 마지막 몇 마디)로 실시간으로 뜬다.
@@ -47,12 +48,15 @@ Status: in-progress
 
 ## 3. 쓰는 사람이 보는 것
 
-### 3.1 모델 (server-tools)
+### 3.1 모델 (내부 MCP `phone`)
+
+#1578 D3([`43`](43-dev-tools-split-spec.md) A4 · S9)부터 server-tools가 아니라 내부 MCP `phone`의 도구다. 회선 설정은 그대로
+server-tools 서버의 `phone` 절이고, `line`은 그 서버 이름이다. 원장의 `tool`은 `phone.call`.
 
 | 도구 | 하는 일 | 권한 |
 |---|---|---|
-| `phone_call` | `server`(환경) · `to`(번호) · `title`(카드 제목) · `purpose`(이번 통화의 목적) · `scenario`(대화 시나리오, 선택) · `max_minutes`(선택)로 발신. 통화 ID와 상태를 돌려준다 | write (요청자 기록 · 감사 원장) |
-| `phone_calls` | `server`로 최근 통화 목록, `call_id`면 그 통화의 상태 · 시간 · 전사 · 요약. `wait_seconds`(≤ 300)를 주면 통화가 끝날 때까지 기다렸다 답한다 | read |
+| `mcp__phone__call {line, to, purpose, title?, scenario?, max_minutes?}` | `line`(환경 회선 = server-tools 서버 이름) · `to`(번호) · `title`(카드 제목) · `purpose`(이번 통화의 목적) · `scenario`(대화 시나리오, 선택) · `max_minutes`(선택)로 발신. 통화 ID와 상태를 돌려준다 | write (요청자 기록 · 감사 원장) |
+| `mcp__phone__calls {line, call_id?, wait_seconds?}` | `line`으로 최근 통화 목록, `call_id`면 그 통화의 상태 · 시간 · 전사 · 요약. `wait_seconds`(≤ 300)를 주면 통화가 끝날 때까지 기다렸다 답한다 | read (비어드민은 그 회선 환경의 grant로만 — 43 S5) |
 
 ### 3.2 대시보드 — 대화 안 카드
 
@@ -95,7 +99,7 @@ Status: in-progress
   자기 목소리 메아리를 끼어들기로 오인하지 않게 말하는 동안 기준을 8 dB 높인다.
 - **D8 통화는 세션의 첨부 기록.** Slack 없는 세션은 만들지 않는다(#855). 통화 기록은 `DATA_DIR/phone/calls/<id>.json`에
   두고, 건 세션의 `conversationId`로 묶는다. 대화 화면은 산출물과 같은 첨부 칸에 카드를 넣는다.
-- **D9 안전.** `phone_call`은 write — 요청자(`SOMA_REQUESTER`)가 없으면 거부, 감사 원장에 의도 · 결과를 남긴다.
+- **D9 안전.** `call`은 write — 요청자(`SOMA_REQUESTER`)가 없으면 거부, 감사 원장에 의도 · 결과를 남긴다.
   환경의 `outbound.allowTo`가 있으면 그 번호만 건다. 한 통화는 `max_minutes`(기본 5, 상한 `outbound.maxMinutes`)에서 끊는다.
   API 키는 시크릿 저장소에만 있고 어떤 모델도 보지 않는다.
 
@@ -104,13 +108,13 @@ Status: in-progress
 | ID | 실행 | 기대 관측 |
 |---|---|---|
 | A1 | 로컬 dev 설정에 `2lab-ai-dev`의 `phone` 절과 시크릿을 둔 뒤 데몬을 띄운다 | 로그 `phone: 2lab-ai-dev connected`, `list`에 `2lab-ai-dev`가 보인다 |
-| A2 | 대화에서 "내 번호로 전화 걸어 오늘 할 일 물어봐" → 모델이 `phone_call` | 소유자 휴대폰이 울리고, 받으면 cwon 목소리로 첫 인사 |
+| A2 | 대화에서 "내 번호로 전화 걸어 오늘 할 일 물어봐" → 모델이 `mcp__phone__call` | 소유자 휴대폰이 울리고, 받으면 cwon 목소리로 첫 인사 |
 | A3 | 통화 중 말을 건다 | 에이전트가 듣고 llmux 모델로 답한다(작업 탭에 모델 · 시간) |
 | A4 | 에이전트가 말하는 중 끼어든다 | 재생이 멈추고 새 말에 답한다 |
 | A5 | "이제 끊자" | 에이전트가 인사하고 `hang_up` — 카드 상태 "끝", 통화 시간 확정 |
 | A6 | 대시보드에서 그 세션을 연다 | 답 아래 통화 카드(제목 · 번호 · 시간 · 마지막 마디). 누르면 통화 보기의 통화 · 작업 탭 |
 | A7 | 그 070 번호로 전화를 건다 | 수신 인사 후 대화, 끝나면 owner DM에 요약과 링크 |
-| A8 | 모델이 `phone_calls`(call_id, wait_seconds) | 끝날 때까지 기다렸다 상태 · 시간 · 전사를 돌려준다 |
+| A8 | 모델이 `mcp__phone__calls`(line, call_id, wait_seconds) | 끝날 때까지 기다렸다 상태 · 시간 · 전사를 돌려준다 |
 
 ## 6. 범위 밖 · 후속
 

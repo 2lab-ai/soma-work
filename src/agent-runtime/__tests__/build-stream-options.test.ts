@@ -326,18 +326,17 @@ describe('buildStreamOptions — option parity (epic #1023 P1)', () => {
       expect(checkMcpToolPermission).not.toHaveBeenCalled();
     });
 
-    // .prd/30 D7: a phone call reaches a real person and costs money — an admin's, whatever the grants say.
-    it('denies a non-admin phone_call whatever the grants say; reading calls stays with the grants', async () => {
+    // .prd/30 D7: a phone call reaches a real person and costs money — an admin's, whatever the grants say. Since
+    // #1578 D3 the line's tools are the phone MCP's, and reading its calls is an admin's too off an environment's
+    // grant (narrower than the old server-tools `phone_calls`, which followed the grants; .prd/43 S5).
+    it('denies a non-admin call and calls whatever the grants say', async () => {
       const checkMcpToolPermission = vi.fn(() => null);
       const run = await mcpHook(makeDeps({ checkMcpToolPermission }));
-      const out = await run('mcp__server-tools__phone_call', {
-        server: '2lab-ai-dev',
-        to: '010-1234-5678',
-        purpose: 'p',
-      });
+      const out = await run('mcp__phone__call', { line: 'acme-phone', to: '010-0000-0000', purpose: 'p' });
       expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+      const calls = await run('mcp__phone__calls', { line: 'acme-phone' });
+      expect(calls.hookSpecificOutput?.permissionDecision).toBe('deny');
       expect(checkMcpToolPermission).not.toHaveBeenCalled();
-      expect(await run('mcp__server-tools__phone_calls', { server: '2lab-ai-dev' })).toEqual({ continue: true });
     });
 
     it('denies a non-admin login whatever the grants say', async () => {

@@ -9,7 +9,10 @@
 /** What a call does: only reads, writes, or either by its arguments (`gh_pr` view vs merge). */
 export type ServerToolAccess = 'read' | 'write' | 'mixed';
 
-/** The server section a tool needs (`config.json` `server-tools.<server>.<section>`). */
+/**
+ * The server section a tool needs (`config.json` `server-tools.<server>.<section>`). `phone` is no server-tools tool's
+ * since #1578 D3 (the phone MCP's `call` · `calls` read it); the dashboard still shows it as a section.
+ */
 export type ServerToolSection = 'ssh' | 'databases' | 'github' | 'web' | 'cloudflare' | 'phone';
 
 export interface ServerToolEntry {
@@ -119,15 +122,6 @@ export const SERVER_TOOLS_CATALOG: readonly ServerToolEntry[] = [
     usesSecrets: true,
     adminOnly: "cf_api calls Cloudflare with an environment's own token and is for admins only.",
   },
-  {
-    name: 'phone_call',
-    summary: '환경 번호로 실제 전화 걸기',
-    access: 'write',
-    sections: ['phone'],
-    usesSecrets: true,
-    adminOnly: "phone_call dials a real number from an environment's own line and is for admins only.",
-  },
-  { name: 'phone_calls', summary: '통화 목록 · 기록 읽기', access: 'read', sections: ['phone'], usesSecrets: false },
 ];
 
 /** Full tool name (`mcp__server-tools__ssh_exec`) → the message an admin-only tool's denial carries. */
