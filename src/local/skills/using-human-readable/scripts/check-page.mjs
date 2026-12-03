@@ -401,8 +401,8 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       };
       const graphic = [...exec.querySelectorAll('*')].find((el) => {
         const r = el.getBoundingClientRect();
-        if (r.width * r.height < 16 || getComputedStyle(el).visibility !== 'visible') return false;
-        if (el.closest('svg defs')) return false;
+        if (r.width * r.height < 16 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+        if (el.closest('svg defs') || opacityOf(el) <= 0.01) return false;
         if (/^(svg|canvas|progress|meter|img)$/i.test(el.tagName)) return true;
         return !el.ownerSVGElement && clean(el.textContent).trim() === '' && painted(el);
       });
@@ -504,6 +504,13 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     b: top.b * top.a + under.b * (1 - top.a),
     a: 1,
   });
+  /** `top` painted over `under`, both possibly see-through. */
+  const blend = (top, under) => {
+    const a = top.a + under.a * (1 - top.a);
+    if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
+    const mix = (k) => (top[k] * top.a + under[k] * under.a * (1 - top.a)) / a;
+    return { r: mix('r'), g: mix('g'), b: mix('b'), a };
+  };
   const luminance = ({ r, g, b }) => {
     const f = (v) => {
       const c = v / 255;
@@ -539,7 +546,6 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       if (!(inSvg && t.cs.fill === 'none')) cannot(t, `its colour is ${inSvg ? t.cs.fill : t.cs.color}`);
       continue;
     }
-    ink.a *= Math.min(1, opacityOf(t.el));
     // bring it into the window, then ask what is painted under its centre
     t.el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     const now = textRects(t.node)[0];
@@ -566,31 +572,50 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       if (covered) continue;
       stack = stack.slice(own);
     }
-    const layers = [];
+    // Paint what is under the text's centre, from the text outwards, twice: with the ink and without it. An
+    // element's opacity fades everything painted inside it (its background and the text together), so it is
+    // applied to the group, not to the ink alone.
+    let withInk = { ...ink };
+    let without = { r: 0, g: 0, b: 0, a: 0 };
     let why = null;
     for (const el of stack) {
       const cs = getComputedStyle(el);
-      if (/^(img|canvas|video|picture|iframe)$/i.test(el.tagName)) why = `it lies over <${el.tagName.toLowerCase()}>`;
-      else if (el.ownerSVGElement) {
-        if (el === t.el || !SVG_SHAPES.test(el.tagName) || cs.fill === 'none') continue;
-        const fill = parseColour(cs.fill);
-        if (!fill) why = `it lies over a shape filled with ${cs.fill}`;
-        else layers.push({ ...fill, a: fill.a * Number(cs.fillOpacity || 1) });
-      } else if (cs.backgroundImage !== 'none') why = 'a background image or gradient is under it';
-      else {
-        const bg = parseColour(cs.backgroundColor);
-        if (!bg) why = `a background of ${cs.backgroundColor} is under it`;
-        else if (bg.a > 0) layers.push(bg);
+      const around = el === t.el || el.contains(t.el);
+      const seeThrough = without.a < 0.999;
+      let layer = null;
+      if (/^(img|canvas|video|picture|iframe)$/i.test(el.tagName)) {
+        if (seeThrough) why = `it lies over <${el.tagName.toLowerCase()}>`;
+      } else if (el.ownerSVGElement) {
+        if (el !== t.el && SVG_SHAPES.test(el.tagName) && cs.fill !== 'none') {
+          const fill = parseColour(cs.fill);
+          if (fill) layer = { ...fill, a: fill.a * Number(cs.fillOpacity || 1) };
+          else if (seeThrough) why = `it lies over a shape filled with ${cs.fill}`;
+        }
+      } else if (cs.backgroundImage !== 'none') {
+        if (seeThrough) why = 'a background image or gradient is under it';
+      } else {
+        layer = parseColour(cs.backgroundColor);
+        if (!layer && seeThrough) why = `a background of ${cs.backgroundColor} is under it`;
       }
-      if (why || layers.at(-1)?.a === 1) break;
+      if (why) break;
+      if (layer && layer.a > 0) {
+        // something beside the text (not around it) is faded by its own chain of opacities
+        if (!around) layer = { ...layer, a: layer.a * Math.min(1, opacityOf(el)) };
+        withInk = blend(withInk, layer);
+        without = blend(without, layer);
+      }
+      if (around) {
+        const o = Math.min(1, Number(cs.opacity));
+        withInk.a *= o;
+        without.a *= o;
+      }
     }
     if (why) {
       cannot(t, why);
       continue;
     }
-    let bg = canvas;
-    for (const layer of layers.reverse()) bg = over(layer, bg);
-    const fg = over(ink, bg);
+    const bg = blend(without, canvas);
+    const fg = blend(withInk, canvas);
     const [l1, l2] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
     const ratio = (l1 + 0.05) / (l2 + 0.05);
     const size = fontPx(t);
@@ -686,6 +711,29 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const passLabel = (viewport, theme) => `${viewport.width}x${viewport.height} ${theme}`;
 const firstLine = (err) => String(err?.message ?? err).split('\n')[0];
 
+/**
+ * Runs in the page: does this element show content a reader sees — text (also bare or generated text) or a
+ * picture, drawn and not transparent? `skip` is a child whose content does not count (a fold's <summary>).
+ */
+function showsContent(root, skip) {
+  const seen = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  if (!seen(root)) return false;
+  const inside = (node) => !skip?.contains(node);
+  if ([...root.querySelectorAll('img, svg, canvas, video')].some((el) => inside(el) && seen(el) && el.getBoundingClientRect().height > 0))
+    return true;
+  const generated = (el) =>
+    ['::before', '::after'].some((which) => /^"(?:[^"\\]|\\.)*\S/.test(getComputedStyle(el, which).content));
+  if ([root, ...root.querySelectorAll('*')].some((el) => inside(el) && seen(el) && generated(el))) return true;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!inside(node) || node.data.trim() === '' || !seen(node.parentElement)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    if ([...range.getClientRects()].some((r) => r.width > 0 && r.height > 0)) return true;
+  }
+  return false;
+}
+
 /** Wait until the document, its fonts and images are in and #exec has held still. Throws NotVerified at the cap. */
 async function waitUntilReady(page, url) {
   const started = Date.now();
@@ -751,8 +799,19 @@ async function scrollThrough(page) {
  */
 async function runPass(browser, helper, file, viewport, theme, sink) {
   const label = passLabel(viewport, theme);
-  const found = [];
-  const add = (f) => found.push({ ...f, pass: label });
+  // failures go to the sink as they are found, so a pass that is cut short keeps what it measured
+  const add = (f) => sink.push({ ...f, pass: label });
+  const asked = (u, type) => {
+    if (requested.has(u)) return;
+    requested.set(u, type);
+    add({
+      id: 'self-contained',
+      what: `the page asks for ${type} ${u.length > 70 ? `${u.slice(0, 69)}…` : u}`,
+      path: 'document',
+      x: 0,
+      y: 0,
+    });
+  };
   // set when the page tries to leave for another document: what is on screen after that is not this page
   let leftFor = null;
   const unverified = [];
@@ -764,7 +823,7 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
     viewport,
     colorScheme: theme,
     allow: inline,
-    onBlocked: (u, type) => requested.set(u, type),
+    onBlocked: (u, type) => asked(u, type),
   });
   try {
     const page = await context.newPage();
@@ -777,7 +836,7 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         if (u.split('#')[0] === url) return;
         leftFor ??= u;
       }
-      requested.set(u, request.resourceType());
+      asked(u, request.resourceType());
     });
     await waitUntilReady(page, url);
 
@@ -844,30 +903,13 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
 
     // Every fold opens and closes again, by click and by keyboard.
     const foldState = (i) =>
-      page.evaluate((index) => {
-        const d = document.querySelectorAll('details')[index];
-        // content a reader sees: text (also bare text beside the summary) or a picture, drawn and not transparent
-        const summary = [...d.children].find((c) => c.tagName === 'SUMMARY');
-        const seen = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-        let shows = [...d.querySelectorAll('img, svg, canvas, video')].some(
-          (el) => !summary?.contains(el) && seen(el) && el.getBoundingClientRect().height > 0,
-        );
-        // text a stylesheet generates counts too
-        shows ||= [...d.querySelectorAll('*')].some(
-          (el) =>
-            !summary?.contains(el) &&
-            seen(el) &&
-            ['::before', '::after'].some((which) => /^"(?:[^"\\]|\\.)*\S/.test(getComputedStyle(el, which).content)),
-        );
-        const walker = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
-        for (let node = walker.nextNode(); node && !shows; node = walker.nextNode()) {
-          if (summary?.contains(node) || node.data.trim() === '' || !seen(node.parentElement)) continue;
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          shows = [...range.getClientRects()].some((r) => r.width > 0 && r.height > 0);
-        }
-        return { open: d.open, shows };
-      }, i);
+      page.evaluate(
+        `(() => {
+          const d = document.querySelectorAll('details')[${i}];
+          const summary = [...d.children].find((c) => c.tagName === 'SUMMARY');
+          return { open: d.open, shows: (${showsContent})(d, summary) };
+        })()`,
+      );
     for (let i = 0; i < closed.facts.details; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('details', i)) });
       // an inner fold can only be pressed once the folds around it are open
@@ -904,11 +946,21 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
     }
 
     // Every tab panel is shown by its tab and hidden again, by click and by keyboard.
+    // a panel shows when it has a box and holds content a reader sees
     const panelShows = (i) =>
+      page.evaluate(
+        `(() => {
+          const p = document.querySelectorAll('[role="tabpanel"]')[${i}];
+          const r = p.getBoundingClientRect();
+          return r.width * r.height > 0 && (${showsContent})(p, null);
+        })()`,
+      );
+    // what `record` means by "shows at load": any box at all
+    const panelHasBox = (i) =>
       page.evaluate((index) => {
         const p = document.querySelectorAll('[role="tabpanel"]')[index];
         const r = p.getBoundingClientRect();
-        return r.width * r.height > 0 && getComputedStyle(p).visibility === 'visible';
+        return p.checkVisibility() && r.width * r.height > 0;
       }, i);
     const tabOf = (i) =>
       page.evaluate((index) => {
@@ -917,10 +969,9 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
           (t) => (p.id && t.getAttribute('aria-controls') === p.id) || (t.id && p.getAttribute('aria-labelledby') === t.id),
         );
       }, i);
-    const tabCount = await page.locator('[role="tab"]').count();
     // what showed at load is fixed now: pressing one tab can leave another panel showing
     const shownAtLoad = [];
-    for (let i = 0; i < closed.facts.tabpanels; i++) shownAtLoad.push(await panelShows(i));
+    for (let i = 0; i < closed.facts.tabpanels; i++) shownAtLoad.push(await panelHasBox(i));
     const showable = [];
     for (let i = 0; i < closed.facts.tabpanels; i++) {
       const problem = async (what) => add({ id: 'interaction', what, ...(await where('[role="tabpanel"]', i)) });
@@ -932,7 +983,13 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         continue;
       }
       const tab = page.locator('[role="tab"]').nth(tabIndex);
-      const other = tabCount > 1 ? page.locator('[role="tab"]').nth(tabIndex === 0 ? 1 : 0) : null;
+      // the tab to fall back on is another one of the same tab list
+      const otherIndex = await page.evaluate((index) => {
+        const tabs = [...document.querySelectorAll('[role="tab"]')];
+        const list = tabs[index].closest('[role="tablist"]');
+        return tabs.findIndex((t, k) => k !== index && list !== null && t.closest('[role="tablist"]') === list);
+      }, tabIndex);
+      const other = otherIndex === -1 ? null : page.locator('[role="tab"]').nth(otherIndex);
       // a panel hides when its tab is pressed again, or when another tab is chosen
       const hide = async (press) => {
         if (!(await panelShows(i))) return true;
@@ -941,10 +998,7 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
         return !(await panelShows(i));
       };
       const click = (t) => t.click();
-      const enter = async (t) => {
-        await t.focus();
-        await page.keyboard.press('Enter');
-      };
+      const enter = (t) => t.press('Enter');
       try {
         if (!(await onScreen(tab))) {
           await problem("the tab's label is off the screen");
@@ -986,10 +1040,28 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
       await mono(state);
     };
     if (closed.facts.details > 0) {
-      await page.evaluate(() => {
-        for (const d of document.querySelectorAll('details')) d.open = true;
+      // Folds that share a name are an accordion: the browser keeps one of them open. So the opened state is
+      // taken as many times as the largest such group has members, each time with the next member open.
+      const rounds = await page.evaluate(() => {
+        const sizes = {};
+        for (const d of document.querySelectorAll('details[name]')) sizes[d.name] = (sizes[d.name] ?? 0) + 1;
+        return Math.max(1, ...Object.values(sizes));
       });
-      await opened('with every fold open');
+      for (let round = 0; round < rounds; round++) {
+        await page.evaluate((n) => {
+          const seenOfName = {};
+          for (const d of document.querySelectorAll('details')) d.open = false;
+          for (const d of document.querySelectorAll('details')) {
+            if (!d.name) d.open = true;
+            else {
+              const k = seenOfName[d.name] ?? 0;
+              seenOfName[d.name] = k + 1;
+              if (k === n) d.open = true;
+            }
+          }
+        }, round);
+        await opened(rounds === 1 ? 'with every fold open' : `with every fold open (named folds: member ${round + 1})`);
+      }
     }
     for (const { panel, tabIndex } of showable) {
       const tab = page.locator('[role="tab"]').nth(tabIndex);
@@ -1004,17 +1076,12 @@ async function runPass(browser, helper, file, viewport, theme, sink) {
     if (!leftFor) throw err;
     return { unverified: [], capture: null };
   } finally {
-    await context.close();
-    const asked = (u, type) => ({
-      id: 'self-contained',
-      what: `the page asks for ${type} ${u.length > 70 ? `${u.slice(0, 69)}…` : u}`,
-      path: 'document',
-      x: 0,
-      y: 0,
-      pass: label,
-    });
-    if (leftFor) sink.push({ ...asked(leftFor, 'document'), what: `the page sends itself to ${leftFor.slice(0, 70)}` });
-    else sink.push(...found, ...[...requested].map(([u, type]) => asked(u, type)));
+    // what is on screen after the page left is not this page: that it left is the one finding
+    if (leftFor) {
+      sink.length = 0;
+      add({ id: 'self-contained', what: `the page sends itself to ${leftFor.slice(0, 70)}`, path: 'document', x: 0, y: 0 });
+    }
+    await context.close().catch(() => {});
   }
 }
 
@@ -1046,8 +1113,11 @@ async function checkFile(browser, helper, bytes, name) {
       const label = passLabel(viewport, theme);
       if (result.status === 'rejected') {
         // one pass that could not be measured does not erase what the others found
-        if (!(result.reason instanceof NotVerified)) throw result.reason;
-        unverified.push(`${result.reason.message} [${label}]`);
+        const why =
+          result.reason instanceof NotVerified
+            ? result.reason.message
+            : `the check could not finish (${firstLine(result.reason).slice(0, 120)})`;
+        unverified.push(`${why} [${label}]`);
         return;
       }
       unverified.push(...result.value.unverified.map((u) => `${u} [${label}]`));
@@ -1152,7 +1222,9 @@ async function selftest(dir, asJson) {
           got = 'NOT_VERIFIED';
           lines = [`not-verified: ${err.message}`];
         }
-        rows[i] = { name, expected, got, ok: got === expected && (failId === null || RULE_IDS.includes(failId)), lines };
+        // a failing fixture must be measured in full: its rule fails and nothing is left unverified
+        const clean = failId === null || (RULE_IDS.includes(failId) && !lines.some((l) => l.startsWith('not-verified:')));
+        rows[i] = { name, expected, got, ok: got === expected && clean, lines };
       }
     };
     await Promise.all(Array.from({ length: Math.min(3, names.length) }, worker));

@@ -105,7 +105,8 @@ pre { white-space:pre-wrap; word-break:break-all; margin:0 0 10px; }
       var panel = document.getElementById(tab.getAttribute('aria-controls'));
       if (!panel) return;
       var show = panel.hidden;
-      tabs.forEach(function (other) {
+      // only the tabs of the same list give way
+      tab.parentNode.querySelectorAll('[role="tab"]').forEach(function (other) {
         other.setAttribute('aria-selected', 'false');
         var p = document.getElementById(other.getAttribute('aria-controls'));
         if (p) p.hidden = true;

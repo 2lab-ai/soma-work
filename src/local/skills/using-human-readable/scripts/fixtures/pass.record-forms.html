@@ -106,6 +106,9 @@ pre { white-space:pre-wrap; word-break:break-all; margin:0 0 10px; }
 </div>
 <div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden><p>Settings file: ./config/replay.json</p></div>
 <div role="tabpanel" id="panel-events" aria-labelledby="tab-events" hidden><p>EVENT_LOG_FULL at 2031-03-03T00:30:00Z</p></div>
+<div role="tablist" aria-label="Regions"><button type="button" role="tab" id="tab-north" aria-controls="panel-north" aria-selected="false">North</button><button type="button" role="tab" id="tab-south" aria-controls="panel-south" aria-selected="false">South</button></div>
+<div role="tabpanel" id="panel-north" aria-labelledby="tab-north" hidden><p>region_north</p></div>
+<div role="tabpanel" id="panel-south" aria-labelledby="tab-south" hidden><p>region_south</p></div>
 </div>
 </main>
 <script>
@@ -117,7 +120,8 @@ pre { white-space:pre-wrap; word-break:break-all; margin:0 0 10px; }
       var panel = document.getElementById(tab.getAttribute('aria-controls'));
       if (!panel) return;
       var show = panel.hidden;
-      tabs.forEach(function (other) {
+      // only the tabs of the same list give way
+      tab.parentNode.querySelectorAll('[role="tab"]').forEach(function (other) {
         other.setAttribute('aria-selected', 'false');
         var p = document.getElementById(other.getAttribute('aria-controls'));
         if (p) p.hidden = true;

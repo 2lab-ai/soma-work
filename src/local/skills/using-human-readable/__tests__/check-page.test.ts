@@ -104,6 +104,12 @@ describe('the fixture set, rendered in the browser', () => {
     expect(checker.judgeSelftest(noContrast)).toEqual({ ok: false, missing: ['contrast'] });
     expect(checker.judgeSelftest(good.filter((r) => r.expected !== 'MEASURED')).missing).toEqual(['a measured page']);
     expect(checker.judgeSelftest([]).ok).toBe(false);
+    // a failing fixture is measured in full: none of them leaves anything unverified
+    for (const row of selftest.rows.filter((r) => r.name.startsWith('fail-')))
+      expect(
+        row.lines.filter((l) => l.startsWith('not-verified:')),
+        row.name,
+      ).toEqual([]);
   });
 
   it('a failure says which part of the interaction or which state it was found in', () => {
@@ -115,6 +121,9 @@ describe('the fixture set, rendered in the browser', () => {
     expect(lines('fail-interaction.invisible-fold.html')).toMatch(/a click on the fold does not show its content/);
     expect(lines('fail-mono.second-tab.html')).toMatch(/coloured pixels with the "Events" tab shown/);
     expect(lines('fail-exec-text.offscreen.html')).toMatch(/is drawn outside the first screen/);
+    expect(lines('fail-mono.named-fold.html')).toMatch(/named folds: member 1/);
+    expect(lines('fail-contrast.group-opacity.html')).toMatch(/is (3\.9|4\.0)\d?:1, under 4\.5:1/);
+    expect(lines('fail-interaction.transparent-panel.html')).toMatch(/a click on the tab does not show its panel/);
   });
 });
 
@@ -159,18 +168,19 @@ describe('one page', () => {
   it(
     'a failure measured at one size is kept when another size cannot be measured: exit 1, and both are said',
     () => {
-      // no date at any size, and at phone width the first screen never holds still
+      // no date and a coloured line at every size, and at phone width the first screen never holds still
       const page = join(dir, 'mixed.html');
       writeFileSync(
         page,
-        readFileSync(join(FIXTURES, 'unverified-one-size.html'), 'utf8').replace(
-          'as of 3 March 2031, 09:30 (Asia/Seoul)',
-          'as of today',
-        ),
+        readFileSync(join(FIXTURES, 'unverified-one-size.html'), 'utf8')
+          .replace('as of 3 March 2031, 09:30 (Asia/Seoul)', 'as of today')
+          .replace('<section id="map">', '<div style="height:1px;background:#1d4ed8"></div><section id="map">'),
       );
       const r = run([page]);
       expect(r.status, r.stdout).toBe(1);
+      // every failing rule is printed, not only the first
       expect(r.stdout).toMatch(/^exec-date: .*\[1440x900 light, 1440x900 dark\]$/m);
+      expect(r.stdout).toMatch(/^mono: .*\[1440x900 light/m);
       expect(r.stdout).toMatch(/^not-verified: #exec did not hold still .*\[390x844 light\]$/m);
     },
     BROWSER_RUN,
