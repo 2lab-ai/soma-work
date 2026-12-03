@@ -180,7 +180,7 @@ describe('internal tokens', () => {
   it('plain writing passes: fractions, ratios, zones, counts, times and trailing references', () => {
     for (const text of [
       'Search: 24/7 cover, and/or a rollback, 3/5 done, about 40 km/h.',
-      'Search: 1250000 orders and 20310303 more, 99.95% of them on time.',
+      'Search: 1,250,000 orders and 310000 more, 99.95% of them on time.',
       'Search: done at 09:30 on 2031-03-03 (Asia/Seoul), version 2.14.0.',
       'Search: the stall timeout is live · #99',
       'Search: decided, defaced and a deadbeef of a day; well-known, state-of-the-art.',
@@ -191,6 +191,9 @@ describe('internal tokens', () => {
 
   it('each kind of token is caught', () => {
     expect(ids('Search: at 9c41e07.')).toEqual(['token-hex']);
+    // a long bare number reads as a run id or a timestamp: a count is written with separators
+    expect(ids('Search: run 18234567890.')).toEqual(['token-hex']);
+    expect(ids('Search: 1250000 orders.')).toEqual(['token-hex']);
     expect(ids('Search: digest 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.')).toEqual([
       'token-hex',
     ]);
@@ -198,6 +201,8 @@ describe('internal tokens', () => {
     expect(ids('Search: state IN_PROGRESS.')).toEqual(['token-code']);
     expect(ids('Search: see ../plans/next.md.')).toEqual(['token-path']);
     expect(ids('Search: under ~/work/search.')).toEqual(['token-path']);
+    expect(ids('Search: calls /api/orders/:id twice.')).toEqual(['token-path']);
+    expect(ids('Search: touched app/a.ts,app/b.ts.')).toEqual(['token-path']);
     expect(ids('Search: set LOG_LEVEL=debug.')).toEqual(['token-env']);
     expect(ids('Search: at tracker.example.com/items/14.')).toEqual(['token-url']);
   });
@@ -255,6 +260,31 @@ describe('structure', () => {
       ),
     );
     expect(r.ids).toEqual(['headline']);
+  });
+
+  it('an empty headline or big number does not count', () => {
+    const emptyHeadline = pass().replace(/(<p class="headline" data-hr="headline">)[^<]*/, '$1 ');
+    expect(check(emptyHeadline).ids).toEqual(['headline']);
+    const emptyBigs = swap(
+      '<b data-hr="big">3/5</b>',
+      '<b data-hr="big"></b>',
+      swap('<b data-hr="big">24/7</b>', '<b data-hr="big">&nbsp;</b>'),
+    );
+    expect(check(emptyBigs).ids).toEqual(['big']);
+  });
+
+  it('a first screen that is never rendered is no first screen', () => {
+    for (const tag of ['template', 'noscript']) {
+      const hidden = swap('<section id="exec">', `<${tag}><section id="exec">`).replace(
+        '</section>',
+        `</section></${tag}>`,
+      );
+      expect(check(hidden).ids, tag).toEqual(['exec']);
+    }
+    expect(
+      check(swap('<h1>Checkout release readiness</h1>', '<template><h1>Checkout release readiness</h1></template>'))
+        .ids,
+    ).toEqual(['h1']);
   });
 
   it('shapes kept in svg defs are not drawn marks', () => {

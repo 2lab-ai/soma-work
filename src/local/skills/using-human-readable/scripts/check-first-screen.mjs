@@ -299,16 +299,16 @@ const TOKEN_KINDS = [
   [
     'token-path',
     (w) =>
-      /^(?:[\w.@~-]+\/)+[\w.@-]*\.[A-Za-z][A-Za-z0-9]{1,9}(?::\d+)*$/.test(w) ||
+      /^(?:[\w.@~-]+\/)+[\w.@-]*\.[A-Za-z][A-Za-z0-9]{1,9}(?![A-Za-z0-9])/.test(w) ||
       /^(?:\.{1,2}|~)\/[\w.@-]/.test(w) ||
-      /^\/[\w.@-]+(?:\/[\w.@-]*)+$/.test(w),
+      /^\/[\w.@-]+\/[\w.@:{-]/.test(w),
   ],
   // SCREAMING_SNAKE of two or more parts.
   ['token-code', (w) => new RegExp(`(?<![${WORD}])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![${WORD}])`).test(w)],
   // snake_case with a lower-case start.
   ['token-id', (w) => new RegExp(`(?<![${WORD}])[a-z][a-z0-9]*_[${WORD}]*[A-Za-z0-9](?![${WORD}])`).test(w)],
-  // A hex run of 7 or more with both a digit and a letter (a count such as 1250000 is not one).
-  ['token-hex', (w) => new RegExp(`(?<![${WORD}])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,}(?![${WORD}])`, 'i').test(w)],
+  // A hex run of 7 or more with a digit in it. A long bare number is one too: a count is written 1,250,000.
+  ['token-hex', (w) => new RegExp(`(?<![${WORD}])(?=[0-9a-f]*[0-9])[0-9a-f]{7,}(?![${WORD}])`, 'i').test(w)],
 ];
 
 /** The kind of internal token a word is, or null. A word is classed once, by the first kind that matches. */
@@ -338,11 +338,13 @@ const label = (el) => {
  */
 export function checkHtml(html) {
   const root = parseHtml(html);
-  const all = elements(root);
+  // Elements a reader can see: nothing inside <head>, <template>, <noscript> or svg <defs> counts for any check.
+  const seen = (el) => !UNSEEN.has(el.tag) && !within(el, (n) => UNSEEN.has(n.tag));
+  const all = elements(root).filter(seen);
   const found = new Map();
   const fail = (id, text) => found.set(id, [...(found.get(id) ?? []), text]);
 
-  if (!all.some((el) => el.tag === 'h1' && !within(el, (n) => UNSEEN.has(n.tag)) && textOf(el) !== '')) fail('h1', 'no <h1> with text');
+  if (!all.some((el) => el.tag === 'h1' && textOf(el) !== '')) fail('h1', 'no <h1> with text');
 
   const execs = all.filter((el) => attrIs(el, 'id', 'exec'));
   if (execs.length !== 1) {
@@ -357,16 +359,18 @@ export function checkHtml(html) {
     }
     for (const el of all) {
       if (el.seq > exec.seq) break;
-      if (BEFORE_EXEC.has(el.tag) && el !== exec && !isAncestor(el, exec) && !inTitle(el) && !within(el, (n) => UNSEEN.has(n.tag))) {
+      if (BEFORE_EXEC.has(el.tag) && el !== exec && !isAncestor(el, exec) && !inTitle(el)) {
         if (textOf(el) === '') fail('exec-first', `<${el.tag}> is above #exec`);
       }
     }
 
-    const inExec = elements(exec);
-    const headlines = inExec.filter((el) => attrIs(el, 'data-hr', 'headline'));
-    if (headlines.length !== 1) fail('headline', `${headlines.length} data-hr="headline" in #exec, need exactly 1`);
-    const bigs = inExec.filter((el) => attrIs(el, 'data-hr', 'big'));
-    if (bigs.length < 2) fail('big', `${bigs.length} data-hr="big" in #exec, need at least 2`);
+    const inExec = elements(exec).filter(seen);
+    // An empty placeholder is not a headline or a number.
+    const withText = (kind) => inExec.filter((el) => attrIs(el, 'data-hr', kind) && textOf(el) !== '');
+    const headlines = withText('headline');
+    if (headlines.length !== 1) fail('headline', `${headlines.length} data-hr="headline" with text in #exec, need exactly 1`);
+    const bigs = withText('big');
+    if (bigs.length < 2) fail('big', `${bigs.length} data-hr="big" with text in #exec, need at least 2`);
     const marks = inExec.filter(
       (el) =>
         attrIs(el, 'data-hr', 'mark') ||

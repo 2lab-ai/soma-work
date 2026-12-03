@@ -29,7 +29,7 @@ One HTML file. Everything it claims is on the page; nothing says "see the thread
    The test: from this screen alone the reader understands about 80% of the page.
 2. **The map:** the whole picture in a few rows. Each area, workstream or item gets one row with its state as a mark and one plain sentence. This is not a drawn map; it is every part at one altitude, so nothing important hides below.
 3. **Progressively more detail.** Each section below is more specific than the one above, and opens with its own conclusion sentence.
-4. **The record at the bottom, folded.** It holds every long list, table, log, event history, evidence, id, commit, path, setting name and error code. It sits at the end inside `<details>` (closed) or a tab view (`role="tabpanel"`), and that element itself carries `data-raw`. A reader who never opens it still has the whole story.
+4. **The record at the bottom, folded.** It holds every long list, table, log, event history, evidence, id, commit, path, setting name and error code. It sits at the end inside `<details>` (closed) or a tab view (`role="tabpanel"`), and that element carries `data-raw` or sits inside the element that does. A reader who never opens it still has the whole story.
 
 ## Rules
 
@@ -55,12 +55,12 @@ Load `ui-ux` and apply its default reference, `openai`:
    - `#exec` comes before any other section: above it there is only the title;
    - inside `#exec`: one `data-hr="headline"`, at least 2 `data-hr="big"`, and at least 3 marks;
    - `#exec` text is at most 1000 letters, not counting spaces;
-   - no internal tokens in the text outside `data-raw`: a hex run of 7 or more characters with both a digit and a letter, a `snake_case` or `SCREAMING_SNAKE` name, a file path, `NAME=value`, or a URL written out (a link's words are checked, not its address);
+   - no internal tokens in the text outside `data-raw`: a hex run of 7 or more characters with a digit in it (so write a large number with separators: 1,250,000), a `snake_case` or `SCREAMING_SNAKE` name, a file path, `NAME=value`, or a URL written out (a link's words are checked, not its address);
    - no table of 7 or more rows outside `data-raw`;
    - every `<details>` and `role="tabpanel"` is in or after the first `data-raw` element;
    - no `<details open>`.
 
-   `--selftest` proves the checker on its own fixtures. The checker is a floor: it cannot tell a ticket key or an all-digit run id from plain writing, so the rules above still apply to what it lets through.
+   `--selftest` proves the checker on its own fixtures. The checker is a floor: it cannot tell a ticket key or an internal codename from plain writing, so the rules above still apply to what it lets through.
 2. Render the page at 1440px and at 400px wide, and **look at both screenshots yourself** before publishing. Look for:
    - overlapping labels;
    - words broken mid-word;
