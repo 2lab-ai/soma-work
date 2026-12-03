@@ -527,6 +527,97 @@ function readAccountGithub(
   return { ok: true, account: { ...(typeof envUser === 'string' ? { envUser } : {}), github: resolved } };
 }
 
+/** A GitHub account `account` may name, as the tool description shows it: the name and bases, nothing secret. */
+export interface GithubAccountSummary {
+  name: string;
+  /** `approveWhen.bases`; empty: it approves none. */
+  approveBases: string[];
+  /** `mergeWhen.bases`; empty: it merges none. */
+  mergeBases: string[];
+  /** `mergeMethods`, when the section sets it. */
+  mergeMethods?: string[];
+}
+
+/** Stands in for the token when a section is checked for the list: no secret is resolved to list an account. */
+const LISTED_TOKEN = 'not-resolved';
+
+function basesOf(when: unknown): string[] {
+  const bases = (when as { bases?: unknown } | null | undefined)?.bases;
+  return Array.isArray(bases) ? [...bases] : [];
+}
+
+/**
+ * The servers `account` may name, sorted by name: every server-tools server in `SOMA_CONFIG_FILE` but `permission`
+ * whose name passes {@link isAccountName} and whose `github` section has a `{"$secret": …}` token and passes
+ * {@link loadEnvGithub} — the gates {@link readAccountGithub} and the account path apply, but no secret is resolved (a
+ * token missing from the store still fails the call, not the list). No config, an unreadable one or none of these: [].
+ * Never throws (the tool list depends on it), never logs the file's content.
+ */
+export function listGithubAccounts(env: NodeJS.ProcessEnv): GithubAccountSummary[] {
+  const file = env.SOMA_CONFIG_FILE;
+  if (!file) return [];
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // Never the error itself: a JSON parse error quotes the text around the fault, and this file holds secrets.
+    if (code !== 'ENOENT')
+      logger.warn('the config could not be read', { error: (error as Error)?.name ?? 'Error', code });
+    return [];
+  }
+  try {
+    const servers = (raw as Record<string, unknown> | null)?.['server-tools'];
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return [];
+    const accounts: GithubAccountSummary[] = [];
+    for (const [name, entry] of Object.entries(servers)) {
+      if (name === 'permission' || !isAccountName(name)) continue;
+      if (!entry || typeof entry !== 'object' || !Object.hasOwn(entry, 'github')) continue;
+      const github = (entry as { github?: unknown }).github;
+      if (!github || typeof github !== 'object' || !isSecretRef((github as { token?: unknown }).token)) continue;
+      let config: EnvGithubConfig;
+      try {
+        config = loadEnvGithub(name, { github: { ...github, token: LISTED_TOKEN } });
+      } catch {
+        continue;
+      }
+      accounts.push({
+        name,
+        approveBases: basesOf(config.approveWhen),
+        mergeBases: basesOf(config.mergeWhen),
+        ...(Array.isArray(config.mergeMethods) ? { mergeMethods: [...config.mergeMethods] } : {}),
+      });
+    }
+    return accounts.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  } catch {
+    return [];
+  }
+}
+
+/** The sentence the `gh` description ends with when there are accounts. */
+function accountsSentence(accounts: readonly GithubAccountSummary[]): string {
+  const listed = accounts.map(({ name, approveBases, mergeBases }) => {
+    const approves = approveBases.length > 0 ? `approves into ${approveBases.join(', ')}` : 'no approvals';
+    const merges = mergeBases.length > 0 ? `merges into ${mergeBases.join(', ')}` : 'no merges';
+    return `${name} (${approves}; ${merges})`;
+  });
+  return (
+    `Accounts on this host: ${listed.join(', ')}. Use account only for those two forms; everything else is gh as ` +
+    'the bot.'
+  );
+}
+
+/**
+ * The `gh` tool as `tools/list` answers it: {@link GH_TOOL}, its description ending with the accounts of
+ * {@link listGithubAccounts} when there are any — read again on every list, so a session sees the config as it is.
+ * Without accounts it is {@link GH_TOOL} itself.
+ */
+export function ghToolFor(env: NodeJS.ProcessEnv): typeof GH_TOOL {
+  const accounts = listGithubAccounts(env);
+  if (accounts.length === 0) return GH_TOOL;
+  return { ...GH_TOOL, description: `${GH_TOOL.description} ${accountsSentence(accounts)}` };
+}
+
 /**
  * A `gh` call with `account`: name, then argv, then the account and its section, then the op — each refused before
  * anything runs. Never spawns gh. Never throws.
@@ -663,8 +754,9 @@ class DevToolsMcpServer extends BaseMcpServer {
     }
   }
 
+  /** Called on every `tools/list`: the account list is read then. */
   defineTools(): ToolDefinition[] {
-    return [GH_TOOL];
+    return [ghToolFor(process.env)];
   }
 
   async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
