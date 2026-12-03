@@ -821,21 +821,22 @@ export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage |
       logger.warn('llmux key usage unavailable: a count of a held key has the wrong shape', { what });
       return null;
     };
-    let keysWithRequests = 0;
+    // A row that names no key may be a held key's: skipping it could hide that key's requests, so it too is unknown.
+    const used = new Set<string>();
     let requests = 0;
     for (const row of rows) {
-      // A row that names no tenant may be a held key's: skipping it could hide that key's requests.
-      if (typeof row?.tenant !== 'string') return malformed('tenant');
+      if (typeof row?.tenant !== 'string' || row.tenant === '') return malformed('tenant');
       if (!heldIds.has(row.tenant)) continue;
       const n = countOf(row.requests);
       if (n === null) return malformed('requests');
-      if (n > 0) keysWithRequests += 1;
+      if (n > 0) used.add(row.tenant);
       requests += n;
     }
     let retiredSecretRequests = 0;
     for (const entry of keys) {
       const id = nonEmptyString(entry?.id);
-      if (!id || !heldIds.has(id)) continue;
+      if (!id) return malformed('key id');
+      if (!heldIds.has(id)) continue;
       // llmux leaves `retired_secret` out for a key no replaced secret came back for.
       if (entry.retired_secret === undefined || entry.retired_secret === null) continue;
       const n = countOf((entry.retired_secret as { requests?: unknown }).requests);
@@ -845,7 +846,7 @@ export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage |
     return {
       window: HELD_TENANT_KEY_USAGE_WINDOW,
       heldKeys: held.length,
-      keysWithRequests,
+      keysWithRequests: used.size,
       requests,
       retiredSecretRequests,
     };

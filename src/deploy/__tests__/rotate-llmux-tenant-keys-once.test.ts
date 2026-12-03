@@ -65,6 +65,11 @@ function fakeLlmux(keys: FakeKey[]) {
     calls.push(`${init?.method ?? 'GET'} ${route}`);
     if (down) throw new Error('connect ECONNREFUSED');
     if (route === '/llmux/keys') {
+      if (usage) {
+        // With the usage view on, the list is slow too, so a caller that does not wait for both would rotate first.
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        calls.push('answered keys');
+      }
       return json({
         keys: keys.map(({ secret: _s, ...k }) => (retired[k.id] ? { ...k, retired_secret: retired[k.id] } : k)),
       });
@@ -267,6 +272,7 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     expect(llmux.calls.indexOf('answered usage')).toBeGreaterThanOrEqual(0);
     expect(llmux.calls.indexOf('answered usage')).toBeLessThan(firstRotate);
     expect(llmux.calls.filter((c, i) => c === 'GET /llmux/keys' && i < firstRotate)).toHaveLength(2);
+    expect(llmux.calls.filter((c, i) => c === 'answered keys' && i < firstRotate)).toHaveLength(2);
     expect(JSON.stringify(usage)).not.toMatch(/Ann|Bob|Cy|example|k-new|k-other|local/);
   });
 
@@ -309,10 +315,18 @@ describe('rotateLlmuxTenantKeysOnce', () => {
           { tenant: 42 as unknown as string, requests: 9 },
         ]);
       },
+      () => {
+        // A key-list row without an id could be a held key's, with replaced-secret requests on it.
+        llmux.setUsage([{ tenant: 'k-new1', requests: 4 }]);
+        llmux.keys.push({ id: '', name: 'Ann', key_prefix: 'lmk-x', revoked_at_ms: null, secret: 'x' });
+        llmux.retired[''] = { requests: 5, last_ms: 1 };
+      },
     ];
+    const keysBefore = llmux.keys.length;
     for (const arrange of cases) {
       fs.rmSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), { force: true });
       for (const id of Object.keys(llmux.retired)) delete llmux.retired[id];
+      llmux.keys.length = keysBefore;
       arrange();
       expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('done');
       expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toBeNull();
@@ -320,6 +334,7 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     // Rows of keys this soma-work does not hold are not read at all — their shape does not matter.
     fs.rmSync(path.join(dir, ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER), { force: true });
     for (const id of Object.keys(llmux.retired)) delete llmux.retired[id];
+    llmux.keys.length = keysBefore;
     llmux.setUsage([
       { tenant: 'k-new1', requests: 4 },
       { tenant: 'k-other', requests: 'lots' },
@@ -341,6 +356,23 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     expect(result.outcome).toBe('done');
     expect(result.rotated).toEqual(['U1', 'U2']);
     expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toBeNull();
+  });
+
+  it('two usage rows for one held key count that key once', async () => {
+    await ensureTenantKey('U1', { name: 'Ann' });
+    await ensureTenantKey('U2', { name: 'Bob' });
+    llmux.setUsage([
+      { tenant: 'k-new1', requests: 3 },
+      { tenant: 'k-new1', requests: 2 },
+    ]);
+
+    await rotateLlmuxTenantKeysOnce(params());
+
+    expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toMatchObject({
+      heldKeys: 2,
+      keysWithRequests: 1,
+      requests: 5,
+    });
   });
 
   it('a later boot after an unavailable first snapshot keeps it unknown (null) and does not read the use again', async () => {
