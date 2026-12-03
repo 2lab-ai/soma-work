@@ -1,6 +1,6 @@
 # 44 — dev-tools 분리: 구조와 시나리오별 경로
 
-Status: planned · Date: 2026-12-03 · 에픽 #1578
+Status: in-progress — §1–§4 shipped (2026-12-03: #1585 · #1588 · #1590), §6은 43 결정 10을 기다림 · Date: 2026-12-03 · 에픽 #1578
 한 층 위(무엇을) = [`43-dev-tools-split-spec.md`](43-dev-tools-split-spec.md) · 앞선 구조 = [`25`](25-env-access-architecture.md) ·
 [`31`](31-phone-calls-architecture.md) · [`33`](33-secret-access-architecture.md) · [`42`](42-remote-node-architecture.md) R6
 

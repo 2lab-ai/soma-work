@@ -28,6 +28,12 @@ Status: in-progress · 작성 2026-12-03 · 기준 커밋 main `cbe0356fe` · �
 
 > /zworkflow:using-dotprd 배포까지 진행
 
+### SSOT_5 — 2026-12-03 (원문, 계정 주소만 치환)
+
+> dev-tools에 gh에서도 `<AI 작업 계정 메일>`도 추가로 추가할 수 있도록해줘. 고를수 있도록 지금 이지랄함
+
+(봇이 자기 PR을 승인하지 못해 사람에게 넘기던 카드를 붙여 보냄 — 43 결정 12.)
+
 ## 확정 스코프
 
 - server-tools에는 환경 서버를 다루는 도구만 남긴다: `list` · `list_service` · `list_stack` · `logs` · `ssh_exec` · `login` ·
