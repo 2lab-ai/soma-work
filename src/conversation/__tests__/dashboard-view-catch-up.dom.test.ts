@@ -25,6 +25,8 @@
  *       frame loop stops
  *   C11 the chat and the work log, given data while catching up, land their new rows right after they draw them
  *       (a microtask after the element's render) — also when they draw in a frame callback after the loop's
+ *   C12 a page the browser stopped painting without a word (no visibilitychange — a covered window on Linux Wayland):
+ *       the frame it asked for comes late, and that frame is a return — the past lands before it is painted
  *
  * Executes the shipped client code cut out of renderDashboardPage()'s template literal; C7 runs it against the
  * installed @2lab.ai/ui.
@@ -86,6 +88,7 @@ const VIEW_FNS = [
   'viewFinishMotion',
   'viewFinishLoop',
   'viewLandSoon',
+  'viewProbe',
 ];
 const VIEW_VARS = [
   'VIEW_SETTLE_QUIET_MS',
@@ -96,6 +99,8 @@ const VIEW_VARS = [
   '_viewHolds',
   '_viewGen',
   '_viewFinishRaf',
+  'VIEW_UNPAINTED_MS',
+  '_viewProbeAt',
 ];
 type View = {
   viewCatchingUp(): boolean;
@@ -566,6 +571,74 @@ describe('the chat and the work log land their rows right after drawing them (C1
     const land = wl.indexOf("if (typeof viewLandSoon === 'function') viewLandSoon();");
     expect(land).toBeGreaterThan(set);
     expect(land).toBeLessThan(wl.indexOf('wlRbSync();')); // inside the branch that set new data
+  });
+});
+
+describe('a page that was not painted catches up like a return (C12)', () => {
+  // A page in view (document.hidden false) whose frames the test hands out late or on time.
+  function unpainted() {
+    let clock = 10_000;
+    const frames: Array<() => void> = [];
+    const row = anim('ls-in@cv-turn', 360);
+    const anims: Anim[] = [row];
+    const doc = { hidden: false, ...scope([], anims) };
+    const v = load<View & { viewProbe(): void }>(VIEW_FNS, VIEW_VARS, {
+      document: doc,
+      performance: { now: () => clock },
+      requestAnimationFrame: (f: () => void) => frames.push(f),
+      cancelAnimationFrame: () => {},
+    });
+    return { v, doc, frames, row, later: (ms: number) => (clock += ms) };
+  }
+
+  it('the frame asked for comes 2 s late: that frame is a return — the past lands, the page catches up', () => {
+    vi.useFakeTimers();
+    const p = unpainted();
+    expect(p.v.viewCatchingUp()).toBe(false);
+    p.v.viewProbe();
+    p.v.viewProbe(); // one frame asked for at a time
+    expect(p.frames).toHaveLength(1);
+    p.later(2_000); // the browser painted nothing for 2 s, and said nothing
+    p.frames.shift()?.();
+    expect(p.v.viewCatchingUp()).toBe(true);
+    expect(p.row.finished).toBe(1); // landed in that very frame, before it is painted
+    // It settles like any return.
+    vi.advanceTimersByTime(400);
+    expect(p.v.viewCatchingUp()).toBe(false);
+  });
+
+  it('a frame on time is nothing; a hidden page asks for none; a page already catching up is left as it is', () => {
+    vi.useFakeTimers();
+    const p = unpainted();
+    p.v.viewProbe();
+    p.later(16);
+    p.frames.shift()?.();
+    expect(p.v.viewCatchingUp()).toBe(false);
+    expect(p.row.finished).toBe(0);
+    // Just under the bar: still nothing.
+    p.v.viewProbe();
+    p.later(1_499);
+    p.frames.shift()?.();
+    expect(p.v.viewCatchingUp()).toBe(false);
+    // Hidden: the visibility path owns it — no frame is asked for.
+    p.doc.hidden = true;
+    p.v.viewProbe();
+    expect(p.frames).toHaveLength(0);
+    // Back through visibilitychange (catching up): a late frame then opens no second window.
+    p.v.viewLeave();
+    p.doc.hidden = false;
+    p.v.viewReturn();
+    const loops = p.frames.length; // the landing loop's frame
+    p.v.viewProbe();
+    p.later(5_000);
+    p.frames.pop()?.();
+    expect(p.v.viewCatchingUp()).toBe(true);
+    expect(p.frames.length).toBe(loops); // the probe's late frame started no second window (no new landing loop)
+  });
+
+  it('the page asks for one frame a second', () => {
+    expect(TEMPLATE).toContain('setInterval(viewProbe, 1000);');
+    expect(TEMPLATE).toMatch(/^var VIEW_UNPAINTED_MS = 1500;$/m);
   });
 });
 

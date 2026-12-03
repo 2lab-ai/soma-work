@@ -458,6 +458,9 @@ install -d -m 700 "${DEPLOY_DIR}/secrets"
   그런 호스트만 `.env`에 `SOMA_SANDBOX_ALLOW_UNAVAILABLE=true`를 명시한다. 그때 비밀 저장소는 정책 단계만 지킨다.
 - 어드민도 샌드박스로 돈다(#1210). 어드민 프로필이 막는 작업(도커 소켓, `launchctl` 같은 시스템 서비스)이 급히 필요하면 그 호스트의
   `.env`에 `SOMA_SANDBOX_OFF_ALLOWED=true`를 두고 재시작한다 — 그때만 어드민의 `sandbox off`가 효과를 낸다. 일이 끝나면 지운다.
+- macOS 호스트에서 비어드민 세션의 `gh`가 `x509: OSStatus -26276`으로 TLS 확인에 실패하면 `.env`에
+  `SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION=1`을 두고 재시작한다 — 모든 샌드박스 세션이 gh TLS(trustd 조회)를 얻고,
+  그 뒤로는 어느 세션이든 봇으로 `gh`를 써 GitHub에 닿는다.
 - 어떤 모델도 배포(설정 디렉터리 · 실행 코드 · 봇의 cwd · `data` · `plugins`)를 쓰지 못한다. 그래서 `BASE_DIRECTORY`(세션 작업
   디렉터리)는 배포 밖에 둔다 — 안에 두면 그 세션은 자기 디렉터리에 쓰지 못한다(저장소 체크아웃에서 봇을 띄우는 개발 모드도 같다).
   봇의 cwd가 `/`처럼 샌드박스 쓰기 디렉터리(`/tmp/{uid}`, 임시 디렉터리)를 품으면 그 경로는 보호에서 빠지고 에러 로그가 남는다 —
@@ -592,7 +595,7 @@ Deploy 스텝은 이 스크립트를 두 번 부른다:
 - 어드민 버튼(env-access WU4, #1212): **✅ 수락 (이 스레드)** = 그 요청자가 그 스레드에서만 12시간 동안 그 스킬을 쓴다
   (한 배포가 같은 스킬을 여러 번 부르므로 그 실행 한 번이다. 메모리에만 있어 재시작하면 사라진다). **❌ 거절** = 허용 없음.
   **📋 이 스킬 항상** = 그 요청자에게 그 스킬을 영구 허용. **🌐 `<환경>` 전체 항상** = 그 스킬이 속한 환경(아래)의 모든
-  스킬과 그 환경 서버의 server-tools 도구(`ssh_exec`·`gh_pr` 포함)를 그 요청자에게 영구 허용 — 스킬이 어느 환경에도
+  스킬과 그 환경 서버의 server-tools 도구(`ssh_exec`·GitHub 승인 · 머지 포함)를 그 요청자에게 영구 허용 — 스킬이 어느 환경에도
   속하지 않으면 이 버튼은 없다. WU4 전에 나간 카드의 **🌐 모든 환경 스킬 항상 허용**은 계속 처리된다.
   영구 허용은 `DATA_DIR/env-skill-grants.json`(`{allowAll, perSkill, perEnvironment}`)에 원자적으로 저장된다.
 - 환경 = `config.json` `server-tools`의 한 절에 `envUser`(`env:<org>-dev2`)와 `skills`(`plugin:skill` 또는 `plugin:*`)를

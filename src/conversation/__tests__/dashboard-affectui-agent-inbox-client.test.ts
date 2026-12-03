@@ -366,7 +366,15 @@ type Plan = {
   load: string;
   announce: unknown;
 };
-function boardHarness(opts: { boardLoad?: string; expanded?: string[]; groupOpen?: Record<string, boolean> } = {}) {
+function boardHarness(
+  opts: {
+    boardLoad?: string;
+    expanded?: string[];
+    groupOpen?: Record<string, boolean>;
+    showSleeping?: boolean;
+    showArchives?: boolean;
+  } = {},
+) {
   const kanban: {
     _ibPlan?: Plan;
     data?: { columns: Array<Record<string, unknown>>; expanded: string[]; load: string; announce: unknown };
@@ -383,6 +391,7 @@ function boardHarness(opts: { boardLoad?: string; expanded?: string[]; groupOpen
     [
       'toNum',
       'planDoneColumn',
+      'awaitArchiveSplit',
       'doneTimeOf',
       'dayKeyOf',
       'doneDayLabel',
@@ -439,8 +448,8 @@ function boardHarness(opts: { boardLoad?: string; expanded?: string[]; groupOpen
       syncCronLane: () => {},
       cronLaneSlots: () => [],
       paintCronLaneCards: () => {},
-      showArchives: false,
-      showSleeping: true,
+      showArchives: opts.showArchives ?? false,
+      showSleeping: opts.showSleeping ?? true,
       _revealedKey: null,
       _doneGroupOpen: opts.groupOpen ?? Object.create(null),
       _expanded: expanded,
@@ -578,6 +587,128 @@ describe('renderBoard → the board element: NEEDS YOU · RUNNING · DONE by fin
     expect(h.calls.deepLink).toBe(2);
   });
 });
+// Z 2026-12-01 — "질문이 있는데 시간이 지나서 아카이브 되는 것들은 응답 필요 밑에 어두운 노란색으로 그 밑에 응답 대기
+// 아카이브를 별도로 만들어서 거기에 리스트 추가해줘. 완료된 이슈랑 섞으면 찾기가 힘들어짐. (디폴트로 접혀 있는 아카이브)"
+describe('renderBoard → 응답 대기 아카이브: a closed card still waiting on an answer, folded under 응답 필요', () => {
+  const now = Date.now();
+  const s = (key: string, over: Record<string, unknown> = {}) => ({
+    key,
+    lastActivity: new Date(now).toISOString(),
+    ...over,
+  });
+  const board = () => ({
+    waiting: [s('w1')],
+    working: [],
+    idle: [s('d1', { doneAt: now - MIN })],
+    closed: [
+      // asleep with its question open (the screenshot's card) · archived by that sleep's expiry while it waited
+      s('q-sleep', { doneAt: now - 2 * MIN, sessionState: 'SLEEPING', awaitingArchive: true }),
+      s('q-arch', { doneAt: now - 3 * MIN, terminated: true, awaitingArchive: true }),
+      // finished work that went to sleep, and a closed one: 완료 as before
+      s('z-sleep', { doneAt: now - 4 * MIN, sessionState: 'SLEEPING' }),
+      s('z-arch', { doneAt: now - 5 * MIN, terminated: true }),
+    ],
+  });
+  type Group = { id: string; label: string; open: boolean; keys: string[] };
+  const groupOf = (h: ReturnType<typeof boardHarness>) => (h.kanban._ibPlan as Plan).cols[0].groups as Group[];
+
+  it('folded by default: one group at the foot of 응답 필요, its cards counted as stubs, never drawn', () => {
+    const h = boardHarness();
+    h.m.renderBoard(board(), false);
+    const plan = h.kanban._ibPlan as Plan;
+    expect(plan.cols[0].id).toBe('waiting');
+    expect(plan.cols[0].keys).toEqual(['w1']);
+    expect(groupOf(h)).toEqual([
+      { id: 'await-archive', label: '응답 대기 아카이브', open: false, keys: ['q-sleep', 'q-arch'] },
+    ]);
+    const st = h.m.state();
+    expect(st.drawn['q-sleep']).toBeUndefined();
+    expect(st.data['q-sleep']).toEqual({ id: 'q-sleep', title: '', status: 'idle', bodyMode: 'slot' });
+    expect(st.host['q-sleep']).toBe(h.kanban);
+    // The element gets the group under the column's own cards (inboxPaint): it counts them; a closed group draws none.
+    const col = (h.kanban.data?.columns ?? [])[0] as {
+      cards: Card[];
+      groups: Array<{ id: string; open: boolean; cards: Card[] }>;
+    };
+    expect(col.cards.map((c) => c.id)).toEqual(['w1']);
+    expect(col.groups.map((g) => [g.id, g.open, g.cards.map((c) => c.id)])).toEqual([
+      ['await-archive', false, ['q-sleep', 'q-arch']],
+    ]);
+  });
+
+  it('they leave 완료: its day groups hold only the finished work', () => {
+    const h = boardHarness({ showArchives: true });
+    h.m.renderBoard(board(), false);
+    const done = (h.kanban._ibPlan as Plan).cols[2];
+    const inDone = (done.groups ?? []).flatMap((g) => g.keys);
+    expect(inDone).toEqual(expect.arrayContaining(['d1', 'z-sleep', 'z-arch']));
+    expect(inDone).not.toContain('q-sleep');
+    expect(inDone).not.toContain('q-arch');
+  });
+
+  it('the reader opens it (ui-group-toggle → _doneGroupOpen): the group opens and draws its cards', () => {
+    const h = boardHarness({ groupOpen: { 'await-archive': true } });
+    h.m.renderBoard(board(), false);
+    expect(groupOf(h)[0].open).toBe(true);
+    expect(h.m.state().drawn['q-sleep']).toBe(true);
+    expect(h.m.state().drawn['q-arch']).toBe(true);
+  });
+
+  it('every such card, whatever the 휴면 / 보관함 toggles hide from 완료', () => {
+    const h = boardHarness({ showSleeping: false, showArchives: false });
+    h.m.renderBoard(board(), false);
+    expect(groupOf(h)[0].keys).toEqual(['q-sleep', 'q-arch']);
+  });
+
+  it('nothing waiting in the archive: 응답 필요 has no group (and no change to the announcement)', () => {
+    const h = boardHarness();
+    const b = board();
+    b.closed = b.closed.filter((c) => !('awaitingArchive' in c));
+    h.m.renderBoard(b, false);
+    expect((h.kanban._ibPlan as Plan).cols[0].groups).toBeUndefined();
+    // The announcement and the dock badge count what needs an answer now (the live 응답 필요), as before.
+    const h2 = boardHarness();
+    h2.m.renderBoard(board(), false);
+    expect(h2.kanban.data?.announce).toEqual({ needs: 1, running: 0 });
+  });
+
+  it('the dark yellow: one sheet in the board element’s shadow root, written once; the colour from :root by theme', () => {
+    const appended: Array<{ attrs: Record<string, string>; textContent: string }> = [];
+    const root = {
+      querySelector: (sel: string) => (sel === 'style[data-await-archive]' && appended.length ? appended[0] : null),
+      appendChild: (el: { attrs: Record<string, string>; textContent: string }) => appended.push(el),
+    };
+    const doc = {
+      createElement: () => ({
+        attrs: {} as Record<string, string>,
+        textContent: '',
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+        },
+      }),
+    };
+    const { awaitArchivePaint } = loadWithState<{ awaitArchivePaint(host: unknown): void }>(
+      ['awaitArchivePaint'],
+      [],
+      { document: doc },
+      'function state() {}',
+    );
+    awaitArchivePaint({ shadowRoot: root });
+    awaitArchivePaint({ shadowRoot: root });
+    awaitArchivePaint({}); // not upgraded yet: nothing
+    expect(appended).toHaveLength(1);
+    expect(appended[0].attrs).toEqual({ 'data-await-archive': '' });
+    expect(appended[0].textContent).toContain(
+      '.ib-group[data-group="await-archive"] > .ib-group-head { color: var(--await-archive); }',
+    );
+    expect(clientFn('renderBoard')).toContain("if (typeof awaitArchivePaint === 'function') awaitArchivePaint(kb);");
+    expect(TEMPLATE).toContain(':root { --await-archive: color-mix(in srgb, var(--yellow) 70%, #000); }');
+    expect(TEMPLATE).toContain(
+      '[data-theme="light"] { --await-archive: color-mix(in srgb, var(--yellow) 85%, #000); }',
+    );
+  });
+});
+
 describe('renderBoard → an epic’s children right under its card (E4 ⑨c, #725)', () => {
   const now = Date.now();
   const s = (key: string, over: Record<string, unknown> = {}) => ({

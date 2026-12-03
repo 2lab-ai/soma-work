@@ -45,9 +45,10 @@ export function createCwdReader(
   if (platform === 'darwin') {
     return async (pids) => {
       if (pids.length === 0) return new Map();
-      // -a: AND the selections (this pid list AND the cwd descriptor); -w: no warnings on stderr; -F pn: parseable.
+      // -a: AND the selections (this pid list AND the cwd descriptor); -w: no warnings on stderr; -b: no kernel calls
+      // that can block (a stalled mount once held 350 pids for 20 s; with -b they answer in about one); -F pn: parseable.
       // lsof exits 1 when any listed pid is gone (one exited since the sample); what it printed for the others stands.
-      const out = await run('/usr/sbin/lsof', ['-a', '-w', '-d', 'cwd', '-F', 'pn', '-p', pids.join(',')]).catch(
+      const out = await run('/usr/sbin/lsof', ['-a', '-w', '-b', '-d', 'cwd', '-F', 'pn', '-p', pids.join(',')]).catch(
         (err: { code?: unknown; stdout?: unknown }) => {
           if (err?.code === 1 && typeof err.stdout === 'string') return err.stdout;
           throw err;

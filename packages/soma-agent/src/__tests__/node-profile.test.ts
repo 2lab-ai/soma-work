@@ -451,6 +451,19 @@ describe('materializeProfile', () => {
     expect(folders).toContain(path.join(n.workRoot, 'agent'));
   });
 
+  // Required bot review of #1564 at 7560a189 (P1): the hard-link rule of the CLI's PATH holds for the programs the node
+  // runs by path too — an entry point this user may write, with another name inside the work root, stands for `/`.
+  it('an agent script with a hard link inside the work root stands for / (refused); one with a single name does not', () => {
+    const n = node('hardlinked-entry');
+    const home = path.join(dir, 'hardlinked-entry');
+    fs.mkdirSync(path.join(home, 'opt', 'agent'), { recursive: true });
+    const program = path.join(home, 'opt', 'agent', 'cli.js');
+    fs.writeFileSync(program, '');
+    expect(programFolders({}, ['/usr/bin/env', program], [n.workRoot])).not.toContain('/');
+    fs.linkSync(program, path.join(n.workRoot, 'cli-alias.js'));
+    expect(programFolders({}, ['/usr/bin/env', program], [n.workRoot])).toContain('/');
+  });
+
   // … and as Node.js reads a script's path (`..` collapsed first): lexically inside the work root, though the OS's walk
   // through the link lands on a harmless copy elsewhere.
   it('review round 4 of #1564: an agent script whose collapsed spelling lies in the work root stands for /', () => {

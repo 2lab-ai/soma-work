@@ -75,6 +75,8 @@ function portOf(queue: FollowupQueue, extras: Partial<FollowupQueuePort> = {}): 
     unsteerAll: (s, r) => queue.unsteerAll(s, r),
     markDelivered: (s, i, e) => queue.markDelivered(s, i, e),
     resumeInterrupted: (s, i, e) => queue.resumeInterrupted(s, i, e),
+    resumeItem: (s, i, e) => queue.resumeItem(s, i, e),
+    parkItems: (s, ids, r) => queue.parkItems(s, ids, r),
     ...extras,
   };
 }
@@ -1810,5 +1812,129 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
     await runInitial(h, { result: 'safe' });
 
     expect(h.dispatcher.drainHalt(SESSION)).toEqual({ reason: 'blocked', detail: 'awaiting user choice' });
+  });
+});
+
+/**
+ * 04 A42 (dev 2026-12-03) — Send now on a parked row releases THAT row inside the dispatcher's synchronous fence,
+ * together with its reservation, and parks it again on every path that does not dispatch it. Released earlier (by
+ * the caller, before the awaits), a drain at a turn boundary could claim the plain `queued` row and run a press the
+ * dispatcher then refused (review-of-legends P1 on #1587).
+ */
+describe('FollowupDispatcher send now on a parked row (04 A42)', () => {
+  function parkedHarness(overrides: Partial<FollowupDispatcherDeps> = {}, extras: Partial<FollowupQueuePort> = {}) {
+    const h = harness(overrides);
+    const port = portOf(h.queue, extras);
+    const dispatcher = new FollowupDispatcher({
+      dispatch: h.dispatch,
+      interrupt: h.interrupt,
+      invalidateSurface: h.invalidateSurface,
+      authorizeInterrupt: h.authorizeInterrupt,
+      authorizeDispatch: h.authorizeDispatch,
+      notify: (notice) => h.notices.push(notice),
+      ...overrides,
+      queue: port,
+    });
+    return { ...h, dispatcher, queuePort: port };
+  }
+  function parkTwo(h: ReturnType<typeof parkedHarness>): [FollowupItem, FollowupItem] {
+    const a = enqueue(h.queue, event({ ts: '1.1', text: 'older' }));
+    const b = enqueue(h.queue, event({ ts: '1.2', text: 'newer' }));
+    h.queue.parkItems(SESSION, [a.id, b.id], 'held');
+    return [a, b];
+  }
+
+  it('dispatches only the clicked row; its parked sibling and the freeze stay', async () => {
+    const h = parkedHarness();
+    const [a, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result.status).toBe('dispatched');
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    expect(h.dispatch.mock.calls[0][0].message.text).toBe('newer');
+    expect(h.queue.get(SESSION, b.id)?.state).toBe('dispatched');
+    expect(h.queue.get(SESSION, a.id)?.state).toBe('paused');
+    expect(h.queue.freezeReason(SESSION)).toBe('held');
+  });
+
+  it('is never claimable while the press awaits: a drain at a boundary in between finds the row parked', async () => {
+    const gate = deferred<{ allowed: true }>();
+    const h = parkedHarness({ authorizeInterrupt: vi.fn(() => gate.promise) as any });
+    const [, b] = parkTwo(h);
+
+    const sending = click(h, b.id);
+    await tick();
+    // A turn boundary drains while the press is still being authorized.
+    expect(await h.dispatcher.drainNext(SESSION)).toMatchObject({ status: 'idle' });
+    expect(h.queue.get(SESSION, b.id)?.state).toBe('paused');
+
+    gate.resolve({ allowed: true });
+    expect((await sending).status).toBe('dispatched');
+  });
+
+  it('a reservation refused after the release parks the row again under its reason', async () => {
+    const h = parkedHarness({}, { reserve: () => ({ ok: false, reason: 'busy' }) });
+    const [, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result).toMatchObject({ status: 'rejected' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('a dispatch the author may not run parks the row again (not back in line) — and halts nothing', async () => {
+    const h = parkedHarness({
+      authorizeDispatch: vi.fn(async () => ({ allowed: false, reason: 'cwd changed' })) as any,
+    });
+    const [, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result).toMatchObject({ status: 'rejected', reason: 'dispatch-denied' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    // The held row is out of line; an `authorization` halt (no healthy run lifts it) would only strand later rows.
+    expect(h.dispatcher.drainHalt(SESSION)).toBeUndefined();
+  });
+
+  it('a question the running turn opened while the press was being authorized keeps the row parked', async () => {
+    const gate = deferred<{ allowed: true }>();
+    let question: string | undefined;
+    const h = parkedHarness({
+      authorizeInterrupt: vi.fn(() => gate.promise) as any,
+      parkedReleaseBlock: () => question,
+    });
+    h.dispatcher.runInitial(SESSION, event({ ts: '1.0', text: 'running turn' }));
+    const [, b] = parkTwo(h);
+
+    const sending = click(h, b.id);
+    await tick();
+    // The turn asks its person something while the press waits for authorization.
+    question = 'a question is still waiting for an answer';
+    gate.resolve({ allowed: true });
+    const result = await sending;
+
+    expect(result).toMatchObject({ status: 'rejected', reason: 'interrupt-denied' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    expect(h.interrupt).not.toHaveBeenCalled();
+    expect(h.dispatcher.isBusy(SESSION)).toBe(true);
+  });
+
+  it('an interrupt that fails puts the row back on hold; the live turn keeps its slot and its drain takes nothing', async () => {
+    const h = parkedHarness({ interrupt: vi.fn(async () => Promise.reject(new Error('no handle'))) as any });
+    h.dispatcher.runInitial(SESSION, event({ ts: '1.0', text: 'running turn' }));
+    const [, b] = parkTwo(h);
+
+    const result = await click(h, b.id);
+
+    expect(result).toMatchObject({ status: 'rejected', reason: 'interrupt-failed' });
+    expect(h.queue.get(SESSION, b.id)).toMatchObject({ state: 'paused', stateReason: 'held' });
+    expect(h.dispatcher.isBusy(SESSION)).toBe(true);
+    // The live turn ends healthy: its boundary drains nothing — the row stays held.
+    h.pending[0].settle({ result: 'safe' });
+    await tick();
+    expect(await h.dispatcher.drainNext(SESSION)).toMatchObject({ status: 'idle' });
+    expect(h.queue.get(SESSION, b.id)?.state).toBe('paused');
   });
 });

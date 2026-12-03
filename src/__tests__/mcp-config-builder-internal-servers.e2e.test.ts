@@ -4,8 +4,18 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { WebClient } from '@slack/web-api';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpManager } from '../mcp-manager';
+
+// A real directory, not `/tmp/...`: the bot's dev-tools hosts.yml is written under DATA_DIR by the symlink-hardened
+// writer, and on macOS `/tmp` is a symlink.
+const { E2E_DATA_DIR } = vi.hoisted(() => {
+  const fs = require('node:fs') as typeof import('node:fs');
+  const os = require('node:os') as typeof import('node:os');
+  const path = require('node:path') as typeof import('node:path');
+  return { E2E_DATA_DIR: fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'packages-srp-e2e-data-'))) };
+});
+afterAll(() => fs.rmSync(E2E_DATA_DIR, { recursive: true, force: true }));
 
 const { sharedStore } =
   require('@soma/process-shared/permission/shared-store.js') as typeof import('somalib/permission/shared-store');
@@ -17,11 +27,18 @@ vi.mock('../env-paths', async (importOriginal) => {
   return {
     ...orig,
     CONFIG_FILE: '/tmp/__nonexistent_packages_srp_e2e_config__.json',
-    DATA_DIR: '/tmp/packages-srp-e2e-data',
+    DATA_DIR: E2E_DATA_DIR,
   };
 });
 
+import { isAdminUser, resetAdminUsersCache } from '../admin-utils';
+import { clearAgentGhConfigDir, getAgentGhConfigDir, writeAgentGhHosts } from '../github/agent-gh-config';
+import { Logger } from '../logger';
 import { McpConfigBuilder } from '../mcp-config-builder';
+
+// Token-shaped fixtures, assembled so no scanner reads them as real credentials.
+const BOT_APP_TOKEN = ['ghs', 'e2eE2eE2'.repeat(5)].join('_');
+const SOMEONE_ELSES_TOKEN = ['gho', 'Pp7Qq6Rr'.repeat(4)].join('_');
 
 function createMockMcpManager(): McpManager {
   return {
@@ -137,7 +154,7 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
       user: 'U123',
     });
     // One grants file: the child writes where the main process reads (#621).
-    expect(servers['mcp-tool-permission'].env.SOMA_DATA_DIR).toBe('/tmp/packages-srp-e2e-data');
+    expect(servers['mcp-tool-permission'].env.SOMA_DATA_DIR).toBe(E2E_DATA_DIR);
     expect(JSON.parse(servers.cron.env.SOMA_CRON_CONTEXT)).toEqual({
       channel: 'C123',
       threadTs: '1700000000.000000',
@@ -492,6 +509,161 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
         secondServer?.instance?.close().catch(() => undefined),
       ]);
     }
+  });
+
+  describe('dev-tools: gh as the bot, outside the sandbox', () => {
+    const slack = { channel: 'C123', threadTs: '1700000000.000000', user: 'U123' };
+    const keys = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_CONFIG_DIR', 'ADMIN_USERS'] as const;
+    let saved: Record<string, string | undefined>;
+    let dirs: string[];
+
+    beforeEach(() => {
+      saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+      for (const key of keys) delete process.env[key];
+      process.env.ADMIN_USERS = 'UADMIN0001';
+      resetAdminUsersCache();
+      clearAgentGhConfigDir();
+      dirs = [];
+    });
+    afterEach(() => {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      resetAdminUsersCache();
+      clearAgentGhConfigDir();
+      for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(path.join(E2E_DATA_DIR, 'dev-tools-gh'), { recursive: true, force: true });
+    });
+
+    /** Serves a bot-owned hosts.yml the way the App token refresh does. */
+    async function serveBotGhConfig(): Promise<string> {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-tools-e2e-')));
+      dirs.push(dir);
+      await writeAgentGhHosts(dir, BOT_APP_TOKEN);
+      return dir;
+    }
+
+    /**
+     * The SDK hands every MCP server config to the CLI on its command line (`--mcp-config <json>`), where other
+     * processes can read it: no server's env or args may carry the GitHub token, or anything token-shaped.
+     */
+    function expectNoGithubTokenInServerConfigs(config: {
+      mcpServers?: Record<string, { env?: unknown; args?: unknown }>;
+    }): void {
+      for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
+        const visible = JSON.stringify({ env: server.env ?? {}, args: server.args ?? [] });
+        expect(visible, name).not.toContain(BOT_APP_TOKEN);
+        expect(visible, name).not.toMatch(/gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/);
+      }
+    }
+
+    it('a non-admin Slack turn gets dev-tools and mcp__dev-tools when the bot GitHub config dir is served', async () => {
+      const dir = await serveBotGhConfig();
+      // The served dir wins over the token, as it does for agent shells (query-env-builder).
+      process.env.GITHUB_TOKEN = BOT_APP_TOKEN;
+      process.env.GH_TOKEN = SOMEONE_ELSES_TOKEN;
+      expect(isAdminUser(slack.user)).toBe(false);
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+      const server = config.mcpServers?.['dev-tools'];
+      expect(server).toBeDefined();
+      expect(path.basename(executablePath(server))).toMatch(/^dev-tools-mcp-server\.(ts|js)$/);
+      expect(server.env).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir });
+      expect(config.allowedTools).toContain('mcp__dev-tools');
+      expectNoGithubTokenInServerConfigs(config);
+      // The served dir is used as is: nothing is written for dev-tools.
+      expect(fs.existsSync(devToolsDir())).toBe(false);
+    });
+
+    const devToolsDir = () => path.join(E2E_DATA_DIR, 'dev-tools-gh');
+    const hostsYaml = (token: string) =>
+      `github.com:\n    oauth_token: ${token}\n    user: x-access-token\n    git_protocol: https\n`;
+
+    it("without a served dir, the daemon's own GITHUB_TOKEN goes into a bot-owned hosts.yml under DATA_DIR", async () => {
+      process.env.GITHUB_TOKEN = BOT_APP_TOKEN;
+      process.env.GH_TOKEN = SOMEONE_ELSES_TOKEN;
+      process.env.GH_CONFIG_DIR = '/tmp/someone-elses-gh';
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+      // One identity source for the server: a directory. The token itself is in no server's config.
+      expect(config.mcpServers?.['dev-tools'].env).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: devToolsDir() });
+      expect(config.allowedTools).toContain('mcp__dev-tools');
+      expectNoGithubTokenInServerConfigs(config);
+      const file = path.join(devToolsDir(), 'hosts.yml');
+      expect(fs.readFileSync(file, 'utf8')).toBe(hostsYaml(BOT_APP_TOKEN));
+      expect(fs.lstatSync(file).isFile()).toBe(true);
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(devToolsDir()).mode & 0o777).toBe(0o700);
+      // Agent shells keep what they had: this dir is the dev-tools server's, not served as their GH_CONFIG_DIR.
+      expect(getAgentGhConfigDir()).toBeUndefined();
+    });
+
+    it('rewrites the bot hosts.yml only when it changed, and restores its mode', async () => {
+      process.env.GITHUB_TOKEN = BOT_APP_TOKEN;
+      const builder = new McpConfigBuilder(createMockMcpManager());
+      await builder.buildConfig(slack);
+      const file = path.join(devToolsDir(), 'hosts.yml');
+      const first = fs.statSync(file).ino;
+      await builder.buildConfig(slack);
+      expect(fs.statSync(file).ino).toBe(first);
+      fs.chmodSync(file, 0o644);
+      await builder.buildConfig(slack);
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      const second = fs.statSync(file).ino;
+      expect(second).not.toBe(first);
+      const next = ['ghp', 'nextNext'.repeat(5)].join('_');
+      process.env.GITHUB_TOKEN = next;
+      await builder.buildConfig(slack);
+      expect(fs.readFileSync(file, 'utf8')).toBe(hostsYaml(next));
+      expect(fs.statSync(file).ino).not.toBe(second);
+    });
+
+    it('a write that fails (a planted symlink, a malformed token) offers no dev-tools and never logs the value', async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      try {
+        const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-tools-e2e-elsewhere-')));
+        dirs.push(elsewhere);
+        fs.symlinkSync(elsewhere, devToolsDir());
+        process.env.GITHUB_TOKEN = BOT_APP_TOKEN;
+        const planted = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+        expect(planted.mcpServers?.['dev-tools']).toBeUndefined();
+        expect(planted.allowedTools).not.toContain('mcp__dev-tools');
+        expect(fs.readdirSync(elsewhere)).toEqual([]);
+        fs.unlinkSync(devToolsDir());
+
+        const malformed = `${BOT_APP_TOKEN}\n    user: someone`;
+        process.env.GITHUB_TOKEN = malformed;
+        const bad = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+        expect(bad.mcpServers?.['dev-tools']).toBeUndefined();
+        expect(bad.allowedTools).not.toContain('mcp__dev-tools');
+        expect(fs.existsSync(path.join(devToolsDir(), 'hosts.yml'))).toBe(false);
+
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(warn.mock.calls.filter(([message]) => String(message).includes('dev-tools'))).toHaveLength(2);
+        expect(logged).not.toContain(BOT_APP_TOKEN);
+        expect(logged).not.toContain('e2eE2eE2');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('no bot identity (only GH_TOKEN or GH_CONFIG_DIR, which may be anyone’s) registers no dev-tools', async () => {
+      process.env.GH_TOKEN = SOMEONE_ELSES_TOKEN;
+      process.env.GH_CONFIG_DIR = '/tmp/someone-elses-gh';
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
+      expect(config.mcpServers?.['dev-tools']).toBeUndefined();
+      expect(config.allowedTools).not.toContain('mcp__dev-tools');
+    });
+
+    it('no Slack context registers no dev-tools, identity or not, and writes nothing', async () => {
+      await serveBotGhConfig();
+      const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig();
+      expect(config.mcpServers?.['dev-tools']).toBeUndefined();
+      expect(config.allowedTools).not.toContain('mcp__dev-tools');
+      clearAgentGhConfigDir();
+      process.env.GITHUB_TOKEN = BOT_APP_TOKEN;
+      await new McpConfigBuilder(createMockMcpManager()).buildConfig();
+      expect(fs.existsSync(devToolsDir())).toBe(false);
+    });
   });
 
   it('does not register permission-prompt or its prompt tool without Slack context', async () => {

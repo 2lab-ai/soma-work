@@ -4,9 +4,11 @@ import * as path from 'node:path';
 export type InternalMcpServerName =
   | 'agent'
   | 'cron'
+  | 'dev-tools'
   | 'mcp-tool-permission'
   | 'model-command'
   | 'permission'
+  | 'phone'
   | 'server-tools'
   | 'slack-mcp'
   | 'user-action'
@@ -31,6 +33,11 @@ const INTERNAL_MCP_SERVER_SPECS: Record<InternalMcpServerName, InternalMcpServer
     basename: 'cron-mcp-server',
     packageBinSpecifier: '@soma/mcp-server-cron/bin',
   },
+  'dev-tools': {
+    dir: 'dev-tools',
+    basename: 'dev-tools-mcp-server',
+    packageBinSpecifier: '@soma/mcp-server-dev-tools/bin',
+  },
   'mcp-tool-permission': {
     dir: 'mcp-tool-permission',
     basename: 'mcp-tool-permission-mcp-server',
@@ -45,6 +52,11 @@ const INTERNAL_MCP_SERVER_SPECS: Record<InternalMcpServerName, InternalMcpServer
     dir: 'permission',
     basename: 'permission-mcp-server',
     packageBinSpecifier: '@soma/mcp-server-permission/bin',
+  },
+  phone: {
+    dir: 'phone',
+    basename: 'phone-mcp-server',
+    packageBinSpecifier: '@soma/mcp-server-phone/bin',
   },
   'server-tools': {
     dir: 'server-tools',

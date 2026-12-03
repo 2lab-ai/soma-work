@@ -315,8 +315,11 @@ export interface GoalQueueSession {
   goalLastTurnText?: string;
 }
 
-/** Why a goal stopped (S3): the loop does not drive it until a person opens it again. */
-export type GoalStopWhy = 'judge-failed' | 'start-failed' | 'resume-failed' | 'person-stopped';
+/**
+ * Why a goal stopped (S3): the loop does not drive it until a person opens it again. `unclean-exit` — the previous
+ * process ended without its graceful shutdown, so the boot did not drive the goal on (재개 대기, 2026-12-01).
+ */
+export type GoalStopWhy = 'judge-failed' | 'start-failed' | 'resume-failed' | 'unclean-exit' | 'person-stopped';
 
 /** Why the slot holds a goal in place (D6). */
 export type GoalHoldWhy = 'cap-stop' | 'dashboard-stop' | 'opening-cancelled' | 'owner-pause';

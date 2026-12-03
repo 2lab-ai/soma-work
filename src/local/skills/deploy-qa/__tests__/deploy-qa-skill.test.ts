@@ -11,12 +11,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
  *
  *  - In such a session the `gh` CLI's network calls fail TLS verification, and
  *    the tool policy denies `gh auth token` to everyone (devops-secret-guard).
- *    So a GitHub read is the environment's server-tools `gh_read` (with the
- *    profile's `github.server`; it runs outside the sandbox with the
- *    environment's token, which no session sees), else `gh` in Bash in an admin
- *    session, else `missing: github`.
- *  - The skills define what counts as an answer (an untruncated `gh_read`
- *    result, a `gh` that exits 0).
+ *    So a GitHub read is `gh` in Bash in an admin session or the dev-tools `gh`
+ *    tool (the same argv, run as the bot outside the sandbox) in any other,
+ *    else `missing: github`. The environment's own server-tools reader is gone
+ *    from the skills (#1578): the bot reads the same repositories.
+ *  - The skills define what counts as an answer (a `gh` that exits 0, a
+ *    dev-tools result with `exitCode` 0).
  *  - The preflight answers `partial: <checks>` when only the adapter and/or
  *    lockDir checks fail, and the run then QA's in a defined reduced mode
  *    instead of not running at all.
@@ -28,7 +28,7 @@ const read = (skill: string) => readFileSync(resolve(SKILLS_DIR, skill, 'SKILL.m
 
 const GITHUB_READ = '["api", "-X", "GET", "<path>", "-f", "<key>=<value>", "--jq", "<filter>"]';
 
-describe('post-deploy QA skills read GitHub through the environment reader or gh (env-access, the broker is gone)', () => {
+describe('post-deploy QA skills read GitHub with gh (the broker is gone, #1214; so is the environment reader, #1578)', () => {
   for (const skill of ['deploy-qa', 'qa-issue', 'qa-report']) {
     it(`${skill} uses no gh network command and no token`, () => {
       const md = read(skill);
@@ -56,11 +56,21 @@ describe('post-deploy QA skills read GitHub through the environment reader or gh
     it(`${skill} defines the GitHub read, what counts as an answer, and how to page`, () => {
       const md = read(skill);
       const section = md.slice(md.indexOf('## GitHub reads'), md.indexOf('\n## ', md.indexOf('## GitHub reads') + 1));
-      // #1214: no broker. Without github.server a read is `gh` in Bash; only an admin session's sandbox reaches GitHub.
+      // #1214: no broker. A read is `gh`: in Bash in an admin session, whose sandbox reaches GitHub; in any other,
+      // the dev-tools `gh` tool with the same argv (it runs as the bot outside the sandbox).
       expect(section).not.toContain('devops-tools');
       expect(section).not.toContain('broker');
-      expect(section).toContain('Otherwise read GitHub with `gh` in Bash.');
-      expect(section).toContain("Only an admin session's sandbox reaches GitHub");
+      expect(section).toContain('Read GitHub with `gh`.');
+      expect(section).toContain(
+        "An admin session's sandbox reaches GitHub (with the bot's own App identity): run `gh` in Bash.",
+      );
+      expect(section).toContain(
+        'In a session whose sandbox `gh` fails TLS (non-admin), call `mcp__dev-tools__gh` with the same arguments as an argv array (it runs as the bot outside the sandbox; repository commands need `-R owner/name`; a refused command says what to use instead).',
+      );
+      // The old rule (any non-admin session: no GitHub at all) is gone.
+      expect(section).not.toContain('in any other session `gh` network calls fail TLS verification');
+      expect(section).toContain('with `mcp__dev-tools__gh`, each one element of `args`, unquoted');
+      expect(section).toContain('(from `mcp__dev-tools__gh`: `exitCode` 0 and `truncated` false; read `stdout`)');
       expect(section).toContain(GITHUB_READ);
       expect(section).toContain('`-X GET` keeps the call a read and turns the `-f` pairs into the query string');
       // A branch name holds a `/`: query values go in -f pairs, never after a `?`.
@@ -79,38 +89,21 @@ describe('post-deploy QA skills read GitHub through the environment reader or gh
     });
   }
 
-  // env-access WU5 (#1213): the environment's own reader comes first; without it, `gh` (the broker is gone, #1214).
+  // dev-tools split D2 (#1578): the environment's server-tools reader is gone; the bot reads the same repositories.
   for (const skill of ['deploy-qa', 'qa-issue']) {
-    it(`${skill} reads through the environment's server-tools gh_read when the profile names github.server`, () => {
+    it(`${skill} reads GitHub with gh only, and ignores the old reader key a profile still names`, () => {
       const md = read(skill);
       const section = md.slice(md.indexOf('## GitHub reads'), md.indexOf('\n## ', md.indexOf('## GitHub reads') + 1));
-      // review-of-legends R5 (tests): both readers are named, so the order check cannot pass on a missing one.
-      expect(section).toContain('`mcp__server-tools__gh_read`');
-      expect(section).toContain('read GitHub with `gh` in Bash');
-      // #1214: the broker reader is gone.
-      expect(section).not.toContain('devops-tools');
-      expect(section.indexOf('`mcp__server-tools__gh_read`')).toBeLessThan(
-        section.indexOf('read GitHub with `gh` in Bash'),
-      );
-      expect(section).toContain('When the profile names `github.server`');
-      expect(section).toContain('`{"server": "<github.server>", "path": "<path>", "query": {"<key>": "<value>"}}`');
-      // review-of-legends R5: the server keeps only the filter's fields, before the output cap.
-      expect(section).toContain("put the fields the read's `--jq` filter uses in `fields`");
-      expect(section).toContain('`"fields": ["total_commits", "commits[].sha", "commits[].parents[].sha"]`');
-      expect(section).toContain('A truncated answer is asked again, at most twice');
-      expect(section).toContain('a moved answer (3xx, never followed)');
-      // trinity R5 (fable): a read with no answer is asked once more.
-      expect(section).toContain('A read that got no answer (a timeout or a lost connection) is asked once more.');
-      expect(section).toContain('An answer there is a result whose `truncated` is false');
-      expect(section).toContain('A repository or path it refuses is `missing: github`');
-      // review-of-legends R6 / trinity R6 (astra): a commit by SHA is read only when it is on the read refs.
-      expect(section).toContain("is read only when it is on one of the environment's `github.readRefs`");
-      expect(section).toContain("read an open PR's changes by its number (`pulls/<n>/files`, `pulls/<n>/commits`)");
-      // trinity R1 (astra): a smaller page size restarts the listing and ends it at that size, not at 100.
-      expect(section).toContain('restarting that listing at page 1');
-      expect(section).toContain('a page holding fewer items than that `per_page` — not 100 — ends the listing');
-      expect(section).toContain('Without `github.server`, read with `gh` as below.');
-      expect(md).toContain('`github.server`');
+      // No server-tools GitHub tool anywhere, and no server-tools reader in the GitHub reads.
+      expect(md).not.toContain('server-tools__gh');
+      expect(section).not.toContain('server-tools');
+      expect(section).not.toContain('readRefs');
+      // The section opens with the bot's gh and names the dev-tools tool for a sandbox whose gh fails.
+      expect(section.split('\n').find((l) => l.trim() && !l.startsWith('#'))).toMatch(/^Read GitHub with `gh`\./);
+      expect(section).toContain('`mcp__dev-tools__gh`');
+      // The old profile key is named once, to say it is ignored.
+      expect(md).toContain("- A profile's `github.server` is ignored: GitHub is read with `gh` (GitHub reads).");
+      expect(md.split('github.server')).toHaveLength(2);
     });
   }
 
@@ -144,9 +137,8 @@ describe('post-deploy QA skills read GitHub through the environment reader or gh
       'a GitHub read of `repos/<owner/repo>` (filter `.full_name`) that answers with that repo, for every repo',
     );
     expect(md).toContain('the GitHub checks are named `github`');
-    // The broker's account field is gone with the broker (#1214); `github.server` is the optional reader.
+    // The broker's account field is gone with the broker (#1214).
     expect(md).not.toContain('github.account');
-    expect(md).toContain('Optional: `github.server`');
   });
 });
 
@@ -496,12 +488,12 @@ describe('deploy-qa $autoz waiver (waive=autoz)', () => {
 });
 
 /**
- * `compare` gets through gh_read only when the broker's installed classifier allows it (#998), and the broker is
- * installed apart from this plugin: a host whose broker predates that rule refuses every compare `policy-denied`
- * (2026-11-06). #1015 then computed the answer with git in a scratch clone, which never runs in a sandboxed deploy
- * session: `git init` cannot write `.git/hooks` or `.git/config` there, and `github.com` is not on the sandbox's
- * domain list. A real deploy session (2026-11-09) walked the commits list through gh_read instead, and that list is
- * now the one documented fallback.
+ * `compare` got through the broker's reader only when the broker's installed classifier allowed it (#998), and the
+ * broker was installed apart from this plugin: a host whose broker predated that rule refused every compare
+ * `policy-denied` (2026-11-06). #1015 then computed the answer with git in a scratch clone, which never runs in a
+ * sandboxed deploy session: `git init` cannot write `.git/hooks` or `.git/config` there, and `github.com` is not on
+ * the sandbox's domain list. A real deploy session (2026-11-09) walked the commits list through that reader instead,
+ * and that list is now the one documented fallback.
  */
 const LIST_READ =
   '`repos/<owner/repo>/commits` with `"-f", "sha=<sha>", "-f", "per_page=100", "-f", "page=<N>"` and the filter `[.[] | {sha, parents: [.parents[].sha]}]`';

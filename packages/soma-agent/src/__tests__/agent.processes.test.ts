@@ -306,7 +306,9 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const child = escapedChild(marker);
     leftTurn(marker, 'sess-escaped', 'escaped-1');
     h.start({
-      timing: { ...FAST, orphanRetryMs: 300 },
+      // A process that outlives SIGKILL is signalled again each round until the cleanup deadline, and only then is its
+      // turn left unconfirmed (`turn-end.ts`): a short deadline, so each sweep gives up in time.
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
       // It cannot be ended (signals do not land): the turn stays unconfirmed for as long as it runs.
       processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
     });
@@ -329,7 +331,8 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     leftTurn(marker, 'sess-late-ack', 'late-1');
     h.main.ackTurnEnded(false);
     h.start({
-      timing: { ...FAST, orphanRetryMs: 300 },
+      // As above: signals do not land, and a short cleanup deadline lets each sweep give up in time.
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
       processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
     });
     await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-late-ack' && !e.cleared, 15_000);

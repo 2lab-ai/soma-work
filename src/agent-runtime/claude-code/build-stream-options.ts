@@ -30,6 +30,7 @@ import { isSdkEffortLevel } from 'soma-lib';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { isAdminUser } from '../../admin-utils';
+import { moveLlmuxKeyToHelper } from '../../auth/llmux-key-helper';
 import {
   buildRepoContextBlock,
   buildThinkingOption,
@@ -37,7 +38,7 @@ import {
   handleClaudeStderrChunk,
   resolveShowSummary,
 } from '../../claude-handler';
-import { getSandboxAllowUnavailable } from '../../config';
+import { getSandboxAllowUnavailable, getSandboxWeakerNetworkIsolation } from '../../config';
 import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR, SECRETS_DIR } from '../../env-paths';
 import {
   checkEnvironmentToolAccess,
@@ -49,6 +50,7 @@ import {
   envSkillRegistry,
   envSkillSandboxDenyRead,
 } from '../../env-skill-registry';
+import { envToolScope } from '../../env-tool-scope';
 import { loadEnvironments } from '../../env-users';
 import type { IncidentEvidence, IncidentEvidenceConfig } from '../../incident/evidence';
 import { assertIncidentRequest, buildIncidentSdkOptions, type IncidentRequestLike } from '../../incident/sdk-options';
@@ -260,16 +262,17 @@ const NO_NODE_FACTS: PathFactsHost = noPathFacts('the node turn is not connected
 const ENV_SKILL_REASON_PREFIX = 'env-skill: ';
 
 /**
- * A server-tools call step 4 denied because it uses secrets the requester holds no grant for (secret-access WU2,
- * #1338): who asked, which secrets, through which tool and server, in which thread. Names only — never a value.
+ * A call step 4 denied because it uses secrets the requester holds no grant for (secret-access WU2, #1338): who
+ * asked, which secrets, through which tool and server, in which thread. Names only — never a value. The call is a
+ * server-tools call, or one that acts on a server-tools server's section (`envToolScope`, #1578).
  */
 export interface SecretUseDenial {
   requesterId: string;
   names: string[];
-  /** The server-tools tool, without the `mcp__server-tools__` prefix. */
+  /** The tool's own name: a server-tools tool without the `mcp__server-tools__` prefix, `gh` for dev-tools `gh`. */
   tool: string;
   server: string;
-  /** The tool is an admin's by default (`ADMIN_ONLY_SERVER_TOOLS`): the card warns the admin. */
+  /** The tool is an admin's by default (`ADMIN_ONLY_SERVER_TOOLS`, or its scope's): the card warns the admin. */
   adminOnlyTool: boolean;
   channel: string;
   threadTs?: string;
@@ -523,9 +526,10 @@ export async function buildStreamOptions(
         ? deps.sessionRegistry.getSession(slackContext.channel, slackContext.threadTs)?.handoffContext
         : deps.sessionRegistry.getSessionByKey(execCtx.sessionKey)?.handoffContext,
       // Step 4 runs for non-admins only. Host commands (`ssh_exec`, env-access WU2 #1210) and an environment
-      // user's PR approvals and merges (`gh_pr`, WU3 #1211) are an admin's, whatever the server-tools grants
-      // say; the other tools follow the grants. A secret grant (secret-access WU2) opens any server-tools call
-      // whose every secret it covers — never one that uses none.
+      // user's PR approvals and merges (`gh_pr`, WU3 #1211; dev-tools `gh` with `account`, #1578) are an admin's,
+      // whatever the server-tools grants say; the other tools follow the grants. A secret grant (secret-access WU2)
+      // opens any call on a server whose every secret it covers — never one that uses none. Which server a call
+      // acts on, and whether it is admin-only, is `envToolScope`'s answer, one for every tool.
       checkMcpToolPermission: (name, toolInput) => {
         // An environment's grant opens every tool on its servers, admin-only ones included (WU4, #1212).
         const environment = envSkillScope
@@ -533,7 +537,8 @@ export async function buildStreamOptions(
           : undefined;
         if (environment === null) return null;
         // Without it, an admin-only tool stays shut (naming the environment, when it is one's server) …
-        const adminOnly = ADMIN_ONLY_SERVER_TOOLS.get(name);
+        const scope = envToolScope(name, toolInput);
+        const adminOnly = scope?.adminOnly ?? ADMIN_ONLY_SERVER_TOOLS.get(name);
         // … and an ordinary tool keeps following the server-tools grants, on an environment's server too.
         const denied =
           adminOnly !== undefined
@@ -544,7 +549,7 @@ export async function buildStreamOptions(
         if (denied === null) return null;
         // One more way in (secret-access WU2, #1338): every secret the call uses is granted to the requester —
         // always, or in this thread. A call that uses no secret (a host command) never opens this way.
-        if (name.startsWith('mcp__server-tools__')) {
+        if (scope?.server !== undefined) {
           const access = checkSecretAccess(name, toolInput, policyUser, envSkillScope, loadServerToolsSection());
           if (access.kind === 'covered') return null;
           if (access.kind === 'missing') return `${SECRET_USE_REASON}${access.names.join(',')}`;
@@ -638,19 +643,20 @@ export async function buildStreamOptions(
                 }),
               );
           }
-          // A server-tools call that waits on secret grants (secret-access WU2): ask the admins with the 3-answer
-          // card and tell the model which secrets wait. Never awaited — the denial must reach the model now.
+          // A call on a server that waits on secret grants (secret-access WU2): ask the admins with the 3-answer
+          // card and tell the model which secrets wait. Never awaited — the denial must reach the model now. The
+          // tool and server on the card are the call's scope (`gh_pr` and its `server`, `gh` and its `account`).
           if (result.reason.startsWith(SECRET_USE_DENY_PREFIX)) {
             const names = result.reason.slice(SECRET_USE_DENY_PREFIX.length).split(',').filter(Boolean);
-            const server = typeof toolInput?.server === 'string' ? toolInput.server : '';
+            const scope = envToolScope(toolName, toolInput);
             if (deps.onSecretUseDenied && slackContext && names.length > 0) {
               void deps
                 .onSecretUseDenied({
                   requesterId: policyUser,
                   names,
-                  tool: toolName.slice('mcp__server-tools__'.length),
-                  server,
-                  adminOnlyTool: ADMIN_ONLY_SERVER_TOOLS.has(toolName),
+                  tool: scope?.tool ?? toolName,
+                  server: scope?.server ?? '',
+                  adminOnlyTool: (scope?.adminOnly ?? ADMIN_ONLY_SERVER_TOOLS.get(toolName)) !== undefined,
                   channel: slackContext.channel,
                   threadTs: slackContext.threadTs,
                 })
@@ -969,8 +975,13 @@ export async function buildStreamOptions(
     if (sandboxUserDir) {
       sandboxConfig.filesystem.allowWrite = [sandboxUserDir];
     }
+    // macOS trustd lookups, so gh and other Go tools can check TLS certificates: the admin profile always, every other
+    // sandboxed session when the host's operator turned it on.
     if (adminProfile) {
       sandboxConfig.enableWeakerNetworkIsolation = adminProfile.enableWeakerNetworkIsolation;
+    } else if (getSandboxWeakerNetworkIsolation()) {
+      sandboxConfig.enableWeakerNetworkIsolation = true;
+      logger.debug('Weaker network isolation on for a non-admin sandbox (SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION)');
     }
     if (adminProfile) {
       // Every domain is allowed by the rule added to `settings.permissions.allow` below.
@@ -1290,6 +1301,11 @@ export async function buildStreamOptions(
   if (contextUser && !sandboxDisabled) {
     addUploadRoots(options, [workingDirectory, options.env?.CLAUDE_CODE_TMPDIR]);
   }
+
+  // #1581 — the llmux key leaves the agent env (the shell, hooks and stdio MCP servers inherit it): the CLI reads it
+  // through `apiKeyHelper` from a file the sandboxed shell cannot read. A local turn only — the incident and node-card
+  // paths returned above (a node card's upstream is taken from this env on the main side, `llmUpstreamOf`).
+  moveLlmuxKeyToHelper(options, logger);
 
   return attachStderrCapture(options, logger, processOwner);
 }

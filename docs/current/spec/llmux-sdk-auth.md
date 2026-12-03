@@ -25,6 +25,16 @@ There is no change to Slack commands, CCT behavior, model selection or tool poli
    rather than merging the parent environment again. Deleted values remain absent.
    Agent SDK `query(options.env)` sends `/v1/messages` with that `x-api-key`;
    llmux resolves the key to its tenant before routing the selected model.
+   **A local turn (#1581)**: `buildStreamOptions` then moves the key out of
+   `options.env` into an owner-only file under `DATA_DIR/llmux-key-helper/`
+   (named by a hash of the key) and sets `settings.apiKeyHelper` to `cat '<file>'`
+   plus a `Read(<dir>/**)` deny rule (`src/auth/llmux-key-helper.ts`). The CLI runs
+   the helper itself, outside the sandbox; the shell, hooks and stdio MCP servers,
+   which inherit `options.env`, never see the key, and the sandboxed shell cannot
+   read `DATA_DIR`. Measured on CLI 2.1.321: `apiKeySource: apiKeyHelper`, `printenv`
+   in the shell holds no key, the sandbox refuses the file to the shell. Side calls
+   (titles, summaries, the guardian) run no shell and keep the key in `options.env`;
+   node-card turns keep it on the main side (`llmUpstreamOf`).
 4. **Effects**: only the new per-call map changes; no process-global env writes,
    persisted settings changes, key rotation, Slack sends or tool-policy changes.
 5. **Errors**: SDK/daemon errors use existing callers' handling. Auth selection
