@@ -411,6 +411,10 @@ describe('evaluateToolPolicy — the llmux tenant key store is kept like the sec
       ['Bash', { command: `cat ${path.join('..', '..', path.basename(DATA_DIR), 'llmux-tenant-keys.json')}` }],
       ['Read', { file_path: store }],
       ['Grep', { pattern: 'lmk-', path: store }],
+      // Its .bak and the temp copy it writes while saving hold the same keys — through the file tools too.
+      ['Read', { file_path: `${store}.bak` }],
+      ['Read', { file_path: `${store}.tmp-4242` }],
+      ['Grep', { pattern: 'lmk-', path: `${store}.tmp-4242` }],
     ];
     for (const [tool, input] of calls) {
       for (const { label, ctx } of CONTEXTS) {
@@ -422,7 +426,9 @@ describe('evaluateToolPolicy — the llmux tenant key store is kept like the sec
   });
 
   it('is in the CLI deny rules every session gets', () => {
-    expect(secretStoreDenyRules()).toEqual(expect.arrayContaining([`Read(/${store})`]));
+    expect(secretStoreDenyRules()).toEqual(
+      expect.arrayContaining([`Read(/${store})`, `Read(/${store}.*)`, `Edit(/${store}.*)`]),
+    );
   });
 });
 

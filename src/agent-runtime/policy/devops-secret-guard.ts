@@ -163,6 +163,8 @@ export function secretStoreDenyRules(secretsDir: string = SECRETS_DIR, dataDir: 
     ...APPROVAL_RECORD_FILES.map((file) => posixPath.join(root, file)),
     posixPath.join(root, '*', PER_OWNER_APPROVAL_RECORD),
   ]);
+  // The tenant key store is a file: its `.bak` and temp copies (`<store>.tmp-<pid>` while it saves) hold the same keys.
+  const fileStores = rootsOf(posixPath.join(dataDir, LLMUX_TENANT_KEY_STORE), localPathFacts);
   return [
     ...stores.flatMap((store) => [
       rule('Read', store),
@@ -170,6 +172,7 @@ export function secretStoreDenyRules(secretsDir: string = SECRETS_DIR, dataDir: 
       rule('Edit', store),
       rule('Edit', `${store}/**`),
     ]),
+    ...fileStores.flatMap((store) => [rule('Read', `${store}.*`), rule('Edit', `${store}.*`)]),
     // `<record>.*`: the `.bak` and the temp files beside each record.
     ...records.flatMap((record) => [
       rule('Read', record),
@@ -309,9 +312,17 @@ function isSecretStorePath(
   cwd?: string,
 ): boolean {
   if (relativeHits(raw) === 'store') return true;
+  // The tenant key store's `.bak` and temp copies (`<store>.tmp-<pid>`) hold the same keys. Its roots are resolved only
+  // for a path that names it, so a long command's other words cost nothing more.
+  const siblingMark = `${LLMUX_TENANT_KEY_STORE}.`;
+  let fileStores: string[] | null = null;
   for (const s of readingsOf(raw, facts, resolveLinks, cwd)) {
     for (const root of roots) {
       if (isWithin(s, root) || (scan && isWithin(root, s))) return true;
+    }
+    if (s.includes(siblingMark)) {
+      fileStores ??= rootsOf(posixPath.join(DATA_DIR, LLMUX_TENANT_KEY_STORE), facts).map(normalizeCase);
+      if (fileStores.some((store) => s.startsWith(`${store}.`))) return true;
     }
   }
   return false;
