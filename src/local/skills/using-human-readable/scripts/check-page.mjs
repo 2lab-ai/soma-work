@@ -193,13 +193,39 @@ export function colouredPixels(png) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// In the page: this one function runs inside Chromium, on the rendered document. It may use nothing from above.
+// In the page: these functions run inside Chromium, on the rendered document. They may use nothing from above;
+// svgInk is handed to the other two as an argument.
+
+/**
+ * Runs in the page: is anything drawn in this svg? A shape counts when it paints an area (a fill, on a box with
+ * width and height) or a line (a stroke with a width, on a box with length); a line's fill paints nothing.
+ */
+function svgInk(svg) {
+  const seen = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  // a paint that is not "none" and not fully transparent; one this cannot read (a gradient) is taken as drawn
+  const paints = (paint, opacity) => {
+    if (paint === 'none' || Number(opacity) <= 0) return false;
+    const m = paint.match(/^rgba?\(([^)]+)\)$/);
+    return !m || Number(m[1].split(/[\s,/]+/).filter(Boolean)[3] ?? 1) > 0;
+  };
+  return [...svg.querySelectorAll('rect, circle, ellipse, path, line, polyline, polygon, text, use, image')].some((d) => {
+    if (d.closest('defs, symbol, clipPath, mask, pattern, marker') || !seen(d)) return false;
+    const r = d.getBoundingClientRect();
+    const area = r.width > 0 && r.height > 0;
+    const length = r.width + r.height > 0;
+    if (/^image$/i.test(d.tagName)) return area;
+    if (/^use$/i.test(d.tagName)) return length;
+    const cs = getComputedStyle(d);
+    const fill = area && !/^line$/i.test(d.tagName) && paints(cs.fill, cs.fillOpacity);
+    return fill || (length && paints(cs.stroke, cs.strokeOpacity) && Number.parseFloat(cs.strokeWidth) > 0);
+  });
+}
 
 /**
  * Measure the rendered page. `phase` is "closed" (as loaded, nothing clicked) or "opened" (every fold open, or
  * one tab shown). Returns failures, things that could not be determined, the visible words, and facts.
  */
-function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSource, timeSource }) {
+function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSource, timeSource }, svgInk) {
   const INVISIBLE = new RegExp(invisibleSource, 'g');
   const DATE = new RegExp(dateSource, 'i');
   const TIME = new RegExp(timeSource, 'i');
@@ -341,11 +367,14 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       );
       if (turned || onEdge) return true;
     }
-    // generated content is drawn somewhere this cannot place: only an empty, unpainted one is nothing
+    // Generated content: an empty, unpainted one is nothing. One in the flow (not positioned, not moved by a
+    // transform) is drawn inside its element's own boxes; a positioned one is taken as painted over its box.
+    const inOwnBoxes = [...el.getClientRects()].some((q) => x >= q.left && x <= q.right && y >= q.top && y <= q.bottom);
     for (const which of ['::before', '::after']) {
       const ps = getComputedStyle(el, which);
       if (/^(none|normal)$/.test(ps.content) || ps.display === 'none' || Number(ps.opacity) <= 0.01) continue;
-      if (!/^"\s*"$/.test(ps.content) || fills(ps) || Math.max(...sides(ps)) > 0) return true;
+      if (/^"\s*"$/.test(ps.content) && !fills(ps) && Math.max(...sides(ps)) === 0) continue;
+      if (ps.position !== 'static' || ps.transform !== 'none' || inOwnBoxes) return true;
     }
     // its own text, where a glyph box holds the point
     for (const child of el.childNodes) {
@@ -518,10 +547,7 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
         if (r.width * r.height < 16 || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
         if (el.closest('svg defs') || opacityOf(el) <= 0.01) return false;
         // a drawing surface with nothing drawn on it is not a graphic
-        if (/^svg$/i.test(el.tagName))
-          return [...el.querySelectorAll('rect, circle, ellipse, path, line, polyline, polygon, use, image, text')].some(
-            (d) => !d.closest('defs, symbol, clipPath, mask, pattern, marker') && d.getBoundingClientRect().width + d.getBoundingClientRect().height > 0,
-          );
+        if (/^svg$/i.test(el.tagName)) return svgInk(el);
         if (/^canvas$/i.test(el.tagName)) {
           try {
             const data = el.getContext('2d')?.getImageData(0, 0, el.width, el.height).data;
@@ -706,11 +732,27 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
     }
     // Paint what is under the text's centre, from the text outwards, twice: with the ink and without it. An
     // element's opacity fades everything painted inside it (its background and the text together), so it is
-    // applied to the group, not to the ink alone.
+    // applied to the group, not to the ink alone: once for each element that holds the text, where its group ends
+    // in paint order. That is its own place in the stack, or, for one a hit test does not list (an svg group),
+    // just before the first thing painted outside it.
     let withInk = { ...ink };
     let without = { r: 0, g: 0, b: 0, a: 0 };
     let why = null;
+    const holders = [];
+    for (let n = t.el; n; n = n.parentElement) holders.push(n);
+    const fade = (n) => {
+      const o = Math.min(1, Number(getComputedStyle(n).opacity));
+      withInk.a *= o;
+      without.a *= o;
+    };
+    // something beside the text is faded by its own opacities up to the group it shares with the text
+    const fadeBeside = (el) => {
+      let o = 1;
+      for (let n = el; n && !n.contains(t.el); n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+      return Math.min(1, o);
+    };
     for (const el of stack) {
+      while (holders.length && !holders[0].contains(el)) fade(holders.shift());
       const cs = getComputedStyle(el);
       const around = el === t.el || el.contains(t.el);
       const seeThrough = without.a < 0.999;
@@ -732,21 +774,17 @@ function measureInPage({ phase, maxTableRows, minFontPx, invisibleSource, dateSo
       }
       if (why) break;
       if (layer && layer.a > 0) {
-        // something beside the text (not around it) is faded by its own chain of opacities
-        if (!around) layer = { ...layer, a: layer.a * Math.min(1, opacityOf(el)) };
+        if (!around) layer = { ...layer, a: layer.a * fadeBeside(el) };
         withInk = blend(withInk, layer);
         without = blend(without, layer);
       }
-      if (around) {
-        const o = Math.min(1, Number(cs.opacity));
-        withInk.a *= o;
-        without.a *= o;
-      }
+      if (around && holders[0] === el) fade(holders.shift());
     }
     if (why) {
       cannot(t, why);
       continue;
     }
+    while (holders.length) fade(holders.shift());
     const bg = blend(without, canvas);
     const fg = blend(withInk, canvas);
     const [l1, l2] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
@@ -846,29 +884,14 @@ const firstLine = (err) => String(err?.message ?? err).split('\n')[0];
 
 /**
  * Runs in the page: does this element show content a reader sees — text (also bare or generated text) or a
- * picture, drawn and not transparent? `skip` is a child whose content does not count (a fold's <summary>).
- * Null when nothing else shows and a canvas holds pixels this cannot read: not decided.
+ * picture, drawn and not transparent? `skip` is a child whose content does not count (a fold's <summary>);
+ * `svgInk` is the svg test above. Null when nothing else shows and a canvas holds pixels this cannot read: not
+ * decided.
  */
-function showsContent(root, skip) {
+function showsContent(root, skip, svgInk) {
   const seen = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   if (!seen(root)) return false;
   const inside = (node) => !skip?.contains(node);
-  // a paint that is not "none" and not fully transparent; one this cannot read (a gradient) is taken as drawn
-  const paints = (paint, opacity) => {
-    if (paint === 'none' || Number(opacity) <= 0) return false;
-    const m = paint.match(/^rgba?\(([^)]+)\)$/);
-    return !m || Number(m[1].split(/[\s,/]+/).filter(Boolean)[3] ?? 1) > 0;
-  };
-  // an svg is drawn when a shape or a text in it has area and a visible fill or stroke
-  const inked = (svg) =>
-    [...svg.querySelectorAll('rect, circle, ellipse, path, line, polyline, polygon, text, use, image')].some((d) => {
-      if (d.closest('defs, symbol, clipPath, mask, pattern, marker') || !seen(d)) return false;
-      const r = d.getBoundingClientRect();
-      if (r.width + r.height <= 0) return false;
-      if (/^(use|image)$/i.test(d.tagName)) return true;
-      const cs = getComputedStyle(d);
-      return paints(cs.fill, cs.fillOpacity) || (paints(cs.stroke, cs.strokeOpacity) && Number.parseFloat(cs.strokeWidth) > 0);
-    });
   // a canvas is drawn when one of its pixels is not transparent
   let unreadable = false;
   const drawnOn = (canvas) => {
@@ -889,10 +912,13 @@ function showsContent(root, skip) {
   for (const el of root.querySelectorAll('img, svg, canvas, video')) {
     if (!inside(el) || !seen(el) || el.getBoundingClientRect().height <= 0) continue;
     const tag = el.tagName.toLowerCase();
-    if (tag === 'svg' ? inked(el) : tag === 'canvas' ? drawnOn(el) : true) return true;
+    if (tag === 'svg' ? svgInk(el) : tag === 'canvas' ? drawnOn(el) : true) return true;
   }
+  // generated text: a quoted value with a character in it that is not white space ("" draws no text)
   const generated = (el) =>
-    ['::before', '::after'].some((which) => /^"(?:[^"\\]|\\.)*\S/.test(getComputedStyle(el, which).content));
+    ['::before', '::after'].some((which) =>
+      /\S/.test(getComputedStyle(el, which).content.match(/^"((?:[^"\\]|\\.)*)"$/)?.[1] ?? ''),
+    );
   if ([root, ...root.querySelectorAll('*')].some((el) => inside(el) && seen(el) && generated(el))) return true;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -1050,6 +1076,30 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
         else asked(target || `a ${kind}`, kind);
       }
     };
+    // functions that run in the page share nothing, so the svg ink test is handed to the measurement
+    const measure = (phase) =>
+      page.evaluate(`(${measureInPage})(${JSON.stringify({ phase, ...MEASURE_ARGS })}, ${svgInk})`);
+    /**
+     * Read the page after a press. A page may draw in a task or a frame after it (a fold's toggle event is queued),
+     * so the first read waits for one frame and one task; until `done` holds it reads again, for 1 s at most.
+     */
+    const afterPress = async (read, done, budget = 1000) => {
+      await page.evaluate(
+        () =>
+          new Promise((ok) => {
+            requestAnimationFrame(() => setTimeout(ok, 0));
+            // no frame comes in a page that is not drawn: do not wait for ever
+            setTimeout(ok, 100);
+          }),
+      );
+      const until = Date.now() + budget;
+      let value = await read();
+      while (!done(value) && Date.now() < until) {
+        await sleep(50);
+        value = await read();
+      }
+      return value;
+    };
     await waitUntilReady(page, url);
 
     // First, before any scroll or click: the first screen as a reader meets it.
@@ -1080,7 +1130,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
     };
     // the pixels as loaded, before anything is scrolled; then again once the whole page has been scrolled past
     await mono('as loaded');
-    const closed = await page.evaluate(measureInPage, { phase: 'closed', ...MEASURE_ARGS });
+    const closed = await measure('closed');
     for (const f of closed.failures) add(f);
     unverified.push(...closed.unverified);
     for (const w of closed.words) {
@@ -1149,7 +1199,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
         `(() => {
           const p = document.querySelectorAll('[role="tabpanel"]')[${i}];
           const r = p.getBoundingClientRect();
-          return r.width * r.height > 0 && (${showsContent})(p, null);
+          return r.width * r.height > 0 && (${showsContent})(p, null, ${svgInk});
         })()`,
       );
     // what showed at load is fixed now, before anything is pressed
@@ -1174,7 +1224,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           // a tab that is not drawn (inside the very panel it opens, or another hidden one) cannot be pressed
           if (!(await tab.isVisible())) return false;
           await tab.click().catch(() => {});
-          if (!(await panelVisible(index))) return false;
+          if (!(await afterPress(() => panelVisible(index), (v) => v))) return false;
         }
       }
       return true;
@@ -1197,7 +1247,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
         `(() => {
           const d = document.querySelectorAll('details')[${i}];
           const summary = [...d.children].find((c) => c.tagName === 'SUMMARY');
-          return { open: d.open, shows: (${showsContent})(d, summary) };
+          return { open: d.open, shows: (${showsContent})(d, summary, ${svgInk}) };
         })()`,
       );
     for (let i = 0; i < closed.facts.details; i++) {
@@ -1213,18 +1263,20 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           await problem("the fold's label is off the screen");
         } else {
           await summary.scrollIntoViewIfNeeded();
+          const shown = () => afterPress(() => foldState(i), (v) => v.open && v.shows !== false);
+          const hidden = async () => !(await afterPress(() => foldState(i), (v) => !v.open)).open;
           await summary.click();
-          let s = await foldState(i);
+          let s = await shown();
           if (s.open && s.shows === null) await notRead('details', i);
           else if (!s.open || !s.shows) await problem('a click on the fold does not show its content');
           await summary.click();
-          if ((await foldState(i)).open) await problem('a second click on the fold does not hide its content');
+          if (!(await hidden())) await problem('a second click on the fold does not hide its content');
           await summary.press('Enter');
-          s = await foldState(i);
+          s = await shown();
           if (s.open && s.shows === null) await notRead('details', i);
           else if (!s.open || !s.shows) await problem('Enter on the fold does not show its content');
           await summary.press('Enter');
-          if ((await foldState(i)).open) await problem('a second Enter on the fold does not hide its content');
+          if (!(await hidden())) await problem('a second Enter on the fold does not hide its content');
         }
       } catch (err) {
         await problem(`the fold cannot be pressed (${firstLine(err).slice(0, 60)})`);
@@ -1261,9 +1313,10 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
       const hide = async (press) => {
         if (!(await panelVisible(i))) return true;
         await press(tab);
-        if ((await panelVisible(i)) && other) await press(other);
-        return !(await panelVisible(i));
+        if (other && (await afterPress(() => panelVisible(i), (v) => !v, 0))) await press(other);
+        return !(await afterPress(() => panelVisible(i), (v) => !v));
       };
+      const shows = () => afterPress(() => panelShows(i), (v) => v !== false);
       const click = (t) => t.click();
       const enter = (t) => t.press('Enter');
       try {
@@ -1277,7 +1330,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           continue;
         }
         await click(tab);
-        const byClick = await panelShows(i);
+        const byClick = await shows();
         if (byClick === null) await notRead('[role="tabpanel"]', i);
         else if (!byClick) {
           await problem('a click on the tab does not show its panel');
@@ -1289,7 +1342,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
           continue;
         }
         await enter(tab);
-        const byKey = await panelShows(i);
+        const byKey = await shows();
         if (byKey === null) await notRead('[role="tabpanel"]', i);
         else if (!byKey) {
           await problem('Enter on the tab does not show its panel');
@@ -1306,7 +1359,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
     // same is done inside every tab panel that can be shown, with that panel shown.
     const opened = async (state) => {
       await settle(page);
-      const m = await page.evaluate(measureInPage, { phase: 'opened', ...MEASURE_ARGS });
+      const m = await measure('opened');
       for (const f of m.failures) add(f);
       unverified.push(...m.unverified);
       await scrollThrough(page);
@@ -1351,7 +1404,7 @@ async function runPass(browser, helper, file, viewport, theme, sink, handle = {}
         async () => {
           if (!(await openChain(await tabChain(panel, tabIndex)))) return false;
           if (!(await panelVisible(panel))) await tab.click();
-          return panelVisible(panel);
+          return afterPress(() => panelVisible(panel), (v) => v);
         },
       );
     }

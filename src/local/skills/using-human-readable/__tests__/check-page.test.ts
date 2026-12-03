@@ -135,6 +135,11 @@ describe('the fixture set, rendered in the browser', () => {
     expect(lines('fail-interaction.empty-svg-fold.html')).toMatch(/a click on the fold does not show its content/);
     expect(lines('fail-interaction.blank-canvas-fold.html')).toMatch(/a click on the fold does not show its content/);
     expect(lines('fail-exec-text.svg-cover.html')).toMatch(/is covered by .*> rect /);
+    // an svg group's opacity fades its label once, in the dark theme too
+    expect(lines('fail-contrast.svg-group-opacity.html')).toMatch(/^contrast: .*rgb\(77, 77, 77\) on rgb\(0, 0, 0\)/m);
+    expect(lines('fail-interaction.empty-generated-content.html')).toMatch(
+      /a click on the fold does not show its content/,
+    );
   });
 
   it('a page the checker cannot measure in full says why, and says nothing else', () => {
