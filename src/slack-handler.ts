@@ -8468,8 +8468,8 @@ export class SlackHandler {
    * Not parked:
    *  - rows of a thread that went quiet recently — the person writing soon after a failure carries that work on
    *    ("다시 해봐"), and the rows sent before it still run after it (dev 2026-11-13, #911);
-   *  - a thread waiting on its person (`waiting`): this message answers the question, and the rows run after the work
-   *    it continues (#911);
+   *  - a thread whose person is being asked something (`SessionOccupancy.ownerQuestionOpen`): this message answers
+   *    the question, and the rows run after the work it continues (#911);
    *  - a goal's opening turn (`goalOpeningId`): it is the goal's, and the goal waits for it;
    *  - a row a restart sent back in line to be sent (`FOLLOWUP_REDELIVER_AFTER_RESTART_REASON`, SSOT 2026-11-03);
    *  - anything when the message is a host turn (auto-retry, restart resume, goal or auto-compact continuation, a cron
@@ -8496,8 +8496,13 @@ export class SlackHandler {
     ) {
       return [];
     }
-    const session = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
-    const idleSince = session?.activityState === 'idle' ? session.activityStateChangedAt : undefined;
+    const canonical = this.canonicalFollowupKey(sessionKey);
+    const session = this.claudeHandler?.getSessionByKey?.(canonical);
+    // Not while the person is being asked something (this message answers it, #911) or a turn holds the session.
+    // The display state (`activityState`) is not read as a condition (.prd/40 §6 rule 1): its last change — the end
+    // of the last turn, on a session no turn holds — is only the stamp the quiet time is counted from.
+    if (!session || SessionOccupancy.ownerQuestionOpen(session) || this.occupancy.turnHeld(canonical)) return [];
+    const idleSince = session.activityStateChangedAt;
     // Judged at the moment the person SENT it (its Slack ts), not when it finally runs: a message the person's task
     // queue or the owner's approval held for hours was still written minutes after the failure (review R2).
     const sentMs = Number(event.ts) * 1000;

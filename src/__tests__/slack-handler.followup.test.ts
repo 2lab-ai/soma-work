@@ -2287,6 +2287,15 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(row().state).not.toBe('paused');
     });
 
+    it('a thread whose person is being asked something keeps its rows (#911), however long it sat', async () => {
+      await strandRow();
+      registrySession.actionPanel = { waitingForChoice: true };
+      await handler.handleMessage(message({ ts: nowTs(), text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(row().state).not.toBe('paused');
+    });
+
     it("a goal's opening turn in the line is the goal's: it is not parked", async () => {
       const gate = deferred<any>();
       startWithContinuation.mockImplementationOnce(() => gate.promise);
