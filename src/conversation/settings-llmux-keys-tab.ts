@@ -7,7 +7,9 @@
  * Turning off a person who was on rotates the key soma-work holds for them, so the one they took stops working; that
  * asks first (confirmDialog). Each row also shows the key soma-work holds for the person (id, issued, last rotated).
  * Above the people: the 2026-12-03 one-time pass that rotated everyone's key — when, how many, who failed, and the
- * llmux keys it left alone (`bulkRotation`, `deploy/rotate-llmux-tenant-keys-once.ts`).
+ * llmux keys it left alone (`bulkRotation`, `deploy/rotate-llmux-tenant-keys-once.ts`). Below the people: those llmux
+ * keys — every live, non-admin key this soma-work does not hold (hand-issued, another bot's people, a service) — each
+ * with a button that rotates it (asks first); the new secret goes to nobody, so whoever uses the key loses it.
  *
  * Admins only (the tab is `adminOnly`; `llmux-key-access-routes.ts` refuses everyone else). Switching needs admin mode.
  * Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
@@ -40,6 +42,8 @@ export const LLMUX_KEYS_CLIENT_JS = String.raw`
 var _lk = null;            // GET /api/settings/llmux-keys
 var _lkLoaded = false;
 var _lkBusy = {};          // userId → a change on its way
+var _lkUnheld = null;      // GET /api/settings/llmux-keys/unheld: { keys } or { error }
+var _lkUnheldBusy = {};    // llmux key id → a rotation on its way
 
 function lkStatus(text, isError) {
   var el = document.getElementById('lk-status');
@@ -95,7 +99,7 @@ function lkBulkHtml(b, users, unreadable) {
     + (failed.length
       ? ' · 교체 못 함 ' + failed.length + '명(' + failed.map(nameOf).join(', ') + ')' + (b.done ? ' — 세 번 시도하고 멈췄습니다. 그 사람 줄의 다시 교체로 다시 시도하세요' : ' — 다음 시작 때 다시 합니다')
       : '')
-    + (untouched.length ? ' · 손대지 않은 llmux 키 ' + untouched.length + '개(이 soma-work가 가진 키가 아님): ' + untouched.map(function(k) { return k.name || k.id; }).join(', ') : '');
+    + (untouched.length ? ' · 손대지 않은 llmux 키 ' + untouched.length + '개(이 soma-work가 가진 키가 아님): ' + untouched.map(function(k) { return k.name || k.id; }).join(', ') + ' — 아래 목록에서 하나씩 교체할 수 있습니다' : '');
   return '<div class="lk-banner"' + (failed.length ? ' role="alert"' : ' role="note"') + '><span>' + esc(text) + '</span></div>';
 }
 function lkBanner() {
@@ -126,9 +130,78 @@ async function loadLlmuxKeys() {
     _lk = data;
     _lkLoaded = true;
     renderLlmuxKeys();
+    loadLlmuxUnheld();
   } catch (_e) {
     el.innerHTML = '<div class="notice is-error" role="alert">Claude Code 키 권한을 불러오지 못했습니다. 다시 시도하세요.</div>';
   }
+}
+// llmux is asked separately (it may be slow or down): the people show first, these keys when llmux answers.
+async function loadLlmuxUnheld() {
+  try {
+    var res = await fetch('/api/settings/llmux-keys/unheld');
+    var data = null;
+    try { data = await res.json(); } catch (_e) {}
+    _lkUnheld = res.ok && data && Array.isArray(data.keys)
+      ? { keys: data.keys }
+      : { error: (data && data.error) || ('llmux 키 목록을 불러오지 못했습니다 (HTTP ' + res.status + ')') };
+  } catch (_e) {
+    _lkUnheld = { error: 'llmux 키 목록을 불러오지 못했습니다. 다시 시도하세요.' };
+  }
+  renderLlmuxKeys();
+}
+// The llmux keys this soma-work does not hold, by name and id (never a secret), when an admin last rotated one here,
+// and a button that rotates it.
+function lkUnheldHtml(editable) {
+  var desc = '위 사람들의 키가 아닌, 이 soma-work가 가지지 않은 llmux 키입니다(직접 발급한 키, 다른 봇의 사람, 서비스 키). 일괄 교체는 이 키를 건드리지 않습니다. 교체하면 llmux가 새 키를 만들어 아무에게도 보내지 않으므로, 이 키를 쓰던 곳은 더는 쓰지 못합니다.';
+  var st = _lkUnheld;
+  var body;
+  if (!st) body = '<p class="lock">불러오는 중…</p>';
+  else if (st.error) body = '<div class="notice is-error" role="alert">' + esc(st.error) + '</div>';
+  else if (!(st.keys || []).length) body = '<p class="lock">이 soma-work가 가지지 않은 llmux 키가 없습니다.</p>';
+  else body = '<ul class="lk-rows">' + st.keys.map(function(k) {
+    var name = k.name || k.id;
+    var off = !editable || _lkUnheldBusy[k.id] ? ' disabled' : '';
+    return '<li class="lk-row" data-key="' + escAttr(k.id) + '"><div class="lk-who">'
+      + '<span class="lk-name">' + esc(name) + '</span>'
+      + '<span class="lk-sub">' + esc('키 ' + k.id + (k.rotatedAtMs ? ' · 교체 ' + lkDate(k.rotatedAtMs) : '')) + '</span></div>'
+      + '<button type="button" class="btn" data-key="' + escAttr(k.id) + '"' + off
+      + (editable ? '' : ' title="관리자 모드를 켜야 바꿀 수 있습니다"')
+      + ' aria-label="' + escAttr(name + ' 키 교체') + '" onclick="lkRotateUnheld(this)">키 교체</button></li>';
+  }).join('') + '</ul>';
+  return groupCard('이 soma-work가 가지지 않은 llmux 키', desc, body);
+}
+function lkUnheldKey(id) {
+  return ((_lkUnheld && _lkUnheld.keys) || []).find(function(k) { return k.id === id; }) || null;
+}
+// Rotate one of them: asks first (whoever uses the key loses it), then reloads the list for the new date.
+async function lkRotateUnheld(btn) {
+  var id = btn.getAttribute('data-key');
+  var k = lkUnheldKey(id);
+  if (!id || !k || _lkUnheldBusy[id]) return;
+  var who = k.name || id;
+  var ok = await confirmDialog({
+    title: who + ' 키를 교체할까요?',
+    body: '이 키를 쓰는 곳(누군가의 컴퓨터, 다른 봇, 서비스)은 바로 더는 쓰지 못합니다. 새 키는 아무에게도 보내지 않습니다 — 계속 써야 하는 곳이면 llmux에서 키를 새로 발급해 주세요.',
+    action: '키 교체'
+  });
+  if (!ok || _lkUnheldBusy[id]) return;
+  _lkUnheldBusy[id] = true;
+  renderLlmuxKeys();
+  var r;
+  try {
+    r = await apiWrite('POST', '/api/settings/llmux-keys/unheld/' + encodeURIComponent(id) + '/rotate', {});
+  } catch (_e) {
+    r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
+  } finally {
+    delete _lkUnheldBusy[id];
+  }
+  renderLlmuxKeys();
+  if (!r.ok) {
+    lkStatus(who + ': 교체하지 못했습니다 — ' + r.error, true);
+    return;
+  }
+  lkStatus(who + ': 키를 교체했습니다 — 이전 키는 더는 쓸 수 없고, 새 키는 아무에게도 보내지 않았습니다', false);
+  await loadLlmuxUnheld();
 }
 function renderLlmuxKeys() {
   var el = document.getElementById('lk-body');
@@ -145,7 +218,7 @@ function renderLlmuxKeys() {
       ? '<ul class="lk-rows">' + users.map(function(u) { return lkRow(u, editable); }).join('') + '</ul>'
       : all.length
         ? '<p class="lock">찾는 이름의 사람이 없습니다.</p>'
-        : '<p class="lock">사람이 없습니다.</p>');
+        : '<p class="lock">사람이 없습니다.</p>') + lkUnheldHtml(editable);
 }
 function lkUser(id) {
   return ((_lk && _lk.users) || []).find(function(u) { return u.id === id; }) || null;

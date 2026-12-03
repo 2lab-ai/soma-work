@@ -20,7 +20,7 @@ function clientFn(name: string): string {
 }
 function load<T>(fns: string[], inject: Record<string, unknown> = {}): T {
   const names = Object.keys(inject);
-  const body = `var _lk = null; var _lkBusy = {};\n${fns.map(clientFn).join('\n')}\nreturn { ${fns.join(', ')}, setLk: function (v) { _lk = v; }, getLk: function () { return _lk; }, busy: function () { return _lkBusy; } };`;
+  const body = `var _lk = null; var _lkBusy = {}; var _lkUnheld = null; var _lkUnheldBusy = {};\n${fns.map(clientFn).join('\n')}\nreturn { ${fns.join(', ')}, setLk: function (v) { _lk = v; }, getLk: function () { return _lk; }, busy: function () { return _lkBusy; }, setUnheld: function (v) { _lkUnheld = v; }, unheldBusy: function () { return _lkUnheldBusy; } };`;
   return new Function(...names, body)(...names.map((n) => inject[n])) as T;
 }
 
@@ -279,5 +279,100 @@ describe('Claude Code 키 tab — switching', () => {
       true,
     ]);
     expect(refused.r.getLk().users[0].access).toBe(false);
+  });
+});
+
+describe('Claude Code 키 tab — llmux keys this soma-work does not hold', () => {
+  const r = load<any>(['lkUnheldHtml', 'lkDate', 'esc', 'escAttr', 'groupCard']);
+  const rotatedAt = new Date(2026, 11, 3, 19, 1).getTime();
+
+  it('lists them by name and id, each with a rotate button; one rotated before says when — never a secret', () => {
+    r.setUnheld({
+      keys: [
+        { id: 'k-hand', name: '<jamie>' },
+        { id: 'k-old', name: 'old-laptop', rotatedAtMs: rotatedAt },
+      ],
+    });
+    const html = r.lkUnheldHtml(true);
+    expect(html).toContain('&lt;jamie&gt;');
+    expect(html).not.toContain('<jamie>');
+    expect(html).toContain('k-hand');
+    expect(html).toMatch(/<button type="button" class="btn" data-key="k-hand"[^>]*onclick="lkRotateUnheld\(this\)"/);
+    expect(html).toContain('교체 2026-12-03 19:01');
+    expect(html).not.toContain(' disabled');
+    expect(html).not.toContain('lmk-');
+  });
+
+  it('without admin mode, or while that key is being rotated, its button cannot be pressed', () => {
+    r.setUnheld({ keys: [{ id: 'k-hand', name: 'jamie' }] });
+    expect(r.lkUnheldHtml(false)).toContain(' disabled');
+    r.unheldBusy()['k-hand'] = true;
+    expect(r.lkUnheldHtml(true)).toContain(' disabled');
+    delete r.unheldBusy()['k-hand'];
+  });
+
+  it('loading, a listing that failed (as an alert), and none at all each say so', () => {
+    r.setUnheld(null);
+    expect(r.lkUnheldHtml(true)).toContain('불러오는 중');
+    r.setUnheld({ error: 'llmux에서 키 목록을 읽지 못했습니다' });
+    expect(r.lkUnheldHtml(true)).toContain('role="alert"');
+    expect(r.lkUnheldHtml(true)).toContain('llmux에서 키 목록을 읽지 못했습니다');
+    r.setUnheld({ keys: [] });
+    expect(r.lkUnheldHtml(true)).toContain('없습니다');
+  });
+});
+
+describe('Claude Code 키 tab — rotating a key this soma-work does not hold', () => {
+  function harness(opts: { confirm?: boolean; write?: unknown } = {}) {
+    const statuses: Array<[string, boolean]> = [];
+    const apiWrite = vi.fn(async () => opts.write ?? { ok: true, data: { ok: true, result: 'rotated' } });
+    const confirmDialog = vi.fn(async (_c: { title: string; body: string; action: string }) => opts.confirm ?? true);
+    const loadLlmuxUnheld = vi.fn(async () => undefined);
+    const r = load<any>(['lkRotateUnheld', 'lkUnheldKey'], {
+      apiWrite,
+      confirmDialog,
+      loadLlmuxUnheld,
+      renderLlmuxKeys: () => undefined,
+      lkStatus: (text: string, isError: boolean) => statuses.push([text, !!isError]),
+    });
+    r.setUnheld({ keys: [{ id: 'k-hand', name: 'jamie-laptop' }] });
+    return { r, apiWrite, confirmDialog, loadLlmuxUnheld, statuses };
+  }
+  const btn = { getAttribute: () => 'k-hand' };
+
+  it('asks first — whoever uses the key loses it, and the new secret goes to nobody — then rotates and reloads', async () => {
+    const h = harness();
+    await h.r.lkRotateUnheld(btn);
+    expect(h.confirmDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ title: expect.stringContaining('jamie-laptop'), action: '키 교체' }),
+    );
+    expect(h.confirmDialog.mock.calls[0]?.[0].body).toContain('아무에게도 보내지 않습니다');
+    expect(h.apiWrite).toHaveBeenCalledWith('POST', '/api/settings/llmux-keys/unheld/k-hand/rotate', {});
+    expect(last(h.statuses)).toEqual([expect.stringContaining('jamie-laptop: 키를 교체했습니다'), false]);
+    expect(h.loadLlmuxUnheld).toHaveBeenCalled();
+    expect(h.r.unheldBusy()['k-hand']).toBeUndefined();
+  });
+
+  it('cancelling sends nothing', async () => {
+    const h = harness({ confirm: false });
+    await h.r.lkRotateUnheld(btn);
+    expect(h.apiWrite).not.toHaveBeenCalled();
+  });
+
+  it('a refusal or failure is reported as an error with the reason', async () => {
+    const h = harness({ write: { ok: false, error: 'llmux가 키를 교체하지 않았습니다 — 이전 키가 아직 쓰입니다' } });
+    await h.r.lkRotateUnheld(btn);
+    expect(last(h.statuses)).toEqual([
+      'jamie-laptop: 교체하지 못했습니다 — llmux가 키를 교체하지 않았습니다 — 이전 키가 아직 쓰입니다',
+      true,
+    ]);
+  });
+
+  it('a second press while one is on its way sends nothing', async () => {
+    const h = harness();
+    h.r.unheldBusy()['k-hand'] = true;
+    await h.r.lkRotateUnheld(btn);
+    expect(h.confirmDialog).not.toHaveBeenCalled();
+    expect(h.apiWrite).not.toHaveBeenCalled();
   });
 });

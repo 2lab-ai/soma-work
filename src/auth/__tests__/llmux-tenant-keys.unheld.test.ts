@@ -1,0 +1,136 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * Keys llmux holds that this soma-work does not (hand-issued keys, another bot's tenants): the one-time pass never
+ * rotates them, it lists them. An admin can rotate one on the Claude Code 키 tab — the new secret goes to nobody, so
+ * whoever holds the key can no longer use it. Never a key this soma-work holds (that has its own path), an admin key,
+ * a revoked key, or a key llmux does not list.
+ */
+
+vi.mock('../../config', () => ({
+  config: { auth: { mode: 'ccp', llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' } } },
+  LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
+}));
+
+import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../auth-runtime';
+import {
+  ensureTenantKey,
+  listUnheldTenantKeys,
+  resetLlmuxTenantKeysForTests,
+  rotateUnheldTenantKey,
+} from '../llmux-tenant-keys';
+
+const LOCAL = 'http://localhost:3456';
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+describe('keys this soma-work does not hold', () => {
+  let dir: string;
+  let keys: Array<Record<string, unknown>>;
+  let calls: string[];
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmux-unheld-'));
+    resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
+    resetLlmuxTenantKeysForTests(path.join(dir, 'llmux-tenant-keys.json'));
+    delete process.env.AUTH_MODE;
+    setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
+    setAuthMode('llmux');
+    keys = [];
+    calls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const route = url.replace(LOCAL, '');
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        calls.push(`${init?.method ?? 'GET'} ${route}${body.id ? ` ${body.id}` : ''}`);
+        if (route === '/llmux/keys') return json({ keys });
+        if (route === '/llmux/keys/new') {
+          const k = { id: 'k-held', name: body.name, key_prefix: 'lmk-held', revoked_at_ms: null };
+          keys.push(k);
+          return json({ ...k, key: 'lmk-held-secret' });
+        }
+        if (route === '/llmux/keys/rotate') {
+          const k = keys.find((x) => x.id === body.id && x.revoked_at_ms === null);
+          if (!k) return json({ error: 'not found' }, 404);
+          return json({ ok: true, key: { id: k.id, name: k.name, key_prefix: 'lmk-new', key: 'lmk-new-secret' } });
+        }
+        return json({}, 404);
+      }),
+    );
+    await ensureTenantKey('U1', { name: 'Ann' });
+    keys.push(
+      { id: 'k-hand', name: 'jamie-laptop', key_prefix: 'lmk-hand', revoked_at_ms: null },
+      { id: 'k-adm', name: 'ops', kind: 'admin', key_prefix: 'lmk-adm', revoked_at_ms: null },
+      { id: 'k-gone', name: 'old', key_prefix: 'lmk-gone', revoked_at_ms: 5 },
+    );
+    calls.length = 0;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetAuthRuntimeForTests();
+    resetLlmuxTenantKeysForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('lists the live, non-admin keys it does not hold — by id and name, no secret or prefix', async () => {
+    await expect(listUnheldTenantKeys()).resolves.toEqual({ ok: true, keys: [{ id: 'k-hand', name: 'jamie-laptop' }] });
+  });
+
+  it('rotates one of them and keeps the new secret nowhere', async () => {
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('rotated');
+    expect(calls).toEqual(['GET /llmux/keys', 'POST /llmux/keys/rotate k-hand']);
+    expect(fs.readFileSync(path.join(dir, 'llmux-tenant-keys.json'), 'utf8')).not.toContain('lmk-new-secret');
+    // When is remembered beside the store (ids and times only), and the list says so from then on.
+    const record = fs.readFileSync(path.join(dir, 'llmux-unheld-key-rotations.json'), 'utf8');
+    expect(record).not.toContain('lmk-');
+    const listed = await listUnheldTenantKeys();
+    expect(listed).toMatchObject({ ok: true, keys: [{ id: 'k-hand', name: 'jamie-laptop' }] });
+    expect((listed as { keys: Array<{ rotatedAtMs?: number }> }).keys[0].rotatedAtMs).toBeGreaterThan(0);
+  });
+
+  it('refuses a key it holds, an admin key, a revoked key and a key llmux does not list — without rotating', async () => {
+    for (const id of ['k-held', 'k-adm', 'k-gone', 'k-nope']) {
+      await expect(rotateUnheldTenantKey(id)).resolves.toBe('refused');
+    }
+    expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
+  });
+
+  it('waits for an issuance in flight: a key that issuance adopts by name is held by then, so it is refused', async () => {
+    keys.push({ id: 'k-u2', name: 'Bo (U2)', key_prefix: 'lmk-u2', revoked_at_ms: null });
+    const issuing = ensureTenantKey('U2', { name: 'Bo' });
+    const result = await rotateUnheldTenantKey('k-u2');
+    await issuing;
+    expect(result).toBe('refused');
+    expect(calls.filter((c) => c.startsWith('POST'))).toEqual(['POST /llmux/keys/rotate k-u2']);
+  });
+
+  it('holds back an issuance that starts while it runs, so the adopted secret is the one that survives', async () => {
+    keys.push({ id: 'k-u2', name: 'Bo (U2)', key_prefix: 'lmk-u2', revoked_at_ms: null });
+    const rotating = rotateUnheldTenantKey('k-u2');
+    const issuing = ensureTenantKey('U2', { name: 'Bo' });
+    await expect(rotating).resolves.toBe('rotated');
+    await expect(issuing).resolves.not.toBeNull();
+    expect(calls).toEqual([
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-u2',
+      'GET /llmux/keys',
+      'POST /llmux/keys/rotate k-u2',
+    ]);
+  });
+
+  it('llmux unreachable or refusing: failed', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('ECONNREFUSED');
+      }),
+    );
+    await expect(rotateUnheldTenantKey('k-hand')).resolves.toBe('failed');
+    await expect(listUnheldTenantKeys()).resolves.toMatchObject({ ok: false });
+  });
+});
