@@ -130,6 +130,8 @@ beforeAll(() => {
       'server-tools': {
         'acme-dev2': { envUser: 'env:acme-dev2', phone: { apiKey: { $secret: 'phone-dev2' } } },
         'acme-ops': { phone: { apiKey: { $secret: 'phone-ops' } } },
+        // Two secrets in one phone section: a secret grant opens `call` only when it covers both.
+        'acme-two': { phone: { apiKey: { $secret: 'phone-two-key' }, webhookSecret: { $secret: 'phone-two-hook' } } },
       },
     }),
   );
@@ -261,6 +263,29 @@ describe('S5 phone.call: call + line is judged as phone_call + server was, with 
       });
     }
   }
+
+  it('a line whose section holds two secrets opens only when both are granted; the card names the one missing', async () => {
+    const one = freshCase();
+    grantSecret('phone-two-key', one.user);
+    const runOne = await hookFor(one.user, one.threadTs);
+    const denied = await runOne(CALL.full, { line: 'acme-two', ...TO });
+    expect(
+      (denied.output as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput,
+    ).toMatchObject({
+      permissionDecision: 'deny',
+    });
+    expect(denied.cards).toEqual([
+      expect.objectContaining({ names: ['phone-two-hook'], tool: 'call', server: 'acme-two' }),
+    ]);
+
+    const both = freshCase();
+    grantSecret('phone-two-key', both.user);
+    grantSecret('phone-two-hook', both.user);
+    const runBoth = await hookFor(both.user, both.threadTs);
+    expect(await runBoth(CALL.full, { line: 'acme-two', ...TO })).toEqual(
+      expected('open', CALL, { user: both.user, threadTs: both.threadTs }),
+    );
+  });
 });
 
 describe('S5 phone.calls: an explicit rule, narrower than the old phone_calls', () => {
