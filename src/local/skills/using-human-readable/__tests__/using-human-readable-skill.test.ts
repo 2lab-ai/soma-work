@@ -6,7 +6,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error — plain ESM script shipped with the skill, no type declarations
-import {
+import * as checker from '../scripts/check-first-screen.mjs';
+
+const {
   CHECK_IDS,
   MAX_BIG,
   MAX_EXEC_LETTERS,
@@ -15,7 +17,7 @@ import {
   MAX_TABLE_ROWS,
   MIN_BIG,
   MIN_MARKS,
-} from '../scripts/check-first-screen.mjs';
+} = checker;
 
 const ROOT = resolve(__dirname, '..');
 const md = () => readFileSync(resolve(ROOT, 'SKILL.md'), 'utf-8');
