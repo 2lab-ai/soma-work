@@ -11,8 +11,11 @@
  *   signal still says it is that process — a pid of another card, a start time that does not match, a pid reused in
  *   between: no signal at all.
  * - What the turn paused is continued when the turn ends (`release` — a kill from the main side, its connection's end,
- *   its CLI's exit, the agent stopping): a stopped process would not hear the SIGTERM that ends it, and nothing else
- *   would continue it. No pause is taken after that.
+ *   its CLI's exit before the cleanup's first signal, the agent stopping): a stopped process would not hear the SIGTERM
+ *   that ends it, and nothing else would continue it. No pause is taken after that. A pause is dropped only when its
+ *   process is confirmed gone or its pid is another program's now; an identity that cannot be read (`ps` failing) or a
+ *   SIGCONT the OS refused keeps it, tried again on the next release and on a short bounded timer (ADR 0003: what
+ *   cannot be read is not gone).
  *
  * The node answers facts and does what it is asked about its own turn's processes; who may ask is the main side's
  * judgment (the owner, or an admin — the dashboard's rule).
@@ -31,7 +34,37 @@ import {
 import { type ReadCpuSeconds, type RunPs, TreeSampler } from '@soma/common/process-sampler/tree-sampler';
 import type { NodeCapacity, ProcessControlResult, ProcessState } from '@soma/common/process-sampler/types';
 import { isProcessAlive } from '@soma/remote-node/process-tree';
-import { isSameProcess } from './cli-processes';
+import { isSameProcess, processStartTime } from './cli-processes';
+
+/**
+ * What an identity read says of a pid and a start time: the same process; another program has the pid now; no process
+ * has it (confirmed); or the read failed (`unknown` — not a process gone).
+ */
+export type ProcessIdentity = 'same' | 'other' | 'gone' | 'unknown';
+
+/** The release is tried again this often while a pause is still owed (ms), at most this many times. */
+const RELEASE_RETRY_MS = 500;
+const RELEASE_RETRIES = 6;
+
+/** This node's identity read: `kill(pid, 0)` for gone, then `ps` for the start time (a failure reads `unknown`). */
+export function readProcessIdentity(pid: number, startedAt: string): ProcessIdentity {
+  const exists = (): boolean | undefined => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      return code === 'ESRCH' ? false : code === 'EPERM' ? true : undefined;
+    }
+  };
+  const before = exists();
+  if (before === false) return 'gone';
+  if (before === undefined) return 'unknown';
+  const now = processStartTime(pid);
+  if (now !== undefined) return now === startedAt ? 'same' : 'other';
+  // No start time: gone between the two reads, or `ps` failed.
+  return exists() === false ? 'gone' : 'unknown';
+}
 
 /** The turn's CLI as recorded when it started: with the pid, its start time names it (RN-1). */
 export interface TurnCli {
@@ -51,6 +84,13 @@ export interface TurnProcessDeps {
   /** RN-1's identity rule: the pid runs and is the process that started at `startedAt` (`cli-processes.ts`). */
   readonly isSameProcess?: (pid: number, startedAt: string) => boolean;
   readonly isProcessAlive?: (pid: number) => boolean;
+  /**
+   * The identity read a pause is kept or dropped by (default {@link readProcessIdentity}; with `isSameProcess` given,
+   * one read from it and `isProcessAlive`).
+   */
+  readonly readIdentity?: (pid: number, startedAt: string) => ProcessIdentity;
+  readonly releaseRetryMs?: number;
+  readonly releaseRetries?: number;
   readonly now?: () => number;
 }
 
@@ -72,7 +112,10 @@ export interface TurnProcessHost {
   sample(): Promise<TurnProcessSnapshot>;
   /** Pause or resume one process of the turn's tree — see the module comment for when it is signalled. */
   control(call: ProcessControlCall): Promise<ProcessControlResult>;
-  /** The turn is ending: continue what it paused (the same processes only), and take no pause after. Idempotent. */
+  /**
+   * The turn is ending: continue what it paused (the same processes only), and take no pause after. Idempotent; a
+   * pause whose identity could not be read, or whose SIGCONT failed, stays owed and is tried again.
+   */
   release(): void;
   /** The main side's `rpc` call (`processes` · `process-control`) answered in the wire's shape; throws on a bad call. */
   answer(method: string, params: Readonly<Record<string, string>>): Promise<Record<string, string>>;
@@ -87,6 +130,12 @@ export function createTurnProcessHost(
   const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
   const same = deps.isSameProcess ?? isSameProcess;
   const alive = deps.isProcessAlive ?? isProcessAlive;
+  const identity =
+    deps.readIdentity ??
+    (deps.isSameProcess
+      ? (pid: number, startedAt: string): ProcessIdentity =>
+          same(pid, startedAt) ? 'same' : alive(pid) ? 'other' : 'gone'
+      : readProcessIdentity);
   const platform = deps.platform ?? process.platform;
   const newSampler = () => new TreeSampler(deps.runPs, now, deps.readCpuSeconds, deps.readCwds);
   let sampler = newSampler();
@@ -94,6 +143,8 @@ export function createTurnProcessHost(
   /** pid → the start time it had when this turn paused it. */
   const paused = new Map<number, string>();
   let ended = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retriesLeft = deps.releaseRetries ?? RELEASE_RETRIES;
 
   const takeSample = async (): Promise<TurnProcessSnapshot> => {
     const root = cli();
@@ -121,11 +172,12 @@ export function createTurnProcessHost(
     return inFlight;
   };
 
-  /** A pause whose process is gone (not in the tree and not the same process any more) is dropped. */
+  /** A pause whose process is gone (not in the tree, and confirmed gone or another program now) is dropped. */
   const forgetGone = (processes: readonly { pid: number; startToken: string }[]) => {
     for (const [pid, startToken] of paused) {
       if (processes.some((p) => p.pid === pid && p.startToken === startToken)) continue;
-      if (!same(pid, startToken)) paused.delete(pid);
+      const who = identity(pid, startToken);
+      if (who === 'gone' || who === 'other') paused.delete(pid);
     }
   };
 
@@ -162,16 +214,34 @@ export function createTurnProcessHost(
   const release = () => {
     ended = true;
     for (const [pid, startToken] of paused) {
-      // Only the process that was paused: a pid another program has now is left alone.
-      if (same(pid, startToken)) {
-        try {
-          kill(pid, 'SIGCONT');
-        } catch {
-          // Gone meanwhile.
-        }
+      const who = identity(pid, startToken);
+      // Confirmed gone, or its pid is another program's now: nothing of the turn to continue.
+      if (who === 'gone' || who === 'other') {
+        paused.delete(pid);
+        continue;
+      }
+      // Not known to be that process: no signal, and the pause stays owed.
+      if (who === 'unknown') continue;
+      try {
+        kill(pid, 'SIGCONT');
+        paused.delete(pid);
+      } catch (error) {
+        // Gone meanwhile: done. Refused (or any other failure): owed, tried again.
+        if ((error as NodeJS.ErrnoException)?.code === 'ESRCH') paused.delete(pid);
       }
     }
-    paused.clear();
+    if (paused.size === 0) {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = undefined;
+      return;
+    }
+    if (retryTimer || retriesLeft <= 0) return;
+    retriesLeft -= 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      release();
+    }, deps.releaseRetryMs ?? RELEASE_RETRY_MS);
+    retryTimer.unref?.();
   };
 
   return {

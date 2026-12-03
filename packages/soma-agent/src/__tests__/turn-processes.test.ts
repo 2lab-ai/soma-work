@@ -7,9 +7,9 @@
  */
 
 import { FakePs } from '@soma/test-utils/fake-ps';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeProcessControlAnswer, decodeTurnProcessSnapshot } from '../../../common/src/process-sampler/rpc';
-import { createTurnProcessHost, type TurnCli } from '../turn-processes';
+import { createTurnProcessHost, type ProcessIdentity, type TurnCli } from '../turn-processes';
 
 const START_A = 'Mon Dec 1 10:00:00 2026';
 const START_B = 'Mon Dec 1 10:00:05 2026';
@@ -179,6 +179,127 @@ describe('a node turn’s processes (RN-6)', () => {
     // Released twice: nothing more.
     a.release();
     expect(signals).toHaveLength(3);
+  });
+
+  describe('ADR 0003 at the turn’s end — an identity that cannot be read is not a process gone', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** A host over the rig's table whose identity reads fail while `readable` is false — as `ps` failing does. */
+    function unreadableRig(options: { refuseCont?: () => boolean } = {}) {
+      const { ps, signals } = rig();
+      /** `readable` false: every identity read fails; `blind`: the pids whose reads fail. */
+      const state = { readable: true, blind: new Set<number>(), reads: 0 };
+      const can = (pid: number) => state.readable && !state.blind.has(pid);
+      const host = createTurnProcessHost('C1:a', () => ({ pid: 200, startedAt: START_A }), {
+        nodeId: 'node_a',
+        runPs: ps.run,
+        readCapacity: capacity,
+        platform: 'darwin',
+        kill: (pid: number, signal: NodeJS.Signals) => {
+          if (!ps.procs.has(pid)) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+          if (signal === 'SIGCONT' && options.refuseCont?.()) {
+            throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+          }
+          signals.push([pid, signal]);
+        },
+        // The real rule's answers when `ps` fails: not the same process, not alive — and the identity unknown.
+        isSameProcess: (pid: number, startedAt: string) => can(pid) && ps.procs.get(pid)?.start === startedAt,
+        isProcessAlive: (pid: number) => can(pid) && ps.procs.has(pid),
+        readIdentity: (pid: number, startedAt: string): ProcessIdentity => {
+          state.reads += 1;
+          if (!can(pid)) return 'unknown';
+          const proc = ps.procs.get(pid);
+          return !proc ? 'gone' : proc.start === startedAt ? 'same' : 'other';
+        },
+      });
+      return { ps, signals, host, state };
+    }
+
+    it('a paused process whose identity cannot be read when the turn ends is kept, and continued on the next release', async () => {
+      const { signals, host, state } = unreadableRig();
+      await host.control({ pid: 400, startToken: START_CHILD, action: 'pause' });
+      state.readable = false;
+      host.release();
+      // Not known to be that process: no signal — and not dropped either.
+      expect(signals).toEqual([[400, 'SIGSTOP']]);
+      state.readable = true;
+      host.release();
+      expect(signals).toEqual([
+        [400, 'SIGSTOP'],
+        [400, 'SIGCONT'],
+      ]);
+      host.release();
+      expect(signals).toHaveLength(2);
+    });
+
+    it('a SIGCONT the OS refused is sent again; a process confirmed gone or reused is dropped', async () => {
+      let refuse = true;
+      const { ps, signals, host } = unreadableRig({ refuseCont: () => refuse });
+      await host.control({ pid: 300, startToken: START_CHILD, action: 'pause' });
+      await host.control({ pid: 400, startToken: START_CHILD, action: 'pause' });
+      host.release();
+      expect(signals).toEqual([
+        [300, 'SIGSTOP'],
+        [400, 'SIGSTOP'],
+      ]);
+      // 300 ended meanwhile (confirmed gone); 400 is still the paused process.
+      ps.procs.delete(300);
+      refuse = false;
+      host.release();
+      expect(signals).toEqual([
+        [300, 'SIGSTOP'],
+        [400, 'SIGSTOP'],
+        [400, 'SIGCONT'],
+      ]);
+    });
+
+    it('a sample taken while identities cannot be read forgets no pause', async () => {
+      const { ps, signals, host, state } = unreadableRig();
+      await host.control({ pid: 400, startToken: START_CHILD, action: 'pause' });
+      // One table without 400's row, while its identity read fails too: nothing says it is gone.
+      const row = ps.procs.get(400);
+      ps.procs.delete(400);
+      state.blind.add(400);
+      await host.sample();
+      await host.sample();
+      if (row) ps.procs.set(400, row);
+      state.blind.clear();
+      host.release();
+      expect(signals).toEqual([
+        [400, 'SIGSTOP'],
+        [400, 'SIGCONT'],
+      ]);
+    });
+
+    it('with no later release, the kept entries are tried again on a bounded timer', async () => {
+      const { signals, host, state } = unreadableRig();
+      await host.control({ pid: 400, startToken: START_CHILD, action: 'pause' });
+      vi.useFakeTimers();
+      state.readable = false;
+      host.release();
+      const afterRelease = state.reads;
+      vi.advanceTimersByTime(60_000);
+      // Tried again a bounded number of times, then left (the reads stop).
+      const retried = state.reads - afterRelease;
+      expect(retried).toBeGreaterThan(0);
+      expect(retried).toBeLessThanOrEqual(10);
+      expect(signals).toEqual([[400, 'SIGSTOP']]);
+
+      const second = unreadableRig();
+      vi.useRealTimers();
+      await second.host.control({ pid: 400, startToken: START_CHILD, action: 'pause' });
+      vi.useFakeTimers();
+      second.state.readable = false;
+      second.host.release();
+      second.state.readable = true;
+      vi.advanceTimersByTime(60_000);
+      expect(second.signals).toEqual([
+        [400, 'SIGSTOP'],
+        [400, 'SIGCONT'],
+      ]);
+    });
   });
 
   it('answers the rpc calls in the wire’s shape, and refuses a call it cannot read', async () => {
