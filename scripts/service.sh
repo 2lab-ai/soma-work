@@ -1420,6 +1420,19 @@ report_node_bin() {
     return 1
 }
 
+# The bot's DATA_DIR as @soma/common/env-paths resolves it for a fleet deploy: SOMA_DATA_DIR (the environment, else
+# the deployment's .env, relative to the project dir — the bot's cwd), else <project>/data.
+report_data_dir() {
+    local dir="${SOMA_DATA_DIR:-}"
+    if [[ -z "$dir" && -f "$PROJECT_DIR/.env" ]]; then
+        dir="$(grep -E '^[[:space:]]*SOMA_DATA_DIR=' "$PROJECT_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")"
+    fi
+    [[ -z "$dir" ]] && dir="$PROJECT_DIR/data"
+    [[ "$dir" == /* ]] || dir="$PROJECT_DIR/$dir"
+    printf '%s' "$dir"
+}
+
 report_llmux_key_rotation() {
     local since="$1" line epoch outcome marker summary node_bin
     line="$(grep -F 'llmux tenant key one-time rotation: ' "$LOGS_DIR/stdout.log" 2>/dev/null | tail -1)"
@@ -1438,7 +1451,7 @@ report_llmux_key_rotation() {
     else
         echo "  llmux key rotation (this boot): no line since this restart"
     fi
-    marker="$PROJECT_DIR/data/$LLMUX_ROTATION_MARKER"
+    marker="$(report_data_dir)/$LLMUX_ROTATION_MARKER"
     if [[ ! -f "$marker" ]]; then
         echo "  llmux key rotation (marker): none (not in llmux mode, or the pass has not finished a run)"
     elif ! node_bin="$(report_node_bin)"; then
