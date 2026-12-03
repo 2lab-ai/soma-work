@@ -159,7 +159,7 @@ describe('what counts as page text', () => {
   it('entities are decoded before matching: an escaped id is still an id', () => {
     expect(inMapIds('Search: waiting on job&#95;77ac.')).toEqual(['token-id']);
     expect(inMapIds('Search: stopped with INDEX&#x5f;NOT&#x5F;READY.')).toEqual(['token-code']);
-    expect(inMapIds('Search &amp; browse: done &mdash; both &lt;fast&gt;.')).toEqual([]);
+    expect(check(inMap('Search &amp; browse: done &mdash; both &lt;fast&gt;.')).lines).toEqual(['PASS']);
   });
 
   it('text in an svg label is page text', () => {
@@ -168,7 +168,9 @@ describe('what counts as page text', () => {
   });
 
   it('a link is checked by its words, not its address', () => {
-    expect(inMapIds('Search: <a href="https://tracker.example.com/a_b/9c41e07ab2d5">the search item</a>.')).toEqual([]);
+    expect(
+      check(inMap('Search: <a href="https://tracker.example.com/a_b/9c41e07ab2d5">the search item</a>.')).lines,
+    ).toEqual(['PASS']);
   });
 
   const inMapIds = (text: string) => check(inMap(text)).ids;
@@ -182,11 +184,11 @@ describe('internal tokens', () => {
       'Search: 24/7 cover, and/or a rollback, 3/5 done, about 40 km/h.',
       'Search: 1,250,000 orders and 310000 more, 99.95% of them on time.',
       'Search: done at 09:30 on 2031-03-03 (Asia/Seoul), version 2.14.0.',
-      'Search: the stall timeout is live · #99',
+      'Search: the stall timeout is live · #12',
       'Search: decided, defaced and a deadbeef of a day; well-known, state-of-the-art.',
       'Search: N=120 in the sample, A/B test won.',
     ])
-      expect(ids(text), text).toEqual([]);
+      expect(check(inMap(text)).lines, text).toEqual(['PASS']);
   });
 
   it('each kind of token is caught', () => {
