@@ -1074,6 +1074,18 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
     expect(ledger).toContain('never as a key silently closed');
   });
 
+  it('one key without a merge yet never blocks the ingest of the others', () => {
+    expect(step45).toContain(
+      'A key with no mergeSha yet (a carry-over key whose PRs are all still open) is left out of `--keys`: the script refuses a key without one',
+    );
+  });
+
+  it('a deploy that is not confirmed names a report directory even without a lock', () => {
+    expect(step1).toContain(
+      "a run without a lock — the Work queue's read-only pass, a busy lock, Reduced mode for `lockDir` — uses a new directory this session can write",
+    );
+  });
+
   it('keeps the carry label as the human-visible marker, the ledger as the source of truth', () => {
     expect(steps).toContain(
       '8. **Carry-over.** The label is the marker a person sees on the issue; the ledger, not the label, decides what later runs QA.',

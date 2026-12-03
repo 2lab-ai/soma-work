@@ -416,6 +416,47 @@ describe('ledger CLI', () => {
     expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, missingFromLedger: ['PROJ-7'], openNotInPost: ['PROJ-1'] });
   });
 
+  it('check exits 1 on a source key the ledger does not have, the post being right', () => {
+    const f = fresh();
+    cli(ingestArgs(f, [['PROJ-1', [A]]]));
+    const r = cli([
+      'check',
+      '--ledger',
+      f,
+      '--env',
+      'staging',
+      '--source',
+      '["PROJ-1","PROJ-7"]',
+      '--post',
+      '["PROJ-1"]',
+    ]);
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, missingFromLedger: ['PROJ-7'], openNotInPost: [] });
+  });
+
+  it('check exits 1 on a post that omits an open key, the source being right', () => {
+    const f = fresh();
+    cli(
+      ingestArgs(f, [
+        ['PROJ-1', [A]],
+        ['PROJ-2', [B]],
+      ]),
+    );
+    const r = cli([
+      'check',
+      '--ledger',
+      f,
+      '--env',
+      'staging',
+      '--source',
+      '["PROJ-1","PROJ-2"]',
+      '--post',
+      '["PROJ-1"]',
+    ]);
+    expect(r.status).toBe(1);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, missingFromLedger: [], openNotInPost: ['PROJ-2'] });
+  });
+
   it('a missing ledger file reads as empty; read commands write nothing', () => {
     const f = fresh();
     const t = cli(['targets', '--ledger', f, '--env', 'staging']);
