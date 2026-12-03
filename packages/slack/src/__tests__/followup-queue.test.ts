@@ -696,6 +696,46 @@ describe('FollowupQueue freeze and resume', () => {
     expect(byTs).toEqual({ '1.1': 'paused', '1.2': 'paused' });
   });
 
+  it('resumeItem releases ONE parked row; the freeze ends with the last one (dev 2026-12-03)', () => {
+    const queue = new FollowupQueue();
+    for (const ts of ['1.1', '1.2']) queue.enqueue(SESSION, event({ ts }));
+    queue.freeze(SESSION, 'a newer message ran first');
+    const [first, second] = queue.list(SESSION);
+
+    const released = queue.resumeItem(SESSION, second.id, second.epoch);
+
+    expect(released.ok && released.item.state).toBe('queued');
+    expect(queue.get(SESSION, first.id)?.state).toBe('paused');
+    expect(queue.freezeReason(SESSION)).toBe('a newer message ran first');
+    // The released row is the only one a drain can take.
+    const claimed = queue.claimNext(SESSION);
+    expect(claimed.ok && claimed.item.id).toBe(second.id);
+
+    const last = queue.get(SESSION, first.id);
+    if (!last) throw new Error('row gone');
+    expect(queue.resumeItem(SESSION, first.id, last.epoch).ok).toBe(true);
+    expect(queue.freezeReason(SESSION)).toBeUndefined();
+  });
+
+  it('resumeItem refuses a row that is not paused, and a stale generation', () => {
+    const queue = new FollowupQueue();
+    queue.enqueue(SESSION, event({ ts: '1.1' }));
+    const queued = queue.list(SESSION)[0];
+    expect(queue.resumeItem(SESSION, queued.id, queued.epoch)).toEqual({ ok: false, reason: 'invalid-state' });
+
+    queue.freeze(SESSION, 'stop pressed');
+    expect(queue.resumeItem(SESSION, queued.id, queued.epoch)).toEqual({ ok: false, reason: 'stale-epoch' });
+
+    const dispatched = new FollowupQueue();
+    dispatched.enqueue(SESSION, event({ ts: '2.1' }));
+    const running = dispatchFirst(dispatched);
+    dispatched.freeze(SESSION, 'stop pressed');
+    const uncertain = dispatched.get(SESSION, running.id);
+    if (!uncertain) throw new Error('row gone');
+    // An `uncertain` row's door is Retry.
+    expect(dispatched.resumeItem(SESSION, running.id, uncertain.epoch)).toEqual({ ok: false, reason: 'invalid-state' });
+  });
+
   it('blocks drain until an explicit resume', () => {
     const queue = new FollowupQueue();
     queue.enqueue(SESSION, event({ ts: '1.1' }));

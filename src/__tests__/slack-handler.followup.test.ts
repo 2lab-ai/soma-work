@@ -2064,6 +2064,131 @@ describe('SlackHandler — follow-up queue host', () => {
   });
 
   /**
+   * dev 2026-12-03 — a run failed with a message waiting in line behind it (an error no item carries: the lane's
+   * halt is the one a healthy run lifts). A day later the person wrote again on the idle thread: their new message
+   * ran, and at its boundary the drain handed out the day-old row — older words answered after newer ones, and in
+   * place of the new message's auto-compact continuation. The row is parked at that send instead.
+   */
+  describe('a newer message never lets an older stranded row run after it (dev 2026-12-03)', () => {
+    /** A turn runs, a message waits behind it (not steerable here), and the turn fails — the lane halts. */
+    async function strandRow(): Promise<void> {
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const turn = handler.handleMessage(message(), say());
+      await tick();
+      await handler.handleMessage(message({ ts: '333.444', text: '어제 보낸 지시' }), say());
+      expect(items().find((item: any) => item.message.ts === '333.444').state).toBe('queued');
+      lastTurnSucceeded = false;
+      gate.resolve({ hasPendingChoice: false });
+      await turn;
+      lastTurnSucceeded = true;
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toMatchObject({
+        reason: 'error',
+        withoutItem: true,
+      });
+      expect(items().find((item: any) => item.message.ts === '333.444').state).toBe('queued');
+    }
+    const row = () => items().find((item: any) => item.message.ts === '333.444');
+    const prompts = () => startWithContinuation.mock.calls.map((call: any[]) => String(call[0] ?? ''));
+
+    it('parks the stranded row when a person writes again — it does not run after the new message', async () => {
+      await strandRow();
+      const before = startWithContinuation.mock.calls.length;
+
+      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      // Only the new message ran; the healthy run lifted the halt, and the drain found nothing in line.
+      expect(startWithContinuation.mock.calls.length).toBe(before + 1);
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toBeUndefined();
+      expect(row().state).toBe('paused');
+      expect(row().stateReason).toBe(SlackHandler.FOLLOWUP_LEFT_BEHIND_REASON);
+    });
+
+    it("leaves the new message's auto-compact continuation as its next turn, not the stranded row", async () => {
+      await strandRow();
+      const gate = deferred<any>();
+      let controller: AbortController | undefined;
+      createAgentSession.mockImplementationOnce((result: any) => {
+        controller = result.abortController;
+        return {
+          startWithContinuation: vi.fn(() => gate.promise),
+          getLastTurnSucceeded: () => true,
+          getRetryAfterMs: () => undefined,
+        };
+      });
+      const turn = handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      await tick();
+      const before = startWithContinuation.mock.calls.length;
+      controller?.abort('auto-compact');
+      gate.resolve({ hasPendingChoice: false });
+      await turn;
+      for (let i = 0; i < 8; i++) await tick();
+
+      expect(row().state).toBe('paused');
+      // The next turn carries the cut work on — the stranded words are not it.
+      expect(startWithContinuation.mock.calls.length).toBe(before + 1);
+      expect(prompts()[prompts().length - 1]).not.toContain('어제 보낸 지시');
+    });
+
+    it('Send now on the parked row runs that row, and only it', async () => {
+      await strandRow();
+      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+      expect(row().state).toBe('paused');
+      const before = startWithContinuation.mock.calls.length;
+
+      const res = await handler.handleDashboardFollowupAction({
+        sessionKey: SESSION_KEY,
+        itemId: row().id,
+        op: 'promote',
+        epoch: row().epoch,
+        turnEpoch: handlerAny.followupDispatcher.snapshot(SESSION_KEY).turnEpoch,
+      });
+      for (let i = 0; i < 8; i++) await tick();
+
+      expect(res).toMatchObject({ ok: true });
+      expect(startWithContinuation.mock.calls.length).toBe(before + 1);
+      expect(row().state).toBe('resolved');
+      // Nothing is held any more: the freeze went with its last parked row.
+      expect(handlerAny.getFollowupQueue().freezeReason(SESSION_KEY)).toBeUndefined();
+    });
+
+    it('Send now by someone who may not steer the session leaves the parked row parked', async () => {
+      await strandRow();
+      await handler.handleMessage(message({ ts: '555.666', text: '오늘 새 지시' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+      claudeHandler.canInterrupt.mockReturnValue(false);
+      const before = startWithContinuation.mock.calls.length;
+
+      const res = await handler.handleDashboardFollowupAction({
+        sessionKey: SESSION_KEY,
+        itemId: row().id,
+        op: 'promote',
+        epoch: row().epoch,
+        turnEpoch: handlerAny.followupDispatcher.snapshot(SESSION_KEY).turnEpoch,
+      });
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(res).toMatchObject({ ok: false });
+      expect(row().state).toBe('paused');
+      expect(startWithContinuation.mock.calls.length).toBe(before);
+    });
+
+    it("a host turn on the halted lane (the error retry) keeps the row: it waits for that work's end, as before", async () => {
+      await strandRow();
+      await handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      for (let i = 0; i < 6; i++) await tick();
+
+      // The retry ran healthy, lifted the halt, and the row it was holding ran next.
+      expect(row().state).toBe('resolved');
+    });
+  });
+
+  /**
    * dev 2026-11-13 17:10Z — the auto-compact stop's own continuation ("[auto-compact] … Continue the
    * interrupted work") is replayed after the compaction as a non-synthetic message marked
    * `hostTurn`, and autogoal promoted it to the session goal: a goal that can never be judged done,

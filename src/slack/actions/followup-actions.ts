@@ -114,8 +114,13 @@ export function provenFollowupClick(clicker: string): ProvenFollowupClick {
  */
 export interface FollowupActionsQueuePort {
   get(sessionKey: string, itemId: string): FollowupItem | undefined;
-  /** The only exit from `paused` (A17). Clears the session freeze too. */
+  /** The exit from `paused` for every parked row (A17). Clears the session freeze too. */
   resume(sessionKey: string): void;
+  /**
+   * The exit from `paused` for ONE row — Send now on it (dev 2026-12-03). The other parked rows stay; the freeze ends
+   * with its last one. Absent on a queue that predates it: Send now on a parked row is then refused (`frozen`).
+   */
+  resumeItem?(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   retry(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   /**
    * Explicit, user-initiated cancellation of ONE item. Allowed from the states
@@ -440,11 +445,25 @@ export async function handleSendNow(
     return;
   }
 
+  // A parked row (`paused` — a stop, a restart, or a newer message that ran ahead of it) leaves the hold only by an
+  // explicit act on it (A17), and Send now on THAT row is one: it goes back in line alone and is sent at once. The
+  // dashboard's queue offers no Resume, so this press was its only door out — and it answered `frozen`
+  // (dev 2026-12-03). Released under Resume's own gates: who may steer, and no question open on the session.
+  let epoch = value.epoch;
+  if (item.item.state === 'paused' && deps.queue.resumeItem) {
+    const released = await releaseParkedRow(deps, value, click.clicker, deps.queue.resumeItem.bind(deps.queue));
+    if (!released.ok) {
+      await refuse(respond, `Send now rejected: ${released.detail}. The item stays parked.`);
+      return;
+    }
+    epoch = released.epoch;
+  }
+
   let result: SendNowResult;
   try {
     // The clicker travels as `requestedBy` ONLY. Author, text, files and
     // working directory all come from the stored item (A30).
-    result = await deps.dispatcher.sendNow(value.sessionKey, value.itemId, value.epoch, click.clicker, value.turnEpoch);
+    result = await deps.dispatcher.sendNow(value.sessionKey, value.itemId, epoch, click.clicker, value.turnEpoch);
   } finally {
     // Whatever the dispatcher decided, the item is no longer `steered` in the
     // shape the host remembered it — report it before the refresh so a repaint
@@ -504,6 +523,30 @@ export async function handleSendNow(
     (error) =>
       `Send now follow-through could not finish (${errorText(error)}). Your message was already sent — check the queue state; nothing further was dispatched automatically.`,
   );
+}
+
+/**
+ * Send now's first step on a parked row: the same gates Resume applies ({@link handleResume}) — the clicker may steer
+ * the session and no question is open on it — then that one row back in line. The answer is the row's new
+ * generation, which the send carries; a refusal leaves the row parked.
+ */
+async function releaseParkedRow(
+  deps: FollowupActionsDeps,
+  value: FollowupItemActionValue,
+  clicker: string,
+  resumeItem: NonNullable<FollowupActionsQueuePort['resumeItem']>,
+): Promise<{ ok: true; epoch: number } | { ok: false; detail: string }> {
+  if (!(await deps.canInterrupt(value.sessionKey, clicker))) {
+    return { ok: false, detail: 'you are not allowed to steer this session' };
+  }
+  // Re-read AFTER the await, as Resume does: the session may have picked up a question meanwhile.
+  const live = deps.getSessionByKey(value.sessionKey);
+  if (!live) return { ok: false, detail: 'the session went away while the click was being checked' };
+  const blocking = pendingApproval(live);
+  if (blocking) return { ok: false, detail: `${blocking}. Answer it first` };
+  const released = resumeItem(value.sessionKey, value.itemId, value.epoch);
+  if (!released.ok) return { ok: false, detail: `the queue refused to release it (${released.reason})` };
+  return { ok: true, epoch: released.item.epoch };
 }
 
 /**

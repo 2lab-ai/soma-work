@@ -1101,6 +1101,22 @@ export class FollowupQueue {
   }
 
   /**
+   * One `paused` row back in line — the explicit act on THAT row (A17): a person pressed Send now on it. The
+   * session's other parked rows stay where they are; Resume is still the door for all of them. The freeze ends with
+   * its last parked row (`settleFreeze`), in the same write.
+   *
+   * Only `paused`: an `uncertain` row's door is Retry (its effect is unknown, R6).
+   */
+  resumeItem(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult {
+    return this.mutate(sessionKey, itemId, expectedEpoch, (item, session) => {
+      if (item.state !== 'paused') return 'invalid-state';
+      this.enter(item, 'queued');
+      this.settleFreeze(session);
+      return undefined;
+    });
+  }
+
+  /**
    * Process restart — deliberately NOT the same mapping as stop. After a crash
    * nobody observed what the claim did, so `claimed` is not provably unstarted
    * and comes back `uncertain` together with `dispatched` (`ssot.md:124`, A16).
