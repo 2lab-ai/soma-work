@@ -624,6 +624,15 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (isTurnChannelFrame(received)) {
         if (received.ch === 'rpc' && received.type !== 'call' && profileCalls.has(received.id)) {
           profileCalls.get(received.id)?.settle(received);
+        } else if (received.ch === 'rpc' && received.type === 'call' && !proxied) {
+          // RN-6 — a call the main side made before this turn's spawn reached the node (its process tree, a file): the
+          // turn proxy does not serve the turn yet. Answered now, so the main side never waits out its timeout for it.
+          inner.send({
+            ch: 'rpc',
+            type: 'fail',
+            id: received.id,
+            message: 'the turn has not started on this node yet',
+          });
         } else proxied?.deliver(received);
         return;
       }
