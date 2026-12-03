@@ -350,7 +350,7 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
     // The deploy log carries both streams: an identifier must appear in neither.
     const verify = () => {
       const r = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
-      return { stdout: r.stdout, log: r.stdout + r.stderr };
+      return { status: r.status, stdout: r.stdout, log: r.stdout + r.stderr };
     };
 
     writeMarker(projectDir, {
@@ -375,6 +375,7 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
       },
     });
     const odd = verify();
+    expect(odd.status).toBe(0);
     expect(odd.stdout).toContain('window=? keys-with-requests=?/? requests=? old-secret-requests=?');
     for (const name of ['U_WIN', 'U_HELD']) expect(odd.log).not.toContain(name);
 
@@ -393,10 +394,12 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
     // The deploy log carries both streams: an identifier must appear in neither.
     const verify = () => {
       const r = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
-      return { stdout: r.stdout, log: r.stdout + r.stderr };
+      return { status: r.status, stdout: r.stdout, log: r.stdout + r.stderr };
     };
 
-    expect(verify().stdout).toContain('llmux key handout (settings): no settings file');
+    const missing = verify();
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toContain('llmux key handout (settings): no settings file');
 
     mkdirSync(path.join(projectDir, 'data'), { recursive: true });
     writeFileSync(
@@ -409,6 +412,7 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
       }),
     );
     const out = verify();
+    expect(out.status).toBe(0);
     expect(out.stdout).toContain('llmux key handout (settings): on for 1 of 4 people\n');
     for (const name of ['U_ALICE', 'U_BOB', 'U_CAROL', 'U_DAVE', 'alice-name']) expect(out.log).not.toContain(name);
 
@@ -416,6 +420,8 @@ describe('scripts/service.sh verify-restart — the one-time llmux key rotation,
     // through would put it in the log.
     writeFileSync(settings, 'U_SENTINEL { not json');
     const bad = verify();
+    // A broken settings file is reported, never a failed deploy.
+    expect(bad.status).toBe(0);
     expect(bad.stdout).toContain('llmux key handout (settings): unreadable');
     expect(bad.log).not.toContain('U_SENTINEL');
   }, 30_000);
