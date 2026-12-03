@@ -22,9 +22,12 @@ import type {
   SessionProcessDetail,
 } from './types';
 
-/** The most entries one `rpc` answer carries (`MAX_RPC_ENTRIES` of `@soma/remote-node/frames` — a test pins them equal). */
+/**
+ * The most entries one `rpc` answer carries (`MAX_RPC_ENTRIES` of the wire's frames, `packages/remote-node/src/frames.ts`
+ * — a test pins them equal). Named, not imported: nothing of the main side but the remote code loads the wire.
+ */
 export const PROCESS_RPC_MAX_ENTRIES = 32;
-/** The longest value of one entry (`MAX_RPC_VALUE` of `@soma/remote-node/frames`). */
+/** The longest value of one entry (`MAX_RPC_VALUE` of the wire's frames). */
 export const PROCESS_RPC_MAX_VALUE = 16 * 1024;
 /** Pieces of a snapshot: every entry but `n`. */
 const MAX_PIECES = PROCESS_RPC_MAX_ENTRIES - 1;
