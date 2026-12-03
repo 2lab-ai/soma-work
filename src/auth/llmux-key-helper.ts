@@ -93,7 +93,6 @@ export function moveLlmuxKeyToHelper(
 ): boolean {
   const env = options.env as Record<string, string | undefined> | undefined;
   const secret = env?.ANTHROPIC_API_KEY;
-  if (!env || !secret) return false;
   if (typeof options.settings === 'string') {
     // A settings FILE cannot be merged here without dropping what it says; soma-work always passes inline settings.
     logger?.error('llmux key helper skipped: settings are a file path; the key stays in the agent env this turn', {
@@ -101,6 +100,12 @@ export function moveLlmuxKeyToHelper(
     });
     return false;
   }
+  // Every turn — an OAuth (CCT) turn too — gets the deny rules: the folder holds other turns' keys for up to a week.
+  const base = options.settings && typeof options.settings === 'object' ? options.settings : {};
+  const deny = [...(base.permissions?.deny ?? [])];
+  for (const rule of llmuxKeyHelperDenyRules()) if (!deny.includes(rule)) deny.push(rule);
+  options.settings = { ...base, permissions: { ...(base.permissions ?? {}), deny } };
+  if (!env || !secret) return false;
   let file: string;
   try {
     file = helperFileFor(secret);
@@ -113,14 +118,7 @@ export function moveLlmuxKeyToHelper(
   // Unset, not deleted: a spawner that merged the bot's own env under `options.env` would otherwise let an
   // `ANTHROPIC_API_KEY` there through (the SDK replaces the env today; Node's spawn drops an undefined value).
   env.ANTHROPIC_API_KEY = undefined;
-  const base = options.settings && typeof options.settings === 'object' ? options.settings : {};
-  const deny = [...(base.permissions?.deny ?? [])];
-  for (const rule of llmuxKeyHelperDenyRules()) if (!deny.includes(rule)) deny.push(rule);
-  options.settings = {
-    ...base,
-    // Absolute: the CLI runs the helper outside the sandbox with the turn's PATH, which may name a folder the agent writes.
-    apiKeyHelper: `/bin/cat ${shellQuote(file)}`,
-    permissions: { ...(base.permissions ?? {}), deny },
-  };
+  // Absolute: the CLI runs the helper outside the sandbox with the turn's PATH, which may name a folder the agent writes.
+  options.settings = { ...options.settings, apiKeyHelper: `/bin/cat ${shellQuote(file)}` };
   return true;
 }

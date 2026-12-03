@@ -80,6 +80,10 @@ describe('buildStreamOptions — the llmux key reaches the CLI through apiKeyHel
       deps(),
     );
     expect((options.settings as { apiKeyHelper?: string }).apiKeyHelper).toBeUndefined();
+    // The folder is denied on this turn too: it may hold earlier llmux turns' keys.
+    expect((options.settings as { permissions?: { deny?: string[] } }).permissions?.deny).toEqual(
+      expect.arrayContaining(llmuxKeyHelperDenyRules()),
+    );
     expect(options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth-token');
   });
 });

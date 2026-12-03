@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -128,11 +129,23 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(vi.mocked(fs.readdirSync)).toHaveBeenCalled();
   });
 
-  it('no key in the env: nothing changes (CCT mode, the OAuth path)', () => {
+  it("no key in the env (CCT mode, the OAuth path): no helper, but the folder is still denied — it holds other turns' keys", () => {
+    moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-earlier-turn' }));
     const options = optionsWith({ CLAUDE_CODE_OAUTH_TOKEN: 'oauth' });
     expect(moveLlmuxKeyToHelper(options)).toBe(false);
-    expect(options.settings).toBeUndefined();
+    const settings = options.settings as { apiKeyHelper?: string; permissions?: { deny?: string[] } };
+    expect(settings.apiKeyHelper).toBeUndefined();
+    expect(settings.permissions?.deny).toEqual([`Read(/${dir})`, `Read(/${dir}/**)`]);
     expect(options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth');
+  });
+
+  it('the helper command reads the key back through a shell, even from a folder named with a space and a quote', () => {
+    const odd = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "it's a dir-")), "key's helper");
+    setLlmuxKeyHelperDirForTests(odd);
+    const options = optionsWith({ ANTHROPIC_API_KEY: 'lmk-quoted' });
+    expect(moveLlmuxKeyToHelper(options)).toBe(true);
+    const helper = (options.settings as { apiKeyHelper: string }).apiKeyHelper;
+    expect(execFileSync('/bin/sh', ['-c', helper], { encoding: 'utf8' })).toBe('lmk-quoted');
   });
 
   it('when the file cannot be written the key stays in the env (the turn still runs) and it says so', () => {
