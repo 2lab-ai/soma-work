@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import { FakePs } from '@soma/test-utils/fake-ps';
+import { describe, expect, it } from 'vitest';
 import { LocalProcessMonitor } from '../process-monitor';
 import type { NodeCapacity } from '../types';
 

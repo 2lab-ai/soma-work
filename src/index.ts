@@ -106,6 +106,7 @@ import {
   setDashboardModelHandler,
   setDashboardMultiChoiceAnswerHandler,
   setDashboardNewTaskProvider,
+  setDashboardNodeProcessSource,
   setDashboardPermissionAnswerHandler,
   setDashboardProcessSource,
   setDashboardRollbackHandler,
@@ -2684,6 +2685,21 @@ async function start() {
       logger.error('User task queue not started — every request runs at once', {
         error: (error as Error)?.message ?? String(error),
       });
+    }
+    // #1537 (RN-6) — a node card's 프로세스 tab, its badge, pause and resume read its node through its live turn
+    // (`src/remote-node/node-processes.ts`), never this host's monitor. Off: no node source, nothing changes.
+    if (isNodeDispatchOn()) {
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        const nodeProcesses = getRemoteNodeServices().nodeProcesses;
+        setDashboardNodeProcessSource(nodeProcesses);
+        nodeProcesses.start();
+      } catch (error) {
+        setDashboardNodeProcessSource(null);
+        logger.error('Node card processes not started — a node card’s process tab says the monitor is off', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
     // #1535 (RN-3) — the user's own placements, only with both remote-node switches on: 내 맥에서 실행, the default
     // run location, personal-node cards outside the task-queue limit (D5). Off: no planner, nothing changes.

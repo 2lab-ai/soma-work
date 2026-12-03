@@ -5,8 +5,9 @@
  * another card's tree, a reused pid, a start time that does not match: no signal at all. What a turn paused is
  * continued when the turn ends (a kill, its connection, its CLI's exit), and nothing is paused after that.
  */
-import { describe, expect, it } from 'vitest';
+
 import { FakePs } from '@soma/test-utils/fake-ps';
+import { describe, expect, it } from 'vitest';
 import { decodeProcessControlAnswer, decodeTurnProcessSnapshot } from '../../../common/src/process-sampler/rpc';
 import { createTurnProcessHost, type TurnCli } from '../turn-processes';
 

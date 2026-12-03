@@ -236,6 +236,7 @@ import type {
   NodeProcessSnapshot,
   ProcessControlResult,
   ProcessInspectResult,
+  SessionProcessDetail,
   SessionProcessUsage,
 } from '../process-monitor/types';
 
@@ -1386,6 +1387,51 @@ function placedNodeOf(sessionKey: string): string | undefined {
   const placement = (_getSessionsFn?.()?.get(sessionKey) as { nodePlacement?: { nodeId?: unknown } } | undefined)
     ?.nodePlacement;
   return placement && typeof placement.nodeId === 'string' ? placement.nodeId : undefined;
+}
+
+/**
+ * RN-6 — the source a card's processes are read from and paused through: a card placed on a node, its node's (never
+ * this host's monitor — none of its processes are here); any other card, this host's monitor. Null: none here (the
+ * monitor's 503 — for a node card, the remote-node switches off).
+ */
+function processSourceOf(
+  sessionKey: string,
+): Pick<DashboardProcessSource, 'control' | 'inspect'> | null {
+  return placedNodeOf(sessionKey) === undefined ? _processSource : _nodeProcessSource;
+}
+
+/**
+ * The 프로세스 tab's read of a card: its node (named as its worker nickname, or as the node is registered), when it was
+ * sampled, and the card's tree (null: no process of it now — a node card between turns shows its node and no tree).
+ * Null when the card has no process source here. Rejects when the sample failed (a node's late or broken answer).
+ */
+async function readCardProcesses(sessionKey: string): Promise<{
+  node: NodeCapacity | { nodeId: string };
+  nodeName: string | undefined;
+  sampledAt: number;
+  session: SessionProcessDetail | null;
+} | null> {
+  const placedNode = placedNodeOf(sessionKey);
+  if (placedNode === undefined) {
+    if (!_processSource) return null;
+    const snapshot = await _processSource.fresh(2_000);
+    return {
+      node: snapshot.node,
+      // The node line reads the worker's nickname when it has one (settings 작업 워커).
+      nodeName: getActiveWorkerNicknames()?.nicknameOf(snapshot.node.nodeId),
+      sampledAt: snapshot.sampledAt,
+      session: snapshot.sessions.find((x) => x.sessionKey === sessionKey) ?? null,
+    };
+  }
+  if (!_nodeProcessSource) return null;
+  const snapshot = await _nodeProcessSource.fresh(sessionKey, 2_000);
+  const node = snapshot?.node ?? { nodeId: placedNode };
+  return {
+    node,
+    nodeName: _nodeProcessSource.nameOf?.(node.nodeId),
+    sampledAt: snapshot?.sampledAt ?? Date.now(),
+    session: snapshot?.sessions.find((x) => x.sessionKey === sessionKey) ?? null,
+  };
 }
 
 /** What the card shows changes only at this grain: whole CPU percents, 10 MB of memory, the counts. */
@@ -5292,14 +5338,14 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
-      if (refuseNodeCard(reply, originalKey, 'processes')) return;
-      if (!_processSource) {
-        reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
-        return;
-      }
       try {
-        const snapshot = await _processSource.fresh(2_000);
-        const found = snapshot.sessions.find((x) => x.sessionKey === originalKey) ?? null;
+        // RN-6 (#1537) — a node card's tree is read from its node (`readCardProcesses`).
+        const read = await readCardProcesses(originalKey);
+        if (!read) {
+          reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
+          return;
+        }
+        const found = read.session;
         // Commands carry the model's shell lines and paths: the work log's rule — the task's owner and admins only
         // (admin = authContext.isAdmin, a read needs no admin mode). Everyone else sees the same rows without them.
         const auth = (request as any).authContext;
@@ -5309,11 +5355,9 @@ export async function registerDashboardRoutes(
           found && !seesCommands
             ? { ...found, processes: found.processes.map((p) => ({ ...p, command: '', cwd: '' })) }
             : found;
-        // The node line reads the worker's nickname when it has one (settings 작업 워커).
-        const nodeName = getActiveWorkerNicknames()?.nicknameOf(snapshot.node.nodeId);
         reply.send({
-          node: nodeName ? { ...snapshot.node, name: nodeName } : snapshot.node,
-          sampledAt: snapshot.sampledAt,
+          node: read.nodeName ? { ...read.node, name: read.nodeName } : read.node,
+          sampledAt: read.sampledAt,
           session,
           commands: seesCommands,
         });
@@ -5334,7 +5378,6 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
-      if (refuseNodeCard(reply, originalKey, 'processes')) return;
       const rawPid = request.params.pid ?? '';
       const pid = /^[1-9]\d{0,9}$/.test(rawPid) ? Number(rawPid) : Number.NaN;
       const startToken = request.query?.start;
@@ -5348,12 +5391,14 @@ export async function registerDashboardRoutes(
         reply.status(403).send({ error: 'Only the task owner and admins can open a process', code: 'forbidden' });
         return;
       }
-      if (!_processSource) {
+      // RN-6 — a node card's: its node source, which does not read a process in depth (`unsupported`, 501).
+      const source = processSourceOf(originalKey);
+      if (!source) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
       }
       try {
-        const result = await _processSource.inspect({ sessionKey: originalKey, pid, startToken });
+        const result = await source.inspect({ sessionKey: originalKey, pid, startToken });
         if (result.ok) {
           reply.send({ ok: true, detail: result.detail });
           return;
@@ -5387,13 +5432,15 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
-      if (refuseNodeCard(reply, resolved.originalKey, 'processes')) return;
-      if (!_processSource) {
+      // RN-6 (V6.1) — a node card's pause goes to its node with the pid and the start time; the node checks both
+      // against that card's own tree before it signals (ADR 0003). This host signals nothing for it.
+      const source = processSourceOf(resolved.originalKey);
+      if (!source) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
       }
       try {
-        const result = await _processSource.control({ sessionKey: resolved.originalKey, pid, startToken, action: op });
+        const result = await source.control({ sessionKey: resolved.originalKey, pid, startToken, action: op });
         logger.info('Process control from the dashboard', {
           sessionKey: resolved.originalKey,
           pid,
