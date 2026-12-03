@@ -424,3 +424,71 @@ describe('WorkQueueHost — views', () => {
     expect(views[1].recent.map((r) => [r.id, r.end])).toEqual([['wq-1', 'done']]);
   });
 });
+
+describe('WorkQueueHost — lane threads', () => {
+  it('each look hands the ledger to the lane threads when it changed (and again later, to retry)', () => {
+    const synced: number[] = [];
+    const clock = { now: 1_000_000 };
+    const host = new WorkQueueHost({
+      store,
+      probe: () => ({ exists: true, activity: 'working', activityChangedAt: clock.now }),
+      deliver: () => undefined,
+      post: async () => undefined,
+      threads: { sync: async (l) => void synced.push(l.entries.length) },
+      now: () => clock.now,
+    });
+    host.tick();
+    expect(synced).toEqual([0]);
+    host.tick();
+    expect(synced).toEqual([0]);
+    store.mutate((l) => enterQueue(l, { queue: 'qa-staging', keys: ['ABC-1'], holder: A }, clock.now));
+    host.tick();
+    expect(synced).toEqual([0, 1]);
+    clock.now += 31_000;
+    host.tick();
+    expect(synced).toEqual([0, 1, 1]);
+  });
+
+  it('a lane-thread failure never stops the host', () => {
+    const host = new WorkQueueHost({
+      store,
+      probe: () => ({ exists: true, activity: 'working', activityChangedAt: 0 }),
+      deliver: () => undefined,
+      post: async () => undefined,
+      threads: {
+        sync: () => {
+          throw new Error('boom');
+        },
+      },
+    });
+    expect(() => host.tick()).not.toThrow();
+  });
+});
+
+describe('WorkQueueHost — lane threads never see the empty starting ledger', () => {
+  it('until the ledger was read once, nothing is handed to the lane threads', () => {
+    const synced: number[] = [];
+    let readable = false;
+    const flaky = {
+      read: () => store.read(),
+      mutate: store.mutate.bind(store),
+      stamp: () => {
+        if (!readable) throw new Error('database is locked');
+        return store.stamp();
+      },
+    };
+    const host = new WorkQueueHost({
+      store: flaky as never,
+      probe: () => ({ exists: true, activity: 'working', activityChangedAt: 0 }),
+      deliver: () => undefined,
+      post: async () => undefined,
+      threads: { sync: async (l) => void synced.push(l.entries.length) },
+    });
+    host.tick();
+    host.tick();
+    expect(synced).toEqual([]);
+    readable = true;
+    host.tick();
+    expect(synced).toEqual([0]);
+  });
+});

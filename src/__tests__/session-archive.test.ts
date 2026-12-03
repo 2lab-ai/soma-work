@@ -378,3 +378,42 @@ describe('SessionArchiveStore.latestByTaskId — an epic tree’s spend lookup (
     expect((second?.archivedAt ?? 0) >= (first?.archivedAt ?? 0)).toBe(true);
   });
 });
+
+// 응답 대기 아카이브 (Z 2026-12-01): the archive its sleep's expiry writes keeps whether the session still waited on its
+// owner — by the sleeping card's own rule (waitsOnOwner), not only its last state.
+describe('SessionArchiveStore — awaitingOwner', () => {
+  beforeEach(() => {
+    if (fs.existsSync(TEST_DATA_DIR)) fs.rmSync(TEST_DATA_DIR, { recursive: true });
+    fs.mkdirSync(TEST_ARCHIVES_DIR, { recursive: true });
+  });
+
+  const QUESTION = { type: 'user_choice', question: 'prod 먼저 배포할까요?', choices: [] } as any;
+
+  it('a sleep that ran out on an open question (its state reset to idle at a restart) → awaitingOwner', () => {
+    const store = new SessionArchiveStore(TEST_ARCHIVES_DIR);
+    store.archive(
+      makeTestSession({ activityState: 'idle', actionPanel: { pendingQuestion: QUESTION } } as any),
+      'C1-1.1',
+      'sleep_expired',
+    );
+    expect(loadLatestArchive('C1-1.1')?.awaitingOwner).toBe(true);
+  });
+
+  it('a plan that waited to start → awaitingOwner', () => {
+    const store = new SessionArchiveStore(TEST_ARCHIVES_DIR);
+    store.archive(
+      makeTestSession({ activityState: 'idle', taskPlan: { state: 'awaiting' } } as any),
+      'C1-1.2',
+      'sleep_expired',
+    );
+    expect(loadLatestArchive('C1-1.2')?.awaitingOwner).toBe(true);
+  });
+
+  it('nothing to answer, or closed by its owner → none', () => {
+    const store = new SessionArchiveStore(TEST_ARCHIVES_DIR);
+    store.archive(makeTestSession({ activityState: 'idle' }), 'C1-1.3', 'sleep_expired');
+    store.archive(makeTestSession({ activityState: 'waiting' }), 'C1-1.4', 'terminated');
+    expect(loadLatestArchive('C1-1.3')?.awaitingOwner).toBeUndefined();
+    expect(loadLatestArchive('C1-1.4')?.awaitingOwner).toBeUndefined();
+  });
+});

@@ -362,14 +362,14 @@ describe('T5 — a run in progress shows before its history record exists', () =
 
 describe('page wiring', () => {
   const page = TEMPLATE;
-  it('the capacity section sits between the stats strip and the inbox', () => {
+  it('the capacity row sits between the stats strip and the inbox; the capacity element is its LLM tile’s wide view', () => {
     const stats = page.indexOf('<section class="stats" id="stats"');
-    const capacity = page.indexOf(
-      '<div class="capacity-host ui-tok" id="capacity" hidden><ui-agent-queue id="capacity-aq"',
-    );
+    const row = page.indexOf('<section class="cap-row ui-tok" id="cap-row"');
+    const capacity = page.indexOf('<div class="capacity-host" id="capacity" hidden><ui-agent-queue id="capacity-aq"');
     const inbox = page.indexOf('<section class="inbox ui-tok" id="inbox"');
     expect(stats).toBeGreaterThan(-1);
-    expect(capacity).toBeGreaterThan(stats);
+    expect(row).toBeGreaterThan(stats);
+    expect(capacity).toBeGreaterThan(row);
     expect(inbox).toBeGreaterThan(capacity);
   });
 

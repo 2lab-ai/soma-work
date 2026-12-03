@@ -245,7 +245,7 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     await second.exited;
   }, 150_000);
 
-  it('uninstall after the agent died with its CLI tree still running: ends the tree under the lock, or refuses and keeps what recovery needs', async () => {
+  it('uninstall after the agent died with its CLI tree still running: ends the tree under the lock, refuses while the turn’s result is unacknowledged, and succeeds once the agent ran and the main side acked it', async () => {
     const nodeId = await registerThroughCli();
     const first = agentProcess();
     await main.waitFor('hello', undefined, 20_000);
@@ -257,24 +257,36 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     await first.exited;
     expect(isProcessAlive(pid)).toBe(true);
     expect(isProcessAlive(child)).toBe(true);
-    const records = () => fs.readdirSync(path.join(agentHome, 'run')).filter((name) => name.startsWith('turn-'));
-    expect(records().length).toBe(1);
+    const run = path.join(agentHome, 'run');
+    const left = (prefix: string) => fs.readdirSync(run).filter((name) => name.startsWith(prefix));
+    expect(left('turn-').length).toBe(1);
 
-    const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(['uninstall'], io(out, err));
-    if (code === EXIT_OK) {
-      // Ended under the lock (the startup judgment), then removed.
+    const refused = await runCli(['uninstall'], io([], err));
+    expect(refused).not.toBe(EXIT_OK);
+    // Either the tree was ended under the lock and its result now waits for the main side, or (a busy machine can
+    // leave the marker scan incomplete) the turn is not confirmed: refused either way, with what is needed kept.
+    expect(err.join('')).toMatch(/not acknowledged|could not be confirmed/);
+    expect(left('turn-').length + left('ended-').length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(true);
+    if (/not acknowledged/.test(err.join(''))) {
       expect(isProcessAlive(pid)).toBe(false);
       expect(isProcessAlive(child)).toBe(false);
-      expect(fs.existsSync(agentHome)).toBe(false);
-    } else {
-      // Not confirmed (a busy machine can leave the marker scan incomplete): nothing of what recovery needs is gone.
-      expect(err.join('')).toMatch(/could not be confirmed/);
-      expect(records().length).toBe(1);
-      expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(true);
-      expect(fs.existsSync(path.join(agentHome, 'owned.json'))).toBe(true);
+      expect(left('ended-').length).toBe(1);
     }
+
+    // The agent, started once, reports the turn; the main side acks it; then uninstall goes through.
+    const second = agentProcess();
+    await main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-orphan' && e.cleared, 75_000);
+    const until = Date.now() + 15_000;
+    while (left('ended-').length + left('turn-').length > 0 && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(left('ended-').length + left('turn-').length).toBe(0);
+    second.kill('SIGTERM');
+    await second.exited;
+    expect(await runCli(['uninstall'], io([], []))).toBe(EXIT_OK);
+    expect(fs.existsSync(agentHome)).toBe(false);
     for (const leftover of [pid, child]) {
       try {
         process.kill(leftover, 'SIGKILL');
@@ -282,7 +294,7 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
         // Gone already.
       }
     }
-  }, 120_000);
+  }, 180_000);
 
   it('killed while it fetched a turn’s CLI: the next agent starts no CLI and releases that session', async () => {
     // A registry that never answers: the agent is still getting the CLI (its data connection already open) when it is

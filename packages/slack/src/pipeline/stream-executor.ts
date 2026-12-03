@@ -78,6 +78,7 @@ import {
   type GitHubEffect,
   type GitHubWrite,
   githubEffectsOf,
+  githubWriteInputOf,
   githubWritesOf,
   linksInText,
 } from '../session-link-capture';
@@ -2308,11 +2309,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
               if (writes.length > 0) {
                 githubWrites.set(tu.id, writes);
                 githubWriteStarts.set(tu.id, githubTurnStartedAt);
-                const input = tu.input as Record<string, unknown> | undefined;
-                githubWriteInputs.set(
-                  tu.id,
-                  typeof input?.command === 'string' ? input.command : JSON.stringify(input ?? {}),
-                );
+                githubWriteInputs.set(tu.id, githubWriteInputOf(tu.name, tu.input));
               }
             }
           } catch (error) {

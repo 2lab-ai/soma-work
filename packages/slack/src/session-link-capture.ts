@@ -184,6 +184,11 @@ export interface GitHubWrite {
   number?: number;
   /** `cli`: written by `gh pr|issue create|merge|close`, whose output is gh's own line or URL — never a projection. */
   via?: 'cli';
+  /**
+   * `dev-tools-gh`: made by the dev-tools MCP `gh` tool, whose result wraps gh's output in one JSON object
+   * `{exitCode, stdout, stderr, truncated}` — its effects are read from the two streams, as a Bash gh's from its output.
+   */
+  wrapper?: 'dev-tools-gh';
 }
 
 /** What a write did, proven by its result (onToolResult). */
@@ -740,7 +745,8 @@ function shellStatements(command: string, depth: number, out: Statement[] = [], 
 
 // ── Reading a request ────────────────────────────────────────────────────────────────────────────────────────────────
 
-const GH_CLI = /^[({]*(?:[^\s/]*\/)*gh\s+(pr|issue)\s+(create|merge|close)\b([^\n]*)/;
+// The whole statement, newlines inside quotes included (a multi-line body): a flag after its closing quote is a flag.
+const GH_CLI = /^[({]*(?:[^\s/]*\/)*gh\s+(pr|issue)\s+(create|merge|close)\b([\s\S]*)/;
 const REPO_FLAG =
   /(?:^|\s)(?:-R|--repo)(?:\s+|=)['"]?(?:https:\/\/)?(?:github\.com\/)?([\w.-]+\/[\w.-]+?)(?:\.git)?['"]?(?=\s|$)/;
 const ISSUE_OR_PR_URL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)/;
@@ -755,14 +761,53 @@ function ghCliRead(command: string): GitHubWrite | undefined {
   return { op: 'read', kind: m[1] === 'pr' ? 'pr' : 'issue', ...(repo ? { repo } : {}) };
 }
 
+/**
+ * A statement with its line continuations joined, as the shell reads it: a backslash-newline outside single quotes and
+ * `$'…'` is deleted, unquoted and inside double quotes alike (POSIX 2.2.1, 2.2.3). Every other character stays, an
+ * escaped one with its backslash; a newline inside quotes stays text.
+ */
+function joinContinuations(text: string): string {
+  let out = '';
+  let quote: '"' | "'" | 'a' | '' = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote === "'") {
+      if (c === "'") quote = '';
+      out += c;
+      continue;
+    }
+    if (c === '\\') {
+      const next = text[i + 1] ?? '';
+      i++;
+      if (next !== '\n' || quote === 'a') out += c + next;
+      continue;
+    }
+    if (quote === '') {
+      if (c === '$' && text[i + 1] === "'") {
+        quote = 'a';
+        out += "$'";
+        i++;
+        continue;
+      }
+      if (c === "'" || c === '"') quote = c;
+    } else if (c === (quote === 'a' ? "'" : '"')) {
+      quote = '';
+    }
+    out += c;
+  }
+  return out;
+}
+
 /** `gh pr|issue create|merge|close …`, read from the command word on. */
 function ghCliWrite(command: string): GitHubWrite | undefined {
-  const m = command.match(GH_CLI);
+  const m = joinContinuations(command).match(GH_CLI);
   if (!m) return undefined;
   // `--help` / `-h` prints help, `--dry-run` prints what it would create (the body verbatim), `--web` / `-w` opens a
   // browser: nothing is written.
-  // Read outside quotes: `--title "add a --dry-run flag"` is a title, not the flag (fable-zhuge, round 18).
-  const unquoted = (m[3] ?? '').replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
+  // Read outside quotes: `--title "add a --dry-run flag"` is a title, not the flag (fable-zhuge, round 18). A character
+  // escaped outside quotes is text too: `'it'\''s --help'` is one word, not `--help` (PR #1574 review). A quote left
+  // open (a statement cut at its head) runs to the end: what follows it is inside it.
+  const unquoted = (m[3] ?? '').replace(/"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]/g, '""');
   if (/(?:^|\s)(?:--help|-h|--dry-run|--web|-w)(?==|\s|$)/.test(unquoted))
     return { op: 'read', kind: m[1] === 'pr' ? 'pr' : 'issue' };
   const kind = m[1] === 'pr' ? 'pr' : 'issue';
@@ -1720,10 +1765,69 @@ function mcpWrite(toolName: string, input: Record<string, unknown>): GitHubWrite
   }
 }
 
+// The dev-tools MCP `gh` tool: gh run with an argv (`{ args: string[] }`, at most 100), no shell.
+const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
+const MAX_DEV_TOOLS_ARGS = 100;
+/** A word the shell reads back as itself: no quote, space, expansion, operator, glob or comment character. */
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/**
+ * One argument as one shell word: as it is when plain; single-quoted when it holds no `'`; else double-quoted with
+ * `\`, `"`, `$` and a backtick escaped. Not a `'\''` splice: the GitHub receipt reads a quoted value up to its first
+ * closing quote, so a spliced title would read as its first piece and never match the issue's.
+ */
+function shellWord(arg: string): string {
+  if (PLAIN_WORD.test(arg)) return arg;
+  if (!arg.includes("'")) return `'${arg}'`;
+  return `"${arg.replace(/["\\$`]/g, '\\$&')}"`;
+}
+
+/**
+ * A dev-tools `gh` argv as the command a shell would run: `gh`, then each argument one word (`shellWord`); undefined
+ * when it is not 1-100 strings. Its writes are read from this text, and the GitHub receipt correlates them on it
+ * (`githubWriteInputOf`), as a Bash gh call's.
+ */
+export function ghCommandOf(args: unknown): string | undefined {
+  if (!Array.isArray(args) || args.length === 0 || args.length > MAX_DEV_TOOLS_ARGS) return undefined;
+  const words = ['gh'];
+  for (const arg of args) {
+    if (typeof arg !== 'string') return undefined;
+    words.push(shellWord(arg));
+  }
+  return words.join(' ');
+}
+
+/**
+ * gh's output inside a dev-tools `gh` result: stdout, then stderr. A non-zero `exitCode` printed nothing that proves a
+ * write. A text that is not the wrapper object is gh's output as it is.
+ */
+function devToolsGhOutput(text: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return text;
+  const { exitCode, stdout, stderr } = parsed as Record<string, unknown>;
+  if (typeof stdout !== 'string' || typeof stderr !== 'string') return text;
+  if (exitCode !== 0) return '';
+  if (!stdout || !stderr) return stdout || stderr;
+  return stdout.endsWith('\n') ? `${stdout}${stderr}` : `${stdout}\n${stderr}`;
+}
+
 /** The GitHub PR and issue writes a tool call makes, read from its input alone. Pure; never throws. */
 export function githubWritesOf(toolName: unknown, input: unknown): GitHubWrite[] {
   if (typeof toolName !== 'string' || !input || typeof input !== 'object') return [];
   const fields = input as Record<string, unknown>;
+  if (toolName === DEV_TOOLS_GH_TOOL) {
+    // The writes of the same gh command in Bash; the marker tells githubEffectsOf how the result is shaped.
+    const command = ghCommandOf(fields.args);
+    if (command === undefined || command.length > 200_000) return [];
+    const out: GitHubWrite[] = [];
+    shellWrites(command, 0, out);
+    return out.slice(0, MAX_WRITES).map((w) => ({ ...w, wrapper: 'dev-tools-gh' as const }));
+  }
   if (toolName !== 'Bash') {
     const w = mcpWrite(toolName, fields);
     return w ? [w] : [];
@@ -1739,6 +1843,24 @@ export function githubWritesOf(toolName: unknown, input: unknown): GitHubWrite[]
   shellWrites(fields.command, 0, out);
   // A model-written command makes a handful; a bound keeps one pathological call cheap to prove.
   return out.slice(0, MAX_WRITES);
+}
+
+/**
+ * A write call's input as text, for the GitHub receipt's correlation (a title or head the call names): a Bash call's
+ * command, a dev-tools `gh` call's argv as its gh command (`ghCommandOf`), any other call's input as JSON. Never throws.
+ */
+export function githubWriteInputOf(toolName: unknown, input: unknown): string {
+  const fields = input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined;
+  if (toolName === DEV_TOOLS_GH_TOOL) {
+    const command = ghCommandOf(fields?.args);
+    if (command !== undefined) return command;
+  }
+  if (typeof fields?.command === 'string') return fields.command;
+  try {
+    return JSON.stringify(fields ?? {}) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 interface FoundObject {
@@ -2008,7 +2130,8 @@ export function githubEffectsOf(
     if (!r || r.isError || !r.toolUseId) continue;
     const ws = writes.get(r.toolUseId);
     if (!ws || ws.length === 0) continue;
-    const text = resultText(r.result);
+    const raw = resultText(r.result);
+    const text = ws.some((w) => w.wrapper === 'dev-tools-gh') ? devToolsGhOutput(raw) : raw;
     if (!text) continue;
     const idx = indexResult(text);
     for (const e of createEffects(ws, idx)) add({ ...e, toolUseId: r.toolUseId });

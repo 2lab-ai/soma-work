@@ -36,7 +36,8 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   default: 12_100,
   // 2026-11-12 (#1232): + Delta and Risk Check before the confirmation, + Restart Re-Attach.
   // 2026-11-19 (.prd/36 G9): + Work Queue — line up in deploy:<target> by PR keys; replaces the #726 host gate.
-  deploy: 39_800, // env-access WU5 (#1213): the environment's GitHub reader, ahead of the broker; R6: `fields` + path encoding
+  // 2026-12-01: + GitHub access for a non-admin session — `mcp__dev-tools__gh` with the same argv (~170 chars net).
+  deploy: 40_000, // env-access WU5 (#1213): the environment's GitHub reader, ahead of the broker; R6: `fields` + path encoding
   'jira-brainstorming': 9_100,
   'jira-create-pr': 10_800,
   'jira-executive-summary': 7_800,

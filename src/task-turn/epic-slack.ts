@@ -631,6 +631,13 @@ export function createSlackEpicWaker(deps: SlackEpicWakerDeps): SlackEpicWaker {
       return;
     }
     if (sending.has(sessionKey) || deps.isBusy(sessionKey) || isEpicDone(epic.plan)) return;
+    // 재개 대기 (2026-12-01): an epic a boot after an unclean exit held waits for a person — no wake, event-driven
+    // or not; its events stay pending until a person writes in its thread (that clears the hold).
+    if (typeof epic.resumeHeldAt === 'number') {
+      spent.delete(sessionKey);
+      deps.logger.info('Epic wake held — it waits for a person (재개 대기)', { sessionKey });
+      return;
+    }
     const events = wakeableEpicEvents(epic.epicEvents);
     if (events.length === 0) {
       spent.delete(sessionKey);
