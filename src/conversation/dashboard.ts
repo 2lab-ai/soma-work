@@ -8736,6 +8736,21 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .cron-detail-note, .cron-edit-hint { margin: 8px 0 0; font-size: 12px; color: var(--text-tertiary); }
 .cron-edit-hint { display: block; margin-top: 3px; }
 .cron-edit-model-id { margin-top: 6px; }
+/* The schedule picked by clicks (Korean time) above the raw expression it writes: the kit's chips as toggles (aria-pressed
+   reads as on), the 24 hours in two rows of 12 (four of 6 on a phone), the minute and interval as kit selects, and the
+   line that says what it means — in the fail tone when the picked hours cannot be one expression. */
+.cron-sched { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.cron-sched-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.cron-sched-hours { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; }
+.cron-sched-hours > .ui-chip { justify-content: center; min-width: 0; padding-left: 0; padding-right: 0; font-variant-numeric: tabular-nums; }
+@media (max-width: 599px) { .cron-sched-hours { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+/* A picked chip in the accent tint (the kit's on-face alone is too quiet among 24 hours); a finger gets 44px. */
+.cron-sched .ui-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--tint-accent-fg); font-weight: 600; }
+@media (pointer: coarse) { .cron-sched .ui-chip { min-height: 44px; } }
+.cron-sched-field { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.cron-sched-field > select { width: auto; min-width: 88px; }
+.cron-sched-say { margin: 0; font-size: 12px; color: var(--text-secondary); }
+.cron-sched-say[data-tone="fail"] { color: var(--st-fail-text); }
 .cron-detail-status { margin-top: 4px; }
 
 
@@ -27227,14 +27242,17 @@ function cronEditOptions(labels, current, off) {
 }
 // 편집: the job's fields as a form, drawn once from the draft. A thread reply needs the thread the job is
 // anchored to — the dashboard cannot pick a Slack thread — so without one it is not offered.
-function renderCronEditForm(j, f) {
+// The schedule is picked by clicks (s: the picker's state, cronSchedOf) above the raw expression it writes.
+function renderCronEditForm(j, f, s) {
   var targets = { channel: CRON_TARGET_LABEL.channel, thread: j.threadTs ? CRON_TARGET_LABEL.thread : '스레드 답글 — 연결된 스레드가 없어요', dm: CRON_TARGET_LABEL.dm };
   function input(field, id, value, hint) {
     return '<input class="ui-input is-block" id="' + id + '" data-cron-field="' + field + '" value="' + escAttr(value) + '" autocomplete="off" spellcheck="false" aria-describedby="' + id + '-hint"><small class="cron-edit-hint" id="' + id + '-hint">' + esc(hint) + '</small>';
   }
   return '<form class="cron-edit" id="cron-edit-form" novalidate><dl class="ui-dl is-stacked">'
     + '<dt><label for="cron-edit-name">이름</label></dt><dd>' + input('name', 'cron-edit-name', f.name, '영문, 숫자, 하이픈(-), 밑줄(_)로 1–64자') + '</dd>'
-    + '<dt><label for="cron-edit-expression">스케줄</label></dt><dd>' + input('expression', 'cron-edit-expression', f.expression, 'cron 식 5칸: 분 시 일 월 요일. 시각은 UTC예요 (한국 시간에서 9시간을 빼요) — 예: 0 0 * * 1-5 는 평일 한국 시간 오전 9시') + '</dd>'
+    + '<dt><label for="cron-edit-expression">스케줄</label></dt><dd>'
+    + '<div class="cron-sched" id="cron-sched" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.group) + '">' + renderCronSchedPicker(s || cronSchedOf(f.expression), f.expression, Date.now()) + '</div>'
+    + input('expression', 'cron-edit-expression', f.expression, 'cron 식 5칸: 분 시 일 월 요일. 시각은 UTC예요 (한국 시간에서 9시간을 빼요) — 예: 0 0 * * 1-5 는 평일 한국 시간 오전 9시') + '</dd>'
     // The parser drops one line break right after <textarea>: one is written, so a prompt's own first one stays.
     + '<dt><label for="cron-edit-prompt">프롬프트</label></dt><dd><textarea class="ui-input" id="cron-edit-prompt" data-cron-field="prompt" rows="8" maxlength="4000" aria-describedby="cron-edit-prompt-hint">\\n' + esc(f.prompt) + '</textarea><small class="cron-edit-hint" id="cron-edit-prompt-hint">1–4,000자</small></dd>'
     + '<dt><label for="cron-edit-channel">채널 ID</label></dt><dd>' + input('channel', 'cron-edit-channel', f.channel, 'Slack 채널 ID(C…)나 DM ID(D…). 채널을 바꾸면 스레드 연결이 풀려요') + '</dd>'
@@ -27243,6 +27261,241 @@ function renderCronEditForm(j, f) {
     + '<dt><label for="cron-edit-model">모델</label></dt><dd><select class="ui-input is-block" id="cron-edit-model" data-cron-field="modelType">' + cronEditOptions(CRON_MODEL_LABEL, f.modelType) + '</select>'
     + '<div class="cron-edit-model-id" id="cron-edit-model-id-row"' + (f.modelType === 'custom' ? '' : ' hidden') + '><label class="ui-sr-only" for="cron-edit-model-id">모델 ID</label><input class="ui-input is-block" id="cron-edit-model-id" data-cron-field="modelId" value="' + escAttr(f.modelId) + '" placeholder="claude-sonnet-4-20250514" autocomplete="off" spellcheck="false"></div></dd>'
     + '</dl><div class="cron-detail-actions"><button type="submit" class="ui-btn is-sm is-primary" id="cron-edit-save">저장</button><button type="button" class="ui-btn is-sm" data-cron-act="cancel">취소</button></div></form>';
+}
+// ── 스케줄 by clicks ──
+// The form's schedule is picked in Korean time (UTC+9, no daylight saving) — 매일 · 요일 지정 at the pressed hours and
+// minute, 매시간 at a minute, N분마다 — and written into the raw field as the 5-field UTC expression the scheduler
+// reads (the server contract is unchanged: the raw field is the value sent). An expression the picker cannot say
+// opens in 직접 입력, and typing in the raw field moves the picker along. Under it: what it says and the next fires.
+var CRON_SCHED_MODE = { daily: '매일', weekly: '요일 지정', hourly: '매시간', every: 'N분마다', custom: '직접 입력' };
+var CRON_SCHED_DAY = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
+var CRON_SCHED_EVERY = [5, 10, 15, 20, 30];
+var CRON_SCHED_WORD = { group: '스케줄 고르기 (한국 시간)', mode: '반복', days: '요일', hours: '시 (한국 시간)', minute: '분', every: '간격', daily: '매일 ', weekdays: '평일 ', weekend: '주말 ', hourly: '매시 ', everyUnit: '분마다' };
+var CRON_SCHED_SAID = { straddle: '고른 시각이 한국 시간 오전 9시 앞뒤로 나뉘어 요일을 한 식으로 쓸 수 없어요 — 9시 전이나 9시부터로만 고르거나 직접 입력을 쓰세요', noHour: '시를 하나 이상 골라 주세요', noDay: '요일을 하나 이상 골라 주세요', bad: '5칸 cron 식이 아니에요 — 분 시 일 월 요일, UTC 기준', none: '1년 안에 실행되는 때가 없어요', next: '다음 실행 (한국 시간)' };
+// One cron field as the set of values it matches, by soma-lib's rules (*, N, N-M, */S, N-M/S, N/S = N to the top, in
+// lists) — or null when the scheduler would not take it.
+function cronFieldSet(field, min, max) {
+  var parts = String(field).split(',');
+  var set = {};
+  for (var i = 0; i < parts.length; i++) {
+    var m = /^([*]|([0-9]+)(-([0-9]+))?)([/]([0-9]+))?$/.exec(parts[i]);
+    if (!m) return null;
+    var lo = m[1] === '*' ? min : Number(m[2]);
+    var hi = m[1] === '*' ? max : m[4] !== undefined ? Number(m[4]) : m[6] !== undefined ? max : lo;
+    var step = m[6] !== undefined ? Number(m[6]) : 1;
+    if (!(step > 0) || lo < min || hi > max || lo > hi) return null;
+    for (var v = lo; v <= hi; v += step) set[v] = true;
+  }
+  return set;
+}
+// Sorted values as a cron field, a run of three or more as a range (1,2,3,4,5 → 1-5).
+function cronFieldList(vals) {
+  var v = vals.slice().sort(function(a, b) { return a - b; });
+  var out = [];
+  for (var i = 0; i < v.length; i++) {
+    if (i > 0 && v[i] === v[i - 1]) continue;
+    var j = i;
+    while (j + 1 < v.length && v[j + 1] <= v[j] + 1) j++;
+    out.push(v[j] - v[i] >= 2 ? v[i] + '-' + v[j] : String(v[i]));
+    if (v[j] - v[i] === 1) out.push(String(v[j]));
+    i = j;
+  }
+  return out.join(',');
+}
+// The next n fires after nowMs, read as the scheduler reads the expression: UTC, every field must match (day of month
+// AND weekday, as soma-lib does), weekday 7 is Sunday too. Null when the scheduler would not take it; fewer than n when
+// the year ahead has fewer.
+function cronNextFires(expr, nowMs, n) {
+  var f = String(expr || '').trim().split(/ +/);
+  if (f.length !== 5) return null;
+  var mi = cronFieldSet(f[0], 0, 59), ho = cronFieldSet(f[1], 0, 23), dm = cronFieldSet(f[2], 1, 31), mo = cronFieldSet(f[3], 1, 12), dw = cronFieldSet(f[4], 0, 7);
+  if (!mi || !ho || !dm || !mo || !dw) return null;
+  if (dw[7]) dw[0] = true;
+  var out = [];
+  var day0 = Math.floor(nowMs / 86400000) * 86400000;
+  for (var d = 0; d < 400 && out.length < n; d++) {
+    var at = new Date(day0 + d * 86400000);
+    if (!mo[at.getUTCMonth() + 1] || !dm[at.getUTCDate()] || !dw[at.getUTCDay()]) continue;
+    for (var h = 0; h < 24 && out.length < n; h++) {
+      if (!ho[h]) continue;
+      for (var m = 0; m < 60 && out.length < n; m++) {
+        var t = day0 + d * 86400000 + h * 3600000 + m * 60000;
+        if (mi[m] && t > nowMs) out.push(t);
+      }
+    }
+  }
+  return out;
+}
+// A fire in Korean time: 12/5 금요일 05:00.
+function cronKstClock(ms) {
+  var d = new Date(ms + 9 * 3600000);
+  return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + ' ' + CRON_SCHED_DAY[d.getUTCDay()] + ' ' + ('0' + d.getUTCHours()).slice(-2) + ':' + ('0' + d.getUTCMinutes()).slice(-2);
+}
+// The picker's state for an expression, UTC read back into Korean time: { mode, hours (KST), minute, days (KST, 0 =
+// Sunday), every }. 직접 입력 when the picker cannot say it — a day of month or a month, a minute that is not one
+// number, a weekday set whose hours fall on two Korean days.
+function cronSchedOf(expr) {
+  var f = String(expr || '').trim().split(/ +/);
+  var s = { mode: 'custom', hours: [], minute: 0, days: [], every: 10 };
+  if (f.length !== 5 || f[2] !== '*' || f[3] !== '*') return s;
+  var ev = /^[*][/]([0-9]+)$/.exec(f[0]);
+  if (ev && f[1] === '*' && f[4] === '*') {
+    if (Number(ev[1]) >= 1 && Number(ev[1]) <= 59) { s.mode = 'every'; s.every = Number(ev[1]); }
+    return s;
+  }
+  if (!/^[0-9]+$/.test(f[0]) || Number(f[0]) > 59) return s;
+  var minute = Number(f[0]);
+  if (f[1] === '*') {
+    if (f[4] === '*') { s.mode = 'hourly'; s.minute = minute; }
+    return s;
+  }
+  var ho = cronFieldSet(f[1], 0, 23), dw = cronFieldSet(f[4], 0, 7);
+  if (!ho || !dw) return s;
+  if (dw[7]) dw[0] = true;
+  var hours = [], late = 0, early = 0;
+  for (var h = 0; h < 24; h++) if (ho[h]) { hours.push((h + 9) % 24); if (h >= 15) late++; else early++; }
+  var days = [];
+  for (var d = 0; d < 7; d++) if (dw[d]) days.push(d);
+  s.hours = hours.sort(function(a, b) { return a - b; });
+  s.minute = minute;
+  if (days.length === 7) { s.mode = 'daily'; return s; }
+  // From 15:00 UTC on it is already the next day in Korea: those hours carry the weekday one day forward.
+  if (late && early) { s.hours = []; s.minute = 0; return s; }
+  s.mode = 'weekly';
+  s.days = days.map(function(x) { return late ? (x + 1) % 7 : x; }).sort(function(a, b) { return a - b; });
+  return s;
+}
+// The expression the picker says, Korean time → UTC: { expr }, or { say } when it cannot (no hour, no day, or a weekday
+// set whose hours fall on two UTC days). 직접 입력 says nothing: the raw field is the value.
+function cronSchedExpr(s) {
+  if (s.mode === 'every') return { expr: '*/' + s.every + ' * * * *' };
+  if (s.mode === 'hourly') return { expr: s.minute + ' * * * *' };
+  if (s.mode !== 'daily' && s.mode !== 'weekly') return { say: '' };
+  if (!s.hours.length) return { say: CRON_SCHED_SAID.noHour };
+  var utc = [], late = 0, early = 0;
+  for (var i = 0; i < s.hours.length; i++) {
+    utc.push((s.hours[i] + 15) % 24);
+    // Before 09:00 in Korea it is still the day before in UTC.
+    if (s.hours[i] < 9) late++; else early++;
+  }
+  var dow = '*';
+  if (s.mode === 'weekly') {
+    if (!s.days.length) return { say: CRON_SCHED_SAID.noDay };
+    if (s.days.length < 7) {
+      if (late && early) return { say: CRON_SCHED_SAID.straddle };
+      dow = cronFieldList(s.days.map(function(x) { return late ? (x + 6) % 7 : x; }));
+    }
+  }
+  return { expr: s.minute + ' ' + cronFieldList(utc) + ' * * ' + dow };
+}
+// The picker's state in words, Korean time: 매일 05:00 · 평일 09:00, 13:00 · 월요일, 수요일 09:30 · 매시 30분 · 10분마다.
+function cronSchedWords(s) {
+  var mm = ('0' + s.minute).slice(-2);
+  if (s.mode === 'every') return s.every + CRON_SCHED_WORD.everyUnit;
+  if (s.mode === 'hourly') return CRON_SCHED_WORD.hourly + mm + CRON_SCHED_WORD.minute;
+  var times = s.hours.map(function(h) { return ('0' + h).slice(-2) + ':' + mm; }).join(', ');
+  if (s.mode === 'daily' || s.days.length === 7) return CRON_SCHED_WORD.daily + times;
+  var key = s.days.join(',');
+  if (key === '1,2,3,4,5') return CRON_SCHED_WORD.weekdays + times;
+  if (key === '0,6') return CRON_SCHED_WORD.weekend + times;
+  // Monday first, Sunday last.
+  var names = s.days.slice().sort(function(a, b) { return (a + 6) % 7 - (b + 6) % 7; }).map(function(d) { return CRON_SCHED_DAY[d]; });
+  return names.join(', ') + ' ' + times;
+}
+// The line under the picker: why the picked state says nothing, or what the raw field says and its next three fires.
+function cronSchedPreview(s, expr, nowMs) {
+  var made = s.mode === 'custom' ? null : cronSchedExpr(s);
+  if (made && made.say) return { tone: 'fail', text: made.say };
+  var next = cronNextFires(expr, nowMs, 3);
+  if (!next) return { tone: 'fail', text: CRON_SCHED_SAID.bad };
+  if (!next.length) return { tone: '', text: CRON_SCHED_SAID.none };
+  return { tone: '', text: (s.mode === 'custom' ? '' : cronSchedWords(s) + ' · ') + CRON_SCHED_SAID.next + ': ' + next.map(cronKstClock).join(', ') };
+}
+function renderCronSchedPicker(s, expr, nowMs) {
+  function chip(kind, v, label, on) {
+    return '<button type="button" class="ui-chip is-sm" data-cron-pick="' + kind + '" data-v="' + escAttr(String(v)) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+  }
+  function select(kind, label, values, current, unit) {
+    var opts = values.slice();
+    if (opts.indexOf(current) < 0) opts.push(current);
+    opts.sort(function(a, b) { return a - b; });
+    var out = '<label class="cron-sched-field"><span>' + esc(label) + '</span><select class="ui-input" data-cron-pick="' + kind + '">';
+    for (var i = 0; i < opts.length; i++) out += '<option value="' + opts[i] + '"' + (opts[i] === current ? ' selected' : '') + '>' + (unit ? opts[i] + esc(unit) : ('0' + opts[i]).slice(-2)) + '</option>';
+    return out + '</select></label>';
+  }
+  var minutes = [];
+  for (var m = 0; m < 60; m += 5) minutes.push(m);
+  var out = '<div class="cron-sched-row" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.mode) + '">';
+  for (var k in CRON_SCHED_MODE) out += chip('mode', k, CRON_SCHED_MODE[k], s.mode === k);
+  out += '</div>';
+  if (s.mode === 'weekly') {
+    out += '<div class="cron-sched-row" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.days) + '">';
+    for (var i = 1; i <= 7; i++) out += chip('day', i % 7, CRON_SCHED_DAY[i % 7], s.days.indexOf(i % 7) >= 0);
+    out += '</div>';
+  }
+  if (s.mode === 'daily' || s.mode === 'weekly') {
+    out += '<div class="cron-sched-hours" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.hours) + '">';
+    for (var h = 0; h < 24; h++) out += chip('hour', h, ('0' + h).slice(-2), s.hours.indexOf(h) >= 0);
+    out += '</div>' + select('minute', CRON_SCHED_WORD.minute, minutes, s.minute);
+  }
+  if (s.mode === 'hourly') out += select('minute', CRON_SCHED_WORD.minute, minutes, s.minute);
+  if (s.mode === 'every') out += select('every', CRON_SCHED_WORD.every, CRON_SCHED_EVERY, s.every, CRON_SCHED_WORD.everyUnit);
+  var p = cronSchedPreview(s, expr, nowMs);
+  return out + '<p class="cron-sched-say" id="cron-sched-say" aria-live="polite"' + (p.tone ? ' data-tone="' + p.tone + '"' : '') + '>' + esc(p.text) + '</p>';
+}
+// A press on the picker — a mode, an hour, a weekday. Moving to 매일 or 요일 지정 with nothing picked starts at 09:00
+// (요일 지정: 월–금), so the expression changes at once.
+function cronSchedPress(b) {
+  var st = _cronDetail;
+  if (!st || !st.draft || !st.sched || st.saving) return;
+  var s = st.sched;
+  var kind = b.getAttribute('data-cron-pick');
+  var v = b.getAttribute('data-v');
+  if (kind === 'mode') {
+    if (!Object.prototype.hasOwnProperty.call(CRON_SCHED_MODE, v) || s.mode === v) return;
+    if ((v === 'daily' || v === 'weekly') && !s.hours.length) s.hours = [9];
+    if (v === 'weekly' && !s.days.length) s.days = [1, 2, 3, 4, 5];
+    s.mode = v;
+  } else if (kind === 'hour' || kind === 'day') {
+    var list = kind === 'hour' ? s.hours : s.days;
+    var n = Number(v);
+    var at = list.indexOf(n);
+    if (at >= 0) list.splice(at, 1);
+    else { list.push(n); list.sort(function(a, c) { return a - c; }); }
+  } else return;
+  cronSchedApply('[data-cron-pick="' + kind + '"][data-v="' + v + '"]');
+}
+// The picker's selects (minute, interval) arrive as input events.
+function cronSchedInput(t) {
+  var st = _cronDetail;
+  if (!st || !st.draft || !st.sched || st.saving) return;
+  var kind = t.getAttribute('data-cron-pick');
+  var n = Number(t.value);
+  if (kind === 'minute' && n >= 0 && n <= 59) st.sched.minute = n;
+  else if (kind === 'every' && n >= 1 && n <= 59) st.sched.every = n;
+  else return;
+  cronSchedApply('select[data-cron-pick="' + kind + '"]');
+}
+// The picked state into the form: the expression it says goes to the draft and the raw field. A state it cannot say
+// leaves the expression as it was (the line says why).
+function cronSchedApply(focusSel) {
+  var st = _cronDetail;
+  var made = cronSchedExpr(st.sched);
+  if (made.expr) {
+    st.draft.expression = made.expr;
+    var raw = document.getElementById('cron-edit-expression');
+    if (raw) { raw.value = made.expr; raw.removeAttribute('aria-invalid'); }
+  }
+  cronSchedPaint(focusSel);
+}
+// The picker drawn again from its state; focus back on the control that was used (the repaint replaced it).
+function cronSchedPaint(focusSel) {
+  var st = _cronDetail;
+  var box = document.getElementById('cron-sched');
+  if (!st || !st.sched || !st.draft || !box) return;
+  box.innerHTML = renderCronSchedPicker(st.sched, st.draft.expression, Date.now());
+  var el = focusSel && box.querySelector ? box.querySelector(focusSel) : null;
+  if (el && typeof el.focus === 'function') el.focus();
 }
 // What the form changed, as the PATCH body: only the fields that differ from the job.
 function cronEditPatch(j, f) {
@@ -27325,10 +27578,11 @@ function cronDetailEdit() {
   }
   if (st.draft || st.busy) return;
   st.draft = cronDraftOf(st.job);
+  st.sched = cronSchedOf(st.draft.expression);
   st.say = '';
   cronDetailStatus();
   var meta = document.getElementById('cron-drawer-meta');
-  if (meta) { meta.innerHTML = renderCronEditForm(st.job, st.draft); meta._cronHtml = ''; }
+  if (meta) { meta.innerHTML = renderCronEditForm(st.job, st.draft, st.sched); meta._cronHtml = ''; }
   cronDetailFocus('#cron-edit-name');
 }
 // 취소: the typing goes, the whole job shows again.
@@ -27348,6 +27602,9 @@ function cronDetailHide() {
   cronDetailFocus('[data-cron-act="detail"]');
 }
 function onCronDetailClick(e) {
+  // The schedule picker's buttons (a mode, an hour, a weekday) — its selects arrive as input (onCronDetailInput).
+  var p = e.target && e.target.closest ? e.target.closest('[data-cron-pick]') : null;
+  if (p && p.getAttribute('data-cron-pick') && p.getAttribute('data-v') !== null) { cronSchedPress(p); return; }
   var b = e.target && e.target.closest ? e.target.closest('[data-cron-act]') : null;
   if (!b || b.getAttribute('aria-disabled') === 'true') return;
   var act = b.getAttribute('data-cron-act');
@@ -27358,13 +27615,19 @@ function onCronDetailClick(e) {
   else if (act === 'cancel') cronDetailCancel();
   else if (act === 'hide') cronDetailHide();
 }
-// Typing goes to the draft; 직접 입력 shows the model id.
+// Typing goes to the draft; 직접 입력 shows the model id. The schedule picker's selects go to the picker, and typing in
+// the raw expression moves the picker along (an expression it cannot say turns it to 직접 입력).
 function onCronDetailInput(e) {
   var t = e.target;
+  if (t && t.getAttribute && t.getAttribute('data-cron-pick')) { cronSchedInput(t); return; }
   var field = t && t.getAttribute ? t.getAttribute('data-cron-field') : null;
   if (!field || !_cronDetail || !_cronDetail.draft) return;
   _cronDetail.draft[field] = String(t.value);
   t.removeAttribute('aria-invalid');
+  if (field === 'expression' && _cronDetail.sched) {
+    _cronDetail.sched = cronSchedOf(t.value);
+    cronSchedPaint();
+  }
   if (field === 'modelType') {
     var row = document.getElementById('cron-edit-model-id-row');
     if (row) row.hidden = t.value !== 'custom';
