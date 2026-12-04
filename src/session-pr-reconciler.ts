@@ -239,9 +239,10 @@ export function sessionDirs(session: SessionLike | Record<string, unknown>, work
 }
 
 /**
- * RN-7 (review R2 of #1611, G2) — a node card's one repository on GitHub: its placement's `repo`, lower case (undefined:
- * none). A node card's GitHub lookups (its PRs, their files) are for this repository only — as its turn's git token is
- * (RN-4a, `src/remote-node/git-credentials.ts`); a checkout of any other repository its node names is not looked up.
+ * RN-7 (review R2 of #1611, G2 · R3, H1) — the repository a node card's placement names (`agent place <node>
+ * owner/repo`), lower case; undefined when it names none (a user's own placement, RN-3). When it names one, the card's
+ * GitHub lookups (its PRs, their files) are for that repository only, as its turn's git token is (RN-4a); when it names
+ * none, they are as for any card (the host's token reaches the same PRs through any main card's turn).
  */
 export function nodePlacementRepo(session: object): string | undefined {
   const repo = (session as { nodePlacement?: { repo?: unknown } | null }).nodePlacement?.repo;
@@ -307,16 +308,18 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
     // RN-7 — a node card's checkouts are its node's to read; never this host's folders (an offline node throws: nothing
     // is looked for this time).
     const onNode = session.nodePlacement !== undefined && session.nodePlacement !== null;
-    // Review R2 of #1611 (G2): GitHub only for the placement's repository — none named, nothing looked up.
+    // Review R2 of #1611 (G2 · R3, H1): a placement that names its repository narrows GitHub to it; one that names none
+    // (a user's own) is looked up as any card.
     const placementRepo = onNode ? nodePlacementRepo(session) : undefined;
-    if (onNode && !placementRepo) return;
     const node = onNode ? deps.nodeCheckouts?.(session) : undefined;
     if (onNode && !node) return;
     const dirs = sessionDirs(session, workingDirectory);
     if (!node && dirs.length === 0) return;
     const start = sessionStartMs(session);
     const checkouts = node
-      ? (await node.findCheckouts()).filter((c) => `${c.owner}/${c.name}`.toLowerCase() === placementRepo)
+      ? (await node.findCheckouts()).filter(
+          (c) => !placementRepo || `${c.owner}/${c.name}`.toLowerCase() === placementRepo,
+        )
       : await deps.findCheckouts(dirs);
     const containsCommit = node
       ? (dir: string, sha: string) => node.containsCommit(dir, sha)

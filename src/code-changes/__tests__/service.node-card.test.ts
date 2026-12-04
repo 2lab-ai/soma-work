@@ -159,7 +159,7 @@ describe('a node card’s code changes (RN-7)', () => {
     t.svc.snapshot({ sessionKey: 'k1' });
     await t.svc.scheduler.idle();
     expect(asked).toEqual(['owner/repo#7']);
-    // No placement repository: no GitHub call for the card.
+    // Review R3 of #1611 (H1): a placement with no repository (a user's own, RN-3) — every PR link looked up, as before.
     asked.length = 0;
     const bare: SessionLike = {
       ...session,
@@ -174,7 +174,7 @@ describe('a node card’s code changes (RN-7)', () => {
     });
     t2.svc.snapshot({ sessionKey: 'k1' });
     await t2.svc.scheduler.idle();
-    expect(asked).toEqual([]);
+    expect(asked.sort()).toEqual(['owner/repo#7', 'someone/private-repo#3']);
   });
 
   it('a refresh runs a live node card’s collect now', async () => {

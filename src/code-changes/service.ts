@@ -96,12 +96,13 @@ function prRepoOf(url: string): string | undefined {
 }
 
 /**
- * RN-7 (review R2 of #1611, G2) — a node card's PR links that may be looked up on GitHub: its placement's repository's
- * only (none named: none), as its turn's git token is narrowed to that one repository (RN-4a).
+ * RN-7 (review R2 of #1611, G2 · R3, H1) — a node card's PR links that may be looked up on GitHub: when its placement
+ * names a repository, that repository's only (as its turn's git token is narrowed, RN-4a); when it names none (a user's
+ * own placement), all of them, as for any card.
  */
 export function nodeCardPrUrls(session: SessionLike): string[] {
   const repo = nodePlacementRepo(session);
-  return repo ? sessionPrUrls(session).filter((url) => prRepoOf(url) === repo) : [];
+  return repo ? sessionPrUrls(session).filter((url) => prRepoOf(url) === repo) : sessionPrUrls(session);
 }
 
 /** #1533 — a card placed on a remote node. */

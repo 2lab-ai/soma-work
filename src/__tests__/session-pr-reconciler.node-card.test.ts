@@ -94,10 +94,17 @@ describe('a node card’s PR links (RN-7)', () => {
     await h.run(NODE_SESSION);
     expect(h.deps.fetchPulls).toHaveBeenCalledTimes(1);
     expect(h.deps.fetchPulls).toHaveBeenCalledWith('a', 'b', 'feat/x');
-    // No placement repository: no GitHub call for the card at all.
-    const bare = harness(() => node);
-    await bare.run({ ...NODE_SESSION, nodePlacement: { nodeId: 'node_a', workDir: FOLDER } });
-    expect(bare.deps.fetchPulls).not.toHaveBeenCalled();
+  });
+
+  it('review R3 of #1611 (H1): a user placement names no repository — the node’s work branches are looked up as before, and its PR linked', async () => {
+    const other: Checkout = { ...nodeCheckout, dir: `${FOLDER}/other`, owner: 'someone', name: 'their-repo' };
+    const node = { findCheckouts: vi.fn(async () => [other, nodeCheckout]), containsCommit: vi.fn(async () => true) };
+    const h = harness(() => node);
+    // `ownNodePlacement` / `placeNewCard` (RN-3): no `repo`.
+    await h.run({ ...NODE_SESSION, nodePlacement: { nodeId: 'node_a', workDir: FOLDER } });
+    expect(h.deps.fetchPulls).toHaveBeenCalledWith('a', 'b', 'feat/x');
+    expect(h.deps.fetchPulls).toHaveBeenCalledWith('someone', 'their-repo', 'feat/x');
+    expect(h.noted).toContainEqual(['S1', 'always', ['https://github.com/a/b/pull/12']]);
   });
 
   it('a main card: this host’s folders, as before', async () => {
