@@ -526,6 +526,8 @@ export async function installLinuxService(options: LinuxInstallOptions): Promise
     } catch {
       unitBefore = undefined;
     }
+    // Whether this run replaced the unit file: only then is there an earlier one to put back (review R4 of #1616).
+    let unitWritten = false;
     try {
       if (cronLineBefore !== undefined || cronWasRunning) {
         await stopService(cron, options.sleep);
@@ -535,6 +537,7 @@ export async function installLinuxService(options: LinuxInstallOptions): Promise
       const appendLogs = version === undefined || version >= 240;
       fs.mkdirSync(path.dirname(unit), { recursive: true });
       writeFileAtomic(unit, renderSystemdUnit(spec, { appendLogs }), 0o644);
+      unitWritten = true;
       for (const args of [['daemon-reload'], ['enable', SYSTEMD_UNIT], ['restart', SYSTEMD_UNIT]]) {
         const result = systemctl(options.run, ...args);
         if (result.status !== 0) {
@@ -558,16 +561,20 @@ export async function installLinuxService(options: LinuxInstallOptions): Promise
       // Any failure after the earlier agent may have been stopped — a unit that cannot be written (EACCES) as much as a
       // systemctl that failed — runs the same recovery (review R3 of #1616).
       const after: string[] = [];
-      // The unit as it was: the earlier one back, or none.
-      if (unitBefore === undefined) {
-        if (fs.existsSync(unit)) {
-          systemctl(options.run, 'disable', '--now', SYSTEMD_UNIT);
-          fs.rmSync(unit, { force: true });
+      // The unit as it was: the earlier one back, or none — only when this run replaced it, and a failure here never
+      // keeps the earlier agent from starting again below (review R4 of #1616).
+      if (unitWritten) {
+        try {
+          if (unitBefore === undefined) {
+            systemctl(options.run, 'disable', '--now', SYSTEMD_UNIT);
+            fs.rmSync(unit, { force: true });
+          } else {
+            writeFileAtomic(unit, unitBefore, 0o644);
+          }
           systemctl(options.run, 'daemon-reload');
+        } catch (restore) {
+          after.push(`its systemd unit could not be put back (${(restore as Error).message})`);
         }
-      } else {
-        writeFileAtomic(unit, unitBefore, 0o644);
-        systemctl(options.run, 'daemon-reload');
       }
       // A switch away from cron that failed: its line back, and the agent it ran running again — started from its
       // own command (there may be no saved line: one deleted while the agent ran), and confirmed holding the lock.

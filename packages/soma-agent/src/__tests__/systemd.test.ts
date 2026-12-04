@@ -1135,6 +1135,39 @@ describe('review R3 of #1616', { timeout: 30_000 }, () => {
     expect(box.calls).toContainEqual(['kill', '-TERM', String(process.pid)]);
   });
 
+  it('K2 (review R4 of #1616): an earlier unit in a folder that cannot be written — the unit is left as it was, and the cron agent is started again all the same', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.logs, { recursive: true });
+    const box = linuxBox({ systemd: true });
+    // The cron agent runs, its @reboot line was deleted meanwhile: only its own start command can bring it back.
+    box.setCrontab(['0 3 * * * /usr/bin/backup']);
+    box.agent?.start(true);
+    const unitFile = systemdUnitPath(userHome);
+    const unitDir = path.dirname(unitFile);
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(unitFile, '# an earlier unit\n');
+    fs.chmodSync(unitDir, 0o500);
+    try {
+      const error = await installLinuxService({
+        paths,
+        userHome,
+        uid: 1000,
+        programArguments: PROGRAM,
+        environment: {},
+        run: box.run,
+        ...quick,
+      }).catch((e) => e);
+      expect(error).toBeInstanceOf(ServiceError);
+      expect(error.message).toMatch(/EACCES|permission denied/i);
+      expect(error.message).toMatch(/the earlier agent runs again/);
+    } finally {
+      fs.chmodSync(unitDir, 0o700);
+    }
+    expect(fs.readFileSync(unitFile, 'utf8')).toBe('# an earlier unit\n');
+    expect(box.agent?.running()).toBe(true);
+    expect(box.crontab()).toEqual(['0 3 * * * /usr/bin/backup']);
+  });
+
   it('K3: a commented-out @reboot line carrying the marker is not the service — not installed, not enabled, not running the agent', () => {
     const paths = registered();
     const spec = agentServiceSpec({ paths, programArguments: PROGRAM, environment: {} });
