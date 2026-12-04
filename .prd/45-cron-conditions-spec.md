@@ -1,7 +1,6 @@
 # 45 — 크론: 클릭으로 정하는 스케줄 · 실행 조건 · 프롬프트 값
 
-Status: in-progress — 코드 머지 단계(스케줄 피커 #1624 머지 2026-12-04, 조건 #1623 리뷰·CI 통과). dev 호스트 배포와 배포 뒤 실측이 끝나면
-shipped로 바꾼다 · Date: 2026-12-04 · 이슈 https://github.com/2lab-ai/soma-work/issues/1622
+Status: in-progress — ‹소유자 dev 호스트›에서 shipped(2026-12-04 12:44 UTC, v0.3.191-dev = 머지 `8c07304f`, 실측 = `cron-conditions/loop.done.md` R2). ‹고객 dev 호스트›는 2026-12-05 10:00 UTC 일일 배포 뒤 실측하고 shipped로 바꾼다 · Date: 2026-12-04 · 이슈 https://github.com/2lab-ai/soma-work/issues/1622 (닫힘)
 SSOT = [`cron-conditions/ssot.md`](cron-conditions/ssot.md) · 한 층 아래(어떻게) = [`46-cron-conditions-architecture.md`](46-cron-conditions-architecture.md) ·
 드라이버 = [`cron-conditions/loop.md`](cron-conditions/loop.md)
 

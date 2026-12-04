@@ -1,6 +1,6 @@
 # 46 — 크론 조건 · 프롬프트 값 · 스케줄 피커: 모듈과 경계
 
-Status: in-progress (45와 같은 시점에 shipped) · Date: 2026-12-04 · 한 층 위(무엇을) = [`45-cron-conditions-spec.md`](45-cron-conditions-spec.md)
+Status: in-progress (45와 같은 시점에 shipped — ‹소유자 dev 호스트›에는 2026-12-04 배포됨) · Date: 2026-12-04 · 한 층 위(무엇을) = [`45-cron-conditions-spec.md`](45-cron-conditions-spec.md)
 
 ## 한 줄
 
