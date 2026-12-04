@@ -283,6 +283,32 @@ describe('a node card’s artifacts (RN-7)', () => {
     expect(fs.readFileSync(store.blobPath('node-conv', after[0].id) as string)).toEqual(fromNode);
   });
 
+  it('review R4 of #1611 (L2): a version past the kept ten of its key stays without bytes — the fill keeps the retention rule', async () => {
+    const record = async (fileId: string, bytes?: Buffer) =>
+      store.recordSlackUpload({
+        conversationId: 'node-conv',
+        slackFileId: fileId,
+        filename: 'chart.png',
+        key: 'chart',
+        size: 5,
+        ...(bytes ? { snapshot: await store.snapshotBytes('node-conv', bytes) } : {}),
+      });
+    // Version 1 without bytes (its node's reads were down), then ten newer versions with theirs.
+    await record('V1');
+    for (let i = 2; i <= 11; i += 1) await record(`V${i}`, Buffer.from(`v${String(i).padStart(4, '0')}`));
+    const versions = store.list('node-conv').filter((a) => a.slackFileId?.startsWith('V'));
+    expect(versions).toHaveLength(11);
+    expect(versions.filter((a) => a.stored)).toHaveLength(10);
+    // Its verified bytes come late: version 1 is past the kept ten — it stays a row and a Slack link.
+    await record('V1', Buffer.from('v-one'));
+    const v1 = store.list('node-conv').find((a) => a.slackFileId === 'V1');
+    expect(v1).toMatchObject({ stored: false });
+    // Within the kept ten a bytes-less version is filled (the fill itself still works).
+    await record('W1');
+    await record('W1', Buffer.from('w-one'));
+    expect(store.list('node-conv').find((a) => a.slackFileId === 'W1')).toMatchObject({ stored: true });
+  });
+
   it('review R3 of #1611 (H4): bytes that do not match what Slack got (size) do not fill the entry', async () => {
     await store.recordSlackUpload({ conversationId: 'node-conv', slackFileId: 'F2', filename: 'a.png', size: 5 });
     const wrong = await store.snapshotBytes('node-conv', Buffer.from('not five bytes'));

@@ -684,8 +684,9 @@ export class ArtifactStore {
   /** A Slack file already recorded — as a version, or as an unchanged re-send of one. */
   /**
    * RN-7 (review R3 of #1611, H4) — the entry of Slack file `fileId` kept without bytes takes `snap` when it is verified
-   * as the bytes Slack got (the hash recorded or reported; else the size recorded or reported). True when it did; false
-   * leaves everything as it was (the caller drops the snapshot). An entry with bytes is never touched.
+   * as the bytes Slack got (the hash recorded or reported; else the size recorded or reported) and is still among the
+   * kept versions of its key (review R4, L2). True when it did; false leaves everything as it was (the caller drops the
+   * snapshot). An entry with bytes is never touched.
    */
   private async fillUnstored(
     conversationId: string,
@@ -694,7 +695,7 @@ export class ArtifactStore {
     input: { readonly size?: number; readonly sha256?: string },
   ): Promise<boolean> {
     const entry = this.files(conversationId).find((a) => a.slackFileId === fileId);
-    if (!entry || entry.stored) return false;
+    if (!entry || entry.stored || !this.withinKeptVersions(conversationId, entry)) return false;
     const sha = entry.sha256 ?? (isSha256Hex(input.sha256) ? input.sha256 : undefined);
     const size =
       entry.size > 0 ? entry.size : typeof input.size === 'number' && input.size > 0 ? input.size : undefined;
@@ -702,7 +703,7 @@ export class ArtifactStore {
     if (!(await this.adopt(conversationId, snap, size))) return false;
     // Nothing awaits from here to the index write.
     const live = this.files(conversationId).find((a) => a.slackFileId === fileId);
-    if (!live || live.stored) {
+    if (!live || live.stored || !this.withinKeptVersions(conversationId, live)) {
       await this.unlinkUnreferenced(conversationId, [snap.id]);
       return false;
     }
@@ -717,6 +718,18 @@ export class ArtifactStore {
       return false;
     }
     return true;
+  }
+
+  /**
+   * RN-7 (review R4 of #1611, L2) — whether `entry` is among the newest MAX_KEPT_VERSIONS versions of its key, the ones
+   * whose bytes are kept (`append`): a version past them stays a row and a Slack link, filled or not.
+   */
+  private withinKeptVersions(conversationId: string, entry: SessionArtifact): boolean {
+    const ofKey = this.files(conversationId)
+      .filter((a) => a.key === entry.key)
+      .sort((x, y) => (y.version ?? 0) - (x.version ?? 0));
+    const at = ofKey.indexOf(entry);
+    return at >= 0 && at < MAX_KEPT_VERSIONS;
   }
 
   private knowsSlackFile(conversationId: string, fileId: string): boolean {
