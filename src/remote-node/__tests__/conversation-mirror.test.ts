@@ -480,4 +480,22 @@ describe('RN-8 — the main side’s mirror of a node card’s conversation', ()
     expect(mirror.proven(NODE, SID)).toMatchObject({ complete: false, reason: expect.stringMatching(/transcript/) });
     expect(fs.readFileSync(path.join(copyDir(), `${SID}.jsonl`), 'utf8')).toBe('m\n');
   });
+
+  it('R2 P2 — an older turn’s first piece after a newer turn resumed, sealed and ended is still refused', async () => {
+    const older = mirror.begin(binding('t-old'), [], { mirrors: true });
+    await older?.ready;
+    const newer = mirror.begin(binding('t-new'), [`--resume=${SID}`], { mirrors: true });
+    await newer?.ready;
+    newer?.onFrame(piece(`${SID}.jsonl`, 0, 'new\n'));
+    newer?.onFrame(seal([`${SID}.jsonl`, 'new\n']));
+    await newer?.end();
+    expect(mirror.proven(NODE, SID).complete).toBe(true);
+    // Only now does the older turn's first piece of SID arrive.
+    older?.onFrame({ ch: 'mirror', type: 'reset', file: `${SID}.jsonl` });
+    older?.onFrame(piece(`${SID}.jsonl`, 0, 'old\n'));
+    older?.onFrame(seal([`${SID}.jsonl`, 'old\n']));
+    await older?.end();
+    expect(mirror.proven(NODE, SID).complete).toBe(true);
+    expect(fs.readFileSync(path.join(copyDir(), `${SID}.jsonl`), 'utf8')).toBe('new\n');
+  });
 });

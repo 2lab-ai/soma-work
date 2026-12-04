@@ -284,6 +284,14 @@ export function createConversationMirror(options: {
   const poisoned = new Set<string>();
   /** Which turn holds each (node, session) now. */
   const holders = new Map<string, Holder>();
+  /**
+   * Review R2 of #1627 (P2) — the last turn admitted to each (node, session), apart from who holds it now: a holder
+   * goes when its turn is judged, but an older turn stays older — its late first piece is refused after the newer turn
+   * ended too. (One number per session this process saw; it goes with the process.)
+   */
+  const admitted = new Map<string, number>();
+  const admit = (k: string, seq: number) => admitted.set(k, Math.max(admitted.get(k) ?? 0, seq));
+  const newerAdmitted = (k: string, seq: number) => (admitted.get(k) ?? 0) > seq;
   /** Each (node, session)'s last claiming turn, settled (its judgment done) — the next claim waits for it. */
   const settledOf = new Map<string, Promise<void>>();
   /** One queue per (node, session): every write, cut, clean-up and judgment in order. */
@@ -525,6 +533,7 @@ export function createConversationMirror(options: {
         if (resumed) {
           const k = key(nodeId, resumed);
           holders.set(k, { seq: me.seq, live: false });
+          admit(k, me.seq);
           checks.delete(k);
           const before = read(nodeId, resumed);
           write(nodeId, resumed, {
@@ -573,6 +582,7 @@ export function createConversationMirror(options: {
         const k = key(nodeId, sid);
         const beforeCheck = checks.get(k);
         holders.set(k, me);
+        admit(k, me.seq);
         checks.delete(k);
         settledOf.set(k, settled);
         sessions.set(sid, { before: prior, ...(beforeCheck ? { beforeCheck } : {}), wrote: false });
@@ -597,7 +607,7 @@ export function createConversationMirror(options: {
         if (previous) await Promise.race([previous, sleep(settleWaitMs)]);
         await enqueue(k, async () => {
           const current = holders.get(k);
-          if (current && current !== me && current.seq > me.seq) {
+          if ((current && current !== me && current.seq > me.seq) || newerAdmitted(k, me.seq)) {
             refused.add(resumed);
             return;
           }
@@ -631,7 +641,11 @@ export function createConversationMirror(options: {
         if (sessions.has(sid)) return holds(sid) ? sid : undefined;
         const k = key(nodeId, sid);
         const current = holders.get(k);
-        if (sid === resumed || (current && current !== me && (current.live || current.seq > me.seq))) {
+        if (
+          sid === resumed ||
+          (current && current !== me && (current.live || current.seq > me.seq)) ||
+          newerAdmitted(k, me.seq)
+        ) {
           // The resumed one is claimed in order (`ready`); another turn's — live, or newer — is not this turn's.
           if (sid !== resumed) refused.add(sid);
           return undefined;
