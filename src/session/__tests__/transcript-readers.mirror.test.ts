@@ -292,4 +292,53 @@ describe('RN-8a — review R3 of #1627: no proof, no calls; a sealed spend follo
     expect(agent()?.spend).toMatchObject({ calls: 2 });
     expect(agent()?.spendFinal).toBe(true);
   });
+
+  it('R4 — subagent spend: sealed parents follow a child moved to another parent by its metadata alone', async () => {
+    const sub = path.join(project, B, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(project, `${B}.jsonl`), '');
+    const lineP = `${call('msg_p', 4, true)}\n`;
+    const lineC = `${call('msg_c', 4, true)}\n`;
+    fs.writeFileSync(path.join(sub, 'agent-p1aaaaaa.jsonl'), lineP);
+    fs.writeFileSync(path.join(sub, 'agent-p2bbbbbb.jsonl'), lineP.replace('msg_p', 'msg_q'));
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.jsonl'), lineC);
+    const meta = (parent: string) => JSON.stringify({ agentType: 'x', parentAgentId: parent });
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.meta.json'), meta('p1aaaaaa'));
+    const h: { sessionId: string; agents?: AgentRegistry } = { sessionId: B };
+    for (const [agentId, taskId] of [
+      ['toolu_1', 'p1aaaaaa'],
+      ['toolu_2', 'p2bbbbbb'],
+    ] as const) {
+      applyAgentEvent(h, { kind: 'spawn', agentId, agentType: 'Explore', background: true, ts: 1 });
+      applyAgentEvent(h, {
+        kind: 'lifecycle',
+        agentId,
+        taskId,
+        phase: 'started',
+        taskType: 'local_agent',
+        ts: 2,
+      } as never);
+      const a = h.agents?.agents.find((x) => x.id === agentId);
+      if (a) a.status = 'completed';
+    }
+    const files = (metaStart: string, metaSize: number) =>
+      view({
+        [`${B}/subagents/agent-p1aaaaaa.jsonl`]: { size: lineP.length, start: 's1' },
+        [`${B}/subagents/agent-p2bbbbbb.jsonl`]: { size: lineP.length, start: 's1' },
+        [`${B}/subagents/agent-c1cccccc.jsonl`]: { size: lineC.length, start: 's1' },
+        [`${B}/subagents/agent-c1cccccc.meta.json`]: { size: metaSize, start: metaStart },
+      });
+    let current = files('m1', meta('p1aaaaaa').length);
+    const reader = createAgentSpendReader({ price: () => 1, configDir, minIntervalMs: 0, view: async () => current });
+    await reader.refresh(h, { force: true });
+    const agentOf = (id: string) => h.agents?.agents.find((a) => a.id === id);
+    expect(agentOf('toolu_1')?.spendFinal).toBe(true);
+    expect(agentOf('toolu_1')?.spend).toMatchObject({ nestedAgents: 1 });
+    // Only the child's metadata is sealed again: it now names p2. No spendFinal is cleared by hand.
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.meta.json'), meta('p2bbbbbb'));
+    current = files('m2', meta('p2bbbbbb').length);
+    await reader.refresh(h, { force: true });
+    expect(agentOf('toolu_2')?.spend).toMatchObject({ nestedAgents: 1 });
+    expect(agentOf('toolu_1')?.spend?.nestedAgents ?? 0).toBe(0);
+  });
 });

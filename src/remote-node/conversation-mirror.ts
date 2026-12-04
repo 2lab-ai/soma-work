@@ -294,7 +294,6 @@ export function createConversationMirror(options: {
   const now = options.now ?? Date.now;
   const configDirOf = (nodeId: string) => path.join(root, nodeId);
   const sessionsDirOf = (nodeId: string) => path.join(configDirOf(nodeId), 'sessions');
-  const recordFile = (nodeId: string, sid: string) => path.join(sessionsDirOf(nodeId), `${sid}.json`);
   const key = (nodeId: string, sid: string) => `${nodeId}\u0000${sid}`;
   let turnSeq = 0;
   let writeSeq = 0;
@@ -353,8 +352,15 @@ export function createConversationMirror(options: {
   /** Write a record; false when it could not be (N7 — the caller treats the session as unproven, nothing throws). */
   const write = (nodeId: string, sid: string, record: Omit<SessionRecord, 'version' | 'sessionId' | 'at'>): boolean => {
     try {
-      ensureDirs(nodeId, ['sessions']);
-      atomicWriteJson(recordFile(nodeId, sid), {
+      const file = path.join(ensureDirs(nodeId, ['sessions']), `${sid}.json`);
+      // Review R4 of #1627 — a record that is not a plain file (a link) is removed first, so the backup step never
+      // reads through it; the record is then written anew.
+      try {
+        if (!fs.lstatSync(file).isFile()) fs.unlinkSync(file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      atomicWriteJson(file, {
         version: 1,
         sessionId: sid,
         at: `${new Date(now()).toISOString()}#${++writeSeq}`,
@@ -391,14 +397,11 @@ export function createConversationMirror(options: {
    * missing. Throws otherwise.
    */
   const ensureDirs = (nodeId: string, parts: readonly string[]): string => {
-    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    // Review R3 of #1627 — the folders this module makes above the node's (`remote-nodes`, `mirror`) are real folders
-    // too: a root that is a link is never written through.
-    for (const dir of [path.dirname(root), root]) {
-      if (!fs.lstatSync(dir).isDirectory()) throw new Error('the mirror root is a link or not a folder');
-    }
-    let dir = root;
-    for (const part of [nodeId, ...parts]) {
+    // Review R3/R4 of #1627 — every folder from the data folder down is checked before the next one is made: the
+    // folders this module makes above the node's (`remote-nodes`, `mirror`) too, so nothing is made beyond a link.
+    fs.mkdirSync(options.dataDir, { recursive: true });
+    let dir = options.dataDir;
+    for (const part of ['remote-nodes', 'mirror', nodeId, ...parts]) {
       dir = path.join(dir, part);
       try {
         fs.mkdirSync(dir, { mode: 0o700 });

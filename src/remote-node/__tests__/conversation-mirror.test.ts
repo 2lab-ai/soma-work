@@ -509,6 +509,43 @@ describe('RN-8 — the main side’s mirror of a node card’s conversation', ()
     }
   });
 
+  it('R4 — a remote-nodes folder that is a link: nothing is made beyond it (each folder checked before the next is made)', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'rn8-outside-rn-'));
+    try {
+      fs.symlinkSync(outside, path.join(dataDir, 'remote-nodes'));
+      const fresh = createConversationMirror({ dataDir });
+      const turn = fresh.begin(binding('t1'), [], { mirrors: true });
+      await turn?.ready;
+      turn?.onFrame(piece(`${SID}.jsonl`, 0, 'a\n'));
+      turn?.onFrame(seal([`${SID}.jsonl`, 'a\n']));
+      await turn?.end();
+      expect(fs.readdirSync(outside)).toEqual([]);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('R4 — a record that is a link is replaced, never read through for its backup', async () => {
+    await turnOf([piece(`${SID}.jsonl`, 0, 'a\n'), seal([`${SID}.jsonl`, 'a\n'])]);
+    const sessions = path.join(dataDir, 'remote-nodes', 'mirror', NODE, 'sessions');
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'rn8-outside-rec-'));
+    try {
+      const secret = path.join(outside, 'secret.json');
+      fs.writeFileSync(secret, '{"secret":"outside"}');
+      fs.rmSync(path.join(sessions, `${SID}.json`), { force: true });
+      fs.rmSync(path.join(sessions, `${SID}.json.bak`), { force: true });
+      fs.symlinkSync(secret, path.join(sessions, `${SID}.json`));
+      const turn = mirror.begin(binding('t2'), [`--resume=${SID}`], { mirrors: true });
+      await turn?.ready;
+      await turn?.end();
+      const bak = path.join(sessions, `${SID}.json.bak`);
+      expect(fs.existsSync(bak) ? fs.readFileSync(bak, 'utf8') : '').not.toContain('outside');
+      expect(fs.readFileSync(secret, 'utf8')).toBe('{"secret":"outside"}');
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('N8 — resets count against the file cap: past it the session breaks and no more copies are made', async () => {
     const turn = mirror.begin(binding('t1'), [], { mirrors: true });
     await turn?.ready;

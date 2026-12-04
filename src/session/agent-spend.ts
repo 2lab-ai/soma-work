@@ -578,10 +578,9 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
         if (!views.has(sid)) views.set(sid, await opts.view(sid));
         const seen = views.get(sid);
         if (!seen) continue;
-        const moved = Object.entries(a.spendFinalStarts).some(([name, start]) => {
-          const now = seen.files.get(name);
-          return now !== undefined && now.start !== start;
-        });
+        // A file sealed under another start, or one no longer in the proven set (review R4 of #1627: a child moved to
+        // another parent by its metadata alone, a transcript gone) — the spend is read again.
+        const moved = Object.entries(a.spendFinalStarts).some(([name, start]) => seen.files.get(name)?.start !== start);
         if (moved) {
           delete a.spendFinal;
           delete a.spendFinalStarts;
@@ -681,7 +680,16 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
         agent.spendFinal = true;
         const proofs = reads.map((r) => r.proof);
         if (opts.view && proofs.every((p) => p !== undefined)) {
-          agent.spendFinalStarts = Object.fromEntries(proofs.map((p) => [p?.name as string, p?.start as string]));
+          // The transcripts read, and every subagent's metadata of the session (which parent each child counts on,
+          // review R4 of #1627), each with the start it was proven under.
+          const starts: Record<string, string> = {};
+          for (const p of proofs) if (p) starts[p.name] = p.start;
+          const now = await opts.view(sid);
+          const prefix = `${sid}/subagents/`;
+          for (const [name, f] of now?.files ?? []) {
+            if (name.startsWith(prefix) && name.endsWith('.meta.json')) starts[name] = f.start;
+          }
+          agent.spendFinalStarts = starts;
         } else {
           delete agent.spendFinalStarts;
         }
