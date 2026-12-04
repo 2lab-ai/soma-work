@@ -215,7 +215,7 @@ describe('code-changes service', () => {
           return { dirs: [] };
         },
       });
-      let answered: boolean | 'node-offline' | undefined;
+      let answered: Awaited<ReturnType<typeof t.svc.refresh>> | undefined;
       void t.svc.refresh('conv1').then((v) => (answered = v));
       await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS - 1);
       expect(answered).toBeUndefined();

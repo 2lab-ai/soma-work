@@ -88,7 +88,7 @@ describe('code changes API — a node card (RN-7)', () => {
   let web: typeof import('../web-server');
   let routes: typeof import('../code-changes-routes');
   let placement: typeof import('../../agent-runtime/node-placement');
-  const refresher = vi.fn(async (): Promise<boolean | 'node-offline'> => true);
+  const refresher = vi.fn(async (): Promise<boolean | 'node-offline' | 'node-unsupported'> => true);
   const nodeFiles = vi.fn(async (_card: unknown, _path: string): Promise<Buffer> => Buffer.from('one\nTWO\n'));
 
   beforeEach(async () => {
@@ -175,6 +175,23 @@ describe('code changes API — a node card (RN-7)', () => {
     expect(body.live).toBe(false);
     expect(body.node).toEqual({ files: true, offline: true, note: '노드 오프라인' });
     expect(body.doc.checkouts).toHaveLength(1);
+  });
+
+  it('review R1 of #1611 (F1): a node whose agent predates the reads — 409 node_card_unsupported, as before RN-7', async () => {
+    refresher.mockImplementation(async () => 'node-unsupported');
+    const owner = await signIn('U_OWNER');
+    const list = await get('/api/dashboard/session/conv-1/changes?refresh=1', owner);
+    expect(list.statusCode).toBe(409);
+    expect(JSON.parse(list.body)).toEqual({
+      code: 'node_card_unsupported',
+      error: '노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)',
+    });
+    nodeFiles.mockImplementation(async () => {
+      throw new placement.NodeReadsUnsupportedError();
+    });
+    const file = await get('/api/dashboard/session/conv-1/changes/node-file?path=repo%2Fa.txt', owner);
+    expect(file.statusCode).toBe(409);
+    expect(JSON.parse(file.body).code).toBe('node_card_unsupported');
   });
 
   describe('a file of the card’s folder, from the node (owner and admins)', () => {

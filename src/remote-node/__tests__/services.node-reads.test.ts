@@ -54,6 +54,30 @@ describe('RN-7 — a registration-only host never loads the node card reads', ()
     }
   });
 
+  it('R1 F7 — registration alone evaluates no module of the reads’ shapes either: the wire package’s `node-reads` stays unloaded', async () => {
+    // The package module itself, as Node loads it (the services and the hub load the wire package's built files): not
+    // in the module cache once a registration-only host built its services — the hub and the control frames read the
+    // reads' sizes from a module that holds nothing else.
+    const { execFileSync } = await import('node:child_process');
+    const script = [
+      "const config = require('./src/remote-nodes-config');",
+      "config.setRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example' });",
+      "const { createRemoteNodeServices } = require('./src/remote-node/services');",
+      `const services = createRemoteNodeServices({ dataDir: ${JSON.stringify(dataDir)}, gitAuthority: { mint: async () => ({}), revoke: async () => undefined } });`,
+      'const loaded = Object.keys(require.cache).filter((k) => /remote-node[\\/](?:dist|src)[\\/]node-reads\\.(?:js|ts)$/.test(k));',
+      'services.gitCredentials.close();',
+      'process.stdout.write(JSON.stringify(loaded));',
+    ].join('\n');
+    const repo = path.join(__dirname, '..', '..', '..');
+    const out = execFileSync(process.execPath, ['--import', 'tsx', '-e', script], {
+      cwd: repo,
+      env: { ...process.env, NODE_OPTIONS: '' },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(JSON.parse(out.trim().split('\n').pop() as string)).toEqual([]);
+  }, 90_000);
+
   it('no production module imports `node-reads` as a value: types only, and the services’ one lazy load', () => {
     const root = path.join(__dirname, '..', '..');
     const files: string[] = [];

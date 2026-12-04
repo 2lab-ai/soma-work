@@ -181,6 +181,17 @@ export class NodeReadRefusedError extends Error {
   }
 }
 
+/**
+ * RN-7 (review R1 of #1611) — the card's node runs an agent from before the reads: its 변경점, PR links and files are
+ * not read (a `read` would end its control connection and its turns) — answered as not supported yet, as before RN-7.
+ */
+export class NodeReadsUnsupportedError extends Error {
+  constructor() {
+    super(NODE_CARD_UNSUPPORTED['code-changes'].text);
+    this.name = 'NodeReadsUnsupportedError';
+  }
+}
+
 const NODE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SLACK_ID = /^[A-Za-z0-9_:-]{1,64}$/;

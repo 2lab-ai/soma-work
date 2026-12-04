@@ -42,7 +42,8 @@ interface Peer {
   send(frame: ControlFrame): void;
 }
 
-async function online(): Promise<{ id: string; peer: Peer }> {
+/** A node online with the agent version it says in its hello (default: one that answers `read`). */
+async function online(agentVersion = '0.2.0'): Promise<{ id: string; peer: Peer }> {
   const keys: NodeKeyPair = generateNodeKeyPair();
   const row = main.services.registry.add({
     owner: 'U_ALICE',
@@ -92,7 +93,7 @@ async function online(): Promise<{ id: string; peer: Peer }> {
   peer.send(createNodeAuthFrame({ privateKey: keys.privateKey, nodeId: row.id, nonce: challenge.nonce }));
   const hello: HelloFrame = {
     type: 'hello',
-    agentVersion: '0.1.0',
+    agentVersion,
     os: 'darwin',
     arch: 'arm64',
     cores: 8,
@@ -117,6 +118,46 @@ const piece = (id: number, bytes: Buffer, offset: number, size: number): Control
 });
 
 describe('hub.read (RN-7)', () => {
+  it('review R1 of #1611 (F1): an agent before RN-7 is never sent a read — refused here, its control and turns untouched', async () => {
+    const { id, peer } = await online('0.1.0');
+    expect(main.services.hub.answersReads(id)).toBe(false);
+    // A turn's data connection is open on that node.
+    const opening = main.services.hub.openChannel(id, {
+      sessionKey: 'work:C1:1.1',
+      turnId: 't1',
+      sdkVersion: '0.3.321',
+      cliVersion: '2.1.321',
+    });
+    const ask = (await peer.next('open-channel')) as { channelId: string; token: string };
+    const data = new WebSocket(`${main.url.replace(/^http/, 'ws')}/agent/channel/${ask.channelId}`, {
+      headers: { authorization: `Bearer ${ask.token}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      data.once('open', () => resolve());
+      data.once('error', reject);
+    });
+    const channel = await opening;
+    const error = await main.services.hub.read(id, QUERY).catch((e) => e);
+    expect(error).toBeInstanceOf(NodeReadError);
+    expect(error.kind).toBe('unsupported');
+    // Nothing went on the wire: the old agent would have taken `read` as a protocol error and ended every turn.
+    await expect(peer.next('read', 300)).rejects.toThrow(/no read/);
+    expect(main.services.hub.isOnline(id)).toBe(true);
+    expect(peer.socket.readyState).toBe(WebSocket.OPEN);
+    expect(channel.isClosed).toBe(false);
+    expect(data.readyState).toBe(WebSocket.OPEN);
+    data.close();
+  });
+
+  it('an agent from RN-7 on says so by its version, and is read', async () => {
+    const { id, peer } = await online('0.2.0');
+    expect(main.services.hub.answersReads(id)).toBe(true);
+    const reading = main.services.hub.read(id, QUERY);
+    const rid = ((await peer.next('read')) as { id: number }).id;
+    peer.send(piece(rid, Buffer.from('ok'), 0, 2));
+    expect((await reading).toString()).toBe('ok');
+  });
+
   it('a node that is not online: refused as offline, nothing sent', async () => {
     const error = await main.services.hub.read('node_nobody', QUERY).catch((e) => e);
     expect(error).toBeInstanceOf(NodeReadError);

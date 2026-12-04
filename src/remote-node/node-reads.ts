@@ -33,6 +33,7 @@ import {
   NodeOfflineError,
   type NodePlacement,
   NodeReadRefusedError,
+  NodeReadsUnsupportedError,
 } from '../agent-runtime/node-placement';
 import type { NodeCardCollect } from '../code-changes/service';
 import { NodeReadError } from './hub';
@@ -43,6 +44,8 @@ export const MAX_NODE_VIEW_BYTES = 1024 * 1024;
 /** What the reader asks of the hub. */
 export interface NodeReadHub {
   isOnline(nodeId: string): boolean;
+  /** Whether the node's agent answers reads (review R1 of #1611); absent: as online. */
+  answersReads?(nodeId: string): boolean;
   read(nodeId: string, query: string, options?: { readonly maxBytes?: number }): Promise<Buffer>;
 }
 
@@ -65,6 +68,8 @@ export interface NodeCardReader {
   /** The card's folder on the node (its placement's `workDir`). */
   readonly folder: string;
   online(): boolean;
+  /** Whether the node's agent answers reads: one from before RN-7 is never sent one (review R1 of #1611). */
+  answersReads(): boolean;
   /** The folder's checkouts (the folder itself included), as node paths. */
   listCheckoutDirs(): Promise<{ dirs: string[]; complete: boolean }>;
   /** One checkout read by the node with the shared reader; undefined when the folder holds none there. */
@@ -148,6 +153,7 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
         return await deps.hub.read(nodeId, text, maxBytes !== undefined ? { maxBytes } : undefined);
       } catch (error) {
         if (error instanceof NodeReadError && error.kind === 'offline') throw new NodeOfflineError();
+        if (error instanceof NodeReadError && error.kind === 'unsupported') throw new NodeReadsUnsupportedError();
         if (error instanceof NodeReadError && error.kind === 'refused') throw new NodeReadRefusedError(error.message);
         throw error;
       }
@@ -157,6 +163,7 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       nodeId,
       folder,
       online: () => deps.hub.isOnline(nodeId),
+      answersReads: () => (deps.hub.answersReads ? deps.hub.answersReads(nodeId) : deps.hub.isOnline(nodeId)),
       async listCheckoutDirs() {
         const answer = decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: relFolder }));
         return { dirs: answer.dirs.map(nodePath), complete: answer.complete };
@@ -215,6 +222,7 @@ export function nodeCardCollect(reader: NodeCardReader): NodeCardCollect {
   return {
     folder: reader.folder,
     online: () => reader.online(),
+    answersReads: () => reader.answersReads(),
     listCheckoutDirs: () => reader.listCheckoutDirs(),
     checkoutChanges: (input) => reader.checkoutChanges(input),
   };

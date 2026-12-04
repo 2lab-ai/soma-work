@@ -24,7 +24,17 @@
  */
 import type { CheckoutRead, LocalPull, PrHead, SessionCommit } from './checkout-changes';
 import type { ChangedFile, CheckoutChanges, CommitRef, LayerFiles, PullAsk } from './checkout-types';
-import { isNodeRelativePath, MAX_FRAME_DATA_BYTES } from './frames';
+import { isNodeRelativePath } from './frames';
+import { MAX_NODE_FILE_BYTES, MAX_NODE_READ_QUERY_BYTES } from './node-read-limits';
+
+export {
+  agentAnswersReads,
+  MAX_NODE_FILE_BYTES,
+  MAX_NODE_READ_ANSWER_BYTES,
+  MAX_NODE_READ_PIECE_BYTES,
+  MAX_NODE_READ_QUERY_BYTES,
+  NODE_READS_AGENT_VERSION,
+} from './node-read-limits';
 
 export class NodeReadShapeError extends Error {
   constructor(detail: string) {
@@ -36,14 +46,6 @@ export class NodeReadShapeError extends Error {
 export const NODE_READ_KINDS = ['checkout-dirs', 'checkout-read', 'checkouts', 'contains', 'file'] as const;
 export type NodeReadKind = (typeof NODE_READ_KINDS)[number];
 
-/** The longest query (JSON text) one `read` carries. */
-export const MAX_NODE_READ_QUERY_BYTES = 64 * 1024;
-/** The most bytes one `read-piece` carries (before base64): a whole one fits a control frame. */
-export const MAX_NODE_READ_PIECE_BYTES = MAX_FRAME_DATA_BYTES;
-/** The largest file a `file` read may ask for (an artifact's bytes; the file view asks for far less). */
-export const MAX_NODE_FILE_BYTES = 64 * 1024 * 1024;
-/** The largest answer any read gives: a file at its cap. */
-export const MAX_NODE_READ_ANSWER_BYTES = MAX_NODE_FILE_BYTES;
 /** The most counted commits a `checkout-read` names to skip (the newest ones — older are past the reflog read). */
 export const MAX_SKIP_COMMITS = 1000;
 const MAX_PR_HEADS = 20;

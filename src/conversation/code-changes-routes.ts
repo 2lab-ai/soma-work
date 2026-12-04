@@ -30,9 +30,11 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
+  NODE_CARD_UNSUPPORTED,
   NODE_OFFLINE_TEXT,
   NodeOfflineError,
   NodeReadRefusedError,
+  NodeReadsUnsupportedError,
   nodeCardUnsupported,
 } from '../agent-runtime/node-placement';
 import { fileSources, listView } from '../code-changes/collector';
@@ -45,8 +47,11 @@ import { canViewTask, viewerSeesPrivate } from './task-visibility';
 
 const logger = new Logger('CodeChangesRoutes');
 
-/** True when a live session was collected; RN-7: `node-offline` when a node card's node is not online. */
-type Refresher = (conversationId: string) => Promise<boolean | 'node-offline'>;
+/**
+ * True when a live session was collected; RN-7: `node-offline` when a node card's node is not online,
+ * `node-unsupported` when its agent predates the reads (review R1 of #1611).
+ */
+type Refresher = (conversationId: string) => Promise<boolean | 'node-offline' | 'node-unsupported'>;
 let refresher: Refresher | undefined;
 
 /** The host's "collect this conversation's live session now" (index.ts). */
@@ -171,6 +176,13 @@ export async function registerCodeChangesRoutes(
         let offline = false;
         if (request.query.refresh === '1' && refresher && (!onNode || files)) {
           const outcome = await refresher(conversationId).catch(() => false);
+          // A node whose agent predates the reads: not supported there yet — as before RN-7 (review R1 of #1611).
+          if (outcome === 'node-unsupported') {
+            reply
+              .status(409)
+              .send({ error: NODE_CARD_UNSUPPORTED['code-changes'].text, code: 'node_card_unsupported' });
+            return;
+          }
           live = outcome === true;
           offline = outcome === 'node-offline';
         }
@@ -255,6 +267,10 @@ export async function registerCodeChangesRoutes(
           }
           if (error instanceof NodeReadRefusedError) {
             reply.status(422).send({ error: error.message, code: 'node_read_refused' });
+            return;
+          }
+          if (error instanceof NodeReadsUnsupportedError) {
+            reply.status(409).send({ error: error.message, code: 'node_card_unsupported' });
             return;
           }
           throw error;

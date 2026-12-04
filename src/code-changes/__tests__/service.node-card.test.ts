@@ -126,6 +126,17 @@ describe('a node card’s code changes (RN-7)', () => {
     expect(t.persist).not.toHaveBeenCalled();
   });
 
+  it('review R1 of #1611 (F1): a node whose agent predates the reads — nothing asked, a refresh says node-unsupported', async () => {
+    const session = nodeSession();
+    const node = nodeCollect({ answersReads: () => false });
+    const t = setup(session, () => node.collect);
+    t.svc.snapshot({ sessionKey: 'k1' });
+    await t.svc.scheduler.idle();
+    expect(node.collect.listCheckoutDirs).not.toHaveBeenCalled();
+    expect(await t.svc.refresh('conv1', 10)).toBe('node-unsupported');
+    expect(t.store.read('conv1')).toBeUndefined();
+  });
+
   it('a refresh runs a live node card’s collect now', async () => {
     const session = nodeSession();
     const node = nodeCollect();

@@ -46,6 +46,8 @@ export interface NodeCardCollect {
   /** The card's folder on the node: the collect's one root. */
   readonly folder: string;
   online(): boolean;
+  /** Whether the node's agent answers reads (review R1 of #1611): one from before RN-7 is not read at all. */
+  answersReads?(): boolean;
   listCheckoutDirs(dirs: string[], max: number): Promise<{ dirs: string[] }>;
   checkoutChanges(input: CheckoutInput): Promise<CheckoutRead | undefined>;
 }
@@ -138,7 +140,7 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
     const node = isNodeCard(session) ? nodeCollectOf(session) : undefined;
     if (isNodeCard(session)) {
       turnDirs.delete(key);
-      if (!node?.online()) return;
+      if (!node?.online() || node.answersReads?.() === false) return;
     }
     const turn = turnDirs.get(key);
     const dirs = node
@@ -250,14 +252,19 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
      * The dashboard asked for fresh changes of a conversation: run now for its live session (waiting at most
      * REFRESH_WAIT_MS). False when no live session holds the conversation (a closed card shows what is stored), or a
      * node card does and there are no node reads (#1533 — nothing here to collect). RN-7: `node-offline` when a node
-     * card's node is not online (before the run, or once it is over) — the stored document is what there is.
+     * card's node is not online (before the run, or once it is over) — the stored document is what there is;
+     * `node-unsupported` when its node's agent predates the reads (review R1 of #1611 — nothing is asked of it).
      */
-    async refresh(conversationId: string, waitMs = REFRESH_WAIT_MS): Promise<boolean | 'node-offline'> {
+    async refresh(
+      conversationId: string,
+      waitMs = REFRESH_WAIT_MS,
+    ): Promise<boolean | 'node-offline' | 'node-unsupported'> {
       for (const [key, s] of deps.allSessions()) {
         if (s.conversationId !== conversationId || s.terminated) continue;
         const node = isNodeCard(s) ? nodeCollectOf(s) : undefined;
         if (isNodeCard(s) && !node) return false;
         if (node && !node.online()) return 'node-offline';
+        if (node?.answersReads?.() === false) return 'node-unsupported';
         let timer: NodeJS.Timeout | undefined;
         await Promise.race([
           scheduler.trigger(key, { immediate: true }),

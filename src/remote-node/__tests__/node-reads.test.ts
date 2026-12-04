@@ -6,7 +6,7 @@
  * answer is decoded strictly; an offline node is said as such ("노드 오프라인"), never as "no changes".
  */
 import { describe, expect, it } from 'vitest';
-import { NodeOfflineError, NodeReadRefusedError } from '../../agent-runtime/node-placement';
+import { NodeOfflineError, NodeReadRefusedError, NodeReadsUnsupportedError } from '../../agent-runtime/node-placement';
 import { NodeReadError } from '../hub';
 import { createNodeCardReads } from '../node-reads';
 
@@ -129,6 +129,16 @@ describe('the node card reader (RN-7)', () => {
       nodes: () => ROW,
     })(CARD);
     await expect(refusing.readFile('a')).rejects.toThrow(NodeReadRefusedError);
+    // Review R1 of #1611 (F1): a node whose agent predates the reads — said as not supported, nothing sent.
+    const old = createNodeCardReads({
+      hub: {
+        ...fakeHub({}, { fail: new NodeReadError('unsupported', 'node node_a runs agent 0.1.0') }).hub,
+        answersReads: () => false,
+      },
+      nodes: () => ROW,
+    })(CARD);
+    expect(old.answersReads()).toBe(false);
+    await expect(old.readFile('a')).rejects.toThrow(NodeReadsUnsupportedError);
     const lying = createNodeCardReads({
       hub: fakeHub({ 'checkout-dirs': { dirs: ['../../etc'], complete: true } }).hub,
       nodes: () => ROW,

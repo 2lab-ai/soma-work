@@ -14,7 +14,9 @@
  *            for each further piece until the node's `read-piece`s make up the size it named (`read`). Offline is
  *            refused before anything is sent; `read-failed`, silence past the piece time, a piece off the order, a size
  *            that changes, more than named or than the cap, or the control connection ending fail that read — never a
- *            partial answer taken as whole. A piece for a read this side did not ask for is ignored.
+ *            partial answer taken as whole. A piece for a read this side did not ask for is ignored. A node whose agent
+ *            predates the reads (`hello.agentVersion` below `NODE_READS_AGENT_VERSION`) is never sent one: it would take
+ *            `read` as a protocol error and end its control connection, and every turn with it (review R1 of #1611).
  *
  * Who gets what:
  * - `revoked` goes only to a node whose registry row is deleted, or that its owner is deleting (a delete ends the
@@ -51,7 +53,7 @@ import {
   type TurnRef,
 } from '@soma/remote-node/control-frames';
 import { newChallengeNonce, verifyNodeAuth } from '@soma/remote-node/node-auth';
-import { MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-reads';
+import { agentAnswersReads, MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-read-limits';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
 import type { RemoteNodeAuditRecord } from './audit';
@@ -198,8 +200,11 @@ export class HubRefusedError extends Error {
   }
 }
 
-/** RN-7 — why a read of a node failed: never a partial answer. */
-export type NodeReadFailure = 'offline' | 'refused' | 'timeout' | 'protocol' | 'too-large';
+/**
+ * RN-7 — why a read of a node failed: never a partial answer. `unsupported`: the node's agent predates the reads — refused
+ * before anything was sent.
+ */
+export type NodeReadFailure = 'offline' | 'unsupported' | 'refused' | 'timeout' | 'protocol' | 'too-large';
 
 /** RN-7 — a read of a node failed (`kind`); `refused` carries the node's own reason as its message. */
 export class NodeReadError extends Error {
@@ -590,17 +595,32 @@ export class RemoteNodeHub {
 
   // ── reads (RN-7) ───────────────────────────────────────────────────────────────────────────────────────────────
 
+  /** Whether `nodeId` is online with an agent that answers `read` (its `hello.agentVersion`, review R1 of #1611). */
+  answersReads(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAnswersReads(hello.agentVersion);
+  }
+
   /**
    * Read from `nodeId` over its control connection: `query` is the `read` frame's (`encodeNodeReadQuery`). Resolves
    * with the whole answer; rejects with {@link NodeReadError} — `offline` before anything is sent when the node is not
-   * online (or when its connection ends mid-read), `refused` with the node's reason, `timeout`, `protocol`, or
-   * `too-large` past `maxBytes` (at most {@link MAX_NODE_READ_ANSWER_BYTES}).
+   * online (or when its connection ends mid-read), `unsupported` before anything is sent when its agent predates the
+   * reads, `refused` with the node's reason, `timeout`, `protocol`, or `too-large` past `maxBytes` (at most
+   * {@link MAX_NODE_READ_ANSWER_BYTES}).
    */
   read(nodeId: string, query: string, options: { readonly maxBytes?: number } = {}): Promise<Buffer> {
     const state = this.nodes.get(nodeId);
     const control = state?.control;
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
       return Promise.reject(new NodeReadError('offline', `node ${nodeId} is not online`));
+    }
+    if (!agentAnswersReads(control.hello.agentVersion)) {
+      return Promise.reject(
+        new NodeReadError(
+          'unsupported',
+          `node ${nodeId} runs agent ${control.hello.agentVersion}, which does not answer reads`,
+        ),
+      );
     }
     this.readSeq = this.readSeq >= MAX_READ_ID ? 1 : this.readSeq + 1;
     const id = this.readSeq;

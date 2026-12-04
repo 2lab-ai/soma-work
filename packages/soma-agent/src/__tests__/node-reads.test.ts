@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ControlFrame } from '@soma/remote-node/control-frames';
+import { agentAnswersReads } from '@soma/remote-node/node-read-limits';
 import {
   decodeCheckoutDirsAnswer,
   decodeCheckoutReadAnswer,
@@ -20,6 +21,7 @@ import {
 } from '@soma/remote-node/node-reads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { answerNodeRead, createNodeReadServer, NodeReadRefusedError, resolveCardFolder } from '../node-reads';
+import { AGENT_VERSION } from '../version';
 
 let root: string;
 let workRoot: string;
@@ -57,6 +59,12 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const ask = (query: NodeReadQuery) => answerNodeRead(query, { workRoot });
+
+describe('review R1 of #1611 (F1) — this agent says it answers reads', () => {
+  it('its hello version is one the main side sends `read` to (an agent before it would end its connection on one)', () => {
+    expect(agentAnswersReads(AGENT_VERSION)).toBe(true);
+  });
+});
 
 describe('the card folder (R9)', () => {
   it('is the work root’s own folder by its real path', () => {

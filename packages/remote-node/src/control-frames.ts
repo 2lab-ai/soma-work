@@ -44,7 +44,7 @@
  * checked to a narrow alphabet because they become URL path segments and file names on the node.
  */
 import { FrameProtocolError } from './frames';
-import { MAX_NODE_READ_ANSWER_BYTES, MAX_NODE_READ_PIECE_BYTES, MAX_NODE_READ_QUERY_BYTES } from './node-reads';
+import { MAX_NODE_READ_ANSWER_BYTES, MAX_NODE_READ_PIECE_BYTES, MAX_NODE_READ_QUERY_BYTES } from './node-read-limits';
 
 export interface ChallengeFrame {
   readonly type: 'challenge';
