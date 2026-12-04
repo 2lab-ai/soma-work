@@ -915,6 +915,9 @@ main() {
   fi
   work="$(mktemp -d "$\{TMPDIR:-/tmp}/soma-agent-install.XXXXXX")"
   : > "$work/made"
+  # Before anything runs or is spent (review R3 of #1616): a bin/, node/ or agent file that links out of the home stops
+  # the run here — no prerequisite installed, no node/ binary run, no token spent.
+  require_own_paths
 
   # --- 1. prerequisites ---
   if [ "$os" = mac ]; then

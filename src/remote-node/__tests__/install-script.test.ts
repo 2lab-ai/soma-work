@@ -310,7 +310,7 @@ function fakeAgentBundle(): Buffer {
       '  const holds = (file) => { try { return fs.readFileSync(file, "utf8").includes(agentJs); } catch { return false; } };',
       '  const unitFile = path.join(process.env.XDG_TEST_CONFIG || path.join(process.env.HOME, ".config"), "systemd", "user", "soma-agent.service");',
       '  const { spawnSync } = await import("node:child_process");',
-      '  const cronRuns = () => { const r = spawnSync("crontab", ["-l"], { encoding: "utf8" }); return r.status === 0 && r.stdout.split("\\n").some((l) => l.includes("soma-agent (ai.2lab.soma-agent)") && l.includes(agentJs)); };',
+      '  const cronRuns = () => { const r = spawnSync("crontab", ["-l"], { encoding: "utf8" }); return r.status === 0 && r.stdout.split("\\n").some((l) => /^\\s*@reboot\\s/.test(l) && l.includes("soma-agent (ai.2lab.soma-agent)") && l.includes(agentJs)); };',
       '  const runsAgent = holds(path.join(process.env.HOME, "Library", "LaunchAgents", "ai.2lab.soma-agent.plist")) || holds(unitFile) || cronRuns();',
       '  const copies = process.env.FAKE_SERVICE_COPIES ? Number(process.env.FAKE_SERVICE_COPIES) : on("FAKE_SERVICE_LOADED") ? 1 : 0;',
       '  const enabled = installed && process.env.FAKE_SERVICE_ENABLED !== "0";',
@@ -2173,7 +2173,8 @@ describe('review R2 of #1616: complete means one enabled copy; nothing replaced 
       expect(run.status).not.toBe(0);
       expect(run.stderr).toMatch(/is a link/);
       expect(tree(outside)).toEqual(before);
-      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status']);
+      // Stopped before anything runs (review R3 of #1616): not even the agent's status.
+      expect(agentCalls()).toEqual([]);
     });
   }
 
@@ -2244,5 +2245,79 @@ describe('review R2 of #1616: complete means one enabled copy; nothing replaced 
     });
     expect(run.status).not.toBe(0);
     expect(fs.readFileSync(unit, 'utf8')).toBe('[Unit] the earlier one\n');
+  });
+});
+
+// Review R3 of #1616.
+describe('review R3 of #1616: links refused before anything runs or is spent', { timeout: 60_000 }, () => {
+  async function goodScript() {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const sha = createHash('sha256').update(bundle).digest('hex');
+    return { bundle, sha, host, script: renderInstallScript({ publicUrl: host.url, bundleSha256: sha }) };
+  }
+  const agentHome = () => path.join(home, '.soma-agent');
+
+  it('K1: a fresh machine whose bin/ links out of the home — stops before register: the token not spent, nothing written', async () => {
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'soma-agent.mjs'), 'someone else’s file\n');
+    fs.mkdirSync(agentHome(), { mode: 0o700 });
+    fs.symlinkSync(outside, path.join(agentHome(), 'bin'));
+    const before = tree(outside);
+    const { script, host } = await goodScript();
+    const run = await runInstaller(script, ['--token', 'swreg_x'], { FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/is a link/);
+    expect(agentCalls()).toEqual([]);
+    expect(host.requests).toEqual([]);
+    expect(tree(outside)).toEqual(before);
+    expect(fs.readdirSync(agentHome())).toEqual(['bin']);
+  });
+
+  it('K1: node/ links out of the home — the node binary there is never run', async () => {
+    const outside = path.join(root, 'outside-node');
+    fs.mkdirSync(path.join(outside, 'bin'), { recursive: true });
+    const ran = path.join(root, 'outside-node-ran');
+    fs.writeFileSync(
+      path.join(outside, 'bin', 'node'),
+      `#!/bin/sh\ntouch '${ran}'\nexec "${process.execPath}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    fs.mkdirSync(agentHome(), { mode: 0o700 });
+    fs.symlinkSync(outside, path.join(agentHome(), 'node'));
+    const { script } = await goodScript();
+    const run = await runInstaller(script, ['--token', 'swreg_x'], {
+      FAKE_UNAME_S: 'Linux',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+    });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/is a link/);
+    expect(fs.existsSync(ran)).toBe(false);
+    expect(agentCalls()).toEqual([]);
+  });
+
+  it('K3: Linux cron, the agent running this bundle but its @reboot line commented out — not complete: the line is put back', async () => {
+    const { bundle, sha, script } = await goodScript();
+    fs.mkdirSync(path.join(agentHome(), 'bin'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(agentHome(), 'owned.json'), '{}\n');
+    fs.writeFileSync(path.join(agentHome(), 'credentials.json'), '{}\n', { mode: 0o600 });
+    const agentJs = path.join(agentHome(), 'bin', 'soma-agent.mjs');
+    fs.writeFileSync(agentJs, bundle);
+    writeExecutable(
+      'crontab',
+      `#!/bin/sh\nif [ "$1" = -l ]; then echo "# @reboot /bin/sh -c 'node ${agentJs} run' # soma-agent (ai.2lab.soma-agent)"; fi\nexit 0\n`,
+    );
+    const run = await runInstaller(script, [], {
+      FAKE_UNAME_S: 'Linux',
+      FAKE_SERVICE_LOADED: '1',
+      FAKE_AGENT_RUNNING: '1',
+      FAKE_RUNNING_SHA: sha,
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).not.toContain('already installed');
+    expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
   });
 });
