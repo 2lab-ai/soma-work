@@ -104,12 +104,34 @@ export const runGitBytes: GitRunBytes = gitBytesWith('git', GIT_ENV);
 export const runGit: GitRun = (dir, args) => runGitBytes(dir, args).then((out) => out?.toString('utf8'));
 
 /**
+ * RN-7 (review R3 of #1611, H2) — a git call's text, or how it failed: `code` is git's exit code (1 is git's "no" — a
+ * detached HEAD, a key not set), or `failed` for anything else (a timeout, a signal, no git).
+ */
+export type GitRunDetailed = (dir: string, args: string[]) => Promise<{ out?: string; code?: number | 'failed' }>;
+
+/**
  * RN-7 (review R1 of #1611, F3) — the same hardened runner with an absolute `program` and `path` as the only PATH: a node
  * runs git outside every turn's sandbox, so never one found on its agent's PATH (folders a turn may write).
  */
-export function gitRunnersOf(program: string, path: string): { readonly run: GitRun; readonly runBytes: GitRunBytes } {
-  const runBytes = gitBytesWith(program, { ...GIT_ENV, PATH: path });
-  return { run: (dir, args) => runBytes(dir, args).then((out) => out?.toString('utf8')), runBytes };
+export function gitRunnersOf(
+  program: string,
+  path: string,
+): { readonly run: GitRun; readonly runBytes: GitRunBytes; readonly runDetailed: GitRunDetailed } {
+  const env = { ...GIT_ENV, PATH: path };
+  const runBytes = gitBytesWith(program, env);
+  const runDetailed: GitRunDetailed = (dir, args) =>
+    new Promise((resolve) => {
+      execFile(
+        program,
+        [...SAFE_FLAGS, '-C', dir, ...args],
+        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env, encoding: 'utf8' },
+        (error, stdout) => {
+          if (!error) resolve({ out: stdout as string });
+          else resolve({ code: typeof error.code === 'number' && !error.killed ? error.code : 'failed' });
+        },
+      );
+    });
+  return { run: (dir, args) => runBytes(dir, args).then((out) => out?.toString('utf8')), runBytes, runDetailed };
 }
 
 /**

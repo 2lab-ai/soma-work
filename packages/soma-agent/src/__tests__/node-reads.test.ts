@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ControlFrame } from '@soma/remote-node/control-frames';
-import { runGit, runGitBytes } from '@soma/remote-node/git-runner';
+import { gitRunnersOf, runGit, runGitBytes } from '@soma/remote-node/git-runner';
 import { agentAnswersReads } from '@soma/remote-node/node-read-limits';
 import {
   decodeCheckoutDirsAnswer,
@@ -22,6 +22,7 @@ import {
 } from '@soma/remote-node/node-reads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { answerNodeRead, createNodeReadServer, NodeReadRefusedError, resolveCardFolder } from '../node-reads';
+import { SYSTEM_PATH, systemGit } from '../system-git';
 import { AGENT_VERSION } from '../version';
 
 let root: string;
@@ -221,6 +222,49 @@ describe('review R1 of #1611 (F3) — the node runs git from the system folders,
       expect(fs.existsSync(marker)).toBe(false);
       const answer = JSON.parse(out.trim().split('\n').pop() as string);
       expect(answer.checkouts.map((c: { dir: string }) => c.dir)).toEqual(['repo']);
+    },
+    GIT_HEAVY_MS,
+  );
+});
+
+describe('review R3 of #1611 (H2) — a checkout whose git facts could not be read makes the work-branch answer incomplete', () => {
+  /** The node's git, with `rev-parse HEAD` failing (as a timeout or a lock would) in the card's checkout. */
+  function failingHeadGit() {
+    const real = gitRunnersOf(systemGit() as string, SYSTEM_PATH);
+    const fails = (args: string[]) => args.includes('rev-parse') && args.includes('HEAD') && args.length <= 4;
+    return {
+      run: real.run,
+      runBytes: real.runBytes,
+      runDetailed: (dir: string, args: string[]) =>
+        fails(args.filter((a) => !a.startsWith('--git-dir=') && !a.startsWith('--work-tree=')))
+          ? Promise.resolve({ code: 128 })
+          : real.runDetailed(dir, args),
+    };
+  }
+
+  it(
+    'a failed read: complete false (the main side then judges by what it last knew), nothing answered for it',
+    async () => {
+      const answer = decodeCheckoutsAnswer(
+        await answerNodeRead({ kind: 'checkouts', folder: 'card-1' }, { workRoot, git: failingHeadGit() }),
+      );
+      expect(answer).toEqual({ checkouts: [], complete: false });
+    },
+    GIT_HEAVY_MS,
+  );
+
+  it(
+    'a detached HEAD or a checkout with no remote is a fact, not a failure: still complete',
+    async () => {
+      git(repo, ['checkout', '-q', '--detach']);
+      const plain = path.join(card, 'plain-repo');
+      fs.mkdirSync(plain);
+      git(plain, ['init', '-q', '-b', 'feat/local']);
+      git(plain, ['commit', '-q', '--allow-empty', '-m', 'x']);
+      const real = gitRunnersOf(systemGit() as string, SYSTEM_PATH);
+      expect(
+        decodeCheckoutsAnswer(await answerNodeRead({ kind: 'checkouts', folder: 'card-1' }, { workRoot, git: real })),
+      ).toEqual({ checkouts: [], complete: true });
     },
     GIT_HEAVY_MS,
   );

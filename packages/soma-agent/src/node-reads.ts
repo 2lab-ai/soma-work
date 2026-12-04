@@ -36,6 +36,7 @@ import {
   checkoutSafety,
   type GitRun,
   type GitRunBytes,
+  type GitRunDetailed,
   gitRunnersOf,
   pinGit,
 } from '@soma/remote-node/git-runner';
@@ -133,8 +134,11 @@ function relativeTo(folder: string, dir: string): string | undefined {
  * while those git dirs are still the ones judged (their witness). One judgement per folder per read — nothing is kept
  * across reads.
  */
-function safeGit(folder: string, git: NodeGit): CheckoutGit {
+function safeGit(folder: string, git: NodeGit, scan?: { incomplete: boolean }): CheckoutGit {
   const judged = new Map<string, Promise<CheckoutSafety>>();
+  const missed = () => {
+    if (scan) scan.incomplete = true;
+  };
   return async (dir, args) => {
     let safety = judged.get(dir);
     if (!safety) {
@@ -142,11 +146,30 @@ function safeGit(folder: string, git: NodeGit): CheckoutGit {
       judged.set(dir, safety);
     }
     const safe = await safety;
-    if (!safe.ok) return undefined;
+    if (!safe.ok) {
+      // Review R3 of #1611 (H2): a checkout of the folder whose facts could not be read (git failed, its config runs a
+      // command, a link in its git dirs) leaves the answer incomplete; one that is no checkout of it does not.
+      if (safe.reason !== 'not-a-checkout' && safe.reason !== 'outside-session') missed();
+      return undefined;
+    }
+    if (git.runDetailed) {
+      const result = await pinGit(git.runDetailed, safe)(dir, args);
+      // Review R1 of #1611 (F2): kept only while the git dirs are the ones judged.
+      if (!(await safe.witness.intact())) {
+        missed();
+        return undefined;
+      }
+      // Exit 1 is git's "no" (a detached HEAD, no remote); any other failure is a fact not read.
+      if (result.out === undefined && result.code !== 1) missed();
+      return result.out?.trim();
+    }
     const out = await pinGit(git.run, safe)(dir, args);
     // Review R1 of #1611 (F2): what git said came from the git dirs as judged — or they changed meanwhile (a `.git`
     // swapped for a link to another repository) and the answer is dropped, as the checkout read drops its read.
-    if (!(await safe.witness.intact())) return undefined;
+    if (!(await safe.witness.intact())) {
+      missed();
+      return undefined;
+    }
     return out?.trim();
   };
 }
@@ -155,6 +178,8 @@ function safeGit(folder: string, git: NodeGit): CheckoutGit {
 export interface NodeGit {
   readonly run: GitRun;
   readonly runBytes: GitRunBytes;
+  /** With how a call failed (review R3 of #1611, H2): the scans tell a fact not read from git's "no". */
+  readonly runDetailed?: GitRunDetailed;
 }
 
 let chosenGit: NodeGit | null | undefined;
@@ -187,10 +212,11 @@ export async function answerNodeRead(
   if (!git) throw refused('this node has no git in its system folders');
   switch (query.kind) {
     case 'checkout-dirs': {
-      const scan = await listCheckoutDirsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git) });
+      const missing = { incomplete: false };
+      const scan = await listCheckoutDirsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git, missing) });
       const all = scan.dirs.map((d) => relativeTo(folder, d));
       const dirs = all.filter((d): d is string => d !== undefined).slice(0, MAX_NODE_READ_DIRS);
-      return answer({ dirs, complete: scan.complete && dirs.length === all.length });
+      return answer({ dirs, complete: scan.complete && !missing.incomplete && dirs.length === all.length });
     }
     case 'checkout-read': {
       const dir = folderInside(folder, query.dir);
@@ -209,13 +235,18 @@ export async function answerNodeRead(
       return answer({ checkout: read ?? null });
     }
     case 'checkouts': {
-      const scan = await scanGitCheckoutsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git) });
+      const missing = { incomplete: false };
+      const scan = await scanGitCheckoutsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git, missing) });
       const checkouts = scan.checkouts.flatMap((c) => {
         const dir = relativeTo(folder, c.dir);
         return dir === undefined ? [] : [{ dir, owner: c.owner, name: c.name, branch: c.branch, sha: c.sha }];
       });
       // Whether every folder was read (review R2 of #1611, G1): a scan cut short does not rule a branch out.
-      return answer({ checkouts, complete: scan.complete && checkouts.length === scan.checkouts.length });
+      // …and (review R3, H2) a checkout whose git facts could not be read is not ruled out either.
+      return answer({
+        checkouts,
+        complete: scan.complete && !missing.incomplete && checkouts.length === scan.checkouts.length,
+      });
     }
     case 'contains': {
       const dir = folderInside(folder, query.dir);
