@@ -95,6 +95,13 @@ const STOP_GRACE_MS = 1_000;
 export const READ_ANSWER_TIMEOUT_MS = 60_000;
 /** RN-7 — how long a read waits for each further piece (ms). */
 export const READ_PIECE_TIMEOUT_MS = 15_000;
+/**
+ * RN-7 (review R3 of #1611, H3) — reads in flight to one node at once, whoever asks (the collect, the elsewhere check,
+ * the file view, the artifacts): the node holds 8 answers at once and refuses past them. A read past it waits for a slot,
+ * which is freed only when a read settles (answered, refused, timed out, its connection gone) — never when a caller
+ * stops waiting.
+ */
+export const MAX_READS_PER_NODE = 4;
 /** A read's id: a positive whole number below 2³¹ (the wire's bound). */
 const MAX_READ_ID = 0x7fffffff;
 
@@ -290,6 +297,8 @@ interface NodeState {
   readonly turns: Map<string, GivenTurn>;
   /** RN-7 — reads in flight, by id (each tied to the control connection it was sent on). */
   readonly reads: Map<number, PendingRead>;
+  /** RN-7 (review R3, H3) — reads waiting for a slot (`MAX_READS_PER_NODE`), first come first sent. */
+  readonly readQueue: Array<{ readonly read: PendingRead; readonly send: () => void }>;
 }
 
 const logger = new Logger('RemoteNodeHub');
@@ -323,6 +332,8 @@ export class RemoteNodeHub {
   private readonly handshakes = new Set<WebSocket>();
   private closed = false;
   private readSeq = 0;
+  /** Reads in flight to one node at once (review R3 of #1611, H3). */
+  readonly maxReadsPerNode: number = MAX_READS_PER_NODE;
 
   constructor(options: HubOptions) {
     this.registry = options.registry;
@@ -588,6 +599,9 @@ export class RemoteNodeHub {
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason);
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason);
     for (const data of [...state.data.values()]) data.channel.close(reason);
+    for (const waiting of state.readQueue.splice(0)) {
+      waiting.read.reject(new NodeReadError('offline', `the control connection ended: ${reason}`));
+    }
     for (const read of [...state.reads.values()]) {
       this.settleRead(state, read, new NodeReadError('offline', `the control connection ended: ${reason}`));
     }
@@ -627,14 +641,34 @@ export class RemoteNodeHub {
     const maxBytes = Math.min(options.maxBytes ?? MAX_NODE_READ_ANSWER_BYTES, MAX_NODE_READ_ANSWER_BYTES);
     return new Promise<Buffer>((resolve, reject) => {
       const read: PendingRead = { id, control, maxBytes, received: 0, chunks: [], resolve, reject };
-      state.reads.set(id, read);
-      this.armRead(state, read, this.timing.readAnswerTimeoutMs);
-      try {
-        control.socket.send(encodeControlFrame({ type: 'read', id, query }));
-      } catch {
-        this.settleRead(state, read, new NodeReadError('offline', `node ${nodeId} could not be asked`));
-      }
+      const send = () => {
+        state.reads.set(id, read);
+        this.armRead(state, read, this.timing.readAnswerTimeoutMs);
+        try {
+          control.socket.send(encodeControlFrame({ type: 'read', id, query }));
+        } catch {
+          this.settleRead(state, read, new NodeReadError('offline', `node ${nodeId} could not be asked`));
+        }
+      };
+      // Review R3 of #1611 (H3): a slot of the node's share, or a place in its line.
+      if (state.reads.size < this.maxReadsPerNode) send();
+      else state.readQueue.push({ read, send });
     });
+  }
+
+  /** A slot is free: the next read in the node's line goes — unless its control connection is gone (then: offline). */
+  private sendNextRead(state: NodeState): void {
+    while (state.reads.size < this.maxReadsPerNode && state.readQueue.length > 0) {
+      const next = state.readQueue.shift() as { read: PendingRead; send: () => void };
+      if (
+        state.control !== next.read.control ||
+        next.read.control.socket.readyState !== next.read.control.socket.OPEN
+      ) {
+        next.read.reject(new NodeReadError('offline', 'the control connection ended before the read was sent'));
+        continue;
+      }
+      next.send();
+    }
   }
 
   /** The read's wait for its next piece: `ms` from now, then it fails as timed out. */
@@ -653,6 +687,8 @@ export class RemoteNodeHub {
     if (read.timer) clearTimeout(read.timer);
     if (outcome instanceof NodeReadError) read.reject(outcome);
     else read.resolve(outcome);
+    // The slot is free only now that the read has settled (review R3 of #1611, H3).
+    this.sendNextRead(state);
   }
 
   /** A node's `read-piece` or `read-failed`: the piece is checked against what was asked and what came before. */
@@ -1087,6 +1123,7 @@ export class RemoteNodeHub {
         data: new Map(),
         turns: new Map(),
         reads: new Map(),
+        readQueue: [],
       };
       this.nodes.set(nodeId, state);
     }

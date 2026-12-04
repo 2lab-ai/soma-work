@@ -40,6 +40,8 @@ interface Peer {
   readonly socket: WebSocket;
   next(type?: ControlFrame['type'], timeoutMs?: number): Promise<ControlFrame>;
   send(frame: ControlFrame): void;
+  /** How many frames of `type` arrived so far. */
+  count(type: ControlFrame['type']): number;
 }
 
 /** A node online with the agent version it says in its hello (default: one that answers `read`). */
@@ -87,6 +89,7 @@ async function online(agentVersion = '0.2.0'): Promise<{ id: string; peer: Peer 
       });
     },
     send: (frame) => socket.send(encodeControlFrame(frame)),
+    count: (type) => frames.filter((f) => f.type === type).length,
   };
   const challenge = await peer.next('challenge');
   if (challenge.type !== 'challenge') throw new Error('unreachable');
@@ -242,6 +245,40 @@ describe('hub.read (RN-7)', () => {
     const error = await reading.catch((e) => e);
     expect(error).toBeInstanceOf(NodeReadError);
     expect(error.kind).toBe('offline');
+  });
+
+  it('review R3 of #1611 (H3): nine reads at once to one node — at most the node’s share in flight, each slot freed only when its read settles', async () => {
+    const { id, peer } = await online();
+    const limit = main.services.hub.maxReadsPerNode;
+    expect(limit).toBeLessThan(8); // the node holds 8 answers at once
+    const readings = Array.from({ length: 9 }, () => main.services.hub.read(id, QUERY));
+    const sent: number[] = [];
+    for (let i = 0; i < limit; i += 1) sent.push(((await peer.next('read')) as { id: number }).id);
+    // No more until one of them settles — a caller that stopped waiting frees nothing.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(peer.count('read')).toBe(limit);
+    peer.send(piece(sent[0], Buffer.from('ok'), 0, 2));
+    sent.push(((await peer.next('read')) as { id: number }).id);
+    // A refusal settles a read too; then the rest, one freed slot at a time.
+    peer.send({ type: 'read-failed', id: sent[1], reason: 'refused' });
+    sent.push(((await peer.next('read')) as { id: number }).id);
+    for (let i = 2; i < 9; i += 1) {
+      peer.send(piece(sent[i], Buffer.from('ok'), 0, 2));
+      if (sent.length < 9) sent.push(((await peer.next('read')) as { id: number }).id);
+    }
+    const settled = await Promise.allSettled(readings);
+    expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(8);
+    expect(new Set(sent).size).toBe(9);
+  });
+
+  it('review R3 of #1611 (H3): reads waiting for a slot fail as offline when the control connection ends — nothing sent', async () => {
+    const { id, peer } = await online();
+    const limit = main.services.hub.maxReadsPerNode;
+    const readings = Array.from({ length: limit + 2 }, () => main.services.hub.read(id, QUERY).catch((e) => e));
+    for (let i = 0; i < limit; i += 1) await peer.next('read');
+    peer.socket.close();
+    const errors = await Promise.all(readings);
+    expect(errors.every((e) => e instanceof NodeReadError && e.kind === 'offline')).toBe(true);
   });
 
   it('a piece for a read the main side did not ask for closes nothing and is ignored', async () => {
