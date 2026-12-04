@@ -451,7 +451,8 @@ function workRootToRemove(workRoot: string, userHome: string, agentHome: string)
 }
 
 /**
- * Boot the agent out and remove the plist and the agent's files in its home (credentials, settings, state, CLI cache,
+ * Stop the agent's service (launchd in either domain; on Linux the systemd unit and the crontab line, #1610) and
+ * remove its definition and the agent's files in its home (credentials, settings, state, CLI cache,
  * logs, run records, then the marker) — only in a home that carries the agent's marker (`ownership.ts`) and whose
  * agent paths are all its own (no link out of the home: checked before anything and again under the lock), and only
  * while uninstall itself holds the home's one-agent lock, the lock `run` takes: nothing is removed before it holds the
@@ -459,8 +460,8 @@ function workRootToRemove(workRoot: string, userHome: string, agentHome: string)
  * takes the lock after it finds no home of its own). Under the lock it first ends the turns an agent left running, as
  * the agent's startup does (the lock means no agent, not no CLI); one it cannot confirm ended makes it refuse with
  * nothing removed. A home that holds someone else's files, or whose `owned.json` cannot be
- * read as the marker, is refused before anything — the service, the plist, any file — is touched; so is a home an
- * agent runs in outside launchd (a foreground `soma-agent run`): stop it first. The agent launchd runs is booted out,
+ * read as the marker, is refused before anything — the service, its definition, any file — is touched; so is a home an
+ * agent runs in outside its service (a foreground `soma-agent run`): stop it first. The agent the service runs is stopped,
  * and its lock waited for; when another agent takes the lock first, uninstall refuses and removes nothing. The marker
  * goes only while it still reads as it did. The home folder goes when it is left empty and the agent made it (or it is
  * the default `~/.soma-agent`). The work root stays unless `removeWorkRoot` — and is never the user home, the agent

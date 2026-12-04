@@ -318,7 +318,8 @@ describe('the nohup start command, run by a real /bin/sh', { timeout: 30_000 }, 
     const pidFile = cronPidPath(paths);
     const result = spawnSync('/bin/sh', ['-c', cronStartCommand(spec, pidFile)], { encoding: 'utf8', timeout: 10_000 });
     expect(result.status).toBe(0);
-    for (let i = 0; i < 100 && !fs.existsSync(seen); i += 1) await new Promise((r) => setTimeout(r, 20));
+    // In the background: on a loaded machine it may take a while to start.
+    for (let i = 0; i < 750 && !fs.existsSync(seen); i += 1) await new Promise((r) => setTimeout(r, 20));
     expect(fs.readFileSync(seen, 'utf8')).toBe(
       `/x/soma-agent.mjs run|${fs.realpathSync(paths.home)}|${paths.home}|/usr/bin:/bin\n`,
     );

@@ -32,7 +32,9 @@ export const USAGE = `soma-agent — run soma-work turns on this machine
   soma-agent register --url <main origin> --token <registration token> [--name <name>] [--work-root <dir>]
       Make this machine's key, register it with the main host, keep the node id (~/.soma-agent/credentials.json).
   soma-agent install-service
-      Install and start the launchd user agent (~/Library/LaunchAgents/ai.2lab.soma-agent.plist). No sudo.
+      Install and start the agent's service, no sudo: macOS a launchd user agent
+      (~/Library/LaunchAgents/ai.2lab.soma-agent.plist; gui/<uid>, else user/<uid> over a remote login);
+      Linux a systemd --user unit (~/.config/systemd/user/soma-agent.service), else an @reboot crontab line.
   soma-agent status [--json]
       Registration, connection, service and cached CLI versions.
   soma-agent uninstall [--remove-work-root]

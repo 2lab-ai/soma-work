@@ -6,6 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { main } from './main';
 
 const scriptPath = (() => {
@@ -16,12 +17,19 @@ const scriptPath = (() => {
   }
 })();
 
+/**
+ * The Node.js the service runs (#1610): the one this process was started with as named — a stable link such as Homebrew's
+ * `/opt/homebrew/bin/node`, which still runs after `brew upgrade node` removed the version folder it resolves to — when
+ * it was named by an absolute path; else the resolved one.
+ */
+const execPath = path.isAbsolute(process.argv0) && fs.existsSync(process.argv0) ? process.argv0 : process.execPath;
+
 void main(process.argv.slice(2), {
   env: process.env,
   userHome: os.homedir(),
   uid: process.getuid?.() ?? 0,
   platform: process.platform,
-  execPath: process.execPath,
+  execPath,
   scriptPath,
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
