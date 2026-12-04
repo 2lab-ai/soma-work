@@ -133,6 +133,9 @@ const ENDED = new Set<AgentRecord['status']>(['completed', 'failed', 'stopped'])
  * process ended). Any later activity unseals it (`agent-registry.ts`).
  */
 const SEALABLE = new Set<AgentRecord['status']>(['completed', 'failed', 'stopped', 'unknown']);
+/** RN-8a — the entry of a sealed spend's `spendFinalStarts` that holds the children counted on it (review R5 of #1627). */
+const SPEND_CHILDREN_KEY = '#children';
+const childrenKey = (list: readonly string[]): string => [...list].sort().join(',');
 
 function count(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
@@ -567,33 +570,8 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
 
   async function run(holder: AgentSpendHolder, force: boolean): Promise<boolean> {
     let changed = false;
-    // Review R3 of #1627 — a node card's sealed spend holds only for the generation it was read from: a transcript the
-    // mirror sealed again under another start is read again (a view that proves nothing now changes nothing).
-    if (opts.view) {
-      const views = new Map<string, Awaited<ReturnType<NonNullable<typeof opts.view>>>>();
-      for (const a of holder.agents?.agents ?? []) {
-        if (!a.spendFinal || !a.spendFinalStarts) continue;
-        const sid = a.sdkSessionId ?? holder.sessionId;
-        if (!sid) continue;
-        if (!views.has(sid)) views.set(sid, await opts.view(sid));
-        const seen = views.get(sid);
-        if (!seen) continue;
-        // A file sealed under another start, or one no longer in the proven set (review R4 of #1627: a child moved to
-        // another parent by its metadata alone, a transcript gone) — the spend is read again.
-        const moved = Object.entries(a.spendFinalStarts).some(([name, start]) => seen.files.get(name)?.start !== start);
-        if (moved) {
-          delete a.spendFinal;
-          delete a.spendFinalStarts;
-          readAt.delete(a.id);
-          changed = true;
-        }
-      }
-    }
     const all = holder.agents?.agents ?? [];
     const registered = new Set(all.map((a) => a.taskId).filter((t): t is string => !!t));
-    const ids = all
-      .filter((a) => a.taskId && !a.spendFinal)
-      .map((a) => ({ id: a.id, taskId: a.taskId as string, sid: a.sdkSessionId ?? holder.sessionId }));
     // Per SDK session, listed once per pass and only when an agent of it is read.
     const nestedBySid = new Map<string, { of: Map<string, string[]>; whole: boolean }>();
     const nestedOf = async (sid: string, taskId: string): Promise<{ list: string[]; whole: boolean }> => {
@@ -605,6 +583,39 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
       }
       return { list: m.of.get(taskId) ?? [], whole: m.whole };
     };
+    // Review R3–R5 of #1627 — a node card's sealed spend holds only for what it was computed from: each transcript it
+    // read, under the start it was read under, and the children counted on it as this pass attributes them. A
+    // transcript sealed again under another start or gone from the proven set, or a different set of children (a
+    // child moved by its metadata, a new child counted on it), makes the spend read again. A view that proves nothing
+    // now, or a listing that is not whole, changes nothing.
+    if (opts.view) {
+      const views = new Map<string, Awaited<ReturnType<NonNullable<typeof opts.view>>>>();
+      for (const a of all) {
+        if (!a.spendFinal || !a.spendFinalStarts || !a.taskId) continue;
+        const sid = a.sdkSessionId ?? holder.sessionId;
+        if (!sid) continue;
+        if (!views.has(sid)) views.set(sid, await opts.view(sid));
+        const seen = views.get(sid);
+        if (!seen) continue;
+        const stored = a.spendFinalStarts;
+        let moved = Object.entries(stored).some(
+          ([name, start]) => name !== SPEND_CHILDREN_KEY && seen.files.get(name)?.start !== start,
+        );
+        if (!moved && stored[SPEND_CHILDREN_KEY] !== undefined) {
+          const n = await nestedOf(sid, a.taskId);
+          if (n.whole && childrenKey(n.list) !== stored[SPEND_CHILDREN_KEY]) moved = true;
+        }
+        if (moved) {
+          delete a.spendFinal;
+          delete a.spendFinalStarts;
+          readAt.delete(a.id);
+          changed = true;
+        }
+      }
+    }
+    const ids = all
+      .filter((a) => a.taskId && !a.spendFinal)
+      .map((a) => ({ id: a.id, taskId: a.taskId as string, sid: a.sdkSessionId ?? holder.sessionId }));
     for (const { id, taskId, sid } of ids) {
       if (!sid) continue;
       // Re-resolve after every await: a reset may have swapped the registry.
@@ -680,15 +691,10 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
         agent.spendFinal = true;
         const proofs = reads.map((r) => r.proof);
         if (opts.view && proofs.every((p) => p !== undefined)) {
-          // The transcripts read, and every subagent's metadata of the session (which parent each child counts on,
-          // review R4 of #1627), each with the start it was proven under.
-          const starts: Record<string, string> = {};
+          // What this spend was computed from (review R5 of #1627): the transcripts read, each under the start it was
+          // read under, and the children counted on it as this pass attributed them — never a later look.
+          const starts: Record<string, string> = { [SPEND_CHILDREN_KEY]: childrenKey(children) };
           for (const p of proofs) if (p) starts[p.name] = p.start;
-          const now = await opts.view(sid);
-          const prefix = `${sid}/subagents/`;
-          for (const [name, f] of now?.files ?? []) {
-            if (name.startsWith(prefix) && name.endsWith('.meta.json')) starts[name] = f.start;
-          }
           agent.spendFinalStarts = starts;
         } else {
           delete agent.spendFinalStarts;

@@ -341,4 +341,43 @@ describe('RN-8a — review R3 of #1627: no proof, no calls; a sealed spend follo
     expect(agentOf('toolu_2')?.spend).toMatchObject({ nestedAgents: 1 });
     expect(agentOf('toolu_1')?.spend?.nestedAgents ?? 0).toBe(0);
   });
+
+  it('R5 — subagent spend: a child first counted on a sealed parent in a later seal makes that parent read again', async () => {
+    const sub = path.join(project, B, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(project, `${B}.jsonl`), '');
+    const lineP = `${call('msg_p', 4, true)}\n`;
+    const lineC = `${call('msg_c', 4, true)}\n`;
+    fs.writeFileSync(path.join(sub, 'agent-p1aaaaaa.jsonl'), lineP);
+    const h: { sessionId: string; agents?: AgentRegistry } = { sessionId: B };
+    applyAgentEvent(h, { kind: 'spawn', agentId: 'toolu_1', agentType: 'Explore', background: true, ts: 1 });
+    applyAgentEvent(h, {
+      kind: 'lifecycle',
+      agentId: 'toolu_1',
+      taskId: 'p1aaaaaa',
+      phase: 'started',
+      taskType: 'local_agent',
+      ts: 2,
+    } as never);
+    const agentOf = () => h.agents?.agents.find((a) => a.id === 'toolu_1');
+    const a0 = agentOf();
+    if (a0) a0.status = 'completed';
+    let current = view({ [`${B}/subagents/agent-p1aaaaaa.jsonl`]: { size: lineP.length, start: 's1' } });
+    const reader = createAgentSpendReader({ price: () => 1, configDir, minIntervalMs: 0, view: async () => current });
+    await reader.refresh(h, { force: true });
+    expect(agentOf()?.spendFinal).toBe(true);
+    expect(agentOf()?.spend?.nestedAgents ?? 0).toBe(0);
+    // A later seal brings a child whose metadata counts it on p1 (nothing that was sealed changed).
+    const meta = JSON.stringify({ agentType: 'x', parentAgentId: 'p1aaaaaa' });
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.jsonl'), lineC);
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.meta.json'), meta);
+    current = view({
+      [`${B}/subagents/agent-p1aaaaaa.jsonl`]: { size: lineP.length, start: 's1' },
+      [`${B}/subagents/agent-c1cccccc.jsonl`]: { size: lineC.length, start: 's1' },
+      [`${B}/subagents/agent-c1cccccc.meta.json`]: { size: meta.length, start: 'm1' },
+    });
+    await reader.refresh(h, { force: true });
+    expect(agentOf()?.spend).toMatchObject({ nestedAgents: 1 });
+    expect(agentOf()?.spendFinal).toBe(true);
+  });
 });

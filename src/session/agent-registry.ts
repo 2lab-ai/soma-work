@@ -650,7 +650,7 @@ export function sanitizeAgentRegistry(raw: unknown): AgentRegistry | undefined {
       const starts = a.spendFinalStarts;
       if (starts && typeof starts === 'object' && !Array.isArray(starts)) {
         const kept = Object.entries(starts as Record<string, unknown>)
-          .filter((e): e is [string, string] => typeof e[1] === 'string' && e[0].length <= 256 && e[1].length <= 256)
+          .filter((e): e is [string, string] => typeof e[1] === 'string' && e[0].length <= 256 && e[1].length <= 8192)
           .slice(0, 512);
         if (kept.length) rec.spendFinalStarts = Object.fromEntries(kept);
       }
