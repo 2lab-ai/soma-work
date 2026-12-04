@@ -41,9 +41,14 @@ afterEach(async () => {
   await h.close();
 });
 
-/** A session transcript where the agent's CLIs keep theirs: `~/.claude/projects/<project>/<id>.jsonl`. */
+/**
+ * A session transcript where the agent's CLIs keep theirs: `~/.claude/projects/<project>/<id>.jsonl`, `<project>` the
+ * CLI's name for the card's folder.
+ */
 function transcript(text: string): string {
-  const dir = path.join(h.userHome, '.claude', 'projects', '-card-1');
+  const folder = path.join(h.credentials.workRoot, 'card-1');
+  fs.mkdirSync(folder, { recursive: true });
+  const dir = path.join(h.userHome, '.claude', 'projects', fs.realpathSync(folder).replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${SID}.jsonl`);
   fs.writeFileSync(file, text);

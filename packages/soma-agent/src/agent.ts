@@ -745,6 +745,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // RN-8 (#1539) — a spawn that asks for it gets its conversation mirrored on this connection, sealed before its exit.
     const mirrored = withTurnMirror(executorChannel, {
       configDir: cliConfigDir(cliEnv),
+      ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
       log: (line) => log(`channel ${frame.channelId}: ${line}`),
     });
     serveProcessChannel(mirrored, {

@@ -5,6 +5,11 @@
  * from there if its file still begins with those bytes and starts again (`reset`) if not. After the CLI exited and
  * before its `exit` goes, the node seals every file as it is now (size and SHA-256) — or says it lost the mirror.
  * A spawn without `mirror` (a main side before RN-8) gets nothing of it.
+ *
+ * Review R1 of #1627: only the top-level `session_id` of the CLI's own `system` / `result` records names a session
+ * (never a nested key a model or a tool wrote), and only in the card's own project folder (the CLI's name for the card
+ * folder); a read error other than "not there" loses the mirror instead of sealing a subset; a folder judged once must
+ * still be that folder at every open; an empty new file is announced; the sessions the main side holds are sealed too.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,12 +26,18 @@ const SID2 = '11111111-2222-4333-8444-555555555555';
 
 let root: string;
 let config: string;
+let workRoot: string;
 let project: string;
+
+/** The CLI's name for a folder's project (`projects/<name>`): every character but a letter or a digit is `-`. */
+const projectName = (folder: string) => folder.replace(/[^a-zA-Z0-9]/g, '-');
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'turn-mirror-')));
   config = path.join(root, '.claude');
-  project = path.join(config, 'projects', '-Users-o-work-card-1');
+  workRoot = path.join(root, 'work');
+  fs.mkdirSync(path.join(workRoot, 'card-1'), { recursive: true });
+  project = path.join(config, 'projects', projectName(path.join(workRoot, 'card-1')));
   fs.mkdirSync(project, { recursive: true });
 });
 afterEach(() => {
@@ -103,6 +114,7 @@ function harness(options: Partial<Parameters<typeof withTurnMirror>[1]> = {}) {
   const inner = fakeChannel();
   const wrapped = withTurnMirror(inner.channel, {
     configDir: config,
+    workRoot,
     pollMs: 20,
     finishTimeoutMs: 5_000,
     ...options,
@@ -185,7 +197,7 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
       if (f.type === 'piece') expect(fromWireData(f.data).length).toBeLessThanOrEqual(65_536);
   });
 
-  it('the subagents’ transcripts and metadata go too; nothing else of the session folder, and no link', async () => {
+  it('the subagents’ transcripts and metadata go too; nothing else of the session folder', async () => {
     fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'main\n');
     const sub = path.join(project, SID, 'subagents');
     fs.mkdirSync(sub, { recursive: true });
@@ -194,9 +206,6 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
     fs.writeFileSync(path.join(sub, 'notes.txt'), 'not a session file');
     fs.mkdirSync(path.join(project, SID, 'tool-results'));
     fs.writeFileSync(path.join(project, SID, 'tool-results', 'r.txt'), 'big output');
-    const outside = path.join(root, 'secret.jsonl');
-    fs.writeFileSync(outside, 'secret\n');
-    fs.symlinkSync(outside, path.join(sub, 'agent-link.jsonl'));
     const h = harness();
     h.inner.deliver(spawnFrame({ held: [] }));
     h.wrapped.send(init());
@@ -209,10 +218,25 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
       [`${SID}.jsonl`, `${SID}/subagents/agent-a1.jsonl`, `${SID}/subagents/agent-a1.meta.json`].sort(),
     );
     expect(rebuilt(h.inner.sent, `${SID}/subagents/agent-a1.jsonl`).toString()).toBe('sub\n');
+  });
+
+  it('a subagent file that is a link: the mirror is lost (nothing of the link’s target goes, nothing is sealed)', async () => {
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'main\n');
+    const sub = path.join(project, SID, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    const outside = path.join(root, 'secret.jsonl');
+    fs.writeFileSync(outside, 'secret\n');
+    fs.symlinkSync(outside, path.join(sub, 'agent-link.jsonl'));
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    await exitAndWait(h);
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'seal')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).at(-1)).toMatchObject({ type: 'lost' });
     expect(JSON.stringify(h.inner.sent)).not.toContain(toWireData(Buffer.from('secret\n')));
   });
 
-  it('a FIFO among the subagent files is never opened to wait on: skipped, the rest sealed', async () => {
+  it('a FIFO among the subagent files is never opened to wait on: the mirror is lost at once, not sealed', async () => {
     fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'main\n');
     const sub = path.join(project, SID, 'subagents');
     fs.mkdirSync(sub, { recursive: true });
@@ -220,12 +244,14 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
     const h = harness();
     h.inner.deliver(spawnFrame({ held: [] }));
     h.wrapped.send(init());
+    const started = Date.now();
     await exitAndWait(h);
-    const seal = mirrorFrames(h.inner.sent).find((f) => f.type === 'seal') as Extract<Frame, { type: 'seal' }>;
-    expect(seal.files.map((f) => f.file)).toEqual([`${SID}.jsonl`]);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'seal')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).at(-1)).toMatchObject({ type: 'lost' });
   });
 
-  it('a transcript that is a link is not mirrored: the turn seals nothing of it', async () => {
+  it('a transcript that is a link is not mirrored: the mirror is lost, nothing of it goes', async () => {
     const outside = path.join(root, 'elsewhere.jsonl');
     fs.writeFileSync(outside, 'x\n');
     fs.symlinkSync(outside, path.join(project, `${SID}.jsonl`));
@@ -233,9 +259,132 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
     h.inner.deliver(spawnFrame({ held: [] }));
     h.wrapped.send(init());
     await exitAndWait(h);
-    const seal = mirrorFrames(h.inner.sent).find((f) => f.type === 'seal');
-    expect(seal).toEqual({ ch: 'mirror', type: 'seal', files: [] });
-    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'piece')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'piece' || f.type === 'seal')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).at(-1)).toMatchObject({ type: 'lost' });
+  });
+
+  it('N1 — a session announced by a nested key (a tool’s input) or by a record that is not the CLI’s own is not taken', async () => {
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'mine\n');
+    fs.writeFileSync(path.join(project, `${SID2}.jsonl`), 'not mine\n');
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    // A tool_use whose input names another session, as the model wrote it — plain JSON, nothing escaped.
+    h.wrapped.send(
+      stdout(
+        `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"x","input":{"session_id":"${SID2}"}}]},"session_id":"${SID2}"}\n`,
+      ),
+    );
+    h.wrapped.send(stdout(`{"type":"user","tool_use_result":{"session_id":"${SID2}"},"session_id":"${SID2}"}\n`));
+    h.wrapped.send(init());
+    await exitAndWait(h);
+    const seal = mirrorFrames(h.inner.sent).find((f) => f.type === 'seal') as Extract<Frame, { type: 'seal' }>;
+    expect(seal.files.map((f) => f.file)).toEqual([`${SID}.jsonl`]);
+    expect(h.inner.sent.some((f) => 'file' in f && String(f.file).startsWith(SID2))).toBe(false);
+  });
+
+  it('N1 — the session’s file in another project folder (not the card’s) is not read: nothing of it, nothing sealed of it', async () => {
+    const other = path.join(config, 'projects', '-somewhere-else');
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(other, `${SID}.jsonl`), 'elsewhere\n');
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    await exitAndWait(h);
+    expect(mirrorFrames(h.inner.sent)).toEqual([{ ch: 'mirror', type: 'seal', files: [] }]);
+  });
+
+  it('N2 — a subagent folder that cannot be listed (not “not there”): lost, never a seal of a subset', async () => {
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'main\n');
+    const sub = path.join(project, SID, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), 'a\n');
+    fs.chmodSync(sub, 0o000);
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    try {
+      await exitAndWait(h);
+    } finally {
+      fs.chmodSync(sub, 0o700);
+    }
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'seal')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).at(-1)).toMatchObject({ type: 'lost' });
+  });
+
+  it('N2 — a session the main side holds is sealed too, even when the CLI never announced it (it forked)', async () => {
+    const text = '{"n":1}\n';
+    fs.writeFileSync(path.join(project, `${SID2}.jsonl`), text);
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'fork\n');
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [{ file: `${SID2}.jsonl`, size: text.length, sha256: sha(text) }] }));
+    h.wrapped.send(init(SID));
+    await exitAndWait(h);
+    const seal = mirrorFrames(h.inner.sent).find((f) => f.type === 'seal') as Extract<Frame, { type: 'seal' }>;
+    expect(seal.files).toEqual(
+      expect.arrayContaining([
+        { file: `${SID2}.jsonl`, size: text.length, sha256: sha(text) },
+        { file: `${SID}.jsonl`, size: 5, sha256: sha('fork\n') },
+      ]),
+    );
+    // Nothing of the held session needed sending: it was the same.
+    expect(
+      h.inner.sent.some((f) => 'ch' in f && f.ch === 'mirror' && f.type === 'piece' && f.file === `${SID2}.jsonl`),
+    ).toBe(false);
+  });
+
+  it('N4 — the card’s project folder swapped for a link between two looks: lost', async () => {
+    const file = path.join(project, `${SID}.jsonl`);
+    fs.writeFileSync(file, 'first\n');
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    for (let i = 0; i < 300 && rebuilt(h.inner.sent, `${SID}.jsonl`).length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // Another folder with a session file of the same name, put where the project folder was.
+    const decoy = path.join(root, 'decoy');
+    fs.mkdirSync(decoy);
+    fs.writeFileSync(path.join(decoy, `${SID}.jsonl`), 'first\nsecret\n');
+    fs.renameSync(project, path.join(root, 'moved'));
+    fs.symlinkSync(decoy, project);
+    await exitAndWait(h);
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'seal')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).at(-1)).toMatchObject({ type: 'lost' });
+    expect(rebuilt(h.inner.sent, `${SID}.jsonl`).toString()).toBe('first\n');
+  });
+
+  it('an empty new file is announced (a piece of no bytes) before the seal names it', async () => {
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'main\n');
+    const sub = path.join(project, SID, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(sub, 'agent-e.jsonl'), '');
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    await exitAndWait(h);
+    const frames = mirrorFrames(h.inner.sent);
+    const empty = frames.findIndex((f) => f.type === 'piece' && f.file === `${SID}/subagents/agent-e.jsonl`);
+    expect(empty).toBeGreaterThanOrEqual(0);
+    expect(frames[empty]).toMatchObject({ offset: 0, data: '' });
+    expect(empty).toBeLessThan(frames.findIndex((f) => f.type === 'seal'));
+  });
+
+  it('a connection that stays blocked: lost within the finish deadline, then the exit and close — no seal, no piece after', async () => {
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'b'.repeat(200_000));
+    const h = harness({ backlogBytes: 1_000, finishTimeoutMs: 300 });
+    h.inner.state.backlog = 10_000;
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    const started = Date.now();
+    await exitAndWait(h);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(h.inner.closeReason()).toBe('exited');
+    const before = mirrorFrames(h.inner.sent).length;
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'seal')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).at(-1)).toMatchObject({ type: 'lost' });
+    h.inner.state.backlog = 0;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(mirrorFrames(h.inner.attempted).length).toBe(before);
   });
 
   it('what the main side holds: the node goes on from there when its file still begins with it', async () => {
@@ -340,7 +489,9 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
     fs.writeFileSync(path.join(project, `${SID2}.jsonl`), 'not mine\n');
     const h = harness();
     h.inner.deliver(spawnFrame({ held: [] }));
-    h.wrapped.send(stdout(`{"type":"user","message":"{\\"session_id\\":\\"${SID2}\\"}","session_id":"${SID}"}\n`));
+    h.wrapped.send(
+      stdout(`{"type":"system","subtype":"init","message":"{\\"session_id\\":\\"${SID2}\\"}","session_id":"${SID}"}\n`),
+    );
     await exitAndWait(h);
     const seal = mirrorFrames(h.inner.sent).find((f) => f.type === 'seal') as Extract<Frame, { type: 'seal' }>;
     expect(seal.files.map((f) => f.file)).toEqual([`${SID}.jsonl`]);
