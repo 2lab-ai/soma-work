@@ -45,6 +45,13 @@ function parseCronContext(raw?: string): CronContext {
   }
 }
 
+/** `condition` on cron_create and cron_update — the same words on both. */
+const CONDITION_SCHEMA = {
+  type: 'string',
+  description:
+    'Run only when this filter is true at a SCHEDULED fire (a manual run ignores it); false skips the fire and its history names the values read. Packet-filter style: > >= < <= == != (gt ge lt le eq ne), && || ! (and or not), in {1..5}, () + - * / %, MAX MIN ROUND FLOOR CEIL ABS. Values: claude.subscriptions (Claude capacity usable now, in max accounts\' worth — the dashboard\'s 계정분), claude.week, claude.total, claude.percent, claude.accounts, codex.* (same), kst.hour, kst.minute, kst.weekday (0=Sun), kst.day, kst.month, utc.* (same). Example: "claude.subscriptions > 5.0". Empty string removes it. The prompt can use the same values: ${ MAX(5, claude.subscriptions) } is written in at each fire.',
+};
+
 // --- Tool handlers ---
 
 type CronModelConfig = import('@soma/process-shared/cron/cron-storage.js').CronModelConfig;
@@ -594,11 +601,7 @@ class CronMcpServer {
                 description:
                   "Delivery target. channel (default): the prompt runs as a model turn — in threadTs's session when threadTs is given, else in the job's own thread. thread: posts the prompt TEXT as a reply in threadTs and nothing runs it (a reminder, not a task) — to have the model run the prompt and report in a thread, keep target channel and pass threadTs. dm: sends the prompt text to the owner as a DM; nothing runs it.",
               },
-              condition: {
-                type: 'string',
-                description:
-                  'Run only when this filter is true at a SCHEDULED fire (a manual run ignores it); false skips the fire and its history names the values read. Packet-filter style: > >= < <= == != (gt ge lt le eq ne), && || ! (and or not), in {1..5}, () + - * / %, MAX MIN ROUND FLOOR CEIL ABS. Values: claude.subscriptions (Claude capacity usable now, in max accounts\' worth — the dashboard\'s 계정분), claude.week, claude.total, claude.percent, claude.accounts, codex.* (same), kst.hour, kst.minute, kst.weekday (0=Sun), kst.day, kst.month, utc.* (same). Example: "claude.subscriptions > 5.0". Empty string removes it. The prompt can use the same values: ${ MAX(5, claude.subscriptions) } is written in at each fire.',
-              },
+              condition: CONDITION_SCHEMA,
               model_type: {
                 type: 'string',
                 enum: ['default', 'opus', 'fable', 'fast', 'custom'],
@@ -644,11 +647,7 @@ class CronMcpServer {
                 description:
                   'Delivery target. channel: new message in channel. thread: reply in thread (requires threadTs). dm: direct message to job owner.',
               },
-              condition: {
-                type: 'string',
-                description:
-                  'Run only when this filter is true at a SCHEDULED fire (a manual run ignores it); false skips the fire and its history names the values read. Packet-filter style: > >= < <= == != (gt ge lt le eq ne), && || ! (and or not), in {1..5}, () + - * / %, MAX MIN ROUND FLOOR CEIL ABS. Values: claude.subscriptions (Claude capacity usable now, in max accounts\' worth — the dashboard\'s 계정분), claude.week, claude.total, claude.percent, claude.accounts, codex.* (same), kst.hour, kst.minute, kst.weekday (0=Sun), kst.day, kst.month, utc.* (same). Example: "claude.subscriptions > 5.0". Empty string removes it. The prompt can use the same values: ${ MAX(5, claude.subscriptions) } is written in at each fire.',
-              },
+              condition: CONDITION_SCHEMA,
               model_type: {
                 type: 'string',
                 enum: ['default', 'opus', 'fable', 'fast', 'custom'],

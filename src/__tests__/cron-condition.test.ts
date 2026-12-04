@@ -149,6 +149,22 @@ describe('cron prompt values', () => {
   });
 });
 
+describe('cron prompt values — review fixes', () => {
+  it('a qualified call (Math.max, obj.kst.x) is not ours and stays as written', () => {
+    const prompt = 'retries: ${Math.max(1, retries)} · ${cfg.kst.hour} · ${foo_max(2)}';
+    expect(findCronPromptValues(prompt)).toEqual([]);
+    expect(renderCronPrompt(prompt, vars)).toBe(prompt);
+  });
+
+  it('a value may span lines', () => {
+    expect(renderCronPrompt('n=${ MAX(5,\n  claude.subscriptions) }!', vars)).toBe('n=7.43!');
+  });
+
+  it('a number too large to represent is refused', () => {
+    expect(refusal(`claude.subscriptions < ${'9'.repeat(400)}`)).toMatch(/too large/);
+  });
+});
+
 describe('cron value formatting', () => {
   it('whole numbers as they are, others to 2 places', () => {
     expect(formatCronValue(5)).toBe('5');

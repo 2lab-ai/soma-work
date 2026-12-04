@@ -6,7 +6,9 @@
  *   same view the dashboard's LLM capacity tile draws (conversation/capacity-view.ts):
  *     subscriptions = usable now (`now`), week = left this week, total = the counted accounts, percent =
  *     subscriptions / total × 100, accounts = how many accounts llmux lists for the provider.
- *   A provider llmux lists no account for reads 0 everywhere.
+ *   A provider llmux lists no account for reads 0 everywhere. A provider whose accounts are all uncounted (held,
+ *   unmeasured, untiered — the view's `unknown`) has no capacity value: asking for one is a read that failed, so a
+ *   condition on it does not fire (fail closed) instead of reading 0.
  *
  * llmux is read only when a capacity variable is asked for, once per call. A read that fails (llmux not in use,
  * unreachable, refused) is an outcome, not a throw: the caller does not fire on a value it could not read.
@@ -49,18 +51,19 @@ function clockVars(zone: 'kst' | 'utc', at: Date): Record<string, number> {
 
 const round4 = (x: number) => Math.round(x * 10_000) / 10_000;
 
-/** The capacity variables of every provider, from a capacity view. */
+/** The capacity variables of every provider, from a capacity view. An `unknown` provider has only `accounts`. */
 export function capacityVars(view: CapacityView): Record<string, number> {
   const vars: Record<string, number> = {};
   for (const group of CAPACITY_GROUPS) {
     const g = view.groups.find((row) => row.group === group);
+    vars[`${group}.accounts`] = g ? g.accountCount : 0;
+    if (g?.state === 'unknown') continue;
     const now = g ? g.now : 0;
     const total = g ? g.total : 0;
     vars[`${group}.subscriptions`] = round4(now);
     vars[`${group}.week`] = round4(g ? g.week : 0);
     vars[`${group}.total`] = round4(total);
     vars[`${group}.percent`] = total > 0 ? round4((now / total) * 100) : 0;
-    vars[`${group}.accounts`] = g ? g.accountCount : 0;
   }
   return vars;
 }
@@ -87,5 +90,13 @@ export async function readCronVariables(
     return { ok: false, reason: `could not read LLM capacity: ${why}` };
   }
   if (!view.available) return { ok: false, reason: `could not read LLM capacity: ${view.reason ?? 'unavailable'}` };
-  return { ok: true, vars: { ...vars, ...capacityVars(view) } };
+  const read = { ...vars, ...capacityVars(view) };
+  const missing = names.filter((name) => !(name in read));
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: `could not read LLM capacity: no counted account for ${missing.join(', ')} (all held, unmeasured or untiered)`,
+    };
+  }
+  return { ok: true, vars: read };
 }

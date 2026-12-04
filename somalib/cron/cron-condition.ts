@@ -78,10 +78,6 @@ const KNOWN_VARIABLES = new Set(CRON_VARIABLES.map((v) => v.name));
 /** The first part of every variable — what marks `${…}` in a prompt as a value to compute. */
 const VARIABLE_ROOTS = [...new Set(CRON_VARIABLES.map((v) => v.name.split('.')[0]))];
 
-export function isKnownCronVariable(name: string): boolean {
-  return KNOWN_VARIABLES.has(name.toLowerCase());
-}
-
 /** Functions: name → [min args, max args]. All take and return numbers. */
 const FUNCTIONS: Record<string, [number, number]> = {
   max: [1, 32],
@@ -149,7 +145,9 @@ function lex(src: string): Tok[] {
     }
     if (/[0-9]/.test(c)) {
       const m = /^[0-9]+(\.[0-9]+)?/.exec(src.slice(i))!;
-      toks.push({ t: 'num', v: Number(m[0]), pos: i });
+      const v = Number(m[0]);
+      if (!Number.isFinite(v)) throw new CronExprError(`number at ${i + 1} is too large`, i);
+      toks.push({ t: 'num', v, pos: i });
       i += m[0].length;
       continue;
     }
@@ -550,8 +548,7 @@ export function evaluateCronExpr(node: CronExprNode, vars: CronVariables): CronV
 /** A value as a prompt shows it: whole numbers as they are, others to 2 decimal places (7.4321 → 7.43). */
 export function formatCronValue(value: CronValue): string {
   if (typeof value === 'boolean') return value ? 'true' : 'false';
-  const rounded = Math.round(value * 100) / 100;
-  return String(Object.is(rounded, -0) ? 0 : rounded);
+  return String(Math.round(value * 100) / 100);
 }
 
 /** `claude.subscriptions = 3.42, kst.hour = 5` — the values a verdict read, for the history. */
@@ -601,11 +598,13 @@ export interface CronPromptValue {
 /**
  * The `${ … }` spans of a prompt that are values to compute: those whose text names a variable root
  * (`claude.`, `codex.`, `kst.`, `utc.`) or calls a function (`MAX(`). Any other `${…}` — a shell `${HOME}`, a
- * template of some other tool — stays as written, so prompts written before this feature keep their text.
+ * template of some other tool — stays as written, so prompts written before this feature keep their text. A name
+ * after a `.` or a word character is not ours (`Math.max(`, `foo_kst.x`). A value may span lines; the closing
+ * brace must come within {@link CRON_CONDITION_MAX} × 2 characters, else the `${` is text.
  */
 export function findCronPromptValues(prompt: string): CronPromptValue[] {
   const marker = new RegExp(
-    `\\b(?:${VARIABLE_ROOTS.join('|')})\\.|\\b(?:${Object.keys(FUNCTIONS).join('|')})\\s*\\(`,
+    `(?<![\\w.])(?:${VARIABLE_ROOTS.join('|')})\\.|(?<![\\w.])(?:${Object.keys(FUNCTIONS).join('|')})\\s*\\(`,
     'i',
   );
   const found: CronPromptValue[] = [];
@@ -616,7 +615,8 @@ export function findCronPromptValues(prompt: string): CronPromptValue[] {
     // The closing brace at depth 0: a set (`in {1..5}`) nests braces.
     let depth = 0;
     let end = -1;
-    for (let i = start + 2; i < prompt.length; i++) {
+    const limit = Math.min(prompt.length, start + 2 + CRON_CONDITION_MAX * 2);
+    for (let i = start + 2; i < limit; i++) {
       const c = prompt[i];
       if (c === '{') depth++;
       else if (c === '}') {
@@ -625,7 +625,7 @@ export function findCronPromptValues(prompt: string): CronPromptValue[] {
           break;
         }
         depth--;
-      } else if (c === '\n') break;
+      }
     }
     if (end < 0) {
       from = start + 2;

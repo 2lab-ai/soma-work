@@ -9,6 +9,7 @@ import { CronStorage } from 'somalib/cron/cron-storage';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { capacityVars, readCronVariables } from '../cron-condition-vars';
 import { CronScheduler, type CronSchedulerDeps, type SyntheticMessageEvent } from '../cron-scheduler';
+import { buildWorkSessionKey } from '../session-identity';
 import { SessionRegistry } from '../session-registry';
 
 type Read = Awaited<ReturnType<NonNullable<CronSchedulerDeps['readVariables']>>>;
@@ -144,6 +145,186 @@ describe('CronScheduler — condition gate', () => {
   });
 });
 
+describe('CronScheduler — a queued fire runs with the values its fire read (the drain reads nothing)', () => {
+  // A job whose prompt has values reads before it queues, so it queues after a plain one of the same tick: the
+  // second job is there only when a test needs a fire behind the first.
+  function busySetup(prompt: string, read: () => Read, second = true) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-cond-drain-'));
+    const file = path.join(dir, 'cron-jobs.json');
+    const storage = new CronStorage(file);
+    storage.addJob({
+      name: 'queued-a',
+      expression: '* * * * *',
+      prompt,
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: 'thread-1',
+    });
+    if (second)
+      storage.addJob({
+        name: 'queued-b',
+        expression: '* * * * *',
+        prompt: 'second',
+        owner: 'U123',
+        channel: 'C456',
+        threadTs: 'thread-1',
+      });
+    const run = schedulerFor(storage, read);
+    const registry = (run.scheduler as unknown as { deps: CronSchedulerDeps }).deps.sessionRegistry;
+    registry.createSession('U123', 'TestUser', 'C456', 'thread-1');
+    registry.transitionToMain('C456', 'thread-1', 'default');
+    registry.setActivityState('C456', 'thread-1', 'working');
+    return { storage, file, run, registry };
+  }
+
+  it('the prompt is written in from the fire-time reading, not a later one; the drain injects at once', async () => {
+    let reading: Read = capacity(2.9);
+    const { storage, run, registry } = busySetup('pick ${ FLOOR(claude.subscriptions) } issues', () => reading, false);
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(run.injected).toHaveLength(0);
+    expect(storage.getExecutionHistory('queued-a')[0]).toMatchObject({ status: 'queued' });
+    const readsAtFire = run.readVariables.mock.calls.length;
+
+    reading = capacity(7.6);
+    registry.setActivityState('C456', 'thread-1', 'idle');
+    // Synchronous: injected before any await.
+    expect(run.injected).toHaveLength(1);
+    expect(run.injected[0].text).toBe('[cron:queued-a] pick 2 issues');
+    expect(run.readVariables.mock.calls.length).toBe(readsAtFire);
+  });
+
+  it('a prompt edited while queued to need a value its fire did not read fails — and the next queued fire still runs', async () => {
+    const { storage, run, registry } = busySetup('plain', () => capacity(9));
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(run.scheduler.getPendingQueueSize(buildWorkSessionKey('C456', 'thread-1'))).toBe(2);
+    storage.updateJob('U123', 'queued-a', { prompt: 'now ${ claude.week }' });
+    registry.setActivityState('C456', 'thread-1', 'idle');
+    expect(run.injected.map((e) => e.text)).toEqual(['[cron:queued-b] second']);
+    expect(storage.getExecutionHistory('queued-a')[0]).toMatchObject({
+      status: 'failed',
+      executionPath: 'condition',
+      error: expect.stringMatching(/^prompt values: .*no value for 'claude.week'.*not read when the fire was due/),
+    });
+  });
+
+  it('a condition edited while queued is checked against the fire-time values; false skips with the values', async () => {
+    const { storage, run, registry } = busySetup('plain ${ kst.hour }', () => capacity(3), false);
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    storage.updateJob('U123', 'queued-a', { condition: 'kst.hour > 23' });
+    registry.setActivityState('C456', 'thread-1', 'idle');
+    expect(run.injected).toHaveLength(0);
+    const [row] = storage.getExecutionHistory('queued-a');
+    expect(row).toMatchObject({ status: 'skipped', executionPath: 'condition' });
+    expect(row.detail).toMatch(/^조건 미충족: kst\.hour > 23 \(kst\.hour = \d+\)$/);
+  });
+
+  it('a manual fire queued behind the session keeps its presser when it fails at the drain', async () => {
+    const { storage, run, registry } = busySetup('plain', () => capacity(3));
+    const result = await run.scheduler.runJobNow('U123', 'queued-a', { triggeredBy: 'U_OTHER' });
+    expect(result.ok).toBe(true);
+    storage.updateJob('U123', 'queued-a', { prompt: 'x ${ claude.total }' });
+    registry.setActivityState('C456', 'thread-1', 'idle');
+    expect(run.injected).toHaveLength(0);
+    expect(storage.getExecutionHistory('queued-a')[0]).toMatchObject({
+      status: 'failed',
+      triggeredBy: 'U_OTHER',
+      manual: true,
+    });
+  });
+});
+
+describe('CronScheduler — races and gaps the review found', () => {
+  function oneJob(over: Record<string, unknown> = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-cond-race-'));
+    const file = path.join(dir, 'cron-jobs.json');
+    const storage = new CronStorage(file);
+    storage.addJob({
+      name: 'r',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: null,
+      ...over,
+    } as never);
+    return { storage, file };
+  }
+
+  it('a condition edited while its own read ran is checked again — the edited one decides', async () => {
+    const { storage } = oneJob({ condition: 'claude.subscriptions > 1' });
+    let first = true;
+    const run = schedulerFor(storage, () => {
+      if (first) {
+        first = false;
+        storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 100' });
+      }
+      return capacity(9);
+    });
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(run.threadCreator).not.toHaveBeenCalled();
+    expect(storage.getExecutionHistory('r')[0]).toMatchObject({ status: 'skipped', executionPath: 'condition' });
+  });
+
+  it('a job deleted while its prompt values were read is not delivered', async () => {
+    const { storage } = oneJob({ prompt: 'n=${ claude.subscriptions }' });
+    const run = schedulerFor(storage, () => {
+      storage.removeJob('U123', 'r');
+      return capacity(9);
+    });
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(run.threadCreator).not.toHaveBeenCalled();
+  });
+
+  it('a fire by hand that took the minute while the scheduled fire read its values: the scheduled one is dropped', async () => {
+    const { storage } = oneJob({ prompt: 'n=${ claude.subscriptions }' });
+    const run = schedulerFor(storage, () => {
+      const job = storage.getAll()[0];
+      storage.updateLastRun(job.id, new Date(Date.now() + 60_000));
+      return capacity(9);
+    });
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(run.threadCreator).not.toHaveBeenCalled();
+  });
+
+  it('a false condition stays a skip even when a value only the prompt needs cannot be read', async () => {
+    const { storage } = oneJob({ condition: 'kst.hour > 99', prompt: 'n=${ claude.subscriptions }' });
+    const run = schedulerFor(storage, (names) =>
+      names.some((n) => n.startsWith('claude.')) ? { ok: false, reason: 'llmux unreachable' } : capacity(1),
+    );
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(storage.getExecutionHistory('r')[0]).toMatchObject({ status: 'skipped', executionPath: 'condition' });
+  });
+
+  it('a scheduled prompt-value failure without a condition: nothing delivered, failed row, minute handled, no retry', async () => {
+    const { storage, file } = oneJob({ prompt: 'n=${ claude.subscriptions }' });
+    const failing = () => ({ ok: false, reason: 'could not read LLM capacity: llmux unreachable' }) as Read;
+    const run = schedulerFor(storage, failing);
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(run.threadCreator).not.toHaveBeenCalled();
+    const job = JSON.parse(fs.readFileSync(file, 'utf-8')).jobs[0];
+    expect(job.lastRunAt).toBeNull();
+    expect(job.lastRunMinute).toBe(new Date().toISOString().slice(0, 16));
+    expect(storage.getExecutionHistory('r')[0]).toMatchObject({
+      status: 'failed',
+      executionPath: 'condition',
+      error: 'prompt values: could not read LLM capacity: llmux unreachable',
+    });
+    const again = schedulerFor(storage, failing);
+    await again.scheduler.tick();
+    await again.scheduler.settled();
+    expect(again.readVariables).not.toHaveBeenCalled();
+    expect(storage.getExecutionHistory('r')).toHaveLength(1);
+  });
+});
+
 describe('cron variables — the values a fire reads', () => {
   it('clock values in KST and UTC; llmux untouched when no capacity value is asked for', async () => {
     const readCapacity = vi.fn();
@@ -180,6 +361,18 @@ describe('cron variables — the values a fire reads', () => {
     expect(capacityVars({ available: true, fetchedAtMs: 0, groups: [] })['claude.percent']).toBe(0);
   });
 
+  it('a provider whose accounts are all uncounted has no capacity value — asking for one fails closed, not 0', async () => {
+    const view = {
+      available: true,
+      fetchedAtMs: 0,
+      groups: [{ group: 'codex', state: 'unknown', now: 0, week: 0, total: 0, accountCount: 3 }],
+    } as never;
+    const read = await readCronVariables(['codex.percent'], new Date(), async () => view);
+    expect(read).toEqual({ ok: false, reason: expect.stringMatching(/no counted account for codex\.percent/) });
+    const accounts = await readCronVariables(['codex.accounts'], new Date(), async () => view);
+    expect(accounts.ok && accounts.vars['codex.accounts']).toBe(3);
+  });
+
   it('llmux unavailable or failing → not ok, with a de-identified reason', async () => {
     const off = await readCronVariables(['claude.subscriptions'], new Date(), async () => ({
       available: false,
@@ -192,5 +385,38 @@ describe('cron variables — the values a fire reads', () => {
       throw Object.assign(new Error('llmux GET /llmux/status → 403: secret detail http://host'), { status: 403 });
     });
     expect(refused).toEqual({ ok: false, reason: 'could not read LLM capacity: llmux admin credential required' });
+  });
+});
+
+describe('CronStorage — condition rows collapse only between scheduled fires', () => {
+  it('a manual row stands on its own and is never folded into, or folds, a scheduled row', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-cond-hist-'));
+    const storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+    const job = storage.addJob({
+      name: 'h',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U1',
+      channel: 'C1',
+      threadTs: null,
+    });
+    const base = { jobId: job.id, jobName: 'h', executionPath: 'condition' as const, status: 'failed' as const };
+    storage.addExecution({ ...base, error: 'a' });
+    storage.addExecution({ ...base, error: 'b', manual: true, triggeredBy: 'U2' });
+    storage.addExecution({ ...base, error: 'c' });
+    storage.addExecution({ ...base, error: 'd', manual: true });
+    storage.addExecution({ ...base, error: 'e', manual: true });
+    const rows = storage.getExecutionHistory('h');
+    expect(rows.map((r) => [r.error, r.repeats ?? 1, r.manual ?? false])).toEqual([
+      ['e', 1, true],
+      ['d', 1, true],
+      ['c', 1, false],
+      ['b', 1, true],
+      ['a', 1, false],
+    ]);
+    expect(rows[3].triggeredBy).toBe('U2');
+    storage.addExecution({ ...base, status: 'skipped', error: undefined, detail: 'x' });
+    storage.addExecution({ ...base, status: 'skipped', error: undefined, detail: 'y' });
+    expect(storage.getExecutionHistory('h')[0]).toMatchObject({ status: 'skipped', detail: 'y', repeats: 2 });
   });
 });
