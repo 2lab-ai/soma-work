@@ -208,14 +208,15 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 - `read {id, query}` · `read-next {id, offset}` → `read-piece {id, size, offset, data}` · `read-failed {id, reason}` (RN-7, #1538 —
   구현): 노드 카드 폴더 읽기. 턴이 없어도(턴이 끝난 뒤 변경점 탭을 열 때) control로 간다. 질의(`packages/remote-node/src/node-reads.ts`)는
   카드 폴더를 작업 루트 기준 상대 경로로, 그 안의 것은 폴더 기준 상대 경로로만 싣는다(메인 경로 없음): `checkout-dirs` · `checkout-read`
-  (공유 체크아웃 리더를 노드가 자기 디스크에서) · `checkouts`(PR 연결이 묻는 작업 브랜치) · `contains` · `file`. 묻기 전에 메인이
+  (공유 체크아웃 리더를 노드가 자기 디스크에서) · `checkouts`(PR 연결이 묻는 작업 브랜치, 스캔이 다 읽었는지 `complete`) · `contains` · `file`. 묻기 전에 메인이
   판단한다(D7): 등록된 노드, 카드 주인 = 노드 주인, 폴더가 루트 바로 아래가 아닌 안쪽, 묻는 체크아웃 · 파일이 폴더 안. 노드는 사실만 —
   폴더의 모든 단계가 링크 아닌 폴더, git은 그 폴더 안이라 판정된 체크아웃에서만, 파일은 연 작업 루트에서 한 단계씩(링크 안 따름 · 이름
   하나뿐인 일반 파일 · 요청한 크기까지). 답은 64 KiB 조각으로, 한 조각이 넘으면 메인이 읽는 동안만 쥔다(최대 8개, 마지막 조각 뒤 60 s).
   첫 조각 60 s · 다음 조각 15 s 안에 안 오거나, 순서 · 크기가 어긋나거나, 상한을 넘거나, control이 끊기면 그 읽기는 실패(부분 답을
   전부로 받지 않음). 노드가 오프라인이면 보내기 전에 "노드 오프라인". `hello.agentVersion`이 `NODE_READS_AGENT_VERSION`(0.2.0,
   `node-read-limits.ts`) 미만인 에이전트에는 보내지 않는다 — 그 전 에이전트는 `read`를 프로토콜 오류로 보고 control을 끊어 그 노드의 턴이
-  모두 끝난다(리뷰 R1 #1611). hello 모양은 그대로라 옛 메인 ↔ 새 에이전트, 새 메인 ↔ 옛 에이전트 모두 디코드된다.
+  모두 끝난다(리뷰 R1 #1611). hello 모양은 그대로라 옛 메인 ↔ 새 에이전트, 새 메인 ↔ 옛 에이전트 모두 디코드된다. 등록부 행이 마지막
+  hello의 `agentVersion`을 지녀, 오프라인 노드도 읽기 없이 지원 여부를 말한다(리뷰 R2 G4). 노드 카드의 GitHub 조회는 배치 `repo`만(G2).
 
 채널 토큰 (C2 · C3 · C4):
 
