@@ -6061,12 +6061,20 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(items()[0].state).toBe('resolved');
     });
 
-    it('a session dropped after a healthy run end reopens nothing — that run carried the read', async () => {
+    // Review R5 — a read its own run discarded (an API error, or a read after a held healthy result) is confirmed only
+    // by a LATER run's healthy turn; once one carried it, a drop reopens nothing.
+    it('a session dropped after a LATER healthy run reopens nothing — that run carried the read', async () => {
       const { uuid, settle } = await steerOne();
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
       await settle();
       for (let i = 0; i < 4; i++) await tick();
+      // Its own run ended healthy, but its settlement said this message did not run there.
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      await handler.handleMessage(message({ ts: '444.555', text: '다음 지시' }), say());
+      for (let i = 0; i < 4; i++) await tick();
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
 
       dropSession();
 
@@ -6293,6 +6301,57 @@ describe('SlackHandler — follow-up queue host', () => {
       await settle();
     });
 
+    // Review R5 (P1) — the CLI read M after a held healthy result, then exited before M's own result: the settlement
+    // discards M's uuid, and that earlier healthy result must not confirm it.
+    it('a read its own run discarded is not confirmed by that run’s healthy end', async () => {
+      const { uuid, settle } = await steerOne();
+      const epoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY, turnEpoch: epoch });
+
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.confirmAfter).toBe(epoch);
+      dropSession(epoch);
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    // Review R5 (P2) — `/new` left the old transcript behind on purpose: a later drop of the NEW conversation does not
+    // bring back a message that went into the old one.
+    it('a drop of another transcript does not reopen a read that went into the one a reset left behind', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.sdkSessionId).toBe('sess-1');
+
+      handlerAny.streamExecutor.deps.onSdkSessionDropped({ sessionKey: SESSION_KEY, sdkSessionId: 'sess-after-new' });
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      handlerAny.streamExecutor.deps.onSdkSessionDropped({ sessionKey: SESSION_KEY, sdkSessionId: 'sess-1' });
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    // Review R5 (P1) — a record that never reached disk could not survive a restart: that read falls back to the old
+    // reopen (at worst a second delivery, never a loss).
+    it('a read whose record could not be written goes back in line when its turn fails, as before', async () => {
+      const { uuid, settle } = await steerOne();
+      const save = vi.spyOn(readRecordStore, 'save').mockImplementation(() => {
+        throw new Error('read-only file system');
+      });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(items()[0].state).toBe('resolved');
+
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+
+      expect(items()[0]).toMatchObject({
+        state: 'queued',
+        stateReason: SlackHandler.FOLLOWUP_READ_UNRECORDED_REASON,
+      });
+      save.mockRestore();
+      await settle();
+    });
+
     it('a discarded that names a row an EARLIER turn consumed reopens nothing', async () => {
       const { uuid, settle } = await steerOne();
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
@@ -6510,7 +6569,11 @@ describe('SlackHandler — follow-up queue host', () => {
       const cleanupTempFiles = vi.fn().mockResolvedValue(undefined);
       restarted.fileHandler = { cleanupTempFiles };
 
-      restarted.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY });
+      // The restarted host's next run is a later generation than the one that read it.
+      restarted.streamExecutor.deps.onTurnCompleted({
+        sessionKey: SESSION_KEY,
+        turnEpoch: readRecordRows[0].confirmAfter + 1,
+      });
 
       await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledWith(processed));
       expect(readRecordRows).toEqual([]);

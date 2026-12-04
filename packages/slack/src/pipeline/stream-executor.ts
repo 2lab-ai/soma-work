@@ -772,7 +772,7 @@ interface StreamExecutorDeps {
    * follow-up generation this execution runs under (absent outside a dispatch). Called before the run
    * settles; a throw is swallowed — it must never cost the error path.
    */
-  onSdkSessionDropped?: (args: { sessionKey: string; turnEpoch?: number }) => void;
+  onSdkSessionDropped?: (args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }) => void;
   /**
    * A model turn of this session finished healthy — the SDK result carried no error and no content-shaped
    * error turned it into a retry. The turn resumed the session's transcript and answered from it, so a steered
@@ -4314,7 +4314,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // line on the old transcript (a restart parks it; at worst a second delivery), never a cleared session whose
     // read was not put back.
     try {
-      this.deps.onSdkSessionDropped?.({ sessionKey, ...(turnEpoch !== undefined ? { turnEpoch } : {}) });
+      // The transcript being left behind: a read that went into another one (a `/new` before) is not lost here.
+      const sdkSessionId = typeof session?.sessionId === 'string' ? session.sessionId : undefined;
+      this.deps.onSdkSessionDropped?.({
+        sessionKey,
+        ...(turnEpoch !== undefined ? { turnEpoch } : {}),
+        ...(sdkSessionId !== undefined ? { sdkSessionId } : {}),
+      });
     } catch (error) {
       this.logger.warn('onSdkSessionDropped hook failed', {
         sessionKey,

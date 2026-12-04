@@ -32,6 +32,10 @@ export interface FollowupReadRecordRow {
   turnEpoch?: number;
   /** A reopen was attempted and its write failed: retried, never confirmed away. */
   pendingReopen?: true;
+  /** The reading run said the message did not run: only a run after this generation confirms it. */
+  confirmAfter?: number;
+  /** The SDK session (transcript) the read went into. */
+  sdkSessionId?: string;
   /**
    * The steer's attachment copies the record holds until the read is confirmed or reopened. Uploads live under
    * `DATA_DIR` and outlive the process, so a restarted host still has to release them. Kept as the file handler
@@ -56,6 +60,9 @@ function isRow(value: unknown): value is FollowupReadRecordRow {
     typeof row.queueKey === 'string' &&
     (row.turnEpoch === undefined || (typeof row.turnEpoch === 'number' && Number.isSafeInteger(row.turnEpoch))) &&
     (row.pendingReopen === undefined || row.pendingReopen === true) &&
+    (row.confirmAfter === undefined ||
+      (typeof row.confirmAfter === 'number' && Number.isSafeInteger(row.confirmAfter))) &&
+    (row.sdkSessionId === undefined || typeof row.sdkSessionId === 'string') &&
     (row.files === undefined ||
       (Array.isArray(row.files) &&
         row.files.every(

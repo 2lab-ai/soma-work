@@ -600,6 +600,15 @@ export class SlackHandler {
       turnEpoch?: number;
       /** A reopen was attempted and its write threw: retried, never confirmed away. */
       pendingReopen?: true;
+      /**
+       * The reading run's own settlement said this message did not run (`discarded`/`cancelled` after the read — an
+       * API error, or a read after a held healthy result): only a LATER run's healthy turn confirms it.
+       */
+      confirmAfter?: number;
+      /** The SDK session (transcript) the read went into; a drop of another transcript does not reopen it. */
+      sdkSessionId?: string;
+      /** The record reached disk; a read whose record did not falls back to the old reopen (no loss). */
+      durable?: boolean;
       files?: ProcessedFile[];
       recording?: Promise<void>;
     }
@@ -1067,7 +1076,7 @@ export class SlackHandler {
       // the dispatched follow-up, and the restart takeover's moment.
       onTurnReachedModel: (args) => this.onFollowupTurnReachedModel(args),
       // 06 §6.12 — the turn's error handling started the conversation over: what it read is gone from the transcript.
-      onSdkSessionDropped: (args: { sessionKey: string; turnEpoch?: number }) =>
+      onSdkSessionDropped: (args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }) =>
         this.reopenReadAfterDroppedSession(args),
       // 06 §6.12 — a healthy model turn carried the transcript: the reads in it are final.
       onTurnCompleted: (args: { sessionKey: string; turnEpoch?: number }) =>
@@ -1258,6 +1267,9 @@ export class SlackHandler {
           queueKey: row.queueKey,
           ...(row.turnEpoch !== undefined ? { turnEpoch: row.turnEpoch } : {}),
           ...(row.pendingReopen ? { pendingReopen: true as const } : {}),
+          ...(row.confirmAfter !== undefined ? { confirmAfter: row.confirmAfter } : {}),
+          ...(row.sdkSessionId !== undefined ? { sdkSessionId: row.sdkSessionId } : {}),
+          durable: true,
           ...(row.files?.length ? { files: row.files as unknown as ProcessedFile[] } : {}),
         });
       }
@@ -1272,26 +1284,30 @@ export class SlackHandler {
     }
   }
 
-  /** Write the read record (06 §6.12). Never throws — it runs inside settlements and error paths. */
-  private persistReadRecord(): void {
+  /** Write the read record (06 §6.12). True when it reached disk. Never throws — it runs inside settlements and error paths. */
+  private persistReadRecord(): boolean {
     const store = this.followupReadRecordStore;
-    if (!store) return;
+    if (!store) return false;
     const rows: FollowupReadRecordRow[] = [...this.followupReadUnconfirmed].map(([uuid, note]) => ({
       uuid,
       sessionKey: note.sessionKey,
       queueKey: note.queueKey,
       ...(note.turnEpoch !== undefined ? { turnEpoch: note.turnEpoch } : {}),
       ...(note.pendingReopen ? { pendingReopen: true as const } : {}),
+      ...(note.confirmAfter !== undefined ? { confirmAfter: note.confirmAfter } : {}),
+      ...(note.sdkSessionId !== undefined ? { sdkSessionId: note.sdkSessionId } : {}),
       // Uploads live under DATA_DIR and outlive the process: a restarted host still has to release them.
       ...(note.files?.length ? { files: note.files.map((file) => ({ ...file })) } : {}),
     }));
     try {
       store.save(rows);
+      return true;
     } catch (error) {
       this.logger.warn('Read follow-up record could not be written', {
         rows: rows.length,
         error: (error as Error)?.message ?? String(error),
       });
+      return false;
     }
   }
 
@@ -6619,14 +6635,27 @@ export class SlackHandler {
         }
       }
       if (keptRead) {
-        this.logger.info(
-          'Read follow-up stays read — its turn ended unhealthy, the next turn has it in the transcript',
-          {
-            sessionKey,
-            uuid,
-            phase,
-          },
-        );
+        const note = this.followupReadUnconfirmed.get(uuid);
+        if (note && note.durable === false) {
+          // The record never reached disk: without it a restart could not bring the row back. Fall back to the old
+          // reopen — at worst a second delivery, never a loss (06 §6.12, review R5).
+          this.reopenReadSteer(sessionKey, uuid, SlackHandler.FOLLOWUP_READ_UNRECORDED_REASON);
+        } else {
+          // Its own run says it did not run: only a LATER run's healthy turn confirms it (a read after a held
+          // healthy result is discarded here, and that earlier result must not confirm it — review R5).
+          if (note && note.turnEpoch !== undefined && note.confirmAfter === undefined) {
+            note.confirmAfter = note.turnEpoch;
+            this.persistReadRecord();
+          }
+          this.logger.info(
+            'Read follow-up stays read — its turn ended unhealthy, the next turn has it in the transcript',
+            {
+              sessionKey,
+              uuid,
+              phase,
+            },
+          );
+        }
       } else if (!settled.ok) {
         // A receipt for an item this queue no longer holds (already settled,
         // frozen, restarted), or — every turn's `read` — for the message that
@@ -6721,12 +6750,21 @@ export class SlackHandler {
       turnEpoch ??
       this.followupSteerEpochs.get(uuid) ??
       this.followupDispatcher?.liveTurnEpoch(this.boundFollowupSlot(sessionKey) ?? sessionKey);
-    this.followupReadUnconfirmed.set(uuid, {
+    const sdkSessionId = this.claudeHandler?.getSessionByKey?.(sessionKey)?.sessionId;
+    const note: {
+      sessionKey: string;
+      queueKey: string;
+      turnEpoch?: number;
+      sdkSessionId?: string;
+      durable?: boolean;
+    } = {
       sessionKey,
       queueKey,
       ...(epoch !== undefined ? { turnEpoch: epoch } : {}),
-    });
-    this.persistReadRecord();
+      ...(typeof sdkSessionId === 'string' ? { sdkSessionId } : {}),
+    };
+    this.followupReadUnconfirmed.set(uuid, note);
+    note.durable = this.persistReadRecord();
   }
 
   /**
@@ -6774,6 +6812,9 @@ export class SlackHandler {
   private confirmReadSteers(sessionKey: string, turnEpoch: number | undefined): void {
     let changed = false;
     for (const [uuid, note] of this.readSteersOf(sessionKey, turnEpoch)) {
+      // Its own run said it did not run: only a later run confirms it.
+      const own = this.followupReadUnconfirmed.get(uuid)?.confirmAfter;
+      if (own !== undefined && (turnEpoch === undefined || turnEpoch <= own)) continue;
       // A reopen that could not be written is owed, not confirmed: this turn ran on the NEW conversation.
       if (note.pendingReopen) {
         this.reopenReadSteer(sessionKey, uuid);
@@ -6807,22 +6848,30 @@ export class SlackHandler {
    * (a `Send now`) keeps its own. A reopen whose write throws stays on record for the next drop. Called inside the
    * run, before it settles. Never throws — it runs on the error path.
    */
-  private reopenReadAfterDroppedSession(args: { sessionKey: string; turnEpoch?: number }): void {
-    for (const [uuid] of this.readSteersOf(args.sessionKey, args.turnEpoch))
+  private reopenReadAfterDroppedSession(args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }): void {
+    for (const [uuid] of this.readSteersOf(args.sessionKey, args.turnEpoch)) {
+      const readInto = this.followupReadUnconfirmed.get(uuid)?.sdkSessionId;
+      // Read into ANOTHER transcript — one a deliberate reset (`/new`) already left behind: this drop did not lose it.
+      if (args.sdkSessionId !== undefined && readInto !== undefined && readInto !== args.sdkSessionId) continue;
       this.reopenReadSteer(args.sessionKey, uuid);
+    }
   }
 
   /**
    * Put one read row back in line (`reopenConsumed`, its original seq). A write that throws leaves the read on record
    * marked `pendingReopen` — retried at the next healthy turn or drop, never confirmed away. Never throws.
    */
-  private reopenReadSteer(sessionKey: string, uuid: string): void {
+  private reopenReadSteer(
+    sessionKey: string,
+    uuid: string,
+    reason: string = SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON,
+  ): void {
     const note = this.followupReadUnconfirmed.get(uuid);
     const dispatcher = this.followupDispatcher;
     if (!note || !dispatcher) return;
     let reopened: FollowupOpResult;
     try {
-      reopened = dispatcher.reopenConsumed(note.queueKey, uuid, SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON);
+      reopened = dispatcher.reopenConsumed(note.queueKey, uuid, reason);
     } catch (error) {
       this.logger.warn('Read follow-up could not be reopened after the session was dropped — kept on record', {
         sessionKey,
@@ -8875,6 +8924,9 @@ export class SlackHandler {
       });
     });
   }
+
+  /** Why a read row went back in line when its record could not reach disk and its turn failed (06 §6.12). */
+  static readonly FOLLOWUP_READ_UNRECORDED_REASON = '읽은 턴이 정상 종료되지 않아 큐로 되돌림';
 
   /** Why a read row went back in line (06 §6.12): its turn failed and the host started the conversation over. */
   static readonly FOLLOWUP_READ_SESSION_DROPPED_REASON = '읽은 턴이 실패하고 대화 기록이 초기화돼 큐로 되돌림';
