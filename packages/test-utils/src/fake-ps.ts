@@ -1,6 +1,8 @@
 /**
  * A process table and the two `ps` calls the sampler makes over it — the same
- * text layout BSD ps and procps print with `LC_ALL=C`.
+ * text layout BSD ps and procps print with `LC_ALL=C`. For the tests of the
+ * process sampler (`@soma/common/process-sampler`), the main host's monitor and
+ * a node agent's turn processes (RN-6).
  */
 export interface FakeProc {
   ppid: number;

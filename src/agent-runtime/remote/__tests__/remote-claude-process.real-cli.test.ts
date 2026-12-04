@@ -912,7 +912,12 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(resultOf(run)?.subtype).toBe('success');
     expect(fs.statSync(cwd).isDirectory()).toBe(true);
     // The node made it (the main side's remote code has no file system access at all — a source check below).
-    expect(node.events.slice(run.nodeEventsFrom).map((e) => e.type)).toEqual(['created-cwd', 'spawned', 'exited']);
+    expect(node.events.slice(run.nodeEventsFrom).map((e) => e.type)).toEqual([
+      'created-cwd',
+      'spawned',
+      'cleanup-starting',
+      'exited',
+    ]);
     expect(run.children[0].exits).toEqual([[0, null]]);
   }, 60_000);
 

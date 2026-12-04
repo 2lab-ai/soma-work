@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { redactSecrets } from '@soma/common/logger';
+import { redactSecrets } from '../logger';
 
 /**
  * What the Processes tab may show of a command line — an allow-list, fail-closed.

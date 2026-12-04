@@ -42,6 +42,8 @@ registerSkillStore({
 import '@soma/common/i18n-en';
 import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
 import type { WebClient } from '@slack/web-api';
+import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
+import { runReadOnly } from '@soma/common/process-sampler/read-only';
 import type { AgentTreeEvent } from '@soma/slack/agent-tree';
 import type { LiveUsageCall } from '@soma/slack/live-usage';
 import * as path from 'path';
@@ -104,6 +106,7 @@ import {
   setDashboardModelHandler,
   setDashboardMultiChoiceAnswerHandler,
   setDashboardNewTaskProvider,
+  setDashboardNodeProcessSource,
   setDashboardPermissionAnswerHandler,
   setDashboardProcessSource,
   setDashboardRollbackHandler,
@@ -195,9 +198,8 @@ import { getPhoneCallStore } from './phone/store-instance';
 import { acquirePidLock, releasePidLock } from './pid-lock';
 import { BUNDLED_PLUGINS } from './plugin/bundled';
 import { PluginManager } from './plugin/plugin-manager';
-import { runReadOnly, startProcessMonitor } from './process-monitor';
+import { startProcessMonitor } from './process-monitor';
 import { setActiveCpuLimits, taskCpuCap, UserCpuLimits } from './process-monitor/cpu-limits';
-import { createCwdReader } from './process-monitor/cwd-reader';
 import { findTaskOfFolder, LeftoverKeeper } from './process-monitor/leftover-keeper';
 import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
 import { taskBaseDirs } from './process-monitor/stray-scan';
@@ -2683,6 +2685,22 @@ async function start() {
       logger.error('User task queue not started — every request runs at once', {
         error: (error as Error)?.message ?? String(error),
       });
+    }
+    // #1537 (RN-6) — a node card's 프로세스 tab, its badge, pause and resume read its node through its live turn
+    // (`src/remote-node/node-processes.ts`), never this host's monitor. Off: no node source, nothing changes.
+    if (isNodeDispatchOn()) {
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        const nodeProcesses = await getRemoteNodeServices().nodeProcesses();
+        if (!nodeProcesses) throw new Error('the remote-node services have no node process source');
+        setDashboardNodeProcessSource(nodeProcesses);
+        nodeProcesses.start();
+      } catch (error) {
+        setDashboardNodeProcessSource(null);
+        logger.error('Node card processes not started — a node card’s process tab says it is not supported yet', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
     // #1535 (RN-3) — the user's own placements, only with both remote-node switches on: 내 맥에서 실행, the default
     // run location, personal-node cards outside the task-queue limit (D5). Off: no planner, nothing changes.
