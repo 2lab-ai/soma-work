@@ -252,6 +252,8 @@ describe('hub.read (RN-7)', () => {
     const limit = main.services.hub.maxReadsPerNode;
     expect(limit).toBeLessThan(8); // the node holds 8 answers at once
     const readings = Array.from({ length: 9 }, () => main.services.hub.read(id, QUERY));
+    // Review R4 of #1611 (L3): every outcome is taken from the start — the refused one is no unhandled rejection.
+    const outcomes = Promise.allSettled(readings);
     const sent: number[] = [];
     for (let i = 0; i < limit; i += 1) sent.push(((await peer.next('read')) as { id: number }).id);
     // No more until one of them settles — a caller that stopped waiting frees nothing.
@@ -266,7 +268,7 @@ describe('hub.read (RN-7)', () => {
       peer.send(piece(sent[i], Buffer.from('ok'), 0, 2));
       if (sent.length < 9) sent.push(((await peer.next('read')) as { id: number }).id);
     }
-    const settled = await Promise.allSettled(readings);
+    const settled = await outcomes;
     expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(8);
     expect(new Set(sent).size).toBe(9);
   });
