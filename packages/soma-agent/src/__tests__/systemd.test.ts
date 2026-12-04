@@ -788,3 +788,54 @@ describe('review R1 of #1616: a started service is confirmed, an unreachable one
     }
   });
 });
+
+// Review R1 of #1616 (I5, I6): what status --json tells the installer before it replaces anything in the agent home,
+// and whether the agent that runs is the bundle on disk.
+describe('status: the home as the agent judges it, and the bundle the running agent came from', () => {
+  const run: RunCommand = () => ({ status: 113, stdout: '', stderr: '' });
+
+  it('a registered home is the agent’s; a marker that is not the agent’s, or files without one, are not — and say why', () => {
+    const paths = registered();
+    expect(collectStatus({ paths, userHome, uid: 501, run })).toMatchObject({ homeKind: 'agent' });
+    fs.writeFileSync(path.join(paths.home, 'owned.json'), '{"not":"the agent marker"}\n');
+    const damaged = collectStatus({ paths, userHome, uid: 501, run });
+    expect(damaged.homeKind).toBe('damaged');
+    expect(damaged.homeProblem).toMatch(/not the agent's marker/);
+    const other = agentPaths(path.join(root, 'someone-else'));
+    fs.mkdirSync(other.home);
+    fs.writeFileSync(path.join(other.home, 'notes.txt'), 'mine\n');
+    expect(collectStatus({ paths: other, userHome, uid: 501, run })).toMatchObject({ homeKind: 'foreign' });
+    expect(collectStatus({ paths: agentPaths(path.join(root, 'nowhere')), userHome, uid: 501, run }).homeKind).toBe(
+      'missing',
+    );
+  });
+
+  it('an agent path that is a link out of the home: the home is the agent’s but has a problem', () => {
+    const paths = registered();
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, paths.run);
+    const report = collectStatus({ paths, userHome, uid: 501, run });
+    expect(report.homeKind).toBe('agent');
+    expect(report.homeProblem).toMatch(/is a link/);
+  });
+
+  it('the running agent’s bundleSha256 from its state.json', () => {
+    const paths = registered();
+    fs.writeFileSync(
+      paths.state,
+      JSON.stringify({
+        version: 1,
+        pid: process.pid,
+        processStartedAt: processStartTime(process.pid),
+        nodeId: 'node_abc',
+        connection: 'online',
+        since: new Date().toISOString(),
+        channels: 0,
+        bundleSha256: 'c'.repeat(64),
+      }),
+    );
+    const report = collectStatus({ paths, userHome, uid: 501, run });
+    expect(report.agent).toMatchObject({ running: true, bundleSha256: 'c'.repeat(64) });
+  });
+});

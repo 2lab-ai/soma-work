@@ -77,6 +77,7 @@ GH_APT_REPO='https://cli.github.com/packages'
 GH_RPM_REPO_URL='https://cli.github.com/packages/rpm/gh-cli.repo'
 SERVICE_LABEL='ai.2lab.soma-agent'
 SYSTEMD_UNIT='soma-agent.service'
+CRON_MARKER='# soma-agent (ai.2lab.soma-agent)'
 
 say() { printf 'soma-agent install: %s\n' "$*"; }
 warn() { printf 'soma-agent install: %s\n' "$*" >&2; }
@@ -568,6 +569,56 @@ pick_node() {
   download_node
 }
 
+# --- 4–5. what the agent says --------------------------------------------------------------------------------------------
+# status --json from the checked download: registration, the service, the running agent, and the home as the agent
+# judges it (review R1 of #1616).
+read_status() { status_json="$("$node_bin" "$agent_run" status --json </dev/null 2>"$work/status.err")"; }
+# The home is the agent's own, with no path of the agent's linking out of it.
+home_is_agents() {
+  case "$status_json" in
+    *'"homeProblem"'*) return 1 ;;
+    *'"homeKind": "agent"'*) return 0 ;;
+  esac
+  return 1
+}
+home_why() {
+  local why
+  why="$(printf '%s\n' "$status_json" | sed -n 's/^ *"homeProblem": "\(.*\)",\{0,1\}$/\1/p')"
+  [ -n "$why" ] || why="$(printf '%s\n' "$status_json" | sed -n 's/^ *"homeKind": "\(.*\)",\{0,1\}$/\1/p')"
+  printf '%s' "$\{why:-the agent could not say}"
+}
+home_missing_or_empty() {
+  if [ ! -e "$agent_home" ] && [ ! -L "$agent_home" ]; then
+    return 0
+  fi
+  [ -d "$agent_home" ] && [ ! -L "$agent_home" ] && [ -z "$(ls -A "$agent_home" 2>/dev/null)" ]
+}
+# The service's definition runs this very agent file: the plist, the unit, or the @reboot line names it.
+definition_runs_agent() {
+  if [ "$os" = mac ]; then
+    grep -F -- "$agent_js" "$plist" >/dev/null 2>&1
+    return
+  fi
+  if [ -f "$unit" ]; then
+    grep -F -- "$agent_js" "$unit" >/dev/null 2>&1
+    return
+  fi
+  have crontab || return 1
+  local lines
+  lines="$(crontab -l 2>/dev/null)" || return 1
+  printf '%s\n' "$lines" | grep -F -- "$CRON_MARKER" | grep -F -- "$agent_js" >/dev/null
+}
+# Complete (review R1 of #1616): this bundle on disk, the service defined to run it, loaded, and its running agent
+# started from this very bundle — not merely "something runs".
+complete() {
+  [ -f "$agent_js" ] && [ "$(sha256_of "$agent_js")" = "$AGENT_SHA256" ] || return 1
+  case "$status_json" in *'"installed": true'*) ;; *) return 1 ;; esac
+  case "$status_json" in *'"loaded": true'*) ;; *) return 1 ;; esac
+  case "$status_json" in *'"running": true'*) ;; *) return 1 ;; esac
+  case "$status_json" in *"\"bundleSha256\": \"$AGENT_SHA256\""*) ;; *) return 1 ;; esac
+  definition_runs_agent
+}
+
 # --- 6. into place ------------------------------------------------------------------------------------------------------
 place_home() {
   make_dir "$agent_home"
@@ -728,25 +779,34 @@ main() {
   # --- 3. Node.js 20 or newer ---
   pick_node
 
-  # Missing prerequisites that need administrator rights: what needs none is kept (a Node.js just downloaded goes in
-  # the agent home — the default one, or one that is already the agent's), and the run stops before registering.
+  # Missing prerequisites that need administrator rights: what needs none is kept, and the run stops before registering.
+  # A Node.js just downloaded goes in the agent home only where nothing of anyone's is replaced: the default home while
+  # it is missing or empty, or a home the agent itself judges its own (review R1 of #1616 — an owned.json file alone is
+  # not that judgement).
   if [ -n "$blocked" ]; then
-    if [ -n "$fresh_node" ] && { [ "$agent_home" = "$HOME/.soma-agent" ] || [ -f "$agent_home/owned.json" ]; }; then
-      place_node
-      commit
+    if [ -n "$fresh_node" ]; then
+      if [ "$agent_home" = "$HOME/.soma-agent" ] && home_missing_or_empty; then
+        place_node
+        commit
+      elif [ -e "$agent_home" ] && read_status && home_is_agents; then
+        place_node
+        commit
+      fi
     fi
     die "$blocked"
   fi
 
   # --- 4. registration: skipped when the agent says this machine is registered ---
+  local was_registered=''
   if [ -e "$agent_home/credentials.json" ]; then
-    status_json="$("$node_bin" "$agent_run" status --json </dev/null 2>"$work/status.err")" ||
+    read_status ||
       die "$here has $\{agent_home}/credentials.json, but the agent cannot read it ($(head -c 400 "$work/status.err")): fix or remove it (node $\{agent_js} uninstall), then run the install line again"
     case "$status_json" in
-      *'"registered": true'*) registered='yes' ;;
+      *'"registered": true'*) registered='yes' was_registered='yes' ;;
     esac
   fi
   if [ -n "$registered" ]; then
+    home_is_agents || die "$agent_home is not the agent's own ($(home_why)): nothing in it was changed"
     if [ -n "$token" ]; then
       say "$here is registered already: registration skipped (the token was not used)"
     else
@@ -767,17 +827,20 @@ main() {
   fi
 
   # --- 5. nothing to do on a machine that is complete ---
-  local service_up=''
-  case "$status_json" in
-    *'"loaded": true'*'"running": true'* | *'"running": true'*'"loaded": true'*) service_up='yes' ;;
-  esac
-  if [ -n "$service_up" ] && [ -z "$fresh_node" ] && [ -f "$agent_js" ] && [ "$(sha256_of "$agent_js")" = "$AGENT_SHA256" ]; then
+  if [ -n "$was_registered" ] && [ -z "$fresh_node" ] && complete; then
     finished='yes'
     say "already installed, service running: $here is a soma-work node and nothing was changed"
     return 0
   fi
 
   # --- 6. into place ---
+  # Nothing already in the home is replaced unless the agent judges the home its own (a registration just made claimed
+  # it; still asked, as the home may have changed meanwhile).
+  if { [ -e "$agent_js" ] || [ -L "$agent_js" ] || [ -e "$agent_home/node" ] || [ -L "$agent_home/node" ]; } &&
+    [ -z "$was_registered" ]; then
+    read_status || die "the agent cannot read $agent_home ($(head -c 400 "$work/status.err")): nothing in it was changed"
+    home_is_agents || die "$agent_home is not the agent's own ($(home_why)): nothing in it was changed"
+  fi
   if [ -n "$fresh_node" ]; then
     place_node
   fi

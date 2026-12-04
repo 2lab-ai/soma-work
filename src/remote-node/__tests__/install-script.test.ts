@@ -298,7 +298,13 @@ function fakeAgentBundle(): Buffer {
       '  try { text = fs.readFileSync(path.join(home, "credentials.json"), "utf8"); } catch {}',
       '  if (text !== null && text.includes("broken")) { process.stderr.write("soma-agent: credentials.json is not a version 1 credentials file\\n"); process.exit(1); }',
       '  const on = (v) => process.env[v] === "1";',
-      '  process.stdout.write(JSON.stringify({ registered: text !== null, agent: { running: on("FAKE_AGENT_RUNNING") }, service: { label: "ai.2lab.soma-agent", kind: "launchd", definition: "-", installed: on("FAKE_SERVICE_LOADED"), loaded: on("FAKE_SERVICE_LOADED") }, cliCache: [] }, null, 2) + "\\n");',
+      // The home as the real agent judges it (review R1 of #1616): a marker that says "not-the-agent" is not its own.
+      '  let marker = null;',
+      '  try { marker = fs.readFileSync(path.join(home, "owned.json"), "utf8"); } catch {}',
+      '  const damaged = marker !== null && marker.includes("not-the-agent");',
+      '  const installed = process.env.FAKE_SERVICE_INSTALLED !== undefined ? on("FAKE_SERVICE_INSTALLED") : on("FAKE_SERVICE_LOADED");',
+      '  const agent = { running: on("FAKE_AGENT_RUNNING"), ...(process.env.FAKE_RUNNING_SHA ? { bundleSha256: process.env.FAKE_RUNNING_SHA } : {}) };',
+      '  process.stdout.write(JSON.stringify({ registered: text !== null, agent, service: { label: "ai.2lab.soma-agent", kind: "launchd", definition: "-", installed, loaded: on("FAKE_SERVICE_LOADED") }, cliCache: [], homeKind: damaged ? "damaged" : "agent", ...(damaged ? { homeProblem: home + "/owned.json is not the agent\'s marker" } : {}) }, null, 2) + "\\n");',
       '  process.exit(0);',
       '}',
       'if (process.env.FAKE_AGENT_OWNERSHIP === "1" && process.argv[2] === "register") {',
@@ -316,7 +322,7 @@ function fakeAgentBundle(): Buffer {
       'if (process.env.FAKE_AGENT_UNIT === "1" && process.argv[2] === "install-service") {',
       '  const unit = path.join(process.env.HOME, ".config", "systemd", "user", "soma-agent.service");',
       '  fs.mkdirSync(path.dirname(unit), { recursive: true });',
-      '  fs.writeFileSync(unit, "[Unit] this run\\n");',
+      '  fs.writeFileSync(unit, "[Unit] this run: " + process.argv[1] + "\\n");',
       '}',
       'if (process.env.FAKE_AGENT_FILES === "1") {',
       '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
@@ -335,7 +341,7 @@ function fakeAgentBundle(): Buffer {
       '  if (process.argv[2] === "install-service") {',
       '    fs.mkdirSync(path.join(home, "logs"), { recursive: true });',
       '    fs.mkdirSync(path.dirname(plist), { recursive: true });',
-      '    fs.writeFileSync(plist, "<plist>this run</plist>\\n");',
+      '    fs.writeFileSync(plist, "<plist>this run: " + process.argv[1] + "</plist>\\n");',
       '    if (process.env.FAKE_LAUNCHD === "1") {',
       '      const { spawnSync } = await import("node:child_process");',
       '      const target = "gui/" + process.getuid() + "/ai.2lab.soma-agent";',
@@ -1009,7 +1015,8 @@ describe('running it', { timeout: 60_000 }, () => {
         },
       );
       expect(run.status).not.toBe(0);
-      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
+      // The agent judged the home its own before its old node/ and agent file were replaced (review R1 of #1616, I5).
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'status', 'install-service']);
       expect(fs.readFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs')).equals(bundle)).toBe(true);
       expect(fs.readFileSync(path.join(agentHome, 'node', 'bin', 'node'), 'utf8')).toContain('FAKE_NODE_WRAPPER=1');
       expect(fs.existsSync(path.join(agentHome, 'node', 'VERSION'))).toBe(false);
@@ -1042,6 +1049,7 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(fs.readdirSync(agentHome).sort()).toEqual(['bin', 'node']);
       expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([
         ['register', true],
+        ['status', true], // the home judged the agent's own before its node/ is replaced (review R1 of #1616, I5)
         ['install-service', true],
       ]);
     });
@@ -1170,6 +1178,13 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
     return dir;
   }
 
+  /** The agent the service runs is loaded, running, and was started from `bundle` (its state.json says so). */
+  const runningThis = (bundle: Buffer) => ({
+    FAKE_SERVICE_LOADED: '1',
+    FAKE_AGENT_RUNNING: '1',
+    FAKE_RUNNING_SHA: createHash('sha256').update(bundle).digest('hex'),
+  });
+
   const registeredHome = (credentials = '{}\n') => {
     fs.mkdirSync(agentHome(), { mode: 0o700, recursive: true });
     fs.writeFileSync(path.join(agentHome(), 'owned.json'), '{}\n');
@@ -1186,7 +1201,7 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       );
       standInCurl();
       standInSudo();
-      const { script } = await goodScript();
+      const { script, bundle } = await goodScript();
       const env = { FAKE_AGENT_FILES: '1', FAKE_AGENT_LOG: path.join(root, 'agent.log') };
       const first = await runInstaller(script, ['--token', 'swreg_x'], env);
       expect(first.stderr).toBe('');
@@ -1196,7 +1211,7 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(log('sudo.log')).toEqual(['sudo -n true']);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
 
-      const second = await runInstaller(script, [], { ...env, FAKE_SERVICE_LOADED: '1', FAKE_AGENT_RUNNING: '1' });
+      const second = await runInstaller(script, [], { ...env, ...runningThis(bundle) });
       expect(second.stderr).toBe('');
       expect(second.status).toBe(0);
       expect(second.stdout).toContain('already installed, service running');
@@ -1236,8 +1251,13 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       missing('bwrap', 'socat', 'gh');
       standInSudo();
       standInPackageManager('apt-get');
-      const { script } = await goodScript();
-      const env = { FAKE_UNAME_S: 'Linux', FAKE_AGENT_FILES: '1', FAKE_AGENT_LOG: path.join(root, 'agent.log') };
+      const { script, bundle } = await goodScript();
+      const env = {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_AGENT_FILES: '1',
+        FAKE_AGENT_UNIT: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      };
       const first = await runInstaller(script, ['--token', 'swreg_x'], env);
       expect(first.stderr).toBe('');
       expect(first.status).toBe(0);
@@ -1249,7 +1269,7 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(log('sudo.log').every((line) => line.startsWith('sudo -n '))).toBe(true);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
 
-      const second = await runInstaller(script, [], { ...env, FAKE_SERVICE_LOADED: '1', FAKE_AGENT_RUNNING: '1' });
+      const second = await runInstaller(script, [], { ...env, ...runningThis(bundle) });
       expect(second.status).toBe(0);
       expect(second.stdout).toContain('already installed, service running');
       expect(log('pm.log')).toHaveLength(3);
@@ -1337,6 +1357,7 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(fromNodejsOrg()).toHaveLength(2);
       expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([
         ['register', true],
+        ['status', true], // the home judged the agent's own before its node/ is replaced (review R1 of #1616, I5)
         ['install-service', true],
       ]);
     });
@@ -1528,18 +1549,31 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(second.status).toBe(0);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'status', 'install-service']);
       // The token went to the one register call, in its environment (review R1 of #1616).
-      expect(agentCalls().filter((c) => c.token === 'swreg_once').map((c) => c.argv[0])).toEqual(['register']);
+      expect(
+        agentCalls()
+          .filter((c) => c.token === 'swreg_once')
+          .map((c) => c.argv[0]),
+      ).toEqual(['register']);
     });
 
-    it('a complete machine — registered, this agent in place, its service loaded and the agent running: reported, nothing changed', async () => {
-      const { bundle, script } = await goodScript();
+    /** A machine as a finished install left it: registered, this bundle in place, its plist naming it. */
+    function completeMac(bundle: Buffer): string {
       registeredHome();
       fs.mkdirSync(path.join(agentHome(), 'bin'));
-      fs.writeFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs'), bundle);
+      const agentJs = path.join(agentHome(), 'bin', 'soma-agent.mjs');
+      fs.writeFileSync(agentJs, bundle);
+      const plist = path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist');
+      fs.mkdirSync(path.dirname(plist), { recursive: true });
+      fs.writeFileSync(plist, `<plist><string>${agentJs}</string></plist>\n`);
+      return plist;
+    }
+
+    it('a complete machine — registered, this agent in place, its service defined, loaded, and running this very bundle: reported, nothing changed', async () => {
+      const { bundle, script } = await goodScript();
+      completeMac(bundle);
       const before = tree(agentHome());
       const run = await runInstaller(script, ['--token', 'swreg_x'], {
-        FAKE_SERVICE_LOADED: '1',
-        FAKE_AGENT_RUNNING: '1',
+        ...runningThis(bundle),
         FAKE_AGENT_LOG: path.join(root, 'agent.log'),
       });
       expect(run.stderr).toBe('');
@@ -1552,15 +1586,102 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
 
     it('…but its agent not running: the service is installed again', async () => {
       const { bundle, script } = await goodScript();
-      registeredHome();
-      fs.mkdirSync(path.join(agentHome(), 'bin'));
-      fs.writeFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs'), bundle);
+      completeMac(bundle);
       const run = await runInstaller(script, [], {
         FAKE_SERVICE_LOADED: '1',
         FAKE_AGENT_LOG: path.join(root, 'agent.log'),
       });
       expect(run.status).toBe(0);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+    });
+
+    // Review R1 of #1616 (I6): "complete" is the definition, the load, and the very bundle running.
+    it('I6: the running agent is an older bundle (the one on disk was replaced): the service is restarted', async () => {
+      const { bundle, script } = await goodScript();
+      completeMac(bundle);
+      const run = await runInstaller(script, [], {
+        ...runningThis(bundle),
+        FAKE_RUNNING_SHA: 'f'.repeat(64),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(run.stdout).not.toContain('already installed');
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+    });
+
+    it('I6: an agent running with its definition gone (no plist): the definition is put back', async () => {
+      const { bundle, script } = await goodScript();
+      fs.rmSync(completeMac(bundle));
+      const run = await runInstaller(script, [], {
+        ...runningThis(bundle),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+    });
+
+    it('I6: a definition that runs another agent file: installed again', async () => {
+      const { bundle, script } = await goodScript();
+      fs.writeFileSync(completeMac(bundle), '<plist><string>/somewhere/else.mjs</string></plist>\n');
+      const run = await runInstaller(script, [], {
+        ...runningThis(bundle),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+    });
+
+    it('I6 (Linux, cron): the agent runs but its @reboot line is gone: the line is put back', async () => {
+      const { bundle, script } = await goodScript();
+      registeredHome();
+      fs.mkdirSync(path.join(agentHome(), 'bin'));
+      fs.writeFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs'), bundle);
+      // crontab here answers an empty crontab (the stand-in from beforeEach).
+      const run = await runInstaller(script, [], {
+        FAKE_UNAME_S: 'Linux',
+        ...runningThis(bundle),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+    });
+
+    // Review R1 of #1616 (I5): nothing already in the agent home is replaced unless the agent judges the home its own.
+    it('I5: registered, but the home’s owned.json is not the agent’s marker: stops before replacing anything', async () => {
+      registeredHome();
+      fs.writeFileSync(path.join(agentHome(), 'owned.json'), '{"not-the-agent": true}\n');
+      fs.mkdirSync(path.join(agentHome(), 'bin'));
+      fs.writeFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs'), OLD_AGENT);
+      const before = tree(agentHome());
+      const { script } = await goodScript();
+      const run = await runInstaller(script, [], { FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/is not the agent's own/);
+      expect(run.stderr).toMatch(/not the agent's marker/);
+      expect(tree(agentHome())).toEqual(before);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status']);
+    });
+
+    it('I5: no root rights, a user-given home holding owned.json that is not the agent’s marker: its node/ is not replaced', async () => {
+      const custom = path.join(root, 'my-folder');
+      fs.mkdirSync(path.join(custom, 'node', 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(custom, 'owned.json'), 'not-the-agent marker\n');
+      fs.writeFileSync(path.join(custom, 'node', 'VERSION'), 'v18.0.0\n');
+      fs.writeFileSync(path.join(custom, 'notes.txt'), 'mine\n');
+      const before = tree(custom);
+      fs.rmSync(path.join(toolsDir, 'bwrap'));
+      standInNodejsOrg('none', 'linux');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        SOMA_AGENT_HOME: custom,
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/missing: bwrap/);
+      expect(tree(custom)).toEqual(before);
+      expect(agentCalls().filter((c) => c.argv[0] === 'register')).toEqual([]);
     });
   });
 

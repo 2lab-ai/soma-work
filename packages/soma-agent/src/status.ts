@@ -10,6 +10,7 @@ import { isSameProcess } from './cli-processes';
 import { readCredentials } from './credentials';
 import { readJsonFile } from './fs-util';
 import { serviceControlFor } from './launchd';
+import { type HomeState, homeProblem, inspectAgentHome, ownedPathProblem } from './ownership';
 import { type AgentPaths, SERVICE_LABEL } from './paths';
 import type { RunCommand, ServiceKind, ServicePlatform } from './service';
 
@@ -26,6 +27,8 @@ export interface AgentStatusReport {
     readonly since?: string;
     readonly channels?: number;
     readonly lastError?: string;
+    /** Review R1 of #1616 — the bundle the running agent was started from (its sha256), when it says. */
+    readonly bundleSha256?: string;
   };
   readonly service: {
     readonly label: string;
@@ -41,6 +44,13 @@ export interface AgentStatusReport {
   readonly cliCache: ReadonlyArray<{ readonly sdkVersion: string; readonly cliVersion?: string }>;
   /** Linux (#1610): the packages the CLI's sandbox needs that are missing (`linux-sandbox.ts`) — absent elsewhere. */
   readonly sandboxMissing?: readonly string[];
+  /**
+   * Review R1 of #1616 (I5) — the agent home as the agent judges it (`ownership.ts`): `agent` (its own), `missing`,
+   * `empty`, `foreign` (someone else's files), `damaged` (a marker that is not the agent's). The installer replaces
+   * nothing in a home that is not the agent's, or whose `homeProblem` is set (a path of the agent's that links out).
+   */
+  readonly homeKind: 'agent' | 'missing' | 'empty' | 'foreign' | 'damaged';
+  readonly homeProblem?: string;
 }
 
 function readState(paths: AgentPaths): AgentStateFile | undefined {
@@ -50,6 +60,22 @@ function readState(paths: AgentPaths): AgentStateFile | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The home as the agent judges it — never a throw: what cannot be read is `damaged`, with why. */
+function judgeHome(paths: AgentPaths): Pick<AgentStatusReport, 'homeKind' | 'homeProblem'> {
+  let state: HomeState;
+  try {
+    state = inspectAgentHome(paths);
+  } catch (error) {
+    return { homeKind: 'damaged', homeProblem: (error as Error).message };
+  }
+  if (state.kind === 'damaged' || state.kind === 'foreign') {
+    return { homeKind: state.kind, homeProblem: homeProblem(paths, state) };
+  }
+  if (state.kind !== 'agent') return { homeKind: state.kind };
+  const problem = ownedPathProblem(paths);
+  return problem ? { homeKind: 'agent', homeProblem: problem } : { homeKind: 'agent' };
 }
 
 export function collectStatus(options: {
@@ -92,6 +118,7 @@ export function collectStatus(options: {
           since: state.since,
           channels: live ? state.channels : 0,
           ...(state.lastError ? { lastError: state.lastError } : {}),
+          ...(live && state.bundleSha256 ? { bundleSha256: state.bundleSha256 } : {}),
         }
       : { running: false },
     service: {
@@ -104,6 +131,7 @@ export function collectStatus(options: {
     },
     cliCache: createCliCache({ dir: options.paths.cliCache }).cached(),
     ...(options.platform === 'linux' ? { sandboxMissing: options.missingSandbox ?? [] } : {}),
+    ...judgeHome(options.paths),
   };
 }
 

@@ -5,6 +5,8 @@
  * `cli.ts` is the only place that reads the real process.
  */
 
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import { type RunningAgent, startAgent } from './agent';
 import { type Command, parseArgs, USAGE, UsageError } from './args';
 import { CliCacheError, createCliCache, DEFAULT_REGISTRY } from './cli-cache';
@@ -88,6 +90,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         return EXIT_NOT_REGISTERED;
       }
       const config = readNodeConfig(paths);
+      const bundle = bundleSha256(io.scriptPath);
       const sandbox = sandboxWarning(missingSandboxPackages(io.platform, io.env.PATH));
       if (sandbox) io.stderr(`soma-agent: ${sandbox}\n`);
       const agent = startAgent({
@@ -98,6 +101,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         log: (line) => io.stdout(`${new Date().toISOString()} ${line}\n`),
         // A turn's CLI starts `soma-agent mcp-relay <id>`: this very program (#1532).
         selfCommand: [io.execPath, io.scriptPath],
+        ...(bundle ? { bundleSha256: bundle } : {}),
       });
       io.onAgent?.(agent);
       return agent.done;
@@ -163,6 +167,15 @@ async function execute(command: Command, io: CliIo): Promise<number> {
       io.stdout(command.json ? `${JSON.stringify(report, null, 2)}\n` : formatStatus(report));
       return EXIT_OK;
     }
+  }
+}
+
+/** The sha256 of the file this agent runs from (the installed bundle), or undefined when it cannot be read. */
+function bundleSha256(file: string): string | undefined {
+  try {
+    return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch {
+    return undefined;
   }
 }
 
