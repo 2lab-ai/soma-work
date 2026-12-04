@@ -26559,8 +26559,9 @@ function cronRunGlyph(run) {
   // A queue entry is an event, not a state: the drain that follows is not
   // recorded, and the thread's current activity is not this entry's run.
   if (run && run.status === 'queued') return { tone: '', glyph: 'circle-dashed', label: '대기열에 넣음 (세션 사용 중 — 이후 실행 결과는 기록 없음)' };
-  // Its precheck found no work: no session started — never a success, whatever the job's thread is doing.
-  if (run && run.status === 'skipped') return { tone: '', glyph: 'circle-dashed', label: '건너뜀 (사전 검사: 할 일 없음)' + (run.repeats > 1 ? ' ×' + run.repeats : '') };
+  // Its precheck found no work, or its condition was false: no session started — never a success, whatever the
+  // job's thread is doing. A condition skip's values ride in run.detail (the row's status line).
+  if (run && run.status === 'skipped') return { tone: '', glyph: 'circle-dashed', label: (run.executionPath === 'condition' ? '건너뜀 (실행 조건 미충족)' : '건너뜀 (사전 검사: 할 일 없음)') + (run.repeats > 1 ? ' ×' + run.repeats : '') };
   // A recorded failure stands even if the thread still reads as busy.
   if (run && run.status === 'failed') return { tone: 'fail', glyph: 'cross', label: '실패' };
   var s = run && run.session;
@@ -26964,6 +26965,7 @@ function renderCronRunRow(run, g, nowMs) {
     + (title === gl.label ? '' : '<span class="ui-sr-only">' + esc(gl.label) + '</span>')
     + '<small>' + bits.join('<span aria-hidden="true"> · </span>') + '</small>'
     + (run.error ? '<span class="ui-status-line" data-tone="fail">' + esc(run.error) + '</span>' : '')
+    + (run.detail ? '<span class="ui-status-line">' + esc(run.detail) + '</span>' : '')
     + '</div>'
     + (actions.length ? '<div class="is-end">' + actions.join('') + '</div>' : '')
     + '</li>';
@@ -26978,6 +26980,7 @@ function renderCronDrawerMeta(g, nowMs) {
     ['스케줄', esc(cronScheduleLabel(j.expression, j.nextRunAt) + ' · ' + j.expression + ' (UTC)')],
     ['다음 실행', j.nextRunAt ? esc(capClockLabel(j.nextRunAt / 1000, nowMs)) + ' (' + cronCountdownHtml(j.nextRunAt) + ')' : '8일 안에 없음'],
     ['실행 방식', esc((j.mode === 'fastlane' ? '항상 새 스레드' : '잡의 세션이 쉬면 주입, 없으면 새 스레드') + ' · 출력 ' + j.target + ' · 모델 ' + j.model)],
+    ['실행 조건', esc(j.condition || CRON_CONDITION_NONE)],
     ['실행 기록', esc('잡마다 최근 ' + (j.historyCap || 20) + '회까지 보관')],
   ];
   return cronActionBar(g) + '<dl class="ui-dl">' + rows.map(function(r) { return '<div><dt>' + esc(r[0]) + '</dt><dd>' + r[1] + '</dd></div>'; }).join('') + '</dl>' + cronDetailGate(g);
@@ -27102,6 +27105,11 @@ var _cronDetail = null; // { key, jobId, job, loading, draft, saving, say, tone 
 var CRON_MODE_LABEL = { default: '잡의 세션이 쉬면 주입, 없으면 새 스레드', fastlane: '항상 새 스레드' };
 var CRON_TARGET_LABEL = { channel: '채널 — 세션에서 실행', thread: '스레드 답글 — 프롬프트 글만 올림', dm: 'DM — 프롬프트 글만 보냄' };
 var CRON_MODEL_LABEL = { default: '만든 사람의 지금 기본 모델', opus: 'Opus (최신)', fable: 'Fable (최신)', fast: '빠른 모델', custom: '직접 입력' };
+// A job with no condition fires on every scheduled minute; the hint says what a condition is (#cron condition).
+// A prompt can carry values computed at each fire, in the condition's language.
+var CRON_PROMPT_HINT = '1–4,000자. \u0024{ MAX(5, claude.subscriptions) }처럼 쓰면 실행할 때 그 값으로 바꿔 넣어요 (소수는 둘째 자리까지)';
+var CRON_CONDITION_NONE = '없음 — 예약 시각마다 실행';
+var CRON_CONDITION_HINT = '예약 실행 전에 확인해요. 거짓이면 실행하지 않고 그 값을 실행 기록에 남겨요 (수동 실행은 확인 안 함). 비우면 항상 실행. 예: claude.subscriptions > 5.0 · kst.weekday in {1..5}. 값: claude.subscriptions(지금 쓸 수 있는 Claude 계정분) · claude.week · claude.total · claude.percent · claude.accounts · codex.* · kst.hour · kst.minute · kst.weekday(0=일) · kst.day · kst.month · utc.*. 연산: > >= < <= == != && || ! in () + - * / MAX MIN ROUND FLOOR CEIL ABS';
 var CRON_ACT_LABEL = { bar: '잡 다루기', run: '지금 실행', runArmed: '한 번 더 눌러 실행', edit: '편집', delete: '삭제', deleteArmed: '한 번 더 눌러 삭제', detail: '내용 보기', hide: '접기' };
 // Who may act on a job, for everyone else (the row is not theirs).
 var CRON_NOTE_OTHERS = '실행·편집·삭제와 프롬프트를 포함한 전체 내용은 소유자나 관리자 모드를 켠 관리자만 다룰 수 있어요';
@@ -27200,6 +27208,7 @@ function renderCronDetail(g, j, nowMs) {
   var rows = [
     ['스케줄', esc(cronScheduleLabel(j.expression, next) + ' · ' + j.expression + ' (UTC)')],
     ['다음 실행', next ? esc(capClockLabel(next / 1000, nowMs)) + ' (' + cronCountdownHtml(next) + ')' : '8일 안에 없음'],
+    ['실행 조건', esc(j.condition || CRON_CONDITION_NONE)],
     ['프롬프트', '<pre class="cron-prompt">' + esc(j.prompt) + '</pre>'],
     ['채널', esc(j.channel)],
     ['스레드', j.threadTs ? esc(j.threadTs) : '없음'],
@@ -27218,7 +27227,7 @@ function renderCronDetail(g, j, nowMs) {
 // The form's values, from the job.
 function cronDraftOf(j) {
   var m = j.model || { type: 'default' };
-  return { name: j.name, expression: j.expression, prompt: j.prompt, channel: j.channel, mode: j.mode || 'default', target: j.target || 'channel', modelType: m.type || 'default', modelId: m.type === 'custom' ? m.model || '' : '' };
+  return { name: j.name, expression: j.expression, prompt: j.prompt, channel: j.channel, mode: j.mode || 'default', target: j.target || 'channel', modelType: m.type || 'default', modelId: m.type === 'custom' ? m.model || '' : '', condition: j.condition || '' };
 }
 function cronEditOptions(labels, current, off) {
   var out = '';
@@ -27236,12 +27245,13 @@ function renderCronEditForm(j, f) {
     + '<dt><label for="cron-edit-name">이름</label></dt><dd>' + input('name', 'cron-edit-name', f.name, '영문, 숫자, 하이픈(-), 밑줄(_)로 1–64자') + '</dd>'
     + '<dt><label for="cron-edit-expression">스케줄</label></dt><dd>' + input('expression', 'cron-edit-expression', f.expression, 'cron 식 5칸: 분 시 일 월 요일. 시각은 UTC예요 (한국 시간에서 9시간을 빼요) — 예: 0 0 * * 1-5 는 평일 한국 시간 오전 9시') + '</dd>'
     // The parser drops one line break right after <textarea>: one is written, so a prompt's own first one stays.
-    + '<dt><label for="cron-edit-prompt">프롬프트</label></dt><dd><textarea class="ui-input" id="cron-edit-prompt" data-cron-field="prompt" rows="8" maxlength="4000" aria-describedby="cron-edit-prompt-hint">\\n' + esc(f.prompt) + '</textarea><small class="cron-edit-hint" id="cron-edit-prompt-hint">1–4,000자</small></dd>'
+    + '<dt><label for="cron-edit-prompt">프롬프트</label></dt><dd><textarea class="ui-input" id="cron-edit-prompt" data-cron-field="prompt" rows="8" maxlength="4000" aria-describedby="cron-edit-prompt-hint">\\n' + esc(f.prompt) + '</textarea><small class="cron-edit-hint" id="cron-edit-prompt-hint">' + esc(CRON_PROMPT_HINT) + '</small></dd>'
     + '<dt><label for="cron-edit-channel">채널 ID</label></dt><dd>' + input('channel', 'cron-edit-channel', f.channel, 'Slack 채널 ID(C…)나 DM ID(D…). 채널을 바꾸면 스레드 연결이 풀려요') + '</dd>'
     + '<dt><label for="cron-edit-mode">실행 방식</label></dt><dd><select class="ui-input is-block" id="cron-edit-mode" data-cron-field="mode">' + cronEditOptions(CRON_MODE_LABEL, f.mode) + '</select></dd>'
     + '<dt><label for="cron-edit-target">출력</label></dt><dd><select class="ui-input is-block" id="cron-edit-target" data-cron-field="target">' + cronEditOptions(targets, f.target, j.threadTs ? null : { thread: true }) + '</select></dd>'
     + '<dt><label for="cron-edit-model">모델</label></dt><dd><select class="ui-input is-block" id="cron-edit-model" data-cron-field="modelType">' + cronEditOptions(CRON_MODEL_LABEL, f.modelType) + '</select>'
     + '<div class="cron-edit-model-id" id="cron-edit-model-id-row"' + (f.modelType === 'custom' ? '' : ' hidden') + '><label class="ui-sr-only" for="cron-edit-model-id">모델 ID</label><input class="ui-input is-block" id="cron-edit-model-id" data-cron-field="modelId" value="' + escAttr(f.modelId) + '" placeholder="claude-sonnet-4-20250514" autocomplete="off" spellcheck="false"></div></dd>'
+    + '<dt><label for="cron-edit-condition">실행 조건</label></dt><dd>' + input('condition', 'cron-edit-condition', f.condition || '', CRON_CONDITION_HINT) + '</dd>'
     + '</dl><div class="cron-detail-actions"><button type="submit" class="ui-btn is-sm is-primary" id="cron-edit-save">저장</button><button type="button" class="ui-btn is-sm" data-cron-act="cancel">취소</button></div></form>';
 }
 // What the form changed, as the PATCH body: only the fields that differ from the job.
@@ -27261,6 +27271,9 @@ function cronEditPatch(j, f) {
   if (f.modelType !== (m.type || 'default') || (f.modelType === 'custom' && modelId !== (m.model || ''))) {
     p.model = f.modelType === 'custom' ? { type: 'custom', model: modelId } : { type: f.modelType };
   }
+  // Empty clears it (the server stores no condition: the job always fires).
+  var condition = String(f.condition || '').trim();
+  if (condition !== (j.condition || '')) p.condition = condition;
   return p;
 }
 // The drawer's status line says what the state says — written only when it changed (no repeat for a screen reader).
@@ -27400,7 +27413,7 @@ function cronEditBusy(on) {
 }
 // The field the server refused, marked and focused (its words are in the status line).
 function cronEditInvalid(field) {
-  var ids = ['name', 'expression', 'prompt', 'channel', 'mode', 'target', 'model', 'model-id'];
+  var ids = ['name', 'expression', 'prompt', 'channel', 'mode', 'target', 'model', 'model-id', 'condition'];
   for (var i = 0; i < ids.length; i++) {
     var el = document.getElementById('cron-edit-' + ids[i]);
     if (el) el.removeAttribute('aria-invalid');

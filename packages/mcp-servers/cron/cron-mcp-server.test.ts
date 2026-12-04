@@ -869,3 +869,68 @@ describe('precheck is host-only', () => {
     expect(text).toMatch(/⏭️ .* \| \*\*daily\*\* \| precheck ×3/);
   });
 });
+
+describe('condition and prompt values', () => {
+  let storage: CronStorage;
+  let cleanup: () => void;
+
+  beforeEach(() => {
+    ({ storage, cleanup } = freshStorage());
+  });
+  afterEach(() => cleanup());
+
+  it('cron_create stores a valid condition, trimmed, and says it', () => {
+    const r = handleCreate(
+      {
+        name: 'rtw-daily',
+        expression: '0 20 * * *',
+        prompt: '최대 이슈 갯수: ${ MAX(5, claude.subscriptions) }',
+        channel: 'C111',
+        condition: '  claude.subscriptions > 5.0 ',
+      },
+      ownerContext,
+      storage,
+    );
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain('Condition: claude.subscriptions > 5.0');
+    expect(storage.getAll()[0].condition).toBe('claude.subscriptions > 5.0');
+  });
+
+  it('cron_create refuses a condition or a prompt value that would fail at every fire', () => {
+    const bad = handleCreate(
+      { name: 'a', expression: '0 20 * * *', prompt: 'x', channel: 'C111', condition: 'claude.subscription > 5' },
+      ownerContext,
+      storage,
+    );
+    expect(bad).toEqual({ isError: true, text: expect.stringMatching(/invalid condition — unknown variable/) });
+    const badValue = handleCreate(
+      { name: 'b', expression: '0 20 * * *', prompt: 'n=${ MAX(5, claude.subscription) }', channel: 'C111' },
+      ownerContext,
+      storage,
+    );
+    expect(badValue).toEqual({ isError: true, text: expect.stringMatching(/invalid prompt value/) });
+    expect(storage.getAll()).toHaveLength(0);
+  });
+
+  it('cron_update sets, shows and clears a condition', () => {
+    seedJob(storage);
+    const set = handleUpdate({ name: 'daily', condition: 'claude.subscriptions > 5.0' }, ownerContext, storage);
+    expect(set.isError).toBe(false);
+    expect(set.text).toContain('Condition: claude.subscriptions > 5.0');
+    expect(handleList(ownerContext, storage).text).toContain('| if:claude.subscriptions > 5.0');
+    const cleared = handleUpdate({ name: 'daily', condition: '' }, ownerContext, storage);
+    expect(cleared.text).toContain('Condition: (none — always fires)');
+    expect(storage.getAll()[0].condition).toBeUndefined();
+    expect(handleUpdate({ name: 'daily', condition: 'x >' }, ownerContext, storage).isError).toBe(true);
+    expect(handleUpdate({ name: 'daily', prompt: '${ FLOOR(kst.hours) }' }, ownerContext, storage).isError).toBe(true);
+  });
+
+  it('both tool schemas advertise condition', async () => {
+    getCronServer();
+    const list = await mcpHandlers.get('ListToolsRequestSchema')!();
+    for (const name of ['cron_create', 'cron_update']) {
+      const tool = list.tools.find((t: { name: string }) => t.name === name);
+      expect(tool.inputSchema.properties.condition.description).toContain('claude.subscriptions');
+    }
+  });
+});

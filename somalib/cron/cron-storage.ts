@@ -81,6 +81,12 @@ export interface CronJob {
   runAllowlist?: string[];
   /** Host-only gate run before each SCHEDULED fire (a manual run skips it). See {@link CronPrecheck}. */
   precheck?: CronPrecheck;
+  /**
+   * A filter checked before each SCHEDULED fire (a manual run skips it), e.g. `claude.subscriptions > 5.0`: true
+   * fires, false skips with the values it read in the history. Language: somalib/cron/cron-condition.ts. Unlike a
+   * precheck it runs no code, so the owner sets it (cron tools, the dashboard). Absent = always fire.
+   */
+  condition?: string;
 }
 
 /**
@@ -124,6 +130,8 @@ export interface CronJobPatch {
   target?: CronTarget | null;
   /** `null` clears every on-demand run grant. */
   runAllowlist?: string[] | null;
+  /** `null` drops the condition (the job always fires). Validated by the caller (compileCronCondition). */
+  condition?: string | null;
 }
 
 // --- Execution History Types ---
@@ -132,11 +140,19 @@ export interface CronExecutionRecord {
   jobId: string;
   jobName: string;
   executedAt: string;
-  /** `skipped` — the job's precheck said there is nothing to do (exit 1): no session, no post. */
+  /**
+   * `skipped` — the job's precheck said there is nothing to do (exit 1), or its condition was false: no session,
+   * no post.
+   */
   status: 'success' | 'failed' | 'queued' | 'skipped';
-  /** `precheck` — the fire stopped at its precheck (skipped, or failed closed). */
-  executionPath: 'idle_inject' | 'busy_queue' | 'new_thread' | 'dm' | 'thread_reply' | 'precheck';
+  /**
+   * `precheck` — the fire stopped at its precheck (skipped, or failed closed). `condition` — it stopped at its
+   * condition (skipped: false; failed: it could not be checked) or at its prompt values (failed: not computable).
+   */
+  executionPath: 'idle_inject' | 'busy_queue' | 'new_thread' | 'dm' | 'thread_reply' | 'precheck' | 'condition';
   error?: string;
+  /** Why a fire that did not run did not run, when that is not an error — a condition skip names the values it read. */
+  detail?: string;
   sessionKey?: string;
   /**
    * Who pulled the trigger when it was NOT the owner — an allowlisted user or
@@ -147,8 +163,8 @@ export interface CronExecutionRecord {
   /** Fired by hand (Slack ▶, `cron run`, the dashboard's 지금 실행) — the owner's own press too. Absent for a scheduled fire. */
   manual?: true;
   /**
-   * How many consecutive precheck rows of the same status this row stands for; `executedAt` and `error` are the
-   * newest. Absent = 1. A job that checks every few minutes would otherwise push its real runs out of the kept history.
+   * How many consecutive precheck (or condition) rows of the same status this row stands for; `executedAt`,
+   * `error` and `detail` are the newest. Absent = 1. A job that checks every few minutes would otherwise push its real runs out of the kept history.
    * Not keyed on `error`: a failing script's stderr can carry a timestamp.
    */
   repeats?: number;
@@ -303,6 +319,10 @@ export class CronStorage {
       if (patch.runAllowlist === null) delete job.runAllowlist;
       else job.runAllowlist = [...new Set(patch.runAllowlist)];
     }
+    if (patch.condition !== undefined) {
+      if (patch.condition === null) delete job.condition;
+      else job.condition = patch.condition;
+    }
 
     this.save(data);
     logger.info('Cron job updated', { id: job.id, name: job.name, owner: job.owner });
@@ -445,13 +465,14 @@ export class CronStorage {
     const data = this.loadHistory();
     const executedAt = new Date().toISOString();
 
-    // A precheck row with the same status as the job's newest row replaces it (moved to the end — the newest event).
+    // A precheck (or condition) row with the same path and status as the job's newest row replaces it (moved to the
+    // end — the newest event). A scheduled fire only: a manual run's row stands on its own.
     let repeats: number | undefined;
-    if (record.executionPath === 'precheck') {
+    if ((record.executionPath === 'precheck' || record.executionPath === 'condition') && !record.manual) {
       let at = data.history.length - 1;
       while (at >= 0 && data.history[at].jobId !== record.jobId) at--;
       const prev = at >= 0 ? data.history[at] : undefined;
-      if (prev?.executionPath === 'precheck' && prev.status === record.status) {
+      if (prev?.executionPath === record.executionPath && prev.status === record.status && !prev.manual) {
         repeats = (prev.repeats ?? 1) + 1;
         data.history.splice(at, 1);
       }

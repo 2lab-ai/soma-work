@@ -654,6 +654,8 @@
   "대시보드에서 바꿀 수 없는 항목이에요: {0}": "This field can't be changed from the dashboard: {0}",
   "모델은 default, opus, fable, fast, custom 중 하나여야 해요": "The model must be default, opus, fable, fast or custom",
   "바꿀 내용이 없어요": "Nothing to change",
+  "프롬프트 값을 계산할 수 없어요": "A value in the prompt cannot be computed",
+  "실행 조건이 올바르지 않아요": "The run condition is not valid",
   "보낸 내용이 올바른 형식이 아니에요": "The request body is not in the right format",
   "봇 메시지 삭제 — #{0}": "Delete a bot message — #{0}",
   "봇 메시지 삭제 — #{0}: {1}": "Delete a bot message — #{0}: {1}",
