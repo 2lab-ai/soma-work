@@ -9,9 +9,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  backfillArtifactsFromWorkLog,
   captureArtifactFromWorkLog,
   resetArtifactCaptureForTests,
   setArtifactSnapshotSource,
+  type WorkLogReader,
 } from '../artifact-capture';
 import { ArtifactStore } from '../artifacts';
 
@@ -82,6 +84,37 @@ describe('a node card’s artifacts (RN-7)', () => {
     await upload('node-conv', 16);
     const [artifact] = store.list('node-conv');
     expect(artifact).toMatchObject({ name: 'chart.png', stored: false, permalink: 'https://s/F1' });
+  });
+
+  it('the backfill of a node card’s past uploads: the bytes from the node too, never this host’s file', async () => {
+    const fromNode = Buffer.from('THE NODE’S OLD CHART');
+    setArtifactSnapshotSource((conversationId) =>
+      conversationId === 'node-conv' ? store.snapshotBytes(conversationId, fromNode) : undefined,
+    );
+    const entries = [
+      { kind: 'tool', tool: 'mcp__slack-mcp__send_media', text: 'send', raw: JSON.stringify({ file_path: nodePath }) },
+      {
+        kind: 'tool_result',
+        tool: 'mcp__slack-mcp__send_media',
+        ok: true,
+        text: 'ok',
+        raw: JSON.stringify({ uploaded: true, file_id: 'F9', filename: 'chart.png' }),
+      },
+    ];
+    const reader: WorkLogReader = {
+      readWorkLog: async (_cid, opts) => ({
+        entries:
+          (opts.afterSeq ?? 0) > 0
+            ? []
+            : entries.map(({ raw, ...e }, i) => ({ ...e, seq: i + 1, rawBytes: raw.length })),
+        hasMore: false,
+      }),
+      readWorkLogRaw: async (_cid, seq) => ({ raw: entries[seq - 1].raw }),
+    };
+    await backfillArtifactsFromWorkLog('node-conv', store, reader);
+    const [artifact] = store.list('node-conv');
+    expect(artifact).toMatchObject({ name: 'chart.png', stored: true, size: fromNode.length });
+    expect(fs.readFileSync(store.blobPath('node-conv', artifact.id) as string)).toEqual(fromNode);
   });
 
   it('a main card: this host’s file, as before', async () => {
