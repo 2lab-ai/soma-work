@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ControlFrame } from '@soma/remote-node/control-frames';
+import { runGit, runGitBytes } from '@soma/remote-node/git-runner';
 import { agentAnswersReads } from '@soma/remote-node/node-read-limits';
 import {
   decodeCheckoutDirsAnswer,
@@ -59,6 +60,8 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const ask = (query: NodeReadQuery) => answerNodeRead(query, { workRoot });
+/** Tests that run many git calls: a loaded host takes far longer than the 5 s default. */
+const GIT_HEAVY_MS = 60_000;
 
 describe('review R1 of #1611 (F1) — this agent says it answers reads', () => {
   it('its hello version is one the main side sends `read` to (an agent before it would end its connection on one)', () => {
@@ -135,6 +138,93 @@ describe('the card’s code changes, read on the node with the shared reader (V7
   });
 });
 
+describe('review R1 of #1611 (F2) — a git dir swapped after it was judged: what git said then is dropped', () => {
+  function outsideRepo(): { dir: string; sha: string } {
+    const dir = path.join(root, 'elsewhere');
+    fs.mkdirSync(dir);
+    git(dir, ['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(dir, 'x'), 'x');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', 'theirs']);
+    git(dir, ['checkout', '-q', '-b', 'feat/theirs']);
+    git(dir, ['remote', 'add', 'origin', 'https://github.com/other/theirs.git']);
+    return { dir, sha: git(dir, ['rev-parse', 'HEAD']) };
+  }
+  /** The node's git, which swaps the card checkout's `.git` for a link to `target` just before the first `trigger` call. */
+  function swappingGit(target: string, trigger: string) {
+    let swapped = false;
+    const swap = (args: string[]) => {
+      if (swapped || !args.includes(trigger)) return;
+      swapped = true;
+      fs.renameSync(path.join(repo, '.git'), path.join(repo, '.git-moved'));
+      fs.symlinkSync(target, path.join(repo, '.git'));
+    };
+    return {
+      run: (dir: string, args: string[]) => {
+        swap(args);
+        return runGit(dir, args);
+      },
+      runBytes: (dir: string, args: string[]) => {
+        swap(args);
+        return runGitBytes(dir, args);
+      },
+    };
+  }
+
+  it(
+    'the work-branch scan: the swapped checkout is not answered as the card’s',
+    async () => {
+      const theirs = outsideRepo();
+      const nodeGit = swappingGit(path.join(theirs.dir, '.git'), 'symbolic-ref');
+      const answer = decodeCheckoutsAnswer(
+        await answerNodeRead({ kind: 'checkouts', folder: 'card-1' }, { workRoot, git: nodeGit }),
+      );
+      expect(answer.map((c) => `${c.owner}/${c.name}#${c.branch}`)).not.toContain('other/theirs#feat/theirs');
+      expect(answer).toEqual([]);
+    },
+    GIT_HEAVY_MS,
+  );
+
+  it(
+    'contains: a commit only the swapped-in repository holds is not the card’s',
+    async () => {
+      const theirs = outsideRepo();
+      const nodeGit = swappingGit(path.join(theirs.dir, '.git'), 'merge-base');
+      const query = { kind: 'contains', folder: 'card-1', dir: 'repo', sha: theirs.sha } as const;
+      expect(decodeContainsAnswer(await answerNodeRead(query, { workRoot, git: nodeGit }))).toBe(false);
+    },
+    GIT_HEAVY_MS,
+  );
+});
+
+describe('review R1 of #1611 (F3) — the node runs git from the system folders, never one on its agent’s PATH', () => {
+  it(
+    'a `git` planted first on the agent’s PATH is not run; the reads still answer',
+    () => {
+      const bin = path.join(root, 'planted-bin');
+      fs.mkdirSync(bin);
+      const marker = path.join(root, 'planted-git-ran');
+      fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+      const repoRoot = path.join(__dirname, '..', '..', '..', '..');
+      const script = [
+        "const { answerNodeRead } = require('./packages/soma-agent/src/node-reads');",
+        `answerNodeRead({ kind: 'checkouts', folder: 'card-1' }, { workRoot: ${JSON.stringify(workRoot)} })`,
+        '  .then((b) => process.stdout.write(`\\n${b.toString()}`), (e) => process.stdout.write(`\\nERROR ${e.message}`));',
+      ].join('\n');
+      const out = execFileSync(process.execPath, ['--import', 'tsx', '-e', script], {
+        cwd: repoRoot,
+        env: { ...BASE_ENV, PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: '' },
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      expect(fs.existsSync(marker)).toBe(false);
+      const answer = JSON.parse(out.trim().split('\n').pop() as string);
+      expect(answer.checkouts.map((c: { dir: string }) => c.dir)).toEqual(['repo']);
+    },
+    GIT_HEAVY_MS,
+  );
+});
+
 describe('a file of the card folder (R9)', () => {
   it('its bytes, exactly', async () => {
     expect((await ask({ kind: 'file', folder: 'card-1', path: 'repo/a.txt', max: 1024 })).toString()).toBe(
@@ -168,26 +258,30 @@ describe('a file of the card folder (R9)', () => {
 });
 
 describe('git runs in no checkout outside the card folder (R9)', () => {
-  it('a checkout whose .git points at another card’s repository: not a work branch, not read, no commit found', async () => {
-    const theirs = path.join(workRoot, 'card-2', 'repo');
-    fs.mkdirSync(theirs);
-    git(theirs, ['init', '-q', '-b', 'main']);
-    fs.writeFileSync(path.join(theirs, 'x'), 'x');
-    git(theirs, ['add', '-A']);
-    git(theirs, ['commit', '-q', '-m', 'theirs']);
-    git(theirs, ['checkout', '-q', '-b', 'feat/theirs']);
-    git(theirs, ['remote', 'add', 'origin', 'https://github.com/other/theirs.git']);
-    const borrowed = path.join(card, 'borrowed');
-    fs.mkdirSync(borrowed);
-    fs.writeFileSync(path.join(borrowed, '.git'), `gitdir: ${path.join(theirs, '.git')}\n`);
-    const checkouts = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-1' }));
-    expect(checkouts.map((c) => c.dir)).toEqual(['repo']);
-    expect(
-      decodeCheckoutReadAnswer(await ask({ kind: 'checkout-read', folder: 'card-1', dir: 'borrowed' })),
-    ).toBeNull();
-    const sha = git(theirs, ['rev-parse', 'HEAD']);
-    expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-1', dir: 'borrowed', sha }))).toBe(false);
-  });
+  it(
+    'a checkout whose .git points at another card’s repository: not a work branch, not read, no commit found',
+    async () => {
+      const theirs = path.join(workRoot, 'card-2', 'repo');
+      fs.mkdirSync(theirs);
+      git(theirs, ['init', '-q', '-b', 'main']);
+      fs.writeFileSync(path.join(theirs, 'x'), 'x');
+      git(theirs, ['add', '-A']);
+      git(theirs, ['commit', '-q', '-m', 'theirs']);
+      git(theirs, ['checkout', '-q', '-b', 'feat/theirs']);
+      git(theirs, ['remote', 'add', 'origin', 'https://github.com/other/theirs.git']);
+      const borrowed = path.join(card, 'borrowed');
+      fs.mkdirSync(borrowed);
+      fs.writeFileSync(path.join(borrowed, '.git'), `gitdir: ${path.join(theirs, '.git')}\n`);
+      const checkouts = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-1' }));
+      expect(checkouts.map((c) => c.dir)).toEqual(['repo']);
+      expect(
+        decodeCheckoutReadAnswer(await ask({ kind: 'checkout-read', folder: 'card-1', dir: 'borrowed' })),
+      ).toBeNull();
+      const sha = git(theirs, ['rev-parse', 'HEAD']);
+      expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-1', dir: 'borrowed', sha }))).toBe(false);
+    },
+    GIT_HEAVY_MS,
+  );
 });
 
 describe('the read server: answers paged over control, held only while read', () => {

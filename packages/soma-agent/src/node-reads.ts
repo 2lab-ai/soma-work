@@ -12,7 +12,8 @@
  *   other checkout at all — the scans included;
  * - a file is opened step by step from the open work root, never through a link, a regular file with one name only, at
  *   most the size asked for (`readAnchored`);
- * - every subprocess (git, the anchored read) has its own timeout.
+ * - git is an absolute one from the system folders with the system PATH (`system-git.ts`), never one on the agent's
+ *   PATH (review R1 of #1611, F3), and every subprocess (git, the anchored read) has its own timeout.
  *
  * The answers are paged over the control connection ({@link createNodeReadServer}): the first `read-piece` (or
  * `read-failed`) at once, each next one when the main side asks (`read-next`); an answer longer than one piece is held
@@ -30,7 +31,14 @@ import {
 } from '@soma/remote-node/checkout-dirs';
 import type { ControlFrame, ReadFrame, ReadNextFrame } from '@soma/remote-node/control-frames';
 import { isNodeRelativePath } from '@soma/remote-node/frames';
-import { type CheckoutSafety, checkoutSafety, pinGit, runGit } from '@soma/remote-node/git-runner';
+import {
+  type CheckoutSafety,
+  checkoutSafety,
+  type GitRun,
+  type GitRunBytes,
+  gitRunnersOf,
+  pinGit,
+} from '@soma/remote-node/git-runner';
 import {
   decodeNodeReadQuery,
   MAX_NODE_READ_ANSWER_BYTES,
@@ -39,6 +47,7 @@ import {
   type NodeReadQuery,
   NodeReadShapeError,
 } from '@soma/remote-node/node-reads';
+import { SYSTEM_PATH, systemGit } from './system-git';
 import { readAnchored, TurnFileRefusedError } from './turn-files';
 
 /** A read this node will not answer (outside the card folder, a link on the way, too large, …): the reason is sent. */
@@ -120,21 +129,45 @@ function relativeTo(folder: string, dir: string): string | undefined {
 
 /**
  * git for the scans: it runs only in a checkout judged safe for the card folder (`checkoutSafety` — inside it, no link
- * in its git dirs, no config that runs a command), pinned to the git dirs judged, its output trimmed. One judgement per
- * folder per read — nothing is kept across reads.
+ * in its git dirs, no config that runs a command), pinned to the git dirs judged, its output trimmed — and kept only
+ * while those git dirs are still the ones judged (their witness). One judgement per folder per read — nothing is kept
+ * across reads.
  */
-function safeGit(folder: string): CheckoutGit {
+function safeGit(folder: string, git: NodeGit): CheckoutGit {
   const judged = new Map<string, Promise<CheckoutSafety>>();
   return async (dir, args) => {
     let safety = judged.get(dir);
     if (!safety) {
-      safety = checkoutSafety(dir, [folder]);
+      safety = checkoutSafety(dir, [folder], git.run);
       judged.set(dir, safety);
     }
     const safe = await safety;
     if (!safe.ok) return undefined;
-    return (await pinGit(runGit, safe)(dir, args))?.trim();
+    const out = await pinGit(git.run, safe)(dir, args);
+    // Review R1 of #1611 (F2): what git said came from the git dirs as judged — or they changed meanwhile (a `.git`
+    // swapped for a link to another repository) and the answer is dropped, as the checkout read drops its read.
+    if (!(await safe.witness.intact())) return undefined;
+    return out?.trim();
   };
+}
+
+/** The git the node reads checkouts with: its text and its bytes runner. */
+export interface NodeGit {
+  readonly run: GitRun;
+  readonly runBytes: GitRunBytes;
+}
+
+let chosenGit: NodeGit | null | undefined;
+/**
+ * Review R1 of #1611 (F3) — the node's git: an absolute one from the system folders with the system PATH
+ * (`system-git.ts`), chosen once; null when the node has none (every git read is refused then).
+ */
+function nodeGit(): NodeGit | null {
+  if (chosenGit === undefined) {
+    const program = systemGit();
+    chosenGit = program ? gitRunnersOf(program, SYSTEM_PATH) : null;
+  }
+  return chosenGit;
 }
 
 function answer(value: unknown): Buffer {
@@ -144,11 +177,17 @@ function answer(value: unknown): Buffer {
 }
 
 /** The answer to `query` about this node's work root `workRoot`, as bytes; throws {@link NodeReadRefusedError}. */
-export async function answerNodeRead(query: NodeReadQuery, options: { readonly workRoot: string }): Promise<Buffer> {
+export async function answerNodeRead(
+  query: NodeReadQuery,
+  options: { readonly workRoot: string; readonly git?: NodeGit },
+): Promise<Buffer> {
   const folder = resolveCardFolder(options.workRoot, query.folder);
+  if (query.kind === 'file') return readCardFile(options.workRoot, query.folder, query.path, query.max);
+  const git = options.git ?? nodeGit();
+  if (!git) throw refused('this node has no git in its system folders');
   switch (query.kind) {
     case 'checkout-dirs': {
-      const scan = await listCheckoutDirsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder) });
+      const scan = await listCheckoutDirsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git) });
       const all = scan.dirs.map((d) => relativeTo(folder, d));
       const dirs = all.filter((d): d is string => d !== undefined).slice(0, MAX_NODE_READ_DIRS);
       return answer({ dirs, complete: scan.complete && dirs.length === all.length });
@@ -160,6 +199,8 @@ export async function answerNodeRead(query: NodeReadQuery, options: { readonly w
         dir,
         sessionRoot: folder,
         roots: [folder],
+        git: git.run,
+        gitBytes: git.runBytes,
         ...(query.startedAt !== undefined ? { sessionStartedAt: query.startedAt } : {}),
         ...(query.prHeads ? { prHeads: [...query.prHeads] } : {}),
         ...(query.commits ? { commits: { since: query.commits.since, skip: new Set(query.commits.skip) } } : {}),
@@ -168,7 +209,7 @@ export async function answerNodeRead(query: NodeReadQuery, options: { readonly w
       return answer({ checkout: read ?? null });
     }
     case 'checkouts': {
-      const scan = await scanGitCheckoutsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder) });
+      const scan = await scanGitCheckoutsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git) });
       const checkouts = scan.checkouts.flatMap((c) => {
         const dir = relativeTo(folder, c.dir);
         return dir === undefined ? [] : [{ dir, owner: c.owner, name: c.name, branch: c.branch, sha: c.sha }];
@@ -177,10 +218,8 @@ export async function answerNodeRead(query: NodeReadQuery, options: { readonly w
     }
     case 'contains': {
       const dir = folderInside(folder, query.dir);
-      return answer({ contains: dir ? await containsCommitWith(safeGit(folder), dir, query.sha) : false });
+      return answer({ contains: dir ? await containsCommitWith(safeGit(folder, git), dir, query.sha) : false });
     }
-    case 'file':
-      return readCardFile(options.workRoot, query.folder, query.path, query.max);
   }
 }
 

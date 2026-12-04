@@ -85,19 +85,32 @@ export type GitRun = (dir: string, args: string[]) => Promise<string | undefined
 
 export type GitRunBytes = (dir: string, args: string[]) => Promise<Buffer | undefined>;
 
+function gitBytesWith(program: string, env: NodeJS.ProcessEnv): GitRunBytes {
+  return (dir, args) =>
+    new Promise((resolve) => {
+      execFile(
+        program,
+        [...SAFE_FLAGS, '-C', dir, ...args],
+        { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env, encoding: 'buffer' },
+        (error, stdout) => resolve(error ? undefined : (stdout as Buffer)),
+      );
+    });
+}
+
 /** Run git in `dir` with the hardened flags; the raw stdout bytes, or undefined on failure. */
-export const runGitBytes: GitRunBytes = (dir, args) =>
-  new Promise((resolve) => {
-    execFile(
-      'git',
-      [...SAFE_FLAGS, '-C', dir, ...args],
-      { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env: GIT_ENV, encoding: 'buffer' },
-      (error, stdout) => resolve(error ? undefined : (stdout as Buffer)),
-    );
-  });
+export const runGitBytes: GitRunBytes = gitBytesWith('git', GIT_ENV);
 
 /** {@link runGitBytes} as text (not trimmed). */
 export const runGit: GitRun = (dir, args) => runGitBytes(dir, args).then((out) => out?.toString('utf8'));
+
+/**
+ * RN-7 (review R1 of #1611, F3) — the same hardened runner with an absolute `program` and `path` as the only PATH: a node
+ * runs git outside every turn's sandbox, so never one found on its agent's PATH (folders a turn may write).
+ */
+export function gitRunnersOf(program: string, path: string): { readonly run: GitRun; readonly runBytes: GitRunBytes } {
+  const runBytes = gitBytesWith(program, { ...GIT_ENV, PATH: path });
+  return { run: (dir, args) => runBytes(dir, args).then((out) => out?.toString('utf8')), runBytes };
+}
 
 /**
  * A runner whose every call starts in the work tree and names the git dir `checkoutSafety` resolved (not whatever `.git`
