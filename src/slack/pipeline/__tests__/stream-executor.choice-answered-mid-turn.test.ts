@@ -394,6 +394,20 @@ describe('end of turn after ASK_USER_QUESTION', () => {
     expect(result.turnCollector?.getResult().hasPendingChoice).toBe(true);
   });
 
+  // 06 §6.12 (Review of Legends on #1615) — a turn that ends on a question answered from the transcript: a healthy
+  // end. The host confirms the steered messages it read; a later session drop must not send them again.
+  it('a turn that ends on an unanswered question still reports a healthy model turn, once, with its generation', async () => {
+    const session = createSession();
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(session, askingStream()), onTurnCompleted };
+
+    const result = await new StreamExecutor(deps).execute({ ...params(session), followupTurnEpoch: 9 });
+
+    expect(result.turnCollector?.getResult().hasPendingChoice).toBe(true);
+    expect(onTurnCompleted).toHaveBeenCalledTimes(1);
+    expect(onTurnCompleted).toHaveBeenCalledWith({ sessionKey: `${CHANNEL}:${THREAD_TS}`, turnEpoch: 9 });
+  });
+
   it('T2 — a question answered before the turn ends leaves the session idle, not waiting', async () => {
     const session = createSession();
     const deps = createDeps(session, askingStream(), answerPath(session));

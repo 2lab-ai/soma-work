@@ -98,6 +98,9 @@ describe('SlackHandler — follow-up queue host', () => {
   let registrySession: any;
   let claudeHandler: any;
   let saved: FollowupQueueSnapshot[];
+  /** The durable read record (06 §6.12), in memory: what a restarted handler would load. */
+  let readRecordRows: any[];
+  let readRecordStore: { load: () => any[]; save: (rows: any[]) => void };
   let saveError: Error | undefined;
   let postSystemMessage: ReturnType<typeof vi.fn>;
   let addReaction: ReturnType<typeof vi.fn>;
@@ -157,8 +160,18 @@ describe('SlackHandler — follow-up queue host', () => {
       recoveryWarning: undefined,
     };
 
+    readRecordRows = [];
+    readRecordStore = {
+      load: () => readRecordRows.map((row) => ({ ...row })),
+      save: (rows: any[]) => {
+        readRecordRows = rows.map((row) => ({ ...row }));
+      },
+    };
     const app = { client: {}, assistant: vi.fn() } as any;
-    handler = new SlackHandler(app, claudeHandler as any, {} as any, { followupQueueStore: store });
+    handler = new SlackHandler(app, claudeHandler as any, {} as any, {
+      followupQueueStore: store,
+      followupReadRecordStore: readRecordStore,
+    });
     handlerAny = handler as any;
     realThreadPanel = handlerAny.threadPanel;
 
@@ -224,8 +237,21 @@ describe('SlackHandler — follow-up queue host', () => {
     };
 
     startWithContinuation = vi.fn().mockResolvedValue({ hasPendingChoice: false });
-    createAgentSession = vi.fn().mockImplementation(() => ({
-      startWithContinuation,
+    createAgentSession = vi.fn().mockImplementation((result: any) => ({
+      // As the real executor does at a healthy turn's end (06 §6.12): the transcript was carried, reads are final.
+      startWithContinuation: (...args: unknown[]) =>
+        Promise.resolve((startWithContinuation as (...a: unknown[]) => unknown)(...args)).then((value) => {
+          // With the run's generation, as the executor reports it: a turn confirms only reads up to its own run.
+          if (lastTurnSucceeded) {
+            const sessionKey = result?.sessionKey ?? SESSION_KEY;
+            const turnEpoch = handlerAny.followupDispatcher?.liveTurnEpoch(sessionKey);
+            handlerAny.streamExecutor?.deps.onTurnCompleted?.({
+              sessionKey,
+              ...(turnEpoch !== undefined ? { turnEpoch } : {}),
+            });
+          }
+          return value;
+        }),
       getLastTurnSucceeded: () => lastTurnSucceeded,
       getRetryAfterMs: () => undefined,
     }));
@@ -2060,6 +2086,161 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(startWithContinuation.mock.calls.length).toBe(before + 1);
       expect(items().find((item: any) => item.message.ts === '666.777').state).toBe('resolved');
       expect(goalDriver).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /**
+   * dev 2026-12-04, session work:C0AKY7W2UGZ:1795761693.117789 (06 §6.12/§6.13). A message was steered
+   * into a running turn and read by the model; the turn then died on a pool 429 (an item-less error halt).
+   * The row went back in line, the person's next message ran ahead of it, and an hour later — after the
+   * host retry had already acted on it from the transcript — the drain sent it to the model again.
+   */
+  describe('a message the model read is not sent again after its turn fails (dev 2026-12-04)', () => {
+    const signals = () => claudeHandler.setSteerSignals.mock.calls[0][0];
+    const lifecycle = () => handlerAny.streamExecutor.deps.onSteerLifecycle;
+    const receipts = () => postSystemMessage.mock.calls.map((call: any[]) => String(call[1]));
+
+    /** Turn 1 (no queue item) runs; M1 is steered in and read; the turn ends in an API error. */
+    async function readThenFail(): Promise<{ m1: () => any }> {
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: '필요한 preps 모두 포함해줘' }), say());
+      const uuid = steerTurn.mock.calls[0][1].uuid;
+      signals().read(SESSION_KEY, uuid);
+      await tick();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toMatchObject({
+        reason: 'error',
+        withoutItem: true,
+      });
+      return { m1: () => items().find((item: any) => item.message.ts === '333.444') };
+    }
+
+    it('leaves the read message out of the line: the next healthy run does not send it again', async () => {
+      const { m1 } = await readThenFail();
+      expect(m1()).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+
+      // The person's next message runs (A26) and ends healthy: the halt lifts, and the drain finds nothing.
+      await handler.handleMessage(message({ ts: '444.555', text: 'curl 결과 붙여넣기' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toBeUndefined();
+      expect(startWithContinuation).toHaveBeenCalledTimes(2);
+      expect(m1().state).toBe('resolved');
+    });
+
+    it('steers a message sent during the next run into it — no "halted" notice for an item-less error', async () => {
+      await readThenFail();
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      // The host's error retry (a synthetic resume) is the lane's next attempt.
+      const retry = handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await tick();
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toMatchObject({ withoutItem: true });
+
+      await handler.handleMessage(message({ ts: '555.666', text: '이것도 같이 해줘' }), say());
+
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      expect(items().find((item: any) => item.message.ts === '555.666').state).toBe('steered');
+      expect(receipts().join('\n')).not.toContain('자동 실행이 중단된 상태');
+      gate.resolve({ hasPendingChoice: false });
+      await retry;
+    });
+
+    it('a Retry/Resume row is handed to that run too', async () => {
+      await readThenFail();
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const retry = handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await tick();
+      // A row a person put back in line while the run works (as Retry/Resume do).
+      const queue = handlerAny.getFollowupQueue();
+      const row = queue.enqueue(SESSION_KEY, message({ ts: '666.777', text: '다시 보낸 지시' }), {});
+      expect(row.status).toBe('queued');
+      steerTurn.mockClear();
+
+      handlerAny.handQueuedFollowupsToLiveTurn(SESSION_KEY);
+      for (let i = 0; i < 4; i++) await tick();
+
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      expect(steerTurn.mock.calls[0][1]).toMatchObject({ text: '다시 보낸 지시' });
+      gate.resolve({ hasPendingChoice: false });
+      await retry;
+    });
+
+    it('a held turn ends its hold for a command at the head of the line', async () => {
+      await readThenFail();
+      claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const retry = handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await tick();
+      const holdGate = claudeHandler.setHoldReleaseGate.mock.calls[0][0] as (key: string) => boolean;
+
+      await handler.handleMessage(message({ ts: '777.888', text: '$autoz 이거 해줘' }), say());
+
+      expect(holdGate(SESSION_KEY)).toBe(true);
+      gate.resolve({ hasPendingChoice: false });
+      await retry;
+    });
+
+    // Review R1 (P2) — under a bot-thread migration the run (and its halt) lives under the SOURCE slot while the
+    // reply's row lives under the work key: the gate has to see the slot's halt too.
+    it('a halt on the migrated slot keeps a work-thread reply out of the run as well', async () => {
+      const SOURCE_KEY = 'C123:source.000';
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const { settle } = await startBusyTurn();
+      handlerAny.followupMigration = {
+        byCanonical: new Map([[SESSION_KEY, SOURCE_KEY]]),
+        bySlot: new Map([[SOURCE_KEY, SESSION_KEY]]),
+      };
+      handlerAny.followupDispatcher.halts.set(SOURCE_KEY, { reason: 'blocked', detail: 'awaiting user choice' });
+      try {
+        expect(handlerAny.followupSteerHalt(SESSION_KEY)).toEqual({
+          reason: 'blocked',
+          detail: 'awaiting user choice',
+        });
+        // An item-less error on the slot does not keep it out (06 §6.13).
+        handlerAny.followupDispatcher.halts.set(SOURCE_KEY, { reason: 'error', detail: '429', withoutItem: true });
+        expect(handlerAny.followupSteerHalt(SESSION_KEY)).toBeUndefined();
+      } finally {
+        handlerAny.followupDispatcher.halts.delete(SOURCE_KEY);
+        handlerAny.followupMigration = undefined;
+      }
+      await settle();
+    });
+
+    it('a halt a person has to lift still queues the message with its notice', async () => {
+      // A drained item failed: that halt waits for its Retry — a person lifts it, not the next run.
+      handlerAny.followupDispatcher.halts.set(SESSION_KEY, { reason: 'error', detail: 'item failed' });
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const { settle } = await startBusyTurn();
+
+      await handler.handleMessage(message({ ts: '555.666', text: '이것도 같이 해줘' }), say());
+
+      expect(steerTurn).not.toHaveBeenCalled();
+      expect(items().find((item: any) => item.message.ts === '555.666').state).toBe('queued');
+      expect(receipts().join('\n')).toContain('자동 실행이 중단된 상태');
+      await settle();
     });
   });
 
@@ -5712,14 +5893,16 @@ describe('SlackHandler — follow-up queue host', () => {
         await settle();
       });
 
-      it('a turn that then ends without proof it ran still puts the row back in line', async () => {
+      // 06 §6.12 (dev 2026-12-04) — the read put the message in the session's transcript; a failed turn does not
+      // take it out, and the next turn resumes that transcript.
+      it('a turn that then ends without a healthy result leaves the read row read', async () => {
         const { uuid, settle } = await steerOne();
         signals().read(SESSION_KEY, uuid);
         await tick();
 
         await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
 
-        expect(items()[0].state).toBe('queued');
+        expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
         await settle();
       });
     });
@@ -5750,22 +5933,422 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     /**
-     * The host's settlement keeps the last word (06 §6.6 — a false `consumed` loses a message, a
-     * false `discarded` only runs it again). A `read` says the CLI handed the message over; when the
-     * turn's own result then says nothing proves it ran — an API error, an unhealthy result, a held
-     * turn that ended before the message's own result — the row goes back in line, as it did before
-     * the read receipt existed (review #1178).
+     * 06 §6.12 (dev 2026-12-04, work:C0AKY7W2UGZ:1795761693.117789) — a `read` says the CLI took the
+     * message off its queue and wrote it into the session's transcript. The turn then died on a pool
+     * 429 and its settlement said `discarded`; the row went back in line ("읽은 턴이 정상 종료되지
+     * 않아 큐로 되돌림"), sat there as waiting for an hour while the host retry already acted on it
+     * from the transcript, and the drain sent it to the model a second time at 12:05:47 KST.
+     * The read stands. Only the turn's own error handling dropping the SDK session sends it back.
      */
-    it("a read message goes back in line when the turn's settlement says it was discarded", async () => {
+    it("a read message stays read when the turn's settlement says it was discarded — the drain does not run it again", async () => {
       const { uuid, settle } = await steerOne();
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
       expect(items()[0].state).toBe('resolved');
 
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
 
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      await settle();
+      for (let i = 0; i < 4; i++) await tick();
+      // Only the turn it was steered into ran — no turn of its own.
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+      expect(items()[0].state).toBe('resolved');
+    });
+
+    /** The executor's error path (`clearSdkSession`: context overflow, image error, unusable resume or transcript). */
+    const dropSession = (turnEpoch?: number) =>
+      handlerAny.streamExecutor.deps.onSdkSessionDropped({
+        sessionKey: SESSION_KEY,
+        ...(turnEpoch !== undefined ? { turnEpoch } : {}),
+      });
+
+    it("goes back in line when that turn's error handling drops the SDK session — the next turn would not see it", async () => {
+      const { uuid, itemId, settle } = await steerOne();
+      const seq = items()[0].seq;
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+
+      dropSession(handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY));
+
       const [item] = items();
-      expect(item.state).toBe('queued');
+      expect(item).toMatchObject({ id: itemId, seq, state: 'queued' });
+      expect(item.stateReason).toBe(SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON);
       expect(item.steerUuid).toBeUndefined();
+      // The healthy end of the run drains it once, as its own turn in the new conversation.
+      await settle();
+      for (let i = 0; i < 4; i++) await tick();
+      expect(startWithContinuation).toHaveBeenCalledTimes(2);
+      expect(items()[0].state).toBe('resolved');
+    });
+
+    // Review R1 (P1) — a drop need not follow a `discarded`: the turn can die before its result (no settlement), or
+    // its result can say success while the executor fails after it (prompt too long, no fallback) — `completed`.
+    for (const after of ['nothing', 'completed'] as const) {
+      it(`goes back in line when the session is dropped after a read with ${after === 'nothing' ? 'no settlement' : 'a completed settlement'}`, async () => {
+        const { uuid, settle } = await steerOne();
+        await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+        if (after === 'completed') await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
+
+        dropSession(handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY));
+
+        expect(items()[0]).toMatchObject({
+          state: 'queued',
+          stateReason: SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON,
+        });
+        await settle();
+      });
+    }
+
+    // Review R1 (P1) — a run starting meanwhile (a `Send now` replacement) does not retire the reading run's record.
+    it('a run starting before the reading run drops the session does not take the read off record', async () => {
+      const { uuid, settle } = await steerOne();
+      const readingEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      handlerAny.observeDispatcherNotice({
+        type: 'run-started',
+        sessionKey: SESSION_KEY,
+        runId: 99,
+        turnEpoch: readingEpoch + 1,
+        kind: 'send-now',
+      });
+
+      dropSession(readingEpoch);
+
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    it('a drop by an OLDER run than the one that read it leaves the read alone — that run holds its own transcript', async () => {
+      const { uuid, settle } = await steerOne();
+      const readingEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+
+      dropSession(readingEpoch - 1);
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      await settle();
+    });
+
+    // Review R1 (P1) — the read stays on record past a failed run: the retry that carries it can be the one that drops
+    // the session (an unusable resume, a terminal repair failure).
+    it('a read of a failed run goes back in line when the RETRY drops the session', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      expect(items()[0].state).toBe('resolved');
+
+      // The host retry runs; its resume fails and the executor starts the conversation over.
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const retry = handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await tick();
+      dropSession(handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY));
+
+      expect(items()[0]).toMatchObject({
+        state: 'queued',
+        stateReason: SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON,
+      });
+      gate.resolve({ hasPendingChoice: false });
+      await retry;
+      for (let i = 0; i < 4; i++) await tick();
+      expect(items()[0].state).toBe('resolved');
+    });
+
+    // Review R5 — a read its own run discarded (an API error, or a read after a held healthy result) is confirmed only
+    // by a LATER run's healthy turn; once one carried it, a drop reopens nothing.
+    it('a session dropped after a LATER healthy run reopens nothing — that run carried the read', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      await settle();
+      for (let i = 0; i < 4; i++) await tick();
+      // Its own run ended healthy, but its settlement said this message did not run there.
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      await handler.handleMessage(message({ ts: '444.555', text: '다음 지시' }), say());
+      for (let i = 0; i < 4; i++) await tick();
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
+
+      dropSession();
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+    });
+
+    // Review R2 (P1) — a dispatcher run that settled `safe` without running a model turn (a host command) carried no
+    // transcript: it confirms nothing. Only the executor's healthy-turn signal does.
+    it('a run that settles safe without a model turn confirms nothing — a later drop still reopens the read', async () => {
+      const { uuid, settle } = await steerOne();
+      const readingEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      handlerAny.observeDispatcherNotice({
+        type: 'run-settled',
+        sessionKey: SESSION_KEY,
+        report: {
+          sessionKey: SESSION_KEY,
+          runId: 77,
+          turnEpoch: readingEpoch + 1,
+          kind: 'initial',
+          outcome: { result: 'safe' },
+          itemDisposition: 'none',
+          canDrain: true,
+        },
+      });
+
+      dropSession(readingEpoch + 1);
+
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    // Review R2 (P1) — a model turn that acted on the message and then asked a question ended healthy: the read is
+    // carried, and a later drop must not send it again.
+    it('a healthy turn that ends on a question confirms the read', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      handlerAny.streamExecutor.deps.onTurnCompleted({
+        sessionKey: SESSION_KEY,
+        turnEpoch: handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY),
+      });
+
+      dropSession();
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
+      await settle();
+    });
+
+    // Review R2 (P2) — a reopen whose write throws keeps the record, so the next drop can still bring the row back.
+    it('a reopen that cannot be written stays on record for the next drop', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      const reopen = vi.spyOn(handlerAny.followupDispatcher, 'reopenConsumed').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+
+      dropSession();
+      expect(items()[0].state).toBe('resolved');
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      dropSession();
+      expect(items()[0].state).toBe('queued');
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
+      reopen.mockRestore();
+      await settle();
+    });
+
+    // Review R2 (P2) — a deleted session runs no turn again: nothing would ever confirm or drop its reads.
+    it('deleting the session takes its reads off record', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      handlerAny.cancelFollowupsOfDeletedSession(SESSION_KEY, registrySession, '테스트');
+
+      expect(handlerAny.followupReadUnconfirmed.size).toBe(0);
+      await settle();
+    });
+
+    // Review R2 — the read signal from the CLI's frame loop names no run: the read belongs to the run the message was
+    // pushed into, not to a `Send now` replacement that holds the slot by the time the read arrives.
+    it('a read signalled after a replacement took the slot belongs to the run it was pushed into', async () => {
+      const { uuid, settle } = await steerOne();
+      const pushedEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      const live = vi.spyOn(handlerAny.followupDispatcher, 'liveTurnEpoch').mockReturnValue(pushedEpoch + 1);
+      claudeHandler.setSteerSignals.mock.calls[0][0].read(SESSION_KEY, uuid);
+      await tick();
+      live.mockRestore();
+
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.turnEpoch).toBe(pushedEpoch);
+      // The pushed-into run drops the session: its read goes back in line.
+      dropSession(pushedEpoch);
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    // Review R3 (P1) — the record outlives a restart: the incident's read → 429 sequence, a restart during the
+    // backoff, and a retry that cannot resume the session still brings the row back.
+    it('a read on record survives a restart: the restarted host reopens it when the retry drops the session', async () => {
+      const { uuid, itemId, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      expect(readRecordRows).toEqual([
+        expect.objectContaining({ uuid, sessionKey: SESSION_KEY, queueKey: SESSION_KEY }),
+      ]);
+
+      // The process restarts: a new host loads the queue and the read record from disk.
+      const snapshot = JSON.parse(JSON.stringify(saved[saved.length - 1]));
+      const restarted = new SlackHandler({ client: {}, assistant: vi.fn() } as any, claudeHandler as any, {} as any, {
+        followupQueueStore: { load: () => snapshot, save: () => {}, recoveryWarning: undefined },
+        followupReadRecordStore: readRecordStore,
+      }) as any;
+      restarted.slackApi = handlerAny.slackApi;
+      expect(restarted.getFollowupQueue().get(SESSION_KEY, itemId).state).toBe('resolved');
+      expect(restarted.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      restarted.streamExecutor.deps.onSdkSessionDropped({ sessionKey: SESSION_KEY });
+
+      expect(restarted.getFollowupQueue().get(SESSION_KEY, itemId)).toMatchObject({
+        state: 'queued',
+        stateReason: SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON,
+      });
+      expect(readRecordRows).toEqual([]);
+    });
+
+    it('confirmation and reopening both leave the durable record', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(readRecordRows.map((row: any) => row.uuid)).toEqual([uuid]);
+      await settle(); // a healthy turn
+      expect(readRecordRows).toEqual([]);
+    });
+
+    // Review R3 (P2) — a reopen whose write failed is owed: the next healthy turn (on the NEW conversation) retries
+    // it instead of confirming it away.
+    it('a reopen that failed is retried by the next healthy turn, not confirmed away', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      const reopen = vi.spyOn(handlerAny.followupDispatcher, 'reopenConsumed').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      dropSession();
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.pendingReopen).toBe(true);
+      expect(readRecordRows).toEqual([expect.objectContaining({ uuid, pendingReopen: true })]);
+
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY });
+
+      expect(items()[0].state).toBe('queued');
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
+      reopen.mockRestore();
+      await settle();
+    });
+
+    // Review R3 (P2) — a deletion the queue refuses keeps the session, and with it the session's reads.
+    it('a session deletion whose cancel throws keeps the reads on record', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await handler.handleMessage(message({ ts: '444.555', text: '다른 대기 지시' }), say());
+      const cancel = vi.spyOn(handlerAny.getFollowupQueue(), 'cancelSession').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+
+      expect(() => handlerAny.cancelFollowupsOfDeletedSession(SESSION_KEY, registrySession, '테스트')).toThrow();
+
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+      cancel.mockRestore();
+      await settle();
+    });
+
+    // Review R4 (P1) — the record reaches disk before the queue resolves the row, so no crash between the two writes
+    // can leave a resolved row with nothing to bring it back.
+    it('writes the read record before the queue resolves the row', async () => {
+      const { uuid, settle } = await steerOne();
+      const seenOnDisk: boolean[] = [];
+      const original = handlerAny.followupDispatcher.markConsumed.bind(handlerAny.followupDispatcher);
+      const consume = vi.spyOn(handlerAny.followupDispatcher, 'markConsumed').mockImplementation((...args: any[]) => {
+        seenOnDisk.push(readRecordRows.some((row: any) => row.uuid === uuid));
+        return original(...args);
+      });
+
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+
+      expect(seenOnDisk).toEqual([true]);
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      consume.mockRestore();
+      await settle();
+    });
+
+    it("leaves no record for a read that consumed nothing of ours (a turn's opening message)", async () => {
+      const { settle } = await startBusyTurn();
+
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid: 'opening-message-uuid', phase: 'read' });
+
+      expect(readRecordRows).toEqual([]);
+      expect(handlerAny.followupReadUnconfirmed.size).toBe(0);
+      await settle();
+    });
+
+    // Review of Legends on #1615 — a Send-now overlap: older run A ends healthy after newer run B already read its own
+    // steer. A confirms only reads up to its own generation; B's read stays on record and is reopened by B's drop.
+    it('an older run ending healthy does not confirm a newer run’s read', async () => {
+      const { uuid: uuidA, settle } = await steerOne();
+      const epochA = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid: uuidA, phase: 'read', turnEpoch: epochA });
+      // Run B's read (pushed under B's generation) arrives while A is still ending.
+      const queue = handlerAny.getFollowupQueue();
+      const rowB = queue.enqueue(SESSION_KEY, message({ ts: '555.666', text: 'B가 읽은 지시' }), {});
+      queue.steer(SESSION_KEY, rowB.item.id, rowB.item.epoch, 'uuid-b');
+      handlerAny.followupSteerEpochs.set('uuid-b', epochA + 1);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid: 'uuid-b', phase: 'read', turnEpoch: epochA + 1 });
+
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY, turnEpoch: epochA });
+
+      expect(handlerAny.followupReadUnconfirmed.has(uuidA)).toBe(false);
+      expect(handlerAny.followupReadUnconfirmed.has('uuid-b')).toBe(true);
+      dropSession(epochA + 1);
+      expect(queue.get(SESSION_KEY, rowB.item.id).state).toBe('queued');
+      expect(items().find((item: any) => item.id !== rowB.item.id).state).toBe('resolved');
+      await settle();
+    });
+
+    // Review R5 (P1) — the CLI read M after a held healthy result, then exited before M's own result: the settlement
+    // discards M's uuid, and that earlier healthy result must not confirm it.
+    it('a read its own run discarded is not confirmed by that run’s healthy end', async () => {
+      const { uuid, settle } = await steerOne();
+      const epoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY, turnEpoch: epoch });
+
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.confirmAfter).toBe(epoch);
+      dropSession(epoch);
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    // Review R5 (P2) — `/new` left the old transcript behind on purpose: a later drop of the NEW conversation does not
+    // bring back a message that went into the old one.
+    it('a drop of another transcript does not reopen a read that went into the one a reset left behind', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.sdkSessionId).toBe('sess-1');
+
+      handlerAny.streamExecutor.deps.onSdkSessionDropped({ sessionKey: SESSION_KEY, sdkSessionId: 'sess-after-new' });
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      handlerAny.streamExecutor.deps.onSdkSessionDropped({ sessionKey: SESSION_KEY, sdkSessionId: 'sess-1' });
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    // Review R5 (P1) — a record that never reached disk could not survive a restart: that read falls back to the old
+    // reopen (at worst a second delivery, never a loss).
+    it('a read whose record could not be written goes back in line when its turn fails, as before', async () => {
+      const { uuid, settle } = await steerOne();
+      const save = vi.spyOn(readRecordStore, 'save').mockImplementation(() => {
+        throw new Error('read-only file system');
+      });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(items()[0].state).toBe('resolved');
+
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+
+      expect(items()[0]).toMatchObject({
+        state: 'queued',
+        stateReason: SlackHandler.FOLLOWUP_READ_UNRECORDED_REASON,
+      });
+      save.mockRestore();
       await settle();
     });
 
@@ -5805,7 +6388,9 @@ describe('SlackHandler — follow-up queue host', () => {
       await settle();
     });
 
-    it('cleans up the steered files once the turn settled the message', async () => {
+    // 06 §6.12 — the files go once a healthy model turn confirmed the message (the executor's `onTurnCompleted`), not
+    // at the receipt: a successful result can still be turned into a retry that opens them.
+    it('cleans up the steered files once a healthy turn confirmed the message', async () => {
       const cleanupTempFiles = vi.fn().mockResolvedValue(undefined);
       const processed = [{ name: 'log.txt', path: '/tmp/log.txt', isImage: false }];
       processFiles.mockResolvedValue({ files: processed, shouldContinue: true });
@@ -5833,9 +6418,10 @@ describe('SlackHandler — follow-up queue host', () => {
       );
 
       await lifecycle()({ sessionKey: SESSION_KEY, uuid: steerTurn.mock.calls[0][1].uuid, phase: 'completed' });
+      expect(cleanupTempFiles).not.toHaveBeenCalled();
 
-      expect(cleanupTempFiles).toHaveBeenCalledWith(processed);
       await settle();
+      await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledWith(processed));
     });
 
     /**
@@ -5910,8 +6496,10 @@ describe('SlackHandler — follow-up queue host', () => {
           origin: { by: 'user', steered: true },
         },
       );
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
+      // Files copied first; deleted once the healthy turn confirmed the message (06 §6.12).
+      expect(order).toEqual(['capture', 'record']);
       await settle();
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
     });
 
     /**
@@ -5930,9 +6518,11 @@ describe('SlackHandler — follow-up queue host', () => {
 
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
 
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
+      expect(order).toEqual(['capture', 'record']);
       expect(record).toHaveBeenCalledTimes(1);
       await settle();
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+      expect(record).toHaveBeenCalledTimes(1);
     });
 
     it('deletes a read message’s files at the turn-end sweep when no turn-end receipt came', async () => {
@@ -5942,6 +6532,64 @@ describe('SlackHandler — follow-up queue host', () => {
 
       await settle();
       await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+    });
+
+    // Review R1 (P2) on 06 §6.12 — the read stands after a failed turn, so the retry resumes a transcript whose prompt
+    // names these paths: the files stay until a healthy run end confirms the read.
+    it('a read message its turn failed after keeps its files until a healthy run end', async () => {
+      const { uuid, settle, order } = await steerWithFile('이것도 같이 봐줘');
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      for (let i = 0; i < 4; i++) await tick();
+      expect(order).toEqual(['capture', 'record']);
+
+      // The next run (the person's message) ends healthy: the read is final, its files go.
+      await handler.handleMessage(message({ ts: '1792900000.000200', text: '다시 해줘' }), say());
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+    });
+
+    // Review R4 (P2) — uploads live under DATA_DIR and outlive the process: the record keeps their paths, so a
+    // restarted host still releases them when the read is confirmed.
+    it('keeps the held files on the durable record, so a restarted host releases them', async () => {
+      const { uuid, settle, processed } = await steerWithFile('이것도 같이 봐줘');
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      expect(readRecordRows[0].files).toEqual(processed);
+
+      const restarted = new SlackHandler({ client: {}, assistant: vi.fn() } as any, claudeHandler as any, {} as any, {
+        followupQueueStore: { load: () => undefined, save: () => {}, recoveryWarning: undefined },
+        followupReadRecordStore: readRecordStore,
+      }) as any;
+      const cleanupTempFiles = vi.fn().mockResolvedValue(undefined);
+      restarted.fileHandler = { cleanupTempFiles };
+
+      // The restarted host's next run is a later generation than the one that read it.
+      restarted.streamExecutor.deps.onTurnCompleted({
+        sessionKey: SESSION_KEY,
+        turnEpoch: readRecordRows[0].confirmAfter + 1,
+      });
+
+      await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledWith(processed));
+      expect(readRecordRows).toEqual([]);
+    });
+
+    it('…and lets them go when the session is dropped — the drain fetches the row’s files again', async () => {
+      const { uuid, settle, order } = await steerWithFile('이것도 같이 봐줘');
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      expect(order).toEqual(['capture', 'record']);
+
+      handlerAny.streamExecutor.deps.onSdkSessionDropped({ sessionKey: SESSION_KEY });
+
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+      expect(items()[0].state).toBe('queued');
+      await settle();
     });
 
     // The sweep also runs at ANOTHER turn's end while this one works: a `Send now` takes the slot
@@ -5966,7 +6614,13 @@ describe('SlackHandler — follow-up queue host', () => {
     // Whose files a sweep may delete is decided by the run that read them, not by "some turn is
     // live": a `Send now` puts run B in the slot while run A is still ending, and A's end sweeps the
     // session. A's files go; the files of a message B read stay; A's read is final (review #1178).
-    it("a sweep under a replacement turn releases the old turn's files and keeps the new turn's", async () => {
+    /** A healthy model turn of the run of `turnEpoch` (06 §6.12, the executor's hook): every read up to it is final. */
+    const healthyEnd = (turnEpoch: number) =>
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY, turnEpoch });
+
+    // 06 §6.12 (review R1, P2): the cut turn A's read is not confirmed until a run ends healthy — B resumes A's
+    // transcript, whose prompt names A's files. A's note leaves the turn's bookkeeping; the files wait on its record.
+    it("a sweep under a replacement turn hands the old turn's files to its read record and keeps the new turn's", async () => {
       const { uuid: uuidA, settle, order, processed } = await steerWithFile('A가 읽은 지시');
       await lifecycle()({ sessionKey: SESSION_KEY, uuid: uuidA, phase: 'read' });
       const epochA = handlerAny.followupReadSteers.get(uuidA).turnEpoch;
@@ -5981,14 +6635,17 @@ describe('SlackHandler — follow-up queue host', () => {
       await handlerAny.sweepSteeredFollowups(SESSION_KEY);
 
       const cleanup = handlerAny.fileHandler.cleanupTempFiles;
-      expect(cleanup).toHaveBeenCalledTimes(1);
-      expect(cleanup).toHaveBeenCalledWith(processed);
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(order).toEqual(['capture', 'record']);
       expect([...handlerAny.followupReadSteers.keys()]).toEqual(['uuid-b']);
       expect(handlerAny.followupSteerFiles.get('uuid-b')).toBe(filesB);
       // A's turn is over: a late `discarded` for its message reopens nothing.
       await lifecycle()({ sessionKey: SESSION_KEY, uuid: uuidA, phase: 'discarded' });
       expect(items()[0].state).toBe('resolved');
+      // B ends healthy: A's read is final and its files go; B's own stay with B's turn.
+      healthyEnd(epochB);
+      await vi.waitFor(() => expect(cleanup).toHaveBeenCalledWith(processed));
+      expect(cleanup).toHaveBeenCalledTimes(1);
 
       handlerAny.followupReadSteers.delete('uuid-b');
       handlerAny.followupSteerFiles.delete('uuid-b');
@@ -6009,8 +6666,11 @@ describe('SlackHandler — follow-up queue host', () => {
 
       expect(handlerAny.followupReadSteers.get(uuid).turnEpoch).toBe(epochA);
       await handlerAny.sweepSteeredFollowups(SESSION_KEY); // A's end, B still live
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
       expect(handlerAny.followupReadSteers.size).toBe(0);
+      // A was cut, not ended healthy: the files wait on A's read record until a healthy end (06 §6.12).
+      expect(order).toEqual(['capture', 'record']);
+      healthyEnd(epochA + 1);
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
 
       vi.mocked(handlerAny.followupDispatcher.liveTurnEpoch).mockRestore();
       await settle();
@@ -6048,7 +6708,10 @@ describe('SlackHandler — follow-up queue host', () => {
       await handlerAny.sweepSteerBuckets(SESSION_KEY);
       expect(cleanupTempFiles).not.toHaveBeenCalled();
 
-      await settle(); // the turn ends with no settlement: its sweep releases what it read
+      // The turn ends healthy with no settlement — the executor reports it under the canonical key, as it reported
+      // the read — and its sweep releases what it read.
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: WORK_KEY });
+      await settle();
       await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledTimes(1));
       expect(cleanupTempFiles).toHaveBeenCalledWith(processed);
       expect(queue.get(WORK_KEY, parked.item.id).state).toBe('resolved');
@@ -6534,10 +7197,11 @@ describe('SlackHandler — follow-up queue host', () => {
       // The uuid bookkeeping is kept too: the settlement that eventually names
       // this uuid still finds the files and the item.
       await handlerAny.streamExecutor.deps.onSteerLifecycle({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
-      expect(cleanupTempFiles).toHaveBeenCalledWith(processed);
       expect(items()[0].state).toBe('resolved');
 
       await settle();
+      // …and deleted once the healthy turn confirmed the message (06 §6.12).
+      await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledWith(processed));
     });
 
     it('releases the steer artifacts once the item really left `steered`', async () => {
@@ -6661,10 +7325,15 @@ describe('SlackHandler — follow-up queue host', () => {
           origin: { by: 'user', steered: true },
         },
       );
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
+      // Review R3 (P2) on 06 §6.12 — the cancel's receipt is a consumption like `completed`: the read goes on record
+      // (no later receipt can move this row any more) and its files wait for a healthy turn to confirm it.
+      expect(order).toEqual(['capture', 'record']);
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
       await handlerAny.streamExecutor.deps.onSteerLifecycle({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
       expect(record).toHaveBeenCalledTimes(1);
       await settle();
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
     });
 
     /**
@@ -7015,7 +7684,7 @@ describe('SlackHandler — follow-up queue host', () => {
 
     it('still says a halted drain will not run it — the one thing a reaction cannot carry', async () => {
       const { settle } = await startBusyTurn();
-      vi.spyOn(handlerAny.followupDispatcher, 'drainHalt').mockReturnValue({
+      vi.spyOn(handlerAny.followupDispatcher, 'steerBlockingHalt').mockReturnValue({
         reason: 'error',
         detail: '큐 저장 실패',
       } as never);

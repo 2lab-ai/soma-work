@@ -37,6 +37,7 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { readUuidList, STEER_SETTLEMENT_SUBTYPE } from '../steer-settlement';
 import type { AgentContent, AgentStopReason, AgentStreamEvent, AgentUsage } from '../stream-types';
+import { isHealthyTurnResult } from '../turn-result-health';
 
 /**
  * Cost calculator dependency (`calculateTokenCost`, injected by claude-handler)
@@ -538,6 +539,9 @@ export function createSdkMessageMapper(deps: SdkMessageMapperDeps): SdkMessageMa
     const stopReason = mapStopReason(m.stop_reason);
     const subtype = typeof m.subtype === 'string' ? m.subtype : undefined;
     const isError = m.is_error === true || (typeof subtype === 'string' && subtype.startsWith('error_'));
+    // 06 §6.12 — a success-shaped result can still be no healthy end (`is_error`, a non-`completed`
+    // `terminal_reason`): said on the event, so the host never reads it as the transcript carried.
+    const unhealthy = isHealthyTurnResult(m) ? {} : { unhealthy: true as const };
 
     if (subtype === 'success' && typeof m.result === 'string') {
       events.push({
@@ -546,6 +550,7 @@ export function createSdkMessageMapper(deps: SdkMessageMapperDeps): SdkMessageMa
         finalText: m.result,
         durationMs: typeof m.duration_ms === 'number' ? m.duration_ms : undefined,
         usage,
+        ...unhealthy,
       });
     } else if (isError) {
       events.push({
@@ -565,6 +570,7 @@ export function createSdkMessageMapper(deps: SdkMessageMapperDeps): SdkMessageMa
         stopReason,
         durationMs: typeof m.duration_ms === 'number' ? m.duration_ms : undefined,
         usage,
+        ...unhealthy,
       });
     }
 
