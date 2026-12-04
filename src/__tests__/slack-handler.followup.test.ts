@@ -2133,6 +2133,50 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(m1().state).toBe('resolved');
     });
 
+    // The whole incident timeline, with the signals the production ClaudeHandler reports on the real CLI
+    // (`claude-handler.steer-read-429.real-cli.test.ts`: read → settled discarded → a 429 result; the resumed retry
+    // already carries the message once). Before the fix the drain opened a new turn with it after the retry: twice.
+    it('the model gets the read message once across the timeline: next message fails too, the retry runs healthy', async () => {
+      const M1_TEXT = '필요한 preps 모두 포함해줘';
+      const carries = (value: unknown): boolean => {
+        const seen = new WeakSet<object>();
+        const json = JSON.stringify(value, (_key, v) => {
+          if (typeof v === 'function') return undefined;
+          if (v && typeof v === 'object') {
+            if (seen.has(v)) return undefined;
+            seen.add(v);
+          }
+          return v;
+        });
+        return typeof json === 'string' && json.includes(M1_TEXT);
+      };
+      const { m1 } = await readThenFail();
+      expect(m1()).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+
+      // The person's next message runs at once and dies on the 429 too.
+      lastTurnSucceeded = false;
+      await handler.handleMessage(message({ ts: '444.555', text: 'curl 결과 붙여넣기' }), say());
+      for (let i = 0; i < 4; i++) await tick();
+      lastTurnSucceeded = true;
+      // The host retry resumes the transcript and ends healthy: the halt lifts and the drain runs.
+      await handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      for (let i = 0; i < 10; i++) await tick();
+
+      const steers = (claudeHandler.steerTurn as ReturnType<typeof vi.fn>).mock.calls.filter((call) =>
+        carries(call[1]),
+      );
+      const turnsOpenedWithM1 = startWithContinuation.mock.calls.filter((call: unknown[]) => carries(call));
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toBeUndefined();
+      expect({ steers: steers.length, turnsOpenedWithM1: turnsOpenedWithM1.length }).toEqual({
+        steers: 1,
+        turnsOpenedWithM1: 0,
+      });
+      expect(m1()).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+    });
+
     it('steers a message sent during the next run into it — no "halted" notice for an item-less error', async () => {
       await readThenFail();
       const steerTurn = vi.fn().mockReturnValue(true);

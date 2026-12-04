@@ -160,3 +160,29 @@ Status: **shipped** — R3에서 4/5 성립 + 결함 1건(#233) → R3b에서 �
 | R6-4 | R6-1~3 | dev 실측 | dev 배포 뒤 S9·S11을 실제 스레드에서 관측(로그 `item-consumed` 뒤 429 → 행 `resolved`, 재전달 없음) | — | 🚪 | 풀 429를 일부러 만들 수 없다 — 다음 자연 발생을 로그로 대조 | 머지 후 | — | 2026-12-04 |
 
 열린 결정(기록만): 항목 없는 정지 중 사람이 새 메시지를 유휴 스레드에 보내면 A26으로 바로 실행되고, 읽히지 않은 채 되돌아간 행은 그 뒤에 선다(#911 · A42). 읽힌 행은 R6-1로 더는 줄에 서지 않으므로 이번 사고의 순서 역전은 사라진다. 읽히지 않은 행의 순서는 바꾸지 않았다.
+
+## R7 (part) — R6-4 closed 2026-12-04
+
+- measured 1✅ 2🚪 · result: 사고 조건을 dev와 같은 실 CLI로 재현해 수정 전 2회 · 수정 후 1회 전달을 확인 · closed rows: R6-4 · commit/PR: 이 행을 옮긴 PR(회귀 시험 2개) · 열린 채 R7에 남음: R6-8 · R6-10(#1617)
+
+### Closed rows
+
+| ID | Source | Universe Item | Observable Acceptance | AS-IS Evidence | Status | Gap | Dispatch | Verification Evidence | Last Measured |
+|---|---|---|---|---|---|---|---|---|---|
+| R6-4 | R6-1~3 | dev 실측 | 사고 조건(스티어 읽힘 → 풀 429 → 호스트 재시도)에서 모델이 그 메시지를 한 번만 받는다: 행 `resolved(consumed)` 유지, 재시도가 resume한 transcript에 1회, 드레인 0회 | — | ✅ | 풀 429는 dev에서 일부러 만들 수 없어 dev와 같은 CLI 2.1.321 · SDK 0.3.321을 429를 내는 로컬 Messages API 앞에 두고 재현 | 이 PR | 실 CLI 위 운영 `ClaudeHandler`: 호스트가 받는 신호 `read(M1)` → `settled discarded=[M1]` → `is_error` `api_error` 429, resume 요청에 M1 1회(`claude-handler.steer-read-429.real-cli.test.ts`). 그 신호로 같은 타임라인(다음 메시지도 429, 재시도 건강): 81500625a(수정 전) = 모델이 M1을 2회(스티어 1 + 새 턴 1, 행 `queued` "읽은 턴이 정상 종료되지 않아 큐로 되돌림"), 02f94a336 = 1회 · 행 `resolved(consumed)` (`slack-handler.followup.test.ts` RED → GREEN). dev 0.3.186: 배포 뒤 자연 발생 0건 — 다음 발생은 `re-verified` 줄로 | 2026-12-04 |
+
+### Round section (as it was in loop.md)
+
+## 라운드 7 — 배포 뒤 실측 · 넘긴 잔여 (2026-12-04~)
+
+R6은 #1615(`02f94a336`)로 닫혔고 dev 0.3.186에 배포됐다(`loop.done.md` R6). R6-4는 실 CLI 재현으로 닫았다(아래 행). 남은 것: #1617로 넘긴 R6-8 · R6-10. 사고 조건은 배포 전 로그(2026-12-03 05:32~)에서 `item-consumed` 1회뿐이라 기다리지 않고 다음 자연 발생에 대조한다.
+
+대조 명령(dev 호스트): `grep -n "item-consumed\|Read follow-up stays read\|Read follow-up returned to the queue\|Read follow-up record" logs/stdout.log` → 같은 세션 키에서 `item-consumed` 뒤 429면 `Read follow-up stays read`가 찍히고 그 행의 두 번째 드레인이 없어야 한다. 기록 파일 `data/followup-read-unconfirmed.json`.
+
+| ID | Source | Universe Item | Observable Acceptance | AS-IS Evidence | Status | Gap | Dispatch | Verification Evidence | Last Measured |
+|---|---|---|---|---|---|---|---|---|---|
+| R6-10 | 리뷰 R4 P1·P2 | 한 번의 쓰기 · 부팅 판정 행 | 읽음 표시를 큐 행 위에 두어 소비와 표시가 한 커밋이 되고, 부팅이 "재시작 전에 읽힘"으로 닫은 행도 세션 버림 때 되돌아온다 | 기록이 별도 파일, 부팅 판정 행은 `consumed`가 아니라 되돌릴 수 없다(이전 코드와 같음) | 🚪 | 큐 행에 표시 필드 + `FollowupSnapshot` Lean 모델 갱신 | #1617 | — | 2026-12-04 |
+| R6-8 | 리뷰 R2 P2-6 | 게이트와 push 사이 | 첨부 다운로드 중 생긴 사람이 풀 정지도 push 직전에 본다 | 게이트 확인 → 다운로드(await) → push. 이 변경 전부터 있던 경쟁 | 🚪 | `dispatcher.steer` 안에서 동기 재확인 | #1617 | — | 2026-12-04 |
+| R6-4 | R6-1~3 | dev 실측 | 사고 조건(스티어 읽힘 → 풀 429 → 호스트 재시도)에서 모델이 그 메시지를 한 번만 받는다: 행 `resolved(consumed)` 유지, 재시도가 resume한 transcript에 1회, 드레인 0회 | — | ✅ | 풀 429는 dev에서 일부러 만들 수 없어 dev와 같은 CLI 2.1.321 · SDK 0.3.321을 429를 내는 로컬 Messages API 앞에 두고 재현 | 이 PR | 실 CLI 위 운영 `ClaudeHandler`: 호스트가 받는 신호 `read(M1)` → `settled discarded=[M1]` → `is_error` `api_error` 429, resume 요청에 M1 1회(`claude-handler.steer-read-429.real-cli.test.ts`). 그 신호로 같은 타임라인(다음 메시지도 429, 재시도 건강): 81500625a(수정 전) = 모델이 M1을 2회(스티어 1 + 새 턴 1, 행 `queued` "읽은 턴이 정상 종료되지 않아 큐로 되돌림"), 02f94a336 = 1회 · 행 `resolved(consumed)` (`slack-handler.followup.test.ts` RED → GREEN). dev 0.3.186: 배포 뒤 자연 발생 0건 — 다음 발생은 `re-verified` 줄로 | 2026-12-04 |
+
+열린 결정(기록만): 항목 없는 정지 중 사람이 새 메시지를 유휴 스레드에 보내면 A26으로 바로 실행되고, 읽히지 않은 채 되돌아간 행은 그 뒤에 선다(#911 · A42). 읽힌 행은 R6-1로 더는 줄에 서지 않으므로 이번 사고의 순서 역전은 사라진다. 읽히지 않은 행의 순서는 바꾸지 않았다.
