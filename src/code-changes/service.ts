@@ -2,11 +2,18 @@
  * The host side of the code-changes collector (.prd/27 §1): which session a run is for, what it reads from that session,
  * and what it writes back — the summary on the session (persisted), the card pushed, the result handed on (metrics).
  * A run writes only while the key still names the same, not terminated session (a close or a /new can land meanwhile).
+ *
+ * A node card (RN-7, #1538): its checkouts are on its node. With the node reads installed (`nodeCard` — both remote-node
+ * switches on) it is collected the same way, into the same document, its node reading the checkouts: its folder on the
+ * node is the one root. Its node offline: nothing is collected (the stored document stands; a refresh says
+ * `node-offline`). A read that fails part-way writes nothing. Without the node reads, a node card is not collected and
+ * nothing of this host is read for it (as before RN-7).
  */
 
 import { type GitHubIssueMeta, type IssueTreeNote, prTreeEntries, refreshIssueEntries } from '../issue-tree/relations';
 import { fetchGitHubIssueMeta, fetchGitHubPullDetail, fetchGitHubPullFiles } from '../link-metadata-fetcher';
 import { sessionDirs, sessionStartMs } from '../session-pr-reconciler';
+import type { CheckoutInput, CheckoutRead } from './checkout-changes';
 import {
   type CollectDeps,
   type CollectResult,
@@ -34,6 +41,15 @@ export interface SessionLike {
   nodePlacement?: unknown;
 }
 
+/** RN-7 — a node card's collect: its folder on its node, and the node's reads of it (`src/remote-node/node-reads.ts`). */
+export interface NodeCardCollect {
+  /** The card's folder on the node: the collect's one root. */
+  readonly folder: string;
+  online(): boolean;
+  listCheckoutDirs(dirs: string[], max: number): Promise<{ dirs: string[] }>;
+  checkoutChanges(input: CheckoutInput): Promise<CheckoutRead | undefined>;
+}
+
 export interface CodeChangesServiceDeps<S extends SessionLike> {
   getSessionByKey: (key: string) => S | undefined;
   allSessions: () => Iterable<[string, S]>;
@@ -55,6 +71,11 @@ export interface CodeChangesServiceDeps<S extends SessionLike> {
   fetchIssue?: (owner: string, repo: string, number: number) => Promise<GitHubIssueMeta | undefined>;
   scheduler?: SchedulerOptions;
   logger?: { debug: (msg: string, meta?: Record<string, unknown>) => void };
+  /**
+   * RN-7 — a node card's collect through its node (installed with both remote-node switches on); undefined for a card
+   * it may not read. Absent: a node card is not collected.
+   */
+  nodeCard?: (session: S) => NodeCardCollect | undefined;
 }
 
 /** How long the dashboard's refresh waits for a run before it answers with what is stored. */
@@ -96,31 +117,52 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
     }
   }
 
+  /** RN-7 — the node card's collect, or undefined (no node reads, or a card they refuse). */
+  function nodeCollectOf(session: S): NodeCardCollect | undefined {
+    try {
+      return deps.nodeCard?.(session);
+    } catch (error) {
+      deps.logger?.debug('code-changes: a node card is not read', { error: (error as Error)?.message });
+      return undefined;
+    }
+  }
+
   async function run(key: string): Promise<void> {
     const session = deps.getSessionByKey(key);
-    // #1533 (R21) — a node card's checkouts are on its node: this host has nothing of it to collect (RN-7).
-    if (!session || session.terminated || !session.conversationId || isNodeCard(session)) {
+    if (!session || session.terminated || !session.conversationId) {
       turnDirs.delete(key);
       return;
     }
+    // #1533 → RN-7 — a node card's checkouts are on its node: read there, never here (and not at all without the reads,
+    // or with the node offline — the stored document stands).
+    const node = isNodeCard(session) ? nodeCollectOf(session) : undefined;
+    if (isNodeCard(session)) {
+      turnDirs.delete(key);
+      if (!node?.online()) return;
+    }
     const turn = turnDirs.get(key);
-    const dirs = sessionDirs(
-      session as Record<string, unknown>,
-      turn && turn.session === session ? turn.dir : undefined,
-    );
+    const dirs = node
+      ? [node.folder]
+      : sessionDirs(session as Record<string, unknown>, turn && turn.session === session ? turn.dir : undefined);
     if (dirs.length === 0) return;
     const readFrom = collectDeps.now();
     const result = await collectCodeChanges(
       {
         conversationId: session.conversationId,
         owner: { id: session.ownerId ?? '', name: session.ownerName ?? '' },
-        sessionRoot: session.sessionWorkingDir ?? sessionRootOf(dirs),
+        sessionRoot: node ? node.folder : (session.sessionWorkingDir ?? sessionRootOf(dirs)),
         dirs,
         startedAt: sessionStartMs(session),
         commitsSince: countingSince,
         prUrls: sessionPrUrls(session),
       },
-      collectDeps,
+      node
+        ? {
+            ...collectDeps,
+            listCheckoutDirs: (d, max) => node.listCheckoutDirs(d, max),
+            checkoutChanges: (input) => node.checkoutChanges(input),
+          }
+        : collectDeps,
     );
     const live = deps.getSessionByKey(key);
     if (live !== session || live.terminated) return;
@@ -207,12 +249,15 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
     /**
      * The dashboard asked for fresh changes of a conversation: run now for its live session (waiting at most
      * REFRESH_WAIT_MS). False when no live session holds the conversation (a closed card shows what is stored), or a
-     * node card does (#1533 — nothing here to collect).
+     * node card does and there are no node reads (#1533 — nothing here to collect). RN-7: `node-offline` when a node
+     * card's node is not online (before the run, or once it is over) — the stored document is what there is.
      */
-    async refresh(conversationId: string, waitMs = REFRESH_WAIT_MS): Promise<boolean> {
+    async refresh(conversationId: string, waitMs = REFRESH_WAIT_MS): Promise<boolean | 'node-offline'> {
       for (const [key, s] of deps.allSessions()) {
         if (s.conversationId !== conversationId || s.terminated) continue;
-        if (isNodeCard(s)) return false;
+        const node = isNodeCard(s) ? nodeCollectOf(s) : undefined;
+        if (isNodeCard(s) && !node) return false;
+        if (node && !node.online()) return 'node-offline';
         let timer: NodeJS.Timeout | undefined;
         await Promise.race([
           scheduler.trigger(key, { immediate: true }),
@@ -222,6 +267,7 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
           }),
         ]);
         if (timer) clearTimeout(timer);
+        if (node && !node.online()) return 'node-offline';
         return true;
       }
       return false;

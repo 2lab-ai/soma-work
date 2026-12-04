@@ -25,7 +25,7 @@ export type { CodeChangesSummary };
 
 export const CHANGE_LAYERS: readonly ChangeLayer[] = ['uncommitted', 'committed', 'pr', 'merged'];
 
-// The checkout's shapes are the shared reader's (RN-7 #1538 — the node runs it too): `@soma/remote-node/checkout-types`.
+// The checkout's shapes are the shared reader's (RN-7 #1538 — the node runs it too): `packages/remote-node/src/checkout-types.ts`.
 export type {
   ChangedFile,
   ChangedFileStatus,

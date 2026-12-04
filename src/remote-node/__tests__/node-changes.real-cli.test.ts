@@ -2,10 +2,12 @@
  * RN-7 gate (#1538, .prd/42 §9 — V7.1, R9 · R21): a node card's code changes, PR heads and files are read from its node
  * — after its turn has ended, with no turn alive — end to end with the pinned Claude Code CLI:
  *
- *   the real CLI's Bash, in the card's folder on the node (sandboxed), makes a repository with a commit, a work branch
- *   on a GitHub remote, an uncommitted change and a link to another card's file → the turn ends → the main side's
- *   reader (`services.nodeCardReads`) asks the RN-2a agent over the real hub's control connection → the node runs the
- *   shared checkout reader on its own disk → the main side's collect writes the same document a main card gets.
+ *   the card's folder on the node holds the owner's checkout (a commit, a work branch on a GitHub remote — made on the
+ *   node's disk beforehand: the node's sandbox refuses a turn's write into `.git/config` and `.git/hooks`, so a turn
+ *   cannot `git init`) → the real CLI's Bash, in that folder (sandboxed), makes an uncommitted change → the turn ends →
+ *   the main side's reader (`services.nodeCardReads()` — this host has both remote-node switches on) asks the RN-2a
+ *   agent over the real hub's control connection → the node runs the shared checkout reader on its own disk → the main
+ *   side's collect writes the same document a main card gets.
  *
  * What it proves: the known diff (`-two` → `+TWO`) and commit, the work branch and its remote (what the PR reconcile asks
  * GitHub with), the file's exact bytes — and the refusals: a path out of the card's folder (refused here, the node never
@@ -27,19 +29,19 @@ import { registerNode } from '@soma/soma-agent/register';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getClaudeChildProcessRegistry } from '../../agent-runtime/claude-child-process-registry';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
+import { NodeOfflineError, NodeReadRefusedError } from '../../agent-runtime/node-placement';
 import {
   lastToolResults,
   type MockMessagesApi,
   type MockReply,
   startMockMessagesApi,
 } from '../../agent-runtime/remote/__fixtures__/mock-messages-api';
-import type { McpConfig, SlackContext } from '../../mcp-config-builder';
-import { NodeOfflineError, NodeReadRefusedError } from '../../agent-runtime/node-placement';
 import { createCodeChangesService } from '../../code-changes/service';
 import { CodeChangesStore } from '../../code-changes/store';
+import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import type { ConversationSession } from '../../types';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
-import { nodeCardCollect } from '../node-reads';
+import { type NodeCardReads, nodeCardCollect } from '../node-reads';
 
 const nodeRequire = createRequire(__filename);
 const SDK_DIR = path.dirname(nodeRequire.resolve('@anthropic-ai/claude-agent-sdk'));
@@ -64,6 +66,7 @@ let mock: MockMessagesApi;
 let main: RoutesServer;
 let agent: RunningAgent;
 let credentials: NodeCredentials;
+let nodeCardReads: NodeCardReads;
 const agentLog: string[] = [];
 const SECRET = 'another card’s secret 1538';
 let cardCounter = 0;
@@ -177,15 +180,6 @@ async function runTurn(card: Card, prompt: string, speaker = OWNER): Promise<Tur
   return { messages, error, stderr: getStderrBuffer() };
 }
 
-function resultOf(run: TurnRun) {
-  return run.messages.find((m): m is Extract<SDKMessage, { type: 'result' }> => m.type === 'result');
-}
-function initOf(run: TurnRun) {
-  return run.messages.find(
-    (m): m is Extract<SDKMessage, { type: 'system'; subtype: 'init' }> => m.type === 'system' && m.subtype === 'init',
-  );
-}
-
 /** Run `commands` as Bash calls one after another; the first line of each result, by step. */
 function scriptBash(commands: readonly string[]): Map<number, string> {
   const results = new Map<number, string>();
@@ -220,7 +214,12 @@ beforeAll(async () => {
     llmModels: () => [MODEL],
     // #1534 (V5.6) — an admin's turn reaches the node once the owner is told.
     notifyOwner: async () => undefined,
+    // Both remote-node switches on: the node card reads exist (RN-7 — with dispatch off there are none).
+    dispatch: true,
   });
+  const reads = await main.services.nodeCardReads();
+  if (!reads) throw new Error('both switches are on, yet the services have no node card reads');
+  nodeCardReads = reads;
   const resolveBinary = PLATFORM_BINARIES[`${process.platform}-${process.arch}`];
   if (!resolveBinary) throw new Error(`no pinned Claude Code binary for ${process.platform}-${process.arch}`);
   const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
@@ -281,34 +280,37 @@ describe('a node card’s code changes, PR heads and files, read from its node (
     const other = path.join(credentials.workRoot, 'another-card');
     fs.mkdirSync(other, { recursive: true });
     fs.writeFileSync(path.join(other, 'secret.txt'), SECRET);
-    const gitc = 'git -c user.name=t -c user.email=t@t';
-    const results = scriptBash([
-      [
-        'mkdir repo && cd repo',
-        'git init -q',
-        'git symbolic-ref HEAD refs/heads/main',
-        "printf 'one\\ntwo\\n' > a.txt",
-        'git add a.txt',
-        `${gitc} commit -q -m init`,
-        'git checkout -q -b feat/rn7',
-        'git remote add origin https://github.com/owner/repo.git',
-        "printf 'one\\nTWO\\n' > a.txt",
-        'echo MADE',
-      ].join(' && '),
-    ]);
-    const run = await runTurn(card, 'make a repository');
+    // The owner's checkout in the card's folder, on the node's disk (a turn cannot `git init` under the node's sandbox).
+    const repoDir = path.join(card.workDir, 'repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const gitc = (args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repoDir, env: gitEnv });
+    gitc(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repoDir, 'a.txt'), 'one\ntwo\n');
+    gitc(['add', 'a.txt']);
+    gitc(['commit', '-q', '-m', 'init']);
+    gitc(['checkout', '-q', '-b', 'feat/rn7']);
+    gitc(['remote', 'add', 'origin', 'https://github.com/owner/repo.git']);
+    // The turn's change, made by the real CLI's Bash in the card's folder.
+    const results = scriptBash([['cd repo', "printf 'one\\nTWO\\n' > a.txt", 'echo MADE'].join(' && ')]);
+    const run = await runTurn(card, 'change a.txt');
     expect(run.error, run.stderr).toBeUndefined();
     expect(results.get(0)).toBe('MADE');
     const folder = fs.realpathSync(card.workDir);
-    const head = execFileSync('git', ['-C', path.join(folder, 'repo'), 'rev-parse', 'HEAD']).toString().trim();
+    const head = execFileSync('git', ['-C', path.join(folder, 'repo'), 'rev-parse', 'HEAD'])
+      .toString()
+      .trim();
     // The turn is over: nothing of it is alive on either side.
     expect(getClaudeChildProcessRegistry().hasLiveChildFor(card.sessionKey)).toBe(false);
 
-    const reader = main.services.nodeCardReads(card.session);
+    const reader = nodeCardReads(card.session);
     expect(reader.online()).toBe(true);
     // The collect a turn end runs, through the node: the same document a main card gets.
     const store = new CodeChangesStore(path.join(root, 'main-data', 'code-changes'));
-    const sessions = new Map([[card.sessionKey, { ...card.session, conversationId: 'conv-rn7', startedAt: Date.now() - 600_000 }]]);
+    const sessions = new Map([
+      [card.sessionKey, { ...card.session, conversationId: 'conv-rn7', startedAt: Date.now() - 600_000 }],
+    ]);
     const service = createCodeChangesService({
       getSessionByKey: (key) => sessions.get(key),
       allSessions: () => sessions.entries(),
@@ -317,7 +319,7 @@ describe('a node card’s code changes, PR heads and files, read from its node (
       store,
       collect: { fetchPullDetail: async () => undefined, fetchPullFiles: async () => undefined },
       scheduler: { delayMs: 0, minIntervalMs: 0 },
-      nodeCard: (session) => nodeCardCollect(main.services.nodeCardReads(session)),
+      nodeCard: (session) => nodeCardCollect(nodeCardReads(session)),
     });
     expect(await service.refresh('conv-rn7', 60_000)).toBe(true);
     const doc = store.read('conv-rn7');
@@ -337,7 +339,9 @@ describe('a node card’s code changes, PR heads and files, read from its node (
     expect(await reader.containsCommit(path.posix.join(card.workDir, 'repo'), head)).toBe(true);
     // The file, exactly as the node has it.
     expect((await reader.readFile('repo/a.txt')).toString()).toBe('one\nTWO\n');
-    console.log(`[rn7-receipt] V7.1 node read after the turn: ${checkout?.repo} ${checkout?.branch} a.txt -two/+TWO, file bytes match`);
+    console.log(
+      `[rn7-receipt] V7.1 node read after the turn: ${checkout?.repo} ${checkout?.branch} a.txt -two/+TWO, file bytes match`,
+    );
 
     // Out of the card's folder: refused here, before the node is asked.
     await expect(reader.readFile('../another-card/secret.txt')).rejects.toThrow(NodeReadRefusedError);
@@ -347,7 +351,7 @@ describe('a node card’s code changes, PR heads and files, read from its node (
     expect(leak).toBeInstanceOf(NodeReadRefusedError);
     expect(String((leak as Error).message)).not.toContain(SECRET);
     // Another owner's card on this person's node: refused before anything is asked.
-    expect(() => main.services.nodeCardReads({ ...card.session, ownerId: 'U0SOMEONE01' })).toThrow(NodeReadRefusedError);
+    expect(() => nodeCardReads({ ...card.session, ownerId: 'U0SOMEONE01' })).toThrow(NodeReadRefusedError);
     console.log('[rn7-receipt] V7.1 refusals: out-of-folder path, link to another card, another owner’s card');
 
     // Offline: said as such, and the collect writes nothing (the last read stands).
