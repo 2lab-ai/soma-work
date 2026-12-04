@@ -899,7 +899,32 @@ describe('Abort handling', () => {
 
     expect(deps.claudeHandler.clearSessionId).toHaveBeenCalledWith('C123', 'thread123');
     expect(onSdkSessionDropped).toHaveBeenCalledTimes(1);
-    expect(onSdkSessionDropped).toHaveBeenCalledWith('C123:thread123');
+    expect(onSdkSessionDropped).toHaveBeenCalledWith({ sessionKey: 'C123:thread123' });
+  });
+
+  it('names the run generation that dropped the session, so a newer run keeps its own reads', async () => {
+    const onSdkSessionDropped = vi.fn();
+    const deps = { ...createExecutorDeps(), onSdkSessionDropped };
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const error = new Error('No conversation found with session ID: 5f2a');
+
+    await (executor as any).handleError(
+      error,
+      {} as any,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+      false,
+      null,
+      undefined,
+      7,
+    );
+
+    expect(deps.claudeHandler.clearSessionId).toHaveBeenCalledWith('C123', 'thread123');
+    expect(onSdkSessionDropped).toHaveBeenCalledWith({ sessionKey: 'C123:thread123', turnEpoch: 7 });
   });
 
   it('does not tell the host anything when the error keeps the session (a pool rate limit)', async () => {

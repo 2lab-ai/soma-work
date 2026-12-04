@@ -767,11 +767,12 @@ interface StreamExecutorDeps {
   onTurnReachedModel?: (args: { sessionKey: string; turnEpoch?: number; replayEpoch?: number }) => void;
   /**
    * The turn's error handling dropped the SDK session (`clearSdkSession`): the next turn starts a new
-   * conversation without this one's transcript. A steered message this turn read is in that transcript
-   * only, so the host puts its queue row back in line (06 §6.12). Called before the run settles; a throw is
-   * swallowed — it must never cost the error path.
+   * conversation without this one's transcript. A steered message no healthy turn has carried yet is in
+   * that transcript only, so the host puts its queue row back in line (06 §6.12). `turnEpoch` is the
+   * follow-up generation this execution runs under (absent outside a dispatch). Called before the run
+   * settles; a throw is swallowed — it must never cost the error path.
    */
-  onSdkSessionDropped?: (sessionKey: string) => void;
+  onSdkSessionDropped?: (args: { sessionKey: string; turnEpoch?: number }) => void;
 }
 
 interface StreamExecuteParams {
@@ -4285,10 +4286,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     sessionKey: string,
     channel: string,
     threadTs: string | undefined,
+    turnEpoch?: number,
   ): void {
     this.deps.claudeHandler.clearSessionId(channel, threadTs);
     try {
-      this.deps.onSdkSessionDropped?.(sessionKey);
+      this.deps.onSdkSessionDropped?.({ sessionKey, ...(turnEpoch !== undefined ? { turnEpoch } : {}) });
     } catch (error) {
       this.logger.warn('onSdkSessionDropped hook failed', {
         sessionKey,
@@ -4608,7 +4610,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       let sessionResetNote = '';
       if (emptyBlock400) {
-        this.clearSdkSession(session, sessionKey, channel, threadTs);
+        this.clearSdkSession(session, sessionKey, channel, threadTs, expectedTurnEpoch);
         sessionResetNote = ' 대화 기록이 복구 불가능하게 손상되어 세션을 초기화했습니다.';
       }
 
@@ -4791,7 +4793,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           originalModel: session.fallbackCompactOriginalModel,
         });
       } else if (sessionCleared) {
-        this.clearSdkSession(session, sessionKey, channel, threadTs);
+        this.clearSdkSession(session, sessionKey, channel, threadTs, expectedTurnEpoch);
 
         if (this.isImageProcessingError(error)) {
           this.logger.warn('Session cleared due to image processing error', {
