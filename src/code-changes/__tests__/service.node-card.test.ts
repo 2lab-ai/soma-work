@@ -25,7 +25,9 @@ const READ: CheckoutRead = {
   dir: 'repo',
   branch: 'feat/x',
   uncommitted: {
-    files: [{ path: 'a.txt', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n' }],
+    files: [
+      { path: 'a.txt', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n' },
+    ],
     additions: 1,
     deletions: 1,
   },

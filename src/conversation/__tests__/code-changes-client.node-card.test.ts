@@ -42,7 +42,11 @@ const DOC = {
       id: '0123456789',
       repo: 'acme/web',
       dir: 'repo',
-      uncommitted: { files: [{ path: 'src/a.ts', status: 'modified', additions: 1, deletions: 1 }], additions: 1, deletions: 1 },
+      uncommitted: {
+        files: [{ path: 'src/a.ts', status: 'modified', additions: 1, deletions: 1 }],
+        additions: 1,
+        deletions: 1,
+      },
       committed: { files: [], additions: 0, deletions: 0, commits: [] },
     },
   ],
@@ -81,7 +85,9 @@ describe('변경점 tab — a node card (RN-7)', () => {
     const api = load({}, () => answer(200, {}));
     const file = { path: 'src/a.ts', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b\n' };
     api.setState({ ...api.state(), node: { files: true } });
-    expect(api.chgSourceHtml({ layer: 'uncommitted', label: 'repo', file })).toContain('data-chg-nodefile="repo/src/a.ts"');
+    expect(api.chgSourceHtml({ layer: 'uncommitted', label: 'repo', file })).toContain(
+      'data-chg-nodefile="repo/src/a.ts"',
+    );
     expect(api.chgSourceHtml({ layer: 'committed', label: '.', file })).toContain('data-chg-nodefile="src/a.ts"');
     expect(api.chgSourceHtml({ layer: 'pr', label: '#7', prNumber: 7, file })).not.toContain('data-chg-nodefile');
     api.setState({ ...api.state(), node: { files: false } });
