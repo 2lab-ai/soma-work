@@ -131,6 +131,19 @@ const META_FNS = [
   'renderCronDetail',
   'renderCronDrawerMeta',
 ];
+// The schedule picker the form draws above the raw expression (renderCronEditForm → renderCronSchedPicker).
+const SCHED_FNS = [
+  'cronFieldSet',
+  'cronFieldList',
+  'cronNextFires',
+  'cronKstClock',
+  'cronSchedOf',
+  'cronSchedExpr',
+  'cronSchedWords',
+  'cronSchedPreview',
+  'renderCronSchedPicker',
+];
+const SCHED_VARS = ['CRON_SCHED_MODE', 'CRON_SCHED_DAY', 'CRON_SCHED_EVERY', 'CRON_SCHED_WORD', 'CRON_SCHED_SAID'];
 const META_VARS = [
   '_cronDetail',
   'CRON_MODE_LABEL',
@@ -269,6 +282,7 @@ function actor(answers: Array<{ status: number; body: unknown } | 'offline'>, vi
       'cronDraftOf',
       'cronEditOptions',
       'renderCronEditForm',
+      ...SCHED_FNS,
       'cronDetailLoad',
       'cronDetailEdit',
       'cronDetailRun',
@@ -286,6 +300,7 @@ function actor(answers: Array<{ status: number; body: unknown } | 'offline'>, vi
       'CRON_PROMPT_HINT',
       'CRON_RUN_SAID',
       'CRON_ARMED_SAID',
+      ...SCHED_VARS,
     ],
     {
       ...viewer,

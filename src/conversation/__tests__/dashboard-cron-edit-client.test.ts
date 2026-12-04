@@ -138,6 +138,19 @@ const META_FNS = [
   'cronArmedSaid',
   'renderCronDetail',
 ];
+// The schedule picker the form draws above the raw expression (renderCronEditForm → renderCronSchedPicker).
+const SCHED_FNS = [
+  'cronFieldSet',
+  'cronFieldList',
+  'cronNextFires',
+  'cronKstClock',
+  'cronSchedOf',
+  'cronSchedExpr',
+  'cronSchedWords',
+  'cronSchedPreview',
+  'renderCronSchedPicker',
+];
+const SCHED_VARS = ['CRON_SCHED_MODE', 'CRON_SCHED_DAY', 'CRON_SCHED_EVERY', 'CRON_SCHED_WORD', 'CRON_SCHED_SAID'];
 const META_VARS = [
   '_cronDetail',
   'CRON_MODE_LABEL',
@@ -421,13 +434,14 @@ describe('form — drawn once from a draft; a board render never repaints it', (
         'cronDraftOf',
         'cronEditOptions',
         'renderCronEditForm',
+        ...SCHED_FNS,
         'cronDetailStatus',
         'cronDetailFocus',
         'cronDetailEdit',
         'cronDetailCancel',
         'onCronDetailInput',
       ],
-      META_VARS,
+      [...META_VARS, ...SCHED_VARS],
       {
         document: fakeDoc({
           'cron-drawer-meta': meta,
