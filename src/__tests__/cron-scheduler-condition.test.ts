@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { CronStorage } from 'somalib/cron/cron-storage';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { capacityVars, readCronVariables } from '../cron-condition-vars';
 import { CronScheduler, type CronSchedulerDeps, type SyntheticMessageEvent } from '../cron-scheduler';
 import { buildWorkSessionKey } from '../session-identity';
@@ -209,16 +209,19 @@ describe('CronScheduler — a queued fire runs with the values its fire read (th
     });
   });
 
-  it('a condition edited while queued is checked against the fire-time values; false skips with the values', async () => {
-    const { storage, run, registry } = busySetup('plain ${ kst.hour }', () => capacity(3), false);
+  it('a condition edited while queued is checked against the fire-time values, not a later reading', async () => {
+    let reading: Read = capacity(3);
+    const { storage, run, registry } = busySetup('n=${ claude.subscriptions }', () => reading, false);
     await run.scheduler.tick();
     await run.scheduler.settled();
-    storage.updateJob('U123', 'queued-a', { condition: 'kst.hour > 23' });
+    storage.updateJob('U123', 'queued-a', { condition: 'claude.subscriptions > 5' });
+    // A later reading would pass the new condition; the fire holds the one it read (3).
+    reading = capacity(9);
     registry.setActivityState('C456', 'thread-1', 'idle');
     expect(run.injected).toHaveLength(0);
     const [row] = storage.getExecutionHistory('queued-a');
     expect(row).toMatchObject({ status: 'skipped', executionPath: 'condition' });
-    expect(row.detail).toMatch(/^조건 미충족: kst\.hour > 23 \(kst\.hour = \d+\)$/);
+    expect(row.detail).toBe('조건 미충족: claude.subscriptions > 5 (claude.subscriptions = 3)');
   });
 
   it('a manual fire queued behind the session keeps its presser when it fails at the drain', async () => {
@@ -269,6 +272,38 @@ describe('CronScheduler — races and gaps the review found', () => {
     expect(storage.getExecutionHistory('r')[0]).toMatchObject({ status: 'skipped', executionPath: 'condition' });
   });
 
+  it('a manual run that lands during the second condition read (after an edit) still drops the scheduled fire', async () => {
+    const { storage } = oneJob({ condition: 'claude.subscriptions > 1', target: 'dm' });
+    let reads = 0;
+    const run = schedulerFor(storage, () => {
+      reads++;
+      if (reads === 1) storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 2' });
+      if (reads === 2) storage.updateLastRun(storage.getAll()[0].id, new Date(Date.now() + 60_000));
+      return capacity(9);
+    });
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(reads).toBe(2);
+    expect(run.threadCreator).not.toHaveBeenCalled();
+    expect(run.messageInjector).not.toHaveBeenCalled();
+  });
+
+  it('a condition added while the prompt values were read decides, on the values that fire read', async () => {
+    const { storage } = oneJob({ prompt: 'n=${ claude.subscriptions }' });
+    const run = schedulerFor(storage, () => {
+      storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 100' });
+      return capacity(9);
+    });
+    await run.scheduler.tick();
+    await run.scheduler.settled();
+    expect(run.threadCreator).not.toHaveBeenCalled();
+    expect(storage.getExecutionHistory('r')[0]).toMatchObject({
+      status: 'skipped',
+      executionPath: 'condition',
+      detail: '조건 미충족: claude.subscriptions > 100 (claude.subscriptions = 9)',
+    });
+  });
+
   it('a job deleted while its prompt values were read is not delivered', async () => {
     const { storage } = oneJob({ prompt: 'n=${ claude.subscriptions }' });
     const run = schedulerFor(storage, () => {
@@ -303,6 +338,12 @@ describe('CronScheduler — races and gaps the review found', () => {
   });
 
   it('a scheduled prompt-value failure without a condition: nothing delivered, failed row, minute handled, no retry', async () => {
+    // One frozen minute for both ticks: a real clock can cross a minute boundary between them.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-04T09:30:10Z'));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const { storage, file } = oneJob({ prompt: 'n=${ claude.subscriptions }' });
     const failing = () => ({ ok: false, reason: 'could not read LLM capacity: llmux unreachable' }) as Read;
     const run = schedulerFor(storage, failing);
@@ -311,7 +352,7 @@ describe('CronScheduler — races and gaps the review found', () => {
     expect(run.threadCreator).not.toHaveBeenCalled();
     const job = JSON.parse(fs.readFileSync(file, 'utf-8')).jobs[0];
     expect(job.lastRunAt).toBeNull();
-    expect(job.lastRunMinute).toBe(new Date().toISOString().slice(0, 16));
+    expect(job.lastRunMinute).toBe('2026-12-04T09:30');
     expect(storage.getExecutionHistory('r')[0]).toMatchObject({
       status: 'failed',
       executionPath: 'condition',

@@ -447,14 +447,30 @@ export class CronScheduler {
     }
     if (job.condition !== undefined || job.precheck !== undefined) {
       // A gate can take a while: fire the job as it is now — a delete or an edit may have landed meanwhile, and a
-      // fire that landed meanwhile (a manual run) already took this turn.
-      const current = this.deps.storage.getAll().find((j) => j.id === job.id);
-      if (!current) return;
-      if (current.lastRunMinute !== job.lastRunMinute) {
-        logger.info('Cron job fired while its precheck or condition ran — this fire is dropped', { name: job.name });
-        return;
-      }
-      if (current.condition !== undefined && current.condition !== job.condition) {
+      // fire that landed meanwhile (a manual run) already took this turn. Every await below is followed by this
+      // same look, so no read can slip a fire past a manual run or an edited condition.
+      const firstMinute = job.lastRunMinute;
+      let checked = job.condition;
+      for (let look = 0; ; look++) {
+        const current = this.deps.storage.getAll().find((j) => j.id === job.id);
+        if (!current) return;
+        if (current.lastRunMinute !== firstMinute) {
+          logger.info('Cron job fired while its precheck or condition ran — this fire is dropped', { name: job.name });
+          return;
+        }
+        if (current.condition === undefined || current.condition === checked) {
+          job = current;
+          break;
+        }
+        if (look >= 2) {
+          // Still changing after two more reads: fail closed rather than chase it.
+          logger.warn('Cron condition kept changing while it was checked — this fire is dropped', { name: job.name });
+          this.recordConditionStop(current, now, {
+            kind: 'error',
+            reason: 'the condition kept changing while it was checked',
+          });
+          return;
+        }
         // The condition was edited while a gate ran: the fire answers to the one the job has now.
         const verdict = await this.checkCondition(current, now);
         if (verdict.kind !== 'fire') {
@@ -462,8 +478,8 @@ export class CronScheduler {
           return;
         }
         vars = verdict.vars;
+        checked = current.condition;
       }
-      job = current;
     }
     await this.executeJob(job, now, undefined, vars);
   }
@@ -553,24 +569,31 @@ export class CronScheduler {
    * a new condition while it waited answers to that one, with the values its fire read; the prompt is written in
    * from them too. Synchronous on purpose — see {@link QueuedFire}.
    */
+  /**
+   * A condition decided on values already read — no read. Null when it holds; otherwise why the fire stops. A name
+   * the values lack means the condition changed after they were read (`when` says when).
+   */
+  private conditionStopFrom(condition: string, vars: Record<string, number>, when: string): QueuedStop | null {
+    const compiled = compileCronCondition(condition);
+    if (!compiled.ok) return { status: 'failed', error: `condition: ${compiled.error}` };
+    let pass: boolean;
+    try {
+      pass = evaluateCronExpr(compiled.condition.node, vars) === true;
+    } catch (error: any) {
+      return { status: 'failed', error: `condition: ${error?.message ?? error} (changed ${when})` };
+    }
+    if (pass) return null;
+    const seen = compiled.condition.variables.length
+      ? ` (${describeCronVariables(compiled.condition.variables, vars)})`
+      : '';
+    return { status: 'skipped', detail: `조건 미충족: ${compiled.condition.source}${seen}` };
+  }
+
   private readyQueuedFire(entry: QueuedFire, job: CronJob): { ok: true; job: CronJob } | ({ ok: false } & QueuedStop) {
     const vars = entry.vars ?? {};
     if (entry.pressedBy === undefined && job.condition !== undefined && job.condition !== entry.job.condition) {
-      const compiled = compileCronCondition(job.condition);
-      if (!compiled.ok) return { ok: false, status: 'failed', error: `condition: ${compiled.error}` };
-      let pass: boolean;
-      try {
-        pass = evaluateCronExpr(compiled.condition.node, vars) === true;
-      } catch (error: any) {
-        // A name its fire did not read: the condition changed while the fire waited.
-        return { ok: false, status: 'failed', error: `condition: ${error?.message ?? error} (changed while queued)` };
-      }
-      if (!pass) {
-        const seen = compiled.condition.variables.length
-          ? ` (${describeCronVariables(compiled.condition.variables, vars)})`
-          : '';
-        return { ok: false, status: 'skipped', detail: `조건 미충족: ${compiled.condition.source}${seen}` };
-      }
+      const stop = this.conditionStopFrom(job.condition, vars, 'while queued');
+      if (stop) return { ok: false, ...stop };
     }
     const check = checkCronPromptValues(job.prompt);
     if (!check.ok) return { ok: false, status: 'failed', error: `prompt values: ${check.error}` };
@@ -662,6 +685,25 @@ export class CronScheduler {
       if (triggeredBy === undefined && current && current.lastRunMinute !== job.lastRunMinute) {
         logger.info('Cron job fired while its prompt values were read — this fire is dropped', { name: job.name });
         return { ok: true, detail: 'dropped' };
+      }
+      if (
+        triggeredBy === undefined &&
+        current &&
+        current.condition !== job.condition &&
+        current.condition !== undefined
+      ) {
+        // A condition added or edited while the values were read: it decides, on the values this fire holds.
+        const stop = this.conditionStopFrom(current.condition, filled.vars ?? {}, 'while the prompt values were read');
+        if (stop) {
+          this.recordConditionStop(
+            current,
+            now,
+            stop.status === 'skipped'
+              ? { kind: 'skip', detail: stop.detail }
+              : { kind: 'error', reason: stop.error.replace(/^condition: /, '') },
+          );
+          return { ok: true, detail: 'condition' };
+        }
       }
     }
     if (!filled.ok) {
