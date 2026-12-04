@@ -224,8 +224,14 @@ describe('SlackHandler — follow-up queue host', () => {
     };
 
     startWithContinuation = vi.fn().mockResolvedValue({ hasPendingChoice: false });
-    createAgentSession = vi.fn().mockImplementation(() => ({
-      startWithContinuation,
+    createAgentSession = vi.fn().mockImplementation((result: any) => ({
+      // As the real executor does at a healthy turn's end (06 §6.12): the transcript was carried, reads are final.
+      startWithContinuation: (...args: unknown[]) =>
+        Promise.resolve((startWithContinuation as (...a: unknown[]) => unknown)(...args)).then((value) => {
+          if (lastTurnSucceeded)
+            handlerAny.streamExecutor?.deps.onTurnCompleted?.({ sessionKey: result?.sessionKey ?? SESSION_KEY });
+          return value;
+        }),
       getLastTurnSucceeded: () => lastTurnSucceeded,
       getRetryAfterMs: () => undefined,
     }));
@@ -2188,7 +2194,10 @@ describe('SlackHandler — follow-up queue host', () => {
       };
       handlerAny.followupDispatcher.halts.set(SOURCE_KEY, { reason: 'blocked', detail: 'awaiting user choice' });
       try {
-        expect(handlerAny.followupSteerHalt(SESSION_KEY)).toEqual({ reason: 'blocked', detail: 'awaiting user choice' });
+        expect(handlerAny.followupSteerHalt(SESSION_KEY)).toEqual({
+          reason: 'blocked',
+          detail: 'awaiting user choice',
+        });
         // An item-less error on the slot does not keep it out (06 §6.13).
         handlerAny.followupDispatcher.halts.set(SOURCE_KEY, { reason: 'error', detail: '429', withoutItem: true });
         expect(handlerAny.followupSteerHalt(SESSION_KEY)).toBeUndefined();
@@ -6044,6 +6053,98 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
     });
 
+    // Review R2 (P1) — a dispatcher run that settled `safe` without running a model turn (a host command) carried no
+    // transcript: it confirms nothing. Only the executor's healthy-turn signal does.
+    it('a run that settles safe without a model turn confirms nothing — a later drop still reopens the read', async () => {
+      const { uuid, settle } = await steerOne();
+      const readingEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      handlerAny.observeDispatcherNotice({
+        type: 'run-settled',
+        sessionKey: SESSION_KEY,
+        report: {
+          sessionKey: SESSION_KEY,
+          runId: 77,
+          turnEpoch: readingEpoch + 1,
+          kind: 'initial',
+          outcome: { result: 'safe' },
+          itemDisposition: 'none',
+          canDrain: true,
+        },
+      });
+
+      dropSession(readingEpoch + 1);
+
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
+    // Review R2 (P1) — a model turn that acted on the message and then asked a question ended healthy: the read is
+    // carried, and a later drop must not send it again.
+    it('a healthy turn that ends on a question confirms the read', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      handlerAny.streamExecutor.deps.onTurnCompleted({
+        sessionKey: SESSION_KEY,
+        turnEpoch: handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY),
+      });
+
+      dropSession();
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
+      await settle();
+    });
+
+    // Review R2 (P2) — a reopen whose write throws keeps the record, so the next drop can still bring the row back.
+    it('a reopen that cannot be written stays on record for the next drop', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      const reopen = vi.spyOn(handlerAny.followupDispatcher, 'reopenConsumed').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+
+      dropSession();
+      expect(items()[0].state).toBe('resolved');
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      dropSession();
+      expect(items()[0].state).toBe('queued');
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
+      reopen.mockRestore();
+      await settle();
+    });
+
+    // Review R2 (P2) — a deleted session runs no turn again: nothing would ever confirm or drop its reads.
+    it('deleting the session takes its reads off record', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      handlerAny.cancelFollowupsOfDeletedSession(SESSION_KEY, registrySession, '테스트');
+
+      expect(handlerAny.followupReadUnconfirmed.size).toBe(0);
+      await settle();
+    });
+
+    // Review R2 — the read signal from the CLI's frame loop names no run: the read belongs to the run the message was
+    // pushed into, not to a `Send now` replacement that holds the slot by the time the read arrives.
+    it('a read signalled after a replacement took the slot belongs to the run it was pushed into', async () => {
+      const { uuid, settle } = await steerOne();
+      const pushedEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      const live = vi.spyOn(handlerAny.followupDispatcher, 'liveTurnEpoch').mockReturnValue(pushedEpoch + 1);
+      claudeHandler.setSteerSignals.mock.calls[0][0].read(SESSION_KEY, uuid);
+      await tick();
+      live.mockRestore();
+
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.turnEpoch).toBe(pushedEpoch);
+      // The pushed-into run drops the session: its read goes back in line.
+      dropSession(pushedEpoch);
+      expect(items()[0].state).toBe('queued');
+      await settle();
+    });
+
     it('a discarded that names a row an EARLIER turn consumed reopens nothing', async () => {
       const { uuid, settle } = await steerOne();
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
@@ -6080,7 +6181,9 @@ describe('SlackHandler — follow-up queue host', () => {
       await settle();
     });
 
-    it('cleans up the steered files once the turn settled the message', async () => {
+    // 06 §6.12 — the files go once a healthy model turn confirmed the message (the executor's `onTurnCompleted`), not
+    // at the receipt: a successful result can still be turned into a retry that opens them.
+    it('cleans up the steered files once a healthy turn confirmed the message', async () => {
       const cleanupTempFiles = vi.fn().mockResolvedValue(undefined);
       const processed = [{ name: 'log.txt', path: '/tmp/log.txt', isImage: false }];
       processFiles.mockResolvedValue({ files: processed, shouldContinue: true });
@@ -6108,9 +6211,10 @@ describe('SlackHandler — follow-up queue host', () => {
       );
 
       await lifecycle()({ sessionKey: SESSION_KEY, uuid: steerTurn.mock.calls[0][1].uuid, phase: 'completed' });
+      expect(cleanupTempFiles).not.toHaveBeenCalled();
 
-      expect(cleanupTempFiles).toHaveBeenCalledWith(processed);
       await settle();
+      await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledWith(processed));
     });
 
     /**
@@ -6185,8 +6289,10 @@ describe('SlackHandler — follow-up queue host', () => {
           origin: { by: 'user', steered: true },
         },
       );
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
+      // Files copied first; deleted once the healthy turn confirmed the message (06 §6.12).
+      expect(order).toEqual(['capture', 'record']);
       await settle();
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
     });
 
     /**
@@ -6205,9 +6311,11 @@ describe('SlackHandler — follow-up queue host', () => {
 
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
 
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
+      expect(order).toEqual(['capture', 'record']);
       expect(record).toHaveBeenCalledTimes(1);
       await settle();
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+      expect(record).toHaveBeenCalledTimes(1);
     });
 
     it('deletes a read message’s files at the turn-end sweep when no turn-end receipt came', async () => {
@@ -6271,21 +6379,9 @@ describe('SlackHandler — follow-up queue host', () => {
     // Whose files a sweep may delete is decided by the run that read them, not by "some turn is
     // live": a `Send now` puts run B in the slot while run A is still ending, and A's end sweeps the
     // session. A's files go; the files of a message B read stay; A's read is final (review #1178).
-    /** A healthy end of the run of `turnEpoch` (06 §6.12): every read up to it is final. */
+    /** A healthy model turn of the run of `turnEpoch` (06 §6.12, the executor's hook): every read up to it is final. */
     const healthyEnd = (turnEpoch: number) =>
-      handlerAny.observeDispatcherNotice({
-        type: 'run-settled',
-        sessionKey: SESSION_KEY,
-        report: {
-          sessionKey: SESSION_KEY,
-          runId: 98,
-          turnEpoch,
-          kind: 'initial',
-          outcome: { result: 'safe' },
-          itemDisposition: 'none',
-          canDrain: true,
-        },
-      });
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY, turnEpoch });
 
     // 06 §6.12 (review R1, P2): the cut turn A's read is not confirmed until a run ends healthy — B resumes A's
     // transcript, whose prompt names A's files. A's note leaves the turn's bookkeeping; the files wait on its record.
@@ -6377,7 +6473,10 @@ describe('SlackHandler — follow-up queue host', () => {
       await handlerAny.sweepSteerBuckets(SESSION_KEY);
       expect(cleanupTempFiles).not.toHaveBeenCalled();
 
-      await settle(); // the turn ends with no settlement: its sweep releases what it read
+      // The turn ends healthy with no settlement — the executor reports it under the canonical key, as it reported
+      // the read — and its sweep releases what it read.
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: WORK_KEY });
+      await settle();
       await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledTimes(1));
       expect(cleanupTempFiles).toHaveBeenCalledWith(processed);
       expect(queue.get(WORK_KEY, parked.item.id).state).toBe('resolved');
@@ -6863,10 +6962,11 @@ describe('SlackHandler — follow-up queue host', () => {
       // The uuid bookkeeping is kept too: the settlement that eventually names
       // this uuid still finds the files and the item.
       await handlerAny.streamExecutor.deps.onSteerLifecycle({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
-      expect(cleanupTempFiles).toHaveBeenCalledWith(processed);
       expect(items()[0].state).toBe('resolved');
 
       await settle();
+      // …and deleted once the healthy turn confirmed the message (06 §6.12).
+      await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledWith(processed));
     });
 
     it('releases the steer artifacts once the item really left `steered`', async () => {
