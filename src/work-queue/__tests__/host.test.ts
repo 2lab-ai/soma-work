@@ -6,7 +6,16 @@
 import { endEntry, enterQueue, type WorkQueueHolder } from 'somalib/work-queue/ledger';
 import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { type HolderProbe, WORK_QUEUE_ASKING_GRACE_MS, WORK_QUEUE_IDLE_GRACE_MS, WorkQueueHost } from '../host';
+import {
+  errorSpan,
+  type HolderProbe,
+  holderErrorOf,
+  releasedText,
+  WORK_QUEUE_ASKING_GRACE_MS,
+  WORK_QUEUE_IDLE_GRACE_MS,
+  WORK_QUEUE_WORKING_MAX_MS,
+  WorkQueueHost,
+} from '../host';
 
 const A: WorkQueueHolder = { user: 'U1', channel: 'C1', threadTs: '1.1' };
 const B: WorkQueueHolder = { user: 'U2', channel: 'C1', threadTs: '2.2' };
@@ -490,5 +499,141 @@ describe('WorkQueueHost — lane threads never see the empty starting ledger', (
     readable = true;
     host.tick();
     expect(synced).toEqual([0]);
+  });
+});
+
+/** A model error a session stopped on, as it keeps it (its auto-retry reason). */
+const ERROR = 'API Error: Request rejected (429) · example';
+/** The `⏹` line a turn given back as idle always got (before a model error could be added to it). */
+const RELEASED_IDLE =
+  '⏹ 작업 큐 `qa-dev2` 차례가 끝나 이 작업은 레인에서 빠졌습니다 (wq-1 · 세션이 일을 하지 않음). ' +
+  '이 레인이 필요한 일이 남았으면 큐에 다시 들어가세요.';
+
+describe('WorkQueueHost — a model error that stopped the holder is shown, never lost', () => {
+  const retrying = (now: number, activity: HolderProbe['activity'] = 'idle'): HolderProbe => ({
+    exists: true,
+    activity,
+    activityChangedAt: now,
+    lastError: { text: ERROR, retryAt: now + 12_690_000, attempt: 1, maxAttempts: 3 },
+  });
+
+  it('a running entry whose session waits on a retry carries the error; the same error again writes nothing; it goes with the error', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    const at = h.clock.now;
+    h.probes.set('1.1', retrying(at));
+    h.host.sweep();
+    expect(store.read().entries[0].holderError).toEqual({
+      text: ERROR,
+      retryAt: at + 12_690_000,
+      attempt: 1,
+      maxAttempts: 3,
+      at,
+    });
+    const stamp = store.stamp();
+    h.clock.now += 15_000;
+    h.host.sweep();
+    h.host.sweep();
+    expect(store.stamp()).toBe(stamp);
+    expect(store.read().entries[0].holderError?.at).toBe(at);
+    h.probes.set('1.1', { exists: true, activity: 'working', activityChangedAt: h.clock.now });
+    h.host.sweep();
+    expect(store.stamp()).not.toBe(stamp);
+    expect('holderError' in store.read().entries[0]).toBe(false);
+    expect(h.posted).toEqual([]);
+  });
+
+  it('a probe with a live retry, given back as idle: the record keeps the error and the ⏹ line says it', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', retrying(h.clock.now));
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.sweep();
+    expect(store.read().entries).toEqual([]);
+    expect(store.read().records.slice(-1)[0]).toMatchObject({
+      id: 'wq-1',
+      end: 'released',
+      reason: 'holder-idle',
+      detail: ERROR,
+    });
+    expect(h.posted.map((p) => p.text)).toEqual([`${RELEASED_IDLE} — 마지막 오류: \`${ERROR}\``]);
+  });
+
+  it('given back waiting on a person, or stuck working, carries the error too', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    store.mutate((l) => enterQueue(l, { queue: 'qa-other', keys: ['ABC-3'], holder: C }, h.clock.now));
+    h.probes.set('1.1', retrying(h.clock.now, 'waiting'));
+    h.probes.set('3.3', retrying(h.clock.now, 'working'));
+    h.clock.now += WORK_QUEUE_WORKING_MAX_MS + 1;
+    h.host.sweep();
+    const records = store.read().records;
+    expect(records.find((r) => r.id === 'wq-1')).toMatchObject({ reason: 'holder-asking', detail: ERROR });
+    expect(records.find((r) => r.id === 'wq-2')).toMatchObject({
+      queue: 'qa-other',
+      reason: 'holder-stuck',
+      detail: ERROR,
+    });
+  });
+
+  it('given back with no error: the record and the ⏹ line are what they always were', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now });
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.sweep();
+    const record = store.read().records.slice(-1)[0];
+    expect('detail' in record).toBe(false);
+    expect(h.posted.map((p) => p.text)).toEqual([RELEASED_IDLE]);
+    expect(releasedText({ queue: 'qa-dev2', id: 'wq-1' }, 'holder-idle')).toBe(RELEASED_IDLE);
+    expect(releasedText({ queue: 'qa-dev2', id: 'wq-1' }, 'holder-idle', '  ')).toBe(RELEASED_IDLE);
+  });
+});
+
+describe('holderErrorOf — the error a session waits on, only while its retry is armed for this run', () => {
+  const NOW = 1_000_000;
+  const live = {
+    sessionId: 'sess-2',
+    state: 'MAIN',
+    pendingRetryAt: NOW + 60_000,
+    pendingRetrySessionId: 'sess-2',
+    pendingRetryDetail: { attempt: 2, maxAttempts: 3, reason: ERROR },
+  };
+
+  it('a live retry: the error as the session kept it, with when and which retry', () => {
+    expect(holderErrorOf(live, NOW)).toEqual({ text: ERROR, retryAt: NOW + 60_000, attempt: 2, maxAttempts: 3 });
+    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: ERROR, attempt: 0 } }, NOW)).toEqual({
+      text: ERROR,
+      retryAt: NOW + 60_000,
+    });
+  });
+
+  it('nothing for a marker an earlier run left, a retry that is past or not a number, an empty reason, or a sleeping session', () => {
+    expect(holderErrorOf({ ...live, pendingRetrySessionId: 'sess-1' }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, sessionId: undefined, pendingRetrySessionId: undefined }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, pendingRetryAt: NOW - 1 }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, pendingRetryAt: NOW }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, pendingRetryAt: Number.NaN }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, pendingRetryAt: undefined }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: '' } }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: '   ' } }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, pendingRetryDetail: undefined }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...live, state: 'SLEEPING' }, NOW)).toBeUndefined();
+    expect(holderErrorOf(undefined, NOW)).toBeUndefined();
+  });
+});
+
+describe('errorSpan — the error as it was, safe for Slack', () => {
+  it('one line in a code span: & < > escaped, every other mark kept (no plain() that drops _ * < > |)', () => {
+    expect(errorSpan('API Error:\n  rate_limit_error *x* <@U1> a|b & c')).toBe(
+      '`API Error: rate_limit_error *x* &lt;@U1&gt; a|b &amp; c`',
+    );
+    expect(errorSpan(ERROR)).toBe(`\`${ERROR}\``);
+  });
+
+  it('cut to 300 chars (marked …); a backtick, which would end the span, becomes a quote', () => {
+    expect(errorSpan('z'.repeat(400))).toBe(`\`${'z'.repeat(300)}…\``);
+    expect(errorSpan('z'.repeat(300))).toBe(`\`${'z'.repeat(300)}\``);
+    expect(errorSpan('bad `code` here')).toBe("`bad 'code' here`");
   });
 });

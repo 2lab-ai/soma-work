@@ -87,6 +87,11 @@ export interface LineRecord {
   endedAt: number;
   end: LineEnd;
   reason?: string;
+  /**
+   * The model error the holder's session was stopped on when the host gave its turn back (its auto-retry reason as the
+   * session kept it, at most 500 chars): the session cannot say it any more, so the record does.
+   */
+  detail?: string;
   /** A lane entry's deploy and last progress, kept for its channel thread's close. */
   deploy?: WorkQueueDeploy;
   progress?: WorkQueueProgress;
@@ -100,6 +105,11 @@ export function appendRecords(records: readonly LineRecord[], ...more: LineRecor
   return [...records, ...more].slice(-LINE_RECORDS_KEEP);
 }
 
+/**
+ * The fields a record is read by. Its optional extras (`detail`, `deploy`, `progress`) are not checked here: a ledger
+ * written before one existed still reads, and one odd extra never makes the whole ledger unreadable — whoever shows
+ * one checks its type first.
+ */
 export function isLineRecord(value: unknown): value is LineRecord {
   const r = value as LineRecord | null;
   return (

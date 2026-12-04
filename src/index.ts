@@ -302,7 +302,7 @@ import { getActiveUserTaskQueue, setActiveUserTaskQueue } from './user-task-queu
 import { createUserTaskQueueHost } from './user-task-queue/host';
 import { prWatchDeliveryPorts } from './user-task-queue/pr-watch-ports';
 import { registerUserTaskQueueActions } from './user-task-queue/slack-surface';
-import { setActiveWorkQueueHost, WorkQueueHost } from './work-queue/host';
+import { holderErrorOf, setActiveWorkQueueHost, WorkQueueHost } from './work-queue/host';
 import { waitsOnHost } from './work-queue/host-wait';
 import {
   LANE_THREADS_FILE,
@@ -2597,6 +2597,8 @@ async function start() {
               envHandoffRuns.lastEndedAt(holder.channel, holder.threadTs) ?? 0,
             ),
             handoffActive: envHandoffRuns.isRunning(holder.channel, holder.threadTs),
+            // A model error it waits on (its auto-retry armed for this run): the lane thread shows it.
+            lastError: holderErrorOf(s),
           };
         },
         deliver: (holder, text, done, current) => {

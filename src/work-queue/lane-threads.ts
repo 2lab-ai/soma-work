@@ -9,16 +9,22 @@
  * - **line-up** → the root at once: `<KST> - <target> QA <ver> (<sha7>) · QA 대기 (대기열 n번째)`, N issues, each issue
  *   with its status, the run's own thread link. A turn the lane granted but the producer has not taken up yet reads
  *   `QA 준비 중`.
- * - **really starts** (the producer said `started`, or its thread took the turn) → `QA 진행 중` and one reply that
- *   mentions the QA group — once, never before the work starts.
+ * - **really starts** (the producer said `started`, or put an issue `running`, while it holds the lane) →
+ *   `QA 진행 중` and one reply that mentions the QA group — once, never before the work starts, and never from a root
+ *   opened after its run ended.
  * - **progress** → `총 N 건 / 총 M 케이스 진행중`, each issue's status, the report link (`QA 리포트 (진행 중)` until
  *   the run is closed, then `최종 QA 리포트`).
+ * - **stopped on a model error** (the host stamped `holderError`: its session waits for its own retry) → the running
+ *   root says so under its header, with the error as the session kept it and when it retries; the line goes when the
+ *   error does.
  * - **every end** → by what the run reported, not by how the lane was freed: all passed `QA 완료`, failures
  *   `QA 완료 — 실패 n`, unfinished issues `QA 미완` (with the producer's reason), never ran `QA 미실행`, given back
- *   `QA 중단`, nothing reported `QA 종료`; one result reply. A run that ends with issues left (still waiting or
- *   running; blocked too when it was given back or cancelled) calls the QA group in that reply and lists them — the
- *   host is the one left to say so when a session dies. An entry that entered and ended between two looks still gets
- *   its closed root, so no batch is invisible.
+ *   `QA 중단`, nothing reported `QA 종료`; one result reply. A turn the host gave back while its session was stopped
+ *   on a model error shows that error (`마지막 오류`) in the closed root and the result reply. A run that ends with
+ *   issues left (still waiting or running; blocked too when it was given back or cancelled) lists them in that reply —
+ *   the host is the one left to say so when a session dies — and calls the QA group again only when its start call
+ *   went out: a run cancelled or ended before it started, or a root opened after its run ended, calls nobody. An
+ *   entry that entered and ended between two looks still gets its closed root, so no batch is invisible.
  *
  * Who may open a thread: the host's admins, environment users and the lane's `allow` list (`mayAnnounce`) — a
  * channel announcement with a group mention is not something any session that can line up may make.
@@ -44,6 +50,7 @@ import { queuePosition } from 'somalib/work-queue/ledger';
 import type { LineRecord } from 'somalib/work-queue/line';
 import type { RunIssueStatus, WorkQueueDeploy, WorkQueueProgress } from 'somalib/work-queue/run';
 import { Logger } from '../logger';
+import { errorSpan, type HolderLastError } from './host';
 
 export interface LaneThreadSlack {
   /** A channel message (`threadTs` = a reply). Throws when Slack refuses. */
@@ -78,7 +85,7 @@ export interface LaneThreadRecord {
   /** The run it belongs to ({@link laneRunKey}): an entry id reused by a new ledger is another run. */
   run?: string;
   phase: LaneThreadPhase;
-  /** The start reply is about to go / went out. */
+  /** The start reply is about to go / went out — only then does the result reply call the group back. */
   startIntent?: boolean;
   /** The start is handled: its reply went out, or it never will (a root opened for a run that had already ended). */
   started: boolean;
@@ -258,7 +265,53 @@ interface RunView {
   holder: { user: string; channel: string; threadTs: string };
   /** Live: waiting/running with its place. Ended: how. */
   live?: { state: 'waiting' | 'running'; position: number };
-  ended?: { end: LineRecord['end']; endedAt: number; reason?: string };
+  ended?: { end: LineRecord['end']; endedAt: number; reason?: string; detail?: string };
+  /** Live: the model error its session is stopped on (the host's `holderError`). */
+  error?: HolderLastError;
+}
+
+/** The first words of a running root's model-error line — a root closed as 기록 없음 drops the line by them. */
+const STOPPED_ON_ERROR = ':warning: 모델 호출 오류로 멈춤';
+
+/** `HH:MM KST`. */
+function kstClock(ms: number): string {
+  return kstStamp(ms).slice('YYYY-MM-DD '.length);
+}
+
+/** ` · 15:31 KST 자동 재개 (2/3)` — as much of the session's own retry as is known. */
+function resumeText(e: HolderLastError): string {
+  const when = e.retryAt !== undefined ? `${kstClock(e.retryAt)} ` : '';
+  const count = e.attempt !== undefined && e.maxAttempts !== undefined ? ` (${e.attempt}/${e.maxAttempts})` : '';
+  return when || count ? ` · ${when}자동 재개${count}` : '';
+}
+
+/**
+ * The line under a root's header that says a model error stopped the run: while it runs and its session waits on one,
+ * the error and when it retries; once closed, how its turn was given back and the last error.
+ */
+function errorLine(v: RunView): string | undefined {
+  if (v.live?.state === 'running' && v.error) {
+    return `${STOPPED_ON_ERROR} — ${errorSpan(v.error.text)}${resumeText(v.error)}`;
+  }
+  if (v.ended?.detail) {
+    const words = reasonText(v.ended.end, v.ended.reason);
+    return `${words ? `${words} — ` : ''}마지막 오류: ${errorSpan(v.ended.detail)}`;
+  }
+  return undefined;
+}
+
+/** A stored text (the ledger reads extras without checking them): a non-empty string, else nothing. */
+function textOf(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+/** A stored `holderError` read by type: its text, and its retry only as finite numbers. */
+function holderErrorView(value: unknown): HolderLastError | undefined {
+  const x = value as Partial<HolderLastError> | null | undefined;
+  const text = x && typeof x === 'object' ? textOf(x.text) : undefined;
+  if (!x || !text) return undefined;
+  const num = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : undefined);
+  return { text, retryAt: num(x.retryAt), attempt: num(x.attempt), maxAttempts: num(x.maxAttempts) };
 }
 
 /**
@@ -357,6 +410,8 @@ export function renderRoot(
   const total = batchSize(v, issues);
   const cases = v.progress?.cases;
   const lines: string[] = [`${phase.emoji} *${headerOf(v)}* · ${phase.label}`];
+  const stopped = errorLine(v);
+  if (stopped) lines.push(stopped);
   const caseText = cases !== undefined ? `총 ${cases} 케이스` : '케이스 집계 중';
   if (phase.closed) {
     const missing = unreported(v, issues);
@@ -399,8 +454,9 @@ function leftOver(
 
 /**
  * The one reply every end gets. A session that died cannot post its own list of what is left, so a run that ends with
- * issues left calls the QA group here and names them — those with no key (fewer named than the reported total) by
- * count.
+ * issues left names them here — those with no key (fewer named than the reported total) by count — and calls
+ * `config.mention` (the caller passes it only for a run whose start call went out). A turn given back while its
+ * session was stopped on a model error says that error.
  */
 function resultText(
   v: RunView,
@@ -412,11 +468,12 @@ function resultText(
   const link = reportLink(v);
   const report = link ? ` · <${link}|${FINAL_REPORT}>` : '';
   const why = reasonText(e?.end, e?.reason);
+  const last = e?.detail ? ` — 마지막 오류: ${errorSpan(e.detail)}` : '';
   const finished = issues.filter((i) => i.status !== 'waiting' && i.status !== 'running');
   // Out of the whole batch, as the root counts it.
   const all = batchSize(v, issues);
   const lines = [
-    `*결과* ${marker(v.id, nonce, 'result')} — ${phaseOf(v).label}${why ? `: ${why}` : ''}. ` +
+    `*결과* ${marker(v.id, nonce, 'result')} — ${phaseOf(v).label}${why ? `: ${why}` : ''}${last}. ` +
       `끝난 이슈 ${finished.length}/${all}: ${tally(finished) || '없음'}${report}`,
   ];
   const left = leftOver(v, issues);
@@ -442,6 +499,7 @@ function viewOfEntry(ledger: WorkQueueLedger, e: WorkQueueEntry): RunView | unde
     enteredAt: e.enteredAt,
     holder: { ...e.holder },
     live: { state: e.state, position: queuePosition(ledger, e) },
+    error: holderErrorView(e.holderError),
   };
 }
 
@@ -455,7 +513,7 @@ function viewOfRecord(r: LineRecord): RunView | undefined {
     progress: r.progress,
     enteredAt: r.enteredAt,
     holder: { ...r.holder },
-    ended: { end: r.end, endedAt: r.endedAt, reason: r.reason },
+    ended: { end: r.end, endedAt: r.endedAt, reason: r.reason, detail: textOf(r.detail) },
   };
 }
 
@@ -733,11 +791,15 @@ export class LaneThreads {
         this.save();
       }
       if (v.ended && !t.resulted) {
+        // The group is called back for what is left only where it was called to start: a run that never started
+        // (its deploy rolled back, say), or a root opened after its run ended, still lists what is left but calls
+        // nobody.
+        const called = startedAt(v) !== undefined && t.startIntent === true;
         await this.sendOnce(
           t,
           v.id,
           'result',
-          resultText(v, { mention: lane?.mention, browse: lane?.browse }, t.nonce),
+          resultText(v, { mention: called ? lane?.mention : undefined, browse: lane?.browse }, t.nonce),
         );
         t.resulted = true;
         t.phase = 'closed';
@@ -829,8 +891,14 @@ export class LaneThreads {
         }
         // The mark stays in the root (one never confirmed has no stored text): it is how a later look finds it.
         const mark = marker(id, t.nonce);
-        // Closed now: the report it last linked is the last one it will have.
-        const rest = t.text.split('\n').slice(1).join('\n').replace(`|${LIVE_REPORT}>`, `|${FINAL_REPORT}>`);
+        // Closed now: the report it last linked is the last one it will have, and a model error it was stopped on is
+        // no longer live (its record, which would say how it ended, is gone).
+        const rest = t.text
+          .split('\n')
+          .slice(1)
+          .filter((line) => !line.startsWith(STOPPED_ON_ERROR))
+          .join('\n')
+          .replace(`|${LIVE_REPORT}>`, `|${FINAL_REPORT}>`);
         const body = rest.includes(mark) ? rest : [rest, mark].filter(Boolean).join('\n');
         const text = `:grey_question: *${t.header}* · QA 종료 (기록 없음)\n${body}`;
         if (text !== t.text) {
