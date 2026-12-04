@@ -115,4 +115,28 @@ describe('변경점 tab — a node card (RN-7)', () => {
     await api.chgNodeFile('repo');
     expect(main.innerHTML).toContain('not a regular file');
   });
+  it('review R1 of #1611 (F6): an answer for a file the reader has left never paints over the file now chosen', async () => {
+    const main: El = { innerHTML: '' };
+    const pending: Record<string, (v: unknown) => void> = {};
+    const api = load({ 'chg-v-node': main }, (url) => new Promise((resolve) => (pending[url] = resolve)));
+    api.setState({ ...api.state(), cid: 'c1', node: { files: true } });
+    const urlOf = (p: string) => `/api/dashboard/session/c1/changes/node-file?path=${encodeURIComponent(p)}`;
+    const first = api.chgNodeFile('repo/a.txt');
+    const second = api.chgNodeFile('repo/b.txt');
+    pending[urlOf('repo/b.txt')]({
+      status: 200,
+      ok: true,
+      json: async () => ({ path: 'repo/b.txt', size: 2, text: 'BBB' }),
+    });
+    await second;
+    expect(main.innerHTML).toContain('BBB');
+    pending[urlOf('repo/a.txt')]({
+      status: 200,
+      ok: true,
+      json: async () => ({ path: 'repo/a.txt', size: 2, text: 'AAA' }),
+    });
+    await first;
+    expect(main.innerHTML).toContain('BBB');
+    expect(main.innerHTML).not.toContain('AAA');
+  });
 });

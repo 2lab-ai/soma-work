@@ -88,6 +88,9 @@ var CHG_NO_CONTENT = '내용 변경 없음';
 var CHG_RENAMED_FROM = '이전 이름';
 
 var _chg = { cid: '', doc: null, state: 'idle', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: 0, treeClosed: Object.create(null), treeHidden: false, treeSig: '', node: null };
+// RN-7 (review R1 of #1611, F6) — the node file answer the view waits for: each ask, and each repaint of its box, moves
+// it on, so an answer for a file the reader has left never paints over the one now chosen.
+var _chgNodeSeq = 0;
 // Closes the viewer makes itself to change mode: their close events (queued in a browser, at once in a test DOM) skip the clean-up.
 var _chgSkipClose = 0;
 
@@ -706,6 +709,7 @@ function chgViewerPaint() {
   // The same file of the same session keeps its scroll; another file — or the same path in another session — starts at the top.
   var keep = main._chgFor === _chg.cid + '\n' + v.key ? main.scrollTop : 0;
   // RN-7 — the owner's and the admins' view of the file as it is on the node goes under the layers.
+  if (_chg.node && _chg.node.files) _chgNodeSeq++;
   main.innerHTML = head + srcs.map(chgSourceHtml).join('') + (_chg.node && _chg.node.files ? '<div class="chg-v-node" id="chg-v-node" aria-live="polite"></div>' : '');
   main._chgFor = _chg.cid + '\n' + v.key;
   main._chgShown = true;
@@ -749,10 +753,11 @@ function chgSourceHtml(s) {
 function chgNodeFile(p) {
   var cid = _chg.cid;
   var gen = _chg.gen;
+  var seq = ++_chgNodeSeq;
   var box = document.getElementById('chg-v-node');
   var head = '<div class="chg-src-head"><span class="chg-badge">' + chgEsc(CHG_NODE_FILE_HEAD) + '</span> ' + chgEsc(p) + '</div>';
   var show = function(inner) {
-    if (gen !== _chg.gen || cid !== _chg.cid) return;
+    if (seq !== _chgNodeSeq || gen !== _chg.gen || cid !== _chg.cid) return;
     var el = document.getElementById('chg-v-node');
     if (el) el.innerHTML = '<div class="chg-src">' + head + inner + '</div>';
   };
