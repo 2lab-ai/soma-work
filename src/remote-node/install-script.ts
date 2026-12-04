@@ -115,6 +115,8 @@ kept_node=''    # the node/ that was there before this step, set aside until the
 fresh_node=''   # Node.js was downloaded by this run (in the temporary folder)
 service_tried='' # install-service ran: it may have stopped the old service, written its definition, started its own
 was_loaded=''   # a soma-agent service was loaded (macOS: in which domain) / active when install-service began
+cron_read=''    # the crontab could be read when install-service began (its agent line kept in the work folder)
+cron_was_running='' # a cron-run agent ran when install-service began
 finished=''
 registered=''   # this machine is registered (before this run, or by it)
 node_bin=''     # the Node.js that runs the agent now
@@ -211,22 +213,94 @@ roll_back_service() {
   else
     rm -f "$unit"
   fi
-  # The crontab only when install-service changed it.
-  if [ -f "$work/crontab-before" ]; then
-    if [ "$(crontab -l 2>/dev/null || true)" != "$(cat "$work/crontab-before")" ]; then
-      crontab "$work/crontab-before" >/dev/null 2>&1 || warn 'could not put the crontab back'
-    fi
-  elif [ -f "$work/crontab-none" ] && crontab -l >/dev/null 2>&1; then
-    crontab -r >/dev/null 2>&1 || true
+  if [ -n "$cron_read" ]; then
+    put_cron_line_back
   fi
   if have systemctl; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
     if [ -n "$was_loaded" ]; then
       systemctl --user restart "$SYSTEMD_UNIT" >/dev/null 2>&1 || warn 'could not start the earlier soma-agent service again'
+      confirm_unit_running
     elif [ ! -f "$work/unit-before" ]; then
       systemctl --user disable --now "$SYSTEMD_UNIT" >/dev/null 2>&1 || true
     fi
   fi
+  if [ -n "$cron_was_running" ]; then
+    start_cron_agent_again
+  fi
+}
+# The user's crontab as it is now into $1 (none: empty) — false when it cannot be read.
+read_crontab() {
+  if crontab -l > "$1" 2>"$work/crontab-err"; then
+    return 0
+  fi
+  if grep -qi 'no crontab' "$work/crontab-err"; then
+    : > "$1"
+    return 0
+  fi
+  return 1
+}
+# Review R1 of #1616 (I4): only the agent's own line comes back as it was; every other line stays as it is now (one the
+# user added meanwhile included); a crontab install-service did not change is not touched; never crontab -r.
+put_cron_line_back() {
+  if ! read_crontab "$work/crontab-after"; then
+    warn 'could not read the crontab to put the soma-agent line back'
+    return 0
+  fi
+  grep -F -- "$CRON_MARKER" "$work/crontab-after" > "$work/cron-own-after" || true
+  if [ "$(cat "$work/cron-own-after")" = "$(cat "$work/cron-own-before")" ]; then
+    return 0
+  fi
+  { grep -vF -- "$CRON_MARKER" "$work/crontab-after" || true; cat "$work/cron-own-before"; } > "$work/crontab-new"
+  crontab "$work/crontab-new" >/dev/null 2>&1 || warn 'could not put the soma-agent crontab line back'
+}
+# A pid that runs now, from the cron mode's pid file.
+cron_agent_pid() {
+  local pid
+  pid="$(cat "$agent_home/logs/service.pid" 2>/dev/null || true)"
+  case "$pid" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  kill -0 "$pid" 2>/dev/null && printf '%s\n' "$pid"
+}
+# The cron-run agent that ran before a failed switch runs again (its own @reboot command), and is seen running.
+start_cron_agent_again() {
+  local line cmd pid i=0
+  if cron_agent_pid >/dev/null; then
+    return 0
+  fi
+  line="$(head -n 1 "$work/cron-own-before" 2>/dev/null || true)"
+  if [ -z "$line" ]; then
+    warn 'the earlier soma-agent ran from cron, but its crontab line is gone: it was not started again'
+    return 0
+  fi
+  cmd="$\{line#@reboot }"
+  cmd="$\{cmd% "$CRON_MARKER"}"
+  /bin/sh -c "$cmd" </dev/null >/dev/null 2>&1 || true
+  while [ "$i" -lt 50 ]; do
+    if pid="$(cron_agent_pid)"; then
+      sleep 1
+      if kill -0 "$pid" 2>/dev/null; then
+        say "the earlier soma-agent runs again (pid $pid)"
+        return 0
+      fi
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  warn "the earlier soma-agent did not start again: see $agent_home/logs"
+}
+# The earlier unit's agent active again, bounded.
+confirm_unit_running() {
+  local i=0
+  while [ "$i" -lt 50 ]; do
+    if systemctl --user is-active --quiet "$SYSTEMD_UNIT" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  warn 'the earlier soma-agent service did not become active again: see journalctl --user -u soma-agent'
 }
 
 roll_back() {
@@ -677,13 +751,13 @@ remember_service() {
   if [ -f "$unit" ]; then
     cp -p "$unit" "$work/unit-before"
   fi
-  if have crontab; then
-    if crontab -l > "$work/crontab-before" 2>/dev/null; then
-      :
-    else
-      rm -f "$work/crontab-before"
-      : > "$work/crontab-none"
-    fi
+  # The agent's own crontab line(s) only, when the crontab can be read; and whether a cron-run agent runs now.
+  if have crontab && read_crontab "$work/crontab-before"; then
+    cron_read='yes'
+    grep -F -- "$CRON_MARKER" "$work/crontab-before" > "$work/cron-own-before" || true
+  fi
+  if cron_agent_pid >/dev/null; then
+    cron_was_running='yes'
   fi
   if have systemctl && systemctl --user is-active --quiet "$SYSTEMD_UNIT" >/dev/null 2>&1; then
     was_loaded=yes

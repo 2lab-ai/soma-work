@@ -318,6 +318,26 @@ function fakeAgentBundle(): Buffer {
       '  fs.mkdirSync(home, { recursive: true });',
       '  fs.writeFileSync(path.join(home, "owned.json"), "{}\\n");',
       '}',
+      // install-service on Linux with cron (review R1 of #1616, I4), through the crontab program on PATH:
+      //   edit    — its own line replaced by a new one, while the user adds a line of theirs meanwhile;
+      //   switch  — the cron agent stopped (its pid file's process killed) and its line removed, a unit written.
+      'if (process.env.FAKE_AGENT_CRON && process.argv[2] === "install-service") {',
+      '  const { spawnSync } = await import("node:child_process");',
+      '  const read = spawnSync("crontab", ["-l"], { encoding: "utf8" });',
+      '  const lines = (read.status === 0 ? read.stdout : "").split("\\n").filter((l) => l && !l.includes("# soma-agent (ai.2lab.soma-agent)"));',
+      '  const file = path.join(process.env.HOME, ".fake-crontab");',
+      '  if (process.env.FAKE_AGENT_CRON === "edit") lines.push("@reboot new-agent # soma-agent (ai.2lab.soma-agent)", "*/5 * * * * mine, added meanwhile");',
+      '  if (process.env.FAKE_AGENT_CRON === "switch") {',
+      '    const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
+      '    try { process.kill(Number(fs.readFileSync(path.join(home, "logs", "service.pid"), "utf8")), "SIGTERM"); } catch {}',
+      '    const unit = path.join(process.env.HOME, ".config", "systemd", "user", "soma-agent.service");',
+      '    fs.mkdirSync(path.dirname(unit), { recursive: true });',
+      '    fs.writeFileSync(unit, "[Unit] this run\\n");',
+      '  }',
+      '  fs.writeFileSync(file, lines.map((l) => l + "\\n").join(""));',
+      '  spawnSync("crontab", [file]);',
+      '  fs.rmSync(file);',
+      '}',
       // install-service on Linux (#1610): the unit it would write, before it fails or succeeds.
       'if (process.env.FAKE_AGENT_UNIT === "1" && process.argv[2] === "install-service") {',
       '  const unit = path.join(process.env.HOME, ".config", "systemd", "user", "soma-agent.service");',
@@ -1741,6 +1761,8 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
         'systemctl --user is-active --quiet soma-agent.service',
         'systemctl --user daemon-reload',
         'systemctl --user restart soma-agent.service',
+        // …and seen active again (review R1 of #1616, I4).
+        'systemctl --user is-active --quiet soma-agent.service',
       ]);
     });
 
@@ -1814,5 +1836,107 @@ describe('the registration token stays off every command line (review R1 of #161
     const run = await runInstaller(renderInstallScript({ publicUrl: URL_, bundleSha256: SHA }), []);
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain("SOMA_AGENT_TOKEN='<registration token>' bash");
+  });
+});
+
+// Review R1 of #1616 (I4): a failed service step puts back the agent's own crontab line — never the user's whole
+// crontab as it was (a line they added meanwhile stays), never `crontab -r` — and an agent that ran before runs again.
+describe('a failed service step on Linux: the crontab and the earlier agent (review R1 of #1616)', {
+  timeout: 60_000,
+}, () => {
+  const MARK = '# soma-agent (ai.2lab.soma-agent)';
+  const state = () => path.join(root, 'crontab.state');
+  const crontabNow = () =>
+    fs.existsSync(state()) ? fs.readFileSync(state(), 'utf8').split('\n').filter(Boolean) : undefined;
+
+  /** crontab with its state in a file: -l, -r, or a file to install; every call logged. */
+  function standInCrontab(lines?: string[]): void {
+    if (lines) fs.writeFileSync(state(), lines.map((l) => `${l}\n`).join(''));
+    writeExecutable(
+      'crontab',
+      [
+        '#!/bin/sh',
+        `echo "crontab $*" >> "${root}/crontab.log"`,
+        `f="${state()}"`,
+        'case "$1" in',
+        '  -l) [ -f "$f" ] || { echo "no crontab for me" >&2; exit 1; }; cat "$f" ;;',
+        '  -r) rm -f "$f" ;;',
+        '  *) cat "$1" > "$f" ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    );
+  }
+
+  async function failingServiceStep(env: Record<string, string>) {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const script = renderInstallScript({
+      publicUrl: host.url,
+      bundleSha256: createHash('sha256').update(bundle).digest('hex'),
+    });
+    return runInstaller(script, ['--token', 'swreg_x'], {
+      FAKE_UNAME_S: 'Linux',
+      FAKE_AGENT_FAIL: 'install-service',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      ...env,
+    });
+  }
+
+  it('only the agent’s own line comes back; a line the user added meanwhile stays', async () => {
+    standInCrontab(['0 3 * * * /usr/bin/backup', `@reboot old-agent ${MARK}`]);
+    const run = await failingServiceStep({ FAKE_AGENT_CRON: 'edit' });
+    expect(run.status).not.toBe(0);
+    expect(crontabNow()).toEqual([
+      '0 3 * * * /usr/bin/backup',
+      '*/5 * * * * mine, added meanwhile',
+      `@reboot old-agent ${MARK}`,
+    ]);
+  });
+
+  it('no crontab before: the agent’s line goes, the user’s new line stays — never crontab -r', async () => {
+    standInCrontab();
+    const run = await failingServiceStep({ FAKE_AGENT_CRON: 'edit' });
+    expect(run.status).not.toBe(0);
+    expect(crontabNow()).toEqual(['*/5 * * * * mine, added meanwhile']);
+    expect(fs.readFileSync(path.join(root, 'crontab.log'), 'utf8')).not.toMatch(/crontab -r/);
+  });
+
+  it('a service step that did not change the crontab: it is not touched', async () => {
+    standInCrontab(['0 3 * * * /usr/bin/backup']);
+    const run = await failingServiceStep({});
+    expect(run.status).not.toBe(0);
+    const calls = fs.readFileSync(path.join(root, 'crontab.log'), 'utf8').split('\n').filter(Boolean);
+    expect(calls.every((c) => c === 'crontab -l')).toBe(true);
+    expect(crontabNow()).toEqual(['0 3 * * * /usr/bin/backup']);
+  });
+
+  it('a switch from cron that failed: the cron line comes back and the earlier agent runs again, confirmed', async () => {
+    const agentHome = path.join(home, '.soma-agent');
+    fs.mkdirSync(path.join(agentHome, 'logs'), { recursive: true, mode: 0o700 });
+    const pidFile = path.join(agentHome, 'logs', 'service.pid');
+    const start = `sleep 30 >/dev/null 2>&1 </dev/null & echo $! >'${pidFile}'`;
+    const earlier = spawnSync('/bin/sh', ['-c', start]);
+    expect(earlier.status).toBe(0);
+    const before = Number(fs.readFileSync(pidFile, 'utf8'));
+    standInCrontab([`@reboot ${start} ${MARK}`]);
+    let after = 0;
+    try {
+      const run = await failingServiceStep({ FAKE_AGENT_CRON: 'switch' });
+      expect(run.status).not.toBe(0);
+      expect(crontabNow()).toEqual([`@reboot ${start} ${MARK}`]);
+      after = Number(fs.readFileSync(pidFile, 'utf8'));
+      expect(after).not.toBe(before);
+      expect(() => process.kill(after, 0)).not.toThrow();
+      expect(fs.existsSync(path.join(home, '.config', 'systemd', 'user', 'soma-agent.service'))).toBe(false);
+    } finally {
+      for (const pid of [before, after]) {
+        try {
+          if (pid) process.kill(pid, 'SIGKILL');
+        } catch {
+          // Gone.
+        }
+      }
+    }
   });
 });
