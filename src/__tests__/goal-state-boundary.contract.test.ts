@@ -82,6 +82,8 @@ describe('goal state boundary (.prd/40 §6)', () => {
       'src/slack-handler.ts#admitMessage': 'resolves the slot owner key a follow-up is queued or steered against',
       'src/slack-handler.ts#trySteerFollowup': 'addresses the steer to the slot key and run generation it pinned',
       'src/slack-handler.ts#recordReadSteer': 'stamps the read receipt with the live run generation',
+      'src/slack-handler.ts#noteReadSteer':
+        'stamps the read record with the run generation it was pushed into (live run only when the steer was not pinned)',
       'src/slack-handler.ts#releaseReadSteers': 'drops read receipts of an earlier run generation',
       'src/slack-handler.ts#onFollowupInputReopened': 'reads the run generation whose input reopened',
       'src/slack-handler.ts#sweepSteerBucketsIfIdle': 'steer buckets are swept only with no slot on either key',

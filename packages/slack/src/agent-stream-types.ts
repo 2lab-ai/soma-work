@@ -117,6 +117,11 @@ export type AgentStreamEvent =
       durationMs?: number;
       usage?: AgentUsage;
       error?: { subtype: string; errors: string[]; numTurns?: number };
+      /**
+       * The result is no healthy end of the turn although it carries no `error` (a success-shaped
+       * result with `is_error`, or a `terminal_reason` other than `completed`). Absent on a healthy end.
+       */
+      unhealthy?: true;
     }
   | { type: 'status'; status: 'working' | 'compacting' | 'compact_done' | string }
   | {

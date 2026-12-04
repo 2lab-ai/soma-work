@@ -765,6 +765,21 @@ interface StreamExecutorDeps {
    * Fired once per execution; a throw is swallowed — it must never cost the turn.
    */
   onTurnReachedModel?: (args: { sessionKey: string; turnEpoch?: number; replayEpoch?: number }) => void;
+  /**
+   * The turn's error handling dropped the SDK session (`clearSdkSession`): the next turn starts a new
+   * conversation without this one's transcript. A steered message no healthy turn has carried yet is in
+   * that transcript only, so the host puts its queue row back in line (06 §6.12). `turnEpoch` is the
+   * follow-up generation this execution runs under (absent outside a dispatch). Called before the run
+   * settles; a throw is swallowed — it must never cost the error path.
+   */
+  onSdkSessionDropped?: (args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }) => void;
+  /**
+   * A model turn of this session finished healthy — the SDK result carried no error and no content-shaped
+   * error turned it into a retry. The turn resumed the session's transcript and answered from it, so a steered
+   * message read in it or before it is carried for good (06 §6.12). Fired whether the turn ends the run or asks a
+   * question; never for a host command that ran no turn. A throw is swallowed.
+   */
+  onTurnCompleted?: (args: { sessionKey: string; turnEpoch?: number }) => void;
 }
 
 interface StreamExecuteParams {
@@ -3389,6 +3404,21 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
       }
+      // 06 §6.12 — the transcript was carried to a healthy end: a terminal result arrived and was healthy (an absent
+      // SDK error alone is not that — a stream can end with no result). The reads in it are final.
+      if (!hasSdkError && streamResult.resultHealthy === true) {
+        try {
+          this.deps.onTurnCompleted?.({
+            sessionKey,
+            ...(turnEpochToken !== undefined ? { turnEpoch: turnEpochToken } : {}),
+          });
+        } catch (error) {
+          this.logger.warn('onTurnCompleted hook failed', {
+            sessionKey,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
 
       this.logger.info('Completed processing message', {
         sessionKey,
@@ -4278,7 +4308,25 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     sessionKey: string,
     channel: string,
     threadTs: string | undefined,
+    turnEpoch?: number,
   ): void {
+    // 06 §6.12 (review R4) — the host is told FIRST: a crash between the two writes then leaves the read row back in
+    // line on the old transcript (a restart parks it; at worst a second delivery), never a cleared session whose
+    // read was not put back.
+    try {
+      // The transcript being left behind: a read that went into another one (a `/new` before) is not lost here.
+      const sdkSessionId = typeof session?.sessionId === 'string' ? session.sessionId : undefined;
+      this.deps.onSdkSessionDropped?.({
+        sessionKey,
+        ...(turnEpoch !== undefined ? { turnEpoch } : {}),
+        ...(sdkSessionId !== undefined ? { sdkSessionId } : {}),
+      });
+    } catch (error) {
+      this.logger.warn('onSdkSessionDropped hook failed', {
+        sessionKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     this.deps.claudeHandler.clearSessionId(channel, threadTs);
   }
 
@@ -4593,7 +4641,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       let sessionResetNote = '';
       if (emptyBlock400) {
-        this.clearSdkSession(session, sessionKey, channel, threadTs);
+        this.clearSdkSession(session, sessionKey, channel, threadTs, expectedTurnEpoch);
         sessionResetNote = ' 대화 기록이 복구 불가능하게 손상되어 세션을 초기화했습니다.';
       }
 
@@ -4776,7 +4824,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           originalModel: session.fallbackCompactOriginalModel,
         });
       } else if (sessionCleared) {
-        this.clearSdkSession(session, sessionKey, channel, threadTs);
+        this.clearSdkSession(session, sessionKey, channel, threadTs, expectedTurnEpoch);
 
         if (this.isImageProcessingError(error)) {
           this.logger.warn('Session cleared due to image processing error', {

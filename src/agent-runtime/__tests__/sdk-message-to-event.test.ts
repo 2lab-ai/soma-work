@@ -204,6 +204,19 @@ describe('createSdkMessageMapper — golden (epic #1023 P3)', () => {
       });
     });
 
+    // 06 §6.12 (review R3 of the steering fix) — the host confirms a read message only on a healthy end, judged by
+    // the same predicate as the steer settlement: a success-shaped result can still be none.
+    it('marks a success-shaped result that is no healthy end as unhealthy; a healthy one carries no mark', () => {
+      const result = (raw: Record<string, unknown>) =>
+        mapper()
+          .map(sdk({ type: 'result', subtype: 'success', result: 'x', ...raw }))
+          .find((e) => e.type === 'result') as Record<string, unknown>;
+      expect(result({})).not.toHaveProperty('unhealthy');
+      expect(result({ terminal_reason: 'completed' })).not.toHaveProperty('unhealthy');
+      expect(result({ is_error: true })).toMatchObject({ unhealthy: true });
+      expect(result({ terminal_reason: 'aborted_streaming' })).toMatchObject({ unhealthy: true });
+    });
+
     it('unknown stop_reason falls back to end_turn; known tool_use preserved', () => {
       const a = mapper().map(sdk({ type: 'result', subtype: 'success', result: 'x', stop_reason: 'banana' }));
       expect(a.find((e) => e.type === 'result')).toMatchObject({ stopReason: 'end_turn' });
