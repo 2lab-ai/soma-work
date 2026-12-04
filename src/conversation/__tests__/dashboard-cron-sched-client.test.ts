@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pageText, registerPageCatalog, scanPage } from '@soma/common/i18n-page';
 import { matchesCronExpression } from 'soma-lib';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { viewerScope } from '../__fixtures__/viewer-scope';
 
 const DASHBOARD_TS = readFileSync(join(__dirname, '..', 'dashboard.ts'), 'utf-8');
@@ -103,6 +103,8 @@ describe('read — the job’s UTC expression opens in Korean time', () => {
     ['*/7 * * * *', { mode: 'every', every: 7 }, '7분마다'],
     ['15 * * * *', { mode: 'hourly', minute: 15 }, '매시 15분'],
     ['0 */6 * * *', { mode: 'daily', hours: [3, 9, 15, 21], minute: 0 }, '매일 03:00, 09:00, 15:00, 21:00'],
+    // A stepped range is read as the hours it matches (here only 09 UTC).
+    ['0 9-10/2 * * 1', { mode: 'weekly', hours: [18], minute: 0, days: [1] }, '월요일 18:00'],
   ];
   it.each(cases)('%s → %o (%s)', (expr, state, words) => {
     const s = p.cronSchedOf(expr);
@@ -115,8 +117,7 @@ describe('read — the job’s UTC expression opens in Korean time', () => {
       '0 9 1 * *', // a day of the month
       '0 9 * 12 *', // a month
       '0,30 9 * * *', // two minutes
-      '0 9-10/2 * * 1', // hours… fine, but
-      '0 23,1 * * 1', // …these fall on two Korean days (Tue 08:00 and Mon 10:00): one weekday set cannot say it
+      '0 23,1 * * 1', // hours on two Korean days (Tue 08:00 and Mon 10:00): one weekday set cannot say it
       '* * * * *',
       '0 * * * 1-5',
       '*/0 * * * *',
@@ -124,12 +125,7 @@ describe('read — the job’s UTC expression opens in Korean time', () => {
       'every day',
       '',
     ]) {
-      const s = p.cronSchedOf(expr);
-      if (expr === '0 9-10/2 * * 1') {
-        expect(s).toMatchObject({ mode: 'weekly', hours: [18], days: [1] });
-        continue;
-      }
-      expect(s.mode, expr).toBe('custom');
+      expect(p.cronSchedOf(expr).mode, expr).toBe('custom');
     }
   });
 
@@ -290,18 +286,11 @@ describe('preview — the scheduler’s next fires, in Korean time', () => {
 /** An element as these functions touch it: markup, text, attributes, focus. */
 function fakeEl(id = '') {
   const attrs: Record<string, string> = {};
-  let html = '';
   const el: any = {
     id,
     value: '',
     textContent: '',
-    picked: [] as string[],
-    get innerHTML() {
-      return html;
-    },
-    set innerHTML(v: string) {
-      html = v;
-    },
+    innerHTML: '',
     setAttribute: (k: string, v: unknown) => {
       attrs[k] = String(v);
     },
@@ -315,8 +304,17 @@ function fakeEl(id = '') {
 }
 
 describe('form — presses and selects write the draft and the raw field', () => {
+  // The next fires are counted from now: the form runs on a frozen clock (Friday 2026-12-04 18:05 KST).
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   type F = {
     cronDetailEdit(): void;
+    cronDetailSave(): Promise<void>;
     onCronDetailClick(e: unknown): void;
     onCronDetailInput(e: unknown): void;
     __state(): any;
@@ -336,20 +334,28 @@ describe('form — presses and selects write the draft and the raw field', () =>
   };
   function form() {
     const meta = fakeEl('cron-drawer-meta');
-    meta.querySelector = () => null;
+    const metaFocus = fakeEl();
+    meta.querySelector = vi.fn(() => metaFocus);
     const box = fakeEl('cron-sched');
     const focused = fakeEl();
     box.querySelector = vi.fn(() => focused);
     const raw = fakeEl('cron-edit-expression');
-    const doc = {
-      getElementById: (id: string) =>
-        ({ 'cron-drawer-meta': meta, 'cron-sched': box, 'cron-edit-expression': raw, 'cron-detail-status': fakeEl() })[
-          id
-        ] ?? null,
+    const status = fakeEl('cron-detail-status');
+    const els: Record<string, any> = {
+      'cron-drawer-meta': meta,
+      'cron-sched': box,
+      'cron-edit-expression': raw,
+      'cron-detail-status': status,
+      'cron-edit-save': fakeEl('cron-edit-save'),
     };
+    const fetch = vi.fn(async (_url: string, init: any) => {
+      const body = JSON.parse(init.body);
+      return { ok: true, status: 200, json: async () => ({ job: { ...DETAIL, ...body } }) };
+    });
     const f = load<F>(
       [
         ...SCHED_FNS,
+        'cronSchedBlocked',
         'cronDraftOf',
         'cronEditOptions',
         'renderCronEditForm',
@@ -362,9 +368,23 @@ describe('form — presses and selects write the draft and the raw field', () =>
         'cronSchedPaint',
         'onCronDetailClick',
         'onCronDetailInput',
+        'cronEditPatch',
+        'cronDetailWrite',
+        'cronEditBusy',
+        'cronEditInvalid',
+        'cronDetailError',
+        'cronDetailCancel',
+        'cronDetailSave',
       ],
       ['_cronDetail', 'CRON_MODE_LABEL', 'CRON_TARGET_LABEL', 'CRON_MODEL_LABEL', ...SCHED_VARS],
-      { document: doc },
+      {
+        document: { getElementById: (id: string) => els[id] ?? null },
+        fetch,
+        refreshCsrfToken: vi.fn(async () => {}),
+        paintCronDrawer: vi.fn(),
+        loadCronJobs: vi.fn(),
+        _csrfToken: 'tok-1',
+      },
     );
     f.__setState({ key: 'id:job-1', jobId: 'job-1', job: DETAIL, draft: null, say: '' });
     f.cronDetailEdit();
@@ -387,7 +407,22 @@ describe('form — presses and selects write the draft and the raw field', () =>
       t.value = v;
       f.onCronDetailInput({ target: t });
     };
-    return { f, meta, box, raw, focused, press, pick, type, expr: () => f.__state().draft.expression };
+    const sent = () => fetch.mock.calls.map((c) => JSON.parse(c[1].body));
+    return {
+      f,
+      meta,
+      metaFocus,
+      box,
+      raw,
+      status,
+      focused,
+      fetch,
+      sent,
+      press,
+      pick,
+      type,
+      expr: () => f.__state().draft.expression,
+    };
   }
 
   it('편집 opens the picker on the job’s schedule in Korean time, above the raw field', () => {
@@ -398,7 +433,9 @@ describe('form — presses and selects write the draft and the raw field', () =>
       '<div class="cron-sched" id="cron-sched" role="group" aria-label="스케줄 고르기 (한국 시간)">',
     );
     expect(html.indexOf('id="cron-sched"')).toBeLessThan(html.indexOf('id="cron-edit-expression"'));
-    expect(html).toContain('평일 18:00 · 다음 실행 (한국 시간): ');
+    expect(html).toContain(
+      '평일 18:00 · 다음 실행 (한국 시간): 12/7 월요일 18:00, 12/8 화요일 18:00, 12/9 수요일 18:00',
+    );
   });
 
   it('a press writes the expression to the draft and the raw field, and focus returns to that control', () => {
@@ -472,6 +509,59 @@ describe('form — presses and selects write the draft and the raw field', () =>
     e.f.__state().draft = null;
     e.press('mode', 'daily');
     expect(e.f.__state().sched.mode).toBe('weekly');
+  });
+
+  it('저장 sends nothing while the pick is not one expression (straddle) — the earlier expression would run on other days', async () => {
+    const e = form();
+    // A weekday 18:00 job → 매일 → add 05 → back to 요일 지정: 05:00 and 18:00 on weekdays are two UTC weekdays.
+    e.press('mode', 'daily');
+    e.press('hour', 5);
+    expect(e.expr()).toBe('0 9,20 * * *');
+    e.press('mode', 'weekly');
+    expect(e.box.innerHTML).toContain(`data-tone="fail">${SAID.straddle}</p>`);
+    expect(e.expr()).toBe('0 9,20 * * *'); // the raw field still holds the daily expression
+    await e.f.cronDetailSave();
+    expect(e.fetch).not.toHaveBeenCalled();
+    expect(e.f.__state().draft).not.toBeNull();
+    expect(e.status.textContent).toBe(SAID.straddle);
+    expect(e.status.getAttribute('data-tone')).toBe('fail');
+    expect(e.meta.querySelector).toHaveBeenLastCalledWith('#cron-sched [data-cron-pick="mode"][aria-pressed="true"]');
+    expect(e.metaFocus.focus).toHaveBeenCalled();
+    // A pick that is one expression again takes the refusal away and saves what it shows.
+    e.press('hour', 18);
+    expect(e.expr()).toBe('0 20 * * 0-4');
+    expect(e.status.textContent).toBe('');
+    await e.f.cronDetailSave();
+    expect(e.sent()).toEqual([{ expression: '0 20 * * 0-4' }]);
+    expect(e.status.textContent).toBe('저장했어요');
+  });
+
+  it('저장 sends nothing with the last hour or the last day taken away; a typed expression clears it', async () => {
+    const hour = form();
+    hour.press('mode', 'daily');
+    hour.press('hour', 18);
+    expect(hour.expr()).toBe('0 9 * * *');
+    await hour.f.cronDetailSave();
+    expect(hour.fetch).not.toHaveBeenCalled();
+    expect(hour.status.textContent).toBe('시를 하나 이상 골라 주세요');
+    // Typing a valid expression in the raw field: the picker follows it, the refusal goes, 저장 sends it.
+    hour.type('0 1 * * *');
+    expect(hour.f.__state().sched).toMatchObject({ mode: 'daily', hours: [10] });
+    expect(hour.status.textContent).toBe('');
+    await hour.f.cronDetailSave();
+    expect(hour.sent()).toEqual([{ expression: '0 1 * * *' }]);
+
+    const day = form();
+    for (const d of [1, 2, 3, 4]) day.press('day', d);
+    expect(day.expr()).toBe('0 9 * * 5');
+    day.press('day', 5);
+    await day.f.cronDetailSave();
+    expect(day.fetch).not.toHaveBeenCalled();
+    expect(day.status.textContent).toBe('요일을 하나 이상 골라 주세요');
+    day.press('day', 3);
+    expect(day.status.textContent).toBe('');
+    await day.f.cronDetailSave();
+    expect(day.sent()).toEqual([{ expression: '0 9 * * 3' }]);
   });
 
   it('a click on the picker’s select is not a press; the drawer’s own buttons still route', () => {

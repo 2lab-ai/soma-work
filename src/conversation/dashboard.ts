@@ -27388,6 +27388,12 @@ function cronSchedExpr(s) {
   }
   return { expr: s.minute + ' ' + cronFieldList(utc) + ' * * ' + dow };
 }
+// Why the picked state cannot be saved — the picker shows a pick that is not one expression (hours on both sides of
+// 09:00 KST on chosen weekdays, no hour, no day), so the raw field still holds an earlier one — or '' when it can.
+function cronSchedBlocked(s) {
+  if (!s || s.mode === 'custom') return '';
+  return cronSchedExpr(s).say || '';
+}
 // The picker's state in words, Korean time: 매일 05:00 · 평일 09:00, 13:00 · 월요일, 수요일 09:30 · 매시 30분 · 10분마다.
 function cronSchedWords(s) {
   var mm = ('0' + s.minute).slice(-2);
@@ -27493,6 +27499,12 @@ function cronSchedPaint(focusSel) {
   var st = _cronDetail;
   var box = document.getElementById('cron-sched');
   if (!st || !st.sched || !st.draft || !box) return;
+  // A 저장 the pick held back said why in the status line: a pick (or a typed expression) that is one expression again
+  // takes those words away.
+  if (st.schedBlock && !cronSchedBlocked(st.sched)) {
+    if (st.say === st.schedBlock) { st.say = ''; st.tone = ''; cronDetailStatus(); }
+    st.schedBlock = '';
+  }
   box.innerHTML = renderCronSchedPicker(st.sched, st.draft.expression, Date.now());
   var el = focusSel && box.querySelector ? box.querySelector(focusSel) : null;
   if (el && typeof el.focus === 'function') el.focus();
@@ -27680,6 +27692,17 @@ function cronEditInvalid(field) {
 async function cronDetailSave() {
   var st = _cronDetail;
   if (!st || !st.job || !st.draft || st.saving) return;
+  // The picker shows a pick the raw field does not hold (it cannot be one expression): saving would send the earlier
+  // expression under a pick that says otherwise. Nothing is sent; the status line says why and focus goes to the picker.
+  var blocked = st.sched ? cronSchedBlocked(st.sched) : '';
+  if (blocked) {
+    st.schedBlock = blocked;
+    st.say = blocked;
+    st.tone = 'fail';
+    cronDetailStatus();
+    cronDetailFocus('#cron-sched [data-cron-pick="mode"][aria-pressed="true"]');
+    return;
+  }
   var patch = cronEditPatch(st.job, st.draft);
   if (!Object.keys(patch).length) { cronDetailCancel(); return; }
   st.saving = true;
