@@ -1,6 +1,7 @@
 /**
  * The `soma-agent` commands (#1528), with every effect of the outside world passed in (`CliIo`) — the environment,
- * the user's home and uid, output, and the command runner for launchctl — so the commands run the same in tests.
+ * the user's home and uid, the platform, output, and the command runner for launchctl / systemctl / crontab — so the
+ * commands run the same in tests.
  * `cli.ts` is the only place that reads the real process.
  */
 
@@ -10,19 +11,24 @@ import { CliCacheError, createCliCache, DEFAULT_REGISTRY } from './cli-cache';
 import { CredentialsError, readCredentials } from './credentials';
 import { EXIT_FAILURE, EXIT_NOT_REGISTERED, EXIT_OK, EXIT_USAGE } from './exit-codes';
 import { installService, type RunCommand, ServiceError, uninstallService } from './launchd';
+import { missingSandboxPackages, sandboxWarning } from './linux-sandbox';
 import { runMcpRelay } from './mcp-relay';
 import { NodeConfigError, nodeCliEnv, readNodeConfig } from './node-env';
 import { AgentHomeError } from './ownership';
 import { agentPaths, defaultAgentHome } from './paths';
 import { RegistrationError, registerNode } from './register';
+import { servicePlatform } from './service';
 import { collectStatus, formatStatus } from './status';
+import { installLinuxService } from './systemd';
 import { AGENT_VERSION } from './version';
 
 export interface CliIo {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly userHome: string;
   readonly uid: number;
-  /** The node executable and this script — what the launchd plist runs. */
+  /** `process.platform`: which service keeps the agent running (launchd on macOS; systemd or cron on Linux). */
+  readonly platform: NodeJS.Platform;
+  /** The node executable and this script — what the service runs. */
   readonly execPath: string;
   readonly scriptPath: string;
   readonly stdout: (text: string) => void;
@@ -75,6 +81,8 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         return EXIT_NOT_REGISTERED;
       }
       const config = readNodeConfig(paths);
+      const sandbox = sandboxWarning(missingSandboxPackages(io.platform, io.env.PATH));
+      if (sandbox) io.stderr(`soma-agent: ${sandbox}\n`);
       const agent = startAgent({
         paths,
         credentials,
@@ -92,15 +100,29 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         io.stderr('soma-agent: this machine is not registered (soma-agent register --url <main> --token <token>)\n');
         return EXIT_NOT_REGISTERED;
       }
-      const { plistPath } = await installService({
+      const service = {
         paths,
         userHome: io.userHome,
         uid: io.uid,
         programArguments: [io.execPath, io.scriptPath, 'run'],
-        environment: io.env.PATH ? { PATH: io.env.PATH } : {},
+        environment: (io.env.PATH ? { PATH: io.env.PATH } : {}) as Readonly<Record<string, string>>,
         run: io.run,
-      });
-      io.stdout(`installed ${plistPath}\nloaded into gui/${io.uid} (no sudo); logs in ${paths.logs}\n`);
+      };
+      if (servicePlatform(io.platform) === 'darwin') {
+        const { plistPath, domain } = await installService(service);
+        io.stdout(`installed ${plistPath}\nloaded into ${domain} (launchd, no sudo); logs in ${paths.logs}\n`);
+        if (domain.startsWith('user/')) {
+          io.stdout(
+            'no login session here (a remote login), so it runs in the user domain: it runs now, and after a restart it starts at the next login on this Mac (or run install-service again)\n',
+          );
+        }
+        return EXIT_OK;
+      }
+      const installed = await installLinuxService({ ...service, userName: io.env.USER ?? io.env.LOGNAME });
+      io.stdout(
+        `installed ${installed.definition}\nstarted with ${installed.kind === 'systemd' ? 'systemd --user' : 'cron @reboot + nohup'} (no sudo); logs in ${paths.logs}\n`,
+      );
+      for (const note of installed.notes) io.stdout(`${note}\n`);
       return EXIT_OK;
     }
     case 'uninstall': {
@@ -110,6 +132,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         uid: io.uid,
         run: io.run,
         removeWorkRoot: command.removeWorkRoot,
+        platform: servicePlatform(io.platform),
       });
       for (const removed of result.removed) io.stdout(`removed ${removed}\n`);
       if (result.workRootKept) io.stdout(`kept the work root ${result.workRootKept} (--remove-work-root deletes it)\n`);
@@ -122,7 +145,14 @@ async function execute(command: Command, io: CliIo): Promise<number> {
       }
       return runMcpRelay(command.relayId, { env: io.env, stdin: io.stdin, write: io.stdout, stderr: io.stderr });
     case 'status': {
-      const report = collectStatus({ paths, userHome: io.userHome, uid: io.uid, run: io.run });
+      const report = collectStatus({
+        paths,
+        userHome: io.userHome,
+        uid: io.uid,
+        run: io.run,
+        platform: servicePlatform(io.platform),
+        missingSandbox: missingSandboxPackages(io.platform, io.env.PATH),
+      });
       io.stdout(command.json ? `${JSON.stringify(report, null, 2)}\n` : formatStatus(report));
       return EXIT_OK;
     }

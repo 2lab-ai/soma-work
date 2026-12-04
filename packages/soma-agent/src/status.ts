@@ -1,16 +1,17 @@
 /**
  * `soma-agent status` (#1528): is this machine registered (node id, main host, work root), is the agent running and
- * connected (from the running agent's `state.json`, checked against the live process), is the launchd service
- * installed and loaded, and which CLI versions are cached.
+ * connected (from the running agent's `state.json`, checked against the live process), is its service (launchd on
+ * macOS; the systemd user unit or the crontab line on Linux, #1610) installed and loaded, and which CLI versions are
+ * cached.
  */
-import * as fs from 'node:fs';
 import type { AgentStateFile, ConnectionState } from './agent';
 import { createCliCache } from './cli-cache';
 import { isSameProcess } from './cli-processes';
 import { readCredentials } from './credentials';
 import { readJsonFile } from './fs-util';
-import { isServiceLoaded, type RunCommand } from './launchd';
-import { type AgentPaths, launchAgentPlistPath, SERVICE_LABEL } from './paths';
+import { serviceControlFor } from './launchd';
+import { type AgentPaths, SERVICE_LABEL } from './paths';
+import type { RunCommand, ServiceKind, ServicePlatform } from './service';
 
 export interface AgentStatusReport {
   readonly registered: boolean;
@@ -28,11 +29,16 @@ export interface AgentStatusReport {
   };
   readonly service: {
     readonly label: string;
-    readonly plistPath: string;
+    /** launchd (macOS), systemd (a `systemd --user` unit) or cron (an `@reboot` crontab line) — #1610. */
+    readonly kind: ServiceKind;
+    /** The plist, the unit file, or `crontab`. */
+    readonly definition: string;
     readonly installed: boolean;
     readonly loaded: boolean;
   };
   readonly cliCache: ReadonlyArray<{ readonly sdkVersion: string; readonly cliVersion?: string }>;
+  /** Linux (#1610): the packages the CLI's sandbox needs that are missing (`linux-sandbox.ts`) — absent elsewhere. */
+  readonly sandboxMissing?: readonly string[];
 }
 
 function readState(paths: AgentPaths): AgentStateFile | undefined {
@@ -49,6 +55,10 @@ export function collectStatus(options: {
   readonly userHome: string;
   readonly uid: number;
   readonly run: RunCommand;
+  /** Which service runs the agent here: launchd on macOS (the default), systemd or cron on Linux. */
+  readonly platform?: ServicePlatform;
+  /** Linux: what the CLI's sandbox lacks here. */
+  readonly missingSandbox?: readonly string[];
 }): AgentStatusReport {
   const credentials = readCredentials(options.paths);
   const state = readState(options.paths);
@@ -57,7 +67,7 @@ export function collectStatus(options: {
     state.connection !== 'stopped' &&
     state.connection !== 'revoked' &&
     isSameProcess(state.pid, state.processStartedAt);
-  const plistPath = launchAgentPlistPath(options.userHome);
+  const service = serviceControlFor(options);
   return {
     registered: credentials !== undefined,
     ...(credentials
@@ -75,11 +85,13 @@ export function collectStatus(options: {
       : { running: false },
     service: {
       label: SERVICE_LABEL,
-      plistPath,
-      installed: fs.existsSync(plistPath),
-      loaded: isServiceLoaded(options.uid, options.run),
+      kind: service.kind,
+      definition: service.definition,
+      installed: service.installed(),
+      loaded: service.loaded(),
     },
     cliCache: createCliCache({ dir: options.paths.cliCache }).cached(),
+    ...(options.platform === 'linux' ? { sandboxMissing: options.missingSandbox ?? [] } : {}),
   };
 }
 
@@ -102,7 +114,7 @@ export function formatStatus(report: AgentStatusReport): string {
   }
   if (agent.lastError) lines.push(`last error  ${agent.lastError}`);
   lines.push(
-    `service     ${report.service.label}: ${report.service.installed ? 'installed' : 'not installed'}, ${report.service.loaded ? 'loaded' : 'not loaded'}`,
+    `service     ${report.service.label} (${report.service.kind}, ${report.service.definition}): ${report.service.installed ? 'installed' : 'not installed'}, ${report.service.loaded ? 'loaded' : 'not loaded'}`,
   );
   lines.push(
     `CLI cache   ${
@@ -111,5 +123,10 @@ export function formatStatus(report: AgentStatusReport): string {
         : report.cliCache.map((entry) => `SDK ${entry.sdkVersion} → CLI ${entry.cliVersion ?? '?'}`).join(', ')
     }`,
   );
+  if (report.sandboxMissing !== undefined) {
+    lines.push(
+      `sandbox     ${report.sandboxMissing.length === 0 ? 'bubblewrap and socat on PATH' : `missing ${report.sandboxMissing.join(', ')} — no command of a turn runs until installed`}`,
+    );
+  }
   return `${lines.join('\n')}\n`;
 }

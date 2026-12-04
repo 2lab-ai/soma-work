@@ -98,6 +98,7 @@ function io(out: string[], err: string[]): CliIo {
     env: { SOMA_AGENT_HOME: agentHome, PATH: process.env.PATH },
     userHome,
     uid: 501,
+    platform: 'darwin',
     execPath: process.execPath,
     scriptPath: CLI_ENTRY,
     stdout: (text) => out.push(text),

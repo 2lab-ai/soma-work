@@ -20,6 +20,7 @@ void main(process.argv.slice(2), {
   env: process.env,
   userHome: os.homedir(),
   uid: process.getuid?.() ?? 0,
+  platform: process.platform,
   execPath: process.execPath,
   scriptPath,
   stdout: (text) => process.stdout.write(text),

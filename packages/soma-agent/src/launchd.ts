@@ -1,6 +1,9 @@
 /**
  * The agent as a launchd *user* agent on macOS (#1528): `~/Library/LaunchAgents/ai.2lab.soma-agent.plist`, loaded into
- * the user's own `gui/<uid>` domain with `launchctl bootstrap` — no sudo, nothing under /Library, no system domain.
+ * the user's own domain with `launchctl bootstrap` — no sudo, nothing under /Library, no system domain. The domain is
+ * the login session's `gui/<uid>`; a remote login has none (`bootstrap` answers 125, "Domain does not support specified
+ * action"), and there the agent goes into `user/<uid>` instead (#1610) — it runs now, and starts again at the next
+ * login on the Mac itself (or the next `install-service`). `status` and `uninstall` look in both.
  *
  *   RunAtLoad   start at login (and at install)
  *   KeepAlive   PathState: kept alive — restarted after a crash or an exit — while the credentials file exists. A
@@ -9,7 +12,8 @@
  *   env         `SOMA_AGENT_HOME` and the PATH of the shell that installed it (launchd's own PATH is minimal, and
  *               the CLI's tools — git, a package manager — live on the user's PATH)
  *
- * launchctl runs through an injected runner, so the commands are testable without touching launchd.
+ * launchctl runs through an injected runner, so the commands are testable without touching launchd. Linux has its own
+ * service (`systemd.ts`); `uninstallService` below serves both.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -24,62 +28,34 @@ import {
 } from './cli-processes';
 import { readCredentials } from './credentials';
 import { makeDir, writeFileAtomic } from './fs-util';
-import {
-  AgentHomeError,
-  homeProblem,
-  inspectAgentHome,
-  isDedicatedHome,
-  OWNED_FILE,
-  ownedPathProblem,
-  requireAgentHome,
-} from './ownership';
+import { homeProblem, inspectAgentHome, isDedicatedHome, OWNED_FILE, ownedPathProblem } from './ownership';
 import { type AgentPaths, launchAgentPlistPath, SERVICE_LABEL } from './paths';
+import {
+  type AgentServiceSpec,
+  agentServiceSpec,
+  type RunCommand,
+  requireRegisteredHome,
+  type ServiceControl,
+  ServiceError,
+  type ServicePlatform,
+  servicePlatform,
+  stopService,
+} from './service';
+import { linuxServiceControl } from './systemd';
 import { createTurnReportStore, unacknowledgedResults } from './turn-reports';
 
-export type RunCommand = (
-  command: string,
-  args: readonly string[],
-) => { status: number; stdout: string; stderr: string };
-
-export class ServiceError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ServiceError';
-  }
-}
-
-export interface LaunchAgentSpec {
-  readonly label: string;
-  readonly programArguments: readonly string[];
-  readonly environment: Readonly<Record<string, string>>;
-  readonly workingDirectory: string;
-  readonly stdoutPath: string;
-  readonly stderrPath: string;
-  /** launchd keeps the agent alive while this file exists. */
-  readonly keepAlivePath: string;
-}
-
-export function launchAgentSpec(options: {
-  readonly paths: AgentPaths;
-  readonly programArguments: readonly string[];
-  readonly environment: Readonly<Record<string, string>>;
-}): LaunchAgentSpec {
-  return {
-    label: SERVICE_LABEL,
-    programArguments: options.programArguments,
-    environment: { ...options.environment, SOMA_AGENT_HOME: options.paths.home },
-    workingDirectory: options.paths.home,
-    stdoutPath: path.join(options.paths.logs, 'agent.out.log'),
-    stderrPath: path.join(options.paths.logs, 'agent.err.log'),
-    keepAlivePath: options.paths.credentials,
-  };
-}
+export {
+  type AgentServiceSpec as LaunchAgentSpec,
+  agentServiceSpec as launchAgentSpec,
+  type RunCommand,
+  ServiceError,
+} from './service';
 
 function xml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-export function renderLaunchAgentPlist(spec: LaunchAgentSpec): string {
+export function renderLaunchAgentPlist(spec: AgentServiceSpec): string {
   const env = Object.keys(spec.environment)
     .sort()
     .map((key) => `      <key>${xml(key)}</key>\n      <string>${xml(spec.environment[key])}</string>`)
@@ -121,21 +97,34 @@ export function renderLaunchAgentPlist(spec: LaunchAgentSpec): string {
   ].join('\n');
 }
 
-/** `gui/<uid>/ai.2lab.soma-agent` — the service in the user's own launchd domain. */
-export function serviceTarget(uid: number): string {
-  return `gui/${uid}/${SERVICE_LABEL}`;
+/** The launchd domains a user agent may be in: the login session's, then the user's own (a remote login has no GUI). */
+export function serviceDomains(uid: number): readonly string[] {
+  return [`gui/${uid}`, `user/${uid}`];
+}
+
+/** `gui/<uid>/ai.2lab.soma-agent` (or in another domain) — the service in the user's own launchd domain. */
+export function serviceTarget(uid: number, domain = `gui/${uid}`): string {
+  return `${domain}/${SERVICE_LABEL}`;
+}
+
+/** The domain the service is loaded in now (`gui/<uid>` looked at first), if any. */
+export function loadedDomain(uid: number, run: RunCommand): string | undefined {
+  return serviceDomains(uid).find((domain) => run('launchctl', ['print', serviceTarget(uid, domain)]).status === 0);
 }
 
 export function isServiceLoaded(uid: number, run: RunCommand): boolean {
-  return run('launchctl', ['print', serviceTarget(uid)]).status === 0;
+  return loadedDomain(uid, run) !== undefined;
 }
 
-/** The pid of the agent launchd runs for this user, when the service is loaded and running. */
+/** The pid of the agent launchd runs for this user, when the service is loaded (in either domain) and running. */
 export function servicePid(uid: number, run: RunCommand): number | undefined {
-  const result = run('launchctl', ['print', serviceTarget(uid)]);
-  if (result.status !== 0) return undefined;
-  const match = result.stdout.match(/^\s*pid = (\d+)\s*$/m);
-  return match ? Number(match[1]) : undefined;
+  for (const domain of serviceDomains(uid)) {
+    const result = run('launchctl', ['print', serviceTarget(uid, domain)]);
+    if (result.status !== 0) continue;
+    const match = result.stdout.match(/^\s*pid = (\d+)\s*$/m);
+    return match ? Number(match[1]) : undefined;
+  }
+  return undefined;
 }
 
 /** How long uninstall waits, after the bootout, for the agent launchd ran to let its lock go (ms). */
@@ -143,15 +132,40 @@ const LOCK_RELEASE_WAIT_MS = 20_000;
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Boot the service out of the user domain and wait (up to `waitMs`) until launchd no longer has it. */
-async function bootOut(uid: number, run: RunCommand, sleep: (ms: number) => Promise<void>, waitMs = 10_000) {
-  run('launchctl', ['bootout', serviceTarget(uid)]);
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    if (!isServiceLoaded(uid, run)) return;
-    if (Date.now() > deadline) throw new ServiceError(`launchd still has ${SERVICE_LABEL} after bootout`);
-    await sleep(200);
-  }
+/**
+ * The launchd user agent as `status` and `uninstall` see it: loaded in `gui/<uid>` or `user/<uid>`; stopping boots it
+ * out of both (a domain it is not in answers an error, which changes nothing).
+ */
+export function launchdControl(options: {
+  readonly uid: number;
+  readonly userHome: string;
+  readonly run: RunCommand;
+}): ServiceControl {
+  const plistPath = launchAgentPlistPath(options.userHome);
+  return {
+    kind: 'launchd',
+    definition: plistPath,
+    installed: () => fs.existsSync(plistPath),
+    loaded: () => isServiceLoaded(options.uid, options.run),
+    pid: () => servicePid(options.uid, options.run),
+    stop: () => {
+      for (const domain of serviceDomains(options.uid))
+        options.run('launchctl', ['bootout', serviceTarget(options.uid, domain)]);
+    },
+    remove: () => {
+      if (!fs.existsSync(plistPath)) return [];
+      fs.rmSync(plistPath, { force: true });
+      return [plistPath];
+    },
+  };
+}
+
+/** Whether launchctl refused a bootstrap because the domain is not there (a remote login has no GUI session). */
+function domainUnavailable(result: { status: number; stdout: string; stderr: string }): boolean {
+  return (
+    result.status === 125 ||
+    /Domain does not support specified action|Could not find domain/i.test(result.stderr + result.stdout)
+  );
 }
 
 export interface InstallOptions {
@@ -164,30 +178,39 @@ export interface InstallOptions {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/** Write the plist and (re)load it into `gui/<uid>`. The node must be registered. */
-export async function installService(options: InstallOptions): Promise<{ plistPath: string }> {
-  try {
-    requireAgentHome(options.paths);
-  } catch (error) {
-    if (error instanceof AgentHomeError) throw new ServiceError(error.message);
-    throw error;
-  }
-  if (!readCredentials(options.paths)) {
-    throw new ServiceError('this machine is not registered: run `soma-agent register` first');
-  }
+/**
+ * Write the plist and (re)load it into `gui/<uid>` — or, when that domain is not there (a remote login), `user/<uid>`.
+ * The node must be registered. Answers the domain it went into.
+ */
+export async function installService(options: InstallOptions): Promise<{ plistPath: string; domain: string }> {
+  requireRegisteredHome(options.paths);
   const sleep = options.sleep ?? defaultSleep;
   makeDir(options.paths.logs, 0o700);
   const plistPath = launchAgentPlistPath(options.userHome);
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
-  writeFileAtomic(plistPath, renderLaunchAgentPlist(launchAgentSpec(options)), 0o644);
-  if (isServiceLoaded(options.uid, options.run)) await bootOut(options.uid, options.run, sleep);
-  const result = options.run('launchctl', ['bootstrap', `gui/${options.uid}`, plistPath]);
+  writeFileAtomic(plistPath, renderLaunchAgentPlist(agentServiceSpec(options)), 0o644);
+  const loaded = loadedDomain(options.uid, options.run);
+  if (loaded !== undefined) {
+    options.run('launchctl', ['bootout', serviceTarget(options.uid, loaded)]);
+    const deadline = Date.now() + 10_000;
+    while (isServiceLoaded(options.uid, options.run)) {
+      if (Date.now() > deadline) throw new ServiceError(`launchd still has ${SERVICE_LABEL} after bootout`);
+      await sleep(200);
+    }
+  }
+  const [gui, user] = serviceDomains(options.uid);
+  let domain = gui;
+  let result = options.run('launchctl', ['bootstrap', gui, plistPath]);
+  if (result.status !== 0 && domainUnavailable(result)) {
+    domain = user;
+    result = options.run('launchctl', ['bootstrap', user, plistPath]);
+  }
   if (result.status !== 0) {
     throw new ServiceError(
-      `launchctl bootstrap failed (${result.status}): ${(result.stderr || result.stdout).trim() || 'no output'}`,
+      `launchctl bootstrap ${domain} failed (${result.status}): ${(result.stderr || result.stdout).trim() || 'no output'}`,
     );
   }
-  return { plistPath };
+  return { plistPath, domain };
 }
 
 export interface UninstallOptions {
@@ -208,6 +231,21 @@ export interface UninstallOptions {
   readonly onRemoving?: (full: string) => void;
   /** How the turns an agent left are seen and ended (tests replace it; the default reads the OS). */
   readonly processes?: ProcessHooks;
+  /** Which service runs the agent here (#1610): launchd on macOS (the default), systemd or cron on Linux. */
+  readonly platform?: ServicePlatform;
+}
+
+/** The service that keeps the agent running on `platform` — launchd, or (Linux) the systemd unit and the crontab line. */
+export function serviceControlFor(options: {
+  readonly platform?: ServicePlatform;
+  readonly paths: AgentPaths;
+  readonly userHome: string;
+  readonly uid: number;
+  readonly run: RunCommand;
+}): ServiceControl {
+  return servicePlatform(options.platform ?? 'darwin') === 'linux'
+    ? linuxServiceControl(options)
+    : launchdControl(options);
 }
 
 /** Throw {@link ServiceError} unless every path of the agent's in the home is the home's own (no link out of it). */
@@ -431,6 +469,7 @@ function workRootToRemove(workRoot: string, userHome: string, agentHome: string)
 export async function uninstallService(
   options: UninstallOptions,
 ): Promise<{ removed: string[]; workRootKept?: string }> {
+  const service = serviceControlFor(options);
   const home = inspectAgentHome(options.paths);
   if (home.kind === 'damaged' || home.kind === 'foreign') throw new ServiceError(homeProblem(options.paths, home));
   // Nothing is read, written or removed through a link out of the home (`run`, where the lock goes, included).
@@ -450,9 +489,9 @@ export async function uninstallService(
         `cannot tell whether soma-agent pid ${pid} is running for ${options.paths.home}; nothing was removed`,
       );
     }
-    if (servicePid(options.uid, options.run) !== pid) {
+    if (service.pid() !== pid) {
       throw new ServiceError(
-        `a soma-agent (pid ${pid}) is running for ${options.paths.home} outside launchd (soma-agent run): stop it first (Ctrl-C or kill ${pid}), then uninstall; nothing was removed`,
+        `a soma-agent (pid ${pid}) is running for ${options.paths.home} outside its service (soma-agent run): stop it first (Ctrl-C or kill ${pid}), then uninstall; nothing was removed`,
       );
     }
   }
@@ -461,7 +500,7 @@ export async function uninstallService(
   // Refused before anything is touched (and checked again right before the deletion).
   if (options.removeWorkRoot && workRoot) workRootToRemove(workRoot, options.userHome, options.paths.home);
   const sleep = options.sleep ?? defaultSleep;
-  await bootOut(options.uid, options.run, sleep);
+  await stopService(service, sleep);
   if (holder?.state === 'alive') {
     // launchd's SIGTERM: the agent ends its CLIs and lets the lock go; nothing is removed before it has.
     const deadline = Date.now() + LOCK_RELEASE_WAIT_MS;
@@ -523,11 +562,7 @@ export async function uninstallService(
         );
       }
     }
-    const plistPath = launchAgentPlistPath(options.userHome);
-    if (fs.existsSync(plistPath)) {
-      fs.rmSync(plistPath, { force: true });
-      removed.push(plistPath);
-    }
+    removed.push(...service.remove());
     if (home.kind === 'agent') {
       for (const entry of AGENT_FILES) {
         const full = path.join(options.paths.home, entry);

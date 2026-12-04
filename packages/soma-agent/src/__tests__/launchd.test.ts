@@ -17,10 +17,12 @@ import { AgentLockError, acquireAgentLock, createCliProcessLedger, processStartT
 import { writeCredentials } from '../credentials';
 import {
   installService,
+  isServiceLoaded,
   launchAgentSpec,
   type RunCommand,
   renderLaunchAgentPlist,
   ServiceError,
+  servicePid,
   uninstallService,
 } from '../launchd';
 import { markAgentHome } from '../ownership';
@@ -171,6 +173,7 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     expect(fs.statSync(paths.logs).mode & 0o777).toBe(0o700);
     expect(launchctl.calls).toEqual([
       ['launchctl', 'print', 'gui/501/ai.2lab.soma-agent'],
+      ['launchctl', 'print', 'user/501/ai.2lab.soma-agent'],
       ['launchctl', 'bootstrap', 'gui/501', plistPath],
     ]);
     expect(launchctl.isLoaded()).toBe(true);
@@ -193,7 +196,7 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
       run: launchctl.run,
       sleep: async () => undefined,
     });
-    expect(launchctl.calls.map((call) => call[1])).toEqual(['print', 'bootout', 'print', 'bootstrap']);
+    expect(launchctl.calls.map((call) => call[1])).toEqual(['print', 'bootout', 'print', 'print', 'bootstrap']);
     expect(launchctl.calls[1]).toEqual(['launchctl', 'bootout', 'gui/501/ai.2lab.soma-agent']);
   });
 
@@ -961,5 +964,134 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
     fs.writeFileSync(path.join(paths.home, 'someone-elses.txt'), 'x');
     await uninstallService({ paths, userHome, uid: 501, run: recorder(false).run, sleep: async () => undefined });
     expect(fs.readdirSync(paths.home)).toEqual(['someone-elses.txt']);
+  });
+});
+
+describe('a remote login: no gui/<uid> domain, the user/<uid> one instead (#1610)', { timeout: 30_000 }, () => {
+  /**
+   * launchd as a remote login sees it: `gui/<uid>` is not there (bootstrap answers 125, print fails); `user/<uid>` is.
+   * What is loaded, and where, lives in `loaded`.
+   */
+  function remoteLaunchd(loadedIn?: 'gui' | 'user', guiAvailable = false) {
+    const calls: string[][] = [];
+    let loaded = loadedIn;
+    const run: RunCommand = (command, args) => {
+      calls.push([command, ...args]);
+      const [verb, target] = args;
+      const domain = target?.startsWith('gui/') ? 'gui' : target?.startsWith('user/') ? 'user' : undefined;
+      if (verb === 'print') {
+        return loaded === domain
+          ? { status: 0, stdout: 'state = running\n\tpid = 4242\n', stderr: '' }
+          : { status: 113, stdout: '', stderr: 'Could not find service' };
+      }
+      if (verb === 'bootout') {
+        if (loaded !== domain) return { status: 3, stdout: '', stderr: 'No such process' };
+        loaded = undefined;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (verb === 'bootstrap') {
+        if (domain === 'gui' && !guiAvailable) {
+          return { status: 125, stdout: '', stderr: 'Bootstrap failed: 125: Domain does not support specified action' };
+        }
+        loaded = domain;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unknown verb' };
+    };
+    return { calls, run, loadedIn: () => loaded };
+  }
+
+  it('bootstrap into gui/<uid> answers 125: the agent goes into user/<uid>, and says so', async () => {
+    const paths = registered();
+    const launchd = remoteLaunchd();
+    const result = await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: PROGRAM,
+      environment: {},
+      run: launchd.run,
+    });
+    expect(result.domain).toBe('user/501');
+    expect(launchd.loadedIn()).toBe('user');
+    expect(launchd.calls.filter(([, verb]) => verb === 'bootstrap')).toEqual([
+      ['launchctl', 'bootstrap', 'gui/501', result.plistPath],
+      ['launchctl', 'bootstrap', 'user/501', result.plistPath],
+    ]);
+  });
+
+  it('with a login session it stays in gui/<uid>', async () => {
+    const paths = registered();
+    const launchd = remoteLaunchd(undefined, true);
+    const result = await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: PROGRAM,
+      environment: {},
+      run: launchd.run,
+    });
+    expect(result.domain).toBe('gui/501');
+    expect(launchd.calls.filter(([, verb]) => verb === 'bootstrap')).toHaveLength(1);
+  });
+
+  it('any other bootstrap failure is reported, not retried in user/<uid>', async () => {
+    const paths = registered();
+    const calls: string[][] = [];
+    const run: RunCommand = (command, args) => {
+      calls.push([command, ...args]);
+      return args[0] === 'bootstrap'
+        ? { status: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
+        : { status: 113, stdout: '', stderr: '' };
+    };
+    const error = await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: PROGRAM,
+      environment: {},
+      run,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(calls.filter(([, verb]) => verb === 'bootstrap')).toEqual([
+      ['launchctl', 'bootstrap', 'gui/501', launchAgentPlistPath(userHome)],
+    ]);
+  });
+
+  it('an agent already loaded in user/<uid> is booted out of that domain before the new plist goes in', async () => {
+    const paths = registered();
+    const launchd = remoteLaunchd('user');
+    await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: PROGRAM,
+      environment: {},
+      run: launchd.run,
+      sleep: async () => undefined,
+    });
+    expect(launchd.calls).toContainEqual(['launchctl', 'bootout', 'user/501/ai.2lab.soma-agent']);
+    expect(launchd.loadedIn()).toBe('user');
+  });
+
+  it('status sees the service loaded in user/<uid> with its pid; uninstall boots it out of there', async () => {
+    const paths = registered();
+    const launchd = remoteLaunchd('user');
+    expect(isServiceLoaded(501, launchd.run)).toBe(true);
+    expect(servicePid(501, launchd.run)).toBe(4242);
+    await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: PROGRAM,
+      environment: {},
+      run: launchd.run,
+      sleep: async () => undefined,
+    });
+    launchd.calls.length = 0;
+    await uninstallService({ paths, userHome, uid: 501, run: launchd.run, sleep: async () => undefined });
+    expect(launchd.calls).toContainEqual(['launchctl', 'bootout', 'user/501/ai.2lab.soma-agent']);
+    expect(launchd.loadedIn()).toBeUndefined();
+    expect(fs.existsSync(launchAgentPlistPath(userHome))).toBe(false);
   });
 });
