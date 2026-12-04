@@ -274,7 +274,6 @@ export function createConversationMirror(options: {
   const settleWaitMs = options.settleWaitMs ?? MIRROR_SETTLE_WAIT_MS;
   const now = options.now ?? Date.now;
   const configDirOf = (nodeId: string) => path.join(root, nodeId);
-  const projectDirOf = (nodeId: string) => path.join(configDirOf(nodeId), 'projects', PROJECT);
   const sessionsDirOf = (nodeId: string) => path.join(configDirOf(nodeId), 'sessions');
   const recordFile = (nodeId: string, sid: string) => path.join(sessionsDirOf(nodeId), `${sid}.json`);
   const key = (nodeId: string, sid: string) => `${nodeId}\u0000${sid}`;
@@ -386,36 +385,72 @@ export function createConversationMirror(options: {
   const copyFolder = (nodeId: string, file: string): string =>
     ensureDirs(nodeId, ['projects', PROJECT, ...file.split('/').slice(0, -1)]);
 
-  /** The files this side holds of `sid` on disk now (names relative to the project folder). */
+  /**
+   * Review R2 of #1627 (P3) — the folder of `parts` below the node's mirror folder, every folder on the way a real
+   * folder (never through a link), for reading, cutting and removing copies as writing does (N4). Undefined: one is not
+   * there. Throws: one is a link or not a folder.
+   */
+  const realFolder = (nodeId: string, parts: readonly string[]): string | undefined => {
+    let dir = root;
+    for (const part of ['', nodeId, ...parts]) {
+      if (part) dir = path.join(dir, part);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(dir);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+        throw error;
+      }
+      if (!stat.isDirectory()) throw new Error('a mirror folder on the way is a link or not a folder');
+    }
+    return dir;
+  };
+
+  /** Where a copy is, reached through real folders only (P3); undefined when its folder is not there. */
+  const copyPath = (nodeId: string, file: string): string | undefined => {
+    const folder = realFolder(nodeId, ['projects', PROJECT, ...file.split('/').slice(0, -1)]);
+    return folder ? path.join(folder, path.basename(file)) : undefined;
+  };
+
+  /** Remove a copy reached through real folders only (a link at its own name is removed as the link). */
+  const removeCopy = async (nodeId: string, file: string): Promise<void> => {
+    const at = copyPath(nodeId, file);
+    if (at) await fs.promises.rm(at, { force: true });
+  };
+
+  /**
+   * The files this side holds of `sid` on disk now (names relative to the project folder), through real folders only
+   * (P3 — a folder on the way that is a link throws).
+   */
   const heldFiles = async (nodeId: string, sid: string): Promise<string[]> => {
-    const dir = projectDirOf(nodeId);
     const out: string[] = [];
+    const dir = realFolder(nodeId, ['projects', PROJECT]);
+    if (!dir) return out;
     try {
       if ((await fs.promises.lstat(path.join(dir, `${sid}.jsonl`))).isFile()) out.push(`${sid}.jsonl`);
     } catch {
       // none
     }
-    try {
-      const sessionDir = await fs.promises.lstat(path.join(dir, sid));
-      const subagents = await fs.promises.lstat(path.join(dir, sid, 'subagents'));
-      if (sessionDir.isDirectory() && subagents.isDirectory()) {
-        for (const name of (await fs.promises.readdir(path.join(dir, sid, 'subagents'))).sort()) {
-          const file = `${sid}/subagents/${name}`;
-          if (isMirrorFile(file)) out.push(file);
-        }
+    const subagents = realFolder(nodeId, ['projects', PROJECT, sid, 'subagents']);
+    if (subagents) {
+      for (const name of (await fs.promises.readdir(subagents)).sort()) {
+        const file = `${sid}/subagents/${name}`;
+        if (isMirrorFile(file)) out.push(file);
       }
-    } catch {
-      // none
     }
     return out;
   };
 
-  /** Every copy of `sid` cut back to what the record says is held; a copy shorter than that, or not there, dropped. */
+  /**
+   * Every copy of `sid` cut back to what the record says is held; a copy shorter than that, or not there, dropped —
+   * reached through real folders only (P3: a folder on the way that is a link throws, and nothing is cut or removed).
+   */
   const settleToRecord = async (nodeId: string, record: SessionRecord | undefined): Promise<MirrorFileFacts[]> => {
-    const dir = projectDirOf(nodeId);
     const kept: MirrorFileFacts[] = [];
     for (const facts of record?.files ?? []) {
-      const file = path.join(dir, facts.file);
+      const file = copyPath(nodeId, facts.file);
+      if (!file) continue;
       try {
         const stat = await fs.promises.lstat(file);
         if (!stat.isFile() || stat.size < facts.size) {
@@ -460,25 +495,32 @@ export function createConversationMirror(options: {
         if (!record || record.state !== 'complete') return undefined;
         const cached = checks.get(k);
         if (cached?.at === record.at) return cached;
-        const dir = projectDirOf(nodeId);
         const uuids = new Set<string>();
         const files = new Map<string, ProvenFile>();
         let reason: string | undefined;
-        for (const facts of record.files) {
-          const mine = await factsOf(
-            path.join(dir, facts.file),
-            facts.file,
-            facts.file.endsWith('.jsonl') && !facts.file.includes('/') ? uuids : undefined,
-          );
-          if (!mine || mine.size !== facts.size || mine.sha256 !== facts.sha256) {
-            reason = 'the copy on this host is not what was sealed (changed or gone since)';
-            break;
+        try {
+          for (const facts of record.files) {
+            // P3 — read through real folders only.
+            const at = copyPath(nodeId, facts.file);
+            const mine = at
+              ? await factsOf(
+                  at,
+                  facts.file,
+                  facts.file.endsWith('.jsonl') && !facts.file.includes('/') ? uuids : undefined,
+                )
+              : undefined;
+            if (!mine || mine.size !== facts.size || mine.sha256 !== facts.sha256) {
+              reason = 'the copy on this host is not what was sealed (changed or gone since)';
+              break;
+            }
+            files.set(facts.file, { size: facts.size, start: record.starts?.[facts.file] ?? record.at });
           }
-          files.set(facts.file, { size: facts.size, start: record.starts?.[facts.file] ?? record.at });
-        }
-        if (!reason) {
-          const extra = (await heldFiles(nodeId, sid)).filter((name) => !files.has(name));
-          if (extra.length > 0) reason = 'the copy on this host holds a file that was not sealed';
+          if (!reason) {
+            const extra = (await heldFiles(nodeId, sid)).filter((name) => !files.has(name));
+            if (extra.length > 0) reason = 'the copy on this host holds a file that was not sealed';
+          }
+        } catch {
+          reason = 'a folder of the copy on this host is a link or cannot be read';
         }
         const result: Check = { at: record.at, ok: !reason, ...(reason ? { reason } : {}), files, uuids };
         if (read(nodeId, sid)?.at === record.at) checks.set(k, result);
@@ -659,8 +701,7 @@ export function createConversationMirror(options: {
         // What this side held of it is not what the node streams from (0): those copies go, in order.
         void enqueue(k, async () => {
           if (!holds(sid)) return;
-          for (const old of prior?.files ?? [])
-            await fs.promises.rm(path.join(projectDirOf(nodeId), old.file), { force: true });
+          for (const old of prior?.files ?? []) await removeCopy(nodeId, old.file);
         }).catch((error) => breakSession(sid, `an old copy could not be removed (${(error as Error)?.message})`));
         return sid;
       };
@@ -770,8 +811,7 @@ export function createConversationMirror(options: {
                 // session's queue, its owner checked (N3): a later turn's files are never this turn's to remove.
                 if (seal && sealsTranscript) {
                   for (const name of names) {
-                    if (!sealedNames.has(name))
-                      await fs.promises.rm(path.join(projectDirOf(nodeId), name), { force: true });
+                    if (!sealedNames.has(name)) await removeCopy(nodeId, name);
                   }
                 }
                 const kept = seal && sealsTranscript ? names.filter((n) => sealedNames.has(n)) : names;
@@ -779,11 +819,8 @@ export function createConversationMirror(options: {
                 const facts: MirrorFileFacts[] = [];
                 // N8 — one file at a time, streamed.
                 for (const name of kept) {
-                  const mine = await factsOf(
-                    path.join(projectDirOf(nodeId), name),
-                    name,
-                    name === `${sid}.jsonl` ? uuids : undefined,
-                  );
+                  const at = copyPath(nodeId, name);
+                  const mine = at ? await factsOf(at, name, name === `${sid}.jsonl` ? uuids : undefined) : undefined;
                   if (mine) facts.push(mine);
                 }
                 const mineByName = new Map(facts.map((f) => [f.file, f]));

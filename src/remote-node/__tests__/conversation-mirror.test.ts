@@ -498,4 +498,31 @@ describe('RN-8 — the main side’s mirror of a node card’s conversation', ()
     expect(mirror.proven(NODE, SID).complete).toBe(true);
     expect(fs.readFileSync(path.join(copyDir(), `${SID}.jsonl`), 'utf8')).toBe('new\n');
   });
+
+  it('R2 P3 — cutting, dropping and cleaning copies never go through a link: a swapped subagents folder’s target is untouched', async () => {
+    await turnOf([
+      piece(`${SID}.jsonl`, 0, 'm\n'),
+      piece(`${SID}/subagents/agent-a.jsonl`, 0, 's\n'),
+      piece(`${SID}/subagents/agent-b.jsonl`, 0, 'b\n'),
+      seal(
+        [`${SID}.jsonl`, 'm\n'],
+        [`${SID}/subagents/agent-a.jsonl`, 's\n'],
+        [`${SID}/subagents/agent-b.jsonl`, 'b\n'],
+      ),
+    ]);
+    // The subagents folder becomes a link to a folder holding longer files of the same names.
+    const outside = path.join(dataDir, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'agent-a.jsonl'), 'outside, longer than the record\n');
+    fs.writeFileSync(path.join(outside, 'agent-b.jsonl'), 'outside too\n');
+    fs.renameSync(path.join(copyDir(), SID, 'subagents'), path.join(dataDir, 'moved'));
+    fs.symlinkSync(outside, path.join(copyDir(), SID, 'subagents'));
+    // A resumed turn cuts the copy to its record; its seal names the transcript only (the cleanup would remove the rest).
+    await turnOf([seal([`${SID}.jsonl`, 'm\n'])], [`--resume=${SID}`], 't2');
+    expect(fs.readFileSync(path.join(outside, 'agent-a.jsonl'), 'utf8')).toBe('outside, longer than the record\n');
+    expect(fs.readFileSync(path.join(outside, 'agent-b.jsonl'), 'utf8')).toBe('outside too\n');
+    expect(mirror.proven(NODE, SID).complete).toBe(false);
+    // A fresh process checking the record does not read through it either.
+    expect((await createConversationMirror({ dataDir }).prove(NODE, SID)).complete).toBe(false);
+  });
 });
