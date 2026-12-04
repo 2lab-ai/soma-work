@@ -229,12 +229,12 @@ import { applyTodoList, creditTaskUsage, emptyTaskLedger, ledgerTasks } from './
 import { createMainCallReader, reconcileTaskCalls, type TranscriptCall } from './session/task-usage-reconcile';
 import { getArchiveStore, resolveArchivedResume } from './session-archive';
 import {
+  checkedOutElsewhereWith,
   createSessionPrReconciler,
   findGitCheckouts,
   gitContainsCommit,
   type NodeCheckouts,
   scanGitCheckouts,
-  sessionDirs,
 } from './session-pr-reconciler';
 import {
   createFilePrWatchStore,
@@ -2005,20 +2005,15 @@ async function start() {
       nodeCheckouts: (session) => nodeCardReads?.(session),
       // Asked only when a new PR would become current: does another session check the same branch out? Read with the
       // same directories the session's own scan uses; a scan that could not read them all counts as shared.
-      checkedOutElsewhere: async (sessionKey, owner, name, branch) => {
-        const dirs: string[] = [];
-        for (const [key, other] of claudeHandler.getSessionRegistry().getAllSessions()) {
-          if (key === sessionKey || other.terminated) continue;
-          // RN-7 — a node card's folders are its node's, not this host's: none of them is scanned here.
-          if (other.nodePlacement) continue;
-          dirs.push(...sessionDirs(other));
-        }
-        const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-        const match = (c: { owner: string; name: string; branch: string }) =>
-          same(c.owner, owner) && same(c.name, name) && c.branch === branch;
-        const scan = await scanGitCheckouts(dirs, 100, match);
-        return !scan.complete || scan.checkouts.some(match);
-      },
+      // RN-7 (review R1 of #1611, F5) — the other node cards' nodes are asked, never their folders scanned here.
+      checkedOutElsewhere: checkedOutElsewhereWith({
+        others: (sessionKey) =>
+          [...claudeHandler.getSessionRegistry().getAllSessions()]
+            .filter(([key, other]) => key !== sessionKey && !other.terminated)
+            .map(([, other]) => other),
+        scan: (dirs, max, stop) => scanGitCheckouts(dirs, max, stop),
+        nodeCheckouts: (session) => nodeCardReads?.(session),
+      }),
       noteLinks: (sessionKey, links, mode) =>
         claudeHandler.getSessionRegistry().noteSessionLinksByKey(sessionKey, links, mode),
       // .prd/29 — a PR under the issues its body closes, in the session's issue tree.

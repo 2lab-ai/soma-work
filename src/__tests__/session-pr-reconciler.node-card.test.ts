@@ -5,7 +5,12 @@
  * for: this host's folders are never read for it (a node path can name a folder here too).
  */
 import { describe, expect, it, vi } from 'vitest';
-import { type Checkout, createSessionPrReconciler, type ReconcilerDeps } from '../session-pr-reconciler';
+import {
+  type Checkout,
+  checkedOutElsewhereWith,
+  createSessionPrReconciler,
+  type ReconcilerDeps,
+} from '../session-pr-reconciler';
 
 const START = Date.parse('2026-11-03T02:00:00Z');
 const FOLDER = '/Users/o/soma-work/card-1';
@@ -91,5 +96,86 @@ describe('a node card’s PR links (RN-7)', () => {
     await h.run({ startedAt: START, sessionWorkingDir: '/tmp/U1/session_x' });
     expect(h.deps.findCheckouts).toHaveBeenCalled();
     expect(node.findCheckouts).not.toHaveBeenCalled();
+  });
+});
+
+describe('review R1 of #1611 (F5) — "checked out elsewhere" asks the other node cards’ nodes', () => {
+  const ASKER = 'S1';
+  const mainCard = { startedAt: START, sessionWorkingDir: '/tmp/U2/session_y' };
+  const nodeCard = (folder: string) => ({ startedAt: START, nodePlacement: { nodeId: 'node_b', workDir: folder } });
+  const same: Checkout = {
+    dir: '/Users/o/soma-work/card-2/repo',
+    owner: 'A',
+    name: 'B',
+    branch: 'feat/x',
+    sha: 'sha2',
+  };
+  type Reader = { findCheckouts: () => Promise<Checkout[]>; containsCommit: () => Promise<boolean> };
+
+  function elsewhere(
+    others: Array<[string, Record<string, unknown>]>,
+    nodeCheckouts: (session: object) => Reader | undefined,
+    scanned: Checkout[] = [],
+  ) {
+    const scan = vi.fn(async () => ({ checkouts: scanned, complete: true }));
+    const check = checkedOutElsewhereWith({
+      others: (key) => others.filter(([k]) => k !== key).map(([, s]) => s),
+      scan,
+      nodeCheckouts,
+      nodeTimeoutMs: 200,
+    });
+    return { check, scan };
+  }
+
+  it('another node card on the same branch: shared — no PR becomes current twice', async () => {
+    const reader = { findCheckouts: vi.fn(async () => [same]), containsCommit: vi.fn(async () => true) };
+    const { check, scan } = elsewhere(
+      [
+        ['S2', nodeCard('/Users/o/soma-work/card-2')],
+        ['S3', mainCard],
+      ],
+      () => reader,
+    );
+    expect(await check(ASKER, 'a', 'b', 'feat/x')).toBe(true);
+    expect(reader.findCheckouts).toHaveBeenCalled();
+    // The node card's folders are not scanned on this host; the main card's are.
+    expect(scan).toHaveBeenCalledWith(['/tmp/U2/session_y'], expect.any(Number), expect.any(Function));
+  });
+
+  it('another node card on another branch: not shared', async () => {
+    const other = { ...same, branch: 'feat/y' };
+    const reader = { findCheckouts: vi.fn(async () => [other]), containsCommit: vi.fn(async () => true) };
+    const { check } = elsewhere([['S2', nodeCard('/Users/o/soma-work/card-2')]], () => reader);
+    expect(await check(ASKER, 'a', 'b', 'feat/x')).toBe(false);
+  });
+
+  it('a node that cannot answer (offline, refused, too slow): shared', async () => {
+    const cases: Array<(session: object) => Reader | undefined> = [
+      () => ({
+        findCheckouts: async () => Promise.reject(new Error('노드 오프라인')),
+        containsCommit: async () => false,
+      }),
+      () => {
+        throw new Error('the card is not its node owner’s');
+      },
+      () => ({ findCheckouts: () => new Promise<Checkout[]>(() => undefined), containsCommit: async () => false }),
+    ];
+    for (const nodeCheckouts of cases) {
+      const { check } = elsewhere([['S2', nodeCard('/Users/o/soma-work/card-2')]], nodeCheckouts);
+      expect(await check(ASKER, 'a', 'b', 'feat/x')).toBe(true);
+    }
+  });
+
+  it('no node reads on this host (a switch off): node cards are not asked and not scanned here', async () => {
+    const { check, scan } = elsewhere([['S2', nodeCard('/Users/o/soma-work/card-2')]], () => undefined);
+    expect(await check(ASKER, 'a', 'b', 'feat/x')).toBe(false);
+    expect(scan).toHaveBeenCalledWith([], expect.any(Number), expect.any(Function));
+  });
+
+  it('the asking card itself is never counted', async () => {
+    const reader = { findCheckouts: vi.fn(async () => [same]), containsCommit: vi.fn(async () => true) };
+    const { check } = elsewhere([[ASKER, nodeCard('/Users/o/soma-work/card-1')]], () => reader);
+    expect(await check(ASKER, 'a', 'b', 'feat/x')).toBe(false);
+    expect(reader.findCheckouts).not.toHaveBeenCalled();
   });
 });

@@ -110,6 +110,81 @@ export type SessionPrReconciler = ((args: ReconcileArgs) => void) & {
   settled: (sessionKey: string, maxWaitMs?: number) => Promise<void>;
 };
 
+export interface ElsewhereDeps {
+  /** The sessions besides `sessionKey`'s, not terminated. */
+  others: (sessionKey: string) => Iterable<SessionLike | Record<string, unknown>>;
+  /** This host's checkout scan (`scanGitCheckouts`), stopping at the first match. */
+  scan: (
+    dirs: string[],
+    max: number,
+    stop: (c: Checkout) => boolean,
+  ) => Promise<{ checkouts: Checkout[]; complete: boolean }>;
+  /** RN-7 — a node card's checkouts on its node; undefined when this host has no node reads (a switch off). */
+  nodeCheckouts?: (session: object) => NodeCheckouts | undefined;
+  /** The most node cards asked; past it the branch counts as shared. */
+  maxNodeCards?: number;
+  /** How long one node may take to answer; past it the branch counts as shared. */
+  nodeTimeoutMs?: number;
+}
+
+/**
+ * Whether another, not terminated session has a checkout on `owner/name#branch` (the reconcile's `checkedOutElsewhere`):
+ * the main cards' folders are scanned here, and (RN-7, review R1 of #1611 — F5) the other node cards' nodes are asked,
+ * at most `maxNodeCards`, each within `nodeTimeoutMs`. A scan that could not read every folder, or a node that cannot
+ * answer (offline, refused, too slow), counts as shared — no PR becomes current on two cards. Without node reads (a
+ * switch off) no node card runs: none is asked, and its folders are never scanned on this host.
+ */
+export function checkedOutElsewhereWith(deps: ElsewhereDeps): ReconcilerDeps['checkedOutElsewhere'] {
+  const maxNodeCards = deps.maxNodeCards ?? 20;
+  const nodeTimeoutMs = deps.nodeTimeoutMs ?? 10_000;
+  return async (sessionKey, owner, name, branch) => {
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const match = (c: { owner: string; name: string; branch: string }) =>
+      same(c.owner, owner) && same(c.name, name) && c.branch === branch;
+    const dirs: string[] = [];
+    const nodeCards: object[] = [];
+    for (const other of deps.others(sessionKey)) {
+      const placement = (other as { nodePlacement?: unknown }).nodePlacement;
+      if (placement !== undefined && placement !== null) nodeCards.push(other);
+      else dirs.push(...sessionDirs(other));
+    }
+    const scan = await deps.scan(dirs, 100, match);
+    if (!scan.complete || scan.checkouts.some(match)) return true;
+    const asked: NodeCheckouts[] = [];
+    for (const card of nodeCards) {
+      let node: NodeCheckouts | undefined;
+      try {
+        node = deps.nodeCheckouts?.(card);
+      } catch {
+        return true;
+      }
+      if (node) asked.push(node);
+    }
+    if (asked.length === 0) return false;
+    if (asked.length > maxNodeCards) return true;
+    const answers = await Promise.all(
+      asked.map(async (node) => {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          const found = await Promise.race([
+            node.findCheckouts(),
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), nodeTimeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+          return found === undefined ? true : found.some(match);
+        } catch {
+          return true;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }),
+    );
+    return answers.some(Boolean);
+  };
+}
+
 /** How long `settled` waits at most: past the interval a deferred run waits, plus the run itself. */
 export const RECONCILE_SETTLE_MAX_MS = 45_000;
 
