@@ -175,6 +175,20 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
     expect(call.arguments.length).toBe(3);
   });
 
+  // RN-7 (#1538) — the git checkout reader both sides run (a main card's checkouts on this host, a node card's on its
+  // node) sits in the package beside the wire, not in it: these modules load Node built-ins and each other only (pinned
+  // below), so the code changes of a main card load nothing of the wire.
+  const CHECKOUT_READER = [
+    'checkout-changes',
+    'checkout-dirs',
+    'checkout-types',
+    'git-diff-parse',
+    'git-runner',
+    'line-diff',
+    'path-witness',
+  ];
+  const READER_SPECIFIER = new RegExp(`['"]@soma/remote-node/(?:${CHECKOUT_READER.join('|')})['"]`, 'g');
+
   it('no production module outside the remote code loads it', () => {
     const offenders = productionFiles.filter((file) => {
       if (file.startsWith('src/agent-runtime/remote/') || file.startsWith('packages/remote-node/')) return false;
@@ -184,11 +198,25 @@ describe('no production path runs a remote CLI yet (#1526: dev behaviour unchang
       // The main side's node registry, hub and routes (#1529): loaded only when the registration switch is on — the
       // next test pins that nothing loads them any other way.
       if (file.startsWith('src/remote-node/')) return false;
-      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8').replace(READER_SPECIFIER, "''");
       return /(?:from|import)\s+['"][^'"]*agent-runtime\/remote\b|(?:from|import)\s+['"]\.{1,2}\/remote\/|@soma\/remote-node|import\(\s*['"][^'"]*\/remote\//.test(
         source,
       );
     });
+    expect(offenders).toEqual([]);
+  });
+
+  it('RN-7 — the checkout reader the main side loads is closed: Node built-ins and the reader’s own modules only', () => {
+    const offenders: string[] = [];
+    for (const name of CHECKOUT_READER) {
+      const source = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'remote-node', 'src', `${name}.ts`), 'utf8');
+      for (const match of source.matchAll(/(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|\brequire\(\s*)['"]([^'"]+)['"]/g)) {
+        const specifier = match[1];
+        if (specifier.startsWith('node:')) continue;
+        if (CHECKOUT_READER.some((own) => specifier === `./${own}`)) continue;
+        offenders.push(`${name} → ${specifier}`);
+      }
+    }
     expect(offenders).toEqual([]);
   });
 
