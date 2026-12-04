@@ -63,7 +63,7 @@ import { setQueryEnvAdditional } from './auth/query-env-builder';
 import { getAllChannels, getChannel, scanChannels } from './channel-registry';
 import { ClaudeHandler } from './claude-handler';
 import { emitCodeMetrics, sessionMergeSink } from './code-changes/metrics';
-import { createCodeChangesService } from './code-changes/service';
+import { createCodeChangesService, type NodeCardCollect } from './code-changes/service';
 import { getCodeChangesStore } from './code-changes/store';
 import {
   config,
@@ -82,6 +82,7 @@ import {
   broadcastSummaryTitleChanged,
   broadcastTaskUpdate,
   broadcastWorkLog,
+  getConversation,
   getDashboardSessionUrl,
   initRecorder,
   matchSlackUsersByEmail,
@@ -122,9 +123,11 @@ import {
   startWebServer,
   stopWebServer,
 } from './conversation';
+import { setArtifactSnapshotSource } from './conversation/artifact-capture';
 import { getArtifactStore } from './conversation/artifacts';
 import {
   conversationCardFinder,
+  setCodeChangesNodeFiles,
   setCodeChangesRefresher,
   setCodeChangesSessionOf,
 } from './conversation/code-changes-routes';
@@ -229,6 +232,7 @@ import {
   createSessionPrReconciler,
   findGitCheckouts,
   gitContainsCommit,
+  type NodeCheckouts,
   scanGitCheckouts,
   sessionDirs,
 } from './session-pr-reconciler';
@@ -1982,18 +1986,30 @@ async function start() {
     // #832 — GitHub is the receipt for a write the parser proposes: only a confirmed one reaches the card and metrics.
     workLogProviders.confirmGithubEffects = createGithubReceiptChecker({ fetchObject: fetchGitHubReceiptObject });
     setStreamExecutorProviders(workLogProviders);
+    // RN-7 (#1538) — a node card's folder read on its node (its code changes, PR heads, files, artifacts): set below
+    // only with both remote-node switches on; until then (and with one off) a node card is not read at all.
+    type NodeCardSource = NodeCheckouts &
+      NodeCardCollect & {
+        readFile(rel: string): Promise<Buffer>;
+        artifactBytes(filePath: string): Promise<Buffer | null>;
+      };
+    let nodeCardReads: ((card: { ownerId?: string; nodePlacement?: unknown }) => NodeCardSource) | undefined;
     // #833 (epic #831) — turn end: the PRs GitHub says the session's own branches have go on its card, however they
     // were made (REST, the web UI). Recorded by key (Slack sessions and tasks alike), then the card is pushed.
     const reconcileSessionPrs = createSessionPrReconciler({
       findCheckouts: findGitCheckouts,
       fetchPulls: fetchGitHubPullsForHead,
       containsCommit: gitContainsCommit,
+      // RN-7 — a node card's work branches and head commits, from its node.
+      nodeCheckouts: (session) => nodeCardReads?.(session),
       // Asked only when a new PR would become current: does another session check the same branch out? Read with the
       // same directories the session's own scan uses; a scan that could not read them all counts as shared.
       checkedOutElsewhere: async (sessionKey, owner, name, branch) => {
         const dirs: string[] = [];
         for (const [key, other] of claudeHandler.getSessionRegistry().getAllSessions()) {
           if (key === sessionKey || other.terminated) continue;
+          // RN-7 — a node card's folders are its node's, not this host's: none of them is scanned here.
+          if (other.nodePlacement) continue;
           dirs.push(...sessionDirs(other));
         }
         const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -2039,6 +2055,8 @@ async function start() {
           },
         ),
       logger,
+      // RN-7 — a node card's checkouts, read on its node into the same document.
+      nodeCard: (session) => nodeCardReads?.(session),
     });
     // After the turn's PR reconcile settles: a PR it finds goes in the PR layer, not the committed one (#1299 review).
     setStreamExecutorProviders({
@@ -2047,15 +2065,15 @@ async function start() {
       },
     });
     setCodeChangesRefresher((conversationId) => codeChanges.refresh(conversationId));
-    // #1533 (R21) — the 변경점 routes answer a node card "노드 카드에서는 아직 지원 안 함": its checkouts are on its node.
-    // Closed or archived, a node card stays one (review R2 of #1553).
-    setCodeChangesSessionOf(
-      conversationCardFinder({
-        sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
-        sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
-        archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
-      }),
-    );
+    // #1533 (R21) — the 변경점 routes know a node card: its checkouts are on its node (read there with both switches on
+    // — RN-7 — else answered "노드 카드에서는 아직 지원 안 함"). Closed or archived, a node card stays one (review R2 of
+    // #1553).
+    const cardOfConversation = conversationCardFinder({
+      sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
+      sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
+      archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
+    });
+    setCodeChangesSessionOf(cardOfConversation);
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
     // fire no more events: read the loaded sessions' spend once, in the
     // background, so every card shows its subagents' spend after a restart.
@@ -2683,6 +2701,45 @@ async function start() {
       logger.error('User task queue not started — every request runs at once', {
         error: (error as Error)?.message ?? String(error),
       });
+    }
+    // #1538 (RN-7) — a node card's 변경점, PR links, file view and artifacts are read from its node over the control
+    // connection, turn or no turn (`src/remote-node/node-reads.ts`). Off: no node reads, nothing changes (a node card's
+    // 변경점 routes answer 409 as before, its PRs and checkouts are not looked for, its uploads read as before).
+    if (isNodeDispatchOn()) {
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        const reads = await getRemoteNodeServices().nodeCardReads();
+        if (!reads) throw new Error('the remote-node services have no node card reads');
+        nodeCardReads = reads;
+        setCodeChangesNodeFiles((card, rel) => reads(card).readFile(rel));
+        // A node card's upload is the node's file: its bytes from there, never this host's file at that path.
+        setArtifactSnapshotSource(async (conversationId, filePath, store) => {
+          let card: { ownerId?: string; nodePlacement?: unknown } | undefined;
+          for (const [, s] of claudeHandler.getSessionRegistry().getAllSessions()) {
+            if (s.conversationId === conversationId) card = s;
+          }
+          if (!card) {
+            const record = await getConversation(conversationId);
+            card = record ? cardOfConversation(conversationId, record) : undefined;
+          }
+          if (!card?.nodePlacement) return undefined;
+          let bytes: Buffer | null = null;
+          try {
+            bytes = await reads(card).artifactBytes(filePath);
+          } catch {
+            bytes = null;
+          }
+          return bytes ? store.snapshotBytes(conversationId, bytes) : null;
+        });
+        timing('Node card reads on (변경점, PR links, files and artifacts from the node)');
+      } catch (error) {
+        nodeCardReads = undefined;
+        setCodeChangesNodeFiles(undefined);
+        setArtifactSnapshotSource(undefined);
+        logger.error('Node card reads not started — a node card’s 변경점 say they are not supported yet', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
     // #1535 (RN-3) — the user's own placements, only with both remote-node switches on: 내 맥에서 실행, the default
     // run location, personal-node cards outside the task-queue limit (D5). Off: no planner, nothing changes.

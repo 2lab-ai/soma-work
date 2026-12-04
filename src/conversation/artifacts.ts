@@ -462,6 +462,26 @@ export class ArtifactStore {
     }
   }
 
+  /**
+   * RN-7 (#1538) — keep `bytes` as an upload's snapshot: a node card's file, read from its node (its path names a file
+   * of the node, never one of this host). null when over the cap or the write fails.
+   */
+  async snapshotBytes(conversationId: string, bytes: Buffer): Promise<ArtifactSnapshot | null> {
+    const dir = this.dir(conversationId);
+    if (!dir || bytes.length > MAX_STORED_BYTES) return null;
+    const id = ulid();
+    const staged = path.join(dir, PENDING_PREFIX + id);
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(staged, bytes, { flag: 'wx', mode: 0o600 });
+      return { id, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    } catch (err) {
+      logger.warn(`Could not keep a node upload for ${conversationId}`, err);
+      await fs.promises.unlink(staged).catch(() => {});
+      return null;
+    }
+  }
+
   /** Drop a snapshot whose upload failed or never completed. */
   async discardSnapshot(conversationId: string, snap: ArtifactSnapshot | null | undefined): Promise<void> {
     const dir = this.dir(conversationId);

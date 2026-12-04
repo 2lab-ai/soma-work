@@ -14,22 +14,39 @@
  * viewer may not see answers 404, as the private-task gate does for every session route: as if it did not exist.
  * Unknown conversation → 404. Every answer carries no-store.
  *
- * A node card (#1533, R21): its checkouts are on its node, not here — both routes answer 409 `node_card_unsupported`
- * with "노드 카드에서는 아직 지원 안 함 — …" (RN-7) and read nothing (no refresh, no store), after the same 404 gate.
+ *   GET /api/dashboard/session/:conversationId/changes/node-file?path=<path relative to the card's folder>
+ *     → 200 { path, size, text } | { path, size, binary: true } — RN-7: a file of a node card's folder as it is on its
+ *       node, for the card's owner and admins only (403 for anyone else); 400 for a path not inside the folder, 404 for
+ *       a card not on a node, 503 { code: 'node_offline' } "노드 오프라인", 422 { code: 'node_read_refused' } with the
+ *       reason (a link on the way, not a regular file, too large …)
+ *
+ * A node card (#1533 → RN-7, #1538, R9 · R21): its checkouts are on its node. With the node reads installed (both
+ * remote-node switches on — `setCodeChangesNodeFiles`) its document is collected through its node and answered as any
+ * card's, with `node: { files, offline?, note? }` — `files` says whether this viewer may read its files (owner, admin),
+ * and a refresh reaches the node only for them (anyone else gets the last read); an offline node is said ("노드
+ * 오프라인") with the last read. Without the node reads both routes answer 409 `node_card_unsupported` with "노드
+ * 카드에서는 아직 지원 안 함 — …" and read nothing (no refresh, no store), after the same 404 gate — as before RN-7.
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { nodeCardUnsupported } from '../agent-runtime/node-placement';
+import {
+  NODE_OFFLINE_TEXT,
+  NodeOfflineError,
+  NodeReadRefusedError,
+  nodeCardUnsupported,
+} from '../agent-runtime/node-placement';
 import { fileSources, listView } from '../code-changes/collector';
+import { looksBinary } from '../code-changes/git-diff-parse';
 import { getCodeChangesStore, isStoreKey } from '../code-changes/store';
 import { Logger } from '../logger';
 import type { AuthContext } from './oauth';
 import { getConversation } from './recorder';
-import { canViewTask } from './task-visibility';
+import { canViewTask, viewerSeesPrivate } from './task-visibility';
 
 const logger = new Logger('CodeChangesRoutes');
 
-type Refresher = (conversationId: string) => Promise<boolean>;
+/** True when a live session was collected; RN-7: `node-offline` when a node card's node is not online. */
+type Refresher = (conversationId: string) => Promise<boolean | 'node-offline'>;
 let refresher: Refresher | undefined;
 
 /** The host's "collect this conversation's live session now" (index.ts). */
@@ -37,8 +54,8 @@ export function setCodeChangesRefresher(fn: Refresher | undefined): void {
   refresher = fn;
 }
 
-/** What the route reads of a card: whether it is (or was) placed on a node. */
-type CardLike = { readonly conversationId?: string; readonly nodePlacement?: unknown };
+/** What the route reads of a card: whether it is (or was) placed on a node, and whose it is. */
+type CardLike = { readonly conversationId?: string; readonly ownerId?: string; readonly nodePlacement?: unknown };
 type SessionOf = (
   conversationId: string,
   record: { readonly channelId: string; readonly threadTs: string },
@@ -48,6 +65,31 @@ let sessionOf: SessionOf | undefined;
 /** #1533 — the host's card of a conversation (index.ts, {@link conversationCardFinder}): a node card's changes are not read here. */
 export function setCodeChangesSessionOf(fn: SessionOf | undefined): void {
   sessionOf = fn;
+}
+
+/** RN-7 — a file of a node card's folder (relative to it), read on its node; throws NodeOfflineError · NodeReadRefusedError. */
+type NodeFiles = (card: CardLike, path: string) => Promise<Buffer>;
+let nodeFiles: NodeFiles | undefined;
+
+/**
+ * RN-7 (#1538) — the node card reads (index.ts, both remote-node switches on): a node card's 변경점 are answered from its
+ * node's read, and its files are given to its owner and admins. Unset: a node card answers 409 as before RN-7.
+ */
+export function setCodeChangesNodeFiles(fn: NodeFiles | undefined): void {
+  nodeFiles = fn;
+}
+
+const isNodeCard = (card: CardLike | undefined): card is CardLike =>
+  card?.nodePlacement !== undefined && card?.nodePlacement !== null;
+
+/** A path relative to the card's folder that stays inside it: no `/` first, no empty, `.` or `..` step, no control. */
+function isFolderPath(text: unknown): text is string {
+  if (typeof text !== 'string' || text.length === 0 || text.length > 1024 || text.startsWith('/')) return false;
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || ch === '\\') return false;
+  }
+  return text.split('/').every((step) => step !== '' && step !== '.' && step !== '..');
 }
 
 /**
@@ -80,30 +122,38 @@ export async function registerCodeChangesRoutes(
     return payload;
   };
 
-  /** 404 (or a node card's 409) answered here; true when the viewer may read the conversation's changes. */
-  async function readable(request: FastifyRequest, reply: FastifyReply, conversationId: string): Promise<boolean> {
+  /**
+   * 404 (or, without the node reads, a node card's 409) answered here; else who reads, and the card the conversation
+   * is (undefined: none found — a main card's record).
+   */
+  async function readable(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    conversationId: string,
+  ): Promise<{ auth: AuthContext; card: CardLike | undefined } | undefined> {
     if (!isStoreKey(conversationId)) {
       reply.status(404).send({ error: 'Conversation not found' });
-      return false;
+      return undefined;
     }
     const record = await getConversation(conversationId);
     if (!record) {
       reply.status(404).send({ error: 'Conversation not found' });
-      return false;
+      return undefined;
     }
     // The card's rule, checked here too: the gate in front of this route reads the live session first, this the record.
     const auth = (request as FastifyRequest & { authContext?: AuthContext }).authContext;
     if (!auth || !canViewTask(auth, record)) {
       reply.status(404).send({ error: 'Conversation not found' });
-      return false;
+      return undefined;
     }
-    // #1533 (R21) — a node card's checkouts are on its node: nothing of this host answers for them (RN-7).
-    const onNode = nodeCardUnsupported(sessionOf?.(conversationId, record), 'code-changes');
+    const card = sessionOf?.(conversationId, record);
+    // #1533 (R21) — without the node reads a node card's checkouts are nowhere here: nothing of this host answers.
+    const onNode = nodeFiles ? undefined : nodeCardUnsupported(card, 'code-changes');
     if (onNode) {
       reply.status(409).send({ error: onNode, code: 'node_card_unsupported' });
-      return false;
+      return undefined;
     }
-    return true;
+    return { auth, card };
   }
 
   server.get<{ Params: { conversationId: string }; Querystring: { refresh?: string } }>(
@@ -112,11 +162,24 @@ export async function registerCodeChangesRoutes(
     async (request, reply) => {
       try {
         const { conversationId } = request.params;
-        if (!(await readable(request, reply, conversationId))) return;
+        const found = await readable(request, reply, conversationId);
+        if (!found) return;
+        // RN-7 — a node card's files, and a fresh read on its node, are its owner's and the admins'.
+        const onNode = isNodeCard(found.card);
+        const files = onNode && viewerSeesPrivate(found.auth, found.card?.ownerId);
         let live = false;
-        if (request.query.refresh === '1' && refresher) live = await refresher(conversationId).catch(() => false);
+        let offline = false;
+        if (request.query.refresh === '1' && refresher && (!onNode || files)) {
+          const outcome = await refresher(conversationId).catch(() => false);
+          live = outcome === true;
+          offline = outcome === 'node-offline';
+        }
         const doc = getCodeChangesStore().read(conversationId);
-        reply.send({ doc: doc ? listView(doc) : null, live });
+        reply.send({
+          doc: doc ? listView(doc) : null,
+          live,
+          ...(onNode ? { node: { files, ...(offline ? { offline: true, note: NODE_OFFLINE_TEXT } : {}) } } : {}),
+        });
       } catch (error) {
         logger.error('Error reading code changes', error);
         reply.status(500).send({ error: 'Internal Server Error' });
@@ -153,6 +216,56 @@ export async function registerCodeChangesRoutes(
         reply.send({ repo, path, updatedAt: doc?.updatedAt, sources });
       } catch (error) {
         logger.error('Error reading a changed file', error);
+        reply.status(500).send({ error: 'Internal Server Error' });
+      }
+    },
+  );
+
+  server.get<{ Params: { conversationId: string }; Querystring: { path?: string } }>(
+    '/api/dashboard/session/:conversationId/changes/node-file',
+    { onSend: noStore, preHandler: [authMiddleware] },
+    async (request, reply) => {
+      try {
+        const rel = request.query.path;
+        // Inside the card's folder only — refused here, before the node is asked.
+        if (!isFolderPath(rel)) {
+          reply.status(400).send({ error: 'bad_request' });
+          return;
+        }
+        const { conversationId } = request.params;
+        const found = await readable(request, reply, conversationId);
+        if (!found) return;
+        const card = found.card;
+        if (!nodeFiles || !isNodeCard(card)) {
+          reply.status(404).send({ error: 'not_found' });
+          return;
+        }
+        // The node's files are its owner's: the card's owner and admins read them — whoever else sees the card does not.
+        if (!viewerSeesPrivate(found.auth, card.ownerId)) {
+          reply.status(403).send({ error: 'forbidden' });
+          return;
+        }
+        let bytes: Buffer;
+        try {
+          bytes = await nodeFiles(card, rel);
+        } catch (error) {
+          if (error instanceof NodeOfflineError) {
+            reply.status(503).send({ error: NODE_OFFLINE_TEXT, code: 'node_offline' });
+            return;
+          }
+          if (error instanceof NodeReadRefusedError) {
+            reply.status(422).send({ error: error.message, code: 'node_read_refused' });
+            return;
+          }
+          throw error;
+        }
+        reply.send(
+          looksBinary(bytes)
+            ? { path: rel, size: bytes.length, binary: true }
+            : { path: rel, size: bytes.length, text: bytes.toString('utf8') },
+        );
+      } catch (error) {
+        logger.error('Error reading a node card file', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }
     },

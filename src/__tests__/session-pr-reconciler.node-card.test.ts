@@ -9,7 +9,11 @@ import { type Checkout, createSessionPrReconciler, type ReconcilerDeps } from '.
 
 const START = Date.parse('2026-11-03T02:00:00Z');
 const FOLDER = '/Users/o/soma-work/card-1';
-const NODE_SESSION = { startedAt: START, sessionWorkingDir: FOLDER, nodePlacement: { nodeId: 'node_a', workDir: FOLDER } };
+const NODE_SESSION = {
+  startedAt: START,
+  sessionWorkingDir: FOLDER,
+  nodePlacement: { nodeId: 'node_a', workDir: FOLDER },
+};
 const nodeCheckout: Checkout = { dir: `${FOLDER}/repo`, owner: 'a', name: 'b', branch: 'feat/x', sha: 'sha1' };
 
 function harness(nodeCheckouts: ReconcilerDeps['nodeCheckouts']) {
@@ -28,7 +32,7 @@ function harness(nodeCheckouts: ReconcilerDeps['nodeCheckouts']) {
     containsCommit: vi.fn(async () => false),
     checkedOutElsewhere: vi.fn(async () => false),
     noteLinks: vi.fn((key, links, mode) => {
-      noted.push([key, mode, links.map((l) => l.url)]);
+      noted.push([key, mode, links.map((l: { url: string }) => l.url)]);
       return true;
     }),
     pushCard: vi.fn(),

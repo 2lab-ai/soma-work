@@ -111,6 +111,9 @@ describe('code changes API — a node card (RN-7)', () => {
     nodeFiles.mockReset();
     nodeFiles.mockImplementation(async () => Buffer.from('one\nTWO\n'));
     await web.startWebServer({ listen: false });
+    // A public channel's task: whoever is signed in sees the card (task-visibility.ts) — the stranger of these tests.
+    const { registerPublicChannel } = await import('../__fixtures__/public-channel');
+    await registerPublicChannel('C1');
     // Loading the web server takes long on a busy host.
   }, 60_000);
 

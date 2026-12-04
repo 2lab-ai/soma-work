@@ -13,6 +13,11 @@
  * Budget: at most one query per branch per reconcile; a found answer is reused while the head sha is the same; an empty
  * answer is asked again next time (a PR can be opened without a new commit). One reconcile per session at a time, and a
  * minimum interval between them. Never throws.
+ *
+ * A node card (RN-7, #1538): its checkouts are on its node — its work branches and head commits are asked of the node
+ * (`nodeCheckouts`), then GitHub as for any card, the same rules. Without node reads (a remote-node switch off) or with
+ * its node offline, its PRs are not looked for: this host's folders are never read for it (a node path can name a
+ * folder here too).
  */
 
 import {
@@ -45,6 +50,12 @@ export interface PullSummary {
   head_sha?: string;
 }
 
+/** RN-7 — a node card's checkouts, read on its node (`src/remote-node/node-reads.ts`). */
+export interface NodeCheckouts {
+  findCheckouts(): Promise<Checkout[]>;
+  containsCommit(dir: string, sha: string): Promise<boolean>;
+}
+
 export interface ReconcilerDeps {
   findCheckouts: (dirs: string[]) => Promise<Checkout[]>;
   /** The PRs whose head is `owner:branch`; undefined when the query failed (nothing is cached then). */
@@ -66,6 +77,11 @@ export interface ReconcilerDeps {
   /** Minimum time between two reconciles of one session (a turn's continuations end several times). */
   minIntervalMs?: number;
   logger?: { debug: (msg: string, meta?: Record<string, unknown>) => void };
+  /**
+   * RN-7 — a node card's checkouts through its node (installed with both remote-node switches on); undefined (or a
+   * throw) for a card it may not read. Absent or undefined: a node card's PRs are not looked for.
+   */
+  nodeCheckouts?: (session: object) => NodeCheckouts | undefined;
 }
 
 interface SessionLike {
@@ -75,6 +91,7 @@ interface SessionLike {
   sourceWorkingDirs?: unknown;
   links?: { pr?: { url?: unknown } } | null;
   linkHistory?: { prs?: Array<{ url?: unknown } | null> } | null;
+  nodePlacement?: unknown;
 }
 
 export interface ReconcileArgs {
@@ -161,10 +178,18 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
   }
 
   async function reconcileOne(sessionKey: string, session: SessionLike, workingDirectory: string): Promise<void> {
+    // RN-7 — a node card's checkouts are its node's to read; never this host's folders (an offline node throws: nothing
+    // is looked for this time).
+    const onNode = session.nodePlacement !== undefined && session.nodePlacement !== null;
+    const node = onNode ? deps.nodeCheckouts?.(session) : undefined;
+    if (onNode && !node) return;
     const dirs = sessionDirs(session, workingDirectory);
-    if (dirs.length === 0) return;
+    if (!node && dirs.length === 0) return;
     const start = sessionStartMs(session);
-    const checkouts = await deps.findCheckouts(dirs);
+    const checkouts = node ? await node.findCheckouts() : await deps.findCheckouts(dirs);
+    const containsCommit = node
+      ? (dir: string, sha: string) => node.containsCommit(dir, sha)
+      : (dir: string, sha: string) => deps.containsCommit(dir, sha);
     const asked = new Set<string>();
     let changed = false;
     for (const c of checkouts) {
@@ -216,7 +241,7 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
         const isNew = start !== undefined && Number.isFinite(created) && created >= start;
         // A candidate for the current link: this checkout's own PR — made after the session started, its head commit in
         // this checkout (a PR someone opened from a branch of the same name is not), and not yet on the card.
-        if (isNew && !onCard(session, link.url) && !!p.head_sha && (await deps.containsCommit(c.dir, p.head_sha))) {
+        if (isNew && !onCard(session, link.url) && !!p.head_sha && (await containsCommit(c.dir, p.head_sha))) {
           candidates.push({ link, open: link.status !== 'closed' && link.status !== 'merged', created });
         } else {
           history.push(link);
@@ -308,7 +333,7 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
 }
 
 // ── The real checkout finder ────────────────────────────────────────────────────────────────────────────────────────
-// The scan itself is shared with a node (RN-7, #1538 — `@soma/remote-node/checkout-dirs`); here it runs with this host's
+// The scan itself is shared with a node (RN-7, #1538 — `packages/remote-node/src/checkout-dirs.ts`); here it runs with this host's
 // git and skips a closed session's folder parked for its background delete (SSOT 2026-11-10 T1).
 
 // Only what git needs: no tokens from the host env, no global or system config (its token rewrite, credential helpers).

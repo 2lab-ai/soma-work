@@ -8,6 +8,9 @@
  *           the right — each a block of hunks with old and new line numbers, like a GitHub PR
  *
  * Data: GET /api/dashboard/session/:cid/changes (list, no patches) and …/changes/file?repo=&path= (one file's layers).
+ * RN-7 (#1538) — a node card's tab is the same tab: its node's checkouts in the same document. An offline node is said
+ * ("노드 오프라인" — over the last read, or instead of "no changes yet"), and for the card's owner and admins
+ * (`node.files`) a checkout layer offers the file's content as it is on the node (…/changes/node-file?path=), escaped.
  * Every string from the server is escaped here (chgEsc). The pure functions (chgFilesOf, chgTree, chgCounts,
  * chgHunkRows, chgSummaryText) take no DOM and are what the tests load.
  *
@@ -28,6 +31,12 @@ var CHG_DENIED = '이 작업의 변경점은 볼 수 없어요';
 var CHG_FAILED = '변경점을 불러오지 못했어요';
 // #1533 (R21) — a node card: its checkouts are on its node. The server's 409 says it (in the reader's language).
 var CHG_NODE_CARD = '노드 카드에서는 아직 지원 안 함';
+// RN-7 — a node card's node is not online: the last read stands, said so (never "no changes yet").
+var CHG_NODE_OFFLINE = '노드 오프라인';
+var CHG_NODE_FILE = '노드의 파일 보기';
+var CHG_NODE_FILE_HEAD = '노드의 파일';
+var CHG_NODE_FILE_BINARY = '바이너리 파일 — 내용을 보여 주지 않습니다';
+var CHG_NODE_FILE_FAILED = '노드의 파일을 불러오지 못했어요';
 var CHG_LOADING = '불러오는 중…';
 var CHG_SCOPE_ALL = '전체';
 var CHG_REFRESH = '새로 고침';
@@ -78,7 +87,7 @@ var CHG_MODE = '실행 권한이 바뀜';
 var CHG_NO_CONTENT = '내용 변경 없음';
 var CHG_RENAMED_FROM = '이전 이름';
 
-var _chg = { cid: '', doc: null, state: 'idle', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: 0, treeClosed: Object.create(null), treeHidden: false, treeSig: '' };
+var _chg = { cid: '', doc: null, state: 'idle', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: 0, treeClosed: Object.create(null), treeHidden: false, treeSig: '', node: null };
 // Closes the viewer makes itself to change mode: their close events (queued in a browser, at once in a test DOM) skip the clean-up.
 var _chgSkipClose = 0;
 
@@ -247,11 +256,11 @@ function chgEl() { return document.getElementById('panel-changes'); }
 // The tab opened (or the panel's conversation changed): the stored list at once, then — for a live session — a fresh
 // collect (refresh=1) painted when it lands. A load for a conversation the panel left is dropped.
 function chgOpen(cid) {
-  if (!cid) { _chg = { cid: '', doc: null, state: 'idle', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '' }; chgPaint(); return; }
+  if (!cid) { _chg = { cid: '', doc: null, state: 'idle', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '', node: null }; chgPaint(); return; }
   if (_chg.cid !== cid) {
     // Another session's card: a viewer still open shows the last one's file — it closes (.prd/28 §4).
     chgCloseViewer();
-    _chg = { cid: cid, doc: null, state: 'loading', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '' };
+    _chg = { cid: cid, doc: null, state: 'loading', scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '', node: null };
   }
   chgPaint();
   chgLoad(cid, false).then(function() { if (_chg.state !== 'node') return chgLoad(cid, true); });
@@ -275,12 +284,16 @@ function chgLoad(cid, refresh) {
       if (gen !== _chg.gen || _chg.cid !== cid) return;
       if (body && body.denied) { _chg.state = 'denied'; chgPaint(); return; }
       if (body && body.nodeCard) { _chg.state = 'node'; _chg.note = body.nodeCard; _chg.doc = null; chgPaint(); return; }
+      // RN-7 — a node card's answer says whether its node is offline and whether this viewer reads its files.
+      var nodeWas = JSON.stringify(_chg.node || null);
+      _chg.node = (body && body.node) || null;
+      var nodeMoved = nodeWas !== JSON.stringify(_chg.node);
       var doc = body && body.doc;
       // No document (not collected yet) never clears one that is shown.
-      if (!doc && _chg.doc) return;
+      if (!doc && _chg.doc) { if (nodeMoved) chgPaint(); return; }
       // Two loads of one conversation can land in either order: an older collect never replaces a newer one.
-      if (doc && _chg.doc && Number(doc.updatedAt) < Number(_chg.doc.updatedAt)) return;
-      if (doc && _chg.doc && doc.updatedAt === _chg.doc.updatedAt && _chg.state === 'ok') return;
+      if (doc && _chg.doc && Number(doc.updatedAt) < Number(_chg.doc.updatedAt)) { if (nodeMoved) chgPaint(); return; }
+      if (doc && _chg.doc && doc.updatedAt === _chg.doc.updatedAt && _chg.state === 'ok') { if (nodeMoved) chgPaint(); return; }
       if (doc && (!_chg.doc || doc.updatedAt !== _chg.doc.updatedAt)) _chg.files = Object.create(null);
       _chg.doc = doc || null;
       _chg.state = 'ok';
@@ -478,6 +491,10 @@ function chgSkippedNote(doc) {
   return notes.join('');
 }
 
+// RN-7 — a node card whose node is offline: what the tab says over (or instead of) the last read.
+function chgNodeOffline() {
+  return _chg.node && _chg.node.offline ? String(_chg.node.note || CHG_NODE_OFFLINE) : '';
+}
 function chgPaint() {
   var el = chgEl();
   if (!el) return;
@@ -487,7 +504,7 @@ function chgPaint() {
   else if (_chg.state === 'node') html = '<div class="chg-empty">' + chgEsc(_chg.note || CHG_NODE_CARD) + '</div>';
   // No changes document (still loading, none, or its read failed): the card's issue tree still shows, from the board.
   else if (_chg.state === 'error') html = '<div class="chg-empty">' + chgEsc(CHG_FAILED) + '</div>' + chgIssueTreeHtml(null);
-  else if (!_chg.doc) html = '<div class="chg-empty">' + chgEsc(_chg.state === 'loading' ? CHG_LOADING : CHG_EMPTY) + '</div>' + chgIssueTreeHtml(null);
+  else if (!_chg.doc) html = '<div class="chg-empty">' + chgEsc(_chg.state === 'loading' ? CHG_LOADING : (chgNodeOffline() || CHG_EMPTY)) + '</div>' + chgIssueTreeHtml(null);
   else {
     var doc = _chg.doc;
     var s = chgSummaryText(doc);
@@ -495,6 +512,7 @@ function chgPaint() {
     html = '<div class="chg-summary"><span>' + chgEsc(CHG_REPOS) + ' <b>' + s.repos + '</b></span><span>' + chgEsc(CHG_FILES) + ' <b>' + s.files + '</b></span><span>' + chgDelta(s.additions, s.deletions) + '</span>' +
       (s.at ? '<span class="chg-muted">' + chgEsc(CHG_AS_OF) + ' ' + chgEsc(s.at) + '</span>' : '') +
       '<button type="button" class="chg-refresh" data-chg-refresh="1">' + chgEsc(CHG_REFRESH) + '</button></div>' +
+      (chgNodeOffline() ? '<div class="chg-note chg-note-offline">' + chgEsc(chgNodeOffline()) + '</div>' : '') +
       chgScopeChips(doc) + chgIssueTreeHtml(doc) + chgUnreadNote(doc) + chgSkippedNote(doc) +
       (files.length ? '<div class="chg-tree" role="tree">' + chgTreeHtml(chgTree(files), chgPanelKey()) + '</div>' : '<div class="chg-empty">' + chgEsc(CHG_NO_FILES) + '</div>');
   }
@@ -687,7 +705,8 @@ function chgViewerPaint() {
   var srcs = (cached.sources || []).filter(function(s) { return chgSourceInScope(s); });
   // The same file of the same session keeps its scroll; another file — or the same path in another session — starts at the top.
   var keep = main._chgFor === _chg.cid + '\n' + v.key ? main.scrollTop : 0;
-  main.innerHTML = head + srcs.map(chgSourceHtml).join('');
+  // RN-7 — the owner's and the admins' view of the file as it is on the node goes under the layers.
+  main.innerHTML = head + srcs.map(chgSourceHtml).join('') + (_chg.node && _chg.node.files ? '<div class="chg-v-node" id="chg-v-node" aria-live="polite"></div>' : '');
   main._chgFor = _chg.cid + '\n' + v.key;
   main._chgShown = true;
   main.scrollTop = keep;
@@ -717,7 +736,39 @@ function chgSourceHtml(s) {
       return '<tr class="chg-d-' + r.type + '"><td class="chg-ln">' + r.old + '</td><td class="chg-ln">' + r.nu + '</td><td class="chg-code"><span class="chg-sign">' + sign + '</span>' + chgEsc(r.text) + '</td></tr>';
     }).join('') + '</tbody></table>' + (f.patchTruncated ? '<div class="chg-note">' + chgEsc(CHG_TOO_BIG) + '</div>' : '');
   }
-  return '<div class="chg-src"><div class="chg-src-head"><span class="chg-badge chg-badge-' + chgEsc(s.layer) + '" title="' + chgEsc(label) + '">' + chgEsc(label) + '</span> ' + chgDelta(f.additions, f.deletions) + link + '</div>' + mode + body + '</div>';
+  // RN-7 — a checkout's file of a node card, for its owner and admins: its content as it is on the node (a PR's never).
+  var nodeFile = '';
+  if (_chg.node && _chg.node.files && (s.layer === 'uncommitted' || s.layer === 'committed') && f.status !== 'deleted' && f.path) {
+    var rel = !s.label || s.label === '.' ? String(f.path) : String(s.label) + '/' + String(f.path);
+    nodeFile = ' <button type="button" class="chg-nodefile" data-chg-nodefile="' + chgEsc(rel) + '">' + chgEsc(CHG_NODE_FILE) + '</button>';
+  }
+  return '<div class="chg-src"><div class="chg-src-head"><span class="chg-badge chg-badge-' + chgEsc(s.layer) + '" title="' + chgEsc(label) + '">' + chgEsc(label) + '</span> ' + chgDelta(f.additions, f.deletions) + link + nodeFile + '</div>' + mode + body + '</div>';
+}
+// RN-7 — a file of a node card's folder as it is on the node (owner and admins), shown escaped under the layers; an
+// offline node or the node's refusal is said. An answer for a card the panel left is dropped.
+function chgNodeFile(p) {
+  var cid = _chg.cid;
+  var gen = _chg.gen;
+  var box = document.getElementById('chg-v-node');
+  var head = '<div class="chg-src-head"><span class="chg-badge">' + chgEsc(CHG_NODE_FILE_HEAD) + '</span> ' + chgEsc(p) + '</div>';
+  var show = function(inner) {
+    if (gen !== _chg.gen || cid !== _chg.cid) return;
+    var el = document.getElementById('chg-v-node');
+    if (el) el.innerHTML = '<div class="chg-src">' + head + inner + '</div>';
+  };
+  if (box) box.innerHTML = '<div class="chg-src">' + head + '<div class="chg-empty">' + chgEsc(CHG_LOADING) + '</div></div>';
+  var url = '/api/dashboard/session/' + encodeURIComponent(cid) + '/changes/node-file?path=' + encodeURIComponent(p);
+  return fetch(url, { credentials: 'same-origin' })
+    .then(function(r) {
+      return r.json().catch(function() { return null; }).then(function(b) { return { ok: r.ok, body: b || {} }; });
+    })
+    .then(function(res) {
+      var b = res.body;
+      if (!res.ok) return show('<div class="chg-note">' + chgEsc(b.error || CHG_NODE_FILE_FAILED) + '</div>');
+      if (b.binary) return show('<div class="chg-note">' + chgEsc(CHG_NODE_FILE_BINARY) + '</div>');
+      show('<pre class="chg-node-text">' + chgEsc(String(b.text == null ? '' : b.text)) + '</pre>');
+    })
+    .catch(function() { show('<div class="chg-note">' + chgEsc(CHG_NODE_FILE_FAILED) + '</div>'); });
 }
 // One file's layers, for the collect the list came from: an answer that lands after the list moved on (a newer collect
 // cleared the cache) is dropped — it would put an old patch under new counts. A failure shows, and is asked again the
@@ -774,8 +825,9 @@ function chgStep(delta) {
 
 // One delegated handler for the tab and the viewer.
 function chgOnClick(e) {
-  var t = e.target && e.target.closest ? e.target.closest('[data-chg-scope],[data-chg-dir],[data-chg-file],[data-chg-refresh],[data-chg-v],[data-chg-itree]') : null;
+  var t = e.target && e.target.closest ? e.target.closest('[data-chg-scope],[data-chg-dir],[data-chg-file],[data-chg-refresh],[data-chg-v],[data-chg-itree],[data-chg-nodefile]') : null;
   if (!t) return;
+  if (t.hasAttribute('data-chg-nodefile')) { chgNodeFile(t.getAttribute('data-chg-nodefile')); return; }
   var inViewer = !!(t.closest && t.closest('#chg-viewer'));
   if (t.hasAttribute('data-chg-itree')) {
     // .prd/29 — fold a node of the issue tree, or the whole tree (its head).
@@ -893,6 +945,9 @@ span.chg-icaret { cursor: default; }
 .chg-badge-merged { color: var(--purple); border-color: var(--purple); }
 .chg-empty { color: var(--text-tertiary); padding: 16px 4px; }
 .chg-note { color: var(--text-secondary); font-size: 12px; padding: 6px 4px; }
+.chg-note-offline { color: var(--warning, var(--text-secondary)); font-weight: 600; }
+.chg-nodefile { margin-left: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-secondary); border-radius: 999px; padding: 1px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+.chg-node-text { margin: 0; padding: 8px; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow: auto; }
 .chg-unread { font-size: 11px; padding: 0 5px; border-radius: 4px; border: 1px dashed var(--border); color: var(--text-secondary); white-space: nowrap; }
 dialog.chg-viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); display: none; flex-direction: column; }
 dialog.chg-viewer[open] { display: flex; }

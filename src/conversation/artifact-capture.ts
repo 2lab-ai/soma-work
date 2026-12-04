@@ -22,6 +22,10 @@
  * by `backfillArtifactsFromWorkLog` (stored work-log entries carry no tool-use
  * id; there a result pairs with the pending call of the same display name, else
  * the oldest pending one).
+ *
+ * RN-7 (#1538, R9) — a node card's file is on its node, at a path of the node: its bytes come from there (the host's
+ * snapshot source, `setArtifactSnapshotSource` — installed with both remote-node switches on), never from whatever
+ * file this host has at the same path. A node that cannot give them leaves the artifact listed without bytes.
  */
 
 import * as path from 'node:path';
@@ -61,6 +65,48 @@ interface PendingUpload {
   /** #1074 — the model's `artifact_key`. */
   key?: string;
   snapshot: Promise<ArtifactSnapshot | null>;
+}
+
+/**
+ * RN-7 — where a node card's upload bytes come from: a snapshot (or null: the node cannot give them) for a node card's
+ * conversation, undefined for any other (this host's file, as before).
+ */
+export type ArtifactSnapshotSource = (
+  conversationId: string,
+  filePath: string,
+  store: ArtifactStore,
+) => Promise<ArtifactSnapshot | null | undefined> | undefined;
+let snapshotSource: ArtifactSnapshotSource | undefined;
+
+/** RN-7 — the host's snapshot source for node cards (index.ts); undefined: every upload is this host's file. */
+export function setArtifactSnapshotSource(source: ArtifactSnapshotSource | undefined): void {
+  snapshotSource = source;
+}
+
+/** A node card's upload from its node: the snapshot or null; undefined when the conversation is not a node card's. */
+async function nodeSnapshot(
+  conversationId: string,
+  filePath: string | undefined,
+  store: ArtifactStore,
+): Promise<ArtifactSnapshot | null | undefined> {
+  if (!snapshotSource || !filePath) return undefined;
+  try {
+    return await snapshotSource(conversationId, filePath, store);
+  } catch (err) {
+    // A source that failed cannot say the file is this host's: no bytes (the artifact is still listed).
+    logger.warn(`Node upload not read for ${conversationId}`, err);
+    return null;
+  }
+}
+
+/** The bytes of an upload: a node card's from its node, any other card's from this host's file. */
+async function snapshotOf(
+  conversationId: string,
+  filePath: string | undefined,
+  store: ArtifactStore,
+): Promise<ArtifactSnapshot | null> {
+  const fromNode = await nodeSnapshot(conversationId, filePath, store);
+  return fromNode !== undefined ? fromNode : store.snapshot(conversationId, filePath);
 }
 
 /** Calls without a result yet, per conversation. Bounded: a turn that dies mid-upload must not leak. */
@@ -162,7 +208,7 @@ export function captureArtifactFromWorkLog(
 
     if (entry.kind === 'tool' && entry.tool && UPLOAD_TOOL.test(entry.tool)) {
       const call = pendingFromCall(entry, parseJsonObject(entry.raw));
-      const pending: PendingUpload = { ...call, snapshot: store.snapshot(conversationId, call.filePath) };
+      const pending: PendingUpload = { ...call, snapshot: snapshotOf(conversationId, call.filePath, store) };
       const queue = pendingByConversation.get(conversationId) ?? [];
       queue.push(pending);
       if (queue.length > MAX_PENDING) {
@@ -271,9 +317,11 @@ export function backfillArtifactsFromWorkLog(
           const reply = uploadReply({ ...e, raw });
           const call = takeMatching(pending, e.tool, undefined, reply.filename);
           if (!reply.ok) continue;
+          // RN-7 — a node card's upload: its bytes from its node, never this host's file at that path.
+          const fromNode = await nodeSnapshot(conversationId, call?.filePath, store);
           await store.recordSlackUpload({
             conversationId,
-            filePath: call?.filePath,
+            ...(fromNode !== undefined ? { snapshot: fromNode } : { filePath: call?.filePath }),
             filename: reply.filename ?? call?.displayName,
             title: call?.title,
             slackFileId: reply.fileId,
