@@ -11,9 +11,10 @@
  *   running, and idle for {@link WORK_QUEUE_IDLE_GRACE_MS} (waiting on a person: {@link WORK_QUEUE_ASKING_GRACE_MS})
  *   since it last changed or was woken, or working longer than {@link WORK_QUEUE_WORKING_MAX_MS} (a crash left it so).
  *   Its thread gets one `⏹` line. A waiting entry whose thread is gone leaves the line. A model that forgets
- *   `queue_done` never blocks a lane. A session stopped on a model error, waiting for its own retry, cannot say so —
- *   the host is the one left alive: it stamps the error on the running entry (`holderError`, the lane thread shows it)
- *   and a turn it gives back keeps the error in its record (`detail`) and its `⏹` line.
+ *   `queue_done` never blocks a lane. A session stopped on a model error — waiting for its own retry, or with its
+ *   retries spent — cannot say so: the host is the one left alive. It stamps the error on the running entry
+ *   (`holderError`, the lane thread shows it), and a turn it gives back — idle, stuck, gone, or by an admin — keeps the
+ *   error in its record (`detail`) and its `⏹` line.
  * - **Read** — where a thread stands (`statusFor`), whether it waits on the host (`awaitsHost`: the board, the goal
  *   loop and the follow-up question read it), and `whenFree` (an environment hand-off ends when the environment
  *   user's thread holds no entry, .prd/36 D9). Every read re-reads the file when it changed — a turn that just
@@ -60,7 +61,7 @@ export interface HolderProbe {
   activityChangedAt?: number;
   /** An environment hand-off this thread asked for is still running. */
   handoffActive?: boolean;
-  /** The model error the session is stopped on while it waits for its own retry ({@link holderErrorOf}). */
+  /** The model error the session is stopped on: its armed retry's, else its last turn's ({@link holderErrorOf}). */
   lastError?: HolderLastError;
 }
 
@@ -72,13 +73,16 @@ export interface HolderLastError {
   maxAttempts?: number;
 }
 
-/** What {@link holderErrorOf} reads of a session (the persisted error auto-retry markers). */
+/** What {@link holderErrorOf} reads of a session (the persisted error auto-retry markers, the last turn's error). */
 export interface RetryMarkers {
   sessionId?: string;
   state?: string;
+  activityState?: string;
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  /** The error the last turn ended on, kept until a turn completes — also once no retry is armed (its budget ran out). */
+  lastTurnError?: { text?: string; at?: number };
 }
 
 function positive(value: unknown): number | undefined {
@@ -86,14 +90,32 @@ function positive(value: unknown): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+/** The text of a stored error (a probe's, a stamp's, a session's) when it is a non-empty string; else nothing. */
+function errorText(value: { text?: unknown } | null | undefined): string | undefined {
+  const text = value && typeof value === 'object' ? value.text : undefined;
+  return typeof text === 'string' && text.trim() ? text : undefined;
+}
+
 /**
- * The model error a session waits on, when its error auto-retry is armed for this very run: a retry still ahead
- * (`pendingRetryAt` finite, after `now`), marked by the current run (`pendingRetrySessionId === sessionId`), with a
- * reason. The same rule the board's auto-resume badge reads (`deriveAutoResume`) — a marker left by an earlier run, a
- * retry that is past, or one with no reason says nothing.
+ * The model error a session is stopped on. First its error auto-retry, when armed for this very run: a retry still
+ * ahead (`pendingRetryAt` finite, after `now`), marked by the current run (`pendingRetrySessionId === sessionId`), with
+ * a reason — the same rule the board's auto-resume badge reads (`deriveAutoResume`); a marker left by an earlier run, a
+ * retry that is past, or one with no reason says nothing. Else the error its last turn ended on (`lastTurnError`, kept
+ * until a turn completes — a run whose retries ran out keeps it too), while no turn works: a turn that runs again is
+ * not stopped. A sleeping session says nothing.
  */
 export function holderErrorOf(s: RetryMarkers | undefined, now: number = Date.now()): HolderLastError | undefined {
   if (!s || s.state === 'SLEEPING') return undefined;
+  return armedRetryError(s, now) ?? lastTurnErrorOf(s);
+}
+
+function lastTurnErrorOf(s: RetryMarkers): HolderLastError | undefined {
+  if (s.activityState === 'working') return undefined;
+  const text = errorText(s.lastTurnError)?.trim();
+  return text ? { text } : undefined;
+}
+
+function armedRetryError(s: RetryMarkers, now: number): HolderLastError | undefined {
   const retryAt = Number(s.pendingRetryAt);
   if (!Number.isFinite(retryAt) || retryAt <= now) return undefined;
   if (s.pendingRetrySessionId === undefined || s.pendingRetrySessionId !== s.sessionId) return undefined;
@@ -314,9 +336,11 @@ export class WorkQueueHost {
         return { ledger, result: { ok: false, code: 'NOT_WAITING' } };
       if (action === 'release' && entry.state !== 'running')
         return { ledger, result: { ok: false, code: 'NOT_RUNNING' } };
+      // A running turn given back keeps the model error its session was stopped on, as the host's own release does.
+      const detail = action === 'release' ? errorText(entry.holderError) : undefined;
       const ended = endEntry(
         ledger,
-        { id, end: action === 'cancel' ? 'cancelled' : 'released', actor: 'admin', reason },
+        { id, end: action === 'cancel' ? 'cancelled' : 'released', actor: 'admin', reason, detail },
         this.now(),
       );
       if (!ended.result.ok) return { ledger, result: { ok: false, code: 'UNKNOWN_ENTRY' } };
@@ -326,7 +350,8 @@ export class WorkQueueHost {
     if (!outcome.ok) return outcome;
     this.logger.info('Work queue entry managed by an admin', { entry: id, queue: outcome.entry.queue, action, by });
     if (action === 'release') {
-      void this.deps.post(outcome.entry.holder, releasedText(outcome.entry, reason)).catch(() => undefined);
+      const detail = errorText(outcome.entry.holderError);
+      void this.deps.post(outcome.entry.holder, releasedText(outcome.entry, reason, detail)).catch(() => undefined);
     }
     this.wake();
     this.settleFree();
@@ -366,9 +391,10 @@ export class WorkQueueHost {
    * {@link WORK_QUEUE_ASKING_GRACE_MS} — counted from the latest of its last activity change, the wake (or the grant,
    * while the wake waits) and this host's start. An entry whose wake waits for a working thread keeps its turn.
    *
-   * A session stopped on a model error waits for its own retry and cannot say so: the host stamps that error on the
-   * running entry while it holds (`holderError`, written only when it appears, changes or goes), and a turn it gives
-   * back carries it into the record (`detail`) and the `⏹` line.
+   * A session stopped on a model error ({@link holderErrorOf}: its retry armed, or its last turn's error once the
+   * retries ran out) cannot say so: the host stamps that error on the running entry while it holds (`holderError`,
+   * written only when it appears, changes or goes), and a turn it gives back carries it into the record (`detail`) and
+   * the `⏹` line — a gone session's turn the error last stamped.
    */
   sweep(): void {
     this.lastSweep = this.now();
@@ -379,15 +405,17 @@ export class WorkQueueHost {
     for (const e of this.ledger.entries) {
       const probe = this.safeProbe(e.holder);
       if (!probe.exists) {
-        releases.push({ id: e.id, reason: 'holder-gone' });
+        // A session that went (asleep, closed) says nothing more: the error last stamped on its turn is what stopped it.
+        const detail = errorText(e.holderError);
+        releases.push({ id: e.id, reason: 'holder-gone', ...(detail ? { detail } : {}) });
         continue;
       }
       if (e.state !== 'running') continue;
-      const error =
-        typeof probe.lastError?.text === 'string' && probe.lastError.text.trim() ? probe.lastError : undefined;
+      const error = errorText(probe.lastError) ? probe.lastError : undefined;
       const reason = this.idleReason(e, probe, now);
       if (reason) {
-        releases.push({ id: e.id, reason, ...(error ? { detail: error.text } : {}) });
+        const detail = error?.text ?? errorText(e.holderError);
+        releases.push({ id: e.id, reason, ...(detail ? { detail } : {}) });
       } else if (setHolderError(this.ledger, e.id, error && { ...error, at: now }) !== this.ledger) {
         stamps.push({ id: e.id, error });
       }

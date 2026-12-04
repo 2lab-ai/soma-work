@@ -590,7 +590,172 @@ describe('WorkQueueHost — a model error that stopped the holder is shown, neve
   });
 });
 
-describe('holderErrorOf — the error a session waits on, only while its retry is armed for this run', () => {
+/** The `⏹` line an admin's release always got (before a model error could be added to it). */
+const RELEASED_ADMIN =
+  '⏹ 작업 큐 `qa-dev2` 차례가 끝나 이 작업은 레인에서 빠졌습니다 (wq-1 · 관리자가 차례를 끝냄). ' +
+  '이 레인이 필요한 일이 남았으면 큐에 다시 들어가세요.';
+
+describe('WorkQueueHost — the error stays shown once the session’s retries ran out, and on every release', () => {
+  /** A session whose retries ran out: no retry armed, the error its last turn ended on kept. */
+  const spent = (activityState: 'idle' | 'working') => ({
+    sessionId: 'sess-1',
+    state: 'MAIN',
+    activityState,
+    lastTurnError: { text: ERROR, at: 1 },
+  });
+  /** The probe `src/index.ts` builds of such a session. */
+  const probeOf = (now: number, activity: 'idle' | 'working' = 'idle'): HolderProbe => ({
+    exists: true,
+    activity,
+    activityChangedAt: now,
+    lastError: holderErrorOf(spent(activity), now),
+  });
+
+  it('the running entry carries the error, with no retry; an idle release keeps it in the record and the ⏹ line', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    const at = h.clock.now;
+    h.probes.set('1.1', probeOf(at));
+    h.host.sweep();
+    expect(store.read().entries[0].holderError).toEqual({ text: ERROR, at });
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.sweep();
+    expect(store.read().entries).toEqual([]);
+    expect(store.read().records.slice(-1)[0]).toMatchObject({ id: 'wq-1', reason: 'holder-idle', detail: ERROR });
+    expect(h.posted.map((p) => p.text)).toEqual([`${RELEASED_IDLE} — 마지막 오류: \`${ERROR}\``]);
+  });
+
+  it('a turn that runs again drops it', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', probeOf(h.clock.now));
+    h.host.sweep();
+    expect(store.read().entries[0].holderError?.text).toBe(ERROR);
+    h.clock.now += 15_000;
+    h.probes.set('1.1', probeOf(h.clock.now, 'working'));
+    h.host.sweep();
+    expect('holderError' in store.read().entries[0]).toBe(false);
+  });
+
+  it('an idle release whose probe no longer reads the error keeps the one stamped on the entry', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    const at = h.clock.now;
+    h.probes.set('1.1', probeOf(at));
+    h.host.sweep();
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: at });
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.sweep();
+    expect(store.read().records.slice(-1)[0]).toMatchObject({ id: 'wq-1', reason: 'holder-idle', detail: ERROR });
+    expect(h.posted.map((p) => p.text)).toEqual([`${RELEASED_IDLE} — 마지막 오류: \`${ERROR}\``]);
+  });
+
+  it('a session gone (asleep, closed) after it stopped: its release keeps the error last stamped; its thread hears nothing', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', probeOf(h.clock.now));
+    h.host.sweep();
+    h.probes.delete('1.1');
+    h.clock.now += 15_000;
+    h.host.sweep();
+    expect(store.read().entries).toEqual([]);
+    expect(store.read().records.slice(-1)[0]).toMatchObject({
+      id: 'wq-1',
+      end: 'released',
+      reason: 'holder-gone',
+      detail: ERROR,
+    });
+    expect(h.posted).toEqual([]);
+  });
+
+  it('an admin gives the turn back: the record and the ⏹ line keep the error', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', probeOf(h.clock.now));
+    h.host.sweep();
+    expect(h.host.manage('wq-1', 'release', 'UADMIN')).toEqual({ ok: true });
+    expect(store.read().records.slice(-1)[0]).toMatchObject({
+      id: 'wq-1',
+      end: 'released',
+      reason: 'admin:UADMIN',
+      detail: ERROR,
+    });
+    expect(h.posted.map((p) => p.text)).toEqual([`${RELEASED_ADMIN} — 마지막 오류: \`${ERROR}\``]);
+  });
+
+  it('with no error anywhere, a gone release and an admin release are what they always were', () => {
+    const h = harness();
+    const start = h.clock.now;
+    h.enter(A, ['ABC-1']);
+    h.enter(B, ['ABC-2']);
+    h.probes.delete('2.2');
+    h.host.sweep();
+    expect(JSON.stringify(store.read().records.slice(-1)[0])).toBe(
+      JSON.stringify({
+        id: 'wq-2',
+        queue: 'qa-dev2',
+        keys: ['ABC-2'],
+        holder: B,
+        enteredAt: start,
+        endedAt: start,
+        end: 'released',
+        reason: 'holder-gone',
+      }),
+    );
+    expect(h.host.manage('wq-1', 'release', 'UADMIN')).toEqual({ ok: true });
+    expect(JSON.stringify(store.read().records.slice(-1)[0])).toBe(
+      JSON.stringify({
+        id: 'wq-1',
+        queue: 'qa-dev2',
+        keys: ['ABC-1'],
+        holder: A,
+        enteredAt: start,
+        startedAt: start,
+        endedAt: start,
+        end: 'released',
+        reason: 'admin:UADMIN',
+      }),
+    );
+    expect(h.posted.map((p) => p.text)).toEqual([RELEASED_ADMIN]);
+  });
+});
+
+describe('holderErrorOf — once no retry is armed, the error the last turn ended on, while no turn works', () => {
+  const NOW = 1_000_000;
+  const spent = { sessionId: 'sess-2', state: 'MAIN', activityState: 'idle', lastTurnError: { text: ERROR, at: 1 } };
+  const armed = {
+    sessionId: 'sess-2',
+    state: 'MAIN',
+    pendingRetryAt: NOW + 60_000,
+    pendingRetrySessionId: 'sess-2',
+    pendingRetryDetail: { attempt: 2, maxAttempts: 3, reason: ERROR },
+  };
+
+  it('its retries ran out: the error, with no retry', () => {
+    expect(holderErrorOf(spent, NOW)).toEqual({ text: ERROR });
+    expect(holderErrorOf({ ...spent, activityState: 'waiting' }, NOW)).toEqual({ text: ERROR });
+    expect(holderErrorOf({ ...spent, activityState: undefined }, NOW)).toEqual({ text: ERROR });
+    // A retry marker that says nothing (past, an earlier run's) leaves the last turn's error.
+    expect(holderErrorOf({ ...armed, ...spent, pendingRetryAt: NOW - 1 }, NOW)).toEqual({ text: ERROR });
+    expect(holderErrorOf({ ...armed, ...spent, pendingRetrySessionId: 'sess-1' }, NOW)).toEqual({ text: ERROR });
+  });
+
+  it('an armed retry wins over it', () => {
+    expect(
+      holderErrorOf({ ...armed, activityState: 'idle', lastTurnError: { text: 'older error', at: 1 } }, NOW),
+    ).toEqual({ text: ERROR, retryAt: NOW + 60_000, attempt: 2, maxAttempts: 3 });
+  });
+
+  it('nothing while a turn works, while asleep, or for an empty or odd text', () => {
+    expect(holderErrorOf({ ...spent, activityState: 'working' }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...spent, state: 'SLEEPING' }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...spent, lastTurnError: { text: '  ', at: 1 } }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...spent, lastTurnError: { text: 42 as unknown as string, at: 1 } }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...spent, lastTurnError: undefined }, NOW)).toBeUndefined();
+  });
+});
+
+describe('holderErrorOf — an armed retry counts only when armed for this run', () => {
   const NOW = 1_000_000;
   const live = {
     sessionId: 'sess-2',

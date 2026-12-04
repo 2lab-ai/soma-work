@@ -3388,6 +3388,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
+        // A turn completed: no error stops this session any more.
+        session.lastTurnError = undefined;
       }
 
       this.logger.info('Completed processing message', {
@@ -4246,6 +4248,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   private static readonly ONE_M_FALLBACK_RETRY_DELAY_MS = 500;
   /** Max SDK-details tail length (chars) surfaced in formatted error messages. */
   private static readonly SDK_DETAILS_MAX_CHARS = 500;
+  /** Max length (chars) of the error a turn ended on, as the session keeps it (`lastTurnError`). */
+  private static readonly LAST_TURN_ERROR_MAX_CHARS = 500;
   /**
    * Min interval between transcript empty-text-block repair attempts for one
    * session. A second empty-block 400 inside this window means the repair did
@@ -4744,6 +4748,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
     if (!isAbort) {
       this.logger.error('Error handling message', error);
+
+      // The session keeps the error this turn ended on until a turn completes
+      // — whether a retry is armed below or its budget runs out (nothing is
+      // armed then, and the error would otherwise be gone). The work queue
+      // host reads it to say why a lane run stopped. Set before any await
+      // here, so a status update or token rotation that throws cannot skip it.
+      session.lastTurnError = { text: this.turnErrorLine(error), at: Date.now() };
 
       // Start status page fetch in parallel (non-blocking, 3s timeout)
       // Trace: docs/current/plans/api-error-status/trace.md, Scenario 5, Section 3a
@@ -5840,6 +5851,22 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       .replace(/\bgh[pus]_[a-zA-Z0-9]+/g, '[REDACTED]') // GitHub PATs
       .replace(/\bgithub_pat_[a-zA-Z0-9_]+/g, '[REDACTED]'); // GitHub fine-grained PATs
     return redactAnthropicSecrets(nonAnthropicSanitized) as string;
+  }
+
+  /**
+   * The error a turn ended on, as the session keeps it (`lastTurnError`):
+   * secrets masked over the whole message first (a key block spans lines),
+   * then its first non-empty line, whitespace collapsed, at most
+   * {@link StreamExecutor.LAST_TURN_ERROR_MAX_CHARS} chars. An error with no
+   * text keeps its name.
+   */
+  private turnErrorLine(error: unknown): string {
+    const line = this.sanitizeSdkDetails(coalesceErrorMessage(error))
+      .split('\n')
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .find((l) => l.length > 0);
+    const text = line ?? (String((error as Error | null | undefined)?.name ?? '').trim() || 'Error');
+    return Array.from(text).slice(0, StreamExecutor.LAST_TURN_ERROR_MAX_CHARS).join('');
   }
 
   /**

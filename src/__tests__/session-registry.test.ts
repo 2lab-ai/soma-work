@@ -905,6 +905,54 @@ describe('SessionRegistry persistence', () => {
     expect(reader.getSession('C_TIMER', '171.T4')?.pendingRetryDetail).toBeUndefined();
   });
 
+  // The error the last turn ended on outlives its retries (nothing is armed once they ran out), so it is persisted on
+  // its own — the work queue host reads it to say why a lane run stopped.
+  it('lastTurnError survives a restart without a retry marker', () => {
+    const writer = new SessionRegistry();
+    const spent = writer.createSession('U123', 'Tester', 'C_TURN_ERR', '171.E1');
+    spent.sessionId = 'session-e1';
+    spent.lastTurnError = { text: 'API Error: Request rejected (429) · example', at: 1_700_000_000_000 };
+    const clean = writer.createSession('U123', 'Tester', 'C_TURN_ERR', '171.E2');
+    clean.sessionId = 'session-e2';
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C_TURN_ERR', '171.E1')?.lastTurnError).toEqual({
+      text: 'API Error: Request rejected (429) · example',
+      at: 1_700_000_000_000,
+    });
+    expect(reader.getSession('C_TURN_ERR', '171.E2')?.lastTurnError).toBeUndefined();
+  });
+
+  it('an odd stored lastTurnError reads as none, and the session still loads', () => {
+    const odd: Record<string, unknown> = {
+      '171.O1': 'rate limit exceeded',
+      '171.O2': { text: '   ', at: 1 },
+      '171.O3': { text: 'rate limit exceeded', at: 'later' },
+      '171.O4': { text: 42, at: 1 },
+      '171.O5': { at: 1 },
+      '171.O6': { text: 'rate limit exceeded', at: Number.POSITIVE_INFINITY },
+    };
+    const writer = new SessionRegistry();
+    for (const threadTs of Object.keys(odd)) {
+      writer.createSession('U123', 'Tester', 'C_TURN_ODD', threadTs).sessionId = `session-${threadTs}`;
+    }
+    writer.saveSessions();
+    const file = `${TEST_DATA_DIR}/sessions.json`;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<Record<string, unknown>>;
+    for (const s of saved) s.lastTurnError = odd[s.threadTs as string];
+    fs.writeFileSync(file, JSON.stringify(saved));
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    for (const threadTs of Object.keys(odd)) {
+      const restored = reader.getSession('C_TURN_ODD', threadTs);
+      expect(restored?.sessionId).toBe(`session-${threadTs}`);
+      expect(restored?.lastTurnError).toBeUndefined();
+    }
+  });
+
   // === Issue #391: Preserve activityState on restart ===
 
   it('preserves working activityState across save/load', () => {
