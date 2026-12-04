@@ -75,6 +75,11 @@ describe('control frames', () => {
       bye: 'either',
       'turn-ended': 'node',
       'turn-ended-ack': 'main',
+      // RN-7 (#1538) — the reads of a node card's folder, turn or no turn (`node-reads.ts`).
+      read: 'main',
+      'read-next': 'main',
+      'read-piece': 'node',
+      'read-failed': 'node',
     });
   });
 

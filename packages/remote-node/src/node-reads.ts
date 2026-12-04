@@ -148,9 +148,14 @@ function relative(value: unknown, where: string, dot = false): string {
 }
 
 /** Copies the optional keys of `from` that are present, each through its check. */
-function optional<T extends Obj>(from: Obj, into: T, checks: Readonly<Record<string, (v: unknown, w: string) => unknown>>, where: string): T {
+function optional<T extends object>(
+  from: Obj,
+  into: T,
+  checks: Readonly<Record<string, (v: unknown, w: string) => unknown>>,
+  where: string,
+): T {
   for (const [key, check] of Object.entries(checks)) {
-    if (key in from) (into as Obj)[key] = check(from[key], `${where}.${key}`);
+    if (key in from) (into as unknown as Obj)[key] = check(from[key], `${where}.${key}`);
   }
   return into;
 }
