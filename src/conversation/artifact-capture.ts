@@ -64,7 +64,7 @@ interface PendingUpload {
   title?: string;
   /** #1074 — the model's `artifact_key`. */
   key?: string;
-  snapshot: Promise<ArtifactSnapshot | null>;
+  snapshot: Promise<ArtifactSnapshot | null | 'later'>;
 }
 
 /**
@@ -137,16 +137,22 @@ async function nodeSnapshot(
   }
 }
 
-/** The bytes of an upload: a node card's from its node, any other card's from this host's file. */
+/**
+ * The bytes of an upload: a node card's from its node, any other card's from this host's file. `later`: a node card's
+ * whose node reads are not up yet — no bytes now (review R4 of #1611, L1: the upload's record reopens the backfill).
+ */
 async function snapshotOf(
   conversationId: string,
   filePath: string | undefined,
   store: ArtifactStore,
-): Promise<ArtifactSnapshot | null> {
+): Promise<ArtifactSnapshot | null | 'later'> {
   const fromNode = await nodeSnapshot(conversationId, filePath, store);
-  if (fromNode === 'later') return null;
+  if (fromNode === 'later') return 'later';
   return fromNode !== undefined ? fromNode : store.snapshot(conversationId, filePath);
 }
+
+/** A snapshot as the store takes it: `later` is none. */
+const bytesOf = (s: ArtifactSnapshot | null | 'later'): ArtifactSnapshot | null => (s === 'later' ? null : s);
 
 /** Calls without a result yet, per conversation. Bounded: a turn that dies mid-upload must not leak. */
 const MAX_PENDING = 32;
@@ -252,7 +258,7 @@ export function captureArtifactFromWorkLog(
       queue.push(pending);
       if (queue.length > MAX_PENDING) {
         const evicted = queue.shift();
-        void evicted?.snapshot.then((s) => store.discardSnapshot(conversationId, s));
+        void evicted?.snapshot.then((s) => store.discardSnapshot(conversationId, bytesOf(s)));
       }
       pendingByConversation.set(conversationId, queue);
       return pending.snapshot.then(() => undefined);
@@ -268,7 +274,8 @@ export function captureArtifactFromWorkLog(
       const prev = recordChains.get(conversationId) ?? Promise.resolve();
       const run = prev
         .then(async () => {
-          const snap = pending ? await pending.snapshot : null;
+          const got = pending ? await pending.snapshot : null;
+          const snap = bytesOf(got);
           if (!reply.ok) {
             await store.discardSnapshot(conversationId, snap);
             return;
@@ -290,6 +297,9 @@ export function captureArtifactFromWorkLog(
             key: pending?.key,
             sha256: reply.sha256,
           });
+          // Review R4 of #1611 (L1): recorded without bytes because the node reads were not up — the conversation's
+          // backfill runs again (the board's next read), and fills it once they are (H4).
+          if (got === 'later') store.reopenBackfill(conversationId);
         })
         .catch((err) => logger.warn(`Upload artifact not recorded for ${conversationId}`, err));
       recordChains.set(conversationId, run);

@@ -419,6 +419,18 @@ export class ArtifactStore {
     if (persist) this.persist(conversationId);
   }
 
+  /**
+   * RN-7 (review R4 of #1611, L1) — the work-log backfill runs again: an upload was recorded without bytes because its
+   * node card's reads were not up, and the next backfill fills it (`fillUnstored`). Persisted when it was marked.
+   */
+  reopenBackfill(conversationId: string): void {
+    if (!this.dir(conversationId)) return;
+    const idx = this.index(conversationId);
+    if (idx.backfilled !== true) return;
+    idx.backfilled = false;
+    this.persistLogged(conversationId);
+  }
+
   summary(conversationId: string | undefined): ArtifactSummary | undefined {
     if (!conversationId) return undefined;
     const latest = latestPerKey(this.rowsNewestFirst(conversationId));

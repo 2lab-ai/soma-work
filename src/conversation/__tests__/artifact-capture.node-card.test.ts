@@ -283,6 +283,54 @@ describe('a node card’s artifacts (RN-7)', () => {
     expect(fs.readFileSync(store.blobPath('node-conv', after[0].id) as string)).toEqual(fromNode);
   });
 
+  it('review R4 of #1611 (L1): a conversation already backfilled — a live upload while the reads are down is filled once they are up', async () => {
+    const card = { ownerId: 'U1', nodePlacement: { nodeId: 'node_a', workDir: path.dirname(nodePath) } };
+    const fromNode = Buffer.from('THE NODE’S CHART, AFTER ITS BACKFILL');
+    let reads: ((c: unknown) => { artifactBytes: (p: string) => Promise<Buffer | null> }) | undefined;
+    setArtifactSnapshotSource(
+      nodeCardSnapshotSource({
+        cardOf: async (conversationId) => (conversationId === 'node-conv' ? card : undefined),
+        reads: () => reads,
+      }),
+    );
+    const entries = [
+      { kind: 'tool', tool: 'mcp__slack-mcp__send_media', text: 'send', raw: JSON.stringify({ file_path: nodePath }) },
+      {
+        kind: 'tool_result',
+        tool: 'mcp__slack-mcp__send_media',
+        ok: true,
+        text: 'ok',
+        raw: JSON.stringify({ uploaded: true, file_id: 'F1', filename: 'chart.png', size: fromNode.length }),
+      },
+    ];
+    let logged = 0;
+    const reader: WorkLogReader = {
+      readWorkLog: async (_cid, opts) => ({
+        entries:
+          (opts.afterSeq ?? 0) > 0
+            ? []
+            : entries.slice(0, logged).map(({ raw, ...e }, i) => ({ ...e, seq: i + 1, rawBytes: raw.length })),
+        hasMore: false,
+      }),
+      readWorkLogRaw: async (_cid, seq) => ({ raw: entries[seq - 1].raw }),
+    };
+    // Its (empty) work log was backfilled already.
+    await backfillArtifactsFromWorkLog('node-conv', store, reader);
+    store.markBackfilled('node-conv', true);
+    expect(store.isBackfilled('node-conv')).toBe(true);
+    // A live upload while the node reads are down: listed without bytes — and the conversation is to be backfilled again.
+    await upload('node-conv', fromNode.length);
+    logged = entries.length;
+    expect(store.list('node-conv')[0]).toMatchObject({ stored: false, slackFileId: 'F1' });
+    expect(store.isBackfilled('node-conv')).toBe(false);
+    // The reads come up: the next backfill (the board's) fills it.
+    reads = () => ({ artifactBytes: async () => fromNode });
+    await backfillArtifactsFromWorkLog('node-conv', store, reader);
+    const [filled] = store.list('node-conv');
+    expect(filled).toMatchObject({ stored: true, size: fromNode.length });
+    expect(fs.readFileSync(store.blobPath('node-conv', filled.id) as string)).toEqual(fromNode);
+  });
+
   it('review R4 of #1611 (L2): a version past the kept ten of its key stays without bytes — the fill keeps the retention rule', async () => {
     const record = async (fileId: string, bytes?: Buffer) =>
       store.recordSlackUpload({
