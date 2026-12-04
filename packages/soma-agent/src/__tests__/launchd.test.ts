@@ -196,7 +196,15 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
       run: launchctl.run,
       sleep: async () => undefined,
     });
-    expect(launchctl.calls.map((call) => call[1])).toEqual(['print', 'bootout', 'print', 'print', 'bootstrap']);
+    // Every domain booted out (review R1 of #1616), then gone from both before the bootstrap.
+    expect(launchctl.calls.map((call) => call[1])).toEqual([
+      'print',
+      'bootout',
+      'bootout',
+      'print',
+      'print',
+      'bootstrap',
+    ]);
     expect(launchctl.calls[1]).toEqual(['launchctl', 'bootout', 'gui/501/ai.2lab.soma-agent']);
   });
 
@@ -1093,5 +1101,113 @@ describe('a remote login: no gui/<uid> domain, the user/<uid> one instead (#1610
     expect(launchd.calls).toContainEqual(['launchctl', 'bootout', 'user/501/ai.2lab.soma-agent']);
     expect(launchd.loadedIn()).toBeUndefined();
     expect(fs.existsSync(launchAgentPlistPath(userHome))).toBe(false);
+  });
+});
+
+// Review R1 of #1616 (I1): a remote-login install loads the service into user/<uid>; a desktop login then loads the
+// same plist into gui/<uid> — both loaded at once, the gui copy exiting on the lock and waiting (no pid) between retries.
+describe('the service loaded in both domains at once (review R1 of #1616)', { timeout: 30_000 }, () => {
+  /** launchd with one state per domain: loaded or not, and the pid of the job when it runs one. */
+  function twoDomains(initial: { gui?: number | 'idle'; user?: number | 'idle' }, guiSession = true) {
+    const calls: string[][] = [];
+    const loaded = new Map<string, number | 'idle'>();
+    if (initial.gui !== undefined) loaded.set('gui', initial.gui);
+    if (initial.user !== undefined) loaded.set('user', initial.user);
+    const run: RunCommand = (command, args) => {
+      calls.push([command, ...args]);
+      const [verb, target] = args;
+      const domain = target?.split('/')[0] ?? '';
+      if (verb === 'print') {
+        const job = loaded.get(domain);
+        if (job === undefined) return { status: 113, stdout: '', stderr: 'Could not find service' };
+        return {
+          status: 0,
+          stdout: job === 'idle' ? '\tstate = waiting\n' : `\tstate = running\n\tpid = ${job}\n`,
+          stderr: '',
+        };
+      }
+      if (verb === 'bootout') {
+        if (!loaded.has(domain)) return { status: 3, stdout: '', stderr: 'No such process' };
+        loaded.delete(domain);
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (verb === 'bootstrap') {
+        if (domain === 'gui' && !guiSession) {
+          return { status: 125, stdout: '', stderr: 'Bootstrap failed: 125: Domain does not support specified action' };
+        }
+        loaded.set(domain, 'idle');
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unknown verb' };
+    };
+    return { calls, run, loaded };
+  }
+
+  it('install-service boots out every loaded domain, then loads gui/<uid> only — never two copies', async () => {
+    const paths = registered();
+    const launchd = twoDomains({ gui: 'idle', user: 4242 });
+    const result = await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: PROGRAM,
+      environment: {},
+      run: launchd.run,
+      sleep: async () => undefined,
+    });
+    expect(result.domain).toBe('gui/501');
+    expect([...launchd.loaded.keys()]).toEqual(['gui']);
+    expect(launchd.calls).toContainEqual(['launchctl', 'bootout', 'gui/501/ai.2lab.soma-agent']);
+    expect(launchd.calls).toContainEqual(['launchctl', 'bootout', 'user/501/ai.2lab.soma-agent']);
+    expect(launchd.calls.filter(([, verb]) => verb === 'bootstrap')).toHaveLength(1);
+  });
+
+  it('…and over a remote login (no gui session now): both booted out, user/<uid> only', async () => {
+    const paths = registered();
+    const launchd = twoDomains({ gui: 'idle', user: 4242 }, false);
+    const result = await installService({
+      paths,
+      userHome,
+      uid: 501,
+      programArguments: PROGRAM,
+      environment: {},
+      run: launchd.run,
+      sleep: async () => undefined,
+    });
+    expect(result.domain).toBe('user/501');
+    expect([...launchd.loaded.keys()]).toEqual(['user']);
+  });
+
+  it('servicePid looks past a loaded job with no process (the gui copy between retries) to the one that runs', () => {
+    expect(servicePid(501, twoDomains({ gui: 'idle', user: 4242 }).run)).toBe(4242);
+    expect(servicePid(501, twoDomains({ gui: 4243, user: 'idle' }).run)).toBe(4243);
+    expect(servicePid(501, twoDomains({ gui: 'idle' }).run)).toBeUndefined();
+  });
+
+  it('uninstall: the user-domain agent that holds the lock is the service’s own — both domains booted out, the home removed', async () => {
+    const paths = registered();
+    const job = spawn('sleep', ['30'], { stdio: 'ignore' });
+    let startedAt: string | undefined;
+    for (let i = 0; i < 100 && !startedAt; i += 1) {
+      startedAt = processStartTime(job.pid as number);
+      if (!startedAt) await new Promise((r) => setTimeout(r, 20));
+    }
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'agent.lock'), JSON.stringify({ pid: job.pid, startedAt, token: 'job' }));
+    const launchd = twoDomains({ gui: 'idle', user: job.pid as number });
+    const run: RunCommand = (command, args) => {
+      const answer = launchd.run(command, args);
+      // launchd's SIGTERM to the job it runs.
+      if (args[0] === 'bootout' && args[1].startsWith('user/') && answer.status === 0)
+        setTimeout(() => job.kill('SIGTERM'), 100);
+      return answer;
+    };
+    try {
+      await uninstallService({ paths, userHome, uid: 501, run, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+    } finally {
+      job.kill('SIGKILL');
+    }
+    expect(launchd.loaded.size).toBe(0);
+    expect(fs.existsSync(paths.home)).toBe(false);
   });
 });

@@ -116,13 +116,17 @@ export function isServiceLoaded(uid: number, run: RunCommand): boolean {
   return loadedDomain(uid, run) !== undefined;
 }
 
-/** The pid of the agent launchd runs for this user, when the service is loaded (in either domain) and running. */
+/**
+ * The pid of the agent launchd runs for this user, when the service is loaded and running — in either domain: a job
+ * loaded without a process (a second copy waiting between retries after it lost the lock, review R1 of #1616) does
+ * not hide the one that runs.
+ */
 export function servicePid(uid: number, run: RunCommand): number | undefined {
   for (const domain of serviceDomains(uid)) {
     const result = run('launchctl', ['print', serviceTarget(uid, domain)]);
     if (result.status !== 0) continue;
     const match = result.stdout.match(/^\s*pid = (\d+)\s*$/m);
-    return match ? Number(match[1]) : undefined;
+    if (match) return Number(match[1]);
   }
   return undefined;
 }
@@ -180,7 +184,13 @@ export interface InstallOptions {
 
 /**
  * Write the plist and (re)load it into `gui/<uid>` — or, when that domain is not there (a remote login), `user/<uid>`.
- * The node must be registered. Answers the domain it went into.
+ * Whatever copy was loaded before, in either domain, is booted out first: one copy afterwards. The node must be
+ * registered. Answers the domain it went into.
+ *
+ * What remains (review R1 of #1616): a copy installed into `user/<uid>` over a remote login, followed by a login on the
+ * Mac itself without a restart, has launchd load the plist into `gui/<uid>` as well; that copy exits on the agent's
+ * lock and launchd retries it every ten seconds until `install-service` runs again (it then keeps the gui copy only).
+ * After a restart only the login session loads it (the user-domain bootstrap does not outlive the restart).
  */
 export async function installService(options: InstallOptions): Promise<{ plistPath: string; domain: string }> {
   requireRegisteredHome(options.paths);
@@ -189,15 +199,9 @@ export async function installService(options: InstallOptions): Promise<{ plistPa
   const plistPath = launchAgentPlistPath(options.userHome);
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
   writeFileAtomic(plistPath, renderLaunchAgentPlist(agentServiceSpec(options)), 0o644);
-  const loaded = loadedDomain(options.uid, options.run);
-  if (loaded !== undefined) {
-    options.run('launchctl', ['bootout', serviceTarget(options.uid, loaded)]);
-    const deadline = Date.now() + 10_000;
-    while (isServiceLoaded(options.uid, options.run)) {
-      if (Date.now() > deadline) throw new ServiceError(`launchd still has ${SERVICE_LABEL} after bootout`);
-      await sleep(200);
-    }
-  }
+  // Every copy out first — one in each domain after a remote-login install and a desktop login (review R1 of #1616)
+  // — so exactly one is loaded below: in gui/<uid> when there is a login session, else in user/<uid>.
+  if (isServiceLoaded(options.uid, options.run)) await stopService(launchdControl(options), sleep);
   const [gui, user] = serviceDomains(options.uid);
   let domain = gui;
   let result = options.run('launchctl', ['bootstrap', gui, plistPath]);
