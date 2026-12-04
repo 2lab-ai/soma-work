@@ -8,7 +8,8 @@ export type Command =
   | {
       readonly name: 'register';
       readonly url: string;
-      readonly token: string;
+      /** On the command line — else (review R1 of #1616) `SOMA_AGENT_TOKEN`, which `ps` does not show other users. */
+      readonly token?: string;
       readonly nodeName?: string;
       readonly workRoot?: string;
     }
@@ -29,8 +30,9 @@ export class UsageError extends Error {
 
 export const USAGE = `soma-agent — run soma-work turns on this machine
 
-  soma-agent register --url <main origin> --token <registration token> [--name <name>] [--work-root <dir>]
+  soma-agent register --url <main origin> [--token <registration token>] [--name <name>] [--work-root <dir>]
       Make this machine's key, register it with the main host, keep the node id (~/.soma-agent/credentials.json).
+      The token may come from SOMA_AGENT_TOKEN instead of --token (other users of the machine see arguments in ps).
   soma-agent install-service
       Install and start the agent's service, no sudo: macOS a launchd user agent
       (~/Library/LaunchAgents/ai.2lab.soma-agent.plist; gui/<uid>, else user/<uid> over a remote login);
@@ -88,13 +90,12 @@ export function parseArgs(argv: readonly string[]): Command {
       const url = values.get('--url');
       const token = values.get('--token');
       if (!url) throw new UsageError('register needs --url <main origin>');
-      if (!token) throw new UsageError('register needs --token <registration token>');
       const nodeName = values.get('--name');
       const workRoot = values.get('--work-root');
       return {
         name: 'register',
         url,
-        token,
+        ...(token !== undefined ? { token } : {}),
         ...(nodeName !== undefined ? { nodeName } : {}),
         ...(workRoot !== undefined ? { workRoot } : {}),
       };

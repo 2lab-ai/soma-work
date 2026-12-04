@@ -60,9 +60,16 @@ async function execute(command: Command, io: CliIo): Promise<number> {
       io.stdout(`soma-agent ${AGENT_VERSION}\n`);
       return EXIT_OK;
     case 'register': {
+      // The token from the command line, else from SOMA_AGENT_TOKEN (review R1 of #1616: what the installer uses — an
+      // argument shows in `ps` to every user of the machine, an environment variable to this user only).
+      const token = command.token ?? io.env.SOMA_AGENT_TOKEN;
+      if (!token) {
+        io.stderr(`soma-agent: register needs --token <registration token> or SOMA_AGENT_TOKEN\n\n${USAGE}`);
+        return EXIT_USAGE;
+      }
       const credentials = await registerNode({
         url: command.url,
-        token: command.token,
+        token,
         name: command.nodeName,
         workRoot: command.workRoot,
         paths,

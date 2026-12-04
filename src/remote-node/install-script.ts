@@ -1,7 +1,12 @@
 /**
  * `GET /agent/install.sh` (#1529, #1610): the one line `agent install` hands out —
  *
- *   curl -fsSL <publicUrl>/agent/install.sh | bash -s -- --token <registration token> [--name <name>]
+ *   curl -fsSL <publicUrl>/agent/install.sh | SOMA_AGENT_TOKEN='<registration token>' bash
+ *
+ * The token travels in the environment (review R1 of #1616): an argument shows in `ps` to every user of the machine,
+ * who could register first while the installer waits on brew, apt or sudo; an environment variable shows to this
+ * user only. The installer takes it out of its environment at once and hands it to `register` alone, the same way.
+ * `--token` (older lines) still works, with a warning; `-s -- --name <name>` names the node.
  *
  * — makes a working node of a bare macOS or Linux machine, and run again it finishes what is missing and changes
  * nothing that is right. In this order, stopping at the first failure:
@@ -51,7 +56,7 @@ export const INSTALLER_NODE_LINE = 'latest-v22.x';
 const TEMPLATE = String.raw`#!/usr/bin/env bash
 # soma-agent installer — soma-work remote execution node (served by __MAIN_URL__/agent/install.sh).
 #
-#   curl -fsSL __MAIN_URL__/agent/install.sh | bash -s -- --token <registration token> [--name <name>]
+#   curl -fsSL __MAIN_URL__/agent/install.sh | SOMA_AGENT_TOKEN='<registration token>' bash [-s -- --name <name>]
 #
 # macOS or Linux, from a bare machine. Run it again at any time: it finishes what is missing and changes nothing that
 # is right. It installs what the node needs (macOS: Homebrew, git, gh, Node.js; Linux: git, curl, ca-certificates,
@@ -253,6 +258,7 @@ roll_back() {
 }
 
 cleanup() {
+  unset SOMA_AGENT_TOKEN
   if [ -z "$finished" ]; then
     if [ -n "$work" ]; then
       roll_back
@@ -634,11 +640,15 @@ remember_service() {
 }
 
 main() {
+  # The token from the environment, out of it at once: nothing the installer runs sees it but register.
+  token="$\{SOMA_AGENT_TOKEN:-}"
+  unset SOMA_AGENT_TOKEN
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --token)
         [ "$#" -ge 2 ] || die '--token needs a value'
         token="$2"
+        warn "--token on the command line shows in ps to every user of this machine; the line agent install gives now passes it as SOMA_AGENT_TOKEN"
         shift 2
         ;;
       --name)
@@ -673,7 +683,7 @@ main() {
   work_root="$HOME/soma-work"   # the agent's default work root (register makes it when it is missing)
   umask 077
   if [ -z "$token" ] && [ ! -e "$agent_home/credentials.json" ]; then
-    die 'usage: curl -fsSL '"$MAIN_URL"'/agent/install.sh | bash -s -- --token <registration token> [--name <name>]'
+    die 'usage: curl -fsSL '"$MAIN_URL"'/agent/install.sh | SOMA_AGENT_TOKEN='"'<registration token>'"' bash [-s -- --name <name>]'
   fi
 
   trap cleanup EXIT
@@ -743,12 +753,15 @@ main() {
       say "$here is registered already: registration skipped"
     fi
   else
-    [ -n "$token" ] || die 'this machine is not registered: the install line needs --token <registration token>'
+    [ -n "$token" ] || die 'this machine is not registered: the install line needs SOMA_AGENT_TOKEN=<registration token>'
+    # In register's environment only, for that call (never an argument).
+    export SOMA_AGENT_TOKEN="$token"
     if [ -n "$name" ]; then
-      run_agent register --url "$MAIN_URL" --token "$token" --name "$name" || die 'registration failed'
+      run_agent register --url "$MAIN_URL" --name "$name" || die 'registration failed'
     else
-      run_agent register --url "$MAIN_URL" --token "$token" || die 'registration failed'
+      run_agent register --url "$MAIN_URL" || die 'registration failed'
     fi
+    unset SOMA_AGENT_TOKEN
     registered='yes'
     commit
   fi

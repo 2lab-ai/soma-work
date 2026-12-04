@@ -3,7 +3,7 @@
  * makes (`scripts/build/agent-bundle.cjs`, the file `GET /agent/bundle/<sha>.mjs` serves), the install script that
  * server renders, and the RN-2a agent that script installs:
  *
- *   `agent install` token → curl … /agent/install.sh | bash -s -- --token … → register (the node belongs to the
+ *   `agent install` token → curl … /agent/install.sh | SOMA_AGENT_TOKEN=… bash → register (the node belongs to the
  *   token's owner) → install-service (launchctl stood in for) → `soma-agent run` → challenge · auth · hello → online
  *   in the node list → delete from the list (CSRF) → the agent gets `revoked`, deletes its credentials, exits 3 → the
  *   old key cannot come back.
@@ -99,7 +99,10 @@ describe.skipIf(process.platform !== 'darwin')(
       const run = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
         const child = spawn(
           '/bin/bash',
-          ['-c', `curl -fsSL '${main.url}/agent/install.sh' | bash -s -- --token '${issued.token}' --name e2e-mac`],
+          [
+            '-c',
+            `curl -fsSL '${main.url}/agent/install.sh' | SOMA_AGENT_TOKEN='${issued.token}' bash -s -- --name e2e-mac`,
+          ],
           { env: env(), stdio: ['ignore', 'pipe', 'pipe'] },
         );
         let stderr = '';
@@ -194,7 +197,10 @@ describe.skipIf(process.platform !== 'darwin')(
       const run = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
         const child = spawn(
           '/bin/bash',
-          ['-c', `curl -fsSL '${main.url}/agent/install.sh' | bash -s -- --token '${issued.token}' --name e2e-custom`],
+          [
+            '-c',
+            `curl -fsSL '${main.url}/agent/install.sh' | SOMA_AGENT_TOKEN='${issued.token}' bash -s -- --name e2e-custom`,
+          ],
           { env: { ...env(), SOMA_AGENT_HOME: custom }, stdio: ['ignore', 'pipe', 'pipe'] },
         );
         let stderr = '';
@@ -228,7 +234,10 @@ describe.skipIf(process.platform !== 'darwin')(
       const run = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
         const child = spawn(
           '/bin/bash',
-          ['-c', `curl -fsSL '${main.url}/agent/install.sh' | bash -s -- --token '${issued.token}' --name e2e-link`],
+          [
+            '-c',
+            `curl -fsSL '${main.url}/agent/install.sh' | SOMA_AGENT_TOKEN='${issued.token}' bash -s -- --name e2e-link`,
+          ],
           { env: { ...env(), HOME: linkHome }, stdio: ['ignore', 'pipe', 'pipe'] },
         );
         let stderr = '';

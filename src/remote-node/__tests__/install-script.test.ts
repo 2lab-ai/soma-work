@@ -149,17 +149,28 @@ function writeExecutable(name: string, text: string, dir = fakeBin): string {
 }
 
 /**
- * `… | bash -s -- <args>`: the script on stdin, as the pasted line runs it. Asynchronous: the stand-in hosts it talks
- * to run in this process, so blocking it would deadlock.
+ * `… | SOMA_AGENT_TOKEN=<token> bash -s -- <args>`: the script on stdin, as the pasted line runs it — a `--token X` in
+ * `args` goes into the environment as the line from `agent install` passes it (review R1 of #1616), unless
+ * `legacyToken` keeps it on the command line as older lines did. Asynchronous: the stand-in hosts it talks to run in
+ * this process, so blocking it would deadlock.
  */
 function runInstaller(
   script: string,
-  args: string[],
+  argv: string[],
   env: Record<string, string> = {},
+  options: { readonly legacyToken?: boolean } = {},
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const args = [...argv];
+  const at = args.indexOf('--token');
+  const token: Record<string, string> = {};
+  if (at >= 0 && !options.legacyToken) {
+    token.SOMA_AGENT_TOKEN = args[at + 1];
+    args.splice(at, 2);
+  }
   return new Promise((resolve) => {
     const child = spawn('/bin/bash', ['-s', '--', ...args], {
       env: {
+        ...token,
         HOME: home,
         TMPDIR: `${root}/`,
         PATH: [fakeBin, toolsDir, sysDir].join(':'),
@@ -279,7 +290,7 @@ function fakeAgentBundle(): Buffer {
     [
       "import * as fs from 'node:fs';",
       "import * as path from 'node:path';",
-      'fs.appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify({ argv: process.argv.slice(2), viaWrapper: process.env.FAKE_NODE_WRAPPER === "1" }) + "\\n");',
+      'fs.appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify({ argv: process.argv.slice(2), viaWrapper: process.env.FAKE_NODE_WRAPPER === "1", token: process.env.SOMA_AGENT_TOKEN ?? null }) + "\\n");',
       // status --json as the real agent answers it: registered when credentials.json reads; one marked broken does not.
       'if (process.argv[2] === "status") {',
       '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
@@ -364,7 +375,7 @@ function tree(dir: string): Record<string, string> {
 
 const OLD_AGENT = '// the agent an earlier install left here\n';
 
-function agentCalls(): Array<{ argv: string[]; viaWrapper: boolean }> {
+function agentCalls(): Array<{ argv: string[]; viaWrapper: boolean; token: string | null }> {
   const file = path.join(root, 'agent.log');
   return fs.existsSync(file)
     ? fs
@@ -436,7 +447,7 @@ describe('running it', { timeout: 60_000 }, () => {
   it('without a token: usage, nothing done', async () => {
     const run = await runInstaller(renderInstallScript({ publicUrl: URL_, bundleSha256: SHA }), []);
     expect(run.status).not.toBe(0);
-    expect(run.stderr).toContain('--token');
+    expect(run.stderr).toContain('SOMA_AGENT_TOKEN');
     expect(homeEntries()).toEqual([]);
   });
 
@@ -469,7 +480,7 @@ describe('running it', { timeout: 60_000 }, () => {
     expect(fs.readFileSync(installed).equals(bundle)).toBe(true);
     expect(fs.statSync(path.join(home, '.soma-agent')).mode & 0o777).toBe(0o700);
     expect(agentCalls().map((c) => c.argv)).toEqual([
-      ['register', '--url', host.url, '--token', 'swreg_good', '--name', 'my mac'],
+      ['register', '--url', host.url, '--name', 'my mac'],
       ['install-service'],
     ]);
     expect(run.stdout).not.toContain('swreg_good');
@@ -1516,7 +1527,8 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(second.stderr).toBe('');
       expect(second.status).toBe(0);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'status', 'install-service']);
-      expect(agentCalls().filter((c) => c.argv.includes('swreg_once'))).toHaveLength(1);
+      // The token went to the one register call, in its environment (review R1 of #1616).
+      expect(agentCalls().filter((c) => c.token === 'swreg_once').map((c) => c.argv[0])).toEqual(['register']);
     });
 
     it('a complete machine — registered, this agent in place, its service loaded and the agent running: reported, nothing changed', async () => {
@@ -1627,5 +1639,59 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(fs.existsSync(path.join(home, '.config', 'systemd', 'user', 'soma-agent.service'))).toBe(false);
       expect(log('systemctl.log')).toContain('systemctl --user disable --now soma-agent.service');
     });
+  });
+});
+
+// Review R1 of #1616 (I7): the registration token never goes on a command line — another user of the machine reads
+// every process's arguments in ps while the installer waits on brew, apt or sudo, and could register first.
+describe('the registration token stays off every command line (review R1 of #1616)', { timeout: 60_000 }, () => {
+  async function goodScript() {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    return renderInstallScript({
+      publicUrl: host.url,
+      bundleSha256: createHash('sha256').update(bundle).digest('hex'),
+    });
+  }
+
+  it('SOMA_AGENT_TOKEN reaches register in its environment, not its arguments; nothing run before it sees the token', async () => {
+    fs.rmSync(path.join(toolsDir, 'gh'));
+    writeExecutable(
+      'brew',
+      `#!/bin/sh\necho "brew $* token=\${SOMA_AGENT_TOKEN:-none}" >> "${root}/brew.log"\nprintf '#!/bin/sh\\nexit 0\\n' > "${toolsDir}/gh"; chmod 755 "${toolsDir}/gh"\n`,
+      toolsDir,
+    );
+    const run = await runInstaller(await goodScript(), [], {
+      SOMA_AGENT_TOKEN: 'swreg_secret',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+    });
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    const register = agentCalls().find((c) => c.argv[0] === 'register') as { argv: string[]; token: string | null };
+    expect(register.argv).not.toContain('swreg_secret');
+    expect(register.argv).not.toContain('--token');
+    expect(register.token).toBe('swreg_secret');
+    expect(agentCalls().find((c) => c.argv[0] === 'install-service')).toMatchObject({ token: null });
+    expect(fs.readFileSync(path.join(root, 'brew.log'), 'utf8')).toBe('brew install gh token=none\n');
+  });
+
+  it('an older line with --token still works, warns that the token shows in ps, and passes it on the same way', async () => {
+    const run = await runInstaller(
+      await goodScript(),
+      ['--token', 'swreg_old'],
+      { FAKE_AGENT_LOG: path.join(root, 'agent.log') },
+      { legacyToken: true },
+    );
+    expect(run.status).toBe(0);
+    expect(run.stderr).toMatch(/--token .*ps/);
+    const register = agentCalls().find((c) => c.argv[0] === 'register') as { argv: string[]; token: string | null };
+    expect(register.argv).not.toContain('swreg_old');
+    expect(register.token).toBe('swreg_old');
+  });
+
+  it('no token and no registration: the usage names SOMA_AGENT_TOKEN', async () => {
+    const run = await runInstaller(renderInstallScript({ publicUrl: URL_, bundleSha256: SHA }), []);
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("SOMA_AGENT_TOKEN='<registration token>' bash");
   });
 });
