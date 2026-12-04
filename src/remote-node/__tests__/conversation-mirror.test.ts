@@ -232,6 +232,18 @@ describe('RN-8 — the main side’s mirror of a node card’s conversation', ()
     });
   });
 
+  it('a spawn that never reached the node (its connection never opened) leaves the session as it was', async () => {
+    await turnOf([piece(`${SID}.jsonl`, 0, 'a\n'), seal([`${SID}.jsonl`, 'a\n'])]);
+    const turn = mirror.begin(binding('t2'), [`--resume=${SID}`], { mirrors: true });
+    expect(mirror.proven(NODE, SID).complete).toBe(false);
+    await turn?.end({ neverRan: true });
+    expect(mirror.proven(NODE, SID).complete).toBe(true);
+    // A session it never had stays unknown.
+    const fresh = mirror.begin(binding('t3'), [`--resume=${SID2}`], { mirrors: true });
+    await fresh?.end({ neverRan: true });
+    expect(mirror.proven(NODE, SID2)).toMatchObject({ complete: false, reason: expect.stringMatching(/no mirror/) });
+  });
+
   it('a session never mirrored is not proven', () => {
     expect(mirror.proven(NODE, SID)).toMatchObject({ complete: false });
     expect(mirror.proven(NODE, 'not-a-session')).toMatchObject({ complete: false });

@@ -101,8 +101,12 @@ export type MirrorProof =
 export interface MirrorTurn {
   readonly spawn: SpawnMirror;
   onFrame(frame: MirrorFrame): void;
-  /** The turn's connection ended (its `exit`, or a close): judge each session it touched. Once; never rejects. */
-  end(): Promise<void>;
+  /**
+   * The turn's connection ended (its `exit`, or a close): judge each session it touched. Once; never rejects.
+   * `neverRan`: the connection never opened — the spawn reached no node, so nothing changed there: each session keeps
+   * what it was before this turn.
+   */
+  end(options?: { readonly neverRan?: boolean }): Promise<void>;
 }
 
 export interface ConversationMirror {
@@ -402,7 +406,7 @@ export function createConversationMirror(options: { readonly dataDir: string }):
             await handle.write(data, 0, data.length);
           }).catch((error) => breakSession(sid, `a piece could not be written (${(error as Error)?.message})`));
         },
-        end() {
+        end(endOptions) {
           if (endPromise) return endPromise;
           ended = true;
           endPromise = (async () => {
@@ -412,6 +416,12 @@ export function createConversationMirror(options: { readonly dataDir: string }):
               await enqueue(k, async () => undefined).catch(() => undefined);
               // A later turn began on it: that turn judges it.
               if (holders.get(k) !== turn) continue;
+              if (endOptions?.neverRan === true) {
+                if (state.before) write(nodeId, sid, { ...state.before });
+                else fs.rmSync(recordFile(nodeId, sid), { force: true });
+                holders.delete(k);
+                continue;
+              }
               const sealed = (seal ?? []).filter(
                 (f) => f.file.slice(0, MIRROR_SESSION_ID_LENGTH).toLowerCase() === sid,
               );

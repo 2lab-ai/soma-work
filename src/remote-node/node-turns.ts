@@ -678,15 +678,15 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           live.set(key, end);
           // RN-8 — the mirror is judged when the connection ends (the node seals it before its exit), never on the
           // control `turn-ended`: that may come before the seal does.
-          const endMirror = () => void mirrorTurn?.end();
           split.stdio.onFrame((frame) => {
             if (frame.type === 'exit') {
               end();
-              endMirror();
+              void mirrorTurn?.end();
             }
           });
           channel.onClose(end);
-          channel.onClose(endMirror);
+          // A connection that never opened carried no spawn: nothing changed on the node.
+          channel.onClose((info) => void mirrorTurn?.end({ neverRan: info.neverOpened === true }));
           return split.stdio;
         },
       });

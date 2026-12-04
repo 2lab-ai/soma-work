@@ -200,6 +200,53 @@ describe('RN-8 — a node turn’s conversation mirror (main side)', () => {
     }
   });
 
+  it('a connection the hub never opened (the node offline): the session it resumes stays proven', async () => {
+    const first = await spawnTurn(['--print']);
+    first.pair.node.send({
+      ch: 'mirror',
+      type: 'piece',
+      file: `${SID}.jsonl`,
+      offset: 0,
+      data: toWireData(Buffer.from('a\n')),
+    });
+    first.pair.node.send({
+      ch: 'mirror',
+      type: 'seal',
+      files: [{ file: `${SID}.jsonl`, size: 2, sha256: sha('a\n') }],
+    });
+    first.pair.node.send({ type: 'exit', code: 0, signal: null, cleared: true });
+    await waitFor(() => mirror.proven(PLACEMENT.nodeId, SID).complete, 'proven');
+    const turns = createNodeTurns({
+      hub: { openChannel: () => Promise.reject(Object.assign(new Error('node offline'), { offline: true })) },
+      tokens,
+      git,
+      nodes: () => ({ owner: OWNER, workRoot: WORK_ROOT }),
+      notifyOwner: async () => undefined,
+      cliVersion: '2.1.321',
+      sdkVersion: '0.3.321',
+      models: () => ['m'],
+      agentVersion: () => agentVersion,
+      mirror: () => mirror,
+    });
+    const prepared = turns.prepare({
+      sessionOwner: OWNER,
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: { PATH: '/usr/bin', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1/x', ANTHROPIC_API_KEY: 'owner-key-1539' },
+      speaker: OWNER,
+    });
+    const child = prepared.factory({
+      command: '/main/claude',
+      args: [`--resume=${SID}`],
+      cwd: prepared.cwd,
+      env: prepared.env,
+      signal: new AbortController().signal,
+    });
+    child.on('error', () => undefined);
+    await new Promise((resolve) => child.on('exit', resolve));
+    await waitFor(() => mirror.proven(PLACEMENT.nodeId, SID).complete, 'proven again');
+  });
+
   it('no mirror installed (a switch off): the spawn is as before — no `mirror`', async () => {
     const { spawn } = await spawnTurn(['--print'], false);
     expect(spawn).not.toHaveProperty('mirror');

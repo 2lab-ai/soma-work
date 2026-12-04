@@ -204,11 +204,10 @@ import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
-import type { ConversationMirror } from './remote-node/conversation-mirror';
 import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import { createNodeRunPlanner, setUserNodeDirectory, userNodeDirectory } from './remote-node-placement';
-import { setNodeCardMirror, transcriptSourceOf } from './remote-node-transcripts';
+import { type NodeCardMirror, setNodeCardMirror, transcriptSourceOf } from './remote-node-transcripts';
 import {
   getRemoteNodesConfig,
   isNodeDispatchOn,
@@ -748,7 +747,7 @@ async function start() {
     // speaks in reaches the node only once the owner got this DM (V5.6).
     // RN-8 (#1539) — the node cards' conversation mirror: installed here, before the app starts taking messages, so no
     // node turn runs without it; the readers below read a node card's conversation only from it, proven.
-    let nodeCardConversations: ConversationMirror | undefined;
+    let nodeCardConversations: NodeCardMirror | undefined;
     if (isNodeDispatchOn()) {
       setNodeOwnerNotifier(async (notice) => {
         await app.client.chat.postMessage({ channel: notice.owner, text: nodeOwnerNoticeText(notice) });

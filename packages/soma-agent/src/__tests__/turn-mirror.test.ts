@@ -6,6 +6,7 @@
  * before its `exit` goes, the node seals every file as it is now (size and SHA-256) — or says it lost the mirror.
  * A spawn without `mirror` (a main side before RN-8) gets nothing of it.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -209,6 +210,19 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
     );
     expect(rebuilt(h.inner.sent, `${SID}/subagents/agent-a1.jsonl`).toString()).toBe('sub\n');
     expect(JSON.stringify(h.inner.sent)).not.toContain(toWireData(Buffer.from('secret\n')));
+  });
+
+  it('a FIFO among the subagent files is never opened to wait on: skipped, the rest sealed', async () => {
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'main\n');
+    const sub = path.join(project, SID, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    execFileSync('/usr/bin/mkfifo', [path.join(sub, 'agent-fifo.jsonl')], { timeout: 5_000 });
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    await exitAndWait(h);
+    const seal = mirrorFrames(h.inner.sent).find((f) => f.type === 'seal') as Extract<Frame, { type: 'seal' }>;
+    expect(seal.files.map((f) => f.file)).toEqual([`${SID}.jsonl`]);
   });
 
   it('a transcript that is a link is not mirrored: the turn seals nothing of it', async () => {

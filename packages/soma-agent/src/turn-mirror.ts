@@ -83,7 +83,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 async function openRegular(file: string): Promise<fs.promises.FileHandle | undefined> {
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    // Not through a link; never waiting on a FIFO (O_NONBLOCK — a regular file reads the same).
+    handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // Gone, or a link (`ELOOP` from O_NOFOLLOW): not a session file of this turn.

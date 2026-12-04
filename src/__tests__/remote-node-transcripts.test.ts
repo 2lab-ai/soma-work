@@ -21,7 +21,7 @@ afterEach(() => setNodeCardMirror(undefined));
 describe('RN-8 — where a card’s conversation is read on the main host', () => {
   it('a main card: this host’s own CLI folder, whatever is installed', () => {
     expect(transcriptSourceOf({ sessionId: SID })).toEqual({ kind: 'main' });
-    setNodeCardMirror({ proven: vi.fn() });
+    setNodeCardMirror({ proven: vi.fn(), onSettled: vi.fn() });
     expect(transcriptSourceOf({ sessionId: SID, nodePlacement: undefined })).toEqual({ kind: 'main' });
     expect(transcriptSourceOf(undefined)).toEqual({ kind: 'main' });
   });
@@ -32,7 +32,7 @@ describe('RN-8 — where a card’s conversation is read on the main host', () =
 
   it('a node card: its node’s mirror when proven — asked to hold the card’s latest point', () => {
     const proven = vi.fn<NodeCardMirror['proven']>(() => ({ complete: true, configDir: '/data/mirror/node_a' }));
-    setNodeCardMirror({ proven });
+    setNodeCardMirror({ proven, onSettled: vi.fn() });
     expect(transcriptSourceOf({ ...NODE_CARD, contextAnchor: `${SID}~0~${UUID}` })).toEqual({
       kind: 'mirror',
       configDir: '/data/mirror/node_a',
@@ -44,7 +44,10 @@ describe('RN-8 — where a card’s conversation is read on the main host', () =
   });
 
   it('a node card whose mirror is not proven: not read, with the reason', () => {
-    setNodeCardMirror({ proven: () => ({ complete: false, reason: 'a turn of this card is running' }) });
+    setNodeCardMirror({
+      proven: () => ({ complete: false, reason: 'a turn of this card is running' }),
+      onSettled: vi.fn(),
+    });
     expect(transcriptSourceOf(NODE_CARD)).toEqual({ kind: 'unavailable', reason: 'a turn of this card is running' });
     expect(transcriptSourceOf({ nodePlacement: NODE_CARD.nodePlacement })).toMatchObject({ kind: 'unavailable' });
   });
@@ -54,9 +57,9 @@ describe('RN-8 — where a card’s conversation is read on the main host', () =
     expect(readCardTranscript({ sessionId: SID }, read)).toBe('text from main');
     expect(readCardTranscript(NODE_CARD, read)).toBe('text from main');
     expect(read).toHaveBeenLastCalledWith(SID);
-    setNodeCardMirror({ proven: () => ({ complete: false, reason: 'running' }) });
+    setNodeCardMirror({ proven: () => ({ complete: false, reason: 'running' }), onSettled: vi.fn() });
     expect(readCardTranscript(NODE_CARD, read)).toBeUndefined();
-    setNodeCardMirror({ proven: () => ({ complete: true, configDir: '/m' }) });
+    setNodeCardMirror({ proven: () => ({ complete: true, configDir: '/m' }), onSettled: vi.fn() });
     expect(readCardTranscript(NODE_CARD, read)).toBe('text from /m');
     expect(read).toHaveBeenLastCalledWith(SID, '/m');
     expect(readCardTranscript({ nodePlacement: NODE_CARD.nodePlacement }, read)).toBeUndefined();

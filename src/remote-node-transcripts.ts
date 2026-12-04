@@ -21,6 +21,8 @@ export interface NodeCardMirror {
     sessionId: string,
     holds?: string,
   ): { readonly complete: true; readonly configDir: string } | { readonly complete: false; readonly reason: string };
+  /** Heard after a node turn's seal (or its lack) judged a session: the readers read a proven one then. */
+  onSettled(listener: (nodeId: string, sessionId: string, complete: boolean) => void): void;
 }
 
 let mirror: NodeCardMirror | undefined;
