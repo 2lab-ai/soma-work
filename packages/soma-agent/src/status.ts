@@ -35,6 +35,8 @@ export interface AgentStatusReport {
     readonly definition: string;
     readonly installed: boolean;
     readonly loaded: boolean;
+    /** Why installed / loaded could not be told (a user manager this session cannot reach, an unreadable crontab). */
+    readonly problem?: string;
   };
   readonly cliCache: ReadonlyArray<{ readonly sdkVersion: string; readonly cliVersion?: string }>;
   /** Linux (#1610): the packages the CLI's sandbox needs that are missing (`linux-sandbox.ts`) — absent elsewhere. */
@@ -68,6 +70,15 @@ export function collectStatus(options: {
     state.connection !== 'revoked' &&
     isSameProcess(state.pid, state.processStartedAt);
   const service = serviceControlFor(options);
+  let installed = false;
+  let loaded = false;
+  let problem: string | undefined;
+  try {
+    installed = service.installed();
+    loaded = service.loaded();
+  } catch (error) {
+    problem = (error as Error).message;
+  }
   return {
     registered: credentials !== undefined,
     ...(credentials
@@ -87,8 +98,9 @@ export function collectStatus(options: {
       label: SERVICE_LABEL,
       kind: service.kind,
       definition: service.definition,
-      installed: service.installed(),
-      loaded: service.loaded(),
+      installed,
+      loaded,
+      ...(problem ? { problem } : {}),
     },
     cliCache: createCliCache({ dir: options.paths.cliCache }).cached(),
     ...(options.platform === 'linux' ? { sandboxMissing: options.missingSandbox ?? [] } : {}),
@@ -116,6 +128,7 @@ export function formatStatus(report: AgentStatusReport): string {
   lines.push(
     `service     ${report.service.label} (${report.service.kind}, ${report.service.definition}): ${report.service.installed ? 'installed' : 'not installed'}, ${report.service.loaded ? 'loaded' : 'not loaded'}`,
   );
+  if (report.service.problem) lines.push(`            ${report.service.problem}`);
   lines.push(
     `CLI cache   ${
       report.cliCache.length === 0

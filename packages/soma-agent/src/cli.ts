@@ -36,6 +36,10 @@ void main(process.argv.slice(2), {
   stdin: process.stdin,
   run: (command, args) => {
     const result = spawnSync(command, [...args], { encoding: 'utf8' });
+    // A program that is not there answers as a shell would (127): "no crontab program" is not "crontab failed".
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return { status: 127, stdout: '', stderr: `${command}: not found` };
+    }
     return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
   },
   onAgent: (agent) => {
