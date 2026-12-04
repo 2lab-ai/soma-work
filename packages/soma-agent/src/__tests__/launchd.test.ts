@@ -19,6 +19,7 @@ import {
   installService,
   isServiceLoaded,
   launchAgentSpec,
+  launchdControl,
   type RunCommand,
   renderLaunchAgentPlist,
   ServiceError,
@@ -1209,5 +1210,82 @@ describe('the service loaded in both domains at once (review R1 of #1616)', { ti
     }
     expect(launchd.loaded.size).toBe(0);
     expect(fs.existsSync(paths.home)).toBe(false);
+  });
+});
+
+// Review R2 of #1616: both domains can have a pid at once (the gui copy mid-retry); the installer is told how many copies
+// are loaded; the plist is read as launchd reads it (an & in a path is &amp; in the file).
+describe('review R2 of #1616: both copies seen, and the plist read as launchd reads it', { timeout: 30_000 }, () => {
+  function bothRunning(guiPid: number, userPid: number) {
+    const loaded = new Map<string, number>([
+      ['gui', guiPid],
+      ['user', userPid],
+    ]);
+    const calls: string[][] = [];
+    const run: RunCommand = (command, args) => {
+      calls.push([command, ...args]);
+      const domain = (args[1] ?? '').split('/')[0];
+      if (args[0] === 'print') {
+        const pid = loaded.get(domain);
+        return pid === undefined
+          ? { status: 113, stdout: '', stderr: '' }
+          : { status: 0, stdout: `\tstate = running\n\tpid = ${pid}\n`, stderr: '' };
+      }
+      if (args[0] === 'bootout') {
+        loaded.delete(domain);
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    return { run, loaded, calls };
+  }
+
+  it('pids() names the agents of both domains, copies() counts them', () => {
+    const control = launchdControl({ uid: 501, userHome, run: bothRunning(4243, 4242).run });
+    expect(control.pids()).toEqual([4243, 4242]);
+    expect(control.copies()).toBe(2);
+  });
+
+  it('uninstall: the lock holder is the user-domain agent while the gui copy has a pid of its own — still the service’s', async () => {
+    const paths = registered();
+    const job = spawn('sleep', ['30'], { stdio: 'ignore' });
+    let startedAt: string | undefined;
+    for (let i = 0; i < 100 && !startedAt; i += 1) {
+      startedAt = processStartTime(job.pid as number);
+      if (!startedAt) await new Promise((r) => setTimeout(r, 20));
+    }
+    fs.mkdirSync(paths.run, { recursive: true });
+    fs.writeFileSync(path.join(paths.run, 'agent.lock'), JSON.stringify({ pid: job.pid, startedAt, token: 'job' }));
+    const launchd = bothRunning(999_999, job.pid as number);
+    const run: RunCommand = (command, args) => {
+      const answer = launchd.run(command, args);
+      if (args[0] === 'bootout' && args[1].startsWith('user/')) setTimeout(() => job.kill('SIGTERM'), 100);
+      return answer;
+    };
+    try {
+      await uninstallService({ paths, userHome, uid: 501, run, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+    } finally {
+      job.kill('SIGKILL');
+    }
+    expect(fs.existsSync(paths.home)).toBe(false);
+  });
+
+  it('runs(): the plist’s program arguments decoded — a home with & in its path is found, another file is not', async () => {
+    const odd = agentPaths(path.join(root, 'R&D <home>'));
+    registered(odd);
+    const agentJs = path.join(odd.home, 'bin', 'soma-agent.mjs');
+    await installService({
+      paths: odd,
+      userHome,
+      uid: 501,
+      programArguments: ['/usr/bin/node', agentJs, 'run'],
+      environment: {},
+      run: recorder(false).run,
+    });
+    expect(fs.readFileSync(launchAgentPlistPath(userHome), 'utf8')).toContain('R&amp;D &lt;home&gt;');
+    const control = launchdControl({ uid: 501, userHome, run: recorder(true).run });
+    expect(control.runs(agentJs)).toBe(true);
+    expect(control.runs(path.join(root, 'elsewhere.mjs'))).toBe(false);
+    expect(control.enabled()).toBe(true);
   });
 });

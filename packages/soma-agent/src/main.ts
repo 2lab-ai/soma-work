@@ -129,7 +129,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         }
         return EXIT_OK;
       }
-      const installed = await installLinuxService({ ...service, userName: io.env.USER ?? io.env.LOGNAME });
+      const installed = await installLinuxService({ ...service, userName: io.env.USER ?? io.env.LOGNAME, env: io.env });
       io.stdout(
         `installed ${installed.definition}\nstarted with ${installed.kind === 'systemd' ? 'systemd --user' : 'cron @reboot + nohup'} (no sudo); logs in ${paths.logs}\n`,
       );
@@ -144,6 +144,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         run: io.run,
         removeWorkRoot: command.removeWorkRoot,
         platform: servicePlatform(io.platform),
+        env: io.env,
       });
       for (const removed of result.removed) io.stdout(`removed ${removed}\n`);
       if (result.workRootKept) io.stdout(`kept the work root ${result.workRootKept} (--remove-work-root deletes it)\n`);
@@ -163,6 +164,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         run: io.run,
         platform: servicePlatform(io.platform),
         missingSandbox: missingSandboxPackages(io.platform, io.env.PATH),
+        env: io.env,
       });
       io.stdout(command.json ? `${JSON.stringify(report, null, 2)}\n` : formatStatus(report));
       return EXIT_OK;

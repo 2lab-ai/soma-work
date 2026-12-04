@@ -38,9 +38,26 @@ export const SYSTEMD_UNIT = 'soma-agent.service';
 /** The comment that marks the agent's line in the user's crontab. */
 export const CRON_MARKER = '# soma-agent (ai.2lab.soma-agent)';
 
-/** `~/.config/systemd/user/soma-agent.service`. */
-export function systemdUnitPath(userHome: string): string {
-  return path.join(userHome, '.config', 'systemd', 'user', SYSTEMD_UNIT);
+/** `<config home>/systemd/user/soma-agent.service` — `~/.config` unless the user manager names another. */
+export function systemdUnitPath(userHome: string, configHome = path.join(userHome, '.config')): string {
+  return path.join(configHome, 'systemd', 'user', SYSTEMD_UNIT);
+}
+
+/**
+ * Where the user's systemd units go (review R2 of #1616): the user manager's own XDG_CONFIG_HOME (show-environment) —
+ * the one it reads units from — else this process's, else `~/.config`. Only an absolute path counts.
+ */
+export function userConfigHome(
+  run: RunCommand,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  userHome: string,
+): string {
+  const shown = run('systemctl', ['--user', 'show-environment']);
+  const fromManager = shown.status === 0 ? shown.stdout.match(/^XDG_CONFIG_HOME=(.+)$/m)?.[1] : undefined;
+  for (const candidate of [fromManager, env?.XDG_CONFIG_HOME]) {
+    if (candidate && path.isAbsolute(candidate)) return candidate;
+  }
+  return path.join(userHome, '.config');
 }
 
 /** Where the cron mode keeps the pid of the agent it started. */
@@ -111,6 +128,19 @@ function cronWord(value: string): string {
 }
 
 /** The shell command that starts the agent in the background and writes its pid (the crontab line runs it at boot). */
+/** One shell word, single-quoted. */
+function shellWord(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The crontab line: the start command run by `/bin/sh` itself — a crontab may set SHELL= to bash, zsh or anything
+ * (review R2 of #1616).
+ */
+export function cronLine(start: string): string {
+  return `@reboot /bin/sh -c ${shellWord(start)} ${CRON_MARKER}`;
+}
+
 export function cronStartCommand(spec: AgentServiceSpec, pidFile: string): string {
   const env = Object.keys(spec.environment)
     .sort()
@@ -171,8 +201,12 @@ function unreachable(
  * cannot be reached is an error, never "not running" (review R1 of #1616): a stop that did not happen must not let the
  * unit be removed or a second agent be started.
  */
-function systemdControl(options: { readonly userHome: string; readonly run: RunCommand }): ServiceControl {
-  const unit = systemdUnitPath(options.userHome);
+function systemdControl(options: {
+  readonly userHome: string;
+  readonly run: RunCommand;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}): ServiceControl {
+  const unit = systemdUnitPath(options.userHome, userConfigHome(options.run, options.env, options.userHome));
   const installed = () => fs.existsSync(unit);
   const state = (): string => {
     const args = ['is-active', SYSTEMD_UNIT];
@@ -186,13 +220,37 @@ function systemdControl(options: { readonly userHome: string; readonly run: RunC
     definition: unit,
     installed,
     loaded: () => installed() && !['inactive', 'failed', 'unknown'].includes(state()),
-    pid: () => {
-      if (!installed()) return undefined;
+    pids: () => {
+      if (!installed()) return [];
       const args = ['show', '--property=MainPID', '--value', SYSTEMD_UNIT];
       const result = systemctl(options.run, ...args);
       if (result.status !== 0) throw unreachable(args, result);
       const pid = Number(result.stdout.trim());
-      return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+      return Number.isInteger(pid) && pid > 0 ? [pid] : [];
+    },
+    copies: () => (installed() && !['inactive', 'failed', 'unknown'].includes(state()) ? 1 : 0),
+    // Enabled: started by the user manager on its own (review R2 of #1616 — a unit that runs but is disabled is not).
+    enabled: () => {
+      if (!installed()) return false;
+      const args = ['is-enabled', SYSTEMD_UNIT];
+      const result = systemctl(options.run, ...args);
+      const said = result.stdout.trim();
+      if (!/^[a-z-]+$/.test(said)) throw unreachable(args, result);
+      return said === 'enabled';
+    },
+    runs: (agentFile) => {
+      try {
+        const execStart = fs
+          .readFileSync(unit, 'utf8')
+          .split('\n')
+          .find((line) => line.startsWith('ExecStart='));
+        return execStart?.includes(unitWord(agentFile)) ?? false;
+      } catch {
+        return false;
+      }
+    },
+    check: () => {
+      if (installed()) state();
     },
     stop: () => {
       if (!installed()) return;
@@ -263,15 +321,29 @@ function cronControl(options: { readonly paths: AgentPaths; readonly run: RunCom
     const holder = agentLockHolder(options.paths.run);
     return holder?.state === 'alive' && holder.owner.pid === written ? written : undefined;
   };
+  const ownLines = (): string[] => {
+    const lines = readCrontab(options.run);
+    return lines === 'absent' ? [] : lines.filter((line) => line.includes(CRON_MARKER));
+  };
   return {
     kind: 'cron',
     definition: 'crontab',
-    installed: () => {
-      const lines = readCrontab(options.run);
-      return lines !== 'absent' && lines.some((line) => line.includes(CRON_MARKER));
-    },
+    installed: () => ownLines().length > 0,
     loaded: () => pid() !== undefined,
-    pid,
+    pids: () => {
+      const running = pid();
+      return running === undefined ? [] : [running];
+    },
+    copies: () => (pid() === undefined ? 0 : 1),
+    enabled: () => ownLines().length > 0,
+    // The line as it was written: the path quoted for the start command, that command quoted for /bin/sh -c.
+    runs: (agentFile) => {
+      const quoted = cronWord(agentFile).replace(/'/g, `'\\''`);
+      return ownLines().some((line) => line.includes(quoted));
+    },
+    check: () => {
+      readCrontab(options.run);
+    },
     stop: () => {
       const running = pid();
       if (running !== undefined) options.run('kill', ['-TERM', String(running)]);
@@ -297,6 +369,7 @@ export function linuxServiceControl(options: {
   readonly paths: AgentPaths;
   readonly userHome: string;
   readonly run: RunCommand;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }): ServiceControl {
   const systemd = systemdControl(options);
   const cron = cronControl(options);
@@ -318,6 +391,8 @@ export function linuxServiceControl(options: {
 }
 
 export interface LinuxInstallOptions extends InstallOptions {
+  /** The environment (XDG_CONFIG_HOME, where the user's systemd units go when the manager does not say). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
   /** The login name, for the `loginctl enable-linger` an administrator may have to run. */
   readonly userName?: string;
   /** How long the started agent has to take the agent home's lock (ms; default 20 s). */
@@ -326,15 +401,26 @@ export interface LinuxInstallOptions extends InstallOptions {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** The last lines of the agent's logs, for a message about an agent that did not start. */
+/** How much of each log a failure message shows at most (bytes) — read from the end, however long the log. */
+const LOG_TAIL_BYTES = 4096;
+
+/** The last lines of the agent's logs, for a message about an agent that did not start (review R2 of #1616: bounded). */
 function logTail(paths: AgentPaths): string {
   const parts: string[] = [];
   for (const name of ['agent.err.log', 'agent.out.log']) {
+    let fd: number | undefined;
     try {
-      const lines = fs.readFileSync(path.join(paths.logs, name), 'utf8').trimEnd().split('\n').slice(-10).join('\n');
+      fd = fs.openSync(path.join(paths.logs, name), 'r');
+      const size = fs.fstatSync(fd).size;
+      const length = Math.min(size, LOG_TAIL_BYTES);
+      const buffer = Buffer.alloc(length);
+      fs.readSync(fd, buffer, 0, length, size - length);
+      const lines = buffer.toString('utf8').trimEnd().split('\n').slice(-10).join('\n').slice(-LOG_TAIL_BYTES);
       if (lines) parts.push(`${name}:\n${lines}`);
     } catch {
       // Not there.
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   }
   return parts.length > 0 ? `\n${parts.join('\n')}` : '';
@@ -404,32 +490,108 @@ export async function installLinuxService(options: LinuxInstallOptions): Promise
   const spec = agentServiceSpec(options);
   const systemd = systemdControl(options);
   const cron = cronControl(options);
+  const pidFile = cronPidPath(options.paths);
+  // Rendered when cron is used: a path that cannot go in a crontab line (a %) does not stop a systemd install.
+  const start = () => cronStartCommand(spec, pidFile);
+  const cronPid = () => {
+    try {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  /** The agent from cron's own start command, confirmed holding the home's lock. */
+  const startFromCron = async (how: string) => {
+    fs.rmSync(pidFile, { force: true });
+    const started = options.run('/bin/sh', ['-c', start()]);
+    if (started.status !== 0) {
+      throw new ServiceError(
+        `starting the agent with nohup failed (${started.status}): ${(started.stderr || started.stdout).trim() || 'no output'}`,
+      );
+    }
+    await confirmStarted(options, cronPid, how);
+  };
   if (hasUserSystemd(options.run)) {
-    if (cron.installed() || cron.loaded()) {
-      await stopService(cron, options.sleep);
-      cron.remove();
+    const unit = systemd.definition;
+    // What a failed switch puts back (review R2 of #1616, J4): the cron line and agent, the earlier unit.
+    const cronLineBefore = cron.installed() ? readCrontab(options.run) : undefined;
+    const cronWasRunning = cron.loaded();
+    let unitBefore: string | undefined;
+    try {
+      unitBefore = fs.readFileSync(unit, 'utf8');
+    } catch {
+      unitBefore = undefined;
     }
-    const unit = systemdUnitPath(options.userHome);
-    const version = systemdVersion(options.run);
-    const appendLogs = version === undefined || version >= 240;
-    fs.mkdirSync(path.dirname(unit), { recursive: true });
-    writeFileAtomic(unit, renderSystemdUnit(spec, { appendLogs }), 0o644);
-    for (const args of [['daemon-reload'], ['enable', SYSTEMD_UNIT], ['restart', SYSTEMD_UNIT]]) {
-      const result = systemctl(options.run, ...args);
-      if (result.status !== 0) {
-        throw new ServiceError(
-          `systemctl --user ${args.join(' ')} failed (${result.status}): ${(result.stderr || result.stdout).trim() || 'no output'}`,
-        );
+    try {
+      if (cronLineBefore !== undefined || cronWasRunning) {
+        await stopService(cron, options.sleep);
+        cron.remove();
       }
+      const version = systemdVersion(options.run);
+      const appendLogs = version === undefined || version >= 240;
+      fs.mkdirSync(path.dirname(unit), { recursive: true });
+      writeFileAtomic(unit, renderSystemdUnit(spec, { appendLogs }), 0o644);
+      for (const args of [['daemon-reload'], ['enable', SYSTEMD_UNIT], ['restart', SYSTEMD_UNIT]]) {
+        const result = systemctl(options.run, ...args);
+        if (result.status !== 0) {
+          throw new ServiceError(
+            `systemctl --user ${args.join(' ')} failed (${result.status}): ${(result.stderr || result.stdout).trim() || 'no output'}`,
+          );
+        }
+      }
+      await confirmStarted(
+        options,
+        () => (systemd.loaded() ? systemd.pids()[0] : undefined),
+        'systemctl --user restart',
+      );
+      const notes = [ensureLinger(options)];
+      if (!appendLogs)
+        notes.push(
+          `systemd ${version} cannot append to files: the agent's output is in journalctl --user -u soma-agent`,
+        );
+      return { kind: 'systemd', definition: unit, notes };
+    } catch (error) {
+      if (!(error instanceof ServiceError)) throw error;
+      const after: string[] = [];
+      // The unit as it was: the earlier one back, or none.
+      if (unitBefore === undefined) {
+        if (fs.existsSync(unit)) {
+          systemctl(options.run, 'disable', '--now', SYSTEMD_UNIT);
+          fs.rmSync(unit, { force: true });
+          systemctl(options.run, 'daemon-reload');
+        }
+      } else {
+        writeFileAtomic(unit, unitBefore, 0o644);
+        systemctl(options.run, 'daemon-reload');
+      }
+      // A switch away from cron that failed: its line back, and the agent it ran running again — started from its
+      // own command (there may be no saved line: one deleted while the agent ran), and confirmed holding the lock.
+      if (cronLineBefore !== undefined && cronLineBefore !== 'absent') {
+        try {
+          const now = readCrontab(options.run);
+          if (now !== 'absent') {
+            writeCrontab(options.run, [
+              ...now.filter((l) => !l.includes(CRON_MARKER)),
+              ...cronLineBefore.filter((l) => l.includes(CRON_MARKER)),
+            ]);
+          }
+        } catch (restore) {
+          after.push(`its crontab line could not be put back (${(restore as Error).message})`);
+        }
+      }
+      if (cronWasRunning) {
+        try {
+          await startFromCron('starting the earlier agent again');
+          after.push('the earlier agent runs again');
+        } catch (restart) {
+          after.push(`the earlier agent could not be started again: ${(restart as Error).message}`);
+        }
+      }
+      throw after.length > 0 ? new ServiceError(`${error.message}; ${after.join('; ')}`) : error;
     }
-    await confirmStarted(options, () => (systemd.loaded() ? systemd.pid() : undefined), 'systemctl --user restart');
-    const notes = [ensureLinger(options)];
-    if (!appendLogs)
-      notes.push(`systemd ${version} cannot append to files: the agent's output is in journalctl --user -u soma-agent`);
-    return { kind: 'systemd', definition: unit, notes };
   }
-  const lines = readCrontab(options.run);
-  if (lines === 'absent') {
+  if (readCrontab(options.run) === 'absent') {
     throw new ServiceError(
       'this machine has neither a systemd user manager (systemctl --user) nor crontab: install cron (or log in with a systemd session), then run install-service again',
     );
@@ -441,28 +603,12 @@ export async function installLinuxService(options: LinuxInstallOptions): Promise
   }
   // The agent an earlier cron install started: stopped first, so the new one takes the home.
   await stopService(cron, options.sleep);
-  const pidFile = cronPidPath(options.paths);
-  const start = cronStartCommand(spec, pidFile);
-  fs.rmSync(pidFile, { force: true });
-  writeCrontab(options.run, [...lines.filter((l) => !l.includes(CRON_MARKER)), `@reboot ${start} ${CRON_MARKER}`]);
-  const started = options.run('/bin/sh', ['-c', start]);
-  if (started.status !== 0) {
-    throw new ServiceError(
-      `starting the agent with nohup failed (${started.status}): ${(started.stderr || started.stdout).trim() || 'no output'}`,
-    );
-  }
-  await confirmStarted(
-    options,
-    () => {
-      try {
-        const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-        return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-      } catch {
-        return undefined;
-      }
-    },
-    'the nohup start',
-  );
+  // The crontab read again right before it is written, and only the agent's line changed (review R2 of #1616, J3):
+  // a line the user added while the old agent stopped stays.
+  const lines = readCrontab(options.run);
+  if (lines === 'absent') throw new ServiceError('crontab went away while the earlier agent stopped');
+  writeCrontab(options.run, [...lines.filter((l) => !l.includes(CRON_MARKER)), cronLine(start())]);
+  await startFromCron('the nohup start');
   return {
     kind: 'cron',
     definition: 'crontab',

@@ -4,6 +4,8 @@
  * macOS; the systemd user unit or the crontab line on Linux, #1610) installed and loaded, and which CLI versions are
  * cached.
  */
+
+import * as path from 'node:path';
 import type { AgentStateFile, ConnectionState } from './agent';
 import { createCliCache } from './cli-cache';
 import { isSameProcess } from './cli-processes';
@@ -38,6 +40,15 @@ export interface AgentStatusReport {
     readonly definition: string;
     readonly installed: boolean;
     readonly loaded: boolean;
+    /**
+     * Review R2 of #1616 — what the installer needs to call a machine complete: how many copies are loaded (launchd: two
+     * after a remote-login install and a desktop login), whether the manager starts it by itself (systemd: enabled),
+     * whether its definition runs the installed agent file (`<home>/bin/soma-agent.mjs`), and (systemd) lingering.
+     */
+    readonly copies: number;
+    readonly enabled: boolean;
+    readonly runsAgent: boolean;
+    readonly linger?: string;
     /** Why installed / loaded could not be told (a user manager this session cannot reach, an unreadable crontab). */
     readonly problem?: string;
   };
@@ -87,6 +98,10 @@ export function collectStatus(options: {
   readonly platform?: ServicePlatform;
   /** Linux: what the CLI's sandbox lacks here. */
   readonly missingSandbox?: readonly string[];
+  /** The environment (Linux: XDG_CONFIG_HOME). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** The agent file the service should run (default `<home>/bin/soma-agent.mjs`, where the installer puts it). */
+  readonly agentFile?: string;
 }): AgentStatusReport {
   const credentials = readCredentials(options.paths);
   const state = readState(options.paths);
@@ -98,10 +113,21 @@ export function collectStatus(options: {
   const service = serviceControlFor(options);
   let installed = false;
   let loaded = false;
+  let copies = 0;
+  let enabled = false;
+  let runsAgent = false;
+  let linger: string | undefined;
   let problem: string | undefined;
   try {
     installed = service.installed();
     loaded = service.loaded();
+    copies = service.copies();
+    enabled = installed && service.enabled();
+    runsAgent = installed && service.runs(options.agentFile ?? path.join(options.paths.home, 'bin', 'soma-agent.mjs'));
+    if (service.kind === 'systemd') {
+      const shown = options.run('loginctl', ['show-user', String(options.uid), '--property=Linger', '--value']);
+      if (shown.status === 0) linger = shown.stdout.trim();
+    }
   } catch (error) {
     problem = (error as Error).message;
   }
@@ -127,6 +153,10 @@ export function collectStatus(options: {
       definition: service.definition,
       installed,
       loaded,
+      copies,
+      enabled,
+      runsAgent,
+      ...(linger ? { linger } : {}),
       ...(problem ? { problem } : {}),
     },
     cliCache: createCliCache({ dir: options.paths.cliCache }).cached(),
@@ -154,7 +184,7 @@ export function formatStatus(report: AgentStatusReport): string {
   }
   if (agent.lastError) lines.push(`last error  ${agent.lastError}`);
   lines.push(
-    `service     ${report.service.label} (${report.service.kind}, ${report.service.definition}): ${report.service.installed ? 'installed' : 'not installed'}, ${report.service.loaded ? 'loaded' : 'not loaded'}`,
+    `service     ${report.service.label} (${report.service.kind}, ${report.service.definition}): ${report.service.installed ? 'installed' : 'not installed'}, ${report.service.loaded ? 'loaded' : 'not loaded'}${report.service.copies > 1 ? ` (${report.service.copies} copies — run the install line again)` : ''}${report.service.installed && !report.service.enabled ? ', not enabled' : ''}${report.service.linger ? `, lingering ${report.service.linger}` : ''}`,
   );
   if (report.service.problem) lines.push(`            ${report.service.problem}`);
   lines.push(

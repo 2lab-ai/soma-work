@@ -122,13 +122,35 @@ export function isServiceLoaded(uid: number, run: RunCommand): boolean {
  * not hide the one that runs.
  */
 export function servicePid(uid: number, run: RunCommand): number | undefined {
+  return servicePids(uid, run)[0];
+}
+
+/** The pids of every domain's running copy (review R2 of #1616: the lock holder may be either). */
+export function servicePids(uid: number, run: RunCommand): number[] {
+  const pids: number[] = [];
   for (const domain of serviceDomains(uid)) {
     const result = run('launchctl', ['print', serviceTarget(uid, domain)]);
     if (result.status !== 0) continue;
     const match = result.stdout.match(/^\s*pid = (\d+)\s*$/m);
-    if (match) return Number(match[1]);
+    if (match) pids.push(Number(match[1]));
   }
-  return undefined;
+  return pids;
+}
+
+/** The ProgramArguments of a plist as launchd reads them (XML entities decoded), or none. */
+export function plistProgramArguments(text: string): string[] {
+  const at = text.indexOf('<key>ProgramArguments</key>');
+  if (at < 0) return [];
+  const array = text.slice(at).match(/<array>([\s\S]*?)<\/array>/);
+  if (!array) return [];
+  return [...array[1].matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) =>
+    m[1]
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, '&'),
+  );
 }
 
 /** How long uninstall waits, after the bootout, for the agent launchd ran to let its lock go (ms). */
@@ -151,7 +173,20 @@ export function launchdControl(options: {
     definition: plistPath,
     installed: () => fs.existsSync(plistPath),
     loaded: () => isServiceLoaded(options.uid, options.run),
-    pid: () => servicePid(options.uid, options.run),
+    pids: () => servicePids(options.uid, options.run),
+    copies: () =>
+      serviceDomains(options.uid).filter(
+        (domain) => options.run('launchctl', ['print', serviceTarget(options.uid, domain)]).status === 0,
+      ).length,
+    enabled: () => fs.existsSync(plistPath),
+    runs: (agentFile) => {
+      try {
+        return plistProgramArguments(fs.readFileSync(plistPath, 'utf8')).includes(agentFile);
+      } catch {
+        return false;
+      }
+    },
+    check: () => undefined,
     stop: () => {
       for (const domain of serviceDomains(options.uid))
         options.run('launchctl', ['bootout', serviceTarget(options.uid, domain)]);
@@ -189,7 +224,8 @@ export interface InstallOptions {
  *
  * What remains (review R1 of #1616): a copy installed into `user/<uid>` over a remote login, followed by a login on the
  * Mac itself without a restart, has launchd load the plist into `gui/<uid>` as well; that copy exits on the agent's
- * lock and launchd retries it every ten seconds until `install-service` runs again (it then keeps the gui copy only).
+ * lock and launchd retries it every ten seconds until the install line (or `install-service`) runs again: `status`
+ * reports two loaded copies, the installer does not take that machine as complete, and the install keeps the gui copy.
  * After a restart only the login session loads it (the user-domain bootstrap does not outlive the restart).
  */
 export async function installService(options: InstallOptions): Promise<{ plistPath: string; domain: string }> {
@@ -237,6 +273,8 @@ export interface UninstallOptions {
   readonly processes?: ProcessHooks;
   /** Which service runs the agent here (#1610): launchd on macOS (the default), systemd or cron on Linux. */
   readonly platform?: ServicePlatform;
+  /** The environment (Linux: XDG_CONFIG_HOME, where the user's systemd units are — review R2 of #1616). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /** The service that keeps the agent running on `platform` — launchd, or (Linux) the systemd unit and the crontab line. */
@@ -246,6 +284,7 @@ export function serviceControlFor(options: {
   readonly userHome: string;
   readonly uid: number;
   readonly run: RunCommand;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }): ServiceControl {
   return servicePlatform(options.platform ?? 'darwin') === 'linux'
     ? linuxServiceControl(options)
@@ -494,7 +533,7 @@ export async function uninstallService(
         `cannot tell whether soma-agent pid ${pid} is running for ${options.paths.home}; nothing was removed`,
       );
     }
-    if (service.pid() !== pid) {
+    if (!service.pids().includes(pid)) {
       throw new ServiceError(
         `a soma-agent (pid ${pid}) is running for ${options.paths.home} outside its service (soma-agent run): stop it first (Ctrl-C or kill ${pid}), then uninstall; nothing was removed`,
       );
@@ -505,6 +544,9 @@ export async function uninstallService(
   // Refused before anything is touched (and checked again right before the deletion).
   if (options.removeWorkRoot && workRoot) workRootToRemove(workRoot, options.userHome, options.paths.home);
   const sleep = options.sleep ?? defaultSleep;
+  // Every part of the service readable before anything is stopped or removed (review R2 of #1616: a unit removed and
+  // then an unreadable crontab would leave the node without either).
+  service.check();
   await stopService(service, sleep);
   if (holder?.state === 'alive') {
     // launchd's SIGTERM: the agent ends its CLIs and lets the lock go; nothing is removed before it has.

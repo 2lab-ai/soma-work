@@ -41,8 +41,19 @@ export interface ServiceControl {
   installed(): boolean;
   /** It is loaded (launchd), active (systemd) or running (cron). */
   loaded(): boolean;
-  /** The pid of the agent it runs now, when it runs one. */
-  pid(): number | undefined;
+  /**
+   * The pids of the agents it runs now — launchd: one per domain that has a process (two copies after a remote-login
+   * install and a desktop login; review R2 of #1616: the lock holder is either).
+   */
+  pids(): readonly number[];
+  /** How many copies are loaded (launchd: one per domain). */
+  copies(): number;
+  /** Starts with its manager by itself (systemd: `is-enabled`; launchd and cron: the definition is enough). */
+  enabled(): boolean;
+  /** Its definition runs this agent file (read as the manager reads it). */
+  runs(agentFile: string): boolean;
+  /** Throws when a part of it cannot be read — checked before anything is stopped or removed. */
+  check(): void;
   /** Ask it to stop the agent and not start it again until installed again. */
   stop(): void;
   /** Remove its definition; what was removed. */
@@ -56,12 +67,15 @@ export function anyOf(kind: ServiceKind, definition: string, controls: readonly 
     definition,
     installed: () => controls.some((c) => c.installed()),
     loaded: () => controls.some((c) => c.loaded()),
-    pid: () => {
-      for (const c of controls) {
-        const pid = c.pid();
-        if (pid !== undefined) return pid;
-      }
-      return undefined;
+    pids: () => controls.flatMap((c) => c.pids()),
+    copies: () => controls.reduce((n, c) => n + c.copies(), 0),
+    enabled: () => {
+      const installed = controls.filter((c) => c.installed());
+      return installed.length > 0 && installed.every((c) => c.enabled());
+    },
+    runs: (agentFile) => controls.some((c) => c.installed() && c.runs(agentFile)),
+    check: () => {
+      for (const c of controls) c.check();
     },
     stop: () => {
       for (const c of controls) c.stop();

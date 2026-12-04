@@ -20,6 +20,7 @@ import { agentServiceSpec, type RunCommand, ServiceError } from '../service';
 import { collectStatus, formatStatus } from '../status';
 import {
   CRON_MARKER,
+  cronLine,
   cronPidPath,
   cronStartCommand,
   installLinuxService,
@@ -94,6 +95,16 @@ function linuxBox(options: {
   crontab?: string[] | 'missing' | 'unreadable';
   systemdVersion?: number;
   agent?: StandIn | null;
+  /** What `systemctl --user is-enabled` says (default enabled). */
+  enabled?: boolean;
+  /** Lines the user manager's environment has besides PATH (show-environment). */
+  managerEnv?: string;
+  /** The unit's MainPID (default: the stand-in agent's). */
+  mainPid?: number;
+  /** `systemctl --user restart` fails. */
+  restartFails?: boolean;
+  /** Called when an agent is signalled (the user edits their crontab meanwhile …). */
+  onKill?: () => void;
 }) {
   const calls: string[][] = [];
   let active = false;
@@ -112,7 +123,11 @@ function linuxBox(options: {
         return { status: 1, stdout: '', stderr: 'Failed to connect to bus: No such file or directory' };
       if (!options.systemd) return { status: 1, stdout: '', stderr: 'System has not been booted with systemd' };
       const verb = args[1];
-      if (verb === 'show-environment') return ok('PATH=/usr/bin\n');
+      if (verb === 'show-environment') return ok(`PATH=/usr/bin\n${options.managerEnv ?? ''}`);
+      if (verb === 'is-enabled')
+        return options.enabled === false ? { status: 1, stdout: 'disabled\n', stderr: '' } : ok('enabled\n');
+      if (verb === 'restart' && options.restartFails)
+        return { status: 1, stdout: '', stderr: 'Job for soma-agent.service failed' };
       if (verb === 'restart') {
         active = true;
         agent?.start(false);
@@ -122,7 +137,7 @@ function linuxBox(options: {
         agent?.stop();
       }
       if (verb === 'is-active') return active ? ok('active\n') : { status: 3, stdout: 'inactive\n', stderr: '' };
-      if (verb === 'show') return ok(active ? `${agent?.pid ?? 4242}\n` : '0\n');
+      if (verb === 'show') return ok(active ? `${options.mainPid ?? agent?.pid ?? 4242}\n` : '0\n');
       return ok();
     }
     if (command === 'loginctl') {
@@ -153,11 +168,22 @@ function linuxBox(options: {
     }
     if (command === 'kill') {
       if (agent && args[1] === String(agent.pid)) agent.stop();
+      options.onKill?.();
       return ok();
     }
     return { status: 127, stdout: '', stderr: `unexpected ${command}` };
   };
-  return { calls, run, crontab: () => crontab, active: () => active, linger: () => linger, agent };
+  return {
+    calls,
+    run,
+    crontab: () => crontab,
+    setCrontab: (lines: string[]) => {
+      crontab = lines;
+    },
+    active: () => active,
+    linger: () => linger,
+    agent,
+  };
 }
 
 describe('the systemd user unit', () => {
@@ -257,6 +283,7 @@ describe('install-service on Linux', { timeout: 30_000 }, () => {
     expect(fs.statSync(paths.logs).mode & 0o777).toBe(0o700);
     const systemctl = box.calls.filter(([c]) => c === 'systemctl').map((c) => c.slice(1).join(' '));
     expect(systemctl).toEqual([
+      '--user show-environment', // where the unit goes: the manager's XDG_CONFIG_HOME (review R2 of #1616)
       '--user show-environment',
       '--version',
       '--user daemon-reload',
@@ -337,7 +364,7 @@ describe('install-service on Linux', { timeout: 30_000 }, () => {
     expect(result).toMatchObject({ kind: 'cron', definition: 'crontab' });
     const spec = agentServiceSpec({ paths, programArguments: PROGRAM, environment: { PATH: '/usr/bin:/bin' } });
     const start = cronStartCommand(spec, cronPidPath(paths));
-    expect(box.crontab()).toEqual(['0 3 * * * /usr/bin/backup', `@reboot ${start} ${CRON_MARKER}`]);
+    expect(box.crontab()).toEqual(['0 3 * * * /usr/bin/backup', cronLine(start)]);
     expect(box.calls).toContainEqual(['/bin/sh', '-c', start]);
     expect(result.notes.join('\n')).toMatch(/nohup.*@reboot/);
     expect(fs.existsSync(systemdUnitPath(userHome))).toBe(false);
@@ -837,5 +864,234 @@ describe('status: the home as the agent judges it, and the bundle the running ag
     );
     const report = collectStatus({ paths, userHome, uid: 501, run });
     expect(report.agent).toMatchObject({ running: true, bundleSha256: 'c'.repeat(64) });
+  });
+});
+
+// Review R2 of #1616.
+describe('review R2 of #1616: the Linux service, as the installer and uninstall need it', { timeout: 30_000 }, () => {
+  const quick = { startWaitMs: 400, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+
+  it('J5: a unit that runs but is not enabled is reported so, with the lingering state', async () => {
+    const paths = registered();
+    const box = linuxBox({ systemd: true, linger: 'yes', enabled: false });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    const report = collectStatus({ paths, userHome, uid: 1000, run: box.run, platform: 'linux' });
+    expect(report.service).toMatchObject({
+      kind: 'systemd',
+      installed: true,
+      loaded: true,
+      enabled: false,
+      linger: 'yes',
+      copies: 1,
+    });
+  });
+
+  it('J5: runs() — the unit and the @reboot line name this agent file, whatever its characters', async () => {
+    const paths = registered();
+    const agentJs = path.join(userHome, "my $agent's 100%", 'soma-agent.mjs');
+    const systemd = linuxBox({ systemd: true, linger: 'yes' });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: ['/usr/bin/node', agentJs, 'run'],
+      environment: {},
+      run: systemd.run,
+      ...quick,
+    });
+    const status = (run: RunCommand) =>
+      collectStatus({ paths, userHome, uid: 1000, run, platform: 'linux', agentFile: agentJs });
+    expect(status(systemd.run).service.runsAgent).toBe(true);
+    expect(
+      collectStatus({ paths, userHome, uid: 1000, run: systemd.run, platform: 'linux', agentFile: '/other.mjs' })
+        .service.runsAgent,
+    ).toBe(false);
+  });
+
+  it('J5: …and the @reboot line (a quote in the path)', async () => {
+    const paths = registered();
+    const agentJs = path.join(userHome, "it's", 'soma-agent.mjs');
+    const cron = linuxBox({ systemd: false });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: ['/usr/bin/node', agentJs, 'run'],
+      environment: {},
+      run: cron.run,
+      ...quick,
+    });
+    expect(
+      collectStatus({ paths, userHome, uid: 1000, run: cron.run, platform: 'linux', agentFile: agentJs }).service
+        .runsAgent,
+    ).toBe(true);
+    expect(
+      collectStatus({ paths, userHome, uid: 1000, run: cron.run, platform: 'linux', agentFile: '/other.mjs' }).service
+        .runsAgent,
+    ).toBe(false);
+  });
+
+  it('bot R2: the @reboot payload runs under /bin/sh, whatever SHELL the crontab sets', async () => {
+    const paths = registered();
+    const box = linuxBox({ systemd: false });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    const line = (box.crontab() ?? []).find((l) => l.includes(CRON_MARKER)) as string;
+    expect(line.startsWith("@reboot /bin/sh -c '")).toBe(true);
+  });
+
+  it('bot R2: confirmStarted — a lock held by another pid than the unit’s main process is not the service’s agent', async () => {
+    const paths = registered();
+    const box = linuxBox({ systemd: true, mainPid: 4242 });
+    const error = await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(error.message).toMatch(/did not start/);
+  });
+
+  it('bot R2: the user manager’s XDG_CONFIG_HOME places the unit; status and uninstall find it there', async () => {
+    const paths = registered();
+    const xdg = path.join(root, 'xdg');
+    const box = linuxBox({ systemd: true, linger: 'yes', managerEnv: `XDG_CONFIG_HOME=${xdg}\n` });
+    const result = await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    expect(result.definition).toBe(path.join(xdg, 'systemd', 'user', 'soma-agent.service'));
+    expect(fs.existsSync(result.definition)).toBe(true);
+    expect(collectStatus({ paths, userHome, uid: 1000, run: box.run, platform: 'linux' }).service).toMatchObject({
+      definition: result.definition,
+      installed: true,
+    });
+    await uninstallService({
+      paths,
+      userHome,
+      uid: 1000,
+      run: box.run,
+      platform: 'linux',
+      sleep: async () => undefined,
+    });
+    expect(fs.existsSync(result.definition)).toBe(false);
+  });
+
+  it('J3: a crontab line the user adds while the old cron agent stops is kept — only the agent’s line changes', async () => {
+    const paths = registered();
+    let box: ReturnType<typeof linuxBox> | undefined;
+    box = linuxBox({
+      systemd: false,
+      crontab: ['0 3 * * * /usr/bin/backup'],
+      onKill: () => box?.setCrontab([...(box.crontab() ?? []), '*/5 * * * * mine, added meanwhile']),
+    });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    // A second install: the agent the first one started is stopped (the user edits meanwhile), then the line written.
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    const lines = box.crontab() ?? [];
+    expect(lines.filter((l) => !l.includes(CRON_MARKER))).toEqual([
+      '0 3 * * * /usr/bin/backup',
+      '*/5 * * * * mine, added meanwhile',
+    ]);
+    expect(lines.filter((l) => l.includes(CRON_MARKER))).toHaveLength(1);
+  });
+
+  it('J4: a live cron agent with its @reboot line gone, the switch to systemd fails: that agent is started again and confirmed', async () => {
+    const paths = registered();
+    const box = linuxBox({ systemd: true, restartFails: true });
+    fs.mkdirSync(paths.logs, { recursive: true });
+    box.agent?.start(true); // the cron-run agent, its line gone
+    const error = await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(error.message).toMatch(/restart soma-agent.service failed/);
+    expect(error.message).toMatch(/the earlier agent runs again/);
+    expect(box.calls).toContainEqual(['kill', '-TERM', String(process.pid)]);
+    expect(box.calls.filter(([c]) => c === '/bin/sh')).toHaveLength(1);
+    expect(box.agent?.running()).toBe(true);
+  });
+
+  it('bot R2: a unit installed and a crontab that cannot be read — uninstall refuses before stopping or removing either', async () => {
+    const paths = registered();
+    const unit = systemdUnitPath(userHome);
+    fs.mkdirSync(path.dirname(unit), { recursive: true });
+    fs.writeFileSync(unit, '[Unit]\n');
+    const box = linuxBox({ systemd: true, crontab: 'unreadable' });
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 1000,
+      run: box.run,
+      platform: 'linux',
+      sleep: async () => undefined,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    expect(fs.existsSync(unit)).toBe(true);
+    expect(box.calls.filter(([c, , verb]) => c === 'systemctl' && verb === 'disable')).toEqual([]);
+  });
+
+  it('bot R2: the log tail in a failure is bounded, however long the log', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.logs, { recursive: true });
+    fs.writeFileSync(path.join(paths.logs, 'agent.err.log'), `${'x'.repeat(1 << 20)}\nthe last line\n`);
+    const box = linuxBox({ systemd: false, agent: null });
+    const error = await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    }).catch((e) => e);
+    expect(error.message).toContain('the last line');
+    expect(error.message.length).toBeLessThan(16_384);
   });
 });
