@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { launchAgentSpec, renderLaunchAgentPlist } from '../launchd';
 import { agentPaths } from '../paths';
 
@@ -25,10 +25,20 @@ describe.runIf(enabled)(
   { timeout: 30_000 },
   () => {
     const uid = os.userInfo().uid;
-    const label = `ai.2lab.soma-agent-probe-${process.pid}`;
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-agent-launchd-'));
+    // One label per case (review of #1629): a bootout still settling for one case cannot answer the next.
+    const labels: string[] = [];
+    let root = '';
 
-    function probePlist(): string {
+    beforeAll(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-agent-launchd-'));
+    });
+
+    afterAll(() => {
+      if (root) fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    function probePlist(label: string): string {
+      labels.push(label);
       const paths = agentPaths(path.join(root, '.soma-agent'));
       fs.mkdirSync(paths.home, { recursive: true });
       const spec = launchAgentSpec({ paths, programArguments: ['/bin/sleep', '30'], environment: {} });
@@ -36,20 +46,25 @@ describe.runIf(enabled)(
     }
 
     afterEach(() => {
-      launchctl('bootout', `user/${uid}/${label}`);
+      for (const label of labels.splice(0)) {
+        launchctl('bootout', `user/${uid}/${label}`);
+        expect(launchctl('print', `user/${uid}/${label}`).status).not.toBe(0);
+      }
     });
 
     it('the agent’s plist goes into user/<uid>', () => {
+      const label = `ai.2lab.soma-agent-probe-${process.pid}-key`;
       const file = path.join(root, `${label}.plist`);
-      fs.writeFileSync(file, probePlist());
+      fs.writeFileSync(file, probePlist(label));
       const result = launchctl('bootstrap', `user/${uid}`, file);
       expect(result).toMatchObject({ status: 0 });
       expect(launchctl('print', `user/${uid}/${label}`).status).toBe(0);
     });
 
     it('the same plist without LimitLoadToSessionType is refused there with 5 — the reason the key is in it', () => {
-      const file = path.join(root, `${label}.nokey.plist`);
-      const plist = probePlist().replace(
+      const label = `ai.2lab.soma-agent-probe-${process.pid}-nokey`;
+      const file = path.join(root, `${label}.plist`);
+      const plist = probePlist(label).replace(
         / {2}<key>LimitLoadToSessionType<\/key>\n {2}<array>\n[\s\S]*? {2}<\/array>\n/,
         '',
       );
