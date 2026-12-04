@@ -69,13 +69,14 @@ interface PendingUpload {
 
 /**
  * RN-7 — where a node card's upload bytes come from: a snapshot (or null: the node cannot give them) for a node card's
- * conversation, undefined for any other (this host's file, as before).
+ * conversation, undefined for any other (this host's file, as before). `later` (review R1 of #1611, F4): a node card
+ * whose node reads are not up yet (the daemon's start) — no bytes now, and a backfill stops to run again later.
  */
 export type ArtifactSnapshotSource = (
   conversationId: string,
   filePath: string,
   store: ArtifactStore,
-) => Promise<ArtifactSnapshot | null | undefined> | undefined;
+) => Promise<ArtifactSnapshot | null | undefined | 'later'> | undefined;
 let snapshotSource: ArtifactSnapshotSource | undefined;
 
 /** RN-7 — the host's snapshot source for node cards (index.ts); undefined: every upload is this host's file. */
@@ -83,12 +84,15 @@ export function setArtifactSnapshotSource(source: ArtifactSnapshotSource | undef
   snapshotSource = source;
 }
 
-/** A node card's upload from its node: the snapshot or null; undefined when the conversation is not a node card's. */
+/**
+ * A node card's upload from its node: the snapshot or null; `later` when its node reads are not up yet; undefined when
+ * the conversation is not a node card's.
+ */
 async function nodeSnapshot(
   conversationId: string,
   filePath: string | undefined,
   store: ArtifactStore,
-): Promise<ArtifactSnapshot | null | undefined> {
+): Promise<ArtifactSnapshot | null | undefined | 'later'> {
   if (!snapshotSource || !filePath) return undefined;
   try {
     return await snapshotSource(conversationId, filePath, store);
@@ -106,6 +110,7 @@ async function snapshotOf(
   store: ArtifactStore,
 ): Promise<ArtifactSnapshot | null> {
   const fromNode = await nodeSnapshot(conversationId, filePath, store);
+  if (fromNode === 'later') return null;
   return fromNode !== undefined ? fromNode : store.snapshot(conversationId, filePath);
 }
 
@@ -277,6 +282,9 @@ export interface WorkLogReader {
 const defaultReader: WorkLogReader = { readWorkLog, readWorkLogRaw } as unknown as WorkLogReader;
 
 const BACKFILL_PAGE = 500;
+
+/** RN-7 (review R1 of #1611, F4) — a node card's backfill before its node reads are up: not done, try again later. */
+class BackfillLater extends Error {}
 const backfillInflight = new Map<string, Promise<void>>();
 
 /**
@@ -317,8 +325,10 @@ export function backfillArtifactsFromWorkLog(
           const reply = uploadReply({ ...e, raw });
           const call = takeMatching(pending, e.tool, undefined, reply.filename);
           if (!reply.ok) continue;
-          // RN-7 — a node card's upload: its bytes from its node, never this host's file at that path.
+          // RN-7 — a node card's upload: its bytes from its node, never this host's file at that path. Its node reads
+          // not up yet (review R1 of #1611, F4): the backfill stops here, unmarked, and runs again on a later read.
           const fromNode = await nodeSnapshot(conversationId, call?.filePath, store);
+          if (fromNode === 'later') throw new BackfillLater();
           await store.recordSlackUpload({
             conversationId,
             ...(fromNode !== undefined ? { snapshot: fromNode } : { filePath: call?.filePath }),
@@ -342,6 +352,8 @@ export function backfillArtifactsFromWorkLog(
     store.markBackfilled(conversationId, sawAny);
   })()
     .catch((err) => {
+      // A node card whose node reads are not up yet: not marked — the next read of its artifacts backfills it.
+      if (err instanceof BackfillLater) return;
       // Not again on every board build this process: an unreadable log stays unreadable.
       logger.warn(`Artifact backfill failed for ${conversationId}`, err);
       store.markBackfilled(conversationId, false);

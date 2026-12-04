@@ -117,6 +117,63 @@ describe('a node card’s artifacts (RN-7)', () => {
     expect(fs.readFileSync(store.blobPath('node-conv', artifact.id) as string)).toEqual(fromNode);
   });
 
+  describe('review R1 of #1611 (F4) — before the node reads are up (the daemon’s start), a node card waits', () => {
+    const reader = (): WorkLogReader => {
+      const entries = [
+        {
+          kind: 'tool',
+          tool: 'mcp__slack-mcp__send_media',
+          text: 'send',
+          raw: JSON.stringify({ file_path: nodePath }),
+        },
+        {
+          kind: 'tool_result',
+          tool: 'mcp__slack-mcp__send_media',
+          ok: true,
+          text: 'ok',
+          raw: JSON.stringify({ uploaded: true, file_id: 'F7', filename: 'chart.png' }),
+        },
+      ];
+      return {
+        readWorkLog: async (_cid, opts) => ({
+          entries:
+            (opts.afterSeq ?? 0) > 0
+              ? []
+              : entries.map(({ raw, ...e }, i) => ({ ...e, seq: i + 1, rawBytes: raw.length })),
+          hasMore: false,
+        }),
+        readWorkLogRaw: async (_cid, seq) => ({ raw: entries[seq - 1].raw }),
+      };
+    };
+
+    it('the backfill reads no file of this host, records nothing and is not marked done — then runs once the reads are up', async () => {
+      setArtifactSnapshotSource((conversationId) =>
+        conversationId === 'node-conv' ? Promise.resolve('later') : undefined,
+      );
+      await backfillArtifactsFromWorkLog('node-conv', store, reader());
+      expect(store.list('node-conv')).toEqual([]);
+      expect(store.isBackfilled('node-conv')).toBe(false);
+      const fromNode = Buffer.from('THE NODE’S CHART, LATER');
+      setArtifactSnapshotSource((conversationId) =>
+        conversationId === 'node-conv' ? store.snapshotBytes(conversationId, fromNode) : undefined,
+      );
+      await backfillArtifactsFromWorkLog('node-conv', store, reader());
+      const [artifact] = store.list('node-conv');
+      expect(artifact).toMatchObject({ name: 'chart.png', stored: true, size: fromNode.length });
+      expect(fs.readFileSync(store.blobPath('node-conv', artifact.id) as string)).toEqual(fromNode);
+      expect(store.isBackfilled('node-conv')).toBe(true);
+    });
+
+    it('a live upload in that window: listed with its Slack link, no bytes — never this host’s file', async () => {
+      setArtifactSnapshotSource((conversationId) =>
+        conversationId === 'node-conv' ? Promise.resolve('later') : undefined,
+      );
+      await upload('node-conv', 16);
+      const [artifact] = store.list('node-conv');
+      expect(artifact).toMatchObject({ name: 'chart.png', stored: false, permalink: 'https://s/F1' });
+    });
+  });
+
   it('a main card: this host’s file, as before', async () => {
     setArtifactSnapshotSource((conversationId) =>
       conversationId === 'node-conv' ? store.snapshotBytes(conversationId, Buffer.from('x')) : undefined,
