@@ -432,11 +432,14 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
     } catch {
       return { children: cached?.children ?? new Map(), whole: false };
     }
+    /** RN-8a — each name's proven start (a view's): the metadata cache is keyed by it too (review R2 of #1627, P4). */
+    let startOf: ((name: string) => string) | undefined;
     if (opts.view) {
       // RN-8a (N6) — only the metadata the session's view proves.
       const seen = await opts.view(sid);
       if (!seen) return { children: new Map(), whole: false };
       names = names.filter((name) => seen.files.has(`${sid}/subagents/${name}`));
+      startOf = (name) => seen.files.get(`${sid}/subagents/${name}`)?.start ?? '';
     }
     const children = new Map<string, string>();
     let whole = true;
@@ -444,14 +447,15 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
       const m = META_RE.exec(name);
       if (!m) continue;
       const file = path.join(dir, name);
-      let meta = metas.get(file);
+      const cacheKey = startOf ? `${file}\u0000${startOf(name)}` : file;
+      let meta = metas.get(cacheKey);
       if (!meta) {
         const got = await readMeta(file);
         // Not a whole meta: looked at again on the next listing; one still being written holds every seal.
         if (got === 'settling') whole = false;
         if (!got || got === 'settling') continue;
         meta = got;
-        metas.set(file, meta);
+        metas.set(cacheKey, meta);
       }
       if (!meta.toolUse && meta.parent) children.set(m[1], meta.parent);
     }
@@ -531,6 +535,15 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
         }
       } finally {
         await fh.close();
+      }
+    }
+    if (proven && opts.view) {
+      // Review R2 of #1627 (P4) — one start from read to ledger: a copy started again (or no longer proven) while it
+      // was read gives nothing of this read, and its cursor goes.
+      const after = (await opts.view(sid))?.files.get(`${sid}/subagents/agent-${taskId}.jsonl`);
+      if (!after || after.start !== proven.start) {
+        files.delete(file);
+        return undefined;
       }
     }
     return {

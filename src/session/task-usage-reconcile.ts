@@ -219,6 +219,17 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
     } finally {
       await fh.close();
     }
+    if (proven && opts.view) {
+      // Review R2 of #1627 (P4) — one start from read to ledger: a copy started again (or no longer proven) while it
+      // was read gives nothing of this read — its calls and its cursor go.
+      const after = (await opts.view(sid))?.files.get(`${sid}.jsonl`);
+      if (!after || after.start !== proven.start) {
+        state.start = undefined;
+        state.offset = -1;
+        state.carry = Buffer.alloc(0);
+        state.calls.clear();
+      }
+    }
   }
 
   return {

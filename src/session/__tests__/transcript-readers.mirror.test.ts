@@ -146,4 +146,103 @@ describe('RN-8a — a node card’s readers read only what the mirror proved (N6
     // Only the new bytes' calls (40 + 41 output tokens) — nothing of the older start, nothing read mid-line.
     expect(h.agents?.agents[0].spend).toMatchObject({ calls: 2, outputTokens: 81 });
   });
+
+  it('R2 P4 — task usage: a reset and a rewrite of the same length during the read drops that read and its cursor', async () => {
+    const file = path.join(project, `${B}.jsonl`);
+    const before = `${call('msg_a', 11)}\n`;
+    const after = `${call('msg_b', 22)}\n`;
+    expect(after.length).toBe(before.length);
+    fs.writeFileSync(file, before);
+    let calls = 0;
+    // The first look (before the read) sees start s1; the next (after it) the copy was reset and rewritten: s2.
+    const reader = createMainCallReader({
+      configDir,
+      view: async () => {
+        calls += 1;
+        if (calls === 2) fs.writeFileSync(file, after);
+        return view({ [`${B}.jsonl`]: { size: before.length, start: calls === 1 ? 's1' : 's2' } });
+      },
+    });
+    expect([...(await reader.read(B, { force: true })).keys()]).toEqual([]);
+    // The next read starts again under the new start: only the new bytes' call.
+    const next = await reader.read(B, { force: true });
+    expect([...next.keys()]).toEqual(['msg_b']);
+    expect(next.get('msg_b')?.outputTokens).toBe(22);
+  });
+
+  it('R2 P4 — subagent spend: a start that changed during the read drops it; metadata is read again under a new start', async () => {
+    fs.mkdirSync(path.join(project, B, 'subagents'), { recursive: true });
+    fs.writeFileSync(path.join(project, `${B}.jsonl`), '');
+    const sub = path.join(project, B, 'subagents');
+    // Two registered agents (p1, p2) and a record-less child (c1) whose metadata names its parent.
+    const lineP = `${call('msg_p', 1, true)}\n`;
+    const lineC = `${call('msg_c', 100, true)}\n`;
+    fs.writeFileSync(path.join(sub, 'agent-p1aaaaaa.jsonl'), lineP);
+    fs.writeFileSync(path.join(sub, 'agent-p2bbbbbb.jsonl'), lineP);
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.jsonl'), lineC);
+    const meta = (parent: string) => JSON.stringify({ agentType: 'x', parentAgentId: parent });
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.meta.json'), meta('p1aaaaaa'));
+    const h: { sessionId: string; agents?: AgentRegistry } = { sessionId: B };
+    for (const [agentId, taskId] of [
+      ['toolu_1', 'p1aaaaaa'],
+      ['toolu_2', 'p2bbbbbb'],
+    ] as const) {
+      applyAgentEvent(h, { kind: 'spawn', agentId, agentType: 'Explore', background: true, ts: 1 });
+      applyAgentEvent(h, {
+        kind: 'lifecycle',
+        agentId,
+        taskId,
+        phase: 'started',
+        taskType: 'local_agent',
+        ts: 2,
+      } as never);
+    }
+    const files = (start: string, metaSize: number) =>
+      view({
+        [`${B}/subagents/agent-p1aaaaaa.jsonl`]: { size: lineP.length, start: 's1' },
+        [`${B}/subagents/agent-p2bbbbbb.jsonl`]: { size: lineP.length, start: 's1' },
+        [`${B}/subagents/agent-c1cccccc.jsonl`]: { size: lineC.length, start: 's1' },
+        [`${B}/subagents/agent-c1cccccc.meta.json`]: { size: metaSize, start },
+      });
+    let current = files('s1', meta('p1aaaaaa').length);
+    const reader = createAgentSpendReader({ price: () => 1, configDir, minIntervalMs: 0, view: async () => current });
+    await reader.refresh(h, { force: true });
+    const spendOf = (id: string) => h.agents?.agents.find((a) => a.id === id)?.spend;
+    expect(spendOf('toolu_1')).toMatchObject({ nestedAgents: 1 });
+    // The child's metadata is rewritten under a new start (the same length): it now names p2.
+    fs.writeFileSync(path.join(sub, 'agent-c1cccccc.meta.json'), meta('p2bbbbbb'));
+    current = files('s2', meta('p2bbbbbb').length);
+    for (const a of h.agents?.agents ?? []) a.spendFinal = false;
+    await reader.refresh(h, { force: true });
+    expect(spendOf('toolu_2')).toMatchObject({ nestedAgents: 1 });
+    expect(spendOf('toolu_1')?.nestedAgents ?? 0).toBe(0);
+
+    // A start that changes between the look before a read and the look after it: that read is dropped.
+    const fileP = path.join(sub, 'agent-p1aaaaaa.jsonl');
+    let looks = 0;
+    const h2: { sessionId: string; agents?: AgentRegistry } = { sessionId: B };
+    applyAgentEvent(h2, { kind: 'spawn', agentId: 'toolu_x', agentType: 'Explore', background: true, ts: 1 });
+    applyAgentEvent(h2, {
+      kind: 'lifecycle',
+      agentId: 'toolu_x',
+      taskId: 'p1aaaaaa',
+      phase: 'started',
+      taskType: 'local_agent',
+      ts: 2,
+    } as never);
+    const racing = createAgentSpendReader({
+      price: () => 1,
+      configDir,
+      minIntervalMs: 0,
+      view: async () => {
+        looks += 1;
+        return view({
+          [`${B}/subagents/agent-p1aaaaaa.jsonl`]: { size: lineP.length, start: looks <= 1 ? 's1' : 's2' },
+        });
+      },
+    });
+    await racing.refresh(h2, {});
+    expect(fs.existsSync(fileP)).toBe(true);
+    expect(h2.agents?.agents[0].spend).toBeUndefined();
+  });
 });
