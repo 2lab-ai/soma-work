@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  type EndRequest,
   emptyLedger,
   endEntry,
   enterQueue,
@@ -46,6 +47,10 @@ const CONFIG = {
     browse: 'https://tracker.example/browse',
   },
 };
+
+/** The start reply's and the result reply's marks (`[wq-1 a1b2c3 start]`). */
+const START_MARK = /\[wq-\d+ [0-9a-f]{6} start\]/;
+const RESULT_MARK = /\[wq-\d+ [0-9a-f]{6} result\]/;
 
 function lastOf<T>(xs: T[]): T {
   return xs[xs.length - 1];
@@ -274,7 +279,7 @@ describe('LaneThreads — one thread per QA batch, from line-up to the end', () 
     expect(last.text).toContain('총 2 건 / 총 9 케이스 진행중');
     expect(last.text).toContain('ABC-1> — 통과');
     expect(last.text).toContain('ABC-2> — 대기');
-    expect(last.text).toContain('<https://reports.example/staging-20260310-1420.html|최종 QA 리포트>');
+    expect(last.text).toContain('<https://reports.example/staging-20260310-1420.html|QA 리포트 (진행 중)>');
     // A sync with nothing new changes nothing.
     const n = h.calls.length;
     await h.threads.sync(l);
@@ -318,7 +323,7 @@ describe('LaneThreads — one thread per QA batch, from line-up to the end', () 
     expect(h.saved()?.threads[id]).toMatchObject({ phase: 'closed' });
   });
 
-  it('cancelled before it ran: QA 미실행, and the QA group is never mentioned', async () => {
+  it('cancelled before it ran: QA 미실행 and no start call — the result reply hands its issues to the QA group', async () => {
     const h = harness();
     let l = enter(emptyLedger(), B, ['ABC-9'], T0, null);
     l = enter(l, A, ['ABC-1'], T0);
@@ -327,8 +332,12 @@ describe('LaneThreads — one thread per QA batch, from line-up to the end', () 
     await h.threads.sync(l);
     const last = lastOf(h.calls.filter((c) => c.op === 'update')) as Extract<Call, { op: 'update' }>;
     expect(last.text).toContain('QA 미실행');
-    expect(h.calls.some((c) => c.text.includes('subteam'))).toBe(false);
-    expect(h.calls.some((c) => c.op === 'post' && c.text.includes('배포 롤백'))).toBe(true);
+    expect(h.posted.some((p) => START_MARK.test(p.text))).toBe(false);
+    const mentions = h.posted.filter((p) => p.text.includes('subteam'));
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0].text).toMatch(RESULT_MARK);
+    expect(mentions[0].text).toContain('배포 롤백');
+    expect(mentions[0].text).toContain('수동 확인 필요 1건');
   });
 
   it('given back while running: QA 중단 with the reason', async () => {
@@ -468,6 +477,181 @@ describe('LaneThreads — how a run ends is what it reported, not how the lane w
     const { root } = await runAndEnd(undefined);
     expect(root).toContain('QA 종료');
     expect(root).not.toContain(':white_check_mark:');
+  });
+});
+
+describe('LaneThreads — a run that ends with issues left hands them to the QA group', () => {
+  const REPORT = 'https://reports.example/staging-20260310-1420.html';
+  const GROUP = '<!subteam^S0QAGROUP1|qa-team>';
+  const link = (key: string) => `<https://tracker.example/browse/${key}|${key}>`;
+
+  /**
+   * One batch of five: ABC-1 passed, ABC-2 running, ABC-3 blocked, ABC-4 waiting (reported), ABC-5 named but never
+   * reported. It ends as `end` says; the one result reply, split into lines.
+   */
+  async function endWithLeft(
+    end: Omit<EndRequest, 'id'>,
+    config?: NonNullable<Parameters<typeof harness>[0]>['config'],
+  ) {
+    const h = harness(config ? { config } : {});
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4', 'ABC-5'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          cases: 12,
+          report: REPORT,
+          issues: [
+            { key: 'ABC-1', status: 'passed' },
+            { key: 'ABC-2', status: 'running' },
+            { key: 'ABC-3', status: 'blocked' },
+            { key: 'ABC-4', status: 'waiting' },
+          ],
+        },
+      },
+      T0,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', ...end }, T0 + 88 * 60_000).ledger;
+    await h.threads.sync(l);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    return { h, text: results[0].text, lines: results[0].text.split('\n') };
+  }
+
+  it('given back (holder-idle): the QA group is called once and every issue not settled is listed — blocked too, never the passed one', async () => {
+    const { text, lines } = await endWithLeft({ end: 'released', actor: 'host', reason: 'holder-idle' });
+    expect(lines[0]).toMatch(RESULT_MARK);
+    expect(lines[0]).toContain('QA 중단 · 1시간 28분: 세션이 일을 하지 않음');
+    expect(lines[0]).toContain(`<${REPORT}|최종 QA 리포트>`);
+    expect(text.split(GROUP)).toHaveLength(2);
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} 수동 확인 필요 4건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-2')} — 진행 중`,
+      `• ${link('ABC-3')} — 막힘`,
+      `• ${link('ABC-4')} — 대기`,
+      `• ${link('ABC-5')} — 대기`,
+    ]);
+    expect(lines.slice(1).join('\n')).not.toContain('ABC-1');
+  });
+
+  it('ended done with a reason: the producer closed its own run, so only what still waits or runs is listed — not blocked', async () => {
+    const { lines } = await endWithLeft({ end: 'done', actor: A, reason: 'stopped at the precondition gate' });
+    expect(lines[0]).toContain('QA 미완');
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} 수동 확인 필요 3건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-2')} — 진행 중`,
+      `• ${link('ABC-4')} — 대기`,
+      `• ${link('ABC-5')} — 대기`,
+    ]);
+  });
+
+  it('a lane with no mention still lists what is left, calling nobody', async () => {
+    const { h, lines } = await endWithLeft(
+      { end: 'released', actor: 'host', reason: 'holder-idle' },
+      { 'qa-staging': { channel: 'C0QATHRD01', browse: 'https://tracker.example/browse' } },
+    );
+    expect(lines[1]).toBe('수동 확인 필요 4건 — 자동 QA 가 끝내지 못한 이슈');
+    expect(lines).toHaveLength(6);
+    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+  });
+
+  it('done with every issue passed, failed or skipped: the result reply is the one line it always was — no call, no list', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2', 'ABC-3'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          report: REPORT,
+          issues: [
+            { key: 'ABC-1', status: 'passed' },
+            { key: 'ABC-2', status: 'failed' },
+            { key: 'ABC-3', status: 'skipped' },
+          ],
+        },
+      },
+      T0,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const result = lastOf(h.posted);
+    expect(result.text).toMatch(
+      /^\*결과\* \[wq-1 [0-9a-f]{6} result\] — QA 완료 — 실패 1 · 1분\. 끝난 이슈 3\/3: 통과 1 · 실패 1 · 보류 1 · <https:\/\/reports\.example\/staging-20260310-1420\.html\|최종 QA 리포트>$/,
+    );
+    expect(result.text).not.toContain('\n');
+    expect(result.text).not.toContain('수동 확인 필요');
+    // The one mention is the start call.
+    expect(h.posted.filter((p) => p.text.includes('subteam'))).toEqual([
+      expect.objectContaining({ text: expect.stringMatching(START_MARK) }),
+    ]);
+  });
+
+  it('issues the reported total holds but no report named are counted (미보고) — they have no key to list', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    l = setProgress(
+      l,
+      { id: 'wq-1', actor: A, progress: { started: true, total: 3, issues: [{ key: 'ABC-1', status: 'passed' }] } },
+      T0 + 1,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const lines = lastOf(h.posted).text.split('\n');
+    expect(lines[0]).toContain('끝난 이슈 1/3');
+    expect(lines.slice(1)).toEqual([`${GROUP} 수동 확인 필요 2건 — 자동 QA 가 끝내지 못한 이슈 · 미보고 2건`]);
+  });
+
+  it('the root links the report as 진행 중 while the run works, and as the final one once it is closed', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: { started: true, report: REPORT, issues: [{ key: 'ABC-1', status: 'running' }] },
+      },
+      T0 + 1,
+    ).ledger;
+    await h.threads.sync(l);
+    const running = lastOf(h.posted.filter((p) => !p.threadTs)).text;
+    expect(running).toContain(`<${REPORT}|QA 리포트 (진행 중)>`);
+    expect(running).not.toContain('최종 QA 리포트');
+    l = setProgress(
+      l,
+      { id: 'wq-1', actor: A, progress: { issues: [{ key: 'ABC-1', status: 'passed' }] } },
+      T0 + 2,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const closed = lastOf(h.calls.filter((c) => c.op === 'update')).text;
+    expect(closed).toContain('QA 완료');
+    expect(closed).toContain(`<${REPORT}|최종 QA 리포트>`);
+    expect(closed).not.toContain('진행 중');
+  });
+
+  it('a root closed as 기록 없음 keeps its report link as the final one, not 진행 중', async () => {
+    const h = harness();
+    const l = setProgress(
+      enter(emptyLedger(), A, ['ABC-1'], T0),
+      { id: 'wq-1', actor: A, progress: { started: true, report: REPORT } },
+      T0 + 1,
+    ).ledger;
+    await h.threads.sync(l);
+    await h.threads.sync({ ...emptyLedger(), seq: 300 });
+    const closed = lastOf(h.calls.filter((c) => c.op === 'update')).text;
+    expect(closed).toContain('QA 종료 (기록 없음)');
+    expect(closed).toContain(`<${REPORT}|최종 QA 리포트>`);
+    expect(closed).not.toContain('QA 리포트 (진행 중)');
   });
 });
 
@@ -682,16 +866,19 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
       T0 + 2,
     ).ledger;
     await h.threads.sync(l);
+    // A's own messages (B's batch ends with nothing reported, so its result reply calls the group — not A's call).
+    const aMentions = () => h.posted.filter((p) => p.text.includes(`[${id} `) && p.text.includes('subteam'));
     expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
     expect(lastOf(h.posted.filter((p) => !p.threadTs && p.text.includes(`[${id} `))).text).toContain('QA 대기');
     l = endEntry(l, { id: l.entries[0].id, end: 'done', actor: B }, T0 + 3).ledger;
     l = markNotified(l, id, T0 + 4);
     await h.threads.sync(l);
-    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    expect(aMentions()).toEqual([]);
     l = setProgress(l, { id, actor: A, progress: { started: true } }, T0 + 5).ledger;
     await h.threads.sync(l);
     await h.threads.sync(l);
-    expect(h.posted.filter((p) => p.text.includes('subteam'))).toHaveLength(1);
+    expect(aMentions()).toHaveLength(1);
+    expect(aMentions()[0].text).toMatch(START_MARK);
   });
 
   it('a held run that reports earlier outcomes before it starts does not call the group yet', async () => {
@@ -723,7 +910,7 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     expect(h.posted.filter((p) => p.text.includes('subteam'))).toHaveLength(1);
   });
 
-  it('a root opened for a run that had already ended never calls the group — not even after its answer was lost and the host restarted', async () => {
+  it('a root opened for a run that had already ended makes no start call — not even after its answer was lost and the host restarted; only its result calls the group, for what is left', async () => {
     const h = harness();
     let l = enter(emptyLedger(), A, ['ABC-1'], T0);
     l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1).ledger;
@@ -732,9 +919,13 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     await h.threads.sync(l);
     const again = h.make();
     await again.sync(l);
-    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    expect(h.posted.some((p) => START_MARK.test(p.text))).toBe(false);
     expect(h.posted.filter((p) => !p.threadTs)).toHaveLength(1);
     expect(h.posted.filter((p) => p.text.includes('result]'))).toHaveLength(1);
+    const mentions = h.posted.filter((p) => p.text.includes('subteam'));
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0].text).toMatch(RESULT_MARK);
+    expect(mentions[0].text).toContain('수동 확인 필요 1건');
   });
 
   it('a stored thread with no run key is never taken for a new batch, even with the same header', async () => {
@@ -856,7 +1047,7 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     expect(lastOf(h.posted).text).toContain('끝난 이슈 1/2');
   });
 
-  it('a root first posted after its run ended (an earlier post refused, nothing found) never calls the group', async () => {
+  it('a root first posted after its run ended (an earlier post refused, nothing found) makes no start call; only its result calls the group, for what is left', async () => {
     const h = harness();
     let l = enter(emptyLedger(), A, ['ABC-1'], T0);
     l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1).ledger;
@@ -865,9 +1056,12 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     expect(h.posted).toEqual([]);
     l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 2).ledger;
     await h.make().sync(l);
-    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    expect(h.posted.some((p) => START_MARK.test(p.text))).toBe(false);
     expect(h.posted.filter((p) => !p.threadTs)).toHaveLength(1);
     expect(h.posted.filter((p) => p.text.includes('result]'))).toHaveLength(1);
+    const mentions = h.posted.filter((p) => p.text.includes('subteam'));
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0].text).toMatch(RESULT_MARK);
   });
 
   it('a run is told apart by when it lined up and its own thread, not by the header: same minute, same deploy, new ledger', async () => {

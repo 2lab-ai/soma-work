@@ -11,11 +11,14 @@
  *   `QA 준비 중`.
  * - **really starts** (the producer said `started`, or its thread took the turn) → `QA 진행 중` and one reply that
  *   mentions the QA group — once, never before the work starts.
- * - **progress** → `총 N 건 / 총 M 케이스 진행중`, each issue's status, the report link.
+ * - **progress** → `총 N 건 / 총 M 케이스 진행중`, each issue's status, the report link (`QA 리포트 (진행 중)` until
+ *   the run is closed, then `최종 QA 리포트`).
  * - **every end** → by what the run reported, not by how the lane was freed: all passed `QA 완료`, failures
  *   `QA 완료 — 실패 n`, unfinished issues `QA 미완` (with the producer's reason), never ran `QA 미실행`, given back
- *   `QA 중단`, nothing reported `QA 종료`; one result reply. An entry that entered and ended between two looks still
- *   gets its closed root, so no batch is invisible.
+ *   `QA 중단`, nothing reported `QA 종료`; one result reply. A run that ends with issues left (still waiting or
+ *   running; blocked too when it was given back or cancelled) calls the QA group in that reply and lists them — the
+ *   host is the one left to say so when a session dies. An entry that entered and ended between two looks still gets
+ *   its closed root, so no batch is invisible.
  *
  * Who may open a thread: the host's admins, environment users and the lane's `allow` list (`mayAnnounce`) — a
  * channel announcement with a group mention is not something any session that can line up may make.
@@ -170,6 +173,10 @@ const STATUS_KO: Record<RunIssueStatus, string> = {
   blocked: '막힘',
   skipped: '보류',
 };
+
+/** The report link's label: final only once the run is closed — a run that still works may write to it. */
+const FINAL_REPORT = '최종 QA 리포트';
+const LIVE_REPORT = 'QA 리포트 (진행 중)';
 
 const RELEASE_KO: Record<string, string> = {
   'holder-idle': '세션이 일을 하지 않음',
@@ -363,7 +370,7 @@ export function renderRoot(
   for (const i of issues) lines.push(`• ${keyLink(i.key, config.browse)} — ${STATUS_KO[i.status]}`);
   const links: string[] = [];
   const report = reportLink(v);
-  if (report) links.push(`<${report}|최종 QA 리포트>`);
+  if (report) links.push(`<${report}|${phase.closed ? FINAL_REPORT : LIVE_REPORT}>`);
   if (runLink) links.push(`<${runLink}|실행 스레드>`);
   const range = v.deploy.before ? ` ${v.deploy.before.slice(0, 7)}..${v.deploy.after.slice(0, 7)}` : '';
   links.push(`${marker(v.id, nonce)} ${v.deploy.repo}${range}`);
@@ -378,19 +385,50 @@ function startText(v: RunView, mention: string | undefined, nonce: string | unde
   return `${mention ? `${mention} ` : ''}QA 시작 ${marker(v.id, nonce, 'start')} — ${headerOf(v)}. 총 ${total} 건 / ${cases}. 진행 상황은 이 스레드의 첫 메시지에서 갱신됩니다.`;
 }
 
-function resultText(v: RunView, nonce: string | undefined): string {
+/**
+ * The issues a person must now pick up: those still waiting or running when the run ended — and, when the producer
+ * never closed its own run (given back or cancelled), the blocked ones too. Passed, failed and skipped are settled.
+ */
+function leftOver(
+  v: RunView,
+  issues: Array<{ key: string; status: RunIssueStatus }>,
+): Array<{ key: string; status: RunIssueStatus }> {
+  const open: RunIssueStatus[] = ['waiting', 'running', ...(v.ended?.end === 'done' ? [] : ['blocked' as const])];
+  return issues.filter((i) => open.includes(i.status));
+}
+
+/**
+ * The one reply every end gets. A session that died cannot post its own list of what is left, so a run that ends with
+ * issues left calls the QA group here and names them — those with no key (fewer named than the reported total) by
+ * count.
+ */
+function resultText(
+  v: RunView,
+  config: Pick<LaneThreadConfig, 'mention' | 'browse'>,
+  nonce: string | undefined,
+): string {
   const issues = issuesOf(v);
   const e = v.ended;
   const link = reportLink(v);
-  const report = link ? ` · <${link}|최종 QA 리포트>` : '';
+  const report = link ? ` · <${link}|${FINAL_REPORT}>` : '';
   const why = reasonText(e?.end, e?.reason);
   const finished = issues.filter((i) => i.status !== 'waiting' && i.status !== 'running');
   // Out of the whole batch, as the root counts it.
   const all = batchSize(v, issues);
-  return (
+  const lines = [
     `*결과* ${marker(v.id, nonce, 'result')} — ${phaseOf(v).label}${why ? `: ${why}` : ''}. ` +
-    `끝난 이슈 ${finished.length}/${all}: ${tally(finished) || '없음'}${report}`
-  );
+      `끝난 이슈 ${finished.length}/${all}: ${tally(finished) || '없음'}${report}`,
+  ];
+  const left = leftOver(v, issues);
+  const missing = unreported(v, issues);
+  if (left.length + missing > 0) {
+    lines.push(
+      `${config.mention ? `${config.mention} ` : ''}수동 확인 필요 ${left.length + missing}건 — 자동 QA 가 끝내지 못한 이슈` +
+        (missing > 0 ? ` · 미보고 ${missing}건` : ''),
+    );
+    for (const i of left) lines.push(`• ${keyLink(i.key, config.browse)} — ${STATUS_KO[i.status]}`);
+  }
+  return lines.join('\n');
 }
 
 function viewOfEntry(ledger: WorkQueueLedger, e: WorkQueueEntry): RunView | undefined {
@@ -695,7 +733,12 @@ export class LaneThreads {
         this.save();
       }
       if (v.ended && !t.resulted) {
-        await this.sendOnce(t, v.id, 'result', resultText(v, t.nonce));
+        await this.sendOnce(
+          t,
+          v.id,
+          'result',
+          resultText(v, { mention: lane?.mention, browse: lane?.browse }, t.nonce),
+        );
         t.resulted = true;
         t.phase = 'closed';
         t.updatedAt = this.now();
@@ -786,7 +829,8 @@ export class LaneThreads {
         }
         // The mark stays in the root (one never confirmed has no stored text): it is how a later look finds it.
         const mark = marker(id, t.nonce);
-        const rest = t.text.split('\n').slice(1).join('\n');
+        // Closed now: the report it last linked is the last one it will have.
+        const rest = t.text.split('\n').slice(1).join('\n').replace(`|${LIVE_REPORT}>`, `|${FINAL_REPORT}>`);
         const body = rest.includes(mark) ? rest : [rest, mark].filter(Boolean).join('\n');
         const text = `:grey_question: *${t.header}* · QA 종료 (기록 없음)\n${body}`;
         if (text !== t.text) {
