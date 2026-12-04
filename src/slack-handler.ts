@@ -6760,10 +6760,10 @@ export class SlackHandler {
   /** Delete a read's kept files once its recording (the copy into the conversation) is done. Detached. */
   private releaseReadSteerFiles(files: ProcessedFile[] | undefined, recording?: Promise<void>): void {
     if (!files?.length) return;
-    void (async () => {
-      await recording;
-      await this.cleanupSteerFiles(files);
-    })();
+    // Terminal handler: a recording that rejects must not surface as an unhandled rejection on a hook's path.
+    void Promise.resolve(recording)
+      .catch(() => undefined)
+      .then(() => this.cleanupSteerFiles(files));
   }
 
   /**

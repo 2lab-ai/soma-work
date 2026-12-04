@@ -241,8 +241,15 @@ describe('SlackHandler — follow-up queue host', () => {
       // As the real executor does at a healthy turn's end (06 §6.12): the transcript was carried, reads are final.
       startWithContinuation: (...args: unknown[]) =>
         Promise.resolve((startWithContinuation as (...a: unknown[]) => unknown)(...args)).then((value) => {
-          if (lastTurnSucceeded)
-            handlerAny.streamExecutor?.deps.onTurnCompleted?.({ sessionKey: result?.sessionKey ?? SESSION_KEY });
+          // With the run's generation, as the executor reports it: a turn confirms only reads up to its own run.
+          if (lastTurnSucceeded) {
+            const sessionKey = result?.sessionKey ?? SESSION_KEY;
+            const turnEpoch = handlerAny.followupDispatcher?.liveTurnEpoch(sessionKey);
+            handlerAny.streamExecutor?.deps.onTurnCompleted?.({
+              sessionKey,
+              ...(turnEpoch !== undefined ? { turnEpoch } : {}),
+            });
+          }
           return value;
         }),
       getLastTurnSucceeded: () => lastTurnSucceeded,
@@ -6260,6 +6267,29 @@ describe('SlackHandler — follow-up queue host', () => {
 
       expect(readRecordRows).toEqual([]);
       expect(handlerAny.followupReadUnconfirmed.size).toBe(0);
+      await settle();
+    });
+
+    // Review of Legends on #1615 — a Send-now overlap: older run A ends healthy after newer run B already read its own
+    // steer. A confirms only reads up to its own generation; B's read stays on record and is reopened by B's drop.
+    it('an older run ending healthy does not confirm a newer run’s read', async () => {
+      const { uuid: uuidA, settle } = await steerOne();
+      const epochA = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid: uuidA, phase: 'read', turnEpoch: epochA });
+      // Run B's read (pushed under B's generation) arrives while A is still ending.
+      const queue = handlerAny.getFollowupQueue();
+      const rowB = queue.enqueue(SESSION_KEY, message({ ts: '555.666', text: 'B가 읽은 지시' }), {});
+      queue.steer(SESSION_KEY, rowB.item.id, rowB.item.epoch, 'uuid-b');
+      handlerAny.followupSteerEpochs.set('uuid-b', epochA + 1);
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid: 'uuid-b', phase: 'read', turnEpoch: epochA + 1 });
+
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY, turnEpoch: epochA });
+
+      expect(handlerAny.followupReadUnconfirmed.has(uuidA)).toBe(false);
+      expect(handlerAny.followupReadUnconfirmed.has('uuid-b')).toBe(true);
+      dropSession(epochA + 1);
+      expect(queue.get(SESSION_KEY, rowB.item.id).state).toBe('queued');
+      expect(items().find((item: any) => item.id !== rowB.item.id).state).toBe('resolved');
       await settle();
     });
 
