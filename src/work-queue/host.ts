@@ -98,22 +98,31 @@ function errorText(value: { text?: unknown } | null | undefined): string | undef
 }
 
 /**
- * The model error a session is stopped on. First its error auto-retry, when armed for this very run: a retry still
- * ahead (`pendingRetryAt` finite, after `now`), marked by the current run (`pendingRetrySessionId === sessionId`), with
- * a reason — the same rule the board's auto-resume badge reads (`deriveAutoResume`); a marker left by an earlier run, a
- * retry that is past, or one with no reason says nothing. Else the error its last turn ended on (`lastTurnError`, kept
- * until a turn completes — a run whose retries ran out keeps it too), while no turn works: a turn that runs again is
- * not stopped. A sleeping session says nothing.
+ * A stored error's text (a stamp on the ledger), secrets masked — a ledger written before the probe masked its errors
+ * may hold one raw. Masking twice changes nothing.
  */
-export function holderErrorOf(s: RetryMarkers | undefined, now: number = Date.now()): HolderLastError | undefined {
-  if (!s || s.state === 'SLEEPING') return undefined;
-  return armedRetryError(s, now) ?? lastTurnErrorOf(s);
+function storedErrorText(value: { text?: unknown } | null | undefined): string | undefined {
+  const text = errorText(value);
+  return text ? redactErrorText(text) : undefined;
 }
 
-function lastTurnErrorOf(s: RetryMarkers): HolderLastError | undefined {
-  if (s.activityState === 'working') return undefined;
-  const text = errorText(s.lastTurnError)?.trim();
-  return text ? { text } : undefined;
+/**
+ * The error a session is stopped on, secrets masked (`redactErrorText` — the ledger keeps what this returns). Nothing
+ * while a turn works (a turn that runs is not stopped), while the session sleeps, or when no turn has ended on an error
+ * since the last one completed (`lastTurnError` unset): every error that arms a retry sets it first and only a
+ * completed turn clears it, so an armed retry without it is one a later turn already outran (a person's message or the
+ * host's wake starts a turn without disarming it). Then its error auto-retry, when armed for this very run: a retry
+ * still ahead (`pendingRetryAt` finite, after `now`), marked by the current run (`pendingRetrySessionId ===
+ * sessionId`), with a reason — the same rule the board's auto-resume badge reads (`deriveAutoResume`); a marker left by
+ * an earlier run, a retry that is past, or one with no reason says nothing. Else the last turn's error itself (a run
+ * whose retries ran out).
+ */
+export function holderErrorOf(s: RetryMarkers | undefined, now: number = Date.now()): HolderLastError | undefined {
+  if (!s || s.state === 'SLEEPING' || s.activityState === 'working') return undefined;
+  const last = errorText(s.lastTurnError)?.trim();
+  if (!last) return undefined;
+  const error = armedRetryError(s, now) ?? { text: last };
+  return { ...error, text: redactErrorText(error.text) };
 }
 
 function armedRetryError(s: RetryMarkers, now: number): HolderLastError | undefined {
@@ -340,7 +349,7 @@ export class WorkQueueHost {
       if (action === 'release' && entry.state !== 'running')
         return { ledger, result: { ok: false, code: 'NOT_RUNNING' } };
       // A running turn given back keeps the model error its session was stopped on, as the host's own release does.
-      const detail = action === 'release' ? errorText(entry.holderError) : undefined;
+      const detail = action === 'release' ? storedErrorText(entry.holderError) : undefined;
       const ended = endEntry(
         ledger,
         { id, end: action === 'cancel' ? 'cancelled' : 'released', actor: 'admin', reason, detail },
@@ -353,7 +362,7 @@ export class WorkQueueHost {
     if (!outcome.ok) return outcome;
     this.logger.info('Work queue entry managed by an admin', { entry: id, queue: outcome.entry.queue, action, by });
     if (action === 'release') {
-      const detail = errorText(outcome.entry.holderError);
+      const detail = storedErrorText(outcome.entry.holderError);
       void this.deps.post(outcome.entry.holder, releasedText(outcome.entry, reason, detail)).catch(() => undefined);
     }
     this.wake();
@@ -395,9 +404,9 @@ export class WorkQueueHost {
    * while the wake waits) and this host's start. An entry whose wake waits for a working thread keeps its turn.
    *
    * A session stopped on a model error ({@link holderErrorOf}: its retry armed, or its last turn's error once the
-   * retries ran out) cannot say so: the host stamps that error on the running entry while it holds (`holderError`,
-   * written only when it appears, changes or goes), and a turn it gives back carries it into the record (`detail`) and
-   * the `⏹` line — a gone session's turn the error last stamped.
+   * retries ran out; nothing while a turn works) cannot say so: the host stamps that error on the running entry while
+   * it holds (`holderError`, written only when it appears, changes or goes), and a turn it gives back carries it into
+   * the record (`detail`) and the `⏹` line — a gone session's turn the error last stamped. Both are written masked.
    */
   sweep(): void {
     this.lastSweep = this.now();
@@ -409,15 +418,17 @@ export class WorkQueueHost {
       const probe = this.safeProbe(e.holder);
       if (!probe.exists) {
         // A session that went (asleep, closed) says nothing more: the error last stamped on its turn is what stopped it.
-        const detail = errorText(e.holderError);
+        const detail = storedErrorText(e.holderError);
         releases.push({ id: e.id, reason: 'holder-gone', ...(detail ? { detail } : {}) });
         continue;
       }
       if (e.state !== 'running') continue;
-      const error = errorText(probe.lastError) ? probe.lastError : undefined;
+      // Masked again here, whatever probe gave it: the stamp and the record are written as they will be shown.
+      const shown = storedErrorText(probe.lastError);
+      const error = probe.lastError && shown ? { ...probe.lastError, text: shown } : undefined;
       const reason = this.idleReason(e, probe, now);
       if (reason) {
-        const detail = error?.text ?? errorText(e.holderError);
+        const detail = error?.text ?? storedErrorText(e.holderError);
         releases.push({ id: e.id, reason, ...(detail ? { detail } : {}) });
       } else if (setHolderError(this.ledger, e.id, error && { ...error, at: now }) !== this.ledger) {
         stamps.push({ id: e.id, error });

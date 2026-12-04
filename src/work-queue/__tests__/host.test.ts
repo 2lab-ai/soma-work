@@ -3,6 +3,7 @@
  * back a turn its thread stopped working on, drops waiting entries whose thread is gone, and tells the board, the goal
  * loop, the follow-up question and the hand-off where a thread stands.
  */
+import { redactErrorText } from '@soma/common/logger';
 import { endEntry, enterQueue, type WorkQueueHolder } from 'somalib/work-queue/ledger';
 import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -10,6 +11,7 @@ import {
   errorSpan,
   type HolderProbe,
   holderErrorOf,
+  type RetryMarkers,
   releasedText,
   WORK_QUEUE_ASKING_GRACE_MS,
   WORK_QUEUE_IDLE_GRACE_MS,
@@ -757,12 +759,16 @@ describe('holderErrorOf — once no retry is armed, the error the last turn ende
 
 describe('holderErrorOf — an armed retry counts only when armed for this run', () => {
   const NOW = 1_000_000;
+  /** The line the session's last turn ended on — the armed retry's reason may say it differently. */
+  const LAST = 'API Error: 429 · the last turn';
   const live = {
     sessionId: 'sess-2',
     state: 'MAIN',
+    activityState: 'idle',
     pendingRetryAt: NOW + 60_000,
     pendingRetrySessionId: 'sess-2',
     pendingRetryDetail: { attempt: 2, maxAttempts: 3, reason: ERROR },
+    lastTurnError: { text: LAST, at: 1 },
   };
 
   it('a live retry: the error as the session kept it, with when and which retry', () => {
@@ -773,18 +779,115 @@ describe('holderErrorOf — an armed retry counts only when armed for this run',
     });
   });
 
-  it('nothing for a marker an earlier run left, a retry that is past or not a number, an empty reason, or a sleeping session', () => {
-    expect(holderErrorOf({ ...live, pendingRetrySessionId: 'sess-1' }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, sessionId: undefined, pendingRetrySessionId: undefined }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, pendingRetryAt: NOW - 1 }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, pendingRetryAt: NOW }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, pendingRetryAt: Number.NaN }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, pendingRetryAt: undefined }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: '' } }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: '   ' } }, NOW)).toBeUndefined();
-    expect(holderErrorOf({ ...live, pendingRetryDetail: undefined }, NOW)).toBeUndefined();
+  it('no retry for a marker an earlier run left, a retry that is past or not a number, or an empty reason — only the last turn’s error', () => {
+    const lastOnly = { text: LAST };
+    expect(holderErrorOf({ ...live, pendingRetrySessionId: 'sess-1' }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, sessionId: undefined, pendingRetrySessionId: undefined }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, pendingRetryAt: NOW - 1 }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, pendingRetryAt: NOW }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, pendingRetryAt: Number.NaN }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, pendingRetryAt: undefined }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: '' } }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: '   ' } }, NOW)).toEqual(lastOnly);
+    expect(holderErrorOf({ ...live, pendingRetryDetail: undefined }, NOW)).toEqual(lastOnly);
     expect(holderErrorOf({ ...live, state: 'SLEEPING' }, NOW)).toBeUndefined();
     expect(holderErrorOf(undefined, NOW)).toBeUndefined();
+  });
+});
+
+describe('holderErrorOf — an armed retry a later turn outran says nothing (review of PR #1614)', () => {
+  const NOW = 1_000_000;
+  const armed = {
+    sessionId: 'sess-2',
+    state: 'MAIN',
+    activityState: 'idle',
+    pendingRetryAt: NOW + 60_000,
+    pendingRetrySessionId: 'sess-2',
+    pendingRetryDetail: { attempt: 1, maxAttempts: 3, reason: ERROR },
+    lastTurnError: { text: ERROR, at: 1 },
+  };
+
+  it('nothing while a turn works — a person’s message or the host’s wake starts one without disarming the retry', () => {
+    expect(holderErrorOf({ ...armed, activityState: 'working' }, NOW)).toBeUndefined();
+  });
+
+  it('nothing once a turn completed (no lastTurnError), though the retry is still armed', () => {
+    expect(holderErrorOf({ ...armed, lastTurnError: undefined }, NOW)).toBeUndefined();
+    expect(holderErrorOf({ ...armed, activityState: 'waiting', lastTurnError: undefined }, NOW)).toBeUndefined();
+  });
+
+  it('what it returns is masked — the ledger keeps what the probe gives', () => {
+    const secret = 'upstream rejected token=abc123def456';
+    expect(holderErrorOf({ ...armed, pendingRetryDetail: { reason: secret } }, NOW)?.text).toBe(
+      'upstream rejected [REDACTED]',
+    );
+    expect(holderErrorOf({ ...armed, pendingRetryAt: undefined, lastTurnError: { text: secret, at: 1 } }, NOW)).toEqual(
+      { text: 'upstream rejected [REDACTED]' },
+    );
+  });
+});
+
+describe('WorkQueueHost — a stamped error goes once the holder works, and a turn that then completes leaves none', () => {
+  it('stamped while the retry waits; gone while a person’s turn works; an idle release after that turn records no detail', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    // The session as `src/index.ts` probes it: its retry armed for this run, its last turn's error kept.
+    const session: RetryMarkers = {
+      sessionId: 'sess-1',
+      state: 'MAIN',
+      activityState: 'idle',
+      pendingRetryAt: h.clock.now + 60 * 60_000,
+      pendingRetrySessionId: 'sess-1',
+      pendingRetryDetail: { attempt: 1, maxAttempts: 3, reason: ERROR },
+      lastTurnError: { text: ERROR, at: h.clock.now },
+    };
+    const probe = (): HolderProbe => ({
+      exists: true,
+      activity: session.activityState as HolderProbe['activity'],
+      activityChangedAt: h.clock.now,
+      lastError: holderErrorOf(session, h.clock.now),
+    });
+    h.probes.set('1.1', probe());
+    h.host.sweep();
+    expect(store.read().entries[0].holderError?.text).toBe(ERROR);
+    // A person's message starts a turn; the armed retry is not disarmed.
+    h.clock.now += 15_000;
+    session.activityState = 'working';
+    h.probes.set('1.1', probe());
+    h.host.sweep();
+    expect('holderError' in store.read().entries[0]).toBe(false);
+    // The turn completes: lastTurnError cleared, the retry still armed, the session idle.
+    h.clock.now += 15_000;
+    session.activityState = 'idle';
+    session.lastTurnError = undefined;
+    const idleSince = h.clock.now;
+    h.probes.set('1.1', { ...probe(), activityChangedAt: idleSince });
+    h.host.sweep();
+    expect('holderError' in store.read().entries[0]).toBe(false);
+    h.clock.now = idleSince + WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.sweep();
+    const record = store.read().records.slice(-1)[0];
+    expect(record).toMatchObject({ id: 'wq-1', reason: 'holder-idle' });
+    expect('detail' in record).toBe(false);
+    expect(h.posted.map((p) => p.text)).toEqual([RELEASED_IDLE]);
+  });
+
+  it('the stamp and the record are written masked, whatever the probe gave', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    const raw = 'upstream rejected token=abc123def456';
+    h.probes.set('1.1', {
+      exists: true,
+      activity: 'idle',
+      activityChangedAt: h.clock.now,
+      lastError: { text: raw, retryAt: h.clock.now + 60_000 },
+    });
+    h.host.sweep();
+    expect(store.read().entries[0].holderError?.text).toBe('upstream rejected [REDACTED]');
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.sweep();
+    expect(store.read().records.slice(-1)[0]).toMatchObject({ detail: 'upstream rejected [REDACTED]' });
+    expect(JSON.stringify(store.read())).not.toContain('abc123def456');
   });
 });
 
@@ -810,5 +913,17 @@ describe('errorSpan — the error as it was, safe for Slack', () => {
     expect(releasedText({ queue: 'qa-dev2', id: 'wq-1' }, 'holder-idle', 'denied password: hunter2xyz')).toBe(
       `${RELEASED_IDLE} — 마지막 오류: \`denied [REDACTED]\``,
     );
+  });
+
+  it('masking a masked error again changes nothing — the ledger holds it masked, the span masks it again', () => {
+    for (const raw of [
+      'upstream rejected token=abc123def456 · retry',
+      '401 for Bearer fixture123abc.def',
+      'bad sk-ant-oat01-abcdefghij and sk-proj-abc123def456ghi here',
+      'denied {"api_key": "fixture-value"}',
+      ERROR,
+    ]) {
+      expect(errorSpan(redactErrorText(raw))).toBe(errorSpan(raw));
+    }
   });
 });

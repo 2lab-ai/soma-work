@@ -265,6 +265,20 @@ describe('redactErrorText — an error as it may be shown to people', () => {
     expect(redactErrorText('\u001b[31mred\u001b[0m text')).toBe('red text');
   });
 
+  it('is idempotent: masking a masked error again changes nothing', () => {
+    const dashes = '-'.repeat(5);
+    for (const raw of [
+      'upstream rejected token=abc123def456 · retry',
+      '401 for Bearer fixture123abc.def',
+      '{"api_key": "fixture-value"} and access_token=fixture123456789',
+      'bad sk-ant-oat01-abcdefghij and sk-proj-abc123def456ghi here',
+      `${dashes}BEGIN PRIVATE KEY${dashes}\nMIIEvQIBADANfixture\n${dashes}END PRIVATE KEY${dashes}`,
+    ]) {
+      const once = redactErrorText(raw);
+      expect(redactErrorText(once)).toBe(once);
+    }
+  });
+
   it('leaves an error with nothing secret as it was', () => {
     const plain = 'API Error: Request rejected (429) · rate_limit_error *x* <@U1> a|b & c';
     expect(redactErrorText(plain)).toBe(plain);

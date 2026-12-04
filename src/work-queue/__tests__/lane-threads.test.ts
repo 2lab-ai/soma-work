@@ -544,15 +544,52 @@ describe('LaneThreads — a run that ends with issues left hands them to the QA 
     expect(lines.slice(1).join('\n')).not.toContain('ABC-1');
   });
 
-  it('ended done with a reason: the producer closed its own run, so only what still waits or runs is listed — not blocked', async () => {
+  it('ended done with a reason: closing its own run does not QA a blocked issue — blocked is listed with what waits or runs', async () => {
     const { lines } = await endWithLeft({ end: 'done', actor: A, reason: 'stopped at the precondition gate' });
     expect(lines[0]).toContain('QA 미완');
     expect(lines.slice(1)).toEqual([
-      `${GROUP} 수동 확인 필요 3건 — 자동 QA 가 끝내지 못한 이슈`,
+      `${GROUP} 수동 확인 필요 4건 — 자동 QA 가 끝내지 못한 이슈`,
       `• ${link('ABC-2')} — 진행 중`,
+      `• ${link('ABC-3')} — 막힘`,
       `• ${link('ABC-4')} — 대기`,
       `• ${link('ABC-5')} — 대기`,
     ]);
+  });
+
+  it('done with every issue blocked: the result reply lists them all and calls the group (its start call went out)', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          report: REPORT,
+          issues: [
+            { key: 'ABC-1', status: 'blocked' },
+            { key: 'ABC-2', status: 'blocked' },
+          ],
+        },
+      },
+      T0,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    const lines = results[0].text.split('\n');
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} 수동 확인 필요 2건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-1')} — 막힘`,
+      `• ${link('ABC-2')} — 막힘`,
+    ]);
+    // Called twice: the start call, and the result reply with what is left.
+    expect(
+      h.posted.filter((p) => p.text.includes(GROUP)).map((p) => START_MARK.test(p.text) || RESULT_MARK.test(p.text)),
+    ).toEqual([true, true]);
   });
 
   it('a lane with no mention still lists what is left, calling nobody', async () => {
@@ -776,6 +813,7 @@ describe('LaneThreads — the model error that stopped a run is shown, verbatim'
         pendingRetryAt: RETRY_AT,
         pendingRetrySessionId: 'sess-1',
         pendingRetryDetail: { attempt: 2, maxAttempts: 3, reason },
+        lastTurnError: { text: reason, at: T0 + 2 },
       },
       T0 + 2,
     );

@@ -21,7 +21,7 @@
  *   `QA 완료 — 실패 n`, unfinished issues `QA 미완` (with the producer's reason), never ran `QA 미실행`, given back
  *   `QA 중단`, nothing reported `QA 종료`; one result reply. A turn the host gave back while its session was stopped
  *   on a model error shows that error (`마지막 오류`) in the closed root and the result reply. A run that ends with
- *   issues left (still waiting or running; blocked too when it was given back or cancelled) lists them in that reply —
+ *   issues left (still waiting, running or blocked — however it ended) lists them in that reply —
  *   the host is the one left to say so when a session dies — and calls the QA group again only when its start call
  *   went out: a run cancelled or ended before it started, or a root opened after its run ended, calls nobody. An
  *   entry that entered and ended between two looks still gets its closed root, so no batch is invisible.
@@ -443,16 +443,17 @@ function startText(v: RunView, mention: string | undefined, nonce: string | unde
   return `${mention ? `${mention} ` : ''}QA 시작 ${marker(v.id, nonce, 'start')} — ${headerOf(v)}. 총 ${total} 건 / ${cases}. 진행 상황은 이 스레드의 첫 메시지에서 갱신됩니다.`;
 }
 
+/** What a person must still QA, however the run ended: closing a run does not QA an issue it left blocked. */
+const LEFT_OPEN: readonly RunIssueStatus[] = ['waiting', 'running', 'blocked'];
+
 /**
- * The issues a person must now pick up: those still waiting or running when the run ended — and, when the producer
- * never closed its own run (given back or cancelled), the blocked ones too. Passed, failed and skipped are settled.
+ * The issues a person must now pick up: those still waiting or running when the run ended, and the blocked ones — on
+ * every end, the producer's own `done` included. Passed, failed and skipped are settled.
  */
 function leftOver(
-  v: RunView,
   issues: Array<{ key: string; status: RunIssueStatus }>,
 ): Array<{ key: string; status: RunIssueStatus }> {
-  const open: RunIssueStatus[] = ['waiting', 'running', ...(v.ended?.end === 'done' ? [] : ['blocked' as const])];
-  return issues.filter((i) => open.includes(i.status));
+  return issues.filter((i) => LEFT_OPEN.includes(i.status));
 }
 
 /**
@@ -479,7 +480,7 @@ function resultText(
     `*결과* ${marker(v.id, nonce, 'result')} — ${phaseOf(v).label}${why ? `: ${why}` : ''}${last}. ` +
       `끝난 이슈 ${finished.length}/${all}: ${tally(finished) || '없음'}${report}`,
   ];
-  const left = leftOver(v, issues);
+  const left = leftOver(issues);
   const missing = unreported(v, issues);
   if (left.length + missing > 0) {
     lines.push(

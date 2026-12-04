@@ -882,6 +882,28 @@ describe('SessionRegistry persistence', () => {
     expect(session.pendingRetryDetail).toBeUndefined();
   });
 
+  it('resetSessionContext (`/new`, `/renew`) drops the error the old conversation stopped on, with the retry state', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession('U123', 'Tester', 'C_TURN_ERR', '171.R1');
+    session.sessionId = 'session-r1';
+    session.lastTurnError = { text: 'rate limit exceeded', at: 1 };
+
+    registry.resetSessionContext('C_TURN_ERR', '171.R1');
+
+    expect(session.lastTurnError).toBeUndefined();
+  });
+
+  it('clearSessionId keeps it: the error path clears the SDK session right after recording the error', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession('U123', 'Tester', 'C_TURN_ERR', '171.R2');
+    session.sessionId = 'session-r2';
+    session.lastTurnError = { text: 'Could not process image', at: 1 };
+
+    registry.clearSessionId('C_TURN_ERR', '171.R2');
+
+    expect(session.lastTurnError).toEqual({ text: 'Could not process image', at: 1 });
+  });
+
   it('pendingRetryDetail travels with the persisted retry marker (#351) and is dropped without it', () => {
     const writer = new SessionRegistry();
     const kept = writer.createSession('U123', 'Tester', 'C_TIMER', '171.T3');

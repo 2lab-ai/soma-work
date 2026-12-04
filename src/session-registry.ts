@@ -3470,6 +3470,10 @@ export class SessionRegistry {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    // ...and the error the old conversation's last turn ended on: the new one
+    // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
+    // path itself clears the SDK session right after recording the error.)
+    session.lastTurnError = undefined;
     // Drop any armed SKILL.md edit-roundtrip marker — `/new` / `/renew` starts
     // a fresh logical session and an inbound `SKILL.md` upload should not
     // resurrect an edit click from the previous one.
