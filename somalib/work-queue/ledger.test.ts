@@ -14,6 +14,7 @@ import {
   queuePosition,
   queueViews,
   releaseByHost,
+  setProgress,
   type WorkQueueHolder,
   type WorkQueueLedger,
 } from './ledger';
@@ -402,5 +403,192 @@ describe('parseWorkQueueLedger — the stored ledger', () => {
     expect(() => parseWorkQueueLedger({ version: 2, seq: 0, entries: [{ id: 1 }], records: [] })).toThrow();
     expect(() => parseWorkQueueLedger({ version: 9 })).toThrow();
     expect(() => parseWorkQueueLedger(null)).toThrow();
+  });
+});
+
+describe('Lane threads — what an entry runs for: the deploy it covers and its progress', () => {
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const DEPLOY = {
+    repo: 'acme/app',
+    target: 'deploy/staging',
+    before: '89abcde',
+    after: SHA,
+    version: '1.4.2',
+  };
+
+  it('enter keeps the deploy the producer named on the entry', () => {
+    const { result } = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    );
+    expect(result).toMatchObject({ ok: true, entry: { deploy: DEPLOY } });
+  });
+
+  it('a deploy that is not one refuses the whole entry and changes nothing', () => {
+    const before = emptyLedger();
+    const { ledger, result } = enterQueue(
+      before,
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: { repo: 'o/r', target: 'deploy/staging' } },
+      1_000,
+    );
+    expect(result).toMatchObject({ ok: false, code: 'INVALID_DEPLOY' });
+    expect(ledger).toBe(before);
+  });
+
+  it('an entry without a deploy stays as it was (no deploy field)', () => {
+    const { result } = enter(emptyLedger(), A, ['ABC-1']);
+    expect(result.ok && 'entry' in result && result.entry.deploy).toBeFalsy();
+  });
+
+  it('only the holder sets progress; updates merge; the record keeps the deploy and the last progress', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1', 'ABC-2'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    const id = l.entries[0].id;
+    expect(setProgress(l, { id, actor: B, progress: { total: 2 } }, 2_000).result).toMatchObject({
+      ok: false,
+      code: 'NOT_HOLDER',
+    });
+    l = setProgress(l, { id, actor: A, progress: { total: 2, cases: 7 } }, 2_000).ledger;
+    const r = setProgress(
+      l,
+      { id, actor: A, progress: { started: true, issues: [{ key: 'ABC-1', status: 'passed' }] } },
+      3_000,
+    );
+    expect(r.result).toMatchObject({ ok: true });
+    l = r.ledger;
+    expect(l.entries[0].progress).toEqual({
+      total: 2,
+      cases: 7,
+      issues: [{ key: 'ABC-1', status: 'passed' }],
+      startedAt: 3_000,
+      updatedAt: 3_000,
+    });
+    const ended = endEntry(l, { id, end: 'done', actor: A }, 4_000);
+    expect(ended.result).toMatchObject({ ok: true, ended: { deploy: DEPLOY, progress: { total: 2, cases: 7 } } });
+    expect(ended.ledger.records[ended.ledger.records.length - 1]).toMatchObject({
+      deploy: DEPLOY,
+      progress: { cases: 7 },
+    });
+  });
+
+  it('progress on an entry that ended, an unknown entry, or a bad update is refused', () => {
+    const l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    const id = l.entries[0].id;
+    expect(setProgress(l, { id, actor: A, progress: { total: -1 } }, 2_000).result).toMatchObject({
+      ok: false,
+      code: 'INVALID_PROGRESS',
+    });
+    expect(setProgress(l, { id: 'wq-99', actor: A, progress: { total: 1 } }, 2_000).result).toMatchObject({
+      ok: false,
+      code: 'UNKNOWN_ENTRY',
+    });
+    const ended = endEntry(l, { id, end: 'done', actor: A }, 3_000).ledger;
+    expect(setProgress(ended, { id, actor: A, progress: { total: 1 } }, 4_000).result).toMatchObject({
+      ok: false,
+      code: 'ALREADY_ENDED',
+    });
+  });
+
+  it('an entry still waiting in line keeps what it reports but cannot start; once it holds the lane it can', () => {
+    let l = enterQueue(emptyLedger(), { queue: 'qa-staging', keys: ['ABC-9'], holder: B }, 1_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY }, 1_000).ledger;
+    const id = l.entries[1].id;
+    expect(l.entries[1].state).toBe('waiting');
+    l = setProgress(
+      l,
+      { id, actor: A, progress: { started: true, issues: [{ key: 'ABC-1', status: 'passed' }] } },
+      2_000,
+    ).ledger;
+    expect(l.entries[1].progress).toMatchObject({ issues: [{ key: 'ABC-1', status: 'passed' }] });
+    expect(l.entries[1].progress?.startedAt).toBeUndefined();
+    l = endEntry(l, { id: l.entries[0].id, end: 'done', actor: B }, 3_000).ledger;
+    expect(l.entries[0]).toMatchObject({ id, state: 'running' });
+    l = setProgress(l, { id, actor: A, progress: { started: true } }, 4_000).ledger;
+    expect(l.entries[0].progress?.startedAt).toBe(4_000);
+  });
+
+  it('a report that would list more than 50 issues for the run is refused whole — no key is ever dropped', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    const id = l.entries[0].id;
+    const fifty = Array.from({ length: 50 }, (_, i) => ({ key: `ABC-${i + 1}`, status: 'passed' as const }));
+    l = setProgress(l, { id, actor: A, progress: { total: 51, issues: fifty } }, 2_000).ledger;
+    expect(l.entries[0].progress?.issues).toHaveLength(50);
+    const over = setProgress(l, { id, actor: A, progress: { issues: [{ key: 'ABC-51', status: 'failed' }] } }, 3_000);
+    expect(over.result).toMatchObject({ ok: false, code: 'TOO_MANY_ISSUES' });
+    expect(over.ledger).toBe(l);
+    // At the cap, a key the run already lists still takes its new status.
+    const again = setProgress(l, { id, actor: A, progress: { issues: [{ key: 'ABC-50', status: 'failed' }] } }, 3_000);
+    expect(again.result).toMatchObject({ ok: true });
+    expect(again.ledger.entries[0].progress?.issues).toHaveLength(50);
+    expect(again.ledger.entries[0].progress?.issues?.find((i) => i.key === 'ABC-50')?.status).toBe('failed');
+  });
+
+  it('a stored ledger with deploy and progress reads back as it was — on a live entry and on an ended record', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          total: 1,
+          cases: 3,
+          issues: [{ key: 'ABC-1', status: 'failed' }],
+          report: 'https://reports.example/r.html',
+        },
+      },
+      2_000,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-2'], holder: B, deploy: DEPLOY }, 4_000).ledger;
+    l = setProgress(
+      l,
+      { id: 'wq-2', actor: B, progress: { total: 1, issues: [{ key: 'ABC-2', status: 'running' }] } },
+      5_000,
+    ).ledger;
+    const again = parseWorkQueueLedger(JSON.parse(JSON.stringify(l)));
+    const record = again.records.find((r) => r.id === 'wq-1');
+    expect(record?.deploy).toEqual(DEPLOY);
+    expect(record?.progress).toEqual({
+      total: 1,
+      cases: 3,
+      issues: [{ key: 'ABC-1', status: 'failed' }],
+      report: 'https://reports.example/r.html',
+      startedAt: 2_000,
+      updatedAt: 2_000,
+    });
+    expect(again.entries).toHaveLength(1);
+    expect(again.entries[0].deploy).toEqual(DEPLOY);
+    expect(again.entries[0].progress).toEqual({
+      total: 1,
+      issues: [{ key: 'ABC-2', status: 'running' }],
+      startedAt: 5_000,
+      updatedAt: 5_000,
+    });
+    expect(again).toEqual(l);
+  });
+});
+
+describe("a public view never carries a run's progress (its report link)", () => {
+  it('queueViews recent and ALREADY_ENDED drop progress; the ledger keeps it for the host', () => {
+    let l = enterQueue(emptyLedger(), { queue: 'qa-staging', keys: ['ABC-1'], holder: A }, 1_000).ledger;
+    l = setProgress(l, { id: 'wq-1', actor: A, progress: { report: 'https://r.example/secret' } }, 2_000).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).ledger;
+    expect(l.records[0].progress?.report).toBe('https://r.example/secret');
+    expect(JSON.stringify(queueViews(l))).not.toContain('secret');
+    expect(JSON.stringify(endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 4_000).result)).not.toContain('secret');
   });
 });

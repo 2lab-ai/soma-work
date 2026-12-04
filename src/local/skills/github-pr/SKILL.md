@@ -2,7 +2,7 @@
 name: github-pr
 description: "Use when reviewing a GitHub PR, checking its status, or preparing a PR summary. Triggers: 'github-pr', 'PR 상태', 'PR 데이터'."
 argument-hint: <PR_URL or owner/repo#number>
-allowed-tools: Bash, Read, mcp__github__get_pull_request, mcp__github__get_pull_request_reviews, mcp__github__get_pull_request_comments, mcp__github__get_pull_request_files
+allowed-tools: Bash, Read, mcp__github__get_pull_request, mcp__github__get_pull_request_reviews, mcp__github__get_pull_request_comments, mcp__github__get_pull_request_files, mcp__dev-tools__gh
 ---
 
 # GitHub PR Data Extractor
@@ -103,16 +103,20 @@ For inline processing, keep only essential fields:
 
 ## Workflow Actions Reference
 
+In a session whose sandbox `gh` fails TLS (non-admin), call `mcp__dev-tools__gh` with the same arguments as an argv array (it runs as the bot outside the sandbox; repository commands need `-R owner/name`; a refused command says what to use instead). The calls below are its input. In an admin session run the same arguments as `gh` in Bash, the query in single quotes: `gh api graphql -f query='mutation($id: ID!) { … }' -f id="$THREAD_ID"`.
+
 ### Reply to Comment
-```bash
-gh api repos/{owner}/{repo}/pulls/{pr}/comments/{comment.id}/replies -X POST -f body="Reply"
+```json
+{"args": ["api", "repos/<owner/repo>/pulls/<pr-number>/comments/<comment id>/replies", "-X", "POST", "-f", "body=Reply"]}
 ```
 
 ### Resolve Thread
-```bash
-# Query thread ID first (comment.node_id != thread ID)
-gh api graphql -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { reviewThreads(first: 100) { nodes { id comments(first: 1) { nodes { id } } } } } } }' -f id="$PR_NODE_ID"
+Query the thread ID first (`comment.node_id` is not the thread ID; `<PR_NODE_ID>` is the PR's `node_id`):
+```json
+{"args": ["api", "graphql", "-f", "query=query($id: ID!) { node(id: $id) { ... on PullRequest { reviewThreads(first: 100) { nodes { id comments(first: 1) { nodes { id } } } } } } }", "-f", "id=<PR_NODE_ID>"]}
+```
 
-# Then resolve
-gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }' -f id="$THREAD_ID"
+Then resolve:
+```json
+{"args": ["api", "graphql", "-f", "query=mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }", "-f", "id=<THREAD_ID>"]}
 ```

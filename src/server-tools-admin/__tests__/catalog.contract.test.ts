@@ -34,8 +34,9 @@ describe('server-tools catalog', () => {
   });
 
   it('keeps the admin-only set the policy had before the move', () => {
+    // #1578 D3: `phone_call` left server-tools — the phone MCP's `call` is admin-only by name (`env-tool-scope.ts`).
     expect([...ADMIN_ONLY_SERVER_TOOLS.keys()].sort()).toEqual(
-      ['cf_api', 'gh_pr', 'gh_read', 'login', 'phone_call', 'ssh_exec'].map((t) => `mcp__server-tools__${t}`),
+      ['cf_api', 'gh_pr', 'gh_read', 'login', 'ssh_exec'].map((t) => `mcp__server-tools__${t}`),
     );
   });
 
@@ -48,7 +49,7 @@ describe('server-tools catalog', () => {
       ).toEqual([]);
     }
     expect([...NO_SECRET_SERVER_TOOLS].sort()).toEqual(
-      ['list', 'list_service', 'list_stack', 'logs', 'phone_calls', 'ssh_exec'].sort(),
+      ['list', 'list_service', 'list_stack', 'logs', 'ssh_exec'].sort(),
     );
   });
 });

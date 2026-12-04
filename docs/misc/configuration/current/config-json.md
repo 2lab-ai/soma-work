@@ -273,6 +273,15 @@ Every string value above accepts `${VAR}` substitution. Keep DB passwords out of
 
 ### Environment user and `gh_pr` (env-access WU3, #1211)
 
+`gh_pr` is going away (#1578). View a PR with the bot's `mcp__dev-tools__gh`:
+`["pr","view","<n>","-R","<owner>/<repo>","--json","…"]`. Approve and merge with `mcp__dev-tools__gh` and
+`account: "<server>"`, in one of two forms:
+`["api","-X","POST","repos/<owner>/<repo>/pulls/<n>/reviews","-f","event=APPROVE","-f","commit_id=<head SHA>"]` or
+`["pr","merge","<n>","-R","<owner>/<repo>","--match-head-commit","<head SHA>","--squash"]` (or `--merge`, `--rebase`;
+the head SHA is the full 40-character lowercase SHA). It uses the same `github` section below, the same conditions and
+the same ledger; its ledger lines name `tool: "dev-tools.gh"`. Until it is removed, `gh_pr` works as below and its
+answer carries one more block saying so.
+
 A server entry can stand for an environment that acts as its own user: `envUser` names it, and `github` gives it the
 environment's own GitHub token and what it may approve and merge. The token is a `{"$secret": "<name>"}` reference into
 the secret store (`<config dir>/secrets/<name>`); server-tools reads it outside every model sandbox and no model sees it.
@@ -332,10 +341,10 @@ matched to that approval and never to an older one.
 `skills` lists the environment-plugin skills that belong to this environment (`plugin:skill`, or `plugin:*`).
 Entries that share an `envUser` are one environment. When a non-admin asks for one of its skills, the admins' card
 offers **accept (this thread) · reject · this skill always · `<environment>` always**; the last one grants the requester
-every skill of the environment and every server-tools tool on its servers (`ssh_exec` and `gh_pr` included), kept in
+every skill of the environment and every server-tools tool on its servers (`ssh_exec` and GitHub approve · merge included), kept in
 `DATA_DIR/env-skill-grants.json` `perEnvironment` (env-access WU4, #1212). A server-tools call that names one of
 the environment's servers runs for a non-admin only on such a grant, or on a grant of one of its skills. On a server
-that is no environment's, `ssh_exec`, `gh_pr` and `login` stay admin-only.
+that is no environment's, `ssh_exec`, GitHub approve · merge (`gh_pr`, or `gh` with `account`) and `login` stay admin-only.
 
 ### Environment Cloudflare calls (`cf_api`, env-access WU6, #1214)
 
@@ -507,6 +516,10 @@ secrets: give `write` only to an account the environment may run code on.
 
 ### Environment repository reads (`gh_read`, env-access WU5, #1213)
 
+`gh_read` is going away (#1578): read with `mcp__dev-tools__gh` — the bot reads the same repositories (e.g.
+`{"args": ["api", "repos/<owner>/<repo>/…"]}`). Until it is removed it works as below and its answer carries one more
+block saying so.
+
 `gh_read {server, path, query}` GETs one path of the environment's repository with the same `github.token` that
 `gh_pr` uses, outside every model sandbox. `path` is `repos/<owner>/<name>/…` with the repository in `github.repos`
 and no query string (parameters go in `query`: strings, numbers, booleans). It reads only the routes deploy
@@ -523,9 +536,9 @@ is refused. It answers `{path, status, truncated, body}`: a 204 (`pulls/<n>/merg
 `body: null`; a body longer than 200000 characters of JSON comes back cut, as text, with `truncated: true`. The token never comes back: every string of the answer (and a base64 file's decoded content) and GitHub's error message have it replaced with `[redacted]`. Reads are not written to the audit ledger. Like `gh_pr`, it is admin-only except on an
 environment's server for a user that environment's admin granted.
 
-The QA skills (`deploy-qa`, `qa-issue`) read through it when the environment profile names `github.server`, and
-log in through `login` when it maps a role to `qaEnv.logins.<role>` = `{server, account}`. Without `github.server`
-they read through the broker until it is removed (#1214).
+The QA skills (`deploy-qa`, `qa-issue`) and the deploy workflow read GitHub with the bot's `gh` (#1578; a profile's
+`github.server` is ignored). The QA skills log in through `login` when the profile maps a role to
+`qaEnv.logins.<role>` = `{server, account}`.
 
 ### Environment web logins (`login`, env-access WU3b, #1211)
 

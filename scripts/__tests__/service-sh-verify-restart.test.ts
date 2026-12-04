@@ -23,8 +23,17 @@
  * pins that gate), so every run sets it explicitly.
  */
 
-import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -111,38 +120,31 @@ function runVerify(
   args: string[],
   extraPath: string,
   projectDir: string,
-  opts: { withoutHarnessFlag?: boolean } = {},
+  opts: { withoutHarnessFlag?: boolean; basePath?: string } = {},
 ): RunResult {
   const homeStub = path.join(workDir, 'home');
   mkdirSync(path.join(homeStub, 'Library', 'LaunchAgents'), { recursive: true });
   const harness = opts.withoutHarnessFlag ? {} : { SOMA_TEST_HARNESS: '1' };
-  try {
-    const stdout = execFileSync('bash', [SERVICE_SH, 'dev', 'verify-restart', ...args], {
-      env: {
-        ...process.env,
-        PATH: `${extraPath}:${process.env.PATH ?? ''}`,
-        HOME: homeStub,
-        // Force system-daemon mode OFF for every run in this suite, harness
-        // flag or not. The harness gate hides SOMA_SYSTEM_DAEMON_PLIST_OVERRIDE
-        // but not the real /Library/LaunchDaemons/<label>.plist, so on a host
-        // that actually carries it the withoutHarnessFlag case below would fire
-        // `sudo -n /bin/launchctl print system/<label>` at real root from a
-        // unit test (and exit 1 before verify-restart ever ran).
-        SOMA_LAUNCHD_SYSTEM: '0',
-        ...harness,
-        SOMA_PROJECT_DIR_OVERRIDE: projectDir,
-        SOMA_PID_FILE_OVERRIDE: path.join(workDir, 'nonexistent.pid'),
-      },
-      encoding: 'utf-8',
-    });
-    return { status: 0, stdout, stderr: '' };
-  } catch (err: any) {
-    return {
-      status: err.status ?? -1,
-      stdout: String(err.stdout ?? ''),
-      stderr: String(err.stderr ?? ''),
-    };
-  }
+  // spawnSync, not execFileSync: the deploy log carries stderr too, and execFileSync drops it on a zero exit.
+  const r = spawnSync('bash', [SERVICE_SH, 'dev', 'verify-restart', ...args], {
+    env: {
+      ...process.env,
+      PATH: `${extraPath}:${opts.basePath ?? process.env.PATH ?? ''}`,
+      HOME: homeStub,
+      // Force system-daemon mode OFF for every run in this suite, harness
+      // flag or not. The harness gate hides SOMA_SYSTEM_DAEMON_PLIST_OVERRIDE
+      // but not the real /Library/LaunchDaemons/<label>.plist, so on a host
+      // that actually carries it the withoutHarnessFlag case below would fire
+      // `sudo -n /bin/launchctl print system/<label>` at real root from a
+      // unit test (and exit 1 before verify-restart ever ran).
+      SOMA_LAUNCHD_SYSTEM: '0',
+      ...harness,
+      SOMA_PROJECT_DIR_OVERRIDE: projectDir,
+      SOMA_PID_FILE_OVERRIDE: path.join(workDir, 'nonexistent.pid'),
+    },
+    encoding: 'utf-8',
+  });
+  return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
 describe('scripts/service.sh verify-restart — the deploy must prove the restart', () => {
@@ -284,5 +286,311 @@ describe('scripts/service.sh verify-restart — the deploy must prove the restar
     const noVersion = runVerify(['--since', String(since)], bin, projectDir);
     expect(noVersion.status).not.toBe(0);
     expect(noVersion.stdout).toMatch(/requires --version/);
+  });
+});
+
+/**
+ * 2026-12-03: after a verified restart the deploy log also says what the one-time llmux key rotation did on that host
+ * (src/deploy/rotate-llmux-tenant-keys-once.ts) — the boot's outcome and the marker's totals — so a host nobody may
+ * log into is checked from its deploy run. Counts only: the boot line names people and llmux keys, and deploy logs of
+ * this repository are public. It never fails the deploy.
+ */
+describe('scripts/service.sh verify-restart — the one-time llmux key rotation, in counts', () => {
+  const MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03-r2.json';
+  // A key name can look like a count ("] failed 123456"): nothing of this line but the outcome word may be printed.
+  const rotationLine = (epochSeconds: number, outcome = 'partial') =>
+    `[${new Date(epochSeconds * 1000).toISOString()}] [WARN ] [Index] llmux tenant key one-time rotation: ${outcome} (rotated 2, revoked 0, failed 1 [U_ALICE], untouched llmux keys 1 [k-hand jamie-laptop ] failed 123456], marker=/x/${MARKER})`;
+  const writeMarker = (projectDir: string, marker: unknown) => {
+    mkdirSync(path.join(projectDir, 'data'), { recursive: true });
+    writeFileSync(path.join(projectDir, 'data', MARKER), JSON.stringify(marker));
+  };
+
+  it('prints this boot’s outcome and the marker’s totals — no user id, key id or key name', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([rotationLine(since + 7), startupLine(since + 9, VERSION)]);
+    writeMarker(projectDir, {
+      version: 1,
+      done: false,
+      runs: 1,
+      at: '2026-12-03T10:01:00.000Z',
+      rotated: ['U_BOB', 'U_CAROL'],
+      revoked: [],
+      failed: ['U_ALICE'],
+      untouched: [{ id: 'k-hand', name: 'jamie-laptop' }],
+    });
+
+    const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('llmux key rotation (this boot): partial\n');
+    expect(result.stdout).toContain(
+      'llmux key rotation (marker): done=false runs=1 at=2026-12-03T10:01:00.000Z rotated=2 revoked=0 failed=1 untouched=1',
+    );
+    for (const name of ['U_ALICE', 'U_BOB', 'U_CAROL', 'k-hand', 'jamie-laptop', '123456'])
+      expect(result.stdout).not.toContain(name);
+  });
+
+  it('prints how the held keys were used just before the pass — counts only — or that llmux could not say', () => {
+    // The evidence for a host nobody may log into: its people's work went through their own keys (per-person
+    // metering), and whether anything still presented a secret an earlier rotation replaced.
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    const base = {
+      version: 1,
+      done: true,
+      runs: 1,
+      at: '2026-12-03T10:01:00.000Z',
+      rotated: ['U_BOB'],
+      revoked: [],
+      failed: [],
+      untouched: [],
+    };
+    // The deploy log carries both streams: an identifier must appear in neither.
+    const verify = () => {
+      const r = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+      return { status: r.status, stdout: r.stdout, log: r.stdout + r.stderr };
+    };
+
+    writeMarker(projectDir, {
+      ...base,
+      usageBefore: { window: '24h', heldKeys: 19, keysWithRequests: 17, requests: 4210, retiredSecretRequests: 0 },
+    });
+    expect(verify().stdout).toContain(
+      'llmux key use before the pass (marker): window=24h keys-with-requests=17/19 requests=4210 old-secret-requests=0\n',
+    );
+
+    writeMarker(projectDir, { ...base, usageBefore: null });
+    expect(verify().stdout).toContain('llmux key use before the pass (marker): unavailable');
+
+    writeMarker(projectDir, {
+      ...base,
+      usageBefore: {
+        window: 'U_WIN',
+        heldKeys: 'U_HELD',
+        keysWithRequests: -1,
+        requests: 1.5,
+        retiredSecretRequests: '3',
+      },
+    });
+    const odd = verify();
+    expect(odd.status).toBe(0);
+    expect(odd.stdout).toContain('window=? keys-with-requests=?/? requests=? old-secret-requests=?');
+    for (const name of ['U_WIN', 'U_HELD']) expect(odd.log).not.toContain(name);
+
+    // A marker written before the count existed: no line.
+    writeMarker(projectDir, base);
+    const none = verify();
+    expect(none.stdout).toContain('llmux key rotation (marker): done=true');
+    expect(none.log).not.toContain('llmux key use before the pass');
+  }, 30_000);
+
+  it('prints for how many people the `key` handout is on — counts only — so a host nobody may log into shows it is off by default', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    const settings = path.join(projectDir, 'data', 'user-settings.json');
+    // The deploy log carries both streams: an identifier must appear in neither.
+    const verify = () => {
+      const r = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+      return { status: r.status, stdout: r.stdout, log: r.stdout + r.stderr };
+    };
+
+    const missing = verify();
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toContain('llmux key handout (settings): no settings file');
+
+    mkdirSync(path.join(projectDir, 'data'), { recursive: true });
+    writeFileSync(
+      settings,
+      JSON.stringify({
+        U_ALICE: { accepted: true, llmuxKeyAccess: true, slackName: 'alice-name' },
+        U_BOB: { accepted: true },
+        U_CAROL: { accepted: true, llmuxKeyAccess: false },
+        U_DAVE: { accepted: false, llmuxKeyAccess: 'yes' },
+      }),
+    );
+    const out = verify();
+    expect(out.status).toBe(0);
+    expect(out.stdout).toContain('llmux key handout (settings): on for 1 of 4 people\n');
+    for (const name of ['U_ALICE', 'U_BOB', 'U_CAROL', 'U_DAVE', 'alice-name']) expect(out.log).not.toContain(name);
+
+    // At the start: Node's JSON error quotes the first characters of the input, so a reader that let its stderr
+    // through would put it in the log.
+    writeFileSync(settings, 'U_SENTINEL { not json');
+    const bad = verify();
+    // A broken settings file is reported, never a failed deploy.
+    expect(bad.status).toBe(0);
+    expect(bad.stdout).toContain('llmux key handout (settings): unreadable');
+    expect(bad.log).not.toContain('U_SENTINEL');
+  }, 30_000);
+
+  it('an unknown outcome and marker fields of the wrong shape are printed as placeholders, never verbatim', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([rotationLine(since + 7, 'U_SENTINEL'), startupLine(since + 9, VERSION)]);
+    writeMarker(projectDir, {
+      version: 1,
+      done: 'U_DONE',
+      runs: 'U_RUNS',
+      at: 'jamie-laptop',
+      rotated: 'U_ROTATED',
+      revoked: [],
+      failed: [],
+      untouched: [],
+    });
+
+    const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('llmux key rotation (this boot): unrecognized\n');
+    expect(result.stdout).toContain(
+      'llmux key rotation (marker): done=false runs=? at=? rotated=? revoked=0 failed=0 untouched=0',
+    );
+    for (const name of ['U_SENTINEL', 'U_DONE', 'U_RUNS', 'jamie-laptop', 'U_ROTATED'])
+      expect(result.stdout).not.toContain(name);
+    // A number-only or partial timestamp is not an ISO time either.
+    writeMarker(projectDir, {
+      version: 1,
+      done: true,
+      runs: 1,
+      at: '12345678901234567890',
+      rotated: [],
+      revoked: [],
+      failed: [],
+      untouched: [],
+    });
+    expect(
+      runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir).stdout,
+    ).toContain(' at=? ');
+  });
+
+  it('a rotation line from an earlier boot is not this boot’s; no marker says so — and the deploy still passes', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([rotationLine(since - 3600), startupLine(since + 9, VERSION)]);
+
+    const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('llmux key rotation (this boot): no line since this restart');
+    expect(result.stdout).toContain('llmux key rotation (marker): none');
+  });
+
+  it('an ISO time followed by anything else is not an ISO time: at=?, the suffix printed nowhere', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    writeMarker(projectDir, {
+      version: 1,
+      done: true,
+      runs: 1,
+      at: '2026-12-03T10:01:00.000Z U_SENTINEL_KEY',
+      rotated: [],
+      revoked: [],
+      failed: [],
+      untouched: [],
+    });
+
+    const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+
+    expect(result.stdout).toContain(' at=? ');
+    expect(result.stdout).not.toContain('U_SENTINEL_KEY');
+    expect(result.stderr).not.toContain('U_SENTINEL_KEY');
+  });
+
+  it('finds node at $NODE_PATH when PATH has none (the Verify step runs in a non-login shell)', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    writeMarker(projectDir, {
+      version: 1,
+      done: true,
+      runs: 1,
+      at: '2026-12-03T10:01:00.000Z',
+      rotated: ['U_A'],
+      revoked: [],
+      failed: [],
+      untouched: [],
+    });
+    // service.sh sets NODE_PATH from `which node`, else $HOME/.nvm/versions/node/v25.2.1/bin: put a node there that
+    // leaves a trace and runs the real one.
+    const nvmBin = path.join(workDir, 'home', '.nvm', 'versions', 'node', 'v25.2.1', 'bin');
+    mkdirSync(nvmBin, { recursive: true });
+    const trace = path.join(workDir, 'nvm-node-used');
+    writeFileSync(path.join(nvmBin, 'node'), `#!/bin/bash\necho used > '${trace}'\nexec '${process.execPath}' "$@"\n`);
+    chmodSync(path.join(nvmBin, 'node'), 0o755);
+
+    // A PATH with every system tool but node — a host may ship /usr/bin/node, which would win over $NODE_PATH.
+    const sysBin = path.join(workDir, 'sysbin-without-node');
+    mkdirSync(sysBin, { recursive: true });
+    // Names, not existsSync: /bin may alias /usr/bin (usr-merged Linux), and existsSync follows a dangling link.
+    const linked = new Set<string>(['node']);
+    for (const dir of ['/usr/bin', '/bin', '/usr/sbin', '/sbin']) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (linked.has(name)) continue;
+        linked.add(name);
+        symlinkSync(path.join(dir, name), path.join(sysBin, name));
+      }
+    }
+
+    const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir, {
+      basePath: sysBin,
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('llmux key rotation (marker): done=true runs=1');
+    expect(existsSync(trace)).toBe(true);
+  });
+
+  it('reads the marker where the bot keeps its data: SOMA_DATA_DIR from the deployment .env', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    const elsewhere = path.join(workDir, 'shared-data');
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(path.join(projectDir, '.env'), `SLACK_X=1\nSOMA_DATA_DIR="${elsewhere}"\n`);
+    writeFileSync(
+      path.join(elsewhere, MARKER),
+      JSON.stringify({
+        version: 1,
+        done: true,
+        runs: 2,
+        at: '2026-12-03T10:01:00.000Z',
+        rotated: ['U_A', 'U_B'],
+        revoked: [],
+        failed: [],
+        untouched: [],
+      }),
+    );
+
+    const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+
+    expect(result.stdout).toContain(
+      'llmux key rotation (marker): done=true runs=2 at=2026-12-03T10:01:00.000Z rotated=2',
+    );
+  });
+
+  it('an unreadable marker is reported, not fatal', () => {
+    const since = Math.floor(Date.now() / 1000);
+    const bin = installFakes({ livePid: process.pid, lstart: lstartFor(since + 5) });
+    const projectDir = writeLog([startupLine(since + 9, VERSION)]);
+    mkdirSync(path.join(projectDir, 'data'), { recursive: true });
+    // The parse error must not echo the file (it may hold names) to the public log, on stdout or stderr.
+    writeFileSync(path.join(projectDir, 'data', MARKER), '{ "untouched": [{ "name": "U_SENTINEL_KEY" } oops');
+
+    const result = runVerify(['--since', String(since), '--version', VERSION, '--timeout', '0'], bin, projectDir);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('llmux key rotation (marker): unreadable');
+    expect(result.stdout).not.toContain('U_SENTINEL_KEY');
+    expect(result.stderr).not.toContain('U_SENTINEL_KEY');
   });
 });

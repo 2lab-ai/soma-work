@@ -15,7 +15,7 @@
  * The action handler enforces this; the blocks only carry addressing.
  */
 
-import type { CronJob } from 'somalib/cron/cron-storage';
+import { type CronJob, describeCronPrecheck } from 'somalib/cron/cron-storage';
 import { AVAILABLE_MODELS } from '../user-settings-store';
 import { userMention } from './user-mention';
 
@@ -142,17 +142,21 @@ function describeTargetShort(job: CronJob): string {
  */
 function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
   const ownerStr = showOwner ? ` · owner ${userMention(job.owner)}` : '';
-  const last = job.lastRunMinute || 'never';
+  // The last real fire. lastRunMinute is the dedup key, which a precheck skip also advances.
+  const last = job.lastRunAt ? job.lastRunAt.slice(0, 16) : 'never';
   const prompt = job.prompt.length > 80 ? `${job.prompt.substring(0, 80)}…` : job.prompt;
   const settings = `현재 설정 → 모델: *${describeModelShort(job)}* · 출력: *${describeTargetShort(job)}* · 모드: *${job.mode === 'fastlane' ? '⚡fastlane' : 'default'}*`;
   // Who else may pull the ▶ trigger. Silent when nobody was granted, so the
   // usual card is unchanged — and auditable the moment a grant exists.
   const allow = job.runAllowlist?.length ? `\n실행 허용: ${job.runAllowlist.map((u) => `<@${u}>`).join(', ')}` : '';
+  // Set only in the jobs file on the host — read-only here, no button changes it.
+  const precheckLine = describeCronPrecheck(job.precheck);
+  const precheck = precheckLine ? `\n사전 검사 (호스트 설정): \`${precheckLine}\`` : '';
   return {
     type: 'section',
     text: {
       type: 'mrkdwn',
-      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${allow}\n↳ _${prompt}_`,
+      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${allow}${precheck}\n↳ _${prompt}_`,
     },
   };
 }

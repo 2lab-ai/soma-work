@@ -318,6 +318,8 @@ interface SerializedSession {
   shutdownNotificationSent?: boolean;
   shutdownNotifiedAt?: number;
   wasWorkingAtShutdown?: boolean;
+  /** 재개 대기 — see ConversationSession. */
+  resumeHeldAt?: number;
   // Error auto-retry (#351): due time, owning run, budget and error context of
   // a pending retry, so a restart can re-arm it. The timer handle is runtime-only.
   pendingRetryAt?: number;
@@ -619,11 +621,33 @@ export interface CrashRecoveredSession {
    */
   shouldAutoResume: boolean;
   /**
+   * The previous process ended without its graceful shutdown across a host boot, and
+   * this session's cut turn would have been resumed: it is not (`shouldAutoResume` is false) —
+   * it waits for a person (재개 대기), and `notifyCrashRecovery` tells its thread
+   * so. Absent otherwise. See {@link SessionRegistry.isResumeHeldAfterUncleanExit}.
+   */
+  resumeHeld?: true;
+  /**
    * #966 — the subagents this restart stopped (the session's registry, read
    * before the load marked them `unknown`), named in the restart resume so the
    * model can `SendMessage` each one. Absent when none.
    */
   stoppedAgents?: StoppedAgentRef[];
+}
+
+/** How the last load reads the previous process's end. */
+export interface LoadSessionsOptions {
+  /**
+   * The host booted since the previous process started (`noteHostBoot`, src/host-boot.ts). An unclean end
+   * across a host boot (a panic, a power loss) holds the sessions for a person; an unclean end on a host that
+   * stayed up (a watchdog exit, an uncaught exception, a supervisor SIGKILL) resumes them as before. Default false.
+   */
+  hostRebooted?: boolean;
+  /**
+   * `SOMA_CRASH_AUTORESUME` — resume even after an unclean end across a host boot (the behaviour before
+   * 2026-12-01).
+   */
+  autoResumeAfterUncleanExit?: boolean;
 }
 
 /** An incident attempt the restart left owing Eagle a result (posted by SlackHandler.notifyCrashRecovery). */
@@ -759,6 +783,7 @@ export class SessionRegistry {
   private expiryCallbacks?: SessionExpiryCallbacks;
   private beforeSessionDelete?: BeforeSessionDeleteCallback;
   private _crashRecoveredSessions: CrashRecoveredSession[] = [];
+  private _resumeHeldAfterUncleanExit = false;
   private _incidentResultsOwed: IncidentResultOwed[] = [];
 
   /**
@@ -1549,6 +1574,12 @@ export class SessionRegistry {
   recordSessionChainEnd(
     sessionKey: string,
     end: { outcome: TurnOutcomeRecord['outcome']; reason?: string; at?: number },
+    /**
+     * `hold` (재개 대기, 2026-12-01) — a held child's cut turn: the event is recorded on the epic, the epic is marked
+     * held (`resumeHeldAt`, saved with it) and its listener is not told — no wake now, and the waker skips a held
+     * epic until a person writes in its thread.
+     */
+    opts: { hold?: boolean } = {},
   ): void {
     const session = this.sessions.get(normalizeSessionKey(sessionKey));
     if (!session || !session.parentTaskId || !session.taskId) return;
@@ -1571,12 +1602,17 @@ export class SessionRegistry {
       at,
     };
     const epicChange = this.addChainEndEvent(session, { key: turnId, outcome: end.outcome, turnId, at });
+    const heldBefore = epicChange?.epic.resumeHeldAt;
+    if (epicChange && opts.hold) epicChange.epic.resumeHeldAt ??= at;
     this.saveOrUndo(() => {
       session.lastTurnOutcome = previous;
-      if (epicChange) epicChange.epic.epicEvents = epicChange.before;
+      if (epicChange) {
+        epicChange.epic.epicEvents = epicChange.before;
+        epicChange.epic.resumeHeldAt = heldBefore;
+      }
     });
     const epicKey = epicChange ? this.keyOfSession(epicChange.epic) : undefined;
-    if (epicKey) {
+    if (epicKey && !opts.hold) {
       try {
         this.epicEventListener?.(epicKey);
       } catch (err) {
@@ -2220,6 +2256,9 @@ export class SessionRegistry {
     session.activityStateChangedAt = Date.now();
     // New work: a person's earlier stop no longer speaks for this session (Z 2026-11-23).
     if (state === 'working') clearPersonStop(session);
+    // A run opened, by any path (a person's message, `goal resume`, the goal loop, a host turn): the 재개 대기 hold
+    // is over — saved, so a later boot neither holds its follow-ups nor skips it in the epic scan.
+    const holdEnded = state === 'working' && this.endResumeHold(session);
 
     this.logger.debug('Activity state changed', {
       channelId,
@@ -2234,8 +2273,9 @@ export class SessionRegistry {
       /* fire-and-forget */
     }
 
-    // Persist on idle and on entering or leaving waiting (#1072) — working starts every turn.
-    if (state === 'waiting' || (leftWaiting && state !== 'idle')) this.saveSessions();
+    // Persist on idle and on entering or leaving waiting (#1072) — working starts every turn (not saved by itself,
+    // except when it ended a 재개 대기 hold).
+    if (state === 'waiting' || (leftWaiting && state !== 'idle') || holdEnded) this.saveSessions();
     // #1292 — a session waiting on its user's answer runs no turn either: the cron fires queued behind its
     // last turn run now. Only those: the goal loop (the post-drain hook below) still waits for the answer.
     if (state === 'waiting') this.drainOnIdleCallbacks(this.getSessionKey(channelId, threadTs));
@@ -2252,6 +2292,13 @@ export class SessionRegistry {
     }
   }
 
+  /** 재개 대기 — a run opened in the session: its hold marker goes. Returns whether there was one (save it). */
+  private endResumeHold(session: ConversationSession): boolean {
+    if (typeof session.resumeHeldAt !== 'number') return false;
+    session.resumeHeldAt = undefined;
+    return true;
+  }
+
   /**
    * Set activity state by session key
    */
@@ -2266,6 +2313,7 @@ export class SessionRegistry {
     session.activityState = state;
     session.activityStateChangedAt = Date.now();
     if (state === 'working') clearPersonStop(session); // new work (see setActivityState)
+    if (state === 'working' && this.endResumeHold(session)) this.saveSessions(); // a run opened (see setActivityState)
     this.logger.debug('Activity state changed', { sessionKey, state });
 
     // Notify dashboard WebSocket clients (was missing — caused stale dashboard state)
@@ -3831,6 +3879,18 @@ export class SessionRegistry {
     this._crashRecoveredSessions = [];
   }
 
+  /**
+   * Decided by the last `loadSessions()`, over the whole file: the previous process ended without its graceful
+   * shutdown (no session carries `shutdownNotificationSent` — `notifyShutdown` stamps every session that has a
+   * model session id and saves before its posts, so its absence means that path never ran), the host booted since
+   * that process started (a panic, a power loss — `LoadSessionsOptions.hostRebooted`), and the operator did not opt
+   * back into auto-resume. While true the boot starts no turn on its own: every session it would have started
+   * waits for a person (재개 대기).
+   */
+  isResumeHeldAfterUncleanExit(): boolean {
+    return this._resumeHeldAfterUncleanExit;
+  }
+
   /** Incident attempts the last load found owing Eagle a result. Taken once: the list is emptied. */
   takeIncidentResultsOwed(): IncidentResultOwed[] {
     const owed = this._incidentResultsOwed;
@@ -3970,6 +4030,7 @@ export class SessionRegistry {
             shutdownNotificationSent: session.shutdownNotificationSent,
             shutdownNotifiedAt: session.shutdownNotifiedAt,
             wasWorkingAtShutdown: session.wasWorkingAtShutdown,
+            resumeHeldAt: session.resumeHeldAt,
             // Pending error auto-retry (#351): the timer dies with the process,
             // so its due time, budget and context are what startup re-arms from.
             pendingRetryAt: session.pendingRetryAt,
@@ -4386,9 +4447,10 @@ export class SessionRegistry {
     this.addCarriedRaw(tornSidecar);
   }
 
-  loadSessions(): number {
+  loadSessions(opts: LoadSessionsOptions = {}): number {
     this.sweepOrphanSaveTempFiles();
     this.loadSafeguardTombstones();
+    this._resumeHeldAfterUncleanExit = false;
     try {
       if (!fs.existsSync(SESSIONS_FILE)) {
         this.logger.debug('No sessions file found');
@@ -4414,6 +4476,26 @@ export class SessionRegistry {
       const epicTreeExempt = exemptEpicTreeTaskIds(Array.isArray(sessionsArray) ? sessionsArray : []);
       this._crashRecoveredSessions = [];
       this._incidentResultsOwed = [];
+      // 2026-12-01 — a host panicked from builds its sessions ran; after each reboot the boot resumed the same
+      // sessions and the builds panicked it again. Without the graceful shutdown's stamp on any session the previous
+      // process ended uncleanly: nothing is resumed on its own, each session waits for a person.
+      // Only across a host boot: a process-only unclean end (watchdog exit, uncaught exception, SIGKILL) on a
+      // host that stayed up starts no such loop, and resumes as before.
+      const anySession = Array.isArray(sessionsArray) && sessionsArray.length > 0;
+      const gracefulStop = anySession && sessionsArray.some((s) => s?.shutdownNotificationSent === true);
+      const uncleanReboot = anySession && !gracefulStop && opts.hostRebooted === true;
+      const holdResume = uncleanReboot && opts.autoResumeAfterUncleanExit !== true;
+      this._resumeHeldAfterUncleanExit = holdResume;
+      let heldCutTurns = 0;
+      if (anySession && !gracefulStop) {
+        this.logger.warn(
+          holdResume
+            ? 'Previous process ended without a graceful shutdown and the host booted since — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
+            : uncleanReboot
+              ? 'Previous process ended without a graceful shutdown and the host booted since — SOMA_CRASH_AUTORESUME is on: cut turns resume'
+              : 'Previous process ended without a graceful shutdown on a host that stayed up — cut turns resume',
+        );
+      }
 
       for (const serialized of sessionsArray) {
         const lastActivity = new Date(serialized.lastActivity);
@@ -4525,6 +4607,7 @@ export class SessionRegistry {
           shutdownNotificationSent: serialized.shutdownNotificationSent,
           shutdownNotifiedAt: serialized.shutdownNotifiedAt,
           wasWorkingAtShutdown: serialized.wasWorkingAtShutdown,
+          resumeHeldAt: finiteStamp(serialized.resumeHeldAt),
           pendingRetryAt: restoredRetryAt,
           pendingRetrySessionId:
             restoredRetryAt !== undefined && typeof serialized.pendingRetrySessionId === 'string'
@@ -4810,6 +4893,10 @@ export class SessionRegistry {
         //   (uncaughtException path saves but doesn't notify). Fall back to
         //   the persisted `activityState`: if non-idle, the session was
         //   actively processing and the user is still waiting for output.
+        //   When the whole file carries no marker (`holdResume`), the previous
+        //   process ended uncleanly: the cut turn is not resumed — it waits for
+        //   a person (`resumeHeld`, 재개 대기). In a graceful boot a record the
+        //   shutdown could not reach still resumes as before.
         // A session that went to sleep while the process was down is not resumed:
         // it still gets the restart notice it was promised (symmetry), never an auto-resume.
         if (serialized.shutdownNotificationSent) {
@@ -4826,17 +4913,33 @@ export class SessionRegistry {
               !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped),
             ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
           });
-        } else if (!sleptOnLoad && serialized.activityState && serialized.activityState !== 'idle') {
+        } else if (
+          !sleptOnLoad &&
+          ((serialized.activityState && serialized.activityState !== 'idle') ||
+            // A held boot that died after saving its holds and before telling them: this one tells them.
+            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
+        ) {
+          const cutTurn =
+            (serialized.activityState === 'working' && !stoppedByPerson) ||
+            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
+          const held = cutTurn && holdResume;
+          if (held) {
+            // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
+            // otherwise resume the cut turn from the stale state.
+            session.resumeHeldAt ??= now;
+            heldCutTurns++;
+          }
           this._crashRecoveredSessions.push({
             channelId: serialized.channelId,
             threadTs: serialized.threadTs,
             ownerId: serialized.ownerId || serialized.userId,
             ownerName: serialized.ownerName,
-            activityState: serialized.activityState,
+            activityState: serialized.activityState || 'idle',
             sessionKey: derivedKey,
             title: serialized.title,
             workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot = serialized.activityState === 'working' && !stoppedByPerson),
+            shouldAutoResume: (resumeOnBoot = cutTurn && !held),
+            ...(held ? { resumeHeld: true as const } : {}),
             ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
           });
         }
@@ -4877,7 +4980,26 @@ export class SessionRegistry {
           `Settled ${settledIncidentCount} incident attempt(s) cut by the restart, ${this._incidentResultsOwed.length} result(s) owed`,
         );
       }
-      if (sleptOnLoadCount > 0 || mintedTaskIdCount > 0 || archivedDashboardTasks > 0 || settledIncidentCount > 0) {
+      // The graceful shutdown's stamps are read: off the sessions and off disk now, before anything runs. Left
+      // until a later pass, a crash right after this boot (a resumed workload taking the host down) found them
+      // and read another graceful stop. The recovery records keep what they said; `wasWorkingAtShutdown` stays
+      // for the boot's recovery passes, which clear it.
+      let stampsConsumed = 0;
+      for (const live of this.sessions.values()) {
+        if (live.shutdownNotificationSent || live.shutdownNotifiedAt !== undefined) {
+          live.shutdownNotificationSent = false;
+          live.shutdownNotifiedAt = undefined;
+          stampsConsumed++;
+        }
+      }
+      if (
+        sleptOnLoadCount > 0 ||
+        mintedTaskIdCount > 0 ||
+        archivedDashboardTasks > 0 ||
+        settledIncidentCount > 0 ||
+        stampsConsumed > 0 ||
+        heldCutTurns > 0
+      ) {
         this.saveSessions();
       }
 

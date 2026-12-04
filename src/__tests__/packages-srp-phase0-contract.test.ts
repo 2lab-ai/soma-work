@@ -20,9 +20,11 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const internalServers = [
   { id: 'agent', dir: 'agent', basename: 'agent-mcp-server' },
   { id: 'cron', dir: 'cron', basename: 'cron-mcp-server' },
+  { id: 'dev-tools', dir: 'dev-tools', basename: 'dev-tools-mcp-server' },
   { id: 'mcp-tool-permission', dir: 'mcp-tool-permission', basename: 'mcp-tool-permission-mcp-server' },
   { id: 'model-command', dir: 'model-command', basename: 'model-command-mcp-server' },
   { id: 'permission', dir: 'permission', basename: 'permission-mcp-server' },
+  { id: 'phone', dir: 'phone', basename: 'phone-mcp-server' },
   { id: 'server-tools', dir: 'server-tools', basename: 'server-tools-mcp-server' },
   { id: 'slack-mcp', dir: 'slack-mcp', basename: 'slack-mcp-server' },
   { id: 'user-action', dir: 'user-action', basename: 'user-action-mcp-server' },

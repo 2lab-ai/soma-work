@@ -48,6 +48,19 @@ export interface ConversationSession {
   personStoppedWorkAt?: number;
 }
 
+/** One session `stampShutdown` marked, for `postShutdownNotices` to tell. */
+export interface ShutdownStamp {
+  key: string;
+  session: ConversationSession;
+  wasWorking: boolean;
+}
+
+/** What `stampShutdown` did: the sessions to tell, and how to take it all back (a shutdown that did not go through). */
+export interface ShutdownStamping {
+  stamps: ShutdownStamp[];
+  undo(): void;
+}
+
 /**
  * The work a session is on now: its turn leg's start, or — before a leg begins (a turn still being prepared, a button
  * that marks the session working first) — the moment it last changed state.
@@ -1251,11 +1264,21 @@ export class SessionUiManager {
    * (covered by `restart-notification-symmetry.test.ts`) still holds.
    */
   async notifyShutdown(): Promise<void> {
-    const shutdownText = `🔄 *서버 재시작 중*\n\n서버가 재시작됩니다. 잠시 후 다시 대화를 이어갈 수 있습니다.\n세션이 저장되었으므로 서버 재시작 후에도 대화 내용이 유지됩니다.`;
+    await this.postShutdownNotices(this.stampShutdown().stamps);
+  }
 
+  /**
+   * The synchronous half of {@link notifyShutdown}: the stamps on every session it will tell, and nothing awaited.
+   * The host saves right after it, BEFORE {@link postShutdownNotices}: the posts go one by one through the Slack
+   * rate limiter, and the supervisor SIGKILLs the daemon 4 s after SIGTERM — with enough sessions the save after
+   * the posts never ran, no stamp reached disk, and the next boot read the deploy as an unclean end (2026-12-01).
+   * The host runs it first of all in its shutdown (`SlackHandler.stampShutdownAndSave`); `undo` puts every field back
+   * when that shutdown does not go through.
+   */
+  stampShutdown(): ShutdownStamping {
     const sessions = this.claudeHandler.getAllSessions();
-    const notifyPromises: Promise<void>[] = [];
-
+    const stamped: ShutdownStamp[] = [];
+    const restore: Array<() => void> = [];
     for (const [key, session] of sessions.entries()) {
       // An Eagle incident thread is read only by the eagle-eye poller: no
       // notice, and none of the stamps below — the restart side settles an
@@ -1275,7 +1298,11 @@ export class SessionUiManager {
           session.activityState !== 'idle' &&
           incident.incidentAttemptPublishedId !== attemptId
         ) {
+          const owedBefore = incident.incidentResultOwedId;
           incident.incidentResultOwedId = attemptId;
+          restore.push(() => {
+            incident.incidentResultOwedId = owedBefore;
+          });
         }
         continue;
       }
@@ -1286,46 +1313,66 @@ export class SessionUiManager {
         // (very likely) post-completion 'idle' state.
         // A session a person stopped since its turn began is not working, whatever its state still says.
         const wasWorkingSnapshot = session.activityState === 'working' && !stoppedByPersonSinceTurnStart(session);
-        const stampedAt = Date.now();
-
-        // Stamp the recovery marker optimistically. saveSessions() in
-        // the parent cleanup runs synchronously right after our
-        // Promise.race deadline, so if our postMessage is still
-        // in-flight at that point, the marker is already on disk and
-        // the restart side can recover the session. Synchronous
-        // failures (channel_not_found) clear the marker in the catch
-        // branch below before the function returns.
+        // Stamp the recovery marker optimistically: the caller saves before
+        // the posts; a post that fails clears it again (the caller's final
+        // save writes that).
+        const before = {
+          sent: session.shutdownNotificationSent,
+          at: session.shutdownNotifiedAt,
+          working: session.wasWorkingAtShutdown,
+        };
         session.shutdownNotificationSent = true;
-        session.shutdownNotifiedAt = stampedAt;
+        session.shutdownNotifiedAt = Date.now();
         session.wasWorkingAtShutdown = wasWorkingSnapshot;
-
-        const promise = (async () => {
-          try {
-            await this.slackApi.postMessage(session.channelId, shutdownText, {
-              threadTs: session.threadTs,
-            });
-            this.logger.debug('Sent shutdown notification', {
-              sessionKey: key,
-              channel: session.channelId,
-              wasWorking: wasWorkingSnapshot,
-            });
-          } catch (error) {
-            // Channel inaccessible (deleted, restricted, etc.). Clear
-            // the optimistic stamp so loadSessions doesn't send a
-            // restart message the user can't see, and so auto-resume
-            // doesn't fire into a dead channel.
-            session.shutdownNotificationSent = false;
-            session.shutdownNotifiedAt = undefined;
-            session.wasWorkingAtShutdown = false;
-            this.logger.error('Failed to send shutdown notification', {
-              sessionKey: key,
-              error,
-            });
-          }
-        })();
-        notifyPromises.push(promise);
+        restore.push(() => {
+          session.shutdownNotificationSent = before.sent;
+          session.shutdownNotifiedAt = before.at;
+          session.wasWorkingAtShutdown = before.working;
+        });
+        stamped.push({ key, session, wasWorking: wasWorkingSnapshot });
       }
     }
+    return {
+      stamps: stamped,
+      undo: () => {
+        for (const put of restore) put();
+      },
+    };
+  }
+
+  /**
+   * The posting half of {@link notifyShutdown}: tell each session that was WORKING at the stamp, bounded at 5 s.
+   * Every session with a model session is stamped (the next boot reads a graceful stop from them); only a cut turn
+   * is worth a message — a busy host posted into ~290 idle threads on each deploy (2026-12-01).
+   */
+  async postShutdownNotices(stamped: ShutdownStamp[]): Promise<void> {
+    const shutdownText = `🔄 *서버 재시작 중*\n\n서버가 재시작됩니다. 잠시 후 다시 대화를 이어갈 수 있습니다.\n세션이 저장되었으므로 서버 재시작 후에도 대화 내용이 유지됩니다.`;
+    const notifyPromises = stamped
+      .filter((s) => s.wasWorking)
+      .map(async ({ key, session, wasWorking }) => {
+        try {
+          await this.slackApi.postMessage(session.channelId, shutdownText, {
+            threadTs: session.threadTs,
+          });
+          this.logger.debug('Sent shutdown notification', {
+            sessionKey: key,
+            channel: session.channelId,
+            wasWorking,
+          });
+        } catch (error) {
+          // Channel inaccessible (deleted, restricted, etc.). Clear
+          // the optimistic stamp so loadSessions doesn't send a
+          // restart message the user can't see, and so auto-resume
+          // doesn't fire into a dead channel.
+          session.shutdownNotificationSent = false;
+          session.shutdownNotifiedAt = undefined;
+          session.wasWorkingAtShutdown = false;
+          this.logger.error('Failed to send shutdown notification', {
+            sessionKey: key,
+            error,
+          });
+        }
+      });
 
     if (notifyPromises.length > 0) {
       this.logger.info(`Sending shutdown notifications to ${notifyPromises.length} sessions`);

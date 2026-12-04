@@ -70,6 +70,14 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 적용 후 `cron_list`를 다시 호출해 변경된 상태를 보여주고 종료한다. 스케줄러는 매 tick마다 디스크에서 다시 읽으므로 재시작 없이 다음 분부터 반영된다.
 
+## precheck (호스트 전용 — 보여주기만 한다)
+
+- 잡에 `precheck: { path, args?, timeoutMs? }`가 있으면 예약 실행마다 세션을 열기 전에 호스트 스크립트를 먼저 돌린다 (셸 없이, 스크립트 폴더에서, PATH·HOME만 넘김; 기본 20초·최대 120초). exit 0 = 실행, exit 1 = 조용히 건너뜀(히스토리 `skipped`, 연속분은 한 줄 `×N`), 그 밖(다른 exit·타임아웃·설정 오류) = 실행 안 함 + 경고 + 히스토리 `failed`.
+- 예: `*/10 * * * *` 잡 + `{"path": "/srv/prechecks/work-due.sh", "args": ["deploy/staging"]}` → 새 배포가 있을 때만 세션이 열린다.
+- 스크립트는 호스트 env `SOMA_CRON_PRECHECK_DIR` 안(심볼릭 링크 해석 후)의 실행 파일이어야 한다. 미설정이면 기능이 꺼져 있고, precheck가 있는 잡은 실행되지 않는다.
+- 호스트의 `cron-jobs.json`을 직접 고쳐서만 설정한다. `cron_create`/`cron_update`는 precheck를 설정·변경·삭제하지 못한다 — 요청받으면 호스트 운영자 몫이라고 답한다. `cron_list`의 `precheck:… (host-set, read-only)`는 그대로 보여준다.
+- 수동 실행(▶ / `cron run`)은 precheck를 거치지 않는다.
+
 ## Anti-patterns
 
 - 리스트만 보여주고 변경 버튼 없이 끝내기 — 이 스킬의 존재 이유가 "쉽게 선택하고 변경"이다.

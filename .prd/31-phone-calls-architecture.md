@@ -3,15 +3,15 @@
 Status: in-progress
 
 > 한 줄 결론: 데몬의 `PhoneService`가 환경마다 한국AI통신 연결 하나를 들고, 통화마다 자체 음성 세션
-> (`PhoneVoiceSession`: 말 감지 → 받아쓰기 → `query()` 대화 → 문장 합성)을 돌린다. server-tools는 `DATA_DIR`의 요청
-> 파일로 데몬에 발신을 맡기고 통화 기록 파일을 읽는다. 대시보드는 통화 기록을 대화의 첨부 칸 카드와 통화 보기 창으로 그린다.
+> (`PhoneVoiceSession`: 말 감지 → 받아쓰기 → `query()` 대화 → 문장 합성)을 돌린다. 내부 MCP `phone`(#1578 D3 전에는
+> server-tools)은 `DATA_DIR`의 요청 파일로 데몬에 발신을 맡기고 통화 기록 파일을 읽는다. 대시보드는 통화 기록을 대화의 첨부 칸 카드와 통화 보기 창으로 그린다.
 
 ## 0. 미니맵
 
 ```
 31 전화 아키텍처
-├─ 1. 흐름 한 장          ─ 모델 → server-tools → 요청 파일 → 데몬 → 플랫폼 → 휴대폰
-├─ 2. 모듈 지도           ─ src/phone/* · server-tools · 대시보드 · 배선
+├─ 1. 흐름 한 장          ─ 모델 → phone MCP → 요청 파일 → 데몬 → 플랫폼 → 휴대폰
+├─ 2. 모듈 지도           ─ src/phone/* · phone MCP · 대시보드 · 배선
 ├─ 3. 음성 세션           ─ VAD · 받아쓰기 · 대화 모델 · 문장 합성 · 끼어들기 · 첫 마디 · 끊기
 ├─ 4. 데이터              ─ 설정 절 · 요청/결과 파일 · 통화 기록 · 작업 이벤트
 ├─ 5. 대시보드            ─ REST · WebSocket · 카드 · 통화 보기
@@ -21,7 +21,7 @@ Status: in-progress
 ## 1. 흐름
 
 ```
-모델 ──phone_call──► server-tools(stdio, 샌드박스 밖)
+모델 ──mcp__phone__call──► phone MCP(stdio, 샌드박스 밖)
                        │ 검증(환경 phone 절 · 번호 · allowTo · 요청자) · 감사 intent
                        ▼
                DATA_DIR/phone/requests/<rid>.json ──(fs.watch + 1 s poll)──► 데몬 PhoneService
@@ -52,11 +52,11 @@ Status: in-progress
 | `src/phone/phone-service.ts` | 환경별 `ClawOpsAgent` 연결, 발신, 수신 선별, 요청 파일 감시, 수신 요약 DM. 30초마다 설정을 다시 읽어 `phone` 절이 생기거나(시크릿이 나중에 놓여도) 바뀌거나 빠지면 그 회선을 열고 · 다시 열고 · 닫는다 — 재시작 없음, 통화 중인 회선은 통화가 끝난 뒤 |
 | `src/phone/koreaaitel.ts` | SDK 로드(`require('@koreaaitel/sdk/agent')`)와 우리가 쓰는 좁은 타입 |
 | `src/agent-runtime/voice-dialog.ts` | 입력 스트림 `query()` 어댑터(통화 대화): 텍스트 델타 · 도구 · 턴 끝 이벤트 |
-| `packages/mcp-servers/server-tools/env-phone.ts` | `phone_call` · `phone_calls` (요청 파일 쓰기, 통화 기록 읽기) |
+| `packages/mcp-servers/phone/phone-mcp-server.ts` · `env-phone.ts` | `call {line, to, purpose…}` · `calls {line, call_id?, wait_seconds?}` (요청 파일 쓰기, 통화 기록 읽기; 원장 `tool: phone.call`). #1578 D3에서 server-tools `phone_call` · `phone_calls`를 옮겼다([`44`](44-dev-tools-split-architecture.md) §4) |
 | `src/conversation/phone-routes.ts` | 대시보드 REST(목록 · 한 통화), 권한 |
 | `src/conversation/dashboard.ts` | 카드(첨부 칸) · 통화 보기 창 · WS `phone_call_update` |
 | `src/index.ts` | `PhoneService` 기동 · 정지, 갱신 → 대시보드 방송 |
-| `src/mcp-config-builder.ts` | server-tools에 `SOMA_PHONE_DIR` · `SOMA_PHONE_CONTEXT`(채널 · 스레드 · 대화 ID) |
+| `src/mcp-config-builder.ts` | `buildPhoneServer`: `phone` 절이 있는 서버가 하나라도 있으면 phone MCP를 띄우고 `SOMA_CONFIG_FILE` · `SOMA_AUDIT_DIR` · `SOMA_PHONE_DIR` · `SOMA_PHONE_CONTEXT`(채널 · 스레드 · 대화 ID) · `SOMA_REQUESTER`를 준다(비밀 저장소는 주지 않는다) |
 
 ## 3. 음성 세션 (`PhoneVoiceSession`)
 
@@ -111,7 +111,7 @@ SDK는 세션 객체 하나를 모든 통화에 쓴다. 그래서 래퍼 하나�
    (`playEndAt`). 전사의 에이전트 줄은 그 문장 합성을 시작할 때 쓴다.
 4. **끼어들기** — `clearAudio()`, 합성 중단(AbortController), 큐 비우기, 생성 중이면 `interrupt()`. 끊긴 문장은 전사에
    `interrupted: true`.
-5. **첫 마디** — 발신: `phone_call`을 받으면 대화 모델에 "[연결 대기 — 상대가 받으면 할 첫 마디]"를 보내 첫 문장들을
+5. **첫 마디** — 발신: `call`을 받으면 대화 모델에 "[연결 대기 — 상대가 받으면 할 첫 마디]"를 보내 첫 문장들을
    만들고 합성해 버퍼에 둔다. 상대가 받은 뒤 상대 첫 말이 끝나거나 1.2 s 조용하면 버퍼를 보낸다. 수신: 설정의
    `inbound.greeting`을 기동 때 합성해 두고 받는 즉시 보낸다.
 6. **끊기** — `hang_up` 뒤 말하기 큐가 비고 `playEndAt`이 지나면 `callSession.hangup()`. `max_minutes`가 되면 작별 한
@@ -160,18 +160,18 @@ SDK는 세션 객체 하나를 모든 통화에 쓴다. 그래서 래퍼 하나�
 
 - `ssh`가 없는 환경을 허용한다(`list`의 `ssh_host`는 `null`, ssh를 쓰는 도구는 "ssh 없음"으로 거절).
 - `apiKey`는 `{"$secret"}`만 받는다(아니면 그 `phone` 절을 버린다 — github · cloudflare와 같은 규칙).
-- server-tools는 `apiKey`를 **풀지 않는다**(자리표시 문자열로 바꿈) — 회선은 데몬이 쥔다. 키가 아직 저장소에 없어도
-  그 환경의 다른 도구(ssh · DB)가 빠지지 않는다.
+- server-tools와 phone MCP는 `apiKey`를 **풀지 않는다**(자리표시 문자열로 바꿈) — 회선은 데몬이 쥔다. 키가 아직
+  저장소에 없어도 그 환경의 다른 도구(ssh · DB)가 빠지지 않는다. phone MCP는 비밀 저장소 자체를 받지 않는다.
 
 ### 4.2 요청 · 결과 파일 (`DATA_DIR/phone/requests/`)
 
 - `<rid>.json` = `{ rid, env, to, title, purpose, scenario?, maxMinutes, requester, context: { channel, threadTs,
-  conversationId }, createdAt }` — server-tools가 `atomicWriteJson`.
+  conversationId }, createdAt }` — phone MCP가 `atomicWriteJson`.
 - 데몬이 `<rid>.json` → `<rid>.claimed.json`으로 옮겨 한 번만 처리하고, `<rid>.result.json` = `{ ok, callId? , error?,
-  notice? }` — `notice`: 걸었지만 음성 서버가 바빠 안내만 하고 끊는 통화(§3). `phone_call` 답에도 그대로 붙는다.
-- server-tools는 결과를 최대 20 s 기다린다. 데몬이 없으면 "phone service is not running"으로 실패, 요청 파일을 지운다.
+  notice? }` — `notice`: 걸었지만 음성 서버가 바빠 안내만 하고 끊는 통화(§3). `call` 답에도 그대로 붙는다.
+- phone MCP는 결과를 최대 20 s 기다린다. 데몬이 없으면 "phone service is not running"으로 실패, 요청 파일을 지운다.
 - 통화가 걸린 뒤 닫는 감사 줄을 못 써도 `callId`를 돌려준다(`warning` 포함) — 실패로 보이면 모델이 다시 걸 수 있다.
-- `phone_calls`: 요청자가 없는 세션은 아무 통화도 못 본다(fail closed). 기록 파일이 깨졌으면 `.bak`에서 읽는다.
+- `calls`: 요청자가 없는 세션은 아무 통화도 못 본다(fail closed). 기록 파일이 깨졌으면 `.bak`에서 읽는다.
 
 ### 4.3 통화 기록 (`DATA_DIR/phone/calls/<callId>.json`)
 
@@ -232,7 +232,7 @@ type PhoneWorkEvent =
 
 ## 6. 시험
 
-- 단위: VAD(합성 사인파 · 무음), 문장 분할, 프롬프트 조립, 설정 검증, 통화 기록 저장 · `.bak`, server-tools 도구
+- 단위: VAD(합성 사인파 · 무음), 문장 분할, 프롬프트 조립, 설정 검증, 통화 기록 저장 · `.bak`, phone MCP 도구
   (요청 파일 · 결과 대기 · 권한 · allowTo), 음성 세션(가짜 CallSession · 가짜 음성 클라이언트 · 가짜 대화로 끼어들기 ·
   첫 마디 · hang_up 순서), 대시보드 클라이언트 함수(카드 HTML · 턴 배치).
 - 실서비스 하네스: 실제 음성 서비스 + 실제 llmux로 합성 음성을 세션에 흘려 전사 → 응답 → μ-law 프레임까지(전화망 제외).

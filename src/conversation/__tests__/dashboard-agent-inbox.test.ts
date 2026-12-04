@@ -198,7 +198,9 @@ describe('agent inbox board — layout (§3.1)', () => {
 
   it('the DONE count is every card under its day groups; the days come from planDoneGroups (T11/T12)', () => {
     const body = fnBody('renderBoard');
-    expect(body).toContain('planDoneColumn(rest.idle || [], rest.closed || [], {');
+    // 응답 대기 아카이브 (Z 2026-12-01): the closed cards that still wait on an answer leave first, for 응답 필요's group.
+    expect(body).toContain('awaitArchiveSplit(rest.closed || [])');
+    expect(body).toContain('planDoneColumn(rest.idle || [], aw.closed, {');
     // SSOT 2026-11-05 — with the board's sort (its direction and clock).
     expect(body).toContain('planDoneGroups(plan.done, Date.now(), _doneGroupOpen, { sort: _bf.sort, dir: _bf.dir })');
     // DONE = one group per day; the element counts every group, open or closed (a closed day's cards are stubs).

@@ -24,6 +24,11 @@
  * `shutdownNotificationSent` joins the crash-recovery batch — using
  * `wasWorkingAtShutdown` (NOT the stale persisted `activityState`) to
  * decide whether to auto-resume.
+ *
+ * 2026-12-01: every session with a model session is still stamped (the next boot reads a graceful stop from the
+ * stamps), but a notice goes only where someone must know or act — at shutdown to a session working at the stamp,
+ * at restart to a resumed cut turn, a held session or a pending retry. Posting to every stamped session flooded a
+ * busy host's idle threads on each deploy.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -697,7 +702,8 @@ describe('Restart symmetry: notifyCrashRecovery routes auto-resume via shouldAut
 
     await handler.notifyCrashRecovery();
 
-    expect(postMessage).toHaveBeenCalledTimes(1);
+    // Not resumed, and — with nothing pending — not told either (2026-12-01: notices only where someone must act).
+    expect(postMessage).not.toHaveBeenCalled();
     expect(handleMessageSpy).not.toHaveBeenCalled();
   });
 });

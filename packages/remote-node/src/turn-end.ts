@@ -11,12 +11,14 @@
  * is a loop of scans, each reading the whole set again: whatever a scan finds — first or late, a replacement included
  * — becomes a target (identity: pid and start time) that gets SIGTERM, then SIGKILL after the grace (at least
  * `killGraceMs`, and at least {@link MIN_CONFIRMATION_SCANS} scans at the speed measured on this node; a grace of 0:
- * SIGKILL at once); each signal goes only to a target that is still the same process, read again right before it.
- * Confirmed once {@link MIN_CONFIRMATION_SCANS} complete scans in a row find nothing and no target is left — before any
- * signal as after one. Not confirmed at the deadline (what is still found then gets SIGKILL), or when a lookup fails:
- * the turn is "blind", what the other lookups found still gets the signals, and so does the CLI's process group when
- * the caller can name it (its members cannot be watched then) — once everything known has had its grace and SIGKILL,
- * the answer comes.
+ * SIGKILL at once); each signal goes only to a target that is still the same process (pid and start time), read again
+ * right before it, or — when that read fails, or its start time was never read — that this scan found: a target
+ * nothing vouches for gets no signal of its own (its pid may be another program's by now); it stays, so the turn is
+ * not confirmed. Confirmed once {@link MIN_CONFIRMATION_SCANS} complete scans in a row find nothing and no target is
+ * left — before any signal as after one. Not confirmed at the deadline (what is still found then gets SIGKILL), or
+ * when a lookup fails: the turn is "blind", what the other lookups found still gets the signals, and so does the CLI's
+ * process group when the caller can name it (its members cannot be watched then) — once everything known has had its
+ * grace and SIGKILL, the answer comes.
  */
 import { IncompleteScanError, type ProcessRow } from './process-tree';
 
@@ -126,8 +128,8 @@ export async function endTurnProcesses(
     blind = true;
     options.onBlind?.(reason);
   };
-  /** What is being ended: pid → its start time (when known) and when it was first signalled. */
-  const targets = new Map<number, { started?: string; termAt?: number }>();
+  /** What is being ended: pid → its start time (when known), when it was first signalled and when it got SIGKILL. */
+  const targets = new Map<number, { started?: string; termAt?: number; killedAt?: number }>();
   let signalled = false;
   let groupTermAt: number | undefined;
   const grace = () => Math.max(options.killGraceMs, MIN_CONFIRMATION_SCANS * slowestScanMs);
@@ -135,14 +137,21 @@ export async function endTurnProcesses(
   const first: NodeJS.Signals = options.killGraceMs > 0 ? 'SIGTERM' : 'SIGKILL';
   const isSame = (target: { started?: string }, row: ProcessRow | undefined) =>
     row !== undefined && !row.state.startsWith('Z') && (target.started === undefined || target.started === row.started);
-  /** Signals the targets that are still the same processes (read again now); drops the ones that are not. */
-  const signalTargets = async (pids: readonly number[], signal: NodeJS.Signals): Promise<number[]> => {
+  /**
+   * Signals the targets that are still the same processes (read again now); drops the ones that are not. A target
+   * whose pid and start time cannot be checked now (the read fails, or its start time was never read) is signalled
+   * only when this scan found it (`current`): a pid from an earlier scan may be another program's by now.
+   */
+  const signalTargets = async (
+    pids: readonly number[],
+    signal: NodeJS.Signals,
+    current: ReadonlySet<number>,
+  ): Promise<number[]> => {
     if (pids.length === 0) return [];
     let rows: readonly ProcessRow[] | undefined;
     try {
       rows = await lookups.listProcesses();
     } catch (error) {
-      // Their identity cannot be checked now: they were read a moment ago, so they are signalled anyway.
       fail((error as Error).message);
     }
     const out: number[] = [];
@@ -155,8 +164,11 @@ export async function endTurnProcesses(
           targets.delete(target);
           continue;
         }
-        known.started ??= row?.started;
-      }
+        if (known.started === undefined) {
+          if (!current.has(target)) continue;
+          known.started = row?.started;
+        }
+      } else if (!current.has(target)) continue;
       out.push(target);
     }
     if (out.length > 0) {
@@ -169,6 +181,7 @@ export async function endTurnProcesses(
   for (;;) {
     const begun = Date.now();
     const { found, failures, rows } = await turnProcesses(turn, lookups);
+    const current = new Set(found);
     slowestScanMs = Math.max(slowestScanMs, Date.now() - begun);
     if (failures.length > 0) fail(failures.join('; '));
     // A target this scan's list shows gone (or as another program) is done with.
@@ -192,24 +205,37 @@ export async function endTurnProcesses(
     if (emptyInARow >= MIN_CONFIRMATION_SCANS) return signalled ? 'ended' : 'none';
     const now = Date.now();
     if (now >= deadline) {
-      await signalTargets([...targets.keys()], 'SIGKILL');
+      await signalTargets([...targets.keys()], 'SIGKILL', current);
       if (blind) lookups.signalGroup?.('SIGKILL');
       return blind ? 'blind' : 'left';
     }
-    const due = [...targets].filter(([, known]) => known.termAt !== undefined && now - known.termAt >= grace());
-    await signalTargets(
+    // One SIGKILL per target before the deadline. A blind turn's group grace starts a moment after its targets'
+    // (the group signal goes out after theirs), so a target is due a little before the group; without this mark it got
+    // SIGKILL again on every round of that gap. A target still listed after SIGKILL gets one more at the deadline.
+    const due = [...targets].filter(
+      ([, known]) => known.termAt !== undefined && known.killedAt === undefined && now - known.termAt >= grace(),
+    );
+    const killed = await signalTargets(
       due.map(([target]) => target),
       'SIGKILL',
+      current,
     );
-    const fresh = [...targets].filter(([, known]) => known.termAt === undefined).map(([target]) => target);
-    for (const target of await signalTargets(fresh, first)) {
+    for (const target of killed) {
       const known = targets.get(target);
-      if (known) known.termAt = now;
+      if (known) known.killedAt = now;
+    }
+    const fresh = [...targets].filter(([, known]) => known.termAt === undefined).map(([target]) => target);
+    const termed = await signalTargets(fresh, first, current);
+    // A grace starts when its first signal goes out, not when this round began: the reads before it may have been slow.
+    const termedAt = Date.now();
+    for (const target of termed) {
+      const known = targets.get(target);
+      if (known) known.termAt = termedAt;
     }
     if (blind) {
       if (groupTermAt === undefined) {
-        groupTermAt = now;
         lookups.signalGroup?.(first);
+        groupTermAt = Date.now();
       } else if (now - groupTermAt >= grace()) {
         lookups.signalGroup?.('SIGKILL');
         // A source that cannot be read never confirms: once all that is known has had its grace and SIGKILL, waiting

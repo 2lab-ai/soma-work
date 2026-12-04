@@ -1399,6 +1399,107 @@ log_line_epoch() {
     return 1
 }
 
+# After a verified restart: what the 2026-12-03 one-time llmux key rotation did on this host
+# (src/deploy/rotate-llmux-tenant-keys-once.ts), so a host nobody may log into is checked from its deploy run.
+# It runs at boot before Slack starts, so by the "bot is running" line it has finished. Two lines:
+#   this boot  — the outcome word of this boot's "llmux tenant key one-time rotation:" log line;
+#   marker     — done / runs / last pass / totals from data/<marker>, by its structured fields.
+# Counts only: the boot line also names people and llmux keys, and this repository's deploy logs are public — the
+# outcome must be one of the known words, nothing else of that line is printed, and every marker field is checked
+# for its shape (a count, an integer, an ISO time) or printed as "?". Never fails the deploy.
+LLMUX_ROTATION_MARKER=".llmux-tenant-keys-rotate-once-2026-12-03-r2.json"
+
+# A node to read the marker with. The deploy job's Verify step does not inherit the Deploy step's PATH (self-hosted
+# runners start non-login shells), so look where the deploy job and the plist look: PATH, $NODE_PATH, Homebrew, nvm.
+report_node_bin() {
+    local candidate
+    for candidate in "$(command -v node 2>/dev/null)" "$NODE_PATH/node" /opt/homebrew/bin/node /usr/local/bin/node \
+        "$(ls -1d "$HOME"/.nvm/versions/node/v*/bin/node 2>/dev/null | sort -V | tail -1)"; do
+        [[ -n "$candidate" && -x "$candidate" ]] && { printf '%s' "$candidate"; return 0; }
+    done
+    return 1
+}
+
+# The bot's DATA_DIR as @soma/common/env-paths resolves it for a fleet deploy: SOMA_DATA_DIR (the environment, else
+# the deployment's .env, relative to the project dir — the bot's cwd), else <project>/data.
+report_data_dir() {
+    local dir="${SOMA_DATA_DIR:-}"
+    if [[ -z "$dir" && -f "$PROJECT_DIR/.env" ]]; then
+        dir="$(grep -E '^[[:space:]]*SOMA_DATA_DIR=' "$PROJECT_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")"
+    fi
+    [[ -z "$dir" ]] && dir="$PROJECT_DIR/data"
+    [[ "$dir" == /* ]] || dir="$PROJECT_DIR/$dir"
+    printf '%s' "$dir"
+}
+
+report_llmux_key_rotation() {
+    local since="$1" line epoch outcome marker summary node_bin
+    line="$(grep -F 'llmux tenant key one-time rotation: ' "$LOGS_DIR/stdout.log" 2>/dev/null | tail -1)"
+    epoch=""
+    [[ -n "$line" ]] && { epoch="$(log_line_epoch "$line")" || epoch=""; }
+    if [[ "$epoch" =~ ^[0-9]+$ && "$epoch" -ge "$since" ]]; then
+        # The outcome word only, and only a known one: the rest of the line names people and keys (a key name can
+        # even look like a count). The numbers come from the marker's structured fields below.
+        outcome="${line#*one-time rotation: }"
+        outcome="${outcome%% *}"
+        case "$outcome" in
+            done|partial|gave-up|marker-present|marker-unreadable|not-llmux|llmux-unreachable|failed) ;;
+            *) outcome="unrecognized" ;;
+        esac
+        echo "  llmux key rotation (this boot): $outcome"
+    else
+        echo "  llmux key rotation (this boot): no line since this restart"
+    fi
+    marker="$(report_data_dir)/$LLMUX_ROTATION_MARKER"
+    if [[ ! -f "$marker" ]]; then
+        echo "  llmux key rotation (marker): none (not in llmux mode, or the pass has not finished a run)"
+    elif ! node_bin="$(report_node_bin)"; then
+        echo "  llmux key rotation (marker): present, but no node found to read it"
+    elif summary="$("$node_bin" -e '
+        const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        const n = (v) => (Array.isArray(v) ? v.length : "?");
+        const at = typeof m.at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(m.at) ? m.at : "?";
+        let out = `  llmux key rotation (marker): done=${m.done === true} runs=${Number.isInteger(m.runs) ? m.runs : "?"} at=${at} rotated=${n(m.rotated)} revoked=${n(m.revoked)} failed=${n(m.failed)} untouched=${n(m.untouched)}`;
+        // Use of the held keys just before the pass (counts only; the pass writes it since round 2).
+        if ("usageBefore" in m) {
+            const u = m.usageBefore;
+            const c = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : "?");
+            out += "\n  llmux key use before the pass (marker): ";
+            out += u === null
+                ? "unavailable (llmux had no usage view, did not answer, or sent a count of the wrong shape)"
+                : typeof u === "object"
+                  ? `window=${typeof u.window === "string" && /^(all|1h|24h|7d|14d|30d|90d)$/.test(u.window) ? u.window : "?"} keys-with-requests=${c(u.keysWithRequests)}/${c(u.heldKeys)} requests=${c(u.requests)} old-secret-requests=${c(u.retiredSecretRequests)}`
+                  : "?";
+        }
+        process.stdout.write(out);
+    ' "$marker" 2>/dev/null)"; then
+        echo "$summary"
+    else
+        echo "  llmux key rotation (marker): unreadable"
+    fi
+    # For how many people the `key` handout is on (UserSettings.llmuxKeyAccess, off by default, admins too) — counts
+    # only, so a host nobody may log into shows in its deploy log who can take a key home.
+    local settings handout
+    settings="$(report_data_dir)/user-settings.json"
+    if [[ ! -f "$settings" ]]; then
+        echo "  llmux key handout (settings): no settings file"
+    elif ! node_bin="$(report_node_bin)"; then
+        echo "  llmux key handout (settings): present, but no node found to read it"
+    elif handout="$("$node_bin" -e '
+        const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("not an object");
+        const people = Object.values(s);
+        const on = people.filter((p) => p && typeof p === "object" && p.llmuxKeyAccess === true).length;
+        process.stdout.write(`  llmux key handout (settings): on for ${on} of ${people.length} people`);
+    ' "$settings" 2>/dev/null)"; then
+        echo "$handout"
+    else
+        echo "  llmux key handout (settings): unreadable"
+    fi
+    return 0
+}
+
 cmd_verify_restart() {
     # 180s, not 60: measured on owner-mac 2026-09-17, the supervisor took 5–8s
     # to log "bot is running" on a warm start but 88s and 129s on two cold
@@ -1482,6 +1583,7 @@ cmd_verify_restart() {
         if [[ "$pid_ok" -eq 1 && "$log_ok" -eq 1 ]]; then
             print_success "Restart verified (PID: $pid, started $start_time)"
             echo "  matched: $log_line"
+            report_llmux_key_rotation "$since" || true
             return 0
         fi
 
