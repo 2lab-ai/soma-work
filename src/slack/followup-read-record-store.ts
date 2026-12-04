@@ -32,6 +32,12 @@ export interface FollowupReadRecordRow {
   turnEpoch?: number;
   /** A reopen was attempted and its write failed: retried, never confirmed away. */
   pendingReopen?: true;
+  /**
+   * The steer's attachment copies the record holds until the read is confirmed or reopened. Uploads live under
+   * `DATA_DIR` and outlive the process, so a restarted host still has to release them. Kept as the file handler
+   * wrote them (`path` is what the release needs).
+   */
+  files?: Array<Record<string, unknown> & { path: string }>;
 }
 
 /** Structural port so tests hand in an in-memory double. */
@@ -49,7 +55,12 @@ function isRow(value: unknown): value is FollowupReadRecordRow {
     typeof row.sessionKey === 'string' &&
     typeof row.queueKey === 'string' &&
     (row.turnEpoch === undefined || (typeof row.turnEpoch === 'number' && Number.isSafeInteger(row.turnEpoch))) &&
-    (row.pendingReopen === undefined || row.pendingReopen === true)
+    (row.pendingReopen === undefined || row.pendingReopen === true) &&
+    (row.files === undefined ||
+      (Array.isArray(row.files) &&
+        row.files.every(
+          (file) => !!file && typeof file === 'object' && typeof (file as { path?: unknown }).path === 'string',
+        )))
   );
 }
 

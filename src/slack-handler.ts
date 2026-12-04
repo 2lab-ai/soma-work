@@ -1258,6 +1258,7 @@ export class SlackHandler {
           queueKey: row.queueKey,
           ...(row.turnEpoch !== undefined ? { turnEpoch: row.turnEpoch } : {}),
           ...(row.pendingReopen ? { pendingReopen: true as const } : {}),
+          ...(row.files?.length ? { files: row.files as unknown as ProcessedFile[] } : {}),
         });
       }
       this.followupReadRecordStore = store;
@@ -1281,6 +1282,8 @@ export class SlackHandler {
       queueKey: note.queueKey,
       ...(note.turnEpoch !== undefined ? { turnEpoch: note.turnEpoch } : {}),
       ...(note.pendingReopen ? { pendingReopen: true as const } : {}),
+      // Uploads live under DATA_DIR and outlive the process: a restarted host still has to release them.
+      ...(note.files?.length ? { files: note.files.map((file) => ({ ...file })) } : {}),
     }));
     try {
       store.save(rows);
@@ -6590,12 +6593,30 @@ export class SlackHandler {
       // The session key is tried first (every ordinary turn), and the slot key
       // only when the queue says it holds no such row — so the fallback can
       // never settle a different session's item.
+      // 06 §6.12 (review R4) — the read record reaches disk BEFORE the queue resolves the row: a crash between the two
+      // writes leaves a record for a row still `steered` (a later reopen finds nothing to move), never a resolved row
+      // with no way back. Only for a uuid this host pushed — every turn's opening message reports a `read` too.
+      const preNoted =
+        consumed && !this.followupReadUnconfirmed.has(uuid) && this.isPushedSteer(uuid)
+          ? (this.noteReadSteer(sessionKey, sessionKey, uuid, args.turnEpoch), true)
+          : false;
       let queueKey = sessionKey;
       let settled = settle(queueKey);
       const slotKey = this.followupMigration?.byCanonical.get(sessionKey);
       if (!settled.ok && settled.reason === 'not-found' && slotKey !== undefined) {
         queueKey = slotKey;
         settled = settle(queueKey);
+      }
+      if (preNoted) {
+        const note = this.followupReadUnconfirmed.get(uuid);
+        if (!settled.ok) {
+          // Nothing of ours was consumed under this uuid: no record.
+          this.followupReadUnconfirmed.delete(uuid);
+          this.persistReadRecord();
+        } else if (note && note.queueKey !== queueKey) {
+          note.queueKey = queueKey;
+          this.persistReadRecord();
+        }
       }
       if (keptRead) {
         this.logger.info(
@@ -6683,6 +6704,15 @@ export class SlackHandler {
     );
   }
 
+  /** A uuid this host pushed into a live turn and has not settled yet (its bookkeeping is still held). */
+  private isPushedSteer(uuid: string): boolean {
+    return (
+      this.followupSteerEpochs.has(uuid) ||
+      this.followupSteerInstructions?.has(uuid) === true ||
+      this.followupSteerFiles?.has(uuid) === true
+    );
+  }
+
   /** 06 §6.12 — a steered message the model read: on record until a healthy run end confirms it. */
   private noteReadSteer(sessionKey: string, queueKey: string, uuid: string, turnEpoch: number | undefined): void {
     if (this.followupReadUnconfirmed.has(uuid)) return;
@@ -6707,8 +6737,11 @@ export class SlackHandler {
   private keepReadSteerFiles(uuid: string, files: ProcessedFile[], recording?: Promise<void>): boolean {
     const note = this.followupReadUnconfirmed.get(uuid);
     if (!note) return false;
-    if (files.length > 0) note.files = [...(note.files ?? []), ...files];
     if (recording) note.recording = recording;
+    if (files.length > 0) {
+      note.files = [...(note.files ?? []), ...files];
+      this.persistReadRecord();
+    }
     return true;
   }
 

@@ -6234,6 +6234,35 @@ describe('SlackHandler — follow-up queue host', () => {
       await settle();
     });
 
+    // Review R4 (P1) — the record reaches disk before the queue resolves the row, so no crash between the two writes
+    // can leave a resolved row with nothing to bring it back.
+    it('writes the read record before the queue resolves the row', async () => {
+      const { uuid, settle } = await steerOne();
+      const seenOnDisk: boolean[] = [];
+      const original = handlerAny.followupDispatcher.markConsumed.bind(handlerAny.followupDispatcher);
+      const consume = vi.spyOn(handlerAny.followupDispatcher, 'markConsumed').mockImplementation((...args: any[]) => {
+        seenOnDisk.push(readRecordRows.some((row: any) => row.uuid === uuid));
+        return original(...args);
+      });
+
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+
+      expect(seenOnDisk).toEqual([true]);
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      consume.mockRestore();
+      await settle();
+    });
+
+    it("leaves no record for a read that consumed nothing of ours (a turn's opening message)", async () => {
+      const { settle } = await startBusyTurn();
+
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid: 'opening-message-uuid', phase: 'read' });
+
+      expect(readRecordRows).toEqual([]);
+      expect(handlerAny.followupReadUnconfirmed.size).toBe(0);
+      await settle();
+    });
+
     it('a discarded that names a row an EARLIER turn consumed reopens nothing', async () => {
       const { uuid, settle } = await steerOne();
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
@@ -6431,6 +6460,30 @@ describe('SlackHandler — follow-up queue host', () => {
       // The next run (the person's message) ends healthy: the read is final, its files go.
       await handler.handleMessage(message({ ts: '1792900000.000200', text: '다시 해줘' }), say());
       await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+    });
+
+    // Review R4 (P2) — uploads live under DATA_DIR and outlive the process: the record keeps their paths, so a
+    // restarted host still releases them when the read is confirmed.
+    it('keeps the held files on the durable record, so a restarted host releases them', async () => {
+      const { uuid, settle, processed } = await steerWithFile('이것도 같이 봐줘');
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      expect(readRecordRows[0].files).toEqual(processed);
+
+      const restarted = new SlackHandler({ client: {}, assistant: vi.fn() } as any, claudeHandler as any, {} as any, {
+        followupQueueStore: { load: () => undefined, save: () => {}, recoveryWarning: undefined },
+        followupReadRecordStore: readRecordStore,
+      }) as any;
+      const cleanupTempFiles = vi.fn().mockResolvedValue(undefined);
+      restarted.fileHandler = { cleanupTempFiles };
+
+      restarted.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY });
+
+      await vi.waitFor(() => expect(cleanupTempFiles).toHaveBeenCalledWith(processed));
+      expect(readRecordRows).toEqual([]);
     });
 
     it('…and lets them go when the session is dropped — the drain fetches the row’s files again', async () => {

@@ -4310,7 +4310,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     threadTs: string | undefined,
     turnEpoch?: number,
   ): void {
-    this.deps.claudeHandler.clearSessionId(channel, threadTs);
+    // 06 §6.12 (review R4) — the host is told FIRST: a crash between the two writes then leaves the read row back in
+    // line on the old transcript (a restart parks it; at worst a second delivery), never a cleared session whose
+    // read was not put back.
     try {
       this.deps.onSdkSessionDropped?.({ sessionKey, ...(turnEpoch !== undefined ? { turnEpoch } : {}) });
     } catch (error) {
@@ -4319,6 +4321,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    this.deps.claudeHandler.clearSessionId(channel, threadTs);
   }
 
   /** A turn reached the executor on a safeguards-halted session: run nothing, keep the halt's status. */

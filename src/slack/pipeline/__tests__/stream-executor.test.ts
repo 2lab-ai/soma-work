@@ -927,6 +927,22 @@ describe('Abort handling', () => {
     expect(onSdkSessionDropped).toHaveBeenCalledWith({ sessionKey: 'C123:thread123', turnEpoch: 7 });
   });
 
+  // Review R4 (P1) — the host hears of the drop before the session id is cleared: a crash between the two leaves the
+  // read back in line on the old transcript, never a cleared session whose read was not put back.
+  it('tells the host before it clears the session id', async () => {
+    const onSdkSessionDropped = vi.fn();
+    const deps = { ...createExecutorDeps(), onSdkSessionDropped };
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const error = new Error('No conversation found with session ID: 5f2a');
+
+    await (executor as any).handleError(error, {} as any, 'C123:thread123', 'C123', 'thread123', [], say);
+
+    expect(onSdkSessionDropped.mock.invocationCallOrder[0]).toBeLessThan(
+      deps.claudeHandler.clearSessionId.mock.invocationCallOrder[0],
+    );
+  });
+
   it('does not tell the host anything when the error keeps the session (a pool rate limit)', async () => {
     const onSdkSessionDropped = vi.fn();
     const deps = { ...createExecutorDeps(), onSdkSessionDropped };
