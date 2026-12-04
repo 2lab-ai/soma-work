@@ -110,7 +110,9 @@ describe('install script and bundle', () => {
     expect(text).toContain('set -euo pipefail');
     expect(text).toContain(`'${main.url}'`);
     expect(text).toContain(bundleSha);
-    expect(text).not.toMatch(/sudo/i);
+    // #1610: root rights only through `sudo -n` or the one password prompt read from the terminal.
+    for (const [, flag, fromTty] of text.matchAll(/\bsudo (-\S+)( <"\$tty")?/g))
+      expect(flag === '-n' || (flag === '-v' && fromTty !== undefined)).toBe(true);
   });
 
   it('serves the bundle only under its own sha256', async () => {

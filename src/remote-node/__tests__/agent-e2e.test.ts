@@ -50,6 +50,19 @@ beforeAll(async () => {
     `#!/bin/sh\necho "$*" >> "${root}/launchctl.log"\ncase "$1" in print) exit 113 ;; *) exit 0 ;; esac\n`,
     { mode: 0o755 },
   );
+  // #1610: the installer's prerequisites are there (no brew, no package manager, no sudo runs), and on Linux the agent
+  // installs its systemd user unit through these stand-ins — never the machine's own.
+  for (const tool of ['brew', 'gh', 'bwrap', 'socat', 'crontab']) {
+    fs.writeFileSync(path.join(fakeBin, tool), `#!/bin/sh\necho "${tool} $*" >> "${root}/tools.log"\nexit 0\n`, {
+      mode: 0o755,
+    });
+  }
+  fs.writeFileSync(
+    path.join(fakeBin, 'systemctl'),
+    `#!/bin/sh\necho "$*" >> "${root}/systemctl.log"\ncase "$2" in is-active) exit 3 ;; esac\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(path.join(fakeBin, 'loginctl'), '#!/bin/sh\necho yes\n', { mode: 0o755 });
   main = await startRoutesServer({ dataDir: path.join(root, 'data'), bundlePath });
 }, 180_000);
 
@@ -63,6 +76,9 @@ const env = () => ({
   HOME: home,
   TMPDIR: `${root}/`,
   PATH: [fakeBin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+  // Never the machine's own Homebrew, and never a password prompt on the terminal the tests run in (#1610).
+  SOMA_INSTALL_BREW_PATHS: '',
+  SOMA_INSTALL_TTY: '',
 });
 
 async function waitFor(check: () => boolean, timeoutMs: number, what: string): Promise<void> {
@@ -113,10 +129,19 @@ describe('install → online → delete → revoked, with the real routes and th
     expect(credentials.nodeId).toBe(nodeId);
     expect(nodes[0].publicKey).toBe((credentials as unknown as { publicKey: string }).publicKey);
 
-    const plist = fs.readFileSync(path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist'), 'utf8');
-    expect(plist).toContain(path.join(agentHome(), 'bin', 'soma-agent.mjs'));
-    const calls = fs.readFileSync(path.join(root, 'launchctl.log'), 'utf8');
-    expect(calls).toMatch(/^bootstrap gui\/\d+ .*ai\.2lab\.soma-agent\.plist$/m);
+    // The agent installs the service of the platform it runs on (#1610): launchd here on macOS, systemd on Linux.
+    if (process.platform === 'darwin') {
+      const plist = fs.readFileSync(path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist'), 'utf8');
+      expect(plist).toContain(path.join(agentHome(), 'bin', 'soma-agent.mjs'));
+      const calls = fs.readFileSync(path.join(root, 'launchctl.log'), 'utf8');
+      expect(calls).toMatch(/^bootstrap gui\/\d+ .*ai\.2lab\.soma-agent\.plist$/m);
+    } else {
+      const unit = fs.readFileSync(path.join(home, '.config', 'systemd', 'user', 'soma-agent.service'), 'utf8');
+      expect(unit).toContain(path.join(agentHome(), 'bin', 'soma-agent.mjs'));
+      expect(fs.readFileSync(path.join(root, 'systemctl.log'), 'utf8')).toMatch(
+        /^--user restart soma-agent\.service$/m,
+      );
+    }
     // The token was spent.
     expect(main.services.tokens.consume(issued.token)).toEqual({ ok: false, reason: 'used' });
   }, 180_000);
@@ -200,7 +225,7 @@ describe('install → online → delete → revoked, with the real routes and th
     expect(fs.existsSync(path.join(custom, 'bin', 'soma-agent.mjs'))).toBe(true);
     expect(main.services.registry.active().map((n) => n.name)).toEqual(['e2e-custom']);
   }, 180_000);
-  it('an agent home whose run/ is a link to a folder outside it: the install fails and leaves that folder and the link as they were (RN-2a round 5, #1547 R5)', async () => {
+  it('an agent home whose run/ is a link to a folder outside it: the service step fails and leaves that folder and the link as they were; the registration stays (RN-2a round 5, #1547 R5, #1610)', async () => {
     const issued = main.services.tokens.issue('U_OWNER');
     if (!issued.ok) throw new Error('rate limited');
     const linkHome = path.join(root, 'home-with-link');
@@ -234,7 +259,10 @@ describe('install → online → delete → revoked, with the real routes and th
     expect(fs.readdirSync(outside).sort()).toEqual(['agent.lock', 'keep.txt']);
     expect(fs.readFileSync(path.join(outside, 'agent.lock'), 'utf8')).toBe('not the agent’s\n');
     expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('someone else’s\n');
-    expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(false);
+    // #1610: a registration that worked is kept (the same line again needs no new token); the failed service step is not.
+    expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(true);
+    expect(run.stderr).toMatch(/stays registered/);
     expect(fs.existsSync(path.join(linkHome, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist'))).toBe(false);
+    expect(fs.existsSync(path.join(linkHome, '.config', 'systemd', 'user', 'soma-agent.service'))).toBe(false);
   }, 180_000);
 });

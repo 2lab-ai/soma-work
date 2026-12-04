@@ -11,9 +11,11 @@
  *   1. prerequisites, each checked first and installed only when missing, then checked again — macOS: Homebrew (its
  *      official non-interactive installer), then git and gh with it; Linux: git, curl, ca-certificates, bubblewrap and
  *      socat (the CLI's sandbox), gh (the distro's package, else the GitHub CLI's own apt/dnf repository), ps and perl
- *      — and cron when there is no systemd user manager — from apt-get, dnf or pacman. Root rights come only from root itself or a `sudo -n` that needs no password; when
- *      there are none, the installer names what is missing and the exact command, installs what needs no root
- *      (Node.js) and stops before registering;
+ *      — and cron when there is no systemd user manager — from apt-get, dnf or pacman. Root rights come from root
+ *      itself, a `sudo -n` that needs no password, or — when a terminal is there (`/dev/tty`; never stdin, the curl
+ *      pipe) — one sudo password prompt on it, said why first, its rights kept fresh for the run; when none of these,
+ *      the installer names what is missing and the exact command, installs what needs no root (Node.js) and stops
+ *      before registering;
  *   2. the agent from this host into a temporary folder, checked against the sha256 baked in below;
  *   3. Node.js 20+: the one on PATH, the agent home's `node/`, the package manager's (Homebrew; Linux with root rights,
  *      when its release is 20+), else the current Node 22 from nodejs.org, checked against SHASUMS256.txt;
@@ -55,8 +57,9 @@ const TEMPLATE = String.raw`#!/usr/bin/env bash
 # is right. It installs what the node needs (macOS: Homebrew, git, gh, Node.js; Linux: git, curl, ca-certificates,
 # bubblewrap, socat, gh, ps, perl, Node.js), downloads the agent and checks its SHA-256, registers this machine with
 # the token (skipped when it is registered already — no token needed then), and starts the agent as a service of this
-# user (launchd on macOS; systemd --user, else cron, on Linux). Administrator rights only through a sudo that asks for
-# no password; without one it names the exact command to run, and stops before registering.
+# user (launchd on macOS; systemd --user, else cron, on Linux). Administrator rights through root, a sudo that needs no
+# password, or one password prompt on this terminal (never read from the pipe); without any it names the exact command
+# to run, and stops before registering.
 # A failed step takes back only what that step made; a registration that worked stays.
 set -euo pipefail
 
@@ -112,7 +115,10 @@ node_bin=''     # the Node.js that runs the agent now
 agent_run=''    # the agent file run now: the checked download, then the one in place
 status_json=''  # what the agent's status said, when this machine was registered before this run
 blocked=''      # what is missing that needs administrator rights, and the command — the run stops before registering
-sudo_mode=''    # root | sudo (sudo -n works without a password) | none
+sudo_mode=''    # root | sudo (sudo -n works without a password) | tty (asked for once on the terminal) | none
+sudo_asked=''   # the password was asked for (once per run)
+sudo_keeper=''  # the background loop that keeps the asked-for rights fresh
+tty="$\{SOMA_INSTALL_TTY-/dev/tty}"
 brew=''         # the brew this run uses (macOS)
 pm=''           # apt-get | dnf | pacman (Linux)
 apt_updated=''
@@ -262,6 +268,9 @@ cleanup() {
       rm -rf "$kept_node"
     fi
   fi
+  if [ -n "$sudo_keeper" ]; then
+    kill "$sudo_keeper" 2>/dev/null || true
+  fi
   if [ -n "$work" ]; then
     rm -rf "$work"
   fi
@@ -271,23 +280,51 @@ cleanup() {
   return 0
 }
 
-# Root rights without a password, or none: root itself, else a sudo that runs without asking.
+# The terminal the password is asked on — never stdin, which is the curl pipe this script comes from. It must open for
+# reading and writing (a run from cron, CI or a pipe with no terminal has none). SOMA_INSTALL_TTY replaces /dev/tty
+# (the installer's tests point it at a file, or at nothing).
+# shellcheck disable=SC2094 # a terminal is read and written at once
+tty_ok() { [ -n "$tty" ] && { : <"$tty" >>"$tty"; } 2>/dev/null; }
+# shellcheck disable=SC2024,SC2094 # the redirections are the terminal sudo asks on, not files root writes
+ask_sudo() { sudo -v <"$tty" >>"$tty" 2>&1; }
+# Root rights: root itself; a sudo that runs without asking; else — given why ($1) and a terminal — sudo asks for the
+# password once there, and the run goes on with the rights it cached (kept fresh while the run lasts). Without a
+# reason it never asks (Node.js from the package manager is not worth a password: nodejs.org's needs no root).
 pick_sudo() {
-  if [ -n "$sudo_mode" ]; then
+  if [ -n "$sudo_mode" ] && { [ "$sudo_mode" != none ] || [ -z "$\{1:-}" ] || [ -n "$sudo_asked" ]; }; then
     return 0
   fi
   if [ "$(id -u)" = 0 ]; then
     sudo_mode=root
   elif have sudo && sudo -n true </dev/null >/dev/null 2>&1; then
     sudo_mode=sudo
+  elif [ -n "$\{1:-}" ] && have sudo && tty_ok; then
+    sudo_asked=yes
+    say "$1 needs administrator rights: sudo asks for your password once, on this terminal"
+    if ask_sudo; then
+      sudo_mode='tty'
+      # Kept fresh while the run lasts (Homebrew's installer runs its own sudo -n for minutes).
+      ( while sleep 50 && kill -0 "$$" 2>/dev/null; do sudo -n -v >/dev/null 2>&1 || exit 0; done ) </dev/null >/dev/null 2>&1 &
+      sudo_keeper=$!
+      disown "$sudo_keeper" 2>/dev/null || true # its end, at cleanup, is no news
+    else
+      sudo_mode=none
+    fi
   else
     sudo_mode=none
+  fi
+}
+# Before each step that needs root: the rights asked for at the terminal still hold, or are asked for again there.
+refresh_sudo() {
+  if [ "$sudo_mode" = tty ]; then
+    sudo -n -v </dev/null >/dev/null 2>&1 || ask_sudo || die 'sudo no longer runs here: run the install line again'
   fi
 }
 as_root() {
   if [ "$sudo_mode" = root ]; then
     "$@" </dev/null
   else
+    refresh_sudo
     sudo -n "$@" </dev/null
   fi
 }
@@ -317,15 +354,16 @@ prereqs_mac() {
   if found="$(find_brew)"; then
     brew="$found"
   else
-    pick_sudo
+    pick_sudo 'installing Homebrew'
     if [ "$sudo_mode" = none ]; then
-      blocked="Homebrew is not installed, and its installer needs an administrator's password. Run this once in a terminal on this Mac (it asks for your password; your user must be an administrator):
+      blocked="Homebrew is not installed, and its installer needs an administrator — which this run could not get (no sudo without a password, and no terminal to ask for one on, or it was refused). Run this once in a terminal on this Mac (it asks for your password; your user must be an administrator):
   /bin/bash -c \"\$(curl -fsSL $BREW_INSTALL_URL)\"
 then run the install line again."
       return 0
     fi
     say 'installing Homebrew (its official installer, non-interactive)'
     curl -fsSL "$BREW_INSTALL_URL" -o "$work/brew-install.sh" || die 'cannot download the Homebrew installer'
+    refresh_sudo
     NONINTERACTIVE=1 /bin/bash "$work/brew-install.sh" </dev/null || die 'the Homebrew installer failed (see above)'
     brew="$(find_brew)" || die 'Homebrew was installed, but brew is not found'
   fi
@@ -437,9 +475,9 @@ prereqs_linux() {
       others="$others $(package_of "$program")"
     fi
   done
-  pick_sudo
+  pick_sudo "installing$packages"
   if [ "$sudo_mode" = none ]; then
-    blocked="missing:$packages. Installing them needs administrator rights, and this user has no sudo that runs without a password. An administrator runs, once:
+    blocked="missing:$packages. Installing them needs administrator rights — which this run could not get (no sudo without a password, and no terminal to ask for one on, or it was refused). An administrator runs, once:
   $(install_line "$packages")
 then run the install line again."
     return 0
@@ -511,7 +549,7 @@ pick_node() {
     "$brew" install node </dev/null || warn 'brew install node failed'
   elif [ "$os" = linux ] && [ -z "$blocked" ]; then
     detect_pm
-    pick_sudo
+    pick_sudo ''
     if [ -n "$pm" ] && [ "$sudo_mode" != none ] && [ "$(pm_node_major)" -ge 20 ]; then
       say "installing Node.js with $pm"
       pm_install nodejs || warn "$pm could not install nodejs"

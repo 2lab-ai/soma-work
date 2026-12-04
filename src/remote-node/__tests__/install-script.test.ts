@@ -165,6 +165,8 @@ function runInstaller(
         PATH: [fakeBin, toolsDir, sysDir].join(':'),
         // Never the machine's own Homebrew: brew is only what a test puts on PATH.
         SOMA_INSTALL_BREW_PATHS: '',
+        // Never the terminal the tests run in: no terminal, unless a test names a file that stands for one.
+        SOMA_INSTALL_TTY: '',
         ...env,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -383,12 +385,16 @@ describe('the rendered script', () => {
     expect(script).toContain(`AGENT_SHA256='${SHA}'`);
   });
 
-  it('never asks for a password: root rights only from root itself or `sudo -n`, and nothing system-wide of its own', () => {
-    // Every sudo the script runs is `sudo -n` (it fails instead of asking); the others are the commands it prints.
-    const run = script.split('\n').filter((line) => /\bsudo /.test(line) && !/^\s*#/.test(line));
-    for (const line of run) expect(line).toMatch(/sudo -n|echo "sudo |blocked=|^\s*\$\(install_line/);
+  it('root rights only from root, `sudo -n`, or one password prompt read from the terminal — never from stdin (the pipe)', () => {
+    const uses = [...script.matchAll(/\bsudo (-\S+)( <"\$tty")?/g)];
+    expect(uses.length).toBeGreaterThan(0);
+    for (const [use, flag, fromTty] of uses)
+      expect(flag === '-n' || (flag === '-v' && fromTty !== undefined), use).toBe(true);
     expect(script).toContain('sudo -n "$@"');
-    expect(script).not.toMatch(/sudo -S|sudo -v|\/Library\/LaunchDaemons|\/etc\/systemd\/system/);
+    expect(script).toContain('sudo -v <"$tty" >>"$tty" 2>&1');
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the script's own shell expansion.
+    expect(script).toContain('tty="${SOMA_INSTALL_TTY-/dev/tty}"');
+    expect(script).not.toMatch(/sudo -S|\/Library\/LaunchDaemons|\/etc\/systemd\/system/);
   });
 
   it('refuses inputs that are not a main origin and a sha256', () => {
@@ -1070,19 +1076,27 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
     for (const tool of tools) fs.rmSync(path.join(toolsDir, tool), { force: true });
   };
 
-  /** A sudo that never asks: `-n` only; `FAKE_SUDO=password` makes it refuse. What would change /etc is recorded only. */
+  /**
+   * sudo stood in for: `-n` runs while no password is needed (`FAKE_SUDO=password`: only once `-v` cached the rights);
+   * `-v` reads the password from its stdin. What would change /etc is recorded only.
+   */
   function standInSudo(): void {
     writeExecutable(
       'sudo',
       [
         '#!/bin/sh',
         `echo "sudo $*" >> "${root}/sudo.log"`,
-        '[ "$1" = -n ] || { echo "sudo: this stand-in only knows -n" >&2; exit 1; }',
+        // `sudo -v` asks for the password on its stdin (the terminal): "secret" caches the rights.
+        'if [ "$1" = -v ]; then',
+        '  IFS= read -r pw || exit 1',
+        `  if [ "$pw" = secret ]; then : > "${root}/sudo-cached"; exit 0; fi`,
+        '  echo "Sorry, try again." >&2; exit 1',
+        'fi',
+        '[ "$1" = -n ] || { echo "sudo: this stand-in only knows -n and -v" >&2; exit 1; }',
         'shift',
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
-        '[ "${FAKE_SUDO:-ok}" = ok ] || { echo "sudo: a password is required" >&2; exit 1; }',
+        `[ "\${FAKE_SUDO:-ok}" = ok ] || [ -f "${root}/sudo-cached" ] || { echo "sudo: a password is required" >&2; exit 1; }`,
         'case "$1" in',
-        '  true) exit 0 ;;',
+        '  true | -v) exit 0 ;;',
         '  env | apt-get | dnf | pacman) exec "$@" ;;',
         '  *) exit 0 ;;',
         'esac',
@@ -1350,6 +1364,102 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(run.status).toBe(0);
       expect(log('pm.log')).toEqual(['apt-cache policy nodejs']);
       expect(fs.existsSync(path.join(agentHome(), 'node', 'bin', 'node'))).toBe(true);
+    });
+  });
+
+  describe('a sudo that needs a password, asked for once on the terminal', () => {
+    /** A file that stands for the terminal: what is typed there (and what sudo writes back) — never the pipe. */
+    const terminal = (typed: string) => {
+      const file = path.join(root, 'tty');
+      fs.writeFileSync(file, typed);
+      return file;
+    };
+
+    it('macOS: says why, asks once, then Homebrew’s non-interactive installer and the rest run on the rights it cached', async () => {
+      missing('git', 'gh');
+      fs.renameSync(path.join(toolsDir, 'brew'), path.join(root, 'brew-stub'));
+      fs.writeFileSync(
+        path.join(root, 'brew-install.sh'),
+        // Homebrew's own check in NONINTERACTIVE mode: `sudo -n`, which fails unless the rights are cached.
+        `#!/bin/bash\nsudo -n -v || exit 1\necho "installer NONINTERACTIVE=$NONINTERACTIVE" >> "${root}/brew.log"\ncp "${root}/brew-stub" "${toolsDir}/brew"\n`,
+      );
+      standInCurl();
+      standInSudo();
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_SUDO: 'password',
+        SOMA_INSTALL_TTY: terminal('secret\n'),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain('installing Homebrew needs administrator rights: sudo asks for your password once');
+      expect(log('sudo.log').filter((l) => l === 'sudo -v')).toHaveLength(1);
+      expect(log('sudo.log')[0]).toBe('sudo -n true');
+      expect(log('brew.log')).toEqual(['installer NONINTERACTIVE=1', 'brew install git gh']);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
+    });
+
+    it('Linux: asks once, then every package step refreshes the rights and runs with sudo -n', async () => {
+      missing('bwrap', 'gh');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_SUDO: 'password',
+        SOMA_INSTALL_TTY: terminal('secret\n'),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain('installing bubblewrap gh needs administrator rights');
+      expect(log('sudo.log')).toEqual([
+        'sudo -n true',
+        'sudo -v',
+        'sudo -n -v',
+        'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update -q',
+        'sudo -n -v',
+        'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends bubblewrap',
+        'sudo -n -v',
+        'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends gh',
+      ]);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
+    });
+
+    it('the password refused: what is missing and the command are named, and the run stops before registering', async () => {
+      missing('bwrap');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_SUDO: 'password',
+        SOMA_INSTALL_TTY: terminal('wrong\n'),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain('sudo apt-get update && sudo apt-get install -y bubblewrap');
+      expect(log('sudo.log').filter((l) => l === 'sudo -v')).toHaveLength(1);
+      expect(log('pm.log').filter((l) => l.includes('install'))).toEqual([]);
+      expect(agentCalls()).toEqual([]);
+    });
+
+    it('no terminal (cron, CI, a piped run): never asks — names the command and stops, as without a sudo', async () => {
+      missing('bwrap');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_SUDO: 'password',
+        SOMA_INSTALL_TTY: path.join(root, 'no-such-terminal', 'tty'),
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/no terminal to ask for one on/);
+      expect(log('sudo.log')).toEqual(['sudo -n true']);
+      expect(agentCalls()).toEqual([]);
     });
   });
 
