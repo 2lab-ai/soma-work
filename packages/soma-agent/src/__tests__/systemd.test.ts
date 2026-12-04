@@ -105,6 +105,8 @@ function linuxBox(options: {
   restartFails?: boolean;
   /** Called when an agent is signalled (the user edits their crontab meanwhile …). */
   onKill?: () => void;
+  /** `systemctl --user disable` fails with this message. */
+  disableFails?: string;
 }) {
   const calls: string[][] = [];
   let active = false;
@@ -132,6 +134,7 @@ function linuxBox(options: {
         active = true;
         agent?.start(false);
       }
+      if (verb === 'disable' && options.disableFails) return { status: 1, stdout: '', stderr: options.disableFails };
       if (verb === 'disable') {
         active = false;
         agent?.stop();
@@ -1093,5 +1096,135 @@ describe('review R2 of #1616: the Linux service, as the installer and uninstall 
     }).catch((e) => e);
     expect(error.message).toContain('the last line');
     expect(error.message.length).toBeLessThan(16_384);
+  });
+});
+
+// Review R3 of #1616.
+describe('review R3 of #1616', { timeout: 30_000 }, () => {
+  const quick = { startWaitMs: 400, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+
+  it('K2: the unit cannot be written (EACCES) after the cron agent was stopped — its line back, the agent started again, confirmed', async () => {
+    const paths = registered();
+    fs.mkdirSync(paths.logs, { recursive: true });
+    const box = linuxBox({ systemd: true });
+    const spec = agentServiceSpec({ paths, programArguments: PROGRAM, environment: {} });
+    const line = cronLine(cronStartCommand(spec, cronPidPath(paths)));
+    box.setCrontab(['0 3 * * * /usr/bin/backup', line]);
+    box.agent?.start(true);
+    const unitDir = path.dirname(systemdUnitPath(userHome));
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.chmodSync(unitDir, 0o500);
+    try {
+      const error = await installLinuxService({
+        paths,
+        userHome,
+        uid: 1000,
+        programArguments: PROGRAM,
+        environment: {},
+        run: box.run,
+        ...quick,
+      }).catch((e) => e);
+      expect(error).toBeInstanceOf(ServiceError);
+      expect(error.message).toMatch(/EACCES|permission denied/i);
+      expect(error.message).toMatch(/the earlier agent runs again/);
+    } finally {
+      fs.chmodSync(unitDir, 0o700);
+    }
+    expect(box.crontab()).toEqual(['0 3 * * * /usr/bin/backup', line]);
+    expect(box.agent?.running()).toBe(true);
+    expect(box.calls).toContainEqual(['kill', '-TERM', String(process.pid)]);
+  });
+
+  it('K3: a commented-out @reboot line carrying the marker is not the service — not installed, not enabled, not running the agent', () => {
+    const paths = registered();
+    const spec = agentServiceSpec({ paths, programArguments: PROGRAM, environment: {} });
+    const box = linuxBox({
+      systemd: false,
+      crontab: [`# ${cronLine(cronStartCommand(spec, cronPidPath(paths)))}`],
+      agent: null,
+    });
+    const report = collectStatus({
+      paths,
+      userHome,
+      uid: 1000,
+      run: box.run,
+      platform: 'linux',
+      agentFile: PROGRAM[1],
+    });
+    expect(report.service).toMatchObject({ kind: 'cron', installed: false, enabled: false, runsAgent: false });
+  });
+
+  it('K3: …and an install replaces it with one active line', async () => {
+    const paths = registered();
+    const spec = agentServiceSpec({ paths, programArguments: PROGRAM, environment: {} });
+    const box = linuxBox({ systemd: false, crontab: [`# ${cronLine(cronStartCommand(spec, cronPidPath(paths)))}`] });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    const own = (box.crontab() ?? []).filter((l) => l.includes(CRON_MARKER));
+    expect(own).toHaveLength(1);
+    expect(own[0].startsWith('@reboot ')).toBe(true);
+  });
+
+  it('a home reached through a link: the definition names the real path (the agent runs from it) — still this agent', async () => {
+    const realHome = path.join(root, 'real-home');
+    fs.mkdirSync(realHome);
+    const linked = path.join(root, 'linked-home');
+    fs.symlinkSync(realHome, linked);
+    const paths = registered(agentPaths(path.join(linked, '.soma-agent')));
+    const agentJs = path.join(paths.home, 'bin', 'soma-agent.mjs');
+    fs.mkdirSync(path.dirname(agentJs), { recursive: true });
+    fs.writeFileSync(agentJs, '// the agent\n');
+    const box = linuxBox({ systemd: true, linger: 'yes', agent: standInAgent(paths) });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: ['/usr/bin/node', fs.realpathSync(agentJs), 'run'],
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    expect(collectStatus({ paths, userHome, uid: 1000, run: box.run, platform: 'linux' }).service.runsAgent).toBe(true);
+  });
+
+  it('a failed disable that is a bus error (“No such file or directory”) is not “the unit is gone”: uninstall refuses, the unit stays', async () => {
+    const paths = registered();
+    const box = linuxBox({ systemd: true, linger: 'yes' });
+    await installLinuxService({
+      paths,
+      userHome,
+      uid: 1000,
+      programArguments: PROGRAM,
+      environment: {},
+      run: box.run,
+      ...quick,
+    });
+    const failing = linuxBox({
+      systemd: true,
+      disableFails: 'Failed to connect to bus: No such file or directory',
+      agent: box.agent,
+    });
+    const run: RunCommand = (command, args) =>
+      command === 'systemctl' && args[1] === 'disable' ? failing.run(command, args) : box.run(command, args);
+    const error = await uninstallService({
+      paths,
+      userHome,
+      uid: 1000,
+      run,
+      platform: 'linux',
+      sleep: async () => undefined,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(ServiceError);
+    // Said at once, as what it is — not "still runs after it was stopped" ten seconds later.
+    expect(error.message).toMatch(/cannot reach the systemd user manager/);
+    expect(fs.existsSync(systemdUnitPath(userHome))).toBe(true);
+    expect(fs.existsSync(paths.credentials)).toBe(true);
   });
 });

@@ -256,7 +256,9 @@ function systemdControl(options: {
       if (!installed()) return;
       const args = ['disable', '--now', SYSTEMD_UNIT];
       const result = systemctl(options.run, ...args);
-      if (result.status !== 0 && !/not loaded|does not exist|No such file/i.test(result.stderr + result.stdout)) {
+      // Only "the unit is not there" counts as stopped — never a bus error that also says "No such file or directory"
+      // (review R3 of #1616).
+      if (result.status !== 0 && !/Unit( file)? \S+ (does not exist|not loaded)/i.test(result.stderr + result.stdout)) {
         throw unreachable(args, result);
       }
     },
@@ -321,9 +323,10 @@ function cronControl(options: { readonly paths: AgentPaths; readonly run: RunCom
     const holder = agentLockHolder(options.paths.run);
     return holder?.state === 'alive' && holder.owner.pid === written ? written : undefined;
   };
+  /** The agent's active line(s): an @reboot line with the marker — a commented-out one is not (review R3 of #1616). */
   const ownLines = (): string[] => {
     const lines = readCrontab(options.run);
-    return lines === 'absent' ? [] : lines.filter((line) => line.includes(CRON_MARKER));
+    return lines === 'absent' ? [] : lines.filter((line) => /^\s*@reboot\s/.test(line) && line.includes(CRON_MARKER));
   };
   return {
     kind: 'cron',
@@ -552,7 +555,8 @@ export async function installLinuxService(options: LinuxInstallOptions): Promise
         );
       return { kind: 'systemd', definition: unit, notes };
     } catch (error) {
-      if (!(error instanceof ServiceError)) throw error;
+      // Any failure after the earlier agent may have been stopped — a unit that cannot be written (EACCES) as much as a
+      // systemctl that failed — runs the same recovery (review R3 of #1616).
       const after: string[] = [];
       // The unit as it was: the earlier one back, or none.
       if (unitBefore === undefined) {
@@ -588,7 +592,9 @@ export async function installLinuxService(options: LinuxInstallOptions): Promise
           after.push(`the earlier agent could not be started again: ${(restart as Error).message}`);
         }
       }
-      throw after.length > 0 ? new ServiceError(`${error.message}; ${after.join('; ')}`) : error;
+      const said = (error as Error)?.message ?? String(error);
+      if (after.length > 0) throw new ServiceError(`${said}; ${after.join('; ')}`);
+      throw error instanceof ServiceError ? error : new ServiceError(said);
     }
   }
   if (readCrontab(options.run) === 'absent') {

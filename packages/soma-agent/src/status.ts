@@ -5,6 +5,7 @@
  * cached.
  */
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { AgentStateFile, ConnectionState } from './agent';
 import { createCliCache } from './cli-cache';
@@ -123,7 +124,16 @@ export function collectStatus(options: {
     loaded = service.loaded();
     copies = service.copies();
     enabled = installed && service.enabled();
-    runsAgent = installed && service.runs(options.agentFile ?? path.join(options.paths.home, 'bin', 'soma-agent.mjs'));
+    // As written and as the file system resolves it: the service runs the agent by its real path (review R3 of #1616 —
+    // a home reached through a link).
+    const agentFile = options.agentFile ?? path.join(options.paths.home, 'bin', 'soma-agent.mjs');
+    let realFile = agentFile;
+    try {
+      realFile = fs.realpathSync(agentFile);
+    } catch {
+      // Not there: as written.
+    }
+    runsAgent = installed && (service.runs(agentFile) || (realFile !== agentFile && service.runs(realFile)));
     if (service.kind === 'systemd') {
       const shown = options.run('loginctl', ['show-user', String(options.uid), '--property=Linger', '--value']);
       if (shown.status === 0) linger = shown.stdout.trim();

@@ -124,7 +124,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         io.stdout(`installed ${plistPath}\nloaded into ${domain} (launchd, no sudo); logs in ${paths.logs}\n`);
         if (domain.startsWith('user/')) {
           io.stdout(
-            'no login session here (a remote login), so it runs in the user domain: it runs now, and after a restart it starts at the next login on this Mac (or run install-service again)\n',
+            'no login session here (a remote login), so it runs in the user domain: it runs now, and after a restart it starts at the next login on this Mac. A login on the Mac itself without a restart loads a second copy (it waits on this one): running the install line again keeps one\n',
           );
         }
         return EXIT_OK;
