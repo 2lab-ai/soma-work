@@ -1,6 +1,6 @@
 /**
- * `agent install` (#1529, .prd/42 §6): register your own Mac as a remote execution node. In a DM or a thread, the
- * person who typed it gets one line to paste in a terminal on that Mac —
+ * `agent install` (#1529, .prd/42 §6): register your own Mac or Linux machine as a remote execution node (#1610). In a
+ * DM or a thread, the person who typed it gets one line to paste in a terminal on that machine —
  *
  *   curl -fsSL <publicUrl>/agent/install.sh | bash -s -- --token <registration token>
  *
@@ -35,7 +35,7 @@ export function isAgentInstallCommand(text: string): boolean {
   return isNodeRegistrationOn() && GRAMMAR.test((text ?? '').trim());
 }
 
-/** The one line to paste on the Mac. */
+/** The one line to paste on the machine. */
 export function installCommandLine(publicUrl: string, token: string): string {
   return `curl -fsSL ${publicUrl}/agent/install.sh | bash -s -- --token ${token}`;
 }

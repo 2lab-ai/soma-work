@@ -1,12 +1,14 @@
 /**
- * `GET /agent/install.sh` (#1529): the one line a user pastes —
+ * `GET /agent/install.sh` (#1529, #1610): the one line a user pastes —
  *
  *   curl -fsSL <publicUrl>/agent/install.sh | bash -s -- --token <token>
  *
- * macOS only; `set -euo pipefail`; Node ≥ 20 from PATH or the nodejs.org tarball checked against SHASUMS256.txt; the
- * agent bundle checked against the sha256 baked into the script; register → install-service; no administrator
- * rights anywhere; a failed run removes what it made. The script runs here for real under bash (macOS ships 3.2),
- * with `uname`, `launchctl` and the nodejs.org downloads stood in for on PATH.
+ * macOS or Linux; `set -euo pipefail`; prerequisites checked and installed only when missing (Homebrew, git, gh on
+ * macOS; apt-get / dnf / pacman packages on Linux, through a sudo that never asks); Node ≥ 20 from PATH, the package
+ * manager or the nodejs.org tarball checked against SHASUMS256.txt; the agent bundle checked against the sha256 baked
+ * into the script; register (skipped when registered) → install-service; a failed step takes back only what it made.
+ * The script runs here for real under bash (macOS ships 3.2), on a PATH made for the test: the system's own tools
+ * linked one by one (never sudo, brew, a package manager, launchctl, systemctl or crontab), and stand-ins for those.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,26 +25,117 @@ const URL_ = 'https://soma.example.com';
 
 let root: string;
 let fakeBin: string;
+/** The prerequisites present by default (git, gh, bubblewrap, socat, crontab, brew): a test removes what it wants missing. */
+let toolsDir: string;
+/** The system's own tools, linked one by one — node included. */
+let sysDir: string;
+/** The same without node. */
+let sysNoNode: string;
 let home: string;
 const servers: http.Server[] = [];
+const FAKE_UID = process.getuid?.() === 0 ? 1000 : (process.getuid?.() ?? 1000);
 
+/** The system tools the script (and the stand-ins) run, by name. Never sudo, brew, apt-get, launchctl, systemctl … */
+const SYSTEM_TOOLS = [
+  'bash',
+  'sh',
+  'env',
+  'mkdir',
+  'mktemp',
+  'rm',
+  'rmdir',
+  'mv',
+  'cp',
+  'cat',
+  'chmod',
+  'grep',
+  'sed',
+  'awk',
+  'sort',
+  'cut',
+  'head',
+  'tail',
+  'tr',
+  'wc',
+  'ls',
+  'dirname',
+  'basename',
+  'sha256sum',
+  'shasum',
+  'tar',
+  'gzip',
+  'curl',
+  'kill',
+  'sleep',
+  'ps',
+  'perl',
+  'date',
+  'touch',
+  'printf',
+  'test',
+];
+
+function linkSystemTools(dir: string, withNode: boolean): void {
+  fs.mkdirSync(dir);
+  for (const tool of SYSTEM_TOOLS) {
+    const found = ['/usr/bin', '/bin', '/usr/sbin', '/sbin']
+      .map((d) => path.join(d, tool))
+      .find((f) => fs.existsSync(f));
+    if (found) fs.symlinkSync(found, path.join(dir, tool));
+  }
+  if (withNode) fs.symlinkSync(process.execPath, path.join(dir, 'node'));
+}
+
+/** A program that only says it is there (and logs that it ran). */
+function presentTool(name: string, dir = toolsDir): void {
+  writeExecutable(name, `#!/bin/sh\necho "${name} $*" >> "${root}/tools.log"\nexit 0\n`, dir);
+}
+
+// Linking the system's tools takes a while on a loaded machine.
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn-install-')));
   fakeBin = path.join(root, 'bin');
+  toolsDir = path.join(root, 'tools');
+  sysDir = path.join(root, 'sys');
+  sysNoNode = path.join(root, 'sys-no-node');
   home = path.join(root, 'home');
   fs.mkdirSync(fakeBin);
+  fs.mkdirSync(toolsDir);
   fs.mkdirSync(home);
+  linkSystemTools(sysDir, true);
+  linkSystemTools(sysNoNode, false);
+  for (const tool of ['git', 'gh', 'bwrap', 'socat', 'crontab']) presentTool(tool);
+  // brew: logs every call; `install` puts the named programs in place (node as a Node.js that runs).
+  writeExecutable(
+    'brew',
+    [
+      '#!/bin/sh',
+      `echo "brew $*" >> "${root}/brew.log"`,
+      'if [ "$1" = install ]; then',
+      '  shift',
+      '  for p in "$@"; do',
+      `    if [ "$p" = node ]; then printf '#!/bin/sh\\nexec "%s" "$@"\\n' "${process.execPath}" > "${toolsDir}/node"; else printf '#!/bin/sh\\nexit 0\\n' > "${toolsDir}/$p"; fi`,
+      `    chmod 755 "${toolsDir}/$p"`,
+      '  done',
+      'fi',
+      'exit 0',
+      '',
+    ].join('\n'),
+    toolsDir,
+  );
   writeExecutable(
     'uname',
     // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
     '#!/bin/sh\ncase "$1" in -m) echo "${FAKE_UNAME_M:-arm64}" ;; *) echo "${FAKE_UNAME_S:-Darwin}" ;; esac\n',
   );
+  // id: this user's uid (never root here, so nothing runs as root); anything else from the system's id.
+  writeExecutable('id', `#!/bin/sh\nif [ "$1" = -u ]; then echo ${FAKE_UID}; else exec /usr/bin/id "$@"; fi\n`);
   // launchctl: record every call; nothing is loaded (`print` fails), bootstrap succeeds.
   writeExecutable(
     'launchctl',
     `#!/bin/sh\necho "$*" >> "${root}/launchctl.log"\ncase "$1" in print) exit 113 ;; *) exit 0 ;; esac\n`,
   );
-});
+}, 30_000);
 
 afterEach(async () => {
   for (const server of servers.splice(0)) await new Promise((r) => server.close(() => r(undefined)));
@@ -69,7 +162,9 @@ function runInstaller(
       env: {
         HOME: home,
         TMPDIR: `${root}/`,
-        PATH: [fakeBin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+        PATH: [fakeBin, toolsDir, sysDir].join(':'),
+        // Never the machine's own Homebrew: brew is only what a test puts on PATH.
+        SOMA_INSTALL_BREW_PATHS: '',
         ...env,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -97,6 +192,52 @@ function runInstaller(
 function launchctlCalls(): string[] {
   const file = path.join(root, 'launchctl.log');
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+}
+
+/** What `curl` fetches from outside stood in for: nodejs.org from `root/nodejs-dist`, Homebrew's installer, gh's repository. */
+function standInCurl(): void {
+  writeExecutable(
+    'curl',
+    [
+      '#!/bin/sh',
+      'out=""; url=""; prev=""',
+      'for a in "$@"; do',
+      '  if [ "$prev" = "-o" ]; then out="$a"; fi',
+      '  case "$a" in http*) url="$a" ;; esac',
+      '  prev="$a"',
+      'done',
+      `echo "curl $url" >> "${root}/curl.log"`,
+      'case "$url" in',
+      `  https://nodejs.org/dist/*) f="${root}/nodejs-dist/\${url#https://nodejs.org/dist/}"; [ -f "$f" ] || exit 22; cp "$f" "$out" ;;`,
+      `  https://raw.githubusercontent.com/Homebrew/install/*) cp "${root}/brew-install.sh" "$out" ;;`,
+      '  https://cli.github.com/*) echo "stand-in for $url" > "$out" ;;',
+      '  *) exec /usr/bin/curl "$@" ;;',
+      'esac',
+      '',
+    ].join('\n'),
+  );
+}
+
+/** nodejs.org stood in for by a local folder; a node on PATH that is too old (the installer must not use it). */
+function standInNodejsOrg(tamper: 'none' | 'checksum', nodeOs: 'darwin' | 'linux' = 'linux'): void {
+  const dist = path.join(root, 'nodejs-dist', 'latest-v22.x');
+  const name = `node-v22.99.0-${nodeOs}-arm64`;
+  const stage = path.join(root, 'node-stage', name, 'bin');
+  fs.mkdirSync(stage, { recursive: true });
+  writeExecutable('node', `#!/bin/sh\nFAKE_NODE_WRAPPER=1 exec "${process.execPath}" "$@"\n`, stage);
+  fs.mkdirSync(dist, { recursive: true });
+  const tarball = path.join(dist, `${name}.tar.gz`);
+  const tar = spawnSync('tar', ['-czf', tarball, '-C', path.join(root, 'node-stage'), name]);
+  expect(tar.status).toBe(0);
+  const sum =
+    tamper === 'checksum' ? 'f'.repeat(64) : createHash('sha256').update(fs.readFileSync(tarball)).digest('hex');
+  const other = nodeOs === 'linux' ? 'darwin' : 'linux';
+  fs.writeFileSync(
+    path.join(dist, 'SHASUMS256.txt'),
+    `${'0'.repeat(64)}  node-v22.99.0-${nodeOs}-x64.tar.gz\n${sum}  ${name}.tar.gz\n${'1'.repeat(64)}  node-v22.99.0-${other}-arm64.tar.gz\n`,
+  );
+  standInCurl();
+  writeExecutable('node', '#!/bin/sh\nexit 1\n');
 }
 
 /** What is left in the fake home besides what the test put there. */
@@ -137,6 +278,16 @@ function fakeAgentBundle(): Buffer {
       "import * as fs from 'node:fs';",
       "import * as path from 'node:path';",
       'fs.appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify({ argv: process.argv.slice(2), viaWrapper: process.env.FAKE_NODE_WRAPPER === "1" }) + "\\n");',
+      // status --json as the real agent answers it: registered when credentials.json reads; one marked broken does not.
+      'if (process.argv[2] === "status") {',
+      '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
+      '  let text = null;',
+      '  try { text = fs.readFileSync(path.join(home, "credentials.json"), "utf8"); } catch {}',
+      '  if (text !== null && text.includes("broken")) { process.stderr.write("soma-agent: credentials.json is not a version 1 credentials file\\n"); process.exit(1); }',
+      '  const on = (v) => process.env[v] === "1";',
+      '  process.stdout.write(JSON.stringify({ registered: text !== null, agent: { running: on("FAKE_AGENT_RUNNING") }, service: { label: "ai.2lab.soma-agent", kind: "launchd", definition: "-", installed: on("FAKE_SERVICE_LOADED"), loaded: on("FAKE_SERVICE_LOADED") }, cliCache: [] }, null, 2) + "\\n");',
+      '  process.exit(0);',
+      '}',
       'if (process.env.FAKE_AGENT_OWNERSHIP === "1" && process.argv[2] === "register") {',
       '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
       '  let entries = null;',
@@ -147,6 +298,12 @@ function fakeAgentBundle(): Buffer {
       '  }',
       '  fs.mkdirSync(home, { recursive: true });',
       '  fs.writeFileSync(path.join(home, "owned.json"), "{}\\n");',
+      '}',
+      // install-service on Linux (#1610): the unit it would write, before it fails or succeeds.
+      'if (process.env.FAKE_AGENT_UNIT === "1" && process.argv[2] === "install-service") {',
+      '  const unit = path.join(process.env.HOME, ".config", "systemd", "user", "soma-agent.service");',
+      '  fs.mkdirSync(path.dirname(unit), { recursive: true });',
+      '  fs.writeFileSync(unit, "[Unit] this run\\n");',
       '}',
       'if (process.env.FAKE_AGENT_FILES === "1") {',
       '  const home = process.env.SOMA_AGENT_HOME || path.join(process.env.HOME, ".soma-agent");',
@@ -226,9 +383,12 @@ describe('the rendered script', () => {
     expect(script).toContain(`AGENT_SHA256='${SHA}'`);
   });
 
-  it('never asks for administrator rights', () => {
-    expect(script).not.toMatch(/sudo/i);
-    expect(script).not.toMatch(/\/Library\/LaunchDaemons|\/usr\/local/);
+  it('never asks for a password: root rights only from root itself or `sudo -n`, and nothing system-wide of its own', () => {
+    // Every sudo the script runs is `sudo -n` (it fails instead of asking); the others are the commands it prints.
+    const run = script.split('\n').filter((line) => /\bsudo /.test(line) && !/^\s*#/.test(line));
+    for (const line of run) expect(line).toMatch(/sudo -n|echo "sudo |blocked=|^\s*\$\(install_line/);
+    expect(script).toContain('sudo -n "$@"');
+    expect(script).not.toMatch(/sudo -S|sudo -v|\/Library\/LaunchDaemons|\/etc\/systemd\/system/);
   });
 
   it('refuses inputs that are not a main origin and a sha256', () => {
@@ -257,12 +417,12 @@ describe('the rendered script', () => {
 
 // Each test runs the real script (bash, tar, node); on a loaded machine that takes longer than vitest's 5 s default.
 describe('running it', { timeout: 60_000 }, () => {
-  it('on anything but macOS: stops before touching the machine or the network', async () => {
+  it('on anything but macOS or Linux: stops before touching the machine or the network', async () => {
     const script = renderInstallScript({ publicUrl: 'http://127.0.0.1:9', bundleSha256: SHA });
-    const run = await runInstaller(script, ['--token', 'swreg_x'], { FAKE_UNAME_S: 'Linux' });
+    const run = await runInstaller(script, ['--token', 'swreg_x'], { FAKE_UNAME_S: 'FreeBSD' });
     expect(run.status).not.toBe(0);
-    expect(run.stderr).toMatch(/macOS/);
-    expect(run.stderr).toContain('Linux');
+    expect(run.stderr).toMatch(/macOS and Linux/);
+    expect(run.stderr).toContain('FreeBSD');
     expect(homeEntries()).toEqual([]);
     expect(launchctlCalls()).toEqual([]);
   });
@@ -326,7 +486,7 @@ describe('running it', { timeout: 60_000 }, () => {
     expect(homeEntries()).toEqual([]);
   });
 
-  it('a failed service install after registering: undoes the registration on this machine and cleans up', async () => {
+  it('a failed service install after registering (#1610): the registration stays, and the run says to run it again', async () => {
     const bundle = fakeAgentBundle();
     const host = await bundleHost(bundle);
     const sha = createHash('sha256').update(bundle).digest('hex');
@@ -340,22 +500,7 @@ describe('running it', { timeout: 60_000 }, () => {
     );
     expect(run.status).not.toBe(0);
     expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
-    expect(homeEntries()).toEqual([]);
-  });
-
-  it('a machine already registered: refuses before downloading anything and leaves it as it was', async () => {
-    const agentHome = path.join(home, '.soma-agent');
-    fs.mkdirSync(agentHome, { mode: 0o700 });
-    fs.writeFileSync(path.join(agentHome, 'credentials.json'), '{}', { mode: 0o600 });
-    const host = await bundleHost(fakeAgentBundle());
-    const run = await runInstaller(renderInstallScript({ publicUrl: host.url, bundleSha256: SHA }), [
-      '--token',
-      'swreg_x',
-    ]);
-    expect(run.status).not.toBe(0);
-    expect(run.stderr).toMatch(/already registered/);
-    expect(host.requests).toEqual([]);
-    expect(fs.readdirSync(agentHome)).toEqual(['credentials.json']);
+    expect(run.stderr).toMatch(/stays registered.*run the same line again — no new token is needed/);
   });
 
   it('two installers at once: the second refuses before touching anything, so its cleanup cannot undo the first (review R1)', async () => {
@@ -452,7 +597,7 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(fs.readdirSync(custom).sort()).toEqual(['bin', 'owned.json']);
     });
 
-    it('a failed run in a custom SOMA_AGENT_HOME that did not exist removes the folder register made', async () => {
+    it('#1610: a failed service step in a custom SOMA_AGENT_HOME that did not exist keeps the folder register made, the agent in it', async () => {
       const custom = path.join(root, 'agent-home');
       const { script } = await goodHost();
       const run = await runInstaller(script, ['--token', 'swreg_x'], {
@@ -463,7 +608,7 @@ describe('running it', { timeout: 60_000 }, () => {
       });
       expect(run.status).not.toBe(0);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
-      expect(fs.existsSync(custom)).toBe(false);
+      expect(fs.readdirSync(custom).sort()).toEqual(['bin', 'owned.json']);
     });
 
     it('a custom SOMA_AGENT_HOME that existed (empty): a successful run keeps the folder’s own mode', async () => {
@@ -525,24 +670,35 @@ describe('running it', { timeout: 60_000 }, () => {
       );
     }
 
-    for (const fail of ['download', 'register', 'install-service'] as const) {
+    for (const fail of ['download', 'register'] as const) {
       it(`a failure at ${fail}: the existing home’s config.json and CLI cache keep their exact content, and nothing of the run is left`, async () => {
         const agentHome = existingHome();
         const before = tree(agentHome);
         const result = await run(fail);
         expect(result.status).not.toBe(0);
         expect(agentCalls().map((c) => c.argv[0])).not.toContain('uninstall');
-        const after = tree(agentHome);
-        // The failed install-service call contributes nothing to the ledger: the empty logs/ it made stays (#1548).
-        if (fail === 'install-service') {
-          expect(after['logs/']).toBeDefined();
-          delete after['logs/'];
-        }
-        expect(after).toEqual(before);
+        expect(tree(agentHome)).toEqual(before);
         expect(fs.existsSync(plist())).toBe(false);
         expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
       });
     }
+
+    it('a failure at install-service (#1610): config.json and the CLI cache as they were; the registration and the agent stay; the plist goes', async () => {
+      const agentHome = existingHome();
+      const before = tree(agentHome);
+      const result = await run('install-service');
+      expect(result.status).not.toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).not.toContain('uninstall');
+      const after = tree(agentHome);
+      for (const kept of Object.keys(before)) expect(after[kept]).toBe(before[kept]);
+      expect(
+        Object.keys(after)
+          .filter((k) => !(k in before))
+          .sort(),
+      ).toEqual(['bin/', 'bin/soma-agent.mjs', 'credentials.json', 'logs/', 'owned.json']);
+      expect(fs.existsSync(plist())).toBe(false);
+      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(true);
+    });
 
     it('a failure at install-service: the service this run may have loaded is booted out', async () => {
       existingHome();
@@ -560,12 +716,20 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(fs.readFileSync(plist(), 'utf8')).toBe('<plist>an earlier one</plist>\n');
     });
 
-    it('a home register made loses everything register made; only the empty logs/ of the failed install-service stays (#1548); plist and work root go', async () => {
+    it('a home register made keeps what register made and the agent (#1610); only the plist of the failed service step goes', async () => {
       const result = await run('install-service');
       expect(result.status).not.toBe(0);
-      expect(homeEntries().filter((e) => e !== 'Library')).toEqual(['.soma-agent']);
-      expect(fs.readdirSync(path.join(home, '.soma-agent'))).toEqual(['logs']);
-      expect(fs.readdirSync(path.join(home, '.soma-agent', 'logs'))).toEqual([]);
+      expect(
+        homeEntries()
+          .filter((e) => e !== 'Library')
+          .sort(),
+      ).toEqual(['.soma-agent', 'soma-work']);
+      expect(fs.readdirSync(path.join(home, '.soma-agent')).sort()).toEqual([
+        'bin',
+        'credentials.json',
+        'logs',
+        'owned.json',
+      ]);
       expect(fs.existsSync(plist())).toBe(false);
     });
 
@@ -581,6 +745,16 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(script).toContain("SERVICE_LABEL='ai.2lab.soma-agent'");
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the script's own shell expansion.
       expect(script).toContain('plist="$HOME/Library/LaunchAgents/${SERVICE_LABEL}.plist"');
+      // …and the systemd unit (#1610, packages/soma-agent/src/systemd.ts).
+      const systemd = fs.readFileSync(
+        path.join(__dirname, '..', '..', '..', 'packages', 'soma-agent', 'src', 'systemd.ts'),
+        'utf8',
+      );
+      expect(systemd).toContain("export const SYSTEMD_UNIT = 'soma-agent.service';");
+      expect(systemd).toContain("path.join(userHome, '.config', 'systemd', 'user', SYSTEMD_UNIT)");
+      expect(script).toContain("SYSTEMD_UNIT='soma-agent.service'");
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the script's own shell expansion.
+      expect(script).toContain('unit="$HOME/.config/systemd/user/${SYSTEMD_UNIT}"');
     });
   });
 
@@ -629,17 +803,17 @@ describe('running it', { timeout: 60_000 }, () => {
       const result = await failingRun({ FAKE_FOREIGN_FILE: foreign, FAKE_AGENT_FAIL: 'install-service' });
       expect(result.status).not.toBe(0);
       expect(fs.readFileSync(foreign, 'utf8')).toBe('theirs\n');
-      expect(fs.readdirSync(agentHome)).toEqual(['logs', 'notes.txt']);
+      expect(fs.readdirSync(agentHome).sort()).toEqual(['bin', 'credentials.json', 'logs', 'notes.txt', 'owned.json']);
     });
 
-    it('…and in a home register made: the home stays for that file, everything of the run is gone', async () => {
+    it('…and in a home register made: that file stays, with the registration and the agent (#1610)', async () => {
       const agentHome = path.join(home, '.soma-agent');
       const foreign = path.join(agentHome, 'notes.txt');
       const result = await failingRun({ FAKE_FOREIGN_FILE: foreign, FAKE_AGENT_FAIL: 'install-service' });
       expect(result.status).not.toBe(0);
       expect(fs.readFileSync(foreign, 'utf8')).toBe('theirs\n');
-      expect(fs.readdirSync(agentHome)).toEqual(['logs', 'notes.txt']);
-      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
+      expect(fs.readdirSync(agentHome).sort()).toEqual(['bin', 'credentials.json', 'logs', 'notes.txt', 'owned.json']);
+      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(true);
     });
 
     it('review round 4: credentials.json and other agent-named files another process saves while register waits — the agent refuses, they keep their exact bytes', async () => {
@@ -660,16 +834,16 @@ describe('running it', { timeout: 60_000 }, () => {
       for (const file of theirs) expect(fs.readFileSync(file, 'utf8')).toBe('theirs\n');
     });
 
-    it('a successful register followed by a failed step still takes back what register made', async () => {
+    it('#1610: a successful register followed by a failed step keeps what register made — the token is spent once', async () => {
       const agentHome = path.join(home, '.soma-agent');
       fs.mkdirSync(agentHome, { mode: 0o700 });
       fs.writeFileSync(path.join(agentHome, 'config.json'), '{"mine":true}\n');
       const result = await failingRun({ FAKE_AGENT_FAIL: 'install-service' });
       expect(result.status).not.toBe(0);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
-      expect(fs.existsSync(path.join(agentHome, 'credentials.json'))).toBe(false);
-      expect(fs.existsSync(path.join(agentHome, 'owned.json'))).toBe(false);
-      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(false);
+      expect(fs.readFileSync(path.join(agentHome, 'credentials.json'), 'utf8')).toBe('{}\n');
+      expect(fs.existsSync(path.join(agentHome, 'owned.json'))).toBe(true);
+      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(true);
       expect(fs.readFileSync(path.join(agentHome, 'config.json'), 'utf8')).toBe('{"mine":true}\n');
     });
   });
@@ -741,45 +915,8 @@ describe('running it', { timeout: 60_000 }, () => {
     });
   });
 
+  // On Linux with no package manager on PATH: straight to nodejs.org (#1610 — macOS gets Node.js from Homebrew first).
   describe('no Node.js 20 on PATH', () => {
-    /** nodejs.org stood in for by a local folder: `curl` serves `https://nodejs.org/dist/…` from it. */
-    function standInNodejsOrg(tamper: 'none' | 'checksum'): void {
-      const dist = path.join(root, 'nodejs-dist', 'latest-v22.x');
-      const name = 'node-v22.99.0-darwin-arm64';
-      const stage = path.join(root, 'node-stage', name, 'bin');
-      fs.mkdirSync(stage, { recursive: true });
-      writeExecutable('node', `#!/bin/sh\nFAKE_NODE_WRAPPER=1 exec "${process.execPath}" "$@"\n`, stage);
-      fs.mkdirSync(dist, { recursive: true });
-      const tarball = path.join(dist, `${name}.tar.gz`);
-      const tar = spawnSync('/usr/bin/tar', ['-czf', tarball, '-C', path.join(root, 'node-stage'), name]);
-      expect(tar.status).toBe(0);
-      const sum =
-        tamper === 'checksum' ? 'f'.repeat(64) : createHash('sha256').update(fs.readFileSync(tarball)).digest('hex');
-      fs.writeFileSync(
-        path.join(dist, 'SHASUMS256.txt'),
-        `${'0'.repeat(64)}  node-v22.99.0-darwin-x64.tar.gz\n${sum}  ${name}.tar.gz\n${'1'.repeat(64)}  node-v22.99.0-linux-arm64.tar.gz\n`,
-      );
-      writeExecutable(
-        'curl',
-        [
-          '#!/bin/sh',
-          'out=""; url=""; prev=""',
-          'for a in "$@"; do',
-          '  if [ "$prev" = "-o" ]; then out="$a"; fi',
-          '  case "$a" in http*) url="$a" ;; esac',
-          '  prev="$a"',
-          'done',
-          'case "$url" in',
-          `  https://nodejs.org/dist/*) f="${root}/nodejs-dist/\${url#https://nodejs.org/dist/}"; [ -f "$f" ] || exit 22; cp "$f" "$out" ;;`,
-          '  *) exec /usr/bin/curl "$@" ;;',
-          'esac',
-          '',
-        ].join('\n'),
-      );
-      // A node that is too old: the installer must not use it.
-      writeExecutable('node', '#!/bin/sh\nexit 1\n');
-    }
-
     it('downloads the release, checks it against SHASUMS256.txt, installs it in the agent home and runs with it', async () => {
       standInNodejsOrg('none');
       const bundle = fakeAgentBundle();
@@ -790,7 +927,8 @@ describe('running it', { timeout: 60_000 }, () => {
         ['--token', 'swreg_x'],
         {
           FAKE_AGENT_LOG: path.join(root, 'agent.log'),
-          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+          PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+          FAKE_UNAME_S: 'Linux',
         },
       );
       expect(run.stderr).toBe('');
@@ -821,7 +959,8 @@ describe('running it', { timeout: 60_000 }, () => {
         {
           FAKE_AGENT_LOG: path.join(root, 'agent.log'),
           FAKE_AGENT_FAIL: 'register',
-          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+          PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+          FAKE_UNAME_S: 'Linux',
         },
       );
       expect(run.status).not.toBe(0);
@@ -829,7 +968,7 @@ describe('running it', { timeout: 60_000 }, () => {
       expect(tree(agentHome)).toEqual(before);
     });
 
-    it('a failed service install after the agent and Node.js went in: both earlier ones are put back as they were', async () => {
+    it('#1610: a failed service step after the agent and Node.js went in keeps both (the earlier ones are gone), with the registration', async () => {
       standInNodejsOrg('none');
       const agentHome = path.join(home, '.soma-agent');
       fs.mkdirSync(path.join(agentHome, 'node', 'bin'), { recursive: true, mode: 0o700 });
@@ -838,7 +977,6 @@ describe('running it', { timeout: 60_000 }, () => {
       fs.writeFileSync(path.join(agentHome, 'node', 'VERSION'), 'v18.0.0\n');
       fs.mkdirSync(path.join(agentHome, 'bin'));
       fs.writeFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs'), OLD_AGENT);
-      const before = tree(agentHome);
       const bundle = fakeAgentBundle();
       const host = await bundleHost(bundle);
       const sha = createHash('sha256').update(bundle).digest('hex');
@@ -846,14 +984,20 @@ describe('running it', { timeout: 60_000 }, () => {
         renderInstallScript({ publicUrl: host.url, bundleSha256: sha }),
         ['--token', 'swreg_x'],
         {
+          FAKE_AGENT_FILES: '1',
           FAKE_AGENT_LOG: path.join(root, 'agent.log'),
           FAKE_AGENT_FAIL: 'install-service',
-          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+          PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+          FAKE_UNAME_S: 'Linux',
         },
       );
       expect(run.status).not.toBe(0);
       expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
-      expect(tree(agentHome)).toEqual(before);
+      expect(fs.readFileSync(path.join(agentHome, 'bin', 'soma-agent.mjs')).equals(bundle)).toBe(true);
+      expect(fs.readFileSync(path.join(agentHome, 'node', 'bin', 'node'), 'utf8')).toContain('FAKE_NODE_WRAPPER=1');
+      expect(fs.existsSync(path.join(agentHome, 'node', 'VERSION'))).toBe(false);
+      expect(fs.readdirSync(agentHome).sort()).toEqual(['bin', 'credentials.json', 'logs', 'node', 'owned.json']);
+      expect(fs.readdirSync(path.join(agentHome, 'bin'))).toEqual(['soma-agent.mjs']);
     });
 
     it('an existing node/ that is too old: a successful run replaces it whole, and leaves nothing of its own beside it', async () => {
@@ -870,7 +1014,8 @@ describe('running it', { timeout: 60_000 }, () => {
         ['--token', 'swreg_x'],
         {
           FAKE_AGENT_LOG: path.join(root, 'agent.log'),
-          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+          PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+          FAKE_UNAME_S: 'Linux',
         },
       );
       expect(run.stderr).toBe('');
@@ -894,13 +1039,483 @@ describe('running it', { timeout: 60_000 }, () => {
         ['--token', 'swreg_x'],
         {
           FAKE_AGENT_LOG: path.join(root, 'agent.log'),
-          PATH: [fakeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+          PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+          FAKE_UNAME_S: 'Linux',
         },
       );
       expect(run.status).not.toBe(0);
       expect(run.stderr).toMatch(/SHA-?256/i);
       expect(homeEntries()).toEqual([]);
       expect(agentCalls()).toEqual([]);
+    });
+  });
+});
+
+// #1610: one line makes a working node of a bare macOS or Linux machine; run again, it finishes what is missing and
+// changes nothing that is right.
+describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
+  async function goodScript() {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const sha = createHash('sha256').update(bundle).digest('hex');
+    return { bundle, host, script: renderInstallScript({ publicUrl: host.url, bundleSha256: sha }) };
+  }
+
+  const agentHome = () => path.join(home, '.soma-agent');
+  const log = (name: string): string[] => {
+    const file = path.join(root, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+  };
+  const missing = (...tools: string[]) => {
+    for (const tool of tools) fs.rmSync(path.join(toolsDir, tool), { force: true });
+  };
+
+  /** A sudo that never asks: `-n` only; `FAKE_SUDO=password` makes it refuse. What would change /etc is recorded only. */
+  function standInSudo(): void {
+    writeExecutable(
+      'sudo',
+      [
+        '#!/bin/sh',
+        `echo "sudo $*" >> "${root}/sudo.log"`,
+        '[ "$1" = -n ] || { echo "sudo: this stand-in only knows -n" >&2; exit 1; }',
+        'shift',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
+        '[ "${FAKE_SUDO:-ok}" = ok ] || { echo "sudo: a password is required" >&2; exit 1; }',
+        'case "$1" in',
+        '  true) exit 0 ;;',
+        '  env | apt-get | dnf | pacman) exec "$@" ;;',
+        '  *) exit 0 ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    );
+  }
+
+  /** apt-get (with apt-cache and dpkg), dnf and pacman stood in for: installing a package puts its program in place. */
+  function standInPackageManager(which: 'apt-get' | 'dnf' | 'pacman'): void {
+    const mk = (name: string) =>
+      `printf '#!/bin/sh\\nexit 0\\n' > "${toolsDir}/${name}"; chmod 755 "${toolsDir}/${name}"`;
+    writeExecutable(
+      which,
+      [
+        '#!/bin/sh',
+        'me="$(basename "$0")"',
+        `echo "$me $*" >> "${root}/pm.log"`,
+        'case "$me:$1" in',
+        '  apt-get:update) exit 0 ;;',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
+        '  dnf:-q) echo "Version      : ${FAKE_PM_NODE:-18.19.1}"; exit 0 ;;',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
+        '  pacman:-Si) echo "Version         : ${FAKE_PM_NODE:-18.19.1}-1"; exit 0 ;;',
+        'esac',
+        'for a in "$@"; do',
+        '  case "$a" in',
+        '    -* | install) ;;',
+        '    gh | github-cli)',
+        `      if [ "\${FAKE_NO_GH:-}" = 1 ] && ! grep -q 'github-cli.list\\|gh-cli.repo' "${root}/sudo.log" 2>/dev/null; then echo "E: Unable to locate package gh" >&2; exit 100; fi`,
+        `      ${mk('gh')} ;;`,
+        `    bubblewrap) ${mk('bwrap')} ;;`,
+        `    procps | procps-ng) ${mk('ps')} ;;`,
+        `    perl-interpreter) ${mk('perl')} ;;`,
+        '    ca-certificates) ;;',
+        `    nodejs) printf '#!/bin/sh\\nexec "%s" "$@"\\n' "${process.execPath}" > "${toolsDir}/node"; chmod 755 "${toolsDir}/node" ;;`,
+        `    *) printf '#!/bin/sh\\nexit 0\\n' > "${toolsDir}/$a"; chmod 755 "${toolsDir}/$a" ;;`,
+        '  esac',
+        'done',
+        'exit 0',
+        '',
+      ].join('\n'),
+    );
+    if (which === 'apt-get') {
+      writeExecutable(
+        'apt-cache',
+        `#!/bin/sh\necho "apt-cache $*" >> "${root}/pm.log"\nprintf 'nodejs:\\n  Installed: (none)\\n  Candidate: %s\\n' "\${FAKE_PM_NODE:-18.19.1+dfsg-6ubuntu5}"\n`,
+      );
+      writeExecutable('dpkg', '#!/bin/sh\necho arm64\n');
+    }
+  }
+
+  /** The system tools without some of them (a minimal system: no ps, no perl …). */
+  function sysWithout(...tools: string[]): string {
+    const dir = path.join(root, `sys-without-${tools.join('-')}`);
+    fs.mkdirSync(dir);
+    for (const name of fs.readdirSync(sysDir)) {
+      if (!tools.includes(name)) fs.symlinkSync(fs.readlinkSync(path.join(sysDir, name)), path.join(dir, name));
+    }
+    return dir;
+  }
+
+  const registeredHome = (credentials = '{}\n') => {
+    fs.mkdirSync(agentHome(), { mode: 0o700, recursive: true });
+    fs.writeFileSync(path.join(agentHome(), 'owned.json'), '{}\n');
+    fs.writeFileSync(path.join(agentHome(), 'credentials.json'), credentials, { mode: 0o600 });
+  };
+
+  describe('prerequisites, each installed only when missing', () => {
+    it('macOS, a bare Mac with a sudo that needs no password: Homebrew by its non-interactive installer, then git and gh — and a second run installs nothing', async () => {
+      missing('git', 'gh');
+      fs.renameSync(path.join(toolsDir, 'brew'), path.join(root, 'brew-stub'));
+      fs.writeFileSync(
+        path.join(root, 'brew-install.sh'),
+        `#!/bin/bash\necho "installer NONINTERACTIVE=$NONINTERACTIVE" >> "${root}/brew.log"\ncp "${root}/brew-stub" "${toolsDir}/brew"\n`,
+      );
+      standInCurl();
+      standInSudo();
+      const { script } = await goodScript();
+      const env = { FAKE_AGENT_FILES: '1', FAKE_AGENT_LOG: path.join(root, 'agent.log') };
+      const first = await runInstaller(script, ['--token', 'swreg_x'], env);
+      expect(first.stderr).toBe('');
+      expect(first.status).toBe(0);
+      expect(log('curl.log')).toContain('curl https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh');
+      expect(log('brew.log')).toEqual(['installer NONINTERACTIVE=1', 'brew install git gh']);
+      expect(log('sudo.log')).toEqual(['sudo -n true']);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
+
+      const second = await runInstaller(script, [], { ...env, FAKE_SERVICE_LOADED: '1', FAKE_AGENT_RUNNING: '1' });
+      expect(second.stderr).toBe('');
+      expect(second.status).toBe(0);
+      expect(second.stdout).toContain('already installed, service running');
+      expect(log('brew.log')).toEqual(['installer NONINTERACTIVE=1', 'brew install git gh']);
+      expect(log('sudo.log')).toEqual(['sudo -n true']);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'status']);
+    });
+
+    it('macOS with everything there: no Homebrew call, no sudo', async () => {
+      standInSudo();
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], { FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+      expect(run.status).toBe(0);
+      expect(log('brew.log')).toEqual([]);
+      expect(log('sudo.log')).toEqual([]);
+    });
+
+    it('macOS without a sudo that runs without a password: names the exact Homebrew command and stops before registering — the token is not spent', async () => {
+      missing('brew');
+      standInSudo();
+      const { script, host } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_SUDO: 'password',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain(
+        '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
+      );
+      expect(run.stderr).toMatch(/then run the install line again/);
+      expect(agentCalls()).toEqual([]);
+      expect(host.requests.filter((r) => r.includes('register'))).toEqual([]);
+      expect(homeEntries()).toEqual([]);
+    });
+
+    it('Linux (apt-get): the missing packages with sudo -n, gh too, then registers; a second run installs nothing', async () => {
+      missing('bwrap', 'socat', 'gh');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const env = { FAKE_UNAME_S: 'Linux', FAKE_AGENT_FILES: '1', FAKE_AGENT_LOG: path.join(root, 'agent.log') };
+      const first = await runInstaller(script, ['--token', 'swreg_x'], env);
+      expect(first.stderr).toBe('');
+      expect(first.status).toBe(0);
+      expect(log('pm.log')).toEqual([
+        'apt-get update -q',
+        'apt-get install -y -q --no-install-recommends bubblewrap socat',
+        'apt-get install -y -q --no-install-recommends gh',
+      ]);
+      expect(log('sudo.log').every((line) => line.startsWith('sudo -n '))).toBe(true);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service']);
+
+      const second = await runInstaller(script, [], { ...env, FAKE_SERVICE_LOADED: '1', FAKE_AGENT_RUNNING: '1' });
+      expect(second.status).toBe(0);
+      expect(second.stdout).toContain('already installed, service running');
+      expect(log('pm.log')).toHaveLength(3);
+    });
+
+    it('Linux (apt-get) whose distro has no gh: the GitHub CLI apt repository, then gh from it', async () => {
+      missing('gh');
+      standInCurl();
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_NO_GH: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(log('curl.log')).toContain('curl https://cli.github.com/packages/githubcli-archive-keyring.gpg');
+      expect(log('sudo.log')).toContainEqual(
+        expect.stringMatching(
+          /^sudo -n install -m 644 .*github-cli\.list \/etc\/apt\/sources\.list\.d\/github-cli\.list$/,
+        ),
+      );
+      expect(log('pm.log').filter((l) => l.includes('install') && l.endsWith(' gh'))).toHaveLength(2);
+      expect(fs.existsSync(path.join(toolsDir, 'gh'))).toBe(true);
+    });
+
+    it('Linux (dnf): its package names — bubblewrap, perl-interpreter, procps-ng, gh', async () => {
+      missing('bwrap', 'gh');
+      standInSudo();
+      standInPackageManager('dnf');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        PATH: [fakeBin, toolsDir, sysWithout('perl', 'ps')].join(':'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(log('pm.log')).toEqual(['dnf install -y bubblewrap procps-ng perl-interpreter', 'dnf install -y gh']);
+    });
+
+    it('Linux (pacman): github-cli', async () => {
+      missing('gh');
+      standInSudo();
+      standInPackageManager('pacman');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(log('pm.log')).toEqual(['pacman -S --needed --noconfirm github-cli']);
+    });
+
+    it('Linux without root rights: Node.js from nodejs.org goes into the agent home, the missing packages and the exact command are named, nothing is registered; once they are in, a re-run finishes with that Node.js', async () => {
+      missing('bwrap', 'socat');
+      standInNodejsOrg('none', 'linux');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const env = {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_SUDO: 'password',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+      };
+      const first = await runInstaller(script, ['--token', 'swreg_x'], env);
+      expect(first.status).not.toBe(0);
+      expect(first.stderr).toContain('sudo apt-get update && sudo apt-get install -y bubblewrap socat');
+      expect(first.stderr).toMatch(/then run the install line again/);
+      expect(agentCalls()).toEqual([]);
+      expect(log('pm.log').filter((l) => l.startsWith('apt-get install'))).toEqual([]);
+      expect(fs.readFileSync(path.join(agentHome(), 'node', 'bin', 'node'), 'utf8')).toContain('FAKE_NODE_WRAPPER=1');
+      expect(fs.readdirSync(agentHome())).toEqual(['node']);
+      expect(fs.statSync(agentHome()).mode & 0o777).toBe(0o700);
+
+      presentTool('bwrap');
+      presentTool('socat');
+      const fromNodejsOrg = () => log('curl.log').filter((line) => line.includes('nodejs.org'));
+      expect(fromNodejsOrg()).toHaveLength(2);
+      const second = await runInstaller(script, ['--token', 'swreg_x'], env);
+      expect(second.stderr).toBe('');
+      expect(second.status).toBe(0);
+      expect(fromNodejsOrg()).toHaveLength(2);
+      expect(agentCalls().map((c) => [c.argv[0], c.viaWrapper])).toEqual([
+        ['register', true],
+        ['install-service', true],
+      ]);
+    });
+
+    it('Linux: Node.js from the package manager when its release is 20 or newer', async () => {
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_PM_NODE: '22.11.0+dfsg-1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(log('pm.log')).toEqual([
+        'apt-cache policy nodejs',
+        'apt-get update -q',
+        'apt-get install -y -q --no-install-recommends nodejs',
+      ]);
+      expect(fs.existsSync(path.join(agentHome(), 'node'))).toBe(false);
+    });
+
+    it('Linux: the package manager’s Node.js is older than 20 — nodejs.org’s instead, nothing installed from the package manager', async () => {
+      standInNodejsOrg('none', 'linux');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+        PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(log('pm.log')).toEqual(['apt-cache policy nodejs']);
+      expect(fs.existsSync(path.join(agentHome(), 'node', 'bin', 'node'))).toBe(true);
+    });
+  });
+
+  describe('re-runnable', () => {
+    it('a machine registered already: registration skipped — no token needed', async () => {
+      registeredHome();
+      const { bundle, script } = await goodScript();
+      const run = await runInstaller(script, [], { FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain('registered already: registration skipped');
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+      expect(fs.readFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs')).equals(bundle)).toBe(true);
+      expect(fs.readFileSync(path.join(agentHome(), 'credentials.json'), 'utf8')).toBe('{}\n');
+    });
+
+    it('…and a token given anyway is not spent', async () => {
+      registeredHome();
+      const { script, host } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_unused'], {
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain('(the token was not used)');
+      expect(agentCalls().flatMap((c) => c.argv)).not.toContain('swreg_unused');
+      expect(host.requests.filter((r) => !r.startsWith('GET /agent/bundle/'))).toEqual([]);
+    });
+
+    it('credentials.json the agent cannot read: stops, says what to do, and changes nothing', async () => {
+      registeredHome('{"broken": true}\n');
+      const before = tree(agentHome());
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], { FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/cannot read it .*not a version 1 credentials file.*fix or remove it/);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status']);
+      expect(tree(agentHome())).toEqual(before);
+    });
+
+    it('a service step that fails after a registration that worked keeps the registration; the same line again, without the token, finishes', async () => {
+      const { bundle, script } = await goodScript();
+      const env = { FAKE_AGENT_FILES: '1', FAKE_AGENT_LOG: path.join(root, 'agent.log') };
+      const first = await runInstaller(script, ['--token', 'swreg_once'], {
+        ...env,
+        FAKE_AGENT_FAIL: 'install-service',
+      });
+      expect(first.status).not.toBe(0);
+      expect(first.stderr).toMatch(/stays registered/);
+      expect(fs.existsSync(path.join(agentHome(), 'credentials.json'))).toBe(true);
+      expect(fs.existsSync(path.join(home, 'soma-work'))).toBe(true);
+      expect(fs.readFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs')).equals(bundle)).toBe(true);
+
+      const second = await runInstaller(script, [], env);
+      expect(second.stderr).toBe('');
+      expect(second.status).toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['register', 'install-service', 'status', 'install-service']);
+      expect(agentCalls().filter((c) => c.argv.includes('swreg_once'))).toHaveLength(1);
+    });
+
+    it('a complete machine — registered, this agent in place, its service loaded and the agent running: reported, nothing changed', async () => {
+      const { bundle, script } = await goodScript();
+      registeredHome();
+      fs.mkdirSync(path.join(agentHome(), 'bin'));
+      fs.writeFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs'), bundle);
+      const before = tree(agentHome());
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_SERVICE_LOADED: '1',
+        FAKE_AGENT_RUNNING: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain('already installed, service running');
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status']);
+      expect(tree(agentHome())).toEqual(before);
+      expect(launchctlCalls()).toEqual([]);
+    });
+
+    it('…but its agent not running: the service is installed again', async () => {
+      const { bundle, script } = await goodScript();
+      registeredHome();
+      fs.mkdirSync(path.join(agentHome(), 'bin'));
+      fs.writeFileSync(path.join(agentHome(), 'bin', 'soma-agent.mjs'), bundle);
+      const run = await runInstaller(script, [], {
+        FAKE_SERVICE_LOADED: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).toBe(0);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+    });
+  });
+
+  describe('a failed service step puts the service back as it was', () => {
+    it('macOS: the earlier agent ran in user/<uid> (a remote login, no gui domain): its plist comes back and loads there again', async () => {
+      const plist = path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist');
+      fs.mkdirSync(path.dirname(plist), { recursive: true });
+      fs.writeFileSync(plist, '<plist>the running one</plist>\n');
+      const state = path.join(root, 'launchd');
+      fs.mkdirSync(state);
+      fs.writeFileSync(path.join(state, 'loaded-user'), '<plist>the running one</plist>\n');
+      writeExecutable(
+        'launchctl',
+        [
+          '#!/bin/sh',
+          `echo "$*" >> "${root}/launchctl.log"`,
+          `s="${state}"`,
+          'case "$1:$2" in',
+          '  print:user/*) [ -f "$s/loaded-user" ] && exit 0; exit 113 ;;',
+          '  print:*) exit 113 ;;',
+          '  bootout:user/*) [ -f "$s/loaded-user" ] || exit 3; rm -f "$s/loaded-user"; exit 0 ;;',
+          '  bootout:*) exit 3 ;;',
+          '  bootstrap:gui/*) echo "Bootstrap failed: 125: Domain does not support specified action" >&2; exit 125 ;;',
+          '  bootstrap:user/*) cat "$3" > "$s/loaded-user"; exit 0 ;;',
+          'esac',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_AGENT_FILES: '1',
+        FAKE_LAUNCHD: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(fs.readFileSync(plist, 'utf8')).toBe('<plist>the running one</plist>\n');
+      expect(fs.readFileSync(path.join(state, 'loaded-user'), 'utf8')).toBe('<plist>the running one</plist>\n');
+      expect(launchctlCalls()).toContain(`bootstrap user/${FAKE_UID} ${plist}`);
+    });
+
+    it('Linux: the earlier unit comes back, systemd reloads it and the earlier agent runs again', async () => {
+      const unit = path.join(home, '.config', 'systemd', 'user', 'soma-agent.service');
+      fs.mkdirSync(path.dirname(unit), { recursive: true });
+      fs.writeFileSync(unit, '[Unit] the earlier one\n');
+      writeExecutable('systemctl', `#!/bin/sh\necho "systemctl $*" >> "${root}/systemctl.log"\nexit 0\n`);
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_AGENT_UNIT: '1',
+        FAKE_AGENT_FAIL: 'install-service',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(fs.readFileSync(unit, 'utf8')).toBe('[Unit] the earlier one\n');
+      expect(log('systemctl.log')).toEqual([
+        'systemctl --user is-active --quiet soma-agent.service',
+        'systemctl --user daemon-reload',
+        'systemctl --user restart soma-agent.service',
+      ]);
+    });
+
+    it('Linux: no unit before — the one this run wrote goes, and nothing is left enabled', async () => {
+      writeExecutable(
+        'systemctl',
+        `#!/bin/sh\necho "systemctl $*" >> "${root}/systemctl.log"\ncase "$2" in is-active) exit 3 ;; esac\nexit 0\n`,
+      );
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_AGENT_UNIT: '1',
+        FAKE_AGENT_FAIL: 'install-service',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(fs.existsSync(path.join(home, '.config', 'systemd', 'user', 'soma-agent.service'))).toBe(false);
+      expect(log('systemctl.log')).toContain('systemctl --user disable --now soma-agent.service');
     });
   });
 });
