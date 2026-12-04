@@ -84,6 +84,40 @@ export function setArtifactSnapshotSource(source: ArtifactSnapshotSource | undef
   snapshotSource = source;
 }
 
+/** A card as the node card snapshot source reads it. */
+export interface SnapshotCard {
+  readonly ownerId?: string;
+  readonly nodePlacement?: unknown;
+}
+
+/**
+ * RN-7 — the daemon's snapshot source (`src/index.ts`, with dispatch on): `cardOf` finds the card a conversation is (live
+ * or archived); `reads` are the node card reads once they are up. A node card's upload: its bytes from its node (null
+ * when the node cannot give them); `later` while there are no reads — not up yet, or (review R2 of #1611, G3) failed to
+ * start — so nothing is recorded without bytes and no backfill is marked done: the next start with reads gets them.
+ * Any other card: undefined (this host's file).
+ */
+export function nodeCardSnapshotSource(deps: {
+  readonly cardOf: (conversationId: string) => Promise<SnapshotCard | undefined>;
+  readonly reads: () =>
+    | ((card: SnapshotCard) => { artifactBytes(filePath: string): Promise<Buffer | null> })
+    | undefined;
+}): ArtifactSnapshotSource {
+  return async (conversationId, filePath, store) => {
+    const card = await deps.cardOf(conversationId);
+    if (card?.nodePlacement === undefined || card.nodePlacement === null) return undefined;
+    const reads = deps.reads();
+    if (!reads) return 'later';
+    let bytes: Buffer | null = null;
+    try {
+      bytes = await reads(card).artifactBytes(filePath);
+    } catch {
+      bytes = null;
+    }
+    return bytes ? store.snapshotBytes(conversationId, bytes) : null;
+  };
+}
+
 /**
  * A node card's upload from its node: the snapshot or null; `later` when its node reads are not up yet; undefined when
  * the conversation is not a node card's.

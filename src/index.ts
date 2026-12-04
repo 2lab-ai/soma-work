@@ -123,7 +123,7 @@ import {
   startWebServer,
   stopWebServer,
 } from './conversation';
-import { setArtifactSnapshotSource } from './conversation/artifact-capture';
+import { nodeCardSnapshotSource, setArtifactSnapshotSource } from './conversation/artifact-capture';
 import { getArtifactStore } from './conversation/artifacts';
 import {
   conversationCardFinder,
@@ -1994,7 +1994,6 @@ async function start() {
         artifactBytes(filePath: string): Promise<Buffer | null>;
       };
     let nodeCardReads: ((card: { ownerId?: string; nodePlacement?: unknown }) => NodeCardSource) | undefined;
-    let nodeCardReadsFailed = false;
     // #833 (epic #831) — turn end: the PRs GitHub says the session's own branches have go on its card, however they
     // were made (REST, the web UI). Recorded by key (Slack sessions and tasks alike), then the card is pushed.
     const reconcileSessionPrs = createSessionPrReconciler({
@@ -2074,27 +2073,19 @@ async function start() {
     // place before the web server serves an artifact list (review R1 of #1611, F4): until the node reads are up (set
     // below, with both switches on) a node card's upload answers `later` — no bytes now, its backfill runs again later.
     if (isNodeDispatchOn()) {
-      setArtifactSnapshotSource(async (conversationId, filePath, store) => {
-        let card: { ownerId?: string; nodePlacement?: unknown } | undefined;
-        for (const [, s] of claudeHandler.getSessionRegistry().getAllSessions()) {
-          if (s.conversationId === conversationId) card = s;
-        }
-        if (!card) {
-          const record = await getConversation(conversationId);
-          card = record ? cardOfConversation(conversationId, record) : undefined;
-        }
-        if (!card?.nodePlacement) return undefined;
-        const reads = nodeCardReads;
-        // Not up yet: later. They failed to start: no bytes (the artifact is listed with its Slack link).
-        if (!reads) return nodeCardReadsFailed ? null : 'later';
-        let bytes: Buffer | null = null;
-        try {
-          bytes = await reads(card).artifactBytes(filePath);
-        } catch {
-          bytes = null;
-        }
-        return bytes ? store.snapshotBytes(conversationId, bytes) : null;
-      });
+      // Not up yet, or failed to start (review R2 of #1611, G3): `later` — nothing recorded, no backfill marked done.
+      setArtifactSnapshotSource(
+        nodeCardSnapshotSource({
+          cardOf: async (conversationId) => {
+            for (const [, s] of claudeHandler.getSessionRegistry().getAllSessions()) {
+              if (s.conversationId === conversationId) return s;
+            }
+            const record = await getConversation(conversationId);
+            return record ? cardOfConversation(conversationId, record) : undefined;
+          },
+          reads: () => nodeCardReads,
+        }),
+      );
     }
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
     // fire no more events: read the loaded sessions' spend once, in the
@@ -2737,7 +2728,6 @@ async function start() {
         timing('Node card reads on (변경점, PR links, files and artifacts from the node)');
       } catch (error) {
         nodeCardReads = undefined;
-        nodeCardReadsFailed = true;
         setCodeChangesNodeFiles(undefined);
         logger.error('Node card reads not started — a node card’s 변경점 say they are not supported yet', {
           error: (error as Error)?.message ?? String(error),

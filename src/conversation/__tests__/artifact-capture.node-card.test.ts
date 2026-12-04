@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   backfillArtifactsFromWorkLog,
   captureArtifactFromWorkLog,
+  nodeCardSnapshotSource,
   resetArtifactCaptureForTests,
   setArtifactSnapshotSource,
   type WorkLogReader,
@@ -172,6 +173,52 @@ describe('a node card’s artifacts (RN-7)', () => {
       const [artifact] = store.list('node-conv');
       expect(artifact).toMatchObject({ name: 'chart.png', stored: false, permalink: 'https://s/F1' });
     });
+  });
+
+  it('review R2 of #1611 (G3): node reads that failed to start answer `later` too — nothing recorded, the backfill not marked', async () => {
+    const card = { ownerId: 'U1', nodePlacement: { nodeId: 'node_a', workDir: path.dirname(nodePath) } };
+    let reads: ((c: unknown) => { artifactBytes: (p: string) => Promise<Buffer | null> }) | undefined;
+    // The daemon's source: its node card lookup, and the reads — none while they are not up, none after a failed start.
+    setArtifactSnapshotSource(
+      nodeCardSnapshotSource({
+        cardOf: async (conversationId) => (conversationId === 'node-conv' ? card : undefined),
+        reads: () => reads,
+      }),
+    );
+    const entries = [
+      { kind: 'tool', tool: 'mcp__slack-mcp__send_media', text: 'send', raw: JSON.stringify({ file_path: nodePath }) },
+      {
+        kind: 'tool_result',
+        tool: 'mcp__slack-mcp__send_media',
+        ok: true,
+        text: 'ok',
+        raw: JSON.stringify({ uploaded: true, file_id: 'F8', filename: 'chart.png' }),
+      },
+    ];
+    const reader: WorkLogReader = {
+      readWorkLog: async (_cid, opts) => ({
+        entries:
+          (opts.afterSeq ?? 0) > 0
+            ? []
+            : entries.map(({ raw, ...e }, i) => ({ ...e, seq: i + 1, rawBytes: raw.length })),
+        hasMore: false,
+      }),
+      readWorkLogRaw: async (_cid, seq) => ({ raw: entries[seq - 1].raw }),
+    };
+    await backfillArtifactsFromWorkLog('node-conv', store, reader);
+    expect(store.list('node-conv')).toEqual([]);
+    expect(store.isBackfilled('node-conv')).toBe(false);
+    // The next healthy start: the node's bytes, and only then marked.
+    const fromNode = Buffer.from('THE NODE’S CHART AFTER A RESTART');
+    reads = () => ({ artifactBytes: async () => fromNode });
+    await backfillArtifactsFromWorkLog('node-conv', store, reader);
+    const [artifact] = store.list('node-conv');
+    expect(artifact).toMatchObject({ stored: true, size: fromNode.length });
+    expect(store.isBackfilled('node-conv')).toBe(true);
+    // A main card is not the source's: this host's file, as before.
+    expect(
+      await nodeCardSnapshotSource({ cardOf: async () => undefined, reads: () => reads })('main-conv', nodePath, store),
+    ).toBeUndefined();
   });
 
   it('a main card: this host’s file, as before', async () => {
