@@ -6,6 +6,9 @@
  * login on the Mac itself (or the next `install-service`). `status` and `uninstall` look in both.
  *
  *   RunAtLoad   start at login (and at install)
+ *   LimitLoadToSessionType  Aqua and Background: loadable into `gui/<uid>` and into `user/<uid>` — without Background
+ *               launchd refuses the `user/<uid>` bootstrap with 5 (Input/output error), so a remote login could not
+ *               start the agent at all
  *   KeepAlive   PathState: kept alive — restarted after a crash or an exit — while the credentials file exists. A
  *               revoked node deletes its credentials and exits, and is not started again; `uninstall` boots it out.
  *   logs        `~/.soma-agent/logs/agent.{out,err}.log`
@@ -79,6 +82,13 @@ export function renderLaunchAgentPlist(spec: AgentServiceSpec): string {
     `  <string>${xml(spec.workingDirectory)}</string>`,
     '  <key>RunAtLoad</key>',
     '  <true/>',
+    // Aqua: the login session (`gui/<uid>`). Background: the user's own domain (`user/<uid>`), the one a remote login
+    // has — launchd refuses a job without Background there (`bootstrap` answers 5, "Input/output error").
+    '  <key>LimitLoadToSessionType</key>',
+    '  <array>',
+    '    <string>Aqua</string>',
+    '    <string>Background</string>',
+    '  </array>',
     '  <key>KeepAlive</key>',
     '  <dict>',
     '    <key>PathState</key>',

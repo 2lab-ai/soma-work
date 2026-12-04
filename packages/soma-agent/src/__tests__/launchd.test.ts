@@ -123,6 +123,12 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
       '<key>ProgramArguments</key>\n  <array>\n    <string>/usr/local/bin/node</string>\n    <string>/opt/soma-agent/dist/cli.js</string>\n    <string>run</string>\n  </array>',
     );
     expect(plist).toContain('<key>RunAtLoad</key>\n  <true/>');
+    // Loadable both into a login session (`gui/<uid>`, Aqua) and into the user's own domain over a remote login
+    // (`user/<uid>`, Background): without Background, launchd refuses the latter with 5.
+    expect(plist).toContain(
+      '<key>LimitLoadToSessionType</key>\n  <array>\n    <string>Aqua</string>\n    <string>Background</string>\n  </array>',
+    );
+    expect(allowsBackgroundSession(plist)).toBe(true);
     expect(plist).toContain(
       `<key>KeepAlive</key>\n  <dict>\n    <key>PathState</key>\n    <dict>\n      <key>${paths.credentials}</key>\n      <true/>\n    </dict>\n  </dict>`,
     );
@@ -976,6 +982,12 @@ describe('launchd user agent', { timeout: 30_000 }, () => {
   });
 });
 
+/** Whether a plist's `LimitLoadToSessionType` lets launchd load it into a `Background` session (`user/<uid>`). */
+function allowsBackgroundSession(plist: string): boolean {
+  const match = /<key>LimitLoadToSessionType<\/key>\s*(<array>[\s\S]*?<\/array>|<string>[^<]*<\/string>)/.exec(plist);
+  return match !== null && /<string>Background<\/string>/.test(match[1]);
+}
+
 describe('a remote login: no gui/<uid> domain, the user/<uid> one instead (#1610)', { timeout: 30_000 }, () => {
   /**
    * launchd as a remote login sees it: `gui/<uid>` is not there (bootstrap answers 125, print fails); `user/<uid>` is.
@@ -1001,6 +1013,11 @@ describe('a remote login: no gui/<uid> domain, the user/<uid> one instead (#1610
       if (verb === 'bootstrap') {
         if (domain === 'gui' && !guiAvailable) {
           return { status: 125, stdout: '', stderr: 'Bootstrap failed: 125: Domain does not support specified action' };
+        }
+        // launchd puts a job into `user/<uid>` only when its plist allows the Background session type: without it the
+        // bootstrap answers 5 (measured on macOS 26.7.1 with a probe job — see `launchd.real-launchd.test.ts`).
+        if (domain === 'user' && !allowsBackgroundSession(fs.readFileSync(args[2], 'utf8'))) {
+          return { status: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' };
         }
         loaded = domain;
         return { status: 0, stdout: '', stderr: '' };
