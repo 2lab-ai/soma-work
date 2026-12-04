@@ -212,7 +212,7 @@ describe('RN-8a — a node card’s readers read only what the mirror proved (N6
     // The child's metadata is rewritten under a new start (the same length): it now names p2.
     fs.writeFileSync(path.join(sub, 'agent-c1cccccc.meta.json'), meta('p2bbbbbb'));
     current = files('s2', meta('p2bbbbbb').length);
-    for (const a of h.agents?.agents ?? []) a.spendFinal = false;
+    for (const a of h.agents?.agents ?? []) a.spendFinal = undefined;
     await reader.refresh(h, { force: true });
     expect(spendOf('toolu_2')).toMatchObject({ nestedAgents: 1 });
     expect(spendOf('toolu_1')?.nestedAgents ?? 0).toBe(0);
