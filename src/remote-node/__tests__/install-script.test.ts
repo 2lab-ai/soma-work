@@ -1157,7 +1157,10 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
         'case "$me:$1" in',
         '  apt-get:update) exit 0 ;;',
         // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
-        '  dnf:-q) echo "Version      : ${FAKE_PM_NODE:-18.19.1}"; exit 0 ;;',
+        '  dnf:-q) if [ "$3" = gh ] && [ "${FAKE_NO_GH:-}" = 1 ]; then echo "Error: No matching Packages to list" >&2; exit 1; fi; echo "Version      : ${FAKE_PM_NODE:-18.19.1}"; exit 0 ;;',
+        // A package database never synced: -S finds nothing (review R1 of #1616: no automatic full upgrade).
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
+        '  pacman:-S) if [ "${FAKE_PACMAN_STALE:-}" = 1 ]; then echo "error: target not found" >&2; exit 1; fi ;;',
         // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
         '  pacman:-Si) echo "Version         : ${FAKE_PM_NODE:-18.19.1}-1"; exit 0 ;;',
         'esac',
@@ -1182,7 +1185,15 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
     if (which === 'apt-get') {
       writeExecutable(
         'apt-cache',
-        `#!/bin/sh\necho "apt-cache $*" >> "${root}/pm.log"\nprintf 'nodejs:\\n  Installed: (none)\\n  Candidate: %s\\n' "\${FAKE_PM_NODE:-18.19.1+dfsg-6ubuntu5}"\n`,
+        [
+          '#!/bin/sh',
+          `echo "apt-cache $*" >> "${root}/pm.log"`,
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
+          'if [ "$2" = gh ]; then if [ "${FAKE_NO_GH:-}" = 1 ]; then c="(none)"; else c="2.45.0-1"; fi; printf "gh:\\n  Installed: (none)\\n  Candidate: %s\\n" "$c"; exit 0; fi',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a template.
+          'printf "nodejs:\\n  Installed: (none)\\n  Candidate: %s\\n" "${FAKE_PM_NODE:-18.19.1+dfsg-6ubuntu5}"',
+          '',
+        ].join('\n'),
       );
       writeExecutable('dpkg', '#!/bin/sh\necho arm64\n');
     }
@@ -1417,6 +1428,133 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(log('pm.log')).toEqual(['apt-cache policy nodejs']);
       expect(fs.existsSync(path.join(agentHome(), 'node', 'bin', 'node'))).toBe(true);
     });
+  });
+
+  // Review R1 of #1616 (I8): what an administrator is told to run finishes the job; no automatic full upgrade.
+  describe('the administrator’s command, and pacman', () => {
+    it('apt-get, no root rights, gh not in the distro: the printed command sets up the GitHub CLI repository first', async () => {
+      missing('bwrap', 'gh');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_SUDO: 'password',
+        FAKE_NO_GH: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain(
+        'sudo mkdir -p -m 755 /etc/apt/keyrings && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null',
+      );
+      expect(run.stderr).toContain(
+        'echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null',
+      );
+      expect(run.stderr).toContain('sudo apt-get update && sudo apt-get install -y bubblewrap gh');
+      expect(agentCalls()).toEqual([]);
+    });
+
+    it('…gh in the distro: the plain install line', async () => {
+      missing('gh');
+      standInSudo();
+      standInPackageManager('apt-get');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_SUDO: 'password',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain('  sudo apt-get update && sudo apt-get install -y gh\n');
+      expect(run.stderr).not.toContain('githubcli-archive-keyring');
+    });
+
+    it('dnf, no root rights, gh not in its repositories: the printed command adds the GitHub CLI repository first', async () => {
+      missing('gh');
+      standInSudo();
+      standInPackageManager('dnf');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_SUDO: 'password',
+        FAKE_NO_GH: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain(
+        'sudo curl -fsSL -o /etc/yum.repos.d/gh-cli.repo https://cli.github.com/packages/rpm/gh-cli.repo && sudo dnf install -y gh',
+      );
+    });
+
+    it('pacman whose package database was never synced: no automatic full upgrade — it stops and names the command', async () => {
+      missing('gh');
+      standInSudo();
+      standInPackageManager('pacman');
+      const { script } = await goodScript();
+      const run = await runInstaller(script, ['--token', 'swreg_x'], {
+        FAKE_UNAME_S: 'Linux',
+        FAKE_PACMAN_STALE: '1',
+        FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      });
+      expect(run.status).not.toBe(0);
+      expect(log('pm.log')).toEqual(['pacman -S --needed --noconfirm github-cli']);
+      expect(run.stderr).toContain('sudo pacman -Syu');
+      expect(agentCalls()).toEqual([]);
+    });
+  });
+
+  it('macOS: a git that does not run (no command line tools) — after brew install git the new one is used, not the one bash remembered', async () => {
+    missing('git');
+    const sys = sysWithout();
+    writeExecutable('git', '#!/bin/sh\necho "xcrun: error: invalid active developer path" >&2\nexit 1\n', sys);
+    const { script } = await goodScript();
+    const run = await runInstaller(script, ['--token', 'swreg_x'], {
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      PATH: [fakeBin, toolsDir, sys].join(':'),
+    });
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    expect(log('brew.log')).toEqual(['brew install git']);
+  });
+
+  it('macOS: a failed service step waits until launchd has booted the new copy out before it loads the earlier plist again', async () => {
+    const plist = path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist');
+    fs.mkdirSync(path.dirname(plist), { recursive: true });
+    fs.writeFileSync(plist, '<plist>the running one</plist>\n');
+    const state = path.join(root, 'launchd');
+    fs.mkdirSync(state);
+    fs.writeFileSync(path.join(state, 'loaded'), '<plist>the running one</plist>\n');
+    // A bootout takes effect two looks later; a bootstrap while the job is still there fails (5), as launchd does.
+    writeExecutable(
+      'launchctl',
+      [
+        '#!/bin/sh',
+        `echo "$*" >> "${root}/launchctl.log"`,
+        `s="${state}"`,
+        'tick() { if [ -f "$s/going" ]; then n=$(cat "$s/going"); if [ "$n" -le 0 ]; then rm -f "$s/loaded" "$s/going"; else echo $((n - 1)) > "$s/going"; fi; fi; }',
+        'case "$1:$2" in',
+        '  print:gui/*) tick; [ -f "$s/loaded" ] && exit 0; exit 113 ;;',
+        '  print:*) exit 113 ;;',
+        '  bootout:gui/*) [ -f "$s/loaded" ] || exit 3; echo 2 > "$s/going"; exit 0 ;;',
+        '  bootout:*) exit 3 ;;',
+        '  bootstrap:gui/*) if [ -f "$s/loaded" ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi; cat "$3" > "$s/loaded"; cat "$3" > "$s/bootstrapped"; exit 0 ;;',
+        '  bootstrap:*) echo "Bootstrap failed: 5: Input/output error" >&2; exit 5 ;;',
+        'esac',
+        'exit 0',
+        '',
+      ].join('\n'),
+    );
+    const { script } = await goodScript();
+    const run = await runInstaller(script, ['--token', 'swreg_x'], {
+      FAKE_AGENT_FILES: '1',
+      FAKE_AGENT_FAIL: 'install-service',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+    });
+    expect(run.status).not.toBe(0);
+    expect(fs.readFileSync(plist, 'utf8')).toBe('<plist>the running one</plist>\n');
+    expect(fs.readFileSync(path.join(state, 'loaded'), 'utf8')).toBe('<plist>the running one</plist>\n');
+    // Loaded again by a bootstrap that worked — not left as the copy that was on its way out.
+    expect(fs.readFileSync(path.join(state, 'bootstrapped'), 'utf8')).toBe('<plist>the running one</plist>\n');
   });
 
   describe('a sudo that needs a password, asked for once on the terminal', () => {

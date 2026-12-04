@@ -195,6 +195,8 @@ roll_back_service() {
   if [ "$os" = mac ]; then
     launchctl bootout "gui/$uid/$SERVICE_LABEL" >/dev/null 2>&1 || true
     launchctl bootout "user/$uid/$SERVICE_LABEL" >/dev/null 2>&1 || true
+    # A bootout ends the job a moment later: a bootstrap before it is gone fails (review R1 of #1616).
+    wait_launchd_gone "$uid"
     if [ -f "$work/plist-before" ]; then
       cp -p "$work/plist-before" "$plist" || warn "could not put $plist back"
       # The service that ran before this run runs again, in the domain it ran in.
@@ -228,6 +230,18 @@ roll_back_service() {
   if [ -n "$cron_was_running" ]; then
     start_cron_agent_again
   fi
+}
+# Until launchd has no soma-agent job in either domain (bounded).
+wait_launchd_gone() {
+  local i=0
+  while [ "$i" -lt 50 ]; do
+    if ! launchctl print "gui/$1/$SERVICE_LABEL" >/dev/null 2>&1 && ! launchctl print "user/$1/$SERVICE_LABEL" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  warn 'launchd still has the soma-agent job after its bootout'
 }
 # The user's crontab as it is now into $1 (none: empty) — false when it cannot be read.
 read_crontab() {
@@ -446,6 +460,7 @@ then run the install line again."
     curl -fsSL "$BREW_INSTALL_URL" -o "$work/brew-install.sh" || die 'cannot download the Homebrew installer'
     refresh_sudo
     NONINTERACTIVE=1 /bin/bash "$work/brew-install.sh" </dev/null || die 'the Homebrew installer failed (see above)'
+    hash -r
     brew="$(find_brew)" || die 'Homebrew was installed, but brew is not found'
   fi
   add_path "$(dirname "$brew")"
@@ -455,6 +470,8 @@ then run the install line again."
     say "installing with Homebrew:$missing"
     # shellcheck disable=SC2086 # one word per package
     "$brew" install $missing </dev/null || die "brew install$missing failed"
+    # bash remembers where it found git (the stub that did not run): forget it, so the new one is found.
+    hash -r
     git_works || die 'git still does not run after brew install git'
     have gh || die 'gh is still missing after brew install gh'
   fi
@@ -486,13 +503,49 @@ package_of() {
 ca_ok() {
   [ -s /etc/ssl/certs/ca-certificates.crt ] || [ -s /etc/pki/tls/certs/ca-bundle.crt ] || [ -s /etc/ssl/cert.pem ]
 }
-# The command a person with administrator rights runs for these packages.
-install_line() {
+# Whether the distro's own repositories have gh (asked without root rights).
+gh_in_distro() {
+  local candidate
   case "$pm" in
-    apt-get) echo "sudo apt-get update && sudo apt-get install -y$1" ;;
-    dnf) echo "sudo dnf install -y$1" ;;
+    apt-get)
+      candidate="$(apt-cache policy gh 2>/dev/null </dev/null | awk '/Candidate:/ { print $2; exit }')"
+      [ -n "$candidate" ] && [ "$candidate" != '(none)' ]
+      ;;
+    dnf) dnf -q info gh </dev/null >/dev/null 2>&1 ;;
+    *) return 0 ;;
+  esac
+}
+# The command a person with administrator rights runs for these packages — with the GitHub CLI repository set up
+# first when gh is among them and the distro has none (review R1 of #1616), so run as printed it finishes the job.
+install_line() {
+  local repo=''
+  case "$1 " in
+    *' gh '*) gh_in_distro || repo='yes' ;;
+  esac
+  case "$pm" in
+    apt-get)
+      if [ -n "$repo" ]; then
+        printf '%s' "sudo mkdir -p -m 755 /etc/apt/keyrings && curl -fsSL $GH_APT_KEY_URL | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null && sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg && echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] $GH_APT_REPO stable main\" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null && "
+      fi
+      echo "sudo apt-get update && sudo apt-get install -y$1"
+      ;;
+    dnf)
+      if [ -n "$repo" ]; then
+        printf '%s' "sudo curl -fsSL -o /etc/yum.repos.d/gh-cli.repo $GH_RPM_REPO_URL && "
+      fi
+      echo "sudo dnf install -y$1"
+      ;;
     pacman) echo "sudo pacman -S --needed --noconfirm$1" ;;
   esac
+}
+# Why an install did not go in, and what to do: pacman's database may be stale — the installer never upgrades the whole
+# system by itself (review R1 of #1616).
+pm_failed() {
+  if [ "$pm" = pacman ]; then
+    echo "pacman could not install$1: its package database may be out of date, and this installer does not upgrade the whole system by itself. An administrator runs, once: sudo pacman -Syu — then run the install line again."
+  else
+    echo "$pm could not install$1 (see above)"
+  fi
 }
 pm_install() {
   case "$pm" in
@@ -504,8 +557,7 @@ pm_install() {
       as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$@"
       ;;
     dnf) as_root dnf install -y "$@" ;;
-    # A package database never synced (a fresh system) finds nothing: then the full upgrade Arch supports.
-    pacman) as_root pacman -S --needed --noconfirm "$@" || as_root pacman -Syu --needed --noconfirm "$@" ;;
+    pacman) as_root pacman -S --needed --noconfirm "$@" ;;
   esac
 }
 # gh from the GitHub CLI's own repository, when the distro has no gh package.
@@ -566,14 +618,17 @@ then run the install line again."
   if [ -n "$others" ]; then
     say "installing with $pm:$others"
     # shellcheck disable=SC2086 # one word per package
-    pm_install $others || die "$pm could not install$others (see above)"
+    pm_install $others || die "$(pm_failed "$others")"
+    hash -r
   fi
   if [ -n "$gh_missing" ]; then
     say "installing gh with $pm"
     if ! pm_install "$(package_of gh)"; then
+      [ "$pm" != pacman ] || die "$(pm_failed " $(package_of gh)")"
       say "the distro has no gh package: adding the GitHub CLI repository ($GH_APT_REPO)"
       gh_from_its_repo || die 'could not install gh (see above)'
     fi
+    hash -r
   fi
   for program in $missing; do
     if [ "$program" = ca-certificates ]; then
@@ -628,12 +683,14 @@ pick_node() {
   if [ -n "$brew" ]; then
     say 'installing Node.js with Homebrew'
     "$brew" install node </dev/null || warn 'brew install node failed'
+    hash -r
   elif [ "$os" = linux ] && [ -z "$blocked" ]; then
     detect_pm
     pick_sudo ''
     if [ -n "$pm" ] && [ "$sudo_mode" != none ] && [ "$(pm_node_major)" -ge 20 ]; then
       say "installing Node.js with $pm"
       pm_install nodejs || warn "$pm could not install nodejs"
+      hash -r
     fi
   fi
   if have node && node_ok "$(command -v node)"; then
