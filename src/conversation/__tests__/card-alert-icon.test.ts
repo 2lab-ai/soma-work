@@ -85,7 +85,7 @@ describe('card-alert-icon — the siren image and its URL', () => {
       expect(i, cmd).toBeGreaterThan(-1);
       return i;
     };
-    const tsc = at('&& tsc &&');
+    const tsc = at('typescript/bin/tsc &&');
     const mkdir = at('mkdir -p dist/conversation &&');
     const copy = at('cp -r src/conversation/assets dist/conversation/');
     expect(tsc).toBeLessThan(mkdir);
