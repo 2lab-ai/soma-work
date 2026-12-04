@@ -43,6 +43,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import {
+  agentMirrors,
   isNodeRelativePath,
   MAX_FRAME_DATA_BYTES,
   MAX_PROFILE_FILE_BYTES,
@@ -73,6 +74,7 @@ import {
 import { modelCatalog } from '../model-catalog';
 import { noteNodeOfflineBeforeSpawn } from '../remote-node-placement';
 import { CallClearance } from './call-clearance';
+import type { ConversationMirror, MirrorTurn } from './conversation-mirror';
 import { FileBridge, withUploadRoot } from './file-bridge';
 import { GitCredentialRefusedError, type GitCredentials } from './git-credentials';
 import type { ChannelRequest } from './hub';
@@ -253,6 +255,13 @@ export interface NodeTurnsOptions {
   readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
   /** #1534 — keep the record of a node turn (throws when it cannot: the turn does not start). Absent: not recorded. */
   readonly record?: (record: NodeTurnRecord) => void;
+  /**
+   * RN-8 (#1539) — the card's conversation mirror, once installed (both switches on; the daemon installs it at boot).
+   * Absent or undefined: no spawn asks for it — as before RN-8.
+   */
+  readonly mirror?: () => ConversationMirror | undefined;
+  /** RN-8 — the agent version the node's live `hello` said: only an agent that mirrors is asked (`agentMirrors`). */
+  readonly agentVersion?: (nodeId: string) => string | undefined;
 }
 
 let pinned: { sdkVersion: string; cliVersion: string } | undefined;
@@ -367,6 +376,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const relayedSecrets = mcpSplit.relays.flatMap((relay) => relayedValues(relay.config));
       const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
       const turnTokens = new Map<string, string>();
+      /** RN-8 — each spawn's mirror record, from its frame to its connection. */
+      const mirrorTurns = new Map<string, MirrorTurn>();
+      /** Whether the node's agent mirrors, by its live hello (asked at the spawn, and again when the connection opens). */
+      const nodeMirrors = () => agentMirrors(options.agentVersion?.(placement.nodeId));
 
       // #1534 — the record (every turn: who spoke, on whose node) before anything goes out; one that cannot be kept
       // keeps the turn off the node.
@@ -426,8 +439,20 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           turnTokens.set(turnId, token);
           return token;
         },
+        // RN-8 — the session the spawn resumes is `running` in the mirror from now on (on disk, before anything goes
+        // out); an agent that does not mirror gets no `mirror` field (it would refuse the spawn) and leaves it unproven.
+        mirror: (turnId, args) => {
+          const installed = options.mirror?.();
+          if (!installed) return undefined;
+          const turn = installed.begin(bindingOf(turnId), args, { mirrors: nodeMirrors() });
+          if (!turn) return undefined;
+          mirrorTurns.set(turnId, turn);
+          return turn.spawn;
+        },
         openChannel: (turnId) => {
           const binding = bindingOf(turnId);
+          const mirrorTurn = mirrorTurns.get(turnId);
+          mirrorTurns.delete(turnId);
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
           const opened = admitted.then(() => {
             const now = options.nodes(placement.nodeId);
@@ -441,6 +466,15 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               .catch((error: unknown) => {
                 if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
                 throw error;
+              })
+              .then((opened) => {
+                // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
+                // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
+                if (mirrorTurn && !nodeMirrors()) {
+                  opened.close('the node’s agent no longer mirrors');
+                  throw new Error('the node’s agent changed to one that does not mirror the conversation');
+                }
+                return opened;
               });
           });
           const channel = deferredChannel(opened);
@@ -605,6 +639,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             : undefined;
           split.onTurnFrame((frame) => {
             if (frame.ch === 'api') api.onFrame(frame);
+            // RN-8 — the node's mirror of the turn's conversation, to its record (none asked: ignored).
+            else if (frame.ch === 'mirror') mirrorTurn?.onFrame(frame);
             else if (frame.ch === 'mcp') {
               if (frame.type === 'request') mcp?.onRequest(frame);
             } else if (frame.type === 'call') void serveRpc(frame);
@@ -640,10 +676,17 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               );
           };
           live.set(key, end);
+          // RN-8 — the mirror is judged when the connection ends (the node seals it before its exit), never on the
+          // control `turn-ended`: that may come before the seal does.
+          const endMirror = () => void mirrorTurn?.end();
           split.stdio.onFrame((frame) => {
-            if (frame.type === 'exit') end();
+            if (frame.type === 'exit') {
+              end();
+              endMirror();
+            }
           });
           channel.onClose(end);
+          channel.onClose(endMirror);
           return split.stdio;
         },
       });
