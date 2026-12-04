@@ -325,6 +325,8 @@ interface SerializedSession {
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  // The error the last turn ended on, until a turn completes — see ConversationSession.
+  lastTurnError?: { text: string; at: number };
   errorRetryCount?: number;
   lastErrorContext?: string;
   // Anthropic safeguards lock — only an admin lifts it (`@soma/slack/safeguard`).
@@ -711,6 +713,19 @@ function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRe
     maxAttempts: count(r.maxAttempts),
     reason: typeof r.reason === 'string' ? r.reason : undefined,
   };
+}
+
+/**
+ * A persisted `lastTurnError` back as the session carries it — a non-empty
+ * string text and a finite stamp; anything else is dropped (disk JSON is
+ * untrusted shape).
+ */
+function restoreLastTurnError(raw: unknown): ConversationSession['lastTurnError'] {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.text !== 'string' || !r.text.trim()) return undefined;
+  if (typeof r.at !== 'number' || !Number.isFinite(r.at)) return undefined;
+  return { text: r.text, at: r.at };
 }
 
 /** A saved epoch-ms stamp, or undefined when it is not a finite number. */
@@ -3455,6 +3470,10 @@ export class SessionRegistry {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    // ...and the error the old conversation's last turn ended on: the new one
+    // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
+    // path itself clears the SDK session right after recording the error.)
+    session.lastTurnError = undefined;
     // Drop any armed SKILL.md edit-roundtrip marker — `/new` / `/renew` starts
     // a fresh logical session and an inbound `SKILL.md` upload should not
     // resurrect an edit click from the previous one.
@@ -4036,6 +4055,7 @@ export class SessionRegistry {
             pendingRetryAt: session.pendingRetryAt,
             pendingRetrySessionId: session.pendingRetrySessionId,
             pendingRetryDetail: session.pendingRetryDetail,
+            lastTurnError: session.lastTurnError,
             safeguardHalt: session.safeguardHalt,
             errorRetryCount: session.errorRetryCount,
             lastErrorContext: session.lastErrorContext,
@@ -4615,6 +4635,7 @@ export class SessionRegistry {
               : undefined,
           pendingRetryDetail:
             restoredRetryAt !== undefined ? restorePendingRetryDetail(serialized.pendingRetryDetail) : undefined,
+          lastTurnError: restoreLastTurnError(serialized.lastTurnError),
           safeguardHalt: restoreSafeguardHalt(serialized.safeguardHalt),
           errorRetryCount:
             typeof serialized.errorRetryCount === 'number' && Number.isFinite(serialized.errorRetryCount)

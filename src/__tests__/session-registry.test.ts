@@ -882,6 +882,28 @@ describe('SessionRegistry persistence', () => {
     expect(session.pendingRetryDetail).toBeUndefined();
   });
 
+  it('resetSessionContext (`/new`, `/renew`) drops the error the old conversation stopped on, with the retry state', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession('U123', 'Tester', 'C_TURN_ERR', '171.R1');
+    session.sessionId = 'session-r1';
+    session.lastTurnError = { text: 'rate limit exceeded', at: 1 };
+
+    registry.resetSessionContext('C_TURN_ERR', '171.R1');
+
+    expect(session.lastTurnError).toBeUndefined();
+  });
+
+  it('clearSessionId keeps it: the error path clears the SDK session right after recording the error', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession('U123', 'Tester', 'C_TURN_ERR', '171.R2');
+    session.sessionId = 'session-r2';
+    session.lastTurnError = { text: 'Could not process image', at: 1 };
+
+    registry.clearSessionId('C_TURN_ERR', '171.R2');
+
+    expect(session.lastTurnError).toEqual({ text: 'Could not process image', at: 1 });
+  });
+
   it('pendingRetryDetail travels with the persisted retry marker (#351) and is dropped without it', () => {
     const writer = new SessionRegistry();
     const kept = writer.createSession('U123', 'Tester', 'C_TIMER', '171.T3');
@@ -903,6 +925,54 @@ describe('SessionRegistry persistence', () => {
     });
     // No marker → no detail (a card never shows a reason for a retry that is not armed).
     expect(reader.getSession('C_TIMER', '171.T4')?.pendingRetryDetail).toBeUndefined();
+  });
+
+  // The error the last turn ended on outlives its retries (nothing is armed once they ran out), so it is persisted on
+  // its own — the work queue host reads it to say why a lane run stopped.
+  it('lastTurnError survives a restart without a retry marker', () => {
+    const writer = new SessionRegistry();
+    const spent = writer.createSession('U123', 'Tester', 'C_TURN_ERR', '171.E1');
+    spent.sessionId = 'session-e1';
+    spent.lastTurnError = { text: 'API Error: Request rejected (429) · example', at: 1_700_000_000_000 };
+    const clean = writer.createSession('U123', 'Tester', 'C_TURN_ERR', '171.E2');
+    clean.sessionId = 'session-e2';
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C_TURN_ERR', '171.E1')?.lastTurnError).toEqual({
+      text: 'API Error: Request rejected (429) · example',
+      at: 1_700_000_000_000,
+    });
+    expect(reader.getSession('C_TURN_ERR', '171.E2')?.lastTurnError).toBeUndefined();
+  });
+
+  it('an odd stored lastTurnError reads as none, and the session still loads', () => {
+    const odd: Record<string, unknown> = {
+      '171.O1': 'rate limit exceeded',
+      '171.O2': { text: '   ', at: 1 },
+      '171.O3': { text: 'rate limit exceeded', at: 'later' },
+      '171.O4': { text: 42, at: 1 },
+      '171.O5': { at: 1 },
+      '171.O6': { text: 'rate limit exceeded', at: Number.POSITIVE_INFINITY },
+    };
+    const writer = new SessionRegistry();
+    for (const threadTs of Object.keys(odd)) {
+      writer.createSession('U123', 'Tester', 'C_TURN_ODD', threadTs).sessionId = `session-${threadTs}`;
+    }
+    writer.saveSessions();
+    const file = `${TEST_DATA_DIR}/sessions.json`;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<Record<string, unknown>>;
+    for (const s of saved) s.lastTurnError = odd[s.threadTs as string];
+    fs.writeFileSync(file, JSON.stringify(saved));
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    for (const threadTs of Object.keys(odd)) {
+      const restored = reader.getSession('C_TURN_ODD', threadTs);
+      expect(restored?.sessionId).toBe(`session-${threadTs}`);
+      expect(restored?.lastTurnError).toBeUndefined();
+    }
   });
 
   // === Issue #391: Preserve activityState on restart ===

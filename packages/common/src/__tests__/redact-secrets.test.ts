@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { redactAnthropicSecrets, redactSecrets } from '../logger';
+import { redactAnthropicSecrets, redactErrorText, redactSecrets } from '../logger';
 
 const S = (v: unknown) => v as string;
 
@@ -247,5 +247,40 @@ describe('redactSecrets — PEM private keys', () => {
   it('leaves a public key alone', () => {
     const pub = pem('PUBLIC KEY', 'MIIBIjANpublicfixture');
     expect(S(redactSecrets(pub))).toBe(pub);
+  });
+});
+
+describe('redactErrorText — an error as it may be shown to people', () => {
+  it('masks the loose shapes an SDK error carries, then every shape redactSecrets knows', () => {
+    expect(redactErrorText('upstream rejected token=abc123def456 · retry')).toBe(
+      'upstream rejected [REDACTED] · retry',
+    );
+    expect(redactErrorText('401 for Bearer fixture123abc.def')).toBe('401 for [REDACTED]');
+    expect(redactErrorText('{"api_key": "fixture-value"} sent')).toBe('{"api_key": "[REDACTED]"} sent');
+    expect(redactErrorText('bad sk-ant-oat01-abcdefghij here')).toBe('bad [REDACTED sk-ant-oat01-...ghij] here');
+    // Another provider's key, also where a keyword before it took only the next word.
+    expect(redactErrorText('Incorrect API key provided: sk-proj-abc123def456ghi')).toBe(
+      'Incorrect API [REDACTED] [REDACTED]',
+    );
+    expect(redactErrorText('\u001b[31mred\u001b[0m text')).toBe('red text');
+  });
+
+  it('is idempotent: masking a masked error again changes nothing', () => {
+    const dashes = '-'.repeat(5);
+    for (const raw of [
+      'upstream rejected token=abc123def456 · retry',
+      '401 for Bearer fixture123abc.def',
+      '{"api_key": "fixture-value"} and access_token=fixture123456789',
+      'bad sk-ant-oat01-abcdefghij and sk-proj-abc123def456ghi here',
+      `${dashes}BEGIN PRIVATE KEY${dashes}\nMIIEvQIBADANfixture\n${dashes}END PRIVATE KEY${dashes}`,
+    ]) {
+      const once = redactErrorText(raw);
+      expect(redactErrorText(once)).toBe(once);
+    }
+  });
+
+  it('leaves an error with nothing secret as it was', () => {
+    const plain = 'API Error: Request rejected (429) · rate_limit_error *x* <@U1> a|b & c';
+    expect(redactErrorText(plain)).toBe(plain);
   });
 });

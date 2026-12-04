@@ -1294,6 +1294,134 @@ describe('Abort handling', () => {
     expect(session.errorRetryCount).toBe(0);
   });
 
+  // The error a turn ended on stays on the session (`lastTurnError`) once its
+  // retries ran out — nothing is armed then, and the work queue host reads it
+  // to say why a lane run stopped.
+  it('a recoverable error whose retry budget ran out keeps the error on the session', async () => {
+    const deps = createExecutorDeps();
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const session = { errorRetryCount: StreamExecutor.MAX_ERROR_RETRIES } as any;
+    const before = Date.now();
+
+    const retryAfterMs = await (executor as any).handleError(
+      new Error('rate limit exceeded'),
+      session,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+    );
+
+    expect(retryAfterMs).toBeUndefined();
+    expect(session.errorRetryCount).toBe(0);
+    expect(session.lastTurnError).toEqual({ text: 'rate limit exceeded', at: expect.any(Number) });
+    expect(session.lastTurnError.at).toBeGreaterThanOrEqual(before);
+  });
+
+  it('a pool rate limit whose retry budget ran out keeps the error on the session', async () => {
+    const deps = createExecutorDeps();
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const session = { errorRetryCount: StreamExecutor.MAX_ERROR_RETRIES } as any;
+    const message = 'API Error: Request rejected (429) · All 4 eligible accounts are rate-limited; retry in 120s.';
+
+    const retryAfterMs = await (executor as any).handleError(
+      new Error(message),
+      session,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+    );
+
+    expect(retryAfterMs).toBeUndefined();
+    expect(session.lastTurnError?.text).toBe(message);
+  });
+
+  it('an unknown error, and one whose retry is armed, keep it too', async () => {
+    const deps = createExecutorDeps();
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const unknown = {} as any;
+    await (executor as any).handleError(
+      new Error('Some completely unexpected error'),
+      unknown,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+    );
+    expect(unknown.lastTurnError?.text).toBe('Some completely unexpected error');
+
+    const armed = {} as any;
+    const retryAfterMs = await (executor as any).handleError(
+      new Error('temporarily unavailable'),
+      armed,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+    );
+    expect(retryAfterMs).toBeGreaterThan(0);
+    expect(armed.lastTurnError?.text).toBe('temporarily unavailable');
+  });
+
+  it('keeps the first line of the error only, secrets masked, at most 500 chars', async () => {
+    const deps = createExecutorDeps();
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const multiLine = {} as any;
+    await (executor as any).handleError(
+      new Error('\n  Upstream   rejected: token=abc123 expired\n    at call (worker.js:1:1)'),
+      multiLine,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+    );
+    expect(multiLine.lastTurnError?.text).toBe('Upstream rejected: [REDACTED] expired');
+
+    const long = {} as any;
+    await (executor as any).handleError(
+      new Error(`Upstream failure ${'x'.repeat(600)}`),
+      long,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+    );
+    expect(Array.from(long.lastTurnError?.text ?? '')).toHaveLength(500);
+  });
+
+  it('keeps the error even when the status update after it throws', async () => {
+    const deps = createExecutorDeps();
+    deps.threadPanel = { setStatus: vi.fn().mockRejectedValue(new Error('status write failed')) };
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const session = { errorRetryCount: StreamExecutor.MAX_ERROR_RETRIES } as any;
+
+    await expect(
+      (executor as any).handleError(
+        new Error('rate limit exceeded'),
+        session,
+        'C123:thread123',
+        'C123',
+        'thread123',
+        [],
+        say,
+      ),
+    ).rejects.toThrow('status write failed');
+
+    expect(session.lastTurnError?.text).toBe('rate limit exceeded');
+  });
+
   // Issue #118: S3 — Existing recoverable errors must still be preserved
   it.each([
     "You've hit your limit",
@@ -5375,6 +5503,46 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     );
   });
 
+  it('a turn that completes clears the error the last turn ended on, with the retry budget', async () => {
+    const deps = createDeps(() => toolFlowStream('Read'));
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const params = createParams(say);
+    params.session.errorRetryCount = 2;
+    params.session.lastTurnError = { text: 'rate limit exceeded', at: 1 };
+
+    const result = await executor.execute(params);
+
+    expect(result.success).toBe(true);
+    expect(params.session.errorRetryCount).toBe(0);
+    expect(params.session.lastTurnError).toBeUndefined();
+  });
+
+  it('a turn that ends on an SDK error result keeps that error — it is no completed turn', async () => {
+    async function* sdkErrorResult(): AsyncGenerator<any> {
+      yield {
+        type: 'result',
+        subtype: 'error_max_turns',
+        is_error: true,
+        errors: ['Reached maximum number of turns (8)'],
+        total_cost_usd: 0,
+        usage: {},
+      };
+    }
+    const deps = createDeps(sdkErrorResult);
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const params = createParams(say);
+    params.session.lastTurnError = { text: 'rate limit exceeded', at: 1 };
+
+    await executor.execute(params);
+
+    expect(params.session.lastTurnError).toEqual({
+      text: 'error_max_turns: Reached maximum number of turns (8)',
+      at: expect.any(Number),
+    });
+  });
+
   it('[T2] closes the turn when initial runtime status setup rejects', async () => {
     const deps = createDeps(() => toolFlowStream('Read'));
     deps.threadPanel.setStatus.mockRejectedValueOnce(new Error('initial status failed'));
@@ -7783,6 +7951,24 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
     expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
     expect(say).toHaveBeenCalledTimes(1);
     expect(say.mock.calls[0][0].text).toContain('컴팩트 실패');
+  });
+
+  it('a compaction that failed for good leaves its error on the session (lastTurnError)', async () => {
+    const deps = createRepairDeps(
+      'Error: Error during compaction: API Error: Server is temporarily limiting requests (not your usage limit)',
+    );
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const session = fallbackCompactSession();
+
+    await executor.execute(executeParams(session, say, '/compact'));
+
+    expect(session.lastTurnError).toEqual({
+      text:
+        'Compaction failed (surfaced as turn content): Error: Error during compaction: API Error: Server is ' +
+        'temporarily limiting requests (not your usage limit)',
+      at: expect.any(Number),
+    });
   });
 
   // Codex review (PR #1206): guard ORDER regression. A compaction failure
