@@ -70,6 +70,7 @@ import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
 import { type NodeRunPlanner, pinNodePlacement, setNodeRunLine, type TurnPlan } from './remote-node-placement';
+import { readCardTranscript } from './remote-node-transcripts';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
 import {
@@ -365,7 +366,7 @@ export interface SlackHandlerOptions {
    * reads to tell whether a message a restart cut had reached the model
    * (`redeliverRestartCutFollowups`). Defaults to the SDK's `.jsonl`.
    */
-  followupTranscriptReader?: (sessionId: string) => string | undefined;
+  followupTranscriptReader?: (sessionId: string, configDir?: string) => string | undefined;
   /**
    * When the boot checks again for rows a restart put back in line that are
    * still waiting in an idle session (`sweepRestartRequeuedFollowups`).
@@ -767,7 +768,7 @@ export class SlackHandler {
   private readonly followupRestartRequeued = new Set<string>();
   private readonly followupRestartSweepDelaysMs: readonly number[];
   /** See `SlackHandlerOptions.followupTranscriptReader`. */
-  private readonly readFollowupTranscript: (sessionId: string) => string | undefined;
+  private readonly readFollowupTranscript: (sessionId: string, configDir?: string) => string | undefined;
   /** The startup reconcile has run (or was deliberately skipped) — see {@link reconcileFollowupSessionsOnce}. */
   private followupReconciled?: boolean;
   /** The RESTORED state had something to reconcile — see {@link warnIfReconcileSkipped}. */
@@ -1778,7 +1779,8 @@ export class SlackHandler {
       const transcriptOf = (): string | undefined => {
         if (transcript === null) {
           try {
-            transcript = live.sessionId ? this.readFollowupTranscript(live.sessionId) : undefined;
+            // RN-8 — a node card's from its node's proven mirror (none: not read, the row is sent again).
+            transcript = readCardTranscript(live, (sid, dir) => this.readFollowupTranscript(sid, dir));
           } catch {
             transcript = undefined;
           }

@@ -204,9 +204,11 @@ import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
+import type { ConversationMirror } from './remote-node/conversation-mirror';
 import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import { createNodeRunPlanner, setUserNodeDirectory, userNodeDirectory } from './remote-node-placement';
+import { setNodeCardMirror, transcriptSourceOf } from './remote-node-transcripts';
 import {
   getRemoteNodesConfig,
   isNodeDispatchOn,
@@ -216,14 +218,24 @@ import {
 } from './remote-nodes-config';
 import { clearDaemonReady, clearStaleDaemonReady, publishDaemonReadiness } from './service-readiness';
 import { applyAgentEvent } from './session/agent-registry';
-import { backfillAgentSpend, createAgentSpendReader } from './session/agent-spend';
+import {
+  type AgentSpendReader,
+  type AgentSpendReaderOptions,
+  backfillAgentSpend,
+  createAgentSpendReader,
+} from './session/agent-spend';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { allowedEffortsFor } from './session/effort-menu';
 import { switchSessionEffort } from './session/effort-switch';
 import { productionModelCatalogDeps } from './session/model-catalog-deps';
 import { switchSessionModel } from './session/model-switch';
 import { applyTodoList, creditTaskUsage, emptyTaskLedger, ledgerTasks } from './session/task-ledger';
-import { createMainCallReader, reconcileTaskCalls, type TranscriptCall } from './session/task-usage-reconcile';
+import {
+  createMainCallReader,
+  type MainCallReader,
+  reconcileTaskCalls,
+  type TranscriptCall,
+} from './session/task-usage-reconcile';
 import { getArchiveStore, resolveArchivedResume } from './session-archive';
 import {
   createSessionPrReconciler,
@@ -734,11 +746,24 @@ async function start() {
     if (isNodeRegistrationOn()) timing(`Remote node registration on (nodes dial ${getRemoteNodesConfig().publicUrl})`);
     // #1534 (RN-5) — dispatch: an admin's placed cards run on their nodes. A turn someone other than the node's owner
     // speaks in reaches the node only once the owner got this DM (V5.6).
+    // RN-8 (#1539) — the node cards' conversation mirror: installed here, before the app starts taking messages, so no
+    // node turn runs without it; the readers below read a node card's conversation only from it, proven.
+    let nodeCardConversations: ConversationMirror | undefined;
     if (isNodeDispatchOn()) {
       setNodeOwnerNotifier(async (notice) => {
         await app.client.chat.postMessage({ channel: notice.owner, text: nodeOwnerNoticeText(notice) });
       });
       timing('Remote node dispatch on (admin placements only)');
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        nodeCardConversations = await getRemoteNodeServices().conversationMirror();
+        setNodeCardMirror(nodeCardConversations);
+        timing('Node cards’ conversation mirror on');
+      } catch (error) {
+        logger.error('The node cards’ conversation mirror did not load — their conversations are not read here', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
     // Node turns' GitHub tokens a previous run left usable are revoked now, whatever the switch says (#1531): no turn
     // outlives a restart. Only the ledger is read — with none on disk nothing of the remote code is loaded.
@@ -1549,7 +1574,7 @@ async function start() {
     // spend reader reads their transcripts (`onCalls`).
     const priceTranscriptCall = (model: string | undefined, c: TranscriptCall) =>
       calculateTokenCost(model, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.cacheCreateTokens);
-    const agentSpendReader = createAgentSpendReader({
+    const spendReaderOptions: AgentSpendReaderOptions = {
       price: (model, t) =>
         calculateTokenCost(model, t.inputTokens, t.outputTokens, t.cacheReadTokens, t.cacheCreateTokens),
       isPriced: hasModelPricing,
@@ -1560,8 +1585,35 @@ async function start() {
           priceTranscriptCall(c.model && hasModelPricing(c.model) ? c.model : (credited ?? session.model), c),
         );
       },
-    });
+    };
+    const agentSpendReader = createAgentSpendReader(spendReaderOptions);
     const mainCallReader = createMainCallReader();
+    // RN-8 (#1539) — a node card's transcripts are read from its node's proven mirror: one reader per mirror folder (per
+    // node — their read positions never mix), none while it is not proven. A main card's, as before.
+    const mirrorSpendReaders = new Map<string, AgentSpendReader>();
+    const mirrorCallReaders = new Map<string, MainCallReader>();
+    const spendReaderOf = (session: ConversationSession): AgentSpendReader | undefined => {
+      const source = transcriptSourceOf(session);
+      if (source.kind === 'main') return agentSpendReader;
+      if (source.kind === 'unavailable') return undefined;
+      let reader = mirrorSpendReaders.get(source.configDir);
+      if (!reader) {
+        reader = createAgentSpendReader({ ...spendReaderOptions, configDir: source.configDir });
+        mirrorSpendReaders.set(source.configDir, reader);
+      }
+      return reader;
+    };
+    const callReaderOf = (session: ConversationSession, sid: string): MainCallReader | undefined => {
+      const source = transcriptSourceOf(session, sid);
+      if (source.kind === 'main') return mainCallReader;
+      if (source.kind === 'unavailable') return undefined;
+      let reader = mirrorCallReaders.get(source.configDir);
+      if (!reader) {
+        reader = createMainCallReader({ configDir: source.configDir });
+        mirrorCallReaders.set(source.configDir, reader);
+      }
+      return reader;
+    };
     const reconciledAt = new Map<string, number>();
     const RECONCILED_KEPT = 1024;
     const reconcileTaskUsage = (
@@ -1571,12 +1623,14 @@ async function start() {
       sid: string | undefined = session.sessionId,
     ) => {
       if (!sid || !session.taskLedger) return;
+      const callReader = callReaderOf(session, sid);
+      if (!callReader) return;
       const at = Date.now();
       if (!force && at - (reconciledAt.get(sessionKey) ?? 0) < 10_000) return;
       reconciledAt.delete(sessionKey);
       reconciledAt.set(sessionKey, at);
       while (reconciledAt.size > RECONCILED_KEPT) reconciledAt.delete(reconciledAt.keys().next().value as string);
-      void mainCallReader
+      void callReader
         .read(sid, { force })
         .then((calls) => {
           // The ledger object may have been replaced meanwhile (a new list): its credits moved with it.
@@ -1597,10 +1651,22 @@ async function start() {
     };
     const refreshAgentSpend = (sessionKey: string, session: ConversationSession, force: boolean) => {
       if (!session.agents?.agents.length) return;
-      void agentSpendReader.refresh(session, { force }).then((changed) => {
+      const reader = spendReaderOf(session);
+      if (!reader) return;
+      void reader.refresh(session, { force }).then((changed) => {
         if (changed) scheduleLiveSessionUpdate(sessionKey);
       });
     };
+    // RN-8 — a node turn's transcripts are proven once its node sealed them, after its turn end was heard: read then.
+    nodeCardConversations?.onSettled((nodeId, sessionId, complete) => {
+      if (!complete) return;
+      for (const [sessionKey, session] of claudeHandler.getAllSessions()) {
+        const placement = session.nodePlacement as { nodeId?: string } | undefined;
+        if (placement?.nodeId !== nodeId || session.sessionId !== sessionId) continue;
+        refreshAgentSpend(sessionKey, session, true);
+        reconcileTaskUsage(sessionKey, session, true);
+      }
+    });
     const appendSessionWorkLog = createSessionWorkLogAppender({
       getAllSessions: () => claudeHandler.getAllSessions(),
       scheduleLiveSessionUpdate,
@@ -2059,7 +2125,15 @@ async function start() {
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
     // fire no more events: read the loaded sessions' spend once, in the
     // background, so every card shows its subagents' spend after a restart.
-    void backfillAgentSpend(claudeHandler.getAllSessions().entries(), agentSpendReader, scheduleLiveSessionUpdate);
+    void backfillAgentSpend(
+      claudeHandler.getAllSessions().entries(),
+      // RN-8 — each session read where its transcripts are (a node card's: its node's proven mirror, or not at all).
+      {
+        refresh: (holder, o) =>
+          spendReaderOf(holder as ConversationSession)?.refresh(holder, o) ?? Promise.resolve(false),
+      },
+      scheduleLiveSessionUpdate,
+    );
 
     // Dashboard v2.1 — wire session title bridge so the recorder can
     // regenerate session summaryTitle without importing session-registry

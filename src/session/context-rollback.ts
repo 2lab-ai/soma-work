@@ -78,10 +78,10 @@ export function transcriptHasUuid(sessionId: string, uuid: string): boolean {
   }
 }
 
-/** The SDK transcript text of a session, or undefined. */
-export function readTranscriptText(sessionId: string): string | undefined {
+/** The SDK transcript text of a session (in `configDir`, default this host's CLI folder), or undefined. */
+export function readTranscriptText(sessionId: string, configDir?: string): string | undefined {
   try {
-    const file = findTranscriptPath(sessionId);
+    const file = findTranscriptPath(sessionId, configDir);
     return file ? fs.readFileSync(file, 'utf8') : undefined;
   } catch {
     return undefined;
