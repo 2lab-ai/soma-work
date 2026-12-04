@@ -2005,7 +2005,8 @@ async function start() {
       nodeCheckouts: (session) => nodeCardReads?.(session),
       // Asked only when a new PR would become current: does another session check the same branch out? Read with the
       // same directories the session's own scan uses; a scan that could not read them all counts as shared.
-      // RN-7 (review R1 of #1611, F5) — the other node cards' nodes are asked, never their folders scanned here.
+      // RN-7 (review R1 of #1611, F5 · R2, G1) — the other node cards are asked through their nodes (one at a time per
+      // node), else judged by what is last known of them; never their folders scanned here.
       checkedOutElsewhere: checkedOutElsewhereWith({
         others: (sessionKey) =>
           [...claudeHandler.getSessionRegistry().getAllSessions()]
@@ -2013,6 +2014,14 @@ async function start() {
             .map(([, other]) => other),
         scan: (dirs, max, stop) => scanGitCheckouts(dirs, max, stop),
         nodeCheckouts: (session) => nodeCardReads?.(session),
+        // Review R2 of #1611 (G1): a node that cannot answer — its card's stored change document says what it had.
+        lastKnown: (session) => {
+          const conversationId = (session as { conversationId?: unknown }).conversationId;
+          if (typeof conversationId !== 'string') return undefined;
+          return getCodeChangesStore()
+            .read(conversationId)
+            ?.checkouts.map((c) => ({ repo: c.repo, ...(c.branch ? { branch: c.branch } : {}) }));
+        },
       }),
       noteLinks: (sessionKey, links, mode) =>
         claudeHandler.getSessionRegistry().noteSessionLinksByKey(sessionKey, links, mode),

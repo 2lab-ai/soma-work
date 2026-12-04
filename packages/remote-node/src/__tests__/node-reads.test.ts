@@ -203,8 +203,16 @@ describe('the node’s answers, decoded strictly', () => {
     expect(() => decodeCheckoutDirsAnswer(json({ dirs: ['../other'], complete: true }))).toThrow(NodeReadShapeError);
     expect(() => decodeCheckoutDirsAnswer(json({ dirs: ['/abs'], complete: true }))).toThrow(NodeReadShapeError);
     const found = { dir: 'repo', owner: 'owner', name: 'repo', branch: 'feat/x', sha: SHA };
-    expect(decodeCheckoutsAnswer(json({ checkouts: [found] }))).toEqual([found]);
-    expect(() => decodeCheckoutsAnswer(json({ checkouts: [{ ...found, dir: '../x' }] }))).toThrow(NodeReadShapeError);
+    // Review R2 of #1611 (G1): the answer says whether the node's scan read every folder (`complete`).
+    expect(decodeCheckoutsAnswer(json({ checkouts: [found], complete: true }))).toEqual({
+      checkouts: [found],
+      complete: true,
+    });
+    expect(decodeCheckoutsAnswer(json({ checkouts: [], complete: false }))).toEqual({ checkouts: [], complete: false });
+    expect(() => decodeCheckoutsAnswer(json({ checkouts: [found] }))).toThrow(NodeReadShapeError);
+    expect(() => decodeCheckoutsAnswer(json({ checkouts: [{ ...found, dir: '../x' }], complete: true }))).toThrow(
+      NodeReadShapeError,
+    );
     expect(decodeContainsAnswer(json({ contains: true }))).toBe(true);
     expect(decodeContainsAnswer(json({ contains: false }))).toBe(false);
     expect(() => decodeContainsAnswer(json({ contains: 'yes' }))).toThrow(NodeReadShapeError);

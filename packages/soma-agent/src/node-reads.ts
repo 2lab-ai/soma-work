@@ -214,7 +214,8 @@ export async function answerNodeRead(
         const dir = relativeTo(folder, c.dir);
         return dir === undefined ? [] : [{ dir, owner: c.owner, name: c.name, branch: c.branch, sha: c.sha }];
       });
-      return answer({ checkouts });
+      // Whether every folder was read (review R2 of #1611, G1): a scan cut short does not rule a branch out.
+      return answer({ checkouts, complete: scan.complete && checkouts.length === scan.checkouts.length });
     }
     case 'contains': {
       const dir = folderInside(folder, query.dir);

@@ -119,9 +119,10 @@ describe('the card’s code changes, read on the node with the shared reader (V7
 
   it('the PR heads of the card’s work branches (the reconcile), and whether a checkout holds a commit', async () => {
     const head = git(repo, ['rev-parse', 'HEAD']);
-    expect(decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-1' }))).toEqual([
-      { dir: 'repo', owner: 'owner', name: 'repo', branch: 'feat/x', sha: head },
-    ]);
+    expect(decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-1' }))).toEqual({
+      checkouts: [{ dir: 'repo', owner: 'owner', name: 'repo', branch: 'feat/x', sha: head }],
+      complete: true,
+    });
     expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-1', dir: 'repo', sha: head }))).toBe(true);
     expect(
       decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-1', dir: 'repo', sha: 'b'.repeat(40) })),
@@ -179,8 +180,8 @@ describe('review R1 of #1611 (F2) — a git dir swapped after it was judged: wha
       const answer = decodeCheckoutsAnswer(
         await answerNodeRead({ kind: 'checkouts', folder: 'card-1' }, { workRoot, git: nodeGit }),
       );
-      expect(answer.map((c) => `${c.owner}/${c.name}#${c.branch}`)).not.toContain('other/theirs#feat/theirs');
-      expect(answer).toEqual([]);
+      expect(answer.checkouts.map((c) => `${c.owner}/${c.name}#${c.branch}`)).not.toContain('other/theirs#feat/theirs');
+      expect(answer.checkouts).toEqual([]);
     },
     GIT_HEAVY_MS,
   );
@@ -272,7 +273,7 @@ describe('git runs in no checkout outside the card folder (R9)', () => {
       const borrowed = path.join(card, 'borrowed');
       fs.mkdirSync(borrowed);
       fs.writeFileSync(path.join(borrowed, '.git'), `gitdir: ${path.join(theirs, '.git')}\n`);
-      const checkouts = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-1' }));
+      const { checkouts } = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-1' }));
       expect(checkouts.map((c) => c.dir)).toEqual(['repo']);
       expect(
         decodeCheckoutReadAnswer(await ask({ kind: 'checkout-read', folder: 'card-1', dir: 'borrowed' })),

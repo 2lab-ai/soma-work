@@ -54,6 +54,12 @@ export interface PullSummary {
 export interface NodeCheckouts {
   findCheckouts(): Promise<Checkout[]>;
   containsCommit(dir: string, sha: string): Promise<boolean>;
+  /** The node the card is on: its cards are asked one at a time (review R2 of #1611, G1). */
+  readonly nodeId?: string;
+  /** Whether the node is online now: an offline one is not asked. */
+  online?(): boolean;
+  /** The work branches with whether the node's scan read every folder; absent: `findCheckouts`, taken as complete. */
+  workBranches?(): Promise<{ checkouts: Checkout[]; complete: boolean }>;
 }
 
 export interface ReconcilerDeps {
@@ -110,6 +116,12 @@ export type SessionPrReconciler = ((args: ReconcileArgs) => void) & {
   settled: (sessionKey: string, maxWaitMs?: number) => Promise<void>;
 };
 
+/** What is last known of a node card's checkouts: its stored change document's (`owner/name` lower case, branch). */
+export interface KnownCheckout {
+  readonly repo: string;
+  readonly branch?: string;
+}
+
 export interface ElsewhereDeps {
   /** The sessions besides `sessionKey`'s, not terminated. */
   others: (sessionKey: string) => Iterable<SessionLike | Record<string, unknown>>;
@@ -119,28 +131,39 @@ export interface ElsewhereDeps {
     max: number,
     stop: (c: Checkout) => boolean,
   ) => Promise<{ checkouts: Checkout[]; complete: boolean }>;
-  /** RN-7 — a node card's checkouts on its node; undefined when this host has no node reads (a switch off). */
+  /**
+   * RN-7 — a node card's checkouts on its node; undefined when this host has no node reads (a switch off); a throw when
+   * the card cannot be asked at all (its node deleted, another owner's).
+   */
   nodeCheckouts?: (session: object) => NodeCheckouts | undefined;
-  /** The most node cards asked; past it the branch counts as shared. */
-  maxNodeCards?: number;
-  /** How long one node may take to answer; past it the branch counts as shared. */
+  /** RN-7 (review R2 of #1611, G1) — what is last known of a node card's checkouts (its stored change document). */
+  lastKnown?: (session: object) => readonly KnownCheckout[] | undefined;
+  /** How long one card's node may take to answer; past it, the last known facts. */
   nodeTimeoutMs?: number;
+  /** The most cards asked on one node in one check; past it, the last known facts. */
+  maxPerNode?: number;
 }
 
 /**
  * Whether another, not terminated session has a checkout on `owner/name#branch` (the reconcile's `checkedOutElsewhere`):
- * the main cards' folders are scanned here, and (RN-7, review R1 of #1611 — F5) the other node cards' nodes are asked,
- * at most `maxNodeCards`, each within `nodeTimeoutMs`. A scan that could not read every folder, or a node that cannot
- * answer (offline, refused, too slow), counts as shared — no PR becomes current on two cards. Without node reads (a
- * switch off) no node card runs: none is asked, and its folders are never scanned on this host.
+ * the main cards' folders are scanned here (a scan that could not read every folder counts as shared), and (RN-7) the
+ * other node cards are asked through their nodes. Review R2 of #1611 (G1) — no node card counts as shared just for being
+ * unreachable (one sleeping Mac must not keep every card on the host from making its new PR current):
+ * - a card that cannot be asked at all (its node deleted, another owner's) is skipped;
+ * - each node's cards are asked one at a time (a node holds only so many answers at once), nodes side by side;
+ * - a node offline, failing, too slow (`nodeTimeoutMs`), or past `maxPerNode` — or an answer from a scan it says was cut
+ *   short — is judged by what is last known of the card: its stored change document's checkouts (the branch must
+ *   match), else, with no record of them, its placement's repository (the one repository it works in — its branch
+ *   cannot be ruled out). Nothing known: not shared.
+ * Without node reads (a switch off) no node card runs: none is asked, and their folders are never scanned here.
  */
 export function checkedOutElsewhereWith(deps: ElsewhereDeps): ReconcilerDeps['checkedOutElsewhere'] {
-  const maxNodeCards = deps.maxNodeCards ?? 20;
   const nodeTimeoutMs = deps.nodeTimeoutMs ?? 10_000;
+  const maxPerNode = deps.maxPerNode ?? 20;
   return async (sessionKey, owner, name, branch) => {
-    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const repo = `${owner}/${name}`.toLowerCase();
     const match = (c: { owner: string; name: string; branch: string }) =>
-      same(c.owner, owner) && same(c.name, name) && c.branch === branch;
+      `${c.owner}/${c.name}`.toLowerCase() === repo && c.branch === branch;
     const dirs: string[] = [];
     const nodeCards: object[] = [];
     for (const other of deps.others(sessionKey)) {
@@ -150,38 +173,56 @@ export function checkedOutElsewhereWith(deps: ElsewhereDeps): ReconcilerDeps['ch
     }
     const scan = await deps.scan(dirs, 100, match);
     if (!scan.complete || scan.checkouts.some(match)) return true;
-    const asked: NodeCheckouts[] = [];
+
+    /** The card's last known facts: its recorded checkouts' branches, else its placement's repository. */
+    const knownShared = (card: object): boolean => {
+      const known = deps.lastKnown?.(card) ?? [];
+      if (known.length > 0) return known.some((k) => k.repo.toLowerCase() === repo && k.branch === branch);
+      return nodePlacementRepo(card) === repo;
+    };
+    const byNode = new Map<string, Array<{ card: object; node: NodeCheckouts }>>();
     for (const card of nodeCards) {
       let node: NodeCheckouts | undefined;
       try {
         node = deps.nodeCheckouts?.(card);
       } catch {
-        return true;
+        continue; // Cannot be asked at all: not this check's to count.
       }
-      if (node) asked.push(node);
+      if (!node) continue;
+      const nodeId =
+        node.nodeId ?? String((card as { nodePlacement?: { nodeId?: unknown } }).nodePlacement?.nodeId ?? '');
+      byNode.set(nodeId, [...(byNode.get(nodeId) ?? []), { card, node }]);
     }
-    if (asked.length === 0) return false;
-    if (asked.length > maxNodeCards) return true;
-    const answers = await Promise.all(
-      asked.map(async (node) => {
-        let timer: NodeJS.Timeout | undefined;
-        try {
-          const found = await Promise.race([
-            node.findCheckouts(),
-            new Promise<undefined>((resolve) => {
-              timer = setTimeout(() => resolve(undefined), nodeTimeoutMs);
-              timer.unref?.();
-            }),
-          ]);
-          return found === undefined ? true : found.some(match);
-        } catch {
-          return true;
-        } finally {
-          if (timer) clearTimeout(timer);
+    const askOne = async (node: NodeCheckouts): Promise<{ checkouts: Checkout[]; complete: boolean } | undefined> => {
+      if (node.online && !node.online()) return undefined;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await Promise.race([
+          node.workBranches
+            ? node.workBranches()
+            : node.findCheckouts().then((checkouts) => ({ checkouts, complete: true })),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), nodeTimeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+      } catch {
+        return undefined;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    const perNode = await Promise.all(
+      [...byNode.values()].map(async (cards) => {
+        for (const [i, { card, node }] of cards.entries()) {
+          const answer = i < maxPerNode ? await askOne(node) : undefined;
+          if (answer?.checkouts.some(match)) return true;
+          if ((!answer || !answer.complete) && knownShared(card)) return true;
         }
+        return false;
       }),
     );
-    return answers.some(Boolean);
+    return perNode.some(Boolean);
   };
 }
 

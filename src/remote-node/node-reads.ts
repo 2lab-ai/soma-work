@@ -82,6 +82,8 @@ export interface NodeCardReader {
   checkoutChanges(input: CheckoutInput): Promise<CheckoutRead | undefined>;
   /** The folder's work branches on GitHub (the PR reconcile's question). */
   findCheckouts(): Promise<Checkout[]>;
+  /** The same, with whether the node's scan read every folder (review R2 of #1611, G1). */
+  workBranches(): Promise<{ checkouts: Checkout[]; complete: boolean }>;
   /** Whether the checkout at `dir` holds the commit `sha`. */
   containsCommit(dir: string, sha: string): Promise<boolean>;
   /** The bytes of `rel` (relative to the folder), at most `max`. */
@@ -201,9 +203,21 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
         if (input.trimPulls) for (const p of read.pulls ?? []) if (input.trimPulls(p.files)) p.patchesDropped = true;
         return read;
       },
-      async findCheckouts() {
+      async workBranches() {
         const found = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: relFolder }));
-        return found.map((c) => ({ dir: nodePath(c.dir), owner: c.owner, name: c.name, branch: c.branch, sha: c.sha }));
+        return {
+          checkouts: found.checkouts.map((c) => ({
+            dir: nodePath(c.dir),
+            owner: c.owner,
+            name: c.name,
+            branch: c.branch,
+            sha: c.sha,
+          })),
+          complete: found.complete,
+        };
+      },
+      async findCheckouts() {
+        return (await this.workBranches()).checkouts;
       },
       async containsCommit(dir, sha) {
         const rel = checkoutOf(dir);

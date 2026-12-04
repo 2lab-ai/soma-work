@@ -62,7 +62,10 @@ describe('the node card reader (RN-7)', () => {
     const { hub, asked } = fakeHub({
       'checkout-dirs': { dirs: ['repo'], complete: true },
       'checkout-read': { checkout },
-      checkouts: { checkouts: [{ dir: 'repo', owner: 'owner', name: 'repo', branch: 'feat/x', sha: SHA }] },
+      checkouts: {
+        checkouts: [{ dir: 'repo', owner: 'owner', name: 'repo', branch: 'feat/x', sha: SHA }],
+        complete: false,
+      },
       contains: { contains: true },
       file: Buffer.from('bytes'),
     });
@@ -100,6 +103,8 @@ describe('the node card reader (RN-7)', () => {
     ]);
     // Nothing of the main side in any query.
     expect(JSON.stringify(asked)).not.toContain(process.cwd());
+    // Review R2 of #1611 (G1): the work branches with whether the node's scan read every folder.
+    expect((await reader.workBranches()).complete).toBe(false);
   });
 
   it('a checkout or a file outside the card folder is refused here, before the node is asked', async () => {

@@ -17,7 +17,7 @@
  *   checkout-read {folder, dir, startedAt?, commits?, prHeads?, pulls?}
  *                                                   → {checkout: CheckoutRead | null} one checkout, read by the shared
  *                                                                                    reader (`checkout-changes.ts`)
- *   checkouts {folder}                              → {checkouts: [{dir, owner, name, branch, sha}]}  its work branches
+ *   checkouts {folder}                              → {checkouts: [{dir, owner, name, branch, sha}], complete}  its work branches
  *                                                                                    on GitHub (the PR reconcile's question)
  *   contains {folder, dir, sha}                     → {contains}  whether a checkout's HEAD holds a commit
  *   file {folder, path, max}                        → the file's bytes (a regular file, at most `max`)
@@ -447,11 +447,15 @@ export function decodeCheckoutDirsAnswer(bytes: Buffer): CheckoutDirsAnswer {
   };
 }
 
-/** `checkouts`: the folder's work branches on GitHub, each folder relative to the card's. */
-export function decodeCheckoutsAnswer(bytes: Buffer): NodeCheckout[] {
+/**
+ * `checkouts`: the folder's work branches on GitHub, each folder relative to the card's, and whether the node's scan read
+ * every folder (`complete` — review R2 of #1611, G1: an incomplete answer does not rule a branch out).
+ */
+export function decodeCheckoutsAnswer(bytes: Buffer): { checkouts: NodeCheckout[]; complete: boolean } {
   const v = object(parseJson(bytes, 'the answer'), 'the answer');
-  keys(v, 'the answer', ['checkouts']);
-  return list(v.checkouts, 'the answer.checkouts', MAX_CHECKOUTS).map((c, i) => {
+  keys(v, 'the answer', ['checkouts', 'complete']);
+  const complete = bool(v.complete, 'the answer.complete');
+  const checkouts = list(v.checkouts, 'the answer.checkouts', MAX_CHECKOUTS).map((c, i) => {
     const where = `the answer.checkouts[${i}]`;
     const o = object(c, where);
     keys(o, where, ['dir', 'owner', 'name', 'branch', 'sha']);
@@ -463,6 +467,7 @@ export function decodeCheckoutsAnswer(bytes: Buffer): NodeCheckout[] {
       sha: matching(o.sha, `${where}.sha`, SHA),
     };
   });
+  return { checkouts, complete };
 }
 
 /** `contains`: whether the checkout's HEAD holds the commit. */
