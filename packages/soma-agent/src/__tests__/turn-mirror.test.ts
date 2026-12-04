@@ -290,7 +290,20 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
     h.inner.deliver(spawnFrame({ held: [] }));
     h.wrapped.send(init());
     await exitAndWait(h);
-    expect(mirrorFrames(h.inner.sent)).toEqual([{ ch: 'mirror', type: 'seal', files: [] }]);
+    // Nothing of it read; and a session whose transcript is not in the card's folder proves nothing (R2 P1): lost.
+    expect(mirrorFrames(h.inner.sent)).toEqual([{ ch: 'mirror', type: 'lost', reason: expect.any(String) }]);
+  });
+
+  it('R2 P1 — a session whose transcript is gone but whose subagent files remain: lost, never a seal of the subagents', async () => {
+    const sub = path.join(project, SID, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), 'a\n');
+    const h = harness();
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    await exitAndWait(h);
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'seal')).toBe(false);
+    expect(mirrorFrames(h.inner.sent).at(-1)).toMatchObject({ type: 'lost' });
   });
 
   it('N2 — a subagent folder that cannot be listed (not “not there”): lost, never a seal of a subset', async () => {

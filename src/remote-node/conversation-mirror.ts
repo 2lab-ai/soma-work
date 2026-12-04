@@ -748,16 +748,19 @@ export function createConversationMirror(options: {
                   (f) => f.file.slice(0, MIRROR_SESSION_ID_LENGTH).toLowerCase() === sid,
                 );
                 const sealedNames = new Set(sealed.map((f) => f.file));
+                // Review R2 of #1627 (P1): a seal of a session names its transcript, or it proves nothing and removes
+                // nothing.
+                const sealsTranscript = sealedNames.has(`${sid}.jsonl`);
                 const names = await heldFiles(nodeId, sid);
                 // The seal is the node's whole list for a session it names: a copy it no longer has goes — in this
                 // session's queue, its owner checked (N3): a later turn's files are never this turn's to remove.
-                if (seal && sealed.length > 0) {
+                if (seal && sealsTranscript) {
                   for (const name of names) {
                     if (!sealedNames.has(name))
                       await fs.promises.rm(path.join(projectDirOf(nodeId), name), { force: true });
                   }
                 }
-                const kept = seal && sealed.length > 0 ? names.filter((n) => sealedNames.has(n)) : names;
+                const kept = seal && sealsTranscript ? names.filter((n) => sealedNames.has(n)) : names;
                 const uuids = new Set<string>();
                 const facts: MirrorFileFacts[] = [];
                 // N8 — one file at a time, streamed.
@@ -777,14 +780,16 @@ export function createConversationMirror(options: {
                     ? 'the turn ended before the node sealed its conversation (a lost connection or a restart)'
                     : sealed.length === 0
                       ? 'the node’s seal does not name this conversation'
-                      : sealed.find(
-                            (f) =>
-                              mineByName.get(f.file)?.size !== f.size || mineByName.get(f.file)?.sha256 !== f.sha256,
-                          )
-                        ? 'what the main host holds is not what the node sealed'
-                        : facts.length !== sealed.length
+                      : !sealsTranscript
+                        ? 'the node’s seal does not name the conversation’s transcript'
+                        : sealed.find(
+                              (f) =>
+                                mineByName.get(f.file)?.size !== f.size || mineByName.get(f.file)?.sha256 !== f.sha256,
+                            )
                           ? 'what the main host holds is not what the node sealed'
-                          : undefined);
+                          : facts.length !== sealed.length
+                            ? 'what the main host holds is not what the node sealed'
+                            : undefined);
                 if (!holds(sid)) return;
                 // Each file keeps its start unless this turn wrote it from its first byte (or it is new here).
                 const start = `${binding.turnId}#${me.seq}`;

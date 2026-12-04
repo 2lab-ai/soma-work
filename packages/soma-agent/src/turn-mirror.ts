@@ -433,12 +433,16 @@ class TurnMirror {
     const out: MirrorFileFacts[] = [];
     for (const sid of this.sessions()) {
       const found = await this.filesOf(sid);
-      if (!found) continue;
+      // Review R2 of #1627 (P1): a session's seal is its transcript and what goes with it — a session whose transcript
+      // is not in the card's folder proves nothing (never a seal of its subagents alone).
+      if (!found) throw new MirrorLost('a session’s transcript is not in the card’s folder on this node');
       for (const file of found.files) {
         const handle = await this.open(found.dir, file);
-        // Listed, then gone: look again (a file that keeps going and coming loses the mirror after the tries).
         if (!handle) {
-          if (file === `${sid}.jsonl`) continue;
+          if (file === `${sid}.jsonl`) {
+            throw new MirrorLost('a session’s transcript is not in the card’s folder on this node');
+          }
+          // Listed, then gone: look again (a file that keeps going and coming loses the mirror after the tries).
           return undefined;
         }
         try {

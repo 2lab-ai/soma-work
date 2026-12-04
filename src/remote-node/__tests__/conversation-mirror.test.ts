@@ -468,4 +468,16 @@ describe('RN-8 — the main side’s mirror of a node card’s conversation', ()
       : 0;
     expect(made).toBeLessThan(256);
   });
+
+  it('R2 P1 — a seal that does not name the transcript proves nothing and removes nothing', async () => {
+    await turnOf([
+      piece(`${SID}.jsonl`, 0, 'm\n'),
+      piece(`${SID}/subagents/agent-a.jsonl`, 0, 's\n'),
+      seal([`${SID}.jsonl`, 'm\n'], [`${SID}/subagents/agent-a.jsonl`, 's\n']),
+    ]);
+    // The node's transcript went away; it sealed the subagent file only.
+    await turnOf([seal([`${SID}/subagents/agent-a.jsonl`, 's\n'])], [`--resume=${SID}`], 't2');
+    expect(mirror.proven(NODE, SID)).toMatchObject({ complete: false, reason: expect.stringMatching(/transcript/) });
+    expect(fs.readFileSync(path.join(copyDir(), `${SID}.jsonl`), 'utf8')).toBe('m\n');
+  });
 });
