@@ -322,7 +322,15 @@ export function createConversationMirror(options: {
   const read = (nodeId: string, sid: string): SessionRecord | undefined => {
     let text: string;
     try {
-      text = fs.readFileSync(recordFile(nodeId, sid), 'utf8');
+      // Through real folders only (review R3 of #1627): a record behind a link is no record.
+      const dir = realFolder(nodeId, ['sessions']);
+      if (!dir) return undefined;
+      const fd = fs.openSync(path.join(dir, `${sid}.json`), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      try {
+        text = fs.readFileSync(fd, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         logger.warn('A node mirror record could not be read — not proven', {
@@ -361,12 +369,9 @@ export function createConversationMirror(options: {
       });
       poisoned.add(key(nodeId, sid));
       checks.delete(key(nodeId, sid));
-      // A record that says more than is true must not stay: without one the session is unknown (not proven).
-      try {
-        fs.rmSync(recordFile(nodeId, sid), { force: true });
-      } catch {
-        // nothing more to do
-      }
+      // A record that says more than is true must not stay: without one the session is unknown (not proven). Removed
+      // only through real folders (review R3 of #1627): a folder that failed the check is never followed to clean up.
+      removeRecord(nodeId, sid);
       return false;
     }
   };
@@ -387,6 +392,11 @@ export function createConversationMirror(options: {
    */
   const ensureDirs = (nodeId: string, parts: readonly string[]): string => {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    // Review R3 of #1627 — the folders this module makes above the node's (`remote-nodes`, `mirror`) are real folders
+    // too: a root that is a link is never written through.
+    for (const dir of [path.dirname(root), root]) {
+      if (!fs.lstatSync(dir).isDirectory()) throw new Error('the mirror root is a link or not a folder');
+    }
     let dir = root;
     for (const part of [nodeId, ...parts]) {
       dir = path.join(dir, part);
@@ -410,6 +420,13 @@ export function createConversationMirror(options: {
    * there. Throws: one is a link or not a folder.
    */
   const realFolder = (nodeId: string, parts: readonly string[]): string | undefined => {
+    try {
+      if (!fs.lstatSync(path.dirname(root)).isDirectory()) throw new Error('the mirror root is a link or not a folder');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+      throw error;
+    }
     let dir = root;
     for (const part of ['', nodeId, ...parts]) {
       if (part) dir = path.join(dir, part);
@@ -424,6 +441,16 @@ export function createConversationMirror(options: {
       if (!stat.isDirectory()) throw new Error('a mirror folder on the way is a link or not a folder');
     }
     return dir;
+  };
+
+  /** A session's record removed through real folders only (review R3 of #1627); a folder that fails is left alone. */
+  const removeRecord = (nodeId: string, sid: string): void => {
+    try {
+      const dir = realFolder(nodeId, ['sessions']);
+      if (dir) fs.rmSync(path.join(dir, `${sid}.json`), { force: true });
+    } catch {
+      // A link or a folder that cannot be read on the way: nothing is removed through it.
+    }
   };
 
   /** Where a copy is, reached through real folders only (P3); undefined when its folder is not there. */
@@ -843,7 +870,7 @@ export function createConversationMirror(options: {
                   // The record as it was (its own `at`): its check, if one was made, stands — the bytes did not move.
                   if (state.before && write(nodeId, sid, { ...state.before }) && state.beforeCheck) {
                     checks.set(k, state.beforeCheck);
-                  } else if (!state.before) fs.rmSync(recordFile(nodeId, sid), { force: true });
+                  } else if (!state.before) removeRecord(nodeId, sid);
                   holders.delete(k);
                   return;
                 }

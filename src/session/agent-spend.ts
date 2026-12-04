@@ -491,7 +491,16 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
     sid: string,
     taskId: string,
   ): Promise<
-    { spend: AgentSpend; file: string; complete: boolean; size: number; calls: Map<string, CallUsage> } | undefined
+    | {
+        spend: AgentSpend;
+        file: string;
+        complete: boolean;
+        size: number;
+        calls: Map<string, CallUsage>;
+        /** A node card's: the mirror name of the transcript and the start it was read under. */
+        proof?: { name: string; start: string };
+      }
+    | undefined
   > {
     if (!TASK_ID_RE.test(taskId)) return undefined;
     // RN-8a (N6) — a node card's session is read only as far as its mirror proves it.
@@ -552,11 +561,35 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
       complete: state.carry.length === 0,
       size: state.offset,
       calls: state.calls,
+      ...(proven ? { proof: { name: `${sid}/subagents/agent-${taskId}.jsonl`, start: proven.start } } : {}),
     };
   }
 
   async function run(holder: AgentSpendHolder, force: boolean): Promise<boolean> {
     let changed = false;
+    // Review R3 of #1627 — a node card's sealed spend holds only for the generation it was read from: a transcript the
+    // mirror sealed again under another start is read again (a view that proves nothing now changes nothing).
+    if (opts.view) {
+      const views = new Map<string, Awaited<ReturnType<NonNullable<typeof opts.view>>>>();
+      for (const a of holder.agents?.agents ?? []) {
+        if (!a.spendFinal || !a.spendFinalStarts) continue;
+        const sid = a.sdkSessionId ?? holder.sessionId;
+        if (!sid) continue;
+        if (!views.has(sid)) views.set(sid, await opts.view(sid));
+        const seen = views.get(sid);
+        if (!seen) continue;
+        const moved = Object.entries(a.spendFinalStarts).some(([name, start]) => {
+          const now = seen.files.get(name);
+          return now !== undefined && now.start !== start;
+        });
+        if (moved) {
+          delete a.spendFinal;
+          delete a.spendFinalStarts;
+          readAt.delete(a.id);
+          changed = true;
+        }
+      }
+    }
     const all = holder.agents?.agents ?? [];
     const registered = new Set(all.map((a) => a.taskId).filter((t): t is string => !!t));
     const ids = all
@@ -646,6 +679,12 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
         (await allUnchanged(reads))
       ) {
         agent.spendFinal = true;
+        const proofs = reads.map((r) => r.proof);
+        if (opts.view && proofs.every((p) => p !== undefined)) {
+          agent.spendFinalStarts = Object.fromEntries(proofs.map((p) => [p?.name as string, p?.start as string]));
+        } else {
+          delete agent.spendFinalStarts;
+        }
         for (const r of reads) {
           files.delete(r.file);
           metas.delete(r.file.replace(/\.jsonl$/, '.meta.json'));

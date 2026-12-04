@@ -138,13 +138,16 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
     while (state.calls.size > CALLS_KEPT) state.calls.delete(state.calls.keys().next().value as string);
   }
 
-  /** Reads what was appended since the last read into `state.calls` (kept chunk by chunk). */
-  async function readNew(sid: string, state: ReadState, force: boolean): Promise<void> {
+  /**
+   * Reads what was appended since the last read into `state.calls` (kept chunk by chunk). False: a node card's copy is
+   * not proven now — the read hands out no calls at all (review R3 of #1627), not the ones kept from before.
+   */
+  async function readNew(sid: string, state: ReadState, force: boolean): Promise<boolean> {
     // RN-8a (N6) — a node card's transcript is read only as far as its mirror proves it, from its current start.
     let proven: { size: number; start: string } | undefined;
     if (opts.view) {
       proven = (await opts.view(sid))?.files.get(`${sid}.jsonl`);
-      if (!proven) return;
+      if (!proven) return false;
       if (state.start !== proven.start) {
         state.start = proven.start;
         state.offset = -1;
@@ -155,11 +158,11 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
     if (!state.file) {
       // A turn end looks again even within the retry window (review: a short
       // first turn would otherwise end before the transcript was looked for again).
-      if (!force && state.retryAt !== undefined && now() < state.retryAt) return;
+      if (!force && state.retryAt !== undefined && now() < state.retryAt) return true;
       const found = findTranscriptPath(sid, opts.configDir ?? resolveClaudeConfigDir());
       if (!found) {
         state.retryAt = now() + MISSING_RETRY_MS;
-        return;
+        return true;
       }
       state.file = found;
       state.retryAt = undefined;
@@ -169,10 +172,10 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
       st = await fs.promises.lstat(state.file);
     } catch {
       state.file = undefined;
-      return;
+      return true;
     }
-    if (!st.isFile() || st.isSymbolicLink()) return;
-    if (proven && st.size < proven.size) return;
+    if (!st.isFile() || st.isSymbolicLink()) return true;
+    if (proven && st.size < proven.size) return true;
     // A node card's: no byte past what its mirror proved. A main card's: the file as it is.
     const size = proven ? proven.size : st.size;
     if (size < state.offset) {
@@ -186,7 +189,7 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
       state.offset = Math.max(0, size - tailBytes);
       skipPartial = state.offset > 0;
     }
-    if (size === state.offset) return;
+    if (size === state.offset) return true;
     const fh = await fs.promises.open(state.file, 'r');
     try {
       while (state.offset < size) {
@@ -228,8 +231,10 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
         state.offset = -1;
         state.carry = Buffer.alloc(0);
         state.calls.clear();
+        return false;
       }
     }
+    return true;
   }
 
   return {
@@ -248,10 +253,7 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
       }
       const s = state;
       // One read at a time per session: two would hand out the same lines twice.
-      const step = async () => {
-        await readNew(sid, s, force);
-        return new Map(s.calls);
-      };
+      const step = async () => ((await readNew(sid, s, force)) ? new Map(s.calls) : new Map<string, TranscriptCall>());
       const run = s.busy.then(step, step);
       s.busy = run.catch(() => undefined);
       return run;

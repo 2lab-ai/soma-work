@@ -246,3 +246,50 @@ describe('RN-8a — a node card’s readers read only what the mirror proved (N6
     expect(h2.agents?.agents[0].spend).toBeUndefined();
   });
 });
+
+describe('RN-8a — review R3 of #1627: no proof, no calls; a sealed spend follows its generation', () => {
+  it('R3 — task usage: once the proof is gone, a read hands out no calls (not the ones cached from before)', async () => {
+    const line = `${call('msg_1', 5)}\n`;
+    fs.writeFileSync(path.join(project, `${B}.jsonl`), line);
+    let current: TranscriptView | null = view({ [`${B}.jsonl`]: { size: line.length, start: 's1' } });
+    const reader = createMainCallReader({ configDir, view: async () => current });
+    expect([...(await reader.read(B, { force: true })).keys()]).toEqual(['msg_1']);
+    // The next turn began: the copy is not proven any more.
+    current = null;
+    expect((await reader.read(B, { force: true })).size).toBe(0);
+  });
+
+  it('R3 — subagent spend: an agent sealed on one start is read again when its transcript is sealed under a new start', async () => {
+    const sub = path.join(project, B, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(project, `${B}.jsonl`), '');
+    const first = `${call('msg_old', 4, true)}\n`;
+    const file = path.join(sub, 'agent-dddd4444.jsonl');
+    fs.writeFileSync(file, first);
+    const h: { sessionId: string; agents?: AgentRegistry } = { sessionId: B };
+    applyAgentEvent(h, { kind: 'spawn', agentId: 'toolu_d', agentType: 'Explore', background: true, ts: 1 });
+    applyAgentEvent(h, {
+      kind: 'lifecycle',
+      agentId: 'toolu_d',
+      taskId: 'dddd4444',
+      phase: 'started',
+      taskType: 'local_agent',
+      ts: 2,
+    } as never);
+    const agent = () => h.agents?.agents.find((a) => a.id === 'toolu_d');
+    const a0 = agent();
+    if (a0) a0.status = 'completed';
+    let current = view({ [`${B}/subagents/agent-dddd4444.jsonl`]: { size: first.length, start: 's1' } });
+    const reader = createAgentSpendReader({ price: () => 1, configDir, minIntervalMs: 0, view: async () => current });
+    await reader.refresh(h, { force: true });
+    expect(agent()?.spendFinal).toBe(true);
+    expect(agent()?.spend).toMatchObject({ calls: 1 });
+    // The mirror started the file again and sealed it under a new start: two calls now.
+    const second = `${call('msg_new1', 4, true)}\n${call('msg_new2', 4, true)}\n`;
+    fs.writeFileSync(file, second);
+    current = view({ [`${B}/subagents/agent-dddd4444.jsonl`]: { size: second.length, start: 's2' } });
+    await reader.refresh(h, { force: true });
+    expect(agent()?.spend).toMatchObject({ calls: 2 });
+    expect(agent()?.spendFinal).toBe(true);
+  });
+});
