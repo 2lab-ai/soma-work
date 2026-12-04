@@ -376,7 +376,16 @@ describe('form — presses and selects write the draft and the raw field', () =>
         'cronDetailCancel',
         'cronDetailSave',
       ],
-      ['_cronDetail', 'CRON_MODE_LABEL', 'CRON_TARGET_LABEL', 'CRON_MODEL_LABEL', ...SCHED_VARS],
+      [
+        '_cronDetail',
+        'CRON_MODE_LABEL',
+        'CRON_TARGET_LABEL',
+        'CRON_MODEL_LABEL',
+        'CRON_CONDITION_NONE',
+        'CRON_CONDITION_HINT',
+        'CRON_PROMPT_HINT',
+        ...SCHED_VARS,
+      ],
       {
         document: { getElementById: (id: string) => els[id] ?? null },
         fetch,

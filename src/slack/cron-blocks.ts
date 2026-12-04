@@ -152,11 +152,16 @@ function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
   // Set only in the jobs file on the host — read-only here, no button changes it.
   const precheckLine = describeCronPrecheck(job.precheck);
   const precheck = precheckLine ? `\n사전 검사 (호스트 설정): \`${precheckLine}\`` : '';
+  // The owner's filter: a scheduled fire checks it first (the language: somalib/cron/cron-condition.ts).
+  // Slack mrkdwn needs &, < and > escaped (a `<` could open a mention or a link).
+  const condition = job.condition
+    ? `\n실행 조건: \`${job.condition.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}\``
+    : '';
   return {
     type: 'section',
     text: {
       type: 'mrkdwn',
-      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${allow}${precheck}\n↳ _${prompt}_`,
+      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${allow}${precheck}${condition}\n↳ _${prompt}_`,
     },
   };
 }

@@ -8,6 +8,13 @@
  */
 
 import {
+  checkCronPromptValues,
+  compileCronCondition,
+  describeCronVariables,
+  evaluateCronExpr,
+  renderCronPrompt,
+} from 'somalib/cron/cron-condition';
+import {
   type CronExecutionRecord,
   type CronJob,
   type CronModelConfig,
@@ -16,6 +23,7 @@ import {
 } from 'somalib/cron/cron-storage';
 import { auxModelFor } from './agent-runtime/aux-model';
 import { getCronPrecheckDir } from './config';
+import { type CronVariablesRead, readCronVariables } from './cron-condition-vars';
 import { type CronPrecheckOutcome, runCronPrecheck } from './cron-precheck';
 import { Logger } from './logger';
 import { buildWorkSessionKey } from './session-identity';
@@ -100,7 +108,32 @@ export interface CronSchedulerDeps {
   dmSender?: DmSender;
   /** Optional: posts reply in existing thread. Required for target='thread'. */
   threadReplier?: ThreadReplier;
+  /** Reads the values a condition or a prompt value names (default: the clock + llmux capacity). */
+  readVariables?: (names: readonly string[], at: Date) => Promise<CronVariablesRead>;
 }
+
+/** What a job's condition says about a scheduled fire. `vars` are the values it read — the prompt uses them too. */
+type ConditionVerdict =
+  | { kind: 'fire'; vars: Record<string, number> }
+  | { kind: 'skip'; detail: string }
+  | { kind: 'error'; reason: string };
+
+/** The job with its prompt values written in and the values it used, or why they could not be. */
+type FilledPrompt = { ok: true; job: CronJob; vars?: Record<string, number> } | { ok: false; reason: string };
+
+/**
+ * A fire waiting for its session to go idle. It was decided when it was due, so it runs with the values its fire
+ * read (`vars`) — the drain reads nothing, and nothing can change the session between the idle and the inject.
+ * `pressedBy` — who fired it by hand (absent for a scheduled fire).
+ */
+interface QueuedFire {
+  job: CronJob;
+  vars?: Record<string, number>;
+  pressedBy?: string;
+}
+
+/** Why a queued fire does not run at its drain. */
+type QueuedStop = { status: 'skipped'; detail: string } | { status: 'failed'; error: string };
 
 // Get current minute string in YYYY-MM-DDTHH:mm format for dedup.
 // Prevents re-fire within the same calendar minute while allowing
@@ -183,7 +216,7 @@ function cronText(job: CronJob): string {
 export class CronScheduler {
   private deps: CronSchedulerDeps;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private pendingCronQueue: Map<string, CronJob[]> = new Map();
+  private pendingCronQueue: Map<string, QueuedFire[]> = new Map();
   private isRunning = false;
   /**
    * Jobs whose scheduled fire is still running (its turn has not ended). A tick launches a fire and moves on — it
@@ -261,7 +294,7 @@ export class CronScheduler {
       const result = await this.executeJob(job, now, pressedBy);
       return result.ok
         ? { ok: true, message: result.detail }
-        : { ok: false, message: `delivery failed (${result.detail}) — cron history 확인` };
+        : { ok: false, message: result.reason ?? `delivery failed (${result.detail}) — cron history 확인` };
     } catch (error: any) {
       logger.error('Manual cron fire failed', { name: job.name, error: error?.message });
       this.recordExecution(job, 'failed', 'idle_inject', undefined, error?.message, opts?.triggeredBy ?? job.owner);
@@ -390,28 +423,186 @@ export class CronScheduler {
   }
 
   /**
-   * A scheduled fire. A job with a precheck runs it first and starts a session only when it exits 0 (exit 1 = no
-   * work, skipped quietly; anything else fails closed). A manual run (`runJobNow`) is a person asking and does not
-   * consult it.
+   * A scheduled fire. A job with a condition checks it first and fires only when it is true (false = skipped, with
+   * the values it read; not checkable = fails closed). A job with a precheck then runs it and starts a session only
+   * when it exits 0 (exit 1 = no work, skipped quietly; anything else fails closed). A manual run (`runJobNow`) is a
+   * person asking and consults neither.
    */
   private async fireScheduled(job: CronJob, now: Date): Promise<void> {
+    let vars: Record<string, number> | undefined;
+    if (job.condition !== undefined) {
+      const verdict = await this.checkCondition(job, now);
+      if (verdict.kind !== 'fire') {
+        this.recordConditionStop(job, now, verdict);
+        return;
+      }
+      vars = verdict.vars;
+    }
     if (job.precheck !== undefined) {
       const outcome = await runCronPrecheck(job.precheck, getCronPrecheckDir());
       if (outcome.kind !== 'fire') {
         this.recordPrecheckStop(job, now, outcome);
         return;
       }
-      // The precheck can take minutes: fire the job as it is now — a delete or an edit may have landed meanwhile,
-      // and a fire that landed meanwhile (a manual run) already took this turn.
-      const current = this.deps.storage.getAll().find((j) => j.id === job.id);
-      if (!current) return;
-      if (current.lastRunMinute !== job.lastRunMinute) {
-        logger.info('Cron job fired while its precheck ran — this fire is dropped', { name: job.name });
-        return;
-      }
-      job = current;
     }
-    await this.executeJob(job, now);
+    if (job.condition !== undefined || job.precheck !== undefined) {
+      // A gate can take a while: fire the job as it is now — a delete or an edit may have landed meanwhile, and a
+      // fire that landed meanwhile (a manual run) already took this turn. Every await below is followed by this
+      // same look, so no read can slip a fire past a manual run or an edited condition.
+      const firstMinute = job.lastRunMinute;
+      let checked = job.condition;
+      for (let look = 0; ; look++) {
+        const current = this.deps.storage.getAll().find((j) => j.id === job.id);
+        if (!current) return;
+        if (current.lastRunMinute !== firstMinute) {
+          logger.info('Cron job fired while its precheck or condition ran — this fire is dropped', { name: job.name });
+          return;
+        }
+        if (current.condition === undefined || current.condition === checked) {
+          job = current;
+          break;
+        }
+        if (look >= 2) {
+          // Still changing after two more reads: fail closed rather than chase it.
+          logger.warn('Cron condition kept changing while it was checked — this fire is dropped', { name: job.name });
+          this.recordConditionStop(current, now, {
+            kind: 'error',
+            reason: 'the condition kept changing while it was checked',
+          });
+          return;
+        }
+        // The condition was edited while a gate ran: the fire answers to the one the job has now.
+        const verdict = await this.checkCondition(current, now);
+        if (verdict.kind !== 'fire') {
+          this.recordConditionStop(current, now, verdict);
+          return;
+        }
+        vars = verdict.vars;
+        checked = current.condition;
+      }
+    }
+    await this.executeJob(job, now, undefined, vars);
+  }
+
+  /** Never throws: a reader that throws is a read that failed. */
+  private async readVariables(names: readonly string[], at: Date): Promise<CronVariablesRead> {
+    try {
+      return await (this.deps.readVariables ?? readCronVariables)(names, at);
+    } catch (error: any) {
+      return { ok: false, reason: `could not read values: ${error?.message ?? error}` };
+    }
+  }
+
+  /**
+   * The job's condition, checked with the values it names — only those: a value only the prompt needs cannot turn
+   * a false condition into a failed read. The prompt then reuses what the condition read (fillPrompt).
+   */
+  private async checkCondition(job: CronJob, now: Date): Promise<ConditionVerdict> {
+    const compiled = compileCronCondition(job.condition);
+    if (!compiled.ok) return { kind: 'error', reason: compiled.error };
+    const read = await this.readVariables(compiled.condition.variables, now);
+    if (!read.ok) return { kind: 'error', reason: read.reason };
+    let pass: boolean;
+    try {
+      pass = evaluateCronExpr(compiled.condition.node, read.vars) === true;
+    } catch (error: any) {
+      return { kind: 'error', reason: error?.message ?? String(error) };
+    }
+    if (pass) return { kind: 'fire', vars: read.vars };
+    const seen = compiled.condition.variables.length
+      ? ` (${describeCronVariables(compiled.condition.variables, read.vars)})`
+      : '';
+    return { kind: 'skip', detail: `조건 미충족: ${compiled.condition.source}${seen}` };
+  }
+
+  /** A fire its condition stopped: the minute is handled (no re-fire), the last real fire stays as it was. */
+  private recordConditionStop(job: CronJob, now: Date, verdict: Exclude<ConditionVerdict, { kind: 'fire' }>): void {
+    try {
+      this.deps.storage.markMinuteHandled(job.id, now);
+    } catch {}
+    if (verdict.kind === 'skip') {
+      logger.info('Cron condition not met — fire skipped', {
+        name: job.name,
+        owner: job.owner,
+        detail: verdict.detail,
+      });
+      this.recordExecution(job, 'skipped', 'condition', undefined, undefined, undefined, verdict.detail);
+      return;
+    }
+    logger.warn(`Cron condition could not be checked — job not fired: ${verdict.reason}`, {
+      name: job.name,
+      owner: job.owner,
+    });
+    this.recordExecution(job, 'failed', 'condition', undefined, `condition: ${verdict.reason}`);
+  }
+
+  /**
+   * The job with its prompt values (`${ MAX(5, claude.subscriptions) }`) written in. `vars` — values this fire
+   * already read (its condition's): they are kept, so the prompt says what the condition saw; only the names the
+   * prompt adds are read now. A prompt with no values is the job as it is, and reads nothing.
+   */
+  private async fillPrompt(job: CronJob, now: Date, vars?: Record<string, number>): Promise<FilledPrompt> {
+    const check = checkCronPromptValues(job.prompt);
+    if (!check.ok) return { ok: false, reason: check.error };
+    if (check.count === 0) return { ok: true, job, vars };
+    const values: Record<string, number> = { ...vars };
+    const missing = check.variables.filter((name) => !(name in values));
+    if (missing.length > 0) {
+      const read = await this.readVariables(missing, now);
+      if (!read.ok) return { ok: false, reason: read.reason };
+      for (const [name, value] of Object.entries(read.vars)) if (!(name in values)) values[name] = value;
+    }
+    return this.renderPrompt(job, values);
+  }
+
+  /** The prompt written in from `values` alone — no read. A name they lack fails. */
+  private renderPrompt(job: CronJob, values: Record<string, number>): FilledPrompt {
+    try {
+      return { ok: true, job: { ...job, prompt: renderCronPrompt(job.prompt, values) }, vars: values };
+    } catch (error: any) {
+      return { ok: false, reason: error?.message ?? String(error) };
+    }
+  }
+
+  /**
+   * A queued fire at its drain: the job as it is now, held to what its fire decided. A scheduled fire whose job got
+   * a new condition while it waited answers to that one, with the values its fire read; the prompt is written in
+   * from them too. Synchronous on purpose — see {@link QueuedFire}.
+   */
+  /**
+   * A condition decided on values already read — no read. Null when it holds; otherwise why the fire stops. A name
+   * the values lack means the condition changed after they were read (`when` says when).
+   */
+  private conditionStopFrom(condition: string, vars: Record<string, number>, when: string): QueuedStop | null {
+    const compiled = compileCronCondition(condition);
+    if (!compiled.ok) return { status: 'failed', error: `condition: ${compiled.error}` };
+    let pass: boolean;
+    try {
+      pass = evaluateCronExpr(compiled.condition.node, vars) === true;
+    } catch (error: any) {
+      return { status: 'failed', error: `condition: ${error?.message ?? error} (changed ${when})` };
+    }
+    if (pass) return null;
+    const seen = compiled.condition.variables.length
+      ? ` (${describeCronVariables(compiled.condition.variables, vars)})`
+      : '';
+    return { status: 'skipped', detail: `조건 미충족: ${compiled.condition.source}${seen}` };
+  }
+
+  private readyQueuedFire(entry: QueuedFire, job: CronJob): { ok: true; job: CronJob } | ({ ok: false } & QueuedStop) {
+    const vars = entry.vars ?? {};
+    if (entry.pressedBy === undefined && job.condition !== undefined && job.condition !== entry.job.condition) {
+      const stop = this.conditionStopFrom(job.condition, vars, 'while queued');
+      if (stop) return { ok: false, ...stop };
+    }
+    const check = checkCronPromptValues(job.prompt);
+    if (!check.ok) return { ok: false, status: 'failed', error: `prompt values: ${check.error}` };
+    if (check.count === 0) return { ok: true, job };
+    const filled = this.renderPrompt(job, vars);
+    if (!filled.ok) {
+      return { ok: false, status: 'failed', error: `prompt values: ${filled.reason} (not read when the fire was due)` };
+    }
+    return { ok: true, job: filled.job };
   }
 
   /** A fire its precheck stopped: the minute is handled (no re-fire), the last real fire stays as it was. */
@@ -470,7 +661,68 @@ export class CronScheduler {
    * Fastlane mode always creates a new thread regardless of session state.
    * Target determines delivery: channel (default), thread (reply), or dm.
    */
-  private async executeJob(job: CronJob, now: Date, triggeredBy?: string): Promise<{ ok: boolean; detail: string }> {
+  private async executeJob(
+    job: CronJob,
+    now: Date,
+    triggeredBy?: string,
+    vars?: Record<string, number>,
+  ): Promise<{ ok: boolean; detail: string; reason?: string }> {
+    // Prompt values first: a value that cannot be computed stops the fire before anything is posted or queued.
+    // A prompt with none (every job written before them) takes no await here, as before.
+    const values = checkCronPromptValues(job.prompt);
+    const sync = values.ok && values.count === 0;
+    const filled: FilledPrompt = sync ? { ok: true, job, vars } : await this.fillPrompt(job, now, vars);
+    if (filled.ok && !sync) {
+      // The read can take seconds: a delete, or a fire by hand that took this minute, may have landed meanwhile.
+      let current: CronJob | undefined | null = null;
+      try {
+        current = this.deps.storage.getAll().find((j) => j.id === job.id);
+      } catch {}
+      if (current === undefined) {
+        logger.info('Cron job deleted while its prompt values were read — not fired', { name: job.name });
+        return { ok: false, detail: 'deleted', reason: 'the job was deleted while its prompt values were read' };
+      }
+      if (triggeredBy === undefined && current && current.lastRunMinute !== job.lastRunMinute) {
+        logger.info('Cron job fired while its prompt values were read — this fire is dropped', { name: job.name });
+        return { ok: true, detail: 'dropped' };
+      }
+      if (
+        triggeredBy === undefined &&
+        current &&
+        current.condition !== job.condition &&
+        current.condition !== undefined
+      ) {
+        // A condition added or edited while the values were read: it decides, on the values this fire holds.
+        const stop = this.conditionStopFrom(current.condition, filled.vars ?? {}, 'while the prompt values were read');
+        if (stop) {
+          this.recordConditionStop(
+            current,
+            now,
+            stop.status === 'skipped'
+              ? { kind: 'skip', detail: stop.detail }
+              : { kind: 'error', reason: stop.error.replace(/^condition: /, '') },
+          );
+          return { ok: true, detail: 'condition' };
+        }
+      }
+    }
+    if (!filled.ok) {
+      const reason = `prompt values: ${filled.reason}`;
+      logger.warn(`Cron prompt values could not be filled — job not fired: ${filled.reason}`, {
+        name: job.name,
+        owner: job.owner,
+      });
+      // A scheduled fire handled its minute (no re-fire); a manual run leaves the schedule alone.
+      if (triggeredBy === undefined) {
+        try {
+          this.deps.storage.markMinuteHandled(job.id, now);
+        } catch {}
+      }
+      this.recordExecution(job, 'failed', 'condition', undefined, reason, triggeredBy);
+      return { ok: false, detail: 'condition', reason };
+    }
+    job = filled.job;
+    const firedWith = filled.vars;
     const target = job.target || 'channel';
 
     // DM target: send directly to user, no session interaction
@@ -503,7 +755,7 @@ export class CronScheduler {
       return { ok: true, detail: 'idle_inject' };
     }
     // Scenario 5: Busy (a turn is running) → queue and wait for it to end (idle or waiting)
-    this.enqueueForIdle(job, session, now, triggeredBy);
+    this.enqueueForIdle(job, session, now, triggeredBy, firedWith);
     return { ok: true, detail: 'busy_queue' };
   }
 
@@ -576,11 +828,17 @@ export class CronScheduler {
    * Queue a cron job for later execution when session becomes idle.
    * Trace: docs/archive/features/cron-scheduler/trace.md, Scenario 5, Section 3a
    */
-  private enqueueForIdle(job: CronJob, session: ConversationSession, now: Date, triggeredBy?: string): void {
+  private enqueueForIdle(
+    job: CronJob,
+    session: ConversationSession,
+    now: Date,
+    triggeredBy?: string,
+    vars?: Record<string, number>,
+  ): void {
     const sessionKey = buildWorkSessionKey(session.channelId, session.threadTs);
     const queue = this.pendingCronQueue.get(sessionKey) || [];
     const isFirstInQueue = queue.length === 0;
-    queue.push(job);
+    queue.push({ job, ...(vars ? { vars } : {}), ...(triggeredBy !== undefined ? { pressedBy: triggeredBy } : {}) });
     this.pendingCronQueue.set(sessionKey, queue);
 
     logger.info('Queued cron for idle', {
@@ -618,13 +876,14 @@ export class CronScheduler {
     // The job as it is now: one deleted while its fire waited does not run (the next queued one does), and an
     // edited one runs as edited. A storage that cannot be read keeps the queued copy — a read error drops nothing.
     let job: CronJob | undefined;
+    let entry: QueuedFire | undefined;
     while (!job && queue.length > 0) {
-      const queued = queue.shift()!;
-      job = this.currentJob(queued);
+      entry = queue.shift()!;
+      job = this.currentJob(entry.job);
       if (!job)
-        logger.info('Queued cron dropped — the job was deleted while it waited', { name: queued.name, sessionKey });
+        logger.info('Queued cron dropped — the job was deleted while it waited', { name: entry.job.name, sessionKey });
     }
-    if (!job) {
+    if (!job || !entry) {
       this.pendingCronQueue.delete(sessionKey);
       return;
     }
@@ -638,30 +897,46 @@ export class CronScheduler {
       // Every fire still queued here waited for this same session: none of
       // them can run, and with no idle hook left they would sit forever.
       logger.warn('Session gone before drain, dropping its queued fires', {
-        names: [job.name, ...queue.map((queued) => queued.name)],
+        names: [job.name, ...queue.map((queued) => queued.job.name)],
         sessionKey,
       });
       this.pendingCronQueue.delete(sessionKey);
       return;
     }
 
+    // Its condition (when it changed while waiting) and its prompt values, from what its fire read — no await.
+    const ready = this.readyQueuedFire(entry, job);
+    if (!ready.ok) {
+      const stop = ready.status === 'skipped' ? ready.detail : ready.error;
+      logger.warn(`Queued cron not run: ${stop}`, { name: job.name, sessionKey });
+      if (ready.status === 'skipped') {
+        this.recordExecution(job, 'skipped', 'condition', sessionKey, undefined, entry.pressedBy, ready.detail);
+      } else {
+        this.recordExecution(job, 'failed', 'condition', sessionKey, ready.error, entry.pressedBy);
+      }
+      // Nothing started, so the session stays idle and no idle hook would come: the next queued fire goes now.
+      this.drainQueue(sessionKey, now);
+      return;
+    }
+    const fired = ready.job;
+
     // Fire-and-forget injection
     const syntheticEvent: SyntheticMessageEvent = {
-      user: job.owner,
+      user: fired.owner,
       channel: session.channelId,
       thread_ts: session.threadTs,
       ts: `${Date.now() / 1000}`,
-      text: cronText(job),
+      text: cronText(fired),
       synthetic: true,
       skipDispatch: true,
-      modelOverride: resolveModelOverride(job.modelConfig, job.owner),
-      effortOverride: resolveEffortOverride(job.modelConfig, job.owner),
-      cron: cronOrigin(job),
+      modelOverride: resolveModelOverride(fired.modelConfig, fired.owner),
+      effortOverride: resolveEffortOverride(fired.modelConfig, fired.owner),
+      cron: cronOrigin(fired),
       routeContext: { skipAutoBotThread: true },
     };
 
     this.deps.messageInjector(syntheticEvent).catch((err: any) => {
-      logger.error('Drain inject failed', { name: job.name, error: err?.message });
+      logger.error('Drain inject failed', { name: fired.name, error: err?.message });
     });
 
     // If more jobs remain, re-register for next idle cycle
@@ -845,6 +1120,7 @@ export class CronScheduler {
     sessionKey?: string,
     error?: string,
     triggeredBy?: string,
+    detail?: string,
   ): void {
     try {
       this.deps.storage.addExecution({
@@ -854,6 +1130,7 @@ export class CronScheduler {
         executionPath,
         sessionKey,
         error,
+        ...(detail ? { detail } : {}),
         // Only recorded for a non-owner fire — an owner firing their own job is
         // the default and needs no attribution noise.
         triggeredBy: triggeredBy && triggeredBy !== job.owner ? triggeredBy : undefined,

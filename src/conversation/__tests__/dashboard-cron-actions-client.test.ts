@@ -149,6 +149,9 @@ const META_VARS = [
   'CRON_MODE_LABEL',
   'CRON_TARGET_LABEL',
   'CRON_MODEL_LABEL',
+  'CRON_CONDITION_NONE',
+  'CRON_CONDITION_HINT',
+  'CRON_PROMPT_HINT',
   'CRON_ACT_LABEL',
   'CRON_ARMED_SAID',
   'CRON_NOTE_OTHERS',
@@ -292,6 +295,9 @@ function actor(answers: Array<{ status: number; body: unknown } | 'offline'>, vi
       'CRON_MODE_LABEL',
       'CRON_TARGET_LABEL',
       'CRON_MODEL_LABEL',
+      'CRON_CONDITION_NONE',
+      'CRON_CONDITION_HINT',
+      'CRON_PROMPT_HINT',
       'CRON_RUN_SAID',
       'CRON_ARMED_SAID',
       ...SCHED_VARS,
@@ -724,7 +730,7 @@ describe('page wiring', () => {
         ),
       ),
     );
-    const vars = ['CRON_ACT_LABEL', 'CRON_NOTE_OTHERS', 'CRON_ARMED_SAID', 'CRON_RUN_SAID'];
+    const vars = ['CRON_ACT_LABEL', 'CRON_NOTE_OTHERS', 'CRON_ARMED_SAID', 'CRON_RUN_SAID', 'CRON_CONDITION_NONE'];
     const fns = [
       'cronActionBar',
       'cronConfirmPress',
