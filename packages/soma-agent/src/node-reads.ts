@@ -1,0 +1,306 @@
+/**
+ * RN-7 (#1538, .prd/42 §3 · §4, R9 · R21) — the node answers the main side's reads of a card's folder, turn or no turn:
+ * its git checkouts (the code-changes reader both sides share, `@soma/remote-node/checkout-changes`, run here on this
+ * disk), the work branches the PR reconcile asks GitHub about, whether a checkout holds a commit, and a file's bytes.
+ *
+ * The node answers facts; the main side decides who may ask (the card's owner, its folder below the work root —
+ * `src/remote-node/node-reads.ts`). What the node holds itself to, whoever asks:
+ * - the card folder is named relative to the work root and is really there: every step a folder, none a link, below the
+ *   work root's real path ({@link resolveCardFolder});
+ * - a checkout is read only inside the card folder (no link on the way down to it; its work tree and git dirs inside the
+ *   folder by real path, no link in its git dirs, no config that runs a command — `checkoutSafety`), and git runs in no
+ *   other checkout at all — the scans included;
+ * - a file is opened step by step from the open work root, never through a link, a regular file with one name only, at
+ *   most the size asked for (`readAnchored`);
+ * - every subprocess (git, the anchored read) has its own timeout.
+ *
+ * The answers are paged over the control connection ({@link createNodeReadServer}): the first `read-piece` (or
+ * `read-failed`) at once, each next one when the main side asks (`read-next`); an answer longer than one piece is held
+ * only while it is read — a bounded number of them, each for a bounded time after its last piece.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { checkoutChanges } from '@soma/remote-node/checkout-changes';
+import {
+  type CheckoutGit,
+  containsCommitWith,
+  listCheckoutDirsWith,
+  MAX_CHECKOUTS,
+  scanGitCheckoutsWith,
+} from '@soma/remote-node/checkout-dirs';
+import type { ControlFrame, ReadFrame, ReadNextFrame } from '@soma/remote-node/control-frames';
+import { isNodeRelativePath } from '@soma/remote-node/frames';
+import { type CheckoutSafety, checkoutSafety, pinGit, runGit } from '@soma/remote-node/git-runner';
+import {
+  decodeNodeReadQuery,
+  MAX_NODE_READ_ANSWER_BYTES,
+  MAX_NODE_READ_DIRS,
+  MAX_NODE_READ_PIECE_BYTES,
+  type NodeReadQuery,
+  NodeReadShapeError,
+} from '@soma/remote-node/node-reads';
+import { readAnchored, TurnFileRefusedError } from './turn-files';
+
+/** A read this node will not answer (outside the card folder, a link on the way, too large, …): the reason is sent. */
+export class NodeReadRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NodeReadRefusedError';
+  }
+}
+
+const refused = (reason: string) => new NodeReadRefusedError(reason);
+
+/** The longest reason a `read-failed` carries (the decoder takes up to 512 characters). */
+const MAX_REASON = 500;
+/** Answers held at once (and reads being answered): past it a read is refused at once. */
+export const MAX_HELD_ANSWERS = 8;
+/** How long an answer is held after its last piece was sent (ms). */
+export const ANSWER_HOLD_MS = 60_000;
+
+/**
+ * The card folder `folder` (relative to the work root) as a real path: every step from the work root's real path a
+ * folder, none a link. Throws {@link NodeReadRefusedError} for one missing, a link (to another card, out of the root),
+ * or anything that is not a folder. A work root that is itself a link is still the work root.
+ */
+export function resolveCardFolder(workRoot: string, folder: string): string {
+  if (!workRoot) throw refused('this node has no work root');
+  if (!isNodeRelativePath(folder)) throw refused('the card folder must be a path below the work root');
+  let root: string;
+  try {
+    root = fs.realpathSync.native(workRoot);
+  } catch {
+    throw refused('the work root is not on this node');
+  }
+  let at = root;
+  for (const step of folder.split('/')) {
+    at = path.join(at, step);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(at);
+    } catch {
+      throw refused('the card folder is not on this node');
+    }
+    if (stat.isSymbolicLink()) throw refused('the card folder is reached through a link');
+    if (!stat.isDirectory()) throw refused('the card folder is not a folder');
+  }
+  return at;
+}
+
+/**
+ * The folder `rel` names inside the card folder (`.` for the folder itself): undefined when it is not there, and a
+ * refusal when a step of it is a link or not a folder.
+ */
+function folderInside(folder: string, rel: string): string | undefined {
+  if (rel === '.') return folder;
+  let at = folder;
+  for (const step of rel.split('/')) {
+    at = path.join(at, step);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(at);
+    } catch {
+      return undefined;
+    }
+    if (stat.isSymbolicLink()) throw refused('the path is reached through a link');
+    if (!stat.isDirectory()) throw refused('the path is not a folder');
+  }
+  return at;
+}
+
+/** `dir` relative to the card folder (`.` for the folder itself), as the wire carries it; undefined for one outside. */
+function relativeTo(folder: string, dir: string): string | undefined {
+  const rel = path.relative(folder, dir);
+  if (rel === '') return '.';
+  if (rel.startsWith('..') || path.isAbsolute(rel) || !isNodeRelativePath(rel.split(path.sep).join('/'))) {
+    return undefined;
+  }
+  return rel.split(path.sep).join('/');
+}
+
+/**
+ * git for the scans: it runs only in a checkout judged safe for the card folder (`checkoutSafety` — inside it, no link
+ * in its git dirs, no config that runs a command), pinned to the git dirs judged, its output trimmed. One judgement per
+ * folder per read — nothing is kept across reads.
+ */
+function safeGit(folder: string): CheckoutGit {
+  const judged = new Map<string, Promise<CheckoutSafety>>();
+  return async (dir, args) => {
+    let safety = judged.get(dir);
+    if (!safety) {
+      safety = checkoutSafety(dir, [folder]);
+      judged.set(dir, safety);
+    }
+    const safe = await safety;
+    if (!safe.ok) return undefined;
+    return (await pinGit(runGit, safe)(dir, args))?.trim();
+  };
+}
+
+function answer(value: unknown): Buffer {
+  const bytes = Buffer.from(JSON.stringify(value), 'utf8');
+  if (bytes.length > MAX_NODE_READ_ANSWER_BYTES) throw refused('the answer is too large');
+  return bytes;
+}
+
+/** The answer to `query` about this node's work root `workRoot`, as bytes; throws {@link NodeReadRefusedError}. */
+export async function answerNodeRead(query: NodeReadQuery, options: { readonly workRoot: string }): Promise<Buffer> {
+  const folder = resolveCardFolder(options.workRoot, query.folder);
+  switch (query.kind) {
+    case 'checkout-dirs': {
+      const scan = await listCheckoutDirsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder) });
+      const all = scan.dirs.map((d) => relativeTo(folder, d));
+      const dirs = all.filter((d): d is string => d !== undefined).slice(0, MAX_NODE_READ_DIRS);
+      return answer({ dirs, complete: scan.complete && dirs.length === all.length });
+    }
+    case 'checkout-read': {
+      const dir = folderInside(folder, query.dir);
+      if (!dir) return answer({ checkout: null });
+      const read = await checkoutChanges({
+        dir,
+        sessionRoot: folder,
+        roots: [folder],
+        ...(query.startedAt !== undefined ? { sessionStartedAt: query.startedAt } : {}),
+        ...(query.prHeads ? { prHeads: [...query.prHeads] } : {}),
+        ...(query.commits ? { commits: { since: query.commits.since, skip: new Set(query.commits.skip) } } : {}),
+        ...(query.pulls ? { pulls: [...query.pulls] } : {}),
+      });
+      return answer({ checkout: read ?? null });
+    }
+    case 'checkouts': {
+      const scan = await scanGitCheckoutsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder) });
+      const checkouts = scan.checkouts.flatMap((c) => {
+        const dir = relativeTo(folder, c.dir);
+        return dir === undefined ? [] : [{ dir, owner: c.owner, name: c.name, branch: c.branch, sha: c.sha }];
+      });
+      return answer({ checkouts });
+    }
+    case 'contains': {
+      const dir = folderInside(folder, query.dir);
+      return answer({ contains: dir ? await containsCommitWith(safeGit(folder), dir, query.sha) : false });
+    }
+    case 'file':
+      return readCardFile(options.workRoot, query.folder, query.path, query.max);
+  }
+}
+
+/** The bytes of `rel` in the card folder, opened step by step from the open work root (see the module comment). */
+async function readCardFile(workRoot: string, folder: string, rel: string, max: number): Promise<Buffer> {
+  let fd: number;
+  try {
+    fd = fs.openSync(fs.realpathSync.native(workRoot), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  } catch {
+    throw refused('the work root could not be opened on this node');
+  }
+  try {
+    const { size, data } = await readAnchored(fd, [...folder.split('/'), ...rel.split('/')], 0, max, {
+      singleName: true,
+    });
+    if (size > max) throw refused(`the file is larger than ${max} bytes`);
+    return data;
+  } catch (error) {
+    if (error instanceof TurnFileRefusedError) throw refused(error.message.replace('task folder', 'card folder'));
+    throw error;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// ── the read server ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface NodeReadServerOptions {
+  readonly workRoot: string;
+  /** Send a frame on the control connection the reads came on. */
+  readonly send: (frame: ControlFrame) => void;
+  readonly maxHeld?: number;
+  readonly holdMs?: number;
+  readonly log?: (line: string) => void;
+}
+
+export interface NodeReadServer {
+  /** A `read` or `read-next` from the main side: answered with a `read-piece` or a `read-failed`, never dropped. */
+  take(frame: ReadFrame | ReadNextFrame): void;
+  /** Answers held for the main side to read on. */
+  held(): number;
+  /** The control connection ended: nothing is held, and reads still running send nothing. */
+  close(): void;
+}
+
+interface Held {
+  readonly bytes: Buffer;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/** The reads of one control connection (ids are the main side's, unique on it). */
+export function createNodeReadServer(options: NodeReadServerOptions): NodeReadServer {
+  const maxHeld = options.maxHeld ?? MAX_HELD_ANSWERS;
+  const holdMs = options.holdMs ?? ANSWER_HOLD_MS;
+  const working = new Set<number>();
+  const holding = new Map<number, Held>();
+  let closed = false;
+
+  const fail = (id: number, reason: string) => {
+    if (!closed) options.send({ type: 'read-failed', id, reason: (reason || 'refused').slice(0, MAX_REASON) });
+  };
+  const drop = (id: number) => {
+    const held = holding.get(id);
+    if (held?.timer) clearTimeout(held.timer);
+    holding.delete(id);
+  };
+  /** The piece of `bytes` from `offset`; the answer is held while more of it is left, and let go once all is sent. */
+  const sendFrom = (id: number, bytes: Buffer, offset: number) => {
+    if (closed) return;
+    const piece = bytes.subarray(offset, offset + MAX_NODE_READ_PIECE_BYTES);
+    options.send({ type: 'read-piece', id, size: bytes.length, offset, data: piece.toString('base64') });
+    if (offset + piece.length >= bytes.length) {
+      drop(id);
+      return;
+    }
+    const held: Held = holding.get(id) ?? { bytes };
+    if (held.timer) clearTimeout(held.timer);
+    held.timer = setTimeout(() => holding.delete(id), holdMs);
+    held.timer.unref?.();
+    holding.set(id, held);
+  };
+
+  const read = (frame: ReadFrame) => {
+    const { id } = frame;
+    if (working.has(id) || holding.has(id)) return fail(id, 'a read with this id is already open');
+    if (working.size + holding.size >= maxHeld) return fail(id, 'this node is answering too many reads at once');
+    let query: NodeReadQuery;
+    try {
+      query = decodeNodeReadQuery(frame.query);
+    } catch (error) {
+      return fail(id, error instanceof NodeReadShapeError ? error.message : 'the query is off its shape');
+    }
+    working.add(id);
+    void answerNodeRead(query, { workRoot: options.workRoot })
+      .then((bytes) => {
+        working.delete(id);
+        sendFrom(id, bytes, 0);
+      })
+      .catch((error: unknown) => {
+        working.delete(id);
+        if (error instanceof NodeReadRefusedError) return fail(id, error.message);
+        options.log?.(`read ${id} (${query.kind}) failed: ${(error as Error)?.message ?? String(error)}`);
+        fail(id, 'the read failed on this node');
+      });
+  };
+
+  return {
+    take(frame) {
+      if (closed) return;
+      if (frame.type === 'read') return read(frame);
+      const held = holding.get(frame.id);
+      if (!held) return fail(frame.id, 'the answer is no longer held on this node');
+      if (frame.offset >= held.bytes.length) return fail(frame.id, 'the offset is past the answer');
+      sendFrom(frame.id, held.bytes, frame.offset);
+    },
+    held: () => holding.size,
+    close() {
+      closed = true;
+      for (const id of [...holding.keys()]) drop(id);
+      working.clear();
+    },
+  };
+}

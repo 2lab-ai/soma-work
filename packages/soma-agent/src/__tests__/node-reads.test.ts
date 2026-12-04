@@ -28,7 +28,11 @@ let repo: string;
 
 const BASE_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 function git(cwd: string, args: string[]): string {
-  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, env: BASE_ENV, stdio: 'pipe' })
+  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+    cwd,
+    env: BASE_ENV,
+    stdio: 'pipe',
+  })
     .toString()
     .trim();
 }
@@ -125,7 +129,9 @@ describe('the card’s code changes, read on the node with the shared reader (V7
 
 describe('a file of the card folder (R9)', () => {
   it('its bytes, exactly', async () => {
-    expect((await ask({ kind: 'file', folder: 'card-1', path: 'repo/a.txt', max: 1024 })).toString()).toBe('one\nTWO\n');
+    expect((await ask({ kind: 'file', folder: 'card-1', path: 'repo/a.txt', max: 1024 })).toString()).toBe(
+      'one\nTWO\n',
+    );
   });
 
   it('refuses a link anywhere on the way, a folder, a FIFO, a missing file, and one over the cap', async () => {
@@ -134,9 +140,45 @@ describe('a file of the card folder (R9)', () => {
     fs.symlinkSync(path.join(root, 'outside.txt'), path.join(card, 'out'));
     execFileSync('mkfifo', [path.join(card, 'pipe')]);
     for (const p of ['secret-link', 'dir-link/secret.txt', 'out', 'repo', 'pipe', 'none.txt']) {
-      await expect(ask({ kind: 'file', folder: 'card-1', path: p, max: 1024 }), p).rejects.toThrow(NodeReadRefusedError);
+      await expect(ask({ kind: 'file', folder: 'card-1', path: p, max: 1024 }), p).rejects.toThrow(
+        NodeReadRefusedError,
+      );
     }
     await expect(ask({ kind: 'file', folder: 'card-1', path: 'repo/a.txt', max: 3 })).rejects.toThrow(/larger/);
+  });
+
+  it('refuses a hard link (a second name of a file elsewhere), and a card folder reached through a link', async () => {
+    fs.linkSync(path.join(root, 'outside.txt'), path.join(card, 'hard.txt'));
+    await expect(ask({ kind: 'file', folder: 'card-1', path: 'hard.txt', max: 1024 })).rejects.toThrow(
+      /more than one name/,
+    );
+    fs.symlinkSync(path.join(workRoot, 'card-1'), path.join(workRoot, 'card-alias'));
+    await expect(ask({ kind: 'file', folder: 'card-alias', path: 'repo/a.txt', max: 1024 })).rejects.toThrow(
+      NodeReadRefusedError,
+    );
+  });
+});
+
+describe('git runs in no checkout outside the card folder (R9)', () => {
+  it('a checkout whose .git points at another card’s repository: not a work branch, not read, no commit found', async () => {
+    const theirs = path.join(workRoot, 'card-2', 'repo');
+    fs.mkdirSync(theirs);
+    git(theirs, ['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(theirs, 'x'), 'x');
+    git(theirs, ['add', '-A']);
+    git(theirs, ['commit', '-q', '-m', 'theirs']);
+    git(theirs, ['checkout', '-q', '-b', 'feat/theirs']);
+    git(theirs, ['remote', 'add', 'origin', 'https://github.com/other/theirs.git']);
+    const borrowed = path.join(card, 'borrowed');
+    fs.mkdirSync(borrowed);
+    fs.writeFileSync(path.join(borrowed, '.git'), `gitdir: ${path.join(theirs, '.git')}\n`);
+    const checkouts = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-1' }));
+    expect(checkouts.map((c) => c.dir)).toEqual(['repo']);
+    expect(
+      decodeCheckoutReadAnswer(await ask({ kind: 'checkout-read', folder: 'card-1', dir: 'borrowed' })),
+    ).toBeNull();
+    const sha = git(theirs, ['rev-parse', 'HEAD']);
+    expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-1', dir: 'borrowed', sha }))).toBe(false);
   });
 });
 

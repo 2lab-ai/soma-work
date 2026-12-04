@@ -18,8 +18,8 @@ import {
   MAX_NODE_READ_PIECE_BYTES,
   MAX_NODE_READ_QUERY_BYTES,
   MAX_SKIP_COMMITS,
-  NodeReadShapeError,
   type NodeReadQuery,
+  NodeReadShapeError,
 } from '../node-reads';
 
 const SHA = 'a'.repeat(40);
@@ -56,7 +56,13 @@ describe('the read frames on the control connection', () => {
       { type: 'read', id: 1, query: '' },
       { type: 'read-next', id: 1, offset: -1 },
       { type: 'read-piece', id: 1, size: 3, offset: 0, data: 'not base64!' },
-      { type: 'read-piece', id: 1, size: 3, offset: 0, data: 'A'.repeat(Math.ceil(MAX_NODE_READ_PIECE_BYTES / 3) * 4 + 4) },
+      {
+        type: 'read-piece',
+        id: 1,
+        size: 3,
+        offset: 0,
+        data: 'A'.repeat(Math.ceil(MAX_NODE_READ_PIECE_BYTES / 3) * 4 + 4),
+      },
       { type: 'read-failed', id: 1, reason: '' },
     ];
     for (const frame of bad) {
@@ -105,7 +111,12 @@ describe('a read query names the card folder relative to the work root, and path
       { kind: 'file', folder: 'card-1', path: '/etc/passwd', max: 10 },
       { kind: 'file', folder: 'card-1', path: 'a', max: MAX_NODE_FILE_BYTES + 1 },
       { kind: 'contains', folder: 'card-1', dir: 'repo', sha: 'HEAD' },
-      { kind: 'checkout-read', folder: 'card-1', dir: 'repo', commits: { since: 0, skip: Array(MAX_SKIP_COMMITS + 1).fill(SHA) } },
+      {
+        kind: 'checkout-read',
+        folder: 'card-1',
+        dir: 'repo',
+        commits: { since: 0, skip: Array(MAX_SKIP_COMMITS + 1).fill(SHA) },
+      },
       { kind: 'run', folder: 'card-1', command: 'id' },
       { kind: 'checkouts', folder: 'card-1', extra: 1 },
     ];
@@ -166,15 +177,18 @@ describe('the node’s answers, decoded strictly', () => {
       {},
       [],
     ];
-    for (const answer of off) expect(() => decodeCheckoutReadAnswer(json(answer)), JSON.stringify(answer)).toThrow(NodeReadShapeError);
+    for (const answer of off)
+      expect(() => decodeCheckoutReadAnswer(json(answer)), JSON.stringify(answer)).toThrow(NodeReadShapeError);
     expect(() => decodeCheckoutReadAnswer(Buffer.from('not json'))).toThrow(NodeReadShapeError);
   });
 
   it('checkout-dirs, checkouts, contains', () => {
-    expect(decodeCheckoutDirsAnswer(json({ dirs: ['.', 'repo', 'repo/.claude/worktrees/x'], complete: true }))).toEqual({
-      dirs: ['.', 'repo', 'repo/.claude/worktrees/x'],
-      complete: true,
-    });
+    expect(decodeCheckoutDirsAnswer(json({ dirs: ['.', 'repo', 'repo/.claude/worktrees/x'], complete: true }))).toEqual(
+      {
+        dirs: ['.', 'repo', 'repo/.claude/worktrees/x'],
+        complete: true,
+      },
+    );
     expect(() => decodeCheckoutDirsAnswer(json({ dirs: ['../other'], complete: true }))).toThrow(NodeReadShapeError);
     expect(() => decodeCheckoutDirsAnswer(json({ dirs: ['/abs'], complete: true }))).toThrow(NodeReadShapeError);
     const found = { dir: 'repo', owner: 'owner', name: 'repo', branch: 'feat/x', sha: SHA };

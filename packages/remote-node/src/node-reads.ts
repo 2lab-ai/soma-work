@@ -48,7 +48,8 @@ export const MAX_NODE_READ_ANSWER_BYTES = MAX_NODE_FILE_BYTES;
 export const MAX_SKIP_COMMITS = 1000;
 const MAX_PR_HEADS = 20;
 const MAX_PULLS = 20;
-const MAX_DIRS = 64;
+/** The most checkout folders one `checkout-dirs` answer lists. */
+export const MAX_NODE_READ_DIRS = 64;
 const MAX_CHECKOUTS = 64;
 
 export type NodeReadQuery =
@@ -243,7 +244,8 @@ function checkQuery(value: unknown): NodeReadQuery {
       if ('prHeads' in v) {
         query.prHeads = list(v.prHeads, 'query.prHeads', MAX_PR_HEADS).map((h, i) => prHead(h, `query.prHeads[${i}]`));
       }
-      if ('pulls' in v) query.pulls = list(v.pulls, 'query.pulls', MAX_PULLS).map((p, i) => pullAsk(p, `query.pulls[${i}]`));
+      if ('pulls' in v)
+        query.pulls = list(v.pulls, 'query.pulls', MAX_PULLS).map((p, i) => pullAsk(p, `query.pulls[${i}]`));
       return query as NodeReadQuery;
     }
   }
@@ -273,7 +275,12 @@ const PR_STATES = new Set(['open', 'draft', 'merged', 'closed']);
 
 function changedFile(value: unknown, where: string): ChangedFile {
   const v = object(value, where);
-  keys(v, where, ['path', 'status', 'additions', 'deletions'], ['oldPath', 'binary', 'patch', 'patchTruncated', 'modeChange']);
+  keys(
+    v,
+    where,
+    ['path', 'status', 'additions', 'deletions'],
+    ['oldPath', 'binary', 'patch', 'patchTruncated', 'modeChange'],
+  );
   if (typeof v.status !== 'string' || !STATUSES.has(v.status)) fail(`${where}.status is not a file status`);
   return optional(
     v,
@@ -301,7 +308,11 @@ function files(value: unknown, where: string, max = MAX_FILES): ChangedFile[] {
 function commitRef(value: unknown, where: string): CommitRef {
   const v = object(value, where);
   keys(v, where, ['sha', 'subject', 'at']);
-  return { sha: matching(v.sha, `${where}.sha`, SHA), subject: text(v.subject, `${where}.subject`, 2000), at: count(v.at, `${where}.at`) };
+  return {
+    sha: matching(v.sha, `${where}.sha`, SHA),
+    subject: text(v.subject, `${where}.subject`, 2000),
+    at: count(v.at, `${where}.at`),
+  };
 }
 
 function layerFiles(v: Obj, where: string): LayerFiles {
@@ -392,7 +403,9 @@ function checkoutRead(value: unknown): CheckoutRead {
   if ('skipped' in u) uncommitted.skipped = text(u.skipped, `${where}.uncommitted.skipped`, 100, 1);
   const committed: CheckoutChanges['committed'] = {
     ...layerFiles(k, `${where}.committed`),
-    commits: list(k.commits, `${where}.committed.commits`, 1000).map((c, i) => commitRef(c, `${where}.committed.commits[${i}]`)),
+    commits: list(k.commits, `${where}.committed.commits`, 1000).map((c, i) =>
+      commitRef(c, `${where}.committed.commits[${i}]`),
+    ),
   };
   if ('base' in k) committed.base = matching(k.base, `${where}.committed.base`, SHA);
   if ('skipped' in k) committed.skipped = text(k.skipped, `${where}.committed.skipped`, 100, 1);
@@ -410,7 +423,8 @@ function checkoutRead(value: unknown): CheckoutRead {
       sessionCommit(c, `${where}.sessionCommits[${i}]`),
     );
   }
-  if ('pulls' in v) out.pulls = list(v.pulls, `${where}.pulls`, MAX_PULLS).map((p, i) => localPull(p, `${where}.pulls[${i}]`));
+  if ('pulls' in v)
+    out.pulls = list(v.pulls, `${where}.pulls`, MAX_PULLS).map((p, i) => localPull(p, `${where}.pulls[${i}]`));
   return out;
 }
 
@@ -426,7 +440,7 @@ export function decodeCheckoutDirsAnswer(bytes: Buffer): CheckoutDirsAnswer {
   const v = object(parseJson(bytes, 'the answer'), 'the answer');
   keys(v, 'the answer', ['dirs', 'complete']);
   return {
-    dirs: list(v.dirs, 'the answer.dirs', MAX_DIRS).map((d, i) => relative(d, `the answer.dirs[${i}]`, true)),
+    dirs: list(v.dirs, 'the answer.dirs', MAX_NODE_READ_DIRS).map((d, i) => relative(d, `the answer.dirs[${i}]`, true)),
     complete: bool(v.complete, 'the answer.complete'),
   };
 }
