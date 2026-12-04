@@ -208,24 +208,42 @@ describe('RN-8 — the main side’s mirror of a node card’s conversation', ()
     expect(mirror.proven(NODE, SID2).complete).toBe(true);
   });
 
-  it('(d) per turn and node: a turn that ends after a later turn began on the same session does not judge it', async () => {
+  it('(d) · R2 P5 — a claim that cannot be made in time fails its spawn (with the reason); the earlier turn still judges', async () => {
     await turnOf([piece(`${SID}.jsonl`, 0, 'a\n'), seal([`${SID}.jsonl`, 'a\n'])]);
-    const quick = createConversationMirror({ dataDir, settleWaitMs: 50 });
-    mirror = quick;
+    mirror = createConversationMirror({ dataDir, settleWaitMs: 50 });
     const first = mirror.begin(binding('t2'), [`--resume=${SID}`], { mirrors: true });
     await first?.ready;
     const second = mirror.begin(binding('t3'), [`--resume=${SID}`], { mirrors: true });
-    // The earlier turn never ends in time: the later one takes the session after the wait.
-    await second?.ready;
-    first?.onFrame(seal([`${SID}.jsonl`, 'a\n']));
+    // The earlier turn is not judged within the bound: the later spawn fails, said why — never a takeover.
+    const started = Date.now();
+    await expect(second?.ready).rejects.toThrow(/still|busy/);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    await second?.end({ neverRan: true });
+    first?.onFrame(piece(`${SID}.jsonl`, 2, 'b\n'));
+    first?.onFrame(seal([`${SID}.jsonl`, 'a\nb\n']));
     await first?.end();
-    // The later turn holds it: still running, not proven by the earlier one's seal.
-    expect(mirror.proven(NODE, SID)).toMatchObject({ complete: false });
-    second?.onFrame(piece(`${SID}.jsonl`, 2, 'b\n'));
-    second?.onFrame(seal([`${SID}.jsonl`, 'a\nb\n']));
-    await second?.end();
     expect(mirror.proven(NODE, SID).complete).toBe(true);
+    // The next turn claims it at once now.
+    const third = mirror.begin(binding('t4'), [`--resume=${SID}`], { mirrors: true });
+    await expect(third?.ready).resolves.toBeUndefined();
+    expect(third?.spawn.held).toEqual([{ file: `${SID}.jsonl`, size: 4, sha256: sha('a\nb\n') }]);
+    await third?.end({ neverRan: true });
   });
+
+  it('R2 P5 — the boot check stops at its budget, even inside a file: the rest stays unchecked (not proven) until asked', async () => {
+    const big = 'q'.repeat(8 * 1024 * 1024);
+    const pieces: MirrorFrame[] = [];
+    for (let at = 0; at < big.length; at += 65_536) pieces.push(piece(`${SID}.jsonl`, at, big.slice(at, at + 65_536)));
+    await turnOf([...pieces, seal([`${SID}.jsonl`, big])]);
+    // A restart; this host hashes slowly (small reads).
+    const slow = createConversationMirror({ dataDir, hashChunkBytes: 512 });
+    const started = Date.now();
+    await slow.warm({ budgetMs: 30 });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(slow.proven(NODE, SID)).toMatchObject({ complete: false, reason: expect.stringMatching(/not checked/) });
+    // Asked for, it is checked whole.
+    expect((await slow.prove(NODE, SID)).complete).toBe(true);
+  }, 60_000);
 
   it('an agent that does not mirror: no spawn mirror, and a session it resumes is no longer proven', async () => {
     await turnOf([piece(`${SID}.jsonl`, 0, 'a\n'), seal([`${SID}.jsonl`, 'a\n'])]);

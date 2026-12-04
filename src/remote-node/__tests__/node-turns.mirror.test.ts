@@ -320,6 +320,39 @@ describe('RN-8 — a node turn’s conversation mirror (main side)', () => {
     expect(errors.length).toBeGreaterThan(0);
   });
 
+  it('R2 P5 — a claim that cannot be made in time: the spawn never reaches the node, and the turn fails with the reason', async () => {
+    mirror = createConversationMirror({ dataDir: dir, settleWaitMs: 50 });
+    // A turn holding the session that is never judged in time (its connection still open).
+    const holding = mirror.begin(
+      { nodeId: PLACEMENT.nodeId, sessionKey: SESSION, turnId: 'stuck' },
+      [`--resume=${SID}`],
+      { mirrors: true },
+    );
+    await holding?.ready;
+    const before = opened.length;
+    const turns = nodeTurns();
+    const prepared = turns.prepare({
+      sessionOwner: OWNER,
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: { PATH: '/usr/bin', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1/x', ANTHROPIC_API_KEY: 'owner-key-1539' },
+      speaker: OWNER,
+    });
+    const child = prepared.factory({
+      command: '/main/claude',
+      args: [`--resume=${SID}`],
+      cwd: prepared.cwd,
+      env: prepared.env,
+      signal: new AbortController().signal,
+    });
+    const errors: Error[] = [];
+    child.on('error', (error: Error) => errors.push(error));
+    await new Promise((resolve) => child.on('exit', resolve));
+    expect(opened.length).toBe(before);
+    expect(errors.map((e) => e.message).join(' ')).toMatch(/still|busy/);
+    await holding?.end({ neverRan: true });
+  });
+
   it('no mirror installed (a switch off): the spawn is as before — no `mirror`', async () => {
     const { spawn } = await spawnTurn(['--print'], false);
     expect(spawn).not.toHaveProperty('mirror');

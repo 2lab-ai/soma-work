@@ -21,15 +21,19 @@
  * - Claims (N1): a session is held by one turn at a time — the one that resumed it, or the first to send a piece of it.
  *   A turn never takes a session another live turn holds, and an older turn never one a newer turn holds (turns are
  *   numbered as they begin): its frames for it are dropped, the holder's copy is untouched.
- * - Order (N3): a turn's claim of the session it resumes waits for the previous turn on it to settle (at most
- *   `settleWaitMs`; after that the previous turn's late frames and judgment are dropped), then cuts the copy back to
- *   the record and writes `running` — and only then says what is held (`ready`; the spawn goes out after it). Every
- *   write, cut, clean-up and judgment of a session runs in one queue with its owner checked when it runs.
- * - Files (N4): written only through real folders below the node's mirror folder, each opened without following a
- *   link; a link where a copy goes breaks the session.
+ *   The order outlives the holder (R2 P2): the last admitted turn of each session is kept apart from it.
+ * - Order (N3): a turn's claim of the session it resumes waits for the previous turn on it to settle, then cuts the copy
+ *   back to the record and writes `running` — and only then says what is held (`ready`; the spawn goes out after it).
+ *   R2 P5: all of it within `settleWaitMs`; otherwise `ready` rejects with the reason and the spawn fails — never a
+ *   takeover. Every write, cut, clean-up and judgment of a session runs in one queue with its owner checked when it
+ *   runs.
+ * - Files (N4, R2 P3): written, cut, removed and read only through real folders below the node's mirror folder, each
+ *   file opened without following a link; a link on the way breaks the session and nothing is done through it.
+ * - Seals (R2 P1): a seal of a session must name its transcript, or it proves nothing and removes nothing.
  * - Proof (N5): read only when checked in this process — the record complete and every file it names here with its size
  *   and SHA-256 (streamed, once per record; the uuids of the transcript kept for the latest-point check), no other file
- *   — so a proof survives a restart only if the bytes do. `proven` answers from that check; `prove` makes it.
+ *   — so a proof survives a restart only if the bytes do. `proven` answers from that check; `prove` makes it. The boot
+ *   check (`warm`) stops at its budget, inside a file too, and keeps nothing of a check cut short (R2 P5).
  * - Failures (N7): no storage error leaves the module; the session is unproven instead.
  * - Bounds (N8): resets count against the file cap; hashing streams one file at a time; the latest-point check is a
  *   lookup in the uuids the check kept.
@@ -116,7 +120,10 @@ export type MirrorProof =
 export interface MirrorTurn {
   /** What the spawn carries. Its `held` is filled when {@link ready} resolves — the spawn goes out after that. */
   readonly spawn: SpawnMirror;
-  /** The session the turn resumes is this turn's (the previous turn on it settled), `running` on disk. Never rejects. */
+  /**
+   * The session the turn resumes is this turn's (the previous turn on it settled), `running` on disk. Rejects — with
+   * the reason — when that cannot be made within `settleWaitMs` (review R2 of #1627, P5): the spawn then fails.
+   */
   readonly ready: Promise<void>;
   onFrame(frame: MirrorFrame): void;
   /**
@@ -207,7 +214,15 @@ const WRITE_APPEND = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constant
 const READ = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
 
 /** A copy's size and SHA-256, streamed — and, for a transcript, the uuids it holds (the newest kept). */
-async function factsOf(file: string, name: string, uuids?: Set<string>): Promise<MirrorFileFacts | undefined> {
+/** The check ran out of its time (P5): nothing of it is kept. */
+const OUT_OF_TIME = Symbol('out of time');
+
+async function factsOf(
+  file: string,
+  name: string,
+  uuids?: Set<string>,
+  bounds: { readonly chunkBytes?: number; readonly until?: () => boolean } = {},
+): Promise<MirrorFileFacts | undefined | typeof OUT_OF_TIME> {
   let handle: fs.promises.FileHandle;
   try {
     handle = await fs.promises.open(file, READ);
@@ -218,10 +233,12 @@ async function factsOf(file: string, name: string, uuids?: Set<string>): Promise
     const stat = await handle.stat();
     if (!stat.isFile()) return undefined;
     const hash = createHash('sha256');
-    const buffer = Buffer.alloc(HASH_CHUNK_BYTES);
+    const buffer = Buffer.alloc(bounds.chunkBytes ?? HASH_CHUNK_BYTES);
     let size = 0;
     let carry = '';
     for (;;) {
+      // Review R2 of #1627 (P5) — a bounded check stops between two reads when its time is out.
+      if (bounds.until?.()) return OUT_OF_TIME;
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, size);
       if (bytesRead === 0) break;
       const chunk = buffer.subarray(0, bytesRead);
@@ -266,8 +283,10 @@ interface Check {
 
 export function createConversationMirror(options: {
   readonly dataDir: string;
-  /** Default {@link MIRROR_SETTLE_WAIT_MS}. */
+  /** Default {@link MIRROR_SETTLE_WAIT_MS}: the longest a resumed claim waits before its spawn fails (P5). */
   readonly settleWaitMs?: number;
+  /** Bytes read at a time when a copy is hashed (default 1 MiB). */
+  readonly hashChunkBytes?: number;
   readonly now?: () => number;
 }): ConversationMirror {
   const root = path.join(options.dataDir, 'remote-nodes', 'mirror');
@@ -484,10 +503,11 @@ export function createConversationMirror(options: {
   };
 
   /** Check a complete record against the copy (N5): every file it names, size and SHA-256, and no other. */
-  const check = (nodeId: string, sid: string): Promise<Check | undefined> => {
+  const check = (nodeId: string, sid: string, until?: () => boolean): Promise<Check | undefined> => {
     const k = key(nodeId, sid);
     const running = checking.get(k);
     if (running) return running;
+    const bounds = { chunkBytes: options.hashChunkBytes ?? HASH_CHUNK_BYTES, ...(until ? { until } : {}) };
     const task = enqueue(k, async () => undefined)
       .catch(() => undefined)
       .then(async (): Promise<Check | undefined> => {
@@ -507,8 +527,11 @@ export function createConversationMirror(options: {
                   at,
                   facts.file,
                   facts.file.endsWith('.jsonl') && !facts.file.includes('/') ? uuids : undefined,
+                  bounds,
                 )
               : undefined;
+            // Out of time: nothing of this check is kept — the record stays unchecked (not proven) here.
+            if (mine === OUT_OF_TIME) return undefined;
             if (!mine || mine.size !== facts.size || mine.sha256 !== facts.sha256) {
               reason = 'the copy on this host is not what was sealed (changed or gone since)';
               break;
@@ -641,19 +664,44 @@ export function createConversationMirror(options: {
       };
 
       // N3 — the resumed session: after the previous turn on it settled (bounded), in its queue.
+      // N3 — the resumed session: after the previous turn on it settled, in its queue. Review R2 of #1627 (P5): within
+      // `settleWaitMs` in all — the previous turn's judgment or the session's queue still busy then, the claim is not
+      // made and `ready` rejects with the reason (the spawn fails; nothing is taken over).
+      const deadline = now() + settleWaitMs;
+      const remaining = () => Math.max(0, deadline - now());
+      let abandoned = false;
       const ready = (async () => {
         if (!resumed) return;
         const k = key(nodeId, resumed);
         const previous = settledOf.get(k);
         settledOf.set(k, settled);
-        if (previous) await Promise.race([previous, sleep(settleWaitMs)]);
-        await enqueue(k, async () => {
+        const fail = (reason: string): never => {
+          abandoned = true;
+          refused.add(resumed);
+          // The next turn waits for the one before this one, not for this one that never claimed.
+          if (settledOf.get(k) === settled) {
+            if (previous) settledOf.set(k, previous);
+            else settledOf.delete(k);
+          }
+          settle();
+          throw new Error(`${reason} — the turn was not started; send it again`);
+        };
+        if (previous) {
+          const done = await Promise.race([previous.then(() => true), sleep(remaining()).then(() => false)]);
+          if (!done) fail('the previous turn on this conversation is still being judged by its mirror');
+        }
+        let busy = false;
+        const claimed = enqueue(k, async () => {
+          if (abandoned) return;
           const current = holders.get(k);
           if ((current && current !== me && current.seq > me.seq) || newerAdmitted(k, me.seq)) {
             refused.add(resumed);
             return;
           }
-          // An older turn still holding it (it never settled in time) loses it: its late frames and judgment drop.
+          if (current && current !== me && current.live) {
+            busy = true;
+            return;
+          }
           const before = read(nodeId, resumed);
           let files: MirrorFileFacts[] = [];
           try {
@@ -664,17 +712,17 @@ export function createConversationMirror(options: {
               error: (error as Error)?.message,
             });
           }
+          if (abandoned) return;
           claim(resumed, before, files);
           for (const facts of files) expected.set(facts.file, facts.size);
           spawn.held.push(...files);
         });
-      })().catch((error) => {
-        logger.error('A node card’s mirror claim failed — the session is not proven', {
-          nodeId,
-          error: (error as Error)?.message,
-        });
-        if (resumed) breakSession(resumed, 'its claim failed');
-      });
+        const finished = await Promise.race([claimed.then(() => true), sleep(remaining()).then(() => false)]);
+        if (!finished) fail('the conversation mirror is busy with this session');
+        if (busy) fail('the previous turn on this conversation is still being judged by its mirror');
+      })();
+      // Rejections are read by the spawn (node-turns); none is left unhandled when nothing waits for it.
+      ready.catch(() => undefined);
 
       /** The session of a frame's file, claimed for this turn when nobody newer or live holds it (N1). */
       const sessionOf = (file: string): string | undefined => {
@@ -783,7 +831,7 @@ export function createConversationMirror(options: {
           if (endPromise) return endPromise;
           ended = true;
           endPromise = (async () => {
-            await ready;
+            await ready.catch(() => undefined);
             const judged: Array<[string, boolean]> = [];
             for (const [sid, state] of sessions) {
               const k = key(nodeId, sid);
@@ -820,8 +868,12 @@ export function createConversationMirror(options: {
                 // N8 — one file at a time, streamed.
                 for (const name of kept) {
                   const at = copyPath(nodeId, name);
-                  const mine = at ? await factsOf(at, name, name === `${sid}.jsonl` ? uuids : undefined) : undefined;
-                  if (mine) facts.push(mine);
+                  const mine = at
+                    ? await factsOf(at, name, name === `${sid}.jsonl` ? uuids : undefined, {
+                        chunkBytes: options.hashChunkBytes ?? HASH_CHUNK_BYTES,
+                      })
+                    : undefined;
+                  if (mine && mine !== OUT_OF_TIME) facts.push(mine);
                 }
                 const mineByName = new Map(facts.map((f) => [f.file, f]));
                 const reason =
@@ -940,7 +992,8 @@ export function createConversationMirror(options: {
           if (!name.endsWith('.json') || !SESSION_ID.test(sid)) continue;
           const record = read(nodeId, sid);
           if (record?.state !== 'complete' || Date.parse(record.at.split('#')[0]) < since) continue;
-          await check(nodeId, sid);
+          // P5 — the budget holds inside a file too: a check cut short keeps nothing (that record stays unchecked).
+          await check(nodeId, sid, () => now() > deadline);
         }
       }
     },
