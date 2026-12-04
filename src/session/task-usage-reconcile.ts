@@ -25,6 +25,7 @@
  */
 import fs from 'node:fs';
 import { findTranscriptPath, resolveClaudeConfigDir } from '@soma/slack/pipeline/transcript-sanitizer';
+import type { TranscriptView } from './agent-spend';
 import { recreditTaskUsage, type TaskLedger } from './task-ledger';
 
 /** Final usage of one API call, as its transcript line says. */
@@ -46,6 +47,12 @@ export interface MainCallReaderOptions {
   tailBytes?: number;
   /** Sessions whose read position is remembered (default 256; the oldest is forgotten first). */
   maxSessions?: number;
+  /**
+   * RN-8a (#1625, review R1 of #1627 — N6) — read only what this view of each session proves (a node card's mirror):
+   * no byte past the transcript's proven size, and a new start drops the cursor and the calls read. Null: not read.
+   * Absent: read as it is (a main card).
+   */
+  view?: (sdkSessionId: string) => Promise<TranscriptView | null>;
   now?: () => number;
 }
 
@@ -104,6 +111,8 @@ export function collectTranscriptCalls(text: string, into: Map<string, Transcrip
 }
 
 interface ReadState {
+  /** RN-8a — the proven start the calls were read under (a view's); another start drops them. */
+  start?: string;
   /** The latest calls (newest last), at most {@link CALLS_KEPT}. */
   calls: Map<string, TranscriptCall>;
   file?: string;
@@ -131,6 +140,18 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
 
   /** Reads what was appended since the last read into `state.calls` (kept chunk by chunk). */
   async function readNew(sid: string, state: ReadState, force: boolean): Promise<void> {
+    // RN-8a (N6) — a node card's transcript is read only as far as its mirror proves it, from its current start.
+    let proven: { size: number; start: string } | undefined;
+    if (opts.view) {
+      proven = (await opts.view(sid))?.files.get(`${sid}.jsonl`);
+      if (!proven) return;
+      if (state.start !== proven.start) {
+        state.start = proven.start;
+        state.offset = -1;
+        state.carry = Buffer.alloc(0);
+        state.calls.clear();
+      }
+    }
     if (!state.file) {
       // A turn end looks again even within the retry window (review: a short
       // first turn would otherwise end before the transcript was looked for again).
@@ -151,7 +172,10 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
       return;
     }
     if (!st.isFile() || st.isSymbolicLink()) return;
-    if (st.size < state.offset) {
+    if (proven && st.size < proven.size) return;
+    // A node card's: no byte past what its mirror proved. A main card's: the file as it is.
+    const size = proven ? proven.size : st.size;
+    if (size < state.offset) {
       // Rewritten: start over (from the tail, as a first read).
       state.offset = -1;
       state.carry = Buffer.alloc(0);
@@ -159,14 +183,14 @@ export function createMainCallReader(opts: MainCallReaderOptions = {}): MainCall
     }
     let skipPartial = false;
     if (state.offset < 0) {
-      state.offset = Math.max(0, st.size - tailBytes);
+      state.offset = Math.max(0, size - tailBytes);
       skipPartial = state.offset > 0;
     }
-    if (st.size === state.offset) return;
+    if (size === state.offset) return;
     const fh = await fs.promises.open(state.file, 'r');
     try {
-      while (state.offset < st.size) {
-        const length = Math.min(st.size - state.offset, chunkBytes);
+      while (state.offset < size) {
+        const length = Math.min(size - state.offset, chunkBytes);
         const buf = Buffer.alloc(length);
         const { bytesRead } = await fh.read(buf, 0, length, state.offset);
         if (bytesRead === 0) break;

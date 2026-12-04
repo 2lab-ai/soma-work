@@ -261,7 +261,7 @@ describe('a node card’s conversation mirrored on the main host (RN-8 gate, rea
     expect(copy.equals(nodeTranscript(sid)), 'the copy is byte for byte the node’s').toBe(true);
     expect(copy.toString()).toContain('first turn done');
     // The readers read it: the card's transcript source is the mirror, and the text is the node's.
-    expect(transcriptSourceOf(card.session)).toEqual({ kind: 'mirror', configDir: proof.configDir });
+    expect(transcriptSourceOf(card.session)).toMatchObject({ kind: 'mirror', configDir: proof.configDir });
     expect(readCardTranscript(card.session, readTranscriptText)).toBe(nodeTranscript(sid).toString());
     const firstSize = copy.length;
 

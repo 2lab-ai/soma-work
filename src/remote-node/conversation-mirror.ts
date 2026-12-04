@@ -93,15 +93,22 @@ export interface MirrorBinding {
   readonly turnId: string;
 }
 
-/** Whether a node's copy of a session may be read: complete (and where, and the size proven of each file), or why not. */
+/**
+ * One proven file (N6): its proven size — a reader reads no byte past it — and `start`, which changes whenever the copy
+ * was started again from its first byte (a reset, a file made anew): a reader drops what it read of an older start.
+ */
+export interface ProvenFile {
+  readonly size: number;
+  readonly start: string;
+}
+
+/** Whether a node's copy of a session may be read: complete (where, and each proven file), or why not. */
 export type MirrorProof =
   | {
       readonly complete: true;
       readonly configDir: string;
-      /** The proven size of each file (relative to `projects/<project>/`): a reader reads no byte past it. */
-      readonly sizes: ReadonlyMap<string, number>;
-      /** When the record was judged: a new one means new bytes (a reset, a new turn) — readers start again. */
-      readonly generation: string;
+      /** Each proven file, by its name relative to `projects/<project>/`. */
+      readonly files: ReadonlyMap<string, ProvenFile>;
     }
   | { readonly complete: false; readonly reason: string };
 
@@ -156,6 +163,8 @@ interface SessionRecord {
   readonly at: string;
   /** This side's copies, as they are on disk. */
   readonly files: readonly MirrorFileFacts[];
+  /** Per file: the start it was last written from its first byte under ({@link ProvenFile.start}). */
+  readonly starts?: Readonly<Record<string, string>>;
 }
 
 function isFacts(value: unknown, sessionId: string): value is MirrorFileFacts {
@@ -181,7 +190,11 @@ function parseRecord(text: string, sessionId: string): SessionRecord | undefined
     typeof r.at !== 'string' ||
     !['running', 'complete', 'incomplete'].includes(r.state) ||
     !Array.isArray(r.files) ||
-    !r.files.every((f) => isFacts(f, sessionId))
+    !r.files.every((f) => isFacts(f, sessionId)) ||
+    (r.starts !== undefined &&
+      (typeof r.starts !== 'object' ||
+        r.starts === null ||
+        !Object.entries(r.starts).every(([name, start]) => isMirrorFile(name) && typeof start === 'string')))
   ) {
     return undefined;
   }
@@ -247,7 +260,7 @@ interface Check {
   readonly at: string;
   readonly ok: boolean;
   readonly reason?: string;
-  readonly sizes: ReadonlyMap<string, number>;
+  readonly files: ReadonlyMap<string, ProvenFile>;
   readonly uuids: ReadonlySet<string>;
 }
 
@@ -441,7 +454,7 @@ export function createConversationMirror(options: {
         if (cached?.at === record.at) return cached;
         const dir = projectDirOf(nodeId);
         const uuids = new Set<string>();
-        const sizes = new Map<string, number>();
+        const files = new Map<string, ProvenFile>();
         let reason: string | undefined;
         for (const facts of record.files) {
           const mine = await factsOf(
@@ -453,13 +466,13 @@ export function createConversationMirror(options: {
             reason = 'the copy on this host is not what was sealed (changed or gone since)';
             break;
           }
-          sizes.set(facts.file, facts.size);
+          files.set(facts.file, { size: facts.size, start: record.starts?.[facts.file] ?? record.at });
         }
         if (!reason) {
-          const extra = (await heldFiles(nodeId, sid)).filter((name) => !sizes.has(name));
+          const extra = (await heldFiles(nodeId, sid)).filter((name) => !files.has(name));
           if (extra.length > 0) reason = 'the copy on this host holds a file that was not sealed';
         }
-        const result: Check = { at: record.at, ok: !reason, ...(reason ? { reason } : {}), sizes, uuids };
+        const result: Check = { at: record.at, ok: !reason, ...(reason ? { reason } : {}), files, uuids };
         if (read(nodeId, sid)?.at === record.at) checks.set(k, result);
         return result;
       })
@@ -496,7 +509,7 @@ export function createConversationMirror(options: {
     if (holds !== undefined && !result.uuids.has(holds.toLowerCase())) {
       return { complete: false, reason: 'the mirror does not hold the card’s latest point (it is behind)' };
     }
-    return { complete: true, configDir: configDirOf(nodeId), sizes: result.sizes, generation: record.at };
+    return { complete: true, configDir: configDirOf(nodeId), files: result.files };
   };
 
   const validIds = (nodeId: string, sessionId: string) => NODE_ID.test(nodeId) && SESSION_ID.test(sessionId);
@@ -519,6 +532,7 @@ export function createConversationMirror(options: {
             reason: 'the node’s agent does not mirror the conversation (update the agent)',
             turnId: binding.turnId,
             files: before?.files ?? [],
+            ...(before?.starts ? { starts: before.starts } : {}),
           });
         }
         return undefined;
@@ -533,6 +547,8 @@ export function createConversationMirror(options: {
       const spawn: { held: MirrorFileFacts[] } = { held: [] };
       /** The next offset of each file this side expects. */
       const expected = new Map<string, number>();
+      /** Files this turn wrote from their first byte (a reset, a file new here): a new start for the readers (N6). */
+      const restarted = new Set<string>();
       let bytes = 0;
       let seal: readonly MirrorFileFacts[] | undefined;
       let lost: string | undefined;
@@ -560,7 +576,14 @@ export function createConversationMirror(options: {
         checks.delete(k);
         settledOf.set(k, settled);
         sessions.set(sid, { before: prior, ...(beforeCheck ? { beforeCheck } : {}), wrote: false });
-        if (!write(nodeId, sid, { state: 'running', turnId: binding.turnId, files })) {
+        if (
+          !write(nodeId, sid, {
+            state: 'running',
+            turnId: binding.turnId,
+            files,
+            ...(prior?.starts ? { starts: prior.starts } : {}),
+          })
+        ) {
           breakSession(sid, 'its record could not be written');
         }
       };
@@ -651,6 +674,7 @@ export function createConversationMirror(options: {
         state.wrote = true;
         if (frame.type === 'reset') {
           expected.set(frame.file, 0);
+          restarted.add(frame.file);
           void enqueue(k, async () => {
             if (!holds(sid) || state.broken) return;
             const handle = await fs.promises.open(
@@ -670,6 +694,7 @@ export function createConversationMirror(options: {
         }
         bytes += data.length;
         const fresh = !expected.has(frame.file) || at === 0;
+        if (fresh) restarted.add(frame.file);
         expected.set(frame.file, at + data.length);
         void enqueue(k, async () => {
           // A later turn took it meanwhile, or it broke: nothing more of this turn is written.
@@ -761,18 +786,26 @@ export function createConversationMirror(options: {
                           ? 'what the main host holds is not what the node sealed'
                           : undefined);
                 if (!holds(sid)) return;
+                // Each file keeps its start unless this turn wrote it from its first byte (or it is new here).
+                const start = `${binding.turnId}#${me.seq}`;
+                const starts: Record<string, string> = {};
+                for (const f of facts) {
+                  const before = state.before?.starts?.[f.file];
+                  starts[f.file] = restarted.has(f.file) || before === undefined ? start : before;
+                }
                 const written = write(nodeId, sid, {
                   state: reason ? 'incomplete' : 'complete',
                   ...(reason ? { reason } : {}),
                   turnId: binding.turnId,
                   files: facts,
+                  starts,
                 });
                 const record = written ? read(nodeId, sid) : undefined;
                 if (record && !reason) {
                   checks.set(k, {
                     at: record.at,
                     ok: true,
-                    sizes: new Map(facts.map((f) => [f.file, f.size])),
+                    files: new Map(facts.map((f) => [f.file, { size: f.size, start: starts[f.file] }])),
                     uuids,
                   });
                 }

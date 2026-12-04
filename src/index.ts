@@ -207,7 +207,13 @@ import { getVersionInfo, notifyRelease } from './release-notifier';
 import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import { createNodeRunPlanner, setUserNodeDirectory, userNodeDirectory } from './remote-node-placement';
-import { type NodeCardMirror, setNodeCardMirror, transcriptSourceOf } from './remote-node-transcripts';
+import {
+  type NodeCardMirror,
+  provenView,
+  setNodeCardMirror,
+  transcriptSourceOfAsync,
+  unavailableNodeCardMirror,
+} from './remote-node-transcripts';
 import {
   getRemoteNodesConfig,
   isNodeDispatchOn,
@@ -755,10 +761,17 @@ async function start() {
       timing('Remote node dispatch on (admin placements only)');
       try {
         const { getRemoteNodeServices } = await import('./remote-node/services');
-        nodeCardConversations = await getRemoteNodeServices().conversationMirror();
+        const loaded = await getRemoteNodeServices().conversationMirror();
+        if (!loaded) throw new Error('the conversation mirror is off although both switches are on');
+        nodeCardConversations = loaded;
         setNodeCardMirror(nodeCardConversations);
+        // N5 — the proofs of the last day's sessions are checked against the bytes before anything reads them (the
+        // restart redelivery reads them when the sessions load, below); the rest are checked when first asked.
+        await loaded.warm({ sinceMs: 24 * 60 * 60_000, budgetMs: 20_000 });
         timing('Node cards’ conversation mirror on');
       } catch (error) {
+        // N9 — never this host's own file of a node card's session instead: its conversation is not read here.
+        setNodeCardMirror(unavailableNodeCardMirror('the conversation mirror did not start on this host'));
         logger.error('The node cards’ conversation mirror did not load — their conversations are not read here', {
           error: (error as Error)?.message ?? String(error),
         });
@@ -1587,29 +1600,38 @@ async function start() {
     };
     const agentSpendReader = createAgentSpendReader(spendReaderOptions);
     const mainCallReader = createMainCallReader();
-    // RN-8 (#1539) — a node card's transcripts are read from its node's proven mirror: one reader per mirror folder (per
-    // node — their read positions never mix), none while it is not proven. A main card's, as before.
+    // RN-8 (#1539) — a node card's transcripts are read from its node's proven mirror: one reader per node (their read
+    // positions never mix), none while the card's session is not proven. Review R1 of #1627 (N6): each reader proves
+    // every session id it reads on its own (`provenView`), reads no byte past what was proven, and drops what it read
+    // when a copy started again. A main card's, as before.
     const mirrorSpendReaders = new Map<string, AgentSpendReader>();
     const mirrorCallReaders = new Map<string, MainCallReader>();
-    const spendReaderOf = (session: ConversationSession): AgentSpendReader | undefined => {
-      const source = transcriptSourceOf(session);
+    const nodeOf = (session: ConversationSession) => (session.nodePlacement as { nodeId?: string } | undefined)?.nodeId;
+    const spendReaderOf = async (session: ConversationSession): Promise<AgentSpendReader | undefined> => {
+      const source = await transcriptSourceOfAsync(session);
+      const nodeId = nodeOf(session);
       if (source.kind === 'main') return agentSpendReader;
-      if (source.kind === 'unavailable') return undefined;
-      let reader = mirrorSpendReaders.get(source.configDir);
+      if (source.kind === 'unavailable' || !nodeId) return undefined;
+      let reader = mirrorSpendReaders.get(nodeId);
       if (!reader) {
-        reader = createAgentSpendReader({ ...spendReaderOptions, configDir: source.configDir });
-        mirrorSpendReaders.set(source.configDir, reader);
+        reader = createAgentSpendReader({
+          ...spendReaderOptions,
+          configDir: source.configDir,
+          view: (sid) => provenView(nodeId, sid),
+        });
+        mirrorSpendReaders.set(nodeId, reader);
       }
       return reader;
     };
-    const callReaderOf = (session: ConversationSession, sid: string): MainCallReader | undefined => {
-      const source = transcriptSourceOf(session, sid);
+    const callReaderOf = async (session: ConversationSession, sid: string): Promise<MainCallReader | undefined> => {
+      const source = await transcriptSourceOfAsync(session, sid);
+      const nodeId = nodeOf(session);
       if (source.kind === 'main') return mainCallReader;
-      if (source.kind === 'unavailable') return undefined;
-      let reader = mirrorCallReaders.get(source.configDir);
+      if (source.kind === 'unavailable' || !nodeId) return undefined;
+      let reader = mirrorCallReaders.get(nodeId);
       if (!reader) {
-        reader = createMainCallReader({ configDir: source.configDir });
-        mirrorCallReaders.set(source.configDir, reader);
+        reader = createMainCallReader({ configDir: source.configDir, view: (id) => provenView(nodeId, id) });
+        mirrorCallReaders.set(nodeId, reader);
       }
       return reader;
     };
@@ -1622,15 +1644,13 @@ async function start() {
       sid: string | undefined = session.sessionId,
     ) => {
       if (!sid || !session.taskLedger) return;
-      const callReader = callReaderOf(session, sid);
-      if (!callReader) return;
       const at = Date.now();
       if (!force && at - (reconciledAt.get(sessionKey) ?? 0) < 10_000) return;
       reconciledAt.delete(sessionKey);
       reconciledAt.set(sessionKey, at);
       while (reconciledAt.size > RECONCILED_KEPT) reconciledAt.delete(reconciledAt.keys().next().value as string);
-      void callReader
-        .read(sid, { force })
+      void callReaderOf(session, sid)
+        .then((callReader) => callReader?.read(sid, { force }) ?? new Map<string, TranscriptCall>())
         .then((calls) => {
           // The ledger object may have been replaced meanwhile (a new list): its credits moved with it.
           const ledger = claudeHandler.getSessionRegistry().getSessionByKey(sessionKey)?.taskLedger;
@@ -1650,11 +1670,12 @@ async function start() {
     };
     const refreshAgentSpend = (sessionKey: string, session: ConversationSession, force: boolean) => {
       if (!session.agents?.agents.length) return;
-      const reader = spendReaderOf(session);
-      if (!reader) return;
-      void reader.refresh(session, { force }).then((changed) => {
-        if (changed) scheduleLiveSessionUpdate(sessionKey);
-      });
+      void spendReaderOf(session)
+        .then((reader) => reader?.refresh(session, { force }) ?? false)
+        .then((changed) => {
+          if (changed) scheduleLiveSessionUpdate(sessionKey);
+        })
+        .catch(() => undefined);
     };
     // RN-8 — a node turn's transcripts are proven once its node sealed them, after its turn end was heard: read then.
     nodeCardConversations?.onSettled((nodeId, sessionId, complete) => {
@@ -2128,8 +2149,8 @@ async function start() {
       claudeHandler.getAllSessions().entries(),
       // RN-8 — each session read where its transcripts are (a node card's: its node's proven mirror, or not at all).
       {
-        refresh: (holder, o) =>
-          spendReaderOf(holder as ConversationSession)?.refresh(holder, o) ?? Promise.resolve(false),
+        refresh: async (holder, o) =>
+          (await (await spendReaderOf(holder as ConversationSession))?.refresh(holder, o)) ?? false,
       },
       scheduleLiveSessionUpdate,
     );

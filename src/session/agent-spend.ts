@@ -39,6 +39,16 @@ import path from 'node:path';
 import { findTranscriptPath, resolveClaudeConfigDir } from '@soma/slack/pipeline/transcript-sanitizer';
 import { type AgentRecord, type AgentRegistry, type AgentSpend, SPEND_CALC_VERSION } from './agent-registry';
 
+/**
+ * RN-8a (#1625, review R1 of #1627 — N6) — what a node card's mirror proved of one session: each file (relative to
+ * its project folder: `<sid>.jsonl`, `<sid>/subagents/…`) with its proven size — no byte past it is read — and its
+ * `start`, which changes when the copy was started again from its first byte: what was read of an older start is
+ * dropped. A main card's readers take no view and read as before.
+ */
+export interface TranscriptView {
+  readonly files: ReadonlyMap<string, { readonly size: number; readonly start: string }>;
+}
+
 /** Tokens of a set of calls, before pricing. */
 export interface TokenCounts {
   inputTokens: number;
@@ -65,6 +75,11 @@ export interface AgentSpendReaderOptions {
    * (task-usage-reconcile). Returns whether the holder changed.
    */
   onCalls?: (holder: AgentSpendHolder, calls: ReadonlyMap<string, CallUsage>) => boolean;
+  /**
+   * RN-8a (N6) — read only what this view of each session proves (a node card's mirror); null: the session is not read.
+   * Absent: every session is read as it is (a main card).
+   */
+  view?: (sdkSessionId: string) => Promise<TranscriptView | null>;
 }
 
 export interface AgentSpendHolder {
@@ -104,6 +119,8 @@ export interface CallUsage extends TokenCounts {
 }
 
 interface FileState {
+  /** RN-8a — the proven start the bytes were read under (a view's); another start drops them. */
+  start?: string;
   offset: number;
   /** Bytes after the last newline — a line still being written (kept as bytes: a chunk may split a character). */
   carry: Buffer;
@@ -415,6 +432,12 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
     } catch {
       return { children: cached?.children ?? new Map(), whole: false };
     }
+    if (opts.view) {
+      // RN-8a (N6) — only the metadata the session's view proves.
+      const seen = await opts.view(sid);
+      if (!seen) return { children: new Map(), whole: false };
+      names = names.filter((name) => seen.files.has(`${sid}/subagents/${name}`));
+    }
     const children = new Map<string, string>();
     let whole = true;
     for (const name of names) {
@@ -467,6 +490,12 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
     { spend: AgentSpend; file: string; complete: boolean; size: number; calls: Map<string, CallUsage> } | undefined
   > {
     if (!TASK_ID_RE.test(taskId)) return undefined;
+    // RN-8a (N6) — a node card's session is read only as far as its mirror proves it.
+    let proven: { size: number; start: string } | undefined;
+    if (opts.view) {
+      proven = (await opts.view(sid))?.files.get(`${sid}/subagents/agent-${taskId}.jsonl`);
+      if (!proven) return undefined;
+    }
     const dir = await subagentsDir(sid);
     if (!dir) return undefined;
     const file = path.join(dir, `agent-${taskId}.jsonl`);
@@ -477,17 +506,19 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
       return undefined;
     }
     if (!st.isFile() || st.isSymbolicLink()) return undefined;
+    if (proven && st.size < proven.size) return undefined;
+    const size = proven ? proven.size : st.size;
     let state = files.get(file);
-    if (!state || st.size < state.offset) {
-      state = { offset: 0, carry: Buffer.alloc(0), calls: new Map() };
+    if (!state || size < state.offset || (proven && state.start !== proven.start)) {
+      state = { ...(proven ? { start: proven.start } : {}), offset: 0, carry: Buffer.alloc(0), calls: new Map() };
       files.set(file, state);
     }
-    if (st.size > state.offset) {
+    if (size > state.offset) {
       // Read to the size seen now, chunk by chunk — a sealed spend must hold every call.
       const fh = await fs.promises.open(file, 'r');
       try {
-        while (state.offset < st.size) {
-          const length = Math.min(st.size - state.offset, chunkBytes);
+        while (state.offset < size) {
+          const length = Math.min(size - state.offset, chunkBytes);
           const buf = Buffer.alloc(length);
           const { bytesRead } = await fh.read(buf, 0, length, state.offset);
           if (bytesRead === 0) break;
