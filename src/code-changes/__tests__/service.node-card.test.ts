@@ -49,7 +49,11 @@ function nodeCollect(overrides: Partial<NodeCardCollect> = {}) {
   return { collect, inputs };
 }
 
-function setup(session: SessionLike, nodeCard?: (s: SessionLike) => NodeCardCollect | undefined) {
+function setup(
+  session: SessionLike,
+  nodeCard?: (s: SessionLike) => NodeCardCollect | undefined,
+  github: { fetchPullDetail?: (owner: string, repo: string, n: number) => Promise<undefined> } = {},
+) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-svc-node-'));
   roots.push(dir);
   const sessions = new Map<string, SessionLike>([['k1', session]]);
@@ -64,7 +68,7 @@ function setup(session: SessionLike, nodeCard?: (s: SessionLike) => NodeCardColl
     store: new CodeChangesStore(dir),
     collect: {
       listCheckoutDirs: localList,
-      fetchPullDetail: async () => undefined,
+      fetchPullDetail: github.fetchPullDetail ?? (async () => undefined),
       fetchPullFiles: async () => undefined,
       now: () => 7,
     },
@@ -135,6 +139,42 @@ describe('a node card’s code changes (RN-7)', () => {
     expect(node.collect.listCheckoutDirs).not.toHaveBeenCalled();
     expect(await t.svc.refresh('conv1', 10)).toBe('node-unsupported');
     expect(t.store.read('conv1')).toBeUndefined();
+  });
+
+  it('review R2 of #1611 (G2): PR details and files are fetched only for the placement’s repository', async () => {
+    const asked: string[] = [];
+    const session: SessionLike = {
+      ...nodeSession(),
+      nodePlacement: { nodeId: 'node_a', workDir: FOLDER, repo: 'Owner/Repo' },
+      links: { pr: { url: 'https://github.com/owner/repo/pull/7' } },
+      linkHistory: { prs: [{ url: 'https://github.com/someone/private-repo/pull/3' }] },
+    };
+    const node = nodeCollect();
+    const t = setup(session, () => node.collect, {
+      fetchPullDetail: async (owner: string, repo: string, n: number) => {
+        asked.push(`${owner}/${repo}#${n}`);
+        return undefined;
+      },
+    });
+    t.svc.snapshot({ sessionKey: 'k1' });
+    await t.svc.scheduler.idle();
+    expect(asked).toEqual(['owner/repo#7']);
+    // No placement repository: no GitHub call for the card.
+    asked.length = 0;
+    const bare: SessionLike = {
+      ...session,
+      conversationId: 'conv2',
+      nodePlacement: { nodeId: 'node_a', workDir: FOLDER },
+    };
+    const t2 = setup(bare, () => node.collect, {
+      fetchPullDetail: async (owner: string, repo: string, n: number) => {
+        asked.push(`${owner}/${repo}#${n}`);
+        return undefined;
+      },
+    });
+    t2.svc.snapshot({ sessionKey: 'k1' });
+    await t2.svc.scheduler.idle();
+    expect(asked).toEqual([]);
   });
 
   it('a refresh runs a live node card’s collect now', async () => {

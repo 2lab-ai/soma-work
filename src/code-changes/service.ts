@@ -12,7 +12,7 @@
 
 import { type GitHubIssueMeta, type IssueTreeNote, prTreeEntries, refreshIssueEntries } from '../issue-tree/relations';
 import { fetchGitHubIssueMeta, fetchGitHubPullDetail, fetchGitHubPullFiles } from '../link-metadata-fetcher';
-import { sessionDirs, sessionStartMs } from '../session-pr-reconciler';
+import { nodePlacementRepo, sessionDirs, sessionStartMs } from '../session-pr-reconciler';
 import type { CheckoutInput, CheckoutRead } from './checkout-changes';
 import {
   type CollectDeps,
@@ -89,6 +89,21 @@ export function sessionPrUrls(session: SessionLike): string[] {
   return [...new Set(urls.filter((u): u is string => typeof u === 'string' && u.length > 0))];
 }
 
+/** `owner/name` (lower case) of a GitHub PR URL; undefined for anything else. */
+function prRepoOf(url: string): string | undefined {
+  const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/\d+/i.exec(url);
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : undefined;
+}
+
+/**
+ * RN-7 (review R2 of #1611, G2) — a node card's PR links that may be looked up on GitHub: its placement's repository's
+ * only (none named: none), as its turn's git token is narrowed to that one repository (RN-4a).
+ */
+export function nodeCardPrUrls(session: SessionLike): string[] {
+  const repo = nodePlacementRepo(session);
+  return repo ? sessionPrUrls(session).filter((url) => prRepoOf(url) === repo) : [];
+}
+
 /** #1533 — a card placed on a remote node. */
 function isNodeCard(session: SessionLike): boolean {
   return session.nodePlacement !== undefined && session.nodePlacement !== null;
@@ -156,7 +171,8 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
         dirs,
         startedAt: sessionStartMs(session),
         commitsSince: countingSince,
-        prUrls: sessionPrUrls(session),
+        // Review R2 of #1611 (G2): a node card's PRs are looked up on GitHub for its placement's repository only.
+        prUrls: node ? nodeCardPrUrls(session) : sessionPrUrls(session),
       },
       node
         ? {

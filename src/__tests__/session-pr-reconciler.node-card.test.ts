@@ -14,10 +14,12 @@ import {
 
 const START = Date.parse('2026-11-03T02:00:00Z');
 const FOLDER = '/Users/o/soma-work/card-1';
+// The placement names the one repository the card's GitHub lookups may be for (review R2 of #1611, G2 — as its turn's
+// git token, RN-4a).
 const NODE_SESSION = {
   startedAt: START,
   sessionWorkingDir: FOLDER,
-  nodePlacement: { nodeId: 'node_a', workDir: FOLDER },
+  nodePlacement: { nodeId: 'node_a', workDir: FOLDER, repo: 'A/B' },
 };
 const nodeCheckout: Checkout = { dir: `${FOLDER}/repo`, owner: 'a', name: 'b', branch: 'feat/x', sha: 'sha1' };
 
@@ -88,6 +90,19 @@ describe('a node card’s PR links (RN-7)', () => {
     const unwired = harness(undefined);
     await unwired.run(NODE_SESSION);
     expect(unwired.deps.findCheckouts).not.toHaveBeenCalled();
+  });
+
+  it('review R2 of #1611 (G2): GitHub is asked only for the placement’s repository — another one the node names is not looked up', async () => {
+    const other: Checkout = { ...nodeCheckout, dir: `${FOLDER}/other`, owner: 'someone', name: 'private-repo' };
+    const node = { findCheckouts: vi.fn(async () => [other, nodeCheckout]), containsCommit: vi.fn(async () => true) };
+    const h = harness(() => node);
+    await h.run(NODE_SESSION);
+    expect(h.deps.fetchPulls).toHaveBeenCalledTimes(1);
+    expect(h.deps.fetchPulls).toHaveBeenCalledWith('a', 'b', 'feat/x');
+    // No placement repository: no GitHub call for the card at all.
+    const bare = harness(() => node);
+    await bare.run({ ...NODE_SESSION, nodePlacement: { nodeId: 'node_a', workDir: FOLDER } });
+    expect(bare.deps.fetchPulls).not.toHaveBeenCalled();
   });
 
   it('a main card: this host’s folders, as before', async () => {
