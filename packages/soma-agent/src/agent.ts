@@ -185,6 +185,8 @@ export interface AgentStateFile extends AgentRuntimeStatus {
   readonly pid: number;
   readonly processStartedAt: string;
   readonly nodeId: string;
+  /** Review R1 of #1616 — the sha256 of the bundle this agent was started from (the installer tells an old one). */
+  readonly bundleSha256?: string;
 }
 
 /** How the agent lists processes and sessions (tests replace them; the default is `ps` and the OS's session ids). */
@@ -217,6 +219,8 @@ export interface AgentOptions {
    * relay can start on this node (the CLI reports the server failed; nothing else changes).
    */
   readonly selfCommand?: readonly string[];
+  /** The sha256 of the bundle this agent runs, reported in `state.json` (review R1 of #1616). */
+  readonly bundleSha256?: string;
 }
 
 export interface RunningAgent {
@@ -342,6 +346,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       pid: process.pid,
       processStartedAt,
       nodeId: credentials.nodeId,
+      ...(options.bundleSha256 ? { bundleSha256: options.bundleSha256 } : {}),
       connection: state,
       since,
       channels: channels.size,

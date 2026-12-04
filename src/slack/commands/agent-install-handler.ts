@@ -1,8 +1,11 @@
 /**
- * `agent install` (#1529, .prd/42 §6): register your own Mac as a remote execution node. In a DM or a thread, the
- * person who typed it gets one line to paste in a terminal on that Mac —
+ * `agent install` (#1529, .prd/42 §6): register your own Mac or Linux machine as a remote execution node (#1610). In a
+ * DM or a thread, the person who typed it gets one line to paste in a terminal on that machine —
  *
- *   curl -fsSL <publicUrl>/agent/install.sh | bash -s -- --token <registration token>
+ *   curl -fsSL <publicUrl>/agent/install.sh | SOMA_AGENT_TOKEN='<registration token>' bash
+ *
+ * — the token in bash's environment, not on a command line (review R1 of #1616): every user of a shared machine reads
+ * process arguments in `ps`, and one could register first while the installer waits on brew, apt or sudo.
  *
  * — with a token bound to them (the node it registers is theirs, whoever runs the line), good for one hour and one
  * registration. The line goes only to the asker where Slack allows it (ephemeral in a channel thread; the DM is theirs).
@@ -35,9 +38,9 @@ export function isAgentInstallCommand(text: string): boolean {
   return isNodeRegistrationOn() && GRAMMAR.test((text ?? '').trim());
 }
 
-/** The one line to paste on the Mac. */
+/** The one line to paste on the machine. */
 export function installCommandLine(publicUrl: string, token: string): string {
-  return `curl -fsSL ${publicUrl}/agent/install.sh | bash -s -- --token ${token}`;
+  return `curl -fsSL ${publicUrl}/agent/install.sh | SOMA_AGENT_TOKEN='${token}' bash`;
 }
 
 async function sharedServices(): Promise<AgentInstallServices> {
