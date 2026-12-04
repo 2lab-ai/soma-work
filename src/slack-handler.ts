@@ -562,13 +562,22 @@ export class SlackHandler {
    * yet, by steer uuid: `key` is the queue bucket the row lives in, `turnEpoch`
    * the run that read it (the generation its frame carried; the slot's, without one). Until that turn ends, two things
    * are still open for such a message: its temp files stay on disk (the turn
-   * opens them from the paths its prompt carries), and the turn's settlement
-   * may still say it was discarded, which puts the row back in line. Emptied
+   * opens them from the paths its prompt carries), and a `discarded` settlement
+   * of that turn is noted against it ({@link followupReadInFailedTurn}). Emptied
    * by the turn's own end receipt, or by the turn-end sweep
    * ({@link releaseReadSteers}). `recording` is the write of the message as a
    * user turn (its files being copied): the files outlive it.
    */
   private followupReadSteers?: Map<string, { key: string; turnEpoch?: number; recording?: Promise<void> }>;
+  /**
+   * 06 §6.12 — steered messages the model read in a turn whose settlement then said `discarded` (an API error, an
+   * unhealthy result), by the session key the executor ran under: `queueKey` is the bucket the row lives in. The
+   * rows stay `resolved (consumed)` — the CLI wrote each message into the session's transcript and the next turn
+   * resumes it. The one way such a message is still lost is that turn's own error handling dropping the SDK session
+   * ({@link reopenReadAfterDroppedSession}): then the rows go back in line. Forgotten when a run of the key starts or
+   * settles — the executor's error handling is inside the run.
+   */
+  private readonly followupReadInFailedTurn = new Map<string, Array<{ queueKey: string; uuid: string }>>();
   /**
    * Items whose "your edit did not reach the queue" notice was already said.
    * One per item: Slack redelivers `message_changed` and a user can keep
@@ -1029,6 +1038,8 @@ export class SlackHandler {
       // The prompt reached the model (first SDK event): delivery evidence for
       // the dispatched follow-up, and the restart takeover's moment.
       onTurnReachedModel: (args) => this.onFollowupTurnReachedModel(args),
+      // 06 §6.12 — the turn's error handling started the conversation over: what it read is gone from the transcript.
+      onSdkSessionDropped: (sessionKey: string) => this.reopenReadAfterDroppedSession(sessionKey),
     });
     // What a running turn knows the moment the CLI's frame arrives — ahead of
     // the stream the executor renders, which runs seconds behind the CLI under
@@ -1978,13 +1989,14 @@ export class SlackHandler {
    * Through the rows-waiting-for-the-turn line, merged in by arrival: a row
    * sent before one that already waits there goes in ahead of it, and a run
    * that has not opened its input yet gets them when it does. Nothing running,
-   * or a halted lane: nothing happens here.
+   * or a lane halted until a person acts: nothing happens here (an item-less
+   * error halt is not one — 06 §6.13).
    */
   private handQueuedFollowupsToLiveTurn(sessionKey: string): void {
     const dispatcher = this.followupDispatcher;
     const queue = this.followupQueue;
     if (!dispatcher || !queue || this.followupReadFailed) return;
-    if (dispatcher.drainHalt(sessionKey)) return;
+    if (dispatcher.steerBlockingHalt(sessionKey)) return;
     // Which key holds the live slot — resolved as the steer itself resolves it.
     const migrated = this.followupMigration?.byCanonical.get(sessionKey);
     const slotKey = dispatcher.isBusy(sessionKey)
@@ -5454,8 +5466,14 @@ export class SlackHandler {
   }
 
   private observeDispatcherNotice(notice: DispatcherNotice): void {
-    if (notice.type === 'run-started' || notice.type === 'run-settled')
+    if (notice.type === 'run-started' || notice.type === 'run-settled') {
       this.announceFollowupTurnHeld(notice.sessionKey);
+      // 06 §6.12 — the run that read and failed is over (or a new one opens): its error handling can no longer drop
+      // the session under those rows, so they stay read for good.
+      this.followupReadInFailedTurn.delete(notice.sessionKey);
+      const canonical = this.followupMigration?.bySlot.get(notice.sessionKey);
+      if (canonical !== undefined) this.followupReadInFailedTurn.delete(canonical);
+    }
     const timing = this.followupTimingMaps();
     if (notice.type === 'run-started') {
       // Which kind of run is opening decides which latency the next `dispatch`
@@ -5828,10 +5846,12 @@ export class SlackHandler {
     // the freeze stays visible where it belongs: on the panel, next to the
     // paused rows and their Resume.
     //
-    // A drain HALT still blocks the steer: a halt says the lane itself is
-    // broken (a denial, a store error), which is about the next dispatch, not
-    // about which items it holds.
-    const halted = this.followupDispatcher?.drainHalt(sessionKey);
+    // A halt that waits for a person still blocks the steer: it says the lane
+    // itself is broken (a denial, a failed item, an open question), which is
+    // about the next dispatch, not about which items it holds. An item-less
+    // error does not (06 §6.13): the run live now is the lane's next attempt,
+    // and its healthy end lifts that halt on its own.
+    const halted = this.followupDispatcher?.steerBlockingHalt(sessionKey);
     // D1: the default is to hand the message to the turn that is already
     // running instead of making the user wait for it.
     const steered = halted ? 'queued' : await this.trySteerFollowup(sessionKey, event, item);
@@ -6436,12 +6456,16 @@ export class SlackHandler {
    * `Send now`, a stop) put it back in line to run a second time (incident
    * 2026-11-10).
    *
-   * The host's settlement at the turn's result keeps the last word (a false
-   * `consumed` loses a message, a false `discarded` only runs it again):
-   * `completed` confirms a read row, and is the receipt itself for a row no
-   * `read` reached; `discarded`/`cancelled` send the row back to `queued` at its
-   * original seq — also one this turn's `read` had closed, because a turn that
-   * ended in an API error or an unhealthy result proves nothing ran.
+   * The host's settlement at the turn's result decides every row no `read`
+   * reached (a false `consumed` loses a message, a false `discarded` only runs
+   * it again): `completed` is the receipt, `discarded`/`cancelled` send the row
+   * back to `queued` at its original seq. A row this turn's `read` closed stays
+   * read whatever the settlement says (06 §6.12): the message is in the
+   * session's transcript, and the next turn resumes it. Putting it back in line
+   * after an API error showed it as waiting for an hour and sent it to the model
+   * a second time when the halt lifted (dev 2026-12-04). It is noted instead
+   * ({@link followupReadInFailedTurn}): if this turn's error handling drops the
+   * SDK session, the transcript is gone and the row goes back in line then.
    *
    * `started` (a reply frame's stamp — also on a synthetic API-error reply) and
    * `observed` settle nothing. A receipt for a row that already settled in an
@@ -6465,13 +6489,14 @@ export class SlackHandler {
     const backReason = phase === 'cancelled' ? '취소됨' : '모델이 읽기 전에 턴이 끝나 큐로 되돌림';
 
     try {
-      // A row this turn's `read` closed is still this turn's to reopen.
+      // A row this turn's `read` closed: the settlement cannot take it back, only note it (06 §6.12).
       const readHere = this.followupReadSteers?.get(uuid);
+      let keptRead = false;
       const settle = (key: string): FollowupOpResult => {
         if (consumed) return dispatcher.markConsumed(key, uuid);
         const back = dispatcher.unsteer(key, uuid, backReason);
-        if (back.ok || back.reason !== 'invalid-state' || readHere?.key !== key) return back;
-        return dispatcher.reopenConsumed(key, uuid, '읽은 턴이 정상 종료되지 않아 큐로 되돌림');
+        if (!back.ok && back.reason === 'invalid-state' && readHere?.key === key) keptRead = true;
+        return back;
       };
 
       // The frame carries the SESSION key the executor ran under (the canonical
@@ -6489,7 +6514,17 @@ export class SlackHandler {
         queueKey = slotKey;
         settled = settle(queueKey);
       }
-      if (!settled.ok) {
+      if (keptRead) {
+        this.noteReadInFailedTurn(sessionKey, queueKey, uuid);
+        this.logger.info(
+          'Read follow-up stays read — its turn ended unhealthy, the next turn has it in the transcript',
+          {
+            sessionKey,
+            uuid,
+            phase,
+          },
+        );
+      } else if (!settled.ok) {
         // A receipt for an item this queue no longer holds (already settled,
         // frozen, restarted), or — every turn's `read` — for the message that
         // opened the turn, which is no steered row. Reported, never invented
@@ -6502,13 +6537,6 @@ export class SlackHandler {
         });
       } else {
         this.forgetSteerBookkeeping(settled.item.id);
-        if (!consumed && readHere) {
-          this.logger.warn('Read follow-up returned to the queue — its turn ended without proof it ran', {
-            sessionKey,
-            itemId: settled.item.id,
-            phase,
-          });
-        }
         // A read receipt leaves the row `resolved`; the other phases send it
         // back to `queued`, where it is pending again and its controls have to
         // come back. One call either way — the queue is what decides which of
@@ -6547,6 +6575,55 @@ export class SlackHandler {
         phase,
         error: (error as Error)?.message ?? String(error),
       });
+    }
+  }
+
+  /** 06 §6.12 — a read row whose turn ended unhealthy: kept read, remembered until its run is over. */
+  private noteReadInFailedTurn(sessionKey: string, queueKey: string, uuid: string): void {
+    const rows = this.followupReadInFailedTurn.get(sessionKey) ?? [];
+    if (rows.some((row) => row.uuid === uuid)) return;
+    rows.push({ queueKey, uuid });
+    this.followupReadInFailedTurn.set(sessionKey, rows);
+  }
+
+  /**
+   * 06 §6.12 — the executor dropped the SDK session in a turn's error handling (`clearSdkSession`: an image error, a
+   * context overflow, a transcript that cannot be resumed). The next turn starts a new conversation, so a steered
+   * message that failed turn read is in front of the model no more: its row goes back in line at its original seq
+   * (`reopenConsumed`) and the drain runs it once. Called inside the run, before it settles. Never throws — it runs
+   * on the turn's error path.
+   */
+  private reopenReadAfterDroppedSession(sessionKey: string): void {
+    const rows = this.followupReadInFailedTurn.get(sessionKey);
+    this.followupReadInFailedTurn.delete(sessionKey);
+    const dispatcher = this.followupDispatcher;
+    if (!rows || rows.length === 0 || !dispatcher) return;
+    for (const { queueKey, uuid } of rows) {
+      try {
+        const reopened = dispatcher.reopenConsumed(queueKey, uuid, SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON);
+        if (!reopened.ok) {
+          this.logger.debug('Read follow-up not reopened after the session was dropped', {
+            sessionKey,
+            uuid,
+            reason: reopened.reason,
+          });
+          continue;
+        }
+        this.logger.warn('Read follow-up returned to the queue — its turn failed and the session was started over', {
+          sessionKey,
+          itemId: reopened.item.id,
+        });
+        void this.syncFollowupReactions(queueKey, reopened.item.id);
+        void this.refreshFollowupSurface(queueKey).catch((error) => {
+          this.logger.debug('Reopened follow-up repaint failed', { error: (error as Error)?.message ?? String(error) });
+        });
+      } catch (error) {
+        this.logger.warn('Read follow-up could not be reopened after the session was dropped', {
+          sessionKey,
+          uuid,
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
   }
 
@@ -8328,7 +8405,8 @@ export class SlackHandler {
    * plain message refused by the turn waits for the re-offer, never for this
    * (it would be delivered twice). Only an author who may interrupt the session
    * (as `Send now` and steering ask) and whose row the drain would run now.
-   * Nothing while the drain is halted: ending the hold could not run the row.
+   * Nothing while the drain is halted until a person acts: ending the hold could not run the row. An item-less
+   * error halt is not one — the held run's healthy end lifts it and the drain runs the row (06 §6.13).
    */
   private holdReleaseWanted(sessionKey: string): boolean {
     const queue = this.followupQueue;
@@ -8338,7 +8416,7 @@ export class SlackHandler {
     // parked live there too), by `seq` (`FollowupQueue.claimNext`).
     const slotKey = this.boundFollowupSlot(sessionKey);
     const keys = slotKey !== undefined ? [sessionKey, slotKey] : [sessionKey];
-    if (keys.some((key) => dispatcher.drainHalt(key))) return false;
+    if (keys.some((key) => dispatcher.steerBlockingHalt(key))) return false;
     try {
       const rows = queue.list(sessionKey);
       // A `Send now` is already replacing this run (its row is reserved or claimed): that dispatch is the next run.
@@ -8557,6 +8635,9 @@ export class SlackHandler {
       });
     });
   }
+
+  /** Why a read row went back in line (06 §6.12): its turn failed and the host started the conversation over. */
+  static readonly FOLLOWUP_READ_SESSION_DROPPED_REASON = '읽은 턴이 실패하고 대화 기록이 초기화돼 큐로 되돌림';
 
   /** Why a row a person's newer message ran ahead of is parked — on the row, as every freeze reason is. */
   static readonly FOLLOWUP_LEFT_BEHIND_REASON =

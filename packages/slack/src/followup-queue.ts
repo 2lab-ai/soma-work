@@ -995,11 +995,11 @@ export class FollowupQueue {
   }
 
   /**
-   * `resolved (consumed) → queued`: the turn that read the message ended with a
-   * settlement that says nothing proves it ran — an API error, an unhealthy
-   * result, a held turn cut before the message's own result. The read receipt
-   * closed the row while the turn worked; the settlement has the last word, and
-   * a message that runs twice costs less than one that is lost (06 §6.6).
+   * `resolved (consumed) → queued`: the turn that read the message failed AND
+   * its error handling dropped the SDK session, so the transcript the message
+   * was written into is gone and the next turn starts a new conversation
+   * (06 §6.12). A failed turn alone does not reopen a read row — the next turn
+   * resumes the transcript that holds it.
    *
    * Only a row `markConsumed` closed under this very uuid: any other `resolved`
    * row is somebody else's verdict. Back at its original seq, the uuid dropped —

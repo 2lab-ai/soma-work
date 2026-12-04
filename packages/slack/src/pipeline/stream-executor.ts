@@ -765,6 +765,13 @@ interface StreamExecutorDeps {
    * Fired once per execution; a throw is swallowed — it must never cost the turn.
    */
   onTurnReachedModel?: (args: { sessionKey: string; turnEpoch?: number; replayEpoch?: number }) => void;
+  /**
+   * The turn's error handling dropped the SDK session (`clearSdkSession`): the next turn starts a new
+   * conversation without this one's transcript. A steered message this turn read is in that transcript
+   * only, so the host puts its queue row back in line (06 §6.12). Called before the run settles; a throw is
+   * swallowed — it must never cost the error path.
+   */
+  onSdkSessionDropped?: (sessionKey: string) => void;
 }
 
 interface StreamExecuteParams {
@@ -4280,6 +4287,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     threadTs: string | undefined,
   ): void {
     this.deps.claudeHandler.clearSessionId(channel, threadTs);
+    try {
+      this.deps.onSdkSessionDropped?.(sessionKey);
+    } catch (error) {
+      this.logger.warn('onSdkSessionDropped hook failed', {
+        sessionKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** A turn reached the executor on a safeguards-halted session: run nothing, keep the halt's status. */

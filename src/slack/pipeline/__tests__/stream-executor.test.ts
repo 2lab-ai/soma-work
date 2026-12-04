@@ -884,6 +884,56 @@ describe('Abort handling', () => {
     expect(payload.text).toContain('Session:* 🔄 초기화됨');
   });
 
+  // 06 §6.12 — a steered message the failed turn read lives only in the dropped transcript: the host is told, so it
+  // can put that row back in line. A kept session says nothing (the next turn resumes the transcript).
+  it('tells the host when the error path drops the SDK session, under the executor session key', async () => {
+    const onSdkSessionDropped = vi.fn();
+    const deps = { ...createExecutorDeps(), onSdkSessionDropped };
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const error = new Error(
+      'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Could not process image"}}',
+    );
+
+    await (executor as any).handleError(error, {} as any, 'C123:thread123', 'C123', 'thread123', [], say);
+
+    expect(deps.claudeHandler.clearSessionId).toHaveBeenCalledWith('C123', 'thread123');
+    expect(onSdkSessionDropped).toHaveBeenCalledTimes(1);
+    expect(onSdkSessionDropped).toHaveBeenCalledWith('C123:thread123');
+  });
+
+  it('does not tell the host anything when the error keeps the session (a pool rate limit)', async () => {
+    const onSdkSessionDropped = vi.fn();
+    const deps = { ...createExecutorDeps(), onSdkSessionDropped };
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const error = new Error("You've hit your limit · resets 8pm (Asia/Seoul). Claude Code process exited with code 1");
+
+    await (executor as any).handleError(error, {} as any, 'C123:thread123', 'C123', 'thread123', [], say);
+
+    expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
+    expect(onSdkSessionDropped).not.toHaveBeenCalled();
+  });
+
+  it('a throwing drop hook never costs the error path', async () => {
+    const deps = {
+      ...createExecutorDeps(),
+      onSdkSessionDropped: vi.fn(() => {
+        throw new Error('host bookkeeping failed');
+      }),
+    };
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue(undefined);
+    const error = new Error(
+      'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Could not process image"}}',
+    );
+
+    await expect(
+      (executor as any).handleError(error, {} as any, 'C123:thread123', 'C123', 'thread123', [], say),
+    ).resolves.not.toThrow();
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+
   it('clears session for "Could not process image" API 400 errors', async () => {
     const deps = createExecutorDeps();
     const executor = new StreamExecutor(deps);

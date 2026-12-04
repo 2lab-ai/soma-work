@@ -2064,6 +2064,134 @@ describe('SlackHandler — follow-up queue host', () => {
   });
 
   /**
+   * dev 2026-12-04, session work:C0AKY7W2UGZ:1795761693.117789 (06 §6.12/§6.13). A message was steered
+   * into a running turn and read by the model; the turn then died on a pool 429 (an item-less error halt).
+   * The row went back in line, the person's next message ran ahead of it, and an hour later — after the
+   * host retry had already acted on it from the transcript — the drain sent it to the model again.
+   */
+  describe('a message the model read is not sent again after its turn fails (dev 2026-12-04)', () => {
+    const signals = () => claudeHandler.setSteerSignals.mock.calls[0][0];
+    const lifecycle = () => handlerAny.streamExecutor.deps.onSteerLifecycle;
+    const receipts = () => postSystemMessage.mock.calls.map((call: any[]) => String(call[1]));
+
+    /** Turn 1 (no queue item) runs; M1 is steered in and read; the turn ends in an API error. */
+    async function readThenFail(): Promise<{ m1: () => any }> {
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const { settle } = await startBusyTurn();
+      await handler.handleMessage(message({ ts: '333.444', text: '필요한 preps 모두 포함해줘' }), say());
+      const uuid = steerTurn.mock.calls[0][1].uuid;
+      signals().read(SESSION_KEY, uuid);
+      await tick();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toMatchObject({
+        reason: 'error',
+        withoutItem: true,
+      });
+      return { m1: () => items().find((item: any) => item.message.ts === '333.444') };
+    }
+
+    it('leaves the read message out of the line: the next healthy run does not send it again', async () => {
+      const { m1 } = await readThenFail();
+      expect(m1()).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+
+      // The person's next message runs (A26) and ends healthy: the halt lifts, and the drain finds nothing.
+      await handler.handleMessage(message({ ts: '444.555', text: 'curl 결과 붙여넣기' }), say());
+      for (let i = 0; i < 6; i++) await tick();
+
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toBeUndefined();
+      expect(startWithContinuation).toHaveBeenCalledTimes(2);
+      expect(m1().state).toBe('resolved');
+    });
+
+    it('steers a message sent during the next run into it — no "halted" notice for an item-less error', async () => {
+      await readThenFail();
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      // The host's error retry (a synthetic resume) is the lane's next attempt.
+      const retry = handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await tick();
+      expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toMatchObject({ withoutItem: true });
+
+      await handler.handleMessage(message({ ts: '555.666', text: '이것도 같이 해줘' }), say());
+
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      expect(items().find((item: any) => item.message.ts === '555.666').state).toBe('steered');
+      expect(receipts().join('\n')).not.toContain('자동 실행이 중단된 상태');
+      gate.resolve({ hasPendingChoice: false });
+      await retry;
+    });
+
+    it('a Retry/Resume row is handed to that run too', async () => {
+      await readThenFail();
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const retry = handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await tick();
+      // A row a person put back in line while the run works (as Retry/Resume do).
+      const queue = handlerAny.getFollowupQueue();
+      const row = queue.enqueue(SESSION_KEY, message({ ts: '666.777', text: '다시 보낸 지시' }), {});
+      expect(row.status).toBe('queued');
+      steerTurn.mockClear();
+
+      handlerAny.handQueuedFollowupsToLiveTurn(SESSION_KEY);
+      for (let i = 0; i < 4; i++) await tick();
+
+      expect(steerTurn).toHaveBeenCalledTimes(1);
+      expect(steerTurn.mock.calls[0][1]).toMatchObject({ text: '다시 보낸 지시' });
+      gate.resolve({ hasPendingChoice: false });
+      await retry;
+    });
+
+    it('a held turn ends its hold for a command at the head of the line', async () => {
+      await readThenFail();
+      claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => gate.promise);
+      const retry = handler.handleMessage(
+        message({ ts: '', text: '이전 작업을 이어서 진행합니다', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await tick();
+      const holdGate = claudeHandler.setHoldReleaseGate.mock.calls[0][0] as (key: string) => boolean;
+
+      await handler.handleMessage(message({ ts: '777.888', text: '$autoz 이거 해줘' }), say());
+
+      expect(holdGate(SESSION_KEY)).toBe(true);
+      gate.resolve({ hasPendingChoice: false });
+      await retry;
+    });
+
+    it('a halt a person has to lift still queues the message with its notice', async () => {
+      // A drained item failed: that halt waits for its Retry — a person lifts it, not the next run.
+      handlerAny.followupDispatcher.halts.set(SESSION_KEY, { reason: 'error', detail: 'item failed' });
+      const steerTurn = vi.fn().mockReturnValue(true);
+      claudeHandler.steerTurn = steerTurn;
+      const { settle } = await startBusyTurn();
+
+      await handler.handleMessage(message({ ts: '555.666', text: '이것도 같이 해줘' }), say());
+
+      expect(steerTurn).not.toHaveBeenCalled();
+      expect(items().find((item: any) => item.message.ts === '555.666').state).toBe('queued');
+      expect(receipts().join('\n')).toContain('자동 실행이 중단된 상태');
+      await settle();
+    });
+  });
+
+  /**
    * dev 2026-12-03 — a run failed with a message waiting in line behind it (an error no item carries: the lane's
    * halt is the one a healthy run lifts). A day later the person wrote again on the idle thread: their new message
    * ran, and at its boundary the drain handed out the day-old row — older words answered after newer ones, and in
@@ -5712,14 +5840,16 @@ describe('SlackHandler — follow-up queue host', () => {
         await settle();
       });
 
-      it('a turn that then ends without proof it ran still puts the row back in line', async () => {
+      // 06 §6.12 (dev 2026-12-04) — the read put the message in the session's transcript; a failed turn does not
+      // take it out, and the next turn resumes that transcript.
+      it('a turn that then ends without a healthy result leaves the read row read', async () => {
         const { uuid, settle } = await steerOne();
         signals().read(SESSION_KEY, uuid);
         await tick();
 
         await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
 
-        expect(items()[0].state).toBe('queued');
+        expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
         await settle();
       });
     });
@@ -5750,22 +5880,68 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     /**
-     * The host's settlement keeps the last word (06 §6.6 — a false `consumed` loses a message, a
-     * false `discarded` only runs it again). A `read` says the CLI handed the message over; when the
-     * turn's own result then says nothing proves it ran — an API error, an unhealthy result, a held
-     * turn that ended before the message's own result — the row goes back in line, as it did before
-     * the read receipt existed (review #1178).
+     * 06 §6.12 (dev 2026-12-04, work:C0AKY7W2UGZ:1795761693.117789) — a `read` says the CLI took the
+     * message off its queue and wrote it into the session's transcript. The turn then died on a pool
+     * 429 and its settlement said `discarded`; the row went back in line ("읽은 턴이 정상 종료되지
+     * 않아 큐로 되돌림"), sat there as waiting for an hour while the host retry already acted on it
+     * from the transcript, and the drain sent it to the model a second time at 12:05:47 KST.
+     * The read stands. Only the turn's own error handling dropping the SDK session sends it back.
      */
-    it("a read message goes back in line when the turn's settlement says it was discarded", async () => {
+    it("a read message stays read when the turn's settlement says it was discarded — the drain does not run it again", async () => {
       const { uuid, settle } = await steerOne();
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
       expect(items()[0].state).toBe('resolved');
 
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
 
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+      await settle();
+      for (let i = 0; i < 4; i++) await tick();
+      // Only the turn it was steered into ran — no turn of its own.
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+      expect(items()[0].state).toBe('resolved');
+    });
+
+    it("goes back in line when that turn's error handling drops the SDK session — the next turn would not see it", async () => {
+      const { uuid, itemId, settle } = await steerOne();
+      const seq = items()[0].seq;
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+
+      // The executor's error path (`clearSdkSession`: context overflow, image error, unusable resume).
+      handlerAny.streamExecutor.deps.onSdkSessionDropped(SESSION_KEY);
+
       const [item] = items();
-      expect(item.state).toBe('queued');
+      expect(item).toMatchObject({ id: itemId, seq, state: 'queued' });
+      expect(item.stateReason).toBe(SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON);
       expect(item.steerUuid).toBeUndefined();
+      // The healthy end of the run drains it once, as its own turn in the new conversation.
+      await settle();
+      for (let i = 0; i < 4; i++) await tick();
+      expect(startWithContinuation).toHaveBeenCalledTimes(2);
+      expect(items()[0].state).toBe('resolved');
+    });
+
+    it('a session dropped after the reading run settled reopens nothing — that run is over', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      await settle();
+      for (let i = 0; i < 4; i++) await tick();
+
+      handlerAny.streamExecutor.deps.onSdkSessionDropped(SESSION_KEY);
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
+    });
+
+    it('a session dropped in a turn that read nothing and failed nothing reopens nothing', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
+
+      handlerAny.streamExecutor.deps.onSdkSessionDropped(SESSION_KEY);
+
+      expect(items()[0]).toMatchObject({ state: 'resolved', stateReason: 'consumed' });
       await settle();
     });
 
@@ -7015,7 +7191,7 @@ describe('SlackHandler — follow-up queue host', () => {
 
     it('still says a halted drain will not run it — the one thing a reaction cannot carry', async () => {
       const { settle } = await startBusyTurn();
-      vi.spyOn(handlerAny.followupDispatcher, 'drainHalt').mockReturnValue({
+      vi.spyOn(handlerAny.followupDispatcher, 'steerBlockingHalt').mockReturnValue({
         reason: 'error',
         detail: '큐 저장 실패',
       } as never);
