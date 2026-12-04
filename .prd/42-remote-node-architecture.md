@@ -216,7 +216,8 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
   전부로 받지 않음). 노드가 오프라인이면 보내기 전에 "노드 오프라인". `hello.agentVersion`이 `NODE_READS_AGENT_VERSION`(0.2.0,
   `node-read-limits.ts`) 미만인 에이전트에는 보내지 않는다 — 그 전 에이전트는 `read`를 프로토콜 오류로 보고 control을 끊어 그 노드의 턴이
   모두 끝난다(리뷰 R1 #1611). hello 모양은 그대로라 옛 메인 ↔ 새 에이전트, 새 메인 ↔ 옛 에이전트 모두 디코드된다. 등록부 행이 마지막
-  hello의 `agentVersion`을 지녀, 오프라인 노드도 읽기 없이 지원 여부를 말한다(리뷰 R2 G4). 노드 카드의 GitHub 조회는 배치 `repo`만(G2).
+  hello의 `agentVersion`을 지녀, 오프라인 노드도 읽기 없이 지원 여부를 말한다(리뷰 R2 G4). 노드 카드의 GitHub 조회는 배치가 `repo`를 지닐
+  때만 그 저장소로 좁힌다(G2 · R3 H1). 한 노드에 동시에 나가는 `read`는 허브가 노드별로 4개까지(R3 H3, 노드는 답 8개를 쥔다).
 
 채널 토큰 (C2 · C3 · C4):
 
