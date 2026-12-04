@@ -14,9 +14,9 @@
  *   opened after its run ended.
  * - **progress** → `총 N 건 / 총 M 케이스 진행중`, each issue's status, the report link (`QA 리포트 (진행 중)` until
  *   the run is closed, then `최종 QA 리포트`).
- * - **stopped on a model error** (the host stamped `holderError`: its session waits for its own retry) → the running
- *   root says so under its header, with the error as the session kept it and when it retries; the line goes when the
- *   error does.
+ * - **stopped on an error** (the host stamped `holderError`: its session waits for its own retry, or its retries ran
+ *   out) → the running root says so under its header (`오류로 멈춤`), with the error as the session kept it (secrets
+ *   masked) and, while a retry is armed, when it retries; the line goes when the error does.
  * - **every end** → by what the run reported, not by how the lane was freed: all passed `QA 완료`, failures
  *   `QA 완료 — 실패 n`, unfinished issues `QA 미완` (with the producer's reason), never ran `QA 미실행`, given back
  *   `QA 중단`, nothing reported `QA 종료`; one result reply. A turn the host gave back while its session was stopped
@@ -270,8 +270,11 @@ interface RunView {
   error?: HolderLastError;
 }
 
-/** The first words of a running root's model-error line — a root closed as 기록 없음 drops the line by them. */
-const STOPPED_ON_ERROR = ':warning: 모델 호출 오류로 멈춤';
+/**
+ * The first words of a running root's error line — a root closed as 기록 없음 drops the line by them. Not "모델 호출
+ * 오류": the error a session stopped on may be Slack's or the bot's own as well as the model's.
+ */
+const STOPPED_ON_ERROR = ':warning: 오류로 멈춤';
 
 /** `HH:MM KST`. */
 function kstClock(ms: number): string {

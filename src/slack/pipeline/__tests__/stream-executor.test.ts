@@ -5427,6 +5427,31 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     expect(params.session.lastTurnError).toBeUndefined();
   });
 
+  it('a turn that ends on an SDK error result keeps that error — it is no completed turn', async () => {
+    async function* sdkErrorResult(): AsyncGenerator<any> {
+      yield {
+        type: 'result',
+        subtype: 'error_max_turns',
+        is_error: true,
+        errors: ['Reached maximum number of turns (8)'],
+        total_cost_usd: 0,
+        usage: {},
+      };
+    }
+    const deps = createDeps(sdkErrorResult);
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const params = createParams(say);
+    params.session.lastTurnError = { text: 'rate limit exceeded', at: 1 };
+
+    await executor.execute(params);
+
+    expect(params.session.lastTurnError).toEqual({
+      text: 'error_max_turns: Reached maximum number of turns (8)',
+      at: expect.any(Number),
+    });
+  });
+
   it('[T2] closes the turn when initial runtime status setup rejects', async () => {
     const deps = createDeps(() => toolFlowStream('Read'));
     deps.threadPanel.setStatus.mockRejectedValueOnce(new Error('initial status failed'));
@@ -7835,6 +7860,24 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
     expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
     expect(say).toHaveBeenCalledTimes(1);
     expect(say.mock.calls[0][0].text).toContain('컴팩트 실패');
+  });
+
+  it('a compaction that failed for good leaves its error on the session (lastTurnError)', async () => {
+    const deps = createRepairDeps(
+      'Error: Error during compaction: API Error: Server is temporarily limiting requests (not your usage limit)',
+    );
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const session = fallbackCompactSession();
+
+    await executor.execute(executeParams(session, say, '/compact'));
+
+    expect(session.lastTurnError).toEqual({
+      text:
+        'Compaction failed (surfaced as turn content): Error: Error during compaction: API Error: Server is ' +
+        'temporarily limiting requests (not your usage limit)',
+      at: expect.any(Number),
+    });
   });
 
   // Codex review (PR #1206): guard ORDER regression. A compaction failure

@@ -300,6 +300,22 @@ describe.each([
     expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
   });
 
+  it('the session keeps the error the halt stopped it on (lastTurnError), named from the flag', async () => {
+    const deps = createDeps(stream);
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const session = createSession();
+
+    await executor.execute(createParams(say, session));
+
+    expect(session.lastTurnError).toEqual({
+      text:
+        '세이프가드 에러 — 모델 Opus 5.5 (1M context) · Details reasoning_extraction · ' +
+        'Request ID req_011CggxYZxQ7TEBU95XW3X19',
+      at: session.safeguardHalt.atMs,
+    });
+  });
+
   it('T4 — labels it "세이프가드 에러" on the status, the thread notice and the turn card', async () => {
     const deps = createDeps(stream);
     const executor = new StreamExecutor(deps);

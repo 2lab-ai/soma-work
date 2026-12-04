@@ -23,6 +23,7 @@
  *   turn back (its thread hears `⏹`, the next entry is woken) — the same transitions the tools and the sweep use.
  */
 
+import { redactErrorText } from '@soma/common/logger';
 import type { WorkQueueEntry, WorkQueueHolder, WorkQueueLedger } from 'somalib/work-queue/ledger';
 import {
   emptyLedger,
@@ -136,12 +137,14 @@ function armedRetryError(s: RetryMarkers, now: number): HolderLastError | undefi
 const ERROR_SHOWN_MAX = 300;
 
 /**
- * A model error as Slack shows it: one line (whitespace collapsed), at most {@link ERROR_SHOWN_MAX} chars, `& < >`
- * escaped, in a code span — every other character as the error had it, so its codes and names read as they were
- * (`plain()` would drop `_ * < > |`). A backtick, which would end the span, becomes `'`.
+ * A model error as Slack shows it: secrets masked first (`redactErrorText`, the stream executor's masking — an armed
+ * retry's reason is kept unmasked, and these lines go to a team channel), then one line (whitespace collapsed), at
+ * most {@link ERROR_SHOWN_MAX} chars, `& < >` escaped, in a code span — every other character as the error had it, so
+ * its codes and names read as they were (`plain()` would drop `_ * < > |`). A backtick, which would end the span,
+ * becomes `'`.
  */
 export function errorSpan(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim();
+  const line = redactErrorText(text).replace(/\s+/g, ' ').trim();
   const chars = Array.from(line);
   const cut = chars.length > ERROR_SHOWN_MAX ? `${chars.slice(0, ERROR_SHOWN_MAX).join('')}…` : line;
   const safe = cut.replace(/`/g, "'").replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

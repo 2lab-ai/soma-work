@@ -801,4 +801,14 @@ describe('errorSpan — the error as it was, safe for Slack', () => {
     expect(errorSpan('z'.repeat(300))).toBe(`\`${'z'.repeat(300)}\``);
     expect(errorSpan('bad `code` here')).toBe("`bad 'code' here`");
   });
+
+  it('masks secrets first, as the stream executor does — an armed retry’s reason is kept unmasked', () => {
+    expect(errorSpan('upstream rejected token=abc123def456 · retry')).toBe('`upstream rejected [REDACTED] · retry`');
+    expect(errorSpan('401 for Bearer fixture123abc.def')).toBe('`401 for [REDACTED]`');
+    expect(errorSpan('bad sk-ant-oat01-abcdefghij here')).toBe('`bad [REDACTED sk-ant-oat01-...ghij] here`');
+    expect(errorSpan('bad sk-proj-abc123def456ghi here')).toBe('`bad [REDACTED] here`');
+    expect(releasedText({ queue: 'qa-dev2', id: 'wq-1' }, 'holder-idle', 'denied password: hunter2xyz')).toBe(
+      `${RELEASED_IDLE} — 마지막 오류: \`denied [REDACTED]\``,
+    );
+  });
 });

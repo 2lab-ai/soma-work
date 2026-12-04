@@ -160,6 +160,39 @@ export function redactAnthropicSecrets(input: unknown): unknown {
   return redactSecrets(input);
 }
 
+/**
+ * An error's text as it may be shown to people (a Slack post, a lane thread):
+ * {@link redactSecrets}, after the looser shapes an SDK error or its stderr
+ * carries — a private key block, a quoted JSON credential, terminal escapes,
+ * `Authorization:`/`Bearer` values, `token=`/`key:`/`password …` values,
+ * Slack and GitHub tokens, and any other provider's `sk-…` key (an
+ * Anthropic one is left to {@link redactSecrets}, which keeps its kind and
+ * last four). Looser than a log sink's redaction on purpose: in an error
+ * shown to a channel a false `[REDACTED]` costs less than a leak — "OAuth
+ * token has expired" reads "[REDACTED] has expired". Moved here from the
+ * stream executor's SDK-details sanitizer so every place that shows an error
+ * masks it the same way without loading the executor.
+ */
+export function redactErrorText(raw: string): string {
+  const loose = raw
+    .replace(
+      /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g,
+      '[REDACTED]',
+    )
+    .replace(
+      /(["'](?:authorization|[a-z0-9_-]*(?:key|token|secret|password|credential)s?)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+      '$1"[REDACTED]"',
+    )
+    .replace(/[\x1B\x9B](?:\[[0-9;]*[a-zA-Z]|\].*?(?:\x07|\x1B\\)|\([A-Z])/g, '') // strip ANSI
+    .replace(/(?:authorization|bearer)[=:\s]+\S+(?:\s+\S+)?/gi, '[REDACTED]') // auth headers ("Bearer <token>")
+    .replace(/(?:oauth|token|key|secret|password|credential)[=:\s]+\S+/gi, '[REDACTED]')
+    .replace(/\bxox[bpras]-[a-zA-Z0-9-]+/g, '[REDACTED]') // Slack tokens
+    .replace(/\bgh[pus]_[a-zA-Z0-9]+/g, '[REDACTED]') // GitHub PATs
+    .replace(/\bgithub_pat_[a-zA-Z0-9_]+/g, '[REDACTED]') // GitHub fine-grained PATs
+    .replace(/\bsk-(?!ant-)[A-Za-z0-9_-]{16,}/g, '[REDACTED]'); // other providers' `sk-…` keys
+  return redactSecrets(loose) as string;
+}
+
 function redactValue(value: unknown, seen: WeakSet<object>, ephemeral: readonly string[]): unknown {
   if (typeof value === 'string') {
     return redactString(value, ephemeral);

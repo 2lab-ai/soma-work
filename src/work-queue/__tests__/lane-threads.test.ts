@@ -20,6 +20,7 @@ import {
   type WorkQueueLedger,
 } from 'somalib/work-queue/ledger';
 import { describe, expect, it } from 'vitest';
+import { holderErrorOf } from '../host';
 import {
   type LaneThreadSlack,
   type LaneThreadState,
@@ -665,7 +666,7 @@ describe('LaneThreads — the model error that stopped a run is shown, verbatim'
   const SHOWN = `\`${ERROR}\``;
   /** 17:50 KST: T0 (14:20 KST) plus three and a half hours. */
   const RETRY_AT = T0 + 210 * 60_000;
-  const LIVE_LINE = `:warning: 모델 호출 오류로 멈춤 — ${SHOWN} · 17:50 KST 자동 재개 (2/3)`;
+  const LIVE_LINE = `:warning: 오류로 멈춤 — ${SHOWN} · 17:50 KST 자동 재개 (2/3)`;
   const updates = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.op === 'update').map((c) => c.text);
   /** A text with its per-thread nonce made fixed, so it can be compared whole. */
   const fixed = (text: string) => text.replace(/\[wq-1 [0-9a-f]{6}/g, '[wq-1 NONCE');
@@ -699,10 +700,10 @@ describe('LaneThreads — the model error that stopped a run is shown, verbatim'
     let l = await started(h);
     l = setHolderError(l, 'wq-1', { text: ERROR, retryAt: RETRY_AT, at: T0 + 2 });
     await h.threads.sync(l);
-    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 모델 호출 오류로 멈춤 — ${SHOWN} · 17:50 KST 자동 재개`);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${SHOWN} · 17:50 KST 자동 재개`);
     l = setHolderError(l, 'wq-1', { text: ERROR, at: T0 + 3 });
     await h.threads.sync(l);
-    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 모델 호출 오류로 멈춤 — ${SHOWN}`);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${SHOWN}`);
   });
 
   it('given back while stopped on it: the closed root and the result reply say why and the last error — and call the group that was called to start', async () => {
@@ -715,7 +716,7 @@ describe('LaneThreads — the model error that stopped a run is shown, verbatim'
     const closed = lastOf(updates(h)).split('\n');
     expect(closed[0]).toContain('QA 중단 · 1시간 30분');
     expect(closed[1]).toBe(`세션이 일을 하지 않음 — 마지막 오류: ${SHOWN}`);
-    expect(closed.join('\n')).not.toContain('모델 호출 오류로 멈춤');
+    expect(closed.join('\n')).not.toContain('오류로 멈춤');
     const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
     expect(results).toHaveLength(1);
     expect(fixed(results[0].text).split('\n')).toEqual([
@@ -753,8 +754,43 @@ describe('LaneThreads — the model error that stopped a run is shown, verbatim'
     l = setHolderError(l, 'wq-1', { text: 'rate_limit_error:\n *quota* <!channel> a|b & c', at: T0 + 2 });
     await h.threads.sync(l);
     expect(lastOf(updates(h)).split('\n')[1]).toBe(
-      ':warning: 모델 호출 오류로 멈춤 — `rate_limit_error: *quota* &lt;!channel&gt; a|b &amp; c`',
+      ':warning: 오류로 멈춤 — `rate_limit_error: *quota* &lt;!channel&gt; a|b &amp; c`',
     );
+  });
+
+  it('an armed retry’s reason (kept unmasked by the session) shows its secrets masked, in the root and the result reply', async () => {
+    const SECRETS = ['abc123def456', 'fixture123abc', 'abcdefghij', 'proj-zyx987wvu654'];
+    const reason =
+      'API Error: 401 upstream rejected token=abc123def456 · sent Bearer fixture123abc.def · ' +
+      'sk-ant-oat01-abcdefghij rejected, then sk-proj-zyx987wvu654tsr';
+    const masked =
+      '`API Error: 401 upstream rejected [REDACTED] · sent [REDACTED] [REDACTED sk-ant-oat01-...ghij] rejected, ' +
+      'then [REDACTED]`';
+    const h = harness();
+    let l = await started(h);
+    // What the probe reads of a session whose retry is armed for this run (`src/index.ts`).
+    const error = holderErrorOf(
+      {
+        sessionId: 'sess-1',
+        state: 'MAIN',
+        pendingRetryAt: RETRY_AT,
+        pendingRetrySessionId: 'sess-1',
+        pendingRetryDetail: { attempt: 2, maxAttempts: 3, reason },
+      },
+      T0 + 2,
+    );
+    if (!error) throw new Error('no armed error');
+    l = setHolderError(l, 'wq-1', { ...error, at: T0 + 2 });
+    await h.threads.sync(l);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${masked} · 17:50 KST 자동 재개 (2/3)`);
+    l = releaseByHost(l, [{ id: 'wq-1', reason: 'holder-idle', detail: error.text }], T0 + 90 * 60_000).ledger;
+    await h.threads.sync(l);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`세션이 일을 하지 않음 — 마지막 오류: ${masked}`);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(results[0].text.split('\n')[0]).toContain(`세션이 일을 하지 않음 — 마지막 오류: ${masked}.`);
+    const shown = [...h.calls.map((c) => c.text), ...h.posted.map((p) => p.text)].join('\n');
+    for (const secret of SECRETS) expect(shown).not.toContain(secret);
   });
 
   it('a root closed as 기록 없음 does not keep the live error line it last showed', async () => {
@@ -766,7 +802,7 @@ describe('LaneThreads — the model error that stopped a run is shown, verbatim'
     await h.threads.sync({ ...emptyLedger(), seq: 300 });
     const closed = lastOf(updates(h));
     expect(closed).toContain('QA 종료 (기록 없음)');
-    expect(closed).not.toContain('모델 호출 오류');
+    expect(closed).not.toContain('오류로 멈춤');
     expect(closed).not.toContain(ERROR);
   });
 

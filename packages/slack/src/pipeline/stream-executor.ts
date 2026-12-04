@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { displayLangOf, runWithDisplayLang, stripEchoedDisplayLangTag } from '@soma/common/i18n';
-import { Logger, redactAnthropicSecrets } from '@soma/common/logger';
+import { Logger, redactAnthropicSecrets, redactErrorText } from '@soma/common/logger';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -8,6 +8,7 @@ import {
   textIndicatesUsageLimit,
 } from '@soma/common/rate-limit';
 import {
+  formatSafeguardDetail,
   parseSafeguardFlag,
   type SafeguardFlagInfo,
   type SafeguardHalt,
@@ -3282,6 +3283,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       // Issue #122 followup: treat SDK result errors as failures
       const hasSdkError = !!streamResult.sdkResultError;
+      if (streamResult.sdkResultError) {
+        // The turn ended on an error that never threw: the session keeps it
+        // like one that did (`lastTurnError`, set before any await below);
+        // only a turn that completes clears it.
+        const { subtype, errors } = streamResult.sdkResultError;
+        session.lastTurnError = { text: this.turnErrorLine([subtype, ...errors].join(': ')), at: Date.now() };
+      }
 
       // Update reaction based on whether user choice is pending.
       // A choice this turn asked can already be answered before the turn ends
@@ -4362,6 +4370,15 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   ): Promise<undefined> {
     const halt: SafeguardHalt = { atMs: Date.now(), ...flag };
     session.safeguardHalt = halt;
+    // The halt stops the work until an admin lifts it: the session keeps the
+    // error like any turn that ended on one (`lastTurnError`). Named from the
+    // flag, not the error's first line — a thrown flag's first line is only
+    // "Claude Code process exited with code 1".
+    const what = formatSafeguardDetail(flag).replace(/`/g, '');
+    session.lastTurnError = {
+      text: this.turnErrorLine(what ? `${SAFEGUARD_ERROR_LABEL} — ${what}` : SAFEGUARD_ERROR_LABEL),
+      at: halt.atMs,
+    };
     // The lock belongs to the THREAD: when the session was closed or replaced
     // during this turn's teardown, lock the live one (or leave a tombstone),
     // and stop a turn it started (review R7, astra P1).
@@ -4567,6 +4584,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // transcript is still poisoned beyond repair → clear the SDK session so
     // the next turn starts clean instead of 400-ing forever.
     if ((error as any).compactTerminalFailure) {
+      // A compaction that failed for good stops the work like any other error:
+      // the session keeps it (`lastTurnError`) before anything here awaits.
+      session.lastTurnError = { text: this.turnErrorLine(error), at: Date.now() };
       const emptyBlock400 = Boolean((error as any).compactFailureIsEmptyBlock400);
       const restoredModel = session.fallbackCompactOriginalModel ?? null;
       const hadFallback = Boolean(session.fallbackCompactActive);
@@ -5831,26 +5851,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   private sanitizeSdkDetails(raw: string): string {
-    // Strip ANSI escape codes and mask non-Anthropic credentials locally;
-    // Anthropic tokens (sk-ant-{oat01,ort01,api03,admin01}-...) are handled
-    // by the shared `redactAnthropicSecrets` helper from logger.ts so every
-    // log path masks them the same way (W3-B consolidation).
-    const nonAnthropicSanitized = raw
-      .replace(
-        /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g,
-        '[REDACTED]',
-      )
-      .replace(
-        /(["'](?:authorization|[a-z0-9_-]*(?:key|token|secret|password|credential)s?)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
-        '$1"[REDACTED]"',
-      )
-      .replace(/[\x1B\x9B](?:\[[0-9;]*[a-zA-Z]|\].*?(?:\x07|\x1B\\)|\([A-Z])/g, '') // strip ANSI
-      .replace(/(?:authorization|bearer)[=:\s]+\S+(?:\s+\S+)?/gi, '[REDACTED]') // auth headers ("Bearer <token>")
-      .replace(/(?:oauth|token|key|secret|password|credential)[=:\s]+\S+/gi, '[REDACTED]')
-      .replace(/\bxox[bpras]-[a-zA-Z0-9-]+/g, '[REDACTED]') // Slack tokens
-      .replace(/\bgh[pus]_[a-zA-Z0-9]+/g, '[REDACTED]') // GitHub PATs
-      .replace(/\bgithub_pat_[a-zA-Z0-9_]+/g, '[REDACTED]'); // GitHub fine-grained PATs
-    return redactAnthropicSecrets(nonAnthropicSanitized) as string;
+    // The shared error-text redaction (`@soma/common/logger`): the loose shapes
+    // an SDK error or its stderr carries, then every shape the log sinks mask.
+    // One implementation, so the work queue host masks an error the same way.
+    return redactErrorText(raw);
   }
 
   /**
