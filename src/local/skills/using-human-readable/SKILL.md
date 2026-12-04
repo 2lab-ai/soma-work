@@ -12,9 +12,9 @@ A report exists so a person can see what happened and what to do next. If the re
 One HTML file. It holds the whole story and every detail, with the detail folded at the bottom; nothing says "see the thread". Fonts come from the system stack. A link the reader may follow is fine. From top to bottom:
 
 1. **Infographic first: the first screen.** It goes above every other element except the title, and it should fit a desktop screen and a phone screen. It holds:
-   - a **band**: the state in one or two words (on track / needs you / blocked / done), plus "as of" with an absolute date, time and zone;
+   - a **band**: the state in one or two words (on track / needs you / blocked / done), plus when it was true ("as of" a date and time);
    - **the headline**, one plain sentence that states the conclusion;
-   - **2 to 5 big numbers**, each with a plain label;
+   - **the big numbers** the reader needs, each with a plain label;
    - **graphic marks**: bars, progress, a flow or a timeline strip;
    - **the ask**: what a person must do — who, what, by when. Or the words "nothing needed from you".
 
