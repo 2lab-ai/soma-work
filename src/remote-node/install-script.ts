@@ -518,18 +518,30 @@ gh_in_distro() {
 # The command a person with administrator rights runs for these packages — with the GitHub CLI repository set up
 # first when gh is among them and the distro has none (review R1 of #1616), so run as printed it finishes the job.
 install_line() {
-  local repo=''
+  local repo='' first=''
   case "$1 " in
     *' gh '*) gh_in_distro || repo='yes' ;;
   esac
+  # The repository is fetched with curl over https: on a minimal box those two go in first (review R2 of #1616).
+  if [ -n "$repo" ]; then
+    case "$1 " in
+      *' curl '* | *' ca-certificates '*) first='yes' ;;
+    esac
+  fi
   case "$pm" in
     apt-get)
+      if [ -n "$first" ]; then
+        printf '%s' 'sudo apt-get update && sudo apt-get install -y curl ca-certificates && '
+      fi
       if [ -n "$repo" ]; then
         printf '%s' "sudo mkdir -p -m 755 /etc/apt/keyrings && curl -fsSL $GH_APT_KEY_URL | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null && sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg && echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] $GH_APT_REPO stable main\" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null && "
       fi
       echo "sudo apt-get update && sudo apt-get install -y$1"
       ;;
     dnf)
+      if [ -n "$first" ]; then
+        printf '%s' 'sudo dnf install -y curl ca-certificates && '
+      fi
       if [ -n "$repo" ]; then
         printf '%s' "sudo curl -fsSL -o /etc/yum.repos.d/gh-cli.repo $GH_RPM_REPO_URL && "
       fi
@@ -724,30 +736,32 @@ home_missing_or_empty() {
   fi
   [ -d "$agent_home" ] && [ ! -L "$agent_home" ] && [ -z "$(ls -A "$agent_home" 2>/dev/null)" ]
 }
-# The service's definition runs this very agent file: the plist, the unit, or the @reboot line names it.
-definition_runs_agent() {
-  if [ "$os" = mac ]; then
-    grep -F -- "$agent_js" "$plist" >/dev/null 2>&1
-    return
-  fi
-  if [ -f "$unit" ]; then
-    grep -F -- "$agent_js" "$unit" >/dev/null 2>&1
-    return
-  fi
-  have crontab || return 1
-  local lines
-  lines="$(crontab -l 2>/dev/null)" || return 1
-  printf '%s\n' "$lines" | grep -F -- "$CRON_MARKER" | grep -F -- "$agent_js" >/dev/null
-}
-# Complete (review R1 of #1616): this bundle on disk, the service defined to run it, loaded, and its running agent
+# Complete (review R1 and R2 of #1616): this bundle on disk; the service defined to run it (the agent reads its plist,
+# unit or @reboot line as the manager does), started by its manager on its own (systemd: enabled), loaded exactly once
+# (two launchd copies after a remote-login install and a desktop login are not complete), and its running agent
 # started from this very bundle — not merely "something runs".
 complete() {
   [ -f "$agent_js" ] && [ "$(sha256_of "$agent_js")" = "$AGENT_SHA256" ] || return 1
   case "$status_json" in *'"installed": true'*) ;; *) return 1 ;; esac
   case "$status_json" in *'"loaded": true'*) ;; *) return 1 ;; esac
+  case "$status_json" in *'"copies": 1,'*) ;; *) return 1 ;; esac
+  case "$status_json" in *'"enabled": true'*) ;; *) return 1 ;; esac
+  case "$status_json" in *'"runsAgent": true'*) ;; *) return 1 ;; esac
   case "$status_json" in *'"running": true'*) ;; *) return 1 ;; esac
   case "$status_json" in *"\"bundleSha256\": \"$AGENT_SHA256\""*) ;; *) return 1 ;; esac
-  definition_runs_agent
+}
+# Nothing is written through a link (review R2 of #1616): bin/, node/ and the agent file must be the home's own — a link
+# out of the home would have the update move, replace or delete what it points to.
+require_own_paths() {
+  local p
+  for p in "$agent_home/bin" "$agent_home/node" "$agent_js"; do
+    if [ -L "$p" ]; then
+      die "$p is a link: the installer writes only into the agent home's own folders and files; nothing was changed"
+    fi
+  done
+  if [ -e "$agent_home/bin" ] && [ ! -d "$agent_home/bin" ]; then
+    die "$agent_home/bin is not a folder: nothing was changed"
+  fi
 }
 
 # --- 6. into place ------------------------------------------------------------------------------------------------------
@@ -861,7 +875,21 @@ main() {
   lock="$\{agent_home}.install-lock"
   agent_js="$agent_home/bin/soma-agent.mjs"
   plist="$HOME/Library/LaunchAgents/$\{SERVICE_LABEL}.plist"
-  unit="$HOME/.config/systemd/user/$\{SYSTEMD_UNIT}"
+  # The user's systemd units: under the user manager's XDG_CONFIG_HOME, else this shell's, else ~/.config — as the
+  # agent places them (review R2 of #1616).
+  local config_home=''
+  if [ "$os" = linux ] && have systemctl; then
+    config_home="$(systemctl --user show-environment 2>/dev/null </dev/null | sed -n 's/^XDG_CONFIG_HOME=//p' || true)"
+  fi
+  case "$config_home" in
+    /*) ;;
+    *) config_home="$\{XDG_CONFIG_HOME:-}" ;;
+  esac
+  case "$config_home" in
+    /*) ;;
+    *) config_home="$HOME/.config" ;;
+  esac
+  unit="$config_home/systemd/user/$\{SYSTEMD_UNIT}"
   work_root="$HOME/soma-work"   # the agent's default work root (register makes it when it is missing)
   umask 077
   if [ -z "$token" ] && [ ! -e "$agent_home/credentials.json" ]; then
@@ -919,7 +947,7 @@ main() {
       if [ "$agent_home" = "$HOME/.soma-agent" ] && home_missing_or_empty; then
         place_node
         commit
-      elif [ -e "$agent_home" ] && read_status && home_is_agents; then
+      elif [ -e "$agent_home" ] && [ ! -L "$agent_home/node" ] && read_status && home_is_agents; then
         place_node
         commit
       fi
@@ -972,6 +1000,7 @@ main() {
     read_status || die "the agent cannot read $agent_home ($(head -c 400 "$work/status.err")): nothing in it was changed"
     home_is_agents || die "$agent_home is not the agent's own ($(home_why)): nothing in it was changed"
   fi
+  require_own_paths
   if [ -n "$fresh_node" ]; then
     place_node
   fi

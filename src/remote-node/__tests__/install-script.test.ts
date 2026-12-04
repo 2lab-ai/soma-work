@@ -304,7 +304,17 @@ function fakeAgentBundle(): Buffer {
       '  const damaged = marker !== null && marker.includes("not-the-agent");',
       '  const installed = process.env.FAKE_SERVICE_INSTALLED !== undefined ? on("FAKE_SERVICE_INSTALLED") : on("FAKE_SERVICE_LOADED");',
       '  const agent = { running: on("FAKE_AGENT_RUNNING"), ...(process.env.FAKE_RUNNING_SHA ? { bundleSha256: process.env.FAKE_RUNNING_SHA } : {}) };',
-      '  process.stdout.write(JSON.stringify({ registered: text !== null, agent, service: { label: "ai.2lab.soma-agent", kind: "launchd", definition: "-", installed, loaded: on("FAKE_SERVICE_LOADED") }, cliCache: [], homeKind: damaged ? "damaged" : "agent", ...(damaged ? { homeProblem: home + "/owned.json is not the agent\'s marker" } : {}) }, null, 2) + "\\n");',
+      // What the real agent reports since review R2 of #1616: copies loaded, enabled, and whether the definition (plist,
+      // unit or @reboot line) runs <home>/bin/soma-agent.mjs.
+      '  const agentJs = path.join(home, "bin", "soma-agent.mjs");',
+      '  const holds = (file) => { try { return fs.readFileSync(file, "utf8").includes(agentJs); } catch { return false; } };',
+      '  const unitFile = path.join(process.env.XDG_TEST_CONFIG || path.join(process.env.HOME, ".config"), "systemd", "user", "soma-agent.service");',
+      '  const { spawnSync } = await import("node:child_process");',
+      '  const cronRuns = () => { const r = spawnSync("crontab", ["-l"], { encoding: "utf8" }); return r.status === 0 && r.stdout.split("\\n").some((l) => l.includes("soma-agent (ai.2lab.soma-agent)") && l.includes(agentJs)); };',
+      '  const runsAgent = holds(path.join(process.env.HOME, "Library", "LaunchAgents", "ai.2lab.soma-agent.plist")) || holds(unitFile) || cronRuns();',
+      '  const copies = process.env.FAKE_SERVICE_COPIES ? Number(process.env.FAKE_SERVICE_COPIES) : on("FAKE_SERVICE_LOADED") ? 1 : 0;',
+      '  const enabled = installed && process.env.FAKE_SERVICE_ENABLED !== "0";',
+      '  process.stdout.write(JSON.stringify({ registered: text !== null, agent, service: { label: "ai.2lab.soma-agent", kind: "launchd", definition: "-", installed, loaded: on("FAKE_SERVICE_LOADED"), copies, enabled, runsAgent }, cliCache: [], homeKind: damaged ? "damaged" : "agent", ...(damaged ? { homeProblem: home + "/owned.json is not the agent\'s marker" } : {}) }, null, 2) + "\\n");',
       '  process.exit(0);',
       '}',
       'if (process.env.FAKE_AGENT_OWNERSHIP === "1" && process.argv[2] === "register") {',
@@ -340,7 +350,7 @@ function fakeAgentBundle(): Buffer {
       '}',
       // install-service on Linux (#1610): the unit it would write, before it fails or succeeds.
       'if (process.env.FAKE_AGENT_UNIT === "1" && process.argv[2] === "install-service") {',
-      '  const unit = path.join(process.env.HOME, ".config", "systemd", "user", "soma-agent.service");',
+      '  const unit = path.join(process.env.XDG_TEST_CONFIG || path.join(process.env.HOME, ".config"), "systemd", "user", "soma-agent.service");',
       '  fs.mkdirSync(path.dirname(unit), { recursive: true });',
       '  fs.writeFileSync(unit, "[Unit] this run: " + process.argv[1] + "\\n");',
       '}',
@@ -794,10 +804,15 @@ describe('running it', { timeout: 60_000 }, () => {
         'utf8',
       );
       expect(systemd).toContain("export const SYSTEMD_UNIT = 'soma-agent.service';");
-      expect(systemd).toContain("path.join(userHome, '.config', 'systemd', 'user', SYSTEMD_UNIT)");
+      // Under the user manager's XDG_CONFIG_HOME, else this process's, else ~/.config (review R2 of #1616).
+      expect(systemd).toContain("return path.join(configHome, 'systemd', 'user', SYSTEMD_UNIT);");
+      expect(systemd).toContain(
+        'const fromManager = shown.status === 0 ? shown.stdout.match(/^XDG_CONFIG_HOME=(.+)$/m)?.[1] : undefined;',
+      );
       expect(script).toContain("SYSTEMD_UNIT='soma-agent.service'");
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the script's own shell expansion.
-      expect(script).toContain('unit="$HOME/.config/systemd/user/${SYSTEMD_UNIT}"');
+      expect(script).toContain('unit="$config_home/systemd/user/${SYSTEMD_UNIT}"');
+      expect(script).toContain("sed -n 's/^XDG_CONFIG_HOME=//p'");
     });
   });
 
@@ -1896,6 +1911,8 @@ describe('the one-script installer (#1610)', { timeout: 60_000 }, () => {
       expect(run.status).not.toBe(0);
       expect(fs.readFileSync(unit, 'utf8')).toBe('[Unit] the earlier one\n');
       expect(log('systemctl.log')).toEqual([
+        // Where the user's units are: the user manager's XDG_CONFIG_HOME (review R2 of #1616).
+        'systemctl --user show-environment',
         'systemctl --user is-active --quiet soma-agent.service',
         'systemctl --user daemon-reload',
         'systemctl --user restart soma-agent.service',
@@ -2076,5 +2093,156 @@ describe('a failed service step on Linux: the crontab and the earlier agent (rev
         }
       }
     }
+  });
+});
+
+// Review R2 of #1616 (installer side).
+describe('review R2 of #1616: complete means one enabled copy; nothing replaced through a link; the admin order', {
+  timeout: 60_000,
+}, () => {
+  async function goodScript() {
+    const bundle = fakeAgentBundle();
+    const host = await bundleHost(bundle);
+    const sha = createHash('sha256').update(bundle).digest('hex');
+    return { bundle, sha, script: renderInstallScript({ publicUrl: host.url, bundleSha256: sha }) };
+  }
+  const agentHome = () => path.join(home, '.soma-agent');
+  const agentJs = () => path.join(agentHome(), 'bin', 'soma-agent.mjs');
+  function registeredWith(bundle: Buffer | undefined): void {
+    fs.mkdirSync(agentHome(), { mode: 0o700, recursive: true });
+    fs.writeFileSync(path.join(agentHome(), 'owned.json'), '{}\n');
+    fs.writeFileSync(path.join(agentHome(), 'credentials.json'), '{}\n', { mode: 0o600 });
+    if (bundle) {
+      fs.mkdirSync(path.join(agentHome(), 'bin'));
+      fs.writeFileSync(agentJs(), bundle);
+    }
+  }
+  const running = (sha: string) => ({ FAKE_SERVICE_LOADED: '1', FAKE_AGENT_RUNNING: '1', FAKE_RUNNING_SHA: sha });
+
+  it('J1: macOS with two loaded copies (a remote-login install, then a desktop login) is not complete — install-service runs', async () => {
+    const { bundle, sha, script } = await goodScript();
+    registeredWith(bundle);
+    const plist = path.join(home, 'Library', 'LaunchAgents', 'ai.2lab.soma-agent.plist');
+    fs.mkdirSync(path.dirname(plist), { recursive: true });
+    fs.writeFileSync(plist, `<plist><string>${agentJs()}</string></plist>\n`);
+    const one = await runInstaller(script, [], { ...running(sha), FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+    expect(one.stdout).toContain('already installed');
+    const two = await runInstaller(script, [], {
+      ...running(sha),
+      FAKE_SERVICE_COPIES: '2',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+    });
+    expect(two.status).toBe(0);
+    expect(two.stdout).not.toContain('already installed');
+    expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'status', 'install-service']);
+  });
+
+  it('J5: Linux, a unit that runs this bundle but is disabled is not complete — install-service runs', async () => {
+    const { bundle, sha, script } = await goodScript();
+    registeredWith(bundle);
+    const unit = path.join(home, '.config', 'systemd', 'user', 'soma-agent.service');
+    fs.mkdirSync(path.dirname(unit), { recursive: true });
+    fs.writeFileSync(unit, `ExecStart="/usr/bin/node" "${agentJs()}" "run"\n`);
+    const run = await runInstaller(script, [], {
+      FAKE_UNAME_S: 'Linux',
+      ...running(sha),
+      FAKE_SERVICE_ENABLED: '0',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+    });
+    expect(run.status).toBe(0);
+    expect(agentCalls().map((c) => c.argv[0])).toEqual(['status', 'install-service']);
+  });
+
+  for (const [what, link] of [
+    ['bin/ is a link out of the home', 'bin'],
+    ['bin/soma-agent.mjs is a link out of the home', 'bin/soma-agent.mjs'],
+  ] as const) {
+    it(`J2: ${what} — stops before replacing anything; what the link points to is untouched`, async () => {
+      const { script } = await goodScript();
+      registeredWith(undefined);
+      const outside = path.join(root, 'outside');
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, 'soma-agent.mjs'), 'someone else’s file\n');
+      if (link === 'bin') fs.symlinkSync(outside, path.join(agentHome(), 'bin'));
+      else {
+        fs.mkdirSync(path.join(agentHome(), 'bin'));
+        fs.symlinkSync(path.join(outside, 'soma-agent.mjs'), agentJs());
+      }
+      const before = tree(outside);
+      const run = await runInstaller(script, [], { FAKE_AGENT_LOG: path.join(root, 'agent.log') });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/is a link/);
+      expect(tree(outside)).toEqual(before);
+      expect(agentCalls().map((c) => c.argv[0])).toEqual(['status']);
+    });
+  }
+
+  it('J2: node/ is a link out of the home (a Node.js to put in) — stops; the folder it points to is untouched', async () => {
+    standInNodejsOrg('none', 'linux');
+    const { script } = await goodScript();
+    registeredWith(undefined);
+    const outside = path.join(root, 'outside-node');
+    fs.mkdirSync(path.join(outside, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'bin', 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    fs.symlinkSync(outside, path.join(agentHome(), 'node'));
+    const before = tree(outside);
+    const run = await runInstaller(script, [], {
+      FAKE_UNAME_S: 'Linux',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      PATH: [fakeBin, toolsDir, sysNoNode].join(':'),
+    });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/is a link/);
+    expect(tree(outside)).toEqual(before);
+    expect(fs.readlinkSync(path.join(agentHome(), 'node'))).toBe(outside);
+  });
+
+  it('J6: no curl and no gh on a minimal box, no root rights: curl and ca-certificates first, then the GitHub CLI repository, then gh', async () => {
+    fs.rmSync(path.join(toolsDir, 'gh'));
+    // No curl on PATH: the system tools without it.
+    const sys = path.join(root, 'sys-no-curl');
+    fs.mkdirSync(sys);
+    for (const name of fs.readdirSync(sysDir))
+      if (name !== 'curl') fs.symlinkSync(fs.readlinkSync(path.join(sysDir, name)), path.join(sys, name));
+    writeExecutable('sudo', '#!/bin/sh\nexit 1\n');
+    writeExecutable('apt-get', '#!/bin/sh\nexit 0\n');
+    writeExecutable('dpkg', '#!/bin/sh\necho amd64\n');
+    writeExecutable('apt-cache', '#!/bin/sh\nprintf "gh:\\n  Candidate: (none)\\n"\n');
+    const { script } = await goodScript();
+    const run = await runInstaller(script, ['--token', 'swreg_x'], {
+      FAKE_UNAME_S: 'Linux',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+      PATH: [fakeBin, toolsDir, sys].join(':'),
+    });
+    expect(run.status).not.toBe(0);
+    const line = run.stderr.split('\n').find((l) => l.startsWith('  sudo ')) as string;
+    const first = line.indexOf('sudo apt-get install -y curl');
+    const repo = line.indexOf('githubcli-archive-keyring.gpg');
+    const last = line.lastIndexOf('sudo apt-get install -y');
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(repo).toBeGreaterThan(first);
+    expect(last).toBeGreaterThan(repo);
+    expect(line.slice(last)).toMatch(/ gh( |$)/);
+  });
+
+  it('bot R2: the user manager’s XDG_CONFIG_HOME — a failed service step puts the earlier unit back there', async () => {
+    const xdg = path.join(root, 'xdg');
+    const unit = path.join(xdg, 'systemd', 'user', 'soma-agent.service');
+    fs.mkdirSync(path.dirname(unit), { recursive: true });
+    fs.writeFileSync(unit, '[Unit] the earlier one\n');
+    writeExecutable(
+      'systemctl',
+      `#!/bin/sh\necho "systemctl $*" >> "${root}/systemctl.log"\nif [ "$2" = show-environment ]; then echo "XDG_CONFIG_HOME=${xdg}"; fi\nexit 0\n`,
+    );
+    const { script } = await goodScript();
+    const run = await runInstaller(script, ['--token', 'swreg_x'], {
+      FAKE_UNAME_S: 'Linux',
+      FAKE_AGENT_UNIT: '1',
+      XDG_TEST_CONFIG: xdg,
+      FAKE_AGENT_FAIL: 'install-service',
+      FAKE_AGENT_LOG: path.join(root, 'agent.log'),
+    });
+    expect(run.status).not.toBe(0);
+    expect(fs.readFileSync(unit, 'utf8')).toBe('[Unit] the earlier one\n');
   });
 });
