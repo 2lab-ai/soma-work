@@ -247,6 +247,79 @@ describe('RN-8 — a node turn’s conversation mirror (main side)', () => {
     await waitFor(() => mirror.proven(PLACEMENT.nodeId, SID).complete, 'proven again');
   });
 
+  it('N3 — the spawn waits for the previous turn’s judgment: it says the sealed copy is held', async () => {
+    const first = await spawnTurn(['--print']);
+    const text = 'y'.repeat(150_000);
+    for (let at = 0; at < text.length; at += 65_536) {
+      first.pair.node.send({
+        ch: 'mirror',
+        type: 'piece',
+        file: `${SID}.jsonl`,
+        offset: at,
+        data: toWireData(Buffer.from(text.slice(at, at + 65_536))),
+      });
+    }
+    first.pair.node.send({
+      ch: 'mirror',
+      type: 'seal',
+      files: [{ file: `${SID}.jsonl`, size: text.length, sha256: sha(text) }],
+    });
+    const exited = new Promise((resolve) => first.child.on('exit', resolve));
+    first.pair.node.send({ type: 'exit', code: 0, signal: null, cleared: true });
+    await exited;
+    // Its frames are all in; its judgment (hashing the copy) is still under way. The next turn's spawn is built now.
+    expect(mirror.proven(PLACEMENT.nodeId, SID).complete).toBe(false);
+    const second = await spawnTurn([`--resume=${SID}`]);
+    expect(second.spawn.mirror).toEqual({ held: [{ file: `${SID}.jsonl`, size: text.length, sha256: sha(text) }] });
+  });
+
+  it('an agent downgraded while the connection opens: no spawn reaches it, the turn fails (it does not hang)', async () => {
+    let release: (channel: FrameChannel) => void = () => undefined;
+    const turns = createNodeTurns({
+      hub: {
+        openChannel: () =>
+          new Promise<FrameChannel>((resolve) => {
+            release = resolve;
+          }),
+      },
+      tokens,
+      git,
+      nodes: () => ({ owner: OWNER, workRoot: WORK_ROOT }),
+      notifyOwner: async () => undefined,
+      cliVersion: '2.1.321',
+      sdkVersion: '0.3.321',
+      models: () => ['m'],
+      agentVersion: () => agentVersion,
+      mirror: () => mirror,
+    });
+    const prepared = turns.prepare({
+      sessionOwner: OWNER,
+      sessionKey: SESSION,
+      placement: PLACEMENT,
+      mainEnv: { PATH: '/usr/bin', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1/x', ANTHROPIC_API_KEY: 'owner-key-1539' },
+      speaker: OWNER,
+    });
+    const child = prepared.factory({
+      command: '/main/claude',
+      args: ['--print'],
+      cwd: prepared.cwd,
+      env: prepared.env,
+      signal: new AbortController().signal,
+    });
+    const errors: Error[] = [];
+    child.on('error', (error: Error) => errors.push(error));
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    // The node reconnects with an older agent before its data connection comes.
+    agentVersion = '0.2.0';
+    const pair = channelPair();
+    await new Promise((r) => setTimeout(r, 20));
+    release(pair.main);
+    await exited;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pair.node.received.some((f) => f.type === 'spawn')).toBe(false);
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
   it('no mirror installed (a switch off): the spawn is as before — no `mirror`', async () => {
     const { spawn } = await spawnTurn(['--print'], false);
     expect(spawn).not.toHaveProperty('mirror');

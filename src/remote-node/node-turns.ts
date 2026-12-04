@@ -454,29 +454,33 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const mirrorTurn = mirrorTurns.get(turnId);
           mirrorTurns.delete(turnId);
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
-          const opened = admitted.then(() => {
-            const now = options.nodes(placement.nodeId);
-            if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
-              throw new Error('the placed node is no longer the card owner’s');
-            }
-            // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
-            // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
-            return options.hub
-              .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
-              .catch((error: unknown) => {
-                if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
-                throw error;
-              })
-              .then((opened) => {
-                // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
-                // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
-                if (mirrorTurn && !nodeMirrors()) {
-                  opened.close('the node’s agent no longer mirrors');
-                  throw new Error('the node’s agent changed to one that does not mirror the conversation');
-                }
-                return opened;
-              });
-          });
+          // RN-8 (review R1 of #1627, N3) — the spawn says what the mirror holds only once its claim is made in order
+          // (the previous turn on the session settled): the frame waits in the deferred channel until then.
+          const opened = admitted
+            .then(() => mirrorTurn?.ready)
+            .then(() => {
+              const now = options.nodes(placement.nodeId);
+              if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
+                throw new Error('the placed node is no longer the card owner’s');
+              }
+              // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
+              // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
+              return options.hub
+                .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
+                .catch((error: unknown) => {
+                  if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
+                  throw error;
+                })
+                .then((opened) => {
+                  // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
+                  // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
+                  if (mirrorTurn && !nodeMirrors()) {
+                    opened.close('the node’s agent no longer mirrors');
+                    throw new Error('the node’s agent changed to one that does not mirror the conversation');
+                  }
+                  return opened;
+                });
+            });
           const channel = deferredChannel(opened);
           const split = splitTurnChannel(channel);
           const api = createApiEndpoint({ binding, upstream, models }, (frame) => split.sendTurnFrame(frame), {
