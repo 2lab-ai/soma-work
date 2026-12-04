@@ -715,6 +715,8 @@ export class RemoteNodeHub {
         cores: hello.cores,
         memBytes: hello.memBytes,
         workRoot: hello.workRoot,
+        // RN-7 (review R2 of #1611, G4) — whether it answers reads, said of it while it is offline too.
+        agentVersion: hello.agentVersion,
       });
     } catch (error) {
       logger.warn('Could not record a node hello', { nodeId, error: (error as Error)?.name });

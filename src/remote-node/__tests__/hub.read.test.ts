@@ -121,6 +121,8 @@ describe('hub.read (RN-7)', () => {
   it('review R1 of #1611 (F1): an agent before RN-7 is never sent a read — refused here, its control and turns untouched', async () => {
     const { id, peer } = await online('0.1.0');
     expect(main.services.hub.answersReads(id)).toBe(false);
+    // Review R2 of #1611 (G4): the hello's version is kept on the node's row — what is said of it while it is offline.
+    expect(main.services.registry.get(id)?.agentVersion).toBe('0.1.0');
     // A turn's data connection is open on that node.
     const opening = main.services.hub.openChannel(id, {
       sessionKey: 'work:C1:1.1',

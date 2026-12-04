@@ -128,6 +128,7 @@ import { getArtifactStore } from './conversation/artifacts';
 import {
   conversationCardFinder,
   setCodeChangesNodeFiles,
+  setCodeChangesNodeSupport,
   setCodeChangesRefresher,
   setCodeChangesSessionOf,
 } from './conversation/code-changes-routes';
@@ -2725,10 +2726,19 @@ async function start() {
         if (!reads) throw new Error('the remote-node services have no node card reads');
         nodeCardReads = reads;
         setCodeChangesNodeFiles((card, rel) => reads(card).readFile(rel));
+        // Review R2 of #1611 (G4): a node whose agent predates the reads is said unsupported to whoever sees the card.
+        setCodeChangesNodeSupport((card) => {
+          try {
+            return reads(card).answersReads();
+          } catch {
+            return true;
+          }
+        });
         timing('Node card reads on (변경점, PR links, files and artifacts from the node)');
       } catch (error) {
         nodeCardReads = undefined;
         setCodeChangesNodeFiles(undefined);
+        setCodeChangesNodeSupport(undefined);
         logger.error('Node card reads not started — a node card’s 변경점 say they are not supported yet', {
           error: (error as Error)?.message ?? String(error),
         });

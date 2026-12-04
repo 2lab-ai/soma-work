@@ -121,6 +121,7 @@ describe('code changes API — a node card (RN-7)', () => {
     routes.setCodeChangesRefresher(undefined);
     routes.setCodeChangesSessionOf(undefined);
     routes.setCodeChangesNodeFiles(undefined);
+    routes.setCodeChangesNodeSupport(undefined);
     delete process.env.ADMIN_USERS;
     await web.stopWebServer();
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
@@ -192,6 +193,32 @@ describe('code changes API — a node card (RN-7)', () => {
     const file = await get('/api/dashboard/session/conv-1/changes/node-file?path=repo%2Fa.txt', owner);
     expect(file.statusCode).toBe(409);
     expect(JSON.parse(file.body).code).toBe('node_card_unsupported');
+  });
+
+  it('review R2 of #1611 (G4): a node whose agent predates the reads, by its stored hello — 409 to anyone who sees the card, nothing asked', async () => {
+    const asked: unknown[] = [];
+    routes.setCodeChangesNodeSupport((card) => {
+      asked.push(card);
+      return false;
+    });
+    const stranger = await signIn('U_STRANGER');
+    for (const url of [
+      '/api/dashboard/session/conv-1/changes',
+      '/api/dashboard/session/conv-1/changes/file?repo=acme%2Fweb&path=src%2Fa.ts',
+    ]) {
+      const res = await get(url, stranger);
+      expect(res.statusCode, url).toBe(409);
+      expect(JSON.parse(res.body)).toEqual({
+        code: 'node_card_unsupported',
+        error: '노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)',
+      });
+    }
+    expect(asked.length).toBeGreaterThan(0);
+    expect(refresher).not.toHaveBeenCalled();
+    expect(nodeFiles).not.toHaveBeenCalled();
+    // One that answers reads: as before.
+    routes.setCodeChangesNodeSupport(() => true);
+    expect((await get('/api/dashboard/session/conv-1/changes', stranger)).statusCode).toBe(200);
   });
 
   describe('a file of the card’s folder, from the node (owner and admins)', () => {

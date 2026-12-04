@@ -84,6 +84,18 @@ export function setCodeChangesNodeFiles(fn: NodeFiles | undefined): void {
   nodeFiles = fn;
 }
 
+/**
+ * RN-7 (review R2 of #1611, G4) — whether a node card's node answers reads, by its stored hello (no read is sent): one
+ * whose agent predates RN-7 is answered 409 `node_card_unsupported` for anyone who sees the card. Unset: it does.
+ */
+type NodeSupport = (card: CardLike) => boolean;
+let nodeSupport: NodeSupport | undefined;
+
+/** RN-7 (review R2 of #1611, G4) — the daemon's judgement of a node card's node (index.ts, with the node reads). */
+export function setCodeChangesNodeSupport(fn: NodeSupport | undefined): void {
+  nodeSupport = fn;
+}
+
 const isNodeCard = (card: CardLike | undefined): card is CardLike =>
   card?.nodePlacement !== undefined && card?.nodePlacement !== null;
 
@@ -153,7 +165,10 @@ export async function registerCodeChangesRoutes(
     }
     const card = sessionOf?.(conversationId, record);
     // #1533 (R21) — without the node reads a node card's checkouts are nowhere here: nothing of this host answers.
-    const onNode = nodeFiles ? undefined : nodeCardUnsupported(card, 'code-changes');
+    const onNode =
+      nodeFiles && !(isNodeCard(card) && nodeSupport && !nodeSupport(card))
+        ? undefined
+        : nodeCardUnsupported(card, 'code-changes');
     if (onNode) {
       reply.status(409).send({ error: onNode, code: 'node_card_unsupported' });
       return undefined;

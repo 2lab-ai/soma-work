@@ -18,6 +18,7 @@ import * as path from 'node:path';
 import type { CheckoutInput, CheckoutRead, PrHead } from '@soma/remote-node/checkout-changes';
 import type { Checkout } from '@soma/remote-node/checkout-dirs';
 import { isNodeRelativePath } from '@soma/remote-node/frames';
+import { agentAnswersReads } from '@soma/remote-node/node-read-limits';
 import {
   decodeCheckoutDirsAnswer,
   decodeCheckoutReadAnswer,
@@ -54,6 +55,8 @@ export interface NodeReadRow {
   readonly owner: string;
   readonly workRoot: string;
   readonly revokedAt?: string;
+  /** The agent version of the node's last hello (review R2 of #1611, G4). */
+  readonly agentVersion?: string;
 }
 
 /** A card as the reader sees it: its owner and its placement (a live session, or an archived one). */
@@ -68,7 +71,10 @@ export interface NodeCardReader {
   /** The card's folder on the node (its placement's `workDir`). */
   readonly folder: string;
   online(): boolean;
-  /** Whether the node's agent answers reads: one from before RN-7 is never sent one (review R1 of #1611). */
+  /**
+   * Whether the node's agent answers reads: one from before RN-7 is never sent one (review R1 of #1611) — online by its
+   * live hello, offline by the last hello its row keeps (review R2, G4); no hello kept: no.
+   */
   answersReads(): boolean;
   /** The folder's checkouts (the folder itself included), as node paths. */
   listCheckoutDirs(): Promise<{ dirs: string[]; complete: boolean }>;
@@ -163,7 +169,10 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       nodeId,
       folder,
       online: () => deps.hub.isOnline(nodeId),
-      answersReads: () => (deps.hub.answersReads ? deps.hub.answersReads(nodeId) : deps.hub.isOnline(nodeId)),
+      answersReads: () =>
+        deps.hub.isOnline(nodeId)
+          ? (deps.hub.answersReads?.(nodeId) ?? true)
+          : agentAnswersReads(deps.nodes(nodeId)?.agentVersion),
       async listCheckoutDirs() {
         const answer = decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: relFolder }));
         return { dirs: answer.dirs.map(nodePath), complete: answer.complete };

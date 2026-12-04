@@ -139,6 +139,15 @@ describe('the node card reader (RN-7)', () => {
     })(CARD);
     expect(old.answersReads()).toBe(false);
     await expect(old.readFile('a')).rejects.toThrow(NodeReadsUnsupportedError);
+    // Review R2 of #1611 (G4): offline, the node's stored hello says whether its agent answers reads — nothing is sent.
+    const stored = (agentVersion?: string) =>
+      createNodeCardReads({
+        hub: fakeHub({}, { online: false }).hub,
+        nodes: () => ({ ...ROW, ...(agentVersion ? { agentVersion } : {}) }),
+      })(CARD);
+    expect(stored('0.1.0').answersReads()).toBe(false);
+    expect(stored(undefined).answersReads()).toBe(false);
+    expect(stored('0.2.0').answersReads()).toBe(true);
     const lying = createNodeCardReads({
       hub: fakeHub({ 'checkout-dirs': { dirs: ['../../etc'], complete: true } }).hub,
       nodes: () => ROW,
