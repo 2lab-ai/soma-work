@@ -539,6 +539,16 @@ export class ArtifactStore {
     const fileId = input.slackFileId;
     const reservation = fileId ? `${conversationId}|file:${fileId}` : undefined;
     if (reservation && (this.reserved.has(reservation) || this.knowsSlackFile(conversationId, fileId as string))) {
+      // RN-7 (review R3 of #1611, H4): an upload recorded without bytes (a node card's, its node reads not up then) takes
+      // verified bytes of the same file when they come — never replacing bytes already kept.
+      if (input.snapshot && !this.reserved.has(reservation)) {
+        this.reserved.add(reservation);
+        try {
+          if (await this.fillUnstored(conversationId, fileId as string, input.snapshot, input)) return null;
+        } finally {
+          this.reserved.delete(reservation);
+        }
+      }
       await this.discardSnapshot(conversationId, input.snapshot);
       return null;
     }
@@ -672,6 +682,43 @@ export class ArtifactStore {
   }
 
   /** A Slack file already recorded — as a version, or as an unchanged re-send of one. */
+  /**
+   * RN-7 (review R3 of #1611, H4) — the entry of Slack file `fileId` kept without bytes takes `snap` when it is verified
+   * as the bytes Slack got (the hash recorded or reported; else the size recorded or reported). True when it did; false
+   * leaves everything as it was (the caller drops the snapshot). An entry with bytes is never touched.
+   */
+  private async fillUnstored(
+    conversationId: string,
+    fileId: string,
+    snap: ArtifactSnapshot,
+    input: { readonly size?: number; readonly sha256?: string },
+  ): Promise<boolean> {
+    const entry = this.files(conversationId).find((a) => a.slackFileId === fileId);
+    if (!entry || entry.stored) return false;
+    const sha = entry.sha256 ?? (isSha256Hex(input.sha256) ? input.sha256 : undefined);
+    const size =
+      entry.size > 0 ? entry.size : typeof input.size === 'number' && input.size > 0 ? input.size : undefined;
+    if (sha ? snap.sha256 !== sha : size === undefined || snap.size !== size) return false;
+    if (!(await this.adopt(conversationId, snap, size))) return false;
+    // Nothing awaits from here to the index write.
+    const live = this.files(conversationId).find((a) => a.slackFileId === fileId);
+    if (!live || live.stored) {
+      await this.unlinkUnreferenced(conversationId, [snap.id]);
+      return false;
+    }
+    live.stored = true;
+    if (snap.id !== live.id) live.blob = snap.id;
+    if (!live.sha256 && snap.sha256) live.sha256 = snap.sha256;
+    if (!live.size) live.size = snap.size;
+    if (!this.persistLogged(conversationId)) {
+      live.stored = false;
+      delete live.blob;
+      await this.unlinkUnreferenced(conversationId, [snap.id]);
+      return false;
+    }
+    return true;
+  }
+
   private knowsSlackFile(conversationId: string, fileId: string): boolean {
     return this.files(conversationId).some((a) => a.slackFileId === fileId || a.resentFileIds?.includes(fileId));
   }

@@ -230,4 +230,63 @@ describe('a node card’s artifacts (RN-7)', () => {
     expect(artifact.stored).toBe(true);
     expect(fs.readFileSync(store.blobPath('main-conv', artifact.id) as string, 'utf8')).toBe('THIS HOST’S FILE');
   });
+
+  it('review R3 of #1611 (H4): a live upload recorded while the reads were down gets its bytes from the backfill once they are up', async () => {
+    const card = { ownerId: 'U1', nodePlacement: { nodeId: 'node_a', workDir: path.dirname(nodePath) } };
+    const fromNode = Buffer.from('THE NODE’S CHART, LIVE THEN BACKFILLED');
+    let reads: ((c: unknown) => { artifactBytes: (p: string) => Promise<Buffer | null> }) | undefined;
+    setArtifactSnapshotSource(
+      nodeCardSnapshotSource({
+        cardOf: async (conversationId) => (conversationId === 'node-conv' ? card : undefined),
+        reads: () => reads,
+      }),
+    );
+    // Live, while the node reads are not up: listed with its Slack file id, no bytes.
+    await upload('node-conv', fromNode.length);
+    const [live] = store.list('node-conv');
+    expect(live).toMatchObject({ stored: false, slackFileId: 'F1' });
+    // The reads come up; the backfill of the same upload brings the node's bytes for that file id.
+    reads = () => ({ artifactBytes: async () => fromNode });
+    const entries = [
+      { kind: 'tool', tool: 'mcp__slack-mcp__send_media', text: 'send', raw: JSON.stringify({ file_path: nodePath }) },
+      {
+        kind: 'tool_result',
+        tool: 'mcp__slack-mcp__send_media',
+        ok: true,
+        text: 'ok',
+        raw: JSON.stringify({ uploaded: true, file_id: 'F1', filename: 'chart.png', size: fromNode.length }),
+      },
+    ];
+    const reader: WorkLogReader = {
+      readWorkLog: async (_cid, opts) => ({
+        entries:
+          (opts.afterSeq ?? 0) > 0
+            ? []
+            : entries.map(({ raw, ...e }, i) => ({ ...e, seq: i + 1, rawBytes: raw.length })),
+        hasMore: false,
+      }),
+      readWorkLogRaw: async (_cid, seq) => ({ raw: entries[seq - 1].raw }),
+    };
+    await backfillArtifactsFromWorkLog('node-conv', store, reader);
+    const after = store.list('node-conv');
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: live.id, stored: true, size: fromNode.length });
+    expect(fs.readFileSync(store.blobPath('node-conv', after[0].id) as string)).toEqual(fromNode);
+    // Bytes kept are never replaced: other bytes for the same file id later change nothing.
+    const other = await store.snapshotBytes('node-conv', Buffer.alloc(fromNode.length, 0x41));
+    await store.recordSlackUpload({
+      conversationId: 'node-conv',
+      snapshot: other,
+      slackFileId: 'F1',
+      size: fromNode.length,
+    });
+    expect(fs.readFileSync(store.blobPath('node-conv', after[0].id) as string)).toEqual(fromNode);
+  });
+
+  it('review R3 of #1611 (H4): bytes that do not match what Slack got (size) do not fill the entry', async () => {
+    await store.recordSlackUpload({ conversationId: 'node-conv', slackFileId: 'F2', filename: 'a.png', size: 5 });
+    const wrong = await store.snapshotBytes('node-conv', Buffer.from('not five bytes'));
+    await store.recordSlackUpload({ conversationId: 'node-conv', snapshot: wrong, slackFileId: 'F2', size: 5 });
+    expect(store.list('node-conv')[0]).toMatchObject({ slackFileId: 'F2', stored: false });
+  });
 });
