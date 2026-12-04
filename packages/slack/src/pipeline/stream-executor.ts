@@ -3403,7 +3403,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
-        // 06 §6.12 — the transcript was carried through a healthy turn: the reads in it are final.
+      }
+      // 06 §6.12 — the transcript was carried to a healthy end: a terminal result arrived and was healthy (an absent
+      // SDK error alone is not that — a stream can end with no result). The reads in it are final.
+      if (!hasSdkError && streamResult.resultHealthy === true) {
         try {
           this.deps.onTurnCompleted?.({
             sessionKey,

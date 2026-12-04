@@ -98,6 +98,9 @@ describe('SlackHandler — follow-up queue host', () => {
   let registrySession: any;
   let claudeHandler: any;
   let saved: FollowupQueueSnapshot[];
+  /** The durable read record (06 §6.12), in memory: what a restarted handler would load. */
+  let readRecordRows: any[];
+  let readRecordStore: { load: () => any[]; save: (rows: any[]) => void };
   let saveError: Error | undefined;
   let postSystemMessage: ReturnType<typeof vi.fn>;
   let addReaction: ReturnType<typeof vi.fn>;
@@ -157,8 +160,18 @@ describe('SlackHandler — follow-up queue host', () => {
       recoveryWarning: undefined,
     };
 
+    readRecordRows = [];
+    readRecordStore = {
+      load: () => readRecordRows.map((row) => ({ ...row })),
+      save: (rows: any[]) => {
+        readRecordRows = rows.map((row) => ({ ...row }));
+      },
+    };
     const app = { client: {}, assistant: vi.fn() } as any;
-    handler = new SlackHandler(app, claudeHandler as any, {} as any, { followupQueueStore: store });
+    handler = new SlackHandler(app, claudeHandler as any, {} as any, {
+      followupQueueStore: store,
+      followupReadRecordStore: readRecordStore,
+    });
     handlerAny = handler as any;
     realThreadPanel = handlerAny.threadPanel;
 
@@ -6145,6 +6158,82 @@ describe('SlackHandler — follow-up queue host', () => {
       await settle();
     });
 
+    // Review R3 (P1) — the record outlives a restart: the incident's read → 429 sequence, a restart during the
+    // backoff, and a retry that cannot resume the session still brings the row back.
+    it('a read on record survives a restart: the restarted host reopens it when the retry drops the session', async () => {
+      const { uuid, itemId, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'discarded' });
+      lastTurnSucceeded = false;
+      await settle();
+      lastTurnSucceeded = true;
+      expect(readRecordRows).toEqual([
+        expect.objectContaining({ uuid, sessionKey: SESSION_KEY, queueKey: SESSION_KEY }),
+      ]);
+
+      // The process restarts: a new host loads the queue and the read record from disk.
+      const snapshot = JSON.parse(JSON.stringify(saved[saved.length - 1]));
+      const restarted = new SlackHandler({ client: {}, assistant: vi.fn() } as any, claudeHandler as any, {} as any, {
+        followupQueueStore: { load: () => snapshot, save: () => {}, recoveryWarning: undefined },
+        followupReadRecordStore: readRecordStore,
+      }) as any;
+      restarted.slackApi = handlerAny.slackApi;
+      expect(restarted.getFollowupQueue().get(SESSION_KEY, itemId).state).toBe('resolved');
+      expect(restarted.followupReadUnconfirmed.has(uuid)).toBe(true);
+
+      restarted.streamExecutor.deps.onSdkSessionDropped({ sessionKey: SESSION_KEY });
+
+      expect(restarted.getFollowupQueue().get(SESSION_KEY, itemId)).toMatchObject({
+        state: 'queued',
+        stateReason: SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON,
+      });
+      expect(readRecordRows).toEqual([]);
+    });
+
+    it('confirmation and reopening both leave the durable record', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      expect(readRecordRows.map((row: any) => row.uuid)).toEqual([uuid]);
+      await settle(); // a healthy turn
+      expect(readRecordRows).toEqual([]);
+    });
+
+    // Review R3 (P2) — a reopen whose write failed is owed: the next healthy turn (on the NEW conversation) retries
+    // it instead of confirming it away.
+    it('a reopen that failed is retried by the next healthy turn, not confirmed away', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      const reopen = vi.spyOn(handlerAny.followupDispatcher, 'reopenConsumed').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      dropSession();
+      expect(handlerAny.followupReadUnconfirmed.get(uuid)?.pendingReopen).toBe(true);
+      expect(readRecordRows).toEqual([expect.objectContaining({ uuid, pendingReopen: true })]);
+
+      handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY });
+
+      expect(items()[0].state).toBe('queued');
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
+      reopen.mockRestore();
+      await settle();
+    });
+
+    // Review R3 (P2) — a deletion the queue refuses keeps the session, and with it the session's reads.
+    it('a session deletion whose cancel throws keeps the reads on record', async () => {
+      const { uuid, settle } = await steerOne();
+      await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
+      await handler.handleMessage(message({ ts: '444.555', text: '다른 대기 지시' }), say());
+      const cancel = vi.spyOn(handlerAny.getFollowupQueue(), 'cancelSession').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+
+      expect(() => handlerAny.cancelFollowupsOfDeletedSession(SESSION_KEY, registrySession, '테스트')).toThrow();
+
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
+      cancel.mockRestore();
+      await settle();
+    });
+
     it('a discarded that names a row an EARLIER turn consumed reopens nothing', async () => {
       const { uuid, settle } = await steerOne();
       await lifecycle()({ sessionKey: SESSION_KEY, uuid, phase: 'read' });
@@ -7090,10 +7179,15 @@ describe('SlackHandler — follow-up queue host', () => {
           origin: { by: 'user', steered: true },
         },
       );
-      expect(order).toEqual(['capture', 'record', 'cleanup']);
+      // Review R3 (P2) on 06 §6.12 — the cancel's receipt is a consumption like `completed`: the read goes on record
+      // (no later receipt can move this row any more) and its files wait for a healthy turn to confirm it.
+      expect(order).toEqual(['capture', 'record']);
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(true);
       await handlerAny.streamExecutor.deps.onSteerLifecycle({ sessionKey: SESSION_KEY, uuid, phase: 'completed' });
       expect(record).toHaveBeenCalledTimes(1);
       await settle();
+      await vi.waitFor(() => expect(order).toEqual(['capture', 'record', 'cleanup']));
+      expect(handlerAny.followupReadUnconfirmed.has(uuid)).toBe(false);
     });
 
     /**

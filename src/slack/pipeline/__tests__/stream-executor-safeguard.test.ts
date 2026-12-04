@@ -739,6 +739,35 @@ describe('onTurnCompleted — a healthy model turn carried the transcript', () =
     expect(onTurnCompleted).not.toHaveBeenCalled();
   });
 
+  // Review R3 (P1) — no SDK error is not a healthy end: a stream that stops without a result, or a success-shaped
+  // result that says it is an error, carried nothing to a healthy end.
+  it('does not fire when the stream ends without a result', async () => {
+    async function* noResult(): AsyncGenerator<any> {
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: '작업을 이어갑니다.' }] } };
+    }
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(noResult), onTurnCompleted };
+    const executor = new StreamExecutor(deps);
+
+    await executor.execute(createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }), createSession()));
+
+    expect(onTurnCompleted).not.toHaveBeenCalled();
+  });
+
+  it('does not fire for a success-shaped result that is no healthy end', async () => {
+    async function* unhealthySuccess(): AsyncGenerator<any> {
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: '작업을 이어갑니다.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: true, total_cost_usd: 0, usage: {} };
+    }
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(unhealthySuccess), onTurnCompleted };
+    const executor = new StreamExecutor(deps);
+
+    await executor.execute(createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }), createSession()));
+
+    expect(onTurnCompleted).not.toHaveBeenCalled();
+  });
+
   it('does not fire for a turn the SDK threw out of', async () => {
     const onTurnCompleted = vi.fn();
     const deps = { ...createDeps(safeguardThrownStream), onTurnCompleted };
