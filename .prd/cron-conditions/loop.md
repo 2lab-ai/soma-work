@@ -1,17 +1,16 @@
 # loop — cron-conditions 구현 드라이브
 
-Status: in-progress · 라운드 1–3 닫힘 · ssot = [`ssot.md`](ssot.md) SSOT_1–2 · 스펙 = [`../45-cron-conditions-spec.md`](../45-cron-conditions-spec.md) ·
+Status: in-progress · 라운드 1–4 닫힘 · ssot = [`ssot.md`](ssot.md) SSOT_1–2 · 스펙 = [`../45-cron-conditions-spec.md`](../45-cron-conditions-spec.md) ·
 아키텍처 = [`../46-cron-conditions-architecture.md`](../46-cron-conditions-architecture.md) · 완료 원장 = [`loop.done.md`](loop.done.md)
 
-## 라운드 4 — ‹고객 일일 크론› 첫 조건부 실행 · 오너 결정 (열림)
+## 라운드 5 — 오너 결정 (열림)
 
-계획: 2026-12-05 20:00 UTC(12-06 05:00 KST) 예약 실행의 기록을 읽는다 → 판정 → 오너가 D5를 정하면 라운드를 닫고 45 · 46을 shipped로.
-확인은 ‹소유자 dev 호스트›의 1회성 크론(2026-12-05 20:20 UTC, 이 작업의 Slack 스레드)이 한다.
+계획: 오너가 D5를 정한다 → 값이 바뀌면 ‹고객 일일 크론›의 `condition`만 고친다(백업 후 jobs 파일 또는 대시보드 편집) → 라운드를 닫고 45 · 46을 shipped로.
+기능 · 배포 · 실측(건너뜀 R4 D3, 실행 · 프롬프트 값 R2 D7)은 모두 닫혔다. 남은 것은 값 하나다.
 
 | ID | 작업 단위 | Status | 다음 |
 |---|---|---|---|
-| D3 | 배포 뒤 실측: ‹고객 일일 크론›의 2026-12-05 20:00 UTC 예약 실행이 조건대로 돌거나 건너뛰고 기록에 값이 남는다; 실행됐다면 첫 메시지의 `최대 이슈 갯수:`가 계산된 숫자 | 🔴 | 2026-12-05 20:20 UTC 확인 크론. 10:46 UTC 용량 Claude 지금 0 / 6 → 예측: `skipped · condition · 조건 미충족: claude.subscriptions > 5.0 (claude.subscriptions = 0)` |
-| D5 | 조건 값 `> 5.0` 유지 여부 | 🚪 | 오너 결정(ssot 해석 메모). 2026-12-05 그 호스트 Claude 지금 0 / 6 계정분 |
+| D5 | 조건 값 `> 5.0` 유지 여부 (원문 필터 `> 5.0`, 괄호 설명 "3.0이상") | 🚪 | 오너 결정(ssot 해석 메모). 2026-12-05 20:22 UTC 그 호스트 Claude 지금 0 / 6 계정분 — 어느 값이든 지금은 건너뛴다 |
 
 ## build facts
 
