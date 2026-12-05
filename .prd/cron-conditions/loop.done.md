@@ -49,3 +49,34 @@ Loop: ./loop.md · Each round close appends one block at the bottom; nothing abo
 - 크론 MCP가 새 코드로 `condition`을 받아 저장하고 되돌려 보였다(`Condition: claude.subscriptions > 1000`) — 편집 표면 실측.
 - 후속 크론의 프롬프트가 넣을 템플릿 줄을 글자 그대로 담고 있어, 새 코드에서는 실행 때 숫자로 계산될 뻔했다 → 달러기호를 떼어 다시 썼다.
   그 호스트의 크론 10개 전부를 배포된 검사 함수로 훑어 계산되는 값 · 거절되는 값 0을 확인했다(build facts에 한 줄).
+
+## R3 — closed 2026-12-05
+
+- measured 2✅ · result: ‹고객 dev 호스트› 일일 배포 v0.3.193-dev(`af247446`, #1623 · #1630 포함) · ‹고객 일일 크론› 프롬프트에 예제 줄(템플릿) · closed rows: D2, D4 · commit/PR: https://github.com/2lab-ai/soma-work/pull/1623
+
+### Closed rows
+
+| ID | 작업 단위 | Status | 증거 |
+|---|---|---|---|
+| D2 | ‹고객 dev 호스트› 배포 | ✅ | 2026-12-05 10:01:56 UTC 일일 배포 v0.3.193-dev — 버전 파일 commitHash `af247446`; GitHub compare `8c07304f...af247446` = ahead 5 · behind 0, `d6ef6809`(#1630)도 조상 |
+| D4 | ‹고객 일일 크론› 프롬프트에 예제 줄(`최대 이슈 갯수: ` + 달러기호 + `{ MAX(5, claude.subscriptions) }`) | ✅ | 2026-12-05 10:46 UTC 첫 줄 다음에 템플릿 그대로 넣음(백업 `cron-jobs.json.bak-promptvalue-20261205`, tmp+rename, 프롬프트 1284 → 1328자). 그 호스트의 배포된 검사 함수: 값 1개(`claude.subscriptions`) ok · 조건 `claude.subscriptions > 5.0` 컴파일 ok. 대시보드 상세 API: `condition` 그대로 · 둘째 줄 = 템플릿 · 다음 실행 2026-12-05T20:00Z |
+
+### Round section (as it was in loop.md)
+
+## 라운드 3 — ‹고객 dev 호스트› 배포 · 그 잡 마무리 (열림)
+
+계획: 2026-12-05 10:00 UTC 일일 배포(그 호스트는 하루 한 번만 배포한다 — 오너 규칙 2026-11-13)가 main을 싣는다 → 배포 버전 확인 →
+프롬프트 줄 → 첫 예약 실행 실측 → 45 · 46 shipped. 후속 크론(소유자 dev 호스트, 2026-12-05 10:45 UTC, 이 작업의 Slack 스레드에서 돈다)이
+D2 · D4를 하고 D3 확인 크론을 건다.
+
+| ID | 작업 단위 | Status | 다음 |
+|---|---|---|---|
+| D2 | ‹고객 dev 호스트› 배포 | 🚪 | 2026-12-05 10:00 UTC 일일 배포 — 그 호스트의 버전 파일이 #1623 머지 커밋(`8c07304f`)을 담는지 확인 |
+| D3 | 배포 뒤 실측: ‹고객 일일 크론›의 다음 예약 실행(2026-12-05 20:00 UTC)이 조건대로 돌거나 건너뛰고 기록에 값이 남는다; 실행됐다면 첫 메시지의 `최대 이슈 갯수:`가 계산된 숫자 | 🔴 | D2 · D4 뒤, 그 호스트 cron 기록 |
+| D4 | ‹고객 일일 크론› 프롬프트에 예제 줄(`최대 이슈 갯수: ` + 달러기호 + `{ MAX(5, claude.subscriptions) }`) | 🚪 | D2 확인 뒤에만(옛 코드는 템플릿을 그대로 모델에 보낸다). 백업 후 jobs 파일 수정 |
+| D5 | 조건 값 `> 5.0` 유지 여부 | 🚪 | 오너 결정(ssot 해석 메모). 2026-12-04 그 호스트 Claude 지금 0 / 6 계정분 |
+
+이미 한 것(되돌리기 쉬움): 그 잡에 `condition: "claude.subscriptions > 5.0"`를 2026-12-04 09:26 UTC에 넣었다(jobs 파일 백업
+`cron-jobs.json.bak-condition-20261204`). 그 호스트의 지금 코드는 모르는 칸을 그대로 두고 읽지 않으므로 D2 전에는 아무 효과가 없다.
+
+결과(2026-12-05 10:46 UTC): D2 · D4 닫힘, D3 · D5는 라운드 4로 넘김.
