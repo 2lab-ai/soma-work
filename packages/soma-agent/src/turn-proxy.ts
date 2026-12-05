@@ -589,7 +589,8 @@ export async function startTurnProxy(options: {
       turns.set(token, turn);
       return {
         deliver(frame) {
-          if (turn.ended) return;
+          // RN-8 — the mirror goes node → main only: none comes this way.
+          if (turn.ended || frame.ch === 'mirror') return;
           if (frame.ch === 'mcp') {
             if (frame.type !== 'response') return;
             const resolve = turn.relayed.get(frame.id);

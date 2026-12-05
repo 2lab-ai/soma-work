@@ -300,6 +300,11 @@ export class RemoteNodeHub {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
   }
 
+  /** RN-8 (#1539) — the agent version `nodeId`'s live control connection said in its hello, else undefined. */
+  agentVersionOf(nodeId: string): string | undefined {
+    return this.nodes.get(nodeId)?.control?.hello?.agentVersion;
+  }
+
   /** When the main side last heard from `nodeId` on a live connection (ms), else undefined. */
   lastHeard(nodeId: string): number | undefined {
     const state = this.nodes.get(nodeId);

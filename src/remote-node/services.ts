@@ -20,7 +20,9 @@ import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { notifyNodeOwner } from '../remote-node-dispatch';
 import type { UserNodeDirectory } from '../remote-node-placement';
+import { isNodeDispatchOn } from '../remote-nodes-config';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
+import type { ConversationMirror } from './conversation-mirror';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
 import { createNodeTurns, type NodeTurnNotice } from './node-turns';
@@ -53,6 +55,12 @@ export interface RemoteNodeServices {
    * it with both switches on (`setUserNodeDirectory`).
    */
   readonly userNodes: UserNodeDirectory;
+  /**
+   * RN-8 (#1539) — the node cards' conversation mirror: loaded once, when first asked (the daemon asks at boot), and
+   * only with both remote-node switches on — undefined otherwise, its module never loaded. From then on the node-turn
+   * port asks a mirroring node's spawns for it.
+   */
+  readonly conversationMirror: () => Promise<ConversationMirror | undefined>;
 }
 
 export interface RemoteNodeServicesOptions {
@@ -72,6 +80,8 @@ export interface RemoteNodeServicesOptions {
   readonly llmModels?: () => readonly string[];
   /** #1534 (V5.6) — tell a node's owner of a turn someone else started (default: the daemon's, `notifyNodeOwner`). */
   readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
+  /** The dispatch switch (default: this host's `remoteNodes`, `isNodeDispatchOn`) — RN-8's mirror needs it. */
+  readonly dispatch?: boolean;
 }
 
 function releaseHeldSession(sessionKey: string, turnId: string): void {
@@ -115,6 +125,17 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     // The node's control `turn-ended` is the turn's first end signal when its data connection outlives it.
     onTurnEnded: (nodeId, sessionKey, turnId) => nodeTurns.endTurn({ nodeId, sessionKey, turnId }),
   });
+  // RN-8 — only with both switches on, loaded lazily (golden: `services.node-mirror.test.ts`).
+  let mirror: ConversationMirror | undefined;
+  let mirrorLoad: Promise<ConversationMirror | undefined> | undefined;
+  const loadConversationMirror = (): Promise<ConversationMirror | undefined> => {
+    if (!(options.dispatch ?? isNodeDispatchOn())) return Promise.resolve(undefined);
+    mirrorLoad ??= import('./conversation-mirror').then(({ createConversationMirror }) => {
+      mirror = createConversationMirror({ dataDir: options.dataDir });
+      return mirror;
+    });
+    return mirrorLoad;
+  };
   const nodeTurns = createNodeTurns({
     hub,
     // #1533 — the node's row: its work root (the card's folder goes relative to it) and the owner's sandbox switch.
@@ -135,6 +156,9 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       });
       if (!kept) throw new Error('the audit ledger could not be written');
     },
+    // RN-8 — a mirroring node's spawns ask for the mirror once it is installed; the node is asked by its live hello.
+    mirror: () => mirror,
+    agentVersion: (id) => hub.agentVersionOf(id),
   });
   return {
     dataDir: options.dataDir,
@@ -156,6 +180,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       isOnline: (id) => hub.isOnline(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
     },
+    conversationMirror: loadConversationMirror,
   };
 }
 
