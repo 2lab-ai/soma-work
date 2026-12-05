@@ -80,3 +80,27 @@ D2 · D4를 하고 D3 확인 크론을 건다.
 `cron-jobs.json.bak-condition-20261204`). 그 호스트의 지금 코드는 모르는 칸을 그대로 두고 읽지 않으므로 D2 전에는 아무 효과가 없다.
 
 결과(2026-12-05 10:46 UTC): D2 · D4 닫힘, D3 · D5는 라운드 4로 넘김.
+
+## R4 — closed 2026-12-05
+
+- measured 1✅ · result: ‹고객 일일 크론›의 첫 조건부 예약 실행이 조건대로 건너뛰었고 기록에 값이 남았다(실행 안 함 · 스레드 없음) · closed rows: D3 · commit/PR: https://github.com/2lab-ai/soma-work/pull/1632
+
+### Closed rows
+
+| ID | 작업 단위 | Status | 증거 |
+|---|---|---|---|
+| D3 | 배포 뒤 실측: ‹고객 일일 크론›의 2026-12-05 20:00 UTC 예약 실행이 조건대로 돌거나 건너뛰고 기록에 값이 남는다 | ✅ | 그 호스트 cron 기록 행: `{"status":"skipped","executionPath":"condition","detail":"조건 미충족: claude.subscriptions > 5.0 (claude.subscriptions = 0)","executedAt":"2026-12-05T20:00:51.335Z"}` (반복 없음). 로그: 20:00:51.324 `Cron job due` → 20:00:51.332 `Cron condition not met — fire skipped`(같은 detail). 그 잡의 success 행 · 새 스레드 없음(직전 행은 배포 전 2026-12-04T20:00:22Z success). 같은 틱의 다른 두 잡은 사전 검사 경로 그대로. 배포 버전 v0.3.193-dev(`af247446`). 용량 API 20:22 UTC: Claude 지금 0 / 6 계정분 · state empty — 예측과 일치. 실행 경로(`최대 이슈 갯수:` 계산)는 ‹소유자 dev 호스트› 실측 R2 D7이 덮는다 |
+
+### Round section (as it was in loop.md)
+
+## 라운드 4 — ‹고객 일일 크론› 첫 조건부 실행 · 오너 결정 (열림)
+
+계획: 2026-12-05 20:00 UTC(12-06 05:00 KST) 예약 실행의 기록을 읽는다 → 판정 → 오너가 D5를 정하면 라운드를 닫고 45 · 46을 shipped로.
+확인은 ‹소유자 dev 호스트›의 1회성 크론(2026-12-05 20:20 UTC, 이 작업의 Slack 스레드)이 한다.
+
+| ID | 작업 단위 | Status | 다음 |
+|---|---|---|---|
+| D3 | 배포 뒤 실측: ‹고객 일일 크론›의 2026-12-05 20:00 UTC 예약 실행이 조건대로 돌거나 건너뛰고 기록에 값이 남는다; 실행됐다면 첫 메시지의 `최대 이슈 갯수:`가 계산된 숫자 | 🔴 | 2026-12-05 20:20 UTC 확인 크론. 10:46 UTC 용량 Claude 지금 0 / 6 → 예측: `skipped · condition · 조건 미충족: claude.subscriptions > 5.0 (claude.subscriptions = 0)` |
+| D5 | 조건 값 `> 5.0` 유지 여부 | 🚪 | 오너 결정(ssot 해석 메모). 2026-12-05 그 호스트 Claude 지금 0 / 6 계정분 |
+
+결과(2026-12-05 20:22 UTC): D3 닫힘(건너뜀 · 값 기록), D5는 라운드 5로 넘김.
