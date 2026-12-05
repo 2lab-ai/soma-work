@@ -83,7 +83,7 @@ D2 · D4를 하고 D3 확인 크론을 건다.
 
 ## R4 — closed 2026-12-05
 
-- measured 1✅ · result: ‹고객 일일 크론›의 첫 조건부 예약 실행이 조건대로 건너뛰었고 기록에 값이 남았다(실행 안 함 · 스레드 없음) · closed rows: D3 · commit/PR: https://github.com/2lab-ai/soma-work/pull/1631
+- measured 1✅ · result: ‹고객 일일 크론›의 첫 조건부 예약 실행이 조건대로 건너뛰었고 기록에 값이 남았다(실행 안 함 · 스레드 없음) · closed rows: D3 · commit/PR: https://github.com/2lab-ai/soma-work/pull/1632
 
 ### Closed rows
 
