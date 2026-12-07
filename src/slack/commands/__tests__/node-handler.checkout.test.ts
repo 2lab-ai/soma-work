@@ -250,7 +250,10 @@ describe('RN-9 — `node folder` on a placed card before its first node turn', (
 
   it('the node’s facts refuse the checkout (a link out of the root): the reason is the reply, nothing kept', async () => {
     const session = card(OWNER, placedOn(MINE.id));
-    checkouts.check.mockResolvedValueOnce({ ok: false, reason: '체크아웃 `x`의 실제 경로는 `y`입니다 — 길에 링크가 있습니다' });
+    checkouts.check.mockResolvedValueOnce({
+      ok: false,
+      reason: '체크아웃 `x`의 실제 경로는 `y`입니다 — 길에 링크가 있습니다',
+    });
     const c = ctx(OWNER, `node folder ${ROOT}/out`);
     await handler().execute(c);
     expect(replyOf(c)).toMatch(/링크/);
@@ -285,7 +288,11 @@ describe('RN-9 — `node folder` before the thread has a card', () => {
     const c = ctx(OWNER, `node folder ${REPO}`, '7.7');
     await handler().execute(c);
     expect(checkouts.check).toHaveBeenCalledWith(MINE.id, REPO);
-    expect(pendingCheckoutOf('C1:7.7')).toMatchObject({ nodeId: MINE.id, by: OWNER, checkout: { root: ROOT, path: REPO } });
+    expect(pendingCheckoutOf('C1:7.7')).toMatchObject({
+      nodeId: MINE.id,
+      by: OWNER,
+      checkout: { root: ROOT, path: REPO },
+    });
     expect(replyOf(c)).toMatch(/✅/);
     // Reset drops it.
     await handler().execute(ctx(OWNER, 'node folder reset', '7.7'));
