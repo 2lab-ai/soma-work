@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import {
   decodePathFactsQuery,
   encodePathFactsAnswer,
+  type GitFact,
   type PathFact,
   type PathFactsQuery,
 } from '@soma/remote-node/path-facts';
@@ -31,7 +32,12 @@ export interface MemoryNode {
 
 export function memoryNode(
   entries: Record<string, MemoryEntry>,
-  options: { readonly home?: string; readonly agentHome?: string } = {},
+  options: {
+    readonly home?: string;
+    readonly agentHome?: string;
+    /** RN-9 — the git answer for a folder asked (`git`); a folder not named here is in no repository. */
+    readonly git?: Readonly<Record<string, GitFact>>;
+  } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
   const agentHome = options.agentHome ?? `${home}/.soma-agent`;
@@ -85,7 +91,7 @@ export function memoryNode(
     const spellings = [...new Set([agentHome, ...(typeof realAgentHome === 'string' ? [realAgentHome] : [])])];
     return encodePathFactsAnswer(query, {
       paths: query.paths.map(factOf),
-      ...(query.git !== undefined ? { git: { repository: 'no' as const } } : {}),
+      ...(query.git !== undefined ? { git: options.git?.[query.git] ?? { repository: 'no' as const } } : {}),
       ...(query.home ? { home } : {}),
       // As the agent names it: its home, and what a turn reaches in it (`turnReachable`).
       ...(query.agent

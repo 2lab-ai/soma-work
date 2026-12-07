@@ -36,7 +36,13 @@ export type RemoteNodeAuditAction =
    * #1546 (carried into #1535) — `agent release`: `actor` (an admin) released `session`, held by the node turns named in
    * `reason` whose exits the node never confirmed.
    */
-  | 'session.release';
+  | 'session.release'
+  /** RN-9 (#1540) — `actor` (the node's owner) allowed the root `reason` on their node `nodeId`. */
+  | 'node.root-add'
+  /** RN-9 — `actor` (the node's owner) took the root `reason` back from their node `nodeId`. */
+  | 'node.root-remove'
+  /** RN-9 — `actor` (the card's owner) chose the checkout `reason` on `nodeId` for the card `session` (or reset it). */
+  | 'card.checkout';
 
 export interface RemoteNodeAuditRecord {
   action: RemoteNodeAuditAction;

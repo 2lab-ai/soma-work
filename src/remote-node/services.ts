@@ -19,13 +19,13 @@ import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { notifyNodeOwner } from '../remote-node-dispatch';
-import type { UserNodeDirectory } from '../remote-node-placement';
+import type { NodeCheckouts, UserNodeDirectory } from '../remote-node-placement';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
 import { createNodeTurns, type NodeTurnNotice } from './node-turns';
 import { RegistrationTokens } from './registration-tokens';
-import { RemoteNodeRegistry } from './registry';
+import { MAX_ALLOWED_ROOTS, NodeAllowedRootRefusedError, RemoteNodeRegistry } from './registry';
 import { TurnTokens } from './turn-tokens';
 
 const logger = new Logger('RemoteNodes');
@@ -136,6 +136,78 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       if (!kept) throw new Error('the audit ledger could not be written');
     },
   });
+  // RN-9 (#1540, D6) — a node's allowed roots and its cards' checkouts, judged on the node's facts (the judgment loaded
+  // only when a user surface asks — both switches on — never with registration alone).
+  const factsSource = {
+    isOnline: (id: string) => hub.isOnline(id),
+    worksInCheckouts: (id: string) => hub.worksInCheckouts(id),
+    pathFacts: (id: string, params: Readonly<Record<string, string>>) => hub.pathFacts(id, params),
+  };
+  const ownersNode = (id: string, userId: string) => {
+    const node = registry.get(id);
+    if (!node || node.revokedAt !== undefined) return { ok: false as const, reason: '그런 노드가 등록부에 없습니다' };
+    if (node.owner !== userId) {
+      return {
+        ok: false as const,
+        reason: '허용 루트는 노드 주인만 정합니다 — 관리자도 남의 노드의 허용 루트는 바꾸지 못합니다',
+      };
+    }
+    return { ok: true as const, node };
+  };
+  const rootRefusal = (error: unknown) => {
+    if (!(error instanceof NodeAllowedRootRefusedError)) throw error;
+    return {
+      ok: false as const,
+      reason: /at most/.test(error.message)
+        ? `허용 루트는 노드마다 ${MAX_ALLOWED_ROOTS}개까지입니다 — 먼저 \`node root remove <경로>\`로 하나를 지우세요`
+        : /not an allowed root/.test(error.message)
+          ? '그 경로는 이 노드의 허용 루트가 아닙니다 (`node root`로 보기)'
+          : '허용 루트를 바꾸지 못했습니다',
+    };
+  };
+  const checkouts: NodeCheckouts = {
+    works: (id) => hub.worksInCheckouts(id),
+    addRoot: async (id, userId, root) => {
+      const owned = ownersNode(id, userId);
+      if (!owned.ok) return owned;
+      const { judgeAllowedRoot } = await import('./node-checkouts');
+      const verdict = await judgeAllowedRoot(factsSource, owned.node, root);
+      if (!verdict.ok) return verdict;
+      try {
+        const node = registry.addAllowedRoot(id, userId, verdict.root);
+        audit({ action: 'node.root-add', actor: userId, nodeId: id, reason: verdict.root });
+        return { ok: true, node, root: verdict.root };
+      } catch (error) {
+        return rootRefusal(error);
+      }
+    },
+    removeRoot: (id, userId, root) => {
+      const owned = ownersNode(id, userId);
+      if (!owned.ok) return owned;
+      try {
+        const node = registry.removeAllowedRoot(id, userId, root);
+        audit({ action: 'node.root-remove', actor: userId, nodeId: id, reason: root });
+        return { ok: true, node };
+      } catch (error) {
+        return rootRefusal(error);
+      }
+    },
+    check: async (id, path) => {
+      const node = registry.get(id);
+      if (!node || node.revokedAt !== undefined) return { ok: false, reason: '그런 노드가 등록부에 없습니다' };
+      const { judgeCheckout } = await import('./node-checkouts');
+      return judgeCheckout(factsSource, node, path);
+    },
+    record: (entry) => {
+      audit({
+        action: 'card.checkout',
+        actor: entry.actor,
+        nodeId: entry.nodeId,
+        session: entry.session,
+        reason: entry.path ?? 'reset',
+      });
+    },
+  };
   return {
     dataDir: options.dataDir,
     tokens: new RegistrationTokens({ dataDir: options.dataDir, now }),
@@ -155,6 +227,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)),
       isOnline: (id) => hub.isOnline(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
+      checkouts,
     },
   };
 }

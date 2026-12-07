@@ -41,6 +41,49 @@ export interface UserNode {
   readonly workRoot: string;
   readonly revokedAt?: string;
   readonly sandboxOff?: true;
+  /** RN-9 (#1540, D6-a) — where its owner allows a card's existing checkout (real node paths). Absent: none. */
+  readonly allowedRoots?: readonly string[];
+}
+
+/** RN-9 (#1540, D6) — a card's chosen checkout: the folder on the node and the allowed root it was chosen under. */
+export interface NodeCheckout {
+  readonly root: string;
+  readonly path: string;
+}
+
+export type CheckoutRefusal = { readonly ok: false; readonly reason: string };
+
+/**
+ * RN-9 (#1540, D6) — a node's allowed roots and its cards' checkouts, as the user surfaces reach them (both switches on;
+ * the services' port — `src/remote-node/services.ts`, judged on the node's facts by `node-checkouts.ts`, loaded lazily).
+ */
+export interface NodeCheckouts {
+  /** The node is online with an agent that works in checkouts (from 0.4.0 — older ones get no checkout option). */
+  works(nodeId: string): boolean;
+  /** The owner allows `root` on their own node, judged on the node's facts now; stored as its real path. */
+  addRoot(
+    nodeId: string,
+    userId: string,
+    root: string,
+  ): Promise<{ readonly ok: true; readonly node: UserNode; readonly root: string } | CheckoutRefusal>;
+  /** The owner takes `root` back. */
+  removeRoot(
+    nodeId: string,
+    userId: string,
+    root: string,
+  ): { readonly ok: true; readonly node: UserNode } | CheckoutRefusal;
+  /** `path` may be a card's checkout on `nodeId`: inside one of its allowed roots, judged on the node's facts now. */
+  check(
+    nodeId: string,
+    path: string,
+  ): Promise<{ readonly ok: true; readonly checkout: NodeCheckout } | CheckoutRefusal>;
+  /** Put on the ledger that `actor` chose (or, `path` undefined, reset) a card's checkout. */
+  record?(entry: {
+    readonly actor: string;
+    readonly nodeId: string;
+    readonly session: string;
+    readonly path?: string;
+  }): void;
 }
 
 /** What the user surfaces read and change of the node services — synchronously (the ingress gate cannot await). */
@@ -53,6 +96,8 @@ export interface UserNodeDirectory {
   isOnline(id: string): boolean;
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
   setSandbox(id: string, userId: string, off: boolean): UserNode;
+  /** RN-9 (#1540) — allowed roots and checkouts (absent: this host has none to offer). */
+  readonly checkouts?: NodeCheckouts;
 }
 
 /** Where a person's default run location is kept: a node id, or nothing (the main host) — the user settings store. */

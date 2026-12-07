@@ -1,0 +1,185 @@
+/**
+ * RN-9 (#1540, D6 · A51) — the main side's judgment, at choose time, of an allowed root (`node root add`) and of a
+ * card's checkout (`node folder`), on facts the node answers now (`path-facts` on the control connection) — never this
+ * host's disk. The node here is an in-memory file system under `/node` (`memoryNode`), a path this host does not have:
+ * whatever is decided can only come from it.
+ *
+ * - a root: a folder whose real path is the path given (no link in it), not `/`, not the home or above it, not the agent
+ *   home (above, at or inside it), not overlapping the work root; the stored value is that real path;
+ * - a checkout: inside one of the node's allowed roots, a folder whose real path is itself (no link on its way from the
+ *   root), the top of a git checkout whose git folder is inside it; the root itself still its own real path;
+ * - an offline node, or one whose agent is older than 0.4.0, is not asked at all (update the agent); a node that does not
+ *   answer, or answers incompletely, is a refusal.
+ */
+import type { GitFact } from '@soma/remote-node/path-facts';
+import { describe, expect, it, vi } from 'vitest';
+import { type MemoryEntry, memoryNode } from '../__fixtures__/memory-node';
+import { judgeAllowedRoot, judgeCheckout, type NodeFactsSource } from '../node-checkouts';
+
+const HOME = '/node/home';
+const WORK = `${HOME}/soma-work`;
+const SRC = `${HOME}/src`;
+const REPO = `${SRC}/repo`;
+
+const BASE: Record<string, MemoryEntry> = {
+  '/node': { kind: 'directory' },
+  [HOME]: { kind: 'directory' },
+  [`${HOME}/.soma-agent`]: { kind: 'directory' },
+  [`${HOME}/.soma-agent/plugins`]: { kind: 'directory' },
+  [WORK]: { kind: 'directory' },
+  [`${WORK}/card`]: { kind: 'directory' },
+  [SRC]: { kind: 'directory' },
+  [REPO]: { kind: 'directory' },
+  [`${REPO}/sub`]: { kind: 'directory' },
+  [`${SRC}/plain`]: { kind: 'directory' },
+  [`${SRC}/tree`]: { kind: 'directory' },
+  [`${SRC}/file`]: { kind: 'file' },
+  [`${SRC}/via`]: { kind: 'symlink', target: REPO },
+  [`${HOME}/elsewhere`]: { kind: 'directory' },
+  [`${HOME}/elsewhere/r`]: { kind: 'directory' },
+  [`${SRC}/out`]: { kind: 'symlink', target: `${HOME}/elsewhere/r` },
+  [`${HOME}/alias`]: { kind: 'symlink', target: SRC },
+};
+
+const GIT: Record<string, GitFact> = {
+  [REPO]: { repository: 'yes', top: REPO, common: `${REPO}/.git` },
+  [`${REPO}/sub`]: { repository: 'yes', top: REPO, common: `${REPO}/.git` },
+  [`${SRC}/tree`]: { repository: 'yes', top: `${SRC}/tree`, common: `${REPO}/.git` },
+  [`${HOME}/elsewhere/r`]: { repository: 'yes', top: `${HOME}/elsewhere/r`, common: `${HOME}/elsewhere/r/.git` },
+};
+
+function source(
+  entries: Record<string, MemoryEntry> = BASE,
+  state: { online?: boolean; works?: boolean } = {},
+): NodeFactsSource & { readonly asked: () => number } {
+  const node = memoryNode(entries, { home: HOME, git: GIT });
+  const pathFacts = vi.fn((_id: string, params: Record<string, string>) => node.answer(params));
+  return {
+    isOnline: () => state.online ?? true,
+    worksInCheckouts: () => state.works ?? true,
+    pathFacts,
+    asked: () => pathFacts.mock.calls.length,
+  };
+}
+
+const NODE = { id: 'node_0123456789abcdef', workRoot: WORK };
+const WITH_ROOT = { ...NODE, allowedRoots: [SRC] };
+
+describe('RN-9 — allowing a root, on the node’s facts', () => {
+  it('a folder whose real path is the path given: allowed, as its real path (a trailing slash dropped)', async () => {
+    expect(await judgeAllowedRoot(source(), NODE, SRC)).toEqual({ ok: true, root: SRC });
+    expect(await judgeAllowedRoot(source(), NODE, `${SRC}/`)).toEqual({ ok: true, root: SRC });
+  });
+
+  it('a link — or a path a link leads through — is refused, naming the real path', async () => {
+    const linked = await judgeAllowedRoot(source(), NODE, `${HOME}/alias`);
+    expect(linked).toMatchObject({ ok: false, reason: expect.stringContaining(SRC) });
+    const through = await judgeAllowedRoot(source(), NODE, `${HOME}/alias/repo`);
+    expect(through).toMatchObject({ ok: false, reason: expect.stringContaining(REPO) });
+  });
+
+  it.each([
+    ['a missing folder', `${HOME}/nope`],
+    ['a file', `${SRC}/file`],
+    ['the home', HOME],
+    ['above the home', '/node'],
+    ['the agent home', `${HOME}/.soma-agent`],
+    ['inside the agent home', `${HOME}/.soma-agent/plugins`],
+    ['the work root', WORK],
+    ['inside the work root', `${WORK}/card`],
+  ])('%s is refused', async (_what, root) => {
+    expect(await judgeAllowedRoot(source(), NODE, root)).toMatchObject({ ok: false, reason: expect.any(String) });
+  });
+
+  it('a root that holds the work root is refused', async () => {
+    const entries = { ...BASE, [`${SRC}/work`]: { kind: 'directory' as const } };
+    expect(await judgeAllowedRoot(source(entries), { ...NODE, workRoot: `${SRC}/work` }, SRC)).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it.each([
+    ['relative', 'src'],
+    ['the file system root', '/'],
+    ['a home shorthand', '~/src'],
+    ['a `..` step', `${SRC}/../src`],
+    ['an empty step', `${HOME}//src`],
+  ])('%s is refused before the node is asked', async (_what, root) => {
+    const s = source();
+    expect(await judgeAllowedRoot(s, NODE, root)).toMatchObject({ ok: false });
+    expect(s.asked()).toBe(0);
+  });
+
+  it('an offline node, or an agent older than 0.4.0, is not asked: update the agent', async () => {
+    const offline = source(BASE, { online: false });
+    expect(await judgeAllowedRoot(offline, NODE, SRC)).toMatchObject({ ok: false, reason: /오프라인/ });
+    const old = source(BASE, { works: false });
+    expect(await judgeAllowedRoot(old, NODE, SRC)).toMatchObject({ ok: false, reason: /설치 줄|업데이트/ });
+    expect(offline.asked() + old.asked()).toBe(0);
+  });
+
+  it('a node that does not answer, or answers incompletely, is a refusal', async () => {
+    const silent: NodeFactsSource = {
+      isOnline: () => true,
+      worksInCheckouts: () => true,
+      pathFacts: () => Promise.reject(new Error('timed out')),
+    };
+    expect(await judgeAllowedRoot(silent, NODE, SRC)).toMatchObject({ ok: false, reason: /답하지/ });
+    const partial: NodeFactsSource = { ...silent, pathFacts: async () => ({ home: HOME }) };
+    expect(await judgeAllowedRoot(partial, NODE, SRC)).toMatchObject({ ok: false });
+  });
+});
+
+describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
+  it('the top of a git checkout inside an allowed root, its git folder its own: chosen, with its root', async () => {
+    expect(await judgeCheckout(source(), WITH_ROOT, REPO)).toEqual({ ok: true, checkout: { root: SRC, path: REPO } });
+  });
+
+  it('a path outside every allowed root is refused before the node is asked', async () => {
+    const s = source();
+    expect(await judgeCheckout(s, WITH_ROOT, `${HOME}/elsewhere/r`)).toMatchObject({ ok: false, reason: /허용 루트/ });
+    expect(await judgeCheckout(s, NODE, REPO)).toMatchObject({ ok: false, reason: /허용 루트/ });
+    expect(s.asked()).toBe(0);
+  });
+
+  it('a link out of the root is refused (A51)', async () => {
+    expect(await judgeCheckout(source(), WITH_ROOT, `${SRC}/out`)).toMatchObject({ ok: false, reason: /링크/ });
+  });
+
+  it('a link inside the root (to a checkout there) is refused too: the real path is named', async () => {
+    expect(await judgeCheckout(source(), WITH_ROOT, `${SRC}/via`)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining(REPO),
+    });
+  });
+
+  it('no git checkout, a folder below a checkout’s top, a linked worktree: refused', async () => {
+    expect(await judgeCheckout(source(), WITH_ROOT, `${SRC}/plain`)).toMatchObject({ ok: false, reason: /git/ });
+    expect(await judgeCheckout(source(), WITH_ROOT, `${REPO}/sub`)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining(REPO),
+    });
+    expect(await judgeCheckout(source(), WITH_ROOT, `${SRC}/tree`)).toMatchObject({ ok: false, reason: /worktree/ });
+  });
+
+  it('an allowed root that became a link since it was allowed refuses every checkout in it', async () => {
+    const entries = { ...BASE, [SRC]: { kind: 'symlink' as const, target: `${HOME}/elsewhere` } };
+    expect(await judgeCheckout(source(entries), WITH_ROOT, `${SRC}/r`)).toMatchObject({ ok: false });
+  });
+
+  it('a stored root that now overlaps the work root refuses (the work root moved under it)', async () => {
+    const entries = { ...BASE, [`${SRC}/w`]: { kind: 'directory' as const } };
+    expect(await judgeCheckout(source(entries), { ...WITH_ROOT, workRoot: `${SRC}/w` }, REPO)).toMatchObject({
+      ok: false,
+      reason: /작업 루트/,
+    });
+  });
+
+  it('an offline node, or an agent older than 0.4.0, is not asked', async () => {
+    const offline = source(BASE, { online: false });
+    expect(await judgeCheckout(offline, WITH_ROOT, REPO)).toMatchObject({ ok: false, reason: /오프라인/ });
+    const old = source(BASE, { works: false });
+    expect(await judgeCheckout(old, WITH_ROOT, REPO)).toMatchObject({ ok: false, reason: /설치 줄|업데이트/ });
+    expect(offline.asked() + old.asked()).toBe(0);
+  });
+});
