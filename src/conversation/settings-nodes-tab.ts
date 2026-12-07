@@ -9,6 +9,11 @@
  * of my nodes — new cards start there from their first turn, V3.2) and, on each node of mine, its sandbox switch (the
  * owner only — RN-4c's store; an admin in admin mode sees no switch on someone else's node, and the server refuses it).
  *
+ * The list stays current (owner report 2026-12-07: a node installed while the tab was open never showed — the list was
+ * read once per page load): every show reads it again, and while the tab is open it is read again every
+ * `ND_REFRESH_MS` (not while a write is on its way or a control in the list has focus). A read that started before a
+ * write is dropped (`_ndSeq`), so a refresh never brings back a node just deleted; a failed refresh keeps the list.
+ *
  * Listed only while `remoteNodes.registration` is on (`settingsTabs`); the API (`src/remote-node/routes.ts`) exists only
  * then, too. Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
  */
@@ -43,6 +48,9 @@ export const NODES_CLIENT_JS = String.raw`
 var _nd = null;            // GET /api/remote-nodes
 var _ndLoaded = false;
 var _ndBusy = {};          // node id → a delete on its way
+var _ndSeq = 0;            // each read and each write takes the next number: a read's answer counts only if still last
+var _ndTimer = null;       // while the tab is open, the list again every ND_REFRESH_MS
+var ND_REFRESH_MS = 15000;
 
 function ndStatus(text, isError) {
   var el = document.getElementById('nd-status');
@@ -95,20 +103,43 @@ function ndRow(n) {
 }
 async function loadNodes() {
   var el = document.getElementById('nd-body');
+  var seq = ++_ndSeq;
+  var failed = function(text) {
+    if (seq !== _ndSeq) return;
+    // A list already shown stays (a refresh that failed); the first read shows the error in its place.
+    if (_nd) ndStatus(text, true);
+    else el.innerHTML = '<div class="notice is-error" role="alert">' + esc(text) + '</div>';
+  };
   try {
     var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': adminModeOn() ? 'on' : 'off' } });
     var data = null;
     try { data = await res.json(); } catch (_e) {}
     if (!res.ok) {
-      el.innerHTML = '<div class="notice is-error" role="alert">' + esc((data && data.error) || ('노드를 불러오지 못했습니다 (HTTP ' + res.status + ')')) + '</div>';
+      failed((data && data.error) || ('노드를 불러오지 못했습니다 (HTTP ' + res.status + ')'));
       return;
     }
+    if (seq !== _ndSeq) return; // a later read or a write since: this answer is older than what the page shows
     _nd = data;
     _ndLoaded = true;
     renderNodes();
   } catch (_e) {
-    el.innerHTML = '<div class="notice is-error" role="alert">노드를 불러오지 못했습니다. 다시 시도하세요.</div>';
+    failed('노드를 불러오지 못했습니다. 다시 시도하세요.');
   }
+}
+// The tab shown (every time, not only the first): the list read again — a node registered meanwhile shows — and kept
+// current while the tab stays open.
+function ndShown() {
+  loadNodes();
+  if (_ndTimer) return;
+  _ndTimer = setInterval(function() {
+    var page = document.querySelector('[data-tab="nodes"]');
+    if (!page || page.hidden || document.hidden) return;
+    for (var k in _ndBusy) if (_ndBusy[k]) return;
+    var body = document.getElementById('nd-body');
+    var focus = document.activeElement;
+    if (body && focus && focus !== body && body.contains(focus)) return;
+    loadNodes();
+  }, ND_REFRESH_MS);
 }
 function renderNodes() {
   var el = document.getElementById('nd-body');
@@ -143,6 +174,7 @@ async function ndSetDefault(sel) {
   var nodeId = sel.value || null;
   var r;
   try {
+    _ndSeq++;
     r = await apiWrite('PUT', '/api/remote-nodes/default-location', { nodeId: nodeId });
   } catch (_e) {
     r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
@@ -172,6 +204,7 @@ async function ndSandbox(btn) {
   renderNodes();
   var r;
   try {
+    _ndSeq++;
     r = await apiWrite('POST', '/api/remote-nodes/' + encodeURIComponent(nodeId) + '/sandbox', { off: off });
   } catch (_e) {
     r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
@@ -202,6 +235,7 @@ async function ndDelete(btn) {
   renderNodes();
   var r;
   try {
+    _ndSeq++;
     r = await apiWrite('DELETE', '/api/remote-nodes/' + encodeURIComponent(nodeId));
   } catch (_e) {
     r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
