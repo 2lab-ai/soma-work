@@ -24,7 +24,12 @@ export interface ProcessedFile {
 export interface ConversationSession {
   channelId: string;
   /** #1531 — the card runs on a remote node: its folder there (the main host's `NodePlacement`). */
-  nodePlacement?: { readonly nodeId: string; readonly workDir: string };
+  nodePlacement?: {
+    readonly nodeId: string;
+    readonly workDir: string;
+    /** RN-9 (#1540) — the existing checkout its owner chose: where the card's CLI works (its uploads stay in `workDir`). */
+    readonly checkout?: { readonly root: string; readonly path: string };
+  };
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */

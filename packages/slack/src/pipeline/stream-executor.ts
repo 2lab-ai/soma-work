@@ -1118,9 +1118,11 @@ export function nodeCardPromptInputs(
 ): { files: ProcessedFile[]; workingDirectory: string } {
   const placement = session.nodePlacement;
   if (!placement) return { files, workingDirectory };
+  // The uploads go to the card's folder under the work root; the prompt's cwd is where its CLI works — RN-9 (#1540,
+  // review K1): the checkout its owner chose, when there is one.
   const placed = place(files, placement.workDir);
   session.nodeUploads = placed.uploads;
-  return { files: placed.files, workingDirectory: placement.workDir };
+  return { files: placed.files, workingDirectory: placement.checkout?.path ?? placement.workDir };
 }
 
 export class StreamExecutor {
