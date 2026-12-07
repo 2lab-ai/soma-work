@@ -118,6 +118,9 @@ setCommandRouterProviders({
           sessions: {
             get: (channel, threadTs) => claudeHandler.getSession(channel, threadTs),
             keyOf: (channel, threadTs) => claudeHandler.getSessionKey(channel, threadTs),
+            // RN-9 (#1540) — a card's chosen checkout is saved; one live card per checkout of a node.
+            save: () => claudeHandler.saveSessions(),
+            all: () => claudeHandler.getAllSessions(),
           },
           queue: () => getActiveUserTaskQueue()?.queue,
           defaults: {

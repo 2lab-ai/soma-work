@@ -161,6 +161,68 @@ export function checkoutTakenText(path: string, holder: { readonly key: string; 
   return `🚫 체크아웃 \`${path}\`에서는 다른 카드가 일하고 있습니다 — ${cardLabel(holder.card, holder.key)}. 한 체크아웃에는 한 번에 한 카드만 돕니다`;
 }
 
+/**
+ * RN-9 (#1540, D6-b) — a checkout chosen in a thread before its card exists (`node folder <path>` in a new thread): kept
+ * for the new card that thread starts, used by {@link NodeRunPlanner.placeNewCard} only when that card is placed on the
+ * node it was chosen on, by the person who chose it — once. In memory only (a restart forgets it: the card then works in
+ * its card folder), at most {@link MAX_PENDING_CHECKOUTS}, each for {@link PENDING_CHECKOUT_TTL_MS}.
+ */
+export interface PendingCheckout {
+  readonly nodeId: string;
+  readonly by: string;
+  readonly checkout: NodeCheckout;
+  /** When it was chosen (ms). */
+  readonly at: number;
+}
+
+/** RN-9 — how long a checkout chosen before its card exists is kept. */
+export const PENDING_CHECKOUT_TTL_MS = 24 * 60 * 60 * 1000;
+/** RN-9 — the most checkouts kept for cards not started yet; past it the oldest goes. */
+export const MAX_PENDING_CHECKOUTS = 256;
+
+const pendingCheckouts = new Map<string, PendingCheckout>();
+
+/** RN-9 — keep `choice` for the new card of `sessionKey` (replacing one kept before). */
+export function setPendingCheckout(sessionKey: string, choice: PendingCheckout): void {
+  pendingCheckouts.delete(sessionKey);
+  pendingCheckouts.set(sessionKey, choice);
+  while (pendingCheckouts.size > MAX_PENDING_CHECKOUTS) {
+    const oldest = pendingCheckouts.keys().next().value as string;
+    pendingCheckouts.delete(oldest);
+  }
+}
+
+/** RN-9 — the checkout kept for the new card of `sessionKey`, unless it is too old (then it goes). */
+export function pendingCheckoutOf(sessionKey: string, now: number = Date.now()): PendingCheckout | undefined {
+  const choice = pendingCheckouts.get(sessionKey);
+  if (!choice) return undefined;
+  if (now - choice.at > PENDING_CHECKOUT_TTL_MS) {
+    pendingCheckouts.delete(sessionKey);
+    return undefined;
+  }
+  return choice;
+}
+
+/** RN-9 — forget the checkout kept for `sessionKey`; true when there was one. */
+export function clearPendingCheckout(sessionKey: string): boolean {
+  return pendingCheckouts.delete(sessionKey);
+}
+
+/** RN-9 — the thread (other than `exceptKey`) whose new card was given `path` on `nodeId`, or undefined. */
+export function pendingCheckoutHolder(nodeId: string, path: string, exceptKey?: string): string | undefined {
+  for (const [key] of [...pendingCheckouts]) {
+    if (key === exceptKey) continue;
+    const choice = pendingCheckoutOf(key);
+    if (choice && choice.nodeId === nodeId && choice.checkout.path === path) return key;
+  }
+  return undefined;
+}
+
+/** Tests: forget every kept choice. */
+export function resetPendingCheckouts(): void {
+  pendingCheckouts.clear();
+}
+
 /** The card's folder name on the node: its session key, with every character a folder name may not hold replaced. */
 export function nodeFolderName(sessionKey: string): string {
   return sessionKey.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120) || 'session';
@@ -502,9 +564,14 @@ export interface NodeRunPlanner {
   plan<E extends PlanEvent>(input: TurnPlanInput<E>): TurnPlan<E>;
   /**
    * The session initializer's step before a new card's first turn: place it on the planned node — the owner's own card
-   * on the owner's own node, or not at all (the card then stays on the main host). True when placed.
+   * on the owner's own node, or not at all (the card then stays on the main host). True when placed. RN-9 — with the
+   * checkout chosen in its thread before it existed, when chosen on that node by its owner (once).
    */
-  placeNewCard(session: { nodePlacement?: unknown; ownerId?: string }, sessionKey: string, nodeId: string): boolean;
+  placeNewCard(
+    session: { nodePlacement?: unknown; ownerId?: string; channelId?: string; threadTs?: string },
+    sessionKey: string,
+    nodeId: string,
+  ): boolean;
   /** The session is a node card (its task runs outside the limit, D5). */
   isNodeCard(session: { readonly nodePlacement?: unknown; readonly ownerId?: string } | undefined): boolean;
 }
@@ -654,7 +721,25 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
         nodeId,
       });
       if (!own.ok) return false;
+      // RN-9 (#1540, D6-b) — a checkout chosen in this thread before the card existed: used on that node, for its chooser.
+      const chosen = pendingCheckoutOf(sessionKey);
+      clearPendingCheckout(sessionKey);
+      if (chosen && chosen.nodeId === nodeId && chosen.by === session.ownerId) {
+        session.nodePlacement = { ...own.placement, checkout: chosen.checkout };
+        return true;
+      }
       session.nodePlacement = own.placement;
+      if (chosen && session.channelId) {
+        try {
+          deps.notify(
+            session.channelId,
+            session.threadTs ?? '',
+            `⚠️ 이 스레드에서 고른 체크아웃 \`${chosen.checkout.path}\`은 쓰지 않습니다 — 카드가 그 노드에서, 고른 사람의 카드로 시작하지 않았습니다. 카드는 카드 폴더에서 돕니다.`,
+          );
+        } catch {
+          // A notice never touches the turn.
+        }
+      }
       return true;
     },
 
