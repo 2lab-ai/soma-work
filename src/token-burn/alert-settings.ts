@@ -210,3 +210,17 @@ export function setActiveTokenAlertSettings(next: TokenAlertSettings | undefined
 export function getActiveTokenAlertSettings(): TokenAlertSettings | undefined {
   return active;
 }
+
+/** `#name` or id → the channel id Slack posts to; null when there is no such channel the bot can see. */
+export type AlertChannelResolver = (channel: string) => Promise<string | null>;
+
+let channelResolver: AlertChannelResolver | undefined;
+
+/** Wired at boot with the bot's Slack client: the settings routes check a channel before saving it. */
+export function setTokenAlertChannelResolver(next: AlertChannelResolver | undefined): void {
+  channelResolver = next;
+}
+
+export function getTokenAlertChannelResolver(): AlertChannelResolver | undefined {
+  return channelResolver;
+}

@@ -18,6 +18,7 @@ import { getConfiguredUpdateChannel } from '../release-notifier';
 import {
   effectiveAlertTargets,
   getActiveTokenAlertSettings,
+  getTokenAlertChannelResolver,
   MAX_MENTIONS,
   MAX_THRESHOLD_HOURS,
   MIN_THRESHOLD_HOURS,
@@ -134,13 +135,15 @@ function parsePatch(raw: Record<string, unknown>): { patch: TokenAlertSettingsPa
     if (raw.mentions === null) patch.mentions = null;
     else {
       const users = knownUsers();
+      // A name names one person or nobody: two people called "kim" are not guessed between.
       const { mentions, invalid } = parseAlertMentions(raw.mentions, (name) => {
         const lower = name.toLowerCase();
-        return users.find((u) => u.name.toLowerCase() === lower)?.id;
+        const hits = users.filter((u) => u.name.toLowerCase() === lower);
+        return hits.length === 1 ? hits[0].id : undefined;
       });
       if (invalid.length > 0) {
         return {
-          error: `찾을 수 없는 멘션: ${invalid.join(', ')} — @이름, 사용자 id(U…), 팀 id(S…), @here 중 하나로 쓰세요`,
+          error: `찾을 수 없거나 같은 이름이 여럿인 멘션: ${invalid.join(', ')} — 사용자 id(U…), 팀 id(S…), @here로 쓰세요`,
         };
       }
       if (mentions.length > MAX_MENTIONS) return { error: `멘션은 ${MAX_MENTIONS}개까지입니다` };
@@ -186,6 +189,24 @@ export function registerTokenAlertRoutes(
     if ('error' in parsed) {
       reply.status(400).send({ error: parsed.error });
       return;
+    }
+    // A channel the bot cannot post to is refused now, not discovered at the next alert.
+    const resolve = getTokenAlertChannelResolver();
+    if (parsed.patch.channel && resolve) {
+      let found: string | null;
+      try {
+        found = await resolve(parsed.patch.channel);
+      } catch (error) {
+        logger.warn('Token alert channel check failed', { error: (error as Error)?.message });
+        reply.status(502).send({ error: 'Slack에서 채널을 확인하지 못했습니다 — 다시 시도하세요' });
+        return;
+      }
+      if (!found) {
+        reply.status(400).send({
+          error: `채널 ${parsed.patch.channel}을(를) 찾을 수 없습니다 — 이름을 확인하고, 비공개 채널이면 봇을 초대하거나 채널 id를 쓰세요`,
+        });
+        return;
+      }
     }
     try {
       store.set(parsed.patch);

@@ -68,6 +68,7 @@ describe('TokenBurnMonitor', () => {
   let settings: TokenAlertSettingsData;
   let events: MetricsEvent[];
   let posts: Post[];
+  let failPost: ((channel: string, threadTs?: string) => string | undefined) | undefined;
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-burn-'));
@@ -75,6 +76,7 @@ describe('TokenBurnMonitor', () => {
     settings = { version: 1, enabled: true, channel: null, mentions: null, thresholdHours: null };
     events = [];
     posts = [];
+    failPost = undefined;
   });
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -93,6 +95,8 @@ describe('TokenBurnMonitor', () => {
       slack: {
         resolveChannel: async (c) => (c === '#ai-reports' ? 'C_REPORTS' : c === '#ai' ? 'C_AI' : null),
         post: async (channel, text, threadTs) => {
+          const fail = failPost?.(channel, threadTs);
+          if (fail) throw Object.assign(new Error(`An API error occurred: ${fail}`), { data: { error: fail } });
           posts.push({ channel, text, ...(threadTs ? { threadTs } : {}) });
           return { ts: threadTs ? `${threadTs}.r${posts.length}` : `ts${posts.length}` };
         },
@@ -242,6 +246,127 @@ describe('TokenBurnMonitor', () => {
     expect(r.groups.find((g) => g.group === 'claude')?.alert).toBe(true);
     expect(posts[0].text).toContain('Claude 토큰이 바닥났습니다');
   });
+
+  /** An alert opened at T0+1h on the default channel (Claude 0.25 → 0.0625 left at ~0.19/h). */
+  async function openEpisode(m: TokenBurnMonitor) {
+    status = { ok: true, status: llmux(0.8, 0.8) };
+    await m.check('schedule');
+    now = T0 + HOUR;
+    status = { ok: true, status: llmux(0.95, 0.95) };
+    const r = await m.check('schedule');
+    expect(r.posts[0]).toMatchObject({ kind: 'alert', ts: 'ts1' });
+    return r;
+  }
+
+  it('a check with no forecast keeps the episode quietly — no false 해소, no second page (review #2)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    const before = posts.length;
+    // Every Claude account fails auth for a moment: the pool is held, there is no forecast.
+    now = T0 + 2 * HOUR;
+    status = {
+      ok: true,
+      status: { current: null, accounts: llmux(0.97, 0.97).accounts.map((a) => ({ ...a, status: 'auth_failed' })) },
+    };
+    const held = await m.check('schedule');
+    expect(held.groups.find((g) => g.group === 'claude')?.forecast).toBeUndefined();
+    expect(held.posts).toEqual([]);
+    expect(posts).toHaveLength(before);
+    expect(m.episodes().claude).toBeDefined();
+    // Back an hour later and still running out: an update in the same thread, nobody paged again.
+    now = T0 + 3 * HOUR;
+    status = { ok: true, status: llmux(0.99, 0.99) };
+    const next = await m.check('schedule');
+    expect(next.posts[0]).toMatchObject({ kind: 'update', ts: 'ts1' });
+  });
+
+  it('after an llmux outage longer than the baseline window there is no false 해소 (review #2)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    const before = posts.length;
+    now = T0 + 5 * HOUR; // no reading within 3 h: no pace, no forecast
+    status = { ok: true, status: llmux(0.96, 0.96) };
+    const r = await m.check('schedule');
+    expect(r.posts).toEqual([]);
+    expect(posts.slice(before).some((p) => p.text.includes('해소'))).toBe(false);
+  });
+
+  it('clears only once the forecast is well past the threshold (review #7: hysteresis)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    const before = posts.length;
+    // 0.0625 + reset gain… keep it simple: a slow hour puts the forecast at ~3.5 h — past 3 h, inside 1.5 × 3 h.
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.95 + 0.012, 0.95 + 0.012) };
+    const mid = await m.check('schedule');
+    const f = mid.groups.find((g) => g.group === 'claude')?.forecast;
+    expect(f?.emptyAt && f.emptyAt - now / 1000).toBeGreaterThan(3 * 3600);
+    expect(f?.emptyAt && f.emptyAt - now / 1000).toBeLessThan(4.5 * 3600);
+    expect(mid.posts).toEqual([]);
+    expect(posts).toHaveLength(before);
+    expect(m.episodes().claude).toBeDefined();
+  });
+
+  it('turning alerts off closes the open episode; turned back on, a new crisis pages afresh (review #3)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    settings = { ...settings, enabled: false };
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.97, 0.97) };
+    const off = await m.check('schedule');
+    expect(off.posts[0]).toMatchObject({ kind: 'skipped' });
+    expect(m.episodes()).toEqual({});
+    settings = { ...settings, enabled: true };
+    now = T0 + 3 * HOUR;
+    status = { ok: true, status: llmux(0.99, 0.99) };
+    const on = await m.check('schedule');
+    expect(on.posts[0]).toMatchObject({ kind: 'alert' });
+    expect(posts[posts.length - 3].text).toContain('<@U_ADMIN1>');
+  });
+
+  it('a thread it can no longer post to is dropped and the alert goes out fresh (review #3)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    failPost = (_channel, threadTs) => (threadTs === 'ts1' ? 'is_archived' : undefined);
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.97, 0.97) };
+    const r = await m.check('schedule');
+    expect(r.posts[0]).toMatchObject({ kind: 'alert', channel: 'C_REPORTS' });
+    expect(m.episodes().claude?.ts).not.toBe('ts1');
+  });
+
+  it('a channel changed in settings gets its own alert instead of a reply in the old thread (review #3)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    settings = { ...settings, channel: '#ai' };
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.97, 0.97) };
+    const r = await m.check('schedule');
+    expect(r.posts[0]).toMatchObject({ kind: 'alert', channel: 'C_AI' });
+    expect(m.episodes().claude?.channel).toBe('C_AI');
+  });
+
+  it('a 해소 that fails to post still closes the episode (review #3)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    failPost = (_channel, threadTs) => (threadTs === 'ts1' ? 'ratelimited' : undefined);
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.01, 0.01).accounts ? resetAll() : llmux(0, 0) };
+    const r = await m.check('schedule');
+    expect(r.posts[0]).toMatchObject({ kind: 'failed' });
+    expect(m.episodes()).toEqual({});
+  });
+
+  function resetAll(): LlmuxStatus {
+    return {
+      current: null,
+      accounts: llmux(0.01, 0.01).accounts.map((a) =>
+        a.group === 'claude'
+          ? { ...a, seven_day: { utilization: 0.01, resets_at: RESET + 7 * 86400, resets_in_secs: 0 } }
+          : a,
+      ),
+    };
+  }
 
   it('reports a channel it cannot find instead of opening an episode', async () => {
     settings = { ...settings, channel: '#missing' };

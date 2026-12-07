@@ -35,6 +35,11 @@ export const MIN_MEASURE_HOURS = 0.25;
 export const MAX_MEASURE_HOURS = 3;
 /** The forecast looks this far ahead; beyond it the group "does not run out". */
 export const FORECAST_HORIZON_S = 7 * 86400;
+/**
+ * A pool held at zero only by blocks that lift within this long (a short cooldown on every account) is not "empty
+ * now": the forecast starts from those returns. A longer block is an empty pool.
+ */
+export const BLOCK_GRACE_S = 15 * 60;
 
 /** One account as one reading saw it. */
 export interface AccountReading {
@@ -155,11 +160,19 @@ function windowReset(a: AccountReading, b: AccountReading, bAtMs: number): boole
   return a.resetsAt !== undefined && b.resetsAt !== undefined && b.resetsAt - a.resetsAt >= HOUR_S;
 }
 
-function accountBurn(a: AccountReading, b: AccountReading, bAtMs: number): AccountBurn {
+/** The reading's window had already ended when it was read: llmux has not re-read the account since its reset. */
+function staleWindow(r: AccountReading, atMs: number): boolean {
+  return r.resetsAt !== undefined && r.resetsAt <= atMs / 1000;
+}
+
+function accountBurn(a: AccountReading, aAtMs: number, b: AccountReading, bAtMs: number): AccountBurn {
   const out: AccountBurn = { label: b.label, weight: b.weight };
   if (b.tier) out.tier = b.tier;
   if (b.tierAssumed) out.tierAssumed = true;
-  if (a.utilization !== undefined && b.utilization !== undefined) {
+  // A stale reading's utilization belongs to a window that has ended: reading it as use would count the last
+  // window's spend again every hour until llmux re-reads the account. Such an account is not measured this time.
+  const stale = staleWindow(a, aAtMs) || staleWindow(b, bAtMs);
+  if (a.utilization !== undefined && b.utilization !== undefined && !stale) {
     const reset = windowReset(a, b, bAtMs);
     out.used = reset ? b.utilization : Math.max(0, b.utilization - a.utilization);
     if (reset) out.reset = true;
@@ -180,7 +193,7 @@ export function measureBurn(a: BurnSample, b: BurnSample): BurnMeasurement {
     const prev = before.get(reading.key);
     if (!prev) continue;
     const rows = groups.get(reading.group) ?? [];
-    rows.push(accountBurn(prev, reading, b.at));
+    rows.push(accountBurn(prev, a.at, reading, b.at));
     groups.set(reading.group, rows);
   }
   // Groups in b's order (groupAccounts already ordered them: claude, codex, grok, then the rest).
@@ -251,14 +264,22 @@ export function forecastEmpty(
   returns: ReadonlyArray<{ at: number; gain: number }>,
   atS: number,
   horizonS = FORECAST_HORIZON_S,
+  graceS = 0,
 ): number | undefined {
-  if (remaining <= EPS) return atS;
-  if (!(unitsPerHour > EPS)) return undefined;
-  const perS = unitsPerHour / HOUR_S;
   const end = atS + horizonS;
+  let ahead = returns.filter((r) => r.at > atS && r.at <= end && r.gain > EPS).sort((x, y) => x.at - y.at);
   let t = atS;
   let left = remaining;
-  const ahead = returns.filter((r) => r.at > atS && r.at <= end && r.gain > EPS).sort((x, y) => x.at - y.at);
+  if (left <= EPS) {
+    // Empty now, unless every block lifts within the grace: then the walk starts when they have.
+    const soon = ahead.filter((r) => r.at <= atS + graceS);
+    if (soon.length === 0) return atS;
+    left = soon.reduce((sum, r) => sum + r.gain, 0);
+    t = soon[soon.length - 1].at;
+    ahead = ahead.slice(soon.length);
+  }
+  if (!(unitsPerHour > EPS)) return undefined;
+  const perS = unitsPerHour / HOUR_S;
   for (const r of ahead) {
     const zeroAt = t + left / perS;
     if (zeroAt <= r.at) return zeroAt;
@@ -280,7 +301,7 @@ export function forecastGroup(view: CapacityGroupView, unitsPerHour: number, atS
     total: view.total,
     unitsPerHour,
   };
-  const emptyAt = forecastEmpty(view.now, unitsPerHour, returns, atS);
+  const emptyAt = forecastEmpty(view.now, unitsPerHour, returns, atS, FORECAST_HORIZON_S, BLOCK_GRACE_S);
   if (emptyAt !== undefined) out.emptyAt = emptyAt;
   const next = returns.filter((r) => r.at > atS).sort((x, y) => x.at - y.at)[0];
   if (next) out.nextReturn = { account: next.account, at: next.at, gain: next.gain };

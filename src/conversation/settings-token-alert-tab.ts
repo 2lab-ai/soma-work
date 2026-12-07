@@ -131,7 +131,11 @@ function taSummary() {
     ? '<p class="ta-hint"><b>할 일:</b> 급하지 않은 작업을 멈추거나 계정을 늘리세요 — 알림 스레드에 토큰을 가장 많이 쓴 세션 3개가 있습니다.</p>'
     : '<p class="ta-hint"><b>할 일 없음.</b></p>')
     + '<p class="ta-hint">계정분 = 계정 하나를 다 쓴 양을 1로 센 단위. 플랜 크기만큼 셉니다: Max x20 · Pro $500 = 1, Max x5 = 0.25, Pro $200 = 0.4. 만 = 10,000.</p>';
-  return groupCard('지금', '', band + rows + ask);
+  var failed = (last.posts || []).filter(function(p) { return p.kind === 'failed'; });
+  var fails = failed.length
+    ? '<p class="ta-hint" role="alert"><b>알림을 보내지 못했습니다:</b> ' + failed.map(function(p) { return esc(p.group) + ' — ' + esc(p.reason); }).join(' · ') + '</p>'
+    : '';
+  return groupCard('지금', '', band + rows + fails + ask);
 }
 function taHistory() {
   var hist = (_ta.monitor && _ta.monitor.history) || [];
@@ -157,11 +161,11 @@ function taHistory() {
   return groupCard('시간별 사용량', '확인마다 한 칸, 왼쪽이 오래된 것 · 오른쪽 끝이 지금 — 높을수록 그 시간에 많이 썼고, 진한 칸은 바닥 예측이 나온 확인입니다. 칸에 올리면 시각과 수치가 나옵니다.', '<div class="ta-hist">' + rows + '<p class="ta-hint">' + esc(taClock(hist[0].at)) + ' → ' + esc(taClock(hist[hist.length - 1].at)) + ' · 확인 ' + hist.length + '번</p></div>');
 }
 // A person reads as @name when the name is one word (the server splits on spaces and commas), else as the id.
+// The field holds ids (names can repeat; the line above the form names them): a save sends back exactly who it names.
 function taMentionText(list) {
   return (list || []).map(function(m) {
     if (m.token === '!here') return '@here';
     if (m.token === '!channel') return '@channel';
-    if (/^[UW]/.test(m.token) && m.name && m.name !== m.token && !/[\s,]/.test(m.name)) return '@' + m.name;
     return m.token;
   }).join(', ');
 }
@@ -175,15 +179,15 @@ function taForm() {
     + ' · ' + esc(e.thresholdHours) + '시간 안' + (e.enabled ? '' : ' · <b>알림 꺼짐</b>') + '</p>';
   var form = '<form class="ta-form" onsubmit="taSave(event, this)">'
     + '<div class="ta-field"><label for="ta-channel">알림 채널</label>'
-    + '<input id="ta-channel" class="ui-input" name="channel" value="' + escAttr(s.channel || '') + '" placeholder="' + escAttr(d.releaseChannel || '#채널') + '"' + off + '>'
+    + '<input id="ta-channel" class="ui-input" name="channel" value="' + escAttr(s.channel || '') + '" data-initial="' + escAttr(s.channel || '') + '" placeholder="' + escAttr(d.releaseChannel || '#채널') + '"' + off + '>'
     + '<small>비우면 릴리스 노트 채널(' + esc(d.releaseChannel || '설정 없음') + '). #이름 또는 채널 id. 봇이 그 채널에 들어가 있어야 합니다.</small></div>'
     + '<div class="ta-field"><label for="ta-mentions">멘션</label>'
-    + '<input id="ta-mentions" class="ui-input" name="mentions" value="' + escAttr(s.mentions === null ? '' : taMentionText(s.mentions)) + '" placeholder="' + escAttr(taMentionText(d.admins.map(function(a) { return { token: a.id, name: a.name }; }))) + '"' + off + '>'
+    + '<input id="ta-mentions" class="ui-input" name="mentions" value="' + escAttr(s.mentions === null ? '' : taMentionText(s.mentions)) + '" data-initial="' + escAttr(s.mentions === null ? '' : taMentionText(s.mentions)) + '" placeholder="' + escAttr(taMentionText(d.admins.map(function(a) { return { token: a.id, name: a.name }; }))) + '"' + off + '>'
     + '<small>쉼표로 구분: @이름 · 사용자 id(U…) · 팀(사용자 그룹) id(S…) · @here. 비우면 관리자 전원(' + esc(d.admins.map(function(a) { return a.name; }).join(', ') || '없음') + ').</small></div>'
     + '<div class="ta-field"><label for="ta-threshold">기준 시간</label>'
-    + '<input id="ta-threshold" class="ui-input" name="thresholdHours" type="number" step="0.5" min="' + escAttr(lim.minThresholdHours || 0.5) + '" max="' + escAttr(lim.maxThresholdHours || 24) + '" value="' + escAttr(s.thresholdHours === null ? '' : s.thresholdHours) + '" placeholder="3"' + off + '>'
+    + '<input id="ta-threshold" class="ui-input" name="thresholdHours" type="number" step="0.5" min="' + escAttr(lim.minThresholdHours || 0.5) + '" max="' + escAttr(lim.maxThresholdHours || 24) + '" value="' + escAttr(s.thresholdHours === null ? '' : s.thresholdHours) + '" data-initial="' + escAttr(s.thresholdHours === null ? '' : s.thresholdHours) + '" placeholder="3"' + off + '>'
     + '<small>이 시간 안에 바닥날 것으로 보이면 알립니다. 비우면 3시간.</small></div>'
-    + '<label class="ta-field"><span><input type="checkbox" name="enabled"' + (s.enabled ? ' checked' : '') + off + '> 알림 보내기</span><small>끄면 재기만 하고 알리지 않습니다.</small></label>'
+    + '<label class="ta-field"><span><input type="checkbox" name="enabled" data-initial="' + (s.enabled ? 'on' : 'off') + '"' + (s.enabled ? ' checked' : '') + off + '> 알림 보내기</span><small>끄면 재기만 하고 알리지 않습니다.</small></label>'
     + '<div class="ta-actions"><button type="submit" class="btn btn-primary"' + off + '>저장</button>'
     + '<button type="button" class="btn" onclick="taCheck()"' + off + '>지금 확인</button></div></form>';
   return groupCard('알림 설정', '', now + form);
@@ -219,16 +223,20 @@ function renderTokenAlert() {
   if (!el || !_ta) return;
   el.innerHTML = taSummary() + taHistory() + taBanner() + taForm();
 }
+// Only what the admin changed goes out: an untouched field is never re-sent (and never re-read on the server).
 function taPayload(form) {
-  var v = function(name) { var f = form.querySelector('[name="' + name + '"]'); return f ? String(f.value || '').trim() : ''; };
-  var en = form.querySelector('[name="enabled"]');
-  var threshold = v('thresholdHours');
-  return {
-    channel: v('channel') || null,
-    mentions: v('mentions') ? v('mentions') : null,
-    thresholdHours: threshold ? Number(threshold) : null,
-    enabled: !!(en && en.checked),
-  };
+  var out = {};
+  var field = function(name) { return form.querySelector('[name="' + name + '"]'); };
+  ['channel', 'mentions', 'thresholdHours'].forEach(function(name) {
+    var f = field(name);
+    if (!f) return;
+    var value = String(f.value || '').trim();
+    if (value === String(f.getAttribute('data-initial') || '')) return;
+    out[name] = !value ? null : name === 'thresholdHours' ? Number(value) : value;
+  });
+  var en = field('enabled');
+  if (en && (en.checked ? 'on' : 'off') !== en.getAttribute('data-initial')) out.enabled = !!en.checked;
+  return out;
 }
 async function taSave(e, form) {
   if (e && e.preventDefault) e.preventDefault();
@@ -254,6 +262,24 @@ async function taCheck() {
   finally { _taBusy = false; }
   if (r.ok && r.data) _ta = r.data;
   renderTokenAlert();
-  taStatus(r.ok ? '확인했습니다 — 바닥날 것 같은 프로바이더가 있으면 알림 채널에 보냈습니다' : '확인하지 못했습니다 — ' + r.error, !r.ok);
+  taStatus(r.ok ? taCheckText(r.data) : '확인하지 못했습니다 — ' + r.error, !r.ok || taCheckFailed(r.data));
+}
+function taCheckFailed(data) {
+  var posts = (data && data.monitor && data.monitor.last && data.monitor.last.posts) || [];
+  return posts.some(function(p) { return p.kind === 'failed'; });
+}
+// What the check did, from its own outcome — never a claim it did not make.
+function taCheckText(data) {
+  var last = data && data.monitor && data.monitor.last;
+  if (!last) return '확인했습니다';
+  if (last.unavailable) return '잴 수 없습니다 — ' + last.unavailable;
+  var posts = last.posts || [];
+  var failed = posts.filter(function(p) { return p.kind === 'failed'; });
+  if (failed.length) return '알림을 보내지 못했습니다 — ' + failed.map(function(p) { return p.group + ': ' + p.reason; }).join(' · ');
+  var sent = posts.filter(function(p) { return p.kind === 'alert' || p.kind === 'update' || p.kind === 'cleared'; });
+  if (sent.length) return '확인했습니다 — 알림 채널에 보냈습니다 (' + sent.map(function(p) { return p.group; }).join(', ') + ')';
+  var skipped = posts.filter(function(p) { return p.kind === 'skipped'; });
+  if (skipped.length) return '확인했습니다 — 보내지 않았습니다: ' + skipped.map(function(p) { return p.reason; }).join(' · ');
+  return '확인했습니다 — 바닥날 것 같은 프로바이더가 없어 보낸 알림이 없습니다';
 }
 `;

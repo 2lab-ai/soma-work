@@ -13,8 +13,13 @@ import { getLlmuxAccountTiers } from '../config';
 import { Logger } from '../logger';
 import { MetricsEventStore } from '../metrics/event-store';
 import { modelCatalog } from '../model-catalog';
-import { getConfiguredUpdateChannel, resolveChannel } from '../release-notifier';
-import { getActiveTokenAlertSettings, setActiveTokenAlertSettings, TokenAlertSettings } from './alert-settings';
+import { getConfiguredUpdateChannel } from '../release-notifier';
+import {
+  getActiveTokenAlertSettings,
+  setActiveTokenAlertSettings,
+  setTokenAlertChannelResolver,
+  TokenAlertSettings,
+} from './alert-settings';
 import { type StatusRead, setActiveTokenBurnMonitor, TokenBurnMonitor, TokenBurnState } from './monitor';
 import { groupOfModelName } from './top-sessions';
 
@@ -47,6 +52,37 @@ export function groupOfModel(model: string): string | undefined {
   return modelCatalog.getGroupFor(id) ?? groupOfModelName(id);
 }
 
+const MAX_CHANNEL_PAGES = 20;
+
+type ChannelLister = Pick<WebClient, 'conversations'>;
+
+/**
+ * `#name` or a channel id → the id to post to. An id (`C…`, `G…`) is taken as it is. A name is looked up among the
+ * channels the bot can see — public and private, every page; without the scope for private channels, public only.
+ * Null when there is no such channel; a Slack failure throws.
+ */
+export async function resolveAlertChannel(client: ChannelLister, channel: string): Promise<string | null> {
+  if (/^[CG][A-Z0-9]{2,}$/.test(channel)) return channel;
+  const name = channel.replace(/^#/, '').toLowerCase();
+  const find = async (types: string): Promise<string | null> => {
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_CHANNEL_PAGES; page++) {
+      const res = await client.conversations.list({ types, exclude_archived: true, limit: 1000, cursor });
+      const hit = res.channels?.find((c) => c.name === name);
+      if (hit?.id) return hit.id;
+      cursor = res.response_metadata?.next_cursor || undefined;
+      if (!cursor) break;
+    }
+    return null;
+  };
+  try {
+    return await find('public_channel,private_channel');
+  } catch (error) {
+    if ((error as { data?: { error?: string } })?.data?.error !== 'missing_scope') throw error;
+    return find('public_channel');
+  }
+}
+
 function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -67,6 +103,7 @@ export function startTokenBurnMonitor(input: TokenBurnBootInput): TokenBurnMonit
   if (running) return running;
   const settings = getActiveTokenAlertSettings() ?? new TokenAlertSettings(input.dataDir);
   setActiveTokenAlertSettings(settings);
+  setTokenAlertChannelResolver((channel) => resolveAlertChannel(input.client, channel));
   const metrics = new MetricsEventStore(input.dataDir);
   const monitor = new TokenBurnMonitor({
     readStatus: readLlmux,
@@ -79,7 +116,7 @@ export function startTokenBurnMonitor(input: TokenBurnBootInput): TokenBurnMonit
     settings: () => settings.get(),
     defaults: () => ({ releaseChannel: getConfiguredUpdateChannel(), admins: [...getAdminUsers()] }),
     slack: {
-      resolveChannel: (channel) => resolveChannel(input.client, channel),
+      resolveChannel: (channel) => resolveAlertChannel(input.client, channel),
       post: async (channel, text, threadTs) => {
         const result = await input.client.chat.postMessage({
           channel,

@@ -168,15 +168,63 @@ describe('토큰 알림 tab — what it draws', () => {
     expect(off.taForm()).toContain(' disabled');
   });
 
-  it('writes a person as @name when the name is one word, else as the id', () => {
+  it('the mention field holds ids, so a save sends back exactly who it names (review #5)', () => {
     const t = load<any>(FNS, { adminModeOn: () => true });
     expect(
       t.taMentionText([
         { token: 'U0SAUL0001', name: 'saul' },
-        { token: 'U2', name: 'Kim Lee' },
         { token: 'S0TEAM', name: '팀 S0TEAM' },
         { token: '!here', name: '@here' },
       ]),
-    ).toBe('@saul, U2, S0TEAM, @here');
+    ).toBe('U0SAUL0001, S0TEAM, @here');
+  });
+
+  it('a save sends only the fields the admin changed (review #5)', () => {
+    const t = load<any>(['taPayload']);
+    const field = (value: string, initial: string, checked?: boolean) => ({
+      value,
+      checked,
+      getAttribute: (name: string) => (name === 'data-initial' ? initial : null),
+    });
+    const form = (fields: Record<string, unknown>) => ({
+      querySelector: (sel: string) => fields[/name="([^"]+)"/.exec(sel)?.[1] ?? ''] ?? null,
+    });
+    // Only the switch was flipped: the mentions are not re-sent.
+    expect(
+      t.taPayload(
+        form({
+          channel: field('#ai', '#ai'),
+          mentions: field('U0SAUL0001', 'U0SAUL0001'),
+          thresholdHours: field('', ''),
+          enabled: field('', 'on', false),
+        }),
+      ),
+    ).toEqual({ enabled: false });
+    // A cleared field goes back to the default; a typed threshold is a number.
+    expect(
+      t.taPayload(
+        form({
+          channel: field('', '#ai'),
+          mentions: field('@kim', 'U0SAUL0001'),
+          thresholdHours: field('2', ''),
+          enabled: field('', 'on', true),
+        }),
+      ),
+    ).toEqual({ channel: null, mentions: '@kim', thresholdHours: 2 });
+  });
+
+  it('shows an alert that could not be posted, and says what a check did (review #4)', () => {
+    const t = load<any>([...FNS, 'taCheckText', 'taCheckFailed'], { adminModeOn: () => true });
+    const failed = data();
+    failed.monitor.last.posts = [{ group: 'claude', kind: 'failed', reason: 'channel #ai not found' }] as any;
+    t.setTa(failed);
+    expect(t.taSummary()).toContain('<b>알림을 보내지 못했습니다:</b> claude — channel #ai not found');
+    expect(t.taCheckText(failed)).toBe('알림을 보내지 못했습니다 — claude: channel #ai not found');
+    expect(t.taCheckFailed(failed)).toBe(true);
+    const quiet = data();
+    expect(t.taCheckText(quiet)).toBe('확인했습니다 — 바닥날 것 같은 프로바이더가 없어 보낸 알림이 없습니다');
+    const sent = data();
+    sent.monitor.last.posts = [{ group: 'claude', kind: 'alert', channel: 'C1', ts: '1' }] as any;
+    expect(t.taCheckText(sent)).toBe('확인했습니다 — 알림 채널에 보냈습니다 (claude)');
   });
 });

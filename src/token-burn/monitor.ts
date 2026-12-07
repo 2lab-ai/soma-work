@@ -53,6 +53,32 @@ const SAMPLE_KEEP_MS = 6 * 60 * 60 * 1000;
 const MAX_SAMPLES = 24;
 const HISTORY_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const TOP_SESSIONS_WINDOW_MS = 60 * 60 * 1000;
+/**
+ * An open episode clears only when the forecast is this many times the threshold away (or there is none within the
+ * horizon): a forecast hovering around the threshold must not page people at every crossing.
+ */
+export const CLEAR_FACTOR = 1.5;
+/** An episode whose thread has had nothing for this long is over (the daemon was down, the setting changed …). */
+const EPISODE_STALE_MS = 3 * CHECK_INTERVAL_MS;
+/** Slack answers that mean the episode's thread can never be posted to again. */
+const DEAD_THREAD_ERRORS = new Set([
+  'is_archived',
+  'not_in_channel',
+  'channel_not_found',
+  'thread_not_found',
+  'message_not_found',
+]);
+
+function slackError(error: unknown): string {
+  return (error as { data?: { error?: string } })?.data?.error || (error as Error)?.message || 'unknown';
+}
+
+/** The episode may close: a forecast exists and is well past the threshold. No forecast keeps it open. */
+export function clears(g: GroupStatus, atS: number, thresholdHours: number): boolean {
+  const f = g.forecast;
+  if (!f || g.alert) return false;
+  return f.emptyAt === undefined || f.emptyAt - atS > CLEAR_FACTOR * thresholdHours * 3600;
+}
 
 /** One provider group in one check's summary row. */
 export interface HistoryGroup {
@@ -361,6 +387,12 @@ export class TokenBurnMonitor {
     }));
   }
 
+  private dropEpisode(group: string): void {
+    this.deps.state.update((data) => {
+      delete data.episodes[group];
+    });
+  }
+
   private async post(
     g: GroupStatus,
     all: GroupStatus[],
@@ -368,39 +400,64 @@ export class TokenBurnMonitor {
     targets: EffectiveAlertTargets,
     atS: number,
   ): Promise<PostOutcome | undefined> {
-    const episode = this.deps.state.episodes[g.group];
-    if (!g.alert && !episode) return undefined;
+    const atMs = atS * 1000;
+    let episode: Episode | undefined = this.deps.state.episodes[g.group];
+    // Housekeeping first: an episode nobody has heard of for hours, or one opened before alerts were turned off, is
+    // over — the next crisis pages afresh instead of replying in a forgotten thread.
+    if (episode && (atMs - episode.lastPostAt > EPISODE_STALE_MS || !targets.enabled)) {
+      this.dropEpisode(g.group);
+      episode = undefined;
+    }
+    if (!g.alert) {
+      if (!episode || !clears(g, atS, targets.thresholdHours)) return undefined;
+      // Closed before the post: a 해소 that fails to post must not keep the episode open for good.
+      this.dropEpisode(g.group);
+      try {
+        await this.deps.slack.post(episode.channel, clearedMessage(g, atS, targets.thresholdHours), episode.ts);
+        return { group: g.group, kind: 'cleared', channel: episode.channel, ts: episode.ts };
+      } catch (error) {
+        const reason = slackError(error);
+        logger.warn('Token burn 해소 post failed (episode closed anyway)', { group: g.group, reason });
+        return { group: g.group, kind: 'failed', reason };
+      }
+    }
     if (!targets.enabled) return { group: g.group, kind: 'skipped', reason: 'alerts are off' };
     const { slack } = this.deps;
     try {
-      if (!g.alert && episode) {
-        await slack.post(episode.channel, clearedMessage(g, atS, targets.thresholdHours), episode.ts);
-        this.deps.state.update((data) => {
-          delete data.episodes[g.group];
-        });
-        return { group: g.group, kind: 'cleared', channel: episode.channel, ts: episode.ts };
+      const channel = targets.channel ? await slack.resolveChannel(targets.channel) : null;
+      // The alert channel moved: the old thread is left, the new channel gets its own alert.
+      if (episode && channel && episode.channel !== channel) {
+        this.dropEpisode(g.group);
+        episode = undefined;
       }
-      const top = await this.topSessions(g.group, atS * 1000);
+      const top = await this.topSessions(g.group, atMs);
       if (episode) {
-        await slack.post(
-          episode.channel,
-          detailMessage({ phase: 'update', group: g, all, top, atS, measurement }),
-          episode.ts,
-        );
-        this.deps.state.update((data) => {
-          const open = data.episodes[g.group];
-          if (open) open.lastPostAt = atS * 1000;
-        });
-        return { group: g.group, kind: 'update', channel: episode.channel, ts: episode.ts };
+        try {
+          await slack.post(
+            episode.channel,
+            detailMessage({ phase: 'update', group: g, all, top, atS, measurement }),
+            episode.ts,
+          );
+          this.deps.state.update((data) => {
+            const open = data.episodes[g.group];
+            if (open) open.lastPostAt = atMs;
+          });
+          return { group: g.group, kind: 'update', channel: episode.channel, ts: episode.ts };
+        } catch (error) {
+          const reason = slackError(error);
+          if (!DEAD_THREAD_ERRORS.has(reason)) throw error;
+          // The thread is gone for good (archived, bot removed …): drop it and page afresh below.
+          logger.warn('Token burn alert thread is gone — opening a new alert', { group: g.group, reason });
+          this.dropEpisode(g.group);
+        }
       }
       if (!targets.channel) return { group: g.group, kind: 'skipped', reason: 'no alert channel configured' };
-      const channel = await slack.resolveChannel(targets.channel);
       if (!channel) return { group: g.group, kind: 'failed', reason: `channel ${targets.channel} not found` };
       const root = await slack.post(channel, rootMessage(g, atS, targets.mentions));
       if (!root.ts) return { group: g.group, kind: 'failed', reason: 'Slack returned no message ts' };
       // The episode is open once the channel message is out: a failed thread reply must not re-alert next hour.
       this.deps.state.update((data) => {
-        data.episodes[g.group] = { startedAt: atS * 1000, channel, ts: root.ts as string, lastPostAt: atS * 1000 };
+        data.episodes[g.group] = { startedAt: atMs, channel, ts: root.ts as string, lastPostAt: atMs };
       });
       await slack.post(channel, detailMessage({ phase: 'start', group: g, all, top, atS, measurement }), root.ts);
       const record = recordMessage({
@@ -411,7 +468,7 @@ export class TokenBurnMonitor {
       await slack.post(channel, record, root.ts);
       return { group: g.group, kind: 'alert', channel, ts: root.ts };
     } catch (error) {
-      const reason = (error as { data?: { error?: string } })?.data?.error || (error as Error)?.message || 'unknown';
+      const reason = slackError(error);
       logger.warn('Token burn alert post failed', { group: g.group, reason });
       return { group: g.group, kind: 'failed', reason };
     }

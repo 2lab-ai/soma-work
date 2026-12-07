@@ -132,6 +132,18 @@ describe('measureBurn', () => {
     expect(g.unitsPerHour).toBeCloseTo(0.05, 9);
   });
 
+  it('does not count a window llmux has not re-read since it reset (review #1: phantom burn)', () => {
+    // The reset passed at T0+30m; at T0+1h llmux still reports the old 90%.
+    const a = sample(T0, [{ key: 'claude|a', utilization: 0.88, resetsAt: T0_S + 1800 }]);
+    const b = sample(T0 + HOUR_MS, [{ key: 'claude|a', utilization: 0.9, resetsAt: T0_S + 1800 }]);
+    const g = measureBurn(a, b).groups[0];
+    expect(g.accounts[0].used).toBeUndefined();
+    expect(g.unitsPerHour).toBeUndefined();
+    // Nor from a baseline that was already stale: what it says belongs to an ended window.
+    const c = sample(T0 + 2 * HOUR_MS, [{ key: 'claude|a', utilization: 0.3, resetsAt: T0_S + 1800 + 7 * 86400 }]);
+    expect(measureBurn(b, c).groups[0].accounts[0].used).toBeUndefined();
+  });
+
   it('never reads a utilization drop without a reset as negative use', () => {
     const a = sample(T0, [{ key: 'claude|a', utilization: 0.5, resetsAt: T0_S + 86400 }]);
     const b = sample(T0 + HOUR_MS, [{ key: 'claude|a', utilization: 0.49, resetsAt: T0_S + 86400 }]);
@@ -179,6 +191,13 @@ describe('forecastEmpty', () => {
 
   it('ignores a return that comes after the remaining already ran out', () => {
     expect(forecastEmpty(1, 1, [{ at: T0_S + 3 * 3600, gain: 5 }], T0_S)).toBe(T0_S + 3600);
+  });
+
+  it('a pool emptied only by a block that lifts within the grace is not empty now (review #6)', () => {
+    // A 5-minute cooldown on every account: back to 2 at +5m, then 0.5/h → empty at +5m +4h.
+    expect(forecastEmpty(0, 0.5, [{ at: T0_S + 300, gain: 2 }], T0_S, undefined, 900)).toBe(T0_S + 300 + 4 * 3600);
+    // A block that lasts longer than the grace: empty now.
+    expect(forecastEmpty(0, 0.5, [{ at: T0_S + 3600, gain: 2 }], T0_S, undefined, 900)).toBe(T0_S);
   });
 
   it('is now when nothing is left, and undefined at zero pace or beyond the horizon', () => {

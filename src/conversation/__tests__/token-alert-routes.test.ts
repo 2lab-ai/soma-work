@@ -149,6 +149,37 @@ describe('token alert routes (토큰 알림 tab)', () => {
     expect(settings.get()).toEqual({ version: 1, enabled: true, channel: null, mentions: null, thresholdHours: null });
   });
 
+  it('refuses a channel the bot cannot find, and says when Slack could not be asked (review #4)', async () => {
+    const { setTokenAlertChannelResolver } = await import('../../token-burn/alert-settings');
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
+    setTokenAlertChannelResolver(async (c) => (c === '#ai' ? 'C0CHAN0001' : null));
+    const missing = await call('PUT', URL, h, { channel: '#nope' });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toContain('#nope');
+    expect((await call('PUT', URL, h, { channel: '#ai' })).status).toBe(200);
+    setTokenAlertChannelResolver(async () => {
+      throw new Error('ratelimited');
+    });
+    expect((await call('PUT', URL, h, { channel: '#other' })).status).toBe(502);
+    expect(settings.get().channel).toBe('#ai');
+    setTokenAlertChannelResolver(undefined);
+  });
+
+  it('does not guess between two people with the same name (review #5)', async () => {
+    const { setSecretsUserSourceForTests } = await import('../secrets-routes');
+    setSecretsUserSourceForTests(() => [
+      { userId: 'U_ADMIN', slackName: 'zhuge', accepted: true },
+      { userId: 'U_KIM_A', slackName: 'kim', accepted: true },
+      { userId: 'U_KIM_B', slackName: 'Kim', accepted: true },
+    ]);
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
+    const res = await call('PUT', URL, h, { mentions: '@kim' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('같은 이름이 여럿');
+    expect((await call('PUT', URL, h, { mentions: 'U_KIM_B' })).status).toBe(400); // not an id shape: U_…
+    expect((await call('PUT', URL, h, { mentions: 'U0KIMB0001' })).body.effective.mentions[0].token).toBe('U0KIMB0001');
+  });
+
   it('runs a check by hand in admin mode', async () => {
     const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
     const res = await call('POST', `${URL}/check`, h, {});

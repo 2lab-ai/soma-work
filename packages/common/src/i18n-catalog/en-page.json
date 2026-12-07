@@ -2469,5 +2469,12 @@
   "저장했습니다 — 다음 확인부터 이 설정으로 알립니다": "Saved — the next check alerts with these settings",
   "지금 재는 중…": "Measuring now…",
   "확인했습니다 — 바닥날 것 같은 프로바이더가 있으면 알림 채널에 보냈습니다": "Checked — any provider set to run out was posted to the alert channel",
-  "확인하지 못했습니다 — ": "Could not check — "
+  "확인하지 못했습니다 — ": "Could not check — ",
+  "<p class=\"ta-hint\" role=\"alert\"><b>알림을 보내지 못했습니다:</b> ": "<p class=\"ta-hint\" role=\"alert\"><b>Alert not posted:</b> ",
+  "확인했습니다": "Checked",
+  "잴 수 없습니다 — ": "Cannot measure — ",
+  "알림을 보내지 못했습니다 — ": "Alert not posted — ",
+  "확인했습니다 — 알림 채널에 보냈습니다 (": "Checked — posted to the alert channel (",
+  "확인했습니다 — 보내지 않았습니다: ": "Checked — not posted: ",
+  "확인했습니다 — 바닥날 것 같은 프로바이더가 없어 보낸 알림이 없습니다": "Checked — no provider is set to run out, so nothing was posted"
 }
