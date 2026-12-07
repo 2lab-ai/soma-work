@@ -10,15 +10,16 @@
  * owner only — RN-4c's store; an admin in admin mode sees no switch on someone else's node, and the server refuses it).
  *
  * The list stays current (owner report 2026-12-07: a node installed while the tab was open never showed — the list was
- * read once per page load): every show reads it again, a page that becomes visible again reads it, and while the tab
- * is open it is read every `ND_REFRESH_MS` — never a second read while one is on its way (a slow server cannot starve
- * the page; a read gives up after `ND_READ_TIMEOUT_MS`), nor while a write is. `_ndSeq` is bumped by every read and
- * before and after every write, so an answer counts only while nothing started or finished since: a read that began
- * before or during a write never undoes it on screen. A fresher list waits while the location picker has focus (its
- * choice is not made yet) — painted when it lets go, or after `ND_HOLD_MAX` held refreshes; a press in progress holds it
- * until the press ends (the click lands on what was pressed); a narrower admin scope is painted at once. A repaint that
- * changes nothing leaves the DOM alone, and one that does puts the focus back on the same control. A failed refresh
- * keeps the list (same admin scope, not after a refusal) and says so; the next good read clears that.
+ * read once per page load): every show reads it again, a page that comes back into view reads it, and while the tab
+ * is open it is read every `ND_REFRESH_MS` — one read at a time (a slow server cannot starve the page; a read gives up
+ * after `ND_READ_TIMEOUT_MS`), none while a write is on its way. `_ndSeq` is bumped by every read and before and after
+ * every write: an answer counts only while nothing started or finished since, so a read that began before or during a
+ * write never undoes it on screen. The page has two parts painted on their own: the rows (always current — a repaint
+ * that changes nothing leaves them alone, one that does puts the focus back on the same button; a press that began on
+ * a row in the last `ND_PRESS_MS` delays it until the click) and the location picker (while it has focus it is left as
+ * it is — its options and choice are painted when it lets go; a write's own answer paints it at once, and a failed
+ * write puts the saved choice back). A failed refresh keeps the list (same admin scope, not after a refusal) and says
+ * so; the next good read clears that.
  *
  * Listed only while `remoteNodes.registration` is on (`settingsTabs`); the API (`src/remote-node/routes.ts`) exists only
  * then, too. Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
@@ -58,15 +59,14 @@ var _ndBusy = {};          // node id → a delete or a switch on its way
 var _ndWrites = 0;         // writes on their way (default location, sandbox, delete)
 var _ndReads = 0;          // reads on their way
 var _ndSeq = 0;            // bumped by each read and before and after each write: an answer counts only if still last
-var _ndHeld = 0;           // refreshes held back in a row while the location picker has focus
-var _ndDirty = false;      // a fresher list is waiting for the picker to let go (or a press to end)
-var _ndPaintedScope = null; // the scope of the list on screen: a narrower one is painted at once, picker or not
-var _ndPointer = false;    // a press in progress: a repaint waits for it to end, so the click lands on what was pressed
+var _ndPickerDirty = false; // the picker's options or choice changed while it had focus: painted when it lets go
+var _ndPressAt = 0;        // when a press began on a row control (0: none) — a rows repaint waits for its click
+var _ndRowsLater = null;   // the rows repaint put off for that press
 var _ndReadError = false;  // the status line holds a read's error: the next good read clears it
 var _ndTimer = null;       // while the tab is open, the list again every ND_REFRESH_MS
 var ND_REFRESH_MS = 15000;
 var ND_READ_TIMEOUT_MS = 20000;
-var ND_HOLD_MAX = 4;
+var ND_PRESS_MS = 1500;
 
 function ndStatus(text, isError) {
   var el = document.getElementById('nd-status');
@@ -135,11 +135,7 @@ async function loadNodes() {
     }
     _nd = null;
     _ndScope = null;
-    _ndPaintedScope = null;
-    if (el) {
-      el.innerHTML = '<div class="notice is-error" role="alert">' + esc(text) + '</div>';
-      el.__ndHtml = null;
-    }
+    if (el) el.innerHTML = '<div class="notice is-error" role="alert">' + esc(text) + '</div>';
   };
   var ctl = typeof AbortController === 'function' ? new AbortController() : null;
   var giveUp = setTimeout(function() { if (ctl) ctl.abort('the node list read took too long'); }, ND_READ_TIMEOUT_MS);
@@ -161,7 +157,7 @@ async function loadNodes() {
     _ndScope = scope;
     _ndLoaded = true;
     if (_ndReadError) ndStatus('', false);
-    ndPaint();
+    renderNodes();
   } catch (_e) {
     failed('노드를 불러오지 못했습니다. 다시 시도하세요.');
   } finally {
@@ -169,37 +165,25 @@ async function loadNodes() {
     _ndReads--;
   }
 }
-// Paint the list unless that would take something from the user: the location picker in hand (its choice not made
-// yet) — held at most ND_HOLD_MAX refreshes, painted when it lets go (ndPickerLeft) — or a press in progress (held
-// until it ends). A list of a narrower admin scope is painted at once either way.
-function ndPaint() {
-  var narrowed = _ndPaintedScope !== null && _ndPaintedScope !== _ndScope;
-  var focus = document.activeElement;
-  var picker = !!focus && focus.id === 'nd-default';
-  if (!narrowed && (_ndPointer || (picker && _ndHeld < ND_HOLD_MAX))) {
-    if (picker && !_ndPointer) _ndHeld++;
-    _ndDirty = true;
-    return;
-  }
-  _ndHeld = 0;
-  _ndDirty = false;
-  _ndPaintedScope = _ndScope;
-  renderNodes();
-}
+// The picker let go (its onblur): options or a choice that changed meanwhile are painted now.
 function ndPickerLeft() {
-  if (!_ndDirty || _ndPointer) return;
-  _ndDirty = false;
-  _ndHeld = 0;
-  _ndPaintedScope = _ndScope;
+  if (!_ndPickerDirty) return;
   renderNodes();
 }
-function ndPointerDown() {
-  _ndPointer = true;
+// A press on a row control: a rows repaint waits until its click has landed (at most ND_PRESS_MS — a press whose end
+// never reaches the page does not hold it longer).
+function ndPointerDown(e) {
+  var list = document.getElementById('nd-list');
+  _ndPressAt = list && e && e.target && list.contains(e.target) ? Date.now() : 0;
 }
-// The press ended: its click is dispatched before this timer runs — then a waiting list is painted.
 function ndPointerUp() {
-  _ndPointer = false;
-  if (_ndDirty) setTimeout(ndPickerLeft, 0);
+  if (!_ndPressAt) return;
+  _ndPressAt = 0;
+  if (_ndRowsLater) {
+    clearTimeout(_ndRowsLater);
+    _ndRowsLater = null;
+    setTimeout(renderNodes, 0); // after the click, which is dispatched right after this pointerup
+  }
 }
 // The tab shown (every time, not only the first): the list read again — a node registered meanwhile shows — and kept
 // current while the tab stays open and when the page comes back into view.
@@ -222,43 +206,78 @@ function ndTick() {
   if (_ndReads > 0 || _ndWrites > 0) return;
   loadNodes();
 }
-function renderNodes() {
+// Paint both parts; force (a write's own answer): the picker too, even with focus, and no wait for a press.
+function renderNodes(force) {
   var el = document.getElementById('nd-body');
   if (!el || !_nd) return;
+  var place = document.getElementById('nd-place-slot');
+  var list = document.getElementById('nd-list');
+  if (!place || !list || !el.contains(list)) {
+    el.innerHTML = '<div id="nd-place-slot"></div><div id="nd-list"></div>';
+    place = document.getElementById('nd-place-slot');
+    list = document.getElementById('nd-list');
+  }
+  ndPaintPicker(place, force);
+  ndPaintRows(list, force);
+}
+function ndPaintPicker(place, force) {
+  var html = ndPlacementHtml();
+  var focus = document.activeElement;
+  if (!force && focus && focus.id === 'nd-default' && place.contains(focus)) {
+    // In hand: left as it is (a repaint would close it) — painted when it lets go.
+    if (place.__ndHtml !== html) _ndPickerDirty = true;
+    return;
+  }
+  _ndPickerDirty = false;
+  if (place.__ndHtml === html) return;
+  var had = !!focus && place.contains(focus);
+  place.innerHTML = html;
+  place.__ndHtml = html;
+  if (had) {
+    var again = document.getElementById('nd-default');
+    if (again) again.focus();
+  }
+}
+function ndPaintRows(list, force) {
   var all = _nd.nodes || [];
   var q = ((document.getElementById('nd-filter') || {}).value || '').toLowerCase().trim();
   var nodes = all.filter(function(n) {
     return !q || String(n.name || '').toLowerCase().indexOf(q) >= 0 || String(n.id || '').toLowerCase().indexOf(q) >= 0;
   });
   var online = all.filter(function(n) { return n.online; }).length;
-  var html = ndPlacementHtml() + groupCard(_nd.all ? '모든 노드' : '내 노드', all.length + '대 · 온라인 ' + online + '대 — 삭제하면 그 맥의 키가 폐기되고 연결이 바로 끊깁니다. 그 맥의 에이전트는 자격 파일을 지우고 멈춥니다.',
+  var html = groupCard(_nd.all ? '모든 노드' : '내 노드', all.length + '대 · 온라인 ' + online + '대 — 삭제하면 그 맥의 키가 폐기되고 연결이 바로 끊깁니다. 그 맥의 에이전트는 자격 파일을 지우고 멈춥니다.',
     nodes.length
       ? '<ul class="nd-rows">' + nodes.map(ndRow).join('') + '</ul>'
       : all.length
         ? '<p class="lock">찾는 이름의 노드가 없습니다.</p>'
         : '<p class="lock">등록한 노드가 없습니다 — Slack에서 <code>agent install</code>을 보내세요.</p>');
-  if (el.__ndHtml === html) return; // nothing changed: the controls (focus, a press) are left as they are
-  var keep = ndFocusKey(el);
-  el.innerHTML = html;
-  el.__ndHtml = html;
-  if (keep) ndRefocus(el, keep);
+  if (list.__ndHtml === html) return; // nothing changed: the buttons (focus, a press) are left as they are
+  if (!force && _ndPressAt && Date.now() - _ndPressAt < ND_PRESS_MS) {
+    // A press on a row is in progress: painted after its click (pointerup), or when the press times out.
+    if (!_ndRowsLater) {
+      _ndRowsLater = setTimeout(function() {
+        _ndRowsLater = null;
+        _ndPressAt = 0;
+        renderNodes();
+      }, ND_PRESS_MS);
+    }
+    return;
+  }
+  var keep = ndFocusKey(list);
+  list.innerHTML = html;
+  list.__ndHtml = html;
+  if (keep) ndRefocus(list, keep);
 }
-// The control in the list that has focus, by what it is (the picker, or a node's delete or sandbox button).
-function ndFocusKey(el) {
+// The row control that has focus, by what it is (that node's delete or sandbox button).
+function ndFocusKey(list) {
   var f = document.activeElement;
-  if (!f || f === el || !el.contains(f)) return null;
-  if (f.id === 'nd-default') return { picker: true };
+  if (!f || f === list || !list.contains(f)) return null;
   var node = f.getAttribute ? f.getAttribute('data-node') : null;
   if (!node) return null;
   return { node: node, kind: String(f.className).indexOf('danger') >= 0 ? 'delete' : 'sandbox' };
 }
-function ndRefocus(el, key) {
-  if (key.picker) {
-    var picker = document.getElementById('nd-default');
-    if (picker) picker.focus();
-    return;
-  }
-  var all = el.querySelectorAll('[data-node]');
+function ndRefocus(list, key) {
+  var all = list.querySelectorAll('[data-node]');
   for (var i = 0; i < all.length; i++) {
     var kind = String(all[i].className).indexOf('danger') >= 0 ? 'delete' : 'sandbox';
     if (all[i].getAttribute('data-node') === key.node && kind === key.kind) {
@@ -295,11 +314,15 @@ async function ndSetDefault(sel) {
   }
   if (!r.ok) {
     ndStatus('기본 실행 위치를 바꾸지 못했습니다 — ' + r.error, true);
-    renderNodes();
+    // The browser moved the picker's live value; put the saved choice back (its HTML did not change).
+    sel.value = (_nd && _nd.placement && _nd.placement.defaultNode) || '';
+    var place = document.getElementById('nd-place-slot');
+    if (place) place.__ndHtml = null;
+    renderNodes(true);
     return;
   }
   if (_nd && _nd.placement) _nd.placement.defaultNode = nodeId;
-  renderNodes();
+  renderNodes(true);
   ndStatus(nodeId ? '기본 실행 위치를 이 노드로 정했습니다 — 새 카드가 첫 턴부터 노드에서 돕니다' : '기본 실행 위치를 메인으로 되돌렸습니다', false);
 }
 async function ndSandbox(btn) {
@@ -315,7 +338,7 @@ async function ndSandbox(btn) {
     if (!ok) return;
   }
   _ndBusy[nodeId] = true;
-  renderNodes();
+  renderNodes(true);
   var r;
   _ndWrites++;
   _ndSeq++;
@@ -329,12 +352,12 @@ async function ndSandbox(btn) {
     _ndSeq++;
   }
   if (!r.ok) {
-    renderNodes();
+    renderNodes(true);
     ndStatus('샌드박스 설정을 바꾸지 못했습니다 — ' + r.error, true);
     return;
   }
   ((_nd && _nd.nodes) || []).forEach(function(n) { if (n.id === nodeId) n.sandboxOff = off; });
-  renderNodes();
+  renderNodes(true);
   ndStatus(off ? '샌드박스를 껐습니다 — 내가 말한 턴에만 적용됩니다' : '샌드박스를 다시 켰습니다', false);
 }
 async function ndDelete(btn) {
@@ -349,7 +372,7 @@ async function ndDelete(btn) {
   });
   if (!ok) return;
   _ndBusy[nodeId] = true;
-  renderNodes();
+  renderNodes(true);
   var r;
   _ndWrites++;
   _ndSeq++;
@@ -363,12 +386,12 @@ async function ndDelete(btn) {
     _ndSeq++;
   }
   if (!r.ok) {
-    renderNodes();
+    renderNodes(true);
     ndStatus(nodeId + ' 노드를 지우지 못했습니다 — ' + r.error, true);
     return;
   }
   if (_nd) _nd.nodes = (_nd.nodes || []).filter(function(n) { return n.id !== nodeId; });
-  renderNodes();
+  renderNodes(true);
   // Cut off at once; its GitHub tokens may still wait for GitHub (#1531) — the answer says so.
   var notice = r.data && r.data.notice;
   ndStatus((node ? node.name : nodeId) + ' 노드를 지웠습니다' + (notice ? ' — ' + notice : ''), !!notice);

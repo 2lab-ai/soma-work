@@ -187,31 +187,42 @@ describe('settings 노드 tab keeps its list current', () => {
     expect(body()).toContain('node_new');
   });
 
-  it('the location picker in hand holds the repaint: painted when it lets go, or after 4 held refreshes with focus back', async () => {
+  it('the location picker in hand: the rows are current at once; its own options wait until it lets go, and it is never replaced while held', async () => {
     const placed = (...nodes: unknown[]) => json({ nodes, all: false, placement: { defaultNode: null } });
     fetchMock.mockResolvedValueOnce(placed(OLD));
     client.ndShown();
     await settle();
-    doc().getElementById('nd-default').focus();
+    const picker = doc().getElementById('nd-default');
+    picker.focus();
 
     fetchMock.mockImplementation(async () => placed(OLD, NEW));
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(body()).not.toContain('node_new'); // held: the picker is in hand
-    doc().getElementById('nd-default').blur(); // it lets go
+    expect(doc().querySelector('#nd-list')?.innerHTML).toContain('node_new'); // the rows: at once
+    expect(picker.isConnected).toBe(true); // the picker in hand: not replaced (an open dropdown stays open)
+    expect(picker.innerHTML).not.toContain('node_new');
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(picker.isConnected).toBe(true);
+
+    picker.blur(); // it lets go
     client.ndPickerLeft(); // (its onblur)
-    expect(body()).toContain('node_new');
+    expect(doc().getElementById('nd-default').innerHTML).toContain('node_new');
+  });
 
-    // Held at most ND_HOLD_MAX refreshes in a row, then painted — the focus put back on the new picker.
-    fetchMock.mockImplementation(async () => placed(OLD));
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(body()).not.toContain('node_new');
-    doc().getElementById('nd-default').focus();
+  it('a click that opens the picker is not undone: pressing it while a list changes does not replace it', async () => {
+    const placed = (...nodes: unknown[]) => json({ nodes, all: false, placement: { defaultNode: null } });
+    fetchMock.mockResolvedValueOnce(placed(OLD));
+    client.ndShown();
+    await settle();
+    const picker = doc().getElementById('nd-default');
+    const Ev = (globalThis as unknown as { Event: typeof Event }).Event;
+    picker.dispatchEvent(new Ev('pointerdown', { bubbles: true }));
+    picker.focus();
     fetchMock.mockImplementation(async () => placed(OLD, NEW));
-    for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(15_000);
-    expect(body()).not.toContain('node_new');
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(body()).toContain('node_new');
-    expect(doc().activeElement?.id).toBe('nd-default');
+    picker.dispatchEvent(new Ev('pointerup', { bubbles: true }));
+    await settle();
+    expect(picker.isConnected).toBe(true);
+    expect(doc().activeElement).toBe(picker);
   });
 
   it('a read that started before a delete does not bring the deleted node back', async () => {
@@ -390,27 +401,59 @@ describe('settings 노드 tab keeps its list current', () => {
     expect(body()).not.toContain('node_other');
   });
 
-  it('a press on a row button while a list waits for the picker: the button stays until the press ends, then the list is painted', async () => {
-    const placed = (...nodes: unknown[]) => json({ nodes, all: false, placement: { defaultNode: null } });
-    fetchMock.mockResolvedValueOnce(placed(OLD));
+  it('a press held on a row: the changed list waits for the click, then is painted; a press that never ends holds it 1.5 s at most', async () => {
+    fetchMock.mockImplementation(async () => list(OLD));
     client.ndShown();
     await settle();
-    const picker = doc().getElementById('nd-default');
-    picker.focus();
-    fetchMock.mockImplementation(async () => placed(OLD, NEW));
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(body()).not.toContain('node_new'); // waiting for the picker
-
-    const del = doc().querySelector('#nd-body button.danger');
     const Ev = (globalThis as unknown as { Event: typeof Event }).Event;
-    del.dispatchEvent(new Ev('pointerdown', { bubbles: true }));
-    picker.blur(); // the press takes the focus from the picker
-    client.ndPickerLeft();
-    expect(del.isConnected).toBe(true); // the click is still to come: the button the user pressed stays
+
+    fetchMock.mockImplementation(async () => list(OLD, NEW));
+    await vi.advanceTimersByTimeAsync(15_000 - 500);
+    const del = doc().querySelector('#nd-list button.danger');
+    del.dispatchEvent(new Ev('pointerdown', { bubbles: true })); // pressed 0.5 s before the refresh lands
+    await vi.advanceTimersByTimeAsync(500);
+    expect(del.isConnected).toBe(true); // the click is still to come
+    expect(body()).not.toContain('node_new');
     del.dispatchEvent(new Ev('pointerup', { bubbles: true }));
     expect(del.isConnected).toBe(true); // the click is dispatched right after pointerup, before the repaint
     await settle();
     expect(body()).toContain('node_new');
+
+    // A press whose end never reaches the page: the repaint waits 1.5 s at most.
+    fetchMock.mockImplementation(async () => list(NEW));
+    await vi.advanceTimersByTimeAsync(15_000 - 500);
+    doc()
+      .querySelector('#nd-list button.danger')
+      .dispatchEvent(new Ev('pointerdown', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(body()).toContain('node_old');
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(body()).not.toContain('node_old');
+  });
+
+  it('a default-location change that fails puts the saved choice back in the picker', async () => {
+    fetchMock.mockResolvedValueOnce(json({ nodes: [OLD, NEW], all: false, placement: { defaultNode: null } }));
+    client.ndShown();
+    await settle();
+    const sel = doc().getElementById('nd-default');
+    sel.value = 'node_old';
+    apiWrite.mockResolvedValueOnce({ ok: false, error: 'forbidden' });
+    await client.ndSetDefault(sel);
+    expect(status()).toContain('바꾸지 못했습니다');
+    const now = doc().getElementById('nd-default');
+    expect(now.querySelector('option[selected]')?.getAttribute('value')).toBe('');
+    expect(sel.value === '' || !sel.isConnected).toBe(true);
+  });
+
+  it('the server narrows access (all: true → false, admin header still on) while the picker is in hand: the rows go at once', async () => {
+    admin = true;
+    fetchMock.mockResolvedValueOnce(json({ nodes: [OLD, OTHER], all: true, placement: { defaultNode: null } }));
+    client.ndShown();
+    await settle();
+    doc().getElementById('nd-default').focus();
+    fetchMock.mockImplementation(async () => json({ nodes: [OLD], all: false, placement: { defaultNode: null } }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(body()).not.toContain('node_other');
   });
 
   it('keyboard focus on a row button: a refresh with nothing new keeps that very button; one with a new node puts focus on the same button', async () => {
