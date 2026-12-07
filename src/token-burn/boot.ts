@@ -10,6 +10,7 @@ import { getAdminUsers } from '../admin-utils';
 import { getAuthRuntimeSnapshot } from '../auth/auth-runtime';
 import { fetchLlmuxStatus } from '../auth/llmux-client';
 import { getLlmuxAccountTiers } from '../config';
+import { isPrivateTask, type PrivacyLookup } from '../conversation/task-visibility';
 import { Logger } from '../logger';
 import { MetricsEventStore } from '../metrics/event-store';
 import { modelCatalog } from '../model-catalog';
@@ -83,6 +84,19 @@ export async function resolveAlertChannel(client: ChannelLister, channel: string
   }
 }
 
+/**
+ * A session's title as the alert may show it in a shared channel: only a task whose Slack conversation everyone can
+ * read (task-visibility.ts — a private channel, a DM, an unknown channel or a session the instance no longer has
+ * counts as private). A private task shows as its owner's session; its link still opens only for its owner and admins.
+ */
+export function shareableTitle(
+  session: { title?: string; channelId?: string } | undefined,
+  lookup?: PrivacyLookup,
+): string | undefined {
+  if (!session?.title || !session.channelId) return undefined;
+  return isPrivateTask(session.channelId, lookup) ? undefined : session.title;
+}
+
 function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -92,7 +106,8 @@ export interface TokenBurnBootInput {
   dataDir: string;
   /** The session's dashboard card link (`getDashboardSessionUrl`). */
   sessionUrl(ownerId: string, sessionKey: string): string | undefined;
-  sessionTitle(sessionKey: string): string | undefined;
+  /** The live session, when the instance still has it: its title and its Slack conversation. */
+  session(sessionKey: string): { title?: string; channelId?: string } | undefined;
   /** The settings page's 토큰 알림 tab. */
   settingsUrl(): string | undefined;
 }
@@ -112,7 +127,7 @@ export function startTokenBurnMonitor(input: TokenBurnBootInput): TokenBurnMonit
     readEvents: (sinceMs, untilMs) => metrics.readRange(utcDay(sinceMs - DAY_MS), utcDay(untilMs + DAY_MS)),
     groupOfModel,
     sessionUrl: input.sessionUrl,
-    sessionTitle: input.sessionTitle,
+    sessionTitle: (sessionKey) => shareableTitle(input.session(sessionKey)),
     settings: () => settings.get(),
     defaults: () => ({ releaseChannel: getConfiguredUpdateChannel(), admins: [...getAdminUsers()] }),
     slack: {

@@ -180,6 +180,15 @@ describe('token alert routes (토큰 알림 tab)', () => {
     expect((await call('PUT', URL, h, { mentions: 'U0KIMB0001' })).body.effective.mentions[0].token).toBe('U0KIMB0001');
   });
 
+  it('refuses both writes without the CSRF token', async () => {
+    const { 'x-csrf-token': _csrf, ...noCsrf } = await signIn('U_ADMIN');
+    const h = { ...noCsrf, 'x-admin-mode': 'on' };
+    expect((await call('PUT', URL, h, { channel: '#ai' })).status).toBe(403);
+    expect((await call('POST', `${URL}/check`, h, {})).status).toBe(403);
+    expect(settings.get().channel).toBeNull();
+    expect(checks).toBe(0);
+  });
+
   it('runs a check by hand in admin mode', async () => {
     const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
     const res = await call('POST', `${URL}/check`, h, {});

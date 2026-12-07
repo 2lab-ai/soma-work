@@ -188,7 +188,7 @@ export interface TokenBurnMonitorDeps {
   groupOfModel: GroupOfModel;
   /** The session's web UI (dashboard) link. */
   sessionUrl(ownerId: string, sessionKey: string): string | undefined;
-  /** The session's title, when the instance still has it. */
+  /** The session's title when it may be shown in the alert channel (a private task's never is — boot.ts). */
   sessionTitle?(sessionKey: string): string | undefined;
   settings(): TokenAlertSettingsData;
   defaults(): { releaseChannel?: string; admins: readonly string[] };

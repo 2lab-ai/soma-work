@@ -2323,7 +2323,7 @@ async function start() {
         client: app.client,
         dataDir: DATA_DIR,
         sessionUrl: (ownerId, sessionKey) => getDashboardSessionUrl(ownerId, sessionKey),
-        sessionTitle: (sessionKey) => claudeHandler.getSessionRegistry().getSessionByKey(sessionKey)?.title,
+        session: (sessionKey) => claudeHandler.getSessionRegistry().getSessionByKey(sessionKey),
         settingsUrl: () => {
           const base = getViewerBaseUrl().replace(/\/+$/, '');
           return base ? `${base}/dashboard/settings#token-alert` : undefined;

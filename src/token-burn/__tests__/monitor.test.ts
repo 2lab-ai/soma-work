@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LlmuxAccount, LlmuxStatus } from '../../auth/llmux-client';
 import type { MetricsEvent } from '../../metrics/types';
 import type { TokenAlertSettingsData } from '../alert-settings';
@@ -375,5 +375,36 @@ describe('TokenBurnMonitor', () => {
     const r = await m.check('schedule');
     expect(r.posts).toEqual([{ group: 'claude', kind: 'failed', reason: 'channel #missing not found' }]);
     expect(m.episodes()).toEqual({});
+  });
+
+  it('runs hourly, the first check an hour after the last stored reading — at least a minute after boot', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(T0);
+      status = { ok: true, status: llmux(0.5, 0.5) };
+      const state = new TokenBurnState(dir);
+      await monitor(state).check('schedule'); // a reading at T0, as a previous process left it
+      let reads = 0;
+      const deps = {
+        readStatus: async () => {
+          reads += 1;
+          return status;
+        },
+      };
+      vi.setSystemTime(T0 + 10 * 60_000); // the daemon restarts 10 minutes later
+      const m = new TokenBurnMonitor({ ...(monitor(state) as any).deps, ...deps, now: () => Date.now() });
+      m.start();
+      await vi.advanceTimersByTimeAsync(49 * 60_000);
+      expect(reads).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000); // T0 + 1 h
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(reads).toBe(2);
+      m.stop();
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
