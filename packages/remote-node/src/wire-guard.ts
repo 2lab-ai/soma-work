@@ -15,7 +15,7 @@
  * Findings name where, never the value.
  */
 import { posix } from 'node:path';
-import type { SpawnFrame } from './frames';
+import { isNodeCheckout, type SpawnFrame } from './frames';
 import { isForbiddenWireEnvKey, isSecretEnvKey } from './wire-env';
 
 /** Header names that carry credentials whatever their value. */
@@ -265,10 +265,13 @@ export function inspectSpawnFrame(
     // they are (the owner's checkout and root, confirmed on the node): a credential value or a file URI there refuses the
     // frame, the main-side path rule does not apply to them — only to them: the same spelling anywhere else in the frame
     // (an argument, an env value) is still a main path, and so is a `cwd` of a frame without a checkout.
+    // Review P3-4 — only a frame whose cwd really is a checkout inside its root gets that (the wire's own rule).
     const nodeFolders = new Set<string>();
+    const strayCheckout =
+      frame.checkout !== undefined && !isNodeCheckout({ root: frame.checkout.root, path: frame.cwd });
     if (frame.checkout) {
       places.push(['checkout.root', [frame.checkout.root]], ['checkout.cardFolder', [frame.checkout.cardFolder]]);
-      nodeFolders.add('cwd').add('checkout.root');
+      if (!strayCheckout) nodeFolders.add('cwd').add('checkout.root');
     }
     for (const [where, texts] of places) {
       // The main side never needs to send a node a file: URI — any of them, anywhere, is refused outright.
@@ -286,6 +289,7 @@ export function inspectSpawnFrame(
         findings.push(`${where}: a main-side path`);
       }
     }
+    if (strayCheckout) findings.push('checkout: cwd is not a checkout inside checkout.root');
   }
   return findings;
 }

@@ -260,6 +260,27 @@ describe('RN-9 — `node folder` on a placed card before its first node turn', (
     expect(session.nodePlacement?.checkout).toBeUndefined();
   });
 
+  it('review P3-3: the choice cannot be put on the ledger — not made', async () => {
+    const session = card(OWNER, placedOn(MINE.id));
+    (checkouts as { record?: unknown }).record = () => false;
+    const c = ctx(OWNER, `node folder ${REPO}`);
+    await handler().execute(c);
+    expect(session.nodePlacement?.checkout).toBeUndefined();
+    expect(replyOf(c)).toMatch(/기록/);
+  });
+
+  it('review P3-5: a checkout inside (or holding) one another live card works in is taken too', async () => {
+    card(OWNER, placedOn(MINE.id, { checkout: { root: ROOT, path: REPO } }), '2.2', { title: 'outer task' });
+    const session = card(OWNER, placedOn(MINE.id));
+    const inner = ctx(OWNER, `node folder ${REPO}/vendor/lib`);
+    await handler().execute(inner);
+    expect(replyOf(inner)).toContain('outer task');
+    expect(session.nodePlacement?.checkout).toBeUndefined();
+    const outer = ctx(OWNER, `node folder ${ROOT}`);
+    await handler().execute(outer);
+    expect(replyOf(outer)).toContain('outer task');
+  });
+
   it('another live card already works in that checkout: refused, naming it', async () => {
     card(OWNER, placedOn(MINE.id, { checkout: { root: ROOT, path: REPO } }), '2.2', { title: 'first task' });
     const session = card(OWNER, placedOn(MINE.id));

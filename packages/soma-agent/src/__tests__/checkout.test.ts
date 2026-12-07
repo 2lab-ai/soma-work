@@ -38,11 +38,11 @@ afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
 describe('RN-9 — the node checks a chosen checkout on its own disk', () => {
   it('takes the top of a git checkout inside an allowed root: its real path', async () => {
-    expect(await checkNodeCheckout({ root, path: repo }, places)).toEqual({ path: repo });
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({ path: repo });
   });
 
   it('takes the allowed root itself when it is the checkout', async () => {
-    expect(await checkNodeCheckout({ root: repo, path: repo }, places)).toEqual({ path: repo });
+    expect(await checkNodeCheckout({ root: repo, path: repo }, places)).toMatchObject({ path: repo });
   });
 
   it('refuses a checkout reached through a link inside the root (a link on its way)', async () => {
@@ -137,6 +137,30 @@ describe('RN-9 — the node checks a chosen checkout on its own disk', () => {
       { ...places, workRoot: path.join(holder, 'work') },
     );
     expect(answer).toMatchObject({ problem: expect.stringMatching(/work root/) });
+  });
+
+  it('review P3-1: answers the folder it checked by what it is (device, inode) — taken before the git probe', async () => {
+    const answer = await checkNodeCheckout({ root, path: repo }, places);
+    const stat = fs.lstatSync(repo);
+    expect(answer).toEqual({ path: repo, dev: stat.dev, ino: stat.ino });
+  });
+
+  it('review P3-1: the checkout replaced by another real folder while git looks at it is refused', async () => {
+    const swapped = path.join(root, 'swapped');
+    fs.mkdirSync(swapped);
+    git('init', '-q', swapped);
+    const answer = await checkNodeCheckout(
+      { root, path: swapped },
+      {
+        ...places,
+        git: async (cwd) => {
+          fs.renameSync(swapped, `${swapped}.moved`);
+          fs.mkdirSync(swapped);
+          return { repository: 'yes', top: cwd, common: `${cwd}/.git` };
+        },
+      },
+    );
+    expect(answer).toMatchObject({ problem: expect.stringMatching(/changed/) });
   });
 
   it('a git probe that does not answer in time refuses (fail closed)', async () => {

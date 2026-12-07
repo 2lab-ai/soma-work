@@ -30,6 +30,9 @@ import { TurnTokens } from './turn-tokens';
 
 const logger = new Logger('RemoteNodes');
 
+/** RN-9 (review P3-3) — the words when a root change cannot be put on the audit ledger (and so is not made). */
+const AUDIT_REFUSED_TEXT = '감사 기록을 남기지 못해 허용 루트를 바꾸지 않았습니다 — 잠시 뒤 다시 해 보세요';
+
 export interface RemoteNodeServices {
   readonly dataDir: string;
   readonly tokens: RegistrationTokens;
@@ -173,9 +176,16 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       const { judgeAllowedRoot } = await import('./node-checkouts');
       const verdict = await judgeAllowedRoot(factsSource, owned.node, root);
       if (!verdict.ok) return verdict;
+      // Review P3-3 — the record first (what the registry would refuse is refused before it): a root nobody can trace
+      // is not added.
+      const roots = owned.node.allowedRoots ?? [];
+      if (roots.includes(verdict.root)) return { ok: true, node: owned.node, root: verdict.root };
+      if (roots.length >= MAX_ALLOWED_ROOTS) return rootRefusal(new NodeAllowedRootRefusedError('at most'));
+      if (!audit({ action: 'node.root-add', actor: userId, nodeId: id, reason: verdict.root })) {
+        return { ok: false, reason: AUDIT_REFUSED_TEXT };
+      }
       try {
         const node = registry.addAllowedRoot(id, userId, verdict.root);
-        audit({ action: 'node.root-add', actor: userId, nodeId: id, reason: verdict.root });
         return { ok: true, node, root: verdict.root };
       } catch (error) {
         return rootRefusal(error);
@@ -184,9 +194,15 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     removeRoot: (id, userId, root) => {
       const owned = ownersNode(id, userId);
       if (!owned.ok) return owned;
+      if (!(owned.node.allowedRoots ?? []).includes(root)) {
+        return rootRefusal(new NodeAllowedRootRefusedError('not an allowed root of the node'));
+      }
+      // Review P3-3 — the record first: a root nobody can trace is not taken back.
+      if (!audit({ action: 'node.root-remove', actor: userId, nodeId: id, reason: root })) {
+        return { ok: false, reason: AUDIT_REFUSED_TEXT };
+      }
       try {
         const node = registry.removeAllowedRoot(id, userId, root);
-        audit({ action: 'node.root-remove', actor: userId, nodeId: id, reason: root });
         return { ok: true, node };
       } catch (error) {
         return rootRefusal(error);
@@ -198,15 +214,14 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       const { judgeCheckout } = await import('./node-checkouts');
       return judgeCheckout(factsSource, node, path);
     },
-    record: (entry) => {
+    record: (entry) =>
       audit({
         action: 'card.checkout',
         actor: entry.actor,
         nodeId: entry.nodeId,
         session: entry.session,
         reason: entry.path ?? 'reset',
-      });
-    },
+      }),
   };
   return {
     dataDir: options.dataDir,

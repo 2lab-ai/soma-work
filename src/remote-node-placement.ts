@@ -77,13 +77,16 @@ export interface NodeCheckouts {
     nodeId: string,
     path: string,
   ): Promise<{ readonly ok: true; readonly checkout: NodeCheckout } | CheckoutRefusal>;
-  /** Put on the ledger that `actor` chose (or, `path` undefined, reset) a card's checkout. */
+  /**
+   * Put on the ledger that `actor` chose (or, `path` undefined, reset) a card's checkout. `false`: it could not be — the
+   * choice is not made (review P3-3: nothing untraceable).
+   */
   record?(entry: {
     readonly actor: string;
     readonly nodeId: string;
     readonly session: string;
     readonly path?: string;
-  }): void;
+  }): boolean | void;
 }
 
 /** What the user surfaces read and change of the node services — synchronously (the ingress gate cannot await). */
@@ -131,20 +134,28 @@ export interface CheckoutCard {
   readonly threadTs?: string;
 }
 
+/** RN-9 — two checkouts overlap: the same folder, or one inside the other (review P3-5 — a nested repository). */
+export function checkoutsOverlap(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
 /**
- * RN-9 (#1540, D6-b) — the live card (not terminated) other than `self` that works in `path` on node `nodeId` — one live
- * card per checkout of a node at a time — or undefined.
+ * RN-9 (#1540, D6-b) — the live card (not terminated) other than `self` that works in `path` on node `nodeId`, or in a
+ * checkout inside it or holding it — one live card per checkout of a node at a time — or undefined.
  */
 export function checkoutHolder(
   cards: Iterable<readonly [string, CheckoutCard]>,
   nodeId: string,
   path: string,
   self?: unknown,
-): { readonly key: string; readonly card: CheckoutCard } | undefined {
+): { readonly key: string; readonly card: CheckoutCard; readonly path: string } | undefined {
   for (const [key, card] of cards) {
     if (card === self || card.terminated === true) continue;
     const placement = card.nodePlacement as { nodeId?: unknown; checkout?: { path?: unknown } } | null | undefined;
-    if (placement?.nodeId === nodeId && placement.checkout?.path === path) return { key, card };
+    const held = placement?.checkout?.path;
+    if (placement?.nodeId === nodeId && typeof held === 'string' && checkoutsOverlap(held, path)) {
+      return { key, card, path: held };
+    }
   }
   return undefined;
 }
@@ -157,7 +168,13 @@ export function cardLabel(card: CheckoutCard, key: string): string {
 }
 
 /** RN-9 — the words when another live card already works in the checkout. */
-export function checkoutTakenText(path: string, holder: { readonly key: string; readonly card: CheckoutCard }): string {
+export function checkoutTakenText(
+  path: string,
+  holder: { readonly key: string; readonly card: CheckoutCard; readonly path?: string },
+): string {
+  if (holder.path !== undefined && holder.path !== path) {
+    return `🚫 체크아웃 \`${path}\`은 다른 카드가 일하는 체크아웃 \`${holder.path}\`과 겹칩니다 — ${cardLabel(holder.card, holder.key)}. 겹치는 체크아웃(그 안 · 그 위)에서도 한 번에 한 카드만 돕니다`;
+  }
   return `🚫 체크아웃 \`${path}\`에서는 다른 카드가 일하고 있습니다 — ${cardLabel(holder.card, holder.key)}. 한 체크아웃에는 한 번에 한 카드만 돕니다`;
 }
 
@@ -228,7 +245,7 @@ export function pendingCheckoutHolder(nodeId: string, path: string, exceptKey?: 
   for (const [key] of [...pendingCheckouts]) {
     if (key === exceptKey) continue;
     const choice = pendingCheckoutOf(key);
-    if (choice && choice.nodeId === nodeId && choice.checkout.path === path) return key;
+    if (choice && choice.nodeId === nodeId && checkoutsOverlap(choice.checkout.path, path)) return key;
   }
   return undefined;
 }

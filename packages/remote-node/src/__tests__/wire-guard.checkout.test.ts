@@ -32,6 +32,15 @@ describe('RN-9 — the wire guard and the chosen checkout', () => {
     expect(inspectSpawnFrame(plain, { mainPaths: [MAIN_HOME] })).toEqual(['cwd: a main-side path']);
   });
 
+  it('review P3-4: a cwd that is not inside checkout.root gets no exemption (and is named)', () => {
+    const outside = { ...frame, cwd: '/Users/me/.ssh' };
+    expect(inspectSpawnFrame(outside, { mainPaths: [MAIN_HOME] })).toEqual([
+      'cwd: a main-side path',
+      'checkout.root: a main-side path',
+      'checkout: cwd is not a checkout inside checkout.root',
+    ]);
+  });
+
   it('a main-side credential value or a file URI in a checkout field refuses the frame', () => {
     const secret = 'sk-ant-secret-value-123456';
     expect(inspectSpawnFrame({ ...frame, cwd: `${ROOT}/${secret}` }, { secretValues: [secret] })).toEqual([
@@ -43,6 +52,6 @@ describe('RN-9 — the wire guard and the chosen checkout', () => {
         cwd: 'file:///Users/me/x',
         checkout: { root: 'file:///Users/me', cardFolder: 's' },
       }),
-    ).toEqual(['cwd: a file URI', 'checkout.root: a file URI']);
+    ).toEqual(['cwd: a file URI', 'checkout.root: a file URI', 'checkout: cwd is not a checkout inside checkout.root']);
   });
 });

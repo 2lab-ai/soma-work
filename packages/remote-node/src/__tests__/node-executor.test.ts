@@ -714,6 +714,26 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
     });
 
+    it('review P3-1: the check’s witness is not the folder there now (replaced during the check): refused', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const other = fs.statSync(fs.mkdtempSync(path.join(dir, 'other-')));
+      const made: string[] = [];
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => ({ path: c.path, dev: other.dev, ino: other.ino }),
+        materialize: async (_frame, cwd) => {
+          made.push(cwd);
+          return [];
+        },
+      });
+      session.main.send(spawnFrame(checkout.path, { checkout: { root: checkout.root, cardFolder: 's-witness' } }));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect(made).toEqual([]);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
+
     it('the checkout replaced while the node checked it: refused before the profile is made', async () => {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const checkout = checkoutOf('repo');

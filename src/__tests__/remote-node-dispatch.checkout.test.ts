@@ -60,6 +60,24 @@ describe('RN-9 — one live card per checkout of a node', () => {
     expect(decision).toMatchObject({ kind: 'refused', reason: expect.stringContaining('the other task') });
   });
 
+  it('review P3-5: a live card in a checkout nested in mine (or holding it) counts: refused, naming it', async () => {
+    on();
+    const me = card();
+    for (const path of ['/Users/admin/src/repo/vendor/lib', '/Users/admin/src']) {
+      const other = card(
+        { channelId: 'C2', threadTs: '2.2', title: 'nested task' },
+        { checkout: { ...CHECKOUT, path } },
+      );
+      const cards = () =>
+        new Map<string, CheckoutCard>([
+          ['work:C1:1.1', me],
+          ['work:C2:2.2', other],
+        ]);
+      const decision = await resolveNodeDispatch(me, { load: async () => PORT, cards });
+      expect(decision).toMatchObject({ kind: 'refused', reason: expect.stringContaining('nested task') });
+    }
+  });
+
   it.each([
     ['a terminated card', card({ channelId: 'C2', threadTs: '2.2', terminated: true })],
     ['a card on another node', card({ channelId: 'C2', threadTs: '2.2' }, { nodeId: 'node_b' })],

@@ -37,7 +37,13 @@ export interface NodeCheckoutPlaces {
   readonly git?: (cwd: string, timeoutMs: number) => Promise<GitFact>;
 }
 
-export type NodeCheckoutAnswer = { readonly path: string } | { readonly problem: string };
+/**
+ * The checkout and what it is (device, inode — seen before the git probe and again after it, the same): the executor
+ * holds the CLI's start to that very folder (review P3-1 of #1540). Or why not.
+ */
+export type NodeCheckoutAnswer =
+  | { readonly path: string; readonly dev: number; readonly ino: number }
+  | { readonly problem: string };
 
 /** A spawn's checkout as the node checks it: the allowed root, and the checkout (the spawn's `cwd`). */
 export interface NodeCheckoutTarget {
@@ -88,6 +94,16 @@ async function kindOf(p: string): Promise<'directory' | 'symlink' | 'other' | { 
   }
 }
 
+/** What a real folder at `p` is (device, inode) — undefined for anything else (a link included) or nothing. */
+async function identityOf(p: string): Promise<{ readonly dev: number; readonly ino: number } | undefined> {
+  try {
+    const stats = await fs.promises.lstat(p);
+    return stats.isDirectory() && !stats.isSymbolicLink() ? { dev: stats.dev, ino: stats.ino } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function realOf(p: string): Promise<string | undefined> {
   try {
     return await fs.promises.realpath(p);
@@ -125,6 +141,10 @@ export async function checkNodeCheckout(
   if (kind !== 'directory') return { problem: 'the checkout is not a folder' };
   const real = await realOf(folder);
   if (real !== folder) return { problem: 'a link lies on the way from the allowed root to the checkout' };
+  // Review P3-1 — what the folder is, before git looks at it: the same folder must be there after, or the answer is
+  // about one git never saw.
+  const before = await identityOf(folder);
+  if (!before) return { problem: 'the checkout is not a folder' };
 
   const probe = places.git ?? gitOf;
   let git: GitFact;
@@ -139,5 +159,9 @@ export async function checkNodeCheckout(
   if (!within(folder, git.common) || git.common === folder) {
     return { problem: 'its git folder lies outside it (a linked worktree or a submodule)' };
   }
-  return { path: folder };
+  const after = await identityOf(folder);
+  if (!after || after.dev !== before.dev || after.ino !== before.ino || (await realOf(folder)) !== folder) {
+    return { problem: 'the checkout changed while it was checked' };
+  }
+  return { path: folder, dev: before.dev, ino: before.ino };
 }

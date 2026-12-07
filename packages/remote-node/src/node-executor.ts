@@ -108,10 +108,10 @@ export interface NodeExecutorConfig {
    * starts in the checkout only while it is still the folder checked (device, inode, real path). Without it, a frame
    * naming a checkout is refused.
    */
-  readonly checkCheckout?: (checkout: {
-    readonly root: string;
-    readonly path: string;
-  }) => Promise<{ readonly path: string } | { readonly problem: string }>;
+  readonly checkCheckout?: (checkout: { readonly root: string; readonly path: string }) => Promise<
+    // Review P3-1 — with what the folder was when the check began (device, inode): the start is held to that one.
+    { readonly path: string; readonly dev?: number; readonly ino?: number } | { readonly problem: string }
+  >;
   /** This node's executable for a Claude Code version, or undefined when it has none. */
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
@@ -571,7 +571,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       if (channel.isClosed) return;
       refuse(problem, frame.turnId);
     };
-    let checked: Promise<{ readonly path: string } | { readonly problem: string }>;
+    let checked: Promise<
+      { readonly path: string; readonly dev?: number; readonly ino?: number } | { readonly problem: string }
+    >;
     try {
       checked = check(checkout);
     } catch (error) {
@@ -587,7 +589,13 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
           if ('problem' in answer) return fail(`checkout ${checkout.path}: ${answer.problem}`);
           // The checkout as the check left it — a real folder at its own real path, the one asked: what the CLI's start
           // is held to.
-          const identity = answer.path === checkout.path ? folderIdentity(answer.path) : undefined;
+          // Review P3-1 — the check's own witness (taken before its git probe) when it gives one.
+          const identity =
+            answer.path !== checkout.path
+              ? undefined
+              : answer.dev !== undefined && answer.ino !== undefined
+                ? { dev: answer.dev, ino: answer.ino }
+                : folderIdentity(answer.path);
           if (!stillTheFolder(checkout.path, identity)) {
             return fail(`checkout ${checkout.path} is not the folder this node checked`);
           }

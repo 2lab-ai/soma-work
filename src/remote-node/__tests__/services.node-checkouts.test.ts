@@ -46,6 +46,7 @@ beforeEach(() => {
       [`${HOME}/soma-work`]: { kind: 'directory' },
       [SRC]: { kind: 'directory' },
       [REPO]: { kind: 'directory' },
+      [`${HOME}/other`]: { kind: 'directory' },
       [`${HOME}/alias`]: { kind: 'symlink', target: SRC },
     },
     { home: HOME, git: GIT },
@@ -103,6 +104,20 @@ describe('RN-9 — the services’ checkout port', () => {
     expect(checkouts.removeRoot(nodeId, 'U_OWNER', SRC)).toMatchObject({ ok: true });
     expect(services.registry.get(nodeId)?.allowedRoots).toBeUndefined();
     expect(audit().slice(-1)[0]).toMatchObject({ action: 'node.root-remove', actor: 'U_OWNER', nodeId, reason: SRC });
+  });
+
+  it('review P3-3: the audit ledger cannot be written — no root is added or removed', async () => {
+    const checkouts = services.userNodes.checkouts;
+    if (!checkouts) throw new Error('the services have a checkout port');
+    await checkouts.addRoot(nodeId, 'U_OWNER', SRC);
+    // The ledger's place taken by a folder: the next append fails.
+    const ledger = path.join(dataDir, REMOTE_NODE_AUDIT_FILE);
+    fs.rmSync(ledger, { force: true });
+    fs.mkdirSync(ledger);
+    expect(await checkouts.addRoot(nodeId, 'U_OWNER', `${HOME}/other`)).toMatchObject({ ok: false, reason: /기록/ });
+    expect(checkouts.removeRoot(nodeId, 'U_OWNER', SRC)).toMatchObject({ ok: false, reason: /기록/ });
+    expect(services.registry.get(nodeId)?.allowedRoots).toEqual([SRC]);
+    expect(checkouts.record?.({ actor: 'U_OWNER', nodeId, session: 'C1:1.1', path: REPO })).toBe(false);
   });
 
   it('a checkout is judged against the row’s allowed roots, on the node’s facts', async () => {
