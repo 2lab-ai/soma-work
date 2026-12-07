@@ -15,8 +15,10 @@
  * the page; a read gives up after `ND_READ_TIMEOUT_MS`), nor while a write is. `_ndSeq` is bumped by every read and
  * before and after every write, so an answer counts only while nothing started or finished since: a read that began
  * before or during a write never undoes it on screen. A fresher list waits while the location picker has focus (its
- * choice is not made yet) — painted when it lets go, or after `ND_HOLD_MAX` held refreshes with the focus put back. A
- * failed refresh keeps the list (same admin scope, not after a refusal) and says so; the next good read clears that.
+ * choice is not made yet) — painted when it lets go, or after `ND_HOLD_MAX` held refreshes; a press in progress holds it
+ * until the press ends (the click lands on what was pressed); a narrower admin scope is painted at once. A repaint that
+ * changes nothing leaves the DOM alone, and one that does puts the focus back on the same control. A failed refresh
+ * keeps the list (same admin scope, not after a refusal) and says so; the next good read clears that.
  *
  * Listed only while `remoteNodes.registration` is on (`settingsTabs`); the API (`src/remote-node/routes.ts`) exists only
  * then, too. Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
@@ -57,7 +59,9 @@ var _ndWrites = 0;         // writes on their way (default location, sandbox, de
 var _ndReads = 0;          // reads on their way
 var _ndSeq = 0;            // bumped by each read and before and after each write: an answer counts only if still last
 var _ndHeld = 0;           // refreshes held back in a row while the location picker has focus
-var _ndDirty = false;      // a fresher list is waiting for the picker to let go
+var _ndDirty = false;      // a fresher list is waiting for the picker to let go (or a press to end)
+var _ndPaintedScope = null; // the scope of the list on screen: a narrower one is painted at once, picker or not
+var _ndPointer = false;    // a press in progress: a repaint waits for it to end, so the click lands on what was pressed
 var _ndReadError = false;  // the status line holds a read's error: the next good read clears it
 var _ndTimer = null;       // while the tab is open, the list again every ND_REFRESH_MS
 var ND_REFRESH_MS = 15000;
@@ -131,7 +135,11 @@ async function loadNodes() {
     }
     _nd = null;
     _ndScope = null;
-    if (el) el.innerHTML = '<div class="notice is-error" role="alert">' + esc(text) + '</div>';
+    _ndPaintedScope = null;
+    if (el) {
+      el.innerHTML = '<div class="notice is-error" role="alert">' + esc(text) + '</div>';
+      el.__ndHtml = null;
+    }
   };
   var ctl = typeof AbortController === 'function' ? new AbortController() : null;
   var giveUp = setTimeout(function() { if (ctl) ctl.abort('the node list read took too long'); }, ND_READ_TIMEOUT_MS);
@@ -161,29 +169,37 @@ async function loadNodes() {
     _ndReads--;
   }
 }
-// Paint the list unless the location picker has focus (its choice not made yet): then the list waits for it to let go
-// (ndPickerLeft) — at most ND_HOLD_MAX refreshes, then it is painted with the focus put back on the picker.
+// Paint the list unless that would take something from the user: the location picker in hand (its choice not made
+// yet) — held at most ND_HOLD_MAX refreshes, painted when it lets go (ndPickerLeft) — or a press in progress (held
+// until it ends). A list of a narrower admin scope is painted at once either way.
 function ndPaint() {
+  var narrowed = _ndPaintedScope !== null && _ndPaintedScope !== _ndScope;
   var focus = document.activeElement;
   var picker = !!focus && focus.id === 'nd-default';
-  if (picker && _ndHeld < ND_HOLD_MAX) {
-    _ndHeld++;
+  if (!narrowed && (_ndPointer || (picker && _ndHeld < ND_HOLD_MAX))) {
+    if (picker && !_ndPointer) _ndHeld++;
     _ndDirty = true;
     return;
   }
   _ndHeld = 0;
   _ndDirty = false;
+  _ndPaintedScope = _ndScope;
   renderNodes();
-  if (picker) {
-    var again = document.getElementById('nd-default');
-    if (again) again.focus();
-  }
 }
 function ndPickerLeft() {
-  if (!_ndDirty) return;
+  if (!_ndDirty || _ndPointer) return;
   _ndDirty = false;
   _ndHeld = 0;
+  _ndPaintedScope = _ndScope;
   renderNodes();
+}
+function ndPointerDown() {
+  _ndPointer = true;
+}
+// The press ended: its click is dispatched before this timer runs — then a waiting list is painted.
+function ndPointerUp() {
+  _ndPointer = false;
+  if (_ndDirty) setTimeout(ndPickerLeft, 0);
 }
 // The tab shown (every time, not only the first): the list read again — a node registered meanwhile shows — and kept
 // current while the tab stays open and when the page comes back into view.
@@ -192,6 +208,9 @@ function ndShown() {
   if (_ndTimer) return;
   _ndTimer = setInterval(ndTick, ND_REFRESH_MS);
   document.addEventListener('visibilitychange', ndVisible);
+  document.addEventListener('pointerdown', ndPointerDown, true);
+  document.addEventListener('pointerup', ndPointerUp, true);
+  document.addEventListener('pointercancel', ndPointerUp, true);
 }
 function ndVisible() {
   if (!document.hidden) ndTick();
@@ -212,12 +231,41 @@ function renderNodes() {
     return !q || String(n.name || '').toLowerCase().indexOf(q) >= 0 || String(n.id || '').toLowerCase().indexOf(q) >= 0;
   });
   var online = all.filter(function(n) { return n.online; }).length;
-  el.innerHTML = ndPlacementHtml() + groupCard(_nd.all ? '모든 노드' : '내 노드', all.length + '대 · 온라인 ' + online + '대 — 삭제하면 그 맥의 키가 폐기되고 연결이 바로 끊깁니다. 그 맥의 에이전트는 자격 파일을 지우고 멈춥니다.',
+  var html = ndPlacementHtml() + groupCard(_nd.all ? '모든 노드' : '내 노드', all.length + '대 · 온라인 ' + online + '대 — 삭제하면 그 맥의 키가 폐기되고 연결이 바로 끊깁니다. 그 맥의 에이전트는 자격 파일을 지우고 멈춥니다.',
     nodes.length
       ? '<ul class="nd-rows">' + nodes.map(ndRow).join('') + '</ul>'
       : all.length
         ? '<p class="lock">찾는 이름의 노드가 없습니다.</p>'
         : '<p class="lock">등록한 노드가 없습니다 — Slack에서 <code>agent install</code>을 보내세요.</p>');
+  if (el.__ndHtml === html) return; // nothing changed: the controls (focus, a press) are left as they are
+  var keep = ndFocusKey(el);
+  el.innerHTML = html;
+  el.__ndHtml = html;
+  if (keep) ndRefocus(el, keep);
+}
+// The control in the list that has focus, by what it is (the picker, or a node's delete or sandbox button).
+function ndFocusKey(el) {
+  var f = document.activeElement;
+  if (!f || f === el || !el.contains(f)) return null;
+  if (f.id === 'nd-default') return { picker: true };
+  var node = f.getAttribute ? f.getAttribute('data-node') : null;
+  if (!node) return null;
+  return { node: node, kind: String(f.className).indexOf('danger') >= 0 ? 'delete' : 'sandbox' };
+}
+function ndRefocus(el, key) {
+  if (key.picker) {
+    var picker = document.getElementById('nd-default');
+    if (picker) picker.focus();
+    return;
+  }
+  var all = el.querySelectorAll('[data-node]');
+  for (var i = 0; i < all.length; i++) {
+    var kind = String(all[i].className).indexOf('danger') >= 0 ? 'delete' : 'sandbox';
+    if (all[i].getAttribute('data-node') === key.node && kind === key.kind) {
+      all[i].focus();
+      return;
+    }
+  }
 }
 // #1535 — my default run location (only when the server says the user placements are on): 메인, or one of my nodes.
 function ndPlacementHtml() {

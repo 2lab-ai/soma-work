@@ -100,6 +100,9 @@ beforeEach(() => {
                 clearInterval(_ndTimer);
                 _ndTimer = null;
                 document.removeEventListener('visibilitychange', ndVisible);
+                document.removeEventListener('pointerdown', ndPointerDown, true);
+                document.removeEventListener('pointerup', ndPointerUp, true);
+                document.removeEventListener('pointercancel', ndPointerUp, true);
               } };`,
   ) as (...args: unknown[]) => Client;
   client = make(
@@ -194,7 +197,8 @@ describe('settings 노드 tab keeps its list current', () => {
     fetchMock.mockImplementation(async () => placed(OLD, NEW));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(body()).not.toContain('node_new'); // held: the picker is in hand
-    client.ndPickerLeft(); // it lets go (blur)
+    doc().getElementById('nd-default').blur(); // it lets go
+    client.ndPickerLeft(); // (its onblur)
     expect(body()).toContain('node_new');
 
     // Held at most ND_HOLD_MAX refreshes in a row, then painted — the focus put back on the new picker.
@@ -370,5 +374,63 @@ describe('settings 노드 tab keeps its list current', () => {
     fetchMock.mockResolvedValueOnce(json({ error: 'forbidden' }, 403));
     await client.loadNodes();
     expect(body()).not.toContain('node_old');
+  });
+
+  it('access narrowed while the picker is in hand (admin mode off): the other owners\u2019 rows go at once', async () => {
+    admin = true;
+    fetchMock.mockResolvedValueOnce(json({ nodes: [OLD, OTHER], all: true, placement: { defaultNode: null } }));
+    client.ndShown();
+    await settle();
+    expect(body()).toContain('node_other');
+    doc().getElementById('nd-default').focus();
+
+    admin = false;
+    fetchMock.mockImplementation(async () => json({ nodes: [OLD], all: false, placement: { defaultNode: null } }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(body()).not.toContain('node_other');
+  });
+
+  it('a press on a row button while a list waits for the picker: the button stays until the press ends, then the list is painted', async () => {
+    const placed = (...nodes: unknown[]) => json({ nodes, all: false, placement: { defaultNode: null } });
+    fetchMock.mockResolvedValueOnce(placed(OLD));
+    client.ndShown();
+    await settle();
+    const picker = doc().getElementById('nd-default');
+    picker.focus();
+    fetchMock.mockImplementation(async () => placed(OLD, NEW));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(body()).not.toContain('node_new'); // waiting for the picker
+
+    const del = doc().querySelector('#nd-body button.danger');
+    const Ev = (globalThis as unknown as { Event: typeof Event }).Event;
+    del.dispatchEvent(new Ev('pointerdown', { bubbles: true }));
+    picker.blur(); // the press takes the focus from the picker
+    client.ndPickerLeft();
+    expect(del.isConnected).toBe(true); // the click is still to come: the button the user pressed stays
+    del.dispatchEvent(new Ev('pointerup', { bubbles: true }));
+    expect(del.isConnected).toBe(true); // the click is dispatched right after pointerup, before the repaint
+    await settle();
+    expect(body()).toContain('node_new');
+  });
+
+  it('keyboard focus on a row button: a refresh with nothing new keeps that very button; one with a new node puts focus on the same button', async () => {
+    fetchMock.mockImplementation(async () => list(OLD));
+    client.ndShown();
+    await settle();
+    const del = doc().querySelector('#nd-body button.danger');
+    del.focus();
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(del.isConnected).toBe(true);
+    expect(doc().activeElement).toBe(del);
+
+    fetchMock.mockImplementation(async () => list(OLD, NEW));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(body()).toContain('node_new');
+    expect(del.isConnected).toBe(false);
+    const now = doc().activeElement;
+    expect(now?.getAttribute('data-node')).toBe('node_old');
+    expect(String(now?.className)).toContain('danger');
   });
 });
