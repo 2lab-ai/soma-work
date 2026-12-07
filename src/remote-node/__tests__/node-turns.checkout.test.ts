@@ -183,6 +183,56 @@ describe('RN-9 — the node-turn port and a chosen checkout', () => {
     expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(true);
   });
 
+  it('review K5: the root taken back while the data channel opens — checked again right before the spawn goes, so it never does', async () => {
+    let release: (channel: FrameChannel) => void = () => {};
+    let nodeEnd: { received: unknown[] } | undefined;
+    const slow = createNodeTurns({
+      hub: {
+        openChannel: () =>
+          new Promise<FrameChannel>((resolve) => {
+            const { main, node } = channelPair();
+            nodeEnd = node;
+            release = () => resolve(main);
+          }),
+        isOnline: () => true,
+        worksInCheckouts: () => true,
+      },
+      tokens,
+      git,
+      nodes: (id) => rows[id],
+      notifyOwner: async () => undefined,
+      cliVersion: '2.1.321',
+      sdkVersion: '0.3.1',
+      models: () => ['claude-sonnet-4-5'],
+    });
+    const prepared = slow.prepare({
+      sessionOwner: OWNER,
+      sessionKey: SESSION,
+      placement: PLACEMENT as never,
+      mainEnv: MAIN_ENV,
+      speaker: OWNER,
+    });
+    const child = prepared.factory(spawnOptions(prepared.env, prepared.cwd));
+    const errors: Error[] = [];
+    child.on('error', (error: Error) => errors.push(error));
+    await waitFor(() => nodeEnd, 'the channel to be asked for');
+    rows.node_a = { ...rows.node_a, allowedRoots: undefined };
+    release(undefined as never);
+    await waitFor(() => errors.length > 0, 'the failure');
+    await new Promise((r) => setTimeout(r, 20));
+    expect((nodeEnd as { received: Array<{ type?: string }> }).received.some((f) => f.type === 'spawn')).toBe(false);
+  });
+
+  it('review fable 7: its root taken back, but another allowed root holds the checkout — it runs, under that root', async () => {
+    rows.node_a = { ...rows.node_a, allowedRoots: [CHECKOUT.path] };
+    const prepared = prepare();
+    prepared.factory(spawnOptions(prepared.env, prepared.cwd));
+    const turn = await waitFor(() => opened[0], 'the channel');
+    const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'the spawn')) as SpawnFrame;
+    expect(spawn.cwd).toBe(CHECKOUT.path);
+    expect(spawn.checkout).toEqual({ root: CHECKOUT.path, cardFolder: 'session-1' });
+  });
+
   it('no checkout: the frame names none, and an older agent runs it as before', async () => {
     works = false;
     const { checkout: _none, ...plain } = PLACEMENT;

@@ -145,9 +145,16 @@ export const CHECKOUT_AGENT_TOO_OLD =
 export const CHECKOUT_ROOT_NOT_ALLOWED =
   '이 카드가 고른 체크아웃이 노드의 허용 루트 안에 있지 않습니다 — 노드 주인이 `node root add`로 그 루트를 다시 허용하면 돕니다';
 
-/** RN-9 — whether `row` still allows `checkout`'s root. */
-function rootAllowed(row: NodeRow, checkout: { readonly root: string }): boolean {
-  return (row.allowedRoots ?? []).includes(checkout.root);
+/**
+ * RN-9 — the allowed root of `row` the checkout lies in now: the one it was chosen under while that is still allowed,
+ * else (review fable 7 — that root taken back) the deepest allowed root that still holds it; undefined when none does.
+ */
+function allowedRootOf(row: NodeRow, checkout: { readonly root: string; readonly path: string }): string | undefined {
+  const roots = row.allowedRoots ?? [];
+  if (roots.includes(checkout.root)) return checkout.root;
+  return [...roots]
+    .filter((root) => isNodeCheckout({ root, path: checkout.path }))
+    .sort((a, b) => b.length - a.length)[0];
 }
 
 /** #1534 (V5.6) — what the node's owner is told before a turn someone else started reaches their node. */
@@ -334,8 +341,14 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const checkout = placement.checkout;
       if (checkout !== undefined) {
         if (!isNodeCheckout(checkout)) throw new NodeTurnUnavailableError('배치 기록의 체크아웃이 손상됨');
-        if (!rootAllowed(row, checkout)) throw new NodeTurnUnavailableError(CHECKOUT_ROOT_NOT_ALLOWED, { whole: true });
       }
+      const checkoutRoot = checkout !== undefined ? allowedRootOf(row, checkout) : undefined;
+      if (checkout !== undefined && checkoutRoot === undefined) {
+        throw new NodeTurnUnavailableError(CHECKOUT_ROOT_NOT_ALLOWED, { whole: true });
+      }
+      /** RN-9 — the root still holds the checkout in `now` (the root the frame names stays allowed). */
+      const stillAllowed = (now: NodeRow | undefined) =>
+        checkoutRoot === undefined || (now !== undefined && (now.allowedRoots ?? []).includes(checkoutRoot));
       const cwd = checkout !== undefined ? checkout.path : cardFolder;
       // The owner's own turn: its known speaker is the owner (a turn nobody known said has none — review R1 of #1553).
       const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
@@ -453,7 +466,13 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
         cliVersion,
         cwd,
         profile,
-        ...(checkout !== undefined ? { checkout: { root: checkout.root, cardFolder } } : {}),
+        ...(checkout !== undefined && checkoutRoot !== undefined
+          ? {
+              checkout: { root: checkoutRoot, cardFolder },
+              // Review K6 — the wire guard takes the frame's checkout for a node path only when it is exactly this.
+              approvedCheckout: { root: checkoutRoot, path: checkout.path },
+            }
+          : {}),
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
         secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers), ...relayedSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
@@ -475,7 +494,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             // RN-9 — at the spawn too: the checkout's root still allowed, and an agent that takes a checkout (an older
             // one would refuse the frame). Nothing is sent otherwise.
             if (checkout !== undefined) {
-              if (!rootAllowed(now, checkout)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+              if (!stillAllowed(now)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
               // Review P2-1 — "too old" only of a node that is online: an offline one is the hub's to refuse (as
               // offline — a card before its first node turn may then fall back to main, V3.4).
               const online = options.hub.isOnline?.(placement.nodeId) ?? true;
@@ -490,6 +509,15 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               .catch((error: unknown) => {
                 if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
                 throw error;
+              })
+              .then((opened) => {
+                // Review K5 — the data connection took its time: the queued spawn frame goes only if the checkout's
+                // root is still allowed now, right before it is released (nothing was sent yet).
+                if (checkout !== undefined && !stillAllowed(options.nodes(placement.nodeId))) {
+                  opened.close('the checkout root is no longer allowed');
+                  throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+                }
+                return opened;
               });
           });
           const channel = deferredChannel(opened);

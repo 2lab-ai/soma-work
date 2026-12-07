@@ -66,6 +66,8 @@ export interface RemoteClaudeProcessOptions {
   readonly mainPaths?: readonly string[];
   /** Review round 3 of #1564 — the node's own paths (its registered work root): never taken for main ones. */
   readonly nodePaths?: readonly string[];
+  /** RN-9 (review K6) — the checkout the placement approved: the frame's `cwd` and `checkout.root` must be it. */
+  readonly approvedCheckout?: { readonly root: string; readonly path: string };
   /** Default {@link DEFAULT_KILL_EXIT_DEADLINE_MS}. */
   readonly killExitDeadlineMs?: number;
   /** Default {@link DEFAULT_MAX_BUFFERED_STDOUT}. */
@@ -136,6 +138,7 @@ export class RemoteClaudeProcess extends EventEmitter implements SpawnedProcess 
       secretValues: options.secretValues,
       mainPaths: options.mainPaths,
       nodePaths: options.nodePaths ?? [],
+      ...(options.approvedCheckout ? { checkout: options.approvedCheckout } : {}),
     });
     if (findings.length > 0) {
       // Nothing was sent and nothing will be: close the channel now, fail once the SDK has its listeners on.
@@ -289,6 +292,8 @@ export interface RemoteSpawnTarget {
   readonly profile?: SpawnProfile;
   /** RN-9 (#1540) — the card's chosen checkout every spawn names (node paths). Absent: the card's folder. */
   readonly checkout?: SpawnCheckout;
+  /** RN-9 (review K6) — the checkout the placement approved (`{root, path}`), handed to the wire guard on its own. */
+  readonly approvedCheckout?: { readonly root: string; readonly path: string };
   /**
    * The turn token for `turnId` (#1531), put on its spawn frame — issued once the frame passed the guard, before the
    * channel opens. Absent: the spawn frame carries none (RN-1).
@@ -325,7 +330,13 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
     };
     const secretValues = [...secretValuesOf(options.env), ...(target.secretValues ?? [])];
     const mainPaths = [...mainPathsOf(options.env), ...(target.mainPaths ?? [])];
-    const findings = inspectSpawnFrame(frame, { secretValues, mainPaths, nodePaths: target.nodePaths ?? [] });
+    const approvedCheckout = target.approvedCheckout;
+    const findings = inspectSpawnFrame(frame, {
+      secretValues,
+      mainPaths,
+      nodePaths: target.nodePaths ?? [],
+      ...(approvedCheckout ? { checkout: approvedCheckout } : {}),
+    });
     // Before any channel is opened: the SDK's spawn hook throwing fails the turn, and the node never hears of it.
     if (findings.length > 0) throw new RemoteSpawnRefusedError(findings);
     const turnToken = target.turnToken?.(turnId);
@@ -336,6 +347,7 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
       secretValues,
       mainPaths,
       nodePaths: target.nodePaths ?? [],
+      ...(approvedCheckout ? { approvedCheckout } : {}),
       signal: options.signal,
       onStderr,
       killExitDeadlineMs: target.killExitDeadlineMs,
