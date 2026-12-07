@@ -26,6 +26,7 @@ import {
   type PathFactsAnswer,
   type PathFactsQuery,
 } from '@soma/remote-node/path-facts';
+import { protectedPlaceOf, protectedPlacesOf } from '@soma/remote-node/protected-places';
 import { Logger } from '../logger';
 
 const logger = new Logger('RemoteNodeCheckouts');
@@ -141,6 +142,11 @@ function rootPlaceProblem(root: string, places: ClosedPlaces): string | undefine
   if (root === '/') return '`/`는 허용 루트가 될 수 없습니다';
   if (places.homes.some((home) => isWithinNodePath(root, home))) {
     return `허용 루트 \`${root}\`는 홈 폴더이거나 그 위입니다 — 그 아래의 폴더(예: \`~/src\`의 실제 경로)를 허용하세요`;
+  }
+  // Review K7 — a place the node runs or trusts outside the sandbox (startup files, launch folders, logins).
+  const protectedPlace = protectedPlaceOf(root, protectedPlacesOf(places.homes));
+  if (protectedPlace) {
+    return `허용 루트 \`${root}\`는 노드가 샌드박스 밖에서 돌리거나 믿는 시작 · 자격 파일 자리(\`${protectedPlace}\`)이거나 그것을 품거나 그 안입니다`;
   }
   if (places.agentHomes.some((agent) => isWithinNodePath(root, agent) || isWithinNodePath(agent, root))) {
     return `허용 루트 \`${root}\`는 노드 에이전트의 홈과 겹칩니다 (그 위 · 그 자체 · 그 안)`;

@@ -39,6 +39,12 @@ const BASE: Record<string, MemoryEntry> = {
   [`${HOME}/elsewhere/r`]: { kind: 'directory' },
   [`${SRC}/out`]: { kind: 'symlink', target: `${HOME}/elsewhere/r` },
   [`${HOME}/alias`]: { kind: 'symlink', target: SRC },
+  [`${HOME}/.ssh`]: { kind: 'directory' },
+  [`${HOME}/.config`]: { kind: 'directory' },
+  [`${HOME}/.config/gh`]: { kind: 'directory' },
+  [`${HOME}/Library`]: { kind: 'directory' },
+  [`${HOME}/Library/LaunchAgents`]: { kind: 'directory' },
+  [`${HOME}/Library/LaunchAgents/x`]: { kind: 'directory' },
 };
 
 const GIT: Record<string, GitFact> = {
@@ -89,6 +95,15 @@ describe('RN-9 — allowing a root, on the node’s facts', () => {
     ['inside the work root', `${WORK}/card`],
   ])('%s is refused', async (_what, root) => {
     expect(await judgeAllowedRoot(source(), NODE, root)).toMatchObject({ ok: false, reason: expect.any(String) });
+  });
+
+  it.each([
+    ['the login keys folder', `${HOME}/.ssh`],
+    ['a folder holding the gh login', `${HOME}/.config`],
+    ['a folder holding LaunchAgents', `${HOME}/Library`],
+    ['a folder inside LaunchAgents', `${HOME}/Library/LaunchAgents/x`],
+  ])('review K7: %s of the node’s home is refused (a place it runs or trusts outside the sandbox)', async (_what, root) => {
+    expect(await judgeAllowedRoot(source(), NODE, root)).toMatchObject({ ok: false, reason: /시작|자격|보호/ });
   });
 
   it('a root that holds the work root is refused', async () => {

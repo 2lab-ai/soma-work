@@ -19,6 +19,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isNodeCheckout } from '@soma/remote-node/frames';
 import type { GitFact } from '@soma/remote-node/path-facts';
+import { protectedPlaceOf, protectedPlacesOf } from '@soma/remote-node/protected-places';
 import { gitOf } from './path-facts';
 
 /** How long the checkout's `git rev-parse` may take at a spawn. */
@@ -72,9 +73,14 @@ async function spellings(p: string | undefined): Promise<string[]> {
 /** Why `root` is no place to allow, or undefined — `/`, the home and above, the agent home (any way), the work root. */
 export async function refusedRoot(root: string, places: NodeCheckoutPlaces): Promise<string | undefined> {
   if (root === '/') return 'the allowed root is /';
-  for (const home of await spellings(places.home)) {
+  const homes = await spellings(places.home);
+  for (const home of homes) {
     if (within(root, home)) return 'the allowed root is the home folder or holds it';
   }
+  // Review K7 — none of the places this machine runs or trusts outside the sandbox (startup files, launch folders,
+  // logins): the same list the main side judges by.
+  const place = protectedPlaceOf(root, protectedPlacesOf(homes));
+  if (place) return `the allowed root is, holds or lies in a startup or credential place of this node (${place})`;
   for (const agent of await spellings(places.agentHome)) {
     if (within(root, agent) || within(agent, root)) return "the allowed root is, holds or lies in this agent's home";
   }

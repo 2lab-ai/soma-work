@@ -126,6 +126,19 @@ describe('RN-9 — the node checks a chosen checkout on its own disk', () => {
     expect(await checkNodeCheckout({ root: at, path: at }, places)).toMatchObject({ problem: expect.any(String) });
   });
 
+  it.each([
+    ['the login keys folder', '.ssh'],
+    ['a folder holding the gh login', '.config'],
+    ['a folder holding LaunchAgents', 'Library'],
+    ['a folder inside LaunchAgents', 'Library/LaunchAgents/x'],
+  ])('review K7: refuses a root at %s of the home (a place the node runs or trusts outside the sandbox)', async (_what, rel) => {
+    const at = path.join(places.home as string, rel);
+    fs.mkdirSync(at, { recursive: true });
+    expect(await checkNodeCheckout({ root: at, path: at }, places)).toMatchObject({
+      problem: expect.stringMatching(/startup|credential|protected/),
+    });
+  });
+
   it('refuses a root that holds the work root', async () => {
     const holder = path.join(base, 'holder');
     fs.mkdirSync(path.join(holder, 'work'), { recursive: true });
