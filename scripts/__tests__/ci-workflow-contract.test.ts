@@ -248,9 +248,10 @@ describe('CI workflow contract', () => {
     // the job before the long test run) and still compiles the workspace packages' dist/ that
     // root tsc and several tests resolve `@soma/*` through.
     const scripts = JSON.parse(read('package.json')).scripts as Record<string, string>;
-    // The plugin folders are cleared before tsc (tsc writes compiled skill scripts into dist/local).
+    // The plugin folders are cleared before tsc (tsc writes compiled skill scripts into dist/local). tsc runs with a
+    // 4 GB heap: the root check needs ~2.3 GB and the runner's Node 20 default stops near 2 GB (PR #1611's run).
     expect(scripts.build).toMatch(
-      /^npm run check && npm run build:somalib && npm run build:packages && rm -rf dist\/local dist\/local-harness && tsc &&/,
+      /^npm run check && npm run build:somalib && npm run build:packages && rm -rf dist\/local dist\/local-harness && node --max-old-space-size=4096 \.\/node_modules\/typescript\/bin\/tsc &&/,
     );
 
     const job = jobBlock(CI_WORKFLOW, 'quality-gates');

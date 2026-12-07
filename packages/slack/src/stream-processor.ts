@@ -783,6 +783,11 @@ export interface StreamResult {
     numTurns?: number;
   };
   /**
+   * 06 §6.12 — the stream ended on a terminal `result` that was a healthy end (no `error`, not
+   * marked `unhealthy`). False/absent when the stream ended without a result, or on any other end.
+   */
+  resultHealthy?: boolean;
+  /**
    * A11 — set ONLY when an explicit interrupt left partial answer text that
    * Slack refused twice (see {@link InterruptFlushOutcome}). The caller owns
    * the user-facing consequence: the text the user asked to keep is gone, and
@@ -1171,6 +1176,7 @@ export class AgentStreamProcessor {
     const currentMessages: string[] = [];
     let lastUsage: UsageData | undefined;
     let sawResult = false;
+    let resultHealthy = false;
     this._hasUserChoice = false;
     this.segments.clear();
     this.suppressedByTrimmed.clear();
@@ -1502,6 +1508,7 @@ export class AgentStreamProcessor {
             // is consumed after `result`. Best-effort bounded close, then break
             // to post-loop finalization.
             sawResult = true;
+            resultHealthy = !event.error && event.unhealthy !== true;
             lastUsage = await this.handleResultEvent(event, context, currentMessages, lastUsage);
             await this.tryReturnIterator(iterator, 'result');
             break;
@@ -1552,6 +1559,7 @@ export class AgentStreamProcessor {
         hasUserChoice: this._hasUserChoice,
         endTurnInfo: this._endTurnInfo,
         sdkResultError: this._sdkResultError,
+        resultHealthy,
       };
     } catch (error: any) {
       // #1473 — the turn's loop runs ahead of this reader: a reader that fails stops it (bounded), or the loop would

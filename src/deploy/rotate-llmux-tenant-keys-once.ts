@@ -13,7 +13,7 @@
  * user's name — listed as `untouched` in the log, the marker and the Claude Code 키 tab; admin and revoked keys.
  *
  * Runs at boot in llmux mode, before Slack starts, so no turn is running on an old secret. Per DATA_DIR once: the
- * marker (`.llmux-tenant-keys-rotate-once-2026-12-03.json`) records who was rotated. A key llmux refused to rotate
+ * marker (`.llmux-tenant-keys-rotate-once-2026-12-03-r2.json`, round 2 — see the constant) records who was rotated. A key llmux refused to rotate
  * keeps its old secret, is reported through `onResult` (the daemon marks the person's switch-off pending, so the tab
  * offers 다시 교체), and is retried on the next boot (only the ones left) — three tries per person, people never tried
  * first. After three failures in a row in one pass the rest wait for the next boot instead of holding up startup;
@@ -26,13 +26,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 import { getAuthMode } from '../auth/auth-runtime';
-import { describeTenantKey, planTenantKeyRotation, rotateTenantKey } from '../auth/llmux-tenant-keys';
+import {
+  describeHeldTenantKeyUsage,
+  describeTenantKey,
+  type HeldTenantKeyUsage,
+  planTenantKeyRotation,
+  rotateTenantKey,
+} from '../auth/llmux-tenant-keys';
 import { Logger } from '../logger';
 
 const logger = new Logger('RotateLlmuxTenantKeysOnce');
 
-/** Presence of this file with `done: true` in DATA_DIR = the pass is over. */
-export const ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03.json';
+/**
+ * Presence of this file with `done: true` in DATA_DIR = the pass is over.
+ *
+ * Round 2 (`-r2`): round 1 (`.llmux-tenant-keys-rotate-once-2026-12-03.json`) ran on some hosts while the key was
+ * still in the sessions' environment (#1581, fixed by #1592), so a key it rotated could have been printed from a
+ * session and taken. A new marker makes every host run the pass once more, after #1592; the round-1 file stays as
+ * history and is no longer read.
+ */
+export const ROTATE_LLMUX_TENANT_KEYS_ONCE_MARKER = '.llmux-tenant-keys-rotate-once-2026-12-03-r2.json';
 
 /** Tries per person before the pass stops retrying their key (it stays pending on the tab for a manual retry). */
 const MAX_ATTEMPTS = 3;
@@ -57,6 +70,11 @@ export interface LlmuxTenantKeysRotationMarker {
   attempts?: Record<string, number>;
   /** llmux keys this pass does not rotate (see the module comment). */
   untouched: Array<{ id: string; name: string }>;
+  /**
+   * How the held keys were used just before the first run of this pass rotated them — counts only, printed by the
+   * deploy's Verify step. `null`: llmux had no usage view, did not answer, or sent a held key's count in another shape. Later runs keep the first run's value.
+   */
+  usageBefore?: HeldTenantKeyUsage | null;
 }
 
 export type RotateLlmuxTenantKeysOutcome =
@@ -108,7 +126,8 @@ function isMarker(value: unknown): value is LlmuxTenantKeysRotationMarker {
     (m.attempts === undefined ||
       (typeof m.attempts === 'object' &&
         m.attempts !== null &&
-        Object.values(m.attempts).every((n) => Number.isInteger(n) && n >= 0)))
+        Object.values(m.attempts).every((n) => Number.isInteger(n) && n >= 0))) &&
+    (m.usageBefore === undefined || m.usageBefore === null || typeof m.usageBefore === 'object')
   );
 }
 
@@ -158,6 +177,9 @@ export async function rotateLlmuxTenantKeysOnce(
 
   const planned = await planTenantKeyRotation();
   if (!planned.ok) return { outcome: 'llmux-unreachable', ...empty, reason: planned.reason };
+  // Before anything is rotated, so the counts are the use of the keys this pass replaces — once, on the first run.
+  const usageBefore =
+    previous && previous.usageBefore !== undefined ? previous.usageBefore : await describeHeldTenantKeyUsage();
 
   const handled = new Set([...(previous?.rotated ?? []), ...(previous?.revoked ?? [])]);
   const attempts: Record<string, number> = { ...(previous?.attempts ?? {}) };
@@ -187,6 +209,7 @@ export async function rotateLlmuxTenantKeysOnce(
       failed: [...stillFailing].sort(),
       attempts,
       untouched: planned.plan.untouched,
+      usageBefore,
     };
     atomicWriteJson(markerFile, marker);
     return marker;

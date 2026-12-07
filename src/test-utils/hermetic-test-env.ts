@@ -41,6 +41,8 @@ const KEEP_EXACT = new Set([
   // Process-context flag, not deployment config: the real-SDK integration
   // suite skips itself inside a Claude Code session (nested sessions crash).
   'CLAUDECODE',
+  // Opt-in flag, not config: the agent's plist against the real launchd (`launchd.real-launchd.test.ts`).
+  'SOMA_AGENT_REAL_LAUNCHD',
   // npm lifecycle basics (not npm_config_*, which can carry arbitrary config).
   'npm_execpath',
   'npm_node_execpath',

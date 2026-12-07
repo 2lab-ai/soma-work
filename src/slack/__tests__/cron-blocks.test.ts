@@ -54,6 +54,17 @@ describe('buildCronCard', () => {
     expect(text).toContain('last: 2026-01-02T03:10');
   });
 
+  it('shows the run condition, escaped for mrkdwn; a job without one says nothing', () => {
+    const textOf = (j: ReturnType<typeof job>) =>
+      buildCronCard({ jobs: [j], isAdmin: false }).blocks.find(
+        (b: any) => b.type === 'section' && b.text.text.includes('daily-report'),
+      ).text.text as string;
+    expect(textOf(job({ condition: 'claude.subscriptions > 5.0 && kst.hour < 9' }))).toContain(
+      '실행 조건: `claude.subscriptions &gt; 5.0 &amp;&amp; kst.hour &lt; 9`',
+    );
+    expect(textOf(job())).not.toContain('실행 조건');
+  });
+
   it('renders per-job section + actions (model select, target select, delete button)', () => {
     const { blocks } = buildCronCard({ jobs: [job()], isAdmin: false });
     const actions = blocks.find((b: any) => b.type === 'actions');

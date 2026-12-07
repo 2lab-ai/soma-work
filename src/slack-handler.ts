@@ -141,6 +141,11 @@ import { requestEnvSkillPermission } from './slack/env-skill-permission-request'
 import { mintEventTs } from './slack/event-ts';
 import { askFollowUpQuestion, consumeFollowUpVerdict, takeFollowUpQuestion } from './slack/follow-up-question';
 import { type FollowupReactionRole, FollowupReactionSurface, rolesForFollowupState } from './slack/followup-reactions';
+import {
+  type FollowupReadRecordRow,
+  FollowupReadRecordStore,
+  type FollowupReadRecordStorePort,
+} from './slack/followup-read-record-store';
 import { isRestartCutUndelivered, restartCutVerdict } from './slack/followup-restart-redelivery';
 import { isGoalCapDecisionPending, retireGoalCapDecision } from './slack/goal-cap-decision';
 import { bumpGoalEpoch, GOAL_SUMMARY_PERSIST_MAX, resetGoalContinuationOnUserMessage } from './slack/goal-continuation';
@@ -350,6 +355,11 @@ export interface SlackHandlerOptions {
    * here, so `rules/config.md` §절대규칙 2 keeps a single path owner.
    */
   followupQueueStore?: FollowupQueueStorePort;
+  /**
+   * 06 §6.12 — the durable read record. Defaults to `<DATA_DIR>/followup-read-unconfirmed.json`
+   * (`followup-read-record-store.ts` owns the path).
+   */
+  followupReadRecordStore?: FollowupReadRecordStorePort;
   /**
    * The session's Claude transcript text by SDK session id — what the boot
    * reads to tell whether a message a restart cut had reached the model
@@ -562,13 +572,49 @@ export class SlackHandler {
    * yet, by steer uuid: `key` is the queue bucket the row lives in, `turnEpoch`
    * the run that read it (the generation its frame carried; the slot's, without one). Until that turn ends, two things
    * are still open for such a message: its temp files stay on disk (the turn
-   * opens them from the paths its prompt carries), and the turn's settlement
-   * may still say it was discarded, which puts the row back in line. Emptied
+   * opens them from the paths its prompt carries), and the read stays on record
+   * until a healthy run end carries it ({@link followupReadUnconfirmed}). Emptied
    * by the turn's own end receipt, or by the turn-end sweep
    * ({@link releaseReadSteers}). `recording` is the write of the message as a
    * user turn (its files being copied): the files outlive it.
    */
   private followupReadSteers?: Map<string, { key: string; turnEpoch?: number; recording?: Promise<void> }>;
+  /**
+   * 06 §6.12 — steered messages the model has read (`read`) whose transcript no healthy run end has carried yet, by
+   * steer uuid. `sessionKey` is the key the executor ran under, `queueKey` the bucket the row lives in, `turnEpoch` the
+   * run that read it. The row is `resolved (consumed)` from the read on: the CLI wrote the message into the session's
+   * transcript, and every later turn resumes it — whatever the reading turn's own settlement says. Until a model turn
+   * of the session finishes healthy ({@link confirmReadSteers}, the executor's `onTurnCompleted`) the message can still
+   * be lost one way: an executor error path drops the SDK session (the reading turn's, or a later retry's —
+   * {@link reopenReadAfterDroppedSession}); the row then goes back in line. Its temp files stay here until one of the
+   * two happens — a retry opens them from the paths in the transcript. Also recorded for a `completed` receipt with no
+   * `read` before it: a successful result can still be turned into a retry by the executor.
+   */
+  /** The run generation each steer uuid was pushed into — whose read it becomes (06 §6.12). */
+  private readonly followupSteerEpochs = new Map<string, number>();
+  private readonly followupReadUnconfirmed = new Map<
+    string,
+    {
+      sessionKey: string;
+      queueKey: string;
+      turnEpoch?: number;
+      /** A reopen was attempted and its write threw: retried, never confirmed away. */
+      pendingReopen?: true;
+      /**
+       * The reading run's own settlement said this message did not run (`discarded`/`cancelled` after the read — an
+       * API error, or a read after a held healthy result): only a LATER run's healthy turn confirms it.
+       */
+      confirmAfter?: number;
+      /** The SDK session (transcript) the read went into; a drop of another transcript does not reopen it. */
+      sdkSessionId?: string;
+      /** The record reached disk; a read whose record did not falls back to the old reopen (no loss). */
+      durable?: boolean;
+      files?: ProcessedFile[];
+      recording?: Promise<void>;
+    }
+  >();
+  /** Where the read record survives a restart (06 §6.12); absent when it could not be read — memory only then. */
+  private followupReadRecordStore?: FollowupReadRecordStorePort;
   /**
    * Items whose "your edit did not reach the queue" notice was already said.
    * One per item: Slack redelivers `message_changed` and a user can keep
@@ -1029,6 +1075,12 @@ export class SlackHandler {
       // The prompt reached the model (first SDK event): delivery evidence for
       // the dispatched follow-up, and the restart takeover's moment.
       onTurnReachedModel: (args) => this.onFollowupTurnReachedModel(args),
+      // 06 §6.12 — the turn's error handling started the conversation over: what it read is gone from the transcript.
+      onSdkSessionDropped: (args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }) =>
+        this.reopenReadAfterDroppedSession(args),
+      // 06 §6.12 — a healthy model turn carried the transcript: the reads in it are final.
+      onTurnCompleted: (args: { sessionKey: string; turnEpoch?: number }) =>
+        this.confirmReadSteers(args.sessionKey, args.turnEpoch),
     });
     // What a running turn knows the moment the CLI's frame arrives — ahead of
     // the stream the executor renders, which runs seconds behind the CLI under
@@ -1199,6 +1251,64 @@ export class SlackHandler {
     this.readFollowupTranscript = options.followupTranscriptReader ?? readTranscriptText;
     this.followupRestartSweepDelaysMs = options.followupRestartSweepDelaysMs ?? FOLLOWUP_RESTART_SWEEP_DELAYS_MS;
     this.initializeFollowupQueue(options.followupQueueStore);
+    this.initializeReadRecord(options.followupReadRecordStore);
+  }
+
+  /**
+   * 06 §6.12 — restore the read record a previous process left: a read its turn failed after, waiting for a healthy
+   * turn or a dropped session. An unreadable record runs memory-only (never overwritten: rule 4, no silent empty).
+   */
+  private initializeReadRecord(injected?: FollowupReadRecordStorePort): void {
+    try {
+      const store = injected ?? new FollowupReadRecordStore();
+      for (const row of store.load()) {
+        this.followupReadUnconfirmed.set(row.uuid, {
+          sessionKey: row.sessionKey,
+          queueKey: row.queueKey,
+          ...(row.turnEpoch !== undefined ? { turnEpoch: row.turnEpoch } : {}),
+          ...(row.pendingReopen ? { pendingReopen: true as const } : {}),
+          ...(row.confirmAfter !== undefined ? { confirmAfter: row.confirmAfter } : {}),
+          ...(row.sdkSessionId !== undefined ? { sdkSessionId: row.sdkSessionId } : {}),
+          durable: true,
+          ...(row.files?.length ? { files: row.files as unknown as ProcessedFile[] } : {}),
+        });
+      }
+      this.followupReadRecordStore = store;
+      if (this.followupReadUnconfirmed.size > 0)
+        this.logger.info('Read follow-ups restored on record', { count: this.followupReadUnconfirmed.size });
+    } catch (error) {
+      this.followupReadRecordStore = undefined;
+      this.logger.error('Read follow-up record unreadable — kept in memory only this run', {
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  /** Write the read record (06 §6.12). True when it reached disk. Never throws — it runs inside settlements and error paths. */
+  private persistReadRecord(): boolean {
+    const store = this.followupReadRecordStore;
+    if (!store) return false;
+    const rows: FollowupReadRecordRow[] = [...this.followupReadUnconfirmed].map(([uuid, note]) => ({
+      uuid,
+      sessionKey: note.sessionKey,
+      queueKey: note.queueKey,
+      ...(note.turnEpoch !== undefined ? { turnEpoch: note.turnEpoch } : {}),
+      ...(note.pendingReopen ? { pendingReopen: true as const } : {}),
+      ...(note.confirmAfter !== undefined ? { confirmAfter: note.confirmAfter } : {}),
+      ...(note.sdkSessionId !== undefined ? { sdkSessionId: note.sdkSessionId } : {}),
+      // Uploads live under DATA_DIR and outlive the process: a restarted host still has to release them.
+      ...(note.files?.length ? { files: note.files.map((file) => ({ ...file })) } : {}),
+    }));
+    try {
+      store.save(rows);
+      return true;
+    } catch (error) {
+      this.logger.warn('Read follow-up record could not be written', {
+        rows: rows.length,
+        error: (error as Error)?.message ?? String(error),
+      });
+      return false;
+    }
   }
 
   /**
@@ -1512,9 +1622,14 @@ export class SlackHandler {
 
   private cancelFollowupsOfDeletedSession(sessionKey: string, session: ConversationSession, reason: string): void {
     const queue = this.followupQueue;
-    if (!queue) return;
+    if (!queue) {
+      this.dropReadSteersOfSession(sessionKey);
+      return;
+    }
     const pending = queue.list(sessionKey).filter((item) => !['resolved', 'failed', 'cancelled'].includes(item.state));
     if (pending.length === 0) {
+      // 06 §6.12 — nothing confirms or drops a deleted session's reads any more.
+      this.dropReadSteersOfSession(sessionKey);
       // Nothing to repaint, but the session is still gone — its `failed` rows
       // (the ones the cancel never touches) would otherwise keep index
       // entries for a session nothing can read any more. Detached: the
@@ -1524,6 +1639,8 @@ export class SlackHandler {
       return;
     }
     queue.cancelSession(sessionKey, `세션이 종료되었습니다 (${reason})`);
+    // Only once the cancel committed: a cancel that throws keeps the session — and its reads (06 §6.12).
+    this.dropReadSteersOfSession(sessionKey);
     // Captured BEFORE the cancel, because afterwards every row in the session
     // reads `cancelled` and nothing says which ones this act moved. Without it
     // the thread keeps a `ui_send_now` on every parked message, pointing at a
@@ -1978,13 +2095,14 @@ export class SlackHandler {
    * Through the rows-waiting-for-the-turn line, merged in by arrival: a row
    * sent before one that already waits there goes in ahead of it, and a run
    * that has not opened its input yet gets them when it does. Nothing running,
-   * or a halted lane: nothing happens here.
+   * or a lane halted until a person acts: nothing happens here (an item-less
+   * error halt is not one — 06 §6.13).
    */
   private handQueuedFollowupsToLiveTurn(sessionKey: string): void {
     const dispatcher = this.followupDispatcher;
     const queue = this.followupQueue;
     if (!dispatcher || !queue || this.followupReadFailed) return;
-    if (dispatcher.drainHalt(sessionKey)) return;
+    if (this.followupSteerHalt(sessionKey)) return;
     // Which key holds the live slot — resolved as the steer itself resolves it.
     const migrated = this.followupMigration?.byCanonical.get(sessionKey);
     const slotKey = dispatcher.isBusy(sessionKey)
@@ -5828,10 +5946,12 @@ export class SlackHandler {
     // the freeze stays visible where it belongs: on the panel, next to the
     // paused rows and their Resume.
     //
-    // A drain HALT still blocks the steer: a halt says the lane itself is
-    // broken (a denial, a store error), which is about the next dispatch, not
-    // about which items it holds.
-    const halted = this.followupDispatcher?.drainHalt(sessionKey);
+    // A halt that waits for a person still blocks the steer: it says the lane
+    // itself is broken (a denial, a failed item, an open question), which is
+    // about the next dispatch, not about which items it holds. An item-less
+    // error does not (06 §6.13): the run live now is the lane's next attempt,
+    // and its healthy end lifts that halt on its own.
+    const halted = this.followupSteerHalt(sessionKey);
     // D1: the default is to hand the message to the turn that is already
     // running instead of making the user wait for it.
     const steered = halted ? 'queued' : await this.trySteerFollowup(sessionKey, event, item);
@@ -6306,6 +6426,8 @@ export class SlackHandler {
         ...(isClientRef(event.dashboardClientRef) ? { clientRef: event.dashboardClientRef } : {}),
       });
       (this.followupSteerUuids ??= new Map()).set(item.id, steered.uuid);
+      // The run this push went into — the one whose read it will be (06 §6.12), whichever run holds the slot later.
+      if (liveTurnEpoch !== undefined) this.followupSteerEpochs.set(steered.uuid, liveTurnEpoch);
       return 'steered';
     } catch (error) {
       this.logger.warn('Follow-up steer failed — item stays queued', {
@@ -6436,12 +6558,16 @@ export class SlackHandler {
    * `Send now`, a stop) put it back in line to run a second time (incident
    * 2026-11-10).
    *
-   * The host's settlement at the turn's result keeps the last word (a false
-   * `consumed` loses a message, a false `discarded` only runs it again):
-   * `completed` confirms a read row, and is the receipt itself for a row no
-   * `read` reached; `discarded`/`cancelled` send the row back to `queued` at its
-   * original seq — also one this turn's `read` had closed, because a turn that
-   * ended in an API error or an unhealthy result proves nothing ran.
+   * The host's settlement at the turn's result decides every row no `read`
+   * reached (a false `consumed` loses a message, a false `discarded` only runs
+   * it again): `completed` is the receipt, `discarded`/`cancelled` send the row
+   * back to `queued` at its original seq. A row this turn's `read` closed stays
+   * read whatever the settlement says (06 §6.12): the message is in the
+   * session's transcript, and the next turn resumes it. Putting it back in line
+   * after an API error showed it as waiting for an hour and sent it to the model
+   * a second time when the halt lifted (dev 2026-12-04). The read stays on
+   * record ({@link followupReadUnconfirmed}) until a healthy run end: if an
+   * error path drops the SDK session first, the row goes back in line then.
    *
    * `started` (a reply frame's stamp — also on a synthetic API-error reply) and
    * `observed` settle nothing. A receipt for a row that already settled in an
@@ -6465,13 +6591,14 @@ export class SlackHandler {
     const backReason = phase === 'cancelled' ? '취소됨' : '모델이 읽기 전에 턴이 끝나 큐로 되돌림';
 
     try {
-      // A row this turn's `read` closed is still this turn's to reopen.
+      // A row this turn's `read` closed: the settlement cannot take it back (06 §6.12).
       const readHere = this.followupReadSteers?.get(uuid);
+      let keptRead = false;
       const settle = (key: string): FollowupOpResult => {
         if (consumed) return dispatcher.markConsumed(key, uuid);
         const back = dispatcher.unsteer(key, uuid, backReason);
-        if (back.ok || back.reason !== 'invalid-state' || readHere?.key !== key) return back;
-        return dispatcher.reopenConsumed(key, uuid, '읽은 턴이 정상 종료되지 않아 큐로 되돌림');
+        if (!back.ok && back.reason === 'invalid-state' && readHere?.key === key) keptRead = true;
+        return back;
       };
 
       // The frame carries the SESSION key the executor ran under (the canonical
@@ -6482,6 +6609,13 @@ export class SlackHandler {
       // The session key is tried first (every ordinary turn), and the slot key
       // only when the queue says it holds no such row — so the fallback can
       // never settle a different session's item.
+      // 06 §6.12 (review R4) — the read record reaches disk BEFORE the queue resolves the row: a crash between the two
+      // writes leaves a record for a row still `steered` (a later reopen finds nothing to move), never a resolved row
+      // with no way back. Only for a uuid this host pushed — every turn's opening message reports a `read` too.
+      const preNoted =
+        consumed && !this.followupReadUnconfirmed.has(uuid) && this.isPushedSteer(uuid)
+          ? (this.noteReadSteer(sessionKey, sessionKey, uuid, args.turnEpoch), true)
+          : false;
       let queueKey = sessionKey;
       let settled = settle(queueKey);
       const slotKey = this.followupMigration?.byCanonical.get(sessionKey);
@@ -6489,7 +6623,40 @@ export class SlackHandler {
         queueKey = slotKey;
         settled = settle(queueKey);
       }
-      if (!settled.ok) {
+      if (preNoted) {
+        const note = this.followupReadUnconfirmed.get(uuid);
+        if (!settled.ok) {
+          // Nothing of ours was consumed under this uuid: no record.
+          this.followupReadUnconfirmed.delete(uuid);
+          this.persistReadRecord();
+        } else if (note && note.queueKey !== queueKey) {
+          note.queueKey = queueKey;
+          this.persistReadRecord();
+        }
+      }
+      if (keptRead) {
+        const note = this.followupReadUnconfirmed.get(uuid);
+        if (note && note.durable === false) {
+          // The record never reached disk: without it a restart could not bring the row back. Fall back to the old
+          // reopen — at worst a second delivery, never a loss (06 §6.12, review R5).
+          this.reopenReadSteer(sessionKey, uuid, SlackHandler.FOLLOWUP_READ_UNRECORDED_REASON);
+        } else {
+          // Its own run says it did not run: only a LATER run's healthy turn confirms it (a read after a held
+          // healthy result is discarded here, and that earlier result must not confirm it — review R5).
+          if (note && note.turnEpoch !== undefined && note.confirmAfter === undefined) {
+            note.confirmAfter = note.turnEpoch;
+            this.persistReadRecord();
+          }
+          this.logger.info(
+            'Read follow-up stays read — its turn ended unhealthy, the next turn has it in the transcript',
+            {
+              sessionKey,
+              uuid,
+              phase,
+            },
+          );
+        }
+      } else if (!settled.ok) {
         // A receipt for an item this queue no longer holds (already settled,
         // frozen, restarted), or — every turn's `read` — for the message that
         // opened the turn, which is no steered row. Reported, never invented
@@ -6502,13 +6669,6 @@ export class SlackHandler {
         });
       } else {
         this.forgetSteerBookkeeping(settled.item.id);
-        if (!consumed && readHere) {
-          this.logger.warn('Read follow-up returned to the queue — its turn ended without proof it ran', {
-            sessionKey,
-            itemId: settled.item.id,
-            phase,
-          });
-        }
         // A read receipt leaves the row `resolved`; the other phases send it
         // back to `queued`, where it is pending again and its controls have to
         // come back. One call either way — the queue is what decides which of
@@ -6521,15 +6681,23 @@ export class SlackHandler {
       if (phase === 'read') {
         // The turn still works and opens the files later: they stay until it is
         // over. A `read` that moved nothing (the opening message) touches no file.
-        if (settled.ok) await this.recordReadSteer(sessionKey, queueKey, uuid, args.turnEpoch);
-      } else if (phase === 'completed' && settled.ok) await this.finishConsumedSteer(sessionKey, uuid);
-      else {
+        if (settled.ok) {
+          this.noteReadSteer(sessionKey, queueKey, uuid, args.turnEpoch);
+          await this.recordReadSteer(sessionKey, queueKey, uuid, args.turnEpoch);
+        }
+      } else if (phase === 'completed' && settled.ok) {
+        this.noteReadSteer(sessionKey, queueKey, uuid, args.turnEpoch);
+        await this.finishConsumedSteer(sessionKey, uuid);
+      } else {
         // #1473 — the verdict now comes at loop time, right behind the `read` that may still be copying these files
         // into the conversation (`recordReadSteer`): the copy finishes before the files go (round 1, astra).
         const recording = this.followupReadSteers?.get(uuid)?.recording;
         const files = this.takeSteerFiles(uuid);
-        await recording;
-        await this.cleanupSteerFiles(files);
+        // A read not confirmed yet: the next turn opens these from the paths in the transcript (06 §6.12).
+        if (!this.keepReadSteerFiles(uuid, files, recording)) {
+          await recording;
+          await this.cleanupSteerFiles(files);
+        }
       }
       // NOT awaited: the executor awaits this hook inside its stream loop, so a
       // Slack round-trip here delays the answer the user is waiting for. The
@@ -6548,6 +6716,195 @@ export class SlackHandler {
         error: (error as Error)?.message ?? String(error),
       });
     }
+  }
+
+  /**
+   * The halt that keeps a row of `rowKey` out of the live run (06 §6.13), on either key the run can hold: the row's own
+   * bucket, and the slot a bot-thread migration bound to it — a work-thread reply is steered through the source slot,
+   * where that run's halt is kept.
+   */
+  private followupSteerHalt(rowKey: string): ReturnType<FollowupDispatcher['steerBlockingHalt']> {
+    const dispatcher = this.followupDispatcher;
+    if (!dispatcher) return undefined;
+    const slotKey = this.followupMigration?.byCanonical.get(rowKey);
+    return (
+      dispatcher.steerBlockingHalt(rowKey) ??
+      (slotKey !== undefined ? dispatcher.steerBlockingHalt(slotKey) : undefined)
+    );
+  }
+
+  /** A uuid this host pushed into a live turn and has not settled yet (its bookkeeping is still held). */
+  private isPushedSteer(uuid: string): boolean {
+    return (
+      this.followupSteerEpochs.has(uuid) ||
+      this.followupSteerInstructions?.has(uuid) === true ||
+      this.followupSteerFiles?.has(uuid) === true
+    );
+  }
+
+  /** 06 §6.12 — a steered message the model read: on record until a healthy run end confirms it. */
+  private noteReadSteer(sessionKey: string, queueKey: string, uuid: string, turnEpoch: number | undefined): void {
+    if (this.followupReadUnconfirmed.has(uuid)) return;
+    // Whose read it is: the run that reported it, else the run it was pushed into, else the run holding the slot.
+    const epoch =
+      turnEpoch ??
+      this.followupSteerEpochs.get(uuid) ??
+      this.followupDispatcher?.liveTurnEpoch(this.boundFollowupSlot(sessionKey) ?? sessionKey);
+    const sdkSessionId = this.claudeHandler?.getSessionByKey?.(sessionKey)?.sessionId;
+    const note: {
+      sessionKey: string;
+      queueKey: string;
+      turnEpoch?: number;
+      sdkSessionId?: string;
+      durable?: boolean;
+    } = {
+      sessionKey,
+      queueKey,
+      ...(epoch !== undefined ? { turnEpoch: epoch } : {}),
+      ...(typeof sdkSessionId === 'string' ? { sdkSessionId } : {}),
+    };
+    this.followupReadUnconfirmed.set(uuid, note);
+    note.durable = this.persistReadRecord();
+  }
+
+  /**
+   * 06 §6.12 — a read whose turn did not end healthy keeps its temp files until the read is confirmed or its row goes
+   * back in line: the next turn resumes the transcript, whose prompt names these paths. False when the read is not on
+   * record any more (the caller deletes the files then).
+   */
+  private keepReadSteerFiles(uuid: string, files: ProcessedFile[], recording?: Promise<void>): boolean {
+    const note = this.followupReadUnconfirmed.get(uuid);
+    if (!note) return false;
+    if (recording) note.recording = recording;
+    if (files.length > 0) {
+      note.files = [...(note.files ?? []), ...files];
+      this.persistReadRecord();
+    }
+    return true;
+  }
+
+  /** The reads of `sessionKey` up to `turnEpoch` on record (all of them when either side has no generation). */
+  private readSteersOf(
+    sessionKey: string,
+    turnEpoch: number | undefined,
+  ): Array<[string, { queueKey: string; pendingReopen?: true; files?: ProcessedFile[]; recording?: Promise<void> }]> {
+    return [...this.followupReadUnconfirmed].filter(
+      ([, note]) =>
+        note.sessionKey === sessionKey &&
+        (turnEpoch === undefined || note.turnEpoch === undefined || note.turnEpoch <= turnEpoch),
+    );
+  }
+
+  /** Delete a read's kept files once its recording (the copy into the conversation) is done. Detached. */
+  private releaseReadSteerFiles(files: ProcessedFile[] | undefined, recording?: Promise<void>): void {
+    if (!files?.length) return;
+    // Terminal handler: a recording that rejects must not surface as an unhandled rejection on a hook's path.
+    void Promise.resolve(recording)
+      .catch(() => undefined)
+      .then(() => this.cleanupSteerFiles(files));
+  }
+
+  /**
+   * 06 §6.12 — a model turn of the session finished healthy (the executor's `onTurnCompleted`): it resumed the
+   * transcript that holds every read up to its generation and answered from it, so those reads are final and their
+   * kept files go. A run that ran no model turn (a host command) confirms nothing; a turn that ends on a question does.
+   */
+  private confirmReadSteers(sessionKey: string, turnEpoch: number | undefined): void {
+    let changed = false;
+    for (const [uuid, note] of this.readSteersOf(sessionKey, turnEpoch)) {
+      // Its own run said it did not run: only a later run confirms it.
+      const own = this.followupReadUnconfirmed.get(uuid)?.confirmAfter;
+      if (own !== undefined && (turnEpoch === undefined || turnEpoch <= own)) continue;
+      // A reopen that could not be written is owed, not confirmed: this turn ran on the NEW conversation.
+      if (note.pendingReopen) {
+        this.reopenReadSteer(sessionKey, uuid);
+        continue;
+      }
+      this.followupReadUnconfirmed.delete(uuid);
+      this.releaseReadSteerFiles(note.files, note.recording);
+      changed = true;
+    }
+    if (changed) this.persistReadRecord();
+  }
+
+  /** A deleted session runs no turn again: its reads leave the record and their files go. */
+  private dropReadSteersOfSession(sessionKey: string): void {
+    let changed = false;
+    for (const [uuid, note] of [...this.followupReadUnconfirmed]) {
+      if (note.sessionKey !== sessionKey && note.queueKey !== sessionKey) continue;
+      this.followupReadUnconfirmed.delete(uuid);
+      this.releaseReadSteerFiles(note.files, note.recording);
+      changed = true;
+    }
+    if (changed) this.persistReadRecord();
+  }
+
+  /**
+   * 06 §6.12 — an executor error path dropped the SDK session (`clearSdkSession`: an image error, a context overflow,
+   * a transcript that cannot be resumed or repaired). The next turn starts a new conversation, so every read no healthy
+   * turn confirmed — this turn's, or an earlier failed turn's that this retry was carrying — is in front of the
+   * model no more: its row goes back in line at its original seq (`reopenConsumed`) and the drain runs it once, with
+   * its files fetched again. Only reads up to the dropping run's generation: a newer run that already holds the slot
+   * (a `Send now`) keeps its own. A reopen whose write throws stays on record for the next drop. Called inside the
+   * run, before it settles. Never throws — it runs on the error path.
+   */
+  private reopenReadAfterDroppedSession(args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }): void {
+    for (const [uuid] of this.readSteersOf(args.sessionKey, args.turnEpoch)) {
+      const readInto = this.followupReadUnconfirmed.get(uuid)?.sdkSessionId;
+      // Read into ANOTHER transcript — one a deliberate reset (`/new`) already left behind: this drop did not lose it.
+      if (args.sdkSessionId !== undefined && readInto !== undefined && readInto !== args.sdkSessionId) continue;
+      this.reopenReadSteer(args.sessionKey, uuid);
+    }
+  }
+
+  /**
+   * Put one read row back in line (`reopenConsumed`, its original seq). A write that throws leaves the read on record
+   * marked `pendingReopen` — retried at the next healthy turn or drop, never confirmed away. Never throws.
+   */
+  private reopenReadSteer(
+    sessionKey: string,
+    uuid: string,
+    reason: string = SlackHandler.FOLLOWUP_READ_SESSION_DROPPED_REASON,
+  ): void {
+    const note = this.followupReadUnconfirmed.get(uuid);
+    const dispatcher = this.followupDispatcher;
+    if (!note || !dispatcher) return;
+    let reopened: FollowupOpResult;
+    try {
+      reopened = dispatcher.reopenConsumed(note.queueKey, uuid, reason);
+    } catch (error) {
+      this.logger.warn('Read follow-up could not be reopened after the session was dropped — kept on record', {
+        sessionKey,
+        uuid,
+        error: (error as Error)?.message ?? String(error),
+      });
+      if (!note.pendingReopen) {
+        note.pendingReopen = true;
+        this.persistReadRecord();
+      }
+      return;
+    }
+    // Reopened, or nothing left to reopen (the row moved on): either way the record is spent.
+    this.followupReadUnconfirmed.delete(uuid);
+    this.persistReadRecord();
+    // The drain fetches the row's files again; these copies have no reader left.
+    this.releaseReadSteerFiles(note.files, note.recording);
+    if (!reopened.ok) {
+      this.logger.debug('Read follow-up not reopened after the session was dropped', {
+        sessionKey,
+        uuid,
+        reason: reopened.reason,
+      });
+      return;
+    }
+    this.logger.warn('Read follow-up returned to the queue — the session was started over before it was carried', {
+      sessionKey,
+      itemId: reopened.item.id,
+    });
+    void this.syncFollowupReactions(note.queueKey, reopened.item.id);
+    void this.refreshFollowupSurface(note.queueKey).catch((error) => {
+      this.logger.debug('Reopened follow-up repaint failed', { error: (error as Error)?.message ?? String(error) });
+    });
   }
 
   /**
@@ -6626,8 +6983,10 @@ export class SlackHandler {
           return 'failed';
         }
         this.forgetSteerBookkeeping(itemId);
-        // A consumption receipt like `completed`: the resolved row never runs
-        // again, so this is the one chance to record it with its files.
+        // A consumption receipt like `completed`: on record until a healthy turn confirms it (06 §6.12) — a later
+        // receipt for this uuid can no longer move the row, so this is the one chance to note it.
+        this.noteReadSteer(this.canonicalFollowupKey(sessionKey), consumed.item.sessionKey, uuid, undefined);
+        // The resolved row never runs again, so this is the one chance to record it with its files.
         await this.finishConsumedSteer(sessionKey, uuid);
         return 'already-delivered';
       }
@@ -7144,6 +7503,7 @@ export class SlackHandler {
   private takeSteerFiles(uuid: string): ProcessedFile[] {
     const files = this.followupSteerFiles?.get(uuid) ?? [];
     this.followupSteerFiles?.delete(uuid);
+    this.followupSteerEpochs.delete(uuid);
     this.followupSteerInstructions?.delete(uuid);
     this.followupReadSteers?.delete(uuid);
     return files;
@@ -7182,7 +7542,9 @@ export class SlackHandler {
    * settlement of it can still arrive (a turn cut before its result sends
    * none) — and its temp files go. A message read by the run that holds the
    * slot right now is left alone: that turn may still open its files, and its
-   * settlement is still to come.
+   * settlement is still to come. A read no healthy run end has confirmed yet
+   * (the turn died before its result) keeps its files on its record instead —
+   * the next turn opens them from the paths in the transcript (06 §6.12).
    *
    * Which messages are released is decided before the first await, so a turn
    * that starts while files are being deleted keeps its own. A message still
@@ -7198,7 +7560,9 @@ export class SlackHandler {
     for (const [uuid, note] of [...read]) {
       if (note.key !== sessionKey) continue;
       if (live !== undefined && note.turnEpoch === live) continue;
-      released.push({ files: this.takeSteerFiles(uuid), recording: note.recording });
+      const files = this.takeSteerFiles(uuid);
+      if (this.keepReadSteerFiles(uuid, files, note.recording)) continue;
+      released.push({ files, recording: note.recording });
     }
     for (const { files, recording } of released) {
       // The copy of these files into the conversation may still be running.
@@ -7219,6 +7583,8 @@ export class SlackHandler {
     const files = this.takeSteerFiles(uuid);
     await recording;
     if (instruction) await this.recordSteeredInstruction(sessionKey, instruction, files);
+    // Not confirmed yet (06 §6.12): the executor can still turn this result into a retry that opens them.
+    if (this.keepReadSteerFiles(uuid, files)) return;
     await this.cleanupSteerFiles(files);
   }
 
@@ -8328,7 +8694,8 @@ export class SlackHandler {
    * plain message refused by the turn waits for the re-offer, never for this
    * (it would be delivered twice). Only an author who may interrupt the session
    * (as `Send now` and steering ask) and whose row the drain would run now.
-   * Nothing while the drain is halted: ending the hold could not run the row.
+   * Nothing while the drain is halted until a person acts: ending the hold could not run the row. An item-less
+   * error halt is not one — the held run's healthy end lifts it and the drain runs the row (06 §6.13).
    */
   private holdReleaseWanted(sessionKey: string): boolean {
     const queue = this.followupQueue;
@@ -8338,7 +8705,7 @@ export class SlackHandler {
     // parked live there too), by `seq` (`FollowupQueue.claimNext`).
     const slotKey = this.boundFollowupSlot(sessionKey);
     const keys = slotKey !== undefined ? [sessionKey, slotKey] : [sessionKey];
-    if (keys.some((key) => dispatcher.drainHalt(key))) return false;
+    if (keys.some((key) => dispatcher.steerBlockingHalt(key))) return false;
     try {
       const rows = queue.list(sessionKey);
       // A `Send now` is already replacing this run (its row is reserved or claimed): that dispatch is the next run.
@@ -8557,6 +8924,12 @@ export class SlackHandler {
       });
     });
   }
+
+  /** Why a read row went back in line when its record could not reach disk and its turn failed (06 §6.12). */
+  static readonly FOLLOWUP_READ_UNRECORDED_REASON = '읽은 턴이 정상 종료되지 않아 큐로 되돌림';
+
+  /** Why a read row went back in line (06 §6.12): its turn failed and the host started the conversation over. */
+  static readonly FOLLOWUP_READ_SESSION_DROPPED_REASON = '읽은 턴이 실패하고 대화 기록이 초기화돼 큐로 되돌림';
 
   /** Why a row a person's newer message ran ahead of is parked — on the row, as every freeze reason is. */
   static readonly FOLLOWUP_LEFT_BEHIND_REASON =

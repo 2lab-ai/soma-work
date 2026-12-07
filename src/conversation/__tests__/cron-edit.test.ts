@@ -53,6 +53,7 @@ describe('cronJobDetail — the whole job, prompt included', () => {
       target: 'channel',
       model: { type: 'default' },
       runAllowlist: [],
+      condition: null,
       createdAt: Date.parse('2026-10-01T00:00:00.000Z'),
       scheduleChangedAt: null,
       lastRunAt: null,
@@ -181,6 +182,33 @@ describe('buildCronEditPatch — what the form may change', () => {
     // The target it already had keeps the anchor a channel job runs in (its session's thread).
     expect(patchOf({ target: 'channel', name: 'nightly-qa' }, job({ threadTs: '1700.1' }))).toEqual({
       name: 'nightly-qa',
+    });
+  });
+});
+
+describe('condition and prompt values', () => {
+  it('stores a condition as written (trimmed), and an empty or null one drops it', () => {
+    expect(patchOf({ condition: '  claude.subscriptions > 5.0 ' })).toEqual({
+      condition: 'claude.subscriptions > 5.0',
+    });
+    expect(patchOf({ condition: '' })).toEqual({ condition: null });
+    expect(patchOf({ condition: null })).toEqual({ condition: null });
+    expect(cronJobDetail(job({ condition: 'kst.weekday in {1..5}' }), NOW).condition).toBe('kst.weekday in {1..5}');
+  });
+
+  it('refuses a condition that does not check, on the condition field, naming the problem', () => {
+    const r = refusal({ condition: 'claude.subscription > 5' });
+    expect(r.field).toBe('condition');
+    expect(r.error).toMatch(/^실행 조건이 올바르지 않아요: unknown variable 'claude.subscription'/);
+    expect(refusal({ condition: 42 }).field).toBe('condition');
+  });
+
+  it('refuses a prompt value that cannot be computed, and keeps any other ${…} as text', () => {
+    const r = refusal({ prompt: '최대 이슈 갯수: ${ MAX(5, claude.subscription) }' });
+    expect(r.field).toBe('prompt');
+    expect(r.error).toMatch(/^프롬프트 값을 계산할 수 없어요: /);
+    expect(patchOf({ prompt: '최대 이슈 갯수: ${ MAX(5, claude.subscriptions) } · echo ${HOME}' })).toEqual({
+      prompt: '최대 이슈 갯수: ${ MAX(5, claude.subscriptions) } · echo ${HOME}',
     });
   });
 });

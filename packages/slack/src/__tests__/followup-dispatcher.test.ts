@@ -1805,6 +1805,29 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
     expect(h.dispatcher.drainHalt(SESSION)).toEqual({ reason: 'error', detail: 'item failed' });
   });
 
+  // 06 §6.13 (dev 2026-12-04) — the run live while an item-less error halt stands is the lane's next attempt: the halt
+  // holds the drain, not a steer into that run. Every halt a person has to lift keeps both.
+  it('an item-less error halt does not keep new work out of the live run; the halts a person lifts do', async () => {
+    const h = harness();
+    await failInitial(h);
+    expect(h.dispatcher.drainHalt(SESSION)).toMatchObject({ reason: 'error', withoutItem: true });
+    expect(h.dispatcher.steerBlockingHalt(SESSION)).toBeUndefined();
+
+    await runInitial(h, { result: 'blocked', reason: 'awaiting user choice' });
+    expect(h.dispatcher.steerBlockingHalt(SESSION)).toEqual({ reason: 'blocked', detail: 'awaiting user choice' });
+  });
+
+  it('an item failure keeps the steer out too — it waits for its Retry', async () => {
+    const h = harness();
+    enqueue(h.queue, event({ ts: '1.1' }));
+    const drained = await h.dispatcher.drainNext(SESSION);
+    if (drained.status !== 'dispatched') throw new Error('expected dispatch');
+    h.pending[0].settle({ result: 'error', reason: 'model 500' });
+    await drained.run.settled;
+
+    expect(h.dispatcher.steerBlockingHalt(SESSION)).toEqual({ reason: 'error', detail: 'model 500' });
+  });
+
   it('keeps every other halt — a blocked run without an item still waits for its own door', async () => {
     const h = harness();
     await runInitial(h, { result: 'blocked', reason: 'awaiting user choice' });
