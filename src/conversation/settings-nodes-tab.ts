@@ -8,6 +8,9 @@
  * With `remoteNodes.dispatch` on too (#1535, RN-3 — the API then says `placement`): my default run location (메인 or one
  * of my nodes — new cards start there from their first turn, V3.2) and, on each node of mine, its sandbox switch (the
  * owner only — RN-4c's store; an admin in admin mode sees no switch on someone else's node, and the server refuses it).
+ * RN-9 (#1540, D6-a): on each node of mine its allowed roots (each with a remove button) and a note when its agent is too
+ * old for checkouts; the add form (node, absolute path) sits with the location picker — a refresh leaves that part alone
+ * while one of its fields is in hand, and a repaint keeps what was typed. The owner only (the server refuses others).
  *
  * The list stays current (owner report 2026-12-07: a node installed while the tab was open never showed — the list was
  * read once per page load): every show reads it again, a page that comes back into view reads it, and while the tab
@@ -49,6 +52,9 @@ export const NODES_TAB_CSS = `
 .nd-actions .btn { font-size: 13px; }
 .nd-place { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; margin-bottom: 12px; }
 .nd-place select { font-size: 14px; }
+.nd-root { display: inline-flex; gap: 6px; align-items: center; margin: 0 8px 4px 0; overflow-wrap: anywhere; }
+.nd-root .btn { font-size: 12px; }
+#nd-root-path { min-width: 260px; font-size: 14px; }
 `;
 
 export const NODES_CLIENT_JS = String.raw`
@@ -109,6 +115,7 @@ function ndRow(n) {
     + '<dt>작업 루트</dt><dd>' + esc(n.workRoot) + '</dd>'
     + '<dt>마지막 접속</dt><dd>' + esc(n.online ? '지금 연결됨' : ndWhen(n.lastSeen)) + '</dd>'
     + (_nd && _nd.placement && n.mine ? '<dt>샌드박스</dt><dd>' + (n.sandboxOff ? '꺼짐 — 내가 말한 턴에만 (관리자가 시킨 턴은 켬)' : '켬') + '</dd>' : '')
+    + (_nd && _nd.placement && n.mine ? '<dt>허용 루트</dt><dd>' + ndRootsHtml(n) + '</dd>' : '')
     + '</dl>';
   var busy = !!_ndBusy[n.id];
   // #1535 — the sandbox switch, on my own nodes only (the server takes it from the owner alone).
@@ -119,6 +126,22 @@ function ndRow(n) {
   var actions = '<div class="nd-actions">' + sandbox + '<button type="button" class="btn danger" data-node="' + id + '" onclick="ndDelete(this)"'
     + (busy ? ' disabled' : '') + ' aria-label="' + escAttr(n.name + ' 노드 삭제') + '">' + (busy ? '삭제 중…' : '삭제') + '</button></div>';
   return '<li class="nd-row">' + head + facts + actions + '</li>';
+}
+// RN-9 (#1540) — a node of mine: its allowed roots, each with a remove button, and a note when its agent is too old.
+function ndRootsHtml(n) {
+  var roots = Array.isArray(n.allowedRoots) ? n.allowedRoots : [];
+  var busy = !!_ndBusy[n.id];
+  var list = roots.length
+    ? roots.map(function(r) {
+      return '<span class="nd-root"><code>' + esc(r) + '</code><button type="button" class="btn" data-kind="root" data-node="' + escAttr(n.id)
+        + '" data-root="' + escAttr(r) + '" onclick="ndRemoveRoot(this)"' + (busy ? ' disabled' : '')
+        + ' aria-label="' + escAttr(r + ' 허용 루트 빼기') + '">빼기</button></span>';
+    }).join('')
+    : '<span class="lock">없음 — 작업 루트는 허용 루트가 아닙니다</span>';
+  var note = n.online && n.checkouts === false
+    ? ' <span class="lock">⚠️ 이 맥의 에이전트는 체크아웃 고르기보다 오래됐습니다 — 설치 줄(agent install)을 다시 실행해 업데이트하세요</span>'
+    : '';
+  return list + note;
 }
 async function loadNodes() {
   var el = document.getElementById('nd-body');
@@ -220,21 +243,32 @@ function renderNodes(force) {
   ndPaintPicker(place, force);
   ndPaintRows(list, force);
 }
+// The fields of the picker part a refresh leaves alone while in hand (RN-9: the add-root form's too).
+var ND_HELD = { 'nd-default': true, 'nd-root-node': true, 'nd-root-path': true };
 function ndPaintPicker(place, force) {
   var html = ndPlacementHtml();
   var focus = document.activeElement;
-  if (!force && focus && focus.id === 'nd-default' && place.contains(focus)) {
+  if (!force && focus && ND_HELD[focus.id] && place.contains(focus)) {
     // In hand: left as it is (a repaint would close it) — painted when it lets go.
     if (place.__ndHtml !== html) _ndPickerDirty = true;
     return;
   }
   _ndPickerDirty = false;
   if (place.__ndHtml === html) return;
-  var had = !!focus && place.contains(focus);
+  var had = focus && place.contains(focus) ? focus.id : '';
+  // RN-9 — what was typed or picked in the add-root form is kept across the repaint.
+  var typed = document.getElementById('nd-root-path');
+  var picked = document.getElementById('nd-root-node');
+  var keepPath = typed ? typed.value : null;
+  var keepNode = picked ? picked.value : null;
   place.innerHTML = html;
   place.__ndHtml = html;
+  typed = document.getElementById('nd-root-path');
+  picked = document.getElementById('nd-root-node');
+  if (typed && keepPath !== null) typed.value = keepPath;
+  if (picked && keepNode) picked.value = keepNode;
   if (had) {
-    var again = document.getElementById('nd-default');
+    var again = document.getElementById(had);
     if (again) again.focus();
   }
 }
@@ -274,13 +308,17 @@ function ndFocusKey(list) {
   if (!f || f === list || !list.contains(f)) return null;
   var node = f.getAttribute ? f.getAttribute('data-node') : null;
   if (!node) return null;
-  return { node: node, kind: String(f.className).indexOf('danger') >= 0 ? 'delete' : 'sandbox' };
+  return { node: node, kind: ndKindOf(f), root: f.getAttribute('data-root') };
+}
+// What a row control is: its data-kind (RN-9: a root's remove button), else the delete or the sandbox button.
+function ndKindOf(el) {
+  return el.getAttribute('data-kind') || (String(el.className).indexOf('danger') >= 0 ? 'delete' : 'sandbox');
 }
 function ndRefocus(list, key) {
   var all = list.querySelectorAll('[data-node]');
   for (var i = 0; i < all.length; i++) {
-    var kind = String(all[i].className).indexOf('danger') >= 0 ? 'delete' : 'sandbox';
-    if (all[i].getAttribute('data-node') === key.node && kind === key.kind) {
+    if (all[i].getAttribute('data-node') === key.node && ndKindOf(all[i]) === key.kind
+      && all[i].getAttribute('data-root') === key.root) {
       all[i].focus();
       return;
     }
@@ -297,7 +335,89 @@ function ndPlacementHtml() {
     }).join('');
   return '<div class="nd-place"><label for="nd-default">기본 실행 위치</label>'
     + '<select id="nd-default" class="ui-input" onchange="ndSetDefault(this)" onblur="ndPickerLeft()"' + (mine.length ? '' : ' disabled') + '>' + options + '</select>'
-    + '<span class="lock">새 카드가 첫 턴부터 이 노드에서 돕니다 — 노드가 오프라인이면 메인에서 돌고 스레드에 알립니다.</span></div>';
+    + '<span class="lock">새 카드가 첫 턴부터 이 노드에서 돕니다 — 노드가 오프라인이면 메인에서 돌고 스레드에 알립니다.</span></div>'
+    + ndRootFormHtml(mine);
+}
+// RN-9 (#1540) — the add-root form: one of my nodes and an absolute path on it (the node checks it; the owner only).
+function ndRootFormHtml(mine) {
+  if (!mine.length) return '';
+  var options = mine.map(function(n) {
+    return '<option value="' + escAttr(n.id) + '">' + esc(n.name) + (n.online ? '' : ' (오프라인)') + '</option>';
+  }).join('');
+  return '<div class="nd-place"><label for="nd-root-path">허용 루트 더하기</label>'
+    + '<select id="nd-root-node" class="ui-input" onblur="ndPickerLeft()" aria-label="허용 루트를 더할 노드">' + options + '</select>'
+    + '<input type="text" id="nd-root-path" class="ui-input" placeholder="/Users/나/src" onblur="ndPickerLeft()" aria-label="허용할 노드의 절대 경로">'
+    + '<button type="button" class="btn" onclick="ndAddRoot()">더하기</button>'
+    + '<span class="lock">그 아래의 git 체크아웃을 카드마다 고를 수 있습니다 — Slack의 카드 스레드에서 node folder 경로 (첫 노드 턴 전에만). 링크 없는 실제 경로만, 홈 · 작업 루트는 안 됩니다.</span></div>';
+}
+async function ndAddRoot() {
+  var sel = document.getElementById('nd-root-node');
+  var input = document.getElementById('nd-root-path');
+  var nodeId = sel ? sel.value : '';
+  var root = input ? String(input.value || '').trim() : '';
+  if (!nodeId || !root) {
+    ndStatus('허용 루트를 더할 노드와 그 노드의 절대 경로를 넣으세요', true);
+    return;
+  }
+  if (_ndBusy[nodeId]) return;
+  _ndBusy[nodeId] = true;
+  var r;
+  _ndWrites++;
+  _ndSeq++;
+  try {
+    r = await apiWrite('POST', '/api/remote-nodes/' + encodeURIComponent(nodeId) + '/roots', { root: root });
+  } catch (_e) {
+    r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
+  } finally {
+    delete _ndBusy[nodeId];
+    _ndWrites--;
+    _ndSeq++;
+  }
+  if (!r.ok) {
+    renderNodes(true);
+    ndStatus('허용 루트를 더하지 못했습니다 — ' + r.error, true);
+    return;
+  }
+  var roots = r.data && Array.isArray(r.data.allowedRoots) ? r.data.allowedRoots : null;
+  ((_nd && _nd.nodes) || []).forEach(function(n) { if (n.id === nodeId && roots) n.allowedRoots = roots; });
+  var field = document.getElementById('nd-root-path');
+  if (field) field.value = '';
+  renderNodes(true);
+  ndStatus('허용 루트 ' + ((r.data && r.data.root) || root) + '를 더했습니다 — 그 아래의 git 체크아웃을 카드마다 고를 수 있습니다', false);
+}
+async function ndRemoveRoot(btn) {
+  var nodeId = btn && btn.getAttribute('data-node');
+  var root = btn && btn.getAttribute('data-root');
+  if (!nodeId || !root || _ndBusy[nodeId]) return;
+  var ok = await confirmDialog({
+    title: '허용 루트 ' + root + '를 뺄까요?',
+    body: '그 아래의 체크아웃을 고른 카드는 다시 허용할 때까지 돌지 않습니다.',
+    action: '허용 루트 빼기',
+  });
+  if (!ok) return;
+  _ndBusy[nodeId] = true;
+  renderNodes(true);
+  var r;
+  _ndWrites++;
+  _ndSeq++;
+  try {
+    r = await apiWrite('POST', '/api/remote-nodes/' + encodeURIComponent(nodeId) + '/roots/remove', { root: root });
+  } catch (_e) {
+    r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
+  } finally {
+    delete _ndBusy[nodeId];
+    _ndWrites--;
+    _ndSeq++;
+  }
+  if (!r.ok) {
+    renderNodes(true);
+    ndStatus('허용 루트를 빼지 못했습니다 — ' + r.error, true);
+    return;
+  }
+  var roots = r.data && Array.isArray(r.data.allowedRoots) ? r.data.allowedRoots : [];
+  ((_nd && _nd.nodes) || []).forEach(function(n) { if (n.id === nodeId) n.allowedRoots = roots; });
+  renderNodes(true);
+  ndStatus('허용 루트 ' + root + '를 뺐습니다', false);
 }
 async function ndSetDefault(sel) {
   var nodeId = sel.value || null;

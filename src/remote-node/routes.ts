@@ -19,6 +19,10 @@
  *   GET    /api/remote-nodes            + `placement: {defaultNode}` and, per node, `mine` · `sandboxOff`
  *   PUT    /api/remote-nodes/default-location   {nodeId | null}: my default run location — my own live node, or main
  *   POST   /api/remote-nodes/:id/sandbox        {off}: the node's sandbox switch — its owner only (admin mode neither)
+ *   POST   /api/remote-nodes/:id/roots          RN-9 (#1540, D6-a) {root}: allow a root on the node — its owner only
+ *                                               (admin mode neither), judged on the node's facts, kept as its real path
+ *   POST   /api/remote-nodes/:id/roots/remove   {root}: take one back — its owner only
+ *   (GET's nodes of mine also carry `allowedRoots` and `checkouts` — whether the node's agent works in them, RN-9)
  *
  * The four node-facing paths take no dashboard sign-in: the registration token, the node's key and the channel token
  * are their credentials. The `/api/remote-nodes` paths are the dashboard's (its sign-in, admin mode and CSRF).
@@ -373,7 +377,15 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
       }
       const defaultNode = runLocation.get(person.userId);
       reply.header('Cache-Control', 'no-store').send({
-        nodes: nodes.map((n) => ({ ...view(n), mine: n.owner === person.userId, sandboxOff: n.sandboxOff === true })),
+        nodes: nodes.map((n) => ({
+          ...view(n),
+          mine: n.owner === person.userId,
+          sandboxOff: n.sandboxOff === true,
+          // RN-9 (#1540) — my own nodes' allowed roots, and whether their agent works in checkouts (online, 0.4.0).
+          ...(n.owner === person.userId
+            ? { allowedRoots: [...(n.allowedRoots ?? [])], checkouts: services.hub.worksInCheckouts(n.id) }
+            : {}),
+        })),
         all,
         placement: {
           defaultNode: nodes.some((n) => n.id === defaultNode && n.owner === person.userId) ? defaultNode : null,
@@ -442,6 +454,66 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
         reply.status(500).send({ error: '노드의 샌드박스 설정을 바꾸지 못했습니다' });
       }
     });
+  }
+
+  if (userPlacement) {
+    // RN-9 (#1540, D6-a) — a node's allowed roots: its owner only — an admin in admin mode neither (R16); the node is
+    // not even asked for anyone else (`userNodes.checkouts` checks the owner first).
+    const rootChange =
+      (remove: boolean) => async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+        const person = personOf(request, reply);
+        if (!person) return;
+        const { id } = request.params;
+        const root = (request.body as { root?: unknown } | null)?.root;
+        if (typeof root !== 'string' || root.length === 0 || root.length > MAX_PATH || CONTROL_CHARS.test(root)) {
+          reply.status(400).send({ error: 'root는 노드의 절대 경로여야 합니다' });
+          return;
+        }
+        let node: RemoteNodeRecord | undefined;
+        try {
+          node = NODE_ID.test(id) ? services.registry.get(id) : undefined;
+        } catch (error) {
+          logger.error('Reading the node registry failed', { error: (error as Error)?.name });
+          reply.status(500).send({ error: '노드 목록을 읽지 못했습니다' });
+          return;
+        }
+        if (!node || node.revokedAt !== undefined) {
+          reply.status(404).send({ error: '그런 노드가 없습니다' });
+          return;
+        }
+        if (node.owner !== person.userId) {
+          reply.status(403).send({ error: '허용 루트는 그 노드의 주인만 정합니다 — 관리자 모드로도 바꿀 수 없습니다' });
+          return;
+        }
+        const checkouts = services.userNodes.checkouts;
+        if (!checkouts) {
+          reply.status(404).send({ error: '이 호스트에서는 허용 루트를 쓸 수 없습니다' });
+          return;
+        }
+        try {
+          const result = remove
+            ? checkouts.removeRoot(id, person.userId, root.length > 1 ? root.replace(/\/+$/, '') : root)
+            : await checkouts.addRoot(id, person.userId, root);
+          if (!result.ok) {
+            reply.status(422).send({ error: result.reason });
+            return;
+          }
+          logger.info(remove ? 'An allowed root was removed' : 'An allowed root was added', {
+            nodeId: id,
+            owner: person.userId,
+          });
+          reply.send({
+            ok: true,
+            ...('root' in result ? { root: result.root } : {}),
+            allowedRoots: [...(result.node.allowedRoots ?? [])],
+          });
+        } catch (error) {
+          logger.error('Changing a node’s allowed roots failed', { nodeId: id, error: (error as Error)?.name });
+          reply.status(500).send({ error: '허용 루트를 바꾸지 못했습니다' });
+        }
+      };
+    server.post<{ Params: { id: string } }>('/api/remote-nodes/:id/roots', write, rootChange(false));
+    server.post<{ Params: { id: string } }>('/api/remote-nodes/:id/roots/remove', write, rootChange(true));
   }
 
   /** A deleted node's git tokens, revoked through GitHub: what the delete's answer says about them. */
