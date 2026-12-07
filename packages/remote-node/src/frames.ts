@@ -77,6 +77,53 @@ export interface SpawnFrame {
   readonly turnToken?: string;
   /** #1533 — the node profile this turn runs with (absent: a main side before RN-4c — none is made). */
   readonly profile?: SpawnProfile;
+  /**
+   * RN-9 (#1540, D6) — the existing checkout the card's owner chose: the CLI works there instead of the card's folder
+   * (`cwd` stays the card's folder, relative to the work root — the uploads land there). Absolute node paths: it lies
+   * outside the work root. The node checks it again on its own disk before the CLI starts ({@link SpawnCheckout}).
+   * Absent: the card's folder (RN-4c). Sent only to an agent that works in checkouts (`agentWorksInCheckouts`).
+   */
+  readonly checkout?: SpawnCheckout;
+}
+
+/**
+ * RN-9 (#1540, D6) — a card's chosen checkout: `path` is the checkout, `root` the allowed root of the node it was chosen
+ * under (the node's owner allowed it, `node root add`). Both canonical absolute paths ({@link isNodeCheckout}); the
+ * node takes the checkout only when, on its disk at the spawn, the root is its own real path, the checkout is a folder
+ * whose real path is itself (no link on its way from the root) and the top of a git checkout.
+ */
+export interface SpawnCheckout {
+  readonly root: string;
+  readonly path: string;
+}
+
+/** The longest absolute node path a spawn frame names (`PATH_MAX` is 1024 on macOS, 4096 on Linux). */
+const MAX_NODE_ABSOLUTE_PATH = 4096;
+
+/**
+ * RN-9 — `text` is a canonical absolute node path: starts with `/`, no empty, `.` or `..` step, no trailing `/` (but
+ * `/` itself), no backslash or control character, at most {@link MAX_NODE_ABSOLUTE_PATH} characters.
+ */
+export function isCanonicalNodePath(text: string): boolean {
+  if (typeof text !== 'string' || !text.startsWith('/') || text.length > MAX_NODE_ABSOLUTE_PATH) return false;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
+  if (/[\\\x00-\x1f\x7f]/.test(text)) return false;
+  if (text === '/') return true;
+  return text
+    .slice(1)
+    .split('/')
+    .every((step) => step !== '' && step !== '.' && step !== '..');
+}
+
+/**
+ * RN-9 — the one rule both sides read for a checkout: two canonical absolute paths, the root not `/`, the path the root
+ * itself or below it.
+ */
+export function isNodeCheckout(checkout: { readonly root: unknown; readonly path: unknown }): boolean {
+  const { root, path } = checkout;
+  if (typeof root !== 'string' || typeof path !== 'string') return false;
+  if (!isCanonicalNodePath(root) || !isCanonicalNodePath(path) || root === '/') return false;
+  return path === root || path.startsWith(`${root}/`);
 }
 export interface StdinFrame {
   readonly type: 'stdin';
@@ -436,6 +483,18 @@ function decodeApiFrame(value: Fields): ApiFrame {
 }
 
 /** #1533 — a spawn frame's profile, strictly: bundle hashes once each, uploads with an id, a place and a size. */
+/** RN-9 — a spawn frame's checkout: exactly `{root, path}`, by {@link isNodeCheckout}. */
+function spawnCheckout(raw: unknown): SpawnCheckout {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    throw new FrameProtocolError('spawn.checkout must be an object');
+  const value = raw as Fields;
+  only({ ...value, type: 'spawn.checkout' }, ['type', 'root', 'path']);
+  if (!isNodeCheckout({ root: value.root, path: value.path })) {
+    throw new FrameProtocolError('spawn.checkout must be two canonical absolute paths, the path inside the root');
+  }
+  return { root: value.root as string, path: value.path as string };
+}
+
 function spawnProfile(raw: unknown): SpawnProfile {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
     throw new FrameProtocolError('spawn.profile must be an object');
@@ -565,7 +624,7 @@ export function decodeFrame(text: string): Frame {
   }
   switch (value.type) {
     case 'spawn': {
-      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId', 'turnToken', 'profile']);
+      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId', 'turnToken', 'profile', 'checkout']);
       const args = value.args;
       if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) {
         throw new FrameProtocolError('spawn.args must be a list of strings');
@@ -584,7 +643,9 @@ export function decodeFrame(text: string): Frame {
         cliVersion: str(value, 'cliVersion'),
         turnId: str(value, 'turnId'),
       };
-      const withProfile = value.profile === undefined ? frame : { ...frame, profile: spawnProfile(value.profile) };
+      const profiled = value.profile === undefined ? frame : { ...frame, profile: spawnProfile(value.profile) };
+      const withProfile =
+        value.checkout === undefined ? profiled : { ...profiled, checkout: spawnCheckout(value.checkout) };
       if (value.turnToken === undefined) return withProfile;
       const turnToken = str(value, 'turnToken');
       if (!TURN_TOKEN.test(turnToken)) throw new FrameProtocolError('spawn.turnToken is not a token');

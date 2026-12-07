@@ -213,7 +213,7 @@ function stringsIn(value: unknown, out: string[] = []): string[] {
  * frame may be sent.
  */
 export function inspectSpawnFrame(
-  frame: Pick<SpawnFrame, 'cwd' | 'args' | 'env'>,
+  frame: Pick<SpawnFrame, 'cwd' | 'args' | 'env'> & { readonly checkout?: SpawnFrame['checkout'] },
   options: {
     readonly secretValues?: readonly string[];
     readonly mainPaths?: readonly string[];
@@ -261,6 +261,14 @@ export function inspectSpawnFrame(
       ...frame.args.map((arg, index): [string, string[]] => [`args[${index}]`, [arg, ...(decoded.get(index) ?? [])]]),
       ...Object.entries(frame.env).map(([key, value]): [string, string[]] => [`env.${key}`, [value]]),
     ];
+    // RN-9 (#1540) — a chosen checkout's fields are node paths by what they are (the owner's checkout, confirmed on the
+    // node): a credential value or a file URI there refuses the frame, a main-side path rule does not apply to them —
+    // only to them: the same spelling anywhere else in the frame is still a main path.
+    const nodeFolders = new Set<string>();
+    if (frame.checkout) {
+      places.push(['checkout.root', [frame.checkout.root]], ['checkout.path', [frame.checkout.path]]);
+      nodeFolders.add('checkout.root').add('checkout.path');
+    }
     for (const [where, texts] of places) {
       // The main side never needs to send a node a file: URI — any of them, anywhere, is refused outright.
       if (texts.some(holdsFileUri)) {
@@ -270,7 +278,10 @@ export function inspectSpawnFrame(
       if (texts.some((text) => holdsSecret(text, needles))) {
         findings.push(`${where}: a main-side credential value`);
       }
-      if (texts.some((text) => mainPaths.some((path) => namesMainPath(withoutNodePaths(text, nodePaths), path)))) {
+      if (
+        !nodeFolders.has(where) &&
+        texts.some((text) => mainPaths.some((path) => namesMainPath(withoutNodePaths(text, nodePaths), path)))
+      ) {
         findings.push(`${where}: a main-side path`);
       }
     }

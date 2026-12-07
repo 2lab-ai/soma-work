@@ -26,6 +26,13 @@
  *                                               data connection's `exit`) — it ignores repeats
  *   main → node   turn-ended-ack {sessionKey, turnId, cleared}
  *                                               the main side has that report: the node stops sending it
+ *   main → node   path-facts {id, query}        RN-9 (#1540): facts about paths on the node with no turn running (an
+ *                                               owner allowing a root, a card's owner choosing its checkout) — RN-5's
+ *                                               `path-facts` query as JSON text (`path-facts.ts`), at most
+ *                                               {@link MAX_CONTROL_PATH_FACTS_PATHS} paths. Sent only to an agent from
+ *                                               {@link NODE_CHECKOUT_AGENT_VERSION} on (`agentWorksInCheckouts`)
+ *   node → main   path-facts-answer {id, answer} that query's answer (RN-5's `path-facts` answer as JSON text) — once
+ *   node → main   path-facts-failed {id, reason} the query is refused (malformed, too many at once) — once
  *   main → node   revoked {}                    the node is gone from the main host (deleted, or unknown): end every
  *                                               CLI at once, delete the credentials, exit — and do not come back
  *   either        bye {reason}                  closing on purpose (a refused auth, a shutdown)
@@ -100,6 +107,25 @@ export interface TurnEndedAckFrame {
   readonly turnId: string;
   readonly cleared: boolean;
 }
+/** RN-9 (#1540) — main → node: path facts with no turn running (RN-5's query, as JSON text). */
+export interface PathFactsFrame {
+  readonly type: 'path-facts';
+  /** The main side's number for this question, unique on the connection. */
+  readonly id: number;
+  readonly query: string;
+}
+/** RN-9 — node → main: the answer to `path-facts` `id` (RN-5's answer, as JSON text). */
+export interface PathFactsAnswerFrame {
+  readonly type: 'path-facts-answer';
+  readonly id: number;
+  readonly answer: string;
+}
+/** RN-9 — node → main: `path-facts` `id` is refused. */
+export interface PathFactsFailedFrame {
+  readonly type: 'path-facts-failed';
+  readonly id: number;
+  readonly reason: string;
+}
 export interface RevokedFrame {
   readonly type: 'revoked';
 }
@@ -118,7 +144,10 @@ export type ControlFrame =
   | RevokedFrame
   | ByeFrame
   | TurnEndedFrame
-  | TurnEndedAckFrame;
+  | TurnEndedAckFrame
+  | PathFactsFrame
+  | PathFactsAnswerFrame
+  | PathFactsFailedFrame;
 
 export type ControlSide = 'main' | 'node';
 
@@ -134,6 +163,9 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   bye: 'either',
   'turn-ended': 'node',
   'turn-ended-ack': 'main',
+  'path-facts': 'main',
+  'path-facts-answer': 'node',
+  'path-facts-failed': 'node',
 };
 
 /** Each frame's fields besides `type`, in order — what the decoder accepts, and the table `.prd/42` §3 shows. */
@@ -148,6 +180,9 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
   bye: ['reason'],
   'turn-ended': ['sessionKey', 'turnId', 'cleared'],
   'turn-ended-ack': ['sessionKey', 'turnId', 'cleared'],
+  'path-facts': ['id', 'query'],
+  'path-facts-answer': ['id', 'answer'],
+  'path-facts-failed': ['id', 'reason'],
 };
 
 const SENDER_LABEL: Readonly<Record<ControlSide | 'either', string>> = {
@@ -188,6 +223,47 @@ const PLATFORM_WORD = /^[a-z0-9_]{1,32}$/;
 const MAX_CLI_VERSIONS = 64;
 const MAX_REASON = 512;
 const MAX_PATH = 4096;
+/** RN-9 — a `path-facts` question's id: a positive whole number below 2³¹. */
+const MAX_PATH_FACTS_ID = 0x7fffffff;
+/** RN-9 — a `path-facts` query's text: its paths (each at most 4096) and three flags, with room for the JSON. */
+const MAX_PATH_FACTS_QUERY = 48 * 1024;
+/** RN-9 — a `path-facts` answer's text: within one control frame, with room for the frame itself. */
+const MAX_PATH_FACTS_ANSWER = MAX_CONTROL_FRAME_BYTES - 1024;
+
+/**
+ * RN-9 (#1540) — the most paths one control `path-facts` call asks about: its answer (each path's facts are at most a few
+ * of its spellings) fits one control frame. A turn's own `path-facts` (on its data connection) asks up to 29.
+ */
+export const MAX_CONTROL_PATH_FACTS_PATHS = 8;
+
+/**
+ * RN-9 (#1540) — the first agent version that works in a chosen checkout: it decodes a spawn frame's `checkout` and
+ * answers the control `path-facts`. RN-7 (#1538) took 0.2.0, RN-8a (#1627) 0.3.0. An older agent would refuse the frame
+ * (an unknown field — a failed turn) or end its control connection (an unknown control frame — every turn with it): the
+ * main side sends neither to it, and offers its owner no checkout (update the agent — run the install line again).
+ */
+export const NODE_CHECKOUT_AGENT_VERSION = '0.4.0';
+
+/** `[major, minor, patch]` and whether it is a prerelease — or undefined for no release version. */
+function releaseOf(text: string): { readonly parts: readonly number[]; readonly pre: boolean } | undefined {
+  const match = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/.exec(text);
+  if (!match) return undefined;
+  return { parts: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] !== undefined };
+}
+
+/**
+ * RN-9 — whether an agent of `agentVersion` (its `hello`) works in a chosen checkout: at or past
+ * {@link NODE_CHECKOUT_AGENT_VERSION} (a prerelease of it is before it). Anything that is not a version: no.
+ */
+export function agentWorksInCheckouts(agentVersion: string): boolean {
+  const have = releaseOf(agentVersion);
+  const need = releaseOf(NODE_CHECKOUT_AGENT_VERSION) as NonNullable<ReturnType<typeof releaseOf>>;
+  if (!have) return false;
+  for (let i = 0; i < 3; i++) {
+    if (have.parts[i] !== need.parts[i]) return have.parts[i] > need.parts[i];
+  }
+  return !have.pre;
+}
 
 /**
  * Whether `text` is a release version (`2.1.321`, `0.3.321`, `1.0.0-beta.1`): digits and dots, an optional
@@ -247,6 +323,13 @@ function turnRef(value: unknown, where: string): TurnRef {
     fail(`${where}.sessionKey must be a session key`);
   if (typeof turnId !== 'string' || !TURN_ID.test(turnId)) fail(`${where}.turnId must be a turn id`);
   return { sessionKey, turnId };
+}
+
+/** RN-9 — a `path-facts` question's id. */
+function pathFactsId(value: Fields): number {
+  const id = count(value, 'id', MAX_PATH_FACTS_ID);
+  if (id === 0) fail(`${String(value.type)}.id must be a positive whole number`);
+  return id;
 }
 
 function version(value: Fields, key: string): string {
@@ -341,5 +424,18 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
     case 'bye':
       only(value, ['type', ...CONTROL_FRAME_FIELDS.bye]);
       return { type: 'bye', reason: bounded(value, 'reason', MAX_REASON) };
+    case 'path-facts':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['path-facts']]);
+      return { type: 'path-facts', id: pathFactsId(value), query: bounded(value, 'query', MAX_PATH_FACTS_QUERY) };
+    case 'path-facts-answer':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['path-facts-answer']]);
+      return {
+        type: 'path-facts-answer',
+        id: pathFactsId(value),
+        answer: bounded(value, 'answer', MAX_PATH_FACTS_ANSWER),
+      };
+    case 'path-facts-failed':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['path-facts-failed']]);
+      return { type: 'path-facts-failed', id: pathFactsId(value), reason: bounded(value, 'reason', MAX_REASON) };
   }
 }

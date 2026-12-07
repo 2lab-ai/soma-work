@@ -75,6 +75,10 @@ describe('control frames', () => {
       bye: 'either',
       'turn-ended': 'node',
       'turn-ended-ack': 'main',
+      // RN-9 (#1540) — path facts with no turn running.
+      'path-facts': 'main',
+      'path-facts-answer': 'node',
+      'path-facts-failed': 'node',
     });
   });
 

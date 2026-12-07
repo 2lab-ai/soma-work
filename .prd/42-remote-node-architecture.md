@@ -187,6 +187,9 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `bye` | 양쪽 | `reason` |
 | `turn-ended` | 노드 → 메인 | `sessionKey` · `turnId` · `cleared` |
 | `turn-ended-ack` | 메인 → 노드 | `sessionKey` · `turnId` · `cleared` |
+| `path-facts` | 메인 → 노드 | `id` · `query` |
+| `path-facts-answer` | 노드 → 메인 | `id` · `answer` |
+| `path-facts-failed` | 노드 → 메인 | `id` · `reason` |
 <!-- control-frames:end -->
 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
