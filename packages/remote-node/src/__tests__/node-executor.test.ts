@@ -262,6 +262,7 @@ function serve(
     baseEnv?: Record<string, string>;
     spawnEnv?: NodeExecutorConfig['spawnEnv'];
     materialize?: NodeExecutorConfig['materialize'];
+    checkCheckout?: NodeExecutorConfig['checkCheckout'];
     killGraceMs?: number;
     executable?: string;
     workRoot?: string;
@@ -303,6 +304,7 @@ function serve(
     baseEnv: overrides.baseEnv ?? { PATH: process.env.PATH ?? '/usr/bin:/bin' },
     ...(overrides.spawnEnv ? { spawnEnv: overrides.spawnEnv } : {}),
     ...(overrides.materialize ? { materialize: overrides.materialize } : {}),
+    ...(overrides.checkCheckout ? { checkCheckout: overrides.checkCheckout } : {}),
     resolveCli: (version) =>
       version === '1.0.0' ? (overrides.executable ?? (cli ? wrappers[cli] : undefined)) : undefined,
     killGraceMs: overrides.killGraceMs ?? 300,
@@ -578,6 +580,150 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(seen).toEqual([fs.realpathSync(real)]);
     expect(session.received.some((f) => f.type === 'error')).toBe(false);
     expect(session.events.some((e) => e.type === 'spawned')).toBe(true);
+  });
+
+  // RN-9 (#1540, D6) — a card's chosen checkout: the node checks it on its own disk (`checkCheckout`) before the CLI
+  // starts, the card's folder still made in the work root (its uploads land there); the CLI then works in the checkout.
+  describe('RN-9 — a spawn that names a chosen checkout', () => {
+    const checkoutOf = (name: string) => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'allowed-')));
+      const repo = path.join(root, name);
+      fs.mkdirSync(repo);
+      return { root, path: repo };
+    };
+
+    it('checks it on the node, makes the card folder for the profile, then runs the CLI in the checkout', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const asked: unknown[] = [];
+      const profiles: Array<[string, string | undefined]> = [];
+      const folders: string[] = [];
+      let release: (answer: { path: string }) => void = () => {};
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: (c) => {
+          asked.push(c);
+          return new Promise((resolve) => {
+            release = resolve;
+          });
+        },
+        materialize: async (_frame, cwd, chosen) => {
+          profiles.push([cwd, chosen]);
+          return ['--plugin-dir', '/node/plugins/x'];
+        },
+        spawnEnv: (frame) => {
+          folders.push(frame.cwd);
+          return {};
+        },
+      });
+      session.main.send(spawnFrame('s-co', { checkout, profile: { plugins: [], uploads: [] } }));
+      session.main.send({ type: 'stdin-end' });
+      await until(() => asked.length > 0, 5_000, 'the checkout check');
+      expect(asked).toEqual([checkout]);
+      // Nothing starts (and what came meanwhile waits) while the node checks the checkout.
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+      release({ path: checkout.path });
+      await until(() => session.exit(), 10_000, 'exit');
+      expect(profiles).toEqual([[fs.realpathSync(path.join(workRoot, 's-co')), checkout.path]]);
+      const out = JSON.parse(session.stdout()) as { cwd: string; argv: string[] };
+      expect(out.cwd).toBe(checkout.path);
+      expect(out.argv).toEqual(['--plugin-dir', '/node/plugins/x']);
+      // The turn's folder for the file bridge is where the CLI works.
+      expect(folders).toEqual([checkout.path]);
+      expect(session.received.some((f) => f.type === 'error')).toBe(false);
+    });
+
+    it('a node that cannot check a checkout (no `checkCheckout`) refuses it: nothing started', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const session = serve('envDump', { workRoot, materialize: async () => [] });
+      session.main.send(spawnFrame('s-nock', { checkout: checkoutOf('repo') }));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/checkout/);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
+
+    it('the node refusing the checkout refuses the spawn with its reason: nothing started, no profile made', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const made: string[] = [];
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async () => ({ problem: 'the checkout leads out of its allowed root through a link' }),
+        materialize: async (_frame, cwd) => {
+          made.push(cwd);
+          return [];
+        },
+      });
+      session.main.send(spawnFrame('s-out', { checkout: checkoutOf('repo') }));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/through a link/);
+      expect(made).toEqual([]);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
+
+    it('a check that throws refuses the spawn (fail closed)', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async () => {
+          throw new Error('git did not answer');
+        },
+        materialize: async () => [],
+      });
+      session.main.send(spawnFrame('s-throw', { checkout: checkoutOf('repo') }));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/git did not answer/);
+    });
+
+    it.each([
+      ['a link out of its root', 'link'],
+      ['another folder', 'folder'],
+    ])('the checkout replaced by %s while the profile is made: the spawn is refused, nothing started', async (_what, how) => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const outside = fs.mkdtempSync(path.join(dir, 'outside-'));
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => ({ path: c.path }),
+        materialize: async () => {
+          fs.renameSync(checkout.path, `${checkout.path}.moved`);
+          if (how === 'link') fs.symlinkSync(outside, checkout.path);
+          else fs.mkdirSync(checkout.path);
+          return [];
+        },
+      });
+      session.main.send(spawnFrame('s-coswap', { checkout, profile: { plugins: [], uploads: [] } }));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/checkout/i);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
+
+    it('the checkout replaced while the node checked it: refused before the profile is made', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const made: string[] = [];
+      const session = serve('envDump', {
+        workRoot,
+        // The check answers a path that is no longer the folder it saw: a link now.
+        checkCheckout: async (c) => {
+          fs.renameSync(c.path, `${c.path}.moved`);
+          fs.symlinkSync(`${c.path}.moved`, c.path);
+          return { path: c.path };
+        },
+        materialize: async (_frame, cwd) => {
+          made.push(cwd);
+          return [];
+        },
+      });
+      session.main.send(spawnFrame('s-cochk', { checkout }));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect(made).toEqual([]);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
   });
 
   it('a spawn frame with a profile is refused by a node that cannot make one', async () => {
