@@ -26,7 +26,7 @@ function inFreshNode(config: Record<string, unknown>, body: string): unknown {
     "require('./src/remote-node/routes');",
     "const { createRemoteNodeServices } = require('./src/remote-node/services');",
     `const services = createRemoteNodeServices({ dataDir: ${JSON.stringify(dataDir)}, gitAuthority: { mint: async () => ({}), revoke: async () => undefined } });`,
-    "const loaded = () => Object.keys(require.cache).filter((k) => /node-checkouts\\.(?:js|ts)$/.test(k)).length;",
+    'const loaded = () => Object.keys(require.cache).filter((k) => /node-checkouts\\.(?:js|ts)$/.test(k)).length;',
     body,
   ].join('\n');
   const out = execFileSync(process.execPath, ['--import', 'tsx', '-e', script], {
