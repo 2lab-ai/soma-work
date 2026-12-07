@@ -33,6 +33,7 @@ import {
   type Frame,
   fromWireData,
   MAX_FRAME_DATA_BYTES,
+  type SpawnCheckout,
   type SpawnFrame,
   type SpawnProfile,
   toWireData,
@@ -286,6 +287,8 @@ export interface RemoteSpawnTarget {
   readonly cwd?: string;
   /** #1533 — the node profile every spawn asks for (plugin bundles by hash, uploads). Absent: none. */
   readonly profile?: SpawnProfile;
+  /** RN-9 (#1540) — the card's chosen checkout every spawn names (node paths). Absent: the card's folder. */
+  readonly checkout?: SpawnCheckout;
   /**
    * The turn token for `turnId` (#1531), put on its spawn frame — issued once the frame passed the guard, before the
    * channel opens. Absent: the spawn frame carries none (RN-1).
@@ -318,6 +321,7 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
       cliVersion: target.cliVersion,
       turnId,
       ...(target.profile ? { profile: target.profile } : {}),
+      ...(target.checkout ? { checkout: target.checkout } : {}),
     };
     const secretValues = [...secretValuesOf(options.env), ...(target.secretValues ?? [])];
     const mainPaths = [...mainPathsOf(options.env), ...(target.mainPaths ?? [])];

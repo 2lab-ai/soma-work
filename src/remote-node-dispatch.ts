@@ -19,7 +19,13 @@
  */
 import { isAdminUser } from './admin-utils';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
-import { hasRunOnNode, userNodeDirectory } from './remote-node-placement';
+import {
+  type CheckoutCard,
+  checkoutHolder,
+  checkoutTakenText,
+  hasRunOnNode,
+  userNodeDirectory,
+} from './remote-node-placement';
 import { isNodeDispatchOn } from './remote-nodes-config';
 
 /** #1534 (V5.6) — what the owner of a node hears before a turn someone else started reaches it. */
@@ -77,10 +83,17 @@ async function servicesPort(): Promise<NodeTurnsPort> {
   return getRemoteNodeServices().nodeTurns;
 }
 
-/** Where this session's next turn runs. `load` stands in for the services in tests. */
+/**
+ * Where this session's next turn runs. `load` stands in for the services in tests. `cards` — the host's live cards
+ * (RN-9 #1540): a card working in a chosen checkout is refused while another live card works in the same checkout of the
+ * same node (D6-b, naming it).
+ */
 export async function resolveNodeDispatch(
   session: { readonly nodePlacement?: unknown; readonly ownerId?: string; readonly sessionId?: string } | undefined,
-  options: { readonly load?: () => Promise<NodeTurnsPort> } = {},
+  options: {
+    readonly load?: () => Promise<NodeTurnsPort>;
+    readonly cards?: () => Iterable<readonly [string, CheckoutCard]>;
+  } = {},
 ): Promise<NodeDispatch> {
   if (session?.nodePlacement === undefined || session.nodePlacement === null) return { kind: 'local' };
   if (!isNodeDispatchOn()) {
@@ -116,6 +129,12 @@ export async function resolveNodeDispatch(
       reason: '노드가 오프라인입니다 — 이 카드는 아직 노드에서 돈 적이 없습니다',
       notStarted: true,
     };
+  }
+  // RN-9 (#1540, D6-b) — one live card per checkout of a node at a time, whatever brought two together.
+  const checkout = (placement as { checkout?: { path?: unknown } }).checkout;
+  if (options.cards && typeof placement.nodeId === 'string' && typeof checkout?.path === 'string') {
+    const holder = checkoutHolder(options.cards(), placement.nodeId, checkout.path, session);
+    if (holder) return { kind: 'refused', reason: checkoutTakenText(checkout.path, holder) };
   }
   return { kind: 'node', port: await (options.load ?? servicesPort)() };
 }

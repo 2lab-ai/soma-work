@@ -182,13 +182,49 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   if (p.pinnedAt !== undefined && (typeof p.pinnedAt !== 'number' || !Number.isFinite(p.pinnedAt))) {
     throw new NodeTurnUnavailableError('배치 기록의 고정 시각이 손상됨');
   }
+  // RN-9 (#1540) — a chosen checkout: exactly `{root, path}`, each an absolute path as written (normalised, no trailing
+  // `/`, no control character), the path the root or below it. The wire's own rule (`isNodeCheckout`) is applied again
+  // by the node-turn port before anything is sent — this module loads no remote code.
+  let checkout: { root: string; path: string } | undefined;
+  if (p.checkout !== undefined) {
+    const c = p.checkout as Record<string, unknown> | null;
+    const canonical = (v: unknown): v is string =>
+      typeof v === 'string' &&
+      path.posix.isAbsolute(v) &&
+      v !== '/' &&
+      path.posix.normalize(v) === v &&
+      !v.endsWith('/') &&
+      !/[\\\0-\x1f\x7f]/.test(v);
+    if (
+      !c ||
+      typeof c !== 'object' ||
+      Array.isArray(c) ||
+      Object.keys(c).some((key) => key !== 'root' && key !== 'path') ||
+      !canonical(c.root) ||
+      !canonical(c.path) ||
+      !(c.path === c.root || c.path.startsWith(`${c.root}/`))
+    ) {
+      throw new NodeTurnUnavailableError('배치 기록의 체크아웃이 손상됨');
+    }
+    checkout = { root: c.root, path: c.path };
+  }
   return {
     nodeId: p.nodeId,
     workDir: p.workDir,
     ...(p.repo !== undefined ? { repo: p.repo as string } : {}),
     ...(p.placedBy !== undefined ? { placedBy: p.placedBy as string } : {}),
     ...(p.pinnedAt !== undefined ? { pinnedAt: p.pinnedAt as number } : {}),
+    ...(checkout ? { checkout } : {}),
   };
+}
+
+/**
+ * RN-9 (#1540, D6-c) — the card's folder on the node, as the main side's judgment of the turn uses it (the write
+ * boundary's root, where a relative path lands, the file bridge's folder): the chosen checkout when there is one, else
+ * the card's folder under the work root.
+ */
+export function nodeCardFolder(placement: Pick<NodePlacement, 'workDir' | 'checkout'>): string {
+  return placement.checkout?.path ?? placement.workDir;
 }
 
 /**

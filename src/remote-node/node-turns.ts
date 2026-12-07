@@ -21,6 +21,12 @@
  * are served to that turn only (`rpc` `profile-read`, the turn token checked); the sandbox is the node's default unless
  * the owner switched it off and the turn is the owner's own (D3 · R16).
  *
+ * A chosen checkout (RN-9 #1540, D6): the spawn frame names it as node paths (`spawn.checkout {root, path}` — outside the
+ * work root, never relative to it; the wire guard never takes them for main paths) and the CLI works there, the card's
+ * folder keeping its uploads. Its root must still be one the node's owner allows (the registry row) when the turn is
+ * prepared and again at the spawn, and the node's agent must work in checkouts (`hub.worksInCheckouts`, 0.4.0 — an older
+ * one is never sent the frame); the node checks the checkout once more on its own disk before the CLI starts.
+ *
  * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own, those it
  * fills an env or a header of, and (#1552) those whose arguments or URL carry a credential are relayed (the node gets
  * `soma-agent mcp-relay <relayId>`), in-process servers are gated (`sdk-mcp-gate.ts`), the rest go as they are — every
@@ -43,6 +49,7 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import {
+  isNodeCheckout,
   isNodeRelativePath,
   MAX_FRAME_DATA_BYTES,
   MAX_PROFILE_FILE_BYTES,
@@ -59,6 +66,7 @@ import {
   type NodeTurnRequest,
   type NodeTurnsPort,
   NodeTurnUnavailableError,
+  nodeCardFolder,
   type PreparedNodeTurn,
 } from '../agent-runtime/node-placement';
 import { createRemoteProcessFactory } from '../agent-runtime/remote/remote-claude-process';
@@ -125,6 +133,21 @@ export interface NodeRow {
   readonly sandboxOff?: boolean;
   /** #1534 — the node's name, for the owner's notice. */
   readonly name?: string;
+  /** RN-9 (#1540) — the roots its owner allows a card's chosen checkout under (none: no checkout runs). */
+  readonly allowedRoots?: readonly string[];
+}
+
+/** RN-9 — the words when the node's agent is older than the checkouts (it would refuse the spawn frame). */
+export const CHECKOUT_AGENT_TOO_OLD =
+  '노드의 에이전트가 체크아웃에서 일하기보다 오래됐습니다 — 그 맥에서 설치 줄(`agent install`)을 다시 실행해 업데이트하세요';
+
+/** RN-9 — the words when a card's checkout lies under no root the node's owner allows any more. */
+export const CHECKOUT_ROOT_NOT_ALLOWED =
+  '이 카드가 고른 체크아웃이 노드의 허용 루트 안에 있지 않습니다 — 노드 주인이 `node root add`로 그 루트를 다시 허용하면 돕니다';
+
+/** RN-9 — whether `row` still allows `checkout`'s root. */
+function rootAllowed(row: NodeRow, checkout: { readonly root: string }): boolean {
+  return (row.allowedRoots ?? []).includes(checkout.root);
 }
 
 /** #1534 (V5.6) — what the node's owner is told before a turn someone else started reaches their node. */
@@ -232,7 +255,11 @@ async function openUpload(upload: { source: string; size: number }): Promise<num
 }
 
 export interface NodeTurnsOptions {
-  readonly hub: { openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel> };
+  readonly hub: {
+    openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel>;
+    /** RN-9 — the node is online with an agent that works in checkouts (absent: none does — no checkout turn runs). */
+    worksInCheckouts?(nodeId: string): boolean;
+  };
   /** #1533 — the node's registry row (`RemoteNodeRegistry.get`): a node not there, or deleted, runs no turn. */
   readonly nodes: (nodeId: string) => NodeRow | undefined;
   readonly tokens: TurnTokens;
@@ -300,6 +327,12 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
         throw new NodeTurnUnavailableError('카드 주인과 배치된 노드의 주인이 다릅니다');
       }
       const cwd = nodeRelativeFolder(row.workRoot, placement.workDir);
+      // RN-9 (#1540, D6) — a chosen checkout: the wire's own rule, and a root the node's owner still allows.
+      const checkout = placement.checkout;
+      if (checkout !== undefined) {
+        if (!isNodeCheckout(checkout)) throw new NodeTurnUnavailableError('배치 기록의 체크아웃이 손상됨');
+        if (!rootAllowed(row, checkout)) throw new NodeTurnUnavailableError(CHECKOUT_ROOT_NOT_ALLOWED, { whole: true });
+      }
       // The owner's own turn: its known speaker is the owner (a turn nobody known said has none — review R1 of #1553).
       const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
       const sandbox: 'on' | 'off' = row.sandboxOff === true && ownerTurn ? 'off' : 'on';
@@ -416,6 +449,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
         cliVersion,
         cwd,
         profile,
+        ...(checkout !== undefined ? { checkout: { root: checkout.root, path: checkout.path } } : {}),
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
         secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers), ...relayedSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
@@ -433,6 +467,12 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             const now = options.nodes(placement.nodeId);
             if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
               throw new Error('the placed node is no longer the card owner’s');
+            }
+            // RN-9 — at the spawn too: the checkout's root still allowed, and an agent that takes a checkout (an older
+            // one would refuse the frame). Nothing is sent otherwise.
+            if (checkout !== undefined) {
+              if (!rootAllowed(now, checkout)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+              if (options.hub.worksInCheckouts?.(placement.nodeId) !== true) throw new Error(CHECKOUT_AGENT_TOO_OLD);
             }
             // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
             // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
@@ -586,7 +626,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           };
           callLive = callNode;
           const files = new FileBridge({
-            workDir: placement.workDir,
+            // RN-9 — the turn's folder on the node: its chosen checkout, if any (where the CLI works).
+            workDir: nodeCardFolder(placement),
             alive: () => clearance.alive && !channel.isClosed,
             read: ({ path: file, offset, length }) =>
               callNode('file-read', { path: file, offset: String(offset), length: String(length) }),

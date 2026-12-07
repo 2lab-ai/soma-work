@@ -122,6 +122,45 @@ export function userNodeDirectory(): UserNodeDirectory | undefined {
   return isNodeDispatchOn() ? installed : undefined;
 }
 
+/** RN-9 — a card as the checkout rules read it (a session). */
+export interface CheckoutCard {
+  readonly nodePlacement?: unknown;
+  readonly terminated?: boolean;
+  readonly title?: string;
+  readonly channelId?: string;
+  readonly threadTs?: string;
+}
+
+/**
+ * RN-9 (#1540, D6-b) — the live card (not terminated) other than `self` that works in `path` on node `nodeId` — one live
+ * card per checkout of a node at a time — or undefined.
+ */
+export function checkoutHolder(
+  cards: Iterable<readonly [string, CheckoutCard]>,
+  nodeId: string,
+  path: string,
+  self?: unknown,
+): { readonly key: string; readonly card: CheckoutCard } | undefined {
+  for (const [key, card] of cards) {
+    if (card === self || card.terminated === true) continue;
+    const placement = card.nodePlacement as { nodeId?: unknown; checkout?: { path?: unknown } } | null | undefined;
+    if (placement?.nodeId === nodeId && placement.checkout?.path === path) return { key, card };
+  }
+  return undefined;
+}
+
+/** RN-9 — how a card is named to its owner: its title, or its thread. */
+export function cardLabel(card: CheckoutCard, key: string): string {
+  if (card.title) return `*${card.title}*`;
+  if (card.channelId) return `<#${card.channelId}>${card.threadTs ? ` 스레드 \`${card.threadTs}\`` : ''}`;
+  return `\`${key}\``;
+}
+
+/** RN-9 — the words when another live card already works in the checkout. */
+export function checkoutTakenText(path: string, holder: { readonly key: string; readonly card: CheckoutCard }): string {
+  return `🚫 체크아웃 \`${path}\`에서는 다른 카드가 일하고 있습니다 — ${cardLabel(holder.card, holder.key)}. 한 체크아웃에는 한 번에 한 카드만 돕니다`;
+}
+
 /** The card's folder name on the node: its session key, with every character a folder name may not hold replaced. */
 export function nodeFolderName(sessionKey: string): string {
   return sessionKey.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120) || 'session';

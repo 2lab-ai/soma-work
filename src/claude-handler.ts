@@ -1862,7 +1862,8 @@ export class ClaudeHandler implements TurnSteeringPort {
       // shared key: no owner, or no key of the owner's, and the turn does not start (review round 1 of #1549).
       // #1534 (V5.4) — the dispatch gate: a placed card's turn goes to its node only with `remoteNodes.dispatch` on and
       // an admin's placement; otherwise it does not start (never here instead). No placement: local, as always.
-      const dispatch = await resolveNodeDispatch(session);
+      // RN-9 (#1540) — with the host's live cards: one live card per checkout of a node at a time.
+      const dispatch = await resolveNodeDispatch(session, { cards: () => this.sessionRegistry.getAllSessions() });
       if (dispatch.kind === 'refused') {
         // #1535 (review round 1 of #1571, V3.4) — the node went offline before the card's first node turn and nothing
         // was sent to it: the card is a main card now once the line took the request this turn carried back as a main
