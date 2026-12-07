@@ -48,6 +48,7 @@ let works: Set<string>;
 let defaults: Record<string, string>;
 let sessions: Map<string, ConversationSession>;
 let saved: number;
+let saveFails: boolean;
 let recorded: unknown[];
 let checkouts: NodeCheckouts & {
   addRoot: ReturnType<typeof vi.fn>;
@@ -71,6 +72,7 @@ function handler(): NodeHandler {
       get: (channel, threadTs) => sessions.get(`${channel}:${threadTs}`),
       keyOf: (channel, threadTs) => `${channel}:${threadTs}`,
       save: () => {
+        if (saveFails) throw new Error('the sessions file could not be written');
         saved += 1;
       },
       all: () => sessions,
@@ -120,6 +122,7 @@ beforeEach(() => {
   defaults = {};
   sessions = new Map();
   saved = 0;
+  saveFails = false;
   recorded = [];
   checkouts = {
     works: (id: string) => online.has(id) && works.has(id),
@@ -260,6 +263,44 @@ describe('RN-9 — `node folder` on a placed card before its first node turn', (
     expect(session.nodePlacement?.checkout).toBeUndefined();
   });
 
+  it('review K11: the sessions file cannot be written — the choice is not made, the card keeps its folder, the reply says so', async () => {
+    const session = card(OWNER, placedOn(MINE.id));
+    saveFails = true;
+    const c = ctx(OWNER, `node folder ${REPO}`);
+    await handler().execute(c);
+    expect(session.nodePlacement?.checkout).toBeUndefined();
+    expect(replyOf(c)).toMatch(/저장/);
+    expect(replyOf(c)).not.toMatch(/✅/);
+    // And a reset that cannot be saved keeps the checkout.
+    saveFails = false;
+    await handler().execute(ctx(OWNER, `node folder ${REPO}`));
+    expect(session.nodePlacement?.checkout?.path).toBe(REPO);
+    saveFails = true;
+    const reset = ctx(OWNER, 'node folder reset');
+    await handler().execute(reset);
+    expect(session.nodePlacement?.checkout?.path).toBe(REPO);
+    expect(replyOf(reset)).toMatch(/저장/);
+  });
+
+  it('review fable 5: `node folder` shows a card’s folder to its owner only', async () => {
+    card(OWNER, placedOn(MINE.id, { checkout: { root: ROOT, path: REPO } }));
+    const other = ctx(OTHER, 'node folder');
+    await handler().execute(other);
+    expect(replyOf(other)).not.toContain(REPO);
+    expect(replyOf(other)).toMatch(/🚫/);
+    const own = ctx(OWNER, 'node folder');
+    await handler().execute(own);
+    expect(replyOf(own)).toContain(REPO);
+  });
+
+  it('review fable 6: the “taken” answer names the way out — close that card', async () => {
+    card(OWNER, placedOn(MINE.id, { checkout: { root: ROOT, path: REPO } }), '2.2', { title: 'first task' });
+    card(OWNER, placedOn(MINE.id));
+    const c = ctx(OWNER, `node folder ${REPO}`);
+    await handler().execute(c);
+    expect(replyOf(c)).toContain('`close`');
+  });
+
   it('review P3-3: the choice cannot be put on the ledger — not made', async () => {
     const session = card(OWNER, placedOn(MINE.id));
     (checkouts as { record?: unknown }).record = () => false;
@@ -339,6 +380,26 @@ describe('RN-9 — `node folder` before the thread has a card', () => {
     await handler().execute(c);
     expect(pendingCheckoutOf('C1:6.6')).toBeUndefined();
     expect(replyOf(c)).toMatch(/✅/);
+  });
+
+  it('review K9: a choice is its chooser’s — another person’s choice in the same thread is refused, naming who holds it', async () => {
+    defaults[OWNER] = MINE.id;
+    await handler().execute(ctx(OWNER, `node folder ${REPO}`, '5.5'));
+    const c = ctx(OTHER, `node folder ${REPO}`, '5.5');
+    await handler().execute(c);
+    expect(replyOf(c)).toContain(`<@${OWNER}>`);
+    expect(pendingCheckoutOf('C1:5.5')).toMatchObject({ by: OWNER });
+  });
+
+  it('review K10: a choice made while the thread’s card waits in the line is tied to that entry', async () => {
+    defaults[OWNER] = MINE.id;
+    const waiting = new NodeHandler({
+      sessions: { get: () => undefined, keyOf: (channel, threadTs) => `${channel}:${threadTs}`, all: () => sessions },
+      queue: () => ({ waitingEntryFor: () => ({ id: 'e7', userId: OWNER }) }) as never,
+      defaults: { get: (user) => defaults[user], set: () => undefined },
+    });
+    await waiting.execute(ctx(OWNER, `node folder ${REPO}`, '4.4'));
+    expect(pendingCheckoutOf('C1:4.4')).toMatchObject({ entryId: 'e7' });
   });
 
   it('another thread already chose that checkout for its new card: refused', async () => {

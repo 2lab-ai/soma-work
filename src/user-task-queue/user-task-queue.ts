@@ -40,6 +40,7 @@ import {
   personQueueId,
   splitKeys,
 } from 'somalib/work-queue/line';
+import { forgetPendingCheckoutOfEntry } from '../remote-node-placement';
 import {
   admittedOf,
   append,
@@ -605,6 +606,8 @@ export class UserTaskQueue {
     const reason = entry.userId === by ? 'person' : 'admin';
     this.commit(this.withRecords(remove(this.ledger, entryId), recordOf(entry, 'cancelled', this.now(), { reason })));
     this.rememberLeft(entry);
+    // RN-9 (#1540, review K10) — a checkout chosen for this waiting card goes with it.
+    forgetPendingCheckoutOfEntry(entry.id);
     this.safe(() => this.deps.notify?.cancelled(entry, 'person'));
     this.release(entry.userId);
     return { ok: true };
@@ -623,6 +626,7 @@ export class UserTaskQueue {
     const now = this.now();
     this.commit(this.withRecords(next, ...gone.map((e) => recordOf(e, 'cancelled', now, { reason: 'closed' }))));
     for (const e of gone) this.rememberLeft(e);
+    for (const e of gone) forgetPendingCheckoutOfEntry(e.id);
     for (const e of gone) this.safe(() => this.deps.notify?.cancelled(e, 'closed'));
     for (const user of new Set(gone.map((e) => e.userId))) this.release(user);
     return gone.length;

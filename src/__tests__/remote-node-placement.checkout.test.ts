@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createNodeRunPlanner,
-  MAX_PENDING_CHECKOUTS,
+  MAX_PENDING_CHECKOUTS_PER_USER,
   PENDING_CHECKOUT_TTL_MS,
   pendingCheckoutOf,
   resetPendingCheckouts,
@@ -89,7 +89,7 @@ describe('RN-9 — a checkout chosen before the card exists', () => {
     expect(session.nodePlacement?.checkout).toBeUndefined();
   });
 
-  it(`a choice older than ${PENDING_CHECKOUT_TTL_MS / 3_600_000} h is gone; past ${MAX_PENDING_CHECKOUTS} the oldest goes`, () => {
+  it(`a choice older than ${PENDING_CHECKOUT_TTL_MS / 3_600_000} h is gone; past ${MAX_PENDING_CHECKOUTS_PER_USER} of one person, that person’s oldest goes (review fable 4: never another’s)`, () => {
     setPendingCheckout('C1:old', {
       nodeId: MINE.id,
       by: OWNER,
@@ -97,11 +97,13 @@ describe('RN-9 — a checkout chosen before the card exists', () => {
       at: Date.now() - PENDING_CHECKOUT_TTL_MS - 1,
     });
     expect(pendingCheckoutOf('C1:old')).toBeUndefined();
-    for (let i = 0; i <= MAX_PENDING_CHECKOUTS; i++) {
+    setPendingCheckout('C1:theirs', { nodeId: MINE.id, by: OTHER, checkout: CHECKOUT, at: Date.now() });
+    for (let i = 0; i <= MAX_PENDING_CHECKOUTS_PER_USER; i++) {
       setPendingCheckout(`C1:${i}`, { nodeId: MINE.id, by: OWNER, checkout: CHECKOUT, at: Date.now() + i });
     }
     expect(pendingCheckoutOf('C1:0')).toBeUndefined();
-    expect(pendingCheckoutOf(`C1:${MAX_PENDING_CHECKOUTS}`)).toBeDefined();
+    expect(pendingCheckoutOf(`C1:${MAX_PENDING_CHECKOUTS_PER_USER}`)).toBeDefined();
+    expect(pendingCheckoutOf('C1:theirs')).toBeDefined();
   });
 
   it('either switch off: the planner places nothing, and no choice is used', () => {

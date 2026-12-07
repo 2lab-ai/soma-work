@@ -86,6 +86,8 @@ const NO_CHECKOUTS_TEXT = '이 호스트에서는 허용 루트 · 체크아웃 
 const UPDATE_AGENT_TEXT =
   '이 노드의 에이전트는 체크아웃 고르기보다 오래됐습니다 — 그 맥에서 설치 줄(`agent install`)을 다시 실행해 에이전트를 업데이트하세요';
 const OFFLINE_TEXT = '노드가 오프라인입니다 — 켜진 뒤 다시 해 보세요';
+/** RN-9 (review K11) — the words when the sessions cannot be saved (the choice is taken back, not made). */
+const SAVE_FAILED_TEXT = '❌ 카드를 저장하지 못해 체크아웃을 바꾸지 않았습니다 — 잠시 뒤 다시 해 보세요.';
 /** RN-9 (review P3-3) — the words when a choice cannot be put on the audit ledger (and so is not made). */
 const AUDIT_REFUSED_TEXT = '❌ 감사 기록을 남기지 못해 체크아웃을 바꾸지 않았습니다 — 잠시 뒤 다시 해 보세요.';
 
@@ -93,7 +95,7 @@ const AUDIT_REFUSED_TEXT = '❌ 감사 기록을 남기지 못해 체크아웃�
 export interface NodeCommandSessions {
   get(channel: string, threadTs: string): ConversationSession | undefined;
   keyOf(channel: string, threadTs: string): string;
-  /** RN-9 — persist the sessions (a card's chosen checkout). */
+  /** RN-9 — persist the sessions (a card's chosen checkout); throws when they could not be written (review K11). */
   save?(): void;
   /** RN-9 — the host's live cards (one live card per checkout of a node). */
   all?(): Iterable<readonly [string, CheckoutCard]>;
@@ -182,6 +184,17 @@ export class NodeHandler implements CommandHandler {
 
   // ── RN-9 (#1540, D6): allowed roots and a card's checkout ─────────────────────────────────────────────────────────
 
+  /** Review K11 — the sessions written (a throwing save): false when they could not be. */
+  private saved(): boolean {
+    try {
+      this.deps.sessions.save?.();
+      return true;
+    } catch (error) {
+      logger.error('The sessions could not be saved after a checkout change', { error: (error as Error)?.name });
+      return false;
+    }
+  }
+
   private async roots(directory: UserNodeDirectory, ctx: CommandContext, match: RegExpExecArray): Promise<string> {
     const port = directory.checkouts;
     if (!port) return NO_CHECKOUTS_TEXT;
@@ -237,8 +250,9 @@ export class NodeHandler implements CommandHandler {
     const key = this.deps.sessions.keyOf(ctx.channel, ctx.threadTs);
     const session = this.deps.sessions.get(ctx.channel, ctx.threadTs);
     if (reset) return this.resetFolder(directory, port, ctx, key);
-    if (quoted === undefined && ticked === undefined && bare === undefined)
-      return this.showFolder(directory, session, key);
+    if (quoted === undefined && ticked === undefined && bare === undefined) {
+      return this.showFolder(directory, session, key, ctx.user);
+    }
     const path = pathOf(quoted, ticked, bare);
     return session
       ? this.chooseForCard(directory, port, ctx, key, path, ref)
@@ -341,8 +355,13 @@ export class NodeHandler implements CommandHandler {
     if (port.record?.({ actor: ctx.user, nodeId: node.id, session: key, path: verdict.checkout.path }) === false) {
       return AUDIT_REFUSED_TEXT;
     }
+    const before = again.placement.checkout;
     setCardCheckout(again.session, verdict.checkout);
-    this.deps.sessions.save?.();
+    // Review K11 — on disk before the reply says so; a save that fails takes the choice back.
+    if (!this.saved()) {
+      setCardCheckout(again.session, before);
+      return SAVE_FAILED_TEXT;
+    }
     logger.info('A node card’s checkout was chosen', { sessionKey: key, nodeId: node.id, by: ctx.user });
     return `✅ 이 카드는 첫 노드 턴부터 노드 *${node.name}*의 체크아웃 \`${verdict.checkout.path}\`에서 돕니다 (허용 루트 \`${verdict.checkout.root}\`). 업로드는 카드 폴더 \`${again.placement.workDir}/uploads\`에 둡니다. 노드가 턴마다 다시 확인합니다.`;
   }
@@ -358,6 +377,11 @@ export class NodeHandler implements CommandHandler {
     const waiting = this.deps.queue()?.waitingEntryFor(key);
     if (waiting && waiting.userId !== ctx.user) {
       return '🚫 이 스레드의 대기 중인 카드는 다른 사람의 것입니다 — 자기 카드의 폴더만 고를 수 있습니다.';
+    }
+    // Review K9 — a choice kept for this thread is its chooser's: nobody else's replaces it.
+    const held = pendingCheckoutOf(key);
+    if (held && held.by !== ctx.user) {
+      return `🚫 이 스레드의 새 카드를 위한 체크아웃은 <@${held.by}>님이 이미 골랐습니다 — 고른 사람만 바꾸거나 취소합니다.`;
     }
     // The node: the one named, else my default run location (when it is one of my nodes), else my only node.
     let target = ref;
@@ -389,12 +413,31 @@ export class NodeHandler implements CommandHandler {
     if (port.record?.({ actor: ctx.user, nodeId: node.id, session: key, path: verdict.checkout.path }) === false) {
       return AUDIT_REFUSED_TEXT;
     }
-    setPendingCheckout(key, { nodeId: node.id, by: ctx.user, checkout: verdict.checkout, at: Date.now() });
+    const again = pendingCheckoutOf(key);
+    if (again && again.by !== ctx.user) {
+      return `🚫 이 스레드의 새 카드를 위한 체크아웃은 <@${again.by}>님이 이미 골랐습니다 — 고른 사람만 바꾸거나 취소합니다.`;
+    }
+    const kept = setPendingCheckout(key, {
+      nodeId: node.id,
+      by: ctx.user,
+      checkout: verdict.checkout,
+      at: Date.now(),
+      // Review K10 — tied to the thread's waiting entry, if its card waits in the line now.
+      ...(waiting ? { entryId: waiting.id } : {}),
+    });
+    if (!kept) return '❌ 지금은 체크아웃을 미리 고를 수 없습니다 — 잠시 뒤 다시 해 보세요.';
     const hours = Math.round(PENDING_CHECKOUT_TTL_MS / 3_600_000);
     return `✅ 이 스레드에서 시작하는 내 새 카드가 노드 *${node.name}*에서 돌면 첫 턴부터 체크아웃 \`${verdict.checkout.path}\`에서 돕니다 — 기본 실행 위치가 그 노드이거나(\`node default ${node.name}\`) 대기 중인 이 카드를 \`node run ${node.name}\`로 보낼 때. 다른 곳에서 시작하면 이 선택은 쓰지 않습니다 (${hours}시간 유지, \`node folder reset\`으로 취소).`;
   }
 
-  private showFolder(directory: UserNodeDirectory, session: ConversationSession | undefined, key: string): string {
+  private showFolder(
+    directory: UserNodeDirectory,
+    session: ConversationSession | undefined,
+    key: string,
+    user: string,
+  ): string {
+    // Review fable 5 — a card's folder is its owner's to see (a path on their machine).
+    if (session && session.ownerId !== user) return '🚫 이 카드의 폴더는 카드 주인만 봅니다.';
     const placement = session?.nodePlacement;
     if (placement) {
       let name = placement.nodeId;
@@ -409,6 +452,7 @@ export class NodeHandler implements CommandHandler {
     }
     if (session) return '이 카드는 메인 카드입니다 — 노드 카드만 체크아웃을 고릅니다.';
     const pending = pendingCheckoutOf(key);
+    if (pending && pending.by !== user) return '🚫 이 스레드에서 고른 체크아웃은 고른 사람만 봅니다.';
     if (pending) {
       let name = pending.nodeId;
       try {
@@ -437,8 +481,12 @@ export class NodeHandler implements CommandHandler {
     if ('refusal' in card) return card.refusal;
     if (!card.placement.checkout) return '이 카드는 이미 카드 폴더에서 돕니다.';
     if (port.record?.({ actor: ctx.user, nodeId: card.node.id, session: key }) === false) return AUDIT_REFUSED_TEXT;
+    const before = card.placement.checkout;
     setCardCheckout(card.session, undefined);
-    this.deps.sessions.save?.();
+    if (!this.saved()) {
+      setCardCheckout(card.session, before);
+      return SAVE_FAILED_TEXT;
+    }
     return `✅ 이 카드는 첫 노드 턴부터 카드 폴더 \`${card.placement.workDir}\`에서 돕니다.`;
   }
 

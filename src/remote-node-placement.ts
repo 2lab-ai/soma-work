@@ -173,10 +173,13 @@ export function checkoutTakenText(
   holder: { readonly key: string; readonly card: CheckoutCard; readonly path?: string },
 ): string {
   if (holder.path !== undefined && holder.path !== path) {
-    return `🚫 체크아웃 \`${path}\`은 다른 카드가 일하는 체크아웃 \`${holder.path}\`과 겹칩니다 — ${cardLabel(holder.card, holder.key)}. 겹치는 체크아웃(그 안 · 그 위)에서도 한 번에 한 카드만 돕니다`;
+    return `🚫 체크아웃 \`${path}\`은 다른 카드가 일하는 체크아웃 \`${holder.path}\`과 겹칩니다 — ${cardLabel(holder.card, holder.key)}. 겹치는 체크아웃(그 안 · 그 위)에서도 한 번에 한 카드만 돕니다${CHECKOUT_WAY_OUT}`;
   }
-  return `🚫 체크아웃 \`${path}\`에서는 다른 카드가 일하고 있습니다 — ${cardLabel(holder.card, holder.key)}. 한 체크아웃에는 한 번에 한 카드만 돕니다`;
+  return `🚫 체크아웃 \`${path}\`에서는 다른 카드가 일하고 있습니다 — ${cardLabel(holder.card, holder.key)}. 한 체크아웃에는 한 번에 한 카드만 돕니다${CHECKOUT_WAY_OUT}`;
 }
+
+/** RN-9 (review fable 6) — how a checkout another card holds comes free. */
+const CHECKOUT_WAY_OUT = ' — 그 카드 스레드에서 `close`로 카드를 끝내면 고를 수 있습니다';
 
 /**
  * RN-9 (#1540, D6-b) — a checkout chosen in a thread before its card exists (`node folder <path>` in a new thread): kept
@@ -190,12 +193,19 @@ export interface PendingCheckout {
   readonly checkout: NodeCheckout;
   /** When it was chosen (ms). */
   readonly at: number;
+  /**
+   * Review K10 — the thread's card was waiting in its owner's line then: that entry's id. When the entry leaves the line
+   * without starting (cancelled, its thread closed) the choice goes with it (`forgetPendingCheckoutOfEntry`).
+   */
+  readonly entryId?: string;
 }
 
 /** RN-9 — how long a checkout chosen before its card exists is kept. */
 export const PENDING_CHECKOUT_TTL_MS = 24 * 60 * 60 * 1000;
-/** RN-9 — the most checkouts kept for cards not started yet; past it the oldest goes. */
-export const MAX_PENDING_CHECKOUTS = 256;
+/** RN-9 (review fable 4) — the most checkouts one person keeps for cards not started yet; past it their oldest goes. */
+export const MAX_PENDING_CHECKOUTS_PER_USER = 16;
+/** RN-9 — the most kept at all: past it a new choice is refused (nobody's is pushed out by someone else's). */
+export const MAX_PENDING_CHECKOUTS = 4096;
 
 const pendingCheckouts = new Map<string, PendingCheckout>();
 
@@ -214,14 +224,25 @@ export function setCardCheckout(session: { nodePlacement?: NodePlacement }, chec
   session.nodePlacement = withCheckout(session.nodePlacement, checkout);
 }
 
-/** RN-9 — keep `choice` for the new card of `sessionKey` (replacing one kept before). */
-export function setPendingCheckout(sessionKey: string, choice: PendingCheckout): void {
+/**
+ * RN-9 — keep `choice` for the new card of `sessionKey` (replacing one kept before). Past
+ * {@link MAX_PENDING_CHECKOUTS_PER_USER} of the chooser's, their oldest goes (review fable 4 — never anyone else's);
+ * false when the store is full ({@link MAX_PENDING_CHECKOUTS}) and nothing was kept.
+ */
+export function setPendingCheckout(sessionKey: string, choice: PendingCheckout): boolean {
+  if (!pendingCheckouts.has(sessionKey) && pendingCheckouts.size >= MAX_PENDING_CHECKOUTS) return false;
   pendingCheckouts.delete(sessionKey);
   pendingCheckouts.set(sessionKey, choice);
-  while (pendingCheckouts.size > MAX_PENDING_CHECKOUTS) {
-    const oldest = pendingCheckouts.keys().next().value as string;
-    pendingCheckouts.delete(oldest);
+  const mine = [...pendingCheckouts].filter(([, kept]) => kept.by === choice.by);
+  for (const [key] of mine.slice(0, Math.max(0, mine.length - MAX_PENDING_CHECKOUTS_PER_USER))) {
+    pendingCheckouts.delete(key);
   }
+  return true;
+}
+
+/** RN-9 (review K10) — the waiting entry `entryId` left the line without starting: a choice tied to it goes. */
+export function forgetPendingCheckoutOfEntry(entryId: string): void {
+  for (const [key, choice] of [...pendingCheckouts]) if (choice.entryId === entryId) pendingCheckouts.delete(key);
 }
 
 /** RN-9 — the checkout kept for the new card of `sessionKey`, unless it is too old (then it goes). */
