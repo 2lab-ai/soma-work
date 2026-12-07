@@ -103,11 +103,12 @@ describe('V4a.5 · V5.4 — only `agent place` places a card, only the dispatch 
       expect(line, at).toContain('= session.nodePlacement');
     }
     // #1535 — the user placement module writes a placement only from its own-card-own-node rule, a pin of the one there,
-    // or none (the node offline before the first turn): every write names one of those.
+    // or none (the node offline before the first turn): every write names one of those. RN-9 (#1540) — or the card's
+    // chosen checkout on the placement it has (`withCheckout`: the same node, the same maker — only the folder changes).
     const placementSource = fs.readFileSync(path.join(REPO_ROOT, 'src/remote-node-placement.ts'), 'utf8').split('\n');
     for (const at of writers.filter((w) => w.startsWith('src/remote-node-placement.ts:'))) {
       const line = placementSource[Number(at.slice(at.lastIndexOf(':') + 1)) - 1];
-      expect(line, at).toMatch(/own\.placement|pinnedAt|= undefined/);
+      expect(line, at).toMatch(/own\.placement|pinnedAt|= undefined|withCheckout\(session\.nodePlacement/);
     }
     // The archive (review round 1 of #1549, P1 ② a) only copies what the session holds — it makes no placement.
     const archiveSource = fs.readFileSync(path.join(REPO_ROOT, 'src/session-archive.ts'), 'utf8').split('\n');

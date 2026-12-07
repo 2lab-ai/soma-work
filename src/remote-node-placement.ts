@@ -182,6 +182,21 @@ export const MAX_PENDING_CHECKOUTS = 256;
 
 const pendingCheckouts = new Map<string, PendingCheckout>();
 
+/** RN-9 — `placement` with the card's chosen checkout on it (or none): the same node, the same maker — only the folder. */
+export function withCheckout(placement: NodePlacement, checkout: NodeCheckout | undefined): NodePlacement {
+  const { checkout: _was, ...rest } = placement;
+  return checkout ? { ...rest, checkout: { root: checkout.root, path: checkout.path } } : rest;
+}
+
+/**
+ * RN-9 (#1540, D6-b) — the card's owner chose `checkout` for it (or, undefined, went back to the card's folder): on the
+ * placement it has. The caller checked who may (`node folder` — the owner, before the first node turn).
+ */
+export function setCardCheckout(session: { nodePlacement?: NodePlacement }, checkout: NodeCheckout | undefined): void {
+  if (!session.nodePlacement) return;
+  session.nodePlacement = withCheckout(session.nodePlacement, checkout);
+}
+
 /** RN-9 — keep `choice` for the new card of `sessionKey` (replacing one kept before). */
 export function setPendingCheckout(sessionKey: string, choice: PendingCheckout): void {
   pendingCheckouts.delete(sessionKey);
@@ -712,6 +727,10 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
     },
 
     placeNewCard(session, sessionKey, nodeId) {
+      // RN-9 (#1540, D6-b) — a checkout chosen in this thread before the card existed is the card's to use now, or
+      // nobody's: taken first, so no way out of here leaves it behind (review P2-2).
+      const chosen = pendingCheckoutOf(sessionKey);
+      clearPendingCheckout(sessionKey);
       const directory = deps.directory();
       if (!directory || session.nodePlacement !== undefined) return false;
       const own = ownNodePlacement(directory, {
@@ -721,11 +740,9 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
         nodeId,
       });
       if (!own.ok) return false;
-      // RN-9 (#1540, D6-b) — a checkout chosen in this thread before the card existed: used on that node, for its chooser.
-      const chosen = pendingCheckoutOf(sessionKey);
-      clearPendingCheckout(sessionKey);
+      // Used on that node, for its chooser.
       if (chosen && chosen.nodeId === nodeId && chosen.by === session.ownerId) {
-        session.nodePlacement = { ...own.placement, checkout: chosen.checkout };
+        session.nodePlacement = withCheckout(own.placement, chosen.checkout);
         return true;
       }
       session.nodePlacement = own.placement;

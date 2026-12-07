@@ -14,6 +14,7 @@ import type { FrameChannel } from '@soma/remote-node/channel';
 import type { SpawnFrame } from '@soma/remote-node/frames';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeTurnUnavailableError } from '../../agent-runtime/node-placement';
+import { takeNodeOfflineBeforeSpawn } from '../../remote-node-placement';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
 import { createNodeTurns, type NodeRow } from '../node-turns';
@@ -149,6 +150,37 @@ describe('RN-9 — the node-turn port and a chosen checkout', () => {
     await waitFor(() => errors.length > 0, 'the failure');
     expect(errors[0].message).toMatch(/agent|에이전트/);
     expect(opened).toEqual([]);
+  });
+
+  it('review P2-1: an offline node is not called too old — the hub refuses it as offline, so the card may fall back', async () => {
+    const offline = createNodeTurns({
+      hub: {
+        openChannel: () => Promise.reject(Object.assign(new Error('the node is offline'), { offline: true })),
+        isOnline: () => false,
+        worksInCheckouts: () => false,
+      },
+      tokens,
+      git,
+      nodes: (id) => rows[id],
+      notifyOwner: async () => undefined,
+      cliVersion: '2.1.321',
+      sdkVersion: '0.3.1',
+      models: () => ['claude-sonnet-4-5'],
+    });
+    takeNodeOfflineBeforeSpawn(SESSION);
+    const prepared = offline.prepare({
+      sessionOwner: OWNER,
+      sessionKey: SESSION,
+      placement: PLACEMENT as never,
+      mainEnv: MAIN_ENV,
+      speaker: OWNER,
+    });
+    const child = prepared.factory(spawnOptions(prepared.env, prepared.cwd));
+    const errors: Error[] = [];
+    child.on('error', (error: Error) => errors.push(error));
+    await waitFor(() => errors.length > 0, 'the failure');
+    expect(errors[0].message).not.toMatch(/오래됐/);
+    expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(true);
   });
 
   it('no checkout: the frame names none, and an older agent runs it as before', async () => {

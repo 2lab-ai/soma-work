@@ -259,6 +259,8 @@ export interface NodeTurnsOptions {
     openChannel(nodeId: string, request: ChannelRequest): Promise<FrameChannel>;
     /** RN-9 — the node is online with an agent that works in checkouts (absent: none does — no checkout turn runs). */
     worksInCheckouts?(nodeId: string): boolean;
+    /** RN-9 — the node's control connection is up (absent: taken as up). */
+    isOnline?(nodeId: string): boolean;
   };
   /** #1533 — the node's registry row (`RemoteNodeRegistry.get`): a node not there, or deleted, runs no turn. */
   readonly nodes: (nodeId: string) => NodeRow | undefined;
@@ -474,7 +476,12 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             // one would refuse the frame). Nothing is sent otherwise.
             if (checkout !== undefined) {
               if (!rootAllowed(now, checkout)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
-              if (options.hub.worksInCheckouts?.(placement.nodeId) !== true) throw new Error(CHECKOUT_AGENT_TOO_OLD);
+              // Review P2-1 — "too old" only of a node that is online: an offline one is the hub's to refuse (as
+              // offline — a card before its first node turn may then fall back to main, V3.4).
+              const online = options.hub.isOnline?.(placement.nodeId) ?? true;
+              if (online && options.hub.worksInCheckouts?.(placement.nodeId) !== true) {
+                throw new Error(CHECKOUT_AGENT_TOO_OLD);
+              }
             }
             // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
             // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.

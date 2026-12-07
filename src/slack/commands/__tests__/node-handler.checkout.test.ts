@@ -307,6 +307,19 @@ describe('RN-9 — `node folder` before the thread has a card', () => {
     expect(pendingCheckoutOf('C1:9.9')).toBeUndefined();
   });
 
+  it('review P2-2: the thread’s card started on main after the choice — `node folder reset` drops it (its chooser only)', async () => {
+    defaults[OWNER] = MINE.id;
+    await handler().execute(ctx(OWNER, `node folder ${REPO}`, '6.6'));
+    expect(pendingCheckoutOf('C1:6.6')).toBeDefined();
+    card(OWNER, undefined, '6.6');
+    await handler().execute(ctx(OTHER, 'node folder reset', '6.6'));
+    expect(pendingCheckoutOf('C1:6.6')).toBeDefined();
+    const c = ctx(OWNER, 'node folder reset', '6.6');
+    await handler().execute(c);
+    expect(pendingCheckoutOf('C1:6.6')).toBeUndefined();
+    expect(replyOf(c)).toMatch(/✅/);
+  });
+
   it('another thread already chose that checkout for its new card: refused', async () => {
     await handler().execute(ctx(OWNER, `node folder ${REPO}`, '8.8'));
     const c = ctx(OWNER, `node folder ${REPO}`, '9.9');

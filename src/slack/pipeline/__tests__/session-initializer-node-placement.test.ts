@@ -61,10 +61,12 @@ describe('SessionInitializer — a new card placed on its node before its first 
   let mockClaudeHandler: any;
   let sessionRef: any;
   let placeNewCardOnNode: Mock<(session: any, key: string, nodeId: string) => boolean>;
+  let forgetPendingCheckout: Mock<(key: string) => void>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     sessionRef = undefined;
+    forgetPendingCheckout = vi.fn();
     placeNewCardOnNode = vi.fn((session: any, _key: string, nodeId: string) => {
       session.nodePlacement = { nodeId, workDir: '/Users/u/soma-work/x', placedBy: session.ownerId };
       return true;
@@ -137,6 +139,7 @@ describe('SessionInitializer — a new card placed on its node before its first 
         isEnabled: vi.fn().mockReturnValue(true),
       } as any,
       placeNewCardOnNode,
+      forgetPendingCheckout,
     });
   });
 
@@ -232,5 +235,23 @@ describe('SessionInitializer — a new card placed on its node before its first 
     mockClaudeHandler.needsDispatch.mockReturnValue(false);
     await sessionInitializer.initialize(event({ nodeRun: 'node_mine' }) as any, '/tmp/U123');
     expect(placeNewCardOnNode).not.toHaveBeenCalled();
+    // RN-9 — nor is anything of a checkout choice touched: the card exists already.
+    expect(forgetPendingCheckout).not.toHaveBeenCalled();
+  });
+
+  // RN-9 (#1540, review P2-2) — a checkout chosen in a thread before its card existed lives until that card exists: its
+  // placement uses it (on that node, for its chooser), and whatever is left is forgotten once the card is created — a
+  // card started on the main host leaves nothing behind that would hold the checkout for 24 hours.
+  it('RN-9: a new main card forgets a checkout chosen in its thread', async () => {
+    await sessionInitializer.initialize(event() as any, '/tmp/U123');
+    expect(forgetPendingCheckout).toHaveBeenCalledWith('C001:thread001');
+  });
+
+  it('RN-9: a new card placed on its node is placed first (its choice used), then the leftover is forgotten', async () => {
+    await sessionInitializer.initialize(event({ nodeRun: 'node_mine' }) as any, '/tmp/U123');
+    expect(forgetPendingCheckout).toHaveBeenCalledWith('C001:thread001');
+    expect(placeNewCardOnNode.mock.invocationCallOrder[0]).toBeLessThan(
+      forgetPendingCheckout.mock.invocationCallOrder[0],
+    );
   });
 });

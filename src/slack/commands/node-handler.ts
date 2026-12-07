@@ -36,6 +36,7 @@ import {
   pendingCheckoutOf,
   type RunLocationDefaults,
   runWaitingCardOnNode,
+  setCardCheckout,
   setDefaultRunLocation,
   setNodeSandbox,
   setPendingCheckout,
@@ -334,7 +335,7 @@ export class NodeHandler implements CommandHandler {
     }
     const taken = this.taken(node.id, verdict.checkout.path, again.session, key);
     if (taken) return taken;
-    again.session.nodePlacement = { ...again.placement, checkout: verdict.checkout };
+    setCardCheckout(again.session, verdict.checkout);
     this.deps.sessions.save?.();
     port.record?.({ actor: ctx.user, nodeId: node.id, session: key, path: verdict.checkout.path });
     logger.info('A node card’s checkout was chosen', { sessionKey: key, nodeId: node.id, by: ctx.user });
@@ -415,19 +416,20 @@ export class NodeHandler implements CommandHandler {
 
   private resetFolder(directory: UserNodeDirectory, port: NodeCheckouts, ctx: CommandContext, key: string): string {
     const session = this.deps.sessions.get(ctx.channel, ctx.threadTs);
-    if (!session) {
-      const pending = pendingCheckoutOf(key);
-      if (!pending) return '되돌릴 체크아웃이 없습니다.';
+    // A choice kept for this thread's new card: its chooser takes it back — also when the card exists by now (review
+    // P2-2: it started on main, and the choice would hold the checkout until it expired).
+    const pending = pendingCheckoutOf(key);
+    if (pending && (pending.by === ctx.user || !session)) {
       if (pending.by !== ctx.user) return '🚫 다른 사람이 고른 체크아웃은 되돌릴 수 없습니다.';
       clearPendingCheckout(key);
       port.record?.({ actor: ctx.user, nodeId: pending.nodeId, session: key });
       return '✅ 이 스레드의 새 카드를 위해 고른 체크아웃을 취소했습니다 — 카드 폴더에서 돕니다.';
     }
+    if (!session) return '되돌릴 체크아웃이 없습니다.';
     const card = this.choosable(directory, ctx);
     if ('refusal' in card) return card.refusal;
     if (!card.placement.checkout) return '이 카드는 이미 카드 폴더에서 돕니다.';
-    const { checkout: _was, ...rest } = card.placement;
-    card.session.nodePlacement = rest;
+    setCardCheckout(card.session, undefined);
     this.deps.sessions.save?.();
     port.record?.({ actor: ctx.user, nodeId: card.node.id, session: key });
     return `✅ 이 카드는 첫 노드 턴부터 카드 폴더 \`${card.placement.workDir}\`에서 돕니다.`;

@@ -75,6 +75,13 @@ describe('RN-9 — a checkout chosen before the card exists', () => {
     expect(notices.join('\n')).toMatch(/체크아웃/);
   });
 
+  it('review P2-2: a placement that places nothing (someone else’s node) still drops the thread’s choice', () => {
+    setPendingCheckout('C1:7.7', { nodeId: MINE.id, by: OWNER, checkout: CHECKOUT, at: Date.now() });
+    const session = newCard(OTHER);
+    expect(planner().placeNewCard(session, 'C1:7.7', MINE.id)).toBe(false);
+    expect(pendingCheckoutOf('C1:7.7')).toBeUndefined();
+  });
+
   it('someone else’s new card in that thread: not used', () => {
     setPendingCheckout('C1:7.7', { nodeId: MINE.id, by: OTHER, checkout: CHECKOUT, at: Date.now() });
     const session = newCard();
