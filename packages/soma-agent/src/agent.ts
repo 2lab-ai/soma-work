@@ -49,22 +49,27 @@
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import { type FrameChannel, serveProcessChannel, webSocketFrameChannel } from '@soma/remote-node';
 import {
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
   MAX_CONTROL_FRAME_BYTES,
+  MAX_CONTROL_PATH_FACTS_PATHS,
   MAX_LIVE_TURNS,
   type OpenChannelFrame,
+  type PathFactsFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
 import { type Frame, fromWireData, isTurnChannelFrame, type RpcFrame } from '@soma/remote-node/frames';
 import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
 import type { NodeExecutorEvent } from '@soma/remote-node/node-executor';
+import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import WebSocket from 'ws';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from './backoff';
+import { checkNodeCheckout } from './checkout';
 import type { CliCache } from './cli-cache';
 import {
   type AgentLock,
@@ -83,6 +88,7 @@ import { type MachineInfo, machineInfo } from './machine';
 import { runnablePath, TURN_TEMP_ROOTS } from './node-env';
 import { materializeProfile, programFolders } from './node-profile';
 import { AgentHomeError, requireAgentHome } from './ownership';
+import { answerPathFacts } from './path-facts';
 import { type AgentPaths, agentHomeOf } from './paths';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
@@ -137,6 +143,10 @@ const PROFILE_READ_TIMEOUT_MS = 60_000;
 const PROFILE_CALL_FIRST_ID = 0x40000000;
 /** On stop, how long past the kill grace the agent waits for its CLIs' exits before ending what is left by pid. */
 const STOP_BACKSTOP_MS = 5_000;
+/** RN-9 (#1540) — control `path-facts` questions read at once; past it, `busy` (each slot frees when its read settles). */
+const CONTROL_FACTS_AT_ONCE = 4;
+/** RN-9 — how long a control `path-facts` answer may take before it is given up (`path-facts-failed`). */
+const CONTROL_FACTS_TIMEOUT_MS = 20_000;
 /** The launch gate, in the run folder: holds a CLI's exec until the agent has recorded the process. */
 const GATE_NAME = 'launch-gate.sh';
 const GATE_SCRIPT = `#!/bin/sh
@@ -765,12 +775,21 @@ export function startAgent(options: AgentOptions): RunningAgent {
         return proxied.env(env);
       },
       workRoot: credentials.workRoot,
+      // RN-9 (#1540, D6) — a card's chosen checkout, checked on this disk at this spawn (`checkout.ts`).
+      checkCheckout: (checkout) =>
+        checkNodeCheckout(checkout, {
+          ...(cliEnv.HOME ? { home: cliEnv.HOME } : {}),
+          agentHome: paths.home,
+          ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
+        }),
       // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here. The
-      // root is the turn's own and goes when its connection does (review R1 of #1553).
-      materialize: async (spawn, cwd) => {
+      // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
+      // (where the CLI works and the turn writes) named, the uploads still in the card's folder.
+      materialize: async (spawn, cwd, checkout) => {
         const made = await materializeProfile({
           profile: spawn.profile,
           folder: cwd,
+          ...(checkout !== undefined ? { checkout } : {}),
           pluginsDir: paths.plugins,
           projectConfigDir: paths.projectConfig,
           // Review round 1 of #1564 — the turn's project settings close this agent's home to its commands and tools;
@@ -780,7 +799,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
           programFolders: programFolders(
             cliEnv,
             [process.execPath, ...(options.selfCommand ?? [])],
-            [...(credentials.workRoot ? [credentials.workRoot] : []), ...TURN_TEMP_ROOTS],
+            [
+              ...(credentials.workRoot ? [credentials.workRoot] : []),
+              ...TURN_TEMP_ROOTS,
+              ...(checkout !== undefined ? [checkout] : []),
+            ],
           ),
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
@@ -799,6 +822,70 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // frames through as they come.
     attached = true;
     for (const next of waiting.splice(0)) deliver(next);
+  };
+
+  // ── path facts with no turn running (RN-9) ─────────────────────────────────────────────────────────────────────
+
+  /** Control `path-facts` questions being read now (each settles before its slot is free). */
+  let factsReading = 0;
+  /**
+   * RN-9 (#1540, D6) — answer the main side's `path-facts` on the control connection (an owner allowing a root, a card's
+   * owner choosing its checkout): RN-5's answer (`answerPathFacts` — facts only, read-only, the git probe async with its
+   * timeout), at most {@link MAX_CONTROL_PATH_FACTS_PATHS} paths, {@link CONTROL_FACTS_AT_ONCE} at once, given up after
+   * {@link CONTROL_FACTS_TIMEOUT_MS}. Anything else is answered `path-facts-failed` — never a closed control connection.
+   */
+  const answerControlFacts = (frame: PathFactsFrame, reply: (frame: ControlFrame) => void) => {
+    const failed = (reason: string) => reply({ type: 'path-facts-failed', id: frame.id, reason: reason.slice(0, 500) });
+    let params: Record<string, string>;
+    try {
+      const parsed: unknown = JSON.parse(frame.query);
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        !Object.values(parsed).every((value) => typeof value === 'string')
+      ) {
+        throw new Error('the query is not its questions by name');
+      }
+      params = parsed as Record<string, string>;
+      if (decodePathFactsQuery(params).paths.length > MAX_CONTROL_PATH_FACTS_PATHS) {
+        throw new Error(`a control path-facts call asks about at most ${MAX_CONTROL_PATH_FACTS_PATHS} paths`);
+      }
+    } catch (error) {
+      failed(`refused: ${(error as Error).message}`);
+      return;
+    }
+    if (factsReading >= CONTROL_FACTS_AT_ONCE) {
+      failed('busy: too many path-facts questions at once');
+      return;
+    }
+    factsReading += 1;
+    let answered = false;
+    const timer = setTimeout(() => {
+      if (answered) return;
+      answered = true;
+      failed('the facts were not read in time');
+    }, CONTROL_FACTS_TIMEOUT_MS);
+    timer.unref?.();
+    answerPathFacts(params, { home: cliEnv.HOME ?? os.homedir(), agentHome: agentHomeOf(paths) })
+      .then(
+        (result) => {
+          if (answered) return;
+          answered = true;
+          const answer = JSON.stringify(result);
+          if (answer.length > MAX_CONTROL_FRAME_BYTES - 1024) failed('the answer is too large for one frame');
+          else reply({ type: 'path-facts-answer', id: frame.id, answer });
+        },
+        (error: Error) => {
+          if (answered) return;
+          answered = true;
+          failed(`refused: ${error?.message ?? 'the facts could not be read'}`);
+        },
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        factsReading -= 1;
+      });
   };
 
   // ── control connection ───────────────────────────────────────────────────────────────────────────────────────────
@@ -930,6 +1017,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
           if (!helloSent) return abandon('protocol: open-channel before the challenge');
           accept();
           void openChannel(frame).catch((error) => log(`channel ${frame.channelId}: ${(error as Error).message}`));
+          return;
+        case 'path-facts':
+          // RN-9 (#1540) — the main side may ask as soon as it has the hello — before its pong to the node's ping.
+          if (!helloSent) return abandon('protocol: path-facts before the challenge');
+          accept();
+          answerControlFacts(frame, send);
           return;
         case 'turn-ended-ack':
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');

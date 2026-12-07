@@ -1,0 +1,137 @@
+/**
+ * RN-9 (#1540, D6) — the node's own check of a card's chosen checkout, at every spawn that names one, on this machine's
+ * disk: the main side chose it on facts this node answered earlier (`path-facts` on the control connection), and those
+ * facts may be stale by now — a link swapped in, the folder moved. Nothing here trusts them.
+ *
+ * Taken only when, now:
+ * - the allowed root is its own real path (no link in it) and a folder — and none of the places no turn works in: not
+ *   `/`, not the home or anything above it, not the agent's home, above it or inside it, and nothing overlapping the
+ *   work root (other cards' folders) either way;
+ * - the checkout is the root or below it, a folder whose real path is itself — so no link on its way from the root;
+ * - it is the top of a git checkout (`/usr/bin/git rev-parse`, RN-5's probe: async, with a timeout, the system PATH
+ *   only) whose git folder lies inside it — a linked worktree or a submodule keeps its git folder elsewhere, which the
+ *   turn's sandbox (writes held to the checkout) would never let it commit to.
+ *
+ * Facts only, judged here: the executor then holds the checkout to what this saw (device, inode, real path) until the
+ * CLI starts (`node-executor.ts`). Every answer is a reason in words, never a throw (a probe that fails is a refusal).
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { isNodeCheckout, type SpawnCheckout } from '@soma/remote-node/frames';
+import type { GitFact } from '@soma/remote-node/path-facts';
+import { gitOf } from './path-facts';
+
+/** How long the checkout's `git rev-parse` may take at a spawn. */
+export const CHECKOUT_GIT_TIMEOUT_MS = 5_000;
+
+/** Where this node keeps what no turn may work in, and (tests) the git probe. */
+export interface NodeCheckoutPlaces {
+  /** The home the turns' CLIs run with (`HOME`). */
+  readonly home?: string;
+  /** This agent's own home (its key, its settings, its caches). */
+  readonly agentHome: string;
+  /** The node's work root (the cards' own folders). */
+  readonly workRoot?: string;
+  readonly gitTimeoutMs?: number;
+  /** The git probe (default: RN-5's `/usr/bin/git rev-parse`). */
+  readonly git?: (cwd: string, timeoutMs: number) => Promise<GitFact>;
+}
+
+export type NodeCheckoutAnswer = { readonly path: string } | { readonly problem: string };
+
+/** `inner` is `outer` or below it (both absolute). */
+function within(outer: string, inner: string): boolean {
+  if (outer === '/') return true;
+  return inner === outer || inner.startsWith(`${outer}/`);
+}
+
+/** `p` as configured and as the file system spells it (its real path when that differs, or it cannot be read). */
+async function spellings(p: string | undefined): Promise<string[]> {
+  if (p === undefined || !path.isAbsolute(p)) return [];
+  const given = path.resolve(p);
+  try {
+    const real = await fs.promises.realpath(given);
+    return real === given ? [given] : [given, real];
+  } catch {
+    return [given];
+  }
+}
+
+/** Why `root` is no place to allow, or undefined — `/`, the home and above, the agent home (any way), the work root. */
+export async function refusedRoot(root: string, places: NodeCheckoutPlaces): Promise<string | undefined> {
+  if (root === '/') return 'the allowed root is /';
+  for (const home of await spellings(places.home)) {
+    if (within(root, home)) return 'the allowed root is the home folder or holds it';
+  }
+  for (const agent of await spellings(places.agentHome)) {
+    if (within(root, agent) || within(agent, root)) return "the allowed root is, holds or lies in this agent's home";
+  }
+  for (const work of await spellings(places.workRoot)) {
+    if (within(root, work) || within(work, root)) return 'the allowed root is, holds or lies in the work root';
+  }
+  return undefined;
+}
+
+/** The kind of what `p` is itself (a link is a link), or why it could not be read. */
+async function kindOf(p: string): Promise<'directory' | 'symlink' | 'other' | { error: string }> {
+  try {
+    const stats = await fs.promises.lstat(p);
+    return stats.isSymbolicLink() ? 'symlink' : stats.isDirectory() ? 'directory' : 'other';
+  } catch (error) {
+    return { error: (error as NodeJS.ErrnoException)?.code ?? 'EIO' };
+  }
+}
+
+async function realOf(p: string): Promise<string | undefined> {
+  try {
+    return await fs.promises.realpath(p);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The node's check of `checkout` now — its path when it may be worked in, or why not. */
+export async function checkNodeCheckout(
+  checkout: SpawnCheckout,
+  places: NodeCheckoutPlaces,
+): Promise<NodeCheckoutAnswer> {
+  if (!isNodeCheckout(checkout)) return { problem: 'the checkout is not a path inside its allowed root' };
+  const { root, path: folder } = checkout;
+  const rootKind = await kindOf(root);
+  if (rootKind !== 'directory') {
+    return {
+      problem:
+        rootKind === 'symlink'
+          ? 'the allowed root is a link'
+          : typeof rootKind === 'object'
+            ? `the allowed root cannot be read (${rootKind.error})`
+            : 'the allowed root is not a folder',
+    };
+  }
+  if ((await realOf(root)) !== root)
+    return { problem: 'the allowed root is not its own real path (a link on its way)' };
+  const refused = await refusedRoot(root, places);
+  if (refused) return { problem: refused };
+
+  const kind = await kindOf(folder);
+  if (typeof kind === 'object') return { problem: `the checkout cannot be read (${kind.error})` };
+  if (kind === 'symlink') return { problem: 'the checkout is a link' };
+  if (kind !== 'directory') return { problem: 'the checkout is not a folder' };
+  const real = await realOf(folder);
+  if (real !== folder) return { problem: 'a link lies on the way from the allowed root to the checkout' };
+
+  const probe = places.git ?? gitOf;
+  let git: GitFact;
+  try {
+    git = await probe(folder, places.gitTimeoutMs ?? CHECKOUT_GIT_TIMEOUT_MS);
+  } catch (error) {
+    return { problem: `git could not say what the checkout is (${(error as Error)?.message ?? 'error'})` };
+  }
+  if (git.repository === 'no') return { problem: 'the folder is not a git checkout' };
+  if (git.repository === 'unknown') return { problem: `git could not say what the checkout is (${git.reason})` };
+  if (git.top !== folder) return { problem: 'the folder is not the top of its git checkout' };
+  if (!within(folder, git.common) || git.common === folder) {
+    return { problem: 'its git folder lies outside it (a linked worktree or a submodule)' };
+  }
+  return { path: folder };
+}

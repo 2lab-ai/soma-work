@@ -70,6 +70,12 @@ export interface MaterializeInput {
   readonly programFolders?: readonly string[];
   /** The turn's folder (its real path, made by the executor). */
   readonly folder: string;
+  /**
+   * RN-9 (#1540, D6-c) — the card's chosen checkout (its real path, checked by the executor), where the CLI works and the
+   * turn writes: held like the card's folder — no program folder in it or holding it, no project config root in it. The
+   * uploads still go to {@link folder}. Absent: the card's folder is where the CLI works.
+   */
+  readonly checkout?: string;
   readonly pluginsDir: string;
   /** Where the turns' project config roots are made, one fresh folder each. */
   readonly projectConfigDir: string;
@@ -213,7 +219,7 @@ function makeProjectConfigRoot(input: MaterializeInput): string {
   if (!parentStat.isDirectory() || parentStat.isSymbolicLink())
     throw new NodeProfileError('the project config folder is not a plain folder');
   const realParent = fs.realpathSync(parent);
-  for (const writable of [input.workRoot, input.folder]) {
+  for (const writable of [input.workRoot, input.folder, input.checkout]) {
     if (writable === undefined) continue;
     let realWritable: string;
     try {
@@ -312,9 +318,14 @@ export function programFolders(
 function programFolderRules(input: MaterializeInput): string[] {
   const keep = [input.workRoot, input.folder].filter((p): p is string => p !== undefined).map((p) => realOr(p));
   const writable = [...keep, ...TURN_TEMP_ROOTS.flatMap((p) => [p, realOr(p)])];
+  // RN-9 (#1540) — a turn in a chosen checkout writes it: no program folder in it, and none holding it.
+  const checkout = input.checkout === undefined ? [] : [...new Set([input.checkout, realOr(input.checkout)])];
   const rules: string[] = [];
   for (const folder of input.programFolders ?? []) {
     for (const spelling of new Set([folder, realOr(folder)])) {
+      if (checkout.some((p) => isWithin(p, spelling) || isWithin(spelling, p))) {
+        throw new NodeProfileError('a folder this node runs programs from holds or lies inside the chosen checkout');
+      }
       if (keep.some((p) => isWithin(p, spelling))) {
         throw new NodeProfileError(`a folder this node runs programs from holds the work root or the turn's folder`);
       }

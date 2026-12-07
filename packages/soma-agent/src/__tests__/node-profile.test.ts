@@ -320,6 +320,79 @@ describe('materializeProfile', () => {
     made.release();
   });
 
+  // RN-9 (#1540, D6-c) — a turn in a chosen checkout writes the checkout (the sandbox's write root is the CLI's folder):
+  // a folder the node runs programs from inside it, or one holding it, refuses the spawn as the card's folder does; and
+  // the turn's project config root may not lie inside it.
+  describe('RN-9 — a turn in a chosen checkout', () => {
+    const checkoutOf = (n: ReturnType<typeof node>) => {
+      const checkout = path.join(path.dirname(n.workRoot), 'src', 'repo');
+      fs.mkdirSync(checkout, { recursive: true });
+      return checkout;
+    };
+
+    it('a program folder inside the checkout refuses the spawn', async () => {
+      const n = node('co-program-inside');
+      const checkout = checkoutOf(n);
+      const bin = path.join(checkout, 'node_modules', '.bin');
+      fs.mkdirSync(bin, { recursive: true });
+      await expect(
+        materializeProfile({
+          profile: { plugins: [], uploads: [] },
+          ...n,
+          checkout,
+          agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+          programFolders: [bin],
+          read: mainSide({}).read,
+        }),
+      ).rejects.toThrow(/checkout/);
+      expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+    });
+
+    it('a program folder that holds the checkout refuses the spawn', async () => {
+      const n = node('co-program-holds');
+      const checkout = checkoutOf(n);
+      await expect(
+        materializeProfile({
+          profile: { plugins: [], uploads: [] },
+          ...n,
+          checkout,
+          agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+          programFolders: [path.dirname(checkout)],
+          read: mainSide({}).read,
+        }),
+      ).rejects.toThrow(/checkout/);
+    });
+
+    it('a project config folder inside the checkout refuses the spawn', async () => {
+      const n = node('co-config-inside');
+      const checkout = checkoutOf(n);
+      await expect(
+        materializeProfile({
+          profile: { plugins: [], uploads: [] },
+          ...n,
+          checkout,
+          projectConfigDir: path.join(checkout, '.soma-project-config'),
+          read: mainSide({}).read,
+        }),
+      ).rejects.toThrow(/inside a folder a turn writes/);
+    });
+
+    it('the uploads still go to the card’s folder, not the checkout', async () => {
+      const n = node('co-uploads');
+      const checkout = checkoutOf(n);
+      const bytes = Buffer.from('hello');
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [{ id: 'upload_0001', path: 'uploads/a.txt', size: bytes.length }] },
+        ...n,
+        checkout,
+        read: mainSide({ uploads: { upload_0001: bytes } }).read,
+      });
+      expect(fs.readFileSync(path.join(n.folder, 'uploads', 'a.txt'), 'utf8')).toBe('hello');
+      expect(fs.existsSync(path.join(checkout, 'uploads'))).toBe(false);
+      made.release();
+    });
+  });
+
   // Review round 3 of #1564: an owner's sandbox-off turn writes the whole work root — the CLI's settings folder or the
   // agent's Node.js inside it is one a turn could rewrite: the spawn is refused.
   it('review round 3 of #1564: a program folder inside the work root refuses the spawn', async () => {

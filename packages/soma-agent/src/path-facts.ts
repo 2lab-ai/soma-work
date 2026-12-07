@@ -80,7 +80,7 @@ async function factOf(p: string): Promise<PathFact> {
 const GIT = '/usr/bin/git';
 const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 
-function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
+export function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
   return new Promise((resolve) => {
     execFile(
       GIT,
