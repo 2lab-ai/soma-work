@@ -11,10 +11,11 @@
  *   only an existing absolute folder is taken;
  * - the profile (#1533): what its own preparation adds to the arguments before the CLI starts (`materialize` — its
  *   plugin copies, its project config root, the turn's uploads); a frame asking for one where there is none is refused;
- * - RN-9 (#1540, D6): a chosen checkout (`spawn.checkout`) — checked on this node's own disk before anything else of the
- *   turn is made (`checkCheckout`: its allowed root, no link on its way, the top of a git checkout), the card's folder
- *   still made (its uploads land there), and both held to what was checked until the CLI starts in the checkout. A node
- *   that cannot check one refuses the spawn;
+ * - RN-9 (#1540, D6): a chosen checkout (`spawn.checkout` — `cwd` is then the checkout, an absolute path in its allowed
+ *   root) — checked on this node's own disk before anything else of the turn is made (`checkCheckout`: its allowed
+ *   root, no link on its way, the top of a git checkout), the card's folder (`checkout.cardFolder`, relative to the work
+ *   root) still made — its uploads land there — and both held to what was checked until the CLI starts in the
+ *   checkout. A node that cannot check one refuses the spawn;
  * - the arguments: a credential inside them (an MCP server's env or headers in `--mcp-config`, the env in
  *   `--settings`) refuses the spawn — the main side should never have sent it (`wire-guard.ts`).
  *
@@ -107,9 +108,10 @@ export interface NodeExecutorConfig {
    * starts in the checkout only while it is still the folder checked (device, inode, real path). Without it, a frame
    * naming a checkout is refused.
    */
-  readonly checkCheckout?: (
-    checkout: SpawnCheckout,
-  ) => Promise<{ readonly path: string } | { readonly problem: string }>;
+  readonly checkCheckout?: (checkout: {
+    readonly root: string;
+    readonly path: string;
+  }) => Promise<{ readonly path: string } | { readonly problem: string }>;
   /** This node's executable for a Claude Code version, or undefined when it has none. */
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
@@ -506,10 +508,10 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (carried.length > 0) return refuse(`refused: the spawn frame carries ${carried.join(', ')}`, frame.turnId);
     const executable = config.resolveCli(frame.cliVersion);
     if (!executable) return refuse(`this node has no Claude Code CLI version ${frame.cliVersion}`, frame.turnId);
-    const folder = prepareWorkingDirectory(frame.cwd, config.workRoot);
+    // RN-9 — with a chosen checkout the card's own folder is `checkout.cardFolder` (its uploads); the CLI's is `cwd`.
+    const folder = prepareWorkingDirectory(frame.checkout ? frame.checkout.cardFolder : frame.cwd, config.workRoot);
     if ('problem' in folder) return refuse(folder.problem, frame.turnId);
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: folder.path });
-    // RN-9 — a chosen checkout: its own path to the CLI's start (the card's folder above still holds its uploads).
     if (frame.checkout !== undefined) return startInCheckout(frame, frame.checkout, executable, folder.path);
     // From here on the frame names the folder as it is on this node.
     const placed: SpawnFrame = { ...frame, cwd: folder.path };
@@ -552,7 +554,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
    * checkout — only while both folders are still the ones checked (a folder swapped for a link, or for another folder,
    * meanwhile is not). What arrives meanwhile waits; any failure refuses the spawn, nothing started.
    */
-  const startInCheckout = (frame: SpawnFrame, checkout: SpawnCheckout, executable: string, cardFolder: string) => {
+  const startInCheckout = (frame: SpawnFrame, spawnCheckout: SpawnCheckout, executable: string, cardFolder: string) => {
+    const checkout = { root: spawnCheckout.root, path: frame.cwd };
     const check = config.checkCheckout;
     if (!check) {
       return refuse(
@@ -601,7 +604,10 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                 if (channel.isClosed) return;
                 if (!stillTheFolder(cardFolder, cardIdentity)) {
                   held.length = 0;
-                  refuse(`working directory ${frame.cwd} changed while the turn's profile was made`, frame.turnId);
+                  refuse(
+                    `working directory ${spawnCheckout.cardFolder} changed while the turn's profile was made`,
+                    frame.turnId,
+                  );
                   return;
                 }
                 if (!stillTheFolder(checkout.path, identity)) {

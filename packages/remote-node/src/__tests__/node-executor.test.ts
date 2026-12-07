@@ -616,10 +616,15 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
           return {};
         },
       });
-      session.main.send(spawnFrame('s-co', { checkout, profile: { plugins: [], uploads: [] } }));
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-co' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       session.main.send({ type: 'stdin-end' });
       await until(() => asked.length > 0, 5_000, 'the checkout check');
-      expect(asked).toEqual([checkout]);
+      expect(asked).toEqual([{ root: checkout.root, path: checkout.path }]);
       // Nothing starts (and what came meanwhile waits) while the node checks the checkout.
       expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
       release({ path: checkout.path });
@@ -636,7 +641,8 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     it('a node that cannot check a checkout (no `checkCheckout`) refuses it: nothing started', async () => {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const session = serve('envDump', { workRoot, materialize: async () => [] });
-      session.main.send(spawnFrame('s-nock', { checkout: checkoutOf('repo') }));
+      const nock = checkoutOf('repo');
+      session.main.send(spawnFrame(nock.path, { checkout: { root: nock.root, cardFolder: 's-nock' } }));
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/checkout/);
@@ -654,7 +660,8 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
           return [];
         },
       });
-      session.main.send(spawnFrame('s-out', { checkout: checkoutOf('repo') }));
+      const out = checkoutOf('repo');
+      session.main.send(spawnFrame(out.path, { checkout: { root: out.root, cardFolder: 's-out' } }));
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/through a link/);
@@ -671,7 +678,8 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
         },
         materialize: async () => [],
       });
-      session.main.send(spawnFrame('s-throw', { checkout: checkoutOf('repo') }));
+      const thrown = checkoutOf('repo');
+      session.main.send(spawnFrame(thrown.path, { checkout: { root: thrown.root, cardFolder: 's-throw' } }));
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/git did not answer/);
@@ -694,7 +702,12 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
           return [];
         },
       });
-      session.main.send(spawnFrame('s-coswap', { checkout, profile: { plugins: [], uploads: [] } }));
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-coswap' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/checkout/i);
@@ -718,7 +731,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
           return [];
         },
       });
-      session.main.send(spawnFrame('s-cochk', { checkout }));
+      session.main.send(spawnFrame(checkout.path, { checkout: { root: checkout.root, cardFolder: 's-cochk' } }));
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect(made).toEqual([]);

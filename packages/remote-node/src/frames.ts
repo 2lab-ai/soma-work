@@ -58,7 +58,9 @@ export interface SpawnFrame {
    * The working folder on the node: relative to the node's work root (#1533 — no node path on the wire, so a main side
    * whose HOME is spelled like the node's sends nothing its main-path guard refuses). The node joins it to its root and
    * takes only a folder whose real path lies below the root, making a missing one there. An absolute one is accepted
-   * under the same rule, and — on a node without a work root (RN-1's loopback) — only when it already exists.
+   * under the same rule, and — on a node without a work root (RN-1's loopback) — only when it already exists. RN-9
+   * (#1540): with {@link checkout}, the chosen checkout — an absolute node path inside its allowed root, outside the work
+   * root — the card's own folder then being `checkout.cardFolder`.
    */
   readonly cwd: string;
   /** The CLI's arguments (the SDK's flags), without the executable. */
@@ -78,23 +80,25 @@ export interface SpawnFrame {
   /** #1533 — the node profile this turn runs with (absent: a main side before RN-4c — none is made). */
   readonly profile?: SpawnProfile;
   /**
-   * RN-9 (#1540, D6) — the existing checkout the card's owner chose: the CLI works there instead of the card's folder
-   * (`cwd` stays the card's folder, relative to the work root — the uploads land there). Absolute node paths: it lies
-   * outside the work root. The node checks it again on its own disk before the CLI starts ({@link SpawnCheckout}).
-   * Absent: the card's folder (RN-4c). Sent only to an agent that works in checkouts (`agentWorksInCheckouts`).
+   * RN-9 (#1540, D6) — the card works in an existing checkout its owner chose: `cwd` is then that checkout, an absolute
+   * node path (it lies outside the work root, so it cannot go relative to it) inside `checkout.root`, and the card's own
+   * folder (where its uploads land) is `checkout.cardFolder`. The node checks the checkout again on its own disk before
+   * the CLI starts. Absent: `cwd` is the card's folder (RN-4c). Sent only to an agent that works in checkouts
+   * (`agentWorksInCheckouts`) — an older one refuses the unknown field.
    */
   readonly checkout?: SpawnCheckout;
 }
 
 /**
- * RN-9 (#1540, D6) — a card's chosen checkout: `path` is the checkout, `root` the allowed root of the node it was chosen
- * under (the node's owner allowed it, `node root add`). Both canonical absolute paths ({@link isNodeCheckout}); the
- * node takes the checkout only when, on its disk at the spawn, the root is its own real path, the checkout is a folder
- * whose real path is itself (no link on its way from the root) and the top of a git checkout.
+ * RN-9 (#1540, D6) — what a spawn in a chosen checkout carries besides its `cwd` (the checkout): `root`, the allowed root
+ * of the node it was chosen under (a canonical absolute path, not `/` — {@link isNodeCheckout} holds `cwd` inside it),
+ * and `cardFolder`, the card's own folder relative to the work root (made there as RN-4c makes it; the uploads go
+ * there). The node takes the checkout only when, on its disk at the spawn, the root is its own real path, the checkout
+ * is a folder whose real path is itself (no link on its way from the root) and the top of a git checkout.
  */
 export interface SpawnCheckout {
   readonly root: string;
-  readonly path: string;
+  readonly cardFolder: string;
 }
 
 /** The longest absolute node path a spawn frame names (`PATH_MAX` is 1024 on macOS, 4096 on Linux). */
@@ -483,16 +487,21 @@ function decodeApiFrame(value: Fields): ApiFrame {
 }
 
 /** #1533 — a spawn frame's profile, strictly: bundle hashes once each, uploads with an id, a place and a size. */
-/** RN-9 — a spawn frame's checkout: exactly `{root, path}`, by {@link isNodeCheckout}. */
-function spawnCheckout(raw: unknown): SpawnCheckout {
+/** RN-9 — a spawn frame's checkout: exactly `{root, cardFolder}`, its `cwd` the checkout inside the root. */
+function spawnCheckout(raw: unknown, cwd: string): SpawnCheckout {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
     throw new FrameProtocolError('spawn.checkout must be an object');
   const value = raw as Fields;
-  only({ ...value, type: 'spawn.checkout' }, ['type', 'root', 'path']);
-  if (!isNodeCheckout({ root: value.root, path: value.path })) {
-    throw new FrameProtocolError('spawn.checkout must be two canonical absolute paths, the path inside the root');
+  only({ ...value, type: 'spawn.checkout' }, ['type', 'root', 'cardFolder']);
+  if (!isNodeCheckout({ root: value.root, path: cwd })) {
+    throw new FrameProtocolError(
+      'spawn.cwd must be the checkout, a canonical absolute path inside spawn.checkout.root',
+    );
   }
-  return { root: value.root as string, path: value.path as string };
+  if (typeof value.cardFolder !== 'string' || !isNodeRelativePath(value.cardFolder)) {
+    throw new FrameProtocolError('spawn.checkout.cardFolder must be a folder relative to the work root');
+  }
+  return { root: value.root as string, cardFolder: value.cardFolder };
 }
 
 function spawnProfile(raw: unknown): SpawnProfile {
@@ -645,7 +654,7 @@ export function decodeFrame(text: string): Frame {
       };
       const profiled = value.profile === undefined ? frame : { ...frame, profile: spawnProfile(value.profile) };
       const withProfile =
-        value.checkout === undefined ? profiled : { ...profiled, checkout: spawnCheckout(value.checkout) };
+        value.checkout === undefined ? profiled : { ...profiled, checkout: spawnCheckout(value.checkout, frame.cwd) };
       if (value.turnToken === undefined) return withProfile;
       const turnToken = str(value, 'turnToken');
       if (!TURN_TOKEN.test(turnToken)) throw new FrameProtocolError('spawn.turnToken is not a token');

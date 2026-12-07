@@ -1,8 +1,8 @@
 /**
- * RN-9 (#1540, D6-c) — the node-turn port and a card's chosen checkout: the spawn frame names it (`checkout {root,
- * path}`, absolute node paths — outside the work root, so not relative to it) while `cwd` stays the card's folder
- * relative to the work root (its uploads); with the main side's HOME spelled like the node's, the frame still goes (a
- * node path is never taken for a main one). The checkout's root must still be one the node's owner allows — when the turn
+ * RN-9 (#1540, D6-c) — the node-turn port and a card's chosen checkout: the spawn frame's `cwd` is the checkout, an
+ * absolute node path (outside the work root, so not relative to it), with `checkout {root, cardFolder}` — the allowed
+ * root it was chosen under and the card's folder relative to the work root (its uploads); with the main side's HOME
+ * spelled like the node's, the frame still goes (a node path is never taken for a main one). The checkout's root must still be one the node's owner allows — when the turn
  * is prepared and again at the spawn — and the node's agent must work in checkouts (0.4.0): an older one is never sent
  * the frame (it would refuse it), the turn is refused before anything goes out.
  */
@@ -103,16 +103,16 @@ const prepare = (placement: unknown = PLACEMENT) =>
   });
 
 describe('RN-9 — the node-turn port and a chosen checkout', () => {
-  it('the spawn names the checkout as node paths, cwd still the card folder relative to the work root', async () => {
+  it('the spawn’s cwd is the checkout (a node path), the card folder relative to the work root beside it', async () => {
     const prepared = prepare();
-    expect(prepared.cwd).toBe('session-1');
+    expect(prepared.cwd).toBe(CHECKOUT.path);
     const child = prepared.factory(spawnOptions(prepared.env, prepared.cwd));
     const errors: Error[] = [];
     child.on('error', (error: Error) => errors.push(error));
     const turn = await waitFor(() => opened[0], 'the channel');
     const spawn = (await waitFor(() => turn.node.received.find((f) => f.type === 'spawn'), 'the spawn')) as SpawnFrame;
-    expect(spawn.cwd).toBe('session-1');
-    expect(spawn.checkout).toEqual(CHECKOUT);
+    expect(spawn.cwd).toBe(CHECKOUT.path);
+    expect(spawn.checkout).toEqual({ root: ROOT, cardFolder: 'session-1' });
     expect(errors).toEqual([]);
   });
 

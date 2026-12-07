@@ -261,13 +261,14 @@ export function inspectSpawnFrame(
       ...frame.args.map((arg, index): [string, string[]] => [`args[${index}]`, [arg, ...(decoded.get(index) ?? [])]]),
       ...Object.entries(frame.env).map(([key, value]): [string, string[]] => [`env.${key}`, [value]]),
     ];
-    // RN-9 (#1540) — a chosen checkout's fields are node paths by what they are (the owner's checkout, confirmed on the
-    // node): a credential value or a file URI there refuses the frame, a main-side path rule does not apply to them —
-    // only to them: the same spelling anywhere else in the frame is still a main path.
+    // RN-9 (#1540) — a spawn in a chosen checkout: its `cwd` (the checkout) and `checkout.root` are node paths by what
+    // they are (the owner's checkout and root, confirmed on the node): a credential value or a file URI there refuses the
+    // frame, the main-side path rule does not apply to them — only to them: the same spelling anywhere else in the frame
+    // (an argument, an env value) is still a main path, and so is a `cwd` of a frame without a checkout.
     const nodeFolders = new Set<string>();
     if (frame.checkout) {
-      places.push(['checkout.root', [frame.checkout.root]], ['checkout.path', [frame.checkout.path]]);
-      nodeFolders.add('checkout.root').add('checkout.path');
+      places.push(['checkout.root', [frame.checkout.root]], ['checkout.cardFolder', [frame.checkout.cardFolder]]);
+      nodeFolders.add('cwd').add('checkout.root');
     }
     for (const [where, texts] of places) {
       // The main side never needs to send a node a file: URI — any of them, anywhere, is refused outright.

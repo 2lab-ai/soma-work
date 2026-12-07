@@ -17,7 +17,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isNodeCheckout, type SpawnCheckout } from '@soma/remote-node/frames';
+import { isNodeCheckout } from '@soma/remote-node/frames';
 import type { GitFact } from '@soma/remote-node/path-facts';
 import { gitOf } from './path-facts';
 
@@ -38,6 +38,12 @@ export interface NodeCheckoutPlaces {
 }
 
 export type NodeCheckoutAnswer = { readonly path: string } | { readonly problem: string };
+
+/** A spawn's checkout as the node checks it: the allowed root, and the checkout (the spawn's `cwd`). */
+export interface NodeCheckoutTarget {
+  readonly root: string;
+  readonly path: string;
+}
 
 /** `inner` is `outer` or below it (both absolute). */
 function within(outer: string, inner: string): boolean {
@@ -92,7 +98,7 @@ async function realOf(p: string): Promise<string | undefined> {
 
 /** The node's check of `checkout` now — its path when it may be worked in, or why not. */
 export async function checkNodeCheckout(
-  checkout: SpawnCheckout,
+  checkout: NodeCheckoutTarget,
   places: NodeCheckoutPlaces,
 ): Promise<NodeCheckoutAnswer> {
   if (!isNodeCheckout(checkout)) return { problem: 'the checkout is not a path inside its allowed root' };

@@ -118,7 +118,8 @@ export interface PreparedNodeTurn {
   readonly clearances: NodeTurnClearances;
   /**
    * #1533 — the card's folder relative to the node's work root (carried from #1545 a): the spawn's `cwd`. No node path
-   * crosses, so a main side whose HOME is spelled like the node's has nothing its main-path guard would refuse.
+   * crosses, so a main side whose HOME is spelled like the node's has nothing its main-path guard would refuse. RN-9
+   * (#1540) — a card in its chosen checkout: that checkout, an absolute node path (the guard takes it for the node's).
    */
   readonly cwd: string;
   /**

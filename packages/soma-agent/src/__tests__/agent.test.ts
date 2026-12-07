@@ -488,12 +488,12 @@ describe('RN-9 — a chosen checkout', { timeout: 60_000 }, () => {
     const turn = watch(channel);
     channel.send({
       type: 'spawn',
-      cwd: 'card-co',
+      cwd: repo,
       args: ['env'],
       env: {},
       cliVersion: CLI,
       turnId: 'co',
-      checkout: { root: allowed, path: repo },
+      checkout: { root: allowed, cardFolder: 'card-co' },
     });
     channel.send({ type: 'stdin-end' });
     await waitFor(() => turn.exit(), 10_000, 'the env CLI to exit');
@@ -505,12 +505,12 @@ describe('RN-9 — a chosen checkout', { timeout: 60_000 }, () => {
     const refused = watch(second);
     second.send({
       type: 'spawn',
-      cwd: 'card-out',
+      cwd: path.join(allowed, 'out'),
       args: ['env'],
       env: {},
       cliVersion: CLI,
       turnId: 'out',
-      checkout: { root: allowed, path: path.join(allowed, 'out') },
+      checkout: { root: allowed, cardFolder: 'card-out' },
     });
     await waitFor(() => refused.exit(), 10_000, 'the refusal');
     expect(refused.frames.map((f) => f.type)).toEqual(['error', 'exit']);

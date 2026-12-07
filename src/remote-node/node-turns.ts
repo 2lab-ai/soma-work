@@ -326,13 +326,15 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       if (request.sessionOwner === undefined || request.sessionOwner !== row.owner) {
         throw new NodeTurnUnavailableError('카드 주인과 배치된 노드의 주인이 다릅니다');
       }
-      const cwd = nodeRelativeFolder(row.workRoot, placement.workDir);
-      // RN-9 (#1540, D6) — a chosen checkout: the wire's own rule, and a root the node's owner still allows.
+      const cardFolder = nodeRelativeFolder(row.workRoot, placement.workDir);
+      // RN-9 (#1540, D6) — a chosen checkout: the wire's own rule, and a root the node's owner still allows. The CLI's
+      // folder is then the checkout (an absolute node path); the card's folder keeps its uploads.
       const checkout = placement.checkout;
       if (checkout !== undefined) {
         if (!isNodeCheckout(checkout)) throw new NodeTurnUnavailableError('배치 기록의 체크아웃이 손상됨');
         if (!rootAllowed(row, checkout)) throw new NodeTurnUnavailableError(CHECKOUT_ROOT_NOT_ALLOWED, { whole: true });
       }
+      const cwd = checkout !== undefined ? checkout.path : cardFolder;
       // The owner's own turn: its known speaker is the owner (a turn nobody known said has none — review R1 of #1553).
       const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
       const sandbox: 'on' | 'off' = row.sandboxOff === true && ownerTurn ? 'off' : 'on';
@@ -449,7 +451,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
         cliVersion,
         cwd,
         profile,
-        ...(checkout !== undefined ? { checkout: { root: checkout.root, path: checkout.path } } : {}),
+        ...(checkout !== undefined ? { checkout: { root: checkout.root, cardFolder } } : {}),
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
         secretValues: [...secretValuesOf(request.mainEnv), ...Object.values(upstream.headers), ...relayedSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
