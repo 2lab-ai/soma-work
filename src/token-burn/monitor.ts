@@ -106,8 +106,10 @@ export interface Episode {
   startedAt: number;
   channel: string;
   ts: string;
-  /** Epoch ms of the last post in the thread. */
+  /** Epoch ms of the last post in the thread, or of the last check that still watched it (the hysteresis band). */
   lastPostAt: number;
+  /** The record reply has not reached the thread yet: the next update in the thread carries it. */
+  recordPending?: true;
 }
 
 interface StateFile {
@@ -406,6 +408,14 @@ export class TokenBurnMonitor {
     }));
   }
 
+  private record(measurement: BurnMeasurement | undefined, targets: EffectiveAlertTargets): string {
+    return recordMessage({
+      measurement,
+      thresholdHours: targets.thresholdHours,
+      settingsUrl: this.deps.settingsUrl?.(),
+    });
+  }
+
   private dropEpisode(group: string): void {
     this.deps.state.update((data) => {
       delete data.episodes[group];
@@ -428,7 +438,18 @@ export class TokenBurnMonitor {
       episode = undefined;
     }
     if (!g.alert) {
-      if (!episode || !clears(g, atS, targets.thresholdHours)) return undefined;
+      if (!episode) return undefined;
+      if (!clears(g, atS, targets.thresholdHours)) {
+        // Measured, but inside the hysteresis band: the episode is still watched, so it does not go stale. A check
+        // with no forecast does not count — after hours of that the episode ends.
+        if (g.forecast) {
+          this.deps.state.update((data) => {
+            const open = data.episodes[g.group];
+            if (open) open.lastPostAt = atMs;
+          });
+        }
+        return undefined;
+      }
       // Closed before the post: a 해소 that fails to post must not keep the episode open for good.
       this.dropEpisode(g.group);
       try {
@@ -467,6 +488,14 @@ export class TokenBurnMonitor {
             const open = data.episodes[g.group];
             if (open) open.lastPostAt = atMs;
           });
+          if (episode.recordPending) {
+            // The first alert's record never reached the thread: it goes now, after the update.
+            await slack.post(episode.channel, this.record(measurement, targets), episode.ts);
+            this.deps.state.update((data) => {
+              const open = data.episodes[g.group];
+              if (open) delete open.recordPending;
+            });
+          }
           return { group: g.group, kind: 'update', channel: episode.channel, ts: episode.ts };
         } catch (error) {
           const reason = slackError(error);
@@ -482,15 +511,21 @@ export class TokenBurnMonitor {
       if (!root.ts) return { group: g.group, kind: 'failed', reason: 'Slack returned no message ts' };
       // The episode is open once the channel message is out: a failed thread reply must not re-alert next hour.
       this.deps.state.update((data) => {
-        data.episodes[g.group] = { startedAt: atMs, channel, ts: root.ts as string, lastPostAt: atMs };
+        data.episodes[g.group] = {
+          startedAt: atMs,
+          channel,
+          ts: root.ts as string,
+          lastPostAt: atMs,
+          recordPending: true,
+        };
       });
+      // A detail that fails is carried by the next hourly update; a record that fails is posted with it (recordPending).
       await slack.post(channel, detailMessage({ phase: 'start', group: g, all, top, atS, measurement }), root.ts);
-      const record = recordMessage({
-        measurement,
-        thresholdHours: targets.thresholdHours,
-        settingsUrl: this.deps.settingsUrl?.(),
+      await slack.post(channel, this.record(measurement, targets), root.ts);
+      this.deps.state.update((data) => {
+        const open = data.episodes[g.group];
+        if (open) delete open.recordPending;
       });
-      await slack.post(channel, record, root.ts);
       return { group: g.group, kind: 'alert', channel, ts: root.ts };
     } catch (error) {
       const reason = slackError(error);

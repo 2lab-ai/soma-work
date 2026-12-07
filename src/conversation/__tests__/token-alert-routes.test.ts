@@ -68,14 +68,22 @@ describe('token alert routes (토큰 알림 tab)', () => {
     settings = new TokenAlertSettings(root);
     setActiveTokenAlertSettings(settings);
     const { setActiveTokenBurnMonitor } = await import('../../token-burn/monitor');
+    let last: any = null;
     setActiveTokenBurnMonitor({
-      lastResult: () => null,
+      lastResult: () => last,
       history: () => [
         { at: 1, hours: 1, groups: [{ group: 'claude', label: 'Claude', unitsPerHour: 0.2, alert: false }] },
       ],
       episodes: () => ({}),
       check: async () => {
         checks += 1;
+        last = {
+          at: 1,
+          trigger: 'manual',
+          groups: [],
+          posts: [{ group: 'claude', kind: 'alert', channel: 'C1', ts: '1' }],
+        };
+        return last;
       },
     } as any);
     await webServer.startWebServer({ listen: false });
@@ -203,6 +211,8 @@ describe('token alert routes (토큰 알림 tab)', () => {
     const res = await call('POST', `${URL}/check`, h, {});
     expect(res.status).toBe(200);
     expect(checks).toBe(1);
+    // The answer is the finished check, so the tab can say what it did.
+    expect(res.body.monitor.last).toMatchObject({ trigger: 'manual', posts: [{ group: 'claude', kind: 'alert' }] });
   });
 
   it('a person who is not an admin, the viewer token, and a change without admin mode are refused', async () => {

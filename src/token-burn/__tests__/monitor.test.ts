@@ -423,6 +423,58 @@ describe('TokenBurnMonitor', () => {
     expect(state.samples[0].accounts.map((a) => a.key)).toEqual(['claude|a']);
   });
 
+  it('a record reply that failed goes out with the next update, once (review round 4)', async () => {
+    const m = monitor();
+    status = { ok: true, status: llmux(0.8, 0.8) };
+    await m.check('schedule');
+    // The third post of the alert (the record) fails.
+    let n = 0;
+    failPost = (_c, threadTs) => (threadTs && ++n === 2 ? 'ratelimited' : undefined);
+    now = T0 + HOUR;
+    status = { ok: true, status: llmux(0.95, 0.95) };
+    const first = await m.check('schedule');
+    expect(first.posts[0]).toMatchObject({ kind: 'failed', reason: 'ratelimited' });
+    expect(m.episodes().claude).toMatchObject({ ts: 'ts1', recordPending: true });
+    failPost = undefined;
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.97, 0.97) };
+    const next = await m.check('schedule');
+    expect(next.posts[0]).toMatchObject({ kind: 'update', ts: 'ts1' });
+    const thread = posts.filter((p) => p.threadTs === 'ts1').map((p) => p.text.split('\n')[0]);
+    expect(thread.filter((l) => l.startsWith('*기록*'))).toHaveLength(1);
+    expect(m.episodes().claude?.recordPending).toBeUndefined();
+  });
+
+  it('an episode watched in the hysteresis band does not go stale (review round 4)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    let u = 0.95;
+    for (let h = 2; h <= 6; h++) {
+      // Use a 4.75th of what is left each hour: the forecast stays at 3.75 h — past 3 h, inside 1.5 × 3 h.
+      u += (1 - u) / 4.75;
+      now = T0 + h * HOUR;
+      status = { ok: true, status: llmux(u, u) };
+      const r = await m.check('schedule');
+      const f = r.groups.find((g) => g.group === 'claude')?.forecast;
+      expect(((f?.emptyAt ?? 0) - now / 1000) / 3600).toBeCloseTo(3.75, 1);
+      expect(r.posts).toEqual([]);
+    }
+    expect(m.episodes().claude?.ts).toBe('ts1');
+  });
+
+  it('two checks at once share one read (manual and scheduled overlapping)', async () => {
+    let reads = 0;
+    const m = monitor();
+    (m as any).deps.readStatus = async () => {
+      reads += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      return { ok: true, status: llmux(0.5, 0.5) };
+    };
+    const [a, b] = await Promise.all([m.check('schedule'), m.check('manual')]);
+    expect(reads).toBe(1);
+    expect(a).toBe(b);
+  });
+
   it('reports a channel it cannot find instead of opening an episode', async () => {
     settings = { ...settings, channel: '#missing' };
     const m = monitor();
