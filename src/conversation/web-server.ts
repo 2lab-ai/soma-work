@@ -67,6 +67,7 @@ import { registerServerToolsRoutes } from './server-tools-routes';
 import { registerSettingsRoutes } from './settings-routes';
 import { registerSkillsRoutes } from './skills-routes';
 import { canViewTask } from './task-visibility';
+import { registerTokenAlertRoutes } from './token-alert-routes';
 import type { ConversationMeta, ConversationTurn } from './types';
 import { registerUserMediaRoutes } from './user-media-routes';
 import { registerUserTaskLimitsRoutes } from './user-task-limits-routes';
@@ -779,6 +780,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   registerUserTaskLimitsRoutes(server, authMiddleware, csrfMiddleware);
   // The work workers (process-monitor nodes) — the settings page 작업 워커 tab: an admin names each one.
   registerWorkersRoutes(server, authMiddleware, csrfMiddleware);
+  // The token alert — the settings page 토큰 알림 tab: an admin picks the channel and whom it calls, and reads the
+  // hourly pace of each provider (src/token-burn).
+  registerTokenAlertRoutes(server, authMiddleware, csrfMiddleware);
   // Who may take their llmux key out with `key` — the settings page Claude Code 키 tab: an admin flips each person.
   registerLlmuxKeyAccessRoutes(server, authMiddleware, csrfMiddleware);
   // #1555 — the main node view: every process soma-work started, the leftovers a task left behind, kill · cleanup.
