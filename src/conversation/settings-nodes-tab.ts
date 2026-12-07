@@ -10,9 +10,13 @@
  * owner only — RN-4c's store; an admin in admin mode sees no switch on someone else's node, and the server refuses it).
  *
  * The list stays current (owner report 2026-12-07: a node installed while the tab was open never showed — the list was
- * read once per page load): every show reads it again, and while the tab is open it is read again every
- * `ND_REFRESH_MS` (not while a write is on its way or a control in the list has focus). A read that started before a
- * write is dropped (`_ndSeq`), so a refresh never brings back a node just deleted; a failed refresh keeps the list.
+ * read once per page load): every show reads it again, a page that becomes visible again reads it, and while the tab
+ * is open it is read every `ND_REFRESH_MS` — never a second read while one is on its way (a slow server cannot starve
+ * the page; a read gives up after `ND_READ_TIMEOUT_MS`), nor while a write is. `_ndSeq` is bumped by every read and
+ * before and after every write, so an answer counts only while nothing started or finished since: a read that began
+ * before or during a write never undoes it on screen. A fresher list waits while the location picker has focus (its
+ * choice is not made yet) — painted when it lets go, or after `ND_HOLD_MAX` held refreshes with the focus put back. A
+ * failed refresh keeps the list (same admin scope, not after a refusal) and says so; the next good read clears that.
  *
  * Listed only while `remoteNodes.registration` is on (`settingsTabs`); the API (`src/remote-node/routes.ts`) exists only
  * then, too. Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
@@ -45,18 +49,29 @@ export const NODES_TAB_CSS = `
 `;
 
 export const NODES_CLIENT_JS = String.raw`
-var _nd = null;            // GET /api/remote-nodes
+var _nd = null;            // GET /api/remote-nodes — the last good list
+var _ndScope = null;       // the X-Admin-Mode that list was read with ('on' | 'off')
 var _ndLoaded = false;
-var _ndBusy = {};          // node id → a delete on its way
-var _ndSeq = 0;            // each read and each write takes the next number: a read's answer counts only if still last
+var _ndBusy = {};          // node id → a delete or a switch on its way
+var _ndWrites = 0;         // writes on their way (default location, sandbox, delete)
+var _ndReads = 0;          // reads on their way
+var _ndSeq = 0;            // bumped by each read and before and after each write: an answer counts only if still last
+var _ndHeld = 0;           // refreshes held back in a row while the location picker has focus
+var _ndDirty = false;      // a fresher list is waiting for the picker to let go
+var _ndReadError = false;  // the status line holds a read's error: the next good read clears it
 var _ndTimer = null;       // while the tab is open, the list again every ND_REFRESH_MS
 var ND_REFRESH_MS = 15000;
+var ND_READ_TIMEOUT_MS = 20000;
+var ND_HOLD_MAX = 4;
 
 function ndStatus(text, isError) {
   var el = document.getElementById('nd-status');
   if (!el) return;
+  _ndReadError = false;
+  var cls = 'status' + (text ? (isError ? ' is-error' : ' is-ok') : '');
+  if (el.textContent === (text || '') && el.className === cls) return; // the same line again is not announced again
   el.textContent = text || '';
-  el.className = 'status' + (text ? (isError ? ' is-error' : ' is-ok') : '');
+  el.className = cls;
   el.setAttribute('role', isError ? 'alert' : 'status');
 }
 function ndPlatform(os, arch) {
@@ -104,42 +119,89 @@ function ndRow(n) {
 async function loadNodes() {
   var el = document.getElementById('nd-body');
   var seq = ++_ndSeq;
-  var failed = function(text) {
+  var scope = adminModeOn() ? 'on' : 'off';
+  var failed = function(text, refused) {
     if (seq !== _ndSeq) return;
-    // A list already shown stays (a refresh that failed); the first read shows the error in its place.
-    if (_nd) ndStatus(text, true);
-    else el.innerHTML = '<div class="notice is-error" role="alert">' + esc(text) + '</div>';
+    // A refresh that failed keeps the list it had — of the same scope only, and not after a refusal (a list read as an
+    // admin does not stay once that is no longer so). Otherwise the error takes the list's place.
+    if (_nd && _ndScope === scope && !refused) {
+      ndStatus(text, true);
+      _ndReadError = true;
+      return;
+    }
+    _nd = null;
+    _ndScope = null;
+    if (el) el.innerHTML = '<div class="notice is-error" role="alert">' + esc(text) + '</div>';
   };
+  var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  var giveUp = setTimeout(function() { if (ctl) ctl.abort('the node list read took too long'); }, ND_READ_TIMEOUT_MS);
+  _ndReads++;
   try {
-    var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': adminModeOn() ? 'on' : 'off' } });
+    var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': scope }, signal: ctl ? ctl.signal : undefined });
     var data = null;
     try { data = await res.json(); } catch (_e) {}
     if (!res.ok) {
-      failed((data && data.error) || ('노드를 불러오지 못했습니다 (HTTP ' + res.status + ')'));
+      failed((data && data.error) || ('노드를 불러오지 못했습니다 (HTTP ' + res.status + ')'), res.status === 401 || res.status === 403);
       return;
     }
-    if (seq !== _ndSeq) return; // a later read or a write since: this answer is older than what the page shows
+    if (!data || !Array.isArray(data.nodes)) {
+      failed('노드 목록 응답을 읽지 못했습니다 — 페이지를 새로 고치세요 (다시 로그인이 필요할 수 있습니다)');
+      return;
+    }
+    if (seq !== _ndSeq) return; // a read or a write started or ended since: this answer may be older than the screen
     _nd = data;
+    _ndScope = scope;
     _ndLoaded = true;
-    renderNodes();
+    if (_ndReadError) ndStatus('', false);
+    ndPaint();
   } catch (_e) {
     failed('노드를 불러오지 못했습니다. 다시 시도하세요.');
+  } finally {
+    clearTimeout(giveUp);
+    _ndReads--;
   }
 }
+// Paint the list unless the location picker has focus (its choice not made yet): then the list waits for it to let go
+// (ndPickerLeft) — at most ND_HOLD_MAX refreshes, then it is painted with the focus put back on the picker.
+function ndPaint() {
+  var focus = document.activeElement;
+  var picker = !!focus && focus.id === 'nd-default';
+  if (picker && _ndHeld < ND_HOLD_MAX) {
+    _ndHeld++;
+    _ndDirty = true;
+    return;
+  }
+  _ndHeld = 0;
+  _ndDirty = false;
+  renderNodes();
+  if (picker) {
+    var again = document.getElementById('nd-default');
+    if (again) again.focus();
+  }
+}
+function ndPickerLeft() {
+  if (!_ndDirty) return;
+  _ndDirty = false;
+  _ndHeld = 0;
+  renderNodes();
+}
 // The tab shown (every time, not only the first): the list read again — a node registered meanwhile shows — and kept
-// current while the tab stays open.
+// current while the tab stays open and when the page comes back into view.
 function ndShown() {
   loadNodes();
   if (_ndTimer) return;
-  _ndTimer = setInterval(function() {
-    var page = document.querySelector('[data-tab="nodes"]');
-    if (!page || page.hidden || document.hidden) return;
-    for (var k in _ndBusy) if (_ndBusy[k]) return;
-    var body = document.getElementById('nd-body');
-    var focus = document.activeElement;
-    if (body && focus && focus !== body && body.contains(focus)) return;
-    loadNodes();
-  }, ND_REFRESH_MS);
+  _ndTimer = setInterval(ndTick, ND_REFRESH_MS);
+  document.addEventListener('visibilitychange', ndVisible);
+}
+function ndVisible() {
+  if (!document.hidden) ndTick();
+}
+// One refresh: only with the tab open and the page visible, and never while a read or a write is on its way.
+function ndTick() {
+  var page = document.querySelector('[data-tab="nodes"]');
+  if (!page || page.hidden || document.hidden) return;
+  if (_ndReads > 0 || _ndWrites > 0) return;
+  loadNodes();
 }
 function renderNodes() {
   var el = document.getElementById('nd-body');
@@ -167,24 +229,28 @@ function ndPlacementHtml() {
       return '<option value="' + escAttr(n.id) + '"' + (n.id === current ? ' selected' : '') + '>' + esc(n.name) + (n.online ? '' : ' (오프라인)') + '</option>';
     }).join('');
   return '<div class="nd-place"><label for="nd-default">기본 실행 위치</label>'
-    + '<select id="nd-default" class="ui-input" onchange="ndSetDefault(this)"' + (mine.length ? '' : ' disabled') + '>' + options + '</select>'
+    + '<select id="nd-default" class="ui-input" onchange="ndSetDefault(this)" onblur="ndPickerLeft()"' + (mine.length ? '' : ' disabled') + '>' + options + '</select>'
     + '<span class="lock">새 카드가 첫 턴부터 이 노드에서 돕니다 — 노드가 오프라인이면 메인에서 돌고 스레드에 알립니다.</span></div>';
 }
 async function ndSetDefault(sel) {
   var nodeId = sel.value || null;
   var r;
+  _ndWrites++;
+  _ndSeq++;
   try {
-    _ndSeq++;
     r = await apiWrite('PUT', '/api/remote-nodes/default-location', { nodeId: nodeId });
   } catch (_e) {
     r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
+  } finally {
+    _ndWrites--;
+    _ndSeq++; // a read that started while the write was on its way may hold the state from before it
   }
   if (!r.ok) {
     ndStatus('기본 실행 위치를 바꾸지 못했습니다 — ' + r.error, true);
     renderNodes();
     return;
   }
-  _nd.placement.defaultNode = nodeId;
+  if (_nd && _nd.placement) _nd.placement.defaultNode = nodeId;
   renderNodes();
   ndStatus(nodeId ? '기본 실행 위치를 이 노드로 정했습니다 — 새 카드가 첫 턴부터 노드에서 돕니다' : '기본 실행 위치를 메인으로 되돌렸습니다', false);
 }
@@ -203,20 +269,23 @@ async function ndSandbox(btn) {
   _ndBusy[nodeId] = true;
   renderNodes();
   var r;
+  _ndWrites++;
+  _ndSeq++;
   try {
-    _ndSeq++;
     r = await apiWrite('POST', '/api/remote-nodes/' + encodeURIComponent(nodeId) + '/sandbox', { off: off });
   } catch (_e) {
     r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
   } finally {
     delete _ndBusy[nodeId];
+    _ndWrites--;
+    _ndSeq++;
   }
   if (!r.ok) {
     renderNodes();
     ndStatus('샌드박스 설정을 바꾸지 못했습니다 — ' + r.error, true);
     return;
   }
-  (_nd.nodes || []).forEach(function(n) { if (n.id === nodeId) n.sandboxOff = off; });
+  ((_nd && _nd.nodes) || []).forEach(function(n) { if (n.id === nodeId) n.sandboxOff = off; });
   renderNodes();
   ndStatus(off ? '샌드박스를 껐습니다 — 내가 말한 턴에만 적용됩니다' : '샌드박스를 다시 켰습니다', false);
 }
@@ -234,20 +303,23 @@ async function ndDelete(btn) {
   _ndBusy[nodeId] = true;
   renderNodes();
   var r;
+  _ndWrites++;
+  _ndSeq++;
   try {
-    _ndSeq++;
     r = await apiWrite('DELETE', '/api/remote-nodes/' + encodeURIComponent(nodeId));
   } catch (_e) {
     r = { ok: false, error: '연결 오류 — 다시 시도하세요' };
   } finally {
     delete _ndBusy[nodeId];
+    _ndWrites--;
+    _ndSeq++;
   }
   if (!r.ok) {
     renderNodes();
     ndStatus(nodeId + ' 노드를 지우지 못했습니다 — ' + r.error, true);
     return;
   }
-  _nd.nodes = (_nd.nodes || []).filter(function(n) { return n.id !== nodeId; });
+  if (_nd) _nd.nodes = (_nd.nodes || []).filter(function(n) { return n.id !== nodeId; });
   renderNodes();
   // Cut off at once; its GitHub tokens may still wait for GitHub (#1531) — the answer says so.
   var notice = r.data && r.data.notice;
