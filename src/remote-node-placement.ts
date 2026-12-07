@@ -133,7 +133,9 @@ export function ownNodePlacement(
 
 /**
  * One of `userId`'s own live nodes by its id or name (case-insensitive); with no reference, the person's only node.
- * Never anyone else's.
+ * Never anyone else's. Two nodes may share a name (a Mac installed again after a failed first try keeps the earlier,
+ * never-connected row): by name the online one is taken; when the name cannot tell them apart (none online, or more
+ * than one) nothing is guessed — the answer asks for an id and lists them.
  */
 export function findOwnNode(
   directory: UserNodeDirectory,
@@ -149,17 +151,46 @@ export function findOwnNode(
   if (mine.length === 0) {
     return { ok: false, reason: '등록한 노드가 없습니다 — `agent install`로 내 맥을 노드로 등록하세요.' };
   }
+  const listed = (nodes: readonly UserNode[]) =>
+    nodes
+      .map((n) => {
+        let online = false;
+        try {
+          online = directory.isOnline(n.id);
+        } catch {
+          online = false;
+        }
+        return `\`${n.name}\` \`${n.id}\` ${online ? '온라인' : '오프라인'}`;
+      })
+      .join(', ');
   if (ref === undefined || ref === '') {
     if (mine.length === 1) return { ok: true, node: mine[0] };
+    const repeated = new Set(mine.map((n) => n.name.toLowerCase())).size < mine.length;
     return {
       ok: false,
-      reason: `노드가 ${mine.length}대입니다 — 이름을 붙여 주세요 (${mine.map((n) => `\`${n.name}\``).join(', ')}).`,
+      reason: repeated
+        ? `노드가 ${mine.length}대이고 이름이 겹칩니다 — id로 골라 주세요 (${listed(mine)}).`
+        : `노드가 ${mine.length}대입니다 — 이름을 붙여 주세요 (${mine.map((n) => `\`${n.name}\``).join(', ')}).`,
     };
   }
+  const byId = mine.find((n) => n.id === ref);
+  if (byId) return { ok: true, node: byId };
   const wanted = ref.toLowerCase();
-  const node = mine.find((n) => n.id === ref) ?? mine.find((n) => n.name.toLowerCase() === wanted);
-  if (!node) return { ok: false, reason: `내 노드 중에 \`${ref}\`가 없습니다.` };
-  return { ok: true, node };
+  const named = mine.filter((n) => n.name.toLowerCase() === wanted);
+  if (named.length === 0) return { ok: false, reason: `내 노드 중에 \`${ref}\`가 없습니다.` };
+  if (named.length === 1) return { ok: true, node: named[0] };
+  const live = named.filter((n) => {
+    try {
+      return directory.isOnline(n.id);
+    } catch {
+      return false;
+    }
+  });
+  if (live.length === 1) return { ok: true, node: live[0] };
+  return {
+    ok: false,
+    reason: `\`${ref}\` 이름의 노드가 ${named.length}대입니다 — id로 골라 주세요 (${listed(named)}).`,
+  };
 }
 
 /** The person's first own node that is online now, else their first (oldest) one; never anyone else's. */
