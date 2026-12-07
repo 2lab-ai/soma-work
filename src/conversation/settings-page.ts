@@ -751,7 +751,7 @@ function preferencesTab(): string {
 </div>`;
 }
 
-// Tab hooks: a tab loads its data the first time it is shown.
+// Tab hooks: a tab loads its data the first time it is shown (노드: every time, and while open — ndShown).
 const TAB_HOOKS_JS = String.raw`
 function onTabShown(id) {
   if (id === 'memory' && !_memLoaded) loadMemory();
@@ -762,7 +762,7 @@ function onTabShown(id) {
   if (id === 'task-queue' && !_tqLoaded) loadTaskQueue();
   if (id === 'workers' && !_wkLoaded) loadWorkers();
   if (id === 'llmux-keys' && !_lkLoaded) loadLlmuxKeys();
-  if (id === 'nodes' && !_ndLoaded && typeof loadNodes === 'function') loadNodes();
+  if (id === 'nodes' && typeof ndShown === 'function') ndShown();
   if (id === 'layout' && !_layLoaded) loadLayout();
   if (id === 'dictation' && !_dicLoaded) loadDictationTab();
 }
