@@ -200,6 +200,23 @@ describe('forecastEmpty', () => {
     expect(forecastEmpty(0, 0.5, [{ at: T0_S + 3600, gain: 2 }], T0_S, undefined, 900)).toBe(T0_S);
   });
 
+  it('spends between two short-block returns instead of adding them up front (review round 3)', () => {
+    // Back 0.5 at +5m and 0.5 at +10m, 1/h: 0.5 − 5m of use + 0.5 at +10m = 0.9167 → empty 55m later (+65m).
+    expect(
+      forecastEmpty(
+        0,
+        1,
+        [
+          { at: T0_S + 300, gain: 0.5 },
+          { at: T0_S + 600, gain: 0.5 },
+        ],
+        T0_S,
+        undefined,
+        900,
+      ),
+    ).toBeCloseTo(T0_S + 3900, 6);
+  });
+
   it('is now when nothing is left, and undefined at zero pace or beyond the horizon', () => {
     expect(forecastEmpty(0, 0, [], T0_S)).toBe(T0_S);
     expect(forecastEmpty(1, 0, [], T0_S)).toBeUndefined();

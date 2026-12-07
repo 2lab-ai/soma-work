@@ -2476,5 +2476,6 @@
   "알림을 보내지 못했습니다 — ": "Alert not posted — ",
   "확인했습니다 — 알림 채널에 보냈습니다 (": "Checked — posted to the alert channel (",
   "확인했습니다 — 보내지 않았습니다: ": "Checked — not posted: ",
-  "확인했습니다 — 바닥날 것 같은 프로바이더가 없어 보낸 알림이 없습니다": "Checked — no provider is set to run out, so nothing was posted"
+  "확인했습니다 — 바닥날 것 같은 프로바이더가 없어 보낸 알림이 없습니다": "Checked — no provider is set to run out, so nothing was posted",
+  ": 아직 예측이 없습니다 — 첫 측정 뒤 1시간이 지나야 나옵니다": ": no forecast yet — it comes an hour after the first measurement"
 }

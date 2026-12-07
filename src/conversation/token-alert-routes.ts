@@ -133,7 +133,13 @@ function parsePatch(raw: Record<string, unknown>): { patch: TokenAlertSettingsPa
   }
   if ('mentions' in raw) {
     if (raw.mentions === null) patch.mentions = null;
-    else {
+    else if (
+      typeof raw.mentions !== 'string' &&
+      !(Array.isArray(raw.mentions) && raw.mentions.every((m) => typeof m === 'string'))
+    ) {
+      // Never read a malformed value as "mention nobody".
+      return { error: 'mentions는 문자열, 문자열 목록, 또는 null(관리자 전원)입니다' };
+    } else {
       const users = knownUsers();
       // A name names one person or nobody: two people called "kim" are not guessed between.
       const { mentions, invalid } = parseAlertMentions(raw.mentions, (name) => {

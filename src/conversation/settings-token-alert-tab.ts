@@ -114,12 +114,15 @@ function taSummary() {
   if (last.unavailable) return groupCard('지금', '', '<p class="lock">잴 수 없습니다: ' + esc(last.unavailable) + '</p>');
   var atS = last.at / 1000;
   var alerts = last.groups.filter(function(g) { return g.alert; });
-  var state = alerts.length ? (alerts.some(function(g) { return g.remaining !== undefined && g.remaining <= 1e-9; }) ? '바닥남' : '곧 바닥') : '여유';
+  var unmeasured = last.groups.filter(function(g) { return g.budget && (g.remaining === undefined || g.unitsPerHour === undefined); });
+  var state = alerts.length ? (alerts.some(function(g) { return g.remaining !== undefined && g.remaining <= 1e-9; }) ? '바닥남' : '곧 바닥') : unmeasured.length ? '측정 중' : '여유';
   var headline;
   if (alerts.length) {
     headline = alerts.map(function(g) {
       return g.emptyAt !== undefined && g.emptyAt > atS ? g.label + ' ' + taDur(g.emptyAt - atS) + ' 뒤 바닥' : g.label + ' 바닥남';
     }).join(' · ');
+  } else if (unmeasured.length) {
+    headline = unmeasured.map(function(g) { return g.label; }).join(' · ') + ': 아직 예측이 없습니다 — 첫 측정 뒤 1시간이 지나야 나옵니다';
   } else {
     headline = (_ta.effective.thresholdHours || 3) + '시간 안에 바닥날 프로바이더가 없습니다';
   }

@@ -327,12 +327,20 @@ describe('TokenBurnMonitor', () => {
   it('a thread it can no longer post to is dropped and the alert goes out fresh (review #3)', async () => {
     const m = monitor();
     await openEpisode(m);
-    failPost = (_channel, threadTs) => (threadTs === 'ts1' ? 'is_archived' : undefined);
+    // The root message was deleted: its thread is gone, the channel still takes a new alert.
+    failPost = (_channel, threadTs) => (threadTs === 'ts1' ? 'thread_not_found' : undefined);
     now = T0 + 2 * HOUR;
     status = { ok: true, status: llmux(0.97, 0.97) };
     const r = await m.check('schedule');
     expect(r.posts[0]).toMatchObject({ kind: 'alert', channel: 'C_REPORTS' });
     expect(m.episodes().claude?.ts).not.toBe('ts1');
+    // The channel itself is archived: nothing can be posted, and no episode is left stuck behind.
+    failPost = (channel) => (channel === 'C_REPORTS' ? 'is_archived' : undefined);
+    now = T0 + 3 * HOUR;
+    status = { ok: true, status: llmux(0.99, 0.99) };
+    const archived = await m.check('schedule');
+    expect(archived.posts[0]).toMatchObject({ kind: 'failed', reason: 'is_archived' });
+    expect(m.episodes()).toEqual({});
   });
 
   it('a channel changed in settings gets its own alert instead of a reply in the old thread (review #3)', async () => {
@@ -367,6 +375,53 @@ describe('TokenBurnMonitor', () => {
       ),
     };
   }
+
+  it('with no channel left to post to, the old thread gets nothing and the episode ends (review round 3)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    const before = posts.length;
+    const noChannel = monitor();
+    (noChannel as any).deps.defaults = () => ({ admins: ['U_ADMIN1'] }); // release-notes channel unset
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.97, 0.97) };
+    const r = await noChannel.check('schedule');
+    expect(r.posts[0]).toMatchObject({ kind: 'skipped', reason: 'no alert channel configured' });
+    expect(posts).toHaveLength(before);
+    expect(noChannel.episodes()).toEqual({});
+  });
+
+  it('says it could not read the session records instead of "no turns" (review round 3)', async () => {
+    const m = monitor();
+    (m as any).deps.readEvents = async () => {
+      throw new Error('database is locked');
+    };
+    await openEpisode(m);
+    expect(posts[1].text).toContain('세션 기록을 읽지 못해');
+    expect(posts[1].text).not.toContain('끝난 Claude 턴이 없습니다');
+  });
+
+  it('drops a stored reading that is not one (review round 3)', () => {
+    fs.writeFileSync(
+      path.join(dir, 'token-burn-state.json'),
+      JSON.stringify({
+        version: 1,
+        samples: [
+          {
+            at: T0,
+            accounts: [
+              { key: 'claude|a', group: 'claude', label: 'a', weight: 1, utilization: 0.5 },
+              { key: 'claude|b', group: 'claude', label: 'b', weight: 1, utilization: 'lots' },
+              null,
+            ],
+          },
+        ],
+        history: [],
+        episodes: {},
+      }),
+    );
+    const state = new TokenBurnState(dir);
+    expect(state.samples[0].accounts.map((a) => a.key)).toEqual(['claude|a']);
+  });
 
   it('reports a channel it cannot find instead of opening an episode', async () => {
     settings = { ...settings, channel: '#missing' };

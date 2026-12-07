@@ -147,6 +147,20 @@ describe('토큰 알림 tab — what it draws', () => {
     expect(t.taSummary()).toContain('잴 수 없습니다: auth mode is cct');
   });
 
+  it('an unmeasured provider reads 측정 중, never "nothing runs out" (review round 3)', () => {
+    const t = load<any>(FNS, { adminModeOn: () => true });
+    const fresh = data();
+    fresh.monitor.last.groups = [
+      { group: 'claude', label: 'Claude', budget: true, alert: false, remaining: 1, total: 2 },
+      { group: 'codex', label: 'Codex', budget: true, alert: false, unitsPerHour: 0.01, remaining: 1, total: 2 },
+    ] as any;
+    t.setTa(fresh);
+    const html: string = t.taSummary();
+    expect(html).toContain('<span class="ta-state">측정 중</span>');
+    expect(html).toContain('Claude: 아직 예측이 없습니다');
+    expect(html).not.toContain('바닥날 프로바이더가 없습니다');
+  });
+
   it('draws one bar per hourly check, the alerting ones marked', () => {
     const t = load<any>(FNS, { adminModeOn: () => true });
     t.setTa(data());

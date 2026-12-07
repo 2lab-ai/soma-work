@@ -148,7 +148,8 @@ export interface DetailInput {
   phase: 'start' | 'update';
   group: GroupStatus;
   all: readonly GroupStatus[];
-  top: readonly TopSessionLine[];
+  /** null = the session records could not be read (not the same as none). */
+  top: readonly TopSessionLine[] | null;
   atS: number;
   measurement?: BurnMeasurement;
 }
@@ -192,7 +193,9 @@ export function detailMessage(input: DetailInput): string {
   );
   lines.push('', '*프로바이더별*', ...input.all.map((row) => mapRow(row, atS)));
   lines.push('', `*지난 1시간 ${name} 토큰을 가장 많이 쓴 세션*`);
-  if (input.top.length === 0) {
+  if (input.top === null) {
+    lines.push('세션 기록을 읽지 못해 이번에는 세션을 고르지 못했습니다 — 대시보드에서 직접 확인하세요.');
+  } else if (input.top.length === 0) {
     lines.push(`지난 1시간에 끝난 ${name} 턴이 없습니다 — 지금 도는 턴은 끝나야 집계됩니다.`);
   } else {
     input.top.forEach((s, i) => {

@@ -117,12 +117,30 @@ interface StateFile {
   episodes: Record<string, Episode>;
 }
 
+/** A stored account reading the measurement can use: an identity and numbers where it has numbers. */
+function validReading(r: unknown): r is BurnSample['accounts'][number] {
+  if (!r || typeof r !== 'object') return false;
+  const a = r as Record<string, unknown>;
+  const num = (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v));
+  return (
+    typeof a.key === 'string' &&
+    typeof a.group === 'string' &&
+    typeof a.label === 'string' &&
+    (a.weight === null || (typeof a.weight === 'number' && Number.isFinite(a.weight))) &&
+    num(a.utilization) &&
+    num(a.resetsAt) &&
+    num(a.tokens)
+  );
+}
+
 function parseState(raw: unknown): StateFile {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an object');
   const r = raw as Record<string, unknown>;
   if (r.version !== 1) throw new Error(`unknown version ${String(r.version)}`);
   const samples = Array.isArray(r.samples)
-    ? (r.samples as BurnSample[]).filter((s) => s && typeof s.at === 'number' && Array.isArray(s.accounts))
+    ? (r.samples as BurnSample[])
+        .filter((s) => s && typeof s.at === 'number' && Array.isArray(s.accounts))
+        .map((s) => ({ at: s.at, accounts: s.accounts.filter(validReading) }))
     : [];
   const history = Array.isArray(r.history)
     ? (r.history as HistoryRow[]).filter((h) => h && typeof h.at === 'number' && Array.isArray(h.groups))
@@ -365,7 +383,8 @@ export class TokenBurnMonitor {
     return result;
   }
 
-  private async topSessions(group: string, untilMs: number): Promise<TopSessionLine[]> {
+  /** The top sessions, or null when the metrics could not be read (not the same as none). */
+  private async topSessions(group: string, untilMs: number): Promise<TopSessionLine[] | null> {
     const sinceMs = untilMs - TOP_SESSIONS_WINDOW_MS;
     let events: MetricsEvent[];
     try {
@@ -374,7 +393,7 @@ export class TokenBurnMonitor {
       logger.warn('Token burn: metrics read failed — alert goes without sessions', {
         error: (error as Error)?.message,
       });
-      return [];
+      return null;
     }
     const rows = topSessionsByTokens(events, { sinceMs, untilMs, limit: 3, group, groupOf: this.deps.groupOfModel });
     return rows.map((row) => ({
@@ -422,6 +441,12 @@ export class TokenBurnMonitor {
       }
     }
     if (!targets.enabled) return { group: g.group, kind: 'skipped', reason: 'alerts are off' };
+    // No channel to post to any more (the setting and the release-notes channel both gone): nothing is posted, not
+    // even into the old thread, and the episode ends.
+    if (!targets.channel) {
+      if (episode) this.dropEpisode(g.group);
+      return { group: g.group, kind: 'skipped', reason: 'no alert channel configured' };
+    }
     const { slack } = this.deps;
     try {
       const channel = targets.channel ? await slack.resolveChannel(targets.channel) : null;

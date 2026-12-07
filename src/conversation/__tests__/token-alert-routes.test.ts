@@ -189,6 +189,15 @@ describe('token alert routes (토큰 알림 tab)', () => {
     expect(checks).toBe(0);
   });
 
+  it('never reads a malformed mentions value as "mention nobody" (review round 3)', async () => {
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
+    await call('PUT', URL, h, { mentions: 'U0SAUL0001' });
+    for (const mentions of [42, { a: 1 }, [1, 2], true]) {
+      expect((await call('PUT', URL, h, { mentions })).status).toBe(400);
+    }
+    expect(settings.get().mentions).toEqual(['U0SAUL0001']);
+  });
+
   it('runs a check by hand in admin mode', async () => {
     const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
     const res = await call('POST', `${URL}/check`, h, {});

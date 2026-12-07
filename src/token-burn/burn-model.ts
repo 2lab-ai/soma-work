@@ -272,11 +272,12 @@ export function forecastEmpty(
   let left = remaining;
   if (left <= EPS) {
     // Empty now, unless every block lifts within the grace: then the walk starts when they have.
-    const soon = ahead.filter((r) => r.at <= atS + graceS);
-    if (soon.length === 0) return atS;
-    left = soon.reduce((sum, r) => sum + r.gain, 0);
-    t = soon[soon.length - 1].at;
-    ahead = ahead.slice(soon.length);
+    // The walk below then spends between this and any later return, as it does everywhere else.
+    const first = ahead[0];
+    if (!first || first.at > atS + graceS) return atS;
+    left = first.gain;
+    t = first.at;
+    ahead = ahead.slice(1);
   }
   if (!(unitsPerHour > EPS)) return undefined;
   const perS = unitsPerHour / HOUR_S;
