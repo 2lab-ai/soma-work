@@ -47,25 +47,73 @@ describe('nodes that share a name', () => {
     expect(stored[OWNER]).toBe('node_new');
   });
 
-  it('none of them online, or more than one: no guess — the answer asks for an id and lists each', () => {
-    for (const online of [[], ['node_old', 'node_new']]) {
-      const found = findOwnNode(directoryOf([OLD, NEW, OTHER], online), OWNER, 'owner-mac');
-      expect(found.ok).toBe(false);
-      const reason = found.ok ? '' : found.reason;
-      expect(reason).toContain('node_old');
-      expect(reason).toContain('node_new');
-      expect(reason).not.toContain('node_other');
-    }
+  it('none of them online, or more than one: no guess — the answer asks for an id and lists each with its state', () => {
+    const none = findOwnNode(directoryOf([OLD, NEW, OTHER], []), OWNER, 'owner-mac');
+    expect(none.ok).toBe(false);
+    expect(none.ok ? '' : none.reason).toContain('`node_old` ⚪');
+    expect(none.ok ? '' : none.reason).toContain('`node_new` ⚪');
+    expect(none.ok ? '' : none.reason).not.toContain('node_other');
+    const both = findOwnNode(directoryOf([OLD, NEW, OTHER], ['node_old', 'node_new']), OWNER, 'owner-mac');
+    expect(both.ok).toBe(false);
+    expect(both.ok ? '' : both.reason).toContain('`node_old` 🟢');
+    expect(both.ok ? '' : both.reason).toContain('`node_new` 🟢');
   });
 
-  it('an id finds exactly that node, online or not', () => {
-    expect(findOwnNode(directoryOf([OLD, NEW], ['node_new']), OWNER, 'node_old')).toMatchObject({
+  it('a state that cannot be read is unknown, not offline: one online and one unreadable asks for an id (❔)', () => {
+    const dir = directoryOf([OLD, NEW], ['node_new']);
+    const found = findOwnNode(
+      {
+        ...dir,
+        isOnline: (id) => {
+          if (id === 'node_old') throw new Error('hub gone');
+          return dir.isOnline(id);
+        },
+      },
+      OWNER,
+      'owner-mac',
+    );
+    expect(found.ok).toBe(false);
+    expect(found.ok ? '' : found.reason).toContain('`node_old` ❔');
+    expect(found.ok ? '' : found.reason).toContain('`node_new` 🟢');
+  });
+
+  it('someone else\u2019s node of the same name, online, is never taken', () => {
+    const theirs: UserNode = { id: 'node_theirs', owner: 'U0OTHER', name: 'owner-mac', workRoot: '/Users/t/soma-work' };
+    const leaky: UserNodeDirectory = { ...directoryOf([OLD, theirs], ['node_theirs']), ownedBy: () => [OLD, theirs] };
+    expect(findOwnNode(leaky, OWNER, 'owner-mac')).toMatchObject({ ok: true, node: { id: 'node_old' } });
+    expect(findOwnNode(leaky, OWNER, 'node_theirs').ok).toBe(false);
+  });
+
+  it('an id finds exactly that node, online or not — even when another node is named like that id', () => {
+    const shadow: UserNode = { id: 'node_shadow', owner: OWNER, name: 'node_old', workRoot: '/Users/o/x' };
+    expect(findOwnNode(directoryOf([OLD, NEW, shadow], ['node_new', 'node_shadow']), OWNER, 'node_old')).toMatchObject({
       ok: true,
       node: { id: 'node_old' },
     });
+    // And the list a bare command answers with gives every id, so a name that reads like an id is no trap.
+    const listing = findOwnNode(directoryOf([OLD, shadow], []), OWNER, undefined);
+    expect(listing.ok ? '' : listing.reason).toContain('`node_old` `node_shadow`');
   });
 
-  it('no name given and the names repeat: the list says each id', () => {
+  it('the settings page sends ids: with exactId a name is not looked up', () => {
+    const stored: Record<string, string | undefined> = {};
+    const defaults: RunLocationDefaults = {
+      get: (u) => stored[u],
+      set: (u, id) => {
+        stored[u] = id ?? undefined;
+      },
+    };
+    const result = setDefaultRunLocation(directoryOf([NEW], ['node_new']), defaults, OWNER, 'owner-mac', {
+      exactId: true,
+    });
+    expect(result.ok).toBe(false);
+    expect(stored[OWNER]).toBeUndefined();
+    expect(
+      setDefaultRunLocation(directoryOf([NEW], ['node_new']), defaults, OWNER, 'node_new', { exactId: true }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it('no name given and several nodes: the list says each id and state', () => {
     const found = findOwnNode(directoryOf([OLD, NEW], ['node_new']), OWNER, undefined);
     expect(found.ok).toBe(false);
     const reason = found.ok ? '' : found.reason;

@@ -395,7 +395,8 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
         reply.status(400).send({ error: 'nodeId는 내 노드의 id이거나 null(메인)이어야 합니다' });
         return;
       }
-      const result = setDefaultRunLocation(services.userNodes, runLocation, person.userId, nodeId);
+      // The page sends ids: an id only — never a node whose name happens to read like that id.
+      const result = setDefaultRunLocation(services.userNodes, runLocation, person.userId, nodeId, { exactId: true });
       if (!result.ok) {
         reply.status(403).send({ error: result.reason });
         return;
