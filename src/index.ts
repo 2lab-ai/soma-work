@@ -83,6 +83,7 @@ import {
   broadcastTaskUpdate,
   broadcastWorkLog,
   getDashboardSessionUrl,
+  getViewerBaseUrl,
   initRecorder,
   matchSlackUsersByEmail,
   recordExecutiveSummaryTurn,
@@ -294,6 +295,7 @@ import { planGoalObjective } from './task-turn/task-goal';
 import type { TaskPlanDoc } from './task-turn/task-plan';
 import { createSlackPlanDecider } from './task-turn/task-plan-decision';
 import { createDashboardStopHandler } from './task-turn/task-stop';
+import { startTokenBurnMonitor, stopTokenBurnMonitor } from './token-burn/boot';
 import { getTokenManager } from './token-manager';
 import { buildThreadPermalink } from './turn-notifier';
 import type { ConversationSession } from './types';
@@ -2314,6 +2316,24 @@ async function start() {
       logger.warn('Failed to start report scheduler (non-critical)', error);
     }
 
+    // Token burn monitor: hourly, each provider's pace in plan-weighted account-equivalents; when one is forecast to
+    // run out within the admin's threshold (3 h), an alert to the admin's channel with the top 3 sessions in its thread.
+    try {
+      startTokenBurnMonitor({
+        client: app.client,
+        dataDir: DATA_DIR,
+        sessionUrl: (ownerId, sessionKey) => getDashboardSessionUrl(ownerId, sessionKey),
+        sessionTitle: (sessionKey) => claudeHandler.getSessionRegistry().getSessionByKey(sessionKey)?.title,
+        settingsUrl: () => {
+          const base = getViewerBaseUrl().replace(/\/+$/, '');
+          return base ? `${base}/dashboard/settings#token-alert` : undefined;
+        },
+      });
+      timing('Token burn monitor initialized');
+    } catch (error) {
+      logger.warn('Failed to start token burn monitor (non-critical)', error);
+    }
+
     // A host turn in a session's thread (cron, #929 PR watch): a real say that posts to Slack — noopSay silently
     // discarded the model's output.
     const makeSay = (channel: string, threadTs?: string) => {
@@ -2996,6 +3016,7 @@ async function start() {
       try {
         stopReportScheduler();
         stopLinkLeakReport();
+        stopTokenBurnMonitor();
 
         // Stop cron scheduler
         if (cronScheduler) {

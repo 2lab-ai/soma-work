@@ -67,6 +67,7 @@ src/
 ├── persona/         # 봇 페르소나
 ├── sandbox/         # 실행 샌드박스 게이트
 ├── metrics/         # 토큰/비용 텔레메트리
+├── token-burn/      # 토큰 소진 알림: 매시간 프로바이더별 속도(플랜 가중 계정분) → 소진 예측 → 기준 시간(기본 3h) 안이면 알림 채널 + 스레드에 최근 1시간 토큰 상위 세션 3개
 ├── process-monitor/ # 세션별 Claude Code 프로세스 트리 CPU·메모리 · 일시중지/재개 · 노드 가용량 (ADR 0003)
 ├── remote-node/     # 원격 실행 노드의 메인 쪽: 등록 토큰 · 노드 등록부 · control/data 연결 허브 · 라우트 · install.sh (#1529) · 노드 턴(턴 토큰 · LLM 프록시 · git 자격 원장, #1531) · 노드 카드 MCP(통과 기록 · 중계 종단 · SDK MCP 게이트 · 파일 다리, #1532) · 노드 프로필(상대 폴더 · 플러그인 묶음 제공 · 업로드 · 샌드박스 스위치, #1533) · 경로 사실 RPC(`workspace-host.ts`)와 디스패치(소유자 검사 · 관리자 턴 알림 · 턴 기록, #1534) — 스위치가 켜졌을 때만 지연 로드. 사용자 배치 규칙(내 카드 · 내 노드 · 첫 턴 전 계획 · 고정, #1535)은 원격 코드가 아닌 `src/remote-node-placement.ts`
 ├── notification-channels/  # Slack·DM·Telegram·Webhook 출력 라우팅
