@@ -475,6 +475,19 @@ describe('TokenBurnMonitor', () => {
     expect(a).toBe(b);
   });
 
+  it('a channel changed to one it cannot find ends the episode — nothing more to the old thread (review round 5)', async () => {
+    const m = monitor();
+    await openEpisode(m);
+    const before = posts.length;
+    settings = { ...settings, channel: '#gone' };
+    now = T0 + 2 * HOUR;
+    status = { ok: true, status: llmux(0.97, 0.97) };
+    const r = await m.check('schedule');
+    expect(r.posts[0]).toMatchObject({ kind: 'failed', reason: 'channel #gone not found' });
+    expect(posts).toHaveLength(before);
+    expect(m.episodes()).toEqual({});
+  });
+
   it('reports a channel it cannot find instead of opening an episode', async () => {
     settings = { ...settings, channel: '#missing' };
     const m = monitor();

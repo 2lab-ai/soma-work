@@ -109,6 +109,20 @@ describe('TokenAlertSettings', () => {
     expect(new TokenAlertSettings(dir).get().channel).toBeNull();
   });
 
+  it('a stored mention list with a bad entry falls back to the admins, never to nobody (review round 5)', () => {
+    fs.writeFileSync(
+      path.join(dir, TOKEN_ALERT_SETTINGS_FILE),
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        channel: '#ai',
+        mentions: ['@no such person'],
+        thresholdHours: null,
+      }),
+    );
+    expect(new TokenAlertSettings(dir).get().mentions).toBeNull();
+  });
+
   it('never overwrites a file it could not read', () => {
     fs.writeFileSync(path.join(dir, TOKEN_ALERT_SETTINGS_FILE), '{ not json');
     const s = new TokenAlertSettings(dir);

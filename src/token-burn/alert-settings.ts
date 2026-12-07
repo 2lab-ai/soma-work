@@ -126,7 +126,11 @@ function parseFile(raw: unknown): TokenAlertSettingsData {
   const r = raw as Record<string, unknown>;
   if (r.version !== 1) throw new Error(`unknown version ${String(r.version)}`);
   const channel = r.channel === null || r.channel === undefined ? null : (parseAlertChannel(r.channel) ?? null);
-  const mentions = Array.isArray(r.mentions) ? parseAlertMentions(r.mentions).mentions.slice(0, MAX_MENTIONS) : null;
+  // A stored list with an entry that is not a mention is not read as "fewer people": the admins apply until it is fixed.
+  const stored = Array.isArray(r.mentions) ? parseAlertMentions(r.mentions) : null;
+  if (stored && stored.invalid.length > 0)
+    warn('Token alert settings: stored mentions unreadable — the admins apply', stored.invalid);
+  const mentions = stored && stored.invalid.length === 0 ? stored.mentions.slice(0, MAX_MENTIONS) : null;
   const threshold = r.thresholdHours === null ? null : (parseThresholdHours(r.thresholdHours) ?? null);
   return { version: 1, enabled: r.enabled !== false, channel, mentions, thresholdHours: threshold };
 }

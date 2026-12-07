@@ -110,6 +110,8 @@ export interface Episode {
   lastPostAt: number;
   /** The record reply has not reached the thread yet: the next update in the thread carries it. */
   recordPending?: true;
+  /** The alert channel as configured when the episode opened (`#name` or id): a different one now ends it. */
+  target?: string;
 }
 
 interface StateFile {
@@ -437,6 +439,12 @@ export class TokenBurnMonitor {
       this.dropEpisode(g.group);
       episode = undefined;
     }
+    // The admin pointed alerts elsewhere: nothing more goes to the old thread — no update, no 해소 — even when the
+    // new channel cannot be found (the people of the old channel may no longer be meant to read it).
+    if (episode && episode.target !== undefined && episode.target !== targets.channel) {
+      this.dropEpisode(g.group);
+      episode = undefined;
+    }
     if (!g.alert) {
       if (!episode) return undefined;
       if (!clears(g, atS, targets.thresholdHours)) {
@@ -517,6 +525,7 @@ export class TokenBurnMonitor {
           ts: root.ts as string,
           lastPostAt: atMs,
           recordPending: true,
+          ...(targets.channel ? { target: targets.channel } : {}),
         };
       });
       // A detail that fails is carried by the next hourly update; a record that fails is posted with it (recordPending).
