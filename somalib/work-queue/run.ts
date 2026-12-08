@@ -4,7 +4,7 @@
  * free-text note for them. The host turns them into the lane's channel thread (`src/work-queue/lane-threads.ts`).
  *
  * Every value that reaches a Slack message is checked here to a shape that carries no markup: a repo, a branch, a
- * commit, a version, a work key, an http(s) link without `<`, `>` or `|`.
+ * commit, a version, a work key, an http(s) link without `<`, `>` or `|`, a Slack user or user-group ID.
  */
 import { normalizeWorkKey } from './keys';
 
@@ -27,6 +27,13 @@ export type RunIssueStatus = (typeof RUN_ISSUE_STATUSES)[number];
 export interface RunIssue {
   key: string;
   status: RunIssueStatus;
+  /**
+   * The people who must act on this issue (its owner, say), as the producer names them: Slack user (`U…` / `W…`) or
+   * user-group (`S…`) IDs, at most {@link RUN_NOTIFY_MAX}, each once, in the producer's order. The host mentions them
+   * once, in the run's result reply — who they are and whom to fall back on is the producer's to know, never the
+   * host's. Stored only when there is someone to mention: a kept progress never holds an empty list.
+   */
+  notify?: string[];
 }
 
 /** One progress report as the producer sends it: every field optional, at least one present. */
@@ -50,6 +57,8 @@ export interface WorkQueueProgress extends Omit<RunProgressUpdate, 'started'> {
 
 /** Issues one run lists at most. */
 export const RUN_ISSUES_MAX = 50;
+/** People one issue names at most (`notify`). */
+export const RUN_NOTIFY_MAX = 10;
 const COUNT_MAX = 100_000;
 
 const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -57,6 +66,8 @@ const BRANCH_RE = /^[A-Za-z0-9._][A-Za-z0-9._/-]{0,99}$/;
 const SHA_RE = /^[0-9a-f]{7,40}$/;
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$/;
 const LINK_RE = /^https?:\/\/[^\s<>|]{1,500}$/;
+/** A Slack user (`U…`, `W…`) or user-group (`S…`) ID. */
+const NOTIFY_ID_RE = /^[UWS][A-Z0-9]{2,20}$/;
 
 type Parsed<T, K extends string> = ({ ok: true } & Record<K, T>) | { ok: false; message: string };
 
@@ -92,6 +103,41 @@ export function parseRunDeploy(raw: unknown): Parsed<WorkQueueDeploy, 'deploy'> 
   };
 }
 
+/**
+ * A stored `notify` read by type: the Slack IDs in it, each once, in order, at most {@link RUN_NOTIFY_MAX} — anything
+ * else in it is left out, and a value that is no list reads as nobody. Never throws: the ledger reads progress without
+ * checking it, so whoever reads a stored list (the ledger's reader, the host before it writes a mention) reads it
+ * through here.
+ */
+export function readRunNotify(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const ids: string[] = [];
+  for (const id of raw) {
+    if (ids.length >= RUN_NOTIFY_MAX) break;
+    if (typeof id === 'string' && NOTIFY_ID_RE.test(id) && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** `notify` as a report sends it: every item an ID, at most {@link RUN_NOTIFY_MAX} as sent; kept each once, in order. */
+function parseNotify(raw: unknown, key: string): { ok: true; notify: string[] } | { ok: false; message: string } {
+  if (!Array.isArray(raw) || raw.length > RUN_NOTIFY_MAX) {
+    return { ok: false, message: `\`notify\` is a list of at most ${RUN_NOTIFY_MAX} Slack IDs (${key}).` };
+  }
+  const notify: string[] = [];
+  for (const item of raw) {
+    const id = typeof item === 'string' ? item.trim() : '';
+    if (!NOTIFY_ID_RE.test(id)) {
+      return {
+        ok: false,
+        message: `Not a Slack user (U…, W…) or user-group (S…) ID in \`notify\` of ${key}: ${String(item).slice(0, 40)}.`,
+      };
+    }
+    if (!notify.includes(id)) notify.push(id);
+  }
+  return { ok: true, notify };
+}
+
 function count(raw: unknown): number | undefined | false {
   if (raw === undefined) return undefined;
   return Number.isInteger(raw) && (raw as number) >= 0 && (raw as number) <= COUNT_MAX ? (raw as number) : false;
@@ -114,7 +160,7 @@ export function parseRunProgress(raw: unknown): Parsed<RunProgressUpdate, 'progr
   if (cases !== undefined) progress.cases = cases;
   if (r.issues !== undefined) {
     if (!Array.isArray(r.issues) || r.issues.length > RUN_ISSUES_MAX) {
-      return { ok: false, message: `\`issues\` is a list of at most ${RUN_ISSUES_MAX} {key, status}.` };
+      return { ok: false, message: `\`issues\` is a list of at most ${RUN_ISSUES_MAX} {key, status, notify?}.` };
     }
     const issues: RunIssue[] = [];
     for (const item of r.issues) {
@@ -126,8 +172,16 @@ export function parseRunProgress(raw: unknown): Parsed<RunProgressUpdate, 'progr
         return { ok: false, message: `\`status\` is one of ${RUN_ISSUE_STATUSES.join(', ')} (${key}).` };
       }
       const at = issues.findIndex((x) => x.key === key);
-      if (at >= 0) issues[at] = { key, status };
-      else issues.push({ key, status });
+      // Left out = say nothing about who (the merge keeps the earlier list); a list, even an empty one, replaces it.
+      let notify = at >= 0 ? issues[at].notify : undefined;
+      if (i.notify !== undefined) {
+        const named = parseNotify(i.notify, key);
+        if (!named.ok) return named;
+        notify = named.notify;
+      }
+      const issue: RunIssue = { key, status, ...(notify ? { notify } : {}) };
+      if (at >= 0) issues[at] = issue;
+      else issues.push(issue);
     }
     progress.issues = issues;
   }
@@ -146,8 +200,10 @@ export function parseRunProgress(raw: unknown): Parsed<RunProgressUpdate, 'progr
 
 /**
  * The progress after one more report: the fields it names replace the old ones, and the issues it names take their
- * new status in place (a key named for the first time goes last). Never drops a key — a report that would take the
- * run past {@link RUN_ISSUES_MAX} issues is refused by the ledger (`setProgress`), not cut here.
+ * new status in place (a key named for the first time goes last). An issue named without `notify` keeps the people it
+ * had; with a list it takes that list, and an empty one leaves it with nobody (the field goes). Never drops a key — a
+ * report that would take the run past {@link RUN_ISSUES_MAX} issues is refused by the ledger (`setProgress`), not cut
+ * here.
  *
  * `held`: the entry holds its lane. Only then can the report be the start of the QA work (`startedAt`) — a run still
  * waiting for its turn has not begun, whatever it says.
@@ -171,8 +227,11 @@ export function mergeProgress(
     const issues = [...(prev?.issues ?? [])];
     for (const i of update.issues) {
       const at = issues.findIndex((x) => x.key === i.key);
-      if (at >= 0) issues[at] = { ...i };
-      else issues.push({ ...i });
+      // Left out: the people it had. A list, even an empty one, replaces them. Either way only IDs are kept.
+      const notify = readRunNotify(i.notify !== undefined ? i.notify : at >= 0 ? issues[at].notify : undefined);
+      const issue: RunIssue = { key: i.key, status: i.status, ...(notify.length > 0 ? { notify } : {}) };
+      if (at >= 0) issues[at] = issue;
+      else issues.push(issue);
     }
     next.issues = issues;
   }
