@@ -249,4 +249,20 @@ describe('the node card’s processes, from its node (RN-6)', () => {
     expect(seen[2]).toEqual([]);
     expect(h.latest('C1:a')).toBeNull();
   });
+
+  it('#1642 — what the node cards use on each node: the live turns’ last trees summed by node; an ended turn counts nowhere', async () => {
+    const a = nodeTurn('C1:a', 'node_a', [proc(200), proc(400, { ppid: 200, depth: 1, role: 'child' })]);
+    const b = nodeTurn('C1:b', 'node_a', [proc(250)]);
+    const c = nodeTurn('C2:c', 'node_b', [proc(300)]);
+    const callers = [a.caller, b.caller, c.caller];
+    const h = host([], { callers: () => callers });
+    expect(h.usageByNode().size).toBe(0);
+    await h.sampleAll();
+    // snapshotOf gives each card 6% CPU and 200 MB; the process count is its tree's.
+    expect(h.usageByNode().get('node_a')).toEqual({ cards: 2, processCount: 3, cpuPercent: 12, rssBytes: 400_000_000 });
+    expect(h.usageByNode().get('node_b')).toEqual({ cards: 1, processCount: 1, cpuPercent: 6, rssBytes: 200_000_000 });
+    callers.splice(1, 2);
+    expect(h.usageByNode().get('node_a')).toEqual({ cards: 1, processCount: 2, cpuPercent: 6, rssBytes: 200_000_000 });
+    expect(h.usageByNode().has('node_b')).toBe(false);
+  });
 });

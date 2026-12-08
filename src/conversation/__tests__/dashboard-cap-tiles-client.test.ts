@@ -46,7 +46,7 @@ interface Api {
   capRowHtml(name: string, v: number, text: string, tone?: string): string;
   capLlmTileHtml(v: unknown): string;
   capNodeTileHtml(nv: unknown): string;
-  capOtherTileHtml(nodes?: unknown, cards?: unknown): string;
+  capOtherTileHtml(nodes?: unknown): string;
   paintCapTiles(): void;
   toggleCapTile(which: string): void;
   capOpenTile(): string;
@@ -56,7 +56,6 @@ interface Api {
 }
 
 const calls: string[] = [];
-const sessionCache: Record<string, unknown> = Object.create(null);
 let adminMode = false;
 function load(): Api {
   const inject: Record<string, unknown> = {
@@ -65,12 +64,11 @@ function load(): Api {
     paintCapacity: () => calls.push('paintCapacity'),
     loadNodeView: (scan: boolean) => calls.push(`loadNodeView:${scan}`),
     paintNodeDetail: () => calls.push('paintNodeDetail'),
-    _sessionCache: sessionCache,
     _isAdminModeOn: () => adminMode,
     PROCS_CONTROL_TIMEOUT_MS: 15000,
   };
   const names = Object.keys(inject);
-  const body = `${VIEW_LAYOUT_CLIENT_JS}\n${['_capOpen', '_nodeView', '_otherNodes', '_otherNodesLoading'].map(clientVar).join('\n')}\n${FNS.map(clientFn).join('\n')}\nreturn { ${FNS.join(', ')}, __set: function(n, v) { eval(n + " = v"); }, __get: function(n) { return eval(n); } };`;
+  const body = `${VIEW_LAYOUT_CLIENT_JS}\n${['_capOpen', '_nodeView', '_otherNodes', '_otherNodesScope', '_otherNodesLoading'].map(clientVar).join('\n')}\n${FNS.map(clientFn).join('\n')}\nreturn { ${FNS.join(', ')}, __set: function(n, v) { eval(n + " = v"); }, __get: function(n) { return eval(n); } };`;
   return new Function(...names, body)(...names.map((n) => inject[n])) as Api;
 }
 
@@ -160,56 +158,80 @@ describe('the tiles (#1556)', () => {
   it('other nodes: none connected — before the list, without the remote-node routes, or an empty list', () => {
     const { capOtherTileHtml } = load();
     expect(capOtherTileHtml()).toContain('연결된 노드 없음');
-    expect(capOtherTileHtml(null, [])).toContain('연결된 노드 없음');
-    expect(capOtherTileHtml([], [])).toContain('연결된 노드 없음');
+    expect(capOtherTileHtml(null)).toContain('연결된 노드 없음');
+    expect(capOtherTileHtml([])).toContain('연결된 노드 없음');
   });
 
-  // #1642 — the viewer's remote nodes (the settings 노드 tab's list): online or offline, and what soma-work runs there
-  // (the board's node cards, RN-6).
+  // #1642 — the viewer's remote nodes (the settings 노드 tab's list), each with what its node cards use now (`usage`,
+  // from the host — never the board, which may show another person's cards).
   const NODES = [
-    { id: 'node_a', name: 'mini', online: true, cores: 18, memBytes: 64 * GiB },
     { id: 'node_b', name: 'laptop', online: false, cores: 8, memBytes: 16 * GiB },
-  ];
-  const CARDS = [
-    { sessionKey: 'K1', procUsage: { nodeId: 'node_a', processCount: 5, cpuPercent: 900, rssBytes: GiB } },
-    { sessionKey: 'K2', procUsage: { nodeId: 'node_a', processCount: 2, cpuPercent: 360, rssBytes: GiB } },
-    { sessionKey: 'K3', procUsage: { nodeId: 'local', processCount: 40, cpuPercent: 50, rssBytes: GiB } },
-    { sessionKey: 'K4' },
+    {
+      id: 'node_a',
+      name: 'mini',
+      online: true,
+      cores: 18,
+      memBytes: 64 * GiB,
+      usage: { cards: 2, processCount: 7, cpuPercent: 1260, rssBytes: 2 * GiB },
+    },
   ];
 
-  it('other nodes: each node online or offline; its cards’ processes and their CPU against its cores', () => {
-    const html = load().capOtherTileHtml(NODES, CARDS);
+  it('other nodes: each node online or offline; its own cards, processes and CPU against its cores', () => {
+    const html = load().capOtherTileHtml(NODES);
     expect(html).not.toContain('연결된 노드 없음');
     expect(html).toContain('기타 노드 가용량');
     expect(html).toContain('온라인 1 / 2');
-    // 900% + 360% of 18 cores = 70% of the node: amber.
+    // 1260% of 18 cores = 70% of the node: amber. The busy node comes first.
     expect(html).toMatch(/🟢 mini<\/span><span class="cap-meter is-low" style="--cap-v:70%"/);
-    expect(html).toContain('CPU 1260% · 18코어');
+    expect(html.indexOf('mini')).toBeLessThan(html.indexOf('laptop'));
+    expect(html).toContain('프로세스 7개 · CPU 1260%');
     expect(html).toMatch(/⚪ laptop<\/span><span class="cap-meter" style="--cap-v:0%"/);
     expect(html).toContain('오프라인');
-    // A main-host card (another node id) never counts toward a remote node.
     expect(html).toContain('작업 2개 · 프로세스 7개');
-  });
-
-  it('other nodes: online first; more than three nodes say how many more', () => {
-    const many = [
-      { id: 'n0', name: 'off0', online: false, cores: 4 },
-      ...Array.from({ length: 4 }, (_, i) => ({ id: `n${i + 1}`, name: `on${i + 1}`, online: true, cores: 4 })),
-    ];
-    const html = load().capOtherTileHtml(many, []);
-    expect(html.indexOf('on1')).toBeGreaterThan(-1);
-    expect(html).not.toContain('off0');
-    expect(html).toContain('<span class="cap-tile-note">+2</span>');
-    expect(html).toContain('작업 0개 · 프로세스 0개');
-  });
-
-  it('other nodes: a name is text, never markup', () => {
-    const html = load().capOtherTileHtml(
-      [{ id: 'x', name: '<img src=x onerror=alert(1)>', online: true, cores: 1 }],
-      [],
+    // Each row says the rest on hover: id, state, cores and memory, and its cards.
+    expect(html).toContain(
+      'title="mini (node_a)\n온라인 · 코어 18개 · 메모리 69GB\n작업 2개 · 프로세스 7개 · CPU 1260% · 메모리 2.1GB"',
     );
+    expect(html).toContain('title="laptop (node_b)\n오프라인 · 코어 8개 · 메모리 17GB"');
+  });
+
+  it('other nodes: an offline node’s last usage never counts; a node without usage reads zero', () => {
+    const html = load().capOtherTileHtml([
+      { id: 'x', name: 'gone', online: false, cores: 4, usage: { cards: 1, processCount: 9, cpuPercent: 400 } },
+      { id: 'y', name: 'idle', online: true, cores: 4 },
+    ]);
+    expect(html).toContain('작업 0개 · 프로세스 0개');
+    expect(html).toContain('프로세스 0개 · CPU 0%');
+  });
+
+  it('other nodes: busy first (most CPU first), then idle online, then offline; past three, +N names the rest', () => {
+    const busy = (id: string, cpu: number) => ({
+      id,
+      name: id,
+      online: true,
+      cores: 4,
+      usage: { cards: 1, processCount: 1, cpuPercent: cpu, rssBytes: 1 },
+    });
+    const many = [
+      { id: 'off0', name: 'off0', online: false, cores: 4 },
+      { id: 'idle1', name: 'idle1', online: true, cores: 4 },
+      busy('low2', 10),
+      busy('high3', 300),
+      { id: 'idle4', name: 'idle4', online: true, cores: 4 },
+    ];
+    const html = load().capOtherTileHtml(many);
+    const order = ['high3', 'low2', 'idle1'].map((n) => html.indexOf(`>🟢 ${n}<`));
+    expect(order.every((i) => i > -1)).toBe(true);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    expect(html).toContain('title="🟢 idle4\n⚪ off0">+2</span>');
+    expect(html).toContain('작업 2개 · 프로세스 2개');
+  });
+
+  it('other nodes: a name is text, never markup — in the row and on hover', () => {
+    const html = load().capOtherTileHtml([{ id: 'x', name: '<img src=x onerror=alert(1)>"', online: true, cores: 1 }]);
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;img');
+    expect(html).not.toMatch(/title="[^"]*"[^ >]/);
   });
 });
 
@@ -266,25 +288,32 @@ describe('the row (#1556)', () => {
     expect(doc.getElementById('node-detail').hidden).toBe(false);
   });
 
-  it('other nodes (#1642): the viewer’s nodes and the board’s node cards fill the tile; none leaves it empty', () => {
+  it('other nodes (#1642): the list fills the tile, none leaves it empty; a list of another admin mode is not shown', () => {
     const api = load();
     api.__set('_nodeView', NODE);
     api.paintCapTiles();
     const tile = doc.getElementById('cap-tile-other');
     expect(tile.classList.contains('is-empty')).toBe(true);
     expect(tile.innerHTML).toContain('연결된 노드 없음');
-    sessionCache.K1 = { sessionKey: 'K1', procUsage: { nodeId: 'node_a', processCount: 3, cpuPercent: 20 } };
-    api.__set('_otherNodes', [{ id: 'node_a', name: 'mini', online: true, cores: 18 }]);
+    api.__set('_otherNodes', [
+      { id: 'node_a', name: 'mini', online: true, cores: 18, usage: { cards: 1, processCount: 3 } },
+    ]);
+    api.__set('_otherNodesScope', 'off');
     api.paintCapTiles();
     expect(tile.classList.contains('is-empty')).toBe(false);
     expect(tile.getAttribute('aria-label')).toBe('기타 노드 가용량');
     expect(tile.innerHTML).toContain('🟢 mini');
     expect(tile.innerHTML).toContain('작업 1개 · 프로세스 3개');
+    // An admin's everyone-list, after leaving admin mode: not shown until the next read in this mode.
+    api.__set('_otherNodesScope', 'on');
+    api.paintCapTiles();
+    expect(tile.classList.contains('is-empty')).toBe(true);
+    expect(tile.innerHTML).not.toContain('mini');
+    api.__set('_otherNodesScope', 'off');
     api.__set('_otherNodes', []);
     api.paintCapTiles();
     expect(tile.classList.contains('is-empty')).toBe(true);
     expect(tile.getAttribute('aria-label')).toBe('기타 노드 가용량 — 연결된 노드 없음');
-    delete sessionCache.K1;
   });
 
   it('other nodes (#1642): the read — the list on 200; routes off (404) or signed out (401/403) empty it; a failed read keeps it', async () => {
@@ -323,8 +352,20 @@ describe('the row (#1556)', () => {
     }
     expect(doc.getElementById('cap-tile-other').classList.contains('is-empty')).toBe(true);
     adminMode = false;
+    answer = async () => ({ ok: true, status: 200, json: async () => ({ nodes: [{ id: 'mine' }] }) });
     await api.loadOtherNodes();
     expect(seen[seen.length - 1].mode).toBe('off');
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'mine' }]);
+    expect(api.__get('_otherNodesScope')).toBe('off');
+    // Admin mode turned off while an everyone-list was read: that answer is dropped.
+    adminMode = true;
+    answer = async () => {
+      adminMode = false;
+      return { ok: true, status: 200, json: async () => ({ nodes: [{ id: 'everyone' }] }) };
+    };
+    await api.loadOtherNodes();
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'mine' }]);
+    expect(api.__get('_otherNodesScope')).toBe('off');
   });
 
   it('other nodes (#1642): read on load, every 15 s and when the tab comes back', () => {
