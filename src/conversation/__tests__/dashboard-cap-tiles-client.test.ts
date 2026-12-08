@@ -223,7 +223,9 @@ describe('the tiles (#1556)', () => {
     const order = ['high3', 'low2', 'idle1'].map((n) => html.indexOf(`>🟢 ${n}<`));
     expect(order.every((i) => i > -1)).toBe(true);
     expect(order).toEqual([...order].sort((x, y) => x - y));
-    expect(html).toContain('title="🟢 idle4 — 작업 0개 · 프로세스 0개 · CPU 0%\n⚪ off0 — 오프라인">+2</span>');
+    expect(html).toContain(
+      'title="idle4\n온라인 · 코어 4개\n작업 0개 · 프로세스 0개 · CPU 0% · 메모리 1KB\n\noff0\n오프라인 · 코어 4개">+2</span>',
+    );
     expect(html).toContain('작업 2개 · 프로세스 2개');
   });
 
@@ -244,8 +246,11 @@ describe('the tiles (#1556)', () => {
     );
     // A card whose processes were not read: the figures say so.
     expect(html).toContain('프로세스 3개+ · CPU 50%+');
-    expect(html).toContain('작업 2개 · 프로세스 3개+');
     expect(html).toContain('프로세스를 못 읽은 작업 1개');
+    // A memory figure missing an unread card is a floor too.
+    expect(html).toContain('메모리 1KB+');
+    // A node with no usage: the total of cards is a floor as well.
+    expect(html).toContain('작업 2개+ · 프로세스 3개+');
   });
 
   it('other nodes (R2): the hidden nodes behind +N show their figures on hover', () => {
@@ -257,7 +262,8 @@ describe('the tiles (#1556)', () => {
       usage: { cards: 1, processCount: 2, cpuPercent: cpu, rssBytes: 1, unread: 0 },
     });
     const html = load().capOtherTileHtml([busy('n1', 40), busy('n2', 30), busy('n3', 20), busy('n4', 10)]);
-    expect(html).toContain('title="🟢 n4 — 작업 1개 · 프로세스 2개 · CPU 10%">+1</span>');
+    // The same detail a shown row gives on hover: id, state, cores, its cards.
+    expect(html).toContain('title="n4\n온라인 · 코어 4개\n작업 1개 · 프로세스 2개 · CPU 10% · 메모리 1KB">+1</span>');
   });
 
   it('other nodes (R2): a name with $-patterns stays text inside the hover', () => {
