@@ -157,6 +157,8 @@ describe('the node’s loopback turn proxy', () => {
       if (frame.ch !== 'rpc' || frame.type !== 'call') return;
       if (frame.params.path === 'o/r.git' || frame.params.path === undefined) {
         reply({ ch: 'rpc', type: 'result', id: frame.id, result: { username: 'x-access-token', password: GIT_TOKEN } });
+      } else if (frame.params.path === 'esc/ape.git') {
+        reply({ ch: 'rpc', type: 'fail', id: frame.id, message: 'bad\u001b[31m words\rover\u0007 here' });
       } else {
         reply({ ch: 'rpc', type: 'fail', id: frame.id, message: 'not the session repository' });
       }
@@ -205,6 +207,21 @@ describe('the node’s loopback turn proxy', () => {
       expect(filled.code).not.toBe(0);
       expect(filled.stdout).not.toContain('password=');
       expect(filled.stderr).toContain('soma-agent: not the session repository');
+    }, 30_000);
+
+    it('#1646 — a refusal’s control characters never reach the terminal (ESC, CR, BEL dropped)', async () => {
+      fs.mkdirSync(path.join(root, 'home'));
+      const { turn } = fakeTurn(TOKEN, answerGit);
+      const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }));
+      const filled = await run(
+        'git',
+        ['credential', 'fill'],
+        env,
+        'protocol=https\nhost=github.com\npath=esc/ape.git\n\n',
+      );
+      expect(filled.code).not.toBe(0);
+      expect(filled.stderr).toContain('soma-agent: bad[31m wordsover here');
+      expect(filled.stderr).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
     }, 30_000);
 
     it('#1647 — git makes no template hooks for a turn: a clone or init in the card’s folder writes no `.git/hooks`', async () => {

@@ -105,6 +105,22 @@ describe('#1646 — a user placement carries the card’s repository', () => {
     expect(recorded).toEqual([]);
   });
 
+  it('bound at placement: a later change of the channel’s mapping moves nothing', () => {
+    let repos: readonly string[] = ['owner/one'];
+    const card = placedCard(() => repos);
+    expect(card.nodePlacement?.repo).toBe('owner/one');
+    repos = ['owner/two'];
+    expect(
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        sourceOf(() => repos),
+      ),
+    ).toBe(false);
+    expect(card.nodePlacement).toEqual({ ...BASE, repo: 'owner/one' });
+    expect(recorded.map((r) => r.repo)).toEqual(['owner/one']);
+  });
+
   it('with no repository source wired (the switches’ golden path) the placement is as before', () => {
     expect(placed()).toEqual(BASE);
   });
