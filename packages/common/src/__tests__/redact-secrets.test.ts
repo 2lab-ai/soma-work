@@ -313,6 +313,21 @@ describe('redactErrorText — an error as it may be shown to people', () => {
 
   // An error body that carries JSON as a string (`{"error":"{\"api_key\": \"…\"}"}`), or a stderr line with escaped
   // quotes: the same rule, its quotes JSON-escaped.
+  it('stays linear on a long run of backslashes after an escaped credential that does not end the text', () => {
+    // An unbounded end-of-text tail on the escaped value rescanned the whole backslash run on every step back:
+    // 128 KB took over a second, 1 MB over a minute, all of it blocking. The tail now takes at most three.
+    const bs = '\\';
+    const head = `{${bs}"api_key${bs}": ${bs}"abc123def456`;
+    const text = `${head}${bs.repeat(4 * 60_000 + 3)}\nX`;
+    const started = performance.now();
+    const out = redactErrorText(text);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(out.endsWith('\nX')).toBe(true);
+    for (let k = 0; k <= 9; k++) {
+      expect(redactErrorText(`x ${head}${bs.repeat(k)}`)).toBe(`x {${bs}"api_key${bs}": ${bs}"[REDACTED]${bs}"`);
+    }
+  });
+
   it('masks a quoted credential whose quotes are JSON-escaped — closed, cut off, or ended with the string around it', () => {
     expect(redactErrorText(String.raw`upstream said: {"error":"{\"api_key\": \"abc123def456\"}"}`)).toBe(
       String.raw`upstream said: {"error":"{\"api_key\": \"[REDACTED]\"}"}`,

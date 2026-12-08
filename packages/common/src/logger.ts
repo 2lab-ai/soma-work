@@ -189,8 +189,10 @@ export function redactErrorText(raw: string): string {
     // The same with its quotes JSON-escaped (`\"api_key\": \"…\"` — JSON carried in a string). The value ends at its
     // escaped closing quote, before the bare quote that ends the string around it, or at the end of the text; a quote
     // escaped one level deeper (`\\\"`) is inside it.
+    // A trailing run of backslashes is eaten four at a time by the value, so the end-of-text tail takes at most three:
+    // an unbounded tail rescans the whole run on every step back and goes quadratic on a run that does not end the text.
     .replace(
-      /(\\["'](?:authorization|[a-z0-9_-]*(?:key|token|secret|password|credential)s?)\\["']\s*:\s*)(?:\\"(?:\\\\(?:\\.|[^\\])|\\[^"\\]|[^"\\])*(?:\\"|(?=")|\\*$)|\\'(?:\\\\(?:\\.|[^\\])|\\[^'\\]|[^'\\])*(?:\\'|(?=')|\\*$))/gi,
+      /(\\["'](?:authorization|[a-z0-9_-]*(?:key|token|secret|password|credential)s?)\\["']\s*:\s*)(?:\\"(?:\\\\(?:\\.|[^\\])|\\[^"\\]|[^"\\])*(?:\\"|(?=")|\\{0,3}$)|\\'(?:\\\\(?:\\.|[^\\])|\\[^'\\]|[^'\\])*(?:\\'|(?=')|\\{0,3}$))/gi,
       '$1\\"[REDACTED]\\"',
     )
     .replace(/[\x1B\x9B](?:\[[0-9;]*[a-zA-Z]|\].*?(?:\x07|\x1B\\)|\([A-Z])/g, '') // strip ANSI
