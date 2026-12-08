@@ -20,6 +20,7 @@ const PLAIN: CheckoutGitSetup = {
   pointers: [],
   hooks: `${REPO}/.git/hooks`,
   configFiles: [`${REPO}/.git/config`, '/n/home/.gitconfig'],
+  includes: [],
 };
 
 describe("review K8' — the git setup answer", () => {
@@ -41,6 +42,19 @@ describe("review K8' — the git setup answer", () => {
       JSON.stringify({ ...PLAIN, configFiles: Array.from({ length: 17 }, (_, i) => `/c${i}`) }),
     ],
     ['a numeric fsmonitor', JSON.stringify({ ...PLAIN, fsmonitor: 1 })],
+    // Review R3 R2 — the includes, strictly.
+    ['no includes', JSON.stringify({ ...PLAIN, includes: undefined })],
+    ['an include with neither places nor a reason', JSON.stringify({ ...PLAIN, includes: [{ key: 'include.path' }] })],
+    ['an include placed nowhere', JSON.stringify({ ...PLAIN, includes: [{ key: 'include.path', places: [] }] })],
+    ['an include placed relatively', JSON.stringify({ ...PLAIN, includes: [{ key: 'include.path', places: ['x'] }] })],
+    ['an include with a control character', JSON.stringify({ ...PLAIN, includes: [{ key: 'a\nb', places: ['/x'] }] })],
+    [
+      'too many includes',
+      JSON.stringify({
+        ...PLAIN,
+        includes: Array.from({ length: 65 }, () => ({ key: 'include.path', places: ['/x'] })),
+      }),
+    ],
   ])('refuses %s', (_what, text) => {
     expect(() => decodeCheckoutGitSetup(text)).toThrow();
   });
@@ -67,6 +81,27 @@ describe("review K8' — the rule", () => {
     ['config.worktree is its own, a tracked file is not', { configFiles: [`${REPO}/.gitconfig`] }],
   ])('%s is a problem', (_what, change) => {
     expect(checkoutGitProblem(REPO, { ...PLAIN, ...change } as CheckoutGitSetup)).toEqual(expect.any(String));
+  });
+
+  // Review R3 R2 — an include is judged where it leads whether git read it or not: a missing or empty file a turn may
+  // write is made or filled at will.
+  it('review R3 R2: an include leading where a turn writes, or one not placed for certain, is a problem naming its key', () => {
+    const missing = { key: 'include.path', places: [`${REPO}/missing.gitconfig`] };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, includes: [missing] })).toMatch(/include\.path.*missing\.gitconfig/);
+    const conditional = { key: 'includeif.onbranch:x.path', places: ['/n/link', '/tmp/x.gitconfig'] };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, includes: [conditional] }, ['/tmp'])).toMatch(
+      /includeif\.onbranch:x\.path/,
+    );
+    const unsure = { key: 'include.path', unsure: "it names another user's home" };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, includes: [unsure] })).toMatch(/include\.path.*certain.*another user/);
+    const shared = { key: 'include.path', places: ['/n/home/.gitconfig.local'] };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, includes: [shared] }, ['/tmp'])).toBeUndefined();
+    // The wire carries them as they are.
+    const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], gitSetup: REPO }));
+    const setup: CheckoutGitSetup = { ...PLAIN, includes: [missing, unsure] };
+    expect(decodePathFactsAnswer(encodePathFactsAnswer(query, { paths: [], gitSetup: setup }), query).gitSetup).toEqual(
+      setup,
+    );
   });
 
   it.each(['true', 'false', 'yes', 'off', '0', '1', ''])('fsmonitor %j (a boolean: git’s own, or off) passes', (v) => {

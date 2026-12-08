@@ -115,6 +115,50 @@ describe("review K8' — the checkout's git setup, read by the node at every spa
     expect(answer).toMatchObject({ problem: expect.stringMatching(/configuration/) });
   });
 
+  // Review R3 R2 — an include is judged where it leads, whether git read it or not: a missing or empty file in a place a
+  // turn writes is made or filled at will; an `includeIf` whatever its condition (a turn can change the branch).
+  it('review R3 R2: an include of a missing file in the checkout is refused, naming the key', async () => {
+    const repo = checkout();
+    git(repo, 'config', 'include.path', '../missing.gitconfig');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/include\.path.*missing\.gitconfig/),
+    });
+  });
+
+  it('review R3 R2: an include of an empty file in the checkout is refused', async () => {
+    const repo = checkout();
+    fs.writeFileSync(path.join(repo, 'empty.gitconfig'), '');
+    git(repo, 'config', 'include.path', '../empty.gitconfig');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/include\.path.*empty\.gitconfig/),
+    });
+  });
+
+  it('review R3 R2: an includeIf into the checkout is refused, its condition met or not', async () => {
+    const repo = checkout();
+    git(repo, 'config', 'includeIf.onbranch:never-there.path', '../cond.gitconfig');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/includeif\.onbranch:never-there\.path/),
+    });
+  });
+
+  it('review R3 R2: `~/` is the home (outside every written place: taken); another user’s home is refused', async () => {
+    const repo = checkout();
+    git(repo, 'config', 'include.path', '~/shared.gitconfig');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({ path: repo });
+    expect(await gitSetupOf(repo, 5_000, { home: places.home })).toMatchObject({
+      includes: [{ key: 'include.path', places: [path.join(places.home as string, 'shared.gitconfig')] }],
+    });
+    git(repo, 'config', 'include.path', '~/src/x.gitconfig');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/include\.path/),
+    });
+    git(repo, 'config', '--replace-all', 'include.path', '~nobody/x.gitconfig');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/include\.path.*another user/),
+    });
+  });
+
   it('.git/config as a link to a file in the checkout is refused', async () => {
     const repo = checkout();
     fs.renameSync(path.join(repo, '.git', 'config'), path.join(repo, 'config.tracked'));

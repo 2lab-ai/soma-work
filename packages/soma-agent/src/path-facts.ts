@@ -9,7 +9,7 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type CheckoutGitSetup, MAX_GIT_CONFIG_FILES } from '@soma/remote-node/checkout-git';
+import { type CheckoutGitSetup, MAX_GIT_CONFIG_FILES, MAX_GIT_CONFIG_VALUES } from '@soma/remote-node/checkout-git';
 import {
   type AgentHomeFact,
   decodePathFactsQuery,
@@ -20,6 +20,7 @@ import {
   type GitFact,
   type PathFact,
 } from '@soma/remote-node/path-facts';
+import { includePlaces, parseGitConfigList } from './git-config-places';
 import type { AgentHome } from './paths';
 
 /** How long a folder's `git rev-parse` may take (as the main side's own check gives it). */
@@ -150,10 +151,15 @@ async function dotGitKind(p: string): Promise<'directory' | 'file' | 'symlink' |
 /**
  * RN-9 (#1540, review K8') — a checkout's git setup, as this node's `/usr/bin/git` reads it in `cwd` (system PATH,
  * async, each run with a timeout): its git folder and common folder, the pointers in its `.git`, where git runs hooks
- * from (`core.hooksPath` applied), `core.fsmonitor`, and the configuration files git reads (real paths). Judged by
- * `checkoutGitProblem` (both sides). Never throws: what git cannot say is `unknown`.
+ * from (`core.hooksPath` applied), `core.fsmonitor`, and the configuration files git reads (real paths) — review R3 R2:
+ * and the files its includes name, placed (`git-config-places.ts`; `home`: what `~/` is). Judged by `checkoutGitProblem`
+ * (both sides). Never throws: what git cannot say is `unknown`.
  */
-export async function gitSetupOf(cwd: string, timeoutMs: number): Promise<CheckoutGitSetup> {
+export async function gitSetupOf(
+  cwd: string,
+  timeoutMs: number,
+  options: { readonly home?: string } = {},
+): Promise<CheckoutGitSetup> {
   try {
     const dotGit = await dotGitKind(path.join(cwd, '.git'));
     const [gitDir, common, hooksAsked] = (
@@ -173,19 +179,19 @@ export async function gitSetupOf(cwd: string, timeoutMs: number): Promise<Checko
       if ((await dotGitKind(path.join(cwd, '.git', name))) !== 'missing') pointers.push(name);
     }
     // `-z`: each entry is `<origin> NUL <key> [LF <value>] NUL` (no LF: a key named without a value).
-    const fields = (await runGit(cwd, ['config', '--list', '--show-origin', '-z'], timeoutMs)).split('\0');
+    const entries = parseGitConfigList(await runGit(cwd, ['config', '--list', '--show-origin', '-z'], timeoutMs));
     const files = new Set<string>();
     let fsmonitor: string | true | undefined;
-    for (let i = 0; i + 1 < fields.length; i += 2) {
-      const origin = fields[i];
-      const entry = fields[i + 1];
-      if (origin.startsWith('file:')) files.add(path.resolve(cwd, origin.slice('file:'.length)));
-      const lf = entry.indexOf('\n');
-      const key = (lf < 0 ? entry : entry.slice(0, lf)).toLowerCase();
-      if (key === 'core.fsmonitor') fsmonitor = lf < 0 ? true : entry.slice(lf + 1);
+    for (const entry of entries) {
+      if (entry.origin.startsWith('file:')) files.add(path.resolve(cwd, entry.origin.slice('file:'.length)));
+      if (entry.key === 'core.fsmonitor') fsmonitor = entry.value ?? true;
     }
     if (files.size > MAX_GIT_CONFIG_FILES) {
       return { state: 'unknown', reason: `git reads more than ${MAX_GIT_CONFIG_FILES} configuration files` };
+    }
+    const includes = includePlaces(entries, { cwd, ...(options.home ? { home: options.home } : {}) });
+    if (includes.length > MAX_GIT_CONFIG_VALUES) {
+      return { state: 'unknown', reason: `git's configuration names more than ${MAX_GIT_CONFIG_VALUES} includes` };
     }
     return {
       state: 'read',
@@ -196,6 +202,7 @@ export async function gitSetupOf(cwd: string, timeoutMs: number): Promise<Checko
       hooks: await realOrNearest(path.normalize(hooksAsked)),
       ...(fsmonitor !== undefined ? { fsmonitor } : {}),
       configFiles: await Promise.all([...files].map((file) => realOrNearest(path.normalize(file)))),
+      includes,
     };
   } catch (error) {
     return { state: 'unknown', reason: ((error as Error)?.message ?? 'error').slice(0, 512) };
@@ -234,7 +241,7 @@ export async function answerPathFacts(
     query.git !== undefined ? gitOf(query.git, options.gitTimeoutMs ?? GIT_TIMEOUT_MS) : Promise.resolve(undefined),
     query.agent && options.agentHome !== undefined ? agentHomeSpellings(options.agentHome) : Promise.resolve(undefined),
     query.gitSetup !== undefined
-      ? gitSetupOf(query.gitSetup, options.gitTimeoutMs ?? GIT_TIMEOUT_MS)
+      ? gitSetupOf(query.gitSetup, options.gitTimeoutMs ?? GIT_TIMEOUT_MS, { home: options.home })
       : Promise.resolve(undefined),
     query.protectedLinks !== undefined && options.protectedLinks
       ? options.protectedLinks(query.protectedLinks)

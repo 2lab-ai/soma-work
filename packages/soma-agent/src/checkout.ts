@@ -265,7 +265,9 @@ export async function checkNodeCheckout(
   // the allowed root (other cards' checkouts), the work root, the temp folders.
   let setup: CheckoutGitSetup;
   try {
-    setup = await (places.gitSetup ?? gitSetupOf)(folder, places.gitTimeoutMs ?? CHECKOUT_GIT_TIMEOUT_MS);
+    const probeSetup =
+      places.gitSetup ?? ((cwd: string, ms: number) => gitSetupOf(cwd, ms, places.home ? { home: places.home } : {}));
+    setup = await probeSetup(folder, places.gitTimeoutMs ?? CHECKOUT_GIT_TIMEOUT_MS);
   } catch (error) {
     setup = { state: 'unknown', reason: (error as Error)?.message ?? 'error' };
   }

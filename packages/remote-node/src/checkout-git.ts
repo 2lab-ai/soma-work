@@ -11,7 +11,8 @@
  *   chooses the checkout (main side) and at every spawn (the node): its git folder and common folder are exactly
  *   `<checkout>/.git`, a real folder holding no pointer to another (`commondir`, `gitdir`); git's hooks folder
  *   (`core.hooksPath` applied) and every configuration file git reads lie where no turn writes (or are the git folder's
- *   own, denied above); `core.fsmonitor` names no program.
+ *   own, denied above); `core.fsmonitor` names no program; review R3 R2 — every file an `include.path` or
+ *   `includeIf.*.path` names (read or not: missing, empty) lies where no turn writes, and each can be placed for certain.
  */
 import * as path from 'node:path';
 
@@ -29,6 +30,18 @@ export const CHECKOUT_GIT_UNWRITTEN: readonly string[] = [
 
 /** The most configuration files one answer names. */
 export const MAX_GIT_CONFIG_FILES = 16;
+/** Review R3 R2 · R3 — the most configuration values one answer places (includes; programs), and places per value. */
+export const MAX_GIT_CONFIG_VALUES = 64;
+export const MAX_GIT_VALUE_PLACES = 64;
+
+/**
+ * Review R3 R2 · R3 — one configuration value that makes git read a file or run a program, as the node places it: the
+ * key as git lists it, and where it leads (each link on the way and where it lands, as real paths — for a program looked
+ * up in the PATH, each place searched before it too) — or why it cannot be placed for certain (then refused).
+ */
+export type GitConfigPlace =
+  | { readonly key: string; readonly places: readonly string[] }
+  | { readonly key: string; readonly unsure: string };
 
 const MAX_PATH = 4096;
 const DOT_GIT_KINDS = ['directory', 'file', 'symlink', 'other', 'missing'] as const;
@@ -51,6 +64,11 @@ export type CheckoutGitSetup =
       readonly fsmonitor?: string | true;
       /** The configuration files git read, as real paths. */
       readonly configFiles: readonly string[];
+      /**
+       * Review R3 R2 — the files `include.path` and `includeIf.*.path` name (whether git read them or not: a missing or
+       * empty one is read as soon as a turn makes or fills it).
+       */
+      readonly includes: readonly GitConfigPlace[];
     }
   | { readonly state: 'unknown'; readonly reason: string };
 
@@ -106,7 +124,41 @@ export function checkoutGitProblem(
   const own = new Set(['config', 'config.worktree'].map((name) => path.join(gitFolder, name)));
   const file = setup.configFiles.find((f) => !own.has(f) && written(f));
   if (file) return `git reads its configuration from ${file}, a file a turn writes`;
+  for (const include of setup.includes) {
+    if ('unsure' in include) {
+      return `git's ${include.key} names a configuration file this node cannot place for certain (${include.unsure})`;
+    }
+    const place = include.places.find((p) => !own.has(p) && written(p));
+    if (place) {
+      return `git's ${include.key} reads configuration from ${place}, where a turn writes (a missing or empty file there is made or filled at will)`;
+    }
+  }
   return undefined;
+}
+
+/** Review R3 R2 · R3 — a list of placed configuration values read from the wire. Throws when it is not one. */
+function configPlaces(value: unknown, what: string): GitConfigPlace[] {
+  if (!Array.isArray(value) || value.length > MAX_GIT_CONFIG_VALUES)
+    throw new Error(`the git setup’s ${what} are malformed`);
+  return value.map((item, i) => {
+    const raw = item as Record<string, unknown>;
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+      throw new Error(`the git setup’s ${what} are malformed`);
+    const key = raw.key;
+    // Shown to people: no control character, bounded.
+    if (typeof key !== 'string' || key.length === 0 || key.length > 256 || /[\0-\x1f\x7f]/.test(key)) {
+      throw new Error(`the git setup’s ${what} name no key`);
+    }
+    const keys = Object.keys(raw);
+    if (keys.length === 2 && typeof raw.unsure === 'string') {
+      return { key, unsure: raw.unsure.slice(0, 512).replace(/[\0-\x1f\x7f]/g, ' ') };
+    }
+    const places = raw.places;
+    if (keys.length !== 2 || !Array.isArray(places) || places.length === 0 || places.length > MAX_GIT_VALUE_PLACES) {
+      throw new Error(`the git setup’s ${what} are malformed`);
+    }
+    return { key, places: places.map((p, j) => absolute(p, `${what} ${i} place ${j}`)) };
+  });
 }
 
 function absolute(value: unknown, what: string): string {
@@ -132,7 +184,7 @@ export function decodeCheckoutGitSetup(text: string | undefined): CheckoutGitSet
     if (keys.length !== 2 || typeof raw.reason !== 'string') throw new Error('the git setup is malformed');
     return { state: 'unknown', reason: raw.reason.slice(0, 512) };
   }
-  const allowed = ['state', 'dotGit', 'gitDir', 'common', 'pointers', 'hooks', 'fsmonitor', 'configFiles'];
+  const allowed = ['state', 'dotGit', 'gitDir', 'common', 'pointers', 'hooks', 'fsmonitor', 'configFiles', 'includes'];
   if (raw.state !== 'read' || keys.some((key) => !allowed.includes(key))) throw new Error('the git setup is malformed');
   if (!DOT_GIT_KINDS.includes(raw.dotGit as never)) throw new Error('the git setup names no .git kind');
   const pointers = raw.pointers;
@@ -156,5 +208,6 @@ export function decodeCheckoutGitSetup(text: string | undefined): CheckoutGitSet
     hooks: absolute(raw.hooks, 'the hooks folder'),
     ...(fsmonitor !== undefined ? { fsmonitor: fsmonitor as string | true } : {}),
     configFiles: files.map((f, i) => absolute(f, `configuration file ${i}`)),
+    includes: configPlaces(raw.includes, 'includes'),
   };
 }

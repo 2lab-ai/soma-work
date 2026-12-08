@@ -41,6 +41,7 @@ export function plainGitSetup(folder: string): CheckoutGitSetup {
     pointers: [],
     hooks: `${folder}/.git/hooks`,
     configFiles: [`${folder}/.git/config`],
+    includes: [],
   };
 }
 
