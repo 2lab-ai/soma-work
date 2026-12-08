@@ -61,7 +61,6 @@ import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-pro
 import { STEER_SETTLEMENT_SUBTYPE } from '../agent-runtime/steer-settlement';
 import {
   BG_FOLLOWUP_GRACE_MS,
-  BG_KEEPALIVE_HARD_CEILING_FACTOR,
   ClaudeHandler,
   HOST_LAG_WATCH_MS,
   KEEPALIVE_BACKSTOP_IDLE_MS,
@@ -1096,7 +1095,7 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     }
   });
 
-  // Review (PR #1428): a person talking into a hold only a shell keeps must not push the idle cap out to the ceiling.
+  // Review (PR #1428): a person talking into a hold only a shell keeps must not push the idle cap out.
   it('a steer answered while only a shell holds the turn does not re-arm the idle cap (#1425)', async () => {
     vi.useFakeTimers();
     vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
@@ -1335,8 +1334,9 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     }
   });
 
-  // RoL review (PR #1428): the ceiling firing over an idle cap held for a running turn stops the tasks once.
-  it('the ceiling over an idle cap held for a running turn stops the tasks and notes it exactly once (#1425)', async () => {
+  // RoL review (PR #1428): an idle cap held for a running turn stops the tasks once. No ceiling cuts that turn: a
+  // turn still running is work, however long it runs.
+  it('an idle cap held for a running turn waits for it however long, then stops the tasks and notes it once (#1425)', async () => {
     vi.useFakeTimers();
     vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
@@ -1376,9 +1376,9 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
       await vi.advanceTimersByTimeAsync(CAP_MS - 60_000);
       expect(handler.steerTurn(SESSION_KEY, { uuid: 'u-steer', text: 'status?' })).toBe(true);
       await turnStarted.promise;
-      // The idle cap comes due mid-turn (held), then the ceiling fires while the turn still runs.
-      await vi.advanceTimersByTimeAsync(CAP_MS * BG_KEEPALIVE_HARD_CEILING_FACTOR);
-      expect(cli.stopTask).toHaveBeenCalledTimes(1);
+      // The idle cap comes due mid-turn (held); the turn keeps running past the old 8x ceiling and nothing stops.
+      await vi.advanceTimersByTimeAsync(CAP_MS * 20);
+      expect(cli.stopTask).not.toHaveBeenCalled();
 
       finishTurn.resolve();
       await vi.advanceTimersByTimeAsync(BG_FOLLOWUP_GRACE_MS + 1);
@@ -2679,8 +2679,8 @@ describe('ClaudeHandler: a late result does not cut a notification turn of a bac
  * cap fired exactly 30 minutes after the hold began, and `stopTask` killed it.
  * The CLI reported it as "was stopped by user"; the model told the user they had
  * stopped it. The cap now re-arms on every activity frame while the turn is held
- * and fires only after SOMA_BG_KEEPALIVE_MAX_MS of silence, under a hard ceiling
- * of BG_KEEPALIVE_HARD_CEILING_FACTOR times that.
+ * and fires only after SOMA_BG_KEEPALIVE_MAX_MS of silence. Since 2026-12-08
+ * there is no age ceiling at all: work that keeps moving is never stopped.
  */
 describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => {
   beforeEach(() => {
@@ -3260,7 +3260,9 @@ describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => 
     }
   });
 
-  it('stops an agent that never goes silent at the hard ceiling', async () => {
+  // Dev, 9 November 2026: five coders still working were stopped together at the old 8x ceiling (240 minutes) and
+  // could not be resumed. Z: an agent that is actually working is never stopped automatically — only silence is.
+  it('never stops an agent that keeps working, however long; only silence stops it', async () => {
     vi.useFakeTimers();
     vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
@@ -3270,22 +3272,29 @@ describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => 
       const framesPromise = collect(startTurn(newHandler()));
       await agent.pulledPastOpening;
 
-      const ceiling = CAP_MS * BG_KEEPALIVE_HARD_CEILING_FACTOR;
+      // Activity every half cap for 20 caps — well past the old 8x ceiling.
       const step = CAP_MS / 2;
-      let elapsed = 0;
-      while (elapsed + step < ceiling) {
+      for (let elapsed = 0; elapsed < CAP_MS * 20; elapsed += step) {
         await vi.advanceTimersByTimeAsync(step);
-        elapsed += step;
         await agent.beat();
       }
       expect(cli.stopTask).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(ceiling - elapsed);
+      expect(cli.inputEnded).toBe(false);
+      expect(callsOf(warn, CAP_LOG)).toHaveLength(0);
+
+      // Silent from its last frame: the idle cap still stops it.
+      await vi.advanceTimersByTimeAsync(CAP_MS);
       const frames = await framesPromise;
 
       expect(cli.stopTask).toHaveBeenCalledWith(AGENT_ID);
       const note = cli.received.slice(1).map(textOf).join('\n');
       expect(note).toContain('[host: keepalive cap]');
-      expect(note).toMatch(/ran past the 40-minute ceiling/);
+      expect(note).toMatch(/no output for 5 minutes/);
+      expect(note).not.toMatch(/ceiling/);
+      // The CLI refuses SendMessage to an agent stopped this way: the note says so and points to a new agent.
+      expect(note).not.toMatch(/resumed later/);
+      expect(note).toMatch(/SendMessage cannot resume an agent stopped this way/);
+      expect(note).toMatch(/start a new agent/);
       expect(resultsOf(frames)).toHaveLength(1);
     } finally {
       warn.mockRestore();
