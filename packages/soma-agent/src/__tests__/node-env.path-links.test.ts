@@ -74,6 +74,24 @@ describe("review K4' — the PATH's links, followed", () => {
     expect(overlapping(pathLinkFolders(later), repo)).toEqual([path.join(repo, 'tools')]);
   });
 
+  // Review R3 R4 — a link behind a PATH link can be re-pointed while the PATH folder stays the same (its stamp too): the
+  // spawn's look is always fresh; only the choose-time answer may reuse a folder's minute.
+  it('review R3 R4: a link re-pointed behind a PATH link is seen at once by the spawn look (no reuse); choose time may reuse', () => {
+    const chain = path.join(base, 'bin-chain');
+    const mid = path.join(base, 'mid');
+    fs.mkdirSync(chain);
+    fs.mkdirSync(mid);
+    fs.symlinkSync('/bin/sh', path.join(mid, 'tool'));
+    fs.symlinkSync(path.join(mid, 'tool'), path.join(chain, 'tool'));
+    expect(overlapping(pathLinkFolders(chain, Date.now, { reuse: true }), repo)).toEqual([]);
+    fs.unlinkSync(path.join(mid, 'tool'));
+    fs.symlinkSync(path.join(repo, 'tools', 'fmt'), path.join(mid, 'tool'));
+    // The PATH folder itself did not change: the choose-time look may still answer from its minute …
+    expect(overlapping(pathLinkFolders(chain, Date.now, { reuse: true }), repo)).toEqual([]);
+    // … the spawn's (the default) never does.
+    expect(overlapping(pathLinkFolders(chain), repo)).toEqual([path.join(repo, 'tools')]);
+  });
+
   it('the spawn refuses a checkout holding one, naming the folder', async () => {
     const card = path.join(base, 'work', 'card');
     fs.mkdirSync(card, { recursive: true });

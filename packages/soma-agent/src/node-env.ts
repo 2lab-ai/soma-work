@@ -203,10 +203,16 @@ const pathLinkCache = new Map<string, { readonly stamp: string; readonly at: num
  * program it finds by name from there, outside the sandbox, so a chosen checkout may hold none of them. A link that does
  * not resolve gives the folder its target names (as written, from the link's folder) — a turn could make that file.
  * Bounded and failing closed: a folder that cannot be listed, has more than {@link MAX_PATH_FOLDER_ENTRIES} entries, or
- * a look past {@link PATH_LINKS_TIME_MS} gives `/` (it holds every checkout). Each folder's answer is reused for a minute
- * while the folder is the same (device, inode, change times).
+ * a look past {@link PATH_LINKS_TIME_MS} gives `/` (it holds every checkout). Fresh by default — what a spawn judges
+ * (review R3 R4: a link behind a PATH link can be re-pointed while the PATH folder stays the same); with `reuse` (the
+ * choose-time answer only), a folder's answer is reused for a minute while the folder is the same (device, inode,
+ * change times).
  */
-export function pathLinkFolders(pathEnv: string | undefined, now: () => number = Date.now): string[] {
+export function pathLinkFolders(
+  pathEnv: string | undefined,
+  now: () => number = Date.now,
+  options: { readonly reuse?: boolean } = {},
+): string[] {
   const started = now();
   const out = new Set<string>();
   for (const entry of (pathEnv ?? '').split(path.delimiter)) {
@@ -217,7 +223,7 @@ export function pathLinkFolders(pathEnv: string | undefined, now: () => number =
     try {
       const stat = fs.statSync(folder);
       stamp = `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`;
-      const cached = pathLinkCache.get(folder);
+      const cached = options.reuse ? pathLinkCache.get(folder) : undefined;
       if (cached && cached.stamp === stamp && now() - cached.at < PATH_LINKS_CACHE_MS) {
         for (const f of cached.folders) out.add(f);
         continue;

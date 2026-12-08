@@ -800,7 +800,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           agentHome: agentHomeOf(paths),
           // Bot review of #1564 at f3af6e14 — and the agent's own entry point (what a relayed MCP server starts).
           // Review K4' — with a checkout, also where the programs of the CLI's PATH lead through links into or above it
-          // (any one refuses the turn, naming it).
+          // (any one refuses the turn, naming it) — read fresh at this spawn (review R3 R4: never a cached answer).
           programFolders: [
             ...programFolders(
               cliEnv,
@@ -886,7 +886,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           [...(credentials.workRoot ? [credentials.workRoot] : []), ...TURN_TEMP_ROOTS],
         ),
       // Review K4' — and where the programs of its CLI's PATH lead through links, near the place asked.
-      programLinks: (near) => overlapping(pathLinkFolders(cliEnv.PATH), near),
+      // Review R3 R4 — the choose-time answer may reuse a folder's minute; the spawn's look (the profile's) never does.
+      programLinks: (near) => overlapping(pathLinkFolders(cliEnv.PATH, Date.now, { reuse: true }), near),
       // Review K7' — and where its startup and credential places lead through links, near the place asked.
       protectedLinks: async (near) => overlapping(await protectedLinkTargets(cliEnv.HOME ?? os.homedir()), near),
     })
