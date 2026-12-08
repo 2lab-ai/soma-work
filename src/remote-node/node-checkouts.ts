@@ -218,8 +218,17 @@ async function closedPlaces(
   };
 }
 
-/** The questions of a first round: `paths` (and the registered work root, when it is a node path), home, agent home. */
-function firstRound(node: CheckoutNode, paths: readonly string[], near: string, git?: string): PathFactsQuery {
+/**
+ * The questions of a first round: `paths` (and the registered work root, when it is a node path), home, agent home —
+ * and the protected places' links near `near`, with the folders a `..` on their way leaves strictly inside `root`.
+ */
+function firstRound(
+  node: CheckoutNode,
+  paths: readonly string[],
+  near: string,
+  root: string,
+  git?: string,
+): PathFactsQuery {
   const workRoot = nodePathOf(node.workRoot);
   const asked = [...new Set([...paths, ...(workRoot ? [workRoot] : [])])];
   // A checkout (git asked) is judged against where the node runs programs from too (review K4).
@@ -229,6 +238,8 @@ function firstRound(node: CheckoutNode, paths: readonly string[], near: string, 
     ...(git !== undefined ? { git, programs: true, gitSetup: git, programLinks: git } : {}),
     // Review K7' — and where the node's startup and credential places lead through links, near the root or checkout.
     protectedLinks: near,
+    // Review R7 P1 — across the whole root: one strictly inside it refuses the root, wherever the checkout is.
+    protectedLeftIn: root,
     home: true,
     agent: true,
   };
@@ -245,7 +256,7 @@ export async function judgeAllowedRoot(
   if (root === '/') return { ok: false, reason: '`/`는 허용 루트가 될 수 없습니다' };
   const why = unreachable(source, node.id);
   if (why) return { ok: false, reason: why };
-  const first = await ask(source, node.id, firstRound(node, [root], root));
+  const first = await ask(source, node.id, firstRound(node, [root], root, root));
   if ('reason' in first) return { ok: false, reason: first.reason };
   const problem = folderProblem(root, first.facts.paths.get(root), '허용 루트');
   if (problem) return { ok: false, reason: problem };
@@ -280,7 +291,7 @@ export async function judgeCheckout(
   }
   const why = unreachable(source, node.id);
   if (why) return { ok: false, reason: why };
-  const first = await ask(source, node.id, firstRound(node, [root, folder], folder, folder));
+  const first = await ask(source, node.id, firstRound(node, [root, folder], folder, root, folder));
   if ('reason' in first) return { ok: false, reason: first.reason };
   const rootProblem = folderProblem(root, first.facts.paths.get(root), '허용 루트');
   if (rootProblem) return { ok: false, reason: `허용한 뒤로 바뀌었습니다 — ${rootProblem}` };

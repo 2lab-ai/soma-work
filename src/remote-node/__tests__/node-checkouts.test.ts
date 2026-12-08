@@ -252,6 +252,13 @@ describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
     expect(await judgeAllowedRoot(s, NODE, SRC)).toMatchObject({ ok: false, reason: expect.stringContaining(sub) });
   });
 
+  // Review R7 P1 — the root is judged on the folders a `..` leaves across all of it, not only near the checkout chosen.
+  it('review R7 P1: a folder a `..` leaves in a sibling of the checkout refuses the root at choose time, naming it', async () => {
+    const other = `${SRC}/other`;
+    const verdict = await judgeCheckout(source(BASE, { protectedLeft: [other] }), WITH_ROOT, REPO);
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining(other) });
+  });
+
   it('review R6 N2: `.zshrc -> ~/src/../dotfiles/zshrc` — the root ~/src and a checkout under it are taken', async () => {
     const s = source(BASE, { protectedLeft: [SRC], protectedLinks: [`${HOME}/dotfiles/zshrc`] });
     expect(await judgeAllowedRoot(s, NODE, SRC)).toEqual({ ok: true, root: SRC });

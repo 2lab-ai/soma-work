@@ -141,12 +141,8 @@ export function memoryNode(
                 (query.protectedLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
             ),
             protectedUnseen: [...(options.protectedUnseen ?? [])],
-            protectedLeft: (options.protectedLeft ?? []).filter(
-              (p) =>
-                p === query.protectedLinks ||
-                p.startsWith(`${query.protectedLinks}/`) ||
-                (query.protectedLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
-            ),
+            // As the node: all of them — the answer names those strictly inside the scope asked.
+            protectedLeft: [...(options.protectedLeft ?? [])],
           }
         : {}),
       ...(query.gitSetup !== undefined

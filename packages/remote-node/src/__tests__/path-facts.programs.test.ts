@@ -94,4 +94,55 @@ describe("RN-9 (review K7') — where the protected places lead, near a place", 
       ),
     ).toThrow(/incomplete/);
   });
+
+  // Review R7 P1 · P2 — the folders a `..` leaves are named strictly inside the scope asked (the allowed root; by default
+  // the place) before any cap, and more than one answer names is incomplete; the targets at or above the place come
+  // first, so a cap never drops one that refuses it.
+  const deep = `/${Array.from({ length: 70 }, (_, i) => `d${i}`).join('/')}`;
+  const ancestors = Array.from(
+    { length: 70 },
+    (_, i) => `/${Array.from({ length: i + 1 }, (__, j) => `d${j}`).join('/')}`,
+  );
+
+  it('review R7 P2: a deep root — the one folder strictly inside it is named though many ancestors come first', () => {
+    const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], protectedLinks: deep }));
+    const answer = decodePathFactsAnswer(
+      encodePathFactsAnswer(query, {
+        paths: [],
+        protectedLinks: [...ancestors.map((a) => `${a}-x/f`), ...ancestors.slice(0, 3)],
+        protectedUnseen: [],
+        protectedLeft: [...ancestors, `${deep}/inner`],
+      }),
+      query,
+    );
+    expect(answer.protectedLeft).toEqual([`${deep}/inner`]);
+    // The targets holding the place come first: none is dropped by the cap.
+    expect(answer.protectedLinks).toEqual(expect.arrayContaining(ancestors.slice(0, 3)));
+  });
+
+  it('review R7 P2: more folders strictly inside the scope than one answer names — incomplete', () => {
+    const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], protectedLinks: '/n/src' }));
+    const many = Array.from({ length: 65 }, (_, i) => `/n/src/f${i}`);
+    expect(() =>
+      encodePathFactsAnswer(query, { paths: [], protectedLinks: [], protectedUnseen: [], protectedLeft: many }),
+    ).toThrow(/incomplete/);
+  });
+
+  it('review R7 P1: the scope of the folders a `..` leaves is asked apart (the allowed root), and round-trips', () => {
+    const query = decodePathFactsQuery(
+      encodePathFactsQuery({ paths: [], protectedLinks: '/n/src/project', protectedLeftIn: '/n/src' }),
+    );
+    expect(query).toEqual({ paths: [], protectedLinks: '/n/src/project', protectedLeftIn: '/n/src' });
+    const answer = decodePathFactsAnswer(
+      encodePathFactsAnswer(query, {
+        paths: [],
+        protectedLinks: [],
+        protectedUnseen: [],
+        protectedLeft: ['/n/src', '/n/src/other', '/n/elsewhere/x'],
+      }),
+      query,
+    );
+    expect(answer.protectedLeft).toEqual(['/n/src/other']);
+    expect(() => decodePathFactsQuery({ protectedLeftIn: '/n/src' })).toThrow();
+  });
 });

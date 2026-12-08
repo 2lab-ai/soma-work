@@ -79,6 +79,11 @@ export interface PathFactsQuery {
    * in those folders) lead through links, that hold this path or lie in it (absolute).
    */
   readonly protectedLinks?: string;
+  /**
+   * RN-9 (review R7 P1) — with `protectedLinks`: the folder strictly inside which the folders a `..` leaves on those
+   * links' way are named (the allowed root, when a checkout below it is the place); by default that place.
+   */
+  readonly protectedLeftIn?: string;
 }
 
 /** RN-9 — the most program folders one answer names. */
@@ -153,6 +158,10 @@ export function encodePathFactsQuery(query: PathFactsQuery): Record<string, stri
   if (query.gitSetup !== undefined) params.gitSetup = checkedPath(query.gitSetup, 'the checkout');
   if (query.programLinks !== undefined) params.programLinks = checkedPath(query.programLinks, 'the place');
   if (query.protectedLinks !== undefined) params.protectedLinks = checkedPath(query.protectedLinks, 'the place');
+  if (query.protectedLeftIn !== undefined) {
+    if (query.protectedLinks === undefined) throw new PathFactsError('protectedLeftIn is asked with protectedLinks');
+    params.protectedLeftIn = checkedPath(query.protectedLeftIn, 'the scope');
+  }
   if (Object.keys(params).length === 0) throw new PathFactsError('a path-facts call asks about nothing');
   return params;
 }
@@ -167,6 +176,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
   let gitSetup: string | undefined;
   let programLinks: string | undefined;
   let protectedLinks: string | undefined;
+  let protectedLeftIn: string | undefined;
   const indexes: number[] = [];
   for (const [key, value] of Object.entries(params)) {
     const match = PATH_KEY.exec(key);
@@ -187,6 +197,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     } else if (key === 'gitSetup') gitSetup = checkedPath(value, 'the checkout');
     else if (key === 'programLinks') programLinks = checkedPath(value, 'the place');
     else if (key === 'protectedLinks') protectedLinks = checkedPath(value, 'the place');
+    else if (key === 'protectedLeftIn') protectedLeftIn = checkedPath(value, 'the scope');
     else throw new PathFactsError(`${key} is not a path-facts question`);
   }
   indexes.sort((a, b) => a - b);
@@ -205,6 +216,9 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     protectedLinks === undefined
   )
     throw new PathFactsError('a path-facts call asks about nothing');
+  if (protectedLeftIn !== undefined && protectedLinks === undefined) {
+    throw new PathFactsError('protectedLeftIn is asked with protectedLinks');
+  }
   return {
     paths,
     ...(git !== undefined ? { git } : {}),
@@ -214,7 +228,13 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     ...(gitSetup !== undefined ? { gitSetup } : {}),
     ...(programLinks !== undefined ? { programLinks } : {}),
     ...(protectedLinks !== undefined ? { protectedLinks } : {}),
+    ...(protectedLeftIn !== undefined ? { protectedLeftIn } : {}),
   };
+}
+
+/** `inner` is `outer` or lies in it. */
+function holds(outer: string, inner: string): boolean {
+  return outer === '/' || inner === outer || inner.startsWith(`${outer}/`);
 }
 
 /** The node's answer as `rpc` result entries, one per question of `query` (`facts.paths` in the query's order). */
@@ -276,9 +296,23 @@ export function encodePathFactsAnswer(
     if (!facts.protectedLinks || !facts.protectedUnseen || !facts.protectedLeft) {
       throw new PathFactsError('the protected links question has no answer');
     }
-    out.protectedLinks = JSON.stringify(facts.protectedLinks.slice(0, MAX_PROGRAM_FOLDERS));
+    // Review R7 P2 — the targets near the place, those at or above it first: any one of those refuses a root or
+    // checkout there, and any one below it refuses that checkout — a cap never leaves out what refuses.
+    const near = query.protectedLinks;
+    const above = facts.protectedLinks.filter((target) => holds(target, near));
+    const below = facts.protectedLinks.filter((target) => !holds(target, near) && holds(near, target));
+    out.protectedLinks = JSON.stringify([...above, ...below].slice(0, MAX_PROGRAM_FOLDERS));
     out.protectedUnseen = JSON.stringify(facts.protectedUnseen.slice(0, MAX_PROGRAM_FOLDERS));
-    out.protectedLeft = JSON.stringify(facts.protectedLeft.slice(0, MAX_PROGRAM_FOLDERS));
+    // … and the folders a `..` leaves strictly inside the scope (only those refuse anything there), all of them: more
+    // than one answer names is no answer.
+    const scope = query.protectedLeftIn ?? near;
+    const left = facts.protectedLeft.filter((folder) => folder !== scope && holds(scope, folder));
+    if (left.length > MAX_PROGRAM_FOLDERS) {
+      throw new PathFactsError(
+        `the answer is incomplete: more than ${MAX_PROGRAM_FOLDERS} folders a \`..\` leaves lie in ${scope}`,
+      );
+    }
+    out.protectedLeft = JSON.stringify(left);
   }
   return out;
 }
