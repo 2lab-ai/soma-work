@@ -31,7 +31,7 @@ import * as fs from 'fs';
 import type { HostWriteReceipt } from 'somalib/model-commands/host-receipt';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import { type AgentRunOptions, type AgentStreamEvent, runAgentStream, runOneShotText } from './agent-runtime';
-import { liveAgentIds, liveNonAgentTaskIds, MAX_TIMER_DELAY_MS } from './agent-runtime/background-keepalive';
+import { liveAgentIds, liveNonAgentTaskIds } from './agent-runtime/background-keepalive';
 import { type ClaudeProcessOwner, getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
 import {
   buildStreamOptions,
@@ -539,16 +539,6 @@ export class PreviousCliStillRunningError extends Error {
 }
 
 /**
- * The keepalive cap's hard ceiling, as a multiple of `SOMA_BG_KEEPALIVE_MAX_MS`
- * (#1039). The cap itself measures silence: it re-arms on every activity frame
- * while a turn is held, so a background agent that keeps working is never
- * stopped for its age — on dev the old wall-clock cap killed a coder mid-Bash at
- * exactly 30 minutes, 60+ times since 2026-10-23. The ceiling still bounds an
- * agent that never goes quiet: 8 × 30 min = 4 h by default.
- */
-export const BG_KEEPALIVE_HARD_CEILING_FACTOR = 8;
-
-/**
  * After the keepalive cap fires, how long the report turn the host's note asks
  * for may run in total (#1041 review). The backstop re-arms on that turn's
  * progress — a report that runs one long tool must not be cut — but never past
@@ -584,16 +574,27 @@ function isKeepaliveActivityFrame(raw: Record<string, unknown>, heldAgents: Read
   return raw.subtype.startsWith('task_') && heldAgents.has(String(raw.task_id ?? ''));
 }
 
+/**
+ * #1639 — a held shell, workflow or MCP task's own progress report: `system`/`task_progress` naming one of
+ * `heldTasks`. The CLI sends one as a workflow's agents move (they have no task of their own) and when an MCP task's
+ * status changes; a shell sends none, so an idle dev server is still idle.
+ */
+function isHeldTaskProgress(raw: Record<string, unknown>, heldTasks: ReadonlySet<string>): boolean {
+  return raw.type === 'system' && raw.subtype === 'task_progress' && heldTasks.has(String(raw.task_id ?? ''));
+}
+
 /** A main-thread tool's progress frame, heartbeat or not: the turn is inside a tool call. */
 function isMainThreadToolProgress(raw: Record<string, unknown>): boolean {
   return raw.type === 'tool_progress' && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null);
 }
 
 /**
- * Why the host ends a held turn's background work: silence past the cap, the
- * hard ceiling, or (#1472) a person's command that waits for the turn to end.
+ * Why the host ends a held turn's background work: silence past the cap, or
+ * (#1472) a person's command that waits for the turn to end. Never its age: an
+ * agent that keeps working is never stopped automatically (Z, 2026-12-08 — the
+ * old 8x ceiling stopped five working coders at 240 minutes on 2026-11-09).
  */
-export type KeepaliveStopReason = 'idle' | 'ceiling' | 'user-work';
+export type KeepaliveStopReason = 'idle' | 'user-work';
 
 /**
  * The host's note to the model when the keepalive cap stops background agents
@@ -615,11 +616,7 @@ export function buildKeepaliveCapNote(
       ? `they produced no output for ${minutes(maxMs)} minutes`
       : `the held turn saw no activity from them for ${minutes(maxMs)} minutes`;
   const why =
-    reason === 'user-work'
-      ? "a person's message waits in line and can only run once this turn ends (#1472)"
-      : reason === 'idle'
-        ? idle
-        : `they ran past the ${minutes(Math.min(maxMs * BG_KEEPALIVE_HARD_CEILING_FACTOR, MAX_TIMER_DELAY_MS))}-minute ceiling`;
+    reason === 'user-work' ? "a person's message waits in line and can only run once this turn ends (#1472)" : idle;
   const stopped = [
     ...(agentIds.length > 0 ? [`background agent(s) ${agentIds.join(', ')}`] : []),
     ...(taskIds.length > 0 ? [`background task(s) ${taskIds.join(', ')}`] : []),
@@ -627,9 +624,13 @@ export function buildKeepaliveCapNote(
   return [
     `[host: keepalive cap] The host stopped ${stopped}: ${why}.`,
     'The user did not stop them — a task notification saying "was stopped by user" is this host stop.',
-    'This process ends after this turn, so do not resume them here. Report what each finished and what is left;',
+    'This process ends after this turn. Report what each finished and what is left;',
+    // The CLI marks a `stopTask` stop as the user's, and SendMessage to that agent is then refused ("won't be resumed",
+    // seen 2026-11-10) — the work goes on only in a new agent.
     ...(agentIds.length > 0
-      ? ['each agent can be resumed later from its transcript with SendMessage to its agent ID.']
+      ? [
+          'SendMessage cannot resume an agent stopped this way. The user did not cancel its work: if their request still needs it, start a new agent in a later turn from what it left (its worktree, notes, transcript).',
+        ]
       : []),
     ...(taskIds.length > 0
       ? ['a stopped shell or workflow does not resume — start it again in a later turn if it is still needed.']
@@ -2171,7 +2172,6 @@ export class ClaudeHandler implements TurnSteeringPort {
       let held: HeldTurn | undefined;
       let deferredAt = 0;
       let keepaliveCapTimer: NodeJS.Timeout | undefined;
-      let keepaliveCeilingTimer: NodeJS.Timeout | undefined;
       let keepaliveBackstopTimer: NodeJS.Timeout | undefined;
       let keepaliveFiredAt = 0;
       /** The cap note still owed its own turn (#1041 review): the held turn does not end before it. */
@@ -2181,8 +2181,6 @@ export class ClaudeHandler implements TurnSteeringPort {
       const disarmKeepaliveTimers = () => {
         if (keepaliveCapTimer) clearTimeout(keepaliveCapTimer);
         keepaliveCapTimer = undefined;
-        if (keepaliveCeilingTimer) clearTimeout(keepaliveCeilingTimer);
-        keepaliveCeilingTimer = undefined;
         if (keepaliveBackstopTimer) clearTimeout(keepaliveBackstopTimer);
         keepaliveBackstopTimer = undefined;
       };
@@ -2207,25 +2205,26 @@ export class ClaudeHandler implements TurnSteeringPort {
       };
       // Armed when the turn starts waiting (#1039): the idle cap re-arms on
       // every activity frame (`rearmKeepaliveIdle`), so it fires only after
-      // `keepaliveMaxMs` of silence; the ceiling is armed once and bounds an
-      // agent that never goes quiet. On fire the agents are stopped (each
-      // emits a `stopped` notification), the host tells the model it did so —
+      // `keepaliveMaxMs` of silence. There is no ceiling on age: an agent that
+      // keeps working is never stopped automatically (Z, 2026-12-08 — the old
+      // 8x ceiling stopped five working coders at 240 minutes). On fire the
+      // agents are stopped (each emits a `stopped` notification), the host tells the model it did so —
       // the CLI words it "was stopped by user" — and the input closes, so the
       // CLI can end the turn with what it has. A CLI that still does not end it
       // is closed outright after the backstop.
-      const fireKeepaliveCap = (reason: KeepaliveStopReason) => {
+      const fireKeepaliveCap = (reason: KeepaliveStopReason, turnWentSilent = false) => {
         if (keepaliveCapTimer) clearTimeout(keepaliveCapTimer);
         keepaliveCapTimer = undefined;
         // #1425 — only tasks hold the turn and a turn runs (a steer's answer, a task's notification turn): closing the
-        // input now would deny that turn's tool calls. The idle cap fires at its result; the ceiling stays armed.
-        if (reason === 'idle' && liveAgents.size === 0 && liveNonAgents.size > 0 && turnRunning()) {
+        // input now would deny that turn's tool calls. The idle cap fires at its result, however long the turn works —
+        // or once that turn has sent nothing for the cap (#1639: no ceiling bounds a wedged turn any more).
+        if (reason === 'idle' && !turnWentSilent && liveAgents.size === 0 && liveNonAgents.size > 0 && turnRunning()) {
           idleCapAtTurnEnd = true;
+          armTurnSilence();
           return;
         }
-        // Firing now (or the ceiling): an idle cap held for a turn's result is spent with it.
+        // Firing now: an idle cap held for a turn's result is spent with it.
         idleCapAtTurnEnd = false;
-        if (keepaliveCeilingTimer) clearTimeout(keepaliveCeilingTimer);
-        keepaliveCeilingTimer = undefined;
         const live = [...liveAgents];
         // #1425 — a live shell or workflow holds the turn too (the CLI outlives it with its input closed): the cap
         // stops it the same way, and the note names it.
@@ -2262,6 +2261,12 @@ export class ClaudeHandler implements TurnSteeringPort {
         channel.close();
         keepaliveFiredAt = Date.now();
         armKeepaliveBackstop();
+      };
+      // #1639 — while the idle cap waits for a running turn's result, that turn is bounded by its own silence: any
+      // frame of it re-arms this (see the frame loop), heartbeats included.
+      const armTurnSilence = () => {
+        if (keepaliveCapTimer) clearTimeout(keepaliveCapTimer);
+        keepaliveCapTimer = setTimeout(() => fireKeepaliveCap('idle', true), keepaliveMaxMs);
       };
       // A CLI that does not end the turn after the cap is closed outright. Re-armed
       // while the report turn makes progress (see the frame loop).
@@ -2345,10 +2350,6 @@ export class ClaudeHandler implements TurnSteeringPort {
       }
       const armKeepaliveCap = () => {
         keepaliveCapTimer = setTimeout(() => fireKeepaliveCap('idle'), keepaliveMaxMs);
-        keepaliveCeilingTimer = setTimeout(
-          () => fireKeepaliveCap('ceiling'),
-          Math.min(keepaliveMaxMs * BG_KEEPALIVE_HARD_CEILING_FACTOR, MAX_TIMER_DELAY_MS),
-        );
       };
       // Only while the idle cap is armed: never after it fired, never before the hold.
       const rearmKeepaliveIdle = () => {
@@ -2356,6 +2357,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // idle after all. The deadline starts again instead of the cap firing at that result.
         if (idleCapAtTurnEnd) {
           idleCapAtTurnEnd = false;
+          if (keepaliveCapTimer) clearTimeout(keepaliveCapTimer);
           keepaliveCapTimer = setTimeout(() => fireKeepaliveCap('idle'), keepaliveMaxMs);
           return;
         }
@@ -2430,14 +2432,17 @@ export class ClaudeHandler implements TurnSteeringPort {
           // #1039 — the keepalive cap measures silence: any sign of the held
           // turn's work moving pushes it back.
           // #1425 — in a hold only tasks keep, a turn's frames (a steer's answer) are the conversation, not the tasks':
-          // only the live set changing re-arms the idle cap, so a person talking cannot hold the turn to the ceiling.
-          if (
-            held &&
-            (liveAgents.size === 0 && liveNonAgents.size > 0
-              ? liveTaskSetChanges(raw)
-              : isKeepaliveActivityFrame(raw, liveAgents))
-          )
-            rearmKeepaliveIdle();
+          // only the live set changing re-arms the idle cap, so a person talking does not keep idle shells alive.
+          // #1639 — in either hold a held task's own progress report (a workflow's agents moving) is work too.
+          if (held) {
+            const tasksMoving =
+              (liveAgents.size === 0 && liveNonAgents.size > 0
+                ? liveTaskSetChanges(raw)
+                : isKeepaliveActivityFrame(raw, liveAgents)) || isHeldTaskProgress(raw, liveNonAgents);
+            if (tasksMoving) rearmKeepaliveIdle();
+            // #1639 — the idle cap waits for a running turn's result: any frame shows that turn is still going.
+            else if (idleCapAtTurnEnd) armTurnSilence();
+          }
           // After the cap fired, the report turn the note asked for is running:
           // the backstop is for a CLI that never ends, not a slow one (#1041 review).
           if (keepaliveBackstopTimer && (isTurnProgressFrame(raw) || isMainThreadToolProgress(raw))) {
