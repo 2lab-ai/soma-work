@@ -214,11 +214,16 @@ export async function answerPathFacts(
     readonly gitTimeoutMs?: number;
     /** RN-9 (review K4) — the folders this node runs programs from outside the sandbox (asked as `programs`). */
     readonly programs?: () => readonly string[];
+    /** RN-9 (review K4') — the folders the PATH's programs lead to through links, near a place (`programLinks`). */
+    readonly programLinks?: (near: string) => readonly string[];
   },
 ): Promise<Record<string, string>> {
   const query = decodePathFactsQuery(params);
   if (query.agent && options.agentHome === undefined) throw new Error('this node does not name its agent home');
   if (query.programs && options.programs === undefined) throw new Error('this node does not name its program folders');
+  if (query.programLinks !== undefined && options.programLinks === undefined) {
+    throw new Error('this node does not name where its programs lead');
+  }
   const [paths, git, agent, gitSetup] = await Promise.all([
     Promise.all(query.paths.map(factOf)),
     query.git !== undefined ? gitOf(query.git, options.gitTimeoutMs ?? GIT_TIMEOUT_MS) : Promise.resolve(undefined),
@@ -234,6 +239,9 @@ export async function answerPathFacts(
     ...(agent ? { agent } : {}),
     ...(query.programs && options.programs ? { programs: [...options.programs()] } : {}),
     ...(gitSetup ? { gitSetup } : {}),
+    ...(query.programLinks !== undefined && options.programLinks
+      ? { programLinks: [...options.programLinks(query.programLinks)] }
+      : {}),
   });
 }
 

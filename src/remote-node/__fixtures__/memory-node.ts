@@ -55,6 +55,8 @@ export function memoryNode(
     readonly programs?: readonly string[];
     /** RN-9 (review K8') — a checkout's git setup (`gitSetup`); default: a plain one, its own `.git`. */
     readonly gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
+    /** RN-9 (review K4') — the folders the PATH's programs lead to through links (`programLinks`); default none. */
+    readonly programLinks?: readonly string[];
   } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
@@ -112,6 +114,16 @@ export function memoryNode(
       ...(query.git !== undefined ? { git: options.git?.[query.git] ?? { repository: 'no' as const } } : {}),
       ...(query.home ? { home } : {}),
       ...(query.programs ? { programs: [...(options.programs ?? ['/usr/bin'])] } : {}),
+      ...(query.programLinks !== undefined
+        ? {
+            programLinks: (options.programLinks ?? []).filter(
+              (p) =>
+                p === query.programLinks ||
+                p.startsWith(`${query.programLinks}/`) ||
+                (query.programLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
+            ),
+          }
+        : {}),
       ...(query.gitSetup !== undefined
         ? { gitSetup: options.gitSetup?.[query.gitSetup] ?? plainGitSetup(query.gitSetup) }
         : {}),

@@ -47,3 +47,19 @@ describe('RN-9 — the node’s program folders as a path fact', () => {
     expect(() => decodePathFactsAnswer({ home: '/Users/me', programs: '[]' }, query)).toThrow(PathFactsError);
   });
 });
+
+describe("RN-9 (review K4') — where the PATH's programs lead, near a place", () => {
+  it('a query names the place; the answer round-trips, at most the cap (any one refuses)', () => {
+    const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], programLinks: '/n/src/repo' }));
+    expect(query).toEqual({ paths: [], programLinks: '/n/src/repo' });
+    const many = Array.from({ length: MAX_PROGRAM_FOLDERS + 5 }, (_, i) => `/n/src/repo/t${i}`);
+    const answer = decodePathFactsAnswer(encodePathFactsAnswer(query, { paths: [], programLinks: many }), query);
+    expect(answer.programLinks).toEqual(many.slice(0, MAX_PROGRAM_FOLDERS));
+  });
+
+  it('an answer without them, or with a relative one, is incomplete', () => {
+    const query = { paths: [], programLinks: '/n/src/repo' };
+    expect(() => decodePathFactsAnswer({}, query)).toThrow(/incomplete/);
+    expect(() => decodePathFactsAnswer({ programLinks: JSON.stringify(['tools']) }, query)).toThrow();
+  });
+});

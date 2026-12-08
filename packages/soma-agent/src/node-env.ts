@@ -189,6 +189,81 @@ export function runnablePath(
   return system.join(path.delimiter);
 }
 
+/** RN-9 (review K4') — the most entries of one PATH folder looked at for links; more is a folder not fully seen. */
+export const MAX_PATH_FOLDER_ENTRIES = 8192;
+/** RN-9 (review K4') — how long one look at the PATH's links may take; longer is a PATH not fully seen. */
+export const PATH_LINKS_TIME_MS = 3_000;
+/** RN-9 (review K4') — how long one folder's look is reused while the folder is unchanged. */
+const PATH_LINKS_CACHE_MS = 60_000;
+const pathLinkCache = new Map<string, { readonly stamp: string; readonly at: number; readonly folders: string[] }>();
+
+/**
+ * RN-9 (#1540, review K4') — where the programs of `pathEnv`'s folders really are: for each entry of each absolute PATH
+ * folder that is a link, the folder of each link on its way and of where it lands (`resolutionPlaces`) — the CLI runs a
+ * program it finds by name from there, outside the sandbox, so a chosen checkout may hold none of them. A link that does
+ * not resolve gives the folder its target names (as written, from the link's folder) — a turn could make that file.
+ * Bounded and failing closed: a folder that cannot be listed, has more than {@link MAX_PATH_FOLDER_ENTRIES} entries, or
+ * a look past {@link PATH_LINKS_TIME_MS} gives `/` (it holds every checkout). Each folder's answer is reused for a minute
+ * while the folder is the same (device, inode, change times).
+ */
+export function pathLinkFolders(pathEnv: string | undefined, now: () => number = Date.now): string[] {
+  const started = now();
+  const out = new Set<string>();
+  for (const entry of (pathEnv ?? '').split(path.delimiter)) {
+    if (!path.isAbsolute(entry)) continue;
+    const folder = path.resolve(entry);
+    let stamp: string;
+    let names: string[];
+    try {
+      const stat = fs.statSync(folder);
+      stamp = `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const cached = pathLinkCache.get(folder);
+      if (cached && cached.stamp === stamp && now() - cached.at < PATH_LINKS_CACHE_MS) {
+        for (const f of cached.folders) out.add(f);
+        continue;
+      }
+      names = fs.readdirSync(folder);
+    } catch {
+      out.add('/');
+      continue;
+    }
+    if (names.length > MAX_PATH_FOLDER_ENTRIES) {
+      out.add('/');
+      continue;
+    }
+    const folders = new Set<string>();
+    for (const name of names) {
+      if (now() - started > PATH_LINKS_TIME_MS) return [...out, '/'];
+      const program = path.join(folder, name);
+      try {
+        if (!fs.lstatSync(program).isSymbolicLink()) continue;
+      } catch {
+        folders.add('/');
+        continue;
+      }
+      const places = resolutionPlaces(program);
+      if (places) {
+        for (const place of places) folders.add(path.dirname(place));
+        continue;
+      }
+      try {
+        folders.add(path.dirname(path.resolve(folder, fs.readlinkSync(program))));
+      } catch {
+        folders.add('/');
+      }
+    }
+    folders.delete(folder);
+    pathLinkCache.set(folder, { stamp, at: now(), folders: [...folders] });
+    for (const f of folders) out.add(f);
+  }
+  return [...out];
+}
+
+/** RN-9 (review K4') — the folders of `folders` that hold `place` or lie in it (the overlap a checkout may not have). */
+export function overlapping(folders: readonly string[], place: string): string[] {
+  return folders.filter((folder) => pathWithin(place, folder) || pathWithin(folder, place));
+}
+
 /**
  * Required bot reviews of #1564 at 06d81e7d · 7560a189 (P1) — whether a turn could rewrite `file` through a hard link: a
  * hard link is the same program under another name, and one inside a writable root lets a turn rewrite it there. A link

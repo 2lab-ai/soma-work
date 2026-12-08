@@ -69,6 +69,11 @@ export interface PathFactsQuery {
   readonly programs?: boolean;
   /** RN-9 (review K8') — the git setup of this checkout (absolute): where git takes its folders, hooks and config. */
   readonly gitSetup?: string;
+  /**
+   * RN-9 (review K4') — the folders the programs of the node's PATH lead to through links that hold this path or lie in
+   * it (absolute).
+   */
+  readonly programLinks?: string;
 }
 
 /** RN-9 — the most program folders one answer names. */
@@ -94,6 +99,8 @@ export interface PathFactsAnswer {
   readonly programs?: readonly string[];
   /** RN-9 (review K8') — the checkout's git setup. */
   readonly gitSetup?: CheckoutGitSetup;
+  /** RN-9 (review K4') — those link folders (at most {@link MAX_PROGRAM_FOLDERS}). */
+  readonly programLinks?: readonly string[];
 }
 
 /** A query or an answer that is not what the wire allows: refused (a query) or incomplete (an answer). */
@@ -133,6 +140,7 @@ export function encodePathFactsQuery(query: PathFactsQuery): Record<string, stri
   if (query.agent) params.agent = '1';
   if (query.programs) params.programs = '1';
   if (query.gitSetup !== undefined) params.gitSetup = checkedPath(query.gitSetup, 'the checkout');
+  if (query.programLinks !== undefined) params.programLinks = checkedPath(query.programLinks, 'the place');
   if (Object.keys(params).length === 0) throw new PathFactsError('a path-facts call asks about nothing');
   return params;
 }
@@ -145,6 +153,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
   let agent = false;
   let programs = false;
   let gitSetup: string | undefined;
+  let programLinks: string | undefined;
   const indexes: number[] = [];
   for (const [key, value] of Object.entries(params)) {
     const match = PATH_KEY.exec(key);
@@ -163,6 +172,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
       if (value !== '1') throw new PathFactsError('programs must be 1');
       programs = true;
     } else if (key === 'gitSetup') gitSetup = checkedPath(value, 'the checkout');
+    else if (key === 'programLinks') programLinks = checkedPath(value, 'the place');
     else throw new PathFactsError(`${key} is not a path-facts question`);
   }
   indexes.sort((a, b) => a - b);
@@ -170,7 +180,15 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     throw new PathFactsError(`the paths of a path-facts call are p0 … p<n>, in order, at most ${PATH_FACTS_MAX_PATHS}`);
   }
   for (const i of indexes) paths.push(checkedPath(params[`p${i}`], `path ${i}`));
-  if (paths.length === 0 && git === undefined && !home && !agent && !programs && gitSetup === undefined)
+  if (
+    paths.length === 0 &&
+    git === undefined &&
+    !home &&
+    !agent &&
+    !programs &&
+    gitSetup === undefined &&
+    programLinks === undefined
+  )
     throw new PathFactsError('a path-facts call asks about nothing');
   return {
     paths,
@@ -179,6 +197,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     ...(agent ? { agent } : {}),
     ...(programs ? { programs } : {}),
     ...(gitSetup !== undefined ? { gitSetup } : {}),
+    ...(programLinks !== undefined ? { programLinks } : {}),
   };
 }
 
@@ -194,6 +213,8 @@ export function encodePathFactsAnswer(
     readonly programs?: readonly string[];
     /** RN-9 (review K8') — the checkout's git setup, when asked. */
     readonly gitSetup?: CheckoutGitSetup;
+    /** RN-9 (review K4') — the PATH's link folders near the place asked, when asked. */
+    readonly programLinks?: readonly string[];
   },
 ): Record<string, string> {
   if (facts.paths.length !== query.paths.length) throw new PathFactsError('one fact per path asked');
@@ -223,6 +244,11 @@ export function encodePathFactsAnswer(
   if (query.gitSetup !== undefined) {
     if (!facts.gitSetup) throw new PathFactsError('the git setup question has no answer');
     out.gitSetup = JSON.stringify(facts.gitSetup);
+  }
+  if (query.programLinks !== undefined) {
+    if (!facts.programLinks) throw new PathFactsError('the program links question has no answer');
+    // Any one refuses the place: the first ones are enough.
+    out.programLinks = JSON.stringify(facts.programLinks.slice(0, MAX_PROGRAM_FOLDERS));
   }
   return out;
 }
@@ -329,6 +355,7 @@ export function decodePathFactsAnswer(
   if (query.agent) expected.add('agent');
   if (query.programs) expected.add('programs');
   if (query.gitSetup !== undefined) expected.add('gitSetup');
+  if (query.programLinks !== undefined) expected.add('programLinks');
   for (const key of Object.keys(result)) {
     if (!expected.has(key)) throw new PathFactsError(`the answer is incomplete: ${key} was not asked`);
   }
@@ -352,6 +379,8 @@ export function decodePathFactsAnswer(
       throw new PathFactsError(`the answer is incomplete: ${(error as Error).message}`);
     }
   }
+  const programLinks =
+    query.programLinks !== undefined ? decodePrograms(result.programLinks, 'programLinks') : undefined;
   return {
     paths,
     ...(git ? { git } : {}),
@@ -359,20 +388,21 @@ export function decodePathFactsAnswer(
     ...(agent ? { agent } : {}),
     ...(programs ? { programs } : {}),
     ...(gitSetup ? { gitSetup } : {}),
+    ...(programLinks ? { programLinks } : {}),
   };
 }
 
 /** RN-9 (review K4) — the program folders' answer: a list of at most {@link MAX_PROGRAM_FOLDERS} absolute paths. */
-function decodePrograms(text: string | undefined): string[] {
-  if (text === undefined) throw new PathFactsError('the answer is incomplete: programs is missing');
+function decodePrograms(text: string | undefined, key = 'programs'): string[] {
+  if (text === undefined) throw new PathFactsError(`the answer is incomplete: ${key} is missing`);
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new PathFactsError('the answer is incomplete: programs is not JSON');
+    throw new PathFactsError(`the answer is incomplete: ${key} is not JSON`);
   }
   if (!Array.isArray(value) || value.length > MAX_PROGRAM_FOLDERS) {
-    throw new PathFactsError('the answer is incomplete: programs is not a short list');
+    throw new PathFactsError(`the answer is incomplete: ${key} is not a short list`);
   }
   return value.map((entry, i) => checkedPath(entry, `the answer’s program folder ${i}`));
 }

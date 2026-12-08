@@ -85,7 +85,7 @@ import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED } from './exit-codes';
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
-import { runnablePath, TURN_TEMP_ROOTS } from './node-env';
+import { overlapping, pathLinkFolders, runnablePath, TURN_TEMP_ROOTS } from './node-env';
 import { materializeProfile, programFolders } from './node-profile';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { answerPathFacts } from './path-facts';
@@ -799,15 +799,20 @@ export function startAgent(options: AgentOptions): RunningAgent {
           // review round 2 — and keep every command off the folders this node runs programs from.
           agentHome: agentHomeOf(paths),
           // Bot review of #1564 at f3af6e14 — and the agent's own entry point (what a relayed MCP server starts).
-          programFolders: programFolders(
-            cliEnv,
-            [process.execPath, ...(options.selfCommand ?? [])],
-            [
-              ...(credentials.workRoot ? [credentials.workRoot] : []),
-              ...TURN_TEMP_ROOTS,
-              ...(checkout !== undefined ? [checkout] : []),
-            ],
-          ),
+          // Review K4' — with a checkout, also where the programs of the CLI's PATH lead through links into or above it
+          // (any one refuses the turn, naming it).
+          programFolders: [
+            ...programFolders(
+              cliEnv,
+              [process.execPath, ...(options.selfCommand ?? [])],
+              [
+                ...(credentials.workRoot ? [credentials.workRoot] : []),
+                ...TURN_TEMP_ROOTS,
+                ...(checkout !== undefined ? [checkout] : []),
+              ],
+            ),
+            ...(checkout !== undefined ? overlapping(pathLinkFolders(cliEnv.PATH), checkout) : []),
+          ],
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
           log: (line) => log(`channel ${frame.channelId}: ${line}`),
@@ -880,6 +885,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           [process.execPath, ...(options.selfCommand ?? [])],
           [...(credentials.workRoot ? [credentials.workRoot] : []), ...TURN_TEMP_ROOTS],
         ),
+      // Review K4' — and where the programs of its CLI's PATH lead through links, near the place asked.
+      programLinks: (near) => overlapping(pathLinkFolders(cliEnv.PATH), near),
     })
       .then(
         (result) => {

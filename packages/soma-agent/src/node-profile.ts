@@ -330,7 +330,9 @@ function programFolderRules(input: MaterializeInput): string[] {
   for (const folder of input.programFolders ?? []) {
     for (const spelling of new Set([folder, realOr(folder)])) {
       if (checkout.some((p) => isWithin(p, spelling) || isWithin(spelling, p))) {
-        throw new NodeProfileError('a folder this node runs programs from holds or lies inside the chosen checkout');
+        throw new NodeProfileError(
+          `a folder this node runs programs from (${spelling}) holds or lies inside the chosen checkout`,
+        );
       }
       if (keep.some((p) => isWithin(p, spelling))) {
         throw new NodeProfileError(`a folder this node runs programs from holds the work root or the turn's folder`);

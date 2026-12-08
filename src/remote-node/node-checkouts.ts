@@ -190,7 +190,7 @@ function firstRound(node: CheckoutNode, paths: readonly string[], git?: string):
   // … and on its git setup (review K8'): what git there runs outside the sandbox.
   return {
     paths: asked,
-    ...(git !== undefined ? { git, programs: true, gitSetup: git } : {}),
+    ...(git !== undefined ? { git, programs: true, gitSetup: git, programLinks: git } : {}),
     home: true,
     agent: true,
   };
@@ -276,7 +276,10 @@ export async function judgeCheckout(
   // would plant what runs there. The node's spawn refuses it too; the owner learns it now.
   const programs = first.facts.programs;
   if (!programs) return { ok: false, reason: INCOMPLETE_TEXT };
-  const program = programs.find((p) => isWithinNodePath(folder, p) || isWithinNodePath(p, folder));
+  // Review K4' — and where the programs of its PATH lead through links (the node names those near the checkout).
+  const links = first.facts.programLinks;
+  if (!links) return { ok: false, reason: INCOMPLETE_TEXT };
+  const program = [...programs, ...links].find((p) => isWithinNodePath(folder, p) || isWithinNodePath(p, folder));
   if (program) {
     return {
       ok: false,

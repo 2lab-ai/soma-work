@@ -63,6 +63,7 @@ function source(
     works?: boolean;
     programs?: readonly string[];
     gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
+    programLinks?: readonly string[];
   } = {},
 ): NodeFactsSource & { readonly asked: () => number } {
   const node = memoryNode(entries, {
@@ -70,6 +71,7 @@ function source(
     git: GIT,
     ...(state.programs ? { programs: state.programs } : {}),
     ...(state.gitSetup ? { gitSetup: state.gitSetup } : {}),
+    ...(state.programLinks ? { programLinks: state.programLinks } : {}),
   });
   const pathFacts = vi.fn((_id: string, params: Record<string, string>) => node.answer(params));
   return {
@@ -209,6 +211,17 @@ describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
       } as CheckoutGitSetup,
     };
     expect(await judgeCheckout(source(BASE, { gitSetup }), WITH_ROOT, REPO)).toMatchObject({ ok: true });
+  });
+
+  it("review K4': a PATH program that is a link into the checkout — refused at choose time, naming its folder", async () => {
+    const links = [`${REPO}/tools/bin`, '/opt/tools/Cellar/x/bin'];
+    const verdict = await judgeCheckout(source(BASE, { programLinks: links }), WITH_ROOT, REPO);
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining(`${REPO}/tools/bin`) });
+  });
+
+  it("review K4': PATH links that lead elsewhere do not touch the choice", async () => {
+    const verdict = await judgeCheckout(source(BASE, { programLinks: ['/opt/tools/Cellar/x/bin'] }), WITH_ROOT, REPO);
+    expect(verdict).toMatchObject({ ok: true });
   });
 
   it('review K4: program folders elsewhere do not touch the choice', async () => {
