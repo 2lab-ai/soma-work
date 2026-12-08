@@ -9319,7 +9319,7 @@ ${INSTRUCTION_HISTORY_CSS}
          route through llmux. -->
     <!-- The capacity row (#1556): LLM 가용량 · 메인 노드 · 기타 노드 as tiles like the board's three columns; a tile opens
          its wide view under the row (one at a time, the choice kept on this device). The LLM view is the capacity
-         element unfolded; the main node's is #node-detail (#1557); other nodes have none yet. -->
+         element unfolded; the main node's is #node-detail (#1557); the other nodes' tile (#1642) lists them, no view. -->
     <section class="cap-row ui-tok" id="cap-row" aria-label="가용량">
       <div class="cap-tiles">
         <button type="button" class="cap-tile" id="cap-tile-llm" data-cap="llm" aria-expanded="false" aria-controls="cap-detail" hidden></button>
@@ -28131,9 +28131,45 @@ function capNodeTileHtml(nv, err) {
       : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
   return head + '<span class="cap-rows">' + rows + '</span>' + note;
 }
-// Pure: the other nodes' tile — none is connected yet (remote nodes, ADR 0004).
-function capOtherTileHtml() {
-  return '<span class="cap-tile-head"><span class="cap-tile-title">기타 노드 가용량</span></span><span class="cap-tile-note">연결된 노드 없음</span>';
+// Pure: the other nodes' tile (#1642) — the viewer's remote nodes (the settings 노드 tab's list: their own, an admin in
+// admin mode everyone's), online ones first, each online or offline; the meter is what soma-work's node cards there use
+// of its cores (the board's cards' procUsage, RN-6 — 100% is one core, as everywhere). No list yet, the remote-node
+// routes off, or no node: none connected.
+function capOtherTileHtml(nodes, cards) {
+  var title = '<span class="cap-tile-title">기타 노드 가용량</span>';
+  if (!Array.isArray(nodes) || nodes.length === 0) {
+    return '<span class="cap-tile-head">' + title + '</span><span class="cap-tile-note">연결된 노드 없음</span>';
+  }
+  var use = Object.create(null); // node id → { cards, procs, cpu }
+  (Array.isArray(cards) ? cards : []).forEach(function(s) {
+    var pu = s && s.procUsage;
+    if (!pu || typeof pu.nodeId !== 'string') return;
+    var u = use[pu.nodeId] || (use[pu.nodeId] = { cards: 0, procs: 0, cpu: 0 });
+    u.cards += 1;
+    u.procs += Math.max(0, Number(pu.processCount) || 0);
+    u.cpu += Math.max(0, Number(pu.cpuPercent) || 0);
+  });
+  var list = nodes.filter(function(n) { return n && typeof n === 'object'; });
+  var online = list.filter(function(n) { return n.online === true; });
+  var ordered = online.concat(list.filter(function(n) { return n.online !== true; }));
+  var totalCards = 0, totalProcs = 0;
+  list.forEach(function(n) {
+    var u = use[n.id];
+    if (u) { totalCards += u.cards; totalProcs += u.procs; }
+  });
+  var rows = ordered.slice(0, 3).map(function(n) {
+    var on = n.online === true;
+    var u = use[n.id] || { cards: 0, procs: 0, cpu: 0 };
+    var cores = Math.max(0, Number(n.cores) || 0);
+    var share = on && cores > 0 ? u.cpu / cores : 0;
+    var label = (on ? '🟢 ' : '⚪ ') + String(n.name || n.id || '');
+    var text = on ? 'CPU ' + procCpuText(u.cpu) + (cores > 0 ? ' · ' + cores + '코어' : '') : '오프라인';
+    return capRowHtml(label, share, text, share >= 90 ? 'hot' : share >= 70 ? 'low' : '');
+  }).join('');
+  var more = ordered.length > 3 ? '<span class="cap-tile-note">+' + (ordered.length - 3) + '</span>' : '';
+  return '<span class="cap-tile-head">' + title + '<span class="cap-tile-sub">온라인 ' + online.length + ' / ' + list.length + '</span></span>'
+    + '<span class="cap-rows">' + rows + '</span>' + more
+    + '<span class="cap-tile-note">작업 ' + totalCards + '개 · 프로세스 ' + totalProcs + '개</span>';
 }
 function paintCapTiles() {
   var llm = document.getElementById('cap-tile-llm');
@@ -28147,7 +28183,13 @@ function paintCapTiles() {
   node.hidden = false;
   node.innerHTML = capNodeTileHtml(_nodeView, typeof _nodeViewError === 'string' ? _nodeViewError : '');
   node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
-  if (other) other.innerHTML = capOtherTileHtml();
+  if (other) {
+    var cache = typeof _sessionCache === 'object' && _sessionCache ? _sessionCache : {};
+    var hasNodes = Array.isArray(_otherNodes) && _otherNodes.length > 0;
+    other.innerHTML = capOtherTileHtml(_otherNodes, Object.keys(cache).map(function(k) { return cache[k]; }));
+    other.classList.toggle('is-empty', !hasNodes);
+    other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
+  }
   var open = capOpenTile();
   if (open === 'llm' && llmOff) open = '';
   llm.setAttribute('aria-expanded', open === 'llm' ? 'true' : 'false');
@@ -28156,6 +28198,32 @@ function paintCapTiles() {
   var nd = document.getElementById('node-detail');
   if (nd) nd.hidden = open !== 'node';
   if (open === 'node' && typeof paintNodeDetail === 'function') paintNodeDetail();
+}
+// The other nodes' tile (#1642): the viewer's remote nodes, the settings 노드 tab's read (an admin's admin mode sent, as
+// there). One read at a time, with a deadline. 404 (the remote-node routes are off) and 401/403 (signed out) empty the
+// tile; any other failure keeps the last list.
+var _otherNodes = null; // the last list read, or null: none read, routes off, or signed out
+var _otherNodesLoading = false;
+async function loadOtherNodes() {
+  if (document.hidden || _otherNodesLoading) return;
+  _otherNodesLoading = true;
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
+  try {
+    var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': _isAdminModeOn() ? 'on' : 'off' }, signal: ctrl ? ctrl.signal : undefined });
+    if (res.status === 404 || res.status === 401 || res.status === 403) {
+      _otherNodes = null;
+    } else if (res.ok) {
+      var got = await res.json();
+      if (got && Array.isArray(got.nodes)) _otherNodes = got.nodes;
+    }
+  } catch (_e) {
+    // a failed read keeps the last list
+  } finally {
+    if (timer) clearTimeout(timer);
+    _otherNodesLoading = false;
+  }
+  paintCapTiles();
 }
 // A tile's press: open its wide view under the row, or close it when it is the open one (one open at a time).
 function toggleCapTile(which) {
@@ -32432,11 +32500,14 @@ loadCronJobs();
 loadCapacity();
 // A node view restored open (this device's choice) looks for strays as opening it does.
 loadNodeView(capOpenTile() === 'node');
+loadOtherNodes();
 setInterval(loadCronJobs, 60000);
 setInterval(loadCapacity, 60000);
 // The main node tile (#1556): every 10 s; every 3 s while its wide view is open (the 프로세스 tab's cadence).
 setInterval(function() { if (capOpenTile() !== 'node') loadNodeView(false); }, 10000);
 setInterval(function() { if (capOpenTile() === 'node') loadNodeView(false); }, 3000);
+// The other nodes' tile (#1642): the node list every 15 s (the cards' figures repaint with every main node read).
+setInterval(loadOtherNodes, 15000);
 document.addEventListener('click', function(e) {
   var tile = e.target && e.target.closest ? e.target.closest('.cap-tile[data-cap]') : null;
   if (tile) { toggleCapTile(tile.getAttribute('data-cap')); return; }
@@ -32446,7 +32517,7 @@ document.addEventListener('click', function(e) {
 });
 setInterval(function() { paintCapacity(); paintSaveModeChip(); }, 30000);
 document.addEventListener('visibilitychange', function() {
-  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); }
+  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); loadOtherNodes(); }
 });
 // The capacity section sits above the board, outside #inbox: no observer sees the
 // board move when it appears, folds or changes height, so the shift cache learns it
