@@ -28170,14 +28170,28 @@ function capOtherTileHtml(nodes) {
     return rank(x.n) - rank(y.n) || cpuOf(y.n) - cpuOf(x.n) || x.i - y.i;
   }).map(function(x) { return x.n; });
   var online = list.filter(function(n) { return n.online === true; }).length;
-  var totalCards = 0, totalProcs = 0, partial = false;
+  // Totals are floors ('+') when a node's usage is unknown (its cards too) or a card's processes were not read.
+  var totalCards = 0, totalProcs = 0, unknown = false, partial = false;
   list.forEach(function(n) {
     var u = useOf(n);
-    if (!u) { partial = true; return; }
+    if (!u) { unknown = true; partial = true; return; }
     totalCards += u.cards;
     totalProcs += u.procs;
     if (u.unread > 0) partial = true;
   });
+  // A node's detail, as its row's hover gives it and +N's hover repeats it: id, state, cores, memory, its cards.
+  function detail(n) {
+    var on = n.online === true;
+    var u = useOf(n);
+    var cores = Math.max(0, Number(n.cores) || 0);
+    var name = String(n.name || n.id || '');
+    var plus = u && u.unread > 0 ? '+' : '';
+    return name + (n.id && n.id !== name ? ' (' + n.id + ')' : '') + '\\n' + (on ? '온라인' : '오프라인')
+      + (cores > 0 ? ' · 코어 ' + cores + '개' : '') + (Number(n.memBytes) > 0 ? ' · 메모리 ' + procBytesText(n.memBytes) : '')
+      + (on && u ? '\\n작업 ' + u.cards + '개 · ' + figures(u) + ' · 메모리 ' + procBytesText(u.rss) + plus : '')
+      + (on && !u ? '\\n사용량 모름' : '')
+      + (on && u && u.unread > 0 ? '\\n프로세스를 못 읽은 작업 ' + u.unread + '개' : '');
+  }
   var rows = ordered.slice(0, 3).map(function(n) {
     var on = n.online === true;
     var u = useOf(n);
@@ -28185,25 +28199,16 @@ function capOtherTileHtml(nodes) {
     var share = on && u && cores > 0 ? u.cpu / cores : 0;
     var name = String(n.name || n.id || '');
     var text = !on ? '오프라인' : u ? figures(u) : '사용량 모름';
-    var tip = name + (n.id && n.id !== name ? ' (' + n.id + ')' : '') + '\\n' + (on ? '온라인' : '오프라인')
-      + (cores > 0 ? ' · 코어 ' + cores + '개' : '') + (Number(n.memBytes) > 0 ? ' · 메모리 ' + procBytesText(n.memBytes) : '')
-      + (on && u ? '\\n작업 ' + u.cards + '개 · ' + figures(u) + ' · 메모리 ' + procBytesText(u.rss) : '')
-      + (on && u && u.unread > 0 ? '\\n프로세스를 못 읽은 작업 ' + u.unread + '개' : '');
-    var head = '<span class="cap-r" title="' + escAttr(tip) + '">';
+    var head = '<span class="cap-r" title="' + escAttr(detail(n)) + '">';
     // A function, not a string: a name's $& or $' must never be read as a replacement pattern.
     return capRowHtml((on ? '🟢 ' : '⚪ ') + name, share, text, share >= 90 ? 'hot' : share >= 70 ? 'low' : '')
       .replace('<span class="cap-r">', function() { return head; });
   }).join('');
-  var rest = ordered.slice(3).map(function(n) {
-    var u = useOf(n);
-    var name = (n.online === true ? '🟢 ' : '⚪ ') + String(n.name || n.id || '');
-    if (n.online !== true) return name + ' — 오프라인';
-    return name + ' — ' + (u ? '작업 ' + u.cards + '개 · ' + figures(u) : '사용량 모름');
-  });
-  var more = rest.length ? '<span class="cap-tile-note" title="' + escAttr(rest.join('\\n')) + '">+' + rest.length + '</span>' : '';
+  var rest = ordered.slice(3).map(detail);
+  var more = rest.length ? '<span class="cap-tile-note" title="' + escAttr(rest.join('\\n\\n')) + '">+' + rest.length + '</span>' : '';
   return '<span class="cap-tile-head">' + title + '<span class="cap-tile-sub">온라인 ' + online + ' / ' + list.length + '</span></span>'
     + '<span class="cap-rows">' + rows + '</span>' + more
-    + '<span class="cap-tile-note">작업 ' + totalCards + '개 · 프로세스 ' + totalProcs + '개' + (partial ? '+' : '') + '</span>';
+    + '<span class="cap-tile-note">작업 ' + totalCards + '개' + (unknown ? '+' : '') + ' · 프로세스 ' + totalProcs + '개' + (partial ? '+' : '') + '</span>';
 }
 function paintCapTiles() {
   var llm = document.getElementById('cap-tile-llm');

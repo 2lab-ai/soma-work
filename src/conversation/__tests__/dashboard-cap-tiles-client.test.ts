@@ -214,7 +214,7 @@ describe('the tiles (#1556)', () => {
     });
     const many = [
       { id: 'off0', name: 'off0', online: false, cores: 4 },
-      { id: 'idle1', name: 'idle1', online: true, cores: 4 },
+      { id: 'idle1', name: 'idle1', online: true, cores: 4, usage: { cards: 0, processCount: 0, cpuPercent: 0 } },
       busy('low2', 10),
       busy('high3', 300),
       { id: 'idle4', name: 'idle4', online: true, cores: 4, usage: { cards: 0, processCount: 0, cpuPercent: 0 } },

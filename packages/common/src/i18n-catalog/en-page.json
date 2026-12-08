@@ -2206,6 +2206,8 @@
   "\n작업 ": "\nTasks: ",
   "\n프로세스를 못 읽은 작업 ": "\nTasks whose processes were not read: ",
   "사용량 모름": "Usage unknown",
+  "\n사용량 모름": "\nUsage unknown",
+  " · 프로세스 ": " · processes ",
   " — 오프라인": " — offline",
   "작업 ": "Tasks: ",
   "볼 권한이 없어요": "You may not see this",
