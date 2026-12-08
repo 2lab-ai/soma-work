@@ -20,7 +20,7 @@ import {
   type GitFact,
   type PathFact,
 } from '@soma/remote-node/path-facts';
-import { includePlaces, parseGitConfigList } from './git-config-places';
+import { includePlaces, needsGitExecPath, parseGitConfigList, programPlaces } from './git-config-places';
 import type { AgentHome } from './paths';
 
 /** How long a folder's `git rev-parse` may take (as the main side's own check gives it). */
@@ -158,7 +158,11 @@ async function dotGitKind(p: string): Promise<'directory' | 'file' | 'symlink' |
 export async function gitSetupOf(
   cwd: string,
   timeoutMs: number,
-  options: { readonly home?: string } = {},
+  options: {
+    readonly home?: string;
+    /** Review R3 R3 — the PATH the owner's configured programs are looked up in (default: the system's folders). */
+    readonly pathEnv?: string;
+  } = {},
 ): Promise<CheckoutGitSetup> {
   try {
     const dotGit = await dotGitKind(path.join(cwd, '.git'));
@@ -190,8 +194,19 @@ export async function gitSetupOf(
       return { state: 'unknown', reason: `git reads more than ${MAX_GIT_CONFIG_FILES} configuration files` };
     }
     const includes = includePlaces(entries, { cwd, ...(options.home ? { home: options.home } : {}) });
-    if (includes.length > MAX_GIT_CONFIG_VALUES) {
-      return { state: 'unknown', reason: `git's configuration names more than ${MAX_GIT_CONFIG_VALUES} includes` };
+    // Review R3 R3 — the programs it runs, found as git finds them (a credential helper's in git's own folder first).
+    const execPath = needsGitExecPath(entries) ? (await runGit(cwd, ['--exec-path'], timeoutMs)).trim() : undefined;
+    const programs = programPlaces(entries, {
+      cwd,
+      ...(options.home ? { home: options.home } : {}),
+      pathEnv: options.pathEnv ?? SYSTEM_PATH,
+      ...(execPath?.startsWith('/') ? { execPath: path.normalize(execPath) } : {}),
+    });
+    if (includes.length > MAX_GIT_CONFIG_VALUES || programs.length > MAX_GIT_CONFIG_VALUES) {
+      return {
+        state: 'unknown',
+        reason: `git's configuration names more than ${MAX_GIT_CONFIG_VALUES} includes or programs`,
+      };
     }
     return {
       state: 'read',
@@ -203,6 +218,7 @@ export async function gitSetupOf(
       ...(fsmonitor !== undefined ? { fsmonitor } : {}),
       configFiles: await Promise.all([...files].map((file) => realOrNearest(path.normalize(file)))),
       includes,
+      programs,
     };
   } catch (error) {
     return { state: 'unknown', reason: ((error as Error)?.message ?? 'error').slice(0, 512) };
@@ -223,6 +239,8 @@ export async function answerPathFacts(
     readonly programs?: () => readonly string[];
     /** RN-9 (review K4') — the folders the PATH's programs lead to through links, near a place (`programLinks`). */
     readonly programLinks?: (near: string) => readonly string[];
+    /** RN-9 (review R3 R3) — the PATH the checkout's configured programs are looked up in (the CLI's). */
+    readonly programPath?: string;
     /** RN-9 (review K7') — where its protected places lead through links, near a place (`protectedLinks`). */
     readonly protectedLinks?: (near: string) => Promise<readonly string[]>;
   },
@@ -241,7 +259,10 @@ export async function answerPathFacts(
     query.git !== undefined ? gitOf(query.git, options.gitTimeoutMs ?? GIT_TIMEOUT_MS) : Promise.resolve(undefined),
     query.agent && options.agentHome !== undefined ? agentHomeSpellings(options.agentHome) : Promise.resolve(undefined),
     query.gitSetup !== undefined
-      ? gitSetupOf(query.gitSetup, options.gitTimeoutMs ?? GIT_TIMEOUT_MS, { home: options.home })
+      ? gitSetupOf(query.gitSetup, options.gitTimeoutMs ?? GIT_TIMEOUT_MS, {
+          home: options.home,
+          ...(options.programPath !== undefined ? { pathEnv: options.programPath } : {}),
+        })
       : Promise.resolve(undefined),
     query.protectedLinks !== undefined && options.protectedLinks
       ? options.protectedLinks(query.protectedLinks)

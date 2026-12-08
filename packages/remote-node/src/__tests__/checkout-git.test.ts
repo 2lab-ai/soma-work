@@ -21,6 +21,7 @@ const PLAIN: CheckoutGitSetup = {
   hooks: `${REPO}/.git/hooks`,
   configFiles: [`${REPO}/.git/config`, '/n/home/.gitconfig'],
   includes: [],
+  programs: [],
 };
 
 describe("review K8' — the git setup answer", () => {
@@ -42,8 +43,10 @@ describe("review K8' — the git setup answer", () => {
       JSON.stringify({ ...PLAIN, configFiles: Array.from({ length: 17 }, (_, i) => `/c${i}`) }),
     ],
     ['a numeric fsmonitor', JSON.stringify({ ...PLAIN, fsmonitor: 1 })],
-    // Review R3 R2 — the includes, strictly.
+    // Review R3 R2 · R3 — the includes and the programs, strictly.
     ['no includes', JSON.stringify({ ...PLAIN, includes: undefined })],
+    ['no programs', JSON.stringify({ ...PLAIN, programs: undefined })],
+    ['a program placed relatively', JSON.stringify({ ...PLAIN, programs: [{ key: 'core.pager', places: ['less'] }] })],
     ['an include with neither places nor a reason', JSON.stringify({ ...PLAIN, includes: [{ key: 'include.path' }] })],
     ['an include placed nowhere', JSON.stringify({ ...PLAIN, includes: [{ key: 'include.path', places: [] }] })],
     ['an include placed relatively', JSON.stringify({ ...PLAIN, includes: [{ key: 'include.path', places: ['x'] }] })],
@@ -99,6 +102,25 @@ describe("review K8' — the rule", () => {
     // The wire carries them as they are.
     const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], gitSetup: REPO }));
     const setup: CheckoutGitSetup = { ...PLAIN, includes: [missing, unsure] };
+    expect(decodePathFactsAnswer(encodePathFactsAnswer(query, { paths: [], gitSetup: setup }), query).gitSetup).toEqual(
+      setup,
+    );
+  });
+
+  // Review R3 R3 — a program the owner's configuration makes git run is judged where git finds it.
+  it('review R3 R3: a configured program where a turn writes, or one not placed for certain, is a problem naming its key', () => {
+    const tracked = { key: 'filter.fmt.clean', places: [`${REPO}/tools/clean.sh`] };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, programs: [tracked] })).toMatch(/filter\.fmt\.clean.*tools\/clean\.sh/);
+    const earlier = { key: 'core.pager', places: ['/tmp/bin/less', '/usr/bin/less'] };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, programs: [earlier] }, ['/tmp'])).toMatch(
+      /core\.pager.*\/tmp\/bin\/less/,
+    );
+    const launcher = { key: 'alias.go', unsure: 'its sh runs what its arguments name' };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, programs: [launcher] })).toMatch(/alias\.go.*certain.*sh/);
+    const system = { key: 'credential.helper', places: ['/usr/libexec/git-core/git-credential-osxkeychain'] };
+    expect(checkoutGitProblem(REPO, { ...PLAIN, programs: [system] }, ['/tmp'])).toBeUndefined();
+    const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], gitSetup: REPO }));
+    const setup: CheckoutGitSetup = { ...PLAIN, programs: [tracked, launcher] };
     expect(decodePathFactsAnswer(encodePathFactsAnswer(query, { paths: [], gitSetup: setup }), query).gitSetup).toEqual(
       setup,
     );

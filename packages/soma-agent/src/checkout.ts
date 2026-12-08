@@ -38,6 +38,8 @@ export interface NodeCheckoutPlaces {
   readonly gitTimeoutMs?: number;
   /** The git probe (default: RN-5's `/usr/bin/git rev-parse`). */
   readonly git?: (cwd: string, timeoutMs: number) => Promise<GitFact>;
+  /** Review R3 R3 — the PATH the checkout's configured programs are looked up in (the CLI's; default the system's). */
+  readonly programPath?: string;
   /** Review K8' — the git setup probe (default {@link gitSetupOf}). */
   readonly gitSetup?: (cwd: string, timeoutMs: number) => Promise<CheckoutGitSetup>;
 }
@@ -266,7 +268,12 @@ export async function checkNodeCheckout(
   let setup: CheckoutGitSetup;
   try {
     const probeSetup =
-      places.gitSetup ?? ((cwd: string, ms: number) => gitSetupOf(cwd, ms, places.home ? { home: places.home } : {}));
+      places.gitSetup ??
+      ((cwd: string, ms: number) =>
+        gitSetupOf(cwd, ms, {
+          ...(places.home ? { home: places.home } : {}),
+          ...(places.programPath !== undefined ? { pathEnv: places.programPath } : {}),
+        }));
     setup = await probeSetup(folder, places.gitTimeoutMs ?? CHECKOUT_GIT_TIMEOUT_MS);
   } catch (error) {
     setup = { state: 'unknown', reason: (error as Error)?.message ?? 'error' };

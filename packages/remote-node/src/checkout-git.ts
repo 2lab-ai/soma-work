@@ -12,7 +12,8 @@
  *   `<checkout>/.git`, a real folder holding no pointer to another (`commondir`, `gitdir`); git's hooks folder
  *   (`core.hooksPath` applied) and every configuration file git reads lie where no turn writes (or are the git folder's
  *   own, denied above); `core.fsmonitor` names no program; review R3 R2 — every file an `include.path` or
- *   `includeIf.*.path` names (read or not: missing, empty) lies where no turn writes, and each can be placed for certain.
+ *   `includeIf.*.path` names (read or not: missing, empty) lies where no turn writes, and each can be placed for certain;
+ *   review R3 R3 — and so does every program the owner's configuration makes git run (its first word as git finds it).
  */
 import * as path from 'node:path';
 
@@ -69,6 +70,11 @@ export type CheckoutGitSetup =
        * empty one is read as soon as a turn makes or fills it).
        */
       readonly includes: readonly GitConfigPlace[];
+      /**
+       * Review R3 R3 — the programs the owner's configuration makes git run (filters, drivers, pager, editor, the ssh
+       * command, credential helpers, gpg programs, `!` aliases …), each placed as git finds it.
+       */
+      readonly programs: readonly GitConfigPlace[];
     }
   | { readonly state: 'unknown'; readonly reason: string };
 
@@ -133,6 +139,13 @@ export function checkoutGitProblem(
       return `git's ${include.key} reads configuration from ${place}, where a turn writes (a missing or empty file there is made or filled at will)`;
     }
   }
+  for (const program of setup.programs) {
+    if ('unsure' in program) {
+      return `git's ${program.key} runs a program this node cannot place for certain (${program.unsure})`;
+    }
+    const place = program.places.find(written);
+    if (place) return `git's ${program.key} runs a program from ${place}, where a turn writes`;
+  }
   return undefined;
 }
 
@@ -184,7 +197,18 @@ export function decodeCheckoutGitSetup(text: string | undefined): CheckoutGitSet
     if (keys.length !== 2 || typeof raw.reason !== 'string') throw new Error('the git setup is malformed');
     return { state: 'unknown', reason: raw.reason.slice(0, 512) };
   }
-  const allowed = ['state', 'dotGit', 'gitDir', 'common', 'pointers', 'hooks', 'fsmonitor', 'configFiles', 'includes'];
+  const allowed = [
+    'state',
+    'dotGit',
+    'gitDir',
+    'common',
+    'pointers',
+    'hooks',
+    'fsmonitor',
+    'configFiles',
+    'includes',
+    'programs',
+  ];
   if (raw.state !== 'read' || keys.some((key) => !allowed.includes(key))) throw new Error('the git setup is malformed');
   if (!DOT_GIT_KINDS.includes(raw.dotGit as never)) throw new Error('the git setup names no .git kind');
   const pointers = raw.pointers;
@@ -209,5 +233,6 @@ export function decodeCheckoutGitSetup(text: string | undefined): CheckoutGitSet
     ...(fsmonitor !== undefined ? { fsmonitor: fsmonitor as string | true } : {}),
     configFiles: files.map((f, i) => absolute(f, `configuration file ${i}`)),
     includes: configPlaces(raw.includes, 'includes'),
+    programs: configPlaces(raw.programs, 'programs'),
   };
 }

@@ -1,14 +1,22 @@
 /**
- * RN-9 (#1540, review R3 R2) — what the owner's own git configuration makes git read, placed on this node's disk: the
- * files `include.path` and `includeIf.*.path` name, read from the same `git config --list -z --show-origin` answer the
- * git setup comes from. Each is placed whether git read it or not — a missing or empty file is read as soon as a turn
- * makes or fills it — as git resolves it: `~/` from the home, a relative path from the folder of the file that names it.
- * What cannot be placed for certain (`~user/`, `%(prefix)/`, a relative path from no file) is said so and refused by the
- * judge (`checkoutGitProblem`), naming the key. Facts only: nothing is created or opened for writing.
+ * RN-9 (#1540, review R3 R2 · R3) — what the owner's own git configuration makes git read or run, placed on this node's
+ * disk, from the same `git config --list -z --show-origin` answer the git setup comes from:
+ *
+ * - R2: the files `include.path` and `includeIf.*.path` name, placed whether git read them or not — a missing or empty
+ *   file is read as soon as a turn makes or fills it — as git resolves them: `~/` from the home, a relative path from
+ *   the folder of the file that names it;
+ * - R3: the programs git runs from the owner's configuration (filters, diff and merge drivers, pager, editor, the ssh
+ *   command, credential helpers, gpg programs, `!` aliases …): the first word as git (or its shell) finds it —
+ *   absolute, relative to the work tree, or looked up in the PATH (each folder searched before it too) — with each link
+ *   on its way.
+ *
+ * What cannot be placed for certain (`~user/`, a launcher such as `sh` or `node`, more than one command, an expansion in
+ * a program's name) is said so and refused by the judge (`checkoutGitProblem`), naming the key. Facts only: nothing is
+ * created, run or opened for writing.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { GitConfigPlace } from '@soma/remote-node/checkout-git';
+import { type GitConfigPlace, MAX_GIT_VALUE_PLACES } from '@soma/remote-node/checkout-git';
 import { resolutionPlaces } from './node-env';
 
 /** One entry of `git config --list -z --show-origin`: where it was read, its key (as git lists it) and value. */
@@ -112,6 +120,246 @@ export function includePlaces(
       target = path.resolve(path.dirname(path.resolve(options.cwd, entry.origin.slice('file:'.length))), target);
     }
     out.push({ key: entry.key, places: placesOf(path.normalize(target)) });
+  }
+  return out;
+}
+
+/** How git runs a key's value: a shell command, a program path, a credential helper, an alias, a pager setting. */
+type ProgramMode = 'shell' | 'exec' | 'credential' | 'alias' | 'pager';
+
+/**
+ * Review R3 R3 — the keys whose value git runs as a program, outside every sandbox, when the owner uses the checkout
+ * (a turn writes no configuration file; these are the owner's own), and how git runs each.
+ */
+const PROGRAM_KEYS: ReadonlyArray<readonly [RegExp, ProgramMode]> = [
+  [/^filter\..+\.(clean|smudge|process)$/, 'shell'],
+  [/^diff\..+\.(textconv|command)$/, 'shell'],
+  [/^diff\.external$/, 'shell'],
+  [/^merge\..+\.driver$/, 'shell'],
+  [/^(difftool|mergetool)\..+\.cmd$/, 'shell'],
+  [/^(difftool|mergetool)\..+\.path$/, 'exec'],
+  [/^core\.(pager|editor|sshcommand|gitproxy)$/, 'shell'],
+  [/^core\.askpass$/, 'exec'],
+  [/^sequence\.editor$/, 'shell'],
+  [/^interactive\.difffilter$/, 'shell'],
+  [/^gpg\.ssh\.defaultkeycommand$/, 'shell'],
+  [/^credential\.(.+\.)?helper$/, 'credential'],
+  [/^gpg\.(.+\.)?program$/, 'exec'],
+  [/^alias\..+$/, 'alias'],
+  [/^pager\..+$/, 'pager'],
+];
+
+/** First words that run what their arguments name (a shell, a launcher, an interpreter): the program is not certain. */
+const LAUNCHERS = new Set([
+  '!',
+  '{',
+  'if',
+  'while',
+  'until',
+  'for',
+  'case',
+  'function',
+  'exec',
+  'eval',
+  'command',
+  'builtin',
+  '.',
+  'source',
+  'trap',
+  'env',
+  'nohup',
+  'time',
+  'timeout',
+  'nice',
+  'xargs',
+  'sudo',
+  'doas',
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'fish',
+  'csh',
+  'tcsh',
+  'node',
+  'deno',
+  'bun',
+  'perl',
+  'ruby',
+  'php',
+  'osascript',
+  'npx',
+  'npm',
+  'pnpm',
+  'yarn',
+  'make',
+  'awk',
+]);
+
+/**
+ * The first word of a shell command as the shell reads it (quotes removed) — or why it is not one plain program for
+ * certain: more than one command (`;` `&` `|` a subshell, a substitution, a redirection, a line break), an expansion
+ * or an assignment in the program's name, an unclosed quote. `tilde`: it starts with an unquoted `~` (the shell expands
+ * it).
+ */
+export function firstWord(
+  command: string,
+): { readonly word: string; readonly tilde: boolean } | { readonly unsure: string } {
+  if (/[;&|`()<>\n\r]/.test(command)) return { unsure: 'it is more than one plain command' };
+  const text = command.replace(/^[ \t]+/, '');
+  let word = '';
+  for (let i = 0; i < text.length && text[i] !== ' ' && text[i] !== '\t'; i += 1) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      const end = text.indexOf(c, i + 1);
+      if (end < 0) return { unsure: 'a quote is not closed' };
+      const inner = text.slice(i + 1, end);
+      if (c === '"' && /[$\\`]/.test(inner)) return { unsure: 'the shell expands its program’s name' };
+      word += inner;
+      i = end;
+      continue;
+    }
+    if ('$\\*?[]{}='.includes(c)) return { unsure: 'the shell expands its program’s name' };
+    word += c;
+  }
+  if (word === '') return { unsure: 'it names no program' };
+  return { word, tilde: text.startsWith('~') };
+}
+
+/** Where git looks for a program and what `~/` is: the folder it runs in (the checkout), the PATH, git's own folder. */
+export interface ProgramSearch {
+  /** The checkout: where a relative program path (or a relative PATH folder) is taken from. */
+  readonly cwd: string;
+  readonly home?: string;
+  /** The PATH programs are looked up in (the node's CLI's). */
+  readonly pathEnv: string;
+  /** `git --exec-path`: where a credential helper's `git-credential-<name>` is looked for first. */
+  readonly execPath?: string;
+}
+
+type Placed = { readonly places: readonly string[] } | { readonly unsure: string };
+
+function isProgram(p: string): boolean {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where program `word` runs from, as git (or its shell) finds it: absolute as is; with a `/`, from the checkout; a bare
+ * name looked up in `first` folders then the PATH — each folder searched before the one it is in (a turn making it
+ * there would be found first) and, when it is nowhere, each folder searched. Each with the links on its way.
+ */
+function programAt(word: string, search: ProgramSearch, first: readonly string[] = []): Placed {
+  if (word.startsWith('/')) return { places: placesOf(path.normalize(word)) };
+  if (word.includes('/')) {
+    // From the folder git runs in — the checkout, or one inside it: a `..` would make where it leads depend on that.
+    if (word.split('/').includes('..')) return { unsure: 'a relative path that climbs out of where git runs' };
+    return { places: placesOf(path.resolve(search.cwd, word)) };
+  }
+  const places: string[] = [];
+  for (const entry of [...first, ...search.pathEnv.split(':')]) {
+    const folder = entry === '' ? '.' : entry;
+    if (!path.isAbsolute(folder) && folder.split('/').includes('..')) {
+      return { unsure: 'the PATH names a folder that climbs out of where git runs' };
+    }
+    const candidate = path.resolve(search.cwd, folder, word);
+    if (isProgram(candidate)) return { places: [...new Set([...places, ...placesOf(candidate)])] };
+    places.push(...placesOf(candidate));
+  }
+  if (places.length === 0) return { unsure: 'the PATH names no folder to find it in' };
+  return { places: [...new Set(places)] };
+}
+
+/** The program a shell command `command` runs first, placed — or why not for certain. */
+function shellProgram(command: string, search: ProgramSearch): Placed {
+  const first = firstWord(command);
+  if ('unsure' in first) return first;
+  const name = path.basename(first.word);
+  if (LAUNCHERS.has(name) || /^python[0-9.]*$/.test(name)) {
+    return { unsure: `its ${name} runs what its arguments name` };
+  }
+  let word = first.word;
+  if (first.tilde) {
+    const expanded = expandGitPath(word, search.home);
+    if ('unsure' in expanded) return expanded;
+    word = expanded.path;
+  }
+  return programAt(word, search);
+}
+
+/** `value` read as git reads a boolean (then, for `pager.<cmd>`, no pager to place). */
+function isGitBoolean(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  return ['true', 'yes', 'on', 'false', 'no', 'off', ''].includes(v) || /^[-+]?\d+$/.test(v);
+}
+
+const CREDENTIAL_HELPER_KEY = /^credential\.(.+\.)?helper$/;
+
+/** A credential helper value naming `git credential-<name>` (looked for in git's own folder first). */
+function namesGitCredentialProgram(value: string): boolean {
+  const v = value.trim();
+  return v !== '' && !v.startsWith('!') && !v.startsWith('/');
+}
+
+/** Whether `entries` need `git --exec-path` to be placed (a credential helper named by its short name). */
+export function needsGitExecPath(entries: readonly GitConfigEntry[]): boolean {
+  return entries.some((entry) => CREDENTIAL_HELPER_KEY.test(entry.key) && namesGitCredentialProgram(entry.value ?? ''));
+}
+
+function placeProgram(mode: ProgramMode, value: string, search: ProgramSearch): Placed | undefined {
+  switch (mode) {
+    case 'alias':
+      // Only `!` runs a shell command; any other alias is a git command.
+      return value.startsWith('!') ? shellProgram(value.slice(1), search) : undefined;
+    case 'pager':
+      return isGitBoolean(value) ? undefined : shellProgram(value, search);
+    case 'credential': {
+      // Empty resets the list; `!…` is a shell command; an absolute path runs as is; any other is `git credential-<name>`.
+      if (!namesGitCredentialProgram(value)) {
+        if (value.trim() === '') return undefined;
+        return shellProgram(value.startsWith('!') ? value.slice(1) : value, search);
+      }
+      const first = firstWord(value);
+      if ('unsure' in first) return first;
+      if (first.word.includes('/') || first.tilde)
+        return { unsure: 'it names a helper by a path that is not absolute' };
+      if (!search.execPath) return { unsure: 'git did not say where its own programs are' };
+      return programAt(`git-credential-${first.word}`, search, [search.execPath]);
+    }
+    case 'exec':
+      // Run as a program, no shell: the whole value is its path.
+      if (value === '') return undefined;
+      if (value.startsWith('~')) return { unsure: 'it names a program by a path git does not expand' };
+      return programAt(value, search);
+    default:
+      return value.trim() === '' ? undefined : shellProgram(value, search);
+  }
+}
+
+/**
+ * Review R3 R3 — the programs the owner's configuration in `entries` makes git run (`PROGRAM_KEYS`), each placed: the
+ * program's path (the first word, resolved like git: absolute, relative to the work tree, or looked up in the PATH),
+ * each link on its way, the PATH folders searched before it — or why it cannot be placed for certain (a launcher, more
+ * than one command, an expansion in its name). Every value is judged, a later one resetting it or not.
+ */
+export function programPlaces(entries: readonly GitConfigEntry[], search: ProgramSearch): GitConfigPlace[] {
+  const out: GitConfigPlace[] = [];
+  for (const entry of entries) {
+    const mode = PROGRAM_KEYS.find(([key]) => key.test(entry.key))?.[1];
+    // A key named without a value is a boolean true: nothing to run.
+    if (!mode || entry.value === undefined) continue;
+    const placed = placeProgram(mode, entry.value, search);
+    if (!placed) continue;
+    if ('unsure' in placed) out.push({ key: entry.key, unsure: placed.unsure });
+    else if (placed.places.length > MAX_GIT_VALUE_PLACES)
+      out.push({ key: entry.key, unsure: 'too many places to judge' });
+    else out.push({ key: entry.key, places: placed.places });
   }
   return out;
 }

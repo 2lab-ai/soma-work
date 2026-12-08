@@ -782,6 +782,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           ...(cliEnv.HOME ? { home: cliEnv.HOME } : {}),
           agentHome: paths.home,
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
+          // Review R3 R3 — the checkout's configured programs are looked up in the CLI's PATH.
+          ...(cliEnv.PATH !== undefined ? { programPath: cliEnv.PATH } : {}),
         }),
       // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here. The
       // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
@@ -878,6 +880,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     answerPathFacts(params, {
       home: cliEnv.HOME ?? os.homedir(),
       agentHome: agentHomeOf(paths),
+      // Review R3 R3 — the checkout's configured programs are looked up in the CLI's PATH, as at the spawn.
+      ...(cliEnv.PATH !== undefined ? { programPath: cliEnv.PATH } : {}),
       // Review K4 — where this node runs programs from outside the sandbox: a checkout may hold none of them.
       programs: () =>
         programFolders(

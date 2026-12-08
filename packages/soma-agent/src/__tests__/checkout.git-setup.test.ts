@@ -159,6 +159,71 @@ describe("review K8' — the checkout's git setup, read by the node at every spa
     });
   });
 
+  // Review R3 R3 — what the owner's own configuration makes git run, judged where git finds it: a helper tracked in the
+  // checkout (a turn rewrites it), a PATH folder a turn writes ahead of the real program, a value with no certain program.
+  it('review R3 R3: a filter whose helper is tracked in the checkout is refused, naming the key', async () => {
+    const repo = checkout();
+    fs.mkdirSync(path.join(repo, 'tools'));
+    fs.writeFileSync(path.join(repo, 'tools', 'clean.sh'), '#!/bin/sh\ncat\n', { mode: 0o755 });
+    git(repo, 'config', 'filter.fmt.clean', 'tools/clean.sh %f');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/filter\.fmt\.clean.*tools\/clean\.sh/),
+    });
+    git(repo, 'config', 'filter.fmt.clean', `${repo}/tools/clean.sh`);
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/filter\.fmt\.clean/),
+    });
+    git(repo, 'config', 'filter.fmt.clean', 'cat');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({ path: repo });
+  });
+
+  it('review R3 R3: an alias `!./script` is refused; a plain git alias is not a program', async () => {
+    const repo = checkout();
+    git(repo, 'config', 'alias.st', 'status -s');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({ path: repo });
+    git(repo, 'config', 'alias.go', '!./script');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/alias\.go.*script/),
+    });
+  });
+
+  it('review R3 R3: a PATH folder a turn writes, searched before the program, is refused; the system’s is taken', async () => {
+    const repo = checkout();
+    git(repo, 'config', 'core.pager', 'less -R');
+    const bin = path.join(root, 'bin');
+    expect(
+      await checkNodeCheckout({ root, path: repo }, { ...places, programPath: `${bin}:/usr/bin:/bin` }),
+    ).toMatchObject({
+      problem: expect.stringMatching(new RegExp(`core\\.pager.*${bin}/less`)),
+    });
+    expect(await checkNodeCheckout({ root, path: repo }, { ...places, programPath: '/usr/bin:/bin' })).toMatchObject({
+      path: repo,
+    });
+  });
+
+  it('review R3 R3: a value with no certain program (a launcher, more than one command) is refused, naming the key', async () => {
+    const repo = checkout();
+    git(repo, 'config', 'core.editor', 'sh ./edit.sh');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/core\.editor.*certain/),
+    });
+    git(repo, 'config', '--unset', 'core.editor');
+    git(repo, 'config', 'diff.x.textconv', 'cat $(pwd)/conv');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/diff\.x\.textconv.*certain/),
+    });
+  });
+
+  it('review R3 R3: a credential helper by its short name is git’s own (taken); one run from the checkout is refused', async () => {
+    const repo = checkout();
+    git(repo, 'config', 'credential.helper', 'store');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({ path: repo });
+    git(repo, 'config', 'credential.https://example.com.helper', '!./helper');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/credential\.https:\/\/example\.com\.helper/),
+    });
+  });
+
   it('.git/config as a link to a file in the checkout is refused', async () => {
     const repo = checkout();
     fs.renameSync(path.join(repo, '.git', 'config'), path.join(repo, 'config.tracked'));

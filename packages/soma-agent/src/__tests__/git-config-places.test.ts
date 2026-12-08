@@ -1,0 +1,45 @@
+/**
+ * RN-9 (#1540, review R3 R3) — the first word of a configured shell command, as the shell reads it: one plain program,
+ * or why not for certain (then the checkout is refused, naming the key).
+ */
+import { describe, expect, it } from 'vitest';
+import { firstWord, parseGitConfigList, programPlaces } from '../git-config-places';
+
+describe('review R3 R3 — the program a configured command runs', () => {
+  it.each([
+    ['less -R', 'less'],
+    ['  git-lfs clean -- %f', 'git-lfs'],
+    ['"/Applications/Sublime Text.app/bin/subl" -w', '/Applications/Sublime Text.app/bin/subl'],
+    ["'/opt/x y/tool'", '/opt/x y/tool'],
+    ['/usr/bin/vim', '/usr/bin/vim'],
+  ])('%j runs %j', (command, word) => {
+    expect(firstWord(command)).toMatchObject({ word });
+  });
+
+  it.each([
+    'a; b',
+    'a && b',
+    'a | b',
+    'x $(y)',
+    'x `y`',
+    'x > y',
+    'f() { :; }; f',
+    '$EDITOR',
+    'FOO=1 tool',
+    '"$HOME/bin/x"',
+    '"unclosed',
+    '',
+  ])('%j has no certain program', (command) => {
+    expect(firstWord(command)).toHaveProperty('unsure');
+  });
+
+  it('a launcher, an interpreter and a valueless key: unsure, unsure, nothing to run', () => {
+    const entries = parseGitConfigList(
+      'file:.git/config\0core.editor\nenv EDITOR=x vi\0file:.git/config\0alias.t\n!python3 t.py\0file:.git/config\0pager.log\0',
+    );
+    expect(programPlaces(entries, { cwd: '/n/repo', pathEnv: '/usr/bin' })).toEqual([
+      { key: 'core.editor', unsure: 'its env runs what its arguments name' },
+      { key: 'alias.t', unsure: 'its python3 runs what its arguments name' },
+    ]);
+  });
+});
