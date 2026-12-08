@@ -24,6 +24,8 @@ const ROOT = path.join(BASE, 'src');
 const CHECKOUT = path.join(ROOT, 'repo');
 fs.mkdirSync(CARD, { recursive: true });
 fs.mkdirSync(path.join(CHECKOUT, 'sub'), { recursive: true });
+fs.mkdirSync(path.join(CHECKOUT, '.git', 'hooks'), { recursive: true });
+fs.writeFileSync(path.join(CHECKOUT, '.git', 'config'), '[core]\n');
 fs.mkdirSync(path.join(BASE, 'outside'));
 fs.symlinkSync(path.join(BASE, 'outside'), path.join(CARD, 'sub'));
 
@@ -135,6 +137,17 @@ describe('RN-9 — the checkout is the card’s folder on the main side', () => 
     expect(sub.hookSpecificOutput?.permissionDecisionReason ?? '').not.toMatch(/writable directories/);
     const climbing = await write(hook, '../outside.txt');
     expect(climbing.hookSpecificOutput?.permissionDecision).toBe('deny');
+  });
+
+  it('review K8: the checkout’s git hooks and git config are not written; its refs are', async () => {
+    const hook = await hookFor();
+    const hookFile = await write(hook, path.join(CHECKOUT, '.git', 'hooks', 'pre-commit'), CHECKOUT);
+    expect(hookFile.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(hookFile.hookSpecificOutput?.permissionDecisionReason).toMatch(/git/);
+    const config = await write(hook, '.git/config', CHECKOUT);
+    expect(config.hookSpecificOutput?.permissionDecision).toBe('deny');
+    const ref = await write(hook, path.join(CHECKOUT, '.git', 'refs', 'heads', 'x'), CHECKOUT);
+    expect(ref.hookSpecificOutput?.permissionDecisionReason ?? '').not.toMatch(/writable directories|git hooks/);
   });
 
   it('without a checkout the card’s folder is the write root, as before', async () => {

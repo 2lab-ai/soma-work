@@ -350,7 +350,30 @@ function realOr(p: string): string {
   }
 }
 
-function writeAgentHomeSettings(root: string, agentHome: AgentHome, programRules: readonly string[] = []): void {
+/**
+ * RN-9 (#1540, review K8) — a turn in a chosen checkout writes the checkout, never its git hooks or its git config (git
+ * runs them outside any sandbox when the owner uses the checkout himself): sandbox `denyWrite` and file-tool `Edit`
+ * deny for each, by both spellings of the checkout. Commits, refs, objects and the index stay writable. For every such
+ * turn — the owner's sandbox-off ones too (that lifts the folder rule, not this).
+ */
+function checkoutGitGuards(checkout: string | undefined): { denyWrite: string[]; edit: string[] } {
+  if (checkout === undefined) return { denyWrite: [], edit: [] };
+  const spellings = [...new Set([checkout, realOr(checkout)])];
+  const denyWrite = spellings.flatMap((c) => [path.join(c, '.git', 'hooks'), path.join(c, '.git', 'config')]);
+  const edit = spellings.flatMap((c) => [
+    `Edit(/${c}/.git/hooks)`,
+    `Edit(/${c}/.git/hooks/**)`,
+    `Edit(/${c}/.git/config)`,
+  ]);
+  return { denyWrite, edit };
+}
+
+function writeAgentHomeSettings(
+  root: string,
+  agentHome: AgentHome,
+  programRules: readonly string[] = [],
+  guards: { readonly denyWrite: readonly string[]; readonly edit: readonly string[] } = { denyWrite: [], edit: [] },
+): void {
   let real = agentHome.home;
   try {
     real = fs.realpathSync(agentHome.home);
@@ -371,12 +394,13 @@ function writeAgentHomeSettings(root: string, agentHome: AgentHome, programRules
           `Edit(/${home})`,
           `Edit(/${home}/**)`,
         ])
-        .concat(programRules),
+        .concat(programRules, guards.edit),
     },
     sandbox: {
       filesystem: {
         denyRead: spellings,
         allowRead: [...new Set(spellings.flatMap((home) => parts.map((part) => path.join(home, part))))],
+        ...(guards.denyWrite.length > 0 ? { denyWrite: [...guards.denyWrite] } : {}),
       },
     },
   };
@@ -538,13 +562,19 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
     const root = makeProjectConfigRoot(input);
     if (input.agentHome !== undefined) {
       try {
-        writeAgentHomeSettings(root, input.agentHome, programFolderRules(input));
+        writeAgentHomeSettings(root, input.agentHome, programFolderRules(input), checkoutGitGuards(input.checkout));
       } catch (error) {
         fs.rmSync(root, { recursive: true, force: true });
         throw error instanceof NodeProfileError
           ? error
           : new NodeProfileError("the turn's project settings could not be written");
       }
+    } else if (input.checkout !== undefined) {
+      // RN-9 (review K8) — a turn in a checkout runs only with the settings that keep it off the git hooks and config.
+      fs.rmSync(root, { recursive: true, force: true });
+      throw new NodeProfileError(
+        "a turn in a chosen checkout needs its project settings, and this node's home is not named",
+      );
     }
     args.push('--project-config-root', root);
     let released = false;

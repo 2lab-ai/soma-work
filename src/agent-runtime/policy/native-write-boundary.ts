@@ -291,7 +291,7 @@ function canonicalRoots(roots: readonly string[], facts: PathFactsHost): Roots {
   return { ok: false, reason: 'they do not settle on one place' };
 }
 
-/** Why a write to `raw` would land outside the roots, or null. */
+/** Why a write to `raw` would land outside the roots (or in a `denied` place inside them), or null. */
 function checkTarget(
   toolName: string,
   raw: string,
@@ -299,9 +299,10 @@ function checkTarget(
   cwd: string,
   shown: string,
   facts: PathFactsHost,
+  denied: readonly string[] = [],
 ): string | null {
   for (const joined of readings(raw, cwd, facts)) {
-    const outside = checkReading(toolName, raw, joined, roots, shown, facts);
+    const outside = checkReading(toolName, raw, joined, roots, shown, facts, denied);
     if (outside !== null) return outside;
   }
   return null;
@@ -315,6 +316,7 @@ function checkReading(
   roots: readonly string[],
   shown: string,
   facts: PathFactsHost,
+  denied: readonly string[] = [],
 ): string | null {
   // The OS climbs `..` from a symbolic link's target, `path.resolve` from the
   // link's own name: the two can land in different directories.
@@ -324,6 +326,10 @@ function checkReading(
   const insideRoot = roots.some((root) => isInside(target.path, root));
   if (!insideRoot) {
     return `${toolName} to ${raw} lands outside the session's writable directories (${shown})`;
+  }
+  // RN-9 (#1540, review K8) — a place inside the roots that is still not written (a checkout's git hooks and config).
+  if (denied.some((place) => isInside(target.path, place))) {
+    return `${toolName} to ${raw}: the checkout's git hooks and git config are not written — git runs them outside the sandbox`;
   }
   const stat = facts.stat(target.path);
   if (stat.ok) {
@@ -347,7 +353,13 @@ export function createNativeWriteCheck(
   roots: readonly string[],
   cwd: string,
   facts: PathFactsHost = localPathFacts,
+  /**
+   * RN-9 (#1540, review K8) — `denied`: places inside the roots no write lands in (each and what is under it) — a node
+   * card's checkout's git hooks and git config, which git runs outside any sandbox.
+   */
+  options: { readonly denied?: readonly string[] } = {},
 ): NativeWriteCheck {
+  const denied = options.denied ?? [];
   const shown = roots.length ? roots.join(', ') : '(none)';
   return (toolName, input) => {
     try {
@@ -359,7 +371,7 @@ export function createNativeWriteCheck(
         return `${toolName}: the session's writable directories (${shown}) cannot be trusted — ${canonical.reason}; no native write is allowed until they are restored`;
       }
       for (const raw of targets.targets) {
-        const outside = checkTarget(toolName, raw, canonical.paths, cwd, shown, facts);
+        const outside = checkTarget(toolName, raw, canonical.paths, cwd, shown, facts, denied);
         if (outside !== null) return outside;
       }
       return null;

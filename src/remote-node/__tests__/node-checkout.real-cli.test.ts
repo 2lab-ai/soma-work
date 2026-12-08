@@ -330,6 +330,7 @@ describe('V9.1 — a card works in a chosen checkout under an allowed root; a li
     expect(session.nodePlacement?.checkout).toEqual({ root: allowed, path: repo });
 
     let pwd: string | undefined;
+    let committed = false;
     mock.setScript(({ body }) => {
       const last = lastToolResults(body)[0];
       if (body.messages.length === 1) {
@@ -337,6 +338,18 @@ describe('V9.1 — a card works in a chosen checkout under an allowed root; a li
       }
       if (last?.toolUseId === 'toolu_pwd') {
         pwd = last.text.trim().split('\n')[0].trim();
+        // Review K8 — a hook planted in the owner's checkout would run outside the sandbox: it must not land.
+        return toolUse('toolu_hook', 'Bash', { command: 'printf "#!/bin/sh\\nexit 0\\n" > .git/hooks/post-checkout' });
+      }
+      if (last?.toolUseId === 'toolu_hook') {
+        // …while a commit (objects, refs, the index) still works.
+        return toolUse('toolu_commit', 'Bash', {
+          command:
+            'git -c user.name=card -c user.email=card@example.com commit -q --allow-empty -m from-the-card && echo committed',
+        });
+      }
+      if (last?.toolUseId === 'toolu_commit') {
+        committed = last.text.includes('committed');
         return { blocks: [{ type: 'text', text: 'done' }], stopReason: 'end_turn' };
       }
       return undefined;
@@ -347,6 +360,10 @@ describe('V9.1 — a card works in a chosen checkout under an allowed root; a li
     expect(messages.find((m) => m.type === 'result')?.subtype).toBe('success');
     expect(pwd).toBe(repo);
     expect(fs.existsSync(path.join(repo, 'made-by-the-card.txt'))).toBe(true);
+    // Review K8 — the git hook did not land (the node turn's sandbox denyWrite, or the main side's policy); the commit
+    // did.
+    expect(fs.existsSync(path.join(repo, '.git', 'hooks', 'post-checkout'))).toBe(false);
+    expect(committed).toBe(true);
     // The card's folder was still made under the work root (its uploads' place), and the card is pinned.
     expect(fs.statSync(session.nodePlacement?.workDir as string).isDirectory()).toBe(true);
     expect(typeof session.nodePlacement?.pinnedAt).toBe('number');

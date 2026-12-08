@@ -229,6 +229,15 @@ export function nodeCardFolder(placement: Pick<NodePlacement, 'workDir' | 'check
 }
 
 /**
+ * RN-9 (#1540, review K8) — what of a card's chosen checkout its turns never write: the git hooks and the git config
+ * (git runs them outside any sandbox when the owner uses the checkout himself). None without a checkout.
+ */
+export function checkoutGitGuards(placement: Pick<NodePlacement, 'checkout'>): string[] {
+  const checkout = placement.checkout?.path;
+  return checkout ? [`${checkout}/.git/hooks`, `${checkout}/.git/config`] : [];
+}
+
+/**
  * A node card's query env names exactly its owner's llmux (URL, key) pair and no other LLM credential (#1531, review
  * round 2 of #1549): the LLM proxy fixes the turn's upstream from it, so an env built on another path — the auth mode
  * flipped to CCP while the owner's key was fetched, and the builder took the lease's slot — would meter the turn to

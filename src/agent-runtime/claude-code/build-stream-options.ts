@@ -95,6 +95,7 @@ import {
 import { type ExecutionContext, executionContextFromSlack } from '../execution-context';
 import {
   assertNodePlacement,
+  checkoutGitGuards,
   type NodePlacement,
   type NodeTurnClearances,
   type NodeTurnPolicy,
@@ -560,7 +561,10 @@ export async function buildStreamOptions(
       ...(nodePlacement
         ? {
             // RN-9 (#1540, D6-c) — the write root is the card's folder on the node: its chosen checkout, if any.
-            checkNativeWrite: createNativeWriteCheck([nodeCardFolder(nodePlacement)], hookCwd, facts),
+            checkNativeWrite: createNativeWriteCheck([nodeCardFolder(nodePlacement)], hookCwd, facts, {
+              // Review K8 — nor the checkout's git hooks and git config.
+              denied: checkoutGitGuards(nodePlacement),
+            }),
             pathFacts: facts,
             // Review round 1 of #1564 — a relative path is judged where it lands from the card's folder on the node.
             pathCwd: hookCwd,

@@ -377,6 +377,45 @@ describe('materializeProfile', () => {
       ).rejects.toThrow(/inside a folder a turn writes/);
     });
 
+    it('review K8: the turn’s project settings keep its writes off the checkout’s git hooks and git config', async () => {
+      const n = node('co-git-guard');
+      const checkout = checkoutOf(n);
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        checkout,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        read: mainSide({}).read,
+      });
+      const root = after(made.args, '--project-config-root');
+      const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+      expect(settings.sandbox.filesystem.denyWrite).toEqual(
+        expect.arrayContaining([path.join(checkout, '.git', 'hooks'), path.join(checkout, '.git', 'config')]),
+      );
+      expect(settings.permissions.deny).toEqual(
+        expect.arrayContaining([
+          `Edit(/${checkout}/.git/hooks)`,
+          `Edit(/${checkout}/.git/hooks/**)`,
+          `Edit(/${checkout}/.git/config)`,
+        ]),
+      );
+      made.release();
+    });
+
+    it('review K8: a turn in the card folder gets no such rule (golden)', async () => {
+      const n = node('co-git-guard-none');
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        read: mainSide({}).read,
+      });
+      const root = after(made.args, '--project-config-root');
+      const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+      expect(settings.sandbox.filesystem.denyWrite).toBeUndefined();
+      made.release();
+    });
+
     it('the uploads still go to the card’s folder, not the checkout', async () => {
       const n = node('co-uploads');
       const checkout = checkoutOf(n);
@@ -385,6 +424,7 @@ describe('materializeProfile', () => {
         profile: { plugins: [], uploads: [{ id: 'upload_0001', path: 'uploads/a.txt', size: bytes.length }] },
         ...n,
         checkout,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
         read: mainSide({ uploads: { upload_0001: bytes } }).read,
       });
       expect(fs.readFileSync(path.join(n.folder, 'uploads', 'a.txt'), 'utf8')).toBe('hello');
