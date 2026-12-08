@@ -233,7 +233,11 @@ for arg in "$@"; do
   [ "$i" -eq "$at" ] && set -- "$@" "--separate-git-dir=$target/$store"
 done
 shift "$count"
-[ -z "$named" ] || set -- "$@" "$dest"
+# Review round 2 of #1648 (X4) — after "--" (unless the clone has one already), so a name that starts with "-" is
+# git's directory, not an option.
+if [ -n "$named" ]; then
+  if [ -n "$dashdash" ]; then set -- "$@" "$dest"; else set -- "$@" -- "$dest"; fi
+fi
 "$real" "$@"
 code=$?
 # Whenever git kept the git folder (a clone, or one whose checkout failed): out of the clone's status, and a

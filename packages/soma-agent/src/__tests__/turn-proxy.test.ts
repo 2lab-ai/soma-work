@@ -396,6 +396,26 @@ describe('the node’s loopback turn proxy', () => {
         expect(fs.readFileSync(path.join(gitdir, '.git'), 'utf8')).toBe('gitdir: .\n');
       }, 30_000);
 
+      it('X4 — an omitted directory gets git’s own name, also one that starts with `-` (given after `--`)', async () => {
+        const ran = await inCard([
+          'git clone -q --bare origin.git ./-demo.git',
+          'git clone -q origin.git',
+          'git clone -q ./-demo.git',
+          'mkdir sub && git -C sub clone -q -- ../-demo.git',
+          'echo "names=[$(ls -A | tr "\\n" " ")] sub=[$(ls -A sub | tr "\\n" " ")]"',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        for (const dir of ['origin', '-demo', path.join('sub', '-demo')]) {
+          const clone = path.join(ran.card, dir);
+          expect(fs.readFileSync(path.join(clone, 'f'), 'utf8'), dir).toBe('hi\n');
+          expect(path.dirname(gitdirOf(clone)), dir).toBe(clone);
+        }
+        // Nothing else: no folder named after an option, no stray git folder beside the clones.
+        expect(ran.stdout).toContain('names=[-demo -demo.git origin origin.git sub ]');
+        expect(ran.stdout).toContain('sub=[-demo ]');
+      }, 30_000);
+
       it('a bare or mirror clone, its own `--separate-git-dir`, and other commands are git’s own', async () => {
         const ran = await inCard([
           'git clone -q --bare origin.git kept-bare.git',
