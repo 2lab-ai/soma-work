@@ -206,4 +206,3 @@ describe('agent versions (RN-6: who answers `processes`)', () => {
     for (const bad of ['', 'x', '0.1', '../0.1.1', '0.1.1.1']) expect(agentAtLeast(bad, '0.1.1')).toBe(false);
   });
 });
-

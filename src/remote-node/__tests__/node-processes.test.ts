@@ -266,4 +266,3 @@ describe('the node card’s processes, from its node (RN-6)', () => {
     expect(old.call).not.toHaveBeenCalled();
   });
 });
-

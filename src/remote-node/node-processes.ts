@@ -42,6 +42,11 @@ export interface NodeProcessHostOptions {
   readonly now?: () => number;
   readonly intervalMs?: number;
   readonly logger?: { warn(message: string, meta?: unknown): void };
+  /**
+   * Whether a node's agent answers `processes` and `process-control` (`hub.answersProcesses`: 0.1.1 on). An older agent
+   * ends the turn's channel on such a call, so its turns are never asked. Absent: every node answers (tests).
+   */
+  readonly answers?: (nodeId: string) => boolean;
 }
 
 type Listener = (snapshots: readonly NodeProcessSnapshot[]) => void;
@@ -102,7 +107,10 @@ export class NodeProcessHost {
    */
   async control(input: ProcessControlInput): Promise<ProcessControlResult> {
     const caller = this.callerOf(input.sessionKey);
-    if (!caller) return { ok: false, reason: 'not-found' };
+    if (!caller) {
+      const live = this.options.callers().some((c) => c.sessionKey === input.sessionKey);
+      return { ok: false, reason: live ? 'unsupported' : 'not-found' };
+    }
     const answer = await caller.call(
       'process-control',
       encodeProcessControlCall({ pid: input.pid, startToken: input.startToken, action: input.action }),
@@ -136,7 +144,7 @@ export class NodeProcessHost {
 
   /** Ask every live node turn now. A card whose turn ended, or whose read failed, keeps no tree. */
   async sampleAll(): Promise<NodeProcessSnapshot[]> {
-    const callers = this.options.callers();
+    const callers = this.askable();
     const live = new Set(callers);
     for (const [key, kept] of [...this.kept]) if (!live.has(kept.caller)) this.kept.delete(key);
     const reads = await Promise.allSettled(callers.map((caller) => this.read(caller)));
@@ -155,7 +163,7 @@ export class NodeProcessHost {
   start(): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      if (this.options.callers().length === 0 && this.kept.size === 0) return;
+      if (this.askable().length === 0 && this.kept.size === 0) return;
       this.sampleAll().catch((error: Error) =>
         this.options.logger?.warn('Node card process round failed', { error: error?.message }),
       );
@@ -168,12 +176,18 @@ export class NodeProcessHost {
     this.timer = null;
   }
 
+  /** The live turns this host may ask: those on a node whose agent answers (`answers`). */
+  private askable(): NodeTurnCaller[] {
+    const answers = this.options.answers;
+    return this.options.callers().filter((c) => !answers || answers(c.nodeId));
+  }
+
   private callerOf(sessionKey: string): NodeTurnCaller | undefined {
-    return this.options.callers().find((c) => c.sessionKey === sessionKey);
+    return this.askable().find((c) => c.sessionKey === sessionKey);
   }
 
   private emit(): NodeProcessSnapshot[] {
-    const live = new Set(this.options.callers());
+    const live = new Set(this.askable());
     const snapshots = [...this.kept.values()].filter((k) => live.has(k.caller)).map((k) => k.snapshot);
     for (const listener of [...this.listeners]) {
       try {

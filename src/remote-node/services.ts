@@ -159,6 +159,8 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       ({ NodeProcessHost }) =>
         new NodeProcessHost({
           callers: () => nodeTurns.liveCallers(),
+          // An agent before 0.1.1 ends a turn's channel on `processes`: never ask it (the turn would fail).
+          answers: (id) => hub.answersProcesses(id),
           nodeName: (id) => registry.get(id)?.name,
           redact: (text) => String(redactSecrets(text)),
           now,
