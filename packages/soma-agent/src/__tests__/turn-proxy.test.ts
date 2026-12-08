@@ -339,6 +339,63 @@ describe('the node’s loopback turn proxy', () => {
         expect(ran.stdout).toContain('child=[]');
       }, 30_000);
 
+      it('X1 — the git folder is a repository of its own to the clone: `clean -fdx`, `clean -fdX` and `stash --all` keep it, `add -f .` stages none of its files', async () => {
+        const ran = await inCard([
+          'git clone -q origin.git m1',
+          'cd m1',
+          'state() { echo "$1: status=[$(git status --porcelain)] log=$(git log --format=%s -1)"; }',
+          'echo junk > junk',
+          'git clean -q -fdx',
+          'state fdx',
+          'git clean -q -fdX',
+          'state fdX',
+          'echo kept > untracked',
+          // git says it leaves the nested repository alone (`Ignoring path .git-dir-…/`).
+          'echo "stash-says=[$(git stash push -q --all 2>&1)]"',
+          'state stash',
+          'git stash pop -q',
+          'git add -f . 2>/dev/null',
+          'echo "staged=[$(git diff --cached --name-only | tr "\\n" " ")]"',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        for (const step of ['fdx', 'fdX', 'stash']) expect(ran.stdout).toContain(`${step}: status=[] log=seed`);
+        expect(ran.stdout).toMatch(/stash-says=\[(Ignoring path \.git-dir-[0-9a-f]+\/)?\]/);
+        const staged = /staged=\[(.*)\]/.exec(ran.stdout)?.[1]?.trim().split(' ') ?? [];
+        expect(staged).toContain('untracked');
+        // At most the git folder itself, as a nested repository's one entry — never a file inside it.
+        expect(staged.filter((name) => /^\.git-dir-[0-9a-f]+\//.test(name))).toEqual([]);
+        const gitdir = gitdirOf(path.join(ran.card, 'm1'));
+        expect(fs.readFileSync(path.join(gitdir, '.git'), 'utf8')).toBe('gitdir: .\n');
+      }, 30_000);
+
+      it('X1 — a clone whose checkout failed (git keeps it): its git folder is excluded and a repository of its own too', async () => {
+        const ran = await inCard([
+          // A repository whose checkout fails: every file needs a smudge filter that fails.
+          'git init -q --bare boom.git',
+          'git init -q seed2 && cd seed2 && echo "* filter=boom" > .gitattributes && echo hi > f && git add .',
+          'git -c user.name=t -c user.email=t@example.com commit -q -m seed && git push -q ../boom.git HEAD:main',
+          'cd .. && mv seed2 ../seed2-done && git -C boom.git symbolic-ref HEAD refs/heads/main',
+          'if git -c filter.boom.smudge=false -c filter.boom.required=true clone -q boom.git fc 2>/dev/null; then',
+          '  echo clone=ok',
+          'else',
+          '  echo clone=failed',
+          'fi',
+          'cd fc',
+          'echo "untracked=[$(git status --porcelain --untracked-files=all --ignored=no | grep "^??" || true)]"',
+          'git clean -q -fdx',
+          'echo "log=$(git log --format=%s -1)"',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        expect(ran.stdout).toContain('clone=failed');
+        expect(ran.stdout).toContain('untracked=[]');
+        expect(ran.stdout).toContain('log=seed');
+        const gitdir = gitdirOf(path.join(ran.card, 'fc'));
+        expect(fs.readFileSync(path.join(gitdir, 'info', 'exclude'), 'utf8')).toContain(`/${path.basename(gitdir)}/`);
+        expect(fs.readFileSync(path.join(gitdir, '.git'), 'utf8')).toBe('gitdir: .\n');
+      }, 30_000);
+
       it('a bare or mirror clone, its own `--separate-git-dir`, and other commands are git’s own', async () => {
         const ran = await inCard([
           'git clone -q --bare origin.git kept-bare.git',

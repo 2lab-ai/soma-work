@@ -134,7 +134,14 @@ exec "$real" "$@"
  * to the parent's status, as any nested clone does. What it does not understand — another global option (`--git-dir`
  * …), a short option with its value attached, a third operand, a name it cannot tell the destination from — and a
  * clone with `--bare`, `--mirror` or its own `--separate-git-dir` is left to git as given. It writes no git setting
- * anywhere (no global config, no `safe.directory`): only the new clone's `info/exclude`.
+ * anywhere (no global config, no `safe.directory`): only the new clone's `info/exclude` and the git folder's `.git`.
+ *
+ * Review round 2 of #1648 (X1) — the git folder sits in the clone's work tree, so to git it was an ignored folder:
+ * `git clean -fdx` / `-fdX` and `git stash --all` deleted it (the repository and its unpushed commits) and `git add -f
+ * .` staged its files. Whenever git kept it (a clone, and one whose checkout failed) the wrapper writes
+ * `<git folder>/.git` = `gitdir: .`: git then sees a repository of its own there, which cleaning and stashing leave
+ * and `add -f` records as one gitlink entry, never its files. A folder outside the work tree is not always there
+ * inside the card's one write root (`git clone <url> .` in the card's folder), so the git folder stays inside.
  */
 export const GIT_WRAPPER = `#!/bin/sh
 # soma-agent git wrapper (#1647): a clone keeps its git folder inside the clone as .git-dir-<random>; everything else
@@ -229,8 +236,11 @@ shift "$count"
 [ -z "$named" ] || set -- "$@" "$dest"
 "$real" "$@"
 code=$?
-if [ "$code" -eq 0 ] && [ -d "$target/$store" ]; then
+# Whenever git kept the git folder (a clone, or one whose checkout failed): out of the clone's status, and a
+# repository of its own to the clone (its .git names itself), so clean -fdx/-fdX, stash --all and add -f leave it.
+if [ -d "$target/$store" ]; then
   mkdir -p "$target/$store/info" && printf '/%s/\\n' "$store" >> "$target/$store/info/exclude"
+  [ -e "$target/$store/.git" ] || printf 'gitdir: .\\n' > "$target/$store/.git"
 fi
 exit "$code"
 `;

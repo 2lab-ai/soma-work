@@ -117,6 +117,23 @@ describe('#1647 — a node card’s git in its own folder, default sandbox (real
     // Review round 1 of #1648 (M1) — `git clone <url> .` into an empty folder.
     const pushed = /pushed=([0-9a-f]{40})/.exec(output ?? '')?.[1];
     expect(output).toContain(`dot=${pushed} dotgitdir=${path.join(card, 'dot')}/.git-dir-`);
+    // Review round 2 of #1648 (X1) — `clean -fdx`, `clean -fdX` and `stash --all` left the git folder (the clone still
+    // has its history), `add -f .` staged none of its files; a clone whose checkout failed is excluded and kept too.
+    expect(output).toContain('kept=m1 staged=[');
+    const staged =
+      /staged=\[(.*)\]/
+        .exec(output ?? '')?.[1]
+        ?.trim()
+        .split(' ') ?? [];
+    expect(staged).toContain('untracked');
+    expect(staged.filter((name) => /^\.git-dir-[0-9a-f]+\//.test(name))).toEqual([]);
+    expect(output).toContain('fc=failed');
+    expect(output).toContain('fclog=boom fcuntracked=[]');
+    const fcGitdir = fs
+      .readFileSync(path.join(card, 'fc', '.git'), 'utf8')
+      .replace(/^gitdir: /, '')
+      .trim();
+    expect(fs.readFileSync(path.join(fcGitdir, '.git'), 'utf8')).toBe('gitdir: .\n');
     console.log(`[rn1647-receipt] card-folder git under the node sandbox: ${output?.trim().replace(/\n/g, ' | ')}`);
   }, 180_000);
 });
