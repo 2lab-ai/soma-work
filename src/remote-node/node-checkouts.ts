@@ -47,6 +47,8 @@ export interface CheckoutNode {
   readonly id: string;
   readonly workRoot: string;
   readonly allowedRoots?: readonly string[];
+  /** The platform the node registered (`process.platform`): checkouts only on `darwin` for now (review R3 R6). */
+  readonly os?: string;
 }
 
 export type RootVerdict =
@@ -62,6 +64,11 @@ export const UPDATE_AGENT_TEXT =
 const OFFLINE_TEXT = '노드가 오프라인입니다 — 켜진 뒤 다시 해 보세요';
 const NO_ANSWER_TEXT = '노드가 경로 사실을 답하지 않았습니다 — 잠시 뒤 다시 해 보세요';
 const INCOMPLETE_TEXT = '노드의 답이 불완전합니다 — 그대로 판단하지 않았습니다. 잠시 뒤 다시 해 보세요';
+/**
+ * Review R3 R6 — checkouts work on macOS nodes for now: that its sandbox refuses replacing a checkout's `.git` is
+ * measured there only (a real-CLI run); until a Linux measurement exists no other node gets one.
+ */
+export const MAC_ONLY_TEXT = '체크아웃은 아직 macOS 노드에서만 고릅니다 (checkouts work on macOS nodes for now)';
 const PATH_RULE_TEXT = '노드의 절대 경로로 씁니다 — `/`로 시작하고 `.` · `..` · 빈 단계 없이 (`~`는 쓰지 않습니다)';
 
 /** `text` as a canonical absolute node path (trailing slashes dropped), or undefined. */
@@ -243,6 +250,8 @@ export async function judgeCheckout(
 ): Promise<CheckoutVerdict> {
   const folder = nodePathOf(given);
   if (!folder || folder === '/') return { ok: false, reason: `체크아웃은 ${PATH_RULE_TEXT}` };
+  // Review R3 R6 — a node that is not a Mac (or names no platform) is not asked at all.
+  if (node.os !== 'darwin') return { ok: false, reason: `${MAC_ONLY_TEXT} — 이 노드는 \`${node.os ?? '?'}\`입니다` };
   // The deepest allowed root that holds it (two roots may nest).
   const root = [...(node.allowedRoots ?? [])]
     .filter((candidate) => isWithinNodePath(candidate, folder))

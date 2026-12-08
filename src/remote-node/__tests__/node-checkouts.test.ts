@@ -84,7 +84,7 @@ function source(
   };
 }
 
-const NODE = { id: 'node_0123456789abcdef', workRoot: WORK };
+const NODE = { id: 'node_0123456789abcdef', workRoot: WORK, os: 'darwin' };
 const WITH_ROOT = { ...NODE, allowedRoots: [SRC] };
 
 describe('RN-9 — allowing a root, on the node’s facts', () => {
@@ -258,6 +258,18 @@ describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
     expect(await judgeCheckout(s, WITH_ROOT, `${HOME}/elsewhere/r`)).toMatchObject({ ok: false, reason: /허용 루트/ });
     expect(await judgeCheckout(s, NODE, REPO)).toMatchObject({ ok: false, reason: /허용 루트/ });
     expect(s.asked()).toBe(0);
+  });
+
+  // Review R3 R6 — replacing `.git` is measured as refused by the macOS sandbox only: a node that is not a Mac (or names
+  // no platform) gets no checkout until a Linux measurement exists. Nothing is asked of it.
+  it('review R3 R6: a node that is not a Mac is refused before it is asked — checkouts work on macOS nodes for now', async () => {
+    const s = source();
+    for (const os of ['linux', 'win32', undefined]) {
+      const node = { ...WITH_ROOT, os };
+      expect(await judgeCheckout(s, node, REPO)).toMatchObject({ ok: false, reason: expect.stringMatching(/macOS/) });
+    }
+    expect(s.asked()).toBe(0);
+    expect(await judgeCheckout(s, WITH_ROOT, REPO)).toMatchObject({ ok: true });
   });
 
   it('a link out of the root is refused (A51)', async () => {

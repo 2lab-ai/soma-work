@@ -800,6 +800,38 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
     });
 
+    // Review R3 R6 — the check answers the checkout's .git by what it is too: one put in its place before the CLI
+    // starts (another folder, the same content) refuses the spawn.
+    it('review R3 R6: the checkout’s .git replaced while the profile is made — refused, nothing started', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const dotGit = path.join(checkout.path, '.git');
+      fs.mkdirSync(path.join(dotGit, 'objects'), { recursive: true });
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => {
+          const folder = fs.lstatSync(c.path);
+          const git = fs.lstatSync(path.join(c.path, '.git'));
+          return { path: c.path, dev: folder.dev, ino: folder.ino, gitDev: git.dev, gitIno: git.ino };
+        },
+        materialize: async () => {
+          fs.renameSync(dotGit, `${dotGit}.moved`);
+          fs.cpSync(`${dotGit}.moved`, dotGit, { recursive: true });
+          return [];
+        },
+      });
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-gitswap' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
+      await until(session.closed, 10_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/\.git/);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
+
     it('review K2: the card folder swapped while the checkout is checked — refused, no profile (no upload) made', async () => {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const checkout = checkoutOf('repo');

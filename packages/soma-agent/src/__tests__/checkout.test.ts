@@ -152,10 +152,32 @@ describe('RN-9 — the node checks a chosen checkout on its own disk', () => {
     expect(answer).toMatchObject({ problem: expect.stringMatching(/work root/) });
   });
 
-  it('review P3-1: answers the folder it checked by what it is (device, inode) — taken before the git probe', async () => {
+  it('review P3-1 · R3 R6: answers the folder it checked and its .git by what they are (device, inode)', async () => {
     const answer = await checkNodeCheckout({ root, path: repo }, places);
     const stat = fs.lstatSync(repo);
-    expect(answer).toEqual({ path: repo, dev: stat.dev, ino: stat.ino });
+    const dotGit = fs.lstatSync(path.join(repo, '.git'));
+    expect(answer).toEqual({ path: repo, dev: stat.dev, ino: stat.ino, gitDev: dotGit.dev, gitIno: dotGit.ino });
+  });
+
+  // Review R3 R6 — a `.git` put in place of the checked one (a copy: another folder, the same content) while git looks
+  // is not the one the answer is about.
+  it('review R3 R6: the checkout’s .git replaced by another folder while git looks at it is refused', async () => {
+    const swapped = path.join(root, 'git-swapped');
+    fs.mkdirSync(swapped);
+    git('init', '-q', swapped);
+    const dotGit = path.join(swapped, '.git');
+    const answer = await checkNodeCheckout(
+      { root, path: swapped },
+      {
+        ...places,
+        git: async (cwd) => {
+          fs.renameSync(dotGit, `${dotGit}.moved`);
+          fs.cpSync(`${dotGit}.moved`, dotGit, { recursive: true });
+          return { repository: 'yes', top: cwd, common: `${cwd}/.git` };
+        },
+      },
+    );
+    expect(answer).toMatchObject({ problem: expect.stringMatching(/\.git changed/) });
   });
 
   it('review P3-1: the checkout replaced by another real folder while git looks at it is refused', async () => {

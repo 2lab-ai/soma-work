@@ -47,7 +47,14 @@ export interface NodeCheckoutPlaces {
  * holds the CLI's start to that very folder (review P3-1 of #1540). Or why not.
  */
 export type NodeCheckoutAnswer =
-  | { readonly path: string; readonly dev: number; readonly ino: number }
+  | {
+      readonly path: string;
+      readonly dev: number;
+      readonly ino: number;
+      /** Review R3 R6 — its `.git` folder as it was, the same, before and after git looked (device, inode). */
+      readonly gitDev: number;
+      readonly gitIno: number;
+    }
   | { readonly problem: string };
 
 /** A spawn's checkout as the node checks it: the allowed root, and the checkout (the spawn's `cwd`). */
@@ -237,6 +244,9 @@ export async function checkNodeCheckout(
   // about one git never saw.
   const before = await identityOf(folder);
   if (!before) return { problem: 'the checkout is not a folder' };
+  // Review R3 R6 — and its `.git` (a real folder, or nothing: the git setup then says why).
+  const dotGit = path.join(folder, '.git');
+  const gitBefore = await identityOf(dotGit);
 
   const probe = places.git ?? gitOf;
   let git: GitFact;
@@ -267,6 +277,11 @@ export async function checkNodeCheckout(
   if (!after || after.dev !== before.dev || after.ino !== before.ino || (await realOf(folder)) !== folder) {
     return { problem: 'the checkout changed while it was checked' };
   }
+  const gitAfter = await identityOf(dotGit);
+  if (gitBefore?.dev !== gitAfter?.dev || gitBefore?.ino !== gitAfter?.ino) {
+    return { problem: 'the checkout’s .git changed while it was checked' };
+  }
   if (setupProblem) return { problem: setupProblem };
-  return { path: folder, dev: before.dev, ino: before.ino };
+  if (!gitBefore) return { problem: 'its .git is not a folder' };
+  return { path: folder, dev: before.dev, ino: before.ino, gitDev: gitBefore.dev, gitIno: gitBefore.ino };
 }

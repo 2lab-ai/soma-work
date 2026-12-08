@@ -118,7 +118,15 @@ export interface NodeExecutorConfig {
    */
   readonly checkCheckout?: (checkout: { readonly root: string; readonly path: string }) => Promise<
     // Review P3-1 — with what the folder was when the check began (device, inode): the start is held to that one.
-    { readonly path: string; readonly dev?: number; readonly ino?: number } | { readonly problem: string }
+    // Review R3 R6 — and its `.git` folder's (`gitDev`, `gitIno`), held the same way when given.
+    | {
+        readonly path: string;
+        readonly dev?: number;
+        readonly ino?: number;
+        readonly gitDev?: number;
+        readonly gitIno?: number;
+      }
+    | { readonly problem: string }
   >;
   /** This node's executable for a Claude Code version, or undefined when it has none. */
   readonly resolveCli: (cliVersion: string) => string | undefined;
@@ -645,9 +653,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       if (channel.isClosed) return;
       refuse(problem, frame.turnId);
     };
-    let checked: Promise<
-      { readonly path: string; readonly dev?: number; readonly ino?: number } | { readonly problem: string }
-    >;
+    let checked: ReturnType<NonNullable<NodeExecutorConfig['checkCheckout']>>;
     try {
       checked = check(checkout);
     } catch (error) {
@@ -679,6 +685,14 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
           if (!stillTheFolder(checkout.path, identity)) {
             return fail(`checkout ${checkout.path} is not the folder this node checked`);
           }
+          // Review R3 R6 — its `.git` as the check saw it (when the check names it): another one put there is refused.
+          const dotGit = path.join(checkout.path, '.git');
+          const gitIdentity =
+            answer.gitDev !== undefined && answer.gitIno !== undefined
+              ? { dev: answer.gitDev, ino: answer.gitIno }
+              : undefined;
+          const sameGit = () => gitIdentity === undefined || stillTheFolder(dotGit, gitIdentity);
+          if (!sameGit()) return fail(`checkout ${checkout.path}: its .git is not the folder this node checked`);
           checkoutFd = openHeldFolder(checkout.path, identity);
           if (checkoutFd === undefined) return fail(`checkout ${checkout.path} could not be held open`);
           const materialize = config.materialize;
@@ -708,6 +722,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                   release();
                   held.length = 0;
                   refuse(`checkout ${checkout.path} changed while the turn's profile was made`, frame.turnId);
+                  return;
+                }
+                if (!sameGit()) {
+                  release();
+                  held.length = 0;
+                  refuse(`checkout ${checkout.path}: its .git changed while the turn's profile was made`, frame.turnId);
                   return;
                 }
                 // Review K3 — the CLI starts in the held folder itself (`fchdir`), not in whatever the path names by
