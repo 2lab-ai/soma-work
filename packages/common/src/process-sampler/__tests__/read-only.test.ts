@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { parseProcStatCpuSeconds, runReadOnly } from '../index';
+import { parseProcStatCpuSeconds, runReadOnly } from '../read-only';
 
 describe('parseProcStatCpuSeconds (Linux /proc/<pid>/stat)', () => {
   it('reads utime + stime after the parenthesised name, which may hold spaces and parentheses', () => {

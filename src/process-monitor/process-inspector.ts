@@ -1,8 +1,8 @@
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
+import type { RunCommand } from '@soma/common/process-sampler/node-capacity';
+import { parseCpuTime, stateOf } from '@soma/common/process-sampler/ps-table';
 import { maskCommandLine } from './command-mask';
-import type { RunCommand } from './node-capacity';
-import { parseCpuTime, stateOf } from './ps-table';
 import type { ProcessState } from './types';
 
 /**
