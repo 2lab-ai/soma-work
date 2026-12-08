@@ -346,10 +346,14 @@ describe('#1648 — a clone the turn’s git wrapper made (`.git` names `<clone>
    * A turn's clone of `origin` in card folder `cardName` (`dest` `.`: the card folder is the clone), then its work on a
    * branch: a commit, a staged, a dirty and an untracked file. `store` is the clone's git folder.
    */
-  function wrappedClone(cardName: string, dest: string): { top: string; store: string } {
+  function wrappedClone(
+    cardName: string,
+    dest: string,
+    from: readonly string[] = [origin],
+  ): { top: string; store: string } {
     const folder = path.join(workRoot, cardName);
     fs.mkdirSync(folder, { recursive: true });
-    turnGit(folder, ['clone', '-q', origin, dest]);
+    turnGit(folder, ['clone', '-q', ...from, dest]);
     const top = dest === '.' ? folder : path.join(folder, dest);
     const store = path.resolve(
       fs
@@ -435,6 +439,24 @@ describe('#1648 — a clone the turn’s git wrapper made (`.git` names `<clone>
       expect(decodeCheckoutReadAnswer(await ask({ kind: 'checkout-read', folder: 'card-3', dir: name }))).toBeNull();
       expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-3', dir: name, sha: head }))).toBe(false);
       expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-3', dir: '.', sha: head }))).toBe(true);
+    },
+    GIT_HEAVY_MS,
+  );
+
+  it(
+    'review round 3 (Y4) — a filtered (promisor) clone into the card folder, whose config the read refuses: its git folder is still no checkout',
+    async () => {
+      // A partial clone: its config names a promisor remote, so the node does not read it (no `worktree list` either).
+      git(origin, ['config', 'uploadpack.allowFilter', 'true']);
+      const { store } = wrappedClone('card-4', '.', ['--filter=blob:none', `file://${origin}`]);
+      expect(turnGit(path.join(workRoot, 'card-4'), ['config', '--get', 'remote.origin.promisor'])).toBe('true');
+      const ask = async (query: NodeReadQuery) => answerNodeRead(query, { workRoot });
+      const dirs = decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: 'card-4' }));
+      expect(dirs.dirs).toEqual(['.']);
+      // The checkout itself is listed, not read (its config fetches through a promisor): the answer says so.
+      expect(dirs.complete).toBe(false);
+      const checkouts = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-4' }));
+      expect(checkouts.checkouts.map((c) => c.dir)).not.toContain(path.basename(store));
     },
     GIT_HEAVY_MS,
   );
