@@ -5,9 +5,12 @@ vi.mock('../env-paths', () => ({
   DATA_DIR: '/tmp/soma-work-session-registry-test',
 }));
 
+import { enterQueue } from 'somalib/work-queue/ledger';
+import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
 import { modelCatalog } from '../model-catalog';
 import { SessionRegistry } from '../session-registry';
 import { DEFAULT_MODEL } from '../user-settings-store';
+import { holderErrorOf, WORK_QUEUE_IDLE_GRACE_MS, WorkQueueHost } from '../work-queue/host';
 
 const TEST_DATA_DIR = '/tmp/soma-work-session-registry-test';
 
@@ -1000,6 +1003,82 @@ describe('SessionRegistry persistence', () => {
     const restored = reader.getSession('C_OUTRAN', '171.U1');
     expect(restored?.pendingRetryAt).toBe(dueAt);
     expect(restored?.lastTurnError).toBeUndefined();
+  });
+
+  it('a legacy retry reason cut before it was masked (its credential’s closing quote cut off) loads masked — and the host stamps and tells it masked', () => {
+    // What retryReasonLine kept before it masked: the first line, cut at 200 with an ellipsis.
+    const oldCut = (line: string) => `${line.slice(0, 199)}…`;
+    const SECRET = `q1w2e3r4${'Zx9'.repeat(80)}`;
+    const cases: Record<string, { reason: string; masked: string }> = {
+      '171.K1': {
+        reason: oldCut(`upstream rejected the call: {"api_key": "${SECRET}"}`),
+        masked: 'upstream rejected the call: {"api_key": "[REDACTED]"',
+      },
+      '171.K2': {
+        reason: oldCut(`upstream rejected the call: {"password": "it's-${SECRET}"}`),
+        masked: 'upstream rejected the call: {"password": "[REDACTED]"',
+      },
+    };
+    for (const { reason } of Object.values(cases)) {
+      expect(reason).toContain('q1w2e3r4');
+      expect(reason).not.toContain('"}');
+    }
+    const writer = new SessionRegistry();
+    for (const threadTs of Object.keys(cases)) {
+      writer.createSession('U123', 'Tester', 'C_LEGACY_CUT', threadTs).sessionId = `session-${threadTs}`;
+    }
+    writer.saveSessions();
+    const file = `${TEST_DATA_DIR}/sessions.json`;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<Record<string, unknown>>;
+    const dueAt = Date.now() + 3 * 60 * 60_000;
+    for (const s of saved) {
+      delete s.lastTurnError;
+      s.activityState = 'idle';
+      s.pendingRetryAt = dueAt;
+      s.pendingRetrySessionId = s.sessionId;
+      s.pendingRetryDetail = { attempt: 1, maxAttempts: 3, reason: cases[s.threadTs as string].reason };
+    }
+    fs.writeFileSync(file, JSON.stringify(saved));
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    for (const [threadTs, { masked }] of Object.entries(cases)) {
+      const session = reader.getSession('C_LEGACY_CUT', threadTs);
+      expect(session?.lastTurnError?.text).toBe(masked);
+      // The host reads it as src/index.ts does: stamped on the running entry, then the idle turn given back.
+      const clock = { now: Date.now() };
+      const start = clock.now;
+      const store = new MemoryWorkQueueStore();
+      const holder = { user: 'U123', channel: 'C_LEGACY_CUT', threadTs };
+      store.mutate((l) => enterQueue(l, { queue: 'qa-staging', keys: ['ABC-1'], holder }, start));
+      const posts: string[] = [];
+      const host = new WorkQueueHost({
+        store,
+        probe: () => ({
+          exists: true,
+          activity: 'idle',
+          activityChangedAt: start,
+          lastError: holderErrorOf(session, clock.now),
+        }),
+        deliver: () => undefined,
+        post: async (_holder, text) => {
+          posts.push(text);
+        },
+        now: () => clock.now,
+      });
+      host.sweep();
+      expect(store.read().entries[0].holderError?.text).toBe(masked);
+      const stamped = JSON.stringify(store.read());
+      clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+      host.sweep();
+      expect(store.read().records.slice(-1)[0]).toMatchObject({ reason: 'holder-idle', detail: masked });
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toContain(`마지막 오류: \`${masked}\``);
+      for (const text of [JSON.stringify(session?.lastTurnError), stamped, JSON.stringify(store.read()), ...posts]) {
+        expect(text).not.toContain('q1w2e3r4');
+        expect(text).not.toContain('Zx9Zx9');
+      }
+    }
   });
 
   it('an odd stored lastTurnError reads as none, and the session still loads', () => {

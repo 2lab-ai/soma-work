@@ -271,6 +271,7 @@ describe('redactErrorText — an error as it may be shown to people', () => {
       'upstream rejected token=abc123def456 · retry',
       '401 for Bearer fixture123abc.def',
       '{"api_key": "fixture-value"} and access_token=fixture123456789',
+      'upstream rejected: {"api_key": "abc123def456',
       'bad sk-ant-oat01-abcdefghij and sk-proj-abc123def456ghi here',
       `${dashes}BEGIN PRIVATE KEY${dashes}\nMIIEvQIBADANfixture\n${dashes}END PRIVATE KEY${dashes}`,
     ]) {
@@ -282,5 +283,30 @@ describe('redactErrorText — an error as it may be shown to people', () => {
   it('leaves an error with nothing secret as it was', () => {
     const plain = 'API Error: Request rejected (429) · rate_limit_error *x* <@U1> a|b & c';
     expect(redactErrorText(plain)).toBe(plain);
+  });
+
+  // A line cut before it was masked — a retry's reason an older build kept (cut at 200 with an ellipsis), or a stamp an
+  // earlier build left (cut at 500) — can end inside a quoted credential, its closing quote cut off.
+  it('masks a quoted credential whose closing quote was cut off, to the end of the text', () => {
+    expect(redactErrorText('upstream rejected: {"api_key": "abc123def456')).toBe(
+      'upstream rejected: {"api_key": "[REDACTED]"',
+    );
+    expect(redactErrorText('{"api_key": "abc123def456…')).toBe('{"api_key": "[REDACTED]"');
+    // Spaces in the value, no space after the colon, single quotes.
+    expect(redactErrorText('{"api_key": "two words and more')).toBe('{"api_key": "[REDACTED]"');
+    expect(redactErrorText('{"api_key":"abc123def456')).toBe('{"api_key":"[REDACTED]"');
+    expect(redactErrorText("{'api_key': 'abc123def456")).toBe(`{'api_key': "[REDACTED]"`);
+    // An apostrophe in a double-quoted value, or an escaped quote, does not end it.
+    expect(redactErrorText(`{"password": "it's-a-secret-value`)).toBe('{"password": "[REDACTED]"');
+    expect(redactErrorText('{"api_key": "abc\\"def123456')).toBe('{"api_key": "[REDACTED]"');
+    // Cut inside an escape: a lone backslash last.
+    expect(redactErrorText('{"api_key": "abc123def456\\')).toBe('{"api_key": "[REDACTED]"');
+  });
+
+  it('as before: a value with its closing quote, a token= value, and a quoted value under any other key', () => {
+    expect(redactErrorText('{"api_key": "fixture-value"} sent')).toBe('{"api_key": "[REDACTED]"} sent');
+    expect(redactErrorText('API Error: 401 token=abc123def456 rejected')).toBe('API Error: 401 [REDACTED] rejected');
+    const other = '{"message": "upstream said no, try again later';
+    expect(redactErrorText(other)).toBe(other);
   });
 });
