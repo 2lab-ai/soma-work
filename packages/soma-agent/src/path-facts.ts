@@ -123,7 +123,7 @@ function runGit(cwd: string, args: readonly string[], timeoutMs: number): Promis
 }
 
 /** `p`'s real path; when it does not exist, its nearest existing folder's real path with the rest appended. */
-async function realOrNearest(p: string): Promise<string> {
+export async function realOrNearest(p: string): Promise<string> {
   const rest: string[] = [];
   let at = p;
   for (let i = 0; i < 64; i += 1) {
@@ -216,6 +216,8 @@ export async function answerPathFacts(
     readonly programs?: () => readonly string[];
     /** RN-9 (review K4') — the folders the PATH's programs lead to through links, near a place (`programLinks`). */
     readonly programLinks?: (near: string) => readonly string[];
+    /** RN-9 (review K7') — where its protected places lead through links, near a place (`protectedLinks`). */
+    readonly protectedLinks?: (near: string) => Promise<readonly string[]>;
   },
 ): Promise<Record<string, string>> {
   const query = decodePathFactsQuery(params);
@@ -224,12 +226,18 @@ export async function answerPathFacts(
   if (query.programLinks !== undefined && options.programLinks === undefined) {
     throw new Error('this node does not name where its programs lead');
   }
-  const [paths, git, agent, gitSetup] = await Promise.all([
+  if (query.protectedLinks !== undefined && options.protectedLinks === undefined) {
+    throw new Error('this node does not name where its protected places lead');
+  }
+  const [paths, git, agent, gitSetup, protectedLinks] = await Promise.all([
     Promise.all(query.paths.map(factOf)),
     query.git !== undefined ? gitOf(query.git, options.gitTimeoutMs ?? GIT_TIMEOUT_MS) : Promise.resolve(undefined),
     query.agent && options.agentHome !== undefined ? agentHomeSpellings(options.agentHome) : Promise.resolve(undefined),
     query.gitSetup !== undefined
       ? gitSetupOf(query.gitSetup, options.gitTimeoutMs ?? GIT_TIMEOUT_MS)
+      : Promise.resolve(undefined),
+    query.protectedLinks !== undefined && options.protectedLinks
+      ? options.protectedLinks(query.protectedLinks)
       : Promise.resolve(undefined),
   ]);
   return encodePathFactsAnswer(query, {
@@ -242,6 +250,7 @@ export async function answerPathFacts(
     ...(query.programLinks !== undefined && options.programLinks
       ? { programLinks: [...options.programLinks(query.programLinks)] }
       : {}),
+    ...(protectedLinks ? { protectedLinks: [...protectedLinks] } : {}),
   });
 }
 

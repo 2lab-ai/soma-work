@@ -74,6 +74,11 @@ export interface PathFactsQuery {
    * it (absolute).
    */
   readonly programLinks?: string;
+  /**
+   * RN-9 (review K7') — where the node's protected places (startup files, launch folders, logins — and what is directly
+   * in those folders) lead through links, that hold this path or lie in it (absolute).
+   */
+  readonly protectedLinks?: string;
 }
 
 /** RN-9 — the most program folders one answer names. */
@@ -101,6 +106,8 @@ export interface PathFactsAnswer {
   readonly gitSetup?: CheckoutGitSetup;
   /** RN-9 (review K4') — those link folders (at most {@link MAX_PROGRAM_FOLDERS}). */
   readonly programLinks?: readonly string[];
+  /** RN-9 (review K7') — those link targets (at most {@link MAX_PROGRAM_FOLDERS}). */
+  readonly protectedLinks?: readonly string[];
 }
 
 /** A query or an answer that is not what the wire allows: refused (a query) or incomplete (an answer). */
@@ -141,6 +148,7 @@ export function encodePathFactsQuery(query: PathFactsQuery): Record<string, stri
   if (query.programs) params.programs = '1';
   if (query.gitSetup !== undefined) params.gitSetup = checkedPath(query.gitSetup, 'the checkout');
   if (query.programLinks !== undefined) params.programLinks = checkedPath(query.programLinks, 'the place');
+  if (query.protectedLinks !== undefined) params.protectedLinks = checkedPath(query.protectedLinks, 'the place');
   if (Object.keys(params).length === 0) throw new PathFactsError('a path-facts call asks about nothing');
   return params;
 }
@@ -154,6 +162,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
   let programs = false;
   let gitSetup: string | undefined;
   let programLinks: string | undefined;
+  let protectedLinks: string | undefined;
   const indexes: number[] = [];
   for (const [key, value] of Object.entries(params)) {
     const match = PATH_KEY.exec(key);
@@ -173,6 +182,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
       programs = true;
     } else if (key === 'gitSetup') gitSetup = checkedPath(value, 'the checkout');
     else if (key === 'programLinks') programLinks = checkedPath(value, 'the place');
+    else if (key === 'protectedLinks') protectedLinks = checkedPath(value, 'the place');
     else throw new PathFactsError(`${key} is not a path-facts question`);
   }
   indexes.sort((a, b) => a - b);
@@ -187,7 +197,8 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     !agent &&
     !programs &&
     gitSetup === undefined &&
-    programLinks === undefined
+    programLinks === undefined &&
+    protectedLinks === undefined
   )
     throw new PathFactsError('a path-facts call asks about nothing');
   return {
@@ -198,6 +209,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     ...(programs ? { programs } : {}),
     ...(gitSetup !== undefined ? { gitSetup } : {}),
     ...(programLinks !== undefined ? { programLinks } : {}),
+    ...(protectedLinks !== undefined ? { protectedLinks } : {}),
   };
 }
 
@@ -215,6 +227,8 @@ export function encodePathFactsAnswer(
     readonly gitSetup?: CheckoutGitSetup;
     /** RN-9 (review K4') — the PATH's link folders near the place asked, when asked. */
     readonly programLinks?: readonly string[];
+    /** RN-9 (review K7') — the protected places' link targets near the place asked, when asked. */
+    readonly protectedLinks?: readonly string[];
   },
 ): Record<string, string> {
   if (facts.paths.length !== query.paths.length) throw new PathFactsError('one fact per path asked');
@@ -249,6 +263,10 @@ export function encodePathFactsAnswer(
     if (!facts.programLinks) throw new PathFactsError('the program links question has no answer');
     // Any one refuses the place: the first ones are enough.
     out.programLinks = JSON.stringify(facts.programLinks.slice(0, MAX_PROGRAM_FOLDERS));
+  }
+  if (query.protectedLinks !== undefined) {
+    if (!facts.protectedLinks) throw new PathFactsError('the protected links question has no answer');
+    out.protectedLinks = JSON.stringify(facts.protectedLinks.slice(0, MAX_PROGRAM_FOLDERS));
   }
   return out;
 }
@@ -356,6 +374,7 @@ export function decodePathFactsAnswer(
   if (query.programs) expected.add('programs');
   if (query.gitSetup !== undefined) expected.add('gitSetup');
   if (query.programLinks !== undefined) expected.add('programLinks');
+  if (query.protectedLinks !== undefined) expected.add('protectedLinks');
   for (const key of Object.keys(result)) {
     if (!expected.has(key)) throw new PathFactsError(`the answer is incomplete: ${key} was not asked`);
   }
@@ -381,6 +400,8 @@ export function decodePathFactsAnswer(
   }
   const programLinks =
     query.programLinks !== undefined ? decodePrograms(result.programLinks, 'programLinks') : undefined;
+  const protectedLinks =
+    query.protectedLinks !== undefined ? decodePrograms(result.protectedLinks, 'protectedLinks') : undefined;
   return {
     paths,
     ...(git ? { git } : {}),
@@ -389,6 +410,7 @@ export function decodePathFactsAnswer(
     ...(programs ? { programs } : {}),
     ...(gitSetup ? { gitSetup } : {}),
     ...(programLinks ? { programLinks } : {}),
+    ...(protectedLinks ? { protectedLinks } : {}),
   };
 }
 

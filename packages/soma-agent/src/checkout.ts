@@ -20,9 +20,9 @@ import * as path from 'node:path';
 import { type CheckoutGitSetup, checkoutGitProblem } from '@soma/remote-node/checkout-git';
 import { isNodeCheckout } from '@soma/remote-node/frames';
 import type { GitFact } from '@soma/remote-node/path-facts';
-import { protectedPlaceOf, protectedPlacesOf } from '@soma/remote-node/protected-places';
+import { protectedPlaceOf, protectedPlacesOf, protectedTargetOf } from '@soma/remote-node/protected-places';
 import { TURN_TEMP_ROOTS } from './node-env';
-import { gitOf, gitSetupOf } from './path-facts';
+import { gitOf, gitSetupOf, realOrNearest } from './path-facts';
 
 /** How long the checkout's `git rev-parse` may take at a spawn. */
 export const CHECKOUT_GIT_TIMEOUT_MS = 5_000;
@@ -94,6 +94,74 @@ export async function refusedRoot(root: string, places: NodeCheckoutPlaces): Pro
   return undefined;
 }
 
+/** RN-9 (review K7') — the most entries of one protected folder looked at for links; more is a folder not fully seen. */
+export const MAX_PROTECTED_FOLDER_ENTRIES = 1024;
+
+/**
+ * RN-9 (#1540, review K7') — where this node's protected places lead through links, as its disk resolves them now: each
+ * place of `protectedPlacesOf` (startup and trust files, launch folders, logins) that is a link or has one on its way,
+ * and each link directly inside such a folder (a login key folder's config, a LaunchAgent plist), as its real path (a
+ * target not there yet: its nearest folder's real path with the rest — a turn could make that file). A checkout holding
+ * one would let a turn write what runs or is trusted outside the sandbox (an rc file linked into a dotfiles checkout).
+ * Fails closed: a protected folder that cannot be listed (other than not being there), or has more than
+ * {@link MAX_PROTECTED_FOLDER_ENTRIES} entries, gives `/`.
+ */
+/**
+ * Where `p` leads: its real path; for a link whose target is not there (yet), where that target would be (its nearest
+ * folder's real path with the rest), following such links up to 40 times.
+ */
+async function leadsTo(p: string): Promise<string> {
+  let at = p;
+  for (let hops = 0; hops < 40; hops += 1) {
+    try {
+      return await fs.promises.realpath(at);
+    } catch {
+      // Not there as a whole: a dangling link is followed by hand, anything else resolved as far as it goes.
+    }
+    let target: string;
+    try {
+      if (!(await fs.promises.lstat(at)).isSymbolicLink()) return realOrNearest(at);
+      target = await fs.promises.readlink(at);
+    } catch {
+      return realOrNearest(at);
+    }
+    at = path.resolve(path.dirname(await realOrNearest(at)), target);
+  }
+  return '/';
+}
+
+export async function protectedLinkTargets(home: string | undefined): Promise<string[]> {
+  const homes = await spellings(home);
+  const targets = new Set<string>();
+  for (const place of protectedPlacesOf(homes)) {
+    const real = await leadsTo(place);
+    if (real !== place) targets.add(real);
+    let names: string[];
+    try {
+      if (!(await fs.promises.stat(place)).isDirectory()) continue;
+      names = await fs.promises.readdir(place);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') targets.add('/');
+      continue;
+    }
+    if (names.length > MAX_PROTECTED_FOLDER_ENTRIES) {
+      targets.add('/');
+      continue;
+    }
+    for (const name of names) {
+      const entry = path.join(real, name);
+      try {
+        if (!(await fs.promises.lstat(entry)).isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
+      targets.add(await leadsTo(entry));
+    }
+  }
+  return [...targets];
+}
+
 /** The kind of what `p` is itself (a link is a link), or why it could not be read. */
 async function kindOf(p: string): Promise<'directory' | 'symlink' | 'other' | { error: string }> {
   try {
@@ -144,6 +212,20 @@ export async function checkNodeCheckout(
     return { problem: 'the allowed root is not its own real path (a link on its way)' };
   const refused = await refusedRoot(root, places);
   if (refused) return { problem: refused };
+  // Review K7' — nor where those places lead through links: a root inside such a target, a checkout holding or inside one.
+  const targets = await protectedLinkTargets(places.home);
+  const rootTarget = protectedTargetOf(root, targets, 'root');
+  if (rootTarget) {
+    return {
+      problem: `the allowed root lies in ${rootTarget}, where a startup or credential place of this node leads`,
+    };
+  }
+  const target = protectedTargetOf(folder, targets, 'checkout');
+  if (target) {
+    return {
+      problem: `the checkout holds or lies in ${target}, where a startup or credential place of this node leads`,
+    };
+  }
 
   const kind = await kindOf(folder);
   if (typeof kind === 'object') return { problem: `the checkout cannot be read (${kind.error})` };

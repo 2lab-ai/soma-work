@@ -57,6 +57,8 @@ export function memoryNode(
     readonly gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
     /** RN-9 (review K4') — the folders the PATH's programs lead to through links (`programLinks`); default none. */
     readonly programLinks?: readonly string[];
+    /** RN-9 (review K7') — where the protected places lead through links (`protectedLinks`); default none. */
+    readonly protectedLinks?: readonly string[];
   } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
@@ -121,6 +123,16 @@ export function memoryNode(
                 p === query.programLinks ||
                 p.startsWith(`${query.programLinks}/`) ||
                 (query.programLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
+            ),
+          }
+        : {}),
+      ...(query.protectedLinks !== undefined
+        ? {
+            protectedLinks: (options.protectedLinks ?? []).filter(
+              (p) =>
+                p === query.protectedLinks ||
+                p.startsWith(`${query.protectedLinks}/`) ||
+                (query.protectedLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
             ),
           }
         : {}),

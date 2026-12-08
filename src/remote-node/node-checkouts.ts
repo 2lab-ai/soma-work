@@ -28,7 +28,7 @@ import {
   type PathFactsAnswer,
   type PathFactsQuery,
 } from '@soma/remote-node/path-facts';
-import { protectedPlaceOf, protectedPlacesOf } from '@soma/remote-node/protected-places';
+import { protectedPlaceOf, protectedPlacesOf, protectedTargetOf } from '@soma/remote-node/protected-places';
 import { Logger } from '../logger';
 
 const logger = new Logger('RemoteNodeCheckouts');
@@ -160,6 +160,19 @@ function rootPlaceProblem(root: string, places: ClosedPlaces): string | undefine
 }
 
 /**
+ * RN-9 (review K7') — `p` against where the node's startup and credential places lead through links (the node names
+ * those near `p`): a root inside one, a checkout holding or inside one (an rc file linked into a dotfiles checkout).
+ */
+function linkedPlaceProblem(p: string, facts: PathFactsAnswer, kind: 'root' | 'checkout'): string | undefined {
+  const targets = facts.protectedLinks;
+  if (!targets) return INCOMPLETE_TEXT;
+  const target = protectedTargetOf(p, targets, kind);
+  if (!target) return undefined;
+  const what = kind === 'root' ? '허용 루트' : '체크아웃';
+  return `${what} \`${p}\`는 노드의 시작 · 자격 파일 자리가 링크로 가리키는 곳(\`${target}\`)${kind === 'root' ? '의 안' : '을 품거나 그 안'}입니다 — 턴이 쓰면 샌드박스 밖에서 돌거나 믿어집니다`;
+}
+
+/**
  * The closed places on this answer: its home (as asked in a second round, for its real path), the agent home's
  * spellings, the work root as registered and as it really is. Or why there is no answer.
  */
@@ -183,7 +196,7 @@ async function closedPlaces(
 }
 
 /** The questions of a first round: `paths` (and the registered work root, when it is a node path), home, agent home. */
-function firstRound(node: CheckoutNode, paths: readonly string[], git?: string): PathFactsQuery {
+function firstRound(node: CheckoutNode, paths: readonly string[], near: string, git?: string): PathFactsQuery {
   const workRoot = nodePathOf(node.workRoot);
   const asked = [...new Set([...paths, ...(workRoot ? [workRoot] : [])])];
   // A checkout (git asked) is judged against where the node runs programs from too (review K4).
@@ -191,6 +204,8 @@ function firstRound(node: CheckoutNode, paths: readonly string[], git?: string):
   return {
     paths: asked,
     ...(git !== undefined ? { git, programs: true, gitSetup: git, programLinks: git } : {}),
+    // Review K7' — and where the node's startup and credential places lead through links, near the root or checkout.
+    protectedLinks: near,
     home: true,
     agent: true,
   };
@@ -207,7 +222,7 @@ export async function judgeAllowedRoot(
   if (root === '/') return { ok: false, reason: '`/`는 허용 루트가 될 수 없습니다' };
   const why = unreachable(source, node.id);
   if (why) return { ok: false, reason: why };
-  const first = await ask(source, node.id, firstRound(node, [root]));
+  const first = await ask(source, node.id, firstRound(node, [root], root));
   if ('reason' in first) return { ok: false, reason: first.reason };
   const problem = folderProblem(root, first.facts.paths.get(root), '허용 루트');
   if (problem) return { ok: false, reason: problem };
@@ -215,6 +230,8 @@ export async function judgeAllowedRoot(
   if ('reason' in closed) return { ok: false, reason: closed.reason };
   const place = rootPlaceProblem(root, closed.places);
   if (place) return { ok: false, reason: place };
+  const linked = linkedPlaceProblem(root, first.facts, 'root');
+  if (linked) return { ok: false, reason: linked };
   return { ok: true, root };
 }
 
@@ -238,7 +255,7 @@ export async function judgeCheckout(
   }
   const why = unreachable(source, node.id);
   if (why) return { ok: false, reason: why };
-  const first = await ask(source, node.id, firstRound(node, [root, folder], folder));
+  const first = await ask(source, node.id, firstRound(node, [root, folder], folder, folder));
   if ('reason' in first) return { ok: false, reason: first.reason };
   const rootProblem = folderProblem(root, first.facts.paths.get(root), '허용 루트');
   if (rootProblem) return { ok: false, reason: `허용한 뒤로 바뀌었습니다 — ${rootProblem}` };
@@ -290,5 +307,7 @@ export async function judgeCheckout(
   if ('reason' in closed) return { ok: false, reason: closed.reason };
   const place = rootPlaceProblem(root, closed.places);
   if (place) return { ok: false, reason: place };
+  const linked = linkedPlaceProblem(root, first.facts, 'root') ?? linkedPlaceProblem(folder, first.facts, 'checkout');
+  if (linked) return { ok: false, reason: linked };
   return { ok: true, checkout: { root, path: folder } };
 }

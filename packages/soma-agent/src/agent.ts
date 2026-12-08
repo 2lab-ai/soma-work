@@ -69,7 +69,7 @@ import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import WebSocket from 'ws';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from './backoff';
-import { checkNodeCheckout } from './checkout';
+import { checkNodeCheckout, protectedLinkTargets } from './checkout';
 import type { CliCache } from './cli-cache';
 import {
   type AgentLock,
@@ -887,6 +887,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
         ),
       // Review K4' — and where the programs of its CLI's PATH lead through links, near the place asked.
       programLinks: (near) => overlapping(pathLinkFolders(cliEnv.PATH), near),
+      // Review K7' — and where its startup and credential places lead through links, near the place asked.
+      protectedLinks: async (near) => overlapping(await protectedLinkTargets(cliEnv.HOME ?? os.homedir()), near),
     })
       .then(
         (result) => {

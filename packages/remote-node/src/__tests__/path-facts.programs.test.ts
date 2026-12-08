@@ -63,3 +63,14 @@ describe("RN-9 (review K4') — where the PATH's programs lead, near a place", (
     expect(() => decodePathFactsAnswer({ programLinks: JSON.stringify(['tools']) }, query)).toThrow();
   });
 });
+
+describe("RN-9 (review K7') — where the protected places lead, near a place", () => {
+  it('a query names the place; the answer round-trips; leaving it out is incomplete', () => {
+    const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], protectedLinks: '/n/src/dotfiles' }));
+    expect(query).toEqual({ paths: [], protectedLinks: '/n/src/dotfiles' });
+    const targets = ['/n/src/dotfiles/zsh/zshrc'];
+    const answer = decodePathFactsAnswer(encodePathFactsAnswer(query, { paths: [], protectedLinks: targets }), query);
+    expect(answer.protectedLinks).toEqual(targets);
+    expect(() => decodePathFactsAnswer({}, query)).toThrow(/incomplete/);
+  });
+});

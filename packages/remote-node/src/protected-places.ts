@@ -73,3 +73,16 @@ function within(outer: string, inner: string): boolean {
 export function protectedPlaceOf(p: string, places: readonly string[]): string | undefined {
   return places.find((place) => within(place, p) || within(p, place));
 }
+
+/**
+ * RN-9 (#1540, review K7') — the target among `targets` (where the protected places lead through links, as the node
+ * resolves them) that makes `p` refused: an allowed root that is or lies in one (a root may hold one — its checkouts
+ * holding it are refused); a checkout that is, holds or lies in one (an rc file linked into a dotfiles checkout).
+ */
+export function protectedTargetOf(
+  p: string,
+  targets: readonly string[],
+  kind: 'root' | 'checkout',
+): string | undefined {
+  return targets.find((target) => within(target, p) || (kind === 'checkout' && within(p, target)));
+}

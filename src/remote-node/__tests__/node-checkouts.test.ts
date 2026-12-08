@@ -64,6 +64,7 @@ function source(
     programs?: readonly string[];
     gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
     programLinks?: readonly string[];
+    protectedLinks?: readonly string[];
   } = {},
 ): NodeFactsSource & { readonly asked: () => number } {
   const node = memoryNode(entries, {
@@ -72,6 +73,7 @@ function source(
     ...(state.programs ? { programs: state.programs } : {}),
     ...(state.gitSetup ? { gitSetup: state.gitSetup } : {}),
     ...(state.programLinks ? { programLinks: state.programLinks } : {}),
+    ...(state.protectedLinks ? { protectedLinks: state.protectedLinks } : {}),
   });
   const pathFacts = vi.fn((_id: string, params: Record<string, string>) => node.answer(params));
   return {
@@ -217,6 +219,24 @@ describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
     const links = [`${REPO}/tools/bin`, '/opt/tools/Cellar/x/bin'];
     const verdict = await judgeCheckout(source(BASE, { programLinks: links }), WITH_ROOT, REPO);
     expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining(`${REPO}/tools/bin`) });
+  });
+
+  it("review K7': an rc file linked into a dotfiles checkout — that checkout is refused, naming where it leads", async () => {
+    const zshrc = `${REPO}/zsh/zshrc`;
+    const verdict = await judgeCheckout(source(BASE, { protectedLinks: [zshrc] }), WITH_ROOT, REPO);
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining(zshrc) });
+  });
+
+  it("review K7': a root inside where a login folder leads is refused; a root merely holding a target is allowed", async () => {
+    const keys = `${SRC}/plain`;
+    expect(await judgeAllowedRoot(source(BASE, { protectedLinks: [SRC] }), NODE, keys)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining(SRC),
+    });
+    expect(await judgeAllowedRoot(source(BASE, { protectedLinks: [`${REPO}/zsh/zshrc`] }), NODE, SRC)).toEqual({
+      ok: true,
+      root: SRC,
+    });
   });
 
   it("review K4': PATH links that lead elsewhere do not touch the choice", async () => {
