@@ -1,16 +1,21 @@
-import type { TrackedClaudeRootInfo } from '../agent-runtime/claude-child-process-registry';
 import { commandPreview, processName, splitArgs } from './command-preview';
 import type { ReadCwds } from './cwd-reader';
 import { DETAIL_COLUMNS, type PsRow, parseDetailRows, parseParentMap, stateOf } from './ps-table';
 import type { NodeCapacity, ProcessSample, SessionProcessDetail } from './types';
 
-/** A Claude Code process the SDK spawned, as the child registry knows it (pid + the session it runs for, if any). */
 /** Pids per detail `ps` call. */
 const DETAIL_BATCH = 200;
 /** How long a process's working directory is trusted before it is read again (a shell `cd`s, most processes never do). */
 const CWD_TTL_MS = 15_000;
 
-export type TrackedRoot = Pick<TrackedClaudeRootInfo, 'pid' | 'sessionKey'>;
+/**
+ * A Claude Code process a tree hangs from: its pid and the session it runs for, if any — on the main host the child
+ * registry's (`TrackedClaudeRootInfo`), on a node the turn's CLI (RN-6).
+ */
+export interface TrackedRoot {
+  readonly pid: number;
+  readonly sessionKey?: string;
+}
 
 /** Runs `ps` with these arguments and returns stdout. Must resolve with partial stdout when ps exits 1 because a pid vanished. */
 export type RunPs = (args: readonly string[]) => Promise<string>;

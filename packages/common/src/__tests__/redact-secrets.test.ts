@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { redactAnthropicSecrets, redactSecrets } from '../logger';
+import { redactAnthropicSecrets, redactErrorText, redactSecrets } from '../logger';
 
 const S = (v: unknown) => v as string;
 
@@ -247,5 +247,119 @@ describe('redactSecrets — PEM private keys', () => {
   it('leaves a public key alone', () => {
     const pub = pem('PUBLIC KEY', 'MIIBIjANpublicfixture');
     expect(S(redactSecrets(pub))).toBe(pub);
+  });
+});
+
+describe('redactErrorText — an error as it may be shown to people', () => {
+  it('masks the loose shapes an SDK error carries, then every shape redactSecrets knows', () => {
+    expect(redactErrorText('upstream rejected token=abc123def456 · retry')).toBe(
+      'upstream rejected [REDACTED] · retry',
+    );
+    expect(redactErrorText('401 for Bearer fixture123abc.def')).toBe('401 for [REDACTED]');
+    expect(redactErrorText('{"api_key": "fixture-value"} sent')).toBe('{"api_key": "[REDACTED]"} sent');
+    expect(redactErrorText('bad sk-ant-oat01-abcdefghij here')).toBe('bad [REDACTED sk-ant-oat01-...ghij] here');
+    // Another provider's key, also where a keyword before it took only the next word.
+    expect(redactErrorText('Incorrect API key provided: sk-proj-abc123def456ghi')).toBe(
+      'Incorrect API [REDACTED] [REDACTED]',
+    );
+    expect(redactErrorText('\u001b[31mred\u001b[0m text')).toBe('red text');
+  });
+
+  it('is idempotent: masking a masked error again changes nothing', () => {
+    const dashes = '-'.repeat(5);
+    for (const raw of [
+      'upstream rejected token=abc123def456 · retry',
+      '401 for Bearer fixture123abc.def',
+      '{"api_key": "fixture-value"} and access_token=fixture123456789',
+      'upstream rejected: {"api_key": "abc123def456',
+      String.raw`{"error":"{\"api_key\": \"abc123def456\"}"} and {\'password\': \'abc123def456`,
+      'bad sk-ant-oat01-abcdefghij and sk-proj-abc123def456ghi here',
+      `${dashes}BEGIN PRIVATE KEY${dashes}\nMIIEvQIBADANfixture\n${dashes}END PRIVATE KEY${dashes}`,
+    ]) {
+      const once = redactErrorText(raw);
+      expect(redactErrorText(once)).toBe(once);
+    }
+  });
+
+  it('leaves an error with nothing secret as it was', () => {
+    const plain = 'API Error: Request rejected (429) · rate_limit_error *x* <@U1> a|b & c';
+    expect(redactErrorText(plain)).toBe(plain);
+  });
+
+  // A line cut before it was masked — a retry's reason an older build kept (cut at 200 with an ellipsis), or a stamp an
+  // earlier build left (cut at 500) — can end inside a quoted credential, its closing quote cut off.
+  it('masks a quoted credential whose closing quote was cut off, to the end of the text', () => {
+    expect(redactErrorText('upstream rejected: {"api_key": "abc123def456')).toBe(
+      'upstream rejected: {"api_key": "[REDACTED]"',
+    );
+    expect(redactErrorText('{"api_key": "abc123def456…')).toBe('{"api_key": "[REDACTED]"');
+    // Spaces in the value, no space after the colon, single quotes.
+    expect(redactErrorText('{"api_key": "two words and more')).toBe('{"api_key": "[REDACTED]"');
+    expect(redactErrorText('{"api_key":"abc123def456')).toBe('{"api_key":"[REDACTED]"');
+    expect(redactErrorText("{'api_key': 'abc123def456")).toBe(`{'api_key': "[REDACTED]"`);
+    // An apostrophe in a double-quoted value, or an escaped quote, does not end it.
+    expect(redactErrorText(`{"password": "it's-a-secret-value`)).toBe('{"password": "[REDACTED]"');
+    expect(redactErrorText('{"api_key": "abc\\"def123456')).toBe('{"api_key": "[REDACTED]"');
+    // Cut inside an escape: a lone backslash last.
+    expect(redactErrorText('{"api_key": "abc123def456\\')).toBe('{"api_key": "[REDACTED]"');
+  });
+
+  it('as before: a value with its closing quote, a token= value, and a quoted value under any other key', () => {
+    expect(redactErrorText('{"api_key": "fixture-value"} sent')).toBe('{"api_key": "[REDACTED]"} sent');
+    expect(redactErrorText('API Error: 401 token=abc123def456 rejected')).toBe('API Error: 401 [REDACTED] rejected');
+    const other = '{"message": "upstream said no, try again later';
+    expect(redactErrorText(other)).toBe(other);
+  });
+
+  // An error body that carries JSON as a string (`{"error":"{\"api_key\": \"…\"}"}`), or a stderr line with escaped
+  // quotes: the same rule, its quotes JSON-escaped.
+  it('stays linear on a long run of backslashes after an escaped credential that does not end the text', () => {
+    // An unbounded end-of-text tail on the escaped value rescanned the whole backslash run on every step back:
+    // 128 KB took over a second, 1 MB over a minute, all of it blocking. The tail now takes at most three.
+    const bs = '\\';
+    const head = `{${bs}"api_key${bs}": ${bs}"abc123def456`;
+    const text = `${head}${bs.repeat(4 * 60_000 + 3)}\nX`;
+    const started = performance.now();
+    const out = redactErrorText(text);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(out.endsWith('\nX')).toBe(true);
+    for (let k = 0; k <= 9; k++) {
+      expect(redactErrorText(`x ${head}${bs.repeat(k)}`)).toBe(`x {${bs}"api_key${bs}": ${bs}"[REDACTED]${bs}"`);
+    }
+  });
+
+  it('masks a quoted credential whose quotes are JSON-escaped — closed, cut off, or ended with the string around it', () => {
+    expect(redactErrorText(String.raw`upstream said: {"error":"{\"api_key\": \"abc123def456\"}"}`)).toBe(
+      String.raw`upstream said: {"error":"{\"api_key\": \"[REDACTED]\"}"}`,
+    );
+    // Cut before its closing quote — the old cut's ellipsis too.
+    expect(redactErrorText(String.raw`upstream said: {"error":"{\"api_key\": \"abc123def456`)).toBe(
+      String.raw`upstream said: {"error":"{\"api_key\": \"[REDACTED]\"`,
+    );
+    expect(redactErrorText(String.raw`{\"api_key\": \"abc123def456…`)).toBe(String.raw`{\"api_key\": \"[REDACTED]\"`);
+    // No space after the colon, with an apostrophe in the value; single quotes escaped.
+    expect(redactErrorText(String.raw`{\"password\":\"it's-a-secret-value\"}`)).toBe(
+      String.raw`{\"password\":\"[REDACTED]\"}`,
+    );
+    expect(redactErrorText(String.raw`{\'api_key\': \'abc123def456\'}`)).toBe(
+      String.raw`{\'api_key\': \"[REDACTED]\"}`,
+    );
+    // A quote escaped one level deeper does not end the value; the string around it ending does.
+    expect(redactErrorText(String.raw`{\"api_key\": \"abc\\\"def123456\"}`)).toBe(
+      String.raw`{\"api_key\": \"[REDACTED]\"}`,
+    );
+    expect(redactErrorText(String.raw`{"error":"{\"api_key\": \"abc123def456…"}`)).toBe(
+      String.raw`{"error":"{\"api_key\": \"[REDACTED]\""}`,
+    );
+  });
+
+  it('as before: plain JSON masks as it did; a quoted value under any other key, plain or escaped, stays as it was', () => {
+    expect(redactErrorText('{"api_key": "fixture-value"} sent')).toBe('{"api_key": "[REDACTED]"} sent');
+    for (const text of [
+      '{"message": "nothing to hide here"}',
+      String.raw`{"error":"{\"message\": \"nothing to hide here\"}"}`,
+    ]) {
+      expect(redactErrorText(text)).toBe(text);
+    }
   });
 });

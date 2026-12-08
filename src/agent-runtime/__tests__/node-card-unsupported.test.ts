@@ -18,19 +18,20 @@ const NODE_CARD = { nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/soma-w
 describe('features a node card does not have yet (R21)', () => {
   it('each names the step that brings it — and only what has a surface here that would break (review R1 of #1553)', () => {
     // Re-summarizing a turn reads the main host's own record, which a node card's turns are in too: it works. Picking
-    // an existing checkout has no surface yet (RN-9 brings it). Neither is listed. The code changes, PR links and file
-    // view are read from the card's node since RN-7 (#1538) on a host with both remote-node switches on; with one off
-    // (no node reads) they are still answered with this sentence, as before RN-7 — so the entry stays (as RN-6's does).
+    // an existing checkout has no surface yet (RN-9 brings it). Neither is listed. The processes (view, pause, resume)
+    // come from the card's node since RN-6 (#1537), and the code changes, PR links and file view since RN-7 (#1538), on
+    // a host with both remote-node switches on; with one off (no node process source, no node reads) they are still
+    // answered with this sentence, as before — so both entries stay.
     expect(Object.keys(NODE_CARD_UNSUPPORTED).sort()).toEqual(['code-changes', 'processes', 'rollback'].sort());
     for (const feature of Object.values(NODE_CARD_UNSUPPORTED)) expect(feature.by).toMatch(/^RN-\d+$/);
   });
 
   it('a node card is answered with the one sentence and the feature; any other card with nothing', () => {
-    const text = nodeCardUnsupported(NODE_CARD, 'processes');
+    const text = nodeCardUnsupported(NODE_CARD, 'code-changes');
     expect(text).toContain(NODE_CARD_UNSUPPORTED_TEXT);
     expect(text).toContain('노드 카드에서는 아직 지원 안 함');
-    expect(text).toBe(NODE_CARD_UNSUPPORTED.processes.text);
-    expect(nodeCardUnsupported({}, 'processes')).toBeUndefined();
+    expect(text).toBe(NODE_CARD_UNSUPPORTED['code-changes'].text);
+    expect(nodeCardUnsupported({}, 'code-changes')).toBeUndefined();
     expect(nodeCardUnsupported(undefined, 'rollback')).toBeUndefined();
   });
 

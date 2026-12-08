@@ -42,18 +42,21 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { type FrameChannel, webSocketFrameChannel } from '@soma/remote-node';
 import {
+  agentAtLeast,
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
   MAX_LIVE_TURNS,
+  NODE_PROCESSES_AGENT_VERSION,
+  NODE_READS_AGENT_VERSION,
   type ReadFailedFrame,
   type ReadPieceFrame,
   type TurnEndedFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
 import { newChallengeNonce, verifyNodeAuth } from '@soma/remote-node/node-auth';
-import { agentAnswersReads, MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-read-limits';
+import { MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-read-limits';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
 import type { RemoteNodeAuditRecord } from './audit';
@@ -365,6 +368,15 @@ export class RemoteNodeHub {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
   }
 
+  /**
+   * RN-6 — whether `nodeId` is online with an agent that answers a turn's `processes` (0.1.1 on): an older agent ends
+   * the turn's channel on that call, so only such a node is asked.
+   */
+  answersProcesses(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_PROCESSES_AGENT_VERSION);
+  }
+
   /** When the main side last heard from `nodeId` on a live connection (ms), else undefined. */
   lastHeard(nodeId: string): number | undefined {
     const state = this.nodes.get(nodeId);
@@ -612,7 +624,7 @@ export class RemoteNodeHub {
   /** Whether `nodeId` is online with an agent that answers `read` (its `hello.agentVersion`, review R1 of #1611). */
   answersReads(nodeId: string): boolean {
     const hello = this.nodes.get(nodeId)?.control?.hello;
-    return hello !== undefined && agentAnswersReads(hello.agentVersion);
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_READS_AGENT_VERSION);
   }
 
   /**
@@ -628,7 +640,7 @@ export class RemoteNodeHub {
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
       return Promise.reject(new NodeReadError('offline', `node ${nodeId} is not online`));
     }
-    if (!agentAnswersReads(control.hello.agentVersion)) {
+    if (!agentAtLeast(control.hello.agentVersion, NODE_READS_AGENT_VERSION)) {
       return Promise.reject(
         new NodeReadError(
           'unsupported',

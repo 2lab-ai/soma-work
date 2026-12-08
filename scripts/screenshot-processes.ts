@@ -109,8 +109,10 @@ async function main() {
   const { createTrackedClaudeProcessSpawner, getClaudeChildProcessRegistry } = await import(
     '../src/agent-runtime/claude-child-process-registry'
   );
-  const { LocalProcessMonitor, runReadOnly } = await import('../src/process-monitor');
-  const { createCwdReader } = await import('../src/process-monitor/cwd-reader');
+  const { LocalProcessMonitor } = await import('../src/process-monitor');
+  // The sampler's read-only programs and the cwd reader live in @soma/common since RN-6 (#1537).
+  const { runReadOnly } = await import('@soma/common/process-sampler/read-only');
+  const { createCwdReader } = await import('@soma/common/process-sampler/cwd-reader');
   const { createProcessInspector } = await import('../src/process-monitor/process-inspector');
 
   upsertChannel({ id: 'C601', name: '', isPrivate: false });

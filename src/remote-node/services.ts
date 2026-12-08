@@ -11,11 +11,14 @@
  * token a running turn holds. Production hands the node-turn port to the options builder only through the dispatch
  * gate (#1534, `src/remote-node-dispatch.ts`: `remoteNodes.dispatch` on, an admin's placement). Every node turn is
  * recorded in the audit ledger (`turn.start`: speaker, owner, node, session) before it starts, and a turn someone
- * other than the node's owner speaks in reaches the node only once the owner was told (`notifyOwner`, V5.6). A node
- * card's folder is read from its node over the control connection (RN-7, #1538 — `nodeCardReads`: its code changes, PR
- * heads, files and artifacts), only with both remote-node switches on.
+ * other than the node's owner speaks in reaches the node only once the owner was told (`notifyOwner`, V5.6). The node
+ * cards' processes (RN-6, #1537) are read from their nodes through each live turn (`nodeProcesses` — the dashboard's
+ * node source, installed by the daemon with both switches on). A node card's folder is read from its node over the
+ * control connection (RN-7, #1538 — `nodeCardReads`: its code changes, PR heads, files and artifacts), only with both
+ * remote-node switches on.
  */
 
+import { redactSecrets } from '@soma/common/logger';
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
 import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
@@ -26,6 +29,7 @@ import { isNodeDispatchOn } from '../remote-nodes-config';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
 import { type HubLimits, type HubTiming, RemoteNodeHub } from './hub';
+import type { NodeProcessHost } from './node-processes';
 import type { NodeCardReads } from './node-reads';
 import { createNodeTurns, type NodeTurnNotice } from './node-turns';
 import { RegistrationTokens } from './registration-tokens';
@@ -64,6 +68,13 @@ export interface RemoteNodeServices {
    * only then, when it is first asked for.
    */
   readonly nodeCardReads: () => Promise<NodeCardReads | undefined>;
+  /**
+   * RN-6 (#1537) — the node cards' processes, read from their nodes through each live turn (the 프로세스 tab, the card's
+   * badge, pause and resume): the dashboard's node source. Its 5-second rounds run once `start()`ed. Only with both
+   * remote-node switches on: undefined with `dispatch` off (the web server builds the services with registration
+   * alone), and its module is loaded only then — when it is first asked for (one host for the services).
+   */
+  readonly nodeProcesses: () => Promise<NodeProcessHost | undefined>;
 }
 
 export interface RemoteNodeServicesOptions {
@@ -83,7 +94,10 @@ export interface RemoteNodeServicesOptions {
   readonly llmModels?: () => readonly string[];
   /** #1534 (V5.6) — tell a node's owner of a turn someone else started (default: the daemon's, `notifyNodeOwner`). */
   readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
-  /** The dispatch switch (default: this host's `remoteNodes`, `isNodeDispatchOn`) — RN-7's node card reads need it. */
+  /**
+   * The dispatch switch (default: this host's `remoteNodes`, `isNodeDispatchOn`) — RN-6's node process source and RN-7's
+   * node card reads need it.
+   */
   readonly dispatch?: boolean;
 }
 
@@ -159,6 +173,25 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     );
     return nodeCardReads;
   };
+  // RN-6 — only with both switches on: with dispatch off no card runs on a node, nothing is installed and the module is
+  // never loaded (golden: `services.node-processes.test.ts`).
+  let nodeProcessHost: Promise<NodeProcessHost> | undefined;
+  const nodeProcesses = async (): Promise<NodeProcessHost | undefined> => {
+    if (!(options.dispatch ?? isNodeDispatchOn())) return undefined;
+    nodeProcessHost ??= import('./node-processes').then(
+      ({ NodeProcessHost }) =>
+        new NodeProcessHost({
+          callers: () => nodeTurns.liveCallers(),
+          // An agent before 0.1.1 ends a turn's channel on `processes`: never ask it (the turn would fail).
+          answers: (id) => hub.answersProcesses(id),
+          nodeName: (id) => registry.get(id)?.name,
+          redact: (text) => String(redactSecrets(text)),
+          now,
+          logger,
+        }),
+    );
+    return nodeProcessHost;
+  };
   return {
     dataDir: options.dataDir,
     tokens: new RegistrationTokens({ dataDir: options.dataDir, now }),
@@ -180,6 +213,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
     },
     nodeCardReads: loadNodeCardReads,
+    nodeProcesses,
   };
 }
 

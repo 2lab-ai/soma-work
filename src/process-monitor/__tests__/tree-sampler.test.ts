@@ -1,6 +1,6 @@
+import { TreeSampler } from '@soma/common/process-sampler/tree-sampler';
+import { FakePs } from '@soma/test-utils/fake-ps';
 import { describe, expect, it } from 'vitest';
-import { FakePs } from '../__fixtures__/fake-ps';
-import { TreeSampler } from '../tree-sampler';
 
 /** soma daemon 100 → claude 200 (session A) → bash 300 → node 400; claude 250 (no session); an unrelated 900. */
 function machine(): FakePs {

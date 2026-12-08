@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  agentAtLeast,
   CONTROL_FRAME_SENDER,
   type ControlFrame,
   decodeControlFrame,
@@ -12,6 +13,7 @@ import {
   isCliVersion,
   MAX_CONTROL_FRAME_BYTES,
   MAX_LIVE_TURNS,
+  NODE_PROCESSES_AGENT_VERSION,
 } from '../control-frames';
 
 const NONCE = 'n0nce-0123456789abcdefABCDEF_-';
@@ -194,5 +196,18 @@ describe('control frames', () => {
     for (const bad of ['', '2.1', 'v2.1.321', '../2.1.321', '2.1.321/claude', '2.1.321 ', '..', '2.1.321\n']) {
       expect(isCliVersion(bad)).toBe(false);
     }
+  });
+});
+
+describe('agent versions (RN-6: who answers `processes`)', () => {
+  it('compares release numbers part by part; a prerelease of a version is below it; anything else is never enough', () => {
+    expect(agentAtLeast('0.1.1', NODE_PROCESSES_AGENT_VERSION)).toBe(true);
+    expect(agentAtLeast('0.1.10', '0.1.2')).toBe(true);
+    expect(agentAtLeast('0.2.0', '0.1.1')).toBe(true);
+    expect(agentAtLeast('1.0.0', '0.9.9')).toBe(true);
+    expect(agentAtLeast('0.1.0', '0.1.1')).toBe(false);
+    expect(agentAtLeast('0.1.1-beta.1', '0.1.1')).toBe(false);
+    expect(agentAtLeast('0.1.1+build.5', '0.1.1')).toBe(true);
+    for (const bad of ['', 'x', '0.1', '../0.1.1', '0.1.1.1']) expect(agentAtLeast(bad, '0.1.1')).toBe(false);
   });
 });

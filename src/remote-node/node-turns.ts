@@ -271,10 +271,22 @@ function pinnedVersions(): { sdkVersion: string; cliVersion: string } {
   return pinned;
 }
 
+/**
+ * RN-6 (#1537) — a live node turn's own `rpc` to its node: the call goes on that turn's data connection with that
+ * turn's token, and fails once the turn ended. The process host asks a card's node through it.
+ */
+export interface NodeTurnCaller {
+  readonly nodeId: string;
+  readonly sessionKey: string;
+  call(method: RpcMethod, params: Record<string, string>): Promise<Readonly<Record<string, string>>>;
+}
+
 /** The port, and the end of a turn's powers by its (node, session, turn) — for the control connection's `turn-ended`. */
 export interface NodeTurns extends NodeTurnsPort {
   /** End the turn's powers now (idempotent: false when it had already ended, or is not one of these turns). */
   endTurn(binding: TurnBinding): boolean;
+  /** RN-6 — each live node turn's caller (one per session: a session runs one turn at a time). */
+  liveCallers(): NodeTurnCaller[];
 }
 
 const bindingKey = (b: TurnBinding) => `${b.nodeId}\u0000${b.sessionKey}\u0000${b.turnId}`;
@@ -282,6 +294,8 @@ const bindingKey = (b: TurnBinding) => `${b.nodeId}\u0000${b.sessionKey}\u0000${
 export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
   /** The turns whose powers have not ended yet, each with its one end. */
   const live = new Map<string, () => void>();
+  /** RN-6 — the live turns' callers, by session (the latest spawn of a session wins; its end removes only its own). */
+  const callers = new Map<string, NodeTurnCaller>();
   const versions = () => ({
     sdkVersion: options.sdkVersion ?? pinnedVersions().sdkVersion,
     cliVersion: options.cliVersion ?? pinnedVersions().cliVersion,
@@ -585,6 +599,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             else call.reject(new Error(frame.message));
           };
           callLive = callNode;
+          const caller: NodeTurnCaller = { nodeId: placement.nodeId, sessionKey, call: callNode };
+          callers.set(sessionKey, caller);
           const files = new FileBridge({
             workDir: placement.workDir,
             alive: () => clearance.alive && !channel.isClosed,
@@ -632,6 +648,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             }
             calls.clear();
             if (callLive === callNode) callLive = undefined;
+            if (callers.get(sessionKey) === caller) callers.delete(sessionKey);
             api.close();
             void options.git
               .revokeTurn(binding)
@@ -665,5 +682,6 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       end();
       return true;
     },
+    liveCallers: () => [...callers.values()],
   };
 }

@@ -1,5 +1,5 @@
 import { redactSecrets } from '@soma/common/logger';
-import { splitArgs } from './command-preview';
+import { splitArgs } from '@soma/common/process-sampler/command-preview';
 
 /**
  * The full command line for the process detail view — every word, with secret values masked.

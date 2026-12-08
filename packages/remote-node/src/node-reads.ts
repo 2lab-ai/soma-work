@@ -27,13 +27,12 @@ import type { ChangedFile, CheckoutChanges, CommitRef, LayerFiles, PullAsk } fro
 import { isNodeRelativePath } from './frames';
 import { MAX_NODE_FILE_BYTES, MAX_NODE_READ_QUERY_BYTES } from './node-read-limits';
 
+export { NODE_READS_AGENT_VERSION } from './control-frames';
 export {
-  agentAnswersReads,
   MAX_NODE_FILE_BYTES,
   MAX_NODE_READ_ANSWER_BYTES,
   MAX_NODE_READ_PIECE_BYTES,
   MAX_NODE_READ_QUERY_BYTES,
-  NODE_READS_AGENT_VERSION,
 } from './node-read-limits';
 
 export class NodeReadShapeError extends Error {

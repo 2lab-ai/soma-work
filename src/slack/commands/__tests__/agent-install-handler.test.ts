@@ -1,7 +1,10 @@
 /**
  * `agent install` (#1529): in a DM or a thread, the asking Slack user gets one line to paste on their Mac —
  *
- *   curl -fsSL <publicUrl>/agent/install.sh | bash -s -- --token <one-time token bound to them>
+ *   curl -fsSL <publicUrl>/agent/install.sh | SOMA_AGENT_TOKEN='<one-time token bound to them>' bash
+ *
+ * — the token in bash's environment, not its arguments (review R1 of #1616): another user of the machine reads every
+ * process's arguments in ps.
  *
  * Only while `remoteNodes.registration` is on; off, the words are not a command at all.
  */
@@ -41,7 +44,7 @@ function ctx(overrides: Partial<CommandContext> = {}): CommandContext {
 }
 
 const LINE =
-  /^`curl -fsSL https:\/\/soma\.example\.com\/agent\/install\.sh \| bash -s -- --token (swreg_[A-Za-z0-9_-]+)`$/;
+  /^`curl -fsSL https:\/\/soma\.example\.com\/agent\/install\.sh \| SOMA_AGENT_TOKEN='(swreg_[A-Za-z0-9_-]+)' bash`$/;
 
 describe('agent install', () => {
   it('is a command only while registration is on, in exactly its own words', () => {

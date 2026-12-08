@@ -88,6 +88,8 @@ describe('settings page shell', () => {
       { id: 'workers', label: '작업 워커', icon: 'tree', adminOnly: true },
       // who may take their llmux key out with `key` — a switch per person, off by default
       { id: 'llmux-keys', label: 'Claude Code 키', icon: 'user', adminOnly: true },
+      // each provider's hourly token pace and when it runs out; where the alert goes and whom it calls
+      { id: 'token-alert', label: '토큰 알림', icon: 'alert', adminOnly: true },
       { id: 'layout', label: '대시보드 화면', icon: 'board' },
       { id: 'dictation', label: '받아쓰기', icon: 'mic' },
     ]);

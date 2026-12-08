@@ -1,6 +1,6 @@
+import { FakePs } from '@soma/test-utils/fake-ps';
 import { describe, expect, it, vi } from 'vitest';
 import type { TrackedClaudeRootInfo } from '../../agent-runtime/claude-child-process-registry';
-import { FakePs } from '../__fixtures__/fake-ps';
 import { LocalProcessMonitor, psLiveStartToken, psLiveStartTokens } from '../process-monitor';
 import type { NodeCapacity } from '../types';
 

@@ -25,8 +25,8 @@
 /**
  * Default keepalive cap: 30 minutes of SILENCE (#1039) — the handler re-arms it
  * on every activity frame while a turn is held, so an agent that keeps working
- * is never stopped for its age; `BG_KEEPALIVE_HARD_CEILING_FACTOR` (claude-
- * handler) bounds one that never goes quiet. Silence-based, it is still well
+ * is never stopped, however long it runs (no age ceiling since 2026-12-08: the
+ * old 8x ceiling stopped five working coders at 240 minutes). Silence-based, it is still well
  * under the Slack consumer's own per-frame stall timeout (2 h,
  * `SOMA_STREAM_STALL_TIMEOUT_MS`), so the handler's cap — which stops the
  * agents and still ends the turn with an answer — always fires first.

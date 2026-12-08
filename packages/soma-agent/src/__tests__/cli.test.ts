@@ -37,6 +37,8 @@ describe('soma-agent grammar', () => {
       ['register', '--token', 't', '--url', 'https://m.example', '--name', 'my mac', '--work-root', '~/w'],
       { name: 'register', url: 'https://m.example', token: 't', nodeName: 'my mac', workRoot: '~/w' },
     ],
+    // Review R1 of #1616 (I7): the token may come from SOMA_AGENT_TOKEN instead (never seen in ps).
+    [['register', '--url', 'https://m.example'], { name: 'register', url: 'https://m.example' }],
     [['run'], { name: 'run' }],
     [['install-service'], { name: 'install-service' }],
     [['uninstall'], { name: 'uninstall', removeWorkRoot: false }],
@@ -54,7 +56,6 @@ describe('soma-agent grammar', () => {
 
   it.each([
     [['launch']],
-    [['register', '--url', 'https://m.example']],
     [['register', '--token', 't']],
     [['register', '--url']],
     [['register', '--url', 'https://a', '--url', 'https://b', '--token', 't']],
@@ -98,6 +99,7 @@ function io(out: string[], err: string[]): CliIo {
     env: { SOMA_AGENT_HOME: agentHome, PATH: process.env.PATH },
     userHome,
     uid: 501,
+    platform: 'darwin',
     execPath: process.execPath,
     scriptPath: CLI_ENTRY,
     stdout: (text) => out.push(text),
@@ -172,6 +174,25 @@ describe('soma-agent as a process', { timeout: 60_000 }, () => {
     expect(await runCli(['status', '--json'], io(out, []))).toBe(EXIT_OK);
     const status = JSON.parse(out.join(''));
     expect(status).toMatchObject({ registered: true, nodeId, url: main.url, service: { loaded: false } });
+  });
+
+  it('review R1 of #1616 (I7): registers with the token from SOMA_AGENT_TOKEN — none on the command line', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const base = io(out, err);
+    const code = await runCli(['register', '--url', main.url, '--work-root', path.join(userHome, 'work')], {
+      ...base,
+      env: { ...base.env, SOMA_AGENT_TOKEN: 'swreg_cli_1' },
+    });
+    expect(err).toEqual([]);
+    expect(code).toBe(EXIT_OK);
+    expect(readCredentials(agentPaths(agentHome))?.nodeId).toEqual(expect.any(String));
+  });
+
+  it('…and without either: a usage error that names both', async () => {
+    const err: string[] = [];
+    expect(await runCli(['register', '--url', main.url], io([], err))).toBe(EXIT_USAGE);
+    expect(err.join('')).toMatch(/--token <registration token> or SOMA_AGENT_TOKEN/);
   });
 
   it('refuses to run, or to install, a node that is not registered', async () => {

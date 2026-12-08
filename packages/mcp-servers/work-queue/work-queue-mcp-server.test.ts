@@ -262,6 +262,75 @@ describe('Lane threads — the deploy a QA batch covers, and its progress', () =
     expect((r as { next?: string }).next).toMatch(/50/);
     expect(store.read().entries[0].progress?.issues).toHaveLength(50);
   });
+
+  it('queue_progress takes the people an issue names (`notify`): the schema says so, the list is kept, omitted keeps it, [] clears it', () => {
+    const tool = WORK_QUEUE_TOOLS.find((t) => t.name === 'queue_progress');
+    const item = (
+      tool?.inputSchema.properties.issues as {
+        items: {
+          additionalProperties: boolean;
+          required: string[];
+          properties: Record<string, { description?: string }>;
+        };
+      }
+    ).items;
+    // The item takes no field the schema does not name, so `notify` has to be named.
+    expect(item.additionalProperties).toBe(false);
+    expect(item.required).toEqual(['key', 'status']);
+    expect(item.properties.notify).toMatchObject({ type: 'array', items: { type: 'string' }, maxItems: 10 });
+    expect(item.properties.notify.description).toMatch(/U….*S…/);
+    expect(item.properties.notify.description).toMatch(/once, in the result reply only/);
+    expect(item.properties.notify.description).toMatch(/omit to keep the earlier list, \[\] to clear/);
+    expect(tool?.description).toMatch(/notify/);
+
+    const a = tools('1.1');
+    a.call('queue_enter', { queue: 'qa-staging', keys: ['ABC-1', 'ABC-2'], deploy: DEPLOY });
+    const id = store.read().entries[0].id;
+    const first = a.call('queue_progress', {
+      entry: id,
+      issues: [
+        { key: 'abc-1', status: 'running', notify: ['U0000000001', 'S0000000001'] },
+        { key: 'ABC-2', status: 'waiting', notify: ['W0000000001'] },
+      ],
+    });
+    expect(first).toMatchObject({
+      ok: true,
+      progress: {
+        issues: [
+          { key: 'ABC-1', status: 'running', notify: ['U0000000001', 'S0000000001'] },
+          { key: 'ABC-2', status: 'waiting', notify: ['W0000000001'] },
+        ],
+      },
+    });
+    a.call('queue_progress', {
+      entry: id,
+      issues: [
+        { key: 'ABC-1', status: 'failed' },
+        { key: 'ABC-2', status: 'passed', notify: [] },
+      ],
+    });
+    expect(store.read().entries[0].progress?.issues).toEqual([
+      { key: 'ABC-1', status: 'failed', notify: ['U0000000001', 'S0000000001'] },
+      { key: 'ABC-2', status: 'passed' },
+    ]);
+  });
+
+  it('queue_progress refuses a `notify` that is not Slack IDs, or more than 10, naming the issue — nothing is kept', () => {
+    const a = tools('1.1');
+    a.call('queue_enter', { queue: 'qa-staging', keys: ['ABC-1'], deploy: DEPLOY });
+    const id = store.read().entries[0].id;
+    for (const notify of [['<!channel>'], ['<@U0000000001>'], ['someone'], 'U0000000001']) {
+      const r = a.call('queue_progress', { entry: id, total: 1, issues: [{ key: 'ABC-1', status: 'failed', notify }] });
+      expect(r).toMatchObject({ ok: false, code: 'INVALID_PROGRESS' });
+      expect(r.message).toMatch(/notify.*ABC-1/);
+      expect(r.next).toMatch(/Fix the report/);
+    }
+    const eleven = Array.from({ length: 11 }, (_, i) => `U00000000${10 + i}`);
+    const over = a.call('queue_progress', { entry: id, issues: [{ key: 'ABC-1', status: 'failed', notify: eleven }] });
+    expect(over).toMatchObject({ ok: false, code: 'INVALID_PROGRESS' });
+    expect(over.message).toMatch(/at most 10.*ABC-1/);
+    expect(store.read().entries[0].progress).toBeUndefined();
+  });
 });
 
 describe('Lane threads — queue_progress names the lane thread the host keeps', () => {

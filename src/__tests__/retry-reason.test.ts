@@ -15,6 +15,18 @@ describe('retryReasonLine — the error line a dashboard card shows next to a sc
     expect(long.endsWith('…')).toBe(true);
   });
 
+  it('masks secrets over the whole message before it takes the line and cuts it — a cut cannot split one past the masking', () => {
+    const secret = 'q1w2e3r4'.repeat(40);
+    const quoted = retryReasonLine(new Error(`upstream rejected: {"api_key": "${secret}"}`)) ?? '';
+    expect(quoted).toBe('upstream rejected: {"api_key": "[REDACTED]"}');
+    // A key block carried on one line (an error body with escaped newlines), longer than the cut.
+    const dashes = '-'.repeat(5);
+    const escaped = `upstream sent ${dashes}BEGIN PRIVATE KEY${dashes}\\n${'KEYBYTES'.repeat(40)}\\n${dashes}END PRIVATE KEY${dashes} rejected`;
+    const line = retryReasonLine(new Error(escaped)) ?? '';
+    expect(line).toBe('upstream sent [REDACTED] rejected');
+    expect(line).not.toContain('KEYBYTES');
+  });
+
   it('no text → undefined (the card then shows no error line)', () => {
     expect(retryReasonLine(new Error(''))).toBeUndefined();
     expect(retryReasonLine(undefined)).toBeUndefined();

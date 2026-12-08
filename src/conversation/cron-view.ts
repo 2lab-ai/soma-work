@@ -53,6 +53,8 @@ export interface KanbanCronRun {
    */
   postedUrl?: string;
   error?: string;
+  /** Why a fire that did not run did not run — a condition skip names the values it read. */
+  detail?: string;
   session?: KanbanCronRunSession;
 }
 
@@ -65,6 +67,8 @@ export interface KanbanCronJob {
   mode: string;
   target: string;
   model: string;
+  /** The filter a scheduled fire checks first (absent = always fires). */
+  condition?: string;
   /** Epoch ms of the next scheduled fire (UTC cron), or null when none within 8 days. */
   nextRunAt: number | null;
   lastRunAt: number | null;
@@ -175,6 +179,7 @@ export function buildCronJobsView(args: {
         ...(record.repeats ? { repeats: record.repeats } : {}),
         ...(postedUrl ? { postedUrl } : {}),
         ...(record.error ? { error: record.error } : {}),
+        ...(record.detail ? { detail: record.detail } : {}),
         ...(session ? { session } : {}),
       };
     });
@@ -188,6 +193,7 @@ export function buildCronJobsView(args: {
       target: job.target ?? 'channel',
       model:
         job.modelConfig?.type === 'custom' ? (job.modelConfig.model ?? 'custom') : (job.modelConfig?.type ?? 'default'),
+      ...(job.condition ? { condition: job.condition } : {}),
       nextRunAt: nextCronFire(job.expression, args.nowMs),
       lastRunAt: epoch(job.lastRunAt),
       historyCap: CRON_HISTORY_CAP,

@@ -10,8 +10,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ControlFrame } from '@soma/remote-node/control-frames';
+import { agentAtLeast, NODE_READS_AGENT_VERSION } from '@soma/remote-node/control-frames';
 import { gitRunnersOf, runGit, runGitBytes } from '@soma/remote-node/git-runner';
-import { agentAnswersReads } from '@soma/remote-node/node-read-limits';
 import {
   decodeCheckoutDirsAnswer,
   decodeCheckoutReadAnswer,
@@ -66,7 +66,7 @@ const GIT_HEAVY_MS = 60_000;
 
 describe('review R1 of #1611 (F1) — this agent says it answers reads', () => {
   it('its hello version is one the main side sends `read` to (an agent before it would end its connection on one)', () => {
-    expect(agentAnswersReads(AGENT_VERSION)).toBe(true);
+    expect(agentAtLeast(AGENT_VERSION, NODE_READS_AGENT_VERSION)).toBe(true);
   });
 });
 

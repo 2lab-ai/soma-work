@@ -149,7 +149,13 @@ const HELLO: HelloFrame = {
 /** challenge → auth → hello → ping; resolves with the peer once the main side answered pong. */
 async function login(
   node: Node,
-  tamper: { ts?: number; keys?: NodeKeyPair; nodeId?: string; liveTurns?: HelloFrame['liveTurns'] } = {},
+  tamper: {
+    ts?: number;
+    keys?: NodeKeyPair;
+    nodeId?: string;
+    liveTurns?: HelloFrame['liveTurns'];
+    agentVersion?: string;
+  } = {},
 ): Promise<Peer> {
   const peer = await open();
   const challenge = await peer.next('challenge');
@@ -162,7 +168,11 @@ async function login(
       ...(tamper.ts !== undefined ? { now: tamper.ts } : {}),
     }),
   );
-  peer.send(tamper.liveTurns ? { ...HELLO, liveTurns: tamper.liveTurns } : HELLO);
+  peer.send({
+    ...HELLO,
+    ...(tamper.liveTurns ? { liveTurns: tamper.liveTurns } : {}),
+    ...(tamper.agentVersion ? { agentVersion: tamper.agentVersion } : {}),
+  });
   peer.send({ type: 'ping' });
   return peer;
 }
@@ -202,6 +212,23 @@ describe('control connection: who gets in', () => {
     expect((await peer.next()).type).toBe('pong');
     peer.socket.close();
     await waitFor(() => !main.services.hub.isOnline(node.id));
+  });
+
+  it('only an agent from 0.1.1 on answers a turn’s `processes` (RN-6): an older one, or one offline, is never asked', async () => {
+    const old = addNode();
+    const oldPeer = await accepted(old);
+    expect(main.services.hub.isOnline(old.id)).toBe(true);
+    expect(main.services.hub.answersProcesses(old.id)).toBe(false);
+    const cur = addNode();
+    const curPeer = await login(cur, { agentVersion: '0.1.1' });
+    expect((await curPeer.next()).type).toBe('pong');
+    expect(main.services.hub.answersProcesses(cur.id)).toBe(true);
+    expect(main.services.hub.answersProcesses('node_unknown')).toBe(false);
+    curPeer.socket.close();
+    await waitFor(() => !main.services.hub.isOnline(cur.id));
+    expect(main.services.hub.answersProcesses(cur.id)).toBe(false);
+    oldPeer.socket.close();
+    await waitFor(() => !main.services.hub.isOnline(old.id));
   });
 
   it('a signature from another key: refused with bye, never revoked; audited', async () => {

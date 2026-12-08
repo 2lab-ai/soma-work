@@ -17,8 +17,8 @@
 import * as path from 'node:path';
 import type { CheckoutInput, CheckoutRead, PrHead } from '@soma/remote-node/checkout-changes';
 import type { Checkout } from '@soma/remote-node/checkout-dirs';
+import { agentAtLeast, NODE_READS_AGENT_VERSION } from '@soma/remote-node/control-frames';
 import { isNodeRelativePath } from '@soma/remote-node/frames';
-import { agentAnswersReads } from '@soma/remote-node/node-read-limits';
 import {
   decodeCheckoutDirsAnswer,
   decodeCheckoutReadAnswer,
@@ -174,7 +174,7 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       answersReads: () =>
         deps.hub.isOnline(nodeId)
           ? (deps.hub.answersReads?.(nodeId) ?? true)
-          : agentAnswersReads(deps.nodes(nodeId)?.agentVersion),
+          : agentAtLeast(deps.nodes(nodeId)?.agentVersion ?? '', NODE_READS_AGENT_VERSION),
       async listCheckoutDirs() {
         const answer = decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: relFolder }));
         return { dirs: answer.dirs.map(nodePath), complete: answer.complete };

@@ -66,9 +66,18 @@ description: "Use when the user wants to see or change scheduled jobs, including
 - 모델: `{name, model_type: 'default'}` (해제) / `{name, model_type: 'opus'}` · `{name, model_type: 'fable'}` (최신 추종) / `{name, model_type: 'fast'}` / `{name, model_type: 'custom', model_name: 'gpt-6.2-sol'}`
 - 출력: `{name, target: 'dm'}` / `{name, target: 'thread', threadTs: '...'}` / `{name, target: 'channel'}`
 - admin이 타인 잡 수정: `{name, owner: 'U...', ...}`
+- 실행 조건: `{name, condition: 'claude.subscriptions > 5.0'}` / 해제 `{name, condition: ''}` (아래 §실행 조건)
 - 삭제 선택 시엔 `mcp__cron__cron_delete` (`admin`은 owner 명시)
 
 적용 후 `cron_list`를 다시 호출해 변경된 상태를 보여주고 종료한다. 스케줄러는 매 tick마다 디스크에서 다시 읽으므로 재시작 없이 다음 분부터 반영된다.
+
+## 실행 조건 (condition) · 프롬프트 값
+
+- `condition`은 예약 실행마다 세션을 열기 전에 확인하는 필터다. 참이면 실행, 거짓이면 실행하지 않고 히스토리에 `skipped · condition` + 읽은 값(`조건 미충족: claude.subscriptions > 5.0 (claude.subscriptions = 3.42)`)을 남긴다(연속분은 한 줄 `×N`). 값을 못 읽으면(llmux 꺼짐·응답 없음) 실행하지 않고 `failed · condition`. 수동 실행(▶ / `cron run`)은 확인하지 않는다.
+- 문법(패킷 필터식): `> >= < <= == !=`(`gt ge lt le eq ne`), `&& || !`(`and or not`), `in {1..5}` / `in {0, 6}`, 괄호, `+ - * / %`, 함수 `MAX MIN ROUND FLOOR CEIL ABS`. 결과는 참/거짓이어야 한다.
+- 값: `claude.subscriptions`(지금 쓸 수 있는 Claude 구독 용량, 계정분 — 대시보드 LLM 용량의 "지금"), `claude.week`(이번 주 남은 양), `claude.total`, `claude.percent`(subscriptions/total×100), `claude.accounts`, `codex.*`(같은 다섯 개), `kst.hour` `kst.minute` `kst.weekday`(0=일) `kst.day` `kst.month`, `utc.*`(같음).
+- 프롬프트 안의 `${ 식 }`은 실행할 때 그 값으로 바뀐다 — 예: `최대 이슈 갯수: ${ MAX(5, claude.subscriptions) }` → `최대 이슈 갯수: 7.43`(소수 둘째 자리, 정수가 필요하면 `FLOOR(…)`). 조건과 같은 실행에서 읽은 값을 쓴다. 값 이름(`claude.` `codex.` `kst.` `utc.`)이나 함수가 없는 `${…}`(셸 `${HOME}` 등)은 그대로 둔다.
+- `cron_create`/`cron_update`는 잘못된 조건·프롬프트 값을 거절한다(그대로 두면 매번 실패하므로). `cron_list`는 `| if:<조건>`으로 보여준다.
 
 ## precheck (호스트 전용 — 보여주기만 한다)
 

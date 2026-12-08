@@ -6,8 +6,13 @@
  * value off its shape or past its cap, refuses the whole answer.
  */
 import { describe, expect, it } from 'vitest';
-import { decodeControlFrame, encodeControlFrame, MAX_CONTROL_FRAME_BYTES } from '../control-frames';
-import { agentAnswersReads, NODE_READS_AGENT_VERSION } from '../node-read-limits';
+import {
+  agentAtLeast,
+  decodeControlFrame,
+  encodeControlFrame,
+  MAX_CONTROL_FRAME_BYTES,
+  NODE_READS_AGENT_VERSION,
+} from '../control-frames';
 import {
   decodeCheckoutDirsAnswer,
   decodeCheckoutReadAnswer,
@@ -27,12 +32,12 @@ const SHA = 'a'.repeat(40);
 const json = (value: unknown) => Buffer.from(JSON.stringify(value), 'utf8');
 
 describe('review R1 of #1611 (F1) — which agents answer reads', () => {
-  it('from NODE_READS_AGENT_VERSION on, by major · minor · patch; anything else (before it, unreadable) does not', () => {
+  it('from NODE_READS_AGENT_VERSION on (`agentAtLeast`, as RN-6); before it, its prereleases or unreadable do not', () => {
     expect(NODE_READS_AGENT_VERSION).toBe('0.2.0');
-    for (const v of ['0.2.0', '0.2.1', '0.3.0', '1.0.0', '0.10.0', '0.2.0-beta.1'])
-      expect(agentAnswersReads(v), v).toBe(true);
-    for (const v of ['0.1.0', '0.1.9', '0.0.9', '', 'x', undefined])
-      expect(agentAnswersReads(v), String(v)).toBe(false);
+    for (const v of ['0.2.0', '0.2.1', '0.3.0', '1.0.0', '0.10.0', '0.2.1-beta.1'])
+      expect(agentAtLeast(v, NODE_READS_AGENT_VERSION), v).toBe(true);
+    for (const v of ['0.1.0', '0.1.1', '0.1.9', '0.0.9', '0.2.0-beta.1', '', 'x'])
+      expect(agentAtLeast(v, NODE_READS_AGENT_VERSION), v).toBe(false);
   });
 });
 

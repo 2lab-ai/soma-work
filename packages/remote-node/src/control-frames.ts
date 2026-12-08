@@ -253,6 +253,39 @@ export function isCliVersion(text: string): boolean {
   return VERSION.test(text);
 }
 
+/**
+ * RN-6 (#1537) — the first agent version that answers a turn's `processes` and `process-control` calls. An older agent
+ * does not know them and ends the turn's channel on the call, so the main side never asks it.
+ */
+export const NODE_PROCESSES_AGENT_VERSION = '0.1.1';
+
+/**
+ * RN-7 (#1538) — the first agent version that answers the control connection's `read` (review R1 of #1611, F1): an
+ * agent before it decodes `read` as a protocol error and ends its control connection — and with it every turn of the
+ * node. The main side sends a `read` only to a node whose `hello.agentVersion` is at least this (`agentAtLeast`).
+ */
+export const NODE_READS_AGENT_VERSION = '0.2.0';
+
+/** `[major, minor, patch, prerelease?]` of a release version, or null when `text` is not one. */
+function releaseOf(text: string): [number, number, number, boolean] | null {
+  if (!VERSION.test(text)) return null;
+  const core = text.split('+')[0];
+  const [nums, pre] = [core.split('-')[0], core.includes('-')];
+  const [major, minor, patch] = nums.split('.').map((n) => Number(n));
+  return [major, minor, patch, pre];
+}
+
+/** Whether the agent's `hello.agentVersion` is `min` or later (a prerelease of a version is below it). */
+export function agentAtLeast(agentVersion: string, min: string): boolean {
+  const have = releaseOf(agentVersion);
+  const need = releaseOf(min);
+  if (!have || !need) return false;
+  for (let i = 0; i < 3; i++) {
+    if (have[i] !== need[i]) return (have[i] as number) > (need[i] as number);
+  }
+  return !have[3] || need[3];
+}
+
 export function encodeControlFrame(frame: ControlFrame): string {
   return JSON.stringify(frame);
 }

@@ -138,11 +138,27 @@ const META_FNS = [
   'cronArmedSaid',
   'renderCronDetail',
 ];
+// The schedule picker the form draws above the raw expression (renderCronEditForm → renderCronSchedPicker).
+const SCHED_FNS = [
+  'cronFieldSet',
+  'cronFieldList',
+  'cronNextFires',
+  'cronKstClock',
+  'cronSchedOf',
+  'cronSchedExpr',
+  'cronSchedWords',
+  'cronSchedPreview',
+  'renderCronSchedPicker',
+];
+const SCHED_VARS = ['CRON_SCHED_MODE', 'CRON_SCHED_DAY', 'CRON_SCHED_EVERY', 'CRON_SCHED_WORD', 'CRON_SCHED_SAID'];
 const META_VARS = [
   '_cronDetail',
   'CRON_MODE_LABEL',
   'CRON_TARGET_LABEL',
   'CRON_MODEL_LABEL',
+  'CRON_CONDITION_NONE',
+  'CRON_CONDITION_HINT',
+  'CRON_PROMPT_HINT',
   'CRON_ACT_LABEL',
   'CRON_ARMED_SAID',
   'CRON_NOTE_OTHERS',
@@ -418,13 +434,14 @@ describe('form — drawn once from a draft; a board render never repaints it', (
         'cronDraftOf',
         'cronEditOptions',
         'renderCronEditForm',
+        ...SCHED_FNS,
         'cronDetailStatus',
         'cronDetailFocus',
         'cronDetailEdit',
         'cronDetailCancel',
         'onCronDetailInput',
       ],
-      META_VARS,
+      [...META_VARS, ...SCHED_VARS],
       {
         document: fakeDoc({
           'cron-drawer-meta': meta,
@@ -451,8 +468,11 @@ describe('form — drawn once from a draft; a board render never repaints it', (
       target: 'channel',
       modelType: 'default',
       modelId: '',
+      condition: '',
     });
     expect(e.f.__state().say).toBe('');
+    // The run condition is a field of its own, empty when the job has none.
+    expect(html).toContain('id="cron-edit-condition" data-cron-field="condition" value=""');
     expect(html).toContain('<form class="cron-edit" id="cron-edit-form"');
     expect(html).toContain('id="cron-edit-name" data-cron-field="name" value="nightly-qa"');
     expect(html).toContain('id="cron-edit-expression" data-cron-field="expression" value="0 9 * * 1-5"');
@@ -540,6 +560,14 @@ describe('save — only what changed, with the CSRF token; a refusal keeps the f
       model: { type: 'custom', model: 'm-2' },
     });
     expect(cronEditPatch(DETAIL, { ...draft(), modelId: 'stray' })).toEqual({});
+    // A run condition: set trimmed; cleared to '' (the server drops it); unchanged is not sent.
+    expect(cronEditPatch(DETAIL, { ...draft(), condition: ' claude.subscriptions > 5.0 ' })).toEqual({
+      condition: 'claude.subscriptions > 5.0',
+    });
+    const gated = { ...DETAIL, condition: 'claude.subscriptions > 5.0' };
+    expect(cronDraftOf(gated).condition).toBe('claude.subscriptions > 5.0');
+    expect(cronEditPatch(gated, cronDraftOf(gated))).toEqual({});
+    expect(cronEditPatch(gated, { ...cronDraftOf(gated), condition: '  ' })).toEqual({ condition: '' });
   });
 
   type S = { cronDetailSave(): Promise<void>; __state(): any; __setState(v: unknown): void };
