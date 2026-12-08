@@ -114,6 +114,56 @@ describe("review K7' — where the protected places lead", () => {
     ).toMatchObject({ problem: expect.stringContaining(path.join(lRepo, 't.fish')) });
   });
 
+  // Review R5 M2 — every link on the way is where it leads through: a conf.d link that passes through a link inside a
+  // checkout (a turn re-points it) and ends at a folder outside it makes that checkout refused, naming that link.
+  it('review R5 M2: fish’s conf.d through a link in a checkout to a folder outside — the checkout is refused, naming the link', async () => {
+    const mHome = path.join(base, 'home-fish-hop');
+    fs.mkdirSync(path.join(mHome, '.soma-agent'), { recursive: true });
+    const mRoot = path.join(mHome, 'src');
+    const mRepo = path.join(mRoot, 'hop');
+    fs.mkdirSync(mRepo, { recursive: true });
+    git(mRepo, 'init', '-q');
+    const trusted = path.join(base, 'trusted-m2', 'conf.d');
+    fs.mkdirSync(trusted, { recursive: true });
+    fs.writeFileSync(path.join(trusted, 'ok.fish'), '# conf\n');
+    fs.symlinkSync(trusted, path.join(mRepo, 'l'));
+    fs.mkdirSync(path.join(mHome, '.config', 'fish'), { recursive: true });
+    fs.symlinkSync(path.join(mRepo, 'l'), path.join(mHome, '.config', 'fish', 'conf.d'));
+    const { targets, unseen } = await protectedLinkTargets(mHome);
+    expect(unseen).toEqual([]);
+    expect(targets).toContain(trusted);
+    expect(targets).toContain(path.join(mRepo, 'l'));
+    expect(
+      await checkNodeCheckout(
+        { root: mRoot, path: mRepo },
+        { home: mHome, agentHome: path.join(mHome, '.soma-agent') },
+      ),
+    ).toMatchObject({ problem: expect.stringContaining(path.join(mRepo, 'l')) });
+  });
+
+  it('review R5 M2: a relative link climbing out of the home is not a reason to refuse what is under the home', async () => {
+    const sHome = path.join(base, 'home-stow');
+    fs.mkdirSync(path.join(sHome, '.soma-agent'), { recursive: true });
+    const dots = path.join(base, 'dots-stow');
+    fs.mkdirSync(dots, { recursive: true });
+    fs.writeFileSync(path.join(dots, 'zshrc'), '# rc\n');
+    fs.symlinkSync('../dots-stow/zshrc', path.join(sHome, '.zshrc'));
+    const sRoot = path.join(sHome, 'src');
+    const sRepo = path.join(sRoot, 'r');
+    fs.mkdirSync(sRepo, { recursive: true });
+    git(sRepo, 'init', '-q');
+    const { targets, unseen } = await protectedLinkTargets(sHome);
+    expect(unseen).toEqual([]);
+    expect(targets).toContain(path.join(dots, 'zshrc'));
+    expect(targets).not.toContain(sHome);
+    expect(
+      await checkNodeCheckout(
+        { root: sRoot, path: sRepo },
+        { home: sHome, agentHome: path.join(sHome, '.soma-agent') },
+      ),
+    ).toMatchObject({ path: sRepo });
+  });
+
   it('review R4 L3: a linked folder leading back up is walked once — the place is fully seen', async () => {
     const cHome = path.join(base, 'home-fish-cycle');
     fs.mkdirSync(path.join(cHome, '.soma-agent'), { recursive: true });

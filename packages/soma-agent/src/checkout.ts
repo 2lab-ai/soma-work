@@ -21,8 +21,9 @@ import { type CheckoutGitSetup, checkoutGitProblem } from '@soma/remote-node/che
 import { isNodeCheckout } from '@soma/remote-node/frames';
 import type { GitFact } from '@soma/remote-node/path-facts';
 import { protectedPlaceOf, protectedPlacesOf, protectedTargetOf } from '@soma/remote-node/protected-places';
-import { TURN_TEMP_ROOTS } from './node-env';
-import { gitOf, gitSetupOf, realOrNearest } from './path-facts';
+import { walkPath } from './git-config-places';
+import { pathWithin, TURN_TEMP_ROOTS } from './node-env';
+import { gitOf, gitSetupOf } from './path-facts';
 
 /** How long the checkout's `git rev-parse` may take at a spawn. */
 export const CHECKOUT_GIT_TIMEOUT_MS = 5_000;
@@ -120,27 +121,21 @@ export interface ProtectedLinks {
 }
 
 /**
- * Where `p` leads: its real path; for a link whose target is not there (yet), where that target would be (its nearest
- * folder's real path with the rest), following such links up to 40 times.
+ * Where `p` leads through links, walked as the system resolves it ({@link walkPath}): where it lands (a target not there
+ * yet: where it would be made — a turn could make that file) and what it goes through — every link on its way (review
+ * R5 M2: a link inside a checkout, re-pointed by a turn, changes where it leads) and each folder a `..` leaves, but one
+ * at or above a home (no turn writes there: an allowed root is never a home or above one). Undefined: it cannot be
+ * followed for certain (a link loop, a link that cannot be read, a `..` after a name not there).
  */
-async function leadsTo(p: string): Promise<string> {
-  let at = p;
-  for (let hops = 0; hops < 40; hops += 1) {
-    try {
-      return await fs.promises.realpath(at);
-    } catch {
-      // Not there as a whole: a dangling link is followed by hand, anything else resolved as far as it goes.
-    }
-    let target: string;
-    try {
-      if (!(await fs.promises.lstat(at)).isSymbolicLink()) return realOrNearest(at);
-      target = await fs.promises.readlink(at);
-    } catch {
-      return realOrNearest(at);
-    }
-    at = path.resolve(path.dirname(await realOrNearest(at)), target);
-  }
-  return '/';
+function chainOf(
+  p: string,
+  homes: readonly string[],
+): { readonly lands: string; readonly through: readonly string[] } | undefined {
+  const walked = walkPath(p);
+  if ('unsure' in walked) return undefined;
+  const aboveHome = new Set(walked.left.filter((folder) => homes.some((home) => pathWithin(home, folder))));
+  const [lands, ...through] = walked.places;
+  return { lands, through: through.filter((place) => place !== p && !aboveHome.has(place)) };
 }
 
 /**
@@ -171,10 +166,10 @@ async function unwritable(folder: string): Promise<boolean> {
  * now: each place of `protectedPlacesOf` (startup and trust files, launch folders, logins) that is a link or has one on
  * its way, and each link inside such a folder down to {@link PROTECTED_WALK_DEPTH} levels (a LaunchAgent plist, a login
  * key folder's config, fish's `conf.d` and `functions`, a shell's `*.d` folder) — a linked folder too: where it leads is
- * a target itself and is walked as a folder there would be (review R4 L3), each real folder once — as its real path (a target not there yet: its nearest folder's real path with the rest — a
- * turn could make that file). A checkout holding one would let a turn write what runs or is trusted outside the sandbox
- * (an rc file linked into a dotfiles checkout). Fails closed, naming the place (`unseen`): a protected folder that
- * cannot be listed (other than not being there; a subfolder this user can neither list nor write is skipped — no turn
+ * a target itself and is walked as a folder there would be (review R4 L3), each real folder once — as real paths: where
+ * each leads and every link on its way ({@link chainOf}). A checkout holding one would let a turn write what runs or is
+ * trusted outside the sandbox (an rc file linked into a dotfiles checkout). Fails closed, naming the place (`unseen`): a
+ * link that cannot be followed for certain, a protected folder that cannot be listed (other than not being there; a subfolder this user can neither list nor write is skipped — no turn
  * writes it either), more than {@link MAX_PROTECTED_FOLDER_ENTRIES} entries in a place, or a look into one place past
  * {@link PROTECTED_WALK_MS}.
  */
@@ -187,8 +182,13 @@ export async function protectedLinkTargets(
   const targets = new Set<string>();
   const unseen: string[] = [];
   for (const place of protectedPlacesOf(homes)) {
-    const real = await leadsTo(place);
-    if (real !== place) targets.add(real);
+    const chain = chainOf(place, homes);
+    if (!chain) {
+      unseen.push(place);
+      continue;
+    }
+    const real = chain.lands;
+    for (const target of [real, ...chain.through]) if (target !== place) targets.add(target);
     try {
       if (!(await fs.promises.stat(place)).isDirectory()) continue;
     } catch (error) {
@@ -241,8 +241,15 @@ export async function protectedLinkTargets(
             }
           }
           if (kind.isSymbolicLink()) {
-            const target = await leadsTo(entry);
-            targets.add(target);
+            const chain = chainOf(entry, homes);
+            if (!chain) {
+              // Where it leads is not known for certain: neither is what startup reads through it.
+              seen = false;
+              break;
+            }
+            const target = chain.lands;
+            // Review R5 M2 — and every link it goes through: one inside a checkout is re-pointed at will.
+            for (const place of [target, ...chain.through]) targets.add(place);
             // Review R4 L3 — a link to a folder (fish's `conf.d` linked into a dotfiles folder): its entries are read
             // at startup too, so it is walked where it leads, as a folder here would be (same depth, budget and clock).
             if (depth < PROTECTED_WALK_DEPTH && !walked.has(target) && (await isFolder(target))) {
@@ -254,6 +261,7 @@ export async function protectedLinkTargets(
             next.push(entry);
           }
         }
+        if (!seen) break;
       }
       level = next;
     }
