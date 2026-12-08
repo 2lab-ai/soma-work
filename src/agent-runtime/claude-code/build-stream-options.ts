@@ -1533,7 +1533,7 @@ const NODE_TURN_OPTION_KEYS = [
  *
  * #1647 — the CLI's sandbox also refuses every write to a `.git/config` and under a `.git/hooks` below its working
  * folder (the card's), with no setting of the pinned CLI to lift it (the runtime's `allowGitConfig` is not one it
- * takes): the node's `git` wrapper keeps a clone's git folder in the card's `.git-dirs/` instead (`turn-proxy.ts`,
+ * takes): the node's `git` wrapper keeps a clone's git folder inside the clone as `.git-dir-<random>` (`turn-proxy.ts`,
  * real-CLI `node-card-git.real-cli.test.ts`). Exported for that test.
  */
 export function nodeSandboxProfile(options: {

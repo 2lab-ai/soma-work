@@ -230,40 +230,113 @@ describe('the node’s loopback turn proxy', () => {
       expect(fs.existsSync(path.join(root, 'card', 'm1', '.git', 'hooks'))).toBe(false);
     }, 30_000);
 
-    it('#1647 — the turn’s `git clone` keeps the clone’s git folder in `.git-dirs/` beside it; other commands are git’s own', async () => {
-      fs.mkdirSync(path.join(root, 'home'));
-      const card = path.join(root, 'card');
-      fs.mkdirSync(card);
-      const { turn } = fakeTurn();
-      const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }) as Record<string, string>);
-      const script = [
-        'set -e',
-        `cd '${card}'`,
-        'git init -q --bare origin.git',
-        'git clone -q origin.git m1 2>/dev/null',
-        'git clone -q --bare origin.git kept-bare.git 2>/dev/null',
-        'cd m1',
-        'git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m m1',
-        'git push -q -u origin HEAD:refs/heads/m1',
-        'echo "gitdir=$(git rev-parse --absolute-git-dir)"',
-        'echo "pushed=$(git -C ../origin.git rev-parse refs/heads/m1)"',
-        'echo "upstream=$(git rev-parse --abbrev-ref @{upstream})"',
-      ].join('\n');
-      const ran = await run('/bin/sh', ['-c', script], env, '');
-      expect(ran.stderr).toBe('');
-      expect(ran.code).toBe(0);
-      const gitdir = /gitdir=(\S+)/.exec(ran.stdout)?.[1] ?? '';
-      expect(path.dirname(gitdir)).toBe(path.join(fs.realpathSync(card), '.git-dirs'));
-      expect(path.basename(gitdir)).toMatch(/^clone-/);
-      expect(fs.statSync(path.join(card, 'm1', '.git')).isFile()).toBe(true);
-      expect(fs.existsSync(path.join(gitdir, 'hooks'))).toBe(false);
-      expect(ran.stdout).toMatch(/pushed=[0-9a-f]{40}/);
-      // `push -u` wrote the clone's config (its upstream): the write the CLI's sandbox refuses under a `.git/config`.
-      expect(ran.stdout).toContain('upstream=origin/m1');
-      // A bare clone (and every other command) is git's own.
-      expect(fs.existsSync(path.join(card, 'kept-bare.git', 'config'))).toBe(true);
-      expect(fs.readdirSync(path.join(card, '.git-dirs'))).toHaveLength(1);
-    }, 30_000);
+    describe('#1647 — the turn’s `git clone` keeps the clone’s git folder inside the clone, under a name git does not protect', () => {
+      /** Run `script` with the turn's env in a fresh card folder holding `origin.git` (one commit, file `f`). */
+      async function inCard(script: string[]) {
+        fs.mkdirSync(path.join(root, 'home'), { recursive: true });
+        const card = path.join(root, 'card');
+        fs.mkdirSync(card, { recursive: true });
+        const { turn } = fakeTurn();
+        const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }) as Record<string, string>);
+        const seed = [
+          'set -e',
+          `cd '${card}'`,
+          'git init -q --bare origin.git',
+          'git init -q seed && cd seed && echo hi > f && git add f',
+          'git -c user.name=t -c user.email=t@example.com commit -q -m seed && git push -q ../origin.git HEAD:main',
+          'cd .. && mv seed ../seed-done && git -C origin.git symbolic-ref HEAD refs/heads/main',
+        ];
+        const ran = await run('/bin/sh', ['-c', [...seed, ...script].join('\n')], env, '');
+        return { ...ran, card: fs.realpathSync(card) };
+      }
+      const gitdirOf = (dir: string) =>
+        fs
+          .readFileSync(path.join(dir, '.git'), 'utf8')
+          .replace(/^gitdir: /, '')
+          .trim();
+
+      it('a plain clone: the git folder is `<clone>/.git-dir-<random>`, the clone’s status is clean; commit and `push -u` work', async () => {
+        const ran = await inCard([
+          'git clone -q origin.git m1',
+          'cd m1',
+          'git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m m1',
+          'git push -q -u origin HEAD:refs/heads/m1',
+          'echo "upstream=$(git rev-parse --abbrev-ref @{upstream})"',
+          'echo "status=[$(git status --porcelain)]"',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        const gitdir = gitdirOf(path.join(ran.card, 'm1'));
+        expect(path.dirname(gitdir)).toBe(path.join(ran.card, 'm1'));
+        expect(path.basename(gitdir)).toMatch(/^\.git-dir-[0-9a-f]+$/);
+        expect(fs.existsSync(path.join(gitdir, 'hooks'))).toBe(false);
+        expect(ran.stdout).toContain('upstream=origin/m1');
+        expect(ran.stdout).toContain('status=[]');
+      }, 30_000);
+
+      it('M1 — `git clone <url> .` into an empty folder works (the wrapper makes nothing there before git looks), and again after a failed clone', async () => {
+        const ran = await inCard([
+          'mkdir here && cd here',
+          'if git clone -q ../missing.git . 2>/dev/null; then echo first=ok; else echo first=failed; fi',
+          'echo "left=[$(ls -A)]"',
+          'git clone -q ../origin.git .',
+          'echo "status=[$(git status --porcelain)]"',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        expect(ran.stdout).toContain('first=failed');
+        expect(ran.stdout).toContain('left=[]');
+        expect(ran.stdout).toContain('status=[]');
+        expect(fs.readFileSync(path.join(ran.card, 'here', 'f'), 'utf8')).toBe('hi\n');
+        expect(path.dirname(gitdirOf(path.join(ran.card, 'here')))).toBe(path.join(ran.card, 'here'));
+      }, 30_000);
+
+      it('M2 — `git -C <dir> clone` and `git -c k=v clone` are wrapped too, the git folder inside the clone where git puts it', async () => {
+        const ran = await inCard([
+          'mkdir sub',
+          'git -C sub clone -q ../origin.git viaC',
+          'git -c core.autocrlf=false clone -q origin.git viac',
+          'git -C sub -c core.autocrlf=false clone -q --origin up -b main ../origin.git both',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        for (const dir of [path.join('sub', 'viaC'), 'viac', path.join('sub', 'both')]) {
+          const clone = path.join(ran.card, dir);
+          expect(fs.statSync(path.join(clone, '.git')).isFile(), dir).toBe(true);
+          expect(path.dirname(gitdirOf(clone)), dir).toBe(clone);
+        }
+      }, 30_000);
+
+      it('M3 — a clone inside a repository adds nothing of its git folder to the parent: the parent sees the child folder only', async () => {
+        const ran = await inCard([
+          'git clone -q origin.git parent',
+          'cd parent',
+          'git clone -q ../origin.git child',
+          'echo "parent=[$(git status --porcelain)]"',
+          'echo "child=[$(git -C child status --porcelain)]"',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        // As for any nested clone: one untracked entry, the child folder — its git folder never shows on its own.
+        expect(ran.stdout).toContain('parent=[?? child/]');
+        expect(ran.stdout).toContain('child=[]');
+      }, 30_000);
+
+      it('a bare or mirror clone, its own `--separate-git-dir`, and other commands are git’s own', async () => {
+        const ran = await inCard([
+          'git clone -q --bare origin.git kept-bare.git',
+          'git clone -q --mirror origin.git kept-mirror.git',
+          'git clone -q --separate-git-dir="$PWD/own-gitdir" origin.git own',
+          'git --git-dir=origin.git rev-parse --is-bare-repository',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        expect(fs.existsSync(path.join(ran.card, 'kept-bare.git', 'config'))).toBe(true);
+        expect(fs.existsSync(path.join(ran.card, 'kept-mirror.git', 'config'))).toBe(true);
+        expect(gitdirOf(path.join(ran.card, 'own'))).toBe(path.join(ran.card, 'own-gitdir'));
+        expect(ran.stdout.trim()).toBe('true');
+      }, 30_000);
+    });
 
     it('gh gets the same helper token in its environment only', async () => {
       fs.mkdirSync(path.join(root, 'home'));

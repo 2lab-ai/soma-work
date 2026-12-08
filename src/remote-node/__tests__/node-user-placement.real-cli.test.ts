@@ -308,7 +308,7 @@ describe('V3.2 — the default run location is my node: a new card runs there fr
     if (dispatch.kind !== 'node') return;
 
     // One Bash in the card's folder: the node's git asks the main side for the card's repository (#1646), then a bare
-    // remote, a clone, a commit and a push there (#1647 — the node's git wrapper keeps the git folder in `.git-dirs/`).
+    // remote, a clone, a commit and a push there (#1647 — the node's git wrapper keeps the git folder inside the clone).
     const command = [
       "printf 'protocol=https\\nhost=github.com\\npath=owner/m1-repo.git\\n\\n' | git credential fill | sed -n 's/^password=/token=/p'",
       CARD_GIT_SCRIPT,
@@ -353,7 +353,8 @@ describe('V3.2 — the default run location is my node: a new card runs there fr
     expect(output).toMatch(/pushed=[0-9a-f]{40}/);
     const folder = fs.realpathSync(session.nodePlacement?.workDir as string);
     const gitdir = /gitdir=(\S+)/.exec(output ?? '')?.[1] ?? '';
-    expect(gitdir.startsWith(`${folder}/.git-dirs/clone-`), gitdir).toBe(true);
+    expect(gitdir.startsWith(`${folder}/m1/.git-dir-`), gitdir).toBe(true);
+    expect(output).toContain(`dotgitdir=${folder}/dot/.git-dir-`);
     console.log(`[rn3-receipt] M1 A42 on the node: ${output?.trim().replace(/\n/g, ' | ')}`);
   }, 300_000);
 });

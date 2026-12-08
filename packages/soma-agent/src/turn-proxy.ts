@@ -120,16 +120,25 @@ exec "$real" "$@"
 `;
 
 /**
- * #1647 — the turn's `git` (first on the CLI's PATH, as `gh` is): `git clone` keeps the clone's git folder in
- * `.git-dirs/` beside it (`--separate-git-dir`; the clone's `.git` is a file naming it), every other command is git's
- * own. The Claude Code CLI's sandbox refuses every write to a `.git/config` or under a `.git/hooks` below its working
- * folder — the card's folder, a node card's only write root — and no setting of the pinned CLI lifts it, so a plain
- * clone there failed (`could not lock config file …/.git/config: Operation not permitted`). The git folder under
- * another name is written; a checkout made before (or with `--bare`, `--mirror`, its own `--separate-git-dir`, or
- * git's global options first) is left as git makes it.
+ * #1647 — the turn's `git` (first on the CLI's PATH, as `gh` is): `git clone` keeps the clone's git folder inside the
+ * clone, as `<clone>/.git-dir-<random>` (`--separate-git-dir`; the clone's `.git` is a file naming it, and the git
+ * folder's own `info/exclude` keeps it out of the clone's status). Every other command is git's own. The Claude Code
+ * CLI's sandbox refuses every write to a `.git/config` or under a `.git/hooks` below its working folder — the card's
+ * folder, a node card's only write root — and no setting of the pinned CLI lifts it, so a plain clone there failed
+ * (`could not lock config file …/.git/config: Operation not permitted`).
+ *
+ * Review round 1 of #1648 — the wrapper makes nothing before git checks the destination (git makes the git folder
+ * itself, after it found the destination empty: `git clone <url> .` works, and again after a failed clone); it follows
+ * git's own global options before `clone` (`-C <path>`, `-c <name>=<value>`, the plain flags) so those clones are
+ * wrapped too; and the git folder inside the clone means a clone inside another repository adds only the child folder
+ * to the parent's status, as any nested clone does. What it does not understand — another global option (`--git-dir`
+ * …), a short option with its value attached, a third operand, a name it cannot tell the destination from — and a
+ * clone with `--bare`, `--mirror` or its own `--separate-git-dir` is left to git as given. It writes no git setting
+ * anywhere (no global config, no `safe.directory`): only the new clone's `info/exclude`.
  */
 export const GIT_WRAPPER = `#!/bin/sh
-# soma-agent git wrapper (#1647): a clone keeps its git folder in .git-dirs/ beside it; everything else is git's own.
+# soma-agent git wrapper (#1647): a clone keeps its git folder inside the clone as .git-dir-<random>; everything else
+# is git's own.
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
 real=
 old_ifs=$IFS
@@ -142,16 +151,88 @@ for dir in $PATH; do
 done
 IFS=$old_ifs
 [ -n "$real" ] || { echo "soma-agent: git is not installed on this node" >&2; exit 127; }
-[ "$1" = clone ] || exec "$real" "$@"
+# git's global options before the subcommand: -C and -c are followed, plain flags pass; anything else is git's own.
+base=$PWD
+at=0
+expect=
+sub=
 for arg in "$@"; do
+  at=$((at + 1))
+  if [ -n "$expect" ]; then
+    if [ "$expect" = C ] && [ -n "$arg" ]; then
+      case $arg in /*) base=$arg ;; *) base=$base/$arg ;; esac
+    fi
+    expect=
+    continue
+  fi
   case $arg in
-    --bare | --mirror | --separate-git-dir | --separate-git-dir=*) exec "$real" "$@" ;;
+    -C | -c) expect=\${arg#-} ;;
+    -p | --paginate | -P | --no-pager | --no-replace-objects | --no-lazy-fetch | --no-optional-locks | --no-advice | \\
+      --literal-pathspecs | --glob-pathspecs | --noglob-pathspecs | --icase-pathspecs) ;;
+    clone) sub=clone; break ;;
+    *) break ;;
   esac
 done
-store=$PWD/.git-dirs
-{ mkdir -p "$store" && gitdir=$(mktemp -d "$store/clone-XXXXXX") && rmdir "$gitdir"; } 2>/dev/null || exec "$real" "$@"
-shift
-exec "$real" clone --separate-git-dir="$gitdir" "$@"
+[ "$sub" = clone ] || exec "$real" "$@"
+# clone's own options and operands: <repository> [<directory>].
+i=0
+expect=
+operands=0
+dashdash=
+repo=
+dest=
+for arg in "$@"; do
+  i=$((i + 1))
+  [ "$i" -gt "$at" ] || continue
+  if [ -n "$expect" ]; then expect=; continue; fi
+  if [ -z "$dashdash" ]; then
+    case $arg in
+      --) dashdash=1; continue ;;
+      --bare | --mirror | --separate-git-dir | --separate-git-dir=*) exec "$real" "$@" ;;
+      -o | -b | -u | -c | -j | --origin | --branch | --upload-pack | --reference | --reference-if-able | --depth | \\
+        --shallow-since | --shallow-exclude | --config | --jobs | --template | --server-option | --filter | \\
+        --bundle-uri | --ref-format | --revision) expect=1; continue ;;
+      --*) continue ;;
+      -*[!qvlns]*) exec "$real" "$@" ;;
+      -?*) continue ;;
+    esac
+  fi
+  operands=$((operands + 1))
+  case $operands in 1) repo=$arg ;; 2) dest=$arg ;; *) exec "$real" "$@" ;; esac
+done
+[ -z "$expect" ] && [ -n "$repo" ] || exec "$real" "$@"
+named=
+if [ -z "$dest" ]; then
+  # git's own name for it (the last part of the repository, without a trailing .git), given to git as the directory.
+  dest=\${repo%/}
+  dest=\${dest%/.git}
+  dest=\${dest%.git}
+  dest=\${dest%/}
+  dest=\${dest##*/}
+  dest=\${dest##*:}
+  case $dest in '' | . | .. | *[!A-Za-z0-9._-]*) exec "$real" "$@" ;; esac
+  named=1
+fi
+case $dest in /*) target=$dest ;; *) target=$base/$dest ;; esac
+rand=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \\n')
+[ -n "$rand" ] || rand=$$
+store=.git-dir-$rand
+# The same arguments, with the git folder named right after clone (and the directory last when git would name it).
+count=$#
+i=0
+for arg in "$@"; do
+  i=$((i + 1))
+  set -- "$@" "$arg"
+  [ "$i" -eq "$at" ] && set -- "$@" "--separate-git-dir=$target/$store"
+done
+shift "$count"
+[ -z "$named" ] || set -- "$@" "$dest"
+"$real" "$@"
+code=$?
+if [ "$code" -eq 0 ] && [ -d "$target/$store" ]; then
+  mkdir -p "$target/$store/info" && printf '/%s/\\n' "$store" >> "$target/$store/info/exclude"
+fi
+exit "$code"
 `;
 
 /** A turn's data connection, as the proxy uses it: frames to the main side. */

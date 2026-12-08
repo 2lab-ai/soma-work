@@ -3,7 +3,7 @@
  * sandbox. The pinned Claude Code CLI runs one sandboxed Bash in a card folder with the node turn's sandbox profile
  * (production {@link nodeSandboxProfile}) and what a node turn's env gives git (`packages/soma-agent/src/turn-proxy.ts`:
  * its `git` wrapper first on the PATH, `init.templateDir` empty — the credential helper needs the node's proxy and is
- * left out): a bare remote, a clone of it, a commit and a push, all inside the card's folder.
+ * left out): a bare remote, a clone of it, a commit and a push, and a clone into `.`, all inside the card's folder.
  *
  * Why it failed (2026-12-08, the owner's Mac): the CLI's sandbox adds write denials anchored at its working folder —
  * every `.git/hooks/**` and every `.git/config` below it (the sandbox runtime's `allowGitConfig` is not a setting the
@@ -50,7 +50,7 @@ afterAll(async () => {
 });
 
 describe('#1647 — a node card’s git in its own folder, default sandbox (real CLI)', () => {
-  it('clones, commits and pushes inside the card’s folder; the git folder is in the card’s folder, with no hooks', async () => {
+  it('clones (also into `.`), commits and pushes inside the card’s folder; the git folder is inside the clone, with no hooks', async () => {
     const card = path.join(root, 'work', 'C1647_10.0');
     fs.mkdirSync(card, { recursive: true });
     let output: string | undefined;
@@ -105,12 +105,18 @@ describe('#1647 — a node card’s git in its own folder, default sandbox (real
     // The denial reproduced on the owner's Mac: "could not lock config file …/.git/config: Operation not permitted".
     expect(output).not.toMatch(/Operation not permitted|could not lock config|cannot copy/);
     expect(output).toMatch(/pushed=[0-9a-f]{40}/);
-    // The clone's git folder is in the card's folder (`.git-dirs/`), the clone's `.git` a file naming it; no hooks.
+    // The clone's git folder is inside the clone (`.git-dir-<random>`), the clone's `.git` a file naming it; no hooks;
+    // the clone's own status does not show it.
     const gitdir = /gitdir=(\S+)/.exec(output ?? '')?.[1] ?? '';
-    expect(path.dirname(gitdir)).toBe(path.join(card, '.git-dirs'));
+    expect(path.dirname(gitdir)).toBe(path.join(card, 'm1'));
+    expect(path.basename(gitdir)).toMatch(/^\.git-dir-[0-9a-f]+$/);
     expect(fs.readFileSync(path.join(card, 'm1', '.git'), 'utf8')).toBe(`gitdir: ${gitdir}\n`);
     expect(fs.existsSync(path.join(gitdir, 'config'))).toBe(true);
     expect(fs.existsSync(path.join(gitdir, 'hooks'))).toBe(false);
+    expect(output).toContain('status=[]');
+    // Review round 1 of #1648 (M1) — `git clone <url> .` into an empty folder.
+    const pushed = /pushed=([0-9a-f]{40})/.exec(output ?? '')?.[1];
+    expect(output).toContain(`dot=${pushed} dotgitdir=${path.join(card, 'dot')}/.git-dir-`);
     console.log(`[rn1647-receipt] card-folder git under the node sandbox: ${output?.trim().replace(/\n/g, ' | ')}`);
   }, 180_000);
 });
