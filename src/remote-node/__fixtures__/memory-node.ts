@@ -63,6 +63,8 @@ export function memoryNode(
     readonly protectedLinks?: readonly string[];
     /** Review R3 R5 — the protected places it could not walk in full (`protectedUnseen`); default none. */
     readonly protectedUnseen?: readonly string[];
+    /** Review R6 N2 — the folders a `..` on the protected places' way leaves (`protectedLeft`); default none. */
+    readonly protectedLeft?: readonly string[];
   } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
@@ -139,6 +141,12 @@ export function memoryNode(
                 (query.protectedLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
             ),
             protectedUnseen: [...(options.protectedUnseen ?? [])],
+            protectedLeft: (options.protectedLeft ?? []).filter(
+              (p) =>
+                p === query.protectedLinks ||
+                p.startsWith(`${query.protectedLinks}/`) ||
+                (query.protectedLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
+            ),
           }
         : {}),
       ...(query.gitSetup !== undefined

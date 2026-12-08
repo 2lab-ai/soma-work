@@ -896,7 +896,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // Review R3 R5 — with the places it could not walk in full (any one refuses, named).
       protectedLinks: async (near) => {
         const links = await protectedLinkTargets(cliEnv.HOME ?? os.homedir());
-        return { targets: overlapping(links.targets, near), unseen: links.unseen };
+        return { targets: overlapping(links.targets, near), unseen: links.unseen, left: overlapping(links.left, near) };
       },
     })
       .then(

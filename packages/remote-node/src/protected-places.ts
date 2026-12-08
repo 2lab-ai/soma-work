@@ -86,3 +86,13 @@ export function protectedTargetOf(
 ): string | undefined {
   return targets.find((target) => within(target, p) || (kind === 'checkout' && within(p, target)));
 }
+
+/**
+ * RN-9 (#1540, review R6 N2) — the folder among `left` (folders a `..` leaves on the way of a protected place's links, as
+ * the node resolves them) that makes `p` — an allowed root or a checkout — refused: one strictly inside it, whose entry a
+ * turn there can swap for a link (the `..` then leads elsewhere). A root or checkout that is such a folder or lies below
+ * one cannot replace it.
+ */
+export function protectedLeftOf(p: string, left: readonly string[]): string | undefined {
+  return left.find((folder) => folder !== p && within(p, folder));
+}

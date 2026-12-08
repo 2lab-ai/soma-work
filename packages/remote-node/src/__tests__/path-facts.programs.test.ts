@@ -71,13 +71,27 @@ describe("RN-9 (review K7') — where the protected places lead, near a place", 
     const targets = ['/n/src/dotfiles/zsh/zshrc'];
     // Review R3 R5 — with the protected places the node could not walk in full.
     const unseen = ['/n/home/.config/fish'];
+    // Review R6 N2 — and the folders a `..` on their way leaves.
+    const left = ['/n/src/dotfiles/sub'];
     const answer = decodePathFactsAnswer(
-      encodePathFactsAnswer(query, { paths: [], protectedLinks: targets, protectedUnseen: unseen }),
+      encodePathFactsAnswer(query, {
+        paths: [],
+        protectedLinks: targets,
+        protectedUnseen: unseen,
+        protectedLeft: left,
+      }),
       query,
     );
     expect(answer.protectedLinks).toEqual(targets);
     expect(answer.protectedUnseen).toEqual(unseen);
+    expect(answer.protectedLeft).toEqual(left);
     expect(() => decodePathFactsAnswer({}, query)).toThrow(/incomplete/);
     expect(() => decodePathFactsAnswer({ protectedLinks: JSON.stringify(targets) }, query)).toThrow(/incomplete/);
+    expect(() =>
+      decodePathFactsAnswer(
+        { protectedLinks: JSON.stringify(targets), protectedUnseen: JSON.stringify(unseen) },
+        query,
+      ),
+    ).toThrow(/incomplete/);
   });
 });

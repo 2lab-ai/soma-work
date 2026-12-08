@@ -28,7 +28,12 @@ import {
   type PathFactsAnswer,
   type PathFactsQuery,
 } from '@soma/remote-node/path-facts';
-import { protectedPlaceOf, protectedPlacesOf, protectedTargetOf } from '@soma/remote-node/protected-places';
+import {
+  protectedLeftOf,
+  protectedPlaceOf,
+  protectedPlacesOf,
+  protectedTargetOf,
+} from '@soma/remote-node/protected-places';
 import { Logger } from '../logger';
 
 const logger = new Logger('RemoteNodeCheckouts');
@@ -178,9 +183,15 @@ function linkedPlaceProblem(p: string, facts: PathFactsAnswer, kind: 'root' | 'c
   if (unseen !== undefined) {
     return `노드가 시작 · 자격 파일 자리 \`${unseen}\`를 다 살펴보지 못했습니다(3단계 · 2048개 · 2초 안에) — 그 안의 링크가 어디로 가는지 몰라 고르지 않습니다. 그 폴더를 줄이고 다시 해 보세요`;
   }
+  const what = kind === 'root' ? '허용 루트' : '체크아웃';
+  // Review R6 N2 — a folder a `..` on their way leaves, strictly inside `p`: a turn there swaps it for a link.
+  if (!facts.protectedLeft) return INCOMPLETE_TEXT;
+  const left = protectedLeftOf(p, facts.protectedLeft);
+  if (left) {
+    return `${what} \`${p}\`는 노드의 시작 · 자격 파일 자리가 링크로 가는 길에 \`..\`로 지나는 폴더(\`${left}\`)를 품습니다 — 턴이 그 폴더를 링크로 바꾸면 그 자리가 다른 곳을 가리킵니다`;
+  }
   const target = protectedTargetOf(p, targets, kind);
   if (!target) return undefined;
-  const what = kind === 'root' ? '허용 루트' : '체크아웃';
   return `${what} \`${p}\`는 노드의 시작 · 자격 파일 자리가 링크로 가리키는 곳(\`${target}\`)${kind === 'root' ? '의 안' : '을 품거나 그 안'}입니다 — 턴이 쓰면 샌드박스 밖에서 돌거나 믿어집니다`;
 }
 

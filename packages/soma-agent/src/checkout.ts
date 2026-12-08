@@ -20,7 +20,12 @@ import * as path from 'node:path';
 import { type CheckoutGitSetup, checkoutGitProblem } from '@soma/remote-node/checkout-git';
 import { isNodeCheckout } from '@soma/remote-node/frames';
 import type { GitFact } from '@soma/remote-node/path-facts';
-import { protectedPlaceOf, protectedPlacesOf, protectedTargetOf } from '@soma/remote-node/protected-places';
+import {
+  protectedLeftOf,
+  protectedPlaceOf,
+  protectedPlacesOf,
+  protectedTargetOf,
+} from '@soma/remote-node/protected-places';
 import { walkPath } from './git-config-places';
 import { pathWithin, TURN_TEMP_ROOTS } from './node-env';
 import { gitOf, gitSetupOf } from './path-facts';
@@ -118,24 +123,34 @@ export const PROTECTED_WALK_MS = 2_000;
 export interface ProtectedLinks {
   readonly targets: string[];
   readonly unseen: string[];
+  /**
+   * Review R6 N2 — the folders a `..` leaves on the way (`protectedLeftOf`): each refuses only a root or checkout it
+   * lies strictly inside (a turn there swaps it for a link), not one at or beneath it.
+   */
+  readonly left: string[];
 }
 
 /**
  * Where `p` leads through links, walked as the system resolves it ({@link walkPath}): where it lands (a target not there
  * yet: where it would be made — a turn could make that file) and what it goes through — every link on its way (review
- * R5 M2: a link inside a checkout, re-pointed by a turn, changes where it leads) and each folder a `..` leaves, but one
- * at or above a home (no turn writes there: an allowed root is never a home or above one). Undefined: it cannot be
- * followed for certain (a link loop, a link that cannot be read, a `..` after a name not there).
+ * R5 M2: a link inside a checkout, re-pointed by a turn, changes where it leads) — and, apart (review R6 N2: they
+ * refuse only what they lie strictly inside), each folder a `..` leaves, but one at or above a home (no turn writes
+ * there: an allowed root is never a home or above one). Undefined: it cannot be followed for certain (a link loop, a
+ * link that cannot be read, a `..` after a name not there).
  */
 function chainOf(
   p: string,
   homes: readonly string[],
-): { readonly lands: string; readonly through: readonly string[] } | undefined {
+): { readonly lands: string; readonly links: readonly string[]; readonly left: readonly string[] } | undefined {
   const walked = walkPath(p);
   if ('unsure' in walked) return undefined;
-  const aboveHome = new Set(walked.left.filter((folder) => homes.some((home) => pathWithin(home, folder))));
+  const left = new Set(walked.left);
   const [lands, ...through] = walked.places;
-  return { lands, through: through.filter((place) => place !== p && !aboveHome.has(place)) };
+  return {
+    lands,
+    links: through.filter((place) => place !== p && !left.has(place)),
+    left: walked.left.filter((folder) => !homes.some((home) => pathWithin(home, folder))),
+  };
 }
 
 /**
@@ -180,6 +195,7 @@ export async function protectedLinkTargets(
   const now = options.now ?? Date.now;
   const homes = await spellings(home);
   const targets = new Set<string>();
+  const left = new Set<string>();
   const unseen: string[] = [];
   for (const place of protectedPlacesOf(homes)) {
     const chain = chainOf(place, homes);
@@ -188,7 +204,8 @@ export async function protectedLinkTargets(
       continue;
     }
     const real = chain.lands;
-    for (const target of [real, ...chain.through]) if (target !== place) targets.add(target);
+    for (const target of [real, ...chain.links]) if (target !== place) targets.add(target);
+    for (const folder of chain.left) left.add(folder);
     try {
       if (!(await fs.promises.stat(place)).isDirectory()) continue;
     } catch (error) {
@@ -249,7 +266,8 @@ export async function protectedLinkTargets(
             }
             const target = chain.lands;
             // Review R5 M2 — and every link it goes through: one inside a checkout is re-pointed at will.
-            for (const place of [target, ...chain.through]) targets.add(place);
+            for (const place of [target, ...chain.links]) targets.add(place);
+            for (const folder of chain.left) left.add(folder);
             // Review R4 L3 — a link to a folder (fish's `conf.d` linked into a dotfiles folder): its entries are read
             // at startup too, so it is walked where it leads, as a folder here would be (same depth, budget and clock).
             if (depth < PROTECTED_WALK_DEPTH && !walked.has(target) && (await isFolder(target))) {
@@ -267,7 +285,7 @@ export async function protectedLinkTargets(
     }
     if (!seen) unseen.push(place);
   }
-  return { targets: [...targets], unseen };
+  return { targets: [...targets], unseen, left: [...left] };
 }
 
 /** The kind of what `p` is itself (a link is a link), or why it could not be read. */
@@ -326,6 +344,14 @@ export async function checkNodeCheckout(
   if (links.unseen.length > 0) {
     return {
       problem: `this node could not look through all of ${links.unseen[0]} (a startup or credential place: ${PROTECTED_WALK_DEPTH} levels, ${MAX_PROTECTED_FOLDER_ENTRIES} entries, ${PROTECTED_WALK_MS / 1000} s) — where its links lead is not known`,
+    };
+  }
+  // Review R6 N2 — a folder a `..` on their way leaves, strictly inside the root or the checkout: a turn swaps it.
+  const rootLeft = protectedLeftOf(root, links.left);
+  const left = rootLeft ?? protectedLeftOf(folder, links.left);
+  if (left) {
+    return {
+      problem: `the ${rootLeft ? 'allowed root' : 'checkout'} holds ${left}, a folder a startup or credential place of this node leads through with \`..\` — a turn could swap it for a link`,
     };
   }
   const targets = links.targets;

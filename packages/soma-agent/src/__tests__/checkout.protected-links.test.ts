@@ -164,6 +164,46 @@ describe("review K7' — where the protected places lead", () => {
     ).toMatchObject({ path: sRepo });
   });
 
+  // Review R6 N2 — a folder a `..` leaves refuses only a root or checkout it lies strictly inside (a turn there swaps it
+  // for a link); a root or checkout at or beneath it cannot replace it.
+  it('review R6 N2: `.zshrc -> ~/src/../dotfiles/zshrc` refuses neither the root ~/src nor a checkout under it', async () => {
+    const nHome = path.join(base, 'home-n2');
+    fs.mkdirSync(path.join(nHome, '.soma-agent'), { recursive: true });
+    fs.mkdirSync(path.join(nHome, 'dotfiles'), { recursive: true });
+    fs.writeFileSync(path.join(nHome, 'dotfiles', 'zshrc'), '# rc\n');
+    const nRoot = path.join(nHome, 'src');
+    const nRepo = path.join(nRoot, 'project');
+    fs.mkdirSync(nRepo, { recursive: true });
+    git(nRepo, 'init', '-q');
+    fs.symlinkSync(`${nRoot}/../dotfiles/zshrc`, path.join(nHome, '.zshrc'));
+    const links = await protectedLinkTargets(nHome);
+    expect(links.left).toContain(nRoot);
+    expect(links.targets).not.toContain(nRoot);
+    const nPlaces = { home: nHome, agentHome: path.join(nHome, '.soma-agent') };
+    expect(await checkNodeCheckout({ root: nRoot, path: nRepo }, nPlaces)).toMatchObject({ path: nRepo });
+    expect(await checkNodeCheckout({ root: nRepo, path: nRepo }, nPlaces)).toMatchObject({ path: nRepo });
+  });
+
+  it('review R6 N2: a folder a `..` leaves strictly inside a checkout or root refuses it, naming the folder', async () => {
+    const nHome = path.join(base, 'home-n2-in');
+    fs.mkdirSync(path.join(nHome, '.soma-agent'), { recursive: true });
+    fs.mkdirSync(path.join(nHome, 'dotfiles'), { recursive: true });
+    fs.writeFileSync(path.join(nHome, 'dotfiles', 'zshrc'), '# rc\n');
+    const nRoot = path.join(nHome, 'src');
+    const nRepo = path.join(nRoot, 'project');
+    fs.mkdirSync(path.join(nRepo, 'sub'), { recursive: true });
+    git(nRepo, 'init', '-q');
+    // <project>/sub → <project> → <src> → <home>: through two folders a turn in <project> or <src> could swap.
+    fs.symlinkSync(`${nRepo}/sub/../../../dotfiles/zshrc`, path.join(nHome, '.zshrc'));
+    const nPlaces = { home: nHome, agentHome: path.join(nHome, '.soma-agent') };
+    expect(await checkNodeCheckout({ root: nRepo, path: nRepo }, nPlaces)).toMatchObject({
+      problem: expect.stringContaining(path.join(nRepo, 'sub')),
+    });
+    expect(await checkNodeCheckout({ root: nRoot, path: nRepo }, nPlaces)).toMatchObject({
+      problem: expect.stringContaining(nRepo),
+    });
+  });
+
   it('review R4 L3: a linked folder leading back up is walked once — the place is fully seen', async () => {
     const cHome = path.join(base, 'home-fish-cycle');
     fs.mkdirSync(path.join(cHome, '.soma-agent'), { recursive: true });
