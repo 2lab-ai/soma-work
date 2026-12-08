@@ -24,7 +24,7 @@
  */
 
 import { redactErrorText } from '@soma/common/logger';
-import type { WorkQueueEntry, WorkQueueHolder, WorkQueueLedger } from 'somalib/work-queue/ledger';
+import type { WorkQueueEntry, WorkQueueHolder, WorkQueueHolderError, WorkQueueLedger } from 'somalib/work-queue/ledger';
 import {
   emptyLedger,
   endEntry,
@@ -62,17 +62,15 @@ export interface HolderProbe {
   activityChangedAt?: number;
   /** An environment hand-off this thread asked for is still running. */
   handoffActive?: boolean;
-  /** The model error the session is stopped on: its armed retry's, else its last turn's ({@link holderErrorOf}). */
+  /**
+   * The model error the session is stopped on: its last turn's, with when its armed retry fires
+   * ({@link holderErrorOf}).
+   */
   lastError?: HolderLastError;
 }
 
-/** A model error a session waits on: the error as it kept it, and its automatic retry. */
-export interface HolderLastError {
-  text: string;
-  retryAt?: number;
-  attempt?: number;
-  maxAttempts?: number;
-}
+/** A model error a session waits on: the error as it kept it, and its automatic retry (the ledger's stamp, less `at`). */
+export type HolderLastError = Omit<WorkQueueHolderError, 'at'>;
 
 /** What {@link holderErrorOf} reads of a session (the persisted error auto-retry markers, the last turn's error). */
 export interface RetryMarkers {
@@ -107,35 +105,34 @@ function storedErrorText(value: { text?: unknown } | null | undefined): string |
 }
 
 /**
- * The error a session is stopped on, secrets masked (`redactErrorText` — the ledger keeps what this returns). Nothing
- * while a turn works (a turn that runs is not stopped), while the session sleeps, or when no turn has ended on an error
- * since the last one completed (`lastTurnError` unset): every error that arms a retry sets it first and only a
- * completed turn clears it, so an armed retry without it is one a later turn already outran (a person's message or the
- * host's wake starts a turn without disarming it). Then its error auto-retry, when armed for this very run: a retry
- * still ahead (`pendingRetryAt` finite, after `now`), marked by the current run (`pendingRetrySessionId ===
+ * The error a session is stopped on: always the error its last turn ended on (`lastTurnError` — the latest one; a
+ * person's turn that ran during a retry's wait and failed again replaced it, while the older retry stays armed),
+ * secrets masked (already at creation; again here for one kept before that — the ledger keeps what this returns).
+ * Nothing while a turn works (a turn that runs is not stopped), while the session sleeps, or when no turn has ended on
+ * an error since the last one completed (`lastTurnError` unset — an armed retry then is one a later turn already
+ * outran). From its error auto-retry, when armed for this very run, only when it fires and which attempt it is: a
+ * retry still ahead (`pendingRetryAt` finite, after `now`), marked by the current run (`pendingRetrySessionId ===
  * sessionId`), with a reason — the same rule the board's auto-resume badge reads (`deriveAutoResume`); a marker left by
- * an earlier run, a retry that is past, or one with no reason says nothing. Else the last turn's error itself (a run
- * whose retries ran out).
+ * an earlier run, a retry that is past, or one with no reason adds nothing.
  */
 export function holderErrorOf(s: RetryMarkers | undefined, now: number = Date.now()): HolderLastError | undefined {
   if (!s || s.state === 'SLEEPING' || s.activityState === 'working') return undefined;
-  const last = errorText(s.lastTurnError)?.trim();
-  if (!last) return undefined;
-  const error = armedRetryError(s, now) ?? { text: last };
-  return { ...error, text: redactErrorText(error.text) };
+  const text = storedErrorText(s.lastTurnError)?.trim();
+  if (!text) return undefined;
+  return { text, ...armedRetryOf(s, now) };
 }
 
-function armedRetryError(s: RetryMarkers, now: number): HolderLastError | undefined {
+/** When an error auto-retry armed for this run fires and which attempt it is; nothing for one that is not live. */
+function armedRetryOf(s: RetryMarkers, now: number): Omit<HolderLastError, 'text'> | undefined {
   const retryAt = Number(s.pendingRetryAt);
   if (!Number.isFinite(retryAt) || retryAt <= now) return undefined;
   if (s.pendingRetrySessionId === undefined || s.pendingRetrySessionId !== s.sessionId) return undefined;
   const detail = s.pendingRetryDetail;
-  const text = typeof detail?.reason === 'string' ? detail.reason.trim() : '';
-  if (!text) return undefined;
+  const reason = typeof detail?.reason === 'string' ? detail.reason.trim() : '';
+  if (!reason) return undefined;
   const attempt = positive(detail?.attempt);
   const maxAttempts = positive(detail?.maxAttempts);
   return {
-    text,
     retryAt,
     ...(attempt !== undefined ? { attempt } : {}),
     ...(maxAttempts !== undefined ? { maxAttempts } : {}),
@@ -146,11 +143,11 @@ function armedRetryError(s: RetryMarkers, now: number): HolderLastError | undefi
 const ERROR_SHOWN_MAX = 300;
 
 /**
- * A model error as Slack shows it: secrets masked first (`redactErrorText`, the stream executor's masking — an armed
- * retry's reason is kept unmasked, and these lines go to a team channel), then one line (whitespace collapsed), at
- * most {@link ERROR_SHOWN_MAX} chars, `& < >` escaped, in a code span — every other character as the error had it, so
- * its codes and names read as they were (`plain()` would drop `_ * < > |`). A backtick, which would end the span,
- * becomes `'`.
+ * A model error as Slack shows it: secrets masked first (`redactErrorText`, the stream executor's masking — a ledger
+ * written before the probe masked its errors may hold one raw, and these lines go to a team channel), then one line
+ * (whitespace collapsed), at most {@link ERROR_SHOWN_MAX} chars, `& < >` escaped, in a code span — every other
+ * character as the error had it, so its codes and names read as they were (`plain()` would drop `_ * < > |`). A
+ * backtick, which would end the span, becomes `'`.
  */
 export function errorSpan(text: string): string {
   const line = redactErrorText(text).replace(/\s+/g, ' ').trim();
@@ -235,7 +232,7 @@ type HostRelease = { id: string; reason: string; detail?: string };
 /** What an admin does to an entry from the board or the settings page. */
 export type ManageAction = 'cancel' | 'first' | 'release';
 export type ManageResult = { ok: true } | { ok: false; code: 'UNKNOWN_ENTRY' | 'NOT_WAITING' | 'NOT_RUNNING' };
-type ManageOutcome = { ok: true; entry: WorkQueueEntry } | Exclude<ManageResult, { ok: true }>;
+type ManageOutcome = { ok: true; entry: WorkQueueEntry; detail?: string } | Exclude<ManageResult, { ok: true }>;
 
 export class WorkQueueHost {
   private readonly logger = new Logger('WorkQueueHost');
@@ -348,22 +345,27 @@ export class WorkQueueHost {
         return { ledger, result: { ok: false, code: 'NOT_WAITING' } };
       if (action === 'release' && entry.state !== 'running')
         return { ledger, result: { ok: false, code: 'NOT_RUNNING' } };
-      // A running turn given back keeps the model error its session was stopped on, as the host's own release does.
-      const detail = action === 'release' ? storedErrorText(entry.holderError) : undefined;
+      // A running turn given back keeps the error its session is stopped on, as the host's own release does — read
+      // from the session now (an admin may act before any sweep stamped it), else the stamp a sweep left.
+      const detail =
+        action === 'release'
+          ? (storedErrorText(this.safeProbe(entry.holder).lastError) ?? storedErrorText(entry.holderError))
+          : undefined;
       const ended = endEntry(
         ledger,
         { id, end: action === 'cancel' ? 'cancelled' : 'released', actor: 'admin', reason, detail },
         this.now(),
       );
       if (!ended.result.ok) return { ledger, result: { ok: false, code: 'UNKNOWN_ENTRY' } };
-      return { ledger: ended.ledger, result: { ok: true, entry } };
+      return { ledger: ended.ledger, result: { ok: true, entry, ...(detail ? { detail } : {}) } };
     });
     this.refresh(true);
     if (!outcome.ok) return outcome;
     this.logger.info('Work queue entry managed by an admin', { entry: id, queue: outcome.entry.queue, action, by });
     if (action === 'release') {
-      const detail = storedErrorText(outcome.entry.holderError);
-      void this.deps.post(outcome.entry.holder, releasedText(outcome.entry, reason, detail)).catch(() => undefined);
+      void this.deps
+        .post(outcome.entry.holder, releasedText(outcome.entry, reason, outcome.detail))
+        .catch(() => undefined);
     }
     this.wake();
     this.settleFree();
@@ -403,10 +405,11 @@ export class WorkQueueHost {
    * {@link WORK_QUEUE_ASKING_GRACE_MS} — counted from the latest of its last activity change, the wake (or the grant,
    * while the wake waits) and this host's start. An entry whose wake waits for a working thread keeps its turn.
    *
-   * A session stopped on a model error ({@link holderErrorOf}: its retry armed, or its last turn's error once the
-   * retries ran out; nothing while a turn works) cannot say so: the host stamps that error on the running entry while
-   * it holds (`holderError`, written only when it appears, changes or goes), and a turn it gives back carries it into
-   * the record (`detail`) and the `⏹` line — a gone session's turn the error last stamped. Both are written masked.
+   * A session stopped on a model error ({@link holderErrorOf}: its last turn's error, with when its retry fires while
+   * one is armed — also once the retries ran out; nothing while a turn works) cannot say so: the host stamps that
+   * error on the running entry while it holds (`holderError`, written only when it appears, changes or goes), and a
+   * turn it gives back carries it into the record (`detail`) and the `⏹` line — a gone session's turn the error last
+   * stamped. Both are written masked.
    */
   sweep(): void {
     this.lastSweep = this.now();

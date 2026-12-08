@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { atomicWriteJson, loadJsonWithBackup } from '@soma/common/atomic-write';
+import { redactErrorText } from '@soma/common/logger';
 import { restoreSafeguardHalt, type SafeguardHalt } from '@soma/common/safeguard';
 import {
   type ContextRewindRecord,
@@ -325,8 +326,9 @@ interface SerializedSession {
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
-  // The error the last turn ended on, until a turn completes — see ConversationSession.
-  lastTurnError?: { text: string; at: number };
+  // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
+  // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
+  lastTurnError?: { text: string; at: number } | null;
   errorRetryCount?: number;
   lastErrorContext?: string;
   // Anthropic safeguards lock — only an admin lifts it (`@soma/slack/safeguard`).
@@ -726,6 +728,32 @@ function restoreLastTurnError(raw: unknown): ConversationSession['lastTurnError'
   if (typeof r.text !== 'string' || !r.text.trim()) return undefined;
   if (typeof r.at !== 'number' || !Number.isFinite(r.at)) return undefined;
   return { text: r.text, at: r.at };
+}
+
+/** The most of an error a session keeps as `lastTurnError` (as the stream executor cuts it). */
+const LAST_TURN_ERROR_MAX_CHARS = 500;
+
+/**
+ * The last turn's error of a session saved before `lastTurnError` existed (no key — a later save writes `null` for
+ * none: a turn that completed during a retry's wait clears it and leaves the retry armed, and that retry must not come
+ * back as the error), read from the retry it was waiting on: a retry armed for its own run (a finite due time, marked
+ * by the session's run, with a reason) — its reason masked first, then one line, cut to
+ * {@link LAST_TURN_ERROR_MAX_CHARS}. Without it a lane run waiting on a long retry at deploy time would show nothing
+ * (the host shows only `lastTurnError`). `undefined` for anything else.
+ */
+function legacyTurnError(
+  serialized: Pick<SerializedSession, 'sessionId' | 'pendingRetrySessionId' | 'pendingRetryDetail'>,
+  retryAt: number | undefined,
+  now: number,
+): ConversationSession['lastTurnError'] {
+  if (retryAt === undefined) return undefined;
+  if (typeof serialized.pendingRetrySessionId !== 'string') return undefined;
+  if (serialized.pendingRetrySessionId !== serialized.sessionId) return undefined;
+  const reason = restorePendingRetryDetail(serialized.pendingRetryDetail)?.reason;
+  if (!reason?.trim()) return undefined;
+  const line = redactErrorText(reason).replace(/\s+/g, ' ').trim();
+  const text = Array.from(line).slice(0, LAST_TURN_ERROR_MAX_CHARS).join('');
+  return text ? { text, at: now } : undefined;
 }
 
 /** A saved epoch-ms stamp, or undefined when it is not a finite number. */
@@ -4055,7 +4083,7 @@ export class SessionRegistry {
             pendingRetryAt: session.pendingRetryAt,
             pendingRetrySessionId: session.pendingRetrySessionId,
             pendingRetryDetail: session.pendingRetryDetail,
-            lastTurnError: session.lastTurnError,
+            lastTurnError: session.lastTurnError ?? null,
             safeguardHalt: session.safeguardHalt,
             errorRetryCount: session.errorRetryCount,
             lastErrorContext: session.lastErrorContext,
@@ -4635,7 +4663,10 @@ export class SessionRegistry {
               : undefined,
           pendingRetryDetail:
             restoredRetryAt !== undefined ? restorePendingRetryDetail(serialized.pendingRetryDetail) : undefined,
-          lastTurnError: restoreLastTurnError(serialized.lastTurnError),
+          lastTurnError:
+            serialized.lastTurnError === undefined
+              ? legacyTurnError(serialized, restoredRetryAt, Date.now())
+              : restoreLastTurnError(serialized.lastTurnError),
           safeguardHalt: restoreSafeguardHalt(serialized.safeguardHalt),
           errorRetryCount:
             typeof serialized.errorRetryCount === 'number' && Number.isFinite(serialized.errorRetryCount)

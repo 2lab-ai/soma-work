@@ -19,8 +19,10 @@ import {
   type WorkQueueHolder,
   type WorkQueueLedger,
 } from 'somalib/work-queue/ledger';
+import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
 import { describe, expect, it } from 'vitest';
-import { holderErrorOf } from '../host';
+import { retryReasonLine } from '../../retry-reason';
+import { holderErrorOf, type RetryMarkers, WORK_QUEUE_IDLE_GRACE_MS, WorkQueueHost } from '../host';
 import {
   type LaneThreadSlack,
   type LaneThreadState,
@@ -829,6 +831,85 @@ describe('LaneThreads — the model error that stopped a run is shown, verbatim'
     expect(results[0].text.split('\n')[0]).toContain(`세션이 일을 하지 않음 — 마지막 오류: ${masked}.`);
     const shown = [...h.calls.map((c) => c.text), ...h.posted.map((p) => p.text)].join('\n');
     for (const secret of SECRETS) expect(shown).not.toContain(secret);
+  });
+
+  it('a key block in the error (longer than 500, its header and first bytes inside the shown 300) never reaches the ledger or Slack — through the host’s stamp and release', async () => {
+    // Assembled at load time: a complete key header in a source blob reads as a leaked key to every scanner.
+    const dashes = '-'.repeat(5);
+    const body = Array.from({ length: 9 }, (_, i) => `KEYBYTES${String(i).padStart(2, '0')}${'Q'.repeat(54)}`);
+    const pem = `${dashes}BEGIN PRIVATE KEY${dashes}\n${body.join('\n')}\n${dashes}END PRIVATE KEY${dashes}`;
+    expect(pem.length).toBeGreaterThan(500);
+    const message = `upstream rejected the service account: ${pem}`;
+    // Unmasked, the first key bytes would be inside the 300 chars a line shows (whitespace collapsed).
+    expect(message.replace(/\s+/g, ' ').slice(0, 300)).toContain('KEYBYTES00');
+    const h = harness();
+    const store = new MemoryWorkQueueStore();
+    store.mutate((l) => ({ ledger: enter(l, A, ['ABC-1'], T0), result: undefined }));
+    store.mutate((l) => setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1));
+    // A session whose retry is armed for this run (its reason from retryReasonLine), the turn's error kept unmasked
+    // (one saved before the executor masked it) — the worst a probe can read.
+    const session: RetryMarkers = {
+      sessionId: 'sess-1',
+      state: 'MAIN',
+      activityState: 'idle',
+      pendingRetryAt: RETRY_AT,
+      pendingRetrySessionId: 'sess-1',
+      pendingRetryDetail: { attempt: 1, maxAttempts: 3, reason: retryReasonLine(new Error(message)) },
+      lastTurnError: { text: message, at: T0 + 2 },
+    };
+    const hostPosts: string[] = [];
+    const host = new WorkQueueHost({
+      store,
+      probe: () => ({
+        exists: true,
+        activity: 'idle',
+        activityChangedAt: T0 + 2,
+        lastError: holderErrorOf(session, h.clock.now),
+      }),
+      deliver: () => undefined,
+      post: async (_holder, text) => {
+        hostPosts.push(text);
+      },
+      now: () => h.clock.now,
+    });
+    // The whole block masked as one: a split one would leave its header, or bytes, behind.
+    const masked = 'upstream rejected the service account: [REDACTED]';
+    const shown = `\`${masked}\``;
+    await h.threads.sync(store.read());
+    h.clock.now = T0 + 3;
+    host.sweep();
+    // The stamp (it leaves the ledger with the entry, so it is looked at now).
+    expect(store.read().entries[0].holderError).toEqual({
+      text: masked,
+      retryAt: RETRY_AT,
+      attempt: 1,
+      maxAttempts: 3,
+      at: T0 + 3,
+    });
+    const stamped = JSON.stringify(store.read());
+    await h.threads.sync(store.read());
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${shown} · 17:50 KST 자동 재개 (1/3)`);
+    h.clock.now = T0 + 3 + WORK_QUEUE_IDLE_GRACE_MS;
+    host.sweep();
+    expect(store.read().records.slice(-1)[0]).toMatchObject({ reason: 'holder-idle', detail: masked });
+    await h.threads.sync(store.read());
+    // The closed root, the result reply and the run thread's ⏹ line each say the masked error.
+    const closed = lastOf(updates(h)).split('\n');
+    expect(closed[0]).toContain('QA 중단');
+    expect(closed[1]).toBe(`세션이 일을 하지 않음 — 마지막 오류: ${shown}`);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(results[0].text.split('\n')[0]).toContain(`세션이 일을 하지 않음 — 마지막 오류: ${shown}.`);
+    expect(hostPosts).toHaveLength(1);
+    expect(hostPosts[0]).toContain(` — 마지막 오류: ${shown}`);
+    const ledger = [stamped, JSON.stringify(store.read()), JSON.stringify(session.pendingRetryDetail)].join('\n');
+    const slack = [...h.calls.map((c) => c.text), ...h.posted.map((p) => p.text), ...hostPosts].join('\n');
+    expect(slack).toContain('[REDACTED]');
+    for (const text of [ledger, slack]) {
+      expect(text).not.toContain('KEYBYTES');
+      expect(text).not.toContain('QQQQQQQQ');
+      expect(text).not.toContain('PRIVATE KEY');
+    }
   });
 
   it('a root closed as 기록 없음 does not keep the live error line it last showed', async () => {

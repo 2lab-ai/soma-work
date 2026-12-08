@@ -3155,9 +3155,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           }
         }
 
-        const failErr = new Error(
-          `Compaction failed (surfaced as turn content): ${this.sanitizeSdkDetails(collected)}`,
-        );
+        const failErr = new Error(`Compaction failed (surfaced as turn content): ${redactErrorText(collected)}`);
         (failErr as any).compactTerminalFailure = true;
         (failErr as any).compactFailureIsEmptyBlock400 = emptyBlock400;
         throw failErr;
@@ -3838,7 +3836,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Written after handleError, in a finally, so a throw there still logs.
       const turnErrorText = requestAborted
         ? `aborted${abortReason ? ` (${abortReason})` : ''}`
-        : this.sanitizeSdkDetails(String((error as Error)?.message ?? error));
+        : redactErrorText(String((error as Error)?.message ?? error));
       let scheduledRetryMs: number | undefined;
       // Issue #525 P1: close the B1 stream before handleError posts the
       // error block — otherwise the stream would linger until finally and
@@ -4621,7 +4619,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         sessionResetNote = ' 대화 기록이 복구 불가능하게 손상되어 세션을 초기화했습니다.';
       }
 
-      const reason = this.sanitizeSdkDetails(String(error.message ?? error));
+      const reason = redactErrorText(String(error.message ?? error));
       this.logger.error('Fallback compact failed terminally — session unwedged', {
         sessionKey,
         emptyBlock400,
@@ -5842,19 +5840,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    */
   private appendSdkDetails(lines: string[], error: any): void {
     if (!error?.stderrContent) return;
-    const sanitized = this.sanitizeSdkDetails(String(error.stderrContent));
+    const sanitized = redactErrorText(String(error.stderrContent));
     // Take last SDK_DETAILS_MAX_CHARS chars to keep message manageable
     const max = StreamExecutor.SDK_DETAILS_MAX_CHARS;
     const truncated = sanitized.length > max ? `…${sanitized.slice(-max)}` : sanitized;
     lines.push(`> *SDK Details:*`);
     lines.push(`> \`\`\`${truncated.trim()}\`\`\``);
-  }
-
-  private sanitizeSdkDetails(raw: string): string {
-    // The shared error-text redaction (`@soma/common/logger`): the loose shapes
-    // an SDK error or its stderr carries, then every shape the log sinks mask.
-    // One implementation, so the work queue host masks an error the same way.
-    return redactErrorText(raw);
   }
 
   /**
@@ -5865,7 +5856,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    * text keeps its name.
    */
   private turnErrorLine(error: unknown): string {
-    const line = this.sanitizeSdkDetails(coalesceErrorMessage(error))
+    const line = redactErrorText(coalesceErrorMessage(error))
       .split('\n')
       .map((l) => l.replace(/\s+/g, ' ').trim())
       .find((l) => l.length > 0);

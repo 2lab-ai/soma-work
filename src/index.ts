@@ -2597,8 +2597,8 @@ async function start() {
               envHandoffRuns.lastEndedAt(holder.channel, holder.threadTs) ?? 0,
             ),
             handoffActive: envHandoffRuns.isRunning(holder.channel, holder.threadTs),
-            // The error it is stopped on (its auto-retry armed for this run, else its last turn's error while
-            // idle): the lane thread shows it.
+            // The error it is stopped on (its last turn's error, with when its auto-retry armed for this run
+            // fires): the lane thread shows it.
             lastError: holderErrorOf(s),
           };
         },

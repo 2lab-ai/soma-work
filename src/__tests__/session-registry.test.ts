@@ -947,6 +947,61 @@ describe('SessionRegistry persistence', () => {
     expect(reader.getSession('C_TURN_ERR', '171.E2')?.lastTurnError).toBeUndefined();
   });
 
+  it('a session saved before lastTurnError, waiting on a retry armed for its run, loads with that retry’s reason as it (masked)', () => {
+    const writer = new SessionRegistry();
+    for (const threadTs of ['171.L1', '171.L2', '171.L3', '171.L4']) {
+      writer.createSession('U123', 'Tester', 'C_LEGACY', threadTs).sessionId = `session-${threadTs}`;
+    }
+    writer.saveSessions();
+    const file = `${TEST_DATA_DIR}/sessions.json`;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<Record<string, unknown>>;
+    const dueAt = Date.now() + 3 * 60 * 60_000;
+    for (const s of saved) {
+      delete s.lastTurnError;
+      s.pendingRetryAt = dueAt;
+      s.pendingRetrySessionId = s.sessionId;
+      s.pendingRetryDetail = { attempt: 1, maxAttempts: 3, reason: 'API Error: 401 token=abc123def456 rejected' };
+    }
+    // L2: a marker an earlier run left. L3: already carries its own lastTurnError. L4: no reason.
+    const at = (ts: string) => saved.find((s) => s.threadTs === ts) as Record<string, unknown>;
+    at('171.L2').pendingRetrySessionId = 'session-earlier';
+    at('171.L3').lastTurnError = { text: 'error_max_turns: Reached maximum number of turns (8)', at: 5 };
+    at('171.L4').pendingRetryDetail = { attempt: 1, maxAttempts: 3 };
+    fs.writeFileSync(file, JSON.stringify(saved));
+
+    const before = Date.now();
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const l1 = reader.getSession('C_LEGACY', '171.L1');
+    expect(l1?.lastTurnError).toEqual({ text: 'API Error: 401 [REDACTED] rejected', at: expect.any(Number) });
+    expect(l1?.lastTurnError?.at).toBeGreaterThanOrEqual(before);
+    expect(reader.getSession('C_LEGACY', '171.L2')?.lastTurnError).toBeUndefined();
+    expect(reader.getSession('C_LEGACY', '171.L3')?.lastTurnError).toEqual({
+      text: 'error_max_turns: Reached maximum number of turns (8)',
+      at: 5,
+    });
+    expect(reader.getSession('C_LEGACY', '171.L4')?.lastTurnError).toBeUndefined();
+  });
+
+  it('a session whose turn completed while its retry stays armed reloads with no lastTurnError — the outrun retry’s reason does not come back', () => {
+    const writer = new SessionRegistry();
+    const outran = writer.createSession('U123', 'Tester', 'C_OUTRAN', '171.U1');
+    outran.sessionId = 'session-u1';
+    // A person's turn ran during the backoff and completed: it cleared lastTurnError, the retry stays armed.
+    const dueAt = Date.now() + 3 * 60 * 60_000;
+    outran.pendingRetryAt = dueAt;
+    outran.pendingRetrySessionId = 'session-u1';
+    outran.pendingRetryDetail = { attempt: 1, maxAttempts: 3, reason: 'API Error: Request rejected (429) · example' };
+    outran.lastTurnError = undefined;
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const restored = reader.getSession('C_OUTRAN', '171.U1');
+    expect(restored?.pendingRetryAt).toBe(dueAt);
+    expect(restored?.lastTurnError).toBeUndefined();
+  });
+
   it('an odd stored lastTurnError reads as none, and the session still loads', () => {
     const odd: Record<string, unknown> = {
       '171.O1': 'rate limit exceeded',

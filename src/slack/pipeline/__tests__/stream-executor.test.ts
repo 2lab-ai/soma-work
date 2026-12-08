@@ -5427,6 +5427,26 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     expect(params.session.lastTurnError).toBeUndefined();
   });
 
+  it('a turn whose pool-429 retries ran out ends with the error on the session (execute end to end)', async () => {
+    const message = 'API Error: Request rejected (429) · All 4 eligible accounts are rate-limited; retry in 120s.';
+    // biome-ignore lint/correctness/useYield: the stream fails before its first event
+    async function* poolRateLimited(): AsyncGenerator<any> {
+      throw new Error(message);
+    }
+    const deps = createDeps(poolRateLimited);
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const params = createParams(say);
+    params.session.errorRetryCount = StreamExecutor.MAX_ERROR_RETRIES;
+
+    const result = await executor.execute(params);
+
+    expect(result.success).toBe(false);
+    expect(result.retryAfterMs).toBeUndefined();
+    expect(params.session.errorRetryCount).toBe(0);
+    expect(params.session.lastTurnError).toEqual({ text: message, at: expect.any(Number) });
+  });
+
   it('a turn that ends on an SDK error result keeps that error — it is no completed turn', async () => {
     async function* sdkErrorResult(): AsyncGenerator<any> {
       yield {

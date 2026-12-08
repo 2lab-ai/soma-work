@@ -7,6 +7,7 @@ import { redactErrorText } from '@soma/common/logger';
 import { endEntry, enterQueue, type WorkQueueHolder } from 'somalib/work-queue/ledger';
 import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { retryReasonLine } from '../../retry-reason';
 import {
   errorSpan,
   type HolderProbe,
@@ -742,10 +743,16 @@ describe('holderErrorOf — once no retry is armed, the error the last turn ende
     expect(holderErrorOf({ ...armed, ...spent, pendingRetrySessionId: 'sess-1' }, NOW)).toEqual({ text: ERROR });
   });
 
-  it('an armed retry wins over it', () => {
-    expect(
-      holderErrorOf({ ...armed, activityState: 'idle', lastTurnError: { text: 'older error', at: 1 } }, NOW),
-    ).toEqual({ text: ERROR, retryAt: NOW + 60_000, attempt: 2, maxAttempts: 3 });
+  it('the latest error wins over an older armed retry’s reason; the retry still says when and which attempt', () => {
+    // A person's turn ran during the backoff and ended on an SDK error result: lastTurnError is that newer error,
+    // the older retry stays armed.
+    const newer = 'error_max_turns: Reached maximum number of turns (8)';
+    expect(holderErrorOf({ ...armed, activityState: 'idle', lastTurnError: { text: newer, at: 2 } }, NOW)).toEqual({
+      text: newer,
+      retryAt: NOW + 60_000,
+      attempt: 2,
+      maxAttempts: 3,
+    });
   });
 
   it('nothing while a turn works, while asleep, or for an empty or odd text', () => {
@@ -771,10 +778,10 @@ describe('holderErrorOf — an armed retry counts only when armed for this run',
     lastTurnError: { text: LAST, at: 1 },
   };
 
-  it('a live retry: the error as the session kept it, with when and which retry', () => {
-    expect(holderErrorOf(live, NOW)).toEqual({ text: ERROR, retryAt: NOW + 60_000, attempt: 2, maxAttempts: 3 });
+  it('a live retry: the last turn’s error, with when and which retry (its own reason is not shown)', () => {
+    expect(holderErrorOf(live, NOW)).toEqual({ text: LAST, retryAt: NOW + 60_000, attempt: 2, maxAttempts: 3 });
     expect(holderErrorOf({ ...live, pendingRetryDetail: { reason: ERROR, attempt: 0 } }, NOW)).toEqual({
-      text: ERROR,
+      text: LAST,
       retryAt: NOW + 60_000,
     });
   });
@@ -818,9 +825,12 @@ describe('holderErrorOf — an armed retry a later turn outran says nothing (rev
 
   it('what it returns is masked — the ledger keeps what the probe gives', () => {
     const secret = 'upstream rejected token=abc123def456';
-    expect(holderErrorOf({ ...armed, pendingRetryDetail: { reason: secret } }, NOW)?.text).toBe(
-      'upstream rejected [REDACTED]',
-    );
+    expect(holderErrorOf({ ...armed, lastTurnError: { text: secret, at: 1 } }, NOW)).toEqual({
+      text: 'upstream rejected [REDACTED]',
+      retryAt: NOW + 60_000,
+      attempt: 1,
+      maxAttempts: 3,
+    });
     expect(holderErrorOf({ ...armed, pendingRetryAt: undefined, lastTurnError: { text: secret, at: 1 } }, NOW)).toEqual(
       { text: 'upstream rejected [REDACTED]' },
     );
@@ -888,6 +898,60 @@ describe('WorkQueueHost — a stamped error goes once the holder works, and a tu
     h.host.sweep();
     expect(store.read().records.slice(-1)[0]).toMatchObject({ detail: 'upstream rejected [REDACTED]' });
     expect(JSON.stringify(store.read())).not.toContain('abc123def456');
+  });
+});
+
+describe('WorkQueueHost — review of legends (PR #1614)', () => {
+  it('an admin release before any sweep stamped reads the error from the session now, masked', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', {
+      exists: true,
+      activity: 'idle',
+      activityChangedAt: h.clock.now,
+      lastError: { text: 'upstream rejected token=abc123def456', retryAt: h.clock.now + 60_000 },
+    });
+    expect('holderError' in store.read().entries[0]).toBe(false);
+    expect(h.host.manage('wq-1', 'release', 'UADMIN')).toEqual({ ok: true });
+    expect(store.read().records.slice(-1)[0]).toMatchObject({
+      id: 'wq-1',
+      reason: 'admin:UADMIN',
+      detail: 'upstream rejected [REDACTED]',
+    });
+    expect(h.posted.map((p) => p.text)).toEqual([`${RELEASED_ADMIN} — 마지막 오류: \`upstream rejected [REDACTED]\``]);
+  });
+
+  it('a credential a cut would have split never reaches the ledger or the thread — the reason is masked before it is cut', () => {
+    const SECRET = `q1w2e3r4${'Zx9'.repeat(80)}`;
+    const message = `upstream rejected the call: {"api_key": "${SECRET}"}`;
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    // As `src/slack-handler.ts` arms the retry (its reason from retryReasonLine), with the turn's error kept unmasked
+    // (a session saved before the executor masked it).
+    const session: RetryMarkers = {
+      sessionId: 'sess-1',
+      state: 'MAIN',
+      activityState: 'idle',
+      pendingRetryAt: h.clock.now + 60 * 60_000,
+      pendingRetrySessionId: 'sess-1',
+      pendingRetryDetail: { attempt: 1, maxAttempts: 3, reason: retryReasonLine(new Error(message)) },
+      lastTurnError: { text: message, at: h.clock.now },
+    };
+    expect(session.pendingRetryDetail?.reason).not.toContain('q1w2e3r4');
+    h.probes.set('1.1', {
+      exists: true,
+      activity: 'idle',
+      activityChangedAt: h.clock.now,
+      lastError: holderErrorOf(session, h.clock.now),
+    });
+    h.host.sweep();
+    expect(store.read().entries[0].holderError?.text).toBe('upstream rejected the call: {"api_key": "[REDACTED]"}');
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.sweep();
+    const shown = [JSON.stringify(store.read()), ...h.posted.map((p) => p.text)].join('\n');
+    expect(shown).toContain('[REDACTED]');
+    expect(shown).not.toContain('q1w2e3r4');
+    expect(shown).not.toContain('Zx9Zx9');
   });
 });
 

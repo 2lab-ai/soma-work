@@ -10,6 +10,7 @@ import {
   forgetQueue,
   markNotified,
   parseWorkQueueLedger,
+  publicRecord,
   putFirst,
   queuePosition,
   queueViews,
@@ -611,6 +612,27 @@ describe("a public view never carries a run's progress (its report link)", () =>
 });
 
 describe('the model error a run stopped on — kept by the ledger for the lane thread', () => {
+  it('endEntry with a detail on a live entry: ok, the record keeps it, and no public view of it shows it', () => {
+    let l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    expect(l.entries[0].state).toBe('running');
+    const ended = endEntry(
+      l,
+      { id: 'wq-1', end: 'released', actor: 'admin', reason: 'admin:UADMIN', detail: ERROR },
+      2_000,
+    );
+    expect(ended.result.ok).toBe(true);
+    l = ended.ledger;
+    // The internal record (the host's ⏹ line and the lane thread read it).
+    expect(l.records.slice(-1)[0]).toMatchObject({ id: 'wq-1', end: 'released', detail: ERROR });
+    if (ended.result.ok) expect(ended.result.ended.detail).toBe(ERROR);
+    // Public: the lane views, and the record an ALREADY_ENDED answer hands back.
+    if (ended.result.ok) expect(publicRecord(ended.result.ended).detail).toBeUndefined();
+    expect(JSON.stringify(queueViews(l))).not.toContain('Request rejected');
+    const again = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).result;
+    expect(again.ok).toBe(false);
+    expect(JSON.stringify(again)).not.toContain('Request rejected');
+  });
+
   it('a host release keeps the error on the record (trimmed, cut to 500); without one the record is as before', () => {
     let l = enter(emptyLedger(), A, ['ABC-1']).ledger;
     l = enter(l, B, ['ABC-2']).ledger;
