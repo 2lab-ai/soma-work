@@ -270,6 +270,24 @@ describe("review K8' — the checkout's git setup, read by the node at every spa
     expect(filter).toMatchObject({ problem: expect.stringContaining(path.join(repo, 'tool.sh')) });
   });
 
+  // Review R5 M1 — a folder a `..` leaves is where the path goes through: an ordinary folder in the checkout climbed back
+  // out of to a file outside is one a turn could swap for a link, changing the file git reads.
+  it('review R5 M1: an include through a folder in the checkout and back out with `..` is refused, naming the folder', async () => {
+    const repo = checkout();
+    fs.mkdirSync(path.join(repo, 'sub'));
+    const trusted = path.join(base, 'trusted-m1');
+    fs.mkdirSync(trusted, { recursive: true });
+    fs.writeFileSync(path.join(trusted, 't.gitconfig'), '[user]\n\tname = x\n');
+    // <repo>/sub → <repo> → <root> → <home> → <base>: the file is outside every written place.
+    git(repo, 'config', 'include.path', `${repo}/sub/../../../../trusted-m1/t.gitconfig`);
+    const answer = await checkNodeCheckout({ root, path: repo }, places);
+    expect(answer).toMatchObject({ problem: expect.stringContaining("git's include.path") });
+    expect(answer).toMatchObject({ problem: expect.stringContaining(path.join(repo, 'sub')) });
+    // The same file named straight: taken.
+    git(repo, 'config', 'include.path', path.join(trusted, 't.gitconfig'));
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({ path: repo });
+  });
+
   it('.git/config as a link to a file in the checkout is refused', async () => {
     const repo = checkout();
     fs.renameSync(path.join(repo, '.git', 'config'), path.join(repo, 'config.tracked'));

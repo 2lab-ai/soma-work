@@ -59,8 +59,9 @@ describe('review R3 R3 — the program a configured command runs', () => {
   });
 });
 
-// Review R4 L1 · L2 — a path is placed as the system resolves it, name by name: each link on its way, where it lands (a
-// file not made yet: where it would be made), a `..` applied where the link before it leads.
+// Review R4 L1 · L2 — a path is placed as the system resolves it, name by name: where it lands (a file not made yet:
+// where it would be made) first, then each link on its way and each folder a `..` leaves (review R5 M1), a `..` applied
+// where the link before it leads.
 describe('review R4 L1 · L2 — placed as the system resolves it', () => {
   let base: string;
   let a: string;
@@ -77,16 +78,24 @@ describe('review R4 L1 · L2 — placed as the system resolves it', () => {
     fs.symlinkSync(path.join(b, 'hop'), path.join(a, 'inc'));
     fs.symlinkSync(path.join(c, 'later'), path.join(b, 'hop'));
     expect(placesOf(path.join(a, 'inc'))).toEqual({
-      places: [path.join(a, 'inc'), path.join(b, 'hop'), path.join(c, 'later')],
+      places: [path.join(c, 'later'), path.join(a, 'inc'), path.join(b, 'hop')],
     });
-    // A relative link is taken from the folder it is in.
+    // A relative link is taken from the folder it is in (and its `..` leaves that folder).
     fs.symlinkSync('../c/later2', path.join(a, 'rel'));
-    expect(placesOf(path.join(a, 'rel'))).toEqual({ places: [path.join(a, 'rel'), path.join(c, 'later2')] });
+    expect(placesOf(path.join(a, 'rel'))).toEqual({ places: [path.join(c, 'later2'), path.join(a, 'rel'), a] });
   });
 
   it('L2: a `..` after a linked folder is applied where the link leads', () => {
     fs.symlinkSync(path.join(c, 'sub'), path.join(a, 'into'));
-    expect(placesOf(`${a}/into/../x`)).toEqual({ places: [path.join(a, 'into'), path.join(c, 'x')] });
+    // Review R5 M1 — with the folder the `..` leaves (swapped for a link, it would lead elsewhere).
+    expect(placesOf(`${a}/into/../x`)).toEqual({
+      places: [path.join(c, 'x'), path.join(a, 'into'), path.join(c, 'sub')],
+    });
+  });
+
+  it('review R5 M1: each folder a `..` leaves is a place, a plain folder too', () => {
+    expect(placesOf(`${c}/sub/../x`)).toEqual({ places: [path.join(c, 'x'), path.join(c, 'sub')] });
+    expect(placesOf(`${c}/sub/../../c/y`)).toEqual({ places: [path.join(c, 'y'), path.join(c, 'sub'), c] });
   });
 
   it('a `..` after a name not there, or a link loop: not placed for certain', () => {

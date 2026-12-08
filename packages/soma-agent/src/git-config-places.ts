@@ -72,12 +72,25 @@ const MAX_LINKS = 40;
  * finds inside) — as real paths (case and all, as the disk spells them): each link on its way (a turn writing the folder
  * of one re-points it) and where it lands. A name not there (yet), or not looked into: where it would be, the rest of the
  * path below it (review R4 L1: a link to a file not made yet is placed where that file would be made, not at the link —
- * whoever writes there makes it). Not placed for certain: a `..` after such a name (where it leads depends on what is
- * made there), more than {@link MAX_LINKS} links, a link that cannot be read.
+ * whoever writes there makes it), and each folder a `..` leaves (review R5 M1: a turn writing where that folder is
+ * swaps it for a link, and the `..` leads elsewhere). Not placed for certain: a `..` after such a name (where it leads
+ * depends on what is made there), more than {@link MAX_LINKS} links, a link that cannot be read.
  */
 export function placesOf(p: string): Placed {
+  const walked = walkPath(p);
+  return 'unsure' in walked ? walked : { places: walked.places };
+}
+
+/**
+ * {@link placesOf}'s walk: where it lands first (a refusal names it when it is written), then each link and each folder
+ * a `..` left, in the order walked — and which of them are such folders (`left`).
+ */
+export function walkPath(
+  p: string,
+): { readonly places: readonly string[]; readonly left: readonly string[] } | { readonly unsure: string } {
   if (!path.isAbsolute(p)) return { unsure: 'a path that is not absolute' };
   const places: string[] = [];
+  const left: string[] = [];
   let pending = p.split('/').filter(Boolean);
   let at = '/';
   let links = 0;
@@ -85,7 +98,13 @@ export function placesOf(p: string): Placed {
     const name = pending.shift() as string;
     if (name === '.') continue;
     if (name === '..') {
-      // `at` is a real folder (every link before it followed): its parent is where the system goes.
+      // `at` is a real folder (every link before it followed): its parent is where the system goes — through `at`,
+      // which a turn writing where it is could swap for a link (review R5 M1).
+      if (at !== '/') {
+        const folder = realOrNearest(at);
+        places.push(folder);
+        left.push(folder);
+      }
       at = path.dirname(at);
       continue;
     }
@@ -96,8 +115,7 @@ export function placesOf(p: string): Placed {
     } catch {
       const rest = pending.filter((n) => n !== '.');
       if (rest.includes('..')) return { unsure: `${next} is not there, and a \`..\` after it leads where it will be` };
-      places.push(realOrNearest(path.join(next, ...rest)));
-      return { places: [...new Set(places)] };
+      return { places: [...new Set([realOrNearest(path.join(next, ...rest)), ...places])], left };
     }
     if (!isLink) {
       at = next;
@@ -115,8 +133,7 @@ export function placesOf(p: string): Placed {
     if (path.isAbsolute(target)) at = '/';
     pending = [...target.split('/').filter(Boolean), ...pending];
   }
-  places.push(realOrNearest(at));
-  return { places: [...new Set(places)] };
+  return { places: [...new Set([realOrNearest(at), ...places])], left };
 }
 
 /** `value` with git's `~/` expanded from `home` — or why it cannot be (`~user/`, `%(prefix)/`). */
