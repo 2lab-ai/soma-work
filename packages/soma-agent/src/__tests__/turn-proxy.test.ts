@@ -197,6 +197,39 @@ describe('the node’s loopback turn proxy', () => {
       expect(filled.stdout).not.toContain('password=');
     }, 30_000);
 
+    it('#1646 — the main side’s refusal reaches git’s stderr in its own words (never a silent 403)', async () => {
+      fs.mkdirSync(path.join(root, 'home'));
+      const { turn } = fakeTurn(TOKEN, answerGit);
+      const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }));
+      const filled = await run('git', ['credential', 'fill'], env, 'protocol=https\nhost=github.com\npath=x/y.git\n\n');
+      expect(filled.code).not.toBe(0);
+      expect(filled.stdout).not.toContain('password=');
+      expect(filled.stderr).toContain('soma-agent: not the session repository');
+    }, 30_000);
+
+    it('#1647 — git makes no template hooks for a turn: a clone or init in the card’s folder writes no `.git/hooks`', async () => {
+      const { turn } = fakeTurn();
+      const env = turn.env({ PATH: '/usr/bin:/bin' });
+      const count = Number(env.GIT_CONFIG_COUNT);
+      const config = Array.from({ length: count }, (_, i) => [
+        env[`GIT_CONFIG_KEY_${i}`],
+        env[`GIT_CONFIG_VALUE_${i}`],
+      ]);
+      // An empty template directory: git copies no sample hooks (the CLI's sandbox refuses every write under a
+      // `.git/hooks` in the card's folder — a clone with the default template fails there).
+      expect(config).toContainEqual(['init.templateDir', '']);
+      fs.mkdirSync(path.join(root, 'home'));
+      const made = await run(
+        'git',
+        ['init', '-q', path.join(root, 'card', 'm1')],
+        gitEnv(env as Record<string, string>),
+        '',
+      );
+      expect(made.code).toBe(0);
+      expect(fs.existsSync(path.join(root, 'card', 'm1', '.git', 'config'))).toBe(true);
+      expect(fs.existsSync(path.join(root, 'card', 'm1', '.git', 'hooks'))).toBe(false);
+    }, 30_000);
+
     it('gh gets the same helper token in its environment only', async () => {
       fs.mkdirSync(path.join(root, 'home'));
       const fakeBin = path.join(root, 'fake-bin');

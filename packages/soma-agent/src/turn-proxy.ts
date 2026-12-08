@@ -79,11 +79,22 @@ const GIT_HELPER = `#!/bin/sh
 # soma-agent git credential helper (#1531): git asks it for a credential; it asks the agent's loopback turn proxy, which
 # asks the main host over this turn's connection. The answer goes to git on stdout, nowhere else. The turn token is
 # read from the env and written into the request body by the shell itself (printf is a builtin): never an argument.
+# #1646 — a refusal goes to git's stderr in the main host's words (control characters dropped): the turn sees why it
+# has no credential (a card with no repository, another repository), not git's "could not read Username".
 [ "$1" = get ] || { cat > /dev/null; exit 0; }
 [ -n "$SOMA_AGENT_TURN_URL" ] && [ -n "$SOMA_AGENT_TURN_TOKEN" ] || exit 1
-{ printf 'token=%s\\n' "$SOMA_AGENT_TURN_TOKEN"; cat; } |
-  curl --silent --fail --max-time 90 --noproxy '*' -H 'content-type: text/plain' --data-binary @- \\
-    "$SOMA_AGENT_TURN_URL/git-credential"
+answer=$({ printf 'token=%s\\n' "$SOMA_AGENT_TURN_TOKEN"; cat; } |
+  curl --silent --max-time 90 --noproxy '*' -H 'content-type: text/plain' --data-binary @- \\
+    --write-out '\\n%{http_code}' "$SOMA_AGENT_TURN_URL/git-credential") || {
+  echo 'soma-agent: the node could not ask the main host for a git credential' >&2
+  exit 1
+}
+status=$(printf '%s\\n' "$answer" | sed -n '$p')
+body=$(printf '%s\\n' "$answer" | sed '$d')
+[ "$status" = 200 ] && { printf '%s\\n' "$body"; exit 0; }
+[ -n "$body" ] || body="the main host gave no git credential (HTTP $status)"
+printf 'soma-agent: %s\\n' "$body" | tr -d '\\000-\\011\\013-\\037\\177' >&2
+exit 1
 `;
 
 const GH_WRAPPER = `#!/bin/sh
@@ -679,7 +690,7 @@ export async function startTurnProxy(options: {
             PATH: base.PATH ? `${binDir}${path.delimiter}${base.PATH}` : binDir,
             // Nobody sits at a terminal of a node turn: git fails instead of waiting for a password.
             GIT_TERMINAL_PROMPT: '0',
-            GIT_CONFIG_COUNT: '3',
+            GIT_CONFIG_COUNT: '4',
             // An empty helper first clears the helpers git's own config names, then ours is the only one.
             GIT_CONFIG_KEY_0: 'credential.helper',
             GIT_CONFIG_VALUE_0: '',
@@ -688,6 +699,11 @@ export async function startTurnProxy(options: {
             // The helper hears the repository's path, so the main side can hold the token to it.
             GIT_CONFIG_KEY_2: 'credential.useHttpPath',
             GIT_CONFIG_VALUE_2: 'true',
+            // #1647 — no template: git copies no sample hooks into a clone or init. The CLI's sandbox refuses every write
+            // under a `.git/hooks` below the turn's folder (a hook would run outside the sandbox), so a clone in the card's
+            // folder with git's default template fails at its first sample hook.
+            GIT_CONFIG_KEY_3: 'init.templateDir',
+            GIT_CONFIG_VALUE_3: '',
           };
         },
         end: () => endTurn(turn),
