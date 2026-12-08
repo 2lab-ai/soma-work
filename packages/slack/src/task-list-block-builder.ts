@@ -1,3 +1,5 @@
+import { neutralizeSlackMentions } from './slack-mentions';
+
 export interface Todo {
   id: string;
   content: string;
@@ -148,11 +150,15 @@ export interface TaskUpdateChunk {
  *
  * No mrkdwn escaping: both title fields are plain text, so escaping would
  * corrupt the rendered characters. (The mrkdwn *fallback lines* are escaped
- * separately, where it is actually required.)
+ * separately, where it is actually required.) Mentions are still broken with
+ * a zero-width space, after the cut so it falls where it always did: the
+ * task list mirrors the model's todos and must not ping anyone they name.
+ * Whether Slack resolves a mention in these title fields is not documented;
+ * the zero-width space is invisible either way.
  */
 function buildTaskDisplayTitle(text: string): string {
-  if (text.length <= MAX_TASK_CONTENT_LENGTH) return text;
-  return text.slice(0, MAX_TASK_CONTENT_LENGTH - 1) + '…';
+  if (text.length <= MAX_TASK_CONTENT_LENGTH) return neutralizeSlackMentions(text);
+  return neutralizeSlackMentions(`${text.slice(0, MAX_TASK_CONTENT_LENGTH - 1)}…`);
 }
 
 /**
@@ -197,7 +203,7 @@ export class TaskListBlockBuilder {
 
     const rows = buildTaskRows(todos, options?.final === true);
 
-    // ── 1. Top-level text (plain, unescaped — Slack renders verbatim) ──
+    // ── 1. Top-level text (unescaped, mentions broken) ──
     const textLines: string[] = [];
     const taskCards: Record<string, unknown>[] = [];
     const fallbackLines: string[] = [];
@@ -205,10 +211,13 @@ export class TaskListBlockBuilder {
     for (const row of rows) {
       const icon = STATUS_ICON[row.effective];
 
-      // Top-level text line — uses raw content so push notifications read
-      // naturally. Slack treats this field as plain text, so mrkdwn-escaping
-      // is not required here.
-      textLines.push(`${icon} ${row.content}`);
+      // Top-level text line — raw content, not entity-escaped, so push
+      // notifications read naturally. Slack does parse this field as mrkdwn
+      // (it is the whole message on the text-only fallback post), so a mention
+      // in a todo would ping: the task list mirrors the model's todos, and the
+      // mention belongs to the model's own message. Broken with a zero-width
+      // space, every visible character kept.
+      textLines.push(`${icon} ${neutralizeSlackMentions(row.content)}`);
 
       // task_card — title is plain text per Slack schema, and goes through
       // the SAME display-title builder as the native task_update chunk so

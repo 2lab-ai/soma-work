@@ -27,6 +27,7 @@
 import { Logger } from '@soma/common/logger';
 import type { ReleaseNotesPayload } from './directives/release-notes-directive';
 import { escapeSlackMrkdwn } from './mrkdwn-escape';
+import { neutralizeSlackMentions } from './slack-mentions';
 
 const logger = new Logger('ReleaseNotesPoster');
 
@@ -99,14 +100,8 @@ export function splitLossless(text: string, max: number): string[] {
   return chunks;
 }
 
-/**
- * Break Slack's notifying control sequences (`<!channel>`, `<!here>`,
- * `<!subteam^…>`, `<@U…>`) with a zero-width space so notes quoting them
- * (commit messages do) never ping anyone. Every visible character is kept.
- */
-export function neutralizeSlackMentions(text: string): string {
-  return text.replace(/<([!@])/g, '<\u200B$1');
-}
+/** Moved to `./slack-mentions` (the task list and the summary use it too); re-exported for existing importers. */
+export { neutralizeSlackMentions };
 
 /**
  * Post a reply under `threadTs`. Slack silently drops a dead `thread_ts` and

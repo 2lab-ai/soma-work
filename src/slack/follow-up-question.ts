@@ -14,6 +14,7 @@
  */
 
 import { phaseOf } from '@soma/slack/goal/read';
+import { neutralizeSlackMentions } from '@soma/slack/slack-mentions';
 import type { UserChoices } from '@soma/slack/user-choice-extractor';
 
 /** Id of the follow-up question's one item in the multi-choice form. */
@@ -35,12 +36,16 @@ export const FOLLOW_UP_ACTIONS: readonly string[] = [
 /**
  * The question the host posts. A multi-choice form (one item) so the answer carries its label — the model never
  * saw this question, and a bare choice id would mean nothing to it (the goal-stall question does the same).
+ *
+ * The reason is the summary's ⚠️ TL;DR line, a mirror of the model's own words: its mentions are broken with a
+ * zero-width space here, where the card is built, so the card never pings whoever it names. Not in the form
+ * builder, which also renders the model's own questions; not in `followUp.reason`, which stays as the model wrote it.
  */
 export function buildFollowUpQuestion(reason: string): UserChoices {
   return {
     type: 'user_choices',
     title: '⚠️ 후속 작업 필요 — 다음에 할 일을 골라 주세요',
-    description: `작업이 끝나지 않은 채 멈췄습니다.\n이유: ${reason}`,
+    description: `작업이 끝나지 않은 채 멈췄습니다.\n이유: ${neutralizeSlackMentions(reason)}`,
     questions: [
       {
         id: FOLLOW_UP_QUESTION_ID,

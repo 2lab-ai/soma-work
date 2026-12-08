@@ -52,6 +52,19 @@ describe('the follow-up question', () => {
     // The host adds 직접 입력 itself (Slack form + dashboard form) — never a choice of its own.
     expect(item.choices.some((c) => /직접\s*입력/.test(c.label))).toBe(false);
   });
+
+  it('the reason mirrors the summary: a mention in it pings no one, and the reader sees the same text', () => {
+    const naming = 'PR #12 waits on <!subteam^S0000000001|grp>, ask <@U0000000001> or <!here>';
+    const description = String(buildFollowUpQuestion(naming).description);
+    expect(description).not.toMatch(/<[!@]/);
+    expect(description.replace(/\u200B/g, '')).toBe(`작업이 끝나지 않은 채 멈췄습니다.\n이유: ${naming}`);
+  });
+
+  it('a reason without a notifying sequence is posted exactly as before', () => {
+    expect(buildFollowUpQuestion(REASON).description).toBe(`작업이 끝나지 않은 채 멈췄습니다.\n이유: ${REASON}`);
+    const linked = 'see <#C0000000001> and <https://example.com|the PR>, mail a@b.co';
+    expect(buildFollowUpQuestion(linked).description).toBe(`작업이 끝나지 않은 채 멈췄습니다.\n이유: ${linked}`);
+  });
 });
 
 describe('shouldAskFollowUpQuestion', () => {

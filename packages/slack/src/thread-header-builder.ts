@@ -1,4 +1,5 @@
 import { ContextWindowManager, type SessionUsage } from './context-window-manager';
+import { neutralizeSlackMentions } from './slack-mentions';
 import {
   getSurfaceLines,
   MAX_BAR_WIDTH,
@@ -379,14 +380,20 @@ export class ThreadHeaderBuilder {
   // Shared helpers
   // ---------------------------------------------------------------------------
 
+  /**
+   * The title every header line and the text fallback show. It is text from elsewhere — preferably the model's
+   * summary title (`fromSession`), else the session title or a PR/issue title or label — so its mentions are broken
+   * with a zero-width space: the header must not ping whoever a title names. A title without one is unchanged. The
+   * owner field's own mention is not part of the title and is left as it is.
+   */
   private static resolveTitle(data: ThreadHeaderData): string {
-    return (
+    return neutralizeSlackMentions(
       data.title ||
-      data.links?.pr?.title ||
-      data.links?.issue?.title ||
-      data.links?.pr?.label ||
-      data.links?.issue?.label ||
-      'Session'
+        data.links?.pr?.title ||
+        data.links?.issue?.title ||
+        data.links?.pr?.label ||
+        data.links?.issue?.label ||
+        'Session',
     );
   }
 
