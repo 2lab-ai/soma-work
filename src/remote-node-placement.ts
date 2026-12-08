@@ -87,8 +87,33 @@ export type OwnPlacement =
   | { readonly ok: false; readonly reason: string };
 
 /**
+ * An `owner/repo` the node turn's git token can be held to — the rule `agent place <node> owner/repo` takes its
+ * repository by (`agent-place-handler.ts`'s grammar) and the git credential ledger serves (`git-credentials.ts`).
+ */
+const PLACEABLE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/**
+ * #1646 — the card's repository for a user placement, the way a main-host card knows it: the one repository its
+ * channel is mapped to (the channel registry's `repos`, read from the channel's topic and purpose — the same single
+ * repository `card-where.ts` shows for a main card), held to {@link PLACEABLE_REPO}. None, more than one (which one is
+ * the card's is not guessed), or a name the ledger cannot serve: no repository — the card is placed all the same, and
+ * the node's push is refused with the reason and the way out (`git-credentials.ts`).
+ *
+ * Fixed at placement, not read at each turn: the scope of the node's push token is decided once, at a moment the owner
+ * caused (as `agent place` decides it), and it does not move under a pinned card whose clone already lives on the
+ * node — a later edit of the channel's topic (any member may make one) never points a running node card's token at
+ * another repository.
+ */
+export function placementRepoOf(repos: readonly string[] | undefined): string | undefined {
+  if (!Array.isArray(repos) || repos.length !== 1) return undefined;
+  const [repo] = repos;
+  return typeof repo === 'string' && PLACEABLE_REPO.test(repo) ? repo : undefined;
+}
+
+/**
  * `userId`'s own card on `userId`'s own live node: the placement (the card's folder under the node's work root, D6;
- * `placedBy` the person). Anyone else's card, anyone else's node, a deleted or unknown node: refused.
+ * the card's repository when one is known, #1646; `placedBy` the person). Anyone else's card, anyone else's node, a
+ * deleted or unknown node: refused.
  */
 export function ownNodePlacement(
   directory: UserNodeDirectory,
@@ -97,6 +122,8 @@ export function ownNodePlacement(
     readonly cardOwner: string | undefined;
     readonly sessionKey: string;
     readonly nodeId: string;
+    /** #1646 — the card's repository ({@link placementRepoOf}); absent: the placement names none. */
+    readonly repo?: string;
   },
 ): OwnPlacement {
   if (!input.cardOwner || input.cardOwner !== input.userId) {
@@ -126,6 +153,7 @@ export function ownNodePlacement(
     placement: {
       nodeId: node.id,
       workDir: path.posix.join(node.workRoot, nodeFolderName(input.sessionKey)),
+      ...(input.repo !== undefined && PLACEABLE_REPO.test(input.repo) ? { repo: input.repo } : {}),
       placedBy: input.userId,
     },
   };
@@ -420,7 +448,11 @@ export interface NodeRunPlanner {
    * The session initializer's step before a new card's first turn: place it on the planned node — the owner's own card
    * on the owner's own node, or not at all (the card then stays on the main host). True when placed.
    */
-  placeNewCard(session: { nodePlacement?: unknown; ownerId?: string }, sessionKey: string, nodeId: string): boolean;
+  placeNewCard(
+    session: { nodePlacement?: unknown; ownerId?: string; channelId?: string },
+    sessionKey: string,
+    nodeId: string,
+  ): boolean;
   /** The session is a node card (its task runs outside the limit, D5). */
   isNodeCard(session: { readonly nodePlacement?: unknown; readonly ownerId?: string } | undefined): boolean;
 }
@@ -433,6 +465,11 @@ export interface NodeRunPlannerDeps {
   readonly notify: (channel: string, threadTs: string, text: string) => void;
   /** Persist the sessions (a placement dropped). */
   readonly save: () => void;
+  /**
+   * #1646 — the repositories a channel is mapped to (the channel registry's `repos`): a new card placed on its owner's
+   * node carries the one its channel names ({@link placementRepoOf}). Absent: the placement names none.
+   */
+  readonly channelRepos?: (channelId: string) => readonly string[] | undefined;
 }
 
 /** The thread's words when its card runs on the main host because its node is offline before the first turn. */
@@ -563,11 +600,21 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
     placeNewCard(session, sessionKey, nodeId) {
       const directory = deps.directory();
       if (!directory || session.nodePlacement !== undefined) return false;
+      let repo: string | undefined;
+      if (deps.channelRepos && typeof session.channelId === 'string' && session.channelId) {
+        try {
+          repo = placementRepoOf(deps.channelRepos(session.channelId));
+        } catch {
+          // A registry that cannot answer never stops the placement: the card runs, its push is refused by name.
+          repo = undefined;
+        }
+      }
       const own = ownNodePlacement(directory, {
         userId: session.ownerId ?? '',
         cardOwner: session.ownerId,
         sessionKey,
         nodeId,
+        ...(repo ? { repo } : {}),
       });
       if (!own.ok) return false;
       session.nodePlacement = own.placement;

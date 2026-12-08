@@ -2747,6 +2747,8 @@ async function start() {
                 );
             },
             save: () => claudeHandler.saveSessions(),
+            // #1646 — a card placed on its owner's node carries the one repository its channel is mapped to.
+            channelRepos: (channelId) => getChannel(channelId)?.repos,
           }),
         );
         timing('User node placement on (the node command, run-on-my-node, the default run location)');

@@ -55,6 +55,17 @@ export type GitTokenPermissions = typeof GIT_TOKEN_PERMISSIONS;
 const GITHUB_HOST = 'github.com';
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
+/**
+ * #1646 — a node card with no repository asks for a git token: the reason and the way out, in words git shows the turn
+ * (the node's helper puts the refusal on git's stderr). A card its owner placed takes the one repository its channel is
+ * mapped to; an admin's `agent place` names one.
+ */
+export const NO_REPOSITORY_REASON =
+  'this card has no repository, so the main host gives it no GitHub token: a card placed on a node pushes only to ' +
+  'the one repository its channel is mapped to, and this channel names none (or more than one). Name one owner/repo ' +
+  'in the channel topic or purpose and start a new card there, or have an admin place this card with ' +
+  '`agent place <node> owner/repo`.';
+
 const logger = new Logger('RemoteNodeGitCredentials');
 const warn = (message: string, detail?: unknown) => logger.warn(message, detail);
 
@@ -243,7 +254,7 @@ export class GitCredentials {
   /** A token for the session repository of `turn`, or {@link GitCredentialRefusedError}. */
   async issue(turn: GitTurn, request: GitCredentialRequest): Promise<GitCredentialAnswer> {
     const repo = turn.repo && REPO.test(turn.repo) ? turn.repo : undefined;
-    if (!repo) throw new GitCredentialRefusedError('this session has no repository the main host knows');
+    if (!repo) throw new GitCredentialRefusedError(NO_REPOSITORY_REASON);
     if ((request.protocol ?? '').toLowerCase() !== 'https') {
       throw new GitCredentialRefusedError('only https is served');
     }
