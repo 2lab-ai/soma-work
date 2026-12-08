@@ -168,7 +168,15 @@ describe('the capacity row and the main node view in English (#1569)', () => {
     const quiet = api.capNodeTileHtml({ ...VIEW, leftovers: { processCount: 0, cpuPercent: 0, rssBytes: 0 } });
     const stale = api.capNodeTileHtml(VIEW, 'No answer');
     const other = api.capOtherTileHtml();
-    for (const html of [llm, node, quiet, stale, other, api.capLlmTileHtml(null), api.capNodeTileHtml(null)]) {
+    // #1642 — the viewer's remote nodes, online and offline, with a node card's processes.
+    const others = api.capOtherTileHtml(
+      [
+        { id: 'a', name: 'mini', online: true, cores: 18 },
+        { id: 'b', name: 'laptop', online: false, cores: 8 },
+      ],
+      [{ sessionKey: 'K', procUsage: { nodeId: 'a', processCount: 2, cpuPercent: 50 } }],
+    );
+    for (const html of [llm, node, quiet, stale, other, others, api.capLlmTileHtml(null), api.capNodeTileHtml(null)]) {
       expect(html).not.toMatch(HANGUL);
     }
     expect(llm).toContain('LLM capacity');
@@ -179,6 +187,10 @@ describe('the capacity row and the main node view in English (#1569)', () => {
     expect(quiet).toContain('Tasks: 4');
     expect(stale).toContain('Last values · No answer');
     expect(other).toContain('No nodes connected');
+    expect(others).toContain('Other nodes capacity');
+    expect(others).toContain('Online 1 / 2');
+    expect(others).toContain('Offline');
+    expect(others).toContain('Tasks: 1');
   });
 
   it('the wide view in both views, armed controls and every note, no Korean', () => {
