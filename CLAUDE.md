@@ -69,7 +69,7 @@ src/
 ├── metrics/         # 토큰/비용 텔레메트리
 ├── token-burn/      # 토큰 소진 알림: 매시간 프로바이더별 속도(플랜 가중 계정분) → 소진 예측 → 기준 시간(기본 3h) 안이면 알림 채널 + 스레드에 최근 1시간 토큰 상위 세션 3개
 ├── process-monitor/ # 세션별 Claude Code 프로세스 트리 CPU·메모리 · 일시중지/재개 · 노드 가용량 (ADR 0003) — 샘플러 코어는 `@soma/common/process-sampler`(노드 에이전트도 같은 것으로 잰다, #1537)
-├── remote-node/     # 원격 실행 노드의 메인 쪽: 등록 토큰 · 노드 등록부 · control/data 연결 허브 · 라우트 · install.sh (#1529) · 노드 턴(턴 토큰 · LLM 프록시 · git 자격 원장, #1531) · 노드 카드 MCP(통과 기록 · 중계 종단 · SDK MCP 게이트 · 파일 다리, #1532) · 노드 프로필(상대 폴더 · 플러그인 묶음 제공 · 업로드 · 샌드박스 스위치, #1533) · 경로 사실 RPC(`workspace-host.ts`)와 디스패치(소유자 검사 · 관리자 턴 알림 · 턴 기록, #1534) · 노드 카드 프로세스(`node-processes.ts`, #1537) · 노드 카드 폴더 읽기(control `read` — 변경점 · PR 연결 · 파일 보기 · 아티팩트, `node-reads.ts`, #1538) — 스위치가 켜졌을 때만 지연 로드. 사용자 배치 규칙(내 카드 · 내 노드 · 첫 턴 전 계획 · 고정, #1535)은 원격 코드가 아닌 `src/remote-node-placement.ts`
+├── remote-node/     # 원격 실행 노드의 메인 쪽: 등록 토큰 · 노드 등록부 · control/data 연결 허브 · 라우트 · install.sh (#1529) · 노드 턴(턴 토큰 · LLM 프록시 · git 자격 원장, #1531) · 노드 카드 MCP(통과 기록 · 중계 종단 · SDK MCP 게이트 · 파일 다리, #1532) · 노드 프로필(상대 폴더 · 플러그인 묶음 제공 · 업로드 · 샌드박스 스위치, #1533) · 경로 사실 RPC(`workspace-host.ts`)와 디스패치(소유자 검사 · 관리자 턴 알림 · 턴 기록, #1534) · 노드 카드 프로세스(`node-processes.ts`, #1537) · 노드 카드 폴더 읽기(control `read` — 변경점 · PR 연결 · 파일 보기 · 아티팩트, `node-reads.ts`, #1538) · 노드 카드 대화 미러(`conversation-mirror.ts` — 봉인으로 증명, #1539) — 스위치가 켜졌을 때만 지연 로드. 카드의 대화를 어디서 읽나(메인 카드는 메인, 노드 카드는 증명된 미러만)는 원격 코드가 아닌 `src/remote-node-transcripts.ts`. 사용자 배치 규칙(내 카드 · 내 노드 · 첫 턴 전 계획 · 고정, #1535)은 원격 코드가 아닌 `src/remote-node-placement.ts`
 ├── notification-channels/  # Slack·DM·Telegram·Webhook 출력 라우팅
 ├── cli/             # `somawork` 컨트롤러 (데몬과 별개 프로세스 — 아래 참조)
 │   ├── index.ts     # 라우터: 공개 커맨드 + 비공개 Slack 훅 라우트
@@ -86,7 +86,7 @@ src/
 packages/            # 워크스페이스 패키지
 ├── mcp-servers/     # 내장 MCP 서버 (agent, cron, model-command, user-action, permission, server-tools, ...)
 ├── remote-node/     # 원격 실행 노드의 전선(프레임·WebSocket 채널·노드 실행기 · control 프레임 · 노드 키 인증 · 플러그인 묶음 #1533 · 노드 읽기 모양 #1538) — 메인과 노드 에이전트가 함께 로드, 메인 의존 없음 (#1526 · #1528). 두 쪽이 같이 도는 git 체크아웃 리더(`checkout-*` · `git-*` · `line-diff` · `path-witness`, #1538)도 여기 — 이 모듈들만 메인 카드 코드가 로드해도 된다(전선은 안 끌어옴, 골든 시험)
-├── soma-agent/      # 노드 에이전트 `soma-agent`(사용자 기계에서 상주: register · run · install-service · status · uninstall · 턴 루프백 프록시와 git helper #1531 · `mcp-relay <relayId>` 중계 stdio MCP와 턴 폴더 파일 읽기 #1532 · 노드 프로필(플러그인 캐시 · 프로젝트 설정 루트 · 업로드) #1533 · 턴의 프로세스 트리와 일시중지 `turn-processes.ts` #1537 · 카드 폴더 읽기 응답 `node-reads.ts` #1538) — `@soma/remote-node`·`@soma/common/process-sampler`·`ws`만 로드, 메인은 이 패키지를 로드하지 않음 (#1528)
+├── soma-agent/      # 노드 에이전트 `soma-agent`(사용자 기계에서 상주: register · run · install-service · status · uninstall · 턴 루프백 프록시와 git helper #1531 · `mcp-relay <relayId>` 중계 stdio MCP와 턴 폴더 파일 읽기 #1532 · 노드 프로필(플러그인 캐시 · 프로젝트 설정 루트 · 업로드) #1533 · 턴의 프로세스 트리와 일시중지 `turn-processes.ts` #1537 · 카드 폴더 읽기 응답 `node-reads.ts` #1538 · 턴 대화 미러 `turn-mirror.ts` #1539) — `@soma/remote-node`·`@soma/common/process-sampler`·`ws`만 로드, 메인은 이 패키지를 로드하지 않음 (#1528)
 ├── common/ · slack/ · process-shared/ · test-utils/
 
 somalib/             # soma 계열 공유 라이브러리 (model-commands, permission, cron)

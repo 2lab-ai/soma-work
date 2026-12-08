@@ -34,6 +34,7 @@ import {
   fromWireData,
   MAX_FRAME_DATA_BYTES,
   type SpawnFrame,
+  type SpawnMirror,
   type SpawnProfile,
   toWireData,
 } from '@soma/remote-node/frames';
@@ -292,6 +293,12 @@ export interface RemoteSpawnTarget {
    */
   readonly turnToken?: (turnId: string) => string;
   /**
+   * RN-8 (#1539) — what the spawn of `turnId` says of the card's conversation mirror (`spawn.mirror`), given the CLI
+   * arguments the SDK built — asked once the frame passed the guard, before the channel opens. Absent, or undefined:
+   * the spawn carries none.
+   */
+  readonly mirror?: (turnId: string, args: readonly string[]) => SpawnMirror | undefined;
+  /**
    * More main secret values and paths no spawn frame may carry, besides what the SDK's spawn env holds — the env a node
    * turn's options carry is already cut, so the credentials and paths it was cut from are named here (#1531).
    */
@@ -325,7 +332,9 @@ export function createRemoteProcessFactory(target: RemoteSpawnTarget): RemoteCla
     // Before any channel is opened: the SDK's spawn hook throwing fails the turn, and the node never hears of it.
     if (findings.length > 0) throw new RemoteSpawnRefusedError(findings);
     const turnToken = target.turnToken?.(turnId);
-    const spawn = turnToken === undefined ? frame : { ...frame, turnToken };
+    const mirror = target.mirror?.(turnId, options.args);
+    const withMirror = mirror === undefined ? frame : { ...frame, mirror };
+    const spawn = turnToken === undefined ? withMirror : { ...withMirror, turnToken };
     return new RemoteClaudeProcess({
       channel: target.openChannel(turnId),
       spawn,

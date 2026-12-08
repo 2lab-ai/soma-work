@@ -17,11 +17,13 @@ import { PassThrough } from 'node:stream';
 import { inspect } from 'node:util';
 import { encodeFrame, type FrameChannel } from '@soma/remote-node';
 import {
+  agentAtLeast,
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
   MAX_LIVE_TURNS,
+  NODE_MIRROR_AGENT_VERSION,
   type OpenChannelFrame,
 } from '@soma/remote-node/control-frames';
 import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
@@ -229,6 +231,30 @@ describe('control connection: who gets in', () => {
     expect(main.services.hub.answersProcesses(cur.id)).toBe(false);
     oldPeer.socket.close();
     await waitFor(() => !main.services.hub.isOnline(old.id));
+  });
+
+  it('RN-8 — a node’s live hello version, by which only an agent from 0.3.0 on is asked for the mirror', async () => {
+    const mirrors = (id: string) => agentAtLeast(main.services.hub.agentVersionOf(id) ?? '', NODE_MIRROR_AGENT_VERSION);
+    const peers = [];
+    for (const [agentVersion, asked] of [
+      ['0.1.1', false],
+      ['0.2.0', false],
+      ['0.3.0', true],
+    ] as const) {
+      const node = addNode();
+      const peer = await login(node, { agentVersion });
+      expect((await peer.next()).type).toBe('pong');
+      expect(main.services.hub.agentVersionOf(node.id)).toBe(agentVersion);
+      expect(mirrors(node.id), agentVersion).toBe(asked);
+      peers.push({ node, peer });
+    }
+    expect(main.services.hub.agentVersionOf('node_unknown')).toBeUndefined();
+    expect(mirrors('node_unknown')).toBe(false);
+    for (const { node, peer } of peers) {
+      peer.socket.close();
+      await waitFor(() => !main.services.hub.isOnline(node.id));
+      expect(main.services.hub.agentVersionOf(node.id)).toBeUndefined();
+    }
   });
 
   it('a signature from another key: refused with bye, never revoked; audited', async () => {

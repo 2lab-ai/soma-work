@@ -85,6 +85,7 @@ import { materializeProfile, programFolders } from './node-profile';
 import { createNodeReadServer } from './node-reads';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { type AgentPaths, agentHomeOf } from './paths';
+import { cliConfigDir, withTurnMirror } from './turn-mirror';
 import { createTurnProcessHost, nodeTurnProcessDeps, type TurnProcessDeps } from './turn-processes';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
@@ -792,7 +793,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
       }
     };
 
-    serveProcessChannel(executorChannel, {
+    // RN-8 (#1539) — a spawn that asks for it gets its conversation mirrored on this connection, sealed before its exit.
+    const mirrored = withTurnMirror(executorChannel, {
+      configDir: cliConfigDir(cliEnv),
+      ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
+      log: (line) => log(`channel ${frame.channelId}: ${line}`),
+    });
+    serveProcessChannel(mirrored, {
       baseEnv: executable
         ? { ...cliEnv, SOMA_AGENT_RUN_DIR: paths.run, SOMA_AGENT_RUN_ID: runId, SOMA_AGENT_CLI: executable }
         : cliEnv,

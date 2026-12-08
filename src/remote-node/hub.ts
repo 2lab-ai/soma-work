@@ -368,6 +368,11 @@ export class RemoteNodeHub {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
   }
 
+  /** RN-8 (#1539) — the agent version `nodeId`'s live control connection said in its hello, else undefined. */
+  agentVersionOf(nodeId: string): string | undefined {
+    return this.nodes.get(nodeId)?.control?.hello?.agentVersion;
+  }
+
   /**
    * RN-6 — whether `nodeId` is online with an agent that answers a turn's `processes` (0.1.1 on): an older agent ends
    * the turn's channel on that call, so only such a node is asked.
