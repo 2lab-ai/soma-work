@@ -15,6 +15,8 @@
  * shape is incomplete — the main side refuses the write it was judging (V5.2).
  */
 
+import { type CheckoutGitSetup, decodeCheckoutGitSetup } from './checkout-git';
+
 /** The most paths one `path-facts` call asks about (three more entries: `git`, `home`, `agent`; an rpc carries 32). */
 export const PATH_FACTS_MAX_PATHS = 29;
 /** The most spellings of the agent home an answer gives: as configured, and its real path. */
@@ -65,6 +67,8 @@ export interface PathFactsQuery {
    * Node.js and entry point, the CLI's settings folder, and the folders of links on the way to them and where they land).
    */
   readonly programs?: boolean;
+  /** RN-9 (review K8') — the git setup of this checkout (absolute): where git takes its folders, hooks and config. */
+  readonly gitSetup?: string;
 }
 
 /** RN-9 — the most program folders one answer names. */
@@ -88,6 +92,8 @@ export interface PathFactsAnswer {
   readonly agent?: AgentHomeFact;
   /** RN-9 (review K4) — the node's program folders (absolute). */
   readonly programs?: readonly string[];
+  /** RN-9 (review K8') — the checkout's git setup. */
+  readonly gitSetup?: CheckoutGitSetup;
 }
 
 /** A query or an answer that is not what the wire allows: refused (a query) or incomplete (an answer). */
@@ -126,6 +132,7 @@ export function encodePathFactsQuery(query: PathFactsQuery): Record<string, stri
   if (query.home) params.home = '1';
   if (query.agent) params.agent = '1';
   if (query.programs) params.programs = '1';
+  if (query.gitSetup !== undefined) params.gitSetup = checkedPath(query.gitSetup, 'the checkout');
   if (Object.keys(params).length === 0) throw new PathFactsError('a path-facts call asks about nothing');
   return params;
 }
@@ -137,6 +144,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
   let home = false;
   let agent = false;
   let programs = false;
+  let gitSetup: string | undefined;
   const indexes: number[] = [];
   for (const [key, value] of Object.entries(params)) {
     const match = PATH_KEY.exec(key);
@@ -154,14 +162,15 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     } else if (key === 'programs') {
       if (value !== '1') throw new PathFactsError('programs must be 1');
       programs = true;
-    } else throw new PathFactsError(`${key} is not a path-facts question`);
+    } else if (key === 'gitSetup') gitSetup = checkedPath(value, 'the checkout');
+    else throw new PathFactsError(`${key} is not a path-facts question`);
   }
   indexes.sort((a, b) => a - b);
   if (indexes.length > PATH_FACTS_MAX_PATHS || indexes.some((n, i) => n !== i)) {
     throw new PathFactsError(`the paths of a path-facts call are p0 … p<n>, in order, at most ${PATH_FACTS_MAX_PATHS}`);
   }
   for (const i of indexes) paths.push(checkedPath(params[`p${i}`], `path ${i}`));
-  if (paths.length === 0 && git === undefined && !home && !agent && !programs)
+  if (paths.length === 0 && git === undefined && !home && !agent && !programs && gitSetup === undefined)
     throw new PathFactsError('a path-facts call asks about nothing');
   return {
     paths,
@@ -169,6 +178,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     ...(home ? { home } : {}),
     ...(agent ? { agent } : {}),
     ...(programs ? { programs } : {}),
+    ...(gitSetup !== undefined ? { gitSetup } : {}),
   };
 }
 
@@ -182,6 +192,8 @@ export function encodePathFactsAnswer(
     readonly agent?: AgentHomeFact;
     /** RN-9 (review K4) — the node's program folders, when asked. */
     readonly programs?: readonly string[];
+    /** RN-9 (review K8') — the checkout's git setup, when asked. */
+    readonly gitSetup?: CheckoutGitSetup;
   },
 ): Record<string, string> {
   if (facts.paths.length !== query.paths.length) throw new PathFactsError('one fact per path asked');
@@ -207,6 +219,10 @@ export function encodePathFactsAnswer(
       throw new PathFactsError(`a node names at most ${MAX_PROGRAM_FOLDERS} program folders`);
     }
     out.programs = JSON.stringify([...facts.programs]);
+  }
+  if (query.gitSetup !== undefined) {
+    if (!facts.gitSetup) throw new PathFactsError('the git setup question has no answer');
+    out.gitSetup = JSON.stringify(facts.gitSetup);
   }
   return out;
 }
@@ -312,6 +328,7 @@ export function decodePathFactsAnswer(
   if (query.home) expected.add('home');
   if (query.agent) expected.add('agent');
   if (query.programs) expected.add('programs');
+  if (query.gitSetup !== undefined) expected.add('gitSetup');
   for (const key of Object.keys(result)) {
     if (!expected.has(key)) throw new PathFactsError(`the answer is incomplete: ${key} was not asked`);
   }
@@ -327,12 +344,21 @@ export function decodePathFactsAnswer(
   }
   const agent = query.agent ? decodeAgentHome(result.agent) : undefined;
   const programs = query.programs ? decodePrograms(result.programs) : undefined;
+  let gitSetup: CheckoutGitSetup | undefined;
+  if (query.gitSetup !== undefined) {
+    try {
+      gitSetup = decodeCheckoutGitSetup(result.gitSetup);
+    } catch (error) {
+      throw new PathFactsError(`the answer is incomplete: ${(error as Error).message}`);
+    }
+  }
   return {
     paths,
     ...(git ? { git } : {}),
     ...(home !== undefined ? { home } : {}),
     ...(agent ? { agent } : {}),
     ...(programs ? { programs } : {}),
+    ...(gitSetup ? { gitSetup } : {}),
   };
 }
 

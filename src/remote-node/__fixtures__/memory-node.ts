@@ -7,6 +7,7 @@
  * together), so a call made after a pause opens a new round.
  */
 import * as path from 'node:path';
+import type { CheckoutGitSetup } from '@soma/remote-node/checkout-git';
 import {
   decodePathFactsQuery,
   encodePathFactsAnswer,
@@ -30,6 +31,19 @@ export interface MemoryNode {
   readonly asked: () => string[];
 }
 
+/** RN-9 (review K8') — the git setup of a plain checkout at `folder`: its own `.git`, nothing else. */
+export function plainGitSetup(folder: string): CheckoutGitSetup {
+  return {
+    state: 'read',
+    dotGit: 'directory',
+    gitDir: `${folder}/.git`,
+    common: `${folder}/.git`,
+    pointers: [],
+    hooks: `${folder}/.git/hooks`,
+    configFiles: [`${folder}/.git/config`],
+  };
+}
+
 export function memoryNode(
   entries: Record<string, MemoryEntry>,
   options: {
@@ -39,6 +53,8 @@ export function memoryNode(
     readonly git?: Readonly<Record<string, GitFact>>;
     /** RN-9 (review K4) — the folders the node runs programs from (`programs`); default `/usr/bin`. */
     readonly programs?: readonly string[];
+    /** RN-9 (review K8') — a checkout's git setup (`gitSetup`); default: a plain one, its own `.git`. */
+    readonly gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
   } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
@@ -96,6 +112,9 @@ export function memoryNode(
       ...(query.git !== undefined ? { git: options.git?.[query.git] ?? { repository: 'no' as const } } : {}),
       ...(query.home ? { home } : {}),
       ...(query.programs ? { programs: [...(options.programs ?? ['/usr/bin'])] } : {}),
+      ...(query.gitSetup !== undefined
+        ? { gitSetup: options.gitSetup?.[query.gitSetup] ?? plainGitSetup(query.gitSetup) }
+        : {}),
       // As the agent names it: its home, and what a turn reaches in it (`turnReachable`).
       ...(query.agent
         ? {

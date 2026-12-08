@@ -18,6 +18,8 @@
  *
  * Loaded only by the services, when a user surface asks (both remote-node switches on): never with one switch alone.
  */
+
+import { checkoutGitProblem } from '@soma/remote-node/checkout-git';
 import { isCanonicalNodePath } from '@soma/remote-node/frames';
 import {
   decodePathFactsAnswer,
@@ -185,7 +187,13 @@ function firstRound(node: CheckoutNode, paths: readonly string[], git?: string):
   const workRoot = nodePathOf(node.workRoot);
   const asked = [...new Set([...paths, ...(workRoot ? [workRoot] : [])])];
   // A checkout (git asked) is judged against where the node runs programs from too (review K4).
-  return { paths: asked, ...(git !== undefined ? { git, programs: true } : {}), home: true, agent: true };
+  // … and on its git setup (review K8'): what git there runs outside the sandbox.
+  return {
+    paths: asked,
+    ...(git !== undefined ? { git, programs: true, gitSetup: git } : {}),
+    home: true,
+    agent: true,
+  };
 }
 
 /** RN-9 (D6-a) — may `given` be allowed as a root of `node`? Its real path when it may. */
@@ -249,6 +257,19 @@ export async function judgeCheckout(
     return {
       ok: false,
       reason: `\`${folder}\`는 연결된 worktree나 하위 모듈입니다 — git 폴더(\`${git.common}\`)가 체크아웃 밖에 있어 카드가 커밋할 수 없습니다. 원래 체크아웃을 고르세요`,
+    };
+  }
+  // Review K8' — git in the checkout runs nothing a turn can write: its git folder is exactly its own `.git`, no pointer
+  // elsewhere, its hooks, fsmonitor and configuration files out of every place a turn on this node writes. The node
+  // judges it again at every spawn.
+  const setup = first.facts.gitSetup;
+  if (!setup) return { ok: false, reason: INCOMPLETE_TEXT };
+  const workRoot = nodePathOf(node.workRoot);
+  const gitProblem = checkoutGitProblem(folder, setup, [...(node.allowedRoots ?? []), ...(workRoot ? [workRoot] : [])]);
+  if (gitProblem) {
+    return {
+      ok: false,
+      reason: `\`${folder}\`의 git 설정이 턴이 쓸 수 있는 것을 샌드박스 밖에서 돌리게 합니다 — ${gitProblem}. 그 설정을 고치거나 다른 체크아웃을 고르세요`,
     };
   }
   // Review K4 — the node runs programs from these outside the sandbox: a turn writing one (or a folder holding one)

@@ -9,6 +9,7 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { type CheckoutGitSetup, MAX_GIT_CONFIG_FILES } from '@soma/remote-node/checkout-git';
 import {
   type AgentHomeFact,
   decodePathFactsQuery,
@@ -101,6 +102,106 @@ export function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
   });
 }
 
+function runGit(cwd: string, args: readonly string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      GIT,
+      [...args],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, PATH: SYSTEM_PATH, LC_ALL: 'C' },
+      },
+      (error, stdout, stderr) => {
+        if (error) reject(new Error((`${stderr ?? ''}`.trim() || error.message).slice(0, 512)));
+        else resolve(stdout);
+      },
+    );
+  });
+}
+
+/** `p`'s real path; when it does not exist, its nearest existing folder's real path with the rest appended. */
+async function realOrNearest(p: string): Promise<string> {
+  const rest: string[] = [];
+  let at = p;
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      return path.join(await fs.promises.realpath(at), ...rest.reverse());
+    } catch {
+      if (at === '/') break;
+      rest.push(path.basename(at));
+      at = path.dirname(at);
+    }
+  }
+  return p;
+}
+
+async function dotGitKind(p: string): Promise<'directory' | 'file' | 'symlink' | 'other' | 'missing'> {
+  try {
+    const stat = await fs.promises.lstat(p);
+    return stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other';
+  } catch {
+    return 'missing';
+  }
+}
+
+/**
+ * RN-9 (#1540, review K8') — a checkout's git setup, as this node's `/usr/bin/git` reads it in `cwd` (system PATH,
+ * async, each run with a timeout): its git folder and common folder, the pointers in its `.git`, where git runs hooks
+ * from (`core.hooksPath` applied), `core.fsmonitor`, and the configuration files git reads (real paths). Judged by
+ * `checkoutGitProblem` (both sides). Never throws: what git cannot say is `unknown`.
+ */
+export async function gitSetupOf(cwd: string, timeoutMs: number): Promise<CheckoutGitSetup> {
+  try {
+    const dotGit = await dotGitKind(path.join(cwd, '.git'));
+    const [gitDir, common, hooksAsked] = (
+      await runGit(
+        cwd,
+        ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--git-path', 'hooks'],
+        timeoutMs,
+      )
+    )
+      .replace(/\n$/, '')
+      .split('\n');
+    if (![gitDir, common, hooksAsked].every((p) => typeof p === 'string' && p.startsWith('/'))) {
+      return { state: 'unknown', reason: 'git gave no repository paths' };
+    }
+    const pointers: string[] = [];
+    for (const name of ['commondir', 'gitdir']) {
+      if ((await dotGitKind(path.join(cwd, '.git', name))) !== 'missing') pointers.push(name);
+    }
+    // `-z`: each entry is `<origin> NUL <key> [LF <value>] NUL` (no LF: a key named without a value).
+    const fields = (await runGit(cwd, ['config', '--list', '--show-origin', '-z'], timeoutMs)).split('\0');
+    const files = new Set<string>();
+    let fsmonitor: string | true | undefined;
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const origin = fields[i];
+      const entry = fields[i + 1];
+      if (origin.startsWith('file:')) files.add(path.resolve(cwd, origin.slice('file:'.length)));
+      const lf = entry.indexOf('\n');
+      const key = (lf < 0 ? entry : entry.slice(0, lf)).toLowerCase();
+      if (key === 'core.fsmonitor') fsmonitor = lf < 0 ? true : entry.slice(lf + 1);
+    }
+    if (files.size > MAX_GIT_CONFIG_FILES) {
+      return { state: 'unknown', reason: `git reads more than ${MAX_GIT_CONFIG_FILES} configuration files` };
+    }
+    return {
+      state: 'read',
+      dotGit,
+      gitDir: path.normalize(gitDir),
+      common: path.normalize(common),
+      pointers,
+      hooks: await realOrNearest(path.normalize(hooksAsked)),
+      ...(fsmonitor !== undefined ? { fsmonitor } : {}),
+      configFiles: await Promise.all([...files].map((file) => realOrNearest(path.normalize(file)))),
+    };
+  } catch (error) {
+    return { state: 'unknown', reason: ((error as Error)?.message ?? 'error').slice(0, 512) };
+  }
+}
+
 /**
  * The answer to one `path-facts` call (its params as the rpc frame carried them). Throws for a query that is not one
  * (the caller answers it with a `fail`).
@@ -118,10 +219,13 @@ export async function answerPathFacts(
   const query = decodePathFactsQuery(params);
   if (query.agent && options.agentHome === undefined) throw new Error('this node does not name its agent home');
   if (query.programs && options.programs === undefined) throw new Error('this node does not name its program folders');
-  const [paths, git, agent] = await Promise.all([
+  const [paths, git, agent, gitSetup] = await Promise.all([
     Promise.all(query.paths.map(factOf)),
     query.git !== undefined ? gitOf(query.git, options.gitTimeoutMs ?? GIT_TIMEOUT_MS) : Promise.resolve(undefined),
     query.agent && options.agentHome !== undefined ? agentHomeSpellings(options.agentHome) : Promise.resolve(undefined),
+    query.gitSetup !== undefined
+      ? gitSetupOf(query.gitSetup, options.gitTimeoutMs ?? GIT_TIMEOUT_MS)
+      : Promise.resolve(undefined),
   ]);
   return encodePathFactsAnswer(query, {
     paths,
@@ -129,6 +233,7 @@ export async function answerPathFacts(
     ...(query.home ? { home: options.home } : {}),
     ...(agent ? { agent } : {}),
     ...(query.programs && options.programs ? { programs: [...options.programs()] } : {}),
+    ...(gitSetup ? { gitSetup } : {}),
   });
 }
 

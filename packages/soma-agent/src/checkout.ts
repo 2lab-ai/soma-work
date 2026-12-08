@@ -17,10 +17,12 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { type CheckoutGitSetup, checkoutGitProblem } from '@soma/remote-node/checkout-git';
 import { isNodeCheckout } from '@soma/remote-node/frames';
 import type { GitFact } from '@soma/remote-node/path-facts';
 import { protectedPlaceOf, protectedPlacesOf } from '@soma/remote-node/protected-places';
-import { gitOf } from './path-facts';
+import { TURN_TEMP_ROOTS } from './node-env';
+import { gitOf, gitSetupOf } from './path-facts';
 
 /** How long the checkout's `git rev-parse` may take at a spawn. */
 export const CHECKOUT_GIT_TIMEOUT_MS = 5_000;
@@ -36,6 +38,8 @@ export interface NodeCheckoutPlaces {
   readonly gitTimeoutMs?: number;
   /** The git probe (default: RN-5's `/usr/bin/git rev-parse`). */
   readonly git?: (cwd: string, timeoutMs: number) => Promise<GitFact>;
+  /** Review K8' — the git setup probe (default {@link gitSetupOf}). */
+  readonly gitSetup?: (cwd: string, timeoutMs: number) => Promise<CheckoutGitSetup>;
 }
 
 /**
@@ -165,9 +169,22 @@ export async function checkNodeCheckout(
   if (!within(folder, git.common) || git.common === folder) {
     return { problem: 'its git folder lies outside it (a linked worktree or a submodule)' };
   }
+  // Review K8' — nothing git runs outside the sandbox (hooks, an fsmonitor, a configuration file) where a turn writes:
+  // the allowed root (other cards' checkouts), the work root, the temp folders.
+  let setup: CheckoutGitSetup;
+  try {
+    setup = await (places.gitSetup ?? gitSetupOf)(folder, places.gitTimeoutMs ?? CHECKOUT_GIT_TIMEOUT_MS);
+  } catch (error) {
+    setup = { state: 'unknown', reason: (error as Error)?.message ?? 'error' };
+  }
+  const writable = [root, ...(places.workRoot ? await spellings(places.workRoot) : [])];
+  for (const temp of TURN_TEMP_ROOTS) writable.push(...(await spellings(temp)));
+  const setupProblem = checkoutGitProblem(folder, setup, writable);
+  // A folder swapped while git looked is that, whatever git then said of the other one.
   const after = await identityOf(folder);
   if (!after || after.dev !== before.dev || after.ino !== before.ino || (await realOf(folder)) !== folder) {
     return { problem: 'the checkout changed while it was checked' };
   }
+  if (setupProblem) return { problem: setupProblem };
   return { path: folder, dev: before.dev, ino: before.ino };
 }

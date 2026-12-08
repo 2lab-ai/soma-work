@@ -11,9 +11,11 @@
  * - an offline node, or one whose agent is older than 0.4.0, is not asked at all (update the agent); a node that does not
  *   answer, or answers incompletely, is a refusal.
  */
+
+import type { CheckoutGitSetup } from '@soma/remote-node/checkout-git';
 import type { GitFact } from '@soma/remote-node/path-facts';
 import { describe, expect, it, vi } from 'vitest';
-import { type MemoryEntry, memoryNode } from '../__fixtures__/memory-node';
+import { type MemoryEntry, memoryNode, plainGitSetup } from '../__fixtures__/memory-node';
 import { judgeAllowedRoot, judgeCheckout, type NodeFactsSource } from '../node-checkouts';
 
 const HOME = '/node/home';
@@ -56,9 +58,19 @@ const GIT: Record<string, GitFact> = {
 
 function source(
   entries: Record<string, MemoryEntry> = BASE,
-  state: { online?: boolean; works?: boolean; programs?: readonly string[] } = {},
+  state: {
+    online?: boolean;
+    works?: boolean;
+    programs?: readonly string[];
+    gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
+  } = {},
 ): NodeFactsSource & { readonly asked: () => number } {
-  const node = memoryNode(entries, { home: HOME, git: GIT, ...(state.programs ? { programs: state.programs } : {}) });
+  const node = memoryNode(entries, {
+    home: HOME,
+    git: GIT,
+    ...(state.programs ? { programs: state.programs } : {}),
+    ...(state.gitSetup ? { gitSetup: state.gitSetup } : {}),
+  });
   const pathFacts = vi.fn((_id: string, params: Record<string, string>) => node.answer(params));
   return {
     isOnline: () => state.online ?? true,
@@ -156,6 +168,47 @@ describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
   ])('review K4: the node runs programs from %s — refused, naming the folder', async (_what, folder) => {
     const verdict = await judgeCheckout(source(BASE, { programs: ['/usr/bin', folder] }), WITH_ROOT, REPO);
     expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining(folder) });
+  });
+
+  it.each<[string, Partial<Extract<CheckoutGitSetup, { state: 'read' }>>, RegExp]>([
+    [
+      'a commondir to a git folder inside .git (its own config and hooks)',
+      { common: `${REPO}/.git/alt`, pointers: ['commondir'] },
+      /common folder/,
+    ],
+    ['a gitdir pointer in .git', { pointers: ['gitdir'] }, /gitdir/],
+    ['a .git file', { dotGit: 'file', gitDir: `${HOME}/elsewhere/r/.git` }, /\.git is a file/],
+    ['core.hooksPath to a tracked folder', { hooks: `${REPO}/.githooks` }, /hooks/],
+    ['core.hooksPath into another checkout of an allowed root', { hooks: `${SRC}/plain/hooks` }, /hooks/],
+    ['core.hooksPath into the work root', { hooks: `${WORK}/card/hooks` }, /hooks/],
+    ['core.fsmonitor naming a program', { fsmonitor: './watch.sh' }, /fsmonitor/],
+    [
+      'a configuration file included from the checkout',
+      { configFiles: [`${REPO}/.git/config`, `${REPO}/shared.gitconfig`] },
+      /configuration/,
+    ],
+  ])("review K8': %s — refused at choose time, naming why", async (_what, change, why) => {
+    const gitSetup = { [REPO]: { ...plainGitSetup(REPO), ...change } as CheckoutGitSetup };
+    const verdict = await judgeCheckout(source(BASE, { gitSetup }), WITH_ROOT, REPO);
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringMatching(why) });
+  });
+
+  it("review K8': a git setup the node cannot read is a refusal", async () => {
+    const gitSetup = { [REPO]: { state: 'unknown', reason: 'timed out' } as const };
+    const verdict = await judgeCheckout(source(BASE, { gitSetup }), WITH_ROOT, REPO);
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringMatching(/timed out/) });
+  });
+
+  it("review K8': hooks and configuration outside every place a turn writes, and a boolean fsmonitor, are taken", async () => {
+    const gitSetup = {
+      [REPO]: {
+        ...plainGitSetup(REPO),
+        hooks: `${HOME}/.git-hooks`,
+        fsmonitor: 'true',
+        configFiles: [`${REPO}/.git/config`, `${HOME}/.gitconfig`],
+      } as CheckoutGitSetup,
+    };
+    expect(await judgeCheckout(source(BASE, { gitSetup }), WITH_ROOT, REPO)).toMatchObject({ ok: true });
   });
 
   it('review K4: program folders elsewhere do not touch the choice', async () => {
