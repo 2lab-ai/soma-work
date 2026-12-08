@@ -341,8 +341,10 @@ export class ThreadHeaderBuilder {
         return n > 0 ? [`${ThreadHeaderBuilder.formatTokenCount(n)} 토큰`] : [];
       }
       case 'task': {
+        // The todo in progress, as the model wrote it: its mentions are broken after the cut, so the line pings no
+        // one and is cut where it always was.
         const task = data.currentTask?.trim();
-        return task ? [`▶ ${ThreadHeaderBuilder.truncateText(task, 120)}`] : [];
+        return task ? [`▶ ${neutralizeSlackMentions(ThreadHeaderBuilder.truncateText(task, 120))}`] : [];
       }
       case 'steps': {
         const total = Math.floor(Number(data.steps?.total) || 0);
@@ -478,8 +480,9 @@ export class ThreadHeaderBuilder {
     const label = link.label || link.url;
     let text = `${emoji} <${link.url}|${label}>`;
     if (link.title) {
+      // A PR/issue title, or one a model link directive recorded: broken after the cut, like the header's title.
       const truncated = link.title.length > 40 ? `${link.title.slice(0, 39)}…` : link.title;
-      text += `: ${truncated}`;
+      text += `: ${neutralizeSlackMentions(truncated)}`;
     }
     const stored = link.status;
     if (live && stored && statusWord(live) !== statusWord(stored)) {

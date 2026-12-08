@@ -1,17 +1,18 @@
 /**
  * Host mirrors of model text never ping. A mention belongs to the model's own message; the task list built from
- * its todos, the Executive Summary's TL;DR on the thread head, the summary document posted in the thread and the
- * thread header's title (the model-generated summary title) re-render that text, and every ping from them notifies
- * the same people again. The mirrors break each notifying sequence with a zero-width space and keep every visible
- * character; text without one is posted exactly as before. (The follow-up question card is covered in
- * src/slack/__tests__/follow-up-question.test.ts: it lives outside this package.)
+ * its todos, the Executive Summary's TL;DR on the thread head, the summary document posted in the thread, and the
+ * thread head's title, current-task line, link titles and message text re-render that text, and every ping from
+ * them notifies the same people again. The mirrors break each notifying sequence with a zero-width space and keep
+ * every visible character; text without one is posted exactly as before. (The follow-up question card is covered
+ * in src/slack/__tests__/follow-up-question.test.ts: it lives outside this package.)
  */
 import { describe, expect, it, vi } from 'vitest';
-import { neutralizeSlackMentions as fromReleaseNotesPoster } from '../release-notes-poster';
 import { neutralizeSlackMentions } from '../slack-mentions';
 import { SummaryService } from '../summary-service';
+import type { SurfaceLineConfig } from '../surface-config';
 import { TaskListBlockBuilder, type Todo } from '../task-list-block-builder';
 import { ThreadHeaderBuilder } from '../thread-header-builder';
+import { type ConversationSession, ThreadSurface, type ThreadSurfaceDeps } from '../thread-surface';
 
 const GROUP = '<!subteam^S0000000001|grp>';
 const USER = '<@U0000000001>';
@@ -48,10 +49,6 @@ describe('neutralizeSlackMentions', () => {
   it('is idempotent', () => {
     const once = neutralizeSlackMentions(`${GROUP} ${USER}`);
     expect(neutralizeSlackMentions(once)).toBe(once);
-  });
-
-  it('is still exported by the release notes poster', () => {
-    expect(fromReleaseNotesPoster).toBe(neutralizeSlackMentions);
   });
 });
 
@@ -295,5 +292,113 @@ describe('thread header: the summary title', () => {
     const payload = ThreadHeaderBuilder.fromSession({ summaryTitle: plain, ownerName: 'Ann' }, { theme: 'compact' });
     expect(payload.blocks?.[0]).toEqual({ type: 'section', text: { type: 'mrkdwn', text: `*Ann — ${plain}*` } });
     expect(payload.text).toBe(`${plain}\nAnn`);
+  });
+});
+
+describe('thread header: the current task line', () => {
+  // The owner's thread card can show the task in progress next to the owner mention the header carries on purpose.
+  const lines: SurfaceLineConfig[] = [
+    { block: 'context', fields: [{ field: 'owner', format: 'mention' }, { field: 'task' }] },
+  ];
+  const elements = (currentTask: string) =>
+    ThreadHeaderBuilder.build({ lines, ownerId: 'U0000000002', currentTask }).blocks?.[0].elements;
+
+  it('the in-progress todo pings no one, and the owner mention is left as it is', () => {
+    const task = `Post the reply to ${USER} and ${HERE}`;
+    const [owner, row] = elements(task);
+    expect(owner.text).toBe('<@U0000000002>');
+    expect(row.text).not.toMatch(RAW_MENTION);
+    expect(visible(row.text)).toBe(`▶ ${task}`);
+  });
+
+  it('a long task is cut at the same visible character, and a mention the cut leaves open is still broken', () => {
+    // 137 characters: the 120-character cap cuts inside the group mention.
+    const task = `${'x'.repeat(110)} ${GROUP}`;
+    const [, row] = elements(task);
+    expect(row.text).not.toMatch(RAW_MENTION);
+    expect(visible(row.text)).toBe(`▶ ${task.slice(0, 119)}…`);
+  });
+
+  it('a task without a notifying sequence renders exactly as before', () => {
+    const [, row] = elements('Run `npm test` & fix <b>, see <#C0000000001>');
+    expect(row.text).toBe('▶ Run `npm test` & fix <b>, see <#C0000000001>');
+  });
+});
+
+describe('thread header: the link history rows', () => {
+  const lines: SurfaceLineConfig[] = [{ block: 'context', fields: [{ field: 'linkhistory' }] }];
+  const LINK = '<https://github.com/acme/app/pull/7|PR #7>';
+  const row = (title: string) =>
+    ThreadHeaderBuilder.build({
+      lines,
+      linkHistory: {
+        prs: [{ url: 'https://github.com/acme/app/pull/7', type: 'pr', provider: 'github', label: 'PR #7', title }],
+      },
+    }).blocks?.[0].elements[0].text;
+
+  it('a link title pings no one; the link and the visible text stay', () => {
+    const title = `cc ${USER} ${HERE}`;
+    const text = row(title);
+    expect(text).not.toMatch(RAW_MENTION);
+    expect(visible(text)).toBe(`🔀 ${LINK}: ${title}`);
+  });
+
+  it('a link title without a notifying sequence renders exactly as before', () => {
+    expect(row('Fix the <b> & retry loop')).toBe(`🔀 ${LINK}: Fix the <b> & retry loop`);
+  });
+});
+
+describe('thread surface: the message text sent with the blocks', () => {
+  const KEY = 'C0000000001:1700.000000';
+
+  async function surfaceText(title: string): Promise<string | undefined> {
+    const session = {
+      channelId: 'C0000000001',
+      threadTs: '1700.000000',
+      threadRootTs: '1700.000000',
+      threadModel: 'bot-initiated',
+      ownerId: 'U0000000002',
+      ownerName: 'Z',
+      title,
+      workflow: 'default',
+      isActive: true,
+      terminated: false,
+      activityState: 'idle',
+      actionPanel: { channelId: 'C0000000001', messageTs: '1700.000000' },
+    } as ConversationSession;
+    const texts: string[] = [];
+    const deps: ThreadSurfaceDeps = {
+      slackApi: {
+        getClient: vi.fn().mockReturnValue({}),
+        getPermalink: vi.fn().mockResolvedValue('https://slack.example/p'),
+        updateMessage: vi.fn(async (_channel: string, _ts: string, text: string) => {
+          texts.push(text);
+        }),
+        postMessage: vi.fn(async () => ({ ts: 'posted-ts' })),
+      } as unknown as ThreadSurfaceDeps['slackApi'],
+      claudeHandler: {
+        getSessionByKey: vi.fn().mockReturnValue(session),
+      } as unknown as ThreadSurfaceDeps['claudeHandler'],
+      requestCoordinator: {
+        isRequestActive: vi.fn().mockReturnValue(false),
+      } as unknown as ThreadSurfaceDeps['requestCoordinator'],
+      todoManager: {
+        getTodos: vi.fn().mockReturnValue([]),
+        getEffectiveStatus: vi.fn(),
+      } as unknown as ThreadSurfaceDeps['todoManager'],
+    };
+    await new ThreadSurface(deps).updatePanel(session, KEY);
+    return texts.at(-1);
+  }
+
+  it('a title copied in as is pings no one; the owner stays as written', async () => {
+    const title = `Epic child for ${GROUP} and ${USER}`;
+    const text = String(await surfaceText(title));
+    expect(text).not.toMatch(RAW_MENTION);
+    expect(visible(text)).toBe(`Z — ${title}`);
+  });
+
+  it('a title without a notifying sequence is sent exactly as before', async () => {
+    expect(await surfaceText('Fix the <b> & retry loop')).toBe('Z — Fix the <b> & retry loop');
   });
 });

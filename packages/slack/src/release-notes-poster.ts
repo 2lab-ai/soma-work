@@ -100,9 +100,6 @@ export function splitLossless(text: string, max: number): string[] {
   return chunks;
 }
 
-/** Moved to `./slack-mentions` (the task list and the summary use it too); re-exported for existing importers. */
-export { neutralizeSlackMentions };
-
 /**
  * Post a reply under `threadTs`. Slack silently drops a dead `thread_ts` and
  * posts at the channel root instead (`SlackApiHelper.getThreadRootState`), so a
