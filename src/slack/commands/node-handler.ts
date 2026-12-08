@@ -408,6 +408,15 @@ export class NodeHandler implements CommandHandler {
     if (this.deps.sessions.get(ctx.channel, ctx.threadTs)) {
       return '이 스레드의 카드가 그사이 시작했습니다 — 카드가 노드에 배치됐고 첫 노드 턴 전이면 `node folder <경로>`를 다시 보내세요.';
     }
+    // Review K10' — the line may have moved while the node was asked: the entry this choice was for, read again. Gone (or
+    // another in its place) — it was cancelled: nothing is kept for it.
+    const now = this.deps.queue()?.waitingEntryFor(key);
+    if (waiting && now?.id !== waiting.id) {
+      return '이 스레드의 대기 중인 카드가 그사이 취소됐습니다 — 체크아웃을 고르지 않았습니다. 새 카드를 위해 고르려면 `node folder <경로>`를 다시 보내세요.';
+    }
+    if (!waiting && now && now.userId !== ctx.user) {
+      return '🚫 이 스레드의 대기 중인 카드는 다른 사람의 것입니다 — 자기 카드의 폴더만 고를 수 있습니다.';
+    }
     const taken = this.taken(node.id, verdict.checkout.path, undefined, key);
     if (taken) return taken;
     if (port.record?.({ actor: ctx.user, nodeId: node.id, session: key, path: verdict.checkout.path }) === false) {
@@ -422,8 +431,8 @@ export class NodeHandler implements CommandHandler {
       by: ctx.user,
       checkout: verdict.checkout,
       at: Date.now(),
-      // Review K10 — tied to the thread's waiting entry, if its card waits in the line now.
-      ...(waiting ? { entryId: waiting.id } : {}),
+      // Review K10 — tied to the thread's waiting entry, if its card waits in the line now (as read after the check).
+      ...(now ? { entryId: now.id } : {}),
     });
     if (!kept) return '❌ 지금은 체크아웃을 미리 고를 수 없습니다 — 잠시 뒤 다시 해 보세요.';
     const hours = Math.round(PENDING_CHECKOUT_TTL_MS / 3_600_000);

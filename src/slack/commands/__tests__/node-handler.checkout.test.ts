@@ -402,6 +402,50 @@ describe('RN-9 — `node folder` before the thread has a card', () => {
     expect(pendingCheckoutOf('C1:4.4')).toMatchObject({ entryId: 'e7' });
   });
 
+  it.each([
+    ['cancelled (gone)', undefined],
+    ['replaced by another entry', { id: 'e8', userId: OWNER }],
+  ])("review K10': the waiting entry %s while the node checked — nothing kept, nothing recorded, told so", async (_what, after) => {
+    defaults[OWNER] = MINE.id;
+    let entry: { id: string; userId: string } | undefined = { id: 'e7', userId: OWNER };
+    const order: string[] = [];
+    checkouts.check.mockImplementationOnce(async (_id: string, path: string) => {
+      order.push('check');
+      // The entry is cancelled (or replaced) while the node is asked.
+      entry = after;
+      return { ok: true, checkout: { root: ROOT, path } };
+    });
+    const waiting = new NodeHandler({
+      sessions: { get: () => undefined, keyOf: (channel, threadTs) => `${channel}:${threadTs}`, all: () => sessions },
+      queue: () =>
+        ({
+          waitingEntryFor: () => {
+            order.push('entry');
+            return entry;
+          },
+        }) as never,
+      defaults: { get: (user) => defaults[user], set: () => undefined },
+    });
+    const c = ctx(OWNER, `node folder ${REPO}`, '4.5');
+    await waiting.execute(c);
+    // Read before the check and again after it.
+    expect(order).toEqual(['entry', 'check', 'entry']);
+    expect(pendingCheckoutOf('C1:4.5')).toBeUndefined();
+    expect(recorded).toEqual([]);
+    expect(replyOf(c)).toMatch(/취소/);
+  });
+
+  it("review K10': the entry still there after the check — the choice is kept, tied to it", async () => {
+    defaults[OWNER] = MINE.id;
+    const waiting = new NodeHandler({
+      sessions: { get: () => undefined, keyOf: (channel, threadTs) => `${channel}:${threadTs}`, all: () => sessions },
+      queue: () => ({ waitingEntryFor: () => ({ id: 'e7', userId: OWNER }) }) as never,
+      defaults: { get: (user) => defaults[user], set: () => undefined },
+    });
+    await waiting.execute(ctx(OWNER, `node folder ${REPO}`, '4.6'));
+    expect(pendingCheckoutOf('C1:4.6')).toMatchObject({ entryId: 'e7' });
+  });
+
   it('another thread already chose that checkout for its new card: refused', async () => {
     await handler().execute(ctx(OWNER, `node folder ${REPO}`, '8.8'));
     const c = ctx(OWNER, `node folder ${REPO}`, '9.9');
