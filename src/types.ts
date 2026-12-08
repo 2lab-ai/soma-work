@@ -250,9 +250,9 @@ export interface NodePlacement {
   /** `owner/name` — the session's repository, the only one the node turn's git token opens. */
   readonly repo?: string;
   /**
-   * #1646 (review round 1 of #1648, M4) — the card's repository was not known when its owner placed it (the channel
-   * registry could not say yet): it is looked up once more at the card's first node turn and bound then
-   * (`bindPendingPlacementRepo`), never again after.
+   * #1646 — the card's repository is not bound yet: a user placement always starts so (review round 3 of #1648, Y2 —
+   * a binding is used only once saved), and its first node turn looks the repository up and binds it
+   * (`bindPendingPlacementRepo`), never again after; a binding whose save failed is put back to pending.
    */
   readonly repoPending?: true;
   /**

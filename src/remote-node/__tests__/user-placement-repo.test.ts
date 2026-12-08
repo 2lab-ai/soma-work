@@ -88,14 +88,20 @@ beforeEach(() => {
 });
 
 describe('#1646 — a user placement carries the card’s repository', () => {
-  it('the channel mapped to one repository: the placement names it (as `agent place <node> owner/repo` would), recorded first', () => {
+  it('the channel mapped to one repository: placed pending, then bound at the first node turn — recorded first, saved, then used', () => {
     const asked: string[] = [];
-    const placement = placed((channelId) => {
+    const lookup = (channelId: string) => {
       asked.push(channelId);
       return ['2lab-ai/soma-work'];
-    });
+    };
+    const card = placedCard(lookup);
+    // Review round 3 of #1648 (Y2) — not read at placement: the one binder saves (throwing) before the binding is used.
+    expect(asked).toEqual([]);
+    expect(card.nodePlacement).toEqual({ ...BASE, repoPending: true });
+    expect(recorded).toEqual([]);
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, sourceOf(lookup))).toBe(true);
     expect(asked).toEqual(['C1646']);
-    expect(placement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
+    expect(card.nodePlacement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
     // D1 — the binding is in the remote-node audit ledger: who, the channel, the repository, the node, the card.
     expect(recorded).toEqual([
       { actor: OWNER, channel: 'C1646', repo: '2lab-ai/soma-work', nodeId: MINE.id, session: SESSION_KEY },
@@ -107,14 +113,25 @@ describe('#1646 — a user placement carries the card’s repository', () => {
     ['a channel mapped to two repositories (which one is the card’s is not guessed)', ['a/one', 'a/two']],
     ['a mapped name the ledger cannot serve', ['not a repo']],
     ['a mapped name with a path in it', ['owner/repo/tree']],
-  ])('%s: placed all the same, bound to no repository', (_label, repos) => {
-    expect(placed(() => repos as readonly string[])).toEqual(BASE);
+  ])('%s: placed all the same, bound to no repository at the first node turn', (_label, repos) => {
+    const lookup = () => repos as readonly string[];
+    const card = placedCard(lookup);
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, sourceOf(lookup))).toBe(true);
+    expect(card.nodePlacement).toEqual(BASE);
     expect(recorded).toEqual([]);
   });
 
-  it('bound at placement: a later change of the channel’s mapping moves nothing', () => {
+  it('bound at the first node turn: a later change of the channel’s mapping moves nothing', () => {
     let repos: readonly string[] = ['owner/one'];
     const card = placedCard(() => repos);
+    expect(
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        saved,
+        sourceOf(() => repos),
+      ),
+    ).toBe(true);
     expect(card.nodePlacement?.repo).toBe('owner/one');
     repos = ['owner/two'];
     expect(
@@ -134,8 +151,38 @@ describe('#1646 — a user placement carries the card’s repository', () => {
   });
 
   it('a binding the audit ledger cannot record is not made: the repository stays pending', () => {
+    const card = placedCard(() => ['2lab-ai/soma-work']);
     recordOk = false;
-    expect(placed(() => ['2lab-ai/soma-work'])).toEqual({ ...BASE, repoPending: true });
+    expect(
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        saved,
+        sourceOf(() => ['2lab-ai/soma-work']),
+      ),
+    ).toBe(false);
+    expect(card.nodePlacement).toEqual({ ...BASE, repoPending: true });
+  });
+
+  it('review round 3 (Y2) — a repository known at placement is used only once saved: the first node turn’s failed save leaves that turn without it', () => {
+    const source = sourceOf(() => ['2lab-ai/soma-work']);
+    const card = placedCard(() => ['2lab-ai/soma-work']);
+    // Nothing the turn could mint a token for before a save took the binding.
+    expect(card.nodePlacement?.repo).toBeUndefined();
+    const failed = new Error('sessions.json not written');
+    expect(() =>
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        () => {
+          throw failed;
+        },
+        source,
+      ),
+    ).toThrow(failed);
+    expect(card.nodePlacement).toEqual({ ...BASE, repoPending: true });
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, source)).toBe(true);
+    expect(card.nodePlacement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
   });
 });
 
@@ -274,15 +321,22 @@ describe('#1646 — the git credential ledger and a user-placed card', () => {
 
   const ledger = () => new GitCredentials({ dataDir, authority, isTurnLive: () => true });
 
+  /** Placed, then bound at its first node turn (saved): the placement the turn's port reads. */
+  function boundAtFirstTurn(channelRepos: PlacementRepoSource['channelRepos']): NodePlacement | undefined {
+    const card = placedCard(channelRepos);
+    bindPendingPlacementRepo(card, SESSION_KEY, saved, sourceOf(channelRepos));
+    return card.nodePlacement;
+  }
+
   it('serves the repository the placement carries (node-turns passes `placement.repo`)', async () => {
-    const placement = placed(() => ['2lab-ai/soma-work']);
+    const placement = boundAtFirstTurn(() => ['2lab-ai/soma-work']);
     const answer = await ledger().issue({ ...binding, repo: placement?.repo }, REQUEST);
     expect(answer.password).toBe('ghs_user_placed_card_0123456789');
     expect(authority.mint).toHaveBeenCalledWith({ owner: '2lab-ai', name: 'soma-work' }, expect.anything());
   });
 
   it('no repository known: a refusal that names the reason and the way out, and GitHub is asked for nothing', async () => {
-    const placement = placed(() => []);
+    const placement = boundAtFirstTurn(() => []);
     const refusal = await ledger()
       .issue({ ...binding, repo: placement?.repo }, REQUEST)
       .catch((error: unknown) => error);

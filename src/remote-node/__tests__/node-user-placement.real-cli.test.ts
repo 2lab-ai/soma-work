@@ -34,7 +34,13 @@ import {
 } from '../../agent-runtime/remote/__fixtures__/mock-messages-api';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { resolveNodeDispatch } from '../../remote-node-dispatch';
-import { createNodeRunPlanner, pinNodePlacement, setUserNodeDirectory } from '../../remote-node-placement';
+import {
+  bindPendingPlacementRepo,
+  createNodeRunPlanner,
+  type PlacementRepoSource,
+  pinNodePlacement,
+  setUserNodeDirectory,
+} from '../../remote-node-placement';
 import { setRemoteNodesConfig } from '../../remote-nodes-config';
 import type { ConversationSession } from '../../types';
 import { CARD_GIT_SCRIPT } from '../__fixtures__/card-git-script';
@@ -284,16 +290,17 @@ describe('V3.2 — the default run location is my node: a new card runs there fr
 
   it('M1 A42 (#1646 · #1647): a card placed by `node default` in a channel mapped to a repository gets that repository’s token and clones, commits and pushes in its folder', async () => {
     const sessionKey = 'C1646:30.0';
+    // The channel registry: this channel is mapped to one repository; the binding goes to the audit ledger first.
+    const repoSource: PlacementRepoSource = {
+      channelRepos: (channelId) => (channelId === 'C1646' ? ['owner/m1-repo'] : undefined),
+      record: (binding) => main.services.audit({ action: 'card.repo', ...binding }),
+    };
     const planner = createNodeRunPlanner({
       directory: () => main.services.userNodes,
       defaults: { get: (user) => (user === OWNER ? credentials.nodeId : undefined), set: () => undefined },
       notify: () => undefined,
       save: () => undefined,
-      // The channel registry: this channel is mapped to one repository; the binding goes to the audit ledger first.
-      repoSource: {
-        channelRepos: (channelId) => (channelId === 'C1646' ? ['owner/m1-repo'] : undefined),
-        record: (binding) => main.services.audit({ action: 'card.repo', ...binding }),
-      },
+      repoSource,
     });
     const session = {
       ownerId: OWNER,
@@ -305,7 +312,12 @@ describe('V3.2 — the default run location is my node: a new card runs there fr
       model: MODEL,
     } as ConversationSession;
     expect(planner.placeNewCard(session, sessionKey, credentials.nodeId)).toBe(true);
+    // Review round 3 of #1648 (Y2) — bound at the card's first node turn (as `ClaudeHandler` does before the options),
+    // and used only once saved.
+    expect(session.nodePlacement).toMatchObject({ nodeId: credentials.nodeId, repoPending: true, placedBy: OWNER });
+    expect(bindPendingPlacementRepo(session, sessionKey, () => undefined, repoSource)).toBe(true);
     expect(session.nodePlacement).toMatchObject({ nodeId: credentials.nodeId, repo: 'owner/m1-repo', placedBy: OWNER });
+    expect(session.nodePlacement?.repoPending).toBeUndefined();
     const dispatch = await resolveNodeDispatch(session, { load: async () => main.services.nodeTurns });
     expect(dispatch.kind).toBe('node');
     if (dispatch.kind !== 'node') return;

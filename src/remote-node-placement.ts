@@ -102,9 +102,8 @@ const PLACEABLE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
  * Bound once, not read at each turn: the scope of the node's push token is decided at a moment the owner caused (as
  * `agent place` decides it), and it does not move under a pinned card whose clone already lives on the node — a later
  * edit of the channel's topic (any member may make one) never points a running node card's token at another
- * repository. Review round 1 of #1648 (M4) — a registry that cannot say yet (the boot's scan not done, the channel
- * not scanned) is not "no repository": the binding waits for the card's first node turn ({@link
- * bindPendingPlacementRepo}). D1 — no per-user GitHub authorization is asked, on purpose: parity with the main host,
+ * repository. The binding is made at the card's first node turn ({@link bindPendingPlacementRepo}) — review round 3
+ * of #1648 (Y2): there, and only there, it is saved before it is used; a placement never binds. D1 — no per-user GitHub authorization is asked, on purpose: parity with the main host,
  * where a card already runs git and gh as the bot with the installation-wide token; the node's token is narrower (one
  * repository, contents and pull requests, revoked at the turn's end). Every binding is in the remote-node audit ledger
  * (`card.repo`) before it is made.
@@ -178,9 +177,9 @@ function lookUpRepo(
 }
 
 /**
- * Review round 1 of #1648 (M4) — the card's first node turn (before its options are built): a repository left pending
- * at placement is looked up once more and bound — to the channel's one repository, or (the registry still cannot say)
- * to none, so the push refusal names why. Once bound it is never read again. A binding the audit ledger did not take
+ * Review round 1 of #1648 (M4) — the card's first node turn (before its options are built): the placement's pending
+ * repository (every user placement's, review round 3 Y2) is looked up and bound — to the channel's one repository, or
+ * (the registry cannot say) to none, so the push refusal names why. Once bound it is never read again. A binding the audit ledger did not take
  * stays pending for the next turn. Review round 2 (X3) — the binding is used only once it is saved: `save` must throw
  * when the sessions are not written (`saveSessionsOrThrow`); then the placement is put back to pending — this turn
  * runs without a repository (the push refusal says it is not bound yet), the next turn binds it again — and the save's
@@ -707,10 +706,10 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
         nodeId,
       });
       if (!own.ok) return false;
-      const found: RepoLookup = deps.repoSource
-        ? lookUpRepo(deps.repoSource, session, own.placement.nodeId, sessionKey)
-        : { state: 'bound' };
-      session.nodePlacement = withRepo(own.placement, found);
+      // Review round 3 of #1648 (Y2) — the repository is not bound here: a binding is used only once a save took it,
+      // and nothing here saves (throwing). The card's first node turn binds it — the one binder that records, saves and
+      // only then lets the turn use it ({@link bindPendingPlacementRepo}).
+      session.nodePlacement = deps.repoSource ? { ...own.placement, repoPending: true } : own.placement;
       return true;
     },
 
