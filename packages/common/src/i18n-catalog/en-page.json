@@ -2203,6 +2203,7 @@
   "<span class=\"cap-tile-title\">기타 노드 가용량</span>": "<span class=\"cap-tile-title\">Other nodes capacity</span>",
   "</span><span class=\"cap-tile-note\">연결된 노드 없음</span>": "</span><span class=\"cap-tile-note\">No nodes connected</span>",
   "<span class=\"cap-tile-sub\">온라인 ": "<span class=\"cap-tile-sub\">Online ",
+  "\n작업 ": "\nTasks: ",
   "볼 권한이 없어요": "You may not see this",
   "프로세스 모니터가 꺼져 있어요": "The process monitor is off",
   "응답이 없어요": "No answer",

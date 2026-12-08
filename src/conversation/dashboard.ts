@@ -28131,43 +28131,49 @@ function capNodeTileHtml(nv, err) {
       : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
   return head + '<span class="cap-rows">' + rows + '</span>' + note;
 }
-// Pure: the other nodes' tile (#1642) — the viewer's remote nodes (the settings 노드 tab's list: their own, an admin in
-// admin mode everyone's), online ones first, each online or offline; the meter is what soma-work's node cards there use
-// of its cores (the board's cards' procUsage, RN-6 — 100% is one core, as everywhere). No list yet, the remote-node
-// routes off, or no node: none connected.
-function capOtherTileHtml(nodes, cards) {
+// Pure: the other nodes' tile (#1642) — the viewer's remote nodes as the settings 노드 tab lists them (their own; an
+// admin in admin mode everyone's), each with what soma-work's node cards use there now (its usage, from the nodes' live
+// turns on the host — RN-6 — not from the board, which may show another person's cards). Busy nodes first (most CPU
+// first), then idle online ones, then offline ones; at most three rows, the rest as +N with their names on hover. A
+// row's meter is the cards' CPU against the node's cores (100% is one core). No list, routes off, or no node: none.
+function capOtherTileHtml(nodes) {
   var title = '<span class="cap-tile-title">기타 노드 가용량</span>';
-  if (!Array.isArray(nodes) || nodes.length === 0) {
+  var list = Array.isArray(nodes) ? nodes.filter(function(n) { return n && typeof n === 'object'; }) : [];
+  if (list.length === 0) {
     return '<span class="cap-tile-head">' + title + '</span><span class="cap-tile-note">연결된 노드 없음</span>';
   }
-  var use = Object.create(null); // node id → { cards, procs, cpu }
-  (Array.isArray(cards) ? cards : []).forEach(function(s) {
-    var pu = s && s.procUsage;
-    if (!pu || typeof pu.nodeId !== 'string') return;
-    var u = use[pu.nodeId] || (use[pu.nodeId] = { cards: 0, procs: 0, cpu: 0 });
-    u.cards += 1;
-    u.procs += Math.max(0, Number(pu.processCount) || 0);
-    u.cpu += Math.max(0, Number(pu.cpuPercent) || 0);
-  });
-  var list = nodes.filter(function(n) { return n && typeof n === 'object'; });
-  var online = list.filter(function(n) { return n.online === true; });
-  var ordered = online.concat(list.filter(function(n) { return n.online !== true; }));
+  function useOf(n) {
+    var u = n.online === true && n.usage && typeof n.usage === 'object' ? n.usage : null;
+    return {
+      cards: u ? Math.max(0, Number(u.cards) || 0) : 0,
+      procs: u ? Math.max(0, Number(u.processCount) || 0) : 0,
+      cpu: u ? Math.max(0, Number(u.cpuPercent) || 0) : 0,
+      rss: u ? Math.max(0, Number(u.rssBytes) || 0) : 0,
+    };
+  }
+  function rank(n) { return n.online !== true ? 2 : useOf(n).cards > 0 ? 0 : 1; }
+  var ordered = list.map(function(n, i) { return { n: n, i: i }; }).sort(function(x, y) {
+    return rank(x.n) - rank(y.n) || useOf(y.n).cpu - useOf(x.n).cpu || x.i - y.i;
+  }).map(function(x) { return x.n; });
+  var online = list.filter(function(n) { return n.online === true; }).length;
   var totalCards = 0, totalProcs = 0;
-  list.forEach(function(n) {
-    var u = use[n.id];
-    if (u) { totalCards += u.cards; totalProcs += u.procs; }
-  });
+  list.forEach(function(n) { var u = useOf(n); totalCards += u.cards; totalProcs += u.procs; });
   var rows = ordered.slice(0, 3).map(function(n) {
     var on = n.online === true;
-    var u = use[n.id] || { cards: 0, procs: 0, cpu: 0 };
+    var u = useOf(n);
     var cores = Math.max(0, Number(n.cores) || 0);
     var share = on && cores > 0 ? u.cpu / cores : 0;
-    var label = (on ? '🟢 ' : '⚪ ') + String(n.name || n.id || '');
-    var text = on ? 'CPU ' + procCpuText(u.cpu) + (cores > 0 ? ' · ' + cores + '코어' : '') : '오프라인';
-    return capRowHtml(label, share, text, share >= 90 ? 'hot' : share >= 70 ? 'low' : '');
+    var name = String(n.name || n.id || '');
+    var text = on ? '프로세스 ' + u.procs + '개 · CPU ' + procCpuText(u.cpu) : '오프라인';
+    var tip = name + (n.id && n.id !== name ? ' (' + n.id + ')' : '') + '\\n' + (on ? '온라인' : '오프라인')
+      + (cores > 0 ? ' · 코어 ' + cores + '개' : '') + (Number(n.memBytes) > 0 ? ' · 메모리 ' + procBytesText(n.memBytes) : '')
+      + (on ? '\\n작업 ' + u.cards + '개 · 프로세스 ' + u.procs + '개 · CPU ' + procCpuText(u.cpu) + ' · 메모리 ' + procBytesText(u.rss) : '');
+    return capRowHtml((on ? '🟢 ' : '⚪ ') + name, share, text, share >= 90 ? 'hot' : share >= 70 ? 'low' : '')
+      .replace('<span class="cap-r">', '<span class="cap-r" title="' + escAttr(tip) + '">');
   }).join('');
-  var more = ordered.length > 3 ? '<span class="cap-tile-note">+' + (ordered.length - 3) + '</span>' : '';
-  return '<span class="cap-tile-head">' + title + '<span class="cap-tile-sub">온라인 ' + online.length + ' / ' + list.length + '</span></span>'
+  var rest = ordered.slice(3).map(function(n) { return (n.online === true ? '🟢 ' : '⚪ ') + String(n.name || n.id || ''); });
+  var more = rest.length ? '<span class="cap-tile-note" title="' + escAttr(rest.join('\\n')) + '">+' + rest.length + '</span>' : '';
+  return '<span class="cap-tile-head">' + title + '<span class="cap-tile-sub">온라인 ' + online + ' / ' + list.length + '</span></span>'
     + '<span class="cap-rows">' + rows + '</span>' + more
     + '<span class="cap-tile-note">작업 ' + totalCards + '개 · 프로세스 ' + totalProcs + '개</span>';
 }
@@ -28184,9 +28190,10 @@ function paintCapTiles() {
   node.innerHTML = capNodeTileHtml(_nodeView, typeof _nodeViewError === 'string' ? _nodeViewError : '');
   node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
   if (other) {
-    var cache = typeof _sessionCache === 'object' && _sessionCache ? _sessionCache : {};
-    var hasNodes = Array.isArray(_otherNodes) && _otherNodes.length > 0;
-    other.innerHTML = capOtherTileHtml(_otherNodes, Object.keys(cache).map(function(k) { return cache[k]; }));
+    // A list read in another admin mode is not this view's (an admin who just left admin mode sees only their own).
+    var nodes = _otherNodesScope === (_isAdminModeOn() ? 'on' : 'off') ? _otherNodes : null;
+    var hasNodes = Array.isArray(nodes) && nodes.length > 0;
+    other.innerHTML = capOtherTileHtml(nodes);
     other.classList.toggle('is-empty', !hasNodes);
     other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
   }
@@ -28203,19 +28210,27 @@ function paintCapTiles() {
 // there). One read at a time, with a deadline. 404 (the remote-node routes are off) and 401/403 (signed out) empty the
 // tile; any other failure keeps the last list.
 var _otherNodes = null; // the last list read, or null: none read, routes off, or signed out
+var _otherNodesScope = ''; // the admin mode it was read in ('on' | 'off'): a list of another mode is not shown
 var _otherNodesLoading = false;
 async function loadOtherNodes() {
   if (document.hidden || _otherNodesLoading) return;
   _otherNodesLoading = true;
+  var scope = _isAdminModeOn() ? 'on' : 'off';
   var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
   try {
-    var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': _isAdminModeOn() ? 'on' : 'off' }, signal: ctrl ? ctrl.signal : undefined });
-    if (res.status === 404 || res.status === 401 || res.status === 403) {
+    var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': scope }, signal: ctrl ? ctrl.signal : undefined });
+    if (scope !== (_isAdminModeOn() ? 'on' : 'off')) {
+      // The mode changed while it was read: not this view's answer (the next read asks in the new mode).
+    } else if (res.status === 404 || res.status === 401 || res.status === 403) {
       _otherNodes = null;
+      _otherNodesScope = scope;
     } else if (res.ok) {
       var got = await res.json();
-      if (got && Array.isArray(got.nodes)) _otherNodes = got.nodes;
+      if (got && Array.isArray(got.nodes) && scope === (_isAdminModeOn() ? 'on' : 'off')) {
+        _otherNodes = got.nodes;
+        _otherNodesScope = scope;
+      }
     }
   } catch (_e) {
     // a failed read keeps the last list

@@ -46,6 +46,15 @@ export interface NodeProcessHostOptions {
 
 type Listener = (snapshots: readonly NodeProcessSnapshot[]) => void;
 
+/** #1642 — what soma-work's node cards use on one node now (the dashboard's 기타 노드 가용량 tile). */
+export interface NodeUsage {
+  readonly cards: number;
+  readonly processCount: number;
+  /** 100 is one core, as everywhere. */
+  readonly cpuPercent: number;
+  readonly rssBytes: number;
+}
+
 /** One node card's tree, as last read from its node — through which turn. */
 interface Kept {
   /** The turn it was read through (`NodeTurns` makes one caller per turn): another turn of the card does not see it. */
@@ -78,6 +87,27 @@ export class NodeProcessHost {
     const kept = this.kept.get(sessionKey);
     if (!kept) return null;
     return kept.caller === this.callerOf(sessionKey) ? kept.snapshot : null;
+  }
+
+  /**
+   * #1642 — what the node cards use on each node: every live turn's last tree, summed by its node (the registry's id).
+   * A card whose turn ended, or whose last read failed, counts nowhere.
+   */
+  usageByNode(): Map<string, NodeUsage> {
+    const live = new Set(this.options.callers());
+    const out = new Map<string, NodeUsage>();
+    for (const kept of this.kept.values()) {
+      if (!live.has(kept.caller)) continue;
+      const was = out.get(kept.caller.nodeId) ?? { cards: 0, processCount: 0, cpuPercent: 0, rssBytes: 0 };
+      let { processCount, cpuPercent, rssBytes } = was;
+      for (const s of kept.snapshot.sessions) {
+        processCount += s.processCount;
+        cpuPercent += s.cpuPercent;
+        rssBytes += s.rssBytes;
+      }
+      out.set(kept.caller.nodeId, { cards: was.cards + 1, processCount, cpuPercent, rssBytes });
+    }
+    return out;
   }
 
   /**
