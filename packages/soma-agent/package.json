@@ -1,6 +1,6 @@
 {
   "name": "@soma/soma-agent",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "The remote execution node agent (soma-agent): registers a machine with a soma-work main host, keeps one outbound connection to it, and runs the Claude Code CLI a turn asks for. Loads nothing of the main side.",
   "main": "./dist/index.js",

@@ -13,23 +13,30 @@
  * Budget: at most one query per branch per reconcile; a found answer is reused while the head sha is the same; an empty
  * answer is asked again next time (a PR can be opened without a new commit). One reconcile per session at a time, and a
  * minimum interval between them. Never throws.
+ *
+ * A node card (RN-7, #1538): its checkouts are on its node — its work branches and head commits are asked of the node
+ * (`nodeCheckouts`), then GitHub as for any card, the same rules. Without node reads (a remote-node switch off) or with
+ * its node offline, its PRs are not looked for: this host's folders are never read for it (a node path can name a
+ * folder here too).
  */
 
+import {
+  type Checkout,
+  containsCommitWith,
+  githubRemoteOf,
+  listCheckoutDirsWith,
+  MAX_CHECKOUTS,
+  scanGitCheckoutsWith,
+} from '@soma/remote-node/checkout-dirs';
 import { canonicalLinkUrl, classifyLinkUrl } from '@soma/slack/session-link-capture';
 import { execFile } from 'child_process';
-import fs from 'fs/promises';
 import path from 'path';
 import { closingIssueUrls, type IssueTreeNote } from './issue-tree/relations';
 import { isParkedRemoval } from './path-utils';
 import type { SessionLink } from './types';
 
-export interface Checkout {
-  dir: string;
-  owner: string;
-  name: string;
-  branch: string;
-  sha: string;
-}
+export type { Checkout };
+export { githubRemoteOf };
 
 export interface PullSummary {
   html_url: string;
@@ -41,6 +48,18 @@ export interface PullSummary {
   created_at?: string;
   body?: string | null;
   head_sha?: string;
+}
+
+/** RN-7 — a node card's checkouts, read on its node (`src/remote-node/node-reads.ts`). */
+export interface NodeCheckouts {
+  findCheckouts(): Promise<Checkout[]>;
+  containsCommit(dir: string, sha: string): Promise<boolean>;
+  /** The node the card is on: its cards are asked one at a time (review R2 of #1611, G1). */
+  readonly nodeId?: string;
+  /** Whether the node is online now: an offline one is not asked. */
+  online?(): boolean;
+  /** The work branches with whether the node's scan read every folder; absent: `findCheckouts`, taken as complete. */
+  workBranches?(): Promise<{ checkouts: Checkout[]; complete: boolean }>;
 }
 
 export interface ReconcilerDeps {
@@ -64,6 +83,11 @@ export interface ReconcilerDeps {
   /** Minimum time between two reconciles of one session (a turn's continuations end several times). */
   minIntervalMs?: number;
   logger?: { debug: (msg: string, meta?: Record<string, unknown>) => void };
+  /**
+   * RN-7 — a node card's checkouts through its node (installed with both remote-node switches on); undefined (or a
+   * throw) for a card it may not read. Absent or undefined: a node card's PRs are not looked for.
+   */
+  nodeCheckouts?: (session: object) => NodeCheckouts | undefined;
 }
 
 interface SessionLike {
@@ -73,6 +97,7 @@ interface SessionLike {
   sourceWorkingDirs?: unknown;
   links?: { pr?: { url?: unknown } } | null;
   linkHistory?: { prs?: Array<{ url?: unknown } | null> } | null;
+  nodePlacement?: unknown;
 }
 
 export interface ReconcileArgs {
@@ -91,6 +116,116 @@ export type SessionPrReconciler = ((args: ReconcileArgs) => void) & {
   settled: (sessionKey: string, maxWaitMs?: number) => Promise<void>;
 };
 
+/** What is last known of a node card's checkouts: its stored change document's (`owner/name` lower case, branch). */
+export interface KnownCheckout {
+  readonly repo: string;
+  readonly branch?: string;
+}
+
+export interface ElsewhereDeps {
+  /** The sessions besides `sessionKey`'s, not terminated. */
+  others: (sessionKey: string) => Iterable<SessionLike | Record<string, unknown>>;
+  /** This host's checkout scan (`scanGitCheckouts`), stopping at the first match. */
+  scan: (
+    dirs: string[],
+    max: number,
+    stop: (c: Checkout) => boolean,
+  ) => Promise<{ checkouts: Checkout[]; complete: boolean }>;
+  /**
+   * RN-7 — a node card's checkouts on its node; undefined when this host has no node reads (a switch off); a throw when
+   * the card cannot be asked at all (its node deleted, another owner's).
+   */
+  nodeCheckouts?: (session: object) => NodeCheckouts | undefined;
+  /** RN-7 (review R2 of #1611, G1) — what is last known of a node card's checkouts (its stored change document). */
+  lastKnown?: (session: object) => readonly KnownCheckout[] | undefined;
+  /** How long one card's node may take to answer; past it, the last known facts. */
+  nodeTimeoutMs?: number;
+  /** The most cards asked on one node in one check; past it, the last known facts. */
+  maxPerNode?: number;
+}
+
+/**
+ * Whether another, not terminated session has a checkout on `owner/name#branch` (the reconcile's `checkedOutElsewhere`):
+ * the main cards' folders are scanned here (a scan that could not read every folder counts as shared), and (RN-7) the
+ * other node cards are asked through their nodes. Review R2 of #1611 (G1) — no node card counts as shared just for being
+ * unreachable (one sleeping Mac must not keep every card on the host from making its new PR current):
+ * - a card that cannot be asked at all (its node deleted, another owner's) is skipped;
+ * - each node's cards are asked one at a time (a node holds only so many answers at once), nodes side by side;
+ * - a node offline, failing, too slow (`nodeTimeoutMs`), or past `maxPerNode` — or an answer from a scan it says was cut
+ *   short — is judged by what is last known of the card: its stored change document's checkouts (the branch must
+ *   match), else, with no record of them, its placement's repository (the one repository it works in — its branch
+ *   cannot be ruled out). Nothing known: not shared.
+ * Without node reads (a switch off) no node card runs: none is asked, and their folders are never scanned here.
+ */
+export function checkedOutElsewhereWith(deps: ElsewhereDeps): ReconcilerDeps['checkedOutElsewhere'] {
+  const nodeTimeoutMs = deps.nodeTimeoutMs ?? 10_000;
+  const maxPerNode = deps.maxPerNode ?? 20;
+  return async (sessionKey, owner, name, branch) => {
+    const repo = `${owner}/${name}`.toLowerCase();
+    const match = (c: { owner: string; name: string; branch: string }) =>
+      `${c.owner}/${c.name}`.toLowerCase() === repo && c.branch === branch;
+    const dirs: string[] = [];
+    const nodeCards: object[] = [];
+    for (const other of deps.others(sessionKey)) {
+      const placement = (other as { nodePlacement?: unknown }).nodePlacement;
+      if (placement !== undefined && placement !== null) nodeCards.push(other);
+      else dirs.push(...sessionDirs(other));
+    }
+    const scan = await deps.scan(dirs, 100, match);
+    if (!scan.complete || scan.checkouts.some(match)) return true;
+
+    /** The card's last known facts: its recorded checkouts' branches, else its placement's repository. */
+    const knownShared = (card: object): boolean => {
+      const known = deps.lastKnown?.(card) ?? [];
+      if (known.length > 0) return known.some((k) => k.repo.toLowerCase() === repo && k.branch === branch);
+      return nodePlacementRepo(card) === repo;
+    };
+    const byNode = new Map<string, Array<{ card: object; node: NodeCheckouts }>>();
+    for (const card of nodeCards) {
+      let node: NodeCheckouts | undefined;
+      try {
+        node = deps.nodeCheckouts?.(card);
+      } catch {
+        continue; // Cannot be asked at all: not this check's to count.
+      }
+      if (!node) continue;
+      const nodeId =
+        node.nodeId ?? String((card as { nodePlacement?: { nodeId?: unknown } }).nodePlacement?.nodeId ?? '');
+      byNode.set(nodeId, [...(byNode.get(nodeId) ?? []), { card, node }]);
+    }
+    const askOne = async (node: NodeCheckouts): Promise<{ checkouts: Checkout[]; complete: boolean } | undefined> => {
+      if (node.online && !node.online()) return undefined;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await Promise.race([
+          node.workBranches
+            ? node.workBranches()
+            : node.findCheckouts().then((checkouts) => ({ checkouts, complete: true })),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), nodeTimeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+      } catch {
+        return undefined;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    const perNode = await Promise.all(
+      [...byNode.values()].map(async (cards) => {
+        for (const [i, { card, node }] of cards.entries()) {
+          const answer = i < maxPerNode ? await askOne(node) : undefined;
+          if (answer?.checkouts.some(match)) return true;
+          if ((!answer || !answer.complete) && knownShared(card)) return true;
+        }
+        return false;
+      }),
+    );
+    return perNode.some(Boolean);
+  };
+}
+
 /** How long `settled` waits at most: past the interval a deferred run waits, plus the run itself. */
 export const RECONCILE_SETTLE_MAX_MS = 45_000;
 
@@ -101,6 +236,17 @@ export function sessionDirs(session: SessionLike | Record<string, unknown>, work
     .concat(Array.isArray(s.sourceWorkingDirs) ? s.sourceWorkingDirs : [])
     .filter((d): d is string => typeof d === 'string' && d.length > 0);
   return [...new Set(dirs)];
+}
+
+/**
+ * RN-7 (review R2 of #1611, G2 · R3, H1) — the repository a node card's placement names (`agent place <node>
+ * owner/repo`), lower case; undefined when it names none (a user's own placement, RN-3). When it names one, the card's
+ * GitHub lookups (its PRs, their files) are for that repository only, as its turn's git token is (RN-4a); when it names
+ * none, they are as for any card (the host's token reaches the same PRs through any main card's turn).
+ */
+export function nodePlacementRepo(session: object): string | undefined {
+  const repo = (session as { nodePlacement?: { repo?: unknown } | null }).nodePlacement?.repo;
+  return typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo.toLowerCase() : undefined;
 }
 
 /** When the session started: its recorded `startedAt`, else the epoch in its directory's name (`session_<ms>_<id>`). */
@@ -159,10 +305,25 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
   }
 
   async function reconcileOne(sessionKey: string, session: SessionLike, workingDirectory: string): Promise<void> {
+    // RN-7 — a node card's checkouts are its node's to read; never this host's folders (an offline node throws: nothing
+    // is looked for this time).
+    const onNode = session.nodePlacement !== undefined && session.nodePlacement !== null;
+    // Review R2 of #1611 (G2 · R3, H1): a placement that names its repository narrows GitHub to it; one that names none
+    // (a user's own) is looked up as any card.
+    const placementRepo = onNode ? nodePlacementRepo(session) : undefined;
+    const node = onNode ? deps.nodeCheckouts?.(session) : undefined;
+    if (onNode && !node) return;
     const dirs = sessionDirs(session, workingDirectory);
-    if (dirs.length === 0) return;
+    if (!node && dirs.length === 0) return;
     const start = sessionStartMs(session);
-    const checkouts = await deps.findCheckouts(dirs);
+    const checkouts = node
+      ? (await node.findCheckouts()).filter(
+          (c) => !placementRepo || `${c.owner}/${c.name}`.toLowerCase() === placementRepo,
+        )
+      : await deps.findCheckouts(dirs);
+    const containsCommit = node
+      ? (dir: string, sha: string) => node.containsCommit(dir, sha)
+      : (dir: string, sha: string) => deps.containsCommit(dir, sha);
     const asked = new Set<string>();
     let changed = false;
     for (const c of checkouts) {
@@ -214,7 +375,7 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
         const isNew = start !== undefined && Number.isFinite(created) && created >= start;
         // A candidate for the current link: this checkout's own PR — made after the session started, its head commit in
         // this checkout (a PR someone opened from a branch of the same name is not), and not yet on the card.
-        if (isNew && !onCard(session, link.url) && !!p.head_sha && (await deps.containsCommit(c.dir, p.head_sha))) {
+        if (isNew && !onCard(session, link.url) && !!p.head_sha && (await containsCommit(c.dir, p.head_sha))) {
           candidates.push({ link, open: link.status !== 'closed' && link.status !== 'merged', created });
         } else {
           history.push(link);
@@ -306,9 +467,8 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
 }
 
 // ── The real checkout finder ────────────────────────────────────────────────────────────────────────────────────────
-
-const MAX_CHECKOUTS = 20;
-const MAX_CHILDREN = 200;
+// The scan itself is shared with a node (RN-7, #1538 — `packages/remote-node/src/checkout-dirs.ts`); here it runs with this host's
+// git and skips a closed session's folder parked for its background delete (SSOT 2026-11-10 T1).
 
 // Only what git needs: no tokens from the host env, no global or system config (its token rewrite, credential helpers).
 const GIT_ENV = {
@@ -328,104 +488,28 @@ function git(dir: string, args: string[]): Promise<string | undefined> {
   });
 }
 
+const SCAN = { git, skipEntry: isParkedRemoval };
+
 /** Whether the checkout's HEAD contains `sha` (`git merge-base --is-ancestor`); false when the commit is unknown. */
-export async function gitContainsCommit(dir: string, sha: string): Promise<boolean> {
-  if (!/^[0-9a-f]{7,64}$/i.test(sha)) return false;
-  return (await git(dir, ['merge-base', '--is-ancestor', sha, 'HEAD'])) !== undefined;
-}
-
-async function isCheckout(dir: string): Promise<boolean> {
-  try {
-    await fs.lstat(path.join(dir, '.git'));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// `https://[user[:token]@]github.com/o/r[.git]` or `git@github.com:o/r[.git]` — read from the raw config value
-// (`git remote get-url` would apply the host's token rewrite).
-const GITHUB_REMOTE =
-  /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
-
-/** `{ owner, name }` of a raw `remote.origin.url` value on github.com; undefined for anything else. */
-export function githubRemoteOf(url: string | undefined): { owner: string; name: string } | undefined {
-  const m = url?.trim().match(GITHUB_REMOTE);
-  return m ? { owner: m[1], name: m[2] } : undefined;
+export function gitContainsCommit(dir: string, sha: string): Promise<boolean> {
+  return containsCommitWith(git, dir, sha);
 }
 
 /**
- * The git checkouts in `dirs`, their immediate children, and the worktrees those repositories list under `dirs`
- * (`.claude/worktrees/…`) — any branch, any remote. At most `max` repositories are asked for their worktrees; `complete`
- * says whether every candidate directory was read (a dir past MAX_CHILDREN, or one that could not be read, is not).
- * Shared by the PR reconcile (#833) and the code-changes collector (.prd/27 §4).
+ * The git checkouts in `dirs`, their immediate children, and the worktrees those repositories list under `dirs` — any
+ * branch, any remote (`listCheckoutDirsWith`). Shared by the PR reconcile (#833) and the code-changes collector.
  */
-export async function listCheckoutDirs(
-  dirs: string[],
-  max = MAX_CHECKOUTS,
-): Promise<{ dirs: string[]; complete: boolean }> {
-  const roots = [...new Set(dirs)].map((d) => path.resolve(d));
-  const candidates: string[] = [];
-  // Whether every directory was read: a dir past MAX_CHILDREN or one that could not be read (not merely absent)
-  // leaves the scan incomplete — a caller asking "does anyone else have this branch" must then assume yes.
-  let read = true;
-  for (const root of roots) {
-    if (await isCheckout(root)) candidates.push(root);
-    let entries: string[] = [];
-    try {
-      // A closed session's folder parked for its background delete is nobody's checkout (SSOT 2026-11-10 T1).
-      const dirsOnly = (await fs.readdir(root, { withFileTypes: true })).filter(
-        (e) => e.isDirectory() && !isParkedRemoval(e.name),
-      );
-      if (dirsOnly.length > MAX_CHILDREN) read = false;
-      entries = dirsOnly.slice(0, MAX_CHILDREN).map((e) => path.join(root, e.name));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') read = false;
-      continue;
-    }
-    for (const child of entries) if (await isCheckout(child)) candidates.push(child);
-  }
-  // The worktrees a found repository lists (`git worktree list`), when they sit under one of the dirs.
-  // git reports real paths (`/private/var/…` on macOS): compare against the dirs as given and as resolved.
-  const bases = [...roots, ...(await Promise.all(roots.map((r) => fs.realpath(r).catch(() => r))))];
-  const under = (p: string) => bases.some((r) => p === r || p.startsWith(`${r}${path.sep}`));
-  const seen = new Set(await Promise.all(candidates.map((c) => fs.realpath(c).catch(() => c))));
-  for (const repo of [...new Set(candidates)].slice(0, max)) {
-    const list = await git(repo, ['worktree', 'list', '--porcelain']);
-    for (const line of (list ?? '').split('\n')) {
-      const wt = line.startsWith('worktree ') ? path.resolve(line.slice('worktree '.length)) : undefined;
-      if (!wt || seen.has(wt) || !under(wt)) continue;
-      seen.add(wt);
-      candidates.push(wt);
-    }
-  }
-  return { dirs: [...new Set(candidates)], complete: read };
+export function listCheckoutDirs(dirs: string[], max = MAX_CHECKOUTS): Promise<{ dirs: string[]; complete: boolean }> {
+  return listCheckoutDirsWith(dirs, max, SCAN);
 }
 
-/**
- * The git checkouts {@link listCheckoutDirs} finds whose current branch is a work branch (not main, master, deploy/*, or
- * a detached HEAD) on a GitHub remote. At most `max` directories are read; `complete` says whether every candidate was.
- * `stop` ends the scan at the first checkout it accepts.
- */
-export async function scanGitCheckouts(
+/** The work-branch checkouts on a GitHub remote under `dirs` (`scanGitCheckoutsWith`). */
+export function scanGitCheckouts(
   dirs: string[],
   max = MAX_CHECKOUTS,
   stop?: (c: Checkout) => boolean,
 ): Promise<{ checkouts: Checkout[]; complete: boolean }> {
-  const { dirs: unique, complete: read } = await listCheckoutDirs(dirs, max);
-  const out: Checkout[] = [];
-  for (const dir of unique.slice(0, max)) {
-    const branch = await git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-    if (!branch || /^(?:main|master)$/.test(branch) || branch.startsWith('deploy/')) continue;
-    const remote = githubRemoteOf(await git(dir, ['config', '--get', 'remote.origin.url']));
-    if (!remote) continue;
-    const sha = await git(dir, ['rev-parse', 'HEAD']);
-    if (!sha) continue;
-    const c = { dir, owner: remote.owner, name: remote.name, branch, sha };
-    out.push(c);
-    if (stop?.(c)) return { checkouts: out, complete: true };
-  }
-  return { checkouts: out, complete: read && unique.length <= max };
+  return scanGitCheckoutsWith(dirs, max, SCAN, stop);
 }
 
 /** The work-branch checkouts under `dirs` (see {@link scanGitCheckouts}). */

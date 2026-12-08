@@ -37,7 +37,7 @@ import {
   setProgress,
   type WorkQueueHolder,
 } from '@soma/process-shared/work-queue/ledger.js';
-import { RUN_ISSUE_STATUSES, RUN_ISSUES_MAX } from '@soma/process-shared/work-queue/run.js';
+import { RUN_ISSUE_STATUSES, RUN_ISSUES_MAX, RUN_NOTIFY_MAX } from '@soma/process-shared/work-queue/run.js';
 import { WORK_QUEUE_FILE, WorkQueueStore, workQueueStoreAvailable } from '@soma/process-shared/work-queue/store.js';
 
 const logger = new StderrLogger('WorkQueueMCP');
@@ -160,9 +160,11 @@ export const WORK_QUEUE_TOOLS: WorkQueueToolDefinition[] = [
       "Report how far your entry's run got, so its channel thread (on lanes that have one) stays current: started = " +
       'true when the QA work really starts, total = ' +
       "issues it checks, cases = test cases planned, issues = each issue's status " +
-      `(${RUN_ISSUE_STATUSES.join(' · ')}; at most ${RUN_ISSUES_MAX} issues per run), report = the http(s) link of ` +
-      'the live or final report. Send only what ' +
-      'changed — fields you leave out keep their value; an issue you name takes its new status. Call it after you ' +
+      `(${RUN_ISSUE_STATUSES.join(' · ')}; at most ${RUN_ISSUES_MAX} issues per run) and, when you know them, the ` +
+      'people who must act on it (`notify`: Slack IDs — the host mentions them once, in the result reply it posts ' +
+      'when the run ends), report = the http(s) link of the live or final report. Send only what ' +
+      'changed — fields you leave out keep their value; an issue you name takes its new status and keeps its ' +
+      '`notify` unless you send one. Call it after you ' +
       'plan the run, after each issue, and when the report is up. Only the thread holding the entry reports. The ' +
       'answer names the channel thread the host keeps for the entry (`thread`: channel, ts) once there is one — a ' +
       'producer that can post to that channel replies there rather than opening a second root.',
@@ -185,6 +187,15 @@ export const WORK_QUEUE_TOOLS: WorkQueueToolDefinition[] = [
             properties: {
               key: { type: 'string' },
               status: { type: 'string', enum: [...RUN_ISSUE_STATUSES] },
+              notify: {
+                type: 'array',
+                items: { type: 'string' },
+                maxItems: RUN_NOTIFY_MAX,
+                description:
+                  "Slack user (U…/W…) or user-group (S…) IDs to mention for this issue in the run's result reply — " +
+                  'the people who must act on it (e.g. its owner). The host mentions them once, in the result reply ' +
+                  'only; omit to keep the earlier list, [] to clear.',
+              },
             },
             required: ['key', 'status'],
             additionalProperties: false,

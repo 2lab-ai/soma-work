@@ -2526,6 +2526,7 @@
   "등록 토큰은 한 시간에 몇 번까지만 만들 수 있습니다. {0}분 뒤에 다시 해 보세요.": "Only a few registration tokens can be made per hour. Try again in {0} min.",
   "노드 카드에서는 아직 지원 안 함 — 프로세스 보기 · 일시정지 (RN-6)": "Not supported on a node card yet — process view · pause (RN-6)",
   "노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)": "Not supported on a node card yet — code changes · PR links · file view (RN-7)",
+  "노드 오프라인": "Node offline",
   "노드 카드에서는 아직 지원 안 함 — 문맥 되감기 (RN-8)": "Not supported on a node card yet — context rollback (RN-8)",
   "💡 노드 카드에서는 아직 지원 안 함 — 문맥 되감기 (RN-8)": "💡 Not supported on a node card yet — context rollback (RN-8)",
   "배치 기록의 고정 시각이 손상됨": "the placement record's pinned time is damaged",

@@ -700,6 +700,240 @@ describe('LaneThreads — a run that ends with issues left hands them to the QA 
   });
 });
 
+describe("LaneThreads — each issue's people (notify) are mentioned once, in the run's result reply", () => {
+  const REPORT = 'https://reports.example/staging-20260310-1420.html';
+  const GROUP = '<!subteam^S0QAGROUP1|qa-team>';
+  const LEFT = '수동 확인 필요';
+  const ASKED = '확인 요청';
+  const link = (key: string) => `<https://tracker.example/browse/${key}|${key}>`;
+  type Issue = { key: string; status: string; notify?: string[] };
+
+  function report(l: WorkQueueLedger, id: string, progress: Record<string, unknown>, now: number): WorkQueueLedger {
+    const r = setProgress(l, { id, actor: A, progress }, now);
+    if (!r.result.ok) throw new Error(JSON.stringify(r.result));
+    return r.ledger;
+  }
+
+  /**
+   * One batch (`keys`, by default the issues reported): looked at when it lines up, when it starts and reports
+   * `issues`, and when it ends as `end` says — so its root is posted and edited with the people already named. The one
+   * result reply, split into lines.
+   */
+  async function endRun(issues: Issue[], end: Omit<EndRequest, 'id'>, keys = issues.map((i) => i.key)) {
+    const h = harness();
+    let l = enter(emptyLedger(), A, keys, T0);
+    await h.threads.sync(l);
+    l = report(l, 'wq-1', { started: true, report: REPORT, issues }, T0);
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', ...end }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    return { h, l, text: results[0].text, lines: results[0].text.split('\n') };
+  }
+
+  /** A text with the thread's random nonce taken out of its marks, so two runs can be compared byte for byte. */
+  const unmarked = (text: string) => text.replace(/\[wq-(\d+) [0-9a-f]{6}/g, '[wq-$1 NONCE');
+  /** Every text the root ever had: its post, then each edit. */
+  const rootTexts = (h: ReturnType<typeof harness>) =>
+    h.calls.filter((c) => c.op === 'update' || !c.threadTs).map((c) => unmarked(c.text));
+
+  it('a finished run: the people of a passed and a failed issue are asked to take the result on — a list of their own', async () => {
+    const { h, lines } = await endRun(
+      [
+        { key: 'ABC-1', status: 'passed', notify: ['U0000000001'] },
+        { key: 'ABC-2', status: 'failed', notify: ['U0000000002', 'W0000000001'] },
+        { key: 'ABC-3', status: 'skipped' },
+      ],
+      { end: 'done', actor: A },
+    );
+    expect(lines[0]).toMatch(RESULT_MARK);
+    expect(lines[0]).toContain('QA 완료 — 실패 1');
+    expect(lines.slice(1)).toEqual([
+      `${ASKED} 2건 — 결과를 보고 다음 단계로 옮길 사람`,
+      `• ${link('ABC-1')} — 통과 · <@U0000000001>`,
+      `• ${link('ABC-2')} — 실패 · <@U0000000002> <@W0000000001>`,
+    ]);
+    // Nothing is left, so the lane's group is not called again: its one call is the start.
+    expect(h.posted.filter((p) => p.text.includes(GROUP)).map((p) => START_MARK.test(p.text))).toEqual([true]);
+  });
+
+  it('a run given back with issues left: only the lines of the issues that name someone end with their people', async () => {
+    const { text, lines } = await endRun(
+      [
+        { key: 'ABC-1', status: 'passed' },
+        { key: 'ABC-2', status: 'running', notify: ['U0000000001'] },
+        { key: 'ABC-3', status: 'blocked' },
+        { key: 'ABC-4', status: 'waiting', notify: ['W0000000001', 'U0000000002'] },
+      ],
+      { end: 'released', actor: 'host', reason: 'holder-idle' },
+      ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4', 'ABC-5'],
+    );
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} ${LEFT} 4건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-2')} — 진행 중 · <@U0000000001>`,
+      `• ${link('ABC-3')} — 막힘`,
+      `• ${link('ABC-4')} — 대기 · <@W0000000001> <@U0000000002>`,
+      `• ${link('ABC-5')} — 대기`,
+    ]);
+    // The settled issue names nobody: there is no second list.
+    expect(text).not.toContain(ASKED);
+  });
+
+  it('a user group is mentioned as a group (subteam), a user as a user; the issues left come first, then the settled ones', async () => {
+    const { lines } = await endRun(
+      [
+        { key: 'ABC-1', status: 'failed', notify: ['S0000000001'] },
+        { key: 'ABC-2', status: 'blocked', notify: ['S0000000002', 'U0000000001'] },
+        { key: 'ABC-3', status: 'skipped', notify: ['U0000000002', 'S0000000001'] },
+      ],
+      { end: 'done', actor: A },
+    );
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} ${LEFT} 1건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-2')} — 막힘 · <!subteam^S0000000002> <@U0000000001>`,
+      `${ASKED} 2건 — 결과를 보고 다음 단계로 옮길 사람`,
+      `• ${link('ABC-1')} — 실패 · <!subteam^S0000000001>`,
+      `• ${link('ABC-3')} — 보류 · <@U0000000002> <!subteam^S0000000001>`,
+    ]);
+  });
+
+  it("the lane group keeps its own rule: a run cancelled before it started calls no group — its issues' people are still named", async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), B, ['ABC-9'], T0, null);
+    l = enter(l, A, ['ABC-1', 'ABC-2'], T0);
+    l = report(l, 'wq-2', { issues: [{ key: 'ABC-1', status: 'waiting', notify: ['U0000000001'] }] }, T0);
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-2', end: 'cancelled', actor: A, reason: '배포 롤백' }, T0 + 1).ledger;
+    await h.threads.sync(l);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(results[0].text.split('\n').slice(1)).toEqual([
+      `${LEFT} 2건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-1')} — 대기 · <@U0000000001>`,
+      `• ${link('ABC-2')} — 대기`,
+    ]);
+    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+  });
+
+  it('a run that names nobody gets, byte for byte, the reply it always got — one line, or the issues left under the group', async () => {
+    const settled = await endRun(
+      [
+        { key: 'ABC-1', status: 'passed' },
+        { key: 'ABC-2', status: 'failed' },
+        { key: 'ABC-3', status: 'skipped' },
+      ],
+      { end: 'done', actor: A },
+    );
+    expect(unmarked(settled.text)).toBe(
+      `*결과* [wq-1 NONCE result] — QA 완료 — 실패 1 · 1분. 끝난 이슈 3/3: 통과 1 · 실패 1 · 보류 1 · <${REPORT}|최종 QA 리포트>`,
+    );
+    const left = await endRun(
+      [
+        { key: 'ABC-1', status: 'passed' },
+        { key: 'ABC-2', status: 'failed' },
+        { key: 'ABC-3', status: 'blocked' },
+        { key: 'ABC-4', status: 'waiting' },
+      ],
+      { end: 'released', actor: 'host', reason: 'holder-idle' },
+      ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4', 'ABC-5'],
+    );
+    expect(unmarked(left.text)).toBe(
+      [
+        `*결과* [wq-1 NONCE result] — QA 중단 · 1분: 세션이 일을 하지 않음. 끝난 이슈 3/5: 통과 1 · 실패 1 · 막힘 1 · <${REPORT}|최종 QA 리포트>`,
+        `${GROUP} ${LEFT} 3건 — 자동 QA 가 끝내지 못한 이슈`,
+        `• ${link('ABC-3')} — 막힘`,
+        `• ${link('ABC-4')} — 대기`,
+        `• ${link('ABC-5')} — 대기`,
+      ].join('\n'),
+    );
+  });
+
+  it('people named and then cleared (`[]`) leave the reply as if nobody was ever named', async () => {
+    const issues: Issue[] = [
+      { key: 'ABC-1', status: 'failed' },
+      { key: 'ABC-2', status: 'blocked' },
+    ];
+    const never = await endRun(issues, { end: 'done', actor: A });
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2'], T0);
+    const named = issues.map((i) => ({ ...i, notify: ['U0000000001', 'S0000000001'] }));
+    l = report(l, 'wq-1', { started: true, report: REPORT, issues: named }, T0);
+    await h.threads.sync(l);
+    l = report(l, 'wq-1', { issues: issues.map((i) => ({ ...i, notify: [] })) }, T0 + 1);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const cleared = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(cleared).toHaveLength(1);
+    expect(unmarked(cleared[0].text)).toBe(unmarked(never.text));
+    expect(h.posted.some((p) => /U0000000001|S0000000001/.test(p.text))).toBe(false);
+  });
+
+  it('the root never carries them: every text it ever had is the same with or without people named — each is mentioned in the result reply only, once', async () => {
+    const issues = (people: boolean): Issue[] => [
+      { key: 'ABC-1', status: 'passed', ...(people ? { notify: ['U0000000001'] } : {}) },
+      { key: 'ABC-2', status: 'failed', ...(people ? { notify: ['U0000000002', 'S0000000001'] } : {}) },
+      { key: 'ABC-3', status: 'blocked', ...(people ? { notify: ['W0000000001'] } : {}) },
+    ];
+    const named = await endRun(issues(true), { end: 'done', actor: A });
+    const nobody = await endRun(issues(false), { end: 'done', actor: A });
+    // Posted when it lined up, edited when it started and reported (the people already named), edited when it ended.
+    expect(rootTexts(named.h)).toHaveLength(3);
+    expect(rootTexts(named.h)).toEqual(rootTexts(nobody.h));
+    for (const text of rootTexts(named.h)) expect(text).not.toMatch(/<@|<!subteam/);
+    // The start reply calls the lane's group and nobody else.
+    const start = named.h.posted.filter((p) => START_MARK.test(p.text));
+    expect(start).toHaveLength(1);
+    expect(start[0].text).not.toMatch(/<@|S0000000001/);
+    for (const mention of ['<@U0000000001>', '<@U0000000002>', '<!subteam^S0000000001>', '<@W0000000001>']) {
+      const messages = named.h.posted.filter((p) => p.text.includes(mention));
+      expect(messages.map((p) => RESULT_MARK.test(p.text))).toEqual([true]);
+      expect(messages[0].text.split(mention)).toHaveLength(2);
+    }
+    // Another look, and a restart, send nothing more: nobody is called twice.
+    const n = named.h.calls.length;
+    await named.h.threads.sync(named.l);
+    await named.h.make().sync(named.l);
+    expect(named.h.calls.length).toBe(n);
+  });
+
+  it('an odd stored list (a ledger handed over without its reader) mentions only the IDs in it — never markup, never a throw', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2', 'ABC-3'], T0);
+    l = report(
+      l,
+      'wq-1',
+      {
+        started: true,
+        issues: [
+          { key: 'ABC-1', status: 'failed' },
+          { key: 'ABC-2', status: 'blocked' },
+          { key: 'ABC-3', status: 'passed' },
+        ],
+      },
+      T0,
+    );
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    const odd = JSON.parse(JSON.stringify(l)) as WorkQueueLedger;
+    const stored = odd.records[0].progress?.issues as Array<{ notify?: unknown }>;
+    stored[0].notify = ['<!channel>', 'U0000000001', 7, '<@U0000000002>', 'U0000000001'];
+    stored[1].notify = '<!everyone>';
+    stored[2].notify = ['<!here>', null];
+    await h.threads.sync(odd);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(results[0].text.split('\n').slice(1)).toEqual([
+      `${GROUP} ${LEFT} 1건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-2')} — 막힘`,
+      // The passed issue's list reads as nobody: it is not asked about.
+      `${ASKED} 1건 — 결과를 보고 다음 단계로 옮길 사람`,
+      `• ${link('ABC-1')} — 실패 · <@U0000000001>`,
+    ]);
+    for (const p of h.posted) expect(p.text).not.toMatch(/<!channel>|<!everyone>|<!here>|U0000000002/);
+  });
+});
+
 describe('LaneThreads — the model error that stopped a run is shown, verbatim', () => {
   const ERROR = 'API Error: Request rejected (429) · example';
   const SHOWN = `\`${ERROR}\``;

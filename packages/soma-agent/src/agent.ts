@@ -82,6 +82,7 @@ import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import { runnablePath, TURN_TEMP_ROOTS } from './node-env';
 import { materializeProfile, programFolders } from './node-profile';
+import { createNodeReadServer } from './node-reads';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { type AgentPaths, agentHomeOf } from './paths';
 import { createTurnProcessHost, nodeTurnProcessDeps, type TurnProcessDeps } from './turn-processes';
@@ -906,6 +907,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const send = (frame: ControlFrame) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(encodeControlFrame(frame));
     };
+    // RN-7 (#1538) — the main side's reads of a card folder on this connection: each answered at once, never dropped.
+    const reads = createNodeReadServer({ workRoot: credentials.workRoot, send, log });
     const abandon = (why: string) => {
       lastError = why;
       log(`control: ${why}`);
@@ -981,6 +984,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
           accept();
           void openChannel(frame).catch((error) => log(`channel ${frame.channelId}: ${(error as Error).message}`));
           return;
+        case 'read':
+        case 'read-next':
+          // The main side may read as soon as it has the hello — before its pong to the node's ping arrives.
+          if (!helloSent) return abandon(`protocol: ${frame.type} before the challenge`);
+          accept();
+          reads.take(frame);
+          return;
         case 'turn-ended-ack':
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');
           acknowledged(frame);
@@ -1001,6 +1011,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     socket.on('close', () => {
       clearInterval(heartbeat);
+      reads.close();
       if (control === socket) control = undefined;
       if (accepted === socket) accepted = undefined;
       if (finishing) return;
