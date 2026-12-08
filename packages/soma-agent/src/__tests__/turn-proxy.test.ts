@@ -230,6 +230,41 @@ describe('the node’s loopback turn proxy', () => {
       expect(fs.existsSync(path.join(root, 'card', 'm1', '.git', 'hooks'))).toBe(false);
     }, 30_000);
 
+    it('#1647 — the turn’s `git clone` keeps the clone’s git folder in `.git-dirs/` beside it; other commands are git’s own', async () => {
+      fs.mkdirSync(path.join(root, 'home'));
+      const card = path.join(root, 'card');
+      fs.mkdirSync(card);
+      const { turn } = fakeTurn();
+      const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }) as Record<string, string>);
+      const script = [
+        'set -e',
+        `cd '${card}'`,
+        'git init -q --bare origin.git',
+        'git clone -q origin.git m1 2>/dev/null',
+        'git clone -q --bare origin.git kept-bare.git 2>/dev/null',
+        'cd m1',
+        'git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m m1',
+        'git push -q -u origin HEAD:refs/heads/m1',
+        'echo "gitdir=$(git rev-parse --absolute-git-dir)"',
+        'echo "pushed=$(git -C ../origin.git rev-parse refs/heads/m1)"',
+        'echo "upstream=$(git rev-parse --abbrev-ref @{upstream})"',
+      ].join('\n');
+      const ran = await run('/bin/sh', ['-c', script], env, '');
+      expect(ran.stderr).toBe('');
+      expect(ran.code).toBe(0);
+      const gitdir = /gitdir=(\S+)/.exec(ran.stdout)?.[1] ?? '';
+      expect(path.dirname(gitdir)).toBe(path.join(fs.realpathSync(card), '.git-dirs'));
+      expect(path.basename(gitdir)).toMatch(/^clone-/);
+      expect(fs.statSync(path.join(card, 'm1', '.git')).isFile()).toBe(true);
+      expect(fs.existsSync(path.join(gitdir, 'hooks'))).toBe(false);
+      expect(ran.stdout).toMatch(/pushed=[0-9a-f]{40}/);
+      // `push -u` wrote the clone's config (its upstream): the write the CLI's sandbox refuses under a `.git/config`.
+      expect(ran.stdout).toContain('upstream=origin/m1');
+      // A bare clone (and every other command) is git's own.
+      expect(fs.existsSync(path.join(card, 'kept-bare.git', 'config'))).toBe(true);
+      expect(fs.readdirSync(path.join(card, '.git-dirs'))).toHaveLength(1);
+    }, 30_000);
+
     it('gh gets the same helper token in its environment only', async () => {
       fs.mkdirSync(path.join(root, 'home'));
       const fakeBin = path.join(root, 'fake-bin');

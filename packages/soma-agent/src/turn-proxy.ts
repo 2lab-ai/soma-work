@@ -119,6 +119,41 @@ export GH_TOKEN
 exec "$real" "$@"
 `;
 
+/**
+ * #1647 — the turn's `git` (first on the CLI's PATH, as `gh` is): `git clone` keeps the clone's git folder in
+ * `.git-dirs/` beside it (`--separate-git-dir`; the clone's `.git` is a file naming it), every other command is git's
+ * own. The Claude Code CLI's sandbox refuses every write to a `.git/config` or under a `.git/hooks` below its working
+ * folder — the card's folder, a node card's only write root — and no setting of the pinned CLI lifts it, so a plain
+ * clone there failed (`could not lock config file …/.git/config: Operation not permitted`). The git folder under
+ * another name is written; a checkout made before (or with `--bare`, `--mirror`, its own `--separate-git-dir`, or
+ * git's global options first) is left as git makes it.
+ */
+export const GIT_WRAPPER = `#!/bin/sh
+# soma-agent git wrapper (#1647): a clone keeps its git folder in .git-dirs/ beside it; everything else is git's own.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+real=
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  [ -n "$dir" ] || continue
+  resolved=$(CDPATH= cd -- "$dir" 2>/dev/null && pwd -P) || continue
+  [ "$resolved" = "$here" ] && continue
+  if [ -x "$dir/git" ] && [ ! -d "$dir/git" ]; then real="$dir/git"; break; fi
+done
+IFS=$old_ifs
+[ -n "$real" ] || { echo "soma-agent: git is not installed on this node" >&2; exit 127; }
+[ "$1" = clone ] || exec "$real" "$@"
+for arg in "$@"; do
+  case $arg in
+    --bare | --mirror | --separate-git-dir | --separate-git-dir=*) exec "$real" "$@" ;;
+  esac
+done
+store=$PWD/.git-dirs
+{ mkdir -p "$store" && gitdir=$(mktemp -d "$store/clone-XXXXXX") && rmdir "$gitdir"; } 2>/dev/null || exec "$real" "$@"
+shift
+exec "$real" clone --separate-git-dir="$gitdir" "$@"
+`;
+
 /** A turn's data connection, as the proxy uses it: frames to the main side. */
 export interface TurnLink {
   /** Send a frame of the turn's `api` or `rpc` channel; false when the connection is closed. */
@@ -298,6 +333,7 @@ export async function startTurnProxy(options: {
   const helperPath = path.join(binDir, GIT_HELPER_NAME);
   writeExecutable(helperPath, GIT_HELPER);
   writeExecutable(path.join(binDir, 'gh'), GH_WRAPPER);
+  writeExecutable(path.join(binDir, 'git'), GIT_WRAPPER);
   if (options.selfCommand && options.selfCommand.length > 0) {
     writeExecutable(path.join(binDir, RELAY_PROGRAM), selfWrapper(options.selfCommand));
   } else {
