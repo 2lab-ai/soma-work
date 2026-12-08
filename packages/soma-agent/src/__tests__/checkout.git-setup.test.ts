@@ -231,6 +231,45 @@ describe("review K8' — the checkout's git setup, read by the node at every spa
     });
   });
 
+  // Review R4 L1 · L2 — an include or a program is placed as the system resolves it: a link outside the checkout to a file
+  // not made yet inside it is placed where that file would be made (a turn makes it), and a `..` after a linked folder is
+  // taken from where the link leads, not collapsed first.
+  it('review R4 L1: an include or a filter through an outside link to a file not made yet in the checkout is refused', async () => {
+    const repo = checkout();
+    const outside = path.join(base, 'outside-l1');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.symlinkSync(path.join(repo, 'later.gitconfig'), path.join(outside, 'inc.gitconfig'));
+    git(repo, 'config', 'include.path', path.join(outside, 'inc.gitconfig'));
+    const include = await checkNodeCheckout({ root, path: repo }, places);
+    expect(include).toMatchObject({ problem: expect.stringContaining("git's include.path") });
+    expect(include).toMatchObject({ problem: expect.stringContaining(path.join(repo, 'later.gitconfig')) });
+    git(repo, 'config', '--unset', 'include.path');
+    fs.symlinkSync(path.join(repo, 'later.sh'), path.join(outside, 'clean.sh'));
+    git(repo, 'config', 'filter.fmt.clean', path.join(outside, 'clean.sh'));
+    const filter = await checkNodeCheckout({ root, path: repo }, places);
+    expect(filter).toMatchObject({ problem: expect.stringContaining("git's filter.fmt.clean") });
+    expect(filter).toMatchObject({ problem: expect.stringContaining(path.join(repo, 'later.sh')) });
+  });
+
+  it('review R4 L2: a `..` after a linked folder leads where the system takes it — an include and a filter into the checkout are refused', async () => {
+    const repo = checkout();
+    fs.mkdirSync(path.join(repo, 'sub'));
+    fs.writeFileSync(path.join(repo, 'tool.sh'), '#!/bin/sh\ncat\n', { mode: 0o755 });
+    const outside = path.join(base, 'outside-l2');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.symlinkSync(path.join(repo, 'sub'), path.join(outside, 'into'));
+    // Collapsed first, `<outside>/into/../x` is `<outside>/x`; the system reads `<repo>/x`.
+    git(repo, 'config', 'include.path', `${outside}/into/../x.gitconfig`);
+    const include = await checkNodeCheckout({ root, path: repo }, places);
+    expect(include).toMatchObject({ problem: expect.stringContaining("git's include.path") });
+    expect(include).toMatchObject({ problem: expect.stringContaining(path.join(repo, 'x.gitconfig')) });
+    git(repo, 'config', '--unset', 'include.path');
+    git(repo, 'config', 'filter.fmt.clean', `${outside}/into/../tool.sh`);
+    const filter = await checkNodeCheckout({ root, path: repo }, places);
+    expect(filter).toMatchObject({ problem: expect.stringContaining("git's filter.fmt.clean") });
+    expect(filter).toMatchObject({ problem: expect.stringContaining(path.join(repo, 'tool.sh')) });
+  });
+
   it('.git/config as a link to a file in the checkout is refused', async () => {
     const repo = checkout();
     fs.renameSync(path.join(repo, '.git', 'config'), path.join(repo, 'config.tracked'));

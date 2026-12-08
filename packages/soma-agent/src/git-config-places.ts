@@ -60,22 +60,63 @@ function realOrNearest(p: string): string {
   return p;
 }
 
+/** Places, each a real path — or why they cannot be given for certain. */
+export type Placed = { readonly places: readonly string[] } | { readonly unsure: string };
+
+/** Most links followed on one path (as the system: past that, it gives up too). */
+const MAX_LINKS = 40;
+
 /**
- * Where an absolute `p` leads, as real paths (case and all, as the disk spells them): each link on its way (a turn
- * writing the folder of one re-points it) and where it lands — or, when it cannot be followed to its end (a name not
- * there yet), where it would be.
+ * Where an absolute `p` leads, walked as the system resolves it — name by name, a link followed before a `..` after it is
+ * applied (review R4 L2: collapsed first, a `..` after a linked folder places outside the checkout a file the system
+ * finds inside) — as real paths (case and all, as the disk spells them): each link on its way (a turn writing the folder
+ * of one re-points it) and where it lands. A name not there (yet), or not looked into: where it would be, the rest of the
+ * path below it (review R4 L1: a link to a file not made yet is placed where that file would be made, not at the link —
+ * whoever writes there makes it). Not placed for certain: a `..` after such a name (where it leads depends on what is
+ * made there), more than {@link MAX_LINKS} links, a link that cannot be read.
  */
-export function placesOf(p: string): string[] {
-  const walked = resolutionPlaces(p);
-  if (!walked) return [realOrNearest(p)];
-  const last = walked.length - 1;
-  return [
-    ...new Set(
-      walked.map((place, i) =>
-        i === last ? realOrNearest(place) : path.join(realOrNearest(path.dirname(place)), path.basename(place)),
-      ),
-    ),
-  ];
+export function placesOf(p: string): Placed {
+  if (!path.isAbsolute(p)) return { unsure: 'a path that is not absolute' };
+  const places: string[] = [];
+  let pending = p.split('/').filter(Boolean);
+  let at = '/';
+  let links = 0;
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    if (name === '.') continue;
+    if (name === '..') {
+      // `at` is a real folder (every link before it followed): its parent is where the system goes.
+      at = path.dirname(at);
+      continue;
+    }
+    const next = path.join(at, name);
+    let isLink: boolean;
+    try {
+      isLink = fs.lstatSync(next).isSymbolicLink();
+    } catch {
+      const rest = pending.filter((n) => n !== '.');
+      if (rest.includes('..')) return { unsure: `${next} is not there, and a \`..\` after it leads where it will be` };
+      places.push(realOrNearest(path.join(next, ...rest)));
+      return { places: [...new Set(places)] };
+    }
+    if (!isLink) {
+      at = next;
+      continue;
+    }
+    places.push(path.join(realOrNearest(at), name));
+    links += 1;
+    if (links > MAX_LINKS) return { unsure: `more than ${MAX_LINKS} links on its way` };
+    let target: string;
+    try {
+      target = fs.readlinkSync(next);
+    } catch {
+      return { unsure: `its link ${next} cannot be read` };
+    }
+    if (path.isAbsolute(target)) at = '/';
+    pending = [...target.split('/').filter(Boolean), ...pending];
+  }
+  places.push(realOrNearest(at));
+  return { places: [...new Set(places)] };
 }
 
 /** `value` with git's `~/` expanded from `home` — or why it cannot be (`~user/`, `%(prefix)/`). */
@@ -86,7 +127,8 @@ export function expandGitPath(
   if (value.startsWith('%(prefix)/')) return { unsure: 'it names a place relative to where git is installed' };
   if (value === '~' || value.startsWith('~/')) {
     if (!home || !path.isAbsolute(home)) return { unsure: 'it names the home, which this node does not know' };
-    return { path: path.join(home, value.slice(1)) };
+    // Joined as git joins it — not normalized: a `..` is the system's to take, after the links before it (review R4 L2).
+    return { path: `${home}${value.slice(1)}` };
   }
   if (value.startsWith('~')) return { unsure: "it names another user's home" };
   return { path: value };
@@ -117,9 +159,14 @@ export function includePlaces(
         out.push({ key: entry.key, unsure: 'a relative path named outside a configuration file' });
         continue;
       }
-      target = path.resolve(path.dirname(path.resolve(options.cwd, entry.origin.slice('file:'.length))), target);
+      // Joined as git joins it, not normalized (review R4 L2).
+      const origin = entry.origin.slice('file:'.length);
+      target = `${path.dirname(path.isAbsolute(origin) ? origin : `${options.cwd}/${origin}`)}/${target}`;
     }
-    out.push({ key: entry.key, places: placesOf(path.normalize(target)) });
+    const placed = placesOf(target);
+    out.push(
+      'unsure' in placed ? { key: entry.key, unsure: placed.unsure } : { key: entry.key, places: placed.places },
+    );
   }
   return out;
 }
@@ -238,8 +285,6 @@ export interface ProgramSearch {
   readonly execPath?: string;
 }
 
-type Placed = { readonly places: readonly string[] } | { readonly unsure: string };
-
 function isProgram(p: string): boolean {
   try {
     if (!fs.statSync(p).isFile()) return false;
@@ -256,11 +301,12 @@ function isProgram(p: string): boolean {
  * there would be found first) and, when it is nowhere, each folder searched. Each with the links on its way.
  */
 function programAt(word: string, search: ProgramSearch, first: readonly string[] = []): Placed {
-  if (word.startsWith('/')) return { places: placesOf(path.normalize(word)) };
+  // Not normalized: a `..` is taken where the links before it lead, as the system takes it (review R4 L2).
+  if (word.startsWith('/')) return placesOf(word);
   if (word.includes('/')) {
     // From the folder git runs in — the checkout, or one inside it: a `..` would make where it leads depend on that.
     if (word.split('/').includes('..')) return { unsure: 'a relative path that climbs out of where git runs' };
-    return { places: placesOf(path.resolve(search.cwd, word)) };
+    return placesOf(`${search.cwd}/${word}`);
   }
   const places: string[] = [];
   for (const entry of [...first, ...search.pathEnv.split(':')]) {
@@ -268,9 +314,11 @@ function programAt(word: string, search: ProgramSearch, first: readonly string[]
     if (!path.isAbsolute(folder) && folder.split('/').includes('..')) {
       return { unsure: 'the PATH names a folder that climbs out of where git runs' };
     }
-    const candidate = path.resolve(search.cwd, folder, word);
-    if (isProgram(candidate)) return { places: [...new Set([...places, ...placesOf(candidate)])] };
-    places.push(...placesOf(candidate));
+    const candidate = `${path.isAbsolute(folder) ? folder : `${search.cwd}/${folder}`}/${word}`;
+    const placed = placesOf(candidate);
+    if ('unsure' in placed) return placed;
+    if (isProgram(candidate)) return { places: [...new Set([...places, ...placed.places])] };
+    places.push(...placed.places);
   }
   if (places.length === 0) return { unsure: 'the PATH names no folder to find it in' };
   return { places: [...new Set(places)] };

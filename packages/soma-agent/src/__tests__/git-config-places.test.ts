@@ -2,8 +2,11 @@
  * RN-9 (#1540, review R3 R3) — the first word of a configured shell command, as the shell reads it: one plain program,
  * or why not for certain (then the checkout is refused, naming the key).
  */
-import { describe, expect, it } from 'vitest';
-import { firstWord, parseGitConfigList, programPlaces } from '../git-config-places';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { firstWord, parseGitConfigList, placesOf, programPlaces } from '../git-config-places';
 
 describe('review R3 R3 — the program a configured command runs', () => {
   it.each([
@@ -53,5 +56,42 @@ describe('review R3 R3 — the program a configured command runs', () => {
       { key: 'core.editor', unsure: 'its env runs what its arguments name' },
       { key: 'alias.t', unsure: 'its python3 runs what its arguments name' },
     ]);
+  });
+});
+
+// Review R4 L1 · L2 — a path is placed as the system resolves it, name by name: each link on its way, where it lands (a
+// file not made yet: where it would be made), a `..` applied where the link before it leads.
+describe('review R4 L1 · L2 — placed as the system resolves it', () => {
+  let base: string;
+  let a: string;
+  let b: string;
+  let c: string;
+  beforeAll(() => {
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn9-places-')));
+    [a, b, c] = ['a', 'b', 'c'].map((name) => path.join(base, name));
+    for (const folder of [a, b, path.join(c, 'sub')]) fs.mkdirSync(folder, { recursive: true });
+  });
+  afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  it('L1: a chain of links to a file not made yet — each link, and where the file would be made', () => {
+    fs.symlinkSync(path.join(b, 'hop'), path.join(a, 'inc'));
+    fs.symlinkSync(path.join(c, 'later'), path.join(b, 'hop'));
+    expect(placesOf(path.join(a, 'inc'))).toEqual({
+      places: [path.join(a, 'inc'), path.join(b, 'hop'), path.join(c, 'later')],
+    });
+    // A relative link is taken from the folder it is in.
+    fs.symlinkSync('../c/later2', path.join(a, 'rel'));
+    expect(placesOf(path.join(a, 'rel'))).toEqual({ places: [path.join(a, 'rel'), path.join(c, 'later2')] });
+  });
+
+  it('L2: a `..` after a linked folder is applied where the link leads', () => {
+    fs.symlinkSync(path.join(c, 'sub'), path.join(a, 'into'));
+    expect(placesOf(`${a}/into/../x`)).toEqual({ places: [path.join(a, 'into'), path.join(c, 'x')] });
+  });
+
+  it('a `..` after a name not there, or a link loop: not placed for certain', () => {
+    expect(placesOf(`${a}/missing/../x`)).toHaveProperty('unsure');
+    fs.symlinkSync(path.join(a, 'loop'), path.join(a, 'loop'));
+    expect(placesOf(path.join(a, 'loop'))).toHaveProperty('unsure');
   });
 });
