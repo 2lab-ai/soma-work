@@ -4,7 +4,7 @@
  * connection (`api` frames); the git credential helper and the gh wrapper the CLI's env points at ask the main side
  * over the same connection (`rpc`), and the token they get lives in memory and in the helper's output only.
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -249,12 +249,15 @@ describe('the node’s loopback turn proxy', () => {
 
     describe('#1647 — the turn’s `git clone` keeps the clone’s git folder inside the clone, under a name git does not protect', () => {
       /** Run `script` with the turn's env in a fresh card folder holding `origin.git` (one commit, file `f`). */
-      async function inCard(script: string[]) {
+      async function inCard(script: string[], options: { readonly pathBefore?: string } = {}) {
         fs.mkdirSync(path.join(root, 'home'), { recursive: true });
         const card = path.join(root, 'card');
         fs.mkdirSync(card, { recursive: true });
         const { turn } = fakeTurn();
-        const env = gitEnv(turn.env({ PATH: process.env.PATH ?? '/usr/bin:/bin' }) as Record<string, string>);
+        const base = process.env.PATH ?? '/usr/bin:/bin';
+        const env = gitEnv(
+          turn.env({ PATH: options.pathBefore ? `${options.pathBefore}:${base}` : base }) as Record<string, string>,
+        );
         const seed = [
           'set -e',
           `cd '${card}'`,
@@ -394,6 +397,53 @@ describe('the node’s loopback turn proxy', () => {
         const gitdir = gitdirOf(path.join(ran.card, 'fc'));
         expect(fs.readFileSync(path.join(gitdir, 'info', 'exclude'), 'utf8')).toContain(`/${path.basename(gitdir)}/`);
         expect(fs.readFileSync(path.join(gitdir, '.git'), 'utf8')).toBe('gitdir: .\n');
+      }, 30_000);
+
+      /**
+       * Review round 3 of #1648 (Y1) — the git that runs after the wrapper's own (the "real" one, first on PATH after
+       * the wrapper's folder) breaks what the wrapper writes next into the git folder, as a full disk would: `marker`
+       * leaves the git folder unwritable (its `.git` cannot be made), `exclude` leaves `info/exclude` unwritable.
+       */
+      function breakingGit(mode: 'marker' | 'exclude'): string {
+        const shim = path.join(root, `shim-${mode}`);
+        fs.mkdirSync(shim, { recursive: true });
+        const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const breakIt =
+          mode === 'marker'
+            ? 'mkdir -p "$d/info" && chmod a-w "$d"'
+            : 'mkdir -p "$d/info" && : > "$d/info/exclude" && chmod a-w "$d/info/exclude"';
+        fs.writeFileSync(
+          path.join(shim, 'git'),
+          `#!/bin/sh\n'${realGit}' "$@"\ncode=$?\nfor a in "$@"; do\n  case $a in --separate-git-dir=*) d=\${a#--separate-git-dir=}; [ -d "$d" ] && { ${breakIt}; } ;; esac\ndone\nexit $code\n`,
+          { mode: 0o755 },
+        );
+        return shim;
+      }
+
+      it.each([
+        ['marker', 'its `.git` cannot be written'],
+        ['exclude', 'its `info/exclude` cannot be written'],
+      ] as const)('Y1 — a git folder the wrapper cannot mark (%s: %s) fails the clone, with a line that says why', async (mode) => {
+        const ran = await inCard(
+          [
+            'if git clone -q origin.git broken; then echo clone=ok; else echo "clone=failed:$?"; fi',
+            'chmod -R u+w broken 2>/dev/null || true',
+          ],
+          { pathBefore: breakingGit(mode) },
+        );
+        expect(ran.code).toBe(0);
+        expect(ran.stdout).toMatch(/clone=failed:[1-9]/);
+        expect(ran.stderr).toContain("soma-agent: the clone's git folder");
+        expect(ran.stderr).toContain('git clean -fdx');
+      }, 30_000);
+
+      it('Y1 — the same clone with nothing broken passes: the marker is checked, not only written', async () => {
+        const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const ran = await inCard(['git clone -q origin.git fine', 'echo clone=ok'], {
+          pathBefore: path.dirname(realGit),
+        });
+        expect(ran.stderr).toBe('');
+        expect(ran.stdout).toContain('clone=ok');
       }, 30_000);
 
       it('X4 — an omitted directory gets git’s own name, also one that starts with `-` (given after `--`)', async () => {

@@ -142,6 +142,10 @@ exec "$real" "$@"
  * `<git folder>/.git` = `gitdir: .`: git then sees a repository of its own there, which cleaning and stashing leave
  * and `add -f` records as one gitlink entry, never its files. A folder outside the work tree is not always there
  * inside the card's one write root (`git clone <url> .` in the card's folder), so the git folder stays inside.
+ *
+ * Review round 3 of #1648 (Y1) — the marker and the exclude line are checked after they are written: a git folder
+ * left unmarked (a full disk, a folder it cannot write) is one the next `git clean -fdx` deletes, so the clone then
+ * fails (non-zero, a line on stderr that says why and what to do) whatever git answered.
  */
 export const GIT_WRAPPER = `#!/bin/sh
 # soma-agent git wrapper (#1647): a clone keeps its git folder inside the clone as .git-dir-<random>; everything else
@@ -242,9 +246,18 @@ fi
 code=$?
 # Whenever git kept the git folder (a clone, or one whose checkout failed): out of the clone's status, and a
 # repository of its own to the clone (its .git names itself), so clean -fdx/-fdX, stash --all and add -f leave it.
+# Review round 3 of #1648 (Y1): checked, not only written: a git folder left unmarked (a full disk) is one the next
+# git clean -fdx deletes, so the clone fails then.
 if [ -d "$target/$store" ]; then
-  mkdir -p "$target/$store/info" && printf '/%s/\\n' "$store" >> "$target/$store/info/exclude"
-  [ -e "$target/$store/.git" ] || printf 'gitdir: .\\n' > "$target/$store/.git"
+  mkdir -p "$target/$store/info" 2>/dev/null && printf '/%s/\\n' "$store" 2>/dev/null >> "$target/$store/info/exclude"
+  [ -e "$target/$store/.git" ] || printf 'gitdir: .\\n' 2>/dev/null > "$target/$store/.git"
+  if [ "$(cat "$target/$store/.git" 2>/dev/null)" != 'gitdir: .' ] ||
+    ! grep -qxF "/$store/" "$target/$store/info/exclude" 2>/dev/null; then
+    echo "soma-agent: the clone's git folder $store (in $target) could not be marked as a repository of its own" \\
+      "(its .git and info/exclude): git clean -fdx in the clone would delete it, so the clone failed:" \\
+      "remove $target and clone again" >&2
+    [ "$code" -ne 0 ] || code=1
+  fi
 fi
 exit "$code"
 `;
