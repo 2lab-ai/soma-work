@@ -41,6 +41,7 @@ import {
   parseRunDeploy,
   parseRunProgress,
   RUN_ISSUES_MAX,
+  readRunNotify,
   type WorkQueueDeploy,
   type WorkQueueProgress,
 } from './run';
@@ -160,8 +161,39 @@ function fromV1(raw: Record<string, unknown>): WorkQueueLedger {
 }
 
 /**
+ * A stored entry or record with the people its issues name (`progress.issues[].notify`) read by type
+ * ({@link readRunNotify}): the IDs stay, anything else in a list goes, and a list left with nobody goes whole. Those
+ * IDs become Slack mentions, so nothing else is ever read out of the ledger as one. The same object when there was
+ * nothing to drop — a ledger written before `notify` existed reads as it is — and never a throw: `progress` is an
+ * optional extra, read here only as far as its shape allows.
+ */
+function withReadNotify<T extends { progress?: WorkQueueProgress }>(kept: T): T {
+  const progress: unknown = kept.progress;
+  if (!progress || typeof progress !== 'object') return kept;
+  const issues: unknown = (progress as { issues?: unknown }).issues;
+  if (!Array.isArray(issues)) return kept;
+  let dropped = false;
+  const read = issues.map((issue: unknown) => {
+    if (!issue || typeof issue !== 'object' || !('notify' in issue)) return issue;
+    const { notify: stored, ...rest } = issue as { notify: unknown };
+    const notify = readRunNotify(stored);
+    if (Array.isArray(stored) && notify.length > 0 && notify.length === stored.length) return issue;
+    dropped = true;
+    return notify.length > 0 ? { ...rest, notify } : rest;
+  });
+  return dropped ? { ...kept, progress: { ...(progress as WorkQueueProgress), issues: read } } : kept;
+}
+
+/** `list` with every item through `fn` — the same list when `fn` changed none. */
+function mapKept<T>(list: T[], fn: (item: T) => T): T[] {
+  const next = list.map(fn);
+  return next.some((item, i) => item !== list[i]) ? next : list;
+}
+
+/**
  * The stored ledger, record by record: a v2 ledger as it is, a v1 ledger (a host that ran .prd/36 v1) moved to v2.
  * Anything else throws — never an empty ledger (rules/config.md 4: an empty read would let every waiting entry vanish).
+ * One odd `notify` is not "anything else": it is read by type ({@link withReadNotify}) and the ledger still reads.
  */
 export function parseWorkQueueLedger(value: unknown): WorkQueueLedger {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('work-queues: not a ledger');
@@ -177,7 +209,9 @@ export function parseWorkQueueLedger(value: unknown): WorkQueueLedger {
   ) {
     throw new Error('work-queues: a ledger of the wrong shape');
   }
-  return ledger;
+  const entries = mapKept(ledger.entries, withReadNotify);
+  const records = mapKept(ledger.records, withReadNotify);
+  return entries === ledger.entries && records === ledger.records ? ledger : { ...ledger, entries, records };
 }
 
 export function sameHolder(a: Pick<WorkQueueHolder, 'channel' | 'threadTs'>, b: WorkQueueHolder): boolean {
@@ -527,8 +561,9 @@ export type ProgressResult =
     };
 
 /**
- * The holder reports how far its run got: totals, each issue's status, the report link. Merged into the
- * entry's progress (`mergeProgress`); only the holder's thread may report, and only while the entry is in line.
+ * The holder reports how far its run got: totals, each issue's status and the people it names (`notify`), the report
+ * link. Merged into the entry's progress (`mergeProgress`); only the holder's thread may report, and only while the
+ * entry is in line.
  * A waiting entry's report is kept, but only a running entry (one that holds the lane) can start. A report that would
  * take the run past {@link RUN_ISSUES_MAX} issues is refused whole (`TOO_MANY_ISSUES`) — no key is ever dropped, so a
  * later failure can never vanish from the batch.

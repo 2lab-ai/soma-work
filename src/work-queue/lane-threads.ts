@@ -25,6 +25,11 @@
  *   the host is the one left to say so when a session dies — and calls the QA group again only when its start call
  *   went out: a run cancelled or ended before it started, or a root opened after its run ended, calls nobody. An
  *   entry that entered and ended between two looks still gets its closed root, so no batch is invisible.
+ * - **each issue's people** → an issue may name who must act on it (`notify` in `queue_progress`: Slack user or
+ *   user-group IDs — its owner, say; whom to name is the producer's to know, never the host's). The result reply
+ *   mentions them, once and nowhere else: at the end of that issue's line among the issues left, and for a settled
+ *   issue (passed, failed, skipped) under `확인 요청 n건`. The root, edited on every report, never carries them, and a
+ *   run that names nobody gets the reply it always got.
  *
  * Who may open a thread: the host's admins, environment users and the lane's `allow` list (`mayAnnounce`) — a
  * channel announcement with a group mention is not something any session that can line up may make.
@@ -48,7 +53,13 @@ import { laneRunKey } from 'somalib/work-queue/lane-thread-file';
 import type { WorkQueueEntry, WorkQueueLedger } from 'somalib/work-queue/ledger';
 import { queuePosition } from 'somalib/work-queue/ledger';
 import type { LineRecord } from 'somalib/work-queue/line';
-import type { RunIssueStatus, WorkQueueDeploy, WorkQueueProgress } from 'somalib/work-queue/run';
+import {
+  type RunIssue,
+  type RunIssueStatus,
+  readRunNotify,
+  type WorkQueueDeploy,
+  type WorkQueueProgress,
+} from 'somalib/work-queue/run';
 import { Logger } from '../logger';
 import { errorSpan, type HolderLastError } from './host';
 
@@ -325,7 +336,7 @@ function startedAt(v: RunView): number | undefined {
   return v.progress?.startedAt;
 }
 
-function issuesOf(v: RunView): Array<{ key: string; status: RunIssueStatus }> {
+function issuesOf(v: RunView): RunIssue[] {
   const reported = v.progress?.issues ?? [];
   const keys = v.keys.filter((k) => !reported.some((i) => i.key === k));
   return [...reported, ...keys.map((key) => ({ key, status: 'waiting' as const }))];
@@ -450,10 +461,19 @@ const LEFT_OPEN: readonly RunIssueStatus[] = ['waiting', 'running', 'blocked'];
  * The issues a person must now pick up: those still waiting or running when the run ended, and the blocked ones — on
  * every end, the producer's own `done` included. Passed, failed and skipped are settled.
  */
-function leftOver(
-  issues: Array<{ key: string; status: RunIssueStatus }>,
-): Array<{ key: string; status: RunIssueStatus }> {
+function leftOver(issues: RunIssue[]): RunIssue[] {
   return issues.filter((i) => LEFT_OPEN.includes(i.status));
+}
+
+/**
+ * The people an issue names (`notify`), as Slack mentions: `<@U…>` for a user, `<!subteam^S…>` for a user group,
+ * one space apart; nothing when it names nobody. The stored list is read by type first ({@link readRunNotify}) — only
+ * an ID ever becomes a mention. For the result reply alone: it goes out once, so they are called once.
+ */
+function peopleOf(issue: RunIssue): string {
+  return readRunNotify(issue.notify)
+    .map((id) => (id.startsWith('S') ? `<!subteam^${id}>` : `<@${id}>`))
+    .join(' ');
 }
 
 /**
@@ -461,6 +481,10 @@ function leftOver(
  * issues left names them here — those with no key (fewer named than the reported total) by count — and calls
  * `config.mention` (the caller passes it only for a run whose start call went out). A turn given back while its
  * session was stopped on a model error says that error.
+ *
+ * It is also the one place an issue's own people (`notify`) are mentioned: after its line among the issues left, and
+ * — for a settled issue, whose result someone must still take to its next step — in a list of its own after them. A
+ * run that names nobody reads exactly as before.
  */
 function resultText(
   v: RunView,
@@ -487,7 +511,20 @@ function resultText(
       `${config.mention ? `${config.mention} ` : ''}수동 확인 필요 ${left.length + missing}건 — 자동 QA 가 끝내지 못한 이슈` +
         (missing > 0 ? ` · 미보고 ${missing}건` : ''),
     );
-    for (const i of left) lines.push(`• ${keyLink(i.key, config.browse)} — ${STATUS_KO[i.status]}`);
+    for (const i of left) {
+      const people = peopleOf(i);
+      lines.push(`• ${keyLink(i.key, config.browse)} — ${STATUS_KO[i.status]}${people ? ` · ${people}` : ''}`);
+    }
+  }
+  const settled = issues
+    .filter((i) => !LEFT_OPEN.includes(i.status))
+    .map((i) => ({ issue: i, people: peopleOf(i) }))
+    .filter((x) => x.people);
+  if (settled.length > 0) {
+    lines.push(`확인 요청 ${settled.length}건 — 결과를 보고 다음 단계로 옮길 사람`);
+    for (const { issue, people } of settled) {
+      lines.push(`• ${keyLink(issue.key, config.browse)} — ${STATUS_KO[issue.status]} · ${people}`);
+    }
   }
   return lines.join('\n');
 }

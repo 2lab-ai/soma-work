@@ -584,6 +584,162 @@ describe('Lane threads — what an entry runs for: the deploy it covers and its 
     });
     expect(again).toEqual(l);
   });
+
+  it('an issue names its people (`notify`): kept report by report, cleared by an empty list, and on the record at the end', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1', 'ABC-2'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    const report = (issues: unknown, now: number) =>
+      setProgress(l, { id: 'wq-1', actor: A, progress: { issues } }, now);
+    l = report(
+      [
+        { key: 'ABC-1', status: 'running', notify: ['U0000000001', 'S0000000001', 'U0000000001'] },
+        { key: 'ABC-2', status: 'waiting', notify: ['W0000000001'] },
+      ],
+      2_000,
+    ).ledger;
+    // A status alone keeps who was named; `[]` leaves nobody.
+    l = report(
+      [
+        { key: 'ABC-1', status: 'failed' },
+        { key: 'ABC-2', status: 'passed', notify: [] },
+      ],
+      3_000,
+    ).ledger;
+    expect(l.entries[0].progress?.issues).toEqual([
+      { key: 'ABC-1', status: 'failed', notify: ['U0000000001', 'S0000000001'] },
+      { key: 'ABC-2', status: 'passed' },
+    ]);
+    // A list that is not one refuses the whole report, naming the issue: nothing of it is kept.
+    const bad = report([{ key: 'ABC-2', status: 'failed', notify: ['<!channel>'] }], 4_000);
+    expect(bad.result).toMatchObject({ ok: false, code: 'INVALID_PROGRESS' });
+    expect(bad.result.ok ? '' : bad.result.message).toMatch(/notify.*ABC-2/);
+    expect(bad.ledger).toBe(l);
+    const ended = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 5_000).ledger;
+    expect(ended.records[0].progress?.issues?.[0]).toEqual({
+      key: 'ABC-1',
+      status: 'failed',
+      notify: ['U0000000001', 'S0000000001'],
+    });
+    // Stored and read back, it is the same ledger.
+    expect(parseWorkQueueLedger(JSON.parse(JSON.stringify(ended)))).toEqual(ended);
+    // No public view carries the people (they are in the progress).
+    expect(JSON.stringify(queueViews(ended))).not.toMatch(/notify|U0000000001/);
+  });
+
+  it('a stored ledger without `notify` (written before it existed) reads as it is — the very same object', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    l = setProgress(
+      l,
+      { id: 'wq-1', actor: A, progress: { started: true, issues: [{ key: 'ABC-1', status: 'failed' }] } },
+      2_000,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-2'], holder: B, deploy: DEPLOY }, 4_000).ledger;
+    l = setProgress(
+      l,
+      { id: 'wq-2', actor: B, progress: { issues: [{ key: 'ABC-2', status: 'running' }] } },
+      5_000,
+    ).ledger;
+    const old = JSON.parse(JSON.stringify(l));
+    expect(JSON.stringify(old)).not.toMatch(/notify/);
+    const read = parseWorkQueueLedger(old);
+    expect(read).toBe(old);
+    expect(read).toEqual(l);
+    // And valid lists are left alone too: nothing to drop, nothing rebuilt.
+    const named = JSON.parse(JSON.stringify(l));
+    named.entries[0].progress.issues[0].notify = ['U0000000001', 'S0000000001'];
+    named.records[0].progress.issues[0].notify = ['W0000000001'];
+    expect(parseWorkQueueLedger(named)).toBe(named);
+  });
+
+  it('a bad stored `notify` never makes the ledger unreadable: the IDs in it stay, anything else is dropped silently', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1', 'ABC-2', 'ABC-3'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    const issues = [
+      { key: 'ABC-1', status: 'failed' as const },
+      { key: 'ABC-2', status: 'passed' as const },
+      { key: 'ABC-3', status: 'blocked' as const },
+    ];
+    l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true, issues } }, 2_000).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-4', 'ABC-5'], holder: B, deploy: DEPLOY }, 4_000).ledger;
+    l = setProgress(
+      l,
+      {
+        id: 'wq-2',
+        actor: B,
+        progress: {
+          issues: [
+            { key: 'ABC-4', status: 'running' },
+            { key: 'ABC-5', status: 'waiting' },
+          ],
+        },
+      },
+      5_000,
+    ).ledger;
+    const odd = JSON.parse(JSON.stringify(l));
+    // On an ended record (what the result reply is made from) …
+    odd.records[0].progress.issues[0].notify = ['U0000000001', '<!channel>', 7, null, 'S0000000001', 'U0000000001'];
+    odd.records[0].progress.issues[1].notify = '<!everyone>';
+    odd.records[0].progress.issues[2].notify = Array.from({ length: 12 }, (_, i) => `U00000000${10 + i}`);
+    // … and on a live entry.
+    odd.entries[0].progress.issues[0].notify = { not: 'a list' };
+    odd.entries[0].progress.issues[1].notify = ['<@U0000000001>', 'W0000000001'];
+    const read = parseWorkQueueLedger(odd);
+    expect(read.records[0].progress?.issues).toEqual([
+      { key: 'ABC-1', status: 'failed', notify: ['U0000000001', 'S0000000001'] },
+      { key: 'ABC-2', status: 'passed' },
+      {
+        key: 'ABC-3',
+        status: 'blocked',
+        notify: Array.from({ length: 10 }, (_, i) => `U00000000${10 + i}`),
+      },
+    ]);
+    expect(read.entries[0].progress?.issues).toEqual([
+      { key: 'ABC-4', status: 'running' },
+      { key: 'ABC-5', status: 'waiting', notify: ['W0000000001'] },
+    ]);
+    // Everything else reads as it was.
+    expect({ ...read.records[0], progress: undefined }).toEqual({ ...l.records[0], progress: undefined });
+    expect(read.entries[0].keys).toEqual(['ABC-4', 'ABC-5']);
+    // The next report on the entry is merged into what was read: the dropped values never come back.
+    const next = setProgress(
+      read,
+      { id: 'wq-2', actor: B, progress: { issues: [{ key: 'ABC-4', status: 'passed' }] } },
+      6_000,
+    );
+    expect(next.ledger.entries[0].progress?.issues).toEqual([
+      { key: 'ABC-4', status: 'passed' },
+      { key: 'ABC-5', status: 'waiting', notify: ['W0000000001'] },
+    ]);
+  });
+
+  it('a progress of an odd shape (an optional extra, never checked) still reads — with or without a `notify` in it', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 2_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-2'], holder: B, deploy: DEPLOY }, 3_000).ledger;
+    for (const progress of ['text', 7, null, [], { issues: 'none' }, { issues: [null, 'x', 7, { notify: ['x'] }] }]) {
+      const odd = JSON.parse(JSON.stringify(l));
+      odd.records[0].progress = progress;
+      odd.entries[0].progress = progress;
+      expect(() => parseWorkQueueLedger(odd)).not.toThrow();
+      expect(parseWorkQueueLedger(odd).entries[0].id).toBe('wq-2');
+    }
+  });
 });
 
 describe("a public view never carries a run's progress (its report link)", () => {

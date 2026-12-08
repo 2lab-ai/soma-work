@@ -3,7 +3,7 @@
  * skill) names both in structured fields — the host never parses a free-text note for them.
  */
 import { describe, expect, it } from 'vitest';
-import { mergeProgress, parseRunDeploy, parseRunProgress } from './run';
+import { mergeProgress, parseRunDeploy, parseRunProgress, readRunNotify } from './run';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -97,6 +97,98 @@ describe('parseRunProgress', () => {
   });
 });
 
+describe('parseRunProgress — notify: the people an issue names', () => {
+  const issue = (notify: unknown) => ({ issues: [{ key: 'abc-1', status: 'failed', notify }] });
+
+  it('reads Slack user (U…, W…) and user-group (S…) IDs, in the order sent', () => {
+    expect(parseRunProgress(issue(['U0000000001', 'W0000000001', 'S0000000001']))).toEqual({
+      ok: true,
+      progress: {
+        issues: [{ key: 'ABC-1', status: 'failed', notify: ['U0000000001', 'W0000000001', 'S0000000001'] }],
+      },
+    });
+    // An issue that names nobody has no `notify` at all.
+    expect(parseRunProgress({ issues: [{ key: 'ABC-1', status: 'failed' }] })).toEqual({
+      ok: true,
+      progress: { issues: [{ key: 'ABC-1', status: 'failed' }] },
+    });
+  });
+
+  it('refuses what is not a Slack ID, naming the issue — no markup reaches a Slack message', () => {
+    for (const bad of ['<!channel>', '<@U0000000001>', 'u0000000001', 'C0000000001', 'U1', 'someone', 7, null]) {
+      const r = parseRunProgress(issue(['U0000000001', bad]));
+      expect(r).toMatchObject({ ok: false });
+      expect(r.ok ? '' : r.message).toMatch(/notify/);
+      expect(r.ok ? '' : r.message).toMatch(/ABC-1/);
+    }
+    // Not a list at all.
+    const one = parseRunProgress(issue('U0000000001'));
+    expect(one.ok ? '' : one.message).toMatch(/notify.*ABC-1/);
+  });
+
+  it('refuses more than 10 for one issue, naming the issue; 10 are kept', () => {
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => `U00000000${String(i).padStart(2, '0')}`);
+    const eleven = parseRunProgress(issue(ids(11)));
+    expect(eleven).toMatchObject({ ok: false });
+    expect(eleven.ok ? '' : eleven.message).toMatch(/at most 10/);
+    expect(eleven.ok ? '' : eleven.message).toMatch(/ABC-1/);
+    expect(parseRunProgress(issue(ids(10)))).toMatchObject({
+      ok: true,
+      progress: { issues: [{ key: 'ABC-1', notify: ids(10) }] },
+    });
+  });
+
+  it('keeps each ID once, in the order first named', () => {
+    expect(parseRunProgress(issue(['U0000000002', 'S0000000001', 'U0000000002', 'U0000000001']))).toMatchObject({
+      ok: true,
+      progress: { issues: [{ notify: ['U0000000002', 'S0000000001', 'U0000000001'] }] },
+    });
+  });
+
+  it('an empty list is kept as said — the merge reads it as "nobody any more"', () => {
+    expect(parseRunProgress(issue([]))).toEqual({
+      ok: true,
+      progress: { issues: [{ key: 'ABC-1', status: 'failed', notify: [] }] },
+    });
+  });
+
+  it('a key named twice in one report: the later status, and the people named unless the later one names its own', () => {
+    expect(
+      parseRunProgress({
+        issues: [
+          { key: 'ABC-1', status: 'running', notify: ['U0000000001'] },
+          { key: 'ABC-1', status: 'passed' },
+          { key: 'ABC-2', status: 'running', notify: ['U0000000001'] },
+          { key: 'ABC-2', status: 'failed', notify: ['S0000000001'] },
+        ],
+      }),
+    ).toEqual({
+      ok: true,
+      progress: {
+        issues: [
+          { key: 'ABC-1', status: 'passed', notify: ['U0000000001'] },
+          { key: 'ABC-2', status: 'failed', notify: ['S0000000001'] },
+        ],
+      },
+    });
+  });
+});
+
+describe('readRunNotify — a stored list read by type', () => {
+  it('keeps the IDs (each once, in order, at most 10) and leaves out anything else; never throws', () => {
+    expect(readRunNotify(['U0000000001', '<!channel>', 7, null, 'S0000000001', 'U0000000001'])).toEqual([
+      'U0000000001',
+      'S0000000001',
+    ]);
+    expect(readRunNotify(Array.from({ length: 12 }, (_, i) => `U00000000${String(i).padStart(2, '0')}`))).toHaveLength(
+      10,
+    );
+    for (const odd of [undefined, null, 'U0000000001', 7, {}, { 0: 'U0000000001', length: 1 }]) {
+      expect(readRunNotify(odd)).toEqual([]);
+    }
+  });
+});
+
 describe('mergeProgress', () => {
   it('a later update overrides the fields it names and the statuses of the keys it names, keeping the rest', () => {
     const first = {
@@ -136,6 +228,59 @@ describe('mergeProgress', () => {
     expect(mergeProgress(undefined, { issues: [{ key: 'ABC-3', status: 'running' }] }, 1, true).issues).toEqual([
       { key: 'ABC-3', status: 'running' },
     ]);
+  });
+
+  it('an issue named again without `notify` keeps the people it had — a status report does not forget them', () => {
+    const first = mergeProgress(
+      undefined,
+      {
+        issues: [
+          { key: 'ABC-1', status: 'running', notify: ['U0000000001', 'S0000000001'] },
+          { key: 'ABC-2', status: 'waiting', notify: ['U0000000002'] },
+        ],
+      },
+      1,
+      true,
+    );
+    const next = mergeProgress(first, { issues: [{ key: 'ABC-1', status: 'failed' }] }, 2, true);
+    expect(next.issues).toEqual([
+      { key: 'ABC-1', status: 'failed', notify: ['U0000000001', 'S0000000001'] },
+      { key: 'ABC-2', status: 'waiting', notify: ['U0000000002'] },
+    ]);
+  });
+
+  it('a new list replaces the people; an empty one clears them — the field goes, it is never kept empty', () => {
+    const first = mergeProgress(
+      undefined,
+      {
+        issues: [
+          { key: 'ABC-1', status: 'running', notify: ['U0000000001'] },
+          { key: 'ABC-2', status: 'running', notify: ['U0000000002'] },
+        ],
+      },
+      1,
+      true,
+    );
+    const next = mergeProgress(
+      first,
+      {
+        issues: [
+          { key: 'ABC-1', status: 'failed', notify: [] },
+          { key: 'ABC-2', status: 'failed', notify: ['S0000000001'] },
+          { key: 'ABC-3', status: 'passed', notify: [] },
+        ],
+      },
+      2,
+      true,
+    );
+    expect(next.issues).toEqual([
+      { key: 'ABC-1', status: 'failed' },
+      { key: 'ABC-2', status: 'failed', notify: ['S0000000001'] },
+      { key: 'ABC-3', status: 'passed' },
+    ]);
+    expect('notify' in (next.issues?.[0] ?? {})).toBe(false);
+    // The earlier progress is not changed by the merge.
+    expect(first.issues?.[0]).toEqual({ key: 'ABC-1', status: 'running', notify: ['U0000000001'] });
   });
 });
 
