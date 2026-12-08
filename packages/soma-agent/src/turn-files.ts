@@ -59,12 +59,13 @@ const PERL = '/usr/bin/perl';
 /**
  * Read `length` bytes at `offset` of the file `parts` names below the folder open as fd 3: change into that open folder
  * (`fchdir`), then into each folder step opened relative to the last with `O_DIRECTORY|O_NOFOLLOW`; the last step must
- * be a regular file by `lstat` before it is opened (`O_NOFOLLOW|O_NONBLOCK`) and by `fstat` after. Prints the file's
- * size, a newline, and the bytes. Each refusal is its own exit code.
+ * be a regular file by `lstat` before it is opened (`O_NOFOLLOW|O_NONBLOCK`) and by `fstat` after — and, when `single`
+ * is 1 (RN-7's reads of a card folder), have one name only (a hard link to a file elsewhere is that file). Prints the
+ * file's size, a newline, and the bytes. Each refusal is its own exit code.
  */
 const ANCHORED_READ = `use strict;
 use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK O_DIRECTORY S_ISREG);
-my ($offset, $length, @parts) = @ARGV;
+my ($offset, $length, $single, @parts) = @ARGV;
 open(my $root, '<&=', 3) or exit 10;
 chdir($root) or exit 10;
 my $last = pop @parts;
@@ -79,6 +80,7 @@ S_ISREG($l[2]) or exit 14;
 sysopen(my $f, $last, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 15;
 my @s = stat($f) or exit 15;
 S_ISREG($s[2]) or exit 14;
+exit 17 if $single && $s[3] != 1;
 my $size = $s[7];
 my $want = $size - $offset;
 $want = $length if $want > $length;
@@ -103,19 +105,25 @@ const REFUSALS: Readonly<Record<number, string>> = {
   14: 'not a regular file',
   15: 'the file could not be opened',
   16: 'the file could not be read',
+  17: 'the file has more than one name (a hard link)',
 };
 /** How long one read may take before it is refused. */
 export const ANCHORED_READ_TIMEOUT_MS = 10_000;
 
-/** One piece of the file `parts` names below the open folder `fd`: its size and the bytes (see {@link ANCHORED_READ}). */
+/**
+ * One piece of the file `parts` names below the open folder `fd`: its size and the bytes (see {@link ANCHORED_READ}).
+ * `singleName` refuses a file with more than one name.
+ */
 export function readAnchored(
   fd: number,
   parts: readonly string[],
   offset: number,
   length: number,
+  options: { readonly singleName?: boolean } = {},
 ): Promise<{ size: number; data: Buffer }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(PERL, ['-e', ANCHORED_READ, '--', String(offset), String(length), ...parts], {
+    const args = [String(offset), String(length), options.singleName ? '1' : '0', ...parts];
+    const child = spawn(PERL, ['-e', ANCHORED_READ, '--', ...args], {
       stdio: ['ignore', 'pipe', 'ignore', fd],
     });
     const chunks: Buffer[] = [];

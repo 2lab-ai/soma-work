@@ -4,15 +4,14 @@
  * stored record instead (it does not change), and any other whose head and base did not move keeps its stored files.
  */
 
+import { MAX_PR_FILES, PR_START_SLACK_MS, type PullAsk } from '@soma/remote-node/checkout-types';
 import { closingIssueUrls } from '../issue-tree/relations';
 import type { GitHubPullDetail, GitHubPullFile } from '../link-metadata-fetcher';
 import { capPatch } from './git-diff-parse';
 import type { ChangedFile, ChangedFileStatus, PrChanges, PrState } from './types';
 
+export { MAX_PR_FILES, PR_START_SLACK_MS, type PullAsk };
 export const MAX_SESSION_PRS = 20;
-export const MAX_PR_FILES = 300;
-/** A PR created this long before the session's recorded start still counts (clock skew, a start stamped late). */
-export const PR_START_SLACK_MS = 2 * 60_000;
 
 export interface PrDeps {
   fetchPullDetail: (owner: string, repo: string, number: number) => Promise<GitHubPullDetail | undefined>;
@@ -39,7 +38,6 @@ export interface PullRef {
  * A PR GitHub did not answer for, to be looked for in the session's checkouts (`mergedPulls`): its `repo` (lower case)
  * names the only checkouts asked.
  */
-export type PullAsk = Pick<PrChanges, 'id' | 'url' | 'repo' | 'number'>;
 
 export function pullRefOf(url: string): PullRef | undefined {
   const m = PULL_URL.exec(url.trim());
