@@ -60,7 +60,15 @@ export interface PathFactsQuery {
   readonly home?: boolean;
   /** Review round 1 of #1564 — where the node agent keeps its own files (its home). */
   readonly agent?: boolean;
+  /**
+   * RN-9 (#1540, review K4) — the folders the node runs programs from outside the sandbox (its CLI's PATH, the agent's
+   * Node.js and entry point, the CLI's settings folder, and the folders of links on the way to them and where they land).
+   */
+  readonly programs?: boolean;
 }
+
+/** RN-9 — the most program folders one answer names. */
+export const MAX_PROGRAM_FOLDERS = 64;
 
 /**
  * Review round 1 of #1564 — where the node agent keeps its own files: its home's absolute spellings (as configured, and
@@ -78,6 +86,8 @@ export interface PathFactsAnswer {
   readonly git?: GitFact;
   readonly home?: string;
   readonly agent?: AgentHomeFact;
+  /** RN-9 (review K4) — the node's program folders (absolute). */
+  readonly programs?: readonly string[];
 }
 
 /** A query or an answer that is not what the wire allows: refused (a query) or incomplete (an answer). */
@@ -115,6 +125,7 @@ export function encodePathFactsQuery(query: PathFactsQuery): Record<string, stri
   if (query.git !== undefined) params.git = checkedPath(query.git, 'the git folder');
   if (query.home) params.home = '1';
   if (query.agent) params.agent = '1';
+  if (query.programs) params.programs = '1';
   if (Object.keys(params).length === 0) throw new PathFactsError('a path-facts call asks about nothing');
   return params;
 }
@@ -125,6 +136,7 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
   let git: string | undefined;
   let home = false;
   let agent = false;
+  let programs = false;
   const indexes: number[] = [];
   for (const [key, value] of Object.entries(params)) {
     const match = PATH_KEY.exec(key);
@@ -139,6 +151,9 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     } else if (key === 'agent') {
       if (value !== '1') throw new PathFactsError('agent must be 1');
       agent = true;
+    } else if (key === 'programs') {
+      if (value !== '1') throw new PathFactsError('programs must be 1');
+      programs = true;
     } else throw new PathFactsError(`${key} is not a path-facts question`);
   }
   indexes.sort((a, b) => a - b);
@@ -146,9 +161,15 @@ export function decodePathFactsQuery(params: Readonly<Record<string, string>>): 
     throw new PathFactsError(`the paths of a path-facts call are p0 … p<n>, in order, at most ${PATH_FACTS_MAX_PATHS}`);
   }
   for (const i of indexes) paths.push(checkedPath(params[`p${i}`], `path ${i}`));
-  if (paths.length === 0 && git === undefined && !home && !agent)
+  if (paths.length === 0 && git === undefined && !home && !agent && !programs)
     throw new PathFactsError('a path-facts call asks about nothing');
-  return { paths, ...(git !== undefined ? { git } : {}), ...(home ? { home } : {}), ...(agent ? { agent } : {}) };
+  return {
+    paths,
+    ...(git !== undefined ? { git } : {}),
+    ...(home ? { home } : {}),
+    ...(agent ? { agent } : {}),
+    ...(programs ? { programs } : {}),
+  };
 }
 
 /** The node's answer as `rpc` result entries, one per question of `query` (`facts.paths` in the query's order). */
@@ -159,6 +180,8 @@ export function encodePathFactsAnswer(
     readonly git?: GitFact;
     readonly home?: string;
     readonly agent?: AgentHomeFact;
+    /** RN-9 (review K4) — the node's program folders, when asked. */
+    readonly programs?: readonly string[];
   },
 ): Record<string, string> {
   if (facts.paths.length !== query.paths.length) throw new PathFactsError('one fact per path asked');
@@ -177,6 +200,13 @@ export function encodePathFactsAnswer(
   if (query.agent) {
     if (!facts.agent || facts.agent.home.length === 0) throw new PathFactsError('the agent question has no answer');
     out.agent = JSON.stringify({ home: facts.agent.home, reachable: facts.agent.reachable });
+  }
+  if (query.programs) {
+    if (!facts.programs) throw new PathFactsError('the programs question has no answer');
+    if (facts.programs.length > MAX_PROGRAM_FOLDERS) {
+      throw new PathFactsError(`a node names at most ${MAX_PROGRAM_FOLDERS} program folders`);
+    }
+    out.programs = JSON.stringify([...facts.programs]);
   }
   return out;
 }
@@ -281,6 +311,7 @@ export function decodePathFactsAnswer(
   if (query.git !== undefined) expected.add('git');
   if (query.home) expected.add('home');
   if (query.agent) expected.add('agent');
+  if (query.programs) expected.add('programs');
   for (const key of Object.keys(result)) {
     if (!expected.has(key)) throw new PathFactsError(`the answer is incomplete: ${key} was not asked`);
   }
@@ -295,7 +326,29 @@ export function decodePathFactsAnswer(
     home = checkedPath(result.home, 'the answer’s home');
   }
   const agent = query.agent ? decodeAgentHome(result.agent) : undefined;
-  return { paths, ...(git ? { git } : {}), ...(home !== undefined ? { home } : {}), ...(agent ? { agent } : {}) };
+  const programs = query.programs ? decodePrograms(result.programs) : undefined;
+  return {
+    paths,
+    ...(git ? { git } : {}),
+    ...(home !== undefined ? { home } : {}),
+    ...(agent ? { agent } : {}),
+    ...(programs ? { programs } : {}),
+  };
+}
+
+/** RN-9 (review K4) — the program folders' answer: a list of at most {@link MAX_PROGRAM_FOLDERS} absolute paths. */
+function decodePrograms(text: string | undefined): string[] {
+  if (text === undefined) throw new PathFactsError('the answer is incomplete: programs is missing');
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new PathFactsError('the answer is incomplete: programs is not JSON');
+  }
+  if (!Array.isArray(value) || value.length > MAX_PROGRAM_FOLDERS) {
+    throw new PathFactsError('the answer is incomplete: programs is not a short list');
+  }
+  return value.map((entry, i) => checkedPath(entry, `the answer’s program folder ${i}`));
 }
 
 /**

@@ -107,10 +107,17 @@ export function gitOf(cwd: string, timeoutMs: number): Promise<GitFact> {
  */
 export async function answerPathFacts(
   params: Readonly<Record<string, string>>,
-  options: { readonly home: string; readonly agentHome?: AgentHome; readonly gitTimeoutMs?: number },
+  options: {
+    readonly home: string;
+    readonly agentHome?: AgentHome;
+    readonly gitTimeoutMs?: number;
+    /** RN-9 (review K4) — the folders this node runs programs from outside the sandbox (asked as `programs`). */
+    readonly programs?: () => readonly string[];
+  },
 ): Promise<Record<string, string>> {
   const query = decodePathFactsQuery(params);
   if (query.agent && options.agentHome === undefined) throw new Error('this node does not name its agent home');
+  if (query.programs && options.programs === undefined) throw new Error('this node does not name its program folders');
   const [paths, git, agent] = await Promise.all([
     Promise.all(query.paths.map(factOf)),
     query.git !== undefined ? gitOf(query.git, options.gitTimeoutMs ?? GIT_TIMEOUT_MS) : Promise.resolve(undefined),
@@ -121,6 +128,7 @@ export async function answerPathFacts(
     ...(git ? { git } : {}),
     ...(query.home ? { home: options.home } : {}),
     ...(agent ? { agent } : {}),
+    ...(query.programs && options.programs ? { programs: [...options.programs()] } : {}),
   });
 }
 

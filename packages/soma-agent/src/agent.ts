@@ -867,7 +867,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
       failed('the facts were not read in time');
     }, CONTROL_FACTS_TIMEOUT_MS);
     timer.unref?.();
-    answerPathFacts(params, { home: cliEnv.HOME ?? os.homedir(), agentHome: agentHomeOf(paths) })
+    answerPathFacts(params, {
+      home: cliEnv.HOME ?? os.homedir(),
+      agentHome: agentHomeOf(paths),
+      // Review K4 — where this node runs programs from outside the sandbox: a checkout may hold none of them.
+      programs: () =>
+        programFolders(
+          cliEnv,
+          [process.execPath, ...(options.selfCommand ?? [])],
+          [...(credentials.workRoot ? [credentials.workRoot] : []), ...TURN_TEMP_ROOTS],
+        ),
+    })
       .then(
         (result) => {
           if (answered) return;

@@ -56,9 +56,9 @@ const GIT: Record<string, GitFact> = {
 
 function source(
   entries: Record<string, MemoryEntry> = BASE,
-  state: { online?: boolean; works?: boolean } = {},
+  state: { online?: boolean; works?: boolean; programs?: readonly string[] } = {},
 ): NodeFactsSource & { readonly asked: () => number } {
-  const node = memoryNode(entries, { home: HOME, git: GIT });
+  const node = memoryNode(entries, { home: HOME, git: GIT, ...(state.programs ? { programs: state.programs } : {}) });
   const pathFacts = vi.fn((_id: string, params: Record<string, string>) => node.answer(params));
   return {
     isOnline: () => state.online ?? true,
@@ -148,6 +148,23 @@ describe('RN-9 — allowing a root, on the node’s facts', () => {
 describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
   it('the top of a git checkout inside an allowed root, its git folder its own: chosen, with its root', async () => {
     expect(await judgeCheckout(source(), WITH_ROOT, REPO)).toEqual({ ok: true, checkout: { root: SRC, path: REPO } });
+  });
+
+  it.each([
+    ['a folder inside it', `${REPO}/node_modules/.bin`],
+    ['a folder holding it', SRC],
+  ])('review K4: the node runs programs from %s — refused, naming the folder', async (_what, folder) => {
+    const verdict = await judgeCheckout(source(BASE, { programs: ['/usr/bin', folder] }), WITH_ROOT, REPO);
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining(folder) });
+  });
+
+  it('review K4: program folders elsewhere do not touch the choice', async () => {
+    const verdict = await judgeCheckout(
+      source(BASE, { programs: ['/usr/bin', `${HOME}/.local/bin`] }),
+      WITH_ROOT,
+      REPO,
+    );
+    expect(verdict).toMatchObject({ ok: true });
   });
 
   it('a path outside every allowed root is refused before the node is asked', async () => {

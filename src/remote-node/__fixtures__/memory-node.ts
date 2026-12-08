@@ -37,6 +37,8 @@ export function memoryNode(
     readonly agentHome?: string;
     /** RN-9 — the git answer for a folder asked (`git`); a folder not named here is in no repository. */
     readonly git?: Readonly<Record<string, GitFact>>;
+    /** RN-9 (review K4) — the folders the node runs programs from (`programs`); default `/usr/bin`. */
+    readonly programs?: readonly string[];
   } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
@@ -93,6 +95,7 @@ export function memoryNode(
       paths: query.paths.map(factOf),
       ...(query.git !== undefined ? { git: options.git?.[query.git] ?? { repository: 'no' as const } } : {}),
       ...(query.home ? { home } : {}),
+      ...(query.programs ? { programs: [...(options.programs ?? ['/usr/bin'])] } : {}),
       // As the agent names it: its home, and what a turn reaches in it (`turnReachable`).
       ...(query.agent
         ? {

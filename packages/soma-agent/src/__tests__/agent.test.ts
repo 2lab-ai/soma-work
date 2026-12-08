@@ -448,7 +448,7 @@ describe('RN-9 — a chosen checkout', { timeout: 60_000 }, () => {
     const agent = start();
     await main.waitFor('hello');
     await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
-    const query = { paths: [userHome], home: true, agent: true };
+    const query = { paths: [userHome], home: true, agent: true, programs: true };
     main.sendControl(credentials.nodeId, {
       type: 'path-facts',
       id: 1,
@@ -459,6 +459,8 @@ describe('RN-9 — a chosen checkout', { timeout: 60_000 }, () => {
     expect(facts.home).toBe(userHome);
     expect(facts.paths.get(userHome)?.lstat).toMatchObject({ kind: 'directory' });
     expect(facts.agent?.home).toContain(paths.home);
+    // RN-9 (review K4) — and where it runs programs from outside the sandbox (its Node.js among them).
+    expect(facts.programs).toEqual(expect.arrayContaining([path.dirname(process.execPath)]));
 
     main.sendControl(credentials.nodeId, { type: 'path-facts', id: 2, query: 'not json' });
     await main.waitFor('path-facts-failed', (e) => e.id === 2);

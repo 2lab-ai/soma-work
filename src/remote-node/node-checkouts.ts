@@ -184,7 +184,8 @@ async function closedPlaces(
 function firstRound(node: CheckoutNode, paths: readonly string[], git?: string): PathFactsQuery {
   const workRoot = nodePathOf(node.workRoot);
   const asked = [...new Set([...paths, ...(workRoot ? [workRoot] : [])])];
-  return { paths: asked, ...(git !== undefined ? { git } : {}), home: true, agent: true };
+  // A checkout (git asked) is judged against where the node runs programs from too (review K4).
+  return { paths: asked, ...(git !== undefined ? { git, programs: true } : {}), home: true, agent: true };
 }
 
 /** RN-9 (D6-a) — may `given` be allowed as a root of `node`? Its real path when it may. */
@@ -248,6 +249,17 @@ export async function judgeCheckout(
     return {
       ok: false,
       reason: `\`${folder}\`는 연결된 worktree나 하위 모듈입니다 — git 폴더(\`${git.common}\`)가 체크아웃 밖에 있어 카드가 커밋할 수 없습니다. 원래 체크아웃을 고르세요`,
+    };
+  }
+  // Review K4 — the node runs programs from these outside the sandbox: a turn writing one (or a folder holding one)
+  // would plant what runs there. The node's spawn refuses it too; the owner learns it now.
+  const programs = first.facts.programs;
+  if (!programs) return { ok: false, reason: INCOMPLETE_TEXT };
+  const program = programs.find((p) => isWithinNodePath(folder, p) || isWithinNodePath(p, folder));
+  if (program) {
+    return {
+      ok: false,
+      reason: `\`${folder}\`에 노드가 샌드박스 밖에서 프로그램을 돌리는 폴더 \`${program}\`가 겹칩니다(그 안이거나 그것을 품습니다) — 그 폴더를 노드의 PATH에서 빼거나 다른 체크아웃을 고르세요`,
     };
   }
   const closed = await closedPlaces(source, node, first.facts);

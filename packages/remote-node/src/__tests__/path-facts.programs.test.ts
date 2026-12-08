@@ -1,0 +1,49 @@
+/**
+ * RN-9 (#1540, review K4) — a path-facts call may ask the node where it runs programs from outside the sandbox
+ * (`programs`: its CLI's PATH folders, the agent's Node.js and entry point, the CLI's settings folder, the folders of
+ * links on the way to them and where they land — `programFolders` on the node): the main side refuses a checkout that
+ * holds or lies inside one at choose time, as the node's spawn would. The answer is a short list of absolute paths;
+ * anything else is incomplete.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  decodePathFactsAnswer,
+  decodePathFactsQuery,
+  encodePathFactsAnswer,
+  encodePathFactsQuery,
+  MAX_PROGRAM_FOLDERS,
+  PathFactsError,
+} from '../path-facts';
+
+describe('RN-9 — the node’s program folders as a path fact', () => {
+  it('a query may ask for them; the answer round-trips as absolute paths', () => {
+    const query = { paths: ['/Users/me/src/repo'], programs: true };
+    const params = encodePathFactsQuery(query);
+    expect(params.programs).toBe('1');
+    expect(decodePathFactsQuery(params)).toEqual(query);
+    const fact = {
+      lstat: { kind: 'directory' as const, nlink: 1 },
+      stat: { kind: 'directory' as const, nlink: 1 },
+      real: '/Users/me/src/repo',
+      realLoose: '/Users/me/src/repo',
+    };
+    const answer = encodePathFactsAnswer(query, { paths: [fact], programs: ['/usr/bin', '/Users/me/.local/bin'] });
+    expect(decodePathFactsAnswer(answer, query).programs).toEqual(['/usr/bin', '/Users/me/.local/bin']);
+  });
+
+  it.each([
+    ['not a list', JSON.stringify('/usr/bin')],
+    ['a relative path', JSON.stringify(['bin'])],
+    ['too many', JSON.stringify(Array.from({ length: MAX_PROGRAM_FOLDERS + 1 }, (_, i) => `/p${i}`))],
+    ['missing', undefined],
+  ])('an answer whose programs is %s is incomplete', (_what, programs) => {
+    const query = { paths: [] as string[], programs: true };
+    const result: Record<string, string> = programs === undefined ? {} : { programs };
+    expect(() => decodePathFactsAnswer(result, query)).toThrow(PathFactsError);
+  });
+
+  it('a node answering programs nobody asked for is incomplete', () => {
+    const query = { paths: [] as string[], home: true };
+    expect(() => decodePathFactsAnswer({ home: '/Users/me', programs: '[]' }, query)).toThrow(PathFactsError);
+  });
+});
