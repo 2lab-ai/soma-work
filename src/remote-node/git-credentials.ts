@@ -499,17 +499,22 @@ export async function sweepGitTokenLedger(
 
 /**
  * The authority of the main host's GitHub App (`config.github`): minting needs the App (built on first use; refused
- * when none is set up); revoking needs only the token.
+ * when none is set up) and mints only from the host's configured installation (review round 2 of #1648, X2 — a
+ * repository of another installation is refused like the ledger's other refusals); revoking needs only the token.
  */
 export function githubAppTokenAuthority(): GitTokenAuthority {
-  const app = async () => {
-    const { getGitHubAppAuth } = await import('../github-auth');
-    const auth = getGitHubAppAuth();
-    if (!auth) throw new GitCredentialRefusedError('this main host has no GitHub App');
-    return auth;
-  };
   return {
-    mint: async (repo, permissions) => (await app()).mintRepositoryToken(repo.owner, repo.name, permissions),
+    mint: async (repo, permissions) => {
+      const { ForeignInstallationError, getGitHubAppAuth } = await import('../github-auth');
+      const auth = getGitHubAppAuth();
+      if (!auth) throw new GitCredentialRefusedError('this main host has no GitHub App');
+      try {
+        return await auth.mintRepositoryToken(repo.owner, repo.name, permissions);
+      } catch (error) {
+        if (error instanceof ForeignInstallationError) throw new GitCredentialRefusedError(error.message);
+        throw error;
+      }
+    },
     // `DELETE /installation/token` is authenticated by the token itself: no App needed — the start's sweep and the
     // retries revoke with what the ledger holds even after the App's configuration is gone (review round 2 of #1549).
     revoke: async (token) => {
