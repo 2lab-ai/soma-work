@@ -7,6 +7,7 @@
  * in src/slack/__tests__/follow-up-question.test.ts: it lives outside this package.)
  */
 import { describe, expect, it, vi } from 'vitest';
+import { neutralizeSlackMentions as fromReleaseNotesPoster } from '../release-notes-poster';
 import { neutralizeSlackMentions } from '../slack-mentions';
 import { SummaryService } from '../summary-service';
 import type { SurfaceLineConfig } from '../surface-config';
@@ -49,6 +50,10 @@ describe('neutralizeSlackMentions', () => {
   it('is idempotent', () => {
     const once = neutralizeSlackMentions(`${GROUP} ${USER}`);
     expect(neutralizeSlackMentions(once)).toBe(once);
+  });
+
+  it('is still exported by the release notes poster, where it used to live', () => {
+    expect(fromReleaseNotesPoster).toBe(neutralizeSlackMentions);
   });
 });
 

@@ -29,6 +29,9 @@ import type { ReleaseNotesPayload } from './directives/release-notes-directive';
 import { escapeSlackMrkdwn } from './mrkdwn-escape';
 import { neutralizeSlackMentions } from './slack-mentions';
 
+// Moved to ./slack-mentions; still exported here for code that imports it from this module.
+export { neutralizeSlackMentions };
+
 const logger = new Logger('ReleaseNotesPoster');
 
 /** Slack caps header block text at 150 chars. */
