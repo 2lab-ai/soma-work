@@ -3,18 +3,27 @@
  * card's repository the way a main-host card knows it: the one repository its channel is mapped to, held to the rule
  * `agent place` holds its repository to (an `owner/repo` the git credential ledger serves). The node's git helper then
  * gets a token for that repository; with none known the card still runs, and the push refusal names why and the way out.
+ *
+ * Review round 1 of #1648 — M4: a channel registry that cannot say yet (not loaded at boot, the channel not scanned) is
+ * not "no repository": the card is placed with its repository pending and bound once at its first node turn. D1: every
+ * binding is written to the remote-node audit ledger first (who, channel, repository, node, card) — one that cannot be
+ * recorded is not made.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  bindPendingPlacementRepo,
   createNodeRunPlanner,
   nodeFolderName,
+  type PlacementRepoBinding,
+  type PlacementRepoSource,
   type UserNode,
   type UserNodeDirectory,
 } from '../../remote-node-placement';
 import type { NodePlacement } from '../../types';
+import { appendRemoteNodeAudit, REMOTE_NODE_AUDIT_FILE } from '../audit';
 import { GitCredentialRefusedError, GitCredentials, type GitTokenAuthority } from '../git-credentials';
 
 const OWNER = 'U0OWNER1646';
@@ -29,70 +38,168 @@ const directory: UserNodeDirectory = {
   setSandbox: () => MINE,
 };
 
-function plannerWith(channelRepos?: (channelId: string) => readonly string[] | undefined) {
+let recorded: PlacementRepoBinding[];
+let recordOk: boolean;
+
+function sourceOf(channelRepos: PlacementRepoSource['channelRepos']): PlacementRepoSource {
+  return {
+    channelRepos,
+    record: (binding) => {
+      if (recordOk) recorded.push(binding);
+      return recordOk;
+    },
+  };
+}
+
+function plannerWith(channelRepos?: PlacementRepoSource['channelRepos']) {
   return createNodeRunPlanner({
     directory: () => directory,
     defaults: { get: () => undefined, set: () => undefined },
     notify: () => undefined,
     save: () => undefined,
-    ...(channelRepos ? { channelRepos } : {}),
+    ...(channelRepos ? { repoSource: sourceOf(channelRepos) } : {}),
   });
 }
 
-function placed(channelRepos?: (channelId: string) => readonly string[] | undefined): NodePlacement | undefined {
-  const session: { ownerId: string; channelId: string; nodePlacement?: NodePlacement } = {
-    ownerId: OWNER,
-    channelId: 'C1646',
-  };
+type Card = { ownerId: string; channelId: string; nodePlacement?: NodePlacement };
+
+function placedCard(channelRepos?: PlacementRepoSource['channelRepos']): Card {
+  const session: Card = { ownerId: OWNER, channelId: 'C1646' };
   expect(plannerWith(channelRepos).placeNewCard(session, SESSION_KEY, MINE.id)).toBe(true);
-  return session.nodePlacement;
+  return session;
 }
 
+function placed(channelRepos?: PlacementRepoSource['channelRepos']): NodePlacement | undefined {
+  return placedCard(channelRepos).nodePlacement;
+}
+
+const BASE = { nodeId: MINE.id, workDir: `/Users/owner/soma-work/${nodeFolderName(SESSION_KEY)}`, placedBy: OWNER };
+
+beforeEach(() => {
+  recorded = [];
+  recordOk = true;
+});
+
 describe('#1646 — a user placement carries the card’s repository', () => {
-  it('the channel mapped to one repository: the placement names it (as `agent place <node> owner/repo` would)', () => {
+  it('the channel mapped to one repository: the placement names it (as `agent place <node> owner/repo` would), recorded first', () => {
     const asked: string[] = [];
     const placement = placed((channelId) => {
       asked.push(channelId);
       return ['2lab-ai/soma-work'];
     });
     expect(asked).toEqual(['C1646']);
-    expect(placement).toEqual({
-      nodeId: MINE.id,
-      workDir: `/Users/owner/soma-work/${nodeFolderName(SESSION_KEY)}`,
-      repo: '2lab-ai/soma-work',
-      placedBy: OWNER,
-    });
+    expect(placement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
+    // D1 — the binding is in the remote-node audit ledger: who, the channel, the repository, the node, the card.
+    expect(recorded).toEqual([
+      { actor: OWNER, channel: 'C1646', repo: '2lab-ai/soma-work', nodeId: MINE.id, session: SESSION_KEY },
+    ]);
   });
 
   it.each([
     ['a channel mapped to no repository', []],
     ['a channel mapped to two repositories (which one is the card’s is not guessed)', ['a/one', 'a/two']],
-    ['a channel the registry does not know', undefined],
     ['a mapped name the ledger cannot serve', ['not a repo']],
     ['a mapped name with a path in it', ['owner/repo/tree']],
-  ])('%s: placed all the same, with no repository', (_label, repos) => {
-    const placement = placed(() => repos as readonly string[] | undefined);
-    expect(placement).toEqual({
-      nodeId: MINE.id,
-      workDir: `/Users/owner/soma-work/${nodeFolderName(SESSION_KEY)}`,
-      placedBy: OWNER,
-    });
+  ])('%s: placed all the same, bound to no repository', (_label, repos) => {
+    expect(placed(() => repos as readonly string[])).toEqual(BASE);
+    expect(recorded).toEqual([]);
   });
 
-  it('a channel registry that cannot answer never stops the placement', () => {
-    const placement = placed(() => {
-      throw new Error('registry down');
-    });
-    expect(placement?.repo).toBeUndefined();
-    expect(placement?.nodeId).toBe(MINE.id);
+  it('with no repository source wired (the switches’ golden path) the placement is as before', () => {
+    expect(placed()).toEqual(BASE);
   });
 
-  it('with no channel lookup wired (the switches’ golden path) the placement is as before', () => {
-    expect(placed()).toEqual({
-      nodeId: MINE.id,
-      workDir: `/Users/owner/soma-work/${nodeFolderName(SESSION_KEY)}`,
-      placedBy: OWNER,
+  it('a binding the audit ledger cannot record is not made: the repository stays pending', () => {
+    recordOk = false;
+    expect(placed(() => ['2lab-ai/soma-work'])).toEqual({ ...BASE, repoPending: true });
+  });
+});
+
+describe('review round 1 of #1648 (M4) — a channel registry that cannot say yet', () => {
+  it.each([
+    ['the channel is not in the registry yet (not loaded, not scanned)', () => undefined],
+    [
+      'the registry throws',
+      () => {
+        throw new Error('registry down');
+      },
+    ],
+  ])('%s: placed with the repository pending, nothing recorded', (_label, lookup) => {
+    expect(placed(lookup as PlacementRepoSource['channelRepos'])).toEqual({ ...BASE, repoPending: true });
+    expect(recorded).toEqual([]);
+  });
+
+  it('placed before the scan, bound at the first node turn — once: a later lookup never moves it', () => {
+    let repos: readonly string[] | undefined;
+    const source = sourceOf(() => repos);
+    const card: Card = { ownerId: OWNER, channelId: 'C1646' };
+    const planner = createNodeRunPlanner({
+      directory: () => directory,
+      defaults: { get: () => undefined, set: () => undefined },
+      notify: () => undefined,
+      save: () => undefined,
+      repoSource: source,
     });
+    expect(planner.placeNewCard(card, SESSION_KEY, MINE.id)).toBe(true);
+    expect(card.nodePlacement).toEqual({ ...BASE, repoPending: true });
+    // The registry is read now (the boot's scan ran): the first node turn binds it.
+    repos = ['2lab-ai/soma-work'];
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(true);
+    expect(card.nodePlacement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
+    expect(recorded).toEqual([
+      { actor: OWNER, channel: 'C1646', repo: '2lab-ai/soma-work', nodeId: MINE.id, session: SESSION_KEY },
+    ]);
+    // Bound: the channel's topic names another repository later — nothing moves, nothing is read.
+    repos = ['evil/other'];
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(false);
+    expect(card.nodePlacement?.repo).toBe('2lab-ai/soma-work');
+    expect(recorded).toHaveLength(1);
+  });
+
+  it('still unknown at the first node turn: bound to no repository (once) — the push refusal names why', () => {
+    const source = sourceOf(() => undefined);
+    const card = placedCard(() => undefined);
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(true);
+    expect(card.nodePlacement).toEqual(BASE);
+    expect(
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        sourceOf(() => ['2lab-ai/soma-work']),
+      ),
+    ).toBe(false);
+    expect(card.nodePlacement).toEqual(BASE);
+  });
+
+  it('a first-turn binding the ledger cannot record stays pending for the next turn', () => {
+    const card = placedCard(() => undefined);
+    recordOk = false;
+    expect(
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        sourceOf(() => ['2lab-ai/soma-work']),
+      ),
+    ).toBe(false);
+    expect(card.nodePlacement).toEqual({ ...BASE, repoPending: true });
+    recordOk = true;
+    expect(
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        sourceOf(() => ['2lab-ai/soma-work']),
+      ),
+    ).toBe(true);
+    expect(card.nodePlacement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
+  });
+
+  it('a card with nothing pending (bound, or placed before this change, or by `agent place`) is left alone', () => {
+    const source = sourceOf(() => ['2lab-ai/soma-work']);
+    const card: Card = { ownerId: OWNER, channelId: 'C1646', nodePlacement: BASE };
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(false);
+    expect(card.nodePlacement).toEqual(BASE);
+    expect(bindPendingPlacementRepo({ ownerId: OWNER, channelId: 'C1646' }, SESSION_KEY, source)).toBe(false);
+    expect(recorded).toEqual([]);
   });
 });
 
@@ -137,5 +244,39 @@ describe('#1646 — the git credential ledger and a user-placed card', () => {
     expect(message).toMatch(/new card/);
     expect(message).toMatch(/agent place/);
     expect(authority.mint).not.toHaveBeenCalled();
+  });
+});
+
+describe('review round 1 of #1648 (D1) — the audit ledger keeps a repository binding', () => {
+  it('`card.repo`: who, the channel, the repository, the node and the card — one line', () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-1646-'));
+    try {
+      appendRemoteNodeAudit(
+        {
+          action: 'card.repo',
+          actor: OWNER,
+          channel: 'C1646',
+          repo: '2lab-ai/soma-work',
+          nodeId: MINE.id,
+          session: SESSION_KEY,
+        },
+        dataDir,
+        new Date('2026-12-08T00:00:00.000Z'),
+      );
+      const lines = fs.readFileSync(path.join(dataDir, REMOTE_NODE_AUDIT_FILE), 'utf8').trim().split('\n');
+      expect(lines.map((l) => JSON.parse(l))).toEqual([
+        {
+          at: '2026-12-08T00:00:00.000Z',
+          action: 'card.repo',
+          actor: OWNER,
+          nodeId: MINE.id,
+          session: SESSION_KEY,
+          channel: 'C1646',
+          repo: '2lab-ai/soma-work',
+        },
+      ]);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

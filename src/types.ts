@@ -250,6 +250,12 @@ export interface NodePlacement {
   /** `owner/name` — the session's repository, the only one the node turn's git token opens. */
   readonly repo?: string;
   /**
+   * #1646 (review round 1 of #1648, M4) — the card's repository was not known when its owner placed it (the channel
+   * registry could not say yet): it is looked up once more at the card's first node turn and bound then
+   * (`bindPendingPlacementRepo`), never again after.
+   */
+  readonly repoPending?: true;
+  /**
    * #1534 — who placed the card (the Slack id). With `remoteNodes.dispatch` on, a placement an admin made goes to the node
    * (`agent place`), and (#1535, RN-3) one the card's owner made (`node run`, 내 맥에서 실행, the default run location);
    * a placement naming no one, or anyone else, is refused.

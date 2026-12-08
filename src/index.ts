@@ -209,7 +209,13 @@ import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-st
 import { getVersionInfo, notifyRelease } from './release-notifier';
 import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
-import { createNodeRunPlanner, setUserNodeDirectory, userNodeDirectory } from './remote-node-placement';
+import {
+  createNodeRunPlanner,
+  type PlacementRepoSource,
+  setPlacementRepoSource,
+  setUserNodeDirectory,
+  userNodeDirectory,
+} from './remote-node-placement';
 import {
   getRemoteNodesConfig,
   isNodeDispatchOn,
@@ -2731,6 +2737,13 @@ async function start() {
       try {
         const { getRemoteNodeServices } = await import('./remote-node/services');
         setUserNodeDirectory(getRemoteNodeServices().userNodes);
+        // #1646 — a card placed on its owner's node carries the one repository its channel is mapped to; the channel
+        // registry may not be read yet (then the card's first node turn binds it), and every binding is recorded first.
+        const repoSource: PlacementRepoSource = {
+          channelRepos: (channelId) => getChannel(channelId)?.repos,
+          record: (binding) => getRemoteNodeServices().audit({ action: 'card.repo', ...binding }),
+        };
+        setPlacementRepoSource(repoSource);
         const slackApi = slackHandler.getSlackApi();
         slackHandler.setNodeRunPlanner(
           createNodeRunPlanner({
@@ -2747,13 +2760,13 @@ async function start() {
                 );
             },
             save: () => claudeHandler.saveSessions(),
-            // #1646 — a card placed on its owner's node carries the one repository its channel is mapped to.
-            channelRepos: (channelId) => getChannel(channelId)?.repos,
+            repoSource,
           }),
         );
         timing('User node placement on (the node command, run-on-my-node, the default run location)');
       } catch (error) {
         setUserNodeDirectory(undefined);
+        setPlacementRepoSource(undefined);
         logger.error('User node placement not started — every card runs on the main host', {
           error: (error as Error)?.message ?? String(error),
         });

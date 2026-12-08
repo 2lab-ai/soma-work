@@ -289,8 +289,11 @@ describe('V3.2 — the default run location is my node: a new card runs there fr
       defaults: { get: (user) => (user === OWNER ? credentials.nodeId : undefined), set: () => undefined },
       notify: () => undefined,
       save: () => undefined,
-      // The channel registry: this channel is mapped to one repository.
-      channelRepos: (channelId) => (channelId === 'C1646' ? ['owner/m1-repo'] : undefined),
+      // The channel registry: this channel is mapped to one repository; the binding goes to the audit ledger first.
+      repoSource: {
+        channelRepos: (channelId) => (channelId === 'C1646' ? ['owner/m1-repo'] : undefined),
+        record: (binding) => main.services.audit({ action: 'card.repo', ...binding }),
+      },
     });
     const session = {
       ownerId: OWNER,

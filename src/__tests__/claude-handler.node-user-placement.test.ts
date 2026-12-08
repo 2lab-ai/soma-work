@@ -45,6 +45,7 @@ import type { McpManager } from '../mcp-manager';
 import {
   noteNodeOfflineBeforeSpawn,
   setNodeRunLine,
+  setPlacementRepoSource,
   setUserNodeDirectory,
   type UserNodeDirectory,
 } from '../remote-node-placement';
@@ -139,6 +140,7 @@ beforeEach(() => {
   setUserNodeDirectory(directory);
 });
 afterEach(() => {
+  setPlacementRepoSource(undefined);
   setNodeRunLine(undefined);
   setRemoteNodesConfig({ registration: false });
   setUserNodeDirectory(undefined);
@@ -302,6 +304,40 @@ describe('a user’s own node card in the Claude handler', () => {
     const session = card(false);
     expect(await runTurn(session, OWNER)).toBeUndefined();
     expect(started).toEqual([SESSION_KEY]);
+  });
+
+  it('review round 1 of #1648 (M4) — a repository pending at placement is bound before the first node turn’s options are built, and saved', async () => {
+    const bindings: unknown[] = [];
+    setPlacementRepoSource({
+      channelRepos: (channel) => (channel === 'C1535' ? ['owner/repo'] : undefined),
+      record: (binding) => {
+        bindings.push(binding);
+        return true;
+      },
+    });
+    const session = card();
+    session.nodePlacement = {
+      ...(session.nodePlacement as NonNullable<ConversationSession['nodePlacement']>),
+      repoPending: true,
+    };
+    let seen: unknown;
+    buildStreamOptionsMock.mockImplementationOnce(async (input: unknown) => {
+      seen = { ...((input as { session: ConversationSession }).session.nodePlacement ?? {}) };
+      return { options: { model: 'claude-test' }, getStderrBuffer: () => '' };
+    });
+    const save = vi.spyOn(SessionRegistry.prototype, 'saveSessions');
+    try {
+      expect(await runTurn(session, OWNER)).toBeUndefined();
+      expect(seen).toMatchObject({ repo: 'owner/repo' });
+      expect(seen).not.toHaveProperty('repoPending');
+      expect(bindings).toEqual([
+        { actor: OWNER, channel: 'C1535', repo: 'owner/repo', nodeId: 'node_mine', session: SESSION_KEY },
+      ]);
+      expect(save).toHaveBeenCalled();
+      expect(session.nodePlacement?.repo).toBe('owner/repo');
+    } finally {
+      save.mockRestore();
+    }
   });
 
   it('golden: a main card is neither placed nor pinned by its turn', async () => {
