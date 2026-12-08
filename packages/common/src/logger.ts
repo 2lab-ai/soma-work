@@ -165,7 +165,8 @@ export function redactAnthropicSecrets(input: unknown): unknown {
  * {@link redactSecrets}, after the looser shapes an SDK error or its stderr
  * carries — a private key block, a quoted JSON credential (to its closing
  * quote, or to the end of the text when a cut took that quote off: a line
- * cut before it was masked, as an older build kept a retry's reason),
+ * cut before it was masked, as an older build kept a retry's reason; also
+ * with its quotes JSON-escaped, as JSON carried in a string writes them),
  * terminal escapes, `Authorization:`/`Bearer` values, `token=`/`key:`/
  * `password …` values, Slack and GitHub tokens, and any other provider's
  * `sk-…` key (an Anthropic one is left to {@link redactSecrets}, which keeps
@@ -184,6 +185,13 @@ export function redactErrorText(raw: string): string {
     .replace(
       /(["'](?:authorization|[a-z0-9_-]*(?:key|token|secret|password|credential)s?)["']\s*:\s*)(?:"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$))/gi,
       '$1"[REDACTED]"',
+    )
+    // The same with its quotes JSON-escaped (`\"api_key\": \"…\"` — JSON carried in a string). The value ends at its
+    // escaped closing quote, before the bare quote that ends the string around it, or at the end of the text; a quote
+    // escaped one level deeper (`\\\"`) is inside it.
+    .replace(
+      /(\\["'](?:authorization|[a-z0-9_-]*(?:key|token|secret|password|credential)s?)\\["']\s*:\s*)(?:\\"(?:\\\\(?:\\.|[^\\])|\\[^"\\]|[^"\\])*(?:\\"|(?=")|\\*$)|\\'(?:\\\\(?:\\.|[^\\])|\\[^'\\]|[^'\\])*(?:\\'|(?=')|\\*$))/gi,
+      '$1\\"[REDACTED]\\"',
     )
     .replace(/[\x1B\x9B](?:\[[0-9;]*[a-zA-Z]|\].*?(?:\x07|\x1B\\)|\([A-Z])/g, '') // strip ANSI
     .replace(/(?:authorization|bearer)[=:\s]+\S+(?:\s+\S+)?/gi, '[REDACTED]') // auth headers ("Bearer <token>")
