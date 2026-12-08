@@ -39,20 +39,24 @@ const FNS = [
   'capOtherTileHtml',
   'paintCapTiles',
   'toggleCapTile',
+  'loadOtherNodes',
 ];
 
 interface Api {
   capRowHtml(name: string, v: number, text: string, tone?: string): string;
   capLlmTileHtml(v: unknown): string;
   capNodeTileHtml(nv: unknown): string;
-  capOtherTileHtml(): string;
+  capOtherTileHtml(nodes?: unknown): string;
   paintCapTiles(): void;
   toggleCapTile(which: string): void;
   capOpenTile(): string;
+  loadOtherNodes(): Promise<void>;
   __set(n: string, v: unknown): void;
+  __get(n: string): unknown;
 }
 
 const calls: string[] = [];
+let adminMode = false;
 function load(): Api {
   const inject: Record<string, unknown> = {
     _capacityView: null,
@@ -60,9 +64,11 @@ function load(): Api {
     paintCapacity: () => calls.push('paintCapacity'),
     loadNodeView: (scan: boolean) => calls.push(`loadNodeView:${scan}`),
     paintNodeDetail: () => calls.push('paintNodeDetail'),
+    _isAdminModeOn: () => adminMode,
+    PROCS_CONTROL_TIMEOUT_MS: 15000,
   };
   const names = Object.keys(inject);
-  const body = `${VIEW_LAYOUT_CLIENT_JS}\n${['_capOpen', '_nodeView'].map(clientVar).join('\n')}\n${FNS.map(clientFn).join('\n')}\nreturn { ${FNS.join(', ')}, __set: function(n, v) { eval(n + " = v"); } };`;
+  const body = `${VIEW_LAYOUT_CLIENT_JS}\n${['_capOpen', '_nodeView', '_otherNodes', '_otherNodesScope', '_otherNodesLoading'].map(clientVar).join('\n')}\n${FNS.map(clientFn).join('\n')}\nreturn { ${FNS.join(', ')}, __set: function(n, v) { eval(n + " = v"); }, __get: function(n) { return eval(n); } };`;
   return new Function(...names, body)(...names.map((n) => inject[n])) as Api;
 }
 
@@ -149,8 +155,128 @@ describe('the tiles (#1556)', () => {
     expect(TEMPLATE).toContain("loadNodeView(capOpenTile() === 'node');");
   });
 
-  it('other nodes: empty for now', () => {
-    expect(load().capOtherTileHtml()).toContain('연결된 노드 없음');
+  it('other nodes: none connected — before the list, without the remote-node routes, or an empty list', () => {
+    const { capOtherTileHtml } = load();
+    expect(capOtherTileHtml()).toContain('연결된 노드 없음');
+    expect(capOtherTileHtml(null)).toContain('연결된 노드 없음');
+    expect(capOtherTileHtml([])).toContain('연결된 노드 없음');
+  });
+
+  // #1642 — the viewer's remote nodes (the settings 노드 tab's list), each with what its node cards use now (`usage`,
+  // from the host — never the board, which may show another person's cards).
+  const NODES = [
+    { id: 'node_b', name: 'laptop', online: false, cores: 8, memBytes: 16 * GiB },
+    {
+      id: 'node_a',
+      name: 'mini',
+      online: true,
+      cores: 18,
+      memBytes: 64 * GiB,
+      usage: { cards: 2, processCount: 7, cpuPercent: 1260, rssBytes: 2 * GiB },
+    },
+  ];
+
+  it('other nodes: each node online or offline; its own cards, processes and CPU against its cores', () => {
+    const html = load().capOtherTileHtml(NODES);
+    expect(html).not.toContain('연결된 노드 없음');
+    expect(html).toContain('기타 노드 가용량');
+    expect(html).toContain('온라인 1 / 2');
+    // 1260% of 18 cores = 70% of the node: amber. The busy node comes first.
+    expect(html).toMatch(/🟢 mini<\/span><span class="cap-meter is-low" style="--cap-v:70%"/);
+    expect(html.indexOf('mini')).toBeLessThan(html.indexOf('laptop'));
+    expect(html).toContain('프로세스 7개 · CPU 1260%');
+    expect(html).toMatch(/⚪ laptop<\/span><span class="cap-meter" style="--cap-v:0%"/);
+    expect(html).toContain('오프라인');
+    expect(html).toContain('작업 2개 · 프로세스 7개');
+    // Each row says the rest on hover: id, state, cores and memory, and its cards.
+    expect(html).toContain(
+      'title="mini (node_a)\n온라인 · 코어 18개 · 메모리 69GB\n작업 2개 · 프로세스 7개 · CPU 1260% · 메모리 2.1GB"',
+    );
+    expect(html).toContain('title="laptop (node_b)\n오프라인 · 코어 8개 · 메모리 17GB"');
+  });
+
+  it('other nodes: an offline node’s last usage never counts; an idle node reads zero', () => {
+    const html = load().capOtherTileHtml([
+      { id: 'x', name: 'gone', online: false, cores: 4, usage: { cards: 1, processCount: 9, cpuPercent: 400 } },
+      { id: 'y', name: 'idle', online: true, cores: 4, usage: { cards: 0, processCount: 0, cpuPercent: 0, unread: 0 } },
+    ]);
+    expect(html).toContain('작업 0개 · 프로세스 0개</span>');
+    expect(html).toContain('프로세스 0개 · CPU 0%');
+  });
+
+  it('other nodes: busy first (most CPU first), then idle online, then offline; past three, +N names the rest', () => {
+    const busy = (id: string, cpu: number) => ({
+      id,
+      name: id,
+      online: true,
+      cores: 4,
+      usage: { cards: 1, processCount: 1, cpuPercent: cpu, rssBytes: 1 },
+    });
+    const many = [
+      { id: 'off0', name: 'off0', online: false, cores: 4 },
+      { id: 'idle1', name: 'idle1', online: true, cores: 4, usage: { cards: 0, processCount: 0, cpuPercent: 0 } },
+      busy('low2', 10),
+      busy('high3', 300),
+      { id: 'idle4', name: 'idle4', online: true, cores: 4, usage: { cards: 0, processCount: 0, cpuPercent: 0 } },
+    ];
+    const html = load().capOtherTileHtml(many);
+    const order = ['high3', 'low2', 'idle1'].map((n) => html.indexOf(`>🟢 ${n}<`));
+    expect(order.every((i) => i > -1)).toBe(true);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    expect(html).toContain(
+      'title="idle4\n온라인 · 코어 4개\n작업 0개 · 프로세스 0개 · CPU 0% · 메모리 1KB\n\noff0\n오프라인 · 코어 4개">+2</span>',
+    );
+    expect(html).toContain('작업 2개 · 프로세스 2개');
+  });
+
+  it('other nodes (R2): usage the host could not read is never shown as a measured zero', () => {
+    const html = load().capOtherTileHtml([
+      { id: 'a', name: 'nousage', online: true, cores: 4 },
+      {
+        id: 'b',
+        name: 'partial',
+        online: true,
+        cores: 4,
+        usage: { cards: 2, processCount: 3, cpuPercent: 50, unread: 1 },
+      },
+    ]);
+    // No usage at all (the source failed): unknown, not "0 processes".
+    expect(html).toMatch(
+      /🟢 nousage<\/span><span class="cap-meter" style="--cap-v:0%" aria-hidden="true"><i><\/i><\/span><span class="cap-r-v">사용량 모름<\/span>/,
+    );
+    // A card whose processes were not read: the figures say so.
+    expect(html).toContain('프로세스 3개+ · CPU 50%+');
+    expect(html).toContain('프로세스를 못 읽은 작업 1개');
+    // A memory figure missing an unread card is a floor too.
+    expect(html).toContain('메모리 1KB+');
+    // A node with no usage: the total of cards is a floor as well.
+    expect(html).toContain('작업 2개+ · 프로세스 3개+');
+  });
+
+  it('other nodes (R2): the hidden nodes behind +N show their figures on hover', () => {
+    const busy = (id: string, cpu: number) => ({
+      id,
+      name: id,
+      online: true,
+      cores: 4,
+      usage: { cards: 1, processCount: 2, cpuPercent: cpu, rssBytes: 1, unread: 0 },
+    });
+    const html = load().capOtherTileHtml([busy('n1', 40), busy('n2', 30), busy('n3', 20), busy('n4', 10)]);
+    // The same detail a shown row gives on hover: id, state, cores, its cards.
+    expect(html).toContain('title="n4\n온라인 · 코어 4개\n작업 1개 · 프로세스 2개 · CPU 10% · 메모리 1KB">+1</span>');
+  });
+
+  it('other nodes (R2): a name with $-patterns stays text inside the hover', () => {
+    const html = load().capOtherTileHtml([{ id: 'x', name: "R$&D$'$`", online: true, cores: 1 }]);
+    expect(html).toContain('<span class="cap-r" title="R$&amp;D$&#39;$`');
+    expect(html.match(/<span class="cap-r"/g)?.length).toBe(1);
+  });
+
+  it('other nodes: a name is text, never markup — in the row and on hover', () => {
+    const html = load().capOtherTileHtml([{ id: 'x', name: '<img src=x onerror=alert(1)>"', online: true, cores: 1 }]);
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img');
+    expect(html).not.toMatch(/title="[^"]*"[^ >]/);
   });
 });
 
@@ -205,6 +331,101 @@ describe('the row (#1556)', () => {
     expect(doc.getElementById('cap-tile-node').getAttribute('aria-expanded')).toBe('true');
     expect(doc.getElementById('cap-detail').hidden).toBe(false);
     expect(doc.getElementById('node-detail').hidden).toBe(false);
+  });
+
+  it('other nodes (#1642): the list fills the tile, none leaves it empty; a list of another admin mode is not shown', () => {
+    const api = load();
+    api.__set('_nodeView', NODE);
+    api.paintCapTiles();
+    const tile = doc.getElementById('cap-tile-other');
+    expect(tile.classList.contains('is-empty')).toBe(true);
+    expect(tile.innerHTML).toContain('연결된 노드 없음');
+    api.__set('_otherNodes', [
+      { id: 'node_a', name: 'mini', online: true, cores: 18, usage: { cards: 1, processCount: 3 } },
+    ]);
+    api.__set('_otherNodesScope', 'off');
+    api.paintCapTiles();
+    expect(tile.classList.contains('is-empty')).toBe(false);
+    expect(tile.getAttribute('aria-label')).toBe('기타 노드 가용량');
+    expect(tile.innerHTML).toContain('🟢 mini');
+    expect(tile.innerHTML).toContain('작업 1개 · 프로세스 3개');
+    // An admin's everyone-list, after leaving admin mode: not shown until the next read in this mode.
+    api.__set('_otherNodesScope', 'on');
+    api.paintCapTiles();
+    expect(tile.classList.contains('is-empty')).toBe(true);
+    expect(tile.innerHTML).not.toContain('mini');
+    api.__set('_otherNodesScope', 'off');
+    api.__set('_otherNodes', []);
+    api.paintCapTiles();
+    expect(tile.classList.contains('is-empty')).toBe(true);
+    expect(tile.getAttribute('aria-label')).toBe('기타 노드 가용량 — 연결된 노드 없음');
+  });
+
+  it('other nodes (#1642): the read — the list on 200; routes off (404) or signed out (401/403) empty it; a failed read keeps it', async () => {
+    const seen: Array<{ url: string; mode: string | null }> = [];
+    let answer: () => Promise<unknown> = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ nodes: [{ id: 'a' }] }),
+    });
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string, init: { headers?: Record<string, string> }) => {
+      seen.push({ url, mode: init?.headers?.['X-Admin-Mode'] ?? null });
+      return answer();
+    };
+    const api = load();
+    adminMode = true;
+    await api.loadOtherNodes();
+    expect(seen[0]).toEqual({ url: '/api/remote-nodes', mode: 'on' });
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'a' }]);
+    expect(doc.getElementById('cap-tile-other').classList.contains('is-empty')).toBe(false);
+    answer = async () => {
+      throw new Error('offline');
+    };
+    await api.loadOtherNodes();
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'a' }]);
+    answer = async () => ({ ok: false, status: 500, json: async () => ({}) });
+    await api.loadOtherNodes();
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'a' }]);
+    answer = async () => ({ ok: true, status: 200, json: async () => ({ unexpected: true }) });
+    await api.loadOtherNodes();
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'a' }]);
+    for (const status of [404, 401, 403]) {
+      api.__set('_otherNodes', [{ id: 'a' }]);
+      answer = async () => ({ ok: false, status, json: async () => ({}) });
+      await api.loadOtherNodes();
+      expect(api.__get('_otherNodes')).toBeNull();
+    }
+    expect(doc.getElementById('cap-tile-other').classList.contains('is-empty')).toBe(true);
+    adminMode = false;
+    answer = async () => ({ ok: true, status: 200, json: async () => ({ nodes: [{ id: 'mine' }] }) });
+    await api.loadOtherNodes();
+    expect(seen[seen.length - 1].mode).toBe('off');
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'mine' }]);
+    expect(api.__get('_otherNodesScope')).toBe('off');
+    // Admin mode turned off while an everyone-list was read: that answer is dropped.
+    adminMode = true;
+    answer = async () => {
+      adminMode = false;
+      return { ok: true, status: 200, json: async () => ({ nodes: [{ id: 'everyone' }] }) };
+    };
+    await api.loadOtherNodes();
+    expect(api.__get('_otherNodes')).toEqual([{ id: 'mine' }]);
+    expect(api.__get('_otherNodesScope')).toBe('off');
+  });
+
+  it('other nodes (R2): turning admin mode off repaints the tile at once and reads the list in the new mode', () => {
+    const fn = TEMPLATE.slice(
+      TEMPLATE.indexOf('\nfunction toggleAdminMode('),
+      TEMPLATE.indexOf('\n}\n', TEMPLATE.indexOf('\nfunction toggleAdminMode(')),
+    );
+    expect(fn).toContain('paintCapTiles();');
+    expect(fn).toContain('loadOtherNodes();');
+  });
+
+  it('other nodes (#1642): read on load, every 15 s and when the tab comes back', () => {
+    expect(TEMPLATE).toMatch(/\nloadOtherNodes\(\);\n/);
+    expect(TEMPLATE).toContain('setInterval(loadOtherNodes, 15000);');
+    expect(TEMPLATE).toMatch(/visibilitychange[^\n]*\n\s*if \(!document\.hidden\) \{[^\n]*loadOtherNodes\(\); \}/);
   });
 
   it('a deployment without llmux draws no LLM tile', () => {

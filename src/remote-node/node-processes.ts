@@ -51,6 +51,17 @@ export interface NodeProcessHostOptions {
 
 type Listener = (snapshots: readonly NodeProcessSnapshot[]) => void;
 
+/** #1642 — what soma-work's node cards use on one node now (the dashboard's 기타 노드 가용량 tile). */
+export interface NodeUsage {
+  readonly cards: number;
+  readonly processCount: number;
+  /** 100 is one core, as everywhere. */
+  readonly cpuPercent: number;
+  readonly rssBytes: number;
+  /** Live cards whose processes are not read (yet, or their last read failed): the figures are a floor, not a zero. */
+  readonly unread: number;
+}
+
 /** One node card's tree, as last read from its node — through which turn. */
 interface Kept {
   /** The turn it was read through (`NodeTurns` makes one caller per turn): another turn of the card does not see it. */
@@ -83,6 +94,31 @@ export class NodeProcessHost {
     const kept = this.kept.get(sessionKey);
     if (!kept) return null;
     return kept.caller === this.callerOf(sessionKey) ? kept.snapshot : null;
+  }
+
+  /**
+   * #1642 — what the node cards use on each node: every live turn is a card of its node (the registry's id), its last
+   * tree summed in; a live card with no tree read (not yet, or its last read failed) is counted as `unread`, never as a
+   * zero. A card whose turn ended counts nowhere.
+   */
+  usageByNode(): Map<string, NodeUsage> {
+    const out = new Map<string, NodeUsage>();
+    for (const caller of this.options.callers()) {
+      const was = out.get(caller.nodeId) ?? { cards: 0, processCount: 0, cpuPercent: 0, rssBytes: 0, unread: 0 };
+      const kept = this.kept.get(caller.sessionKey);
+      if (!kept || kept.caller !== caller) {
+        out.set(caller.nodeId, { ...was, cards: was.cards + 1, unread: was.unread + 1 });
+        continue;
+      }
+      let { processCount, cpuPercent, rssBytes } = was;
+      for (const s of kept.snapshot.sessions) {
+        processCount += s.processCount;
+        cpuPercent += s.cpuPercent;
+        rssBytes += s.rssBytes;
+      }
+      out.set(caller.nodeId, { cards: was.cards + 1, processCount, cpuPercent, rssBytes, unread: was.unread });
+    }
+    return out;
   }
 
   /**
