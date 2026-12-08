@@ -8,15 +8,21 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  type EndRequest,
   emptyLedger,
   endEntry,
   enterQueue,
   markNotified,
+  releaseByHost,
+  setHolderError,
   setProgress,
   type WorkQueueHolder,
   type WorkQueueLedger,
 } from 'somalib/work-queue/ledger';
+import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
 import { describe, expect, it } from 'vitest';
+import { retryReasonLine } from '../../retry-reason';
+import { holderErrorOf, type RetryMarkers, WORK_QUEUE_IDLE_GRACE_MS, WorkQueueHost } from '../host';
 import {
   type LaneThreadSlack,
   type LaneThreadState,
@@ -46,6 +52,10 @@ const CONFIG = {
     browse: 'https://tracker.example/browse',
   },
 };
+
+/** The start reply's and the result reply's marks (`[wq-1 a1b2c3 start]`). */
+const START_MARK = /\[wq-\d+ [0-9a-f]{6} start\]/;
+const RESULT_MARK = /\[wq-\d+ [0-9a-f]{6} result\]/;
 
 function lastOf<T>(xs: T[]): T {
   return xs[xs.length - 1];
@@ -274,7 +284,7 @@ describe('LaneThreads — one thread per QA batch, from line-up to the end', () 
     expect(last.text).toContain('총 2 건 / 총 9 케이스 진행중');
     expect(last.text).toContain('ABC-1> — 통과');
     expect(last.text).toContain('ABC-2> — 대기');
-    expect(last.text).toContain('<https://reports.example/staging-20260310-1420.html|최종 QA 리포트>');
+    expect(last.text).toContain('<https://reports.example/staging-20260310-1420.html|QA 리포트 (진행 중)>');
     // A sync with nothing new changes nothing.
     const n = h.calls.length;
     await h.threads.sync(l);
@@ -318,7 +328,7 @@ describe('LaneThreads — one thread per QA batch, from line-up to the end', () 
     expect(h.saved()?.threads[id]).toMatchObject({ phase: 'closed' });
   });
 
-  it('cancelled before it ran: QA 미실행, and the QA group is never mentioned', async () => {
+  it('cancelled before it ran (its deploy rolled back): QA 미실행 — the result reply lists what is left but calls nobody', async () => {
     const h = harness();
     let l = enter(emptyLedger(), B, ['ABC-9'], T0, null);
     l = enter(l, A, ['ABC-1'], T0);
@@ -327,8 +337,15 @@ describe('LaneThreads — one thread per QA batch, from line-up to the end', () 
     await h.threads.sync(l);
     const last = lastOf(h.calls.filter((c) => c.op === 'update')) as Extract<Call, { op: 'update' }>;
     expect(last.text).toContain('QA 미실행');
-    expect(h.calls.some((c) => c.text.includes('subteam'))).toBe(false);
-    expect(h.calls.some((c) => c.op === 'post' && c.text.includes('배포 롤백'))).toBe(true);
+    expect(h.posted.some((p) => START_MARK.test(p.text))).toBe(false);
+    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(results[0].text).toContain('배포 롤백');
+    expect(results[0].text.split('\n').slice(1)).toEqual([
+      '수동 확인 필요 1건 — 자동 QA 가 끝내지 못한 이슈',
+      '• <https://tracker.example/browse/ABC-1|ABC-1> — 대기',
+    ]);
   });
 
   it('given back while running: QA 중단 with the reason', async () => {
@@ -468,6 +485,459 @@ describe('LaneThreads — how a run ends is what it reported, not how the lane w
     const { root } = await runAndEnd(undefined);
     expect(root).toContain('QA 종료');
     expect(root).not.toContain(':white_check_mark:');
+  });
+});
+
+describe('LaneThreads — a run that ends with issues left hands them to the QA group', () => {
+  const REPORT = 'https://reports.example/staging-20260310-1420.html';
+  const GROUP = '<!subteam^S0QAGROUP1|qa-team>';
+  const link = (key: string) => `<https://tracker.example/browse/${key}|${key}>`;
+
+  /**
+   * One batch of five: ABC-1 passed, ABC-2 running, ABC-3 blocked, ABC-4 waiting (reported), ABC-5 named but never
+   * reported. It ends as `end` says; the one result reply, split into lines.
+   */
+  async function endWithLeft(
+    end: Omit<EndRequest, 'id'>,
+    config?: NonNullable<Parameters<typeof harness>[0]>['config'],
+  ) {
+    const h = harness(config ? { config } : {});
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4', 'ABC-5'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          cases: 12,
+          report: REPORT,
+          issues: [
+            { key: 'ABC-1', status: 'passed' },
+            { key: 'ABC-2', status: 'running' },
+            { key: 'ABC-3', status: 'blocked' },
+            { key: 'ABC-4', status: 'waiting' },
+          ],
+        },
+      },
+      T0,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', ...end }, T0 + 88 * 60_000).ledger;
+    await h.threads.sync(l);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    return { h, text: results[0].text, lines: results[0].text.split('\n') };
+  }
+
+  it('given back (holder-idle): the QA group is called once and every issue not settled is listed — blocked too, never the passed one', async () => {
+    const { text, lines } = await endWithLeft({ end: 'released', actor: 'host', reason: 'holder-idle' });
+    expect(lines[0]).toMatch(RESULT_MARK);
+    expect(lines[0]).toContain('QA 중단 · 1시간 28분: 세션이 일을 하지 않음');
+    expect(lines[0]).toContain(`<${REPORT}|최종 QA 리포트>`);
+    expect(text.split(GROUP)).toHaveLength(2);
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} 수동 확인 필요 4건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-2')} — 진행 중`,
+      `• ${link('ABC-3')} — 막힘`,
+      `• ${link('ABC-4')} — 대기`,
+      `• ${link('ABC-5')} — 대기`,
+    ]);
+    expect(lines.slice(1).join('\n')).not.toContain('ABC-1');
+  });
+
+  it('ended done with a reason: closing its own run does not QA a blocked issue — blocked is listed with what waits or runs', async () => {
+    const { lines } = await endWithLeft({ end: 'done', actor: A, reason: 'stopped at the precondition gate' });
+    expect(lines[0]).toContain('QA 미완');
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} 수동 확인 필요 4건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-2')} — 진행 중`,
+      `• ${link('ABC-3')} — 막힘`,
+      `• ${link('ABC-4')} — 대기`,
+      `• ${link('ABC-5')} — 대기`,
+    ]);
+  });
+
+  it('done with every issue blocked: the result reply lists them all and calls the group (its start call went out)', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          report: REPORT,
+          issues: [
+            { key: 'ABC-1', status: 'blocked' },
+            { key: 'ABC-2', status: 'blocked' },
+          ],
+        },
+      },
+      T0,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    const lines = results[0].text.split('\n');
+    expect(lines.slice(1)).toEqual([
+      `${GROUP} 수동 확인 필요 2건 — 자동 QA 가 끝내지 못한 이슈`,
+      `• ${link('ABC-1')} — 막힘`,
+      `• ${link('ABC-2')} — 막힘`,
+    ]);
+    // Called twice: the start call, and the result reply with what is left.
+    expect(
+      h.posted.filter((p) => p.text.includes(GROUP)).map((p) => START_MARK.test(p.text) || RESULT_MARK.test(p.text)),
+    ).toEqual([true, true]);
+  });
+
+  it('a lane with no mention still lists what is left, calling nobody', async () => {
+    const { h, lines } = await endWithLeft(
+      { end: 'released', actor: 'host', reason: 'holder-idle' },
+      { 'qa-staging': { channel: 'C0QATHRD01', browse: 'https://tracker.example/browse' } },
+    );
+    expect(lines[1]).toBe('수동 확인 필요 4건 — 자동 QA 가 끝내지 못한 이슈');
+    expect(lines).toHaveLength(6);
+    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+  });
+
+  it('done with every issue passed, failed or skipped: the result reply is the one line it always was — no call, no list', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1', 'ABC-2', 'ABC-3'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: {
+          started: true,
+          report: REPORT,
+          issues: [
+            { key: 'ABC-1', status: 'passed' },
+            { key: 'ABC-2', status: 'failed' },
+            { key: 'ABC-3', status: 'skipped' },
+          ],
+        },
+      },
+      T0,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const result = lastOf(h.posted);
+    expect(result.text).toMatch(
+      /^\*결과\* \[wq-1 [0-9a-f]{6} result\] — QA 완료 — 실패 1 · 1분\. 끝난 이슈 3\/3: 통과 1 · 실패 1 · 보류 1 · <https:\/\/reports\.example\/staging-20260310-1420\.html\|최종 QA 리포트>$/,
+    );
+    expect(result.text).not.toContain('\n');
+    expect(result.text).not.toContain('수동 확인 필요');
+    // The one mention is the start call.
+    expect(h.posted.filter((p) => p.text.includes('subteam'))).toEqual([
+      expect.objectContaining({ text: expect.stringMatching(START_MARK) }),
+    ]);
+  });
+
+  it('issues the reported total holds but no report named are counted (미보고) — they have no key to list', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    l = setProgress(
+      l,
+      { id: 'wq-1', actor: A, progress: { started: true, total: 3, issues: [{ key: 'ABC-1', status: 'passed' }] } },
+      T0 + 1,
+    ).ledger;
+    await h.threads.sync(l);
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const lines = lastOf(h.posted).text.split('\n');
+    expect(lines[0]).toContain('끝난 이슈 1/3');
+    expect(lines.slice(1)).toEqual([`${GROUP} 수동 확인 필요 2건 — 자동 QA 가 끝내지 못한 이슈 · 미보고 2건`]);
+  });
+
+  it('the root links the report as 진행 중 while the run works, and as the final one once it is closed', async () => {
+    const h = harness();
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    l = setProgress(
+      l,
+      {
+        id: 'wq-1',
+        actor: A,
+        progress: { started: true, report: REPORT, issues: [{ key: 'ABC-1', status: 'running' }] },
+      },
+      T0 + 1,
+    ).ledger;
+    await h.threads.sync(l);
+    const running = lastOf(h.posted.filter((p) => !p.threadTs)).text;
+    expect(running).toContain(`<${REPORT}|QA 리포트 (진행 중)>`);
+    expect(running).not.toContain('최종 QA 리포트');
+    l = setProgress(
+      l,
+      { id: 'wq-1', actor: A, progress: { issues: [{ key: 'ABC-1', status: 'passed' }] } },
+      T0 + 2,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const closed = lastOf(h.calls.filter((c) => c.op === 'update')).text;
+    expect(closed).toContain('QA 완료');
+    expect(closed).toContain(`<${REPORT}|최종 QA 리포트>`);
+    expect(closed).not.toContain('진행 중');
+  });
+
+  it('a root closed as 기록 없음 keeps its report link as the final one, not 진행 중', async () => {
+    const h = harness();
+    const l = setProgress(
+      enter(emptyLedger(), A, ['ABC-1'], T0),
+      { id: 'wq-1', actor: A, progress: { started: true, report: REPORT } },
+      T0 + 1,
+    ).ledger;
+    await h.threads.sync(l);
+    await h.threads.sync({ ...emptyLedger(), seq: 300 });
+    const closed = lastOf(h.calls.filter((c) => c.op === 'update')).text;
+    expect(closed).toContain('QA 종료 (기록 없음)');
+    expect(closed).toContain(`<${REPORT}|최종 QA 리포트>`);
+    expect(closed).not.toContain('QA 리포트 (진행 중)');
+  });
+});
+
+describe('LaneThreads — the model error that stopped a run is shown, verbatim', () => {
+  const ERROR = 'API Error: Request rejected (429) · example';
+  const SHOWN = `\`${ERROR}\``;
+  /** 17:50 KST: T0 (14:20 KST) plus three and a half hours. */
+  const RETRY_AT = T0 + 210 * 60_000;
+  const LIVE_LINE = `:warning: 오류로 멈춤 — ${SHOWN} · 17:50 KST 자동 재개 (2/3)`;
+  const updates = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.op === 'update').map((c) => c.text);
+  /** A text with its per-thread nonce made fixed, so it can be compared whole. */
+  const fixed = (text: string) => text.replace(/\[wq-1 [0-9a-f]{6}/g, '[wq-1 NONCE');
+
+  /** wq-1 for ABC-1, started (its start call went out) and looked at once. */
+  async function started(h: ReturnType<typeof harness>) {
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1).ledger;
+    await h.threads.sync(l);
+    expect(h.posted.filter((p) => START_MARK.test(p.text))).toHaveLength(1);
+    return l;
+  }
+
+  it('while it runs, the root says the run is stopped on the error and when it retries; the line goes when the error does', async () => {
+    const h = harness();
+    let l = await started(h);
+    const before = (h.calls.find((c) => c.op === 'post' && !('threadTs' in c && c.threadTs)) as Call).text;
+    l = setHolderError(l, 'wq-1', { text: ERROR, retryAt: RETRY_AT, attempt: 2, maxAttempts: 3, at: T0 + 2 });
+    await h.threads.sync(l);
+    const stopped = lastOf(updates(h)).split('\n');
+    expect(stopped[0]).toContain('QA 진행 중');
+    expect(stopped[1]).toBe(LIVE_LINE);
+    expect(stopped.slice(2)).toEqual(before.split('\n').slice(1));
+    l = setHolderError(l, 'wq-1', undefined);
+    await h.threads.sync(l);
+    expect(lastOf(updates(h))).toBe(before);
+  });
+
+  it('as much of the retry as is known: no count without both numbers, no time without one', async () => {
+    const h = harness();
+    let l = await started(h);
+    l = setHolderError(l, 'wq-1', { text: ERROR, retryAt: RETRY_AT, at: T0 + 2 });
+    await h.threads.sync(l);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${SHOWN} · 17:50 KST 자동 재개`);
+    l = setHolderError(l, 'wq-1', { text: ERROR, at: T0 + 3 });
+    await h.threads.sync(l);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${SHOWN}`);
+  });
+
+  it('given back while stopped on it: the closed root and the result reply say why and the last error — and call the group that was called to start', async () => {
+    const h = harness();
+    let l = await started(h);
+    l = setHolderError(l, 'wq-1', { text: ERROR, retryAt: RETRY_AT, attempt: 2, maxAttempts: 3, at: T0 + 2 });
+    await h.threads.sync(l);
+    l = releaseByHost(l, [{ id: 'wq-1', reason: 'holder-idle', detail: ERROR }], T0 + 90 * 60_000).ledger;
+    await h.threads.sync(l);
+    const closed = lastOf(updates(h)).split('\n');
+    expect(closed[0]).toContain('QA 중단 · 1시간 30분');
+    expect(closed[1]).toBe(`세션이 일을 하지 않음 — 마지막 오류: ${SHOWN}`);
+    expect(closed.join('\n')).not.toContain('오류로 멈춤');
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(fixed(results[0].text).split('\n')).toEqual([
+      `*결과* [wq-1 NONCE result] — QA 중단 · 1시간 30분: 세션이 일을 하지 않음 — 마지막 오류: ${SHOWN}. 끝난 이슈 0/1: 없음`,
+      '<!subteam^S0QAGROUP1|qa-team> 수동 확인 필요 1건 — 자동 QA 가 끝내지 못한 이슈',
+      '• <https://tracker.example/browse/ABC-1|ABC-1> — 대기',
+    ]);
+  });
+
+  it('given back with no error: the closed root and the result reply are byte for byte what they were', async () => {
+    const h = harness();
+    let l = await started(h);
+    l = releaseByHost(l, [{ id: 'wq-1', reason: 'holder-idle' }], T0 + 90 * 60_000).ledger;
+    await h.threads.sync(l);
+    expect(fixed(lastOf(updates(h)))).toBe(
+      [
+        ':warning: *2026-03-10 14:20 KST - deploy/staging QA 1.4.2 (0123456)* · QA 중단 · 1시간 30분',
+        '총 1 건 / 케이스 집계 중 — 대기 1',
+        '• <https://tracker.example/browse/ABC-1|ABC-1> — 대기',
+        '<https://example.slack.com/archives/CWORK1/p1796040000000100|실행 스레드> · [wq-1 NONCE] acme/app 89abcde..0123456',
+      ].join('\n'),
+    );
+    expect(fixed(lastOf(h.posted.filter((p) => RESULT_MARK.test(p.text))).text)).toBe(
+      [
+        '*결과* [wq-1 NONCE result] — QA 중단 · 1시간 30분: 세션이 일을 하지 않음. 끝난 이슈 0/1: 없음',
+        '<!subteam^S0QAGROUP1|qa-team> 수동 확인 필요 1건 — 자동 QA 가 끝내지 못한 이슈',
+        '• <https://tracker.example/browse/ABC-1|ABC-1> — 대기',
+      ].join('\n'),
+    );
+  });
+
+  it('the error keeps its own marks: _ * | stay, & < > are escaped — so it links nobody and notifies nobody', async () => {
+    const h = harness();
+    let l = await started(h);
+    l = setHolderError(l, 'wq-1', { text: 'rate_limit_error:\n *quota* <!channel> a|b & c', at: T0 + 2 });
+    await h.threads.sync(l);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(
+      ':warning: 오류로 멈춤 — `rate_limit_error: *quota* &lt;!channel&gt; a|b &amp; c`',
+    );
+  });
+
+  it('an armed retry’s reason (kept unmasked by the session) shows its secrets masked, in the root and the result reply', async () => {
+    const SECRETS = ['abc123def456', 'fixture123abc', 'abcdefghij', 'proj-zyx987wvu654'];
+    const reason =
+      'API Error: 401 upstream rejected token=abc123def456 · sent Bearer fixture123abc.def · ' +
+      'sk-ant-oat01-abcdefghij rejected, then sk-proj-zyx987wvu654tsr';
+    const masked =
+      '`API Error: 401 upstream rejected [REDACTED] · sent [REDACTED] [REDACTED sk-ant-oat01-...ghij] rejected, ' +
+      'then [REDACTED]`';
+    const h = harness();
+    let l = await started(h);
+    // What the probe reads of a session whose retry is armed for this run (`src/index.ts`).
+    const error = holderErrorOf(
+      {
+        sessionId: 'sess-1',
+        state: 'MAIN',
+        pendingRetryAt: RETRY_AT,
+        pendingRetrySessionId: 'sess-1',
+        pendingRetryDetail: { attempt: 2, maxAttempts: 3, reason },
+        lastTurnError: { text: reason, at: T0 + 2 },
+      },
+      T0 + 2,
+    );
+    if (!error) throw new Error('no armed error');
+    l = setHolderError(l, 'wq-1', { ...error, at: T0 + 2 });
+    await h.threads.sync(l);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${masked} · 17:50 KST 자동 재개 (2/3)`);
+    l = releaseByHost(l, [{ id: 'wq-1', reason: 'holder-idle', detail: error.text }], T0 + 90 * 60_000).ledger;
+    await h.threads.sync(l);
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`세션이 일을 하지 않음 — 마지막 오류: ${masked}`);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(results[0].text.split('\n')[0]).toContain(`세션이 일을 하지 않음 — 마지막 오류: ${masked}.`);
+    const shown = [...h.calls.map((c) => c.text), ...h.posted.map((p) => p.text)].join('\n');
+    for (const secret of SECRETS) expect(shown).not.toContain(secret);
+  });
+
+  it('a key block in the error (longer than 500, its header and first bytes inside the shown 300) never reaches the ledger or Slack — through the host’s stamp and release', async () => {
+    // Assembled at load time: a complete key header in a source blob reads as a leaked key to every scanner.
+    const dashes = '-'.repeat(5);
+    const body = Array.from({ length: 9 }, (_, i) => `KEYBYTES${String(i).padStart(2, '0')}${'Q'.repeat(54)}`);
+    const pem = `${dashes}BEGIN PRIVATE KEY${dashes}\n${body.join('\n')}\n${dashes}END PRIVATE KEY${dashes}`;
+    expect(pem.length).toBeGreaterThan(500);
+    const message = `upstream rejected the service account: ${pem}`;
+    // Unmasked, the first key bytes would be inside the 300 chars a line shows (whitespace collapsed).
+    expect(message.replace(/\s+/g, ' ').slice(0, 300)).toContain('KEYBYTES00');
+    const h = harness();
+    const store = new MemoryWorkQueueStore();
+    store.mutate((l) => ({ ledger: enter(l, A, ['ABC-1'], T0), result: undefined }));
+    store.mutate((l) => setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1));
+    // A session whose retry is armed for this run (its reason from retryReasonLine), the turn's error kept unmasked
+    // (one saved before the executor masked it) — the worst a probe can read.
+    const session: RetryMarkers = {
+      sessionId: 'sess-1',
+      state: 'MAIN',
+      activityState: 'idle',
+      pendingRetryAt: RETRY_AT,
+      pendingRetrySessionId: 'sess-1',
+      pendingRetryDetail: { attempt: 1, maxAttempts: 3, reason: retryReasonLine(new Error(message)) },
+      lastTurnError: { text: message, at: T0 + 2 },
+    };
+    const hostPosts: string[] = [];
+    const host = new WorkQueueHost({
+      store,
+      probe: () => ({
+        exists: true,
+        activity: 'idle',
+        activityChangedAt: T0 + 2,
+        lastError: holderErrorOf(session, h.clock.now),
+      }),
+      deliver: () => undefined,
+      post: async (_holder, text) => {
+        hostPosts.push(text);
+      },
+      now: () => h.clock.now,
+    });
+    // The whole block masked as one: a split one would leave its header, or bytes, behind.
+    const masked = 'upstream rejected the service account: [REDACTED]';
+    const shown = `\`${masked}\``;
+    await h.threads.sync(store.read());
+    h.clock.now = T0 + 3;
+    host.sweep();
+    // The stamp (it leaves the ledger with the entry, so it is looked at now).
+    expect(store.read().entries[0].holderError).toEqual({
+      text: masked,
+      retryAt: RETRY_AT,
+      attempt: 1,
+      maxAttempts: 3,
+      at: T0 + 3,
+    });
+    const stamped = JSON.stringify(store.read());
+    await h.threads.sync(store.read());
+    expect(lastOf(updates(h)).split('\n')[1]).toBe(`:warning: 오류로 멈춤 — ${shown} · 17:50 KST 자동 재개 (1/3)`);
+    h.clock.now = T0 + 3 + WORK_QUEUE_IDLE_GRACE_MS;
+    host.sweep();
+    expect(store.read().records.slice(-1)[0]).toMatchObject({ reason: 'holder-idle', detail: masked });
+    await h.threads.sync(store.read());
+    // The closed root, the result reply and the run thread's ⏹ line each say the masked error.
+    const closed = lastOf(updates(h)).split('\n');
+    expect(closed[0]).toContain('QA 중단');
+    expect(closed[1]).toBe(`세션이 일을 하지 않음 — 마지막 오류: ${shown}`);
+    const results = h.posted.filter((p) => RESULT_MARK.test(p.text));
+    expect(results).toHaveLength(1);
+    expect(results[0].text.split('\n')[0]).toContain(`세션이 일을 하지 않음 — 마지막 오류: ${shown}.`);
+    expect(hostPosts).toHaveLength(1);
+    expect(hostPosts[0]).toContain(` — 마지막 오류: ${shown}`);
+    const ledger = [stamped, JSON.stringify(store.read()), JSON.stringify(session.pendingRetryDetail)].join('\n');
+    const slack = [...h.calls.map((c) => c.text), ...h.posted.map((p) => p.text), ...hostPosts].join('\n');
+    expect(slack).toContain('[REDACTED]');
+    for (const text of [ledger, slack]) {
+      expect(text).not.toContain('KEYBYTES');
+      expect(text).not.toContain('QQQQQQQQ');
+      expect(text).not.toContain('PRIVATE KEY');
+    }
+  });
+
+  it('a root closed as 기록 없음 does not keep the live error line it last showed', async () => {
+    const h = harness();
+    let l = await started(h);
+    l = setHolderError(l, 'wq-1', { text: ERROR, retryAt: RETRY_AT, attempt: 2, maxAttempts: 3, at: T0 + 2 });
+    await h.threads.sync(l);
+    expect(lastOf(updates(h))).toContain(LIVE_LINE);
+    await h.threads.sync({ ...emptyLedger(), seq: 300 });
+    const closed = lastOf(updates(h));
+    expect(closed).toContain('QA 종료 (기록 없음)');
+    expect(closed).not.toContain('오류로 멈춤');
+    expect(closed).not.toContain(ERROR);
+  });
+
+  it('an odd stored error (the ledger reads extras without checking them) is not shown and stops nothing', async () => {
+    const h = harness();
+    let l = await started(h);
+    const odd = (x: object) => x as never;
+    l = { ...l, entries: [{ ...l.entries[0], holderError: odd({ text: 42 }) }] };
+    await h.threads.sync(l);
+    expect(updates(h)).toEqual([]);
+    l = releaseByHost(l, [{ id: 'wq-1', reason: 'holder-idle' }], T0 + 60_000).ledger;
+    l = { ...l, records: [{ ...l.records[0], detail: odd({ not: 'text' }) }] };
+    await h.threads.sync(l);
+    expect(lastOf(updates(h))).toContain('QA 중단');
+    expect(lastOf(updates(h))).not.toContain('마지막 오류');
+    expect(h.posted.filter((p) => RESULT_MARK.test(p.text))).toHaveLength(1);
   });
 });
 
@@ -682,16 +1152,20 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
       T0 + 2,
     ).ledger;
     await h.threads.sync(l);
-    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    // Every call in the channel: B's batch never started, so its result reply (nothing reported) calls nobody either.
+    const mentions = () => h.posted.filter((p) => p.text.includes('subteam'));
+    expect(mentions()).toEqual([]);
     expect(lastOf(h.posted.filter((p) => !p.threadTs && p.text.includes(`[${id} `))).text).toContain('QA 대기');
     l = endEntry(l, { id: l.entries[0].id, end: 'done', actor: B }, T0 + 3).ledger;
     l = markNotified(l, id, T0 + 4);
     await h.threads.sync(l);
-    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    expect(mentions()).toEqual([]);
     l = setProgress(l, { id, actor: A, progress: { started: true } }, T0 + 5).ledger;
     await h.threads.sync(l);
     await h.threads.sync(l);
-    expect(h.posted.filter((p) => p.text.includes('subteam'))).toHaveLength(1);
+    expect(mentions()).toHaveLength(1);
+    expect(mentions()[0].text).toMatch(START_MARK);
+    expect(mentions()[0].text).toContain(`[${id} `);
   });
 
   it('a held run that reports earlier outcomes before it starts does not call the group yet', async () => {
@@ -723,7 +1197,7 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     expect(h.posted.filter((p) => p.text.includes('subteam'))).toHaveLength(1);
   });
 
-  it('a root opened for a run that had already ended never calls the group — not even after its answer was lost and the host restarted', async () => {
+  it('a root opened for a run that had already ended never calls the group — not even after its answer was lost and the host restarted; its result still lists what is left', async () => {
     const h = harness();
     let l = enter(emptyLedger(), A, ['ABC-1'], T0);
     l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1).ledger;
@@ -732,9 +1206,12 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     await h.threads.sync(l);
     const again = h.make();
     await again.sync(l);
-    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    expect(h.posted.some((p) => START_MARK.test(p.text))).toBe(false);
     expect(h.posted.filter((p) => !p.threadTs)).toHaveLength(1);
-    expect(h.posted.filter((p) => p.text.includes('result]'))).toHaveLength(1);
+    const results = h.posted.filter((p) => p.text.includes('result]'));
+    expect(results).toHaveLength(1);
+    expect(results[0].text).toContain('수동 확인 필요 1건');
+    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
   });
 
   it('a stored thread with no run key is never taken for a new batch, even with the same header', async () => {
@@ -856,7 +1333,7 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     expect(lastOf(h.posted).text).toContain('끝난 이슈 1/2');
   });
 
-  it('a root first posted after its run ended (an earlier post refused, nothing found) never calls the group', async () => {
+  it('a root first posted after its run ended (an earlier post refused, nothing found) never calls the group; its result still lists what is left', async () => {
     const h = harness();
     let l = enter(emptyLedger(), A, ['ABC-1'], T0);
     l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1).ledger;
@@ -865,9 +1342,12 @@ describe('LaneThreads — R3: the start is the held run saying so; ends match th
     expect(h.posted).toEqual([]);
     l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, T0 + 2).ledger;
     await h.make().sync(l);
-    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
+    expect(h.posted.some((p) => START_MARK.test(p.text))).toBe(false);
     expect(h.posted.filter((p) => !p.threadTs)).toHaveLength(1);
-    expect(h.posted.filter((p) => p.text.includes('result]'))).toHaveLength(1);
+    const results = h.posted.filter((p) => p.text.includes('result]'));
+    expect(results).toHaveLength(1);
+    expect(results[0].text).toContain('수동 확인 필요 1건');
+    expect(h.posted.some((p) => p.text.includes('subteam'))).toBe(false);
   });
 
   it('a run is told apart by when it lined up and its own thread, not by the header: same minute, same deploy, new ledger', async () => {
