@@ -66,6 +66,15 @@ export const NO_REPOSITORY_REASON =
   'in the channel topic or purpose and start a new card there, or have an admin place this card with ' +
   '`agent place <node> owner/repo`.';
 
+/**
+ * Review round 2 of #1648 (X3) — a card whose repository is still pending at this turn: the main host could not record
+ * or save its binding (or the registry could not say yet), so this turn has no repository; the card's next turn binds
+ * it again.
+ */
+export const REPOSITORY_PENDING_REASON =
+  'this card’s repository is not bound yet (the main host could not record or save the binding), so the main host ' +
+  'gives this turn no GitHub token: send the card another message — its next turn binds the repository again.';
+
 const logger = new Logger('RemoteNodeGitCredentials');
 const warn = (message: string, detail?: unknown) => logger.warn(message, detail);
 
@@ -123,6 +132,8 @@ interface LedgerFile {
 /** A turn's binding and the session repository its placement names. */
 export interface GitTurn extends TurnBinding {
   readonly repo?: string;
+  /** The placement's repository is still pending (review round 2 of #1648, X3): the refusal says so. */
+  readonly repoPending?: boolean;
 }
 
 export interface GitCredentialRequest {
@@ -254,7 +265,7 @@ export class GitCredentials {
   /** A token for the session repository of `turn`, or {@link GitCredentialRefusedError}. */
   async issue(turn: GitTurn, request: GitCredentialRequest): Promise<GitCredentialAnswer> {
     const repo = turn.repo && REPO.test(turn.repo) ? turn.repo : undefined;
-    if (!repo) throw new GitCredentialRefusedError(NO_REPOSITORY_REASON);
+    if (!repo) throw new GitCredentialRefusedError(turn.repoPending ? REPOSITORY_PENDING_REASON : NO_REPOSITORY_REASON);
     if ((request.protocol ?? '').toLowerCase() !== 'https') {
       throw new GitCredentialRefusedError('only https is served');
     }

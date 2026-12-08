@@ -181,11 +181,15 @@ function lookUpRepo(
  * Review round 1 of #1648 (M4) — the card's first node turn (before its options are built): a repository left pending
  * at placement is looked up once more and bound — to the channel's one repository, or (the registry still cannot say)
  * to none, so the push refusal names why. Once bound it is never read again. A binding the audit ledger did not take
- * stays pending for the next turn. True when the placement changed (the caller saves the sessions).
+ * stays pending for the next turn. Review round 2 (X3) — the binding is used only once it is saved: `save` must throw
+ * when the sessions are not written (`saveSessionsOrThrow`); then the placement is put back to pending — this turn
+ * runs without a repository (the push refusal says it is not bound yet), the next turn binds it again — and the save's
+ * error is thrown on. True when the placement was bound and saved.
  */
 export function bindPendingPlacementRepo(
   session: { nodePlacement?: NodePlacement; readonly ownerId?: string; readonly channelId?: string },
   sessionKey: string,
+  save: () => void,
   source: PlacementRepoSource | undefined = repoSource,
 ): boolean {
   const placement = session.nodePlacement;
@@ -194,6 +198,12 @@ export function bindPendingPlacementRepo(
   if (found.state === 'unrecorded') return false;
   const { repoPending: _pending, ...bound } = placement;
   session.nodePlacement = withRepo(bound, found.state === 'bound' ? found : { state: 'bound' });
+  try {
+    save();
+  } catch (error) {
+    session.nodePlacement = placement;
+    throw error;
+  }
   return true;
 }
 

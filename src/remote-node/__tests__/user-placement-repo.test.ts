@@ -24,7 +24,12 @@ import {
 } from '../../remote-node-placement';
 import type { NodePlacement } from '../../types';
 import { appendRemoteNodeAudit, REMOTE_NODE_AUDIT_FILE } from '../audit';
-import { GitCredentialRefusedError, GitCredentials, type GitTokenAuthority } from '../git-credentials';
+import {
+  GitCredentialRefusedError,
+  GitCredentials,
+  type GitTokenAuthority,
+  REPOSITORY_PENDING_REASON,
+} from '../git-credentials';
 
 const OWNER = 'U0OWNER1646';
 const MINE: UserNode = { id: 'node_mine', owner: OWNER, name: 'owner-mac', workRoot: '/Users/owner/soma-work' };
@@ -74,6 +79,8 @@ function placed(channelRepos?: PlacementRepoSource['channelRepos']): NodePlaceme
 }
 
 const BASE = { nodeId: MINE.id, workDir: `/Users/owner/soma-work/${nodeFolderName(SESSION_KEY)}`, placedBy: OWNER };
+/** A save that writes (the sessions' `saveSessionsOrThrow` when it does not throw). */
+const saved = () => undefined;
 
 beforeEach(() => {
   recorded = [];
@@ -114,6 +121,7 @@ describe('#1646 — a user placement carries the card’s repository', () => {
       bindPendingPlacementRepo(
         card,
         SESSION_KEY,
+        saved,
         sourceOf(() => repos),
       ),
     ).toBe(false);
@@ -160,14 +168,14 @@ describe('review round 1 of #1648 (M4) — a channel registry that cannot say ye
     expect(card.nodePlacement).toEqual({ ...BASE, repoPending: true });
     // The registry is read now (the boot's scan ran): the first node turn binds it.
     repos = ['2lab-ai/soma-work'];
-    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(true);
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, source)).toBe(true);
     expect(card.nodePlacement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
     expect(recorded).toEqual([
       { actor: OWNER, channel: 'C1646', repo: '2lab-ai/soma-work', nodeId: MINE.id, session: SESSION_KEY },
     ]);
     // Bound: the channel's topic names another repository later — nothing moves, nothing is read.
     repos = ['evil/other'];
-    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(false);
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, source)).toBe(false);
     expect(card.nodePlacement?.repo).toBe('2lab-ai/soma-work');
     expect(recorded).toHaveLength(1);
   });
@@ -175,12 +183,13 @@ describe('review round 1 of #1648 (M4) — a channel registry that cannot say ye
   it('still unknown at the first node turn: bound to no repository (once) — the push refusal names why', () => {
     const source = sourceOf(() => undefined);
     const card = placedCard(() => undefined);
-    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(true);
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, source)).toBe(true);
     expect(card.nodePlacement).toEqual(BASE);
     expect(
       bindPendingPlacementRepo(
         card,
         SESSION_KEY,
+        saved,
         sourceOf(() => ['2lab-ai/soma-work']),
       ),
     ).toBe(false);
@@ -194,6 +203,7 @@ describe('review round 1 of #1648 (M4) — a channel registry that cannot say ye
       bindPendingPlacementRepo(
         card,
         SESSION_KEY,
+        saved,
         sourceOf(() => ['2lab-ai/soma-work']),
       ),
     ).toBe(false);
@@ -203,18 +213,44 @@ describe('review round 1 of #1648 (M4) — a channel registry that cannot say ye
       bindPendingPlacementRepo(
         card,
         SESSION_KEY,
+        saved,
         sourceOf(() => ['2lab-ai/soma-work']),
       ),
     ).toBe(true);
     expect(card.nodePlacement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
   });
 
+  it('review round 2 (X3) — a first-turn binding is used only once saved: a failed save puts it back to pending, the next turn binds it again', () => {
+    const card = placedCard(() => undefined);
+    const source = sourceOf(() => ['2lab-ai/soma-work']);
+    const seenAtSave: Array<NodePlacement | undefined> = [];
+    const failed = new Error('sessions.json not written');
+    expect(() =>
+      bindPendingPlacementRepo(
+        card,
+        SESSION_KEY,
+        () => {
+          seenAtSave.push(card.nodePlacement);
+          throw failed;
+        },
+        source,
+      ),
+    ).toThrow(failed);
+    // What was saved is the binding; the save failed, so the card is pending again: this turn has no repository.
+    expect(seenAtSave).toEqual([{ ...BASE, repo: '2lab-ai/soma-work' }]);
+    expect(card.nodePlacement).toEqual({ ...BASE, repoPending: true });
+    // The next turn: looked up, recorded and saved again — bound.
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, source)).toBe(true);
+    expect(card.nodePlacement).toEqual({ ...BASE, repo: '2lab-ai/soma-work' });
+    expect(recorded).toHaveLength(2);
+  });
+
   it('a card with nothing pending (bound, or placed before this change, or by `agent place`) is left alone', () => {
     const source = sourceOf(() => ['2lab-ai/soma-work']);
     const card: Card = { ownerId: OWNER, channelId: 'C1646', nodePlacement: BASE };
-    expect(bindPendingPlacementRepo(card, SESSION_KEY, source)).toBe(false);
+    expect(bindPendingPlacementRepo(card, SESSION_KEY, saved, source)).toBe(false);
     expect(card.nodePlacement).toEqual(BASE);
-    expect(bindPendingPlacementRepo({ ownerId: OWNER, channelId: 'C1646' }, SESSION_KEY, source)).toBe(false);
+    expect(bindPendingPlacementRepo({ ownerId: OWNER, channelId: 'C1646' }, SESSION_KEY, saved, source)).toBe(false);
     expect(recorded).toEqual([]);
   });
 });
@@ -259,6 +295,19 @@ describe('#1646 — the git credential ledger and a user-placed card', () => {
     expect(message).toMatch(/owner\/repo/);
     expect(message).toMatch(/new card/);
     expect(message).toMatch(/agent place/);
+    expect(authority.mint).not.toHaveBeenCalled();
+  });
+
+  it('review round 2 (X3) — a repository still pending at the turn: the refusal says it is not bound yet and the next turn binds it', async () => {
+    const placement = placed(() => undefined);
+    expect(placement?.repoPending).toBe(true);
+    const refusal = await ledger()
+      .issue({ ...binding, repo: placement?.repo, repoPending: placement?.repoPending === true }, REQUEST)
+      .catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(GitCredentialRefusedError);
+    expect((refusal as Error).message).toBe(REPOSITORY_PENDING_REASON);
+    expect(REPOSITORY_PENDING_REASON).toMatch(/not bound yet/);
+    expect(REPOSITORY_PENDING_REASON).toMatch(/next turn/);
     expect(authority.mint).not.toHaveBeenCalled();
   });
 });
