@@ -58,6 +58,8 @@ src/remote-node/
   sdk-mcp-gate.ts            메인 안 SDK MCP(mcp_message) 게이트 — 같은 종단 판정 · permission-prompt는 승인 대기 기록만  RN-4b  R5
   file-bridge.ts             slack-mcp 파일 다리(rpc file-read → 턴 스테이징 폴더)                                 RN-4b  R9
   workspace-host.ts          경로 사실 RPC (WorkspaceHost의 원격 구현)                                           RN-5   D7
+  conversation-mirror.ts     노드 카드 대화 미러(노드별 · 바이트 그대로 · 봉인으로 증명 · 실행 중 = 미증명) — 구현 #1539  RN-8   R20 R21
+src/remote-node-transcripts.ts     카드의 대화를 어디서 읽나: 메인 카드는 메인, 노드 카드는 증명된 미러만(최신 지점 포함)  RN-8   R20
 src/agent-runtime/policy/tool-policy.ts   evaluateToolPolicy의 노드 카드 케이스 — 훅: pass → ask, 종단: 기록 없으면 deny     RN-4b  R4 R5
 src/mcp-config-builder.ts · src/internal-mcp-server-resolver.ts   노드 카드면 중계 명령                           RN-4b  R6
 src/working-directory-manager.ts · src/file-handler.ts           노드 폴더 · 업로드 전달                          RN-4c  D6
@@ -79,6 +81,7 @@ src/config.ts                      remoteNodes.registration (RN-2b) · remoteNod
   git-credential (git credential helper) → rpc 채널                                                              RN-4a
   노드 프로필 구체화(플러그인 번들 · projectConfigRoot · 샌드박스) · 작업 루트 ~/soma-work/<세션>                 RN-4c
   경로 사실 답(realpath · lstat · git 루트)                                                                       RN-5
+  턴 대화 미러(CLI가 stdout에 밝힌 세션의 파일을 data 연결로 · exit 전에 봉인, `turn-mirror.ts`)                 RN-8
   프로세스 샘플러 → NodeProcessSnapshot (src/process-monitor 코어를 패키지로 이동 — rules/packaging.md)            RN-6
 ```
 
@@ -169,6 +172,30 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   1라운드 — 에이전트 홈과 그 안에서 턴이 읽어야 하는 폴더: 플러그인 사본 · CLI 폴더 · git helper. 노드가 자기 배치를 말한다). 노드는
   사실만 답하고(`packages/remote-node/src/path-facts.ts`가 두 쪽의 모양, 노드 `packages/soma-agent/src/path-facts.ts`), 판단은 메인의
   쓰기 경계 · 비밀 경로 검사가 한다(§4). 물은 것 하나라도 빠지거나 모양이 다르거나 묻지 않은 것이 오면 불완전 = 거절.
+  RN-8(#1539)이 노드 카드의 대화 미러를 더했다: 메인 → 노드 `spawn.mirror {held: [{file, size, sha256}]}`(메인이 가진 그 세션
+  파일 — 에이전트 0.3.0부터에게만, 그 전 에이전트는 이 필드가 있는 spawn을 거절하므로 보내지 않고 그 세션은 미증명으로 둔다)와
+  노드 → 메인 `ch: 'mirror'`(`piece {file, offset, data}` · `reset {file}` · `seal {files: [{file, size, sha256}]}` · `lost
+  {reason}`). 파일은 CLI가 자기 것으로 밝힌 세션 — stdout 줄을 JSON으로 읽어 CLI 자신의 `system` · `result` 기록 최상위
+  `session_id`만(모델 · 도구가 쓴 중첩 키는 아님, #1627 리뷰 1라운드 N1) — 과 메인이 가진 세션(`held`, CLI가 fork해도 봉인한다)의
+  `<id>.jsonl`과 `<id>/subagents/*.jsonl · *.meta.json`뿐이고, 카드 자신의 프로젝트 폴더(`projects/<이름>`, 이름은 CLI가 카드
+  폴더에 붙이는 것 — 글자 · 숫자 아닌 것은 `-`, 200자 넘으면 잘라 해시)에서만 읽는다. 링크 아님, 가는 길의 폴더는 처음 본
+  (dev, ino) 그대로여야 하고(열기 전후 확인, N4), "없음"(ENOENT · ENOTDIR) 말고 읽기 오류는 모두 `lost`(부분 봉인 없음, N2). 노드는 쓰인 바이트를 순서대로 보내고(조각은 프레임 하나 —
+  64 KiB, 연결 송신 적체 1 MiB 미만일 때만, 파일 · 턴 상한), 메인이 가진 앞부분이 자기 파일과 바이트 그대로 같으면 그 뒤부터, 아니면
+  `reset` 뒤 0부터. CLI가 끝나면 남은 것을 보내고 `exit` 전에 `seal`(지금 파일 전부의 크기 · SHA-256) 또는 `lost`. 메인은
+  `DATA_DIR/remote-nodes/mirror/<nodeId>/`에 CLI 설정 폴더 모양으로 두고, 그 턴이 봉인했고 가진 바이트가 봉인한 것과 같을 때만
+  그 세션을 완전(증명됨)으로 적는다 — 턴이 도는 중(spawn이 나가기 전에 디스크에 `running`), 봉인 없는 끝(단절 · 재시작), 순서가
+  어긋난 조각, 불일치, 미러하지 않는 에이전트는 미증명. 판정은 턴 · 노드마다(그 세션에서 나중에 시작한 턴이 있으면 앞 턴은 손대지
+  않음)이고 control `turn-ended`로 하지 않는다(봉인보다 먼저 올 수 있다). 세션은 한 번에 한 턴이 쥔다 — 다른 살아 있는 턴이나 더
+  새 턴이 쥔 세션은 받지 않고(N1 — 순서는 쥔 턴이 끝난 뒤에도 남는다, R2), 재개하는 턴은 앞 턴의 판정을 기다려 사본을 기록대로 자른 뒤
+  `running`을 쓰고 나서야 spawn에 `held`를 싣는다(N3) — 이 모두를 20 s 안에 못 하면 그 spawn은 이유와 함께 실패한다(넘겨받지
+  않음, R2). 세션의 봉인은 그 세션의 `<id>.jsonl`을 이름에 넣어야 한다 — 아니면 증명도 삭제도 없다(노드는 그런 세션을 `lost`로, R2). 세션의 쓰기 · 자르기 · 정리 · 판정은 한 줄에서 주인을 확인하며 돌고, 사본은 실제 폴더 아래에
+  `O_NOFOLLOW`로만 쓰고, 자르기 · 지우기 · 확인도 같은 실제 폴더 규칙으로만 한다(N4, R2). 증명은 이 프로세스에서 확인한 것만 읽는다 — 기록이 말하는 파일마다 크기 · SHA-256(스트림, 기록당
+  한 번), 다른 파일 없음 — 그래서 재시작 뒤에는 바이트가 그대로일 때만 증명이 남는다(N5, 기동 때 최근 하루치를 미리 확인 — 예산이
+  다하면 파일 한가운데서도 멈추고 남은 것은 확인 안 된 채로 둔다, R2).
+  비용 · 사용량 읽기는 읽는 세션마다 따로 증명하고, 증명된 크기 너머를 읽지 않으며, 사본이 처음부터 다시 쓰이면(`start`가
+  바뀜) 읽은 것을 버린다(N6 — 읽는 동안 바뀌어도 그 읽기를 버리고, 서브에이전트 메타 캐시도 `start`로 가른다, R2). 두 스위치가 켜졌는데 미러가 뜨지 못하면 노드 카드는 읽지 않는다(N9). SDK `sessionStore`(alpha)는 쓰지 않는다: 0.3.321의
+  부모 쪽 배처는 `transcript_mirror` 프레임의 파일 경로를 부모의 `CLAUDE_CONFIG_DIR` 기준으로 풀어 커스텀 스포너의 CLI 설정 폴더가
+  다르면 버리고(노드의 것은 전선에 없다), `resume`이면 저장소를 읽어 메인의 임시 폴더를 CLI의 `CLAUDE_CONFIG_DIR`로 준다.
   `seq`는 RN-10의 재접속 이어 붙이기가 쓴다 (그 전까지 단절 = 턴 실패).
 
 control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 표이고, 시험(`control-frames.doc.test.ts`)이 이 표를 글자
@@ -255,6 +282,7 @@ stdout 적체 중 그 채널 응답 시간 한도를 시험한다.
 | `stdio` | 그 턴의 data | 턴마다 | spawn · CLI stdin(메인 → 노드) · stdout · stderr(노드 → 메인, 항상 비움) · kill · exit | spawn 프레임 전체의 금지 키 · 값 · 경로(R10) · 순서 보장 · 연결별 역압 | RN-1 |
 | `api` | 그 턴의 data | 노드 → 메인 | 루프백 프록시가 받은 LLM 요청 · 응답 스트림(SSE) | 턴 토큰(노드 · 세션 · 턴) · `/v1/messages`(· `count_tokens`)만 · 모델 목록 · 테넌트 고정 · 메인 자격 부착 (R7) | RN-4a — 구현(#1531) |
 | `mcp` | 그 턴의 data | 노드 → 메인 | 중계 shim의 JSON-RPC(`tools/list` · `tools/call` …) | 턴 토큰 · 그 턴의 relay id만 · 턴이 살아 있을 때만 · `tools/list` 필터(정책이 deny하지 않는 도구) · `tools/call`마다 §4.1 (R4 · R6) | RN-4b — 구현(#1532), C9: 실제 WebSocket data 연결에서 10 MiB stdout 미판독 중 `tools/call` 응답 < 5 s(측정 52–78 ms) |
+| `mirror` | 그 턴의 data | 노드 → 메인 | CLI가 쓰는 그 카드의 세션 파일 바이트 · `exit` 전 봉인(RN-8, 구현 #1539) | 메인이 가진 것과 이어지는 순서만 · 파일 이름은 세션 파일뿐 · 노드별 폴더 · 봉인과 바이트가 같을 때만 증명 — 아니면 읽지 않음 · 메인은 0.3.0 이상 에이전트에만 묻는다(`agentAtLeast(…, NODE_MIRROR_AGENT_VERSION)`) | RN-8 |
 | `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5 — 구현 #1534, `path-facts`) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · 대화 다시 쓰기 · fork(RN-8) — git 읽기 · 파일 보기(RN-7)는 턴이 없어도 되어야 해서 control `read`로 갔다(§3, #1538) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 (`git-credential` 구현 #1531, `file-read` 구현 #1532, `path-facts` 구현 #1534, `processes` · `process-control` 구현 #1537) |
 
 대가 (C10): 연결 수 = 턴 수 + 1 · 턴마다 연결 수립 지연(TLS 한 번) · control은 모든 턴의 단일 실패 지점(끊기면 G 뒤 모든 턴 종료) ·
@@ -458,7 +486,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | 턴 중 연결 단절 | control: G(10 s) 안에 그 노드의 턴 실패 · data만: 그 턴 실패, `turn-ended{cleared}` 전까지 같은 세션 새 턴 금지 (§3) | control: G 뒤 CLI 트리 종료 · data만: 그 턴의 CLI 트리 종료 → `turn-ended` | 턴 오류로 끝남. 이어 붙이기 없음(RN-10) | R12 |
 | 이전 원격 CLI의 종료가 확인되지 않음 | RPC 종료를 시도하고, 그래도 미확인이면 새 턴을 시작하지 않음 | — | 시작 실패 안내 | R12 |
 | 턴 중 노드 삭제 | `revoke` · 연결 종료 · 진행 중 권한 · 턴 토큰 · git 토큰 폐기 → 턴 실패 | 연결이 끊겨 CLI 트리 종료 | 턴 오류. 그 카드의 다음 턴은 노드가 없어 시작 거절 | R18 · R8 |
-| 턴 중 메인 재시작 | 기동 때 원장의 `live` git 토큰 폐기. 노드 카드의 재시작 재전달 판정(대화 파일을 읽음)은 꺼져 있어 자동으로 다시 보내지 않음 | 연결 단절 → CLI 트리 종료(고아 0) | 중단 안내 | R12 · R21 |
+| 턴 중 메인 재시작 | 기동 때 원장의 `live` git 토큰 폐기. 노드 카드의 재시작 재전달 판정은 증명된 대화 미러만 읽는다(RN-8) — 그 턴의 미러는 `running`(미증명)이라 읽지 않고, 그 행은 다시 보낸다(두 번 보내는 쪽이 잃는 쪽보다 낫다). 미러는 카드의 다음 노드 턴이 이어 보내고 봉인해야 다시 증명된다 | 연결 단절 → CLI 트리 종료(고아 0) | 중단 안내 | R12 · R21 |
 | 턴 토큰 폐기 · 만료 뒤 LLM 호출 | 401 | CLI 오류 → 종료 | 턴 오류 | R7 |
 | CLI 버전을 받지 못함 · 체크섬 불일치 | spawn error → 턴 실패 | 기존 캐시 유지 | "노드 CLI 준비 실패" | R18 |
 | CLI를 받는 중 노드 에이전트가 죽음 | data 연결이 `exit` 없이 끊겨 그 세션을 붙든다 | 다음 에이전트가 기동 때 디스크의 `preparing` 턴을 `turn-ended {cleared: true}`로 보냄(CLI 실행 0회) → 세션 풀림 | 턴 오류 | R12 |

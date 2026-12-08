@@ -39,6 +39,16 @@ import path from 'node:path';
 import { findTranscriptPath, resolveClaudeConfigDir } from '@soma/slack/pipeline/transcript-sanitizer';
 import { type AgentRecord, type AgentRegistry, type AgentSpend, SPEND_CALC_VERSION } from './agent-registry';
 
+/**
+ * RN-8a (#1625, review R1 of #1627 — N6) — what a node card's mirror proved of one session: each file (relative to
+ * its project folder: `<sid>.jsonl`, `<sid>/subagents/…`) with its proven size — no byte past it is read — and its
+ * `start`, which changes when the copy was started again from its first byte: what was read of an older start is
+ * dropped. A main card's readers take no view and read as before.
+ */
+export interface TranscriptView {
+  readonly files: ReadonlyMap<string, { readonly size: number; readonly start: string }>;
+}
+
 /** Tokens of a set of calls, before pricing. */
 export interface TokenCounts {
   inputTokens: number;
@@ -65,6 +75,11 @@ export interface AgentSpendReaderOptions {
    * (task-usage-reconcile). Returns whether the holder changed.
    */
   onCalls?: (holder: AgentSpendHolder, calls: ReadonlyMap<string, CallUsage>) => boolean;
+  /**
+   * RN-8a (N6) — read only what this view of each session proves (a node card's mirror); null: the session is not read.
+   * Absent: every session is read as it is (a main card).
+   */
+  view?: (sdkSessionId: string) => Promise<TranscriptView | null>;
 }
 
 export interface AgentSpendHolder {
@@ -104,6 +119,8 @@ export interface CallUsage extends TokenCounts {
 }
 
 interface FileState {
+  /** RN-8a — the proven start the bytes were read under (a view's); another start drops them. */
+  start?: string;
   offset: number;
   /** Bytes after the last newline — a line still being written (kept as bytes: a chunk may split a character). */
   carry: Buffer;
@@ -116,6 +133,9 @@ const ENDED = new Set<AgentRecord['status']>(['completed', 'failed', 'stopped'])
  * process ended). Any later activity unseals it (`agent-registry.ts`).
  */
 const SEALABLE = new Set<AgentRecord['status']>(['completed', 'failed', 'stopped', 'unknown']);
+/** RN-8a — the entry of a sealed spend's `spendFinalStarts` that holds the children counted on it (review R5 of #1627). */
+const SPEND_CHILDREN_KEY = '#children';
+const childrenKey = (list: readonly string[]): string => [...list].sort().join(',');
 
 function count(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
@@ -415,20 +435,30 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
     } catch {
       return { children: cached?.children ?? new Map(), whole: false };
     }
+    /** RN-8a — each name's proven start (a view's): the metadata cache is keyed by it too (review R2 of #1627, P4). */
+    let startOf: ((name: string) => string) | undefined;
+    if (opts.view) {
+      // RN-8a (N6) — only the metadata the session's view proves.
+      const seen = await opts.view(sid);
+      if (!seen) return { children: new Map(), whole: false };
+      names = names.filter((name) => seen.files.has(`${sid}/subagents/${name}`));
+      startOf = (name) => seen.files.get(`${sid}/subagents/${name}`)?.start ?? '';
+    }
     const children = new Map<string, string>();
     let whole = true;
     for (const name of names) {
       const m = META_RE.exec(name);
       if (!m) continue;
       const file = path.join(dir, name);
-      let meta = metas.get(file);
+      const cacheKey = startOf ? `${file}\u0000${startOf(name)}` : file;
+      let meta = metas.get(cacheKey);
       if (!meta) {
         const got = await readMeta(file);
         // Not a whole meta: looked at again on the next listing; one still being written holds every seal.
         if (got === 'settling') whole = false;
         if (!got || got === 'settling') continue;
         meta = got;
-        metas.set(file, meta);
+        metas.set(cacheKey, meta);
       }
       if (!meta.toolUse && meta.parent) children.set(m[1], meta.parent);
     }
@@ -464,9 +494,24 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
     sid: string,
     taskId: string,
   ): Promise<
-    { spend: AgentSpend; file: string; complete: boolean; size: number; calls: Map<string, CallUsage> } | undefined
+    | {
+        spend: AgentSpend;
+        file: string;
+        complete: boolean;
+        size: number;
+        calls: Map<string, CallUsage>;
+        /** A node card's: the mirror name of the transcript and the start it was read under. */
+        proof?: { name: string; start: string };
+      }
+    | undefined
   > {
     if (!TASK_ID_RE.test(taskId)) return undefined;
+    // RN-8a (N6) — a node card's session is read only as far as its mirror proves it.
+    let proven: { size: number; start: string } | undefined;
+    if (opts.view) {
+      proven = (await opts.view(sid))?.files.get(`${sid}/subagents/agent-${taskId}.jsonl`);
+      if (!proven) return undefined;
+    }
     const dir = await subagentsDir(sid);
     if (!dir) return undefined;
     const file = path.join(dir, `agent-${taskId}.jsonl`);
@@ -477,17 +522,19 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
       return undefined;
     }
     if (!st.isFile() || st.isSymbolicLink()) return undefined;
+    if (proven && st.size < proven.size) return undefined;
+    const size = proven ? proven.size : st.size;
     let state = files.get(file);
-    if (!state || st.size < state.offset) {
-      state = { offset: 0, carry: Buffer.alloc(0), calls: new Map() };
+    if (!state || size < state.offset || (proven && state.start !== proven.start)) {
+      state = { ...(proven ? { start: proven.start } : {}), offset: 0, carry: Buffer.alloc(0), calls: new Map() };
       files.set(file, state);
     }
-    if (st.size > state.offset) {
+    if (size > state.offset) {
       // Read to the size seen now, chunk by chunk — a sealed spend must hold every call.
       const fh = await fs.promises.open(file, 'r');
       try {
-        while (state.offset < st.size) {
-          const length = Math.min(st.size - state.offset, chunkBytes);
+        while (state.offset < size) {
+          const length = Math.min(size - state.offset, chunkBytes);
           const buf = Buffer.alloc(length);
           const { bytesRead } = await fh.read(buf, 0, length, state.offset);
           if (bytesRead === 0) break;
@@ -502,12 +549,22 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
         await fh.close();
       }
     }
+    if (proven && opts.view) {
+      // Review R2 of #1627 (P4) — one start from read to ledger: a copy started again (or no longer proven) while it
+      // was read gives nothing of this read, and its cursor goes.
+      const after = (await opts.view(sid))?.files.get(`${sid}/subagents/agent-${taskId}.jsonl`);
+      if (!after || after.start !== proven.start) {
+        files.delete(file);
+        return undefined;
+      }
+    }
     return {
       spend: priceCalls(state.calls, opts),
       file,
       complete: state.carry.length === 0,
       size: state.offset,
       calls: state.calls,
+      ...(proven ? { proof: { name: `${sid}/subagents/agent-${taskId}.jsonl`, start: proven.start } } : {}),
     };
   }
 
@@ -515,9 +572,6 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
     let changed = false;
     const all = holder.agents?.agents ?? [];
     const registered = new Set(all.map((a) => a.taskId).filter((t): t is string => !!t));
-    const ids = all
-      .filter((a) => a.taskId && !a.spendFinal)
-      .map((a) => ({ id: a.id, taskId: a.taskId as string, sid: a.sdkSessionId ?? holder.sessionId }));
     // Per SDK session, listed once per pass and only when an agent of it is read.
     const nestedBySid = new Map<string, { of: Map<string, string[]>; whole: boolean }>();
     const nestedOf = async (sid: string, taskId: string): Promise<{ list: string[]; whole: boolean }> => {
@@ -529,6 +583,39 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
       }
       return { list: m.of.get(taskId) ?? [], whole: m.whole };
     };
+    // Review R3–R5 of #1627 — a node card's sealed spend holds only for what it was computed from: each transcript it
+    // read, under the start it was read under, and the children counted on it as this pass attributes them. A
+    // transcript sealed again under another start or gone from the proven set, or a different set of children (a
+    // child moved by its metadata, a new child counted on it), makes the spend read again. A view that proves nothing
+    // now, or a listing that is not whole, changes nothing.
+    if (opts.view) {
+      const views = new Map<string, Awaited<ReturnType<NonNullable<typeof opts.view>>>>();
+      for (const a of all) {
+        if (!a.spendFinal || !a.spendFinalStarts || !a.taskId) continue;
+        const sid = a.sdkSessionId ?? holder.sessionId;
+        if (!sid) continue;
+        if (!views.has(sid)) views.set(sid, await opts.view(sid));
+        const seen = views.get(sid);
+        if (!seen) continue;
+        const stored = a.spendFinalStarts;
+        let moved = Object.entries(stored).some(
+          ([name, start]) => name !== SPEND_CHILDREN_KEY && seen.files.get(name)?.start !== start,
+        );
+        if (!moved && stored[SPEND_CHILDREN_KEY] !== undefined) {
+          const n = await nestedOf(sid, a.taskId);
+          if (n.whole && childrenKey(n.list) !== stored[SPEND_CHILDREN_KEY]) moved = true;
+        }
+        if (moved) {
+          delete a.spendFinal;
+          delete a.spendFinalStarts;
+          readAt.delete(a.id);
+          changed = true;
+        }
+      }
+    }
+    const ids = all
+      .filter((a) => a.taskId && !a.spendFinal)
+      .map((a) => ({ id: a.id, taskId: a.taskId as string, sid: a.sdkSessionId ?? holder.sessionId }));
     for (const { id, taskId, sid } of ids) {
       if (!sid) continue;
       // Re-resolve after every await: a reset may have swapped the registry.
@@ -602,6 +689,16 @@ export function createAgentSpendReader(opts: AgentSpendReaderOptions): AgentSpen
         (await allUnchanged(reads))
       ) {
         agent.spendFinal = true;
+        const proofs = reads.map((r) => r.proof);
+        if (opts.view && proofs.every((p) => p !== undefined)) {
+          // What this spend was computed from (review R5 of #1627): the transcripts read, each under the start it was
+          // read under, and the children counted on it as this pass attributed them — never a later look.
+          const starts: Record<string, string> = { [SPEND_CHILDREN_KEY]: childrenKey(children) };
+          for (const p of proofs) if (p) starts[p.name] = p.start;
+          agent.spendFinalStarts = starts;
+        } else {
+          delete agent.spendFinalStarts;
+        }
         for (const r of reads) {
           files.delete(r.file);
           metas.delete(r.file.replace(/\.jsonl$/, '.meta.json'));

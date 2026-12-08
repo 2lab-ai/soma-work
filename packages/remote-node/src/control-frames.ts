@@ -266,6 +266,13 @@ export const NODE_PROCESSES_AGENT_VERSION = '0.1.1';
  */
 export const NODE_READS_AGENT_VERSION = '0.2.0';
 
+/**
+ * RN-8 (#1539) — the first agent version that mirrors a turn's conversation (`spawn.mirror`, the `mirror` frames): an
+ * agent before it decodes a spawn frame that carries `mirror` as a protocol error and ends the turn's channel. The main
+ * side asks only a node whose `hello.agentVersion` is at least this (`agentAtLeast`).
+ */
+export const NODE_MIRROR_AGENT_VERSION = '0.3.0';
+
 /** `[major, minor, patch, prerelease?]` of a release version, or null when `text` is not one. */
 function releaseOf(text: string): [number, number, number, boolean] | null {
   if (!VERSION.test(text)) return null;
