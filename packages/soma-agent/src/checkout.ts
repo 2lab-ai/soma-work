@@ -27,7 +27,7 @@ import {
   protectedTargetOf,
 } from '@soma/remote-node/protected-places';
 import { walkPath } from './git-config-places';
-import { pathWithin, TURN_TEMP_ROOTS } from './node-env';
+import { TURN_TEMP_ROOTS } from './node-env';
 import { gitOf, gitSetupOf } from './path-facts';
 
 /** How long the checkout's `git rev-parse` may take at a spawn. */
@@ -134,13 +134,13 @@ export interface ProtectedLinks {
  * Where `p` leads through links, walked as the system resolves it ({@link walkPath}): where it lands (a target not there
  * yet: where it would be made — a turn could make that file) and what it goes through — every link on its way (review
  * R5 M2: a link inside a checkout, re-pointed by a turn, changes where it leads) — and, apart (review R6 N2: they
- * refuse only what they lie strictly inside), each folder a `..` leaves, but one at or above a home (no turn writes
- * there: an allowed root is never a home or above one). Undefined: it cannot be followed for certain (a link loop, a
- * link that cannot be read, a `..` after a name not there).
+ * refuse only what they lie strictly inside), each folder a `..` leaves, every one: a home or a folder above one lies
+ * strictly inside no allowed root or checkout, so it refuses none — nothing here tells a home by its spelling (review R6
+ * N1: case-folded, `users/alex` on a case-sensitive volume passed for the home `Users/alex`). Undefined: it cannot be
+ * followed for certain (a link loop, a link that cannot be read, a `..` after a name not there).
  */
 function chainOf(
   p: string,
-  homes: readonly string[],
 ): { readonly lands: string; readonly links: readonly string[]; readonly left: readonly string[] } | undefined {
   const walked = walkPath(p);
   if ('unsure' in walked) return undefined;
@@ -149,7 +149,7 @@ function chainOf(
   return {
     lands,
     links: through.filter((place) => place !== p && !left.has(place)),
-    left: walked.left.filter((folder) => !homes.some((home) => pathWithin(home, folder))),
+    left: walked.left,
   };
 }
 
@@ -198,7 +198,7 @@ export async function protectedLinkTargets(
   const left = new Set<string>();
   const unseen: string[] = [];
   for (const place of protectedPlacesOf(homes)) {
-    const chain = chainOf(place, homes);
+    const chain = chainOf(place);
     if (!chain) {
       unseen.push(place);
       continue;
@@ -258,7 +258,7 @@ export async function protectedLinkTargets(
             }
           }
           if (kind.isSymbolicLink()) {
-            const chain = chainOf(entry, homes);
+            const chain = chainOf(entry);
             if (!chain) {
               // Where it leads is not known for certain: neither is what startup reads through it.
               seen = false;

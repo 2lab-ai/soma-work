@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { protectedLeftOf } from '@soma/remote-node/protected-places';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   checkNodeCheckout,
@@ -24,6 +25,17 @@ let dotfiles: string;
 let other: string;
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+
+/** Whether the temporary volume tells `A` from `a`. */
+function caseSensitive(): boolean {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'rn9-case-'));
+  try {
+    fs.writeFileSync(path.join(probe, 'A'), '');
+    return !fs.existsSync(path.join(probe, 'a'));
+  } finally {
+    fs.rmSync(probe, { recursive: true, force: true });
+  }
+}
 
 beforeAll(() => {
   base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn9-protected-links-')));
@@ -152,10 +164,13 @@ describe("review K7' — where the protected places lead", () => {
     const sRepo = path.join(sRoot, 'r');
     fs.mkdirSync(sRepo, { recursive: true });
     git(sRepo, 'init', '-q');
-    const { targets, unseen } = await protectedLinkTargets(sHome);
+    const { targets, unseen, left } = await protectedLinkTargets(sHome);
     expect(unseen).toEqual([]);
     expect(targets).toContain(path.join(dots, 'zshrc'));
     expect(targets).not.toContain(sHome);
+    // Review R6 N1 — the home a `..` leaves is reported like any folder (nothing is dropped by its spelling); it lies
+    // strictly inside no root or checkout, so it refuses none.
+    expect(left).toContain(sHome);
     expect(
       await checkNodeCheckout(
         { root: sRoot, path: sRepo },
@@ -202,6 +217,28 @@ describe("review K7' — where the protected places lead", () => {
     expect(await checkNodeCheckout({ root: nRoot, path: nRepo }, nPlaces)).toMatchObject({
       problem: expect.stringContaining(nRepo),
     });
+  });
+
+  // Review R6 N1 — on a case-sensitive volume `users/alex` is not the home `Users/alex`: a folder a `..` leaves there is
+  // reported and refuses the checkout it lies in. (Run where the temporary volume is case-sensitive; the judgement of the
+  // same layout is checked everywhere.)
+  it('review R6 N1: a folder spelled like the home in another case is no home — it refuses the checkout it lies in', () => {
+    expect(protectedLeftOf('/Volumes/C/users', ['/Volumes/C/users/alex'])).toBe('/Volumes/C/users/alex');
+    expect(protectedLeftOf('/Volumes/C/users', ['/Volumes/C/Users/alex'])).toBeUndefined();
+  });
+
+  it.runIf(caseSensitive())('review R6 N1: on a case-sensitive volume, the layout itself', async () => {
+    const volume = path.join(base, 'cs');
+    const csHome = path.join(volume, 'Users', 'alex');
+    const csRepo = path.join(volume, 'users');
+    fs.mkdirSync(path.join(csHome, '.soma-agent'), { recursive: true });
+    fs.mkdirSync(path.join(csRepo, 'alex'), { recursive: true });
+    fs.mkdirSync(path.join(volume, 'dots'), { recursive: true });
+    fs.writeFileSync(path.join(volume, 'dots', 'zshrc'), '# rc\n');
+    fs.symlinkSync(`${csRepo}/alex/../../dots/zshrc`, path.join(csHome, '.zshrc'));
+    const { left } = await protectedLinkTargets(csHome);
+    expect(left).toContain(path.join(csRepo, 'alex'));
+    expect(protectedLeftOf(csRepo, left)).toBeDefined();
   });
 
   it('review R4 L3: a linked folder leading back up is walked once — the place is fully seen', async () => {
