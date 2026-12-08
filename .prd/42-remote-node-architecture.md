@@ -214,6 +214,10 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `bye` | 양쪽 | `reason` |
 | `turn-ended` | 노드 → 메인 | `sessionKey` · `turnId` · `cleared` |
 | `turn-ended-ack` | 메인 → 노드 | `sessionKey` · `turnId` · `cleared` |
+| `read` | 메인 → 노드 | `id` · `query` |
+| `read-next` | 메인 → 노드 | `id` · `offset` |
+| `read-piece` | 노드 → 메인 | `id` · `size` · `offset` · `data` |
+| `read-failed` | 노드 → 메인 | `id` · `reason` |
 <!-- control-frames:end -->
 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
@@ -228,6 +232,19 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
   해제는 `cleared: true`를 처음 본 때 한 번이다. 순서도 무관하다: `turn-ended{cleared:true}`가 그 턴의 data 연결이 끝나기 전에 와도
   반영한다(그 턴은 보류하지 않음). 받은 `turn-ended`마다 `turn-ended-ack`로 답한다.
 - `revoked`: 노드가 메인에서 지워졌다(또는 모르는 노드). `bye`: 의도한 종료(인증 거절 · 종료).
+- `read {id, query}` · `read-next {id, offset}` → `read-piece {id, size, offset, data}` · `read-failed {id, reason}` (RN-7, #1538 —
+  구현): 노드 카드 폴더 읽기. 턴이 없어도(턴이 끝난 뒤 변경점 탭을 열 때) control로 간다. 질의(`packages/remote-node/src/node-reads.ts`)는
+  카드 폴더를 작업 루트 기준 상대 경로로, 그 안의 것은 폴더 기준 상대 경로로만 싣는다(메인 경로 없음): `checkout-dirs` · `checkout-read`
+  (공유 체크아웃 리더를 노드가 자기 디스크에서) · `checkouts`(PR 연결이 묻는 작업 브랜치, 스캔이 다 읽었는지 `complete`) · `contains` · `file`. 묻기 전에 메인이
+  판단한다(D7): 등록된 노드, 카드 주인 = 노드 주인, 폴더가 루트 바로 아래가 아닌 안쪽, 묻는 체크아웃 · 파일이 폴더 안. 노드는 사실만 —
+  폴더의 모든 단계가 링크 아닌 폴더, git은 그 폴더 안이라 판정된 체크아웃에서만, 파일은 연 작업 루트에서 한 단계씩(링크 안 따름 · 이름
+  하나뿐인 일반 파일 · 요청한 크기까지). 답은 64 KiB 조각으로, 한 조각이 넘으면 메인이 읽는 동안만 쥔다(최대 8개, 마지막 조각 뒤 60 s).
+  첫 조각 60 s · 다음 조각 15 s 안에 안 오거나, 순서 · 크기가 어긋나거나, 상한을 넘거나, control이 끊기면 그 읽기는 실패(부분 답을
+  전부로 받지 않음). 노드가 오프라인이면 보내기 전에 "노드 오프라인". `hello.agentVersion`이 `NODE_READS_AGENT_VERSION`(0.2.0,
+  `control-frames.ts`, `agentAtLeast` — 프리릴리스는 그 버전 미만) 미만인 에이전트에는 보내지 않는다 — 그 전 에이전트는 `read`를 프로토콜 오류로 보고 control을 끊어 그 노드의 턴이
+  모두 끝난다(리뷰 R1 #1611). hello 모양은 그대로라 옛 메인 ↔ 새 에이전트, 새 메인 ↔ 옛 에이전트 모두 디코드된다. 등록부 행이 마지막
+  hello의 `agentVersion`을 지녀, 오프라인 노드도 읽기 없이 지원 여부를 말한다(리뷰 R2 G4). 노드 카드의 GitHub 조회는 배치가 `repo`를 지닐
+  때만 그 저장소로 좁힌다(G2 · R3 H1). 한 노드에 동시에 나가는 `read`는 허브가 노드별로 4개까지(R3 H3, 노드는 답 8개를 쥔다).
 
 채널 토큰 (C2 · C3 · C4):
 
@@ -265,8 +282,8 @@ stdout 적체 중 그 채널 응답 시간 한도를 시험한다.
 | `stdio` | 그 턴의 data | 턴마다 | spawn · CLI stdin(메인 → 노드) · stdout · stderr(노드 → 메인, 항상 비움) · kill · exit | spawn 프레임 전체의 금지 키 · 값 · 경로(R10) · 순서 보장 · 연결별 역압 | RN-1 |
 | `api` | 그 턴의 data | 노드 → 메인 | 루프백 프록시가 받은 LLM 요청 · 응답 스트림(SSE) | 턴 토큰(노드 · 세션 · 턴) · `/v1/messages`(· `count_tokens`)만 · 모델 목록 · 테넌트 고정 · 메인 자격 부착 (R7) | RN-4a — 구현(#1531) |
 | `mcp` | 그 턴의 data | 노드 → 메인 | 중계 shim의 JSON-RPC(`tools/list` · `tools/call` …) | 턴 토큰 · 그 턴의 relay id만 · 턴이 살아 있을 때만 · `tools/list` 필터(정책이 deny하지 않는 도구) · `tools/call`마다 §4.1 (R4 · R6) | RN-4b — 구현(#1532), C9: 실제 WebSocket data 연결에서 10 MiB stdout 미판독 중 `tools/call` 응답 < 5 s(측정 52–78 ms) |
-| `mirror` | 그 턴의 data | 노드 → 메인 | CLI가 쓰는 그 카드의 세션 파일 바이트 · `exit` 전 봉인(RN-8, 구현 #1539) | 메인이 가진 것과 이어지는 순서만 · 파일 이름은 세션 파일뿐 · 노드별 폴더 · 봉인과 바이트가 같을 때만 증명 — 아니면 읽지 않음 | RN-8 |
-| `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5 — 구현 #1534, `path-facts`) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · git 읽기 · 파일 보기(RN-7) · 대화 다시 쓰기 · fork(RN-8) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 (`git-credential` 구현 #1531, `file-read` 구현 #1532, `path-facts` 구현 #1534) |
+| `mirror` | 그 턴의 data | 노드 → 메인 | CLI가 쓰는 그 카드의 세션 파일 바이트 · `exit` 전 봉인(RN-8, 구현 #1539) | 메인이 가진 것과 이어지는 순서만 · 파일 이름은 세션 파일뿐 · 노드별 폴더 · 봉인과 바이트가 같을 때만 증명 — 아니면 읽지 않음 · 메인은 0.3.0 이상 에이전트에만 묻는다(`agentAtLeast(…, NODE_MIRROR_AGENT_VERSION)`) | RN-8 |
+| `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5 — 구현 #1534, `path-facts`) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · 대화 다시 쓰기 · fork(RN-8) — git 읽기 · 파일 보기(RN-7)는 턴이 없어도 되어야 해서 control `read`로 갔다(§3, #1538) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 (`git-credential` 구현 #1531, `file-read` 구현 #1532, `path-facts` 구현 #1534, `processes` · `process-control` 구현 #1537) |
 
 대가 (C10): 연결 수 = 턴 수 + 1 · 턴마다 연결 수립 지연(TLS 한 번) · control은 모든 턴의 단일 실패 지점(끊기면 G 뒤 모든 턴 종료) ·
 턴 안의 채널 간 막힘. 범위 (C11): RN-2b는 stdio까지. api · mcp · rpc는 그 채널이 생기는 PR에서 같은 data 소켓에 `ch`로.
@@ -458,7 +475,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | RN-5 | `dispatch` | 경로 사실 RPC · 노드 쓰기 판정 · **실노드로 턴을 보내는 경로(처음)** · 함께 필수: 스폰 시점 소유자 검사 · 관리자 턴 기본 샌드박스(sandbox-off 미상속) · 돌기 전 소유자 알림 · 지시자 · 노드 기록 — 구현 #1534(PR 리뷰 중): 배치는 어드민의 `agent place <node>`(자기 카드를 자기 노드에만, `placedBy`) · 디스패치 게이트 `src/remote-node-dispatch.ts` · 경로 사실 `src/remote-node/workspace-host.ts` · 노드 카드 MCP 명시 allow(§4.1) | 어드민(두 스위치를 켠 호스트) | 0 — 어드민 배치만 | V5.x (V5.5 · V5.6 필수) — `src/remote-node/__tests__/node-dispatch.real-cli.test.ts` · `workspace-host.test.ts` · `node-turns.dispatch.test.ts` · `src/__tests__/{remote-node-dispatch,claude-handler.node-dispatch}.test.ts` · `agent-place-handler.test.ts` 외 |
 | RN-3 | — | Slack `node` · `내 맥에서 실행` · 기본 실행 위치 · D5 면제 · D4(추가 차단 없음) — 구현 #1535(PR 리뷰 중): 규칙 한 곳 `src/remote-node-placement.ts`(내 카드를 내 노드에만 — 어드민도 남의 카드 · 남의 개인 노드 불가) · 인그레스 게이트 직전의 계획(`planTurn` — 노드 카드는 `offLimit`로 작업 큐 한도 밖 · 슬롯 없음, 새 카드의 첫 턴은 host-only `routeContext.nodeRun` → `SessionInitializer`가 첫 턴 전 배치(봇 스레드 이관에도 옮김), 첫 노드 턴 전 오프라인 = 메인 카드 + 알림 + 메인 한도 — 게이트 뒤 채널 전 단절(디스패치 · 허브 오프라인 거절, 보낸 것 없음)도 원장이 쥔 같은 요청을 메인 요청으로 맨 앞에 돌려놓아 메인 한도로 한 번(재기동 앞뒤 · 후속 메시지보다 먼저; 원장이 받지 못하면 배치 유지 + 다시 보내라는 오류) — 원장의 한 영속 상태 `nodeRequest`(`taken` → `started`(핀 저장보다 먼저) | `handedToMain` | 놓아줌)로, 재기동은 상태마다 한 가지(`started` 재입장 0 · 핀 저장이 끊겼으면 부팅 때 그 기록으로 카드 고정 · `taken` 한 번 · `handedToMain` 메인 한도로 한 번, 남은 배치보다 우선) · `agent place` 카드의 첫 요청도 쥠 · 디스패치하지 않는 인그레스 출구는 모두 쥠을 놓음(종료 준비 중엔 줄로 되돌림) · 인계 요청은 메인 턴이 열릴 때까지 쥠 · `started`는 핀이 디스크에 닿은 뒤에만 지움, 노드 카드는 메인 폴더 없음 · 메인 카드가 될 때 만듦) · 고정 `pinnedAt`(노드 CLI의 첫 `system/init`) — 고정 카드의 오프라인 턴은 디스패치 게이트가 거절 · 디스패치 게이트가 카드 주인의 배치도 노드로 · 내 맥에서 실행 = `UserTaskQueue.runOnNode`(동기 claim, 큐의 해제 · 두 번째 클릭과 경합해도 한 번, 재기동 뒤에도 그 노드에서 한 번 다시 시도) ← Slack `node run` · 보드 대기큐 버튼 · CPU 한도 `taskCpuCap` = 노드 카드 없음 · 설정 노드 탭의 기본 실행 위치(`UserSettings.defaultRunNode`)와 주인의 sandbox-off 스위치 · 이월 #1546: 붙들린 세션을 어드민이 푸는 `agent release`(감사 `session.release` 뒤, 늦은 확인은 무시) | 사용자(두 스위치를 켠 호스트) | 사용자가 고를 때만 | V3.x — `src/__tests__/{remote-node-placement,remote-node-dispatch.user-placement,claude-handler.node-user-placement,slack-handler.node-run}.test.ts` · `src/user-task-queue/__tests__/user-task-queue.node.test.ts` · `src/slack/commands/__tests__/node-handler.test.ts` · `src/remote-node/__tests__/node-user-placement.real-cli.test.ts`(CI 실CLI: 기본 위치 = 루프백 노드인 카드의 첫 턴이 노드 폴더에서) 외 |
 | M1 | dev 호스트에서 둘 다 켬 | 오너의 맥 등록 · 실측 | 오너 | — | VM.x |
-| 에픽 2 | — | RN-6 – RN-10 (서로 독립) | — | — | V6.1 – V10.1 |
+| 에픽 2 | — | RN-6 – RN-10 (서로 독립) — RN-6 구현 #1537: 노드 카드의 프로세스 탭 · 배지 · 일시정지 · 재개를 그 카드의 살아 있는 턴의 `rpc`(`processes` · `process-control`)로 노드에서 읽고 보냄, 노드가 그 턴의 트리에서 (pid, 시작 시각)과 RN-1 신원을 확인한 뒤에만 신호, 턴 끝에 그 턴이 멈춘 것을 이어 줌. 샘플러 코어는 `@soma/common/process-sampler`. 스위치 꺼짐 = 노드 소스 없음, 프로세스 라우트는 예전처럼 409 `node_card_unsupported`(동작 변화 0). RN-7(변경점 · PR 연결 · 파일 보기 · 아티팩트를 노드에서, control `read`) 구현 #1538: 두 스위치가 켜진 호스트에서만, 하나라도 꺼지면 이전과 같음(409 `node_card_unsupported`, 노드 읽기 로드 안 함) | — | — | V6.1 – V10.1 (V6.1 — `src/remote-node/__tests__/node-processes.real-cli.test.ts` 외 · V7.1 — `src/remote-node/__tests__/node-changes.real-cli.test.ts` · `node-reads.e2e.test.ts`) |
 
 ## 8. 실패했을 때 카드
 
@@ -481,6 +498,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | RN-5 전 Write · Edit · NotebookEdit | 훅 deny, 턴은 계속 | — | 도구 거절 | R15 |
 | 스폰 때 노드 소유자 ≠ 세션 소유자 | 스폰 거절 | — | 시작 거절 안내 | R17 |
 | 노드 카드에서 아직 안 되는 기능 | 하지 않음 | — | "노드 카드에서 아직 지원 안 함" | R21 |
+| 노드 카드 변경점 · 파일 · PR 연결을 읽는데 노드 오프라인 (RN-7) | 수집 안 함 — 마지막 읽기 유지, 부분 읽기는 쓰지 않음 | — | 변경점 탭 "노드 오프라인"(마지막 읽기 위에, 없으면 "아직 변경 기록이 없습니다" 대신) · 파일 보기 503 | R21 |
 
 ## 9. 시험 목록 — 결정 ↔ 시험 대응
 

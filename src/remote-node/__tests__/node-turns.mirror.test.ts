@@ -12,7 +12,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import { NODE_MIRROR_AGENT_VERSION, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
+import { NODE_MIRROR_AGENT_VERSION } from '@soma/remote-node/control-frames';
+import { type SpawnFrame, toWireData } from '@soma/remote-node/frames';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { type ConversationMirror, createConversationMirror } from '../conversation-mirror';
@@ -188,7 +189,8 @@ describe('RN-8 — a node turn’s conversation mirror (main side)', () => {
     });
     first.pair.node.send({ type: 'exit', code: 0, signal: null, cleared: true });
     await waitFor(() => mirror.proven(PLACEMENT.nodeId, SID).complete, 'proven');
-    for (const old of ['0.1.0', '0.2.0', undefined]) {
+    // 0.1.x · 0.2.x (and a 0.3.0 prerelease) decode a spawn that carries `mirror` as a protocol error: never sent one.
+    for (const old of ['0.1.0', '0.1.1', '0.2.0', '0.2.9', '0.3.0-rc.1', undefined]) {
       agentVersion = old;
       const { spawn, errors } = await spawnTurn([`--resume=${SID}`]);
       expect(spawn.mirror, String(old)).toBeUndefined();

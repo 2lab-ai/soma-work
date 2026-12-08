@@ -41,6 +41,11 @@ export interface RemoteNodeRecord {
    * other speaker's turn on the node (an admin's instruction, D4) runs with the default profile (R16).
    */
   readonly sandboxOff?: true;
+  /**
+   * RN-7 (review R2 of #1611, G4) — the agent version the node's last `hello` said: whether it answers reads is judged by
+   * it while the node is offline too (no read is sent to judge it). Absent: no hello since it was kept.
+   */
+  readonly agentVersion?: string;
 }
 
 /** #1533 — the sandbox switch of a node was not changed: not its owner, or no such (live) node. */
@@ -62,13 +67,14 @@ export interface NewRemoteNode {
   readonly publicKey: string;
 }
 
-/** What a node's `hello` says about the machine — kept when it differs from the row. */
+/** What a node's `hello` says about the machine (and its agent) — kept when it differs from the row. */
 export interface MachineFacts {
   readonly os: string;
   readonly arch: string;
   readonly cores: number;
   readonly memBytes: number;
   readonly workRoot: string;
+  readonly agentVersion?: string;
 }
 
 interface RegistryFile {
@@ -91,6 +97,8 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
   if (r.revokedAt !== undefined && typeof r.revokedAt !== 'string') throw new Error('a node row has a bad revokedAt');
   // Never read as off by accident: only `true` means off, and anything else but absence is a damaged row.
   if (r.sandboxOff !== undefined && r.sandboxOff !== true) throw new Error('a node row has a bad sandboxOff');
+  if (r.agentVersion !== undefined && typeof r.agentVersion !== 'string')
+    throw new Error('a node row has a bad agentVersion');
   return {
     id: str('id'),
     owner: str('owner'),
@@ -106,6 +114,7 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
     lastSeen: r.lastSeen as string | null,
     ...(r.revokedAt !== undefined ? { revokedAt: r.revokedAt as string } : {}),
     ...(r.sandboxOff === true ? { sandboxOff: true as const } : {}),
+    ...(r.agentVersion !== undefined ? { agentVersion: r.agentVersion as string } : {}),
   };
 }
 
@@ -212,7 +221,8 @@ export class RemoteNodeRegistry {
       node.arch === facts.arch &&
       node.cores === facts.cores &&
       node.memBytes === facts.memBytes &&
-      node.workRoot === facts.workRoot
+      node.workRoot === facts.workRoot &&
+      (facts.agentVersion === undefined || node.agentVersion === facts.agentVersion)
         ? undefined
         : { ...node, ...facts },
     );

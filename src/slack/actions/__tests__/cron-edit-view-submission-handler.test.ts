@@ -127,6 +127,31 @@ describe('CronEditViewSubmissionHandler', () => {
     );
   });
 
+  it('a prompt value that cannot be computed is rejected inline; any other ${…} is kept as text', async () => {
+    seed();
+    const ack = vi.fn();
+    await handler.handleSubmit(
+      ack as any,
+      submitBody({ user: 'U_ALICE', prompt: '최대 이슈 갯수: ${ MAX(5, claude.subscription) }' }),
+    );
+    expect(ack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        response_action: 'errors',
+        errors: expect.objectContaining({ cron_edit_prompt: expect.stringMatching(/^프롬프트 값을 계산할 수 없어요/) }),
+      }),
+    );
+    expect(storage.getJobsByOwner('U_ALICE')[0].prompt).toBe('morning report');
+    const ok = vi.fn();
+    await handler.handleSubmit(
+      ok as any,
+      submitBody({ user: 'U_ALICE', prompt: '최대 이슈 갯수: ${ MAX(5, claude.subscriptions) } · ${HOME}' }),
+    );
+    expect(ok).toHaveBeenCalledWith({ response_action: 'clear' });
+    expect(storage.getJobsByOwner('U_ALICE')[0].prompt).toBe(
+      '최대 이슈 갯수: ${ MAX(5, claude.subscriptions) } · ${HOME}',
+    );
+  });
+
   it('someone else submitting the modal is rejected', async () => {
     seed();
     const ack = vi.fn();

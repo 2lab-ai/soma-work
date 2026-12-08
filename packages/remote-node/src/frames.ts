@@ -78,8 +78,8 @@ export interface SpawnFrame {
   /** #1533 — the node profile this turn runs with (absent: a main side before RN-4c — none is made). */
   readonly profile?: SpawnProfile;
   /**
-   * RN-8 (#1539) — mirror this turn's conversation to the main side ({@link SpawnMirror}). Sent only to an agent that
-   * mirrors ({@link agentMirrors}); absent, the node sends no `mirror` frame.
+   * RN-8 (#1539) — mirror this turn's conversation to the main side ({@link SpawnMirror}). Sent only to an agent of
+   * `NODE_MIRROR_AGENT_VERSION` or later (`agentAtLeast`, control-frames); absent, the node sends no `mirror` frame.
    */
   readonly mirror?: SpawnMirror;
 }
@@ -151,9 +151,18 @@ export const MAX_API_PATH = 8 * 1024;
  * (node → main, #1533: one piece of a plugin bundle or an upload the turn's profile names — `{kind, id, offset,
  * length}` → `{size, data, eof}`) and `path-facts` (main → node, #1534: facts about paths on the node — lstat, stat,
  * a link's target, realpath, a folder's git repository, the home — for the main side's write boundary and secret
- * paths; `path-facts.ts` holds its shape).
+ * paths; `path-facts.ts` holds its shape), and (RN-6, #1537) `processes` and `process-control` (main → node: the
+ * turn's CLI tree now, and a pause or resume of one process of it by pid and start time — the shape is the process
+ * sampler's, `@soma/common/process-sampler/rpc`).
  */
-export const RPC_METHODS = ['git-credential', 'file-read', 'profile-read', 'path-facts'] as const;
+export const RPC_METHODS = [
+  'git-credential',
+  'file-read',
+  'profile-read',
+  'path-facts',
+  'processes',
+  'process-control',
+] as const;
 export type RpcMethod = (typeof RPC_METHODS)[number];
 /** The most entries an `rpc` call's params or answer carries, and the longest value. */
 export const MAX_RPC_ENTRIES = 32;
@@ -278,28 +287,6 @@ export interface McpResponseFrame {
 export type McpFrame = McpRequestFrame | McpResponseFrame;
 
 // ── RN-8 (#1539): the conversation mirror (`ch: 'mirror'`, node → main) ─────────────────────────────────────────
-
-/**
- * The first node agent that mirrors (its `hello.agentVersion`): an agent before it would refuse a spawn frame that
- * carries `mirror` (strict decoding) and fail the turn. The main side asks only an agent of at least this version.
- * (RN-7's `read` comes with 0.2.0; the numbers follow the merge order RN-7 → RN-8.)
- */
-export const NODE_MIRROR_AGENT_VERSION = '0.3.0';
-
-const VERSION_TRIPLE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:$|[-+])/;
-
-/** Whether an agent of `agentVersion` (its `hello`) mirrors a turn's conversation — by major, minor, patch. */
-export function agentMirrors(agentVersion: string | undefined): boolean {
-  const have = VERSION_TRIPLE.exec(agentVersion ?? '');
-  const need = VERSION_TRIPLE.exec(NODE_MIRROR_AGENT_VERSION);
-  if (!have || !need) return false;
-  for (let i = 1; i <= 3; i += 1) {
-    const a = Number(have[i]);
-    const b = Number(need[i]);
-    if (a !== b) return a > b;
-  }
-  return true;
-}
 
 /** The most session files one turn mirrors (its transcript and its subagents' transcripts and metadata). */
 export const MAX_MIRROR_FILES = 256;

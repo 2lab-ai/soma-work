@@ -15,6 +15,8 @@
  *   answer told the model).
  * - `enter` waits for a place; `try` takes a free lane and otherwise adds nothing — it says what is ahead.
  * - Every entry that leaves leaves a record (`records`): the lane's history shows it ran one at a time.
+ * - A running entry whose session is stopped on a model error carries it (`holderError`, stamped by the host); when
+ *   the host gives that turn back, the record keeps the error (`detail`). Neither is in a public view.
  */
 import { isQueueName, normalizeQueueName } from './config';
 import { parseWorkKeys, WORK_KEYS_MAX } from './keys';
@@ -39,6 +41,7 @@ import {
   parseRunDeploy,
   parseRunProgress,
   RUN_ISSUES_MAX,
+  readRunNotify,
   type WorkQueueDeploy,
   type WorkQueueProgress,
 } from './run';
@@ -65,6 +68,24 @@ export interface WorkQueueEntry {
   deploy?: WorkQueueDeploy;
   /** How far the run got (`queue_progress`), merged report by report. */
   progress?: WorkQueueProgress;
+  /**
+   * A running entry's session is stopped on a model error and waits for its automatic retry — the host stamps it
+   * ({@link setHolderError}) while that holds, so the lane's thread can say why nothing moves.
+   */
+  holderError?: WorkQueueHolderError;
+}
+
+/** The model error a running entry's session waits on, as the host last saw it. */
+export interface WorkQueueHolderError {
+  /** The error as the session kept it (at most {@link DETAIL_MAX} chars). */
+  text: string;
+  /** When the session retries on its own. */
+  retryAt?: number;
+  /** Which retry that is, of how many. */
+  attempt?: number;
+  maxAttempts?: number;
+  /** When the host first saw it like this. */
+  at: number;
 }
 
 export interface WorkQueueLedger {
@@ -77,11 +98,19 @@ export interface WorkQueueLedger {
 
 /** A note longer than this is cut. */
 const NOTE_MAX = 300;
+/** A model error longer than this is cut. */
+export const DETAIL_MAX = 500;
+
+/** Free text kept only when it is a non-empty string, trimmed and cut to {@link DETAIL_MAX}. */
+function detailOf(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, DETAIL_MAX) : undefined;
+}
 
 export function emptyLedger(): WorkQueueLedger {
   return { version: 2, seq: 0, entries: [], records: [] };
 }
 
+/** The fields an entry is read by; optional extras (`holderError`, `progress`, …) are read by type where shown. */
 function isEntry(e: unknown): e is WorkQueueEntry {
   const x = e as WorkQueueEntry | null;
   return (
@@ -132,8 +161,39 @@ function fromV1(raw: Record<string, unknown>): WorkQueueLedger {
 }
 
 /**
+ * A stored entry or record with the people its issues name (`progress.issues[].notify`) read by type
+ * ({@link readRunNotify}): the IDs stay, anything else in a list goes, and a list left with nobody goes whole. Those
+ * IDs become Slack mentions, so nothing else is ever read out of the ledger as one. The same object when there was
+ * nothing to drop — a ledger written before `notify` existed reads as it is — and never a throw: `progress` is an
+ * optional extra, read here only as far as its shape allows.
+ */
+function withReadNotify<T extends { progress?: WorkQueueProgress }>(kept: T): T {
+  const progress: unknown = kept.progress;
+  if (!progress || typeof progress !== 'object') return kept;
+  const issues: unknown = (progress as { issues?: unknown }).issues;
+  if (!Array.isArray(issues)) return kept;
+  let dropped = false;
+  const read = issues.map((issue: unknown) => {
+    if (!issue || typeof issue !== 'object' || !('notify' in issue)) return issue;
+    const { notify: stored, ...rest } = issue as { notify: unknown };
+    const notify = readRunNotify(stored);
+    if (Array.isArray(stored) && notify.length > 0 && notify.length === stored.length) return issue;
+    dropped = true;
+    return notify.length > 0 ? { ...rest, notify } : rest;
+  });
+  return dropped ? { ...kept, progress: { ...(progress as WorkQueueProgress), issues: read } } : kept;
+}
+
+/** `list` with every item through `fn` — the same list when `fn` changed none. */
+function mapKept<T>(list: T[], fn: (item: T) => T): T[] {
+  const next = list.map(fn);
+  return next.some((item, i) => item !== list[i]) ? next : list;
+}
+
+/**
  * The stored ledger, record by record: a v2 ledger as it is, a v1 ledger (a host that ran .prd/36 v1) moved to v2.
  * Anything else throws — never an empty ledger (rules/config.md 4: an empty read would let every waiting entry vanish).
+ * One odd `notify` is not "anything else": it is read by type ({@link withReadNotify}) and the ledger still reads.
  */
 export function parseWorkQueueLedger(value: unknown): WorkQueueLedger {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('work-queues: not a ledger');
@@ -149,7 +209,9 @@ export function parseWorkQueueLedger(value: unknown): WorkQueueLedger {
   ) {
     throw new Error('work-queues: a ledger of the wrong shape');
   }
-  return ledger;
+  const entries = mapKept(ledger.entries, withReadNotify);
+  const records = mapKept(ledger.records, withReadNotify);
+  return entries === ledger.entries && records === ledger.records ? ledger : { ...ledger, entries, records };
 }
 
 export function sameHolder(a: Pick<WorkQueueHolder, 'channel' | 'threadTs'>, b: WorkQueueHolder): boolean {
@@ -357,9 +419,11 @@ export interface EndRequest {
   /** The thread asking (only the holder may end its entry), the host, or an admin. */
   actor: Pick<WorkQueueHolder, 'channel' | 'threadTs'> | 'host' | 'admin';
   reason?: string;
+  /** The model error the holder's session was stopped on (the host's release); kept only when a non-empty string. */
+  detail?: string;
 }
 
-function recordOf(entry: WorkQueueEntry, end: WorkQueueEnd, now: number, reason?: string): LineRecord {
+function recordOf(entry: WorkQueueEntry, end: WorkQueueEnd, now: number, reason?: string, detail?: string): LineRecord {
   return {
     id: entry.id,
     queue: entry.queue,
@@ -371,6 +435,7 @@ function recordOf(entry: WorkQueueEntry, end: WorkQueueEnd, now: number, reason?
     endedAt: now,
     end,
     ...(reason ? { reason } : {}),
+    ...(detail ? { detail } : {}),
     ...(entry.deploy ? { deploy: { ...entry.deploy } } : {}),
     ...(entry.progress ? { progress: { ...entry.progress } } : {}),
   };
@@ -378,11 +443,12 @@ function recordOf(entry: WorkQueueEntry, end: WorkQueueEnd, now: number, reason?
 
 /**
  * A record as anyone who lists the lanes sees it: without the run's progress (its report link may be the only key to
- * the report). The host's lane threads read the full record from the ledger.
+ * the report) and without the model error its session stopped on. The host's lane threads read the full record from
+ * the ledger.
  */
 export function publicRecord(r: LineRecord): LineRecord {
-  if (!r.progress) return r;
-  const { progress: _progress, ...rest } = r;
+  if (r.progress === undefined && r.detail === undefined) return r;
+  const { progress: _progress, detail: _detail, ...rest } = r;
   return rest;
 }
 
@@ -415,7 +481,7 @@ export function endEntry(
     };
   }
   const reason = typeof req.reason === 'string' && req.reason.trim() ? req.reason.trim().slice(0, NOTE_MAX) : undefined;
-  const ended = recordOf(entry, req.end, now, reason);
+  const ended = recordOf(entry, req.end, now, reason, detailOf(req.detail));
   const entries = ledger.entries.filter((_, i) => i !== at);
   const granted = promote(entries, entry.queue, now);
   return {
@@ -424,10 +490,13 @@ export function endEntry(
   };
 }
 
-/** The host's sweep: release every named entry (`released`, with its reason) and promote each lane it freed. */
+/**
+ * The host's sweep: release every named entry (`released`, with its reason and the model error its session was
+ * stopped on, if any) and promote each lane it freed.
+ */
 export function releaseByHost(
   ledger: WorkQueueLedger,
-  releases: ReadonlyArray<{ id: string; reason: string }>,
+  releases: ReadonlyArray<{ id: string; reason: string; detail?: string }>,
   now: number,
 ): {
   ledger: WorkQueueLedger;
@@ -440,7 +509,7 @@ export function releaseByHost(
   for (const r of releases) {
     const { ledger: next, result } = endEntry(
       current,
-      { id: r.id, end: 'released', actor: 'host', reason: r.reason },
+      { id: r.id, end: 'released', actor: 'host', reason: r.reason, detail: r.detail },
       now,
     );
     if (!result.ok) continue;
@@ -492,8 +561,9 @@ export type ProgressResult =
     };
 
 /**
- * The holder reports how far its run got: totals, each issue's status, the report link. Merged into the
- * entry's progress (`mergeProgress`); only the holder's thread may report, and only while the entry is in line.
+ * The holder reports how far its run got: totals, each issue's status and the people it names (`notify`), the report
+ * link. Merged into the entry's progress (`mergeProgress`); only the holder's thread may report, and only while the
+ * entry is in line.
  * A waiting entry's report is kept, but only a running entry (one that holds the lane) can start. A report that would
  * take the run past {@link RUN_ISSUES_MAX} issues is refused whole (`TOO_MANY_ISSUES`) — no key is ever dropped, so a
  * later failure can never vanish from the batch.
@@ -546,6 +616,59 @@ export function markNotified(ledger: WorkQueueLedger, id: string, now: number): 
   if (at < 0) return ledger;
   const entries = [...ledger.entries];
   entries[at] = { ...entries[at], notifiedAt: now };
+  return { ...ledger, entries };
+}
+
+/** A finite number, else nothing. */
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** Two stamps say the same thing: when the host first saw it (`at`) does not count. */
+function sameHolderError(a: unknown, b: WorkQueueHolderError | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const x = a as Partial<WorkQueueHolderError> | null;
+  return (
+    !!x &&
+    typeof x === 'object' &&
+    x.text === b.text &&
+    x.retryAt === b.retryAt &&
+    x.attempt === b.attempt &&
+    x.maxAttempts === b.maxAttempts
+  );
+}
+
+/**
+ * Stamp (or, with `undefined` or an empty text, clear) the model error a running entry's session waits on. The same
+ * ledger when there is nothing to change — the entry is not running, or its stamp already says this (`at` aside) —
+ * so a sweep writes only when an error appears, changes or goes.
+ */
+export function setHolderError(
+  ledger: WorkQueueLedger,
+  id: string,
+  value: WorkQueueHolderError | undefined,
+): WorkQueueLedger {
+  const at = ledger.entries.findIndex((e) => e.id === id && e.state === 'running');
+  if (at < 0) return ledger;
+  const text = detailOf(value?.text);
+  const retryAt = finite(value?.retryAt);
+  const attempt = finite(value?.attempt);
+  const maxAttempts = finite(value?.maxAttempts);
+  const next: WorkQueueHolderError | undefined =
+    value && text
+      ? {
+          text,
+          ...(retryAt !== undefined ? { retryAt } : {}),
+          ...(attempt !== undefined ? { attempt } : {}),
+          ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+          at: finite(value.at) ?? 0,
+        }
+      : undefined;
+  const entry = ledger.entries[at];
+  if (sameHolderError(entry.holderError, next)) return ledger;
+  const { holderError: _old, ...rest } = entry;
+  const entries = [...ledger.entries];
+  entries[at] = next ? { ...rest, holderError: next } : rest;
   return { ...ledger, entries };
 }
 

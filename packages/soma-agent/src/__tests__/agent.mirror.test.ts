@@ -8,7 +8,8 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { agentMirrors, type Frame, fromWireData, toWireData } from '@soma/remote-node/frames';
+import { agentAtLeast, NODE_MIRROR_AGENT_VERSION } from '@soma/remote-node/control-frames';
+import { type Frame, fromWireData, toWireData } from '@soma/remote-node/frames';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   type AgentHarness,
@@ -82,7 +83,7 @@ async function runEcho(mirror: boolean): Promise<Frame[]> {
 
 describe('RN-8 — the agent mirrors a turn’s conversation when asked', { timeout: 60_000 }, () => {
   it('this agent is one the main side asks (its version)', () => {
-    expect(agentMirrors(AGENT_VERSION)).toBe(true);
+    expect(agentAtLeast(AGENT_VERSION, NODE_MIRROR_AGENT_VERSION)).toBe(true);
   });
 
   it('asked: the session’s file goes byte for byte, sealed before the exit', async () => {

@@ -4,13 +4,14 @@
  */
 import { type ChildProcess, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { parseCpuTime } from '@soma/common/process-sampler/ps-table';
+import { parseProcStatCpuSeconds, readLinuxCpuSeconds, runReadOnly } from '@soma/common/process-sampler/read-only';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createTrackedClaudeProcessSpawner,
   getClaudeChildProcessRegistry,
 } from '../../agent-runtime/claude-child-process-registry';
-import { LocalProcessMonitor, parseProcStatCpuSeconds, readLinuxCpuSeconds, runReadOnly } from '../index';
-import { parseCpuTime } from '../ps-table';
+import { LocalProcessMonitor } from '../index';
 import type { SessionProcessDetail } from '../types';
 
 const posix = process.platform === 'darwin' || process.platform === 'linux';

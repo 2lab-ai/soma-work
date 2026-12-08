@@ -159,6 +159,39 @@ export class NodeTurnUnavailableError extends Error {
   }
 }
 
+/** RN-7 (#1538) — what a node card's reads say when its node is not online (never "no changes"). */
+export const NODE_OFFLINE_TEXT = '노드 오프라인';
+
+/** RN-7 — a node card's node is not online: its code changes, PR links, files and artifacts cannot be read now. */
+export class NodeOfflineError extends Error {
+  constructor() {
+    super(NODE_OFFLINE_TEXT);
+    this.name = 'NodeOfflineError';
+  }
+}
+
+/**
+ * RN-7 — a read of a node card's folder is refused: by the main side before the node is asked (not the owner's card, a
+ * path out of its folder, a node gone) or by the node (a link on the way, not a regular file, too large) — its reason.
+ */
+export class NodeReadRefusedError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'NodeReadRefusedError';
+  }
+}
+
+/**
+ * RN-7 (review R1 of #1611) — the card's node runs an agent from before the reads: its 변경점, PR links and files are
+ * not read (a `read` would end its control connection and its turns) — answered as not supported yet, as before RN-7.
+ */
+export class NodeReadsUnsupportedError extends Error {
+  constructor() {
+    super(NODE_CARD_UNSUPPORTED['code-changes'].text);
+    this.name = 'NodeReadsUnsupportedError';
+  }
+}
+
 const NODE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SLACK_ID = /^[A-Za-z0-9_:-]{1,64}$/;
@@ -217,8 +250,11 @@ export function assertNodeTurnTenantEnv(
  * routes and tabs, the Slack commands, the turn-end collect), never silently broken. Each entry reads this host's own
  * processes, transcript or disk, which a node card's are not — and each has a surface here that would otherwise answer
  * wrongly. (Re-summarizing a turn reads the main host's own record, which a node card's turns are in too: it works. The
- * existing-checkout picker has no surface yet — RN-9 brings it with its own answer.) Each answer is one whole sentence,
- * so the English catalog (`en-text.json`) has it as it is.
+ * existing-checkout picker has no surface yet — RN-9 brings it with its own answer. The processes — view, pause, resume —
+ * are read from the card's node since RN-6, #1537, and the code changes, PR links and file view since RN-7, #1538, on a
+ * host with both remote-node switches on: only a host with no node process source (no node reads) still answers
+ * `processes` (`code-changes`) with its sentence, as before.) Each answer is one whole sentence, so the English catalog
+ * (`en-text.json`) has it as it is.
  */
 export const NODE_CARD_UNSUPPORTED = {
   processes: { text: '노드 카드에서는 아직 지원 안 함 — 프로세스 보기 · 일시정지 (RN-6)', by: 'RN-6' },

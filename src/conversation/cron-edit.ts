@@ -21,11 +21,14 @@
  *   - target: channel | thread | dm, mapped as cron_update maps them. A thread
  *     reply goes to the thread the job is anchored to, and the dashboard cannot
  *     pick a Slack thread, so it needs the anchor the job already has;
- *   - model: default | opus | fable | fast | custom (custom pins a model id).
+ *   - model: default | opus | fable | fast | custom (custom pins a model id);
+ *   - condition: a filter checked before each scheduled fire (somalib/cron/cron-condition.ts) — empty or null
+ *     drops it. The prompt's values (`${ MAX(5, claude.subscriptions) }`) are checked with the same rules.
  * The refusals are in the reader's language (t()): the drawer shows them as they are.
  */
 
 import { t, tr } from '@soma/common/i18n';
+import { checkCronPromptValues, compileCronCondition } from 'somalib/cron/cron-condition';
 import {
   type CronJob,
   type CronJobPatch,
@@ -59,6 +62,8 @@ export interface CronJobDetail {
   model: CronModelConfig;
   /** Who besides the owner may fire it on demand. */
   runAllowlist: string[];
+  /** The filter a scheduled fire checks first; null = always fires. */
+  condition: string | null;
   createdAt: number | null;
   scheduleChangedAt: number | null;
   lastRunAt: number | null;
@@ -89,6 +94,7 @@ export function cronJobDetail(job: CronJob, nowMs: number): CronJobDetail {
     target: job.target ?? 'channel',
     model,
     runAllowlist: [...(job.runAllowlist ?? [])],
+    condition: job.condition ?? null,
     createdAt: epoch(job.createdAt),
     scheduleChangedAt: epoch(job.scheduleChangedAt),
     lastRunAt: epoch(job.lastRunAt),
@@ -98,7 +104,7 @@ export function cronJobDetail(job: CronJob, nowMs: number): CronJobDetail {
 
 export type CronEditResult = { ok: true; patch: CronJobPatch } | { ok: false; error: string; field?: string };
 
-const EDIT_FIELDS = new Set(['name', 'expression', 'prompt', 'channel', 'mode', 'target', 'model']);
+const EDIT_FIELDS = new Set(['name', 'expression', 'prompt', 'channel', 'mode', 'target', 'model', 'condition']);
 
 function refuse(field: string | undefined, error: string): CronEditResult {
   return { ok: false, error, ...(field ? { field } : {}) };
@@ -142,7 +148,21 @@ export function buildCronEditPatch(body: unknown, job: CronJob): CronEditResult 
     if (typeof prompt !== 'string' || prompt.trim().length === 0 || prompt.length > CRON_PROMPT_MAX) {
       return refuse('prompt', t('프롬프트는 1–4,000자여야 해요'));
     }
+    // A value that cannot be computed would stop every fire: refused now, in the reader's words plus the detail.
+    const values = checkCronPromptValues(prompt);
+    if (!values.ok) return refuse('prompt', `${t('프롬프트 값을 계산할 수 없어요')}: ${values.error}`);
     patch.prompt = prompt;
+  }
+
+  if (input.condition !== undefined) {
+    const raw = input.condition;
+    if (raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      patch.condition = null;
+    } else {
+      const compiled = compileCronCondition(raw);
+      if (!compiled.ok) return refuse('condition', `${t('실행 조건이 올바르지 않아요')}: ${compiled.error}`);
+      patch.condition = compiled.condition.source;
+    }
   }
 
   if (input.channel !== undefined) {

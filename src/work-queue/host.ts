@@ -11,7 +11,10 @@
  *   running, and idle for {@link WORK_QUEUE_IDLE_GRACE_MS} (waiting on a person: {@link WORK_QUEUE_ASKING_GRACE_MS})
  *   since it last changed or was woken, or working longer than {@link WORK_QUEUE_WORKING_MAX_MS} (a crash left it so).
  *   Its thread gets one `⏹` line. A waiting entry whose thread is gone leaves the line. A model that forgets
- *   `queue_done` never blocks a lane.
+ *   `queue_done` never blocks a lane. A session stopped on a model error — waiting for its own retry, or with its
+ *   retries spent — cannot say so: the host is the one left alive. It stamps the error on the running entry
+ *   (`holderError`, the lane thread shows it), and a turn it gives back — idle, stuck, gone, or by an admin — keeps the
+ *   error in its record (`detail`) and its `⏹` line.
  * - **Read** — where a thread stands (`statusFor`), whether it waits on the host (`awaitsHost`: the board, the goal
  *   loop and the follow-up question read it), and `whenFree` (an environment hand-off ends when the environment
  *   user's thread holds no entry, .prd/36 D9). Every read re-reads the file when it changed — a turn that just
@@ -20,7 +23,8 @@
  *   turn back (its thread hears `⏹`, the next entry is woken) — the same transitions the tools and the sweep use.
  */
 
-import type { WorkQueueEntry, WorkQueueHolder, WorkQueueLedger } from 'somalib/work-queue/ledger';
+import { redactErrorText } from '@soma/common/logger';
+import type { WorkQueueEntry, WorkQueueHolder, WorkQueueHolderError, WorkQueueLedger } from 'somalib/work-queue/ledger';
 import {
   emptyLedger,
   endEntry,
@@ -31,6 +35,7 @@ import {
   queueViews,
   releaseByHost,
   sameHolder,
+  setHolderError,
 } from 'somalib/work-queue/ledger';
 import type { LineQueueView, LineState } from 'somalib/work-queue/line';
 import type { WorkQueueStore } from 'somalib/work-queue/store';
@@ -57,6 +62,99 @@ export interface HolderProbe {
   activityChangedAt?: number;
   /** An environment hand-off this thread asked for is still running. */
   handoffActive?: boolean;
+  /**
+   * The model error the session is stopped on: its last turn's, with when its armed retry fires
+   * ({@link holderErrorOf}).
+   */
+  lastError?: HolderLastError;
+}
+
+/** A model error a session waits on: the error as it kept it, and its automatic retry (the ledger's stamp, less `at`). */
+export type HolderLastError = Omit<WorkQueueHolderError, 'at'>;
+
+/** What {@link holderErrorOf} reads of a session (the persisted error auto-retry markers, the last turn's error). */
+export interface RetryMarkers {
+  sessionId?: string;
+  state?: string;
+  activityState?: string;
+  pendingRetryAt?: number;
+  pendingRetrySessionId?: string;
+  pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  /** The error the last turn ended on, kept until a turn completes — also once no retry is armed (its budget ran out). */
+  lastTurnError?: { text?: string; at?: number };
+}
+
+function positive(value: unknown): number | undefined {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/** The text of a stored error (a probe's, a stamp's, a session's) when it is a non-empty string; else nothing. */
+function errorText(value: { text?: unknown } | null | undefined): string | undefined {
+  const text = value && typeof value === 'object' ? value.text : undefined;
+  return typeof text === 'string' && text.trim() ? text : undefined;
+}
+
+/**
+ * A stored error's text (a stamp on the ledger), secrets masked — a ledger written before the probe masked its errors
+ * may hold one raw. Masking twice changes nothing.
+ */
+function storedErrorText(value: { text?: unknown } | null | undefined): string | undefined {
+  const text = errorText(value);
+  return text ? redactErrorText(text) : undefined;
+}
+
+/**
+ * The error a session is stopped on: always the error its last turn ended on (`lastTurnError` — the latest one; a
+ * person's turn that ran during a retry's wait and failed again replaced it, while the older retry stays armed),
+ * secrets masked (already at creation; again here for one kept before that — the ledger keeps what this returns).
+ * Nothing while a turn works (a turn that runs is not stopped), while the session sleeps, or when no turn has ended on
+ * an error since the last one completed (`lastTurnError` unset — an armed retry then is one a later turn already
+ * outran). From its error auto-retry, when armed for this very run, only when it fires and which attempt it is: a
+ * retry still ahead (`pendingRetryAt` finite, after `now`), marked by the current run (`pendingRetrySessionId ===
+ * sessionId`), with a reason — the same rule the board's auto-resume badge reads (`deriveAutoResume`); a marker left by
+ * an earlier run, a retry that is past, or one with no reason adds nothing.
+ */
+export function holderErrorOf(s: RetryMarkers | undefined, now: number = Date.now()): HolderLastError | undefined {
+  if (!s || s.state === 'SLEEPING' || s.activityState === 'working') return undefined;
+  const text = storedErrorText(s.lastTurnError)?.trim();
+  if (!text) return undefined;
+  return { text, ...armedRetryOf(s, now) };
+}
+
+/** When an error auto-retry armed for this run fires and which attempt it is; nothing for one that is not live. */
+function armedRetryOf(s: RetryMarkers, now: number): Omit<HolderLastError, 'text'> | undefined {
+  const retryAt = Number(s.pendingRetryAt);
+  if (!Number.isFinite(retryAt) || retryAt <= now) return undefined;
+  if (s.pendingRetrySessionId === undefined || s.pendingRetrySessionId !== s.sessionId) return undefined;
+  const detail = s.pendingRetryDetail;
+  const reason = typeof detail?.reason === 'string' ? detail.reason.trim() : '';
+  if (!reason) return undefined;
+  const attempt = positive(detail?.attempt);
+  const maxAttempts = positive(detail?.maxAttempts);
+  return {
+    retryAt,
+    ...(attempt !== undefined ? { attempt } : {}),
+    ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+  };
+}
+
+/** A model error longer than this is cut where it is shown. */
+const ERROR_SHOWN_MAX = 300;
+
+/**
+ * A model error as Slack shows it: secrets masked first (`redactErrorText`, the stream executor's masking — a ledger
+ * written before the probe masked its errors may hold one raw, and these lines go to a team channel), then one line
+ * (whitespace collapsed), at most {@link ERROR_SHOWN_MAX} chars, `& < >` escaped, in a code span — every other
+ * character as the error had it, so its codes and names read as they were (`plain()` would drop `_ * < > |`). A
+ * backtick, which would end the span, becomes `'`.
+ */
+export function errorSpan(text: string): string {
+  const line = redactErrorText(text).replace(/\s+/g, ' ').trim();
+  const chars = Array.from(line);
+  const cut = chars.length > ERROR_SHOWN_MAX ? `${chars.slice(0, ERROR_SHOWN_MAX).join('')}…` : line;
+  const safe = cut.replace(/`/g, "'").replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `\`${safe}\``;
 }
 
 export type WakeOutcome = 'injected' | 'expired' | 'gone';
@@ -119,17 +217,22 @@ function releaseWhy(reason: string): string {
   return RELEASE_WHY[reason] ?? reason;
 }
 
-export function releasedText(entry: Pick<WorkQueueEntry, 'queue' | 'id'>, reason: string): string {
+/** The `⏹` line a released turn's thread hears — with the model error its session was stopped on, when there was one. */
+export function releasedText(entry: Pick<WorkQueueEntry, 'queue' | 'id'>, reason: string, detail?: string): string {
   return (
     `⏹ 작업 큐 \`${entry.queue}\` 차례가 끝나 이 작업은 레인에서 빠졌습니다 (${entry.id} · ${releaseWhy(reason)}). ` +
-    '이 레인이 필요한 일이 남았으면 큐에 다시 들어가세요.'
+    '이 레인이 필요한 일이 남았으면 큐에 다시 들어가세요.' +
+    (typeof detail === 'string' && detail.trim() ? ` — 마지막 오류: ${errorSpan(detail)}` : '')
   );
 }
+
+/** A turn the host gives back: why, and the model error its session was stopped on (if any). */
+type HostRelease = { id: string; reason: string; detail?: string };
 
 /** What an admin does to an entry from the board or the settings page. */
 export type ManageAction = 'cancel' | 'first' | 'release';
 export type ManageResult = { ok: true } | { ok: false; code: 'UNKNOWN_ENTRY' | 'NOT_WAITING' | 'NOT_RUNNING' };
-type ManageOutcome = { ok: true; entry: WorkQueueEntry } | Exclude<ManageResult, { ok: true }>;
+type ManageOutcome = { ok: true; entry: WorkQueueEntry; detail?: string } | Exclude<ManageResult, { ok: true }>;
 
 export class WorkQueueHost {
   private readonly logger = new Logger('WorkQueueHost');
@@ -242,19 +345,27 @@ export class WorkQueueHost {
         return { ledger, result: { ok: false, code: 'NOT_WAITING' } };
       if (action === 'release' && entry.state !== 'running')
         return { ledger, result: { ok: false, code: 'NOT_RUNNING' } };
+      // A running turn given back keeps the error its session is stopped on, as the host's own release does — read
+      // from the session now (an admin may act before any sweep stamped it), else the stamp a sweep left.
+      const detail =
+        action === 'release'
+          ? (storedErrorText(this.safeProbe(entry.holder).lastError) ?? storedErrorText(entry.holderError))
+          : undefined;
       const ended = endEntry(
         ledger,
-        { id, end: action === 'cancel' ? 'cancelled' : 'released', actor: 'admin', reason },
+        { id, end: action === 'cancel' ? 'cancelled' : 'released', actor: 'admin', reason, detail },
         this.now(),
       );
       if (!ended.result.ok) return { ledger, result: { ok: false, code: 'UNKNOWN_ENTRY' } };
-      return { ledger: ended.ledger, result: { ok: true, entry } };
+      return { ledger: ended.ledger, result: { ok: true, entry, ...(detail ? { detail } : {}) } };
     });
     this.refresh(true);
     if (!outcome.ok) return outcome;
     this.logger.info('Work queue entry managed by an admin', { entry: id, queue: outcome.entry.queue, action, by });
     if (action === 'release') {
-      void this.deps.post(outcome.entry.holder, releasedText(outcome.entry, reason)).catch(() => undefined);
+      void this.deps
+        .post(outcome.entry.holder, releasedText(outcome.entry, reason, outcome.detail))
+        .catch(() => undefined);
     }
     this.wake();
     this.settleFree();
@@ -293,29 +404,40 @@ export class WorkQueueHost {
    * it keeps the entry for {@link WORK_QUEUE_IDLE_GRACE_MS}, waiting on a person for
    * {@link WORK_QUEUE_ASKING_GRACE_MS} — counted from the latest of its last activity change, the wake (or the grant,
    * while the wake waits) and this host's start. An entry whose wake waits for a working thread keeps its turn.
+   *
+   * A session stopped on a model error ({@link holderErrorOf}: its last turn's error, with when its retry fires while
+   * one is armed — also once the retries ran out; nothing while a turn works) cannot say so: the host stamps that
+   * error on the running entry while it holds (`holderError`, written only when it appears, changes or goes), and a
+   * turn it gives back carries it into the record (`detail`) and the `⏹` line — a gone session's turn the error last
+   * stamped. Both are written masked.
    */
   sweep(): void {
     this.lastSweep = this.now();
     this.refresh(true);
     const now = this.now();
-    const releases: Array<{ id: string; reason: string }> = [];
+    const releases: HostRelease[] = [];
+    const stamps: Array<{ id: string; error: HolderLastError | undefined }> = [];
     for (const e of this.ledger.entries) {
       const probe = this.safeProbe(e.holder);
       if (!probe.exists) {
-        releases.push({ id: e.id, reason: 'holder-gone' });
+        // A session that went (asleep, closed) says nothing more: the error last stamped on its turn is what stopped it.
+        const detail = storedErrorText(e.holderError);
+        releases.push({ id: e.id, reason: 'holder-gone', ...(detail ? { detail } : {}) });
         continue;
       }
-      if (e.state !== 'running' || probe.handoffActive) continue;
-      const since = Math.max(Number(probe.activityChangedAt) || 0, e.notifiedAt ?? e.grantedAt ?? 0, this.startedAt);
-      if (probe.activity === 'working') {
-        if (now - since > WORK_QUEUE_WORKING_MAX_MS) releases.push({ id: e.id, reason: 'holder-stuck' });
-        continue;
-      }
-      const grace = probe.activity === 'waiting' ? WORK_QUEUE_ASKING_GRACE_MS : WORK_QUEUE_IDLE_GRACE_MS;
-      if (now - since >= grace) {
-        releases.push({ id: e.id, reason: probe.activity === 'waiting' ? 'holder-asking' : 'holder-idle' });
+      if (e.state !== 'running') continue;
+      // Masked again here, whatever probe gave it: the stamp and the record are written as they will be shown.
+      const shown = storedErrorText(probe.lastError);
+      const error = probe.lastError && shown ? { ...probe.lastError, text: shown } : undefined;
+      const reason = this.idleReason(e, probe, now);
+      if (reason) {
+        const detail = error?.text ?? storedErrorText(e.holderError);
+        releases.push({ id: e.id, reason, ...(detail ? { detail } : {}) });
+      } else if (setHolderError(this.ledger, e.id, error && { ...error, at: now }) !== this.ledger) {
+        stamps.push({ id: e.id, error });
       }
     }
+    if (stamps.length > 0) this.stampErrors(stamps, now);
     if (releases.length === 0) {
       this.settleFree();
       return;
@@ -323,13 +445,42 @@ export class WorkQueueHost {
     this.releaseAndTell(releases);
   }
 
+  /** Why a running entry's turn is given back now (`holder-stuck`, `holder-asking`, `holder-idle`); else nothing. */
+  private idleReason(e: WorkQueueEntry, probe: HolderProbe, now: number): string | undefined {
+    if (probe.handoffActive) return undefined;
+    const since = Math.max(Number(probe.activityChangedAt) || 0, e.notifiedAt ?? e.grantedAt ?? 0, this.startedAt);
+    if (probe.activity === 'working') return now - since > WORK_QUEUE_WORKING_MAX_MS ? 'holder-stuck' : undefined;
+    const grace = probe.activity === 'waiting' ? WORK_QUEUE_ASKING_GRACE_MS : WORK_QUEUE_IDLE_GRACE_MS;
+    if (now - since < grace) return undefined;
+    return probe.activity === 'waiting' ? 'holder-asking' : 'holder-idle';
+  }
+
+  /** Stamp (or clear) the model errors running entries' sessions wait on. A refused write never stops the sweep. */
+  private stampErrors(stamps: Array<{ id: string; error: HolderLastError | undefined }>, now: number): void {
+    try {
+      this.deps.store.mutate((ledger) => {
+        let next = ledger;
+        for (const s of stamps) next = setHolderError(next, s.id, s.error && { ...s.error, at: now });
+        return { ledger: next, result: undefined };
+      });
+      this.refresh(true);
+      for (const s of stamps) {
+        this.logger.info(s.error ? 'Work queue holder stopped on a model error' : 'Work queue holder error cleared', {
+          entry: s.id,
+        });
+      }
+    } catch (error) {
+      this.logger.warn('Work queue holder error not stamped', { error: (error as Error)?.message ?? String(error) });
+    }
+  }
+
   /** Release entries, tell each running one's thread (a gone thread hears nothing), wake who comes next. */
-  private releaseAndTell(releases: Array<{ id: string; reason: string }>): void {
+  private releaseAndTell(releases: HostRelease[]): void {
     const ended = this.release(releases);
     for (const e of ended) {
       this.logger.info('Work queue entry released by the host', { entry: e.id, queue: e.queue, reason: e.reason });
       if (e.state === 'running' && e.reason && e.reason !== 'holder-gone') {
-        void this.deps.post(e.holder, releasedText(e, e.reason)).catch(() => undefined);
+        void this.deps.post(e.holder, releasedText(e, e.reason, e.detail)).catch(() => undefined);
       }
     }
     this.wake();
@@ -346,7 +497,7 @@ export class WorkQueueHost {
     return this.ledger.entries.some((e) => sameHolder({ channel, threadTs }, e.holder));
   }
 
-  private release(releases: Array<{ id: string; reason: string }>) {
+  private release(releases: HostRelease[]) {
     const ended = this.deps.store.mutate((ledger) => {
       const r = releaseByHost(ledger, releases, this.now());
       return { ledger: r.ledger, result: r.ended };

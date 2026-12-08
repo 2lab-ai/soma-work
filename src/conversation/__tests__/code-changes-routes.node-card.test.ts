@@ -1,7 +1,10 @@
 /**
- * V4c.3 (#1533, RN-4c, R21 — review R1 of #1553): a node card's 변경점 tab reads nothing of this host. Its checkouts are
- * on its node, so the list and one file's layers answer 409 `node_card_unsupported` with "노드 카드에서는 아직 지원 안 함"
- * — no refresh is asked for and the store is not read. Any other card is answered as before.
+ * A node card's 변경점 tab (#1533 → RN-7 #1538, R9 · R21, V7.1). Its checkouts are on its node: the main side reads them
+ * there (the collect, `code-changes/service.ts`) into the same document a main card has, and the list and one file's
+ * layers answer from it as for any card — whoever may see the card. A refresh asks the node for a fresh read only for
+ * the card's owner or an admin; when the node is offline the answer says so (`node.offline`, "노드 오프라인") with the
+ * last read. A file of the card's folder as it is on the node (`changes/node-file?path=`) is for the owner and admins
+ * only, inside the card's folder only — offline is 503 "노드 오프라인", a refusal is 422 with the node's reason.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -20,7 +23,7 @@ const mockConfig = {
   oauth: {
     google: { clientId: '', clientSecret: '' },
     microsoft: { clientId: '', clientSecret: '' },
-    jwtSecret: '',
+    jwtSecret: 'test-jwt-secret',
     jwtExpiresIn: 604800,
   },
 };
@@ -57,164 +60,249 @@ const CONVERSATION = {
   updatedAt: 2,
   turns: [],
 };
-const NODE_CARD = { conversationId: 'conv-1', nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' } };
+const PLACEMENT = { nodeId: 'node_a', workDir: '/Users/o/soma-work/s1' };
+const NODE_CARD = { conversationId: 'conv-1', ownerId: 'U_OWNER', nodePlacement: PLACEMENT };
+const DOC = {
+  version: 1,
+  conversationId: 'conv-1',
+  owner: { id: 'U_OWNER', name: 'o' },
+  updatedAt: 9,
+  checkouts: [
+    {
+      id: '0123456789',
+      repo: 'acme/web',
+      dir: 'repo',
+      uncommitted: {
+        files: [{ path: 'src/a.ts', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b\n' }],
+        additions: 1,
+        deletions: 1,
+      },
+      committed: { files: [], additions: 0, deletions: 0, commits: [] },
+    },
+  ],
+  prs: [],
+  counted: { commits: [] },
+};
 
-describe('code changes API — a node card (R21)', () => {
+describe('code changes API — a node card (RN-7)', () => {
   let web: typeof import('../web-server');
   let routes: typeof import('../code-changes-routes');
-  let read: ReturnType<typeof vi.fn>;
-  const refresher = vi.fn(async () => true);
+  let placement: typeof import('../../agent-runtime/node-placement');
+  const refresher = vi.fn(async (): Promise<boolean | 'node-offline' | 'node-unsupported'> => true);
+  const nodeFiles = vi.fn(async (_card: unknown, _path: string): Promise<Buffer> => Buffer.from('one\nTWO\n'));
 
   beforeEach(async () => {
     vi.resetModules();
     paths.dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-cc-node-'));
     web = await import('../web-server');
     routes = await import('../code-changes-routes');
+    placement = await import('../../agent-runtime/node-placement');
     const { getConversation } = await import('../recorder');
     (getConversation as any).mockImplementation(async (id: string) =>
       id === 'conv-1' || id === 'conv-a' || id === 'conv-b' ? { ...CONVERSATION, id } : null,
     );
     const { getCodeChangesStore } = await import('../../code-changes/store');
-    read = vi.spyOn(getCodeChangesStore(), 'read') as unknown as ReturnType<typeof vi.fn>;
+    getCodeChangesStore().write(DOC as any);
     routes.setCodeChangesRefresher(refresher);
-    refresher.mockClear();
+    routes.setCodeChangesNodeFiles(nodeFiles);
+    routes.setCodeChangesSessionOf((cid) => (cid === 'conv-1' ? NODE_CARD : undefined));
+    refresher.mockReset();
+    refresher.mockImplementation(async () => true);
+    nodeFiles.mockReset();
+    nodeFiles.mockImplementation(async () => Buffer.from('one\nTWO\n'));
     await web.startWebServer({ listen: false });
+    // A public channel's task: whoever is signed in sees the card (task-visibility.ts) — the stranger of these tests.
+    const { registerPublicChannel } = await import('../__fixtures__/public-channel');
+    await registerPublicChannel('C1');
     // Loading the web server takes long on a busy host.
   }, 60_000);
 
   afterEach(async () => {
     routes.setCodeChangesRefresher(undefined);
     routes.setCodeChangesSessionOf(undefined);
+    routes.setCodeChangesNodeFiles(undefined);
+    routes.setCodeChangesNodeSupport(undefined);
+    delete process.env.ADMIN_USERS;
     await web.stopWebServer();
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
   });
 
-  it.each([
-    ['the list', '/api/dashboard/session/conv-1/changes?refresh=1'],
-    ['one file', '/api/dashboard/session/conv-1/changes/file?repo=acme%2Fweb&path=src%2Fa.ts'],
-  ])('%s: 409 "노드 카드에서는 아직 지원 안 함", nothing of this host read', async (_what, url) => {
-    routes.setCodeChangesSessionOf((cid) => (cid === 'conv-1' ? NODE_CARD : undefined));
-    const res = await web.injectWebServer({ method: 'GET', url, headers: AUTH_HEADER });
-    expect(res.statusCode).toBe(409);
+  async function signIn(userId: string): Promise<Record<string, string>> {
+    const { issueSlackToken } = await import('../oauth');
+    const token = issueSlackToken({ slackUserId: userId, email: `${userId}@slack.local`, name: userId });
+    const sso = await web.injectWebServer({ method: 'GET', url: `/auth/sso?token=${encodeURIComponent(token)}` });
+    const setCookie = sso.headers['set-cookie'];
+    return { cookie: (Array.isArray(setCookie) ? setCookie[0] : String(setCookie)).split(';')[0] };
+  }
+  const get = (url: string, headers: Record<string, string>) => web.injectWebServer({ method: 'GET', url, headers });
+
+  it('the list: the node card’s document, as any card’s — no 409 any more', async () => {
+    const res = await get('/api/dashboard/session/conv-1/changes', await signIn('U_STRANGER'));
+    expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
-    expect(body.code).toBe('node_card_unsupported');
-    expect(body.error).toContain('노드 카드에서는 아직 지원 안 함');
-    expect(refresher).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
+    expect(body.doc.checkouts[0].uncommitted.files[0]).toMatchObject({ path: 'src/a.ts', additions: 1 });
+    // The list carries no patch, as for any card.
+    expect(body.doc.checkouts[0].uncommitted.files[0].patch).toBeUndefined();
+    expect(body.node).toEqual({ files: false });
   });
 
-  it('any other card: answered as before (the refresh asked for, the store read)', async () => {
-    routes.setCodeChangesSessionOf((cid) => (cid === 'conv-1' ? { conversationId: 'conv-1' } : undefined));
-    const res = await web.injectWebServer({
-      method: 'GET',
-      url: '/api/dashboard/session/conv-1/changes?refresh=1',
-      headers: AUTH_HEADER,
+  it('one file’s layers: from the document, as any card’s', async () => {
+    const res = await get(
+      '/api/dashboard/session/conv-1/changes/file?repo=acme%2Fweb&path=src%2Fa.ts',
+      await signIn('U_STRANGER'),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).sources[0].file.patch).toContain('+b');
+  });
+
+  it('a refresh asks the node only for the owner or an admin; anyone else gets the last read', async () => {
+    const stranger = await get('/api/dashboard/session/conv-1/changes?refresh=1', await signIn('U_STRANGER'));
+    expect(stranger.statusCode).toBe(200);
+    expect(refresher).not.toHaveBeenCalled();
+    expect(JSON.parse(stranger.body).live).toBe(false);
+    const owner = await get('/api/dashboard/session/conv-1/changes?refresh=1', await signIn('U_OWNER'));
+    expect(refresher).toHaveBeenCalledWith('conv-1');
+    expect(JSON.parse(owner.body)).toMatchObject({ live: true, node: { files: true } });
+    refresher.mockClear();
+    await get('/api/dashboard/session/conv-1/changes?refresh=1', AUTH_HEADER);
+    expect(refresher).toHaveBeenCalledWith('conv-1');
+  });
+
+  it('an offline node: the last read, and the answer says "노드 오프라인"', async () => {
+    refresher.mockImplementation(async () => 'node-offline');
+    const res = await get('/api/dashboard/session/conv-1/changes?refresh=1', await signIn('U_OWNER'));
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.live).toBe(false);
+    expect(body.node).toEqual({ files: true, offline: true, note: '노드 오프라인' });
+    expect(body.doc.checkouts).toHaveLength(1);
+  });
+
+  it('review R1 of #1611 (F1): a node whose agent predates the reads — 409 node_card_unsupported, as before RN-7', async () => {
+    refresher.mockImplementation(async () => 'node-unsupported');
+    const owner = await signIn('U_OWNER');
+    const list = await get('/api/dashboard/session/conv-1/changes?refresh=1', owner);
+    expect(list.statusCode).toBe(409);
+    expect(JSON.parse(list.body)).toEqual({
+      code: 'node_card_unsupported',
+      error: '노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)',
     });
+    nodeFiles.mockImplementation(async () => {
+      throw new placement.NodeReadsUnsupportedError();
+    });
+    const file = await get('/api/dashboard/session/conv-1/changes/node-file?path=repo%2Fa.txt', owner);
+    expect(file.statusCode).toBe(409);
+    expect(JSON.parse(file.body).code).toBe('node_card_unsupported');
+  });
+
+  it('review R2 of #1611 (G4): a node whose agent predates the reads, by its stored hello — 409 to anyone who sees the card, nothing asked', async () => {
+    const asked: unknown[] = [];
+    routes.setCodeChangesNodeSupport((card) => {
+      asked.push(card);
+      return false;
+    });
+    const stranger = await signIn('U_STRANGER');
+    for (const url of [
+      '/api/dashboard/session/conv-1/changes',
+      '/api/dashboard/session/conv-1/changes/file?repo=acme%2Fweb&path=src%2Fa.ts',
+    ]) {
+      const res = await get(url, stranger);
+      expect(res.statusCode, url).toBe(409);
+      expect(JSON.parse(res.body)).toEqual({
+        code: 'node_card_unsupported',
+        error: '노드 카드에서는 아직 지원 안 함 — 코드 변경 · PR 연결 · 파일 보기 (RN-7)',
+      });
+    }
+    expect(asked.length).toBeGreaterThan(0);
+    expect(refresher).not.toHaveBeenCalled();
+    expect(nodeFiles).not.toHaveBeenCalled();
+    // One that answers reads: as before.
+    routes.setCodeChangesNodeSupport(() => true);
+    expect((await get('/api/dashboard/session/conv-1/changes', stranger)).statusCode).toBe(200);
+  });
+
+  describe('a file of the card’s folder, from the node (owner and admins)', () => {
+    const url = (p: string) => `/api/dashboard/session/conv-1/changes/node-file?path=${encodeURIComponent(p)}`;
+
+    it('the owner and an admin read its content; the node is asked for that path of that card', async () => {
+      const res = await get(url('repo/a.txt'), await signIn('U_OWNER'));
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ path: 'repo/a.txt', size: 8, text: 'one\nTWO\n' });
+      expect(nodeFiles).toHaveBeenCalledWith(expect.objectContaining({ nodePlacement: PLACEMENT }), 'repo/a.txt');
+      process.env.ADMIN_USERS = 'U_ADMIN';
+      (await import('../../admin-utils')).resetAdminUsersCache();
+      expect((await get(url('repo/a.txt'), await signIn('U_ADMIN'))).statusCode).toBe(200);
+    });
+
+    it('a binary file is said to be one, not shown', async () => {
+      nodeFiles.mockImplementation(async () => Buffer.from([0, 1, 2, 0, 255]));
+      const res = await get(url('img.bin'), await signIn('U_OWNER'));
+      expect(JSON.parse(res.body)).toEqual({ path: 'img.bin', size: 5, binary: true });
+    });
+
+    it('anyone else who sees the card: 403, the node not asked', async () => {
+      const res = await get(url('repo/a.txt'), await signIn('U_STRANGER'));
+      expect(res.statusCode).toBe(403);
+      expect(nodeFiles).not.toHaveBeenCalled();
+    });
+
+    it('a path out of the card’s folder: 400, the node not asked', async () => {
+      const owner = await signIn('U_OWNER');
+      for (const p of ['../s2/secret', '/etc/passwd', 'a/../../b', '']) {
+        expect((await get(url(p), owner)).statusCode, p).toBe(400);
+      }
+      expect(nodeFiles).not.toHaveBeenCalled();
+    });
+
+    it('offline: 503 "노드 오프라인"; the node refuses: 422 with its reason', async () => {
+      const owner = await signIn('U_OWNER');
+      nodeFiles.mockImplementation(async () => {
+        throw new placement.NodeOfflineError();
+      });
+      const offline = await get(url('repo/a.txt'), owner);
+      expect(offline.statusCode).toBe(503);
+      expect(JSON.parse(offline.body)).toEqual({ error: '노드 오프라인', code: 'node_offline' });
+      nodeFiles.mockImplementation(async () => {
+        throw new placement.NodeReadRefusedError('not a regular file');
+      });
+      const refused = await get(url('repo'), owner);
+      expect(refused.statusCode).toBe(422);
+      expect(JSON.parse(refused.body)).toMatchObject({ code: 'node_read_refused', error: 'not a regular file' });
+    });
+
+    it('a main card has no node files: 404', async () => {
+      routes.setCodeChangesSessionOf((cid) => (cid === 'conv-1' ? { conversationId: 'conv-1' } : undefined));
+      const res = await get(url('repo/a.txt'), AUTH_HEADER);
+      expect(res.statusCode).toBe(404);
+      expect(nodeFiles).not.toHaveBeenCalled();
+    });
+  });
+
+  it('any other card: answered as before (the refresh asked for, the store read), no node field', async () => {
+    routes.setCodeChangesSessionOf((cid) => (cid === 'conv-1' ? { conversationId: 'conv-1' } : undefined));
+    const res = await get('/api/dashboard/session/conv-1/changes?refresh=1', AUTH_HEADER);
     expect(res.statusCode).toBe(200);
     expect(refresher).toHaveBeenCalledWith('conv-1');
-    expect(read).toHaveBeenCalled();
+    expect(JSON.parse(res.body).node).toBeUndefined();
   });
 
-  // Review R2 of #1553: a node card closed (terminated) or archived is still a node card — its checkouts were never
-  // here, and nothing of this host answers for them after the close either.
+  // Review R2 of #1553: a node card closed (terminated) or archived is still a node card — its last read is answered,
+  // and no refresh reaches a node for a card that is not live (the service has no live session to collect).
   it.each([
-    ['live', { live: true, terminated: false, archived: false }],
     ['terminated, not yet archived', { live: true, terminated: true, archived: false }],
     ['archived (no live session)', { live: false, terminated: false, archived: true }],
-  ])('a node card %s: 409, nothing of this host read', async (_what, state) => {
-    const card = { conversationId: 'conv-1', nodePlacement: NODE_CARD.nodePlacement, terminated: state.terminated };
+  ])('a node card %s: its stored document, still a node card', async (_what, state) => {
+    const card = { ...NODE_CARD, terminated: state.terminated };
     routes.setCodeChangesSessionOf(
       routes.conversationCardFinder({
         sessions: () => (state.live ? [['work:C1:1.1', card]] : []),
         sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
         archiveOf: (key, conversationId) =>
-          state.archived && key === 'work:C1:1.1' && conversationId === 'conv-1'
-            ? { conversationId: 'conv-1', nodePlacement: NODE_CARD.nodePlacement }
-            : null,
+          state.archived && key === 'work:C1:1.1' && conversationId === 'conv-1' ? NODE_CARD : null,
       }),
     );
-    const res = await web.injectWebServer({
-      method: 'GET',
-      url: '/api/dashboard/session/conv-1/changes?refresh=1',
-      headers: AUTH_HEADER,
-    });
-    expect(res.statusCode).toBe(409);
-    expect(JSON.parse(res.body).code).toBe('node_card_unsupported');
-    expect(refresher).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it('an archive of another conversation under the same thread, or a plain card’s, answers as before', async () => {
-    routes.setCodeChangesSessionOf(
-      routes.conversationCardFinder({
-        sessions: () => [['work:C1:1.1', { conversationId: 'conv-1' }]],
-        sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
-        archiveOf: (_key, conversationId) =>
-          conversationId === 'conv-0' ? { conversationId: 'conv-0', nodePlacement: NODE_CARD.nodePlacement } : null,
-      }),
-    );
-    const res = await web.injectWebServer({
-      method: 'GET',
-      url: '/api/dashboard/session/conv-1/changes',
-      headers: AUTH_HEADER,
-    });
+    const res = await get('/api/dashboard/session/conv-1/changes', AUTH_HEADER);
     expect(res.statusCode).toBe(200);
-  });
-
-  // Review R3 of #1553: the store keeps every archive of a thread's key. A node card's conversation closed, then another
-  // conversation of the same thread closed after it — the thread's newest archive is the other one's. The node card is
-  // still found by its own conversation id: its routes answer 409 and read nothing of this host; the other conversation
-  // is answered as before.
-  describe('two conversations of one thread, both closed (a node card’s first, a plain card’s after it)', () => {
-    async function withArchives(): Promise<void> {
-      const { SessionArchiveStore } =
-        await vi.importActual<typeof import('../../session-archive')>('../../session-archive');
-      const store = new SessionArchiveStore(path.join(paths.dataDir, 'archives'));
-      const base = { ownerId: 'U_OWNER', channelId: 'C1', threadTs: '1.1', lastActivity: new Date(0) };
-      const now = vi.spyOn(Date, 'now');
-      try {
-        now.mockReturnValue(1_700_000_000_000);
-        store.archive(
-          { ...base, conversationId: 'conv-a', nodePlacement: NODE_CARD.nodePlacement } as any,
-          'work:C1:1.1',
-          'terminated',
-        );
-        now.mockReturnValue(1_700_000_001_000);
-        store.archive({ ...base, conversationId: 'conv-b' } as any, 'work:C1:1.1', 'terminated');
-      } finally {
-        now.mockRestore();
-      }
-      routes.setCodeChangesSessionOf(
-        routes.conversationCardFinder({
-          sessions: () => [],
-          sessionKeyOf: (channel, thread) => `work:${channel}:${thread}`,
-          archiveOf: (sessionKey, conversationId) => store.latestOfConversation(sessionKey, conversationId),
-        }),
-      );
-    }
-
-    it.each([
-      ['the list', '/api/dashboard/session/conv-a/changes?refresh=1'],
-      ['one file', '/api/dashboard/session/conv-a/changes/file?repo=acme%2Fweb&path=src%2Fa.ts'],
-    ])('the node card’s %s: 409, nothing of this host read', async (_what, url) => {
-      await withArchives();
-      const res = await web.injectWebServer({ method: 'GET', url, headers: AUTH_HEADER });
-      expect(res.statusCode).toBe(409);
-      expect(JSON.parse(res.body).code).toBe('node_card_unsupported');
-      expect(refresher).not.toHaveBeenCalled();
-      expect(read).not.toHaveBeenCalled();
-    });
-
-    it('the plain card’s list: answered as before (the refresh asked for, the store read)', async () => {
-      await withArchives();
-      const res = await web.injectWebServer({
-        method: 'GET',
-        url: '/api/dashboard/session/conv-b/changes?refresh=1',
-        headers: AUTH_HEADER,
-      });
-      expect(res.statusCode).toBe(200);
-      expect(refresher).toHaveBeenCalledWith('conv-b');
-      expect(read).toHaveBeenCalled();
-    });
+    expect(JSON.parse(res.body)).toMatchObject({ node: { files: true }, doc: { conversationId: 'conv-1' } });
   });
 });

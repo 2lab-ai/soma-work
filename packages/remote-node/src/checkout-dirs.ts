@@ -1,0 +1,129 @@
+/**
+ * Which git checkouts a session's folders hold (#833, .prd/27 §4) — shared by the main host (the PR reconcile and the
+ * code-changes collector, `src/session-pr-reconciler.ts`) and a node (RN-7, #1538: the same scan of a node card's folder
+ * on the node's disk). Moved here from `src/session-pr-reconciler.ts` (rules/packaging.md — one body, both sides). Each
+ * side brings its own git: the main host its plain reconcile git, a node the hardened runner (`git-runner.ts`).
+ */
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+/** A work-branch checkout on a GitHub remote: where it is, which repository, which branch, at which commit. */
+export interface Checkout {
+  dir: string;
+  owner: string;
+  name: string;
+  branch: string;
+  sha: string;
+}
+
+/** git in `dir` with `args`: its output trimmed, or undefined when it failed. */
+export type CheckoutGit = (dir: string, args: string[]) => Promise<string | undefined>;
+
+export interface CheckoutScanOptions {
+  readonly git: CheckoutGit;
+  /** A folder entry of a session folder that is nobody's checkout (a main host's folder parked for its delete). */
+  readonly skipEntry?: (name: string) => boolean;
+}
+
+export const MAX_CHECKOUTS = 20;
+const MAX_CHILDREN = 200;
+
+async function isCheckout(dir: string): Promise<boolean> {
+  try {
+    await fs.lstat(path.join(dir, '.git'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// `https://[user[:token]@]github.com/o/r[.git]` or `git@github.com:o/r[.git]` — read from the raw config value
+// (`git remote get-url` would apply the host's token rewrite).
+const GITHUB_REMOTE =
+  /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
+
+/** `{ owner, name }` of a raw `remote.origin.url` value on github.com; undefined for anything else. */
+export function githubRemoteOf(url: string | undefined): { owner: string; name: string } | undefined {
+  const m = url?.trim().match(GITHUB_REMOTE);
+  return m ? { owner: m[1], name: m[2] } : undefined;
+}
+
+/** Whether the checkout's HEAD contains `sha` (`git merge-base --is-ancestor`); false when the commit is unknown. */
+export async function containsCommitWith(git: CheckoutGit, dir: string, sha: string): Promise<boolean> {
+  if (!/^[0-9a-f]{7,64}$/i.test(sha)) return false;
+  return (await git(dir, ['merge-base', '--is-ancestor', sha, 'HEAD'])) !== undefined;
+}
+
+/**
+ * The git checkouts in `dirs`, their immediate children, and the worktrees those repositories list under `dirs`
+ * (`.claude/worktrees/…`) — any branch, any remote. At most `max` repositories are asked for their worktrees; `complete`
+ * says whether every candidate directory was read (a dir past MAX_CHILDREN, or one that could not be read, is not).
+ */
+export async function listCheckoutDirsWith(
+  dirs: string[],
+  max: number,
+  options: CheckoutScanOptions,
+): Promise<{ dirs: string[]; complete: boolean }> {
+  const roots = [...new Set(dirs)].map((d) => path.resolve(d));
+  const candidates: string[] = [];
+  // Whether every directory was read: a dir past MAX_CHILDREN or one that could not be read (not merely absent)
+  // leaves the scan incomplete — a caller asking "does anyone else have this branch" must then assume yes.
+  let read = true;
+  for (const root of roots) {
+    if (await isCheckout(root)) candidates.push(root);
+    let entries: string[] = [];
+    try {
+      const dirsOnly = (await fs.readdir(root, { withFileTypes: true })).filter(
+        (e) => e.isDirectory() && !options.skipEntry?.(e.name),
+      );
+      if (dirsOnly.length > MAX_CHILDREN) read = false;
+      entries = dirsOnly.slice(0, MAX_CHILDREN).map((e) => path.join(root, e.name));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') read = false;
+      continue;
+    }
+    for (const child of entries) if (await isCheckout(child)) candidates.push(child);
+  }
+  // The worktrees a found repository lists (`git worktree list`), when they sit under one of the dirs.
+  // git reports real paths (`/private/var/…` on macOS): compare against the dirs as given and as resolved.
+  const bases = [...roots, ...(await Promise.all(roots.map((r) => fs.realpath(r).catch(() => r))))];
+  const under = (p: string) => bases.some((r) => p === r || p.startsWith(`${r}${path.sep}`));
+  const seen = new Set(await Promise.all(candidates.map((c) => fs.realpath(c).catch(() => c))));
+  for (const repo of [...new Set(candidates)].slice(0, max)) {
+    const list = await options.git(repo, ['worktree', 'list', '--porcelain']);
+    for (const line of (list ?? '').split('\n')) {
+      const wt = line.startsWith('worktree ') ? path.resolve(line.slice('worktree '.length)) : undefined;
+      if (!wt || seen.has(wt) || !under(wt)) continue;
+      seen.add(wt);
+      candidates.push(wt);
+    }
+  }
+  return { dirs: [...new Set(candidates)], complete: read };
+}
+
+/**
+ * The git checkouts {@link listCheckoutDirsWith} finds whose current branch is a work branch (not main, master, deploy/*,
+ * or a detached HEAD) on a GitHub remote. At most `max` directories are read; `complete` says whether every candidate
+ * was. `stop` ends the scan at the first checkout it accepts.
+ */
+export async function scanGitCheckoutsWith(
+  dirs: string[],
+  max: number,
+  options: CheckoutScanOptions,
+  stop?: (c: Checkout) => boolean,
+): Promise<{ checkouts: Checkout[]; complete: boolean }> {
+  const { dirs: unique, complete: read } = await listCheckoutDirsWith(dirs, max, options);
+  const out: Checkout[] = [];
+  for (const dir of unique.slice(0, max)) {
+    const branch = await options.git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if (!branch || /^(?:main|master)$/.test(branch) || branch.startsWith('deploy/')) continue;
+    const remote = githubRemoteOf(await options.git(dir, ['config', '--get', 'remote.origin.url']));
+    if (!remote) continue;
+    const sha = await options.git(dir, ['rev-parse', 'HEAD']);
+    if (!sha) continue;
+    const c = { dir, owner: remote.owner, name: remote.name, branch, sha };
+    out.push(c);
+    if (stop?.(c)) return { checkouts: out, complete: true };
+  }
+  return { checkouts: out, complete: read && unique.length <= max };
+}

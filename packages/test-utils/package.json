@@ -6,7 +6,15 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": "./dist/index.js",
+    "./fake-ps": "./dist/fake-ps.js",
     "./*": "./dist/*"
+  },
+  "typesVersions": {
+    "*": {
+      "fake-ps": [
+        "dist/fake-ps.d.ts"
+      ]
+    }
   },
   "files": [
     "dist"

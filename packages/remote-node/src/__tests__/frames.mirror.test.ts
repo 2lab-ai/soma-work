@@ -7,7 +7,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  agentMirrors,
+  agentAtLeast,
+  NODE_MIRROR_AGENT_VERSION,
+  NODE_PROCESSES_AGENT_VERSION,
+  NODE_READS_AGENT_VERSION,
+} from '../control-frames';
+import {
   decodeFrame,
   encodeFrame,
   type Frame,
@@ -17,7 +22,6 @@ import {
   MAX_FRAME_DATA_BYTES,
   MAX_MIRROR_FILE_BYTES,
   MAX_MIRROR_FILES,
-  NODE_MIRROR_AGENT_VERSION,
   toWireData,
 } from '../frames';
 
@@ -173,13 +177,18 @@ describe('RN-8 — the conversation mirror on the wire', () => {
     }
   });
 
-  it('the main side asks only an agent that mirrors (its hello’s version, by major, minor, patch)', () => {
-    expect(agentMirrors(NODE_MIRROR_AGENT_VERSION)).toBe(true);
-    expect(agentMirrors('0.3.1')).toBe(true);
-    expect(agentMirrors('1.0.0')).toBe(true);
-    expect(agentMirrors('0.10.0')).toBe(true);
-    for (const old of ['0.1.0', '0.2.0', '0.2.9', '', undefined, 'x', '0.3']) {
-      expect(agentMirrors(old), String(old)).toBe(false);
+  it('the main side asks only an agent of 0.3.0 on (`agentAtLeast`, by major, minor, patch)', () => {
+    expect(NODE_MIRROR_AGENT_VERSION).toBe('0.3.0');
+    const mirrors = (version: string | undefined) => agentAtLeast(version ?? '', NODE_MIRROR_AGENT_VERSION);
+    for (const current of [NODE_MIRROR_AGENT_VERSION, '0.3.1', '1.0.0', '0.10.0']) {
+      expect(mirrors(current), current).toBe(true);
     }
+    // 0.1.x and 0.2.x (RN-6's processes, RN-7's read) and a 0.3.0 prerelease decode `spawn.mirror` as a protocol error.
+    for (const old of ['0.1.0', '0.1.1', '0.2.0', '0.2.9', '0.3.0-rc.1', '', undefined, 'x', '0.3']) {
+      expect(mirrors(old), String(old)).toBe(false);
+    }
+    // An agent that mirrors also answers every older gate's calls.
+    expect(agentAtLeast(NODE_MIRROR_AGENT_VERSION, NODE_READS_AGENT_VERSION)).toBe(true);
+    expect(agentAtLeast(NODE_MIRROR_AGENT_VERSION, NODE_PROCESSES_AGENT_VERSION)).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
 import { ContextWindowManager, type SessionUsage } from './context-window-manager';
+import { neutralizeSlackMentions } from './slack-mentions';
 import {
   getSurfaceLines,
   MAX_BAR_WIDTH,
@@ -340,8 +341,10 @@ export class ThreadHeaderBuilder {
         return n > 0 ? [`${ThreadHeaderBuilder.formatTokenCount(n)} 토큰`] : [];
       }
       case 'task': {
+        // The todo in progress, as the model wrote it: its mentions are broken after the cut, so the line pings no
+        // one and is cut where it always was.
         const task = data.currentTask?.trim();
-        return task ? [`▶ ${ThreadHeaderBuilder.truncateText(task, 120)}`] : [];
+        return task ? [`▶ ${neutralizeSlackMentions(ThreadHeaderBuilder.truncateText(task, 120))}`] : [];
       }
       case 'steps': {
         const total = Math.floor(Number(data.steps?.total) || 0);
@@ -379,14 +382,20 @@ export class ThreadHeaderBuilder {
   // Shared helpers
   // ---------------------------------------------------------------------------
 
+  /**
+   * The title every header line and the text fallback show. It is text from elsewhere — preferably the model's
+   * summary title (`fromSession`), else the session title or a PR/issue title or label — so its mentions are broken
+   * with a zero-width space: the header must not ping whoever a title names. A title without one is unchanged. The
+   * owner field's own mention is not part of the title and is left as it is.
+   */
   private static resolveTitle(data: ThreadHeaderData): string {
-    return (
+    return neutralizeSlackMentions(
       data.title ||
-      data.links?.pr?.title ||
-      data.links?.issue?.title ||
-      data.links?.pr?.label ||
-      data.links?.issue?.label ||
-      'Session'
+        data.links?.pr?.title ||
+        data.links?.issue?.title ||
+        data.links?.pr?.label ||
+        data.links?.issue?.label ||
+        'Session',
     );
   }
 
@@ -471,8 +480,9 @@ export class ThreadHeaderBuilder {
     const label = link.label || link.url;
     let text = `${emoji} <${link.url}|${label}>`;
     if (link.title) {
+      // A PR/issue title, or one a model link directive recorded: broken after the cut, like the header's title.
       const truncated = link.title.length > 40 ? `${link.title.slice(0, 39)}…` : link.title;
-      text += `: ${truncated}`;
+      text += `: ${neutralizeSlackMentions(truncated)}`;
     }
     const stored = link.status;
     if (live && stored && statusWord(live) !== statusWord(stored)) {

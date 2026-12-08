@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { checkCronPromptValues, compileCronCondition } from '@soma/process-shared/cron/cron-condition.js';
 import {
   CronStorage,
   describeCronPrecheck,
@@ -43,6 +44,13 @@ function parseCronContext(raw?: string): CronContext {
     return { user: 'unknown', channel: 'unknown' };
   }
 }
+
+/** `condition` on cron_create and cron_update — the same words on both. */
+const CONDITION_SCHEMA = {
+  type: 'string',
+  description:
+    'Run only when this filter is true at a SCHEDULED fire (a manual run ignores it); false skips the fire and its history names the values read. Packet-filter style: > >= < <= == != (gt ge lt le eq ne), && || ! (and or not), in {1..5}, () + - * / %, MAX MIN ROUND FLOOR CEIL ABS. Values: claude.subscriptions (Claude capacity usable now, in max accounts\' worth — the dashboard\'s 계정분), claude.week, claude.total, claude.percent, claude.accounts, codex.* (same), kst.hour, kst.minute, kst.weekday (0=Sun), kst.day, kst.month, utc.* (same). Example: "claude.subscriptions > 5.0". Empty string removes it. The prompt can use the same values: ${ MAX(5, claude.subscriptions) } is written in at each fire.',
+};
 
 // --- Tool handlers ---
 
@@ -78,7 +86,23 @@ function validateRequiredArgs(args: Record<string, any>): string | null {
   if (typeof prompt !== 'string' || prompt.length === 0 || prompt.length > 4000) {
     return 'Error: prompt must be a non-empty string (max 4000 chars)';
   }
-  return null;
+  return promptValuesError(prompt);
+}
+
+/** A `${ … }` value in the prompt that would fail at every fire, refused now. */
+function promptValuesError(prompt: string): string | null {
+  const values = checkCronPromptValues(prompt);
+  return values.ok ? null : `Error: invalid prompt value ${values.error}`;
+}
+
+/**
+ * `condition` as the caller sent it → the stored text, null to drop it, or why not. An empty string drops it too.
+ */
+function parseConditionArg(raw: unknown): { ok: true; condition: string | null } | { ok: false; errorText: string } {
+  if (raw === null || (typeof raw === 'string' && raw.trim() === '')) return { ok: true, condition: null };
+  const compiled = compileCronCondition(raw);
+  if (!compiled.ok) return { ok: false, errorText: `Error: invalid condition — ${compiled.error}` };
+  return { ok: true, condition: compiled.condition.source };
 }
 
 function validateModeAndTarget(
@@ -204,6 +228,13 @@ export function handleCreate(
   }
   const { modelConfig } = modelResult;
 
+  let condition: string | null = null;
+  if (args.condition !== undefined) {
+    const parsed = parseConditionArg(args.condition);
+    if (!parsed.ok) return { text: parsed.errorText, isError: true };
+    condition = parsed.condition;
+  }
+
   try {
     const job = storage.addJob({
       name,
@@ -215,8 +246,13 @@ export function handleCreate(
       mode: effectiveMode === 'default' ? undefined : effectiveMode,
       modelConfig,
       target: effectiveTarget === 'channel' ? undefined : effectiveTarget,
+      ...(condition ? { condition } : {}),
     });
-    return { text: formatCreateSuccess(job, effectiveMode, modelConfig, effectiveTarget), isError: false };
+    const conditionLine = condition ? `\nCondition: ${condition}` : '';
+    return {
+      text: formatCreateSuccess(job, effectiveMode, modelConfig, effectiveTarget) + conditionLine,
+      isError: false,
+    };
   } catch (error: any) {
     if (error.message?.startsWith('DUPLICATE_NAME')) {
       return { text: `Error: Cron job '${name}' already exists for this user`, isError: true };
@@ -310,7 +346,15 @@ function buildUpdatePatch(
     if (typeof args.prompt !== 'string' || args.prompt.length === 0 || args.prompt.length > 4000) {
       return { ok: false, errorText: 'Error: prompt must be a non-empty string (max 4000 chars)' };
     }
+    const valuesError = promptValuesError(args.prompt);
+    if (valuesError) return { ok: false, errorText: valuesError };
     patch.prompt = args.prompt;
+  }
+
+  if (args.condition !== undefined) {
+    const parsed = parseConditionArg(args.condition);
+    if (!parsed.ok) return { ok: false, errorText: parsed.errorText };
+    patch.condition = parsed.condition;
   }
 
   if (args.channel !== undefined) {
@@ -431,6 +475,7 @@ export function handleUpdate(
       `Channel: ${updated.channel}${modeLine}\n` +
       `Model: ${describeModel(updated.modelConfig)}\n` +
       `Target: ${describeTarget(updated)}\n` +
+      `Condition: ${updated.condition ?? '(none — always fires)'}\n` +
       `Prompt: ${updated.prompt.substring(0, 200)}`,
     isError: false,
   };
@@ -456,7 +501,9 @@ export function handleHistory(
     // A collapsed precheck row stands for this many consecutive fires; `time` is the newest.
     const repeatPart = r.repeats ? ` ×${r.repeats}` : '';
     const errPart = r.error ? ` | err: ${r.error.substring(0, 80)}` : '';
-    return `${status} ${time} | **${r.jobName}** | ${r.executionPath}${repeatPart}${errPart}`;
+    // A condition skip says the values it read.
+    const detailPart = r.detail ? ` | ${r.detail.substring(0, 160)}` : '';
+    return `${status} ${time} | **${r.jobName}** | ${r.executionPath}${repeatPart}${errPart}${detailPart}`;
   });
 
   const header = name ? `Execution history for '${name}'` : 'Cron execution history';
@@ -485,9 +532,10 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
     // Set only in the jobs file on the host; no cron tool can change it. Shown so a job that seldom fires explains itself.
     const precheck = describeCronPrecheck(j.precheck);
     const precheckStr = precheck ? ` | precheck:${precheck} (host-set, read-only)` : '';
+    const conditionStr = j.condition ? ` | if:${j.condition}` : '';
     // The last real fire. lastRunMinute is the dedup key, which a precheck skip also advances.
     const last = j.lastRunAt ? j.lastRunAt.slice(0, 16) : 'never';
-    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${allowStr}${precheckStr} | last: ${last}\n  prompt: ${j.prompt.substring(0, 100)}`;
+    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${allowStr}${precheckStr}${conditionStr} | last: ${last}\n  prompt: ${j.prompt.substring(0, 100)}`;
   });
 
   const header = isAdmin
@@ -553,6 +601,7 @@ class CronMcpServer {
                 description:
                   "Delivery target. channel (default): the prompt runs as a model turn — in threadTs's session when threadTs is given, else in the job's own thread. thread: posts the prompt TEXT as a reply in threadTs and nothing runs it (a reminder, not a task) — to have the model run the prompt and report in a thread, keep target channel and pass threadTs. dm: sends the prompt text to the owner as a DM; nothing runs it.",
               },
+              condition: CONDITION_SCHEMA,
               model_type: {
                 type: 'string',
                 enum: ['default', 'opus', 'fable', 'fast', 'custom'],
@@ -598,6 +647,7 @@ class CronMcpServer {
                 description:
                   'Delivery target. channel: new message in channel. thread: reply in thread (requires threadTs). dm: direct message to job owner.',
               },
+              condition: CONDITION_SCHEMA,
               model_type: {
                 type: 'string',
                 enum: ['default', 'opus', 'fable', 'fast', 'custom'],

@@ -82,9 +82,11 @@ import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import { runnablePath, TURN_TEMP_ROOTS } from './node-env';
 import { materializeProfile, programFolders } from './node-profile';
+import { createNodeReadServer } from './node-reads';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { type AgentPaths, agentHomeOf } from './paths';
 import { cliConfigDir, withTurnMirror } from './turn-mirror';
+import { createTurnProcessHost, nodeTurnProcessDeps, type TurnProcessDeps } from './turn-processes';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
 import { AGENT_VERSION } from './version';
@@ -220,6 +222,8 @@ export interface AgentOptions {
    * relay can start on this node (the CLI reports the server failed; nothing else changes).
    */
   readonly selfCommand?: readonly string[];
+  /** RN-6 — how a turn's processes are read and signalled (tests); default this node's `ps`, `vm_stat` and signals. */
+  readonly turnProcesses?: TurnProcessDeps;
   /** The sha256 of the bundle this agent runs, reported in `state.json` (review R1 of #1616). */
   readonly bundleSha256?: string;
 }
@@ -266,6 +270,9 @@ interface TurnState {
   /** The turn marker and when the CLI started (from the executor's `spawned`) — kept with the turn's result. */
   marker?: string;
   since?: number;
+  /** RN-6 — the CLI's start time as recorded (with `pid`, its identity), and whether it has exited. */
+  startedAt?: string;
+  cliExited?: boolean;
   /** The node's one answer on the turn's end — undefined while it is not over. */
   cleared?: boolean;
 }
@@ -283,6 +290,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
     return PATH === undefined ? options.cliEnv : { ...options.cliEnv, PATH };
   })();
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`));
+  /** RN-6 — this node's process readers, made on the first turn (one capacity reader: its CPU is a change between reads). */
+  let processDeps: TurnProcessDeps | undefined;
+  const turnProcessDeps = () => {
+    processDeps ??= options.turnProcesses ?? nodeTurnProcessDeps(credentials.nodeId);
+    return processDeps;
+  };
   const machine = options.machine ?? machineInfo();
   const ledger = createCliProcessLedger(paths.run);
   const reports = createTurnReportStore(paths.run);
@@ -539,6 +552,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
       noSpawn: false,
     };
     turns.set(frame.channelId, turn);
+    // RN-6 — the turn's processes: its CLI's tree only (the CLI while it is the recorded process), and what it paused
+    // continued at its end.
+    const processes = createTurnProcessHost(
+      turn.ref.sessionKey,
+      () =>
+        turn.pid !== undefined && turn.startedAt !== undefined && turn.cliExited !== true
+          ? { pid: turn.pid, startedAt: turn.startedAt }
+          : undefined,
+      turnProcessDeps(),
+    );
     channels.add(inner);
     writeState();
 
@@ -559,6 +582,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const deliver = (received: Frame) => {
       // No CLI starts on a connection that is no longer good; one already running keeps its frames (its grace).
       if (turn.pid === undefined && !usable()) return;
+      // RN-6 — the main side ends the turn: what a person paused in it runs again first, so the signal is heard (a
+      // stopped process does not act on SIGTERM) — and nothing is paused after.
+      if (received.type === 'kill') processes.release();
       for (const listener of listeners) listener(received);
     };
     const refuseInput = (why: string) => {
@@ -605,6 +631,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (isTurnChannelFrame(received)) {
         if (received.ch === 'rpc' && received.type !== 'call' && profileCalls.has(received.id)) {
           profileCalls.get(received.id)?.settle(received);
+        } else if (received.ch === 'rpc' && received.type === 'call' && !proxied) {
+          // RN-6 — a call the main side made before this turn's spawn reached the node (its process tree, a file): the
+          // turn proxy does not serve the turn yet. Answered now, so the main side never waits out its timeout for it.
+          log(`channel ${frame.channelId}: a ${received.method} call came before the turn started here; answered so`);
+          inner.send({
+            ch: 'rpc',
+            type: 'fail',
+            id: received.id,
+            message: 'the turn has not started on this node yet',
+          });
         } else proxied?.deliver(received);
         return;
       }
@@ -623,6 +659,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       }
     });
     inner.onClose((info) => {
+      processes.release();
       proxied?.end();
       for (const call of [...profileCalls.values()]) call.settle(undefined);
       releaseProfile?.();
@@ -716,6 +753,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
             signalPids([event.pid], 'SIGKILL');
             return;
           }
+          // RN-6 — the identity the turn's process host roots its tree at (the recorded one).
+          turn.startedAt = startedAt;
           log(
             `channel ${frame.channelId}: CLI ${frame.cliVersion} started (pid ${event.pid}, turn ${turn.ref.turnId})`,
           );
@@ -730,13 +769,25 @@ export function startAgent(options: AgentOptions): RunningAgent {
             `channel ${frame.channelId}: cleanup-blind — could not confirm CLI pid ${event.pid}'s session: ${event.reason}`,
           );
           return;
+        case 'cleanup-starting':
+          // RN-6 — the CLI exited and the executor is about to end what it left: what a person paused in the turn runs
+          // again first, so it hears the SIGTERM (a stopped process would only meet the SIGKILL after the grace), and
+          // nothing is paused after. Its pid is no longer the CLI's to root the tree at.
+          turn.cliExited = true;
+          processes.release();
+          return;
         case 'exited':
+          // RN-6 — the CLI is gone (its pid may be another program's soon); a release still owed is retried here.
+          turn.cliExited = true;
+          processes.release();
           log(`channel ${frame.channelId}: CLI pid ${event.pid} exited (${event.code ?? event.signal})`);
           return;
         case 'refused':
           log(`channel ${frame.channelId}: spawn refused: ${event.reason}`);
           return;
         case 'channel-lost':
+          // RN-6 — the tree is about to get SIGTERM: what the turn paused runs again first.
+          processes.release();
           log(`channel ${frame.channelId}: lost (${event.reason}); ending CLI pid ${event.pid}`);
           return;
       }
@@ -767,7 +818,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
             },
           },
           // The turn's folder: the only place the main side may read a file from (#1532, the file bridge).
-          { workDir: spawn.cwd },
+          { workDir: spawn.cwd, processes },
         );
         return proxied.env(env);
       },
@@ -863,6 +914,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const send = (frame: ControlFrame) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(encodeControlFrame(frame));
     };
+    // RN-7 (#1538) — the main side's reads of a card folder on this connection: each answered at once, never dropped.
+    const reads = createNodeReadServer({ workRoot: credentials.workRoot, send, log });
     const abandon = (why: string) => {
       lastError = why;
       log(`control: ${why}`);
@@ -938,6 +991,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
           accept();
           void openChannel(frame).catch((error) => log(`channel ${frame.channelId}: ${(error as Error).message}`));
           return;
+        case 'read':
+        case 'read-next':
+          // The main side may read as soon as it has the hello — before its pong to the node's ping arrives.
+          if (!helloSent) return abandon(`protocol: ${frame.type} before the challenge`);
+          accept();
+          reads.take(frame);
+          return;
         case 'turn-ended-ack':
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');
           acknowledged(frame);
@@ -958,6 +1018,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     socket.on('close', () => {
       clearInterval(heartbeat);
+      reads.close();
       if (control === socket) control = undefined;
       if (accepted === socket) accepted = undefined;
       if (finishing) return;

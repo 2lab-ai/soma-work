@@ -10,10 +10,12 @@ import {
   forgetQueue,
   markNotified,
   parseWorkQueueLedger,
+  publicRecord,
   putFirst,
   queuePosition,
   queueViews,
   releaseByHost,
+  setHolderError,
   setProgress,
   type WorkQueueHolder,
   type WorkQueueLedger,
@@ -23,6 +25,8 @@ import { LINE_RECORDS_KEEP } from './line';
 const A: WorkQueueHolder = { user: 'U1', channel: 'C1', threadTs: '1.1' };
 const B: WorkQueueHolder = { user: 'U2', channel: 'C1', threadTs: '2.2' };
 const C: WorkQueueHolder = { user: 'U3', channel: 'C2', threadTs: '3.3' };
+/** A model error a session stopped on, as it keeps it. */
+const ERROR = 'API Error: Request rejected (429) · example';
 
 function enter(
   ledger: WorkQueueLedger,
@@ -580,6 +584,162 @@ describe('Lane threads — what an entry runs for: the deploy it covers and its 
     });
     expect(again).toEqual(l);
   });
+
+  it('an issue names its people (`notify`): kept report by report, cleared by an empty list, and on the record at the end', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1', 'ABC-2'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    const report = (issues: unknown, now: number) =>
+      setProgress(l, { id: 'wq-1', actor: A, progress: { issues } }, now);
+    l = report(
+      [
+        { key: 'ABC-1', status: 'running', notify: ['U0000000001', 'S0000000001', 'U0000000001'] },
+        { key: 'ABC-2', status: 'waiting', notify: ['W0000000001'] },
+      ],
+      2_000,
+    ).ledger;
+    // A status alone keeps who was named; `[]` leaves nobody.
+    l = report(
+      [
+        { key: 'ABC-1', status: 'failed' },
+        { key: 'ABC-2', status: 'passed', notify: [] },
+      ],
+      3_000,
+    ).ledger;
+    expect(l.entries[0].progress?.issues).toEqual([
+      { key: 'ABC-1', status: 'failed', notify: ['U0000000001', 'S0000000001'] },
+      { key: 'ABC-2', status: 'passed' },
+    ]);
+    // A list that is not one refuses the whole report, naming the issue: nothing of it is kept.
+    const bad = report([{ key: 'ABC-2', status: 'failed', notify: ['<!channel>'] }], 4_000);
+    expect(bad.result).toMatchObject({ ok: false, code: 'INVALID_PROGRESS' });
+    expect(bad.result.ok ? '' : bad.result.message).toMatch(/notify.*ABC-2/);
+    expect(bad.ledger).toBe(l);
+    const ended = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 5_000).ledger;
+    expect(ended.records[0].progress?.issues?.[0]).toEqual({
+      key: 'ABC-1',
+      status: 'failed',
+      notify: ['U0000000001', 'S0000000001'],
+    });
+    // Stored and read back, it is the same ledger.
+    expect(parseWorkQueueLedger(JSON.parse(JSON.stringify(ended)))).toEqual(ended);
+    // No public view carries the people (they are in the progress).
+    expect(JSON.stringify(queueViews(ended))).not.toMatch(/notify|U0000000001/);
+  });
+
+  it('a stored ledger without `notify` (written before it existed) reads as it is — the very same object', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    l = setProgress(
+      l,
+      { id: 'wq-1', actor: A, progress: { started: true, issues: [{ key: 'ABC-1', status: 'failed' }] } },
+      2_000,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-2'], holder: B, deploy: DEPLOY }, 4_000).ledger;
+    l = setProgress(
+      l,
+      { id: 'wq-2', actor: B, progress: { issues: [{ key: 'ABC-2', status: 'running' }] } },
+      5_000,
+    ).ledger;
+    const old = JSON.parse(JSON.stringify(l));
+    expect(JSON.stringify(old)).not.toMatch(/notify/);
+    const read = parseWorkQueueLedger(old);
+    expect(read).toBe(old);
+    expect(read).toEqual(l);
+    // And valid lists are left alone too: nothing to drop, nothing rebuilt.
+    const named = JSON.parse(JSON.stringify(l));
+    named.entries[0].progress.issues[0].notify = ['U0000000001', 'S0000000001'];
+    named.records[0].progress.issues[0].notify = ['W0000000001'];
+    expect(parseWorkQueueLedger(named)).toBe(named);
+  });
+
+  it('a bad stored `notify` never makes the ledger unreadable: the IDs in it stay, anything else is dropped silently', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1', 'ABC-2', 'ABC-3'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    const issues = [
+      { key: 'ABC-1', status: 'failed' as const },
+      { key: 'ABC-2', status: 'passed' as const },
+      { key: 'ABC-3', status: 'blocked' as const },
+    ];
+    l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true, issues } }, 2_000).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-4', 'ABC-5'], holder: B, deploy: DEPLOY }, 4_000).ledger;
+    l = setProgress(
+      l,
+      {
+        id: 'wq-2',
+        actor: B,
+        progress: {
+          issues: [
+            { key: 'ABC-4', status: 'running' },
+            { key: 'ABC-5', status: 'waiting' },
+          ],
+        },
+      },
+      5_000,
+    ).ledger;
+    const odd = JSON.parse(JSON.stringify(l));
+    // On an ended record (what the result reply is made from) …
+    odd.records[0].progress.issues[0].notify = ['U0000000001', '<!channel>', 7, null, 'S0000000001', 'U0000000001'];
+    odd.records[0].progress.issues[1].notify = '<!everyone>';
+    odd.records[0].progress.issues[2].notify = Array.from({ length: 12 }, (_, i) => `U00000000${10 + i}`);
+    // … and on a live entry.
+    odd.entries[0].progress.issues[0].notify = { not: 'a list' };
+    odd.entries[0].progress.issues[1].notify = ['<@U0000000001>', 'W0000000001'];
+    const read = parseWorkQueueLedger(odd);
+    expect(read.records[0].progress?.issues).toEqual([
+      { key: 'ABC-1', status: 'failed', notify: ['U0000000001', 'S0000000001'] },
+      { key: 'ABC-2', status: 'passed' },
+      {
+        key: 'ABC-3',
+        status: 'blocked',
+        notify: Array.from({ length: 10 }, (_, i) => `U00000000${10 + i}`),
+      },
+    ]);
+    expect(read.entries[0].progress?.issues).toEqual([
+      { key: 'ABC-4', status: 'running' },
+      { key: 'ABC-5', status: 'waiting', notify: ['W0000000001'] },
+    ]);
+    // Everything else reads as it was.
+    expect({ ...read.records[0], progress: undefined }).toEqual({ ...l.records[0], progress: undefined });
+    expect(read.entries[0].keys).toEqual(['ABC-4', 'ABC-5']);
+    // The next report on the entry is merged into what was read: the dropped values never come back.
+    const next = setProgress(
+      read,
+      { id: 'wq-2', actor: B, progress: { issues: [{ key: 'ABC-4', status: 'passed' }] } },
+      6_000,
+    );
+    expect(next.ledger.entries[0].progress?.issues).toEqual([
+      { key: 'ABC-4', status: 'passed' },
+      { key: 'ABC-5', status: 'waiting', notify: ['W0000000001'] },
+    ]);
+  });
+
+  it('a progress of an odd shape (an optional extra, never checked) still reads — with or without a `notify` in it', () => {
+    let l = enterQueue(
+      emptyLedger(),
+      { queue: 'qa-staging', keys: ['ABC-1'], holder: A, deploy: DEPLOY },
+      1_000,
+    ).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 2_000).ledger;
+    l = enterQueue(l, { queue: 'qa-staging', keys: ['ABC-2'], holder: B, deploy: DEPLOY }, 3_000).ledger;
+    for (const progress of ['text', 7, null, [], { issues: 'none' }, { issues: [null, 'x', 7, { notify: ['x'] }] }]) {
+      const odd = JSON.parse(JSON.stringify(l));
+      odd.records[0].progress = progress;
+      odd.entries[0].progress = progress;
+      expect(() => parseWorkQueueLedger(odd)).not.toThrow();
+      expect(parseWorkQueueLedger(odd).entries[0].id).toBe('wq-2');
+    }
+  });
 });
 
 describe("a public view never carries a run's progress (its report link)", () => {
@@ -590,5 +750,148 @@ describe("a public view never carries a run's progress (its report link)", () =>
     expect(l.records[0].progress?.report).toBe('https://r.example/secret');
     expect(JSON.stringify(queueViews(l))).not.toContain('secret');
     expect(JSON.stringify(endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 4_000).result)).not.toContain('secret');
+  });
+
+  it('nor the model error a run is stopped on, live or after its release — also for a record with no progress', () => {
+    let l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    l = setHolderError(l, 'wq-1', { text: ERROR, retryAt: 9_000, at: 1_500 });
+    expect(l.entries[0].holderError?.text).toBe(ERROR);
+    expect(JSON.stringify(queueViews(l))).not.toContain('Request rejected');
+    l = releaseByHost(l, [{ id: 'wq-1', reason: 'holder-idle', detail: ERROR }], 2_000).ledger;
+    expect(l.records[0].progress).toBeUndefined();
+    expect(l.records[0].detail).toBe(ERROR);
+    expect(JSON.stringify(queueViews(l))).not.toContain('Request rejected');
+    expect(JSON.stringify(endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).result)).not.toContain(
+      'Request rejected',
+    );
+  });
+});
+
+describe('the model error a run stopped on — kept by the ledger for the lane thread', () => {
+  it('endEntry with a detail on a live entry: ok, the record keeps it, and no public view of it shows it', () => {
+    let l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    expect(l.entries[0].state).toBe('running');
+    const ended = endEntry(
+      l,
+      { id: 'wq-1', end: 'released', actor: 'admin', reason: 'admin:UADMIN', detail: ERROR },
+      2_000,
+    );
+    expect(ended.result.ok).toBe(true);
+    l = ended.ledger;
+    // The internal record (the host's ⏹ line and the lane thread read it).
+    expect(l.records.slice(-1)[0]).toMatchObject({ id: 'wq-1', end: 'released', detail: ERROR });
+    if (ended.result.ok) expect(ended.result.ended.detail).toBe(ERROR);
+    // Public: the lane views, and the record an ALREADY_ENDED answer hands back.
+    if (ended.result.ok) expect(publicRecord(ended.result.ended).detail).toBeUndefined();
+    expect(JSON.stringify(queueViews(l))).not.toContain('Request rejected');
+    const again = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 3_000).result;
+    expect(again.ok).toBe(false);
+    expect(JSON.stringify(again)).not.toContain('Request rejected');
+  });
+
+  it('a host release keeps the error on the record (trimmed, cut to 500); without one the record is as before', () => {
+    let l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    l = enter(l, B, ['ABC-2']).ledger;
+    l = enter(l, C, ['ABC-3'], 'qa-other').ledger;
+    const { ledger } = releaseByHost(
+      l,
+      [
+        { id: 'wq-1', reason: 'holder-idle', detail: `  ${ERROR}\n` },
+        { id: 'wq-2', reason: 'holder-idle' },
+        { id: 'wq-3', reason: 'holder-stuck', detail: 'x'.repeat(600) },
+      ],
+      9_000,
+    );
+    expect(ledger.records.map((r) => r.detail)).toEqual([ERROR, undefined, 'x'.repeat(500)]);
+    // No error: the very record the release always wrote — no `detail` key at all.
+    expect(ledger.records[1]).toEqual({
+      id: 'wq-2',
+      queue: 'qa-dev2',
+      keys: ['ABC-2'],
+      holder: B,
+      enteredAt: 1_000,
+      startedAt: 9_000,
+      endedAt: 9_000,
+      end: 'released',
+      reason: 'holder-idle',
+    });
+  });
+
+  it('an empty or non-string detail is not written', () => {
+    const l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    for (const detail of ['', '   ', 42, null, { text: ERROR }]) {
+      const { result } = endEntry(
+        l,
+        { id: 'wq-1', end: 'released', actor: 'host', reason: 'holder-idle', detail: detail as string },
+        2_000,
+      );
+      if (!result.ok) throw new Error(result.code);
+      expect('detail' in result.ended).toBe(false);
+    }
+  });
+
+  it('setHolderError stamps a running entry; the same error again (only `at` differs) is the identical ledger', () => {
+    const l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    const stamped = setHolderError(l, 'wq-1', { text: ERROR, retryAt: 50_000, attempt: 2, maxAttempts: 3, at: 2_000 });
+    expect(stamped).not.toBe(l);
+    expect(stamped.entries[0].holderError).toEqual({
+      text: ERROR,
+      retryAt: 50_000,
+      attempt: 2,
+      maxAttempts: 3,
+      at: 2_000,
+    });
+    expect(
+      setHolderError(stamped, 'wq-1', { text: ERROR, retryAt: 50_000, attempt: 2, maxAttempts: 3, at: 9_000 }),
+    ).toBe(stamped);
+    const next = setHolderError(stamped, 'wq-1', {
+      text: ERROR,
+      retryAt: 90_000,
+      attempt: 3,
+      maxAttempts: 3,
+      at: 9_000,
+    });
+    expect(next).not.toBe(stamped);
+    expect(next.entries[0].holderError).toMatchObject({ retryAt: 90_000, attempt: 3, at: 9_000 });
+  });
+
+  it('setHolderError clears the stamp (the key goes); nothing to clear, a waiting or an unknown entry is the same ledger', () => {
+    let l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    l = enter(l, B, ['ABC-2']).ledger;
+    expect(setHolderError(l, 'wq-1', undefined)).toBe(l);
+    expect(setHolderError(l, 'wq-2', { text: ERROR, at: 1 })).toBe(l);
+    expect(setHolderError(l, 'wq-9', { text: ERROR, at: 1 })).toBe(l);
+    const stamped = setHolderError(l, 'wq-1', { text: ERROR, at: 1 });
+    const cleared = setHolderError(stamped, 'wq-1', undefined);
+    expect('holderError' in cleared.entries[0]).toBe(false);
+    expect(cleared.entries[0]).toEqual(l.entries[0]);
+    expect(setHolderError(stamped, 'wq-1', { text: '  ', at: 2 }).entries[0].holderError).toBeUndefined();
+  });
+
+  it('setHolderError keeps only finite numbers and a text cut to 500', () => {
+    const l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    const stamped = setHolderError(l, 'wq-1', {
+      text: 'y'.repeat(700),
+      retryAt: Number.NaN,
+      attempt: Number.POSITIVE_INFINITY,
+      at: 5,
+    });
+    expect(stamped.entries[0].holderError).toEqual({ text: 'y'.repeat(500), at: 5 });
+  });
+
+  it('a stored ledger without detail or holderError (written before they existed) reads; odd ones never make it unreadable', () => {
+    let l = enter(emptyLedger(), A, ['ABC-1']).ledger;
+    l = endEntry(l, { id: 'wq-1', end: 'done', actor: A }, 2_000).ledger;
+    l = enter(l, B, ['ABC-2']).ledger;
+    const old = JSON.parse(JSON.stringify(l));
+    expect(JSON.stringify(old)).not.toMatch(/detail|holderError/);
+    expect(parseWorkQueueLedger(old)).toEqual(l);
+    const odd = JSON.parse(JSON.stringify(l));
+    odd.records[0].detail = { not: 'text' };
+    odd.entries[0].holderError = 'not an object';
+    expect(() => parseWorkQueueLedger(odd)).not.toThrow();
+    // A running entry with an odd stamp gets a proper one (or none) on the next sweep.
+    const fixed = setHolderError(parseWorkQueueLedger(odd), 'wq-2', undefined);
+    expect('holderError' in fixed.entries[0]).toBe(false);
   });
 });

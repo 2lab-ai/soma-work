@@ -151,3 +151,43 @@ describe('both switches on', () => {
     expect(server.services.registry.get(node.id)?.sandboxOff).toBeUndefined();
   });
 });
+
+describe('#1642 — the list says what the node cards use on each node (the dashboard’s 기타 노드 가용량 tile)', () => {
+  it('dispatch on: every listed node has its usage — zero when nothing runs there, the live cards’ sums when they do', async () => {
+    const server = await start(true);
+    const mine = addNode(server, OWNER, 'owner-mac');
+    const idle = await api(server, 'GET', '/api/remote-nodes', { user: OWNER });
+    expect(idle.status).toBe(200);
+    expect(idle.body.nodes[0].usage).toEqual({ cards: 0, processCount: 0, cpuPercent: 0, rssBytes: 0, unread: 0 });
+    const busy = { cards: 2, processCount: 7, cpuPercent: 123.456, rssBytes: 5e8, unread: 1 };
+    (server.services as { nodeProcesses: unknown }).nodeProcesses = async () => ({
+      usageByNode: () => new Map([[mine.id, busy]]),
+    });
+    const list = await api(server, 'GET', '/api/remote-nodes', { user: OWNER });
+    expect(list.body.nodes[0].usage).toEqual({
+      cards: 2,
+      processCount: 7,
+      cpuPercent: 123.5,
+      rssBytes: 5e8,
+      unread: 1,
+    });
+  });
+
+  it('dispatch on: a failing process source leaves the list up, without usage', async () => {
+    const server = await start(true);
+    addNode(server, OWNER, 'owner-mac');
+    (server.services as { nodeProcesses: unknown }).nodeProcesses = async () => {
+      throw new Error('not loaded');
+    };
+    const list = await api(server, 'GET', '/api/remote-nodes', { user: OWNER });
+    expect(list.status).toBe(200);
+    expect(list.body.nodes[0].usage).toBeUndefined();
+  });
+
+  it('dispatch off: no usage (golden)', async () => {
+    const server = await start(false);
+    addNode(server, OWNER, 'owner-mac');
+    const list = await api(server, 'GET', '/api/remote-nodes', { user: OWNER });
+    expect(list.body.nodes[0].usage).toBeUndefined();
+  });
+});
