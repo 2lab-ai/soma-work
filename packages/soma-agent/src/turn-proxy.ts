@@ -134,7 +134,8 @@ exec "$real" "$@"
  * to the parent's status, as any nested clone does. What it does not understand — another global option (`--git-dir`
  * …), a short option with its value attached, a third operand, a name it cannot tell the destination from — and a
  * clone with `--bare`, `--mirror` or its own `--separate-git-dir` is left to git as given. It writes no git setting
- * anywhere (no global config, no `safe.directory`): only the new clone's `info/exclude` and the git folder's `.git`.
+ * anywhere (no global config, no `safe.directory`): only the new clone's `info/exclude`, the git folder's `.git`, the
+ * clone's `.git` (made relative, Y5) and — when git wrote one — the git folder's `core.worktree` (made relative).
  *
  * Review round 2 of #1648 (X1) — the git folder sits in the clone's work tree, so to git it was an ignored folder:
  * `git clean -fdx` / `-fdX` and `git stash --all` deleted it (the repository and its unpushed commits) and `git add -f
@@ -146,6 +147,11 @@ exec "$real" "$@"
  * Review round 3 of #1648 (Y1) — the marker and the exclude line are checked after they are written: a git folder
  * left unmarked (a full disk, a folder it cannot write) is one the next `git clean -fdx` deletes, so the clone then
  * fails (non-zero, a line on stderr that says why and what to do) whatever git answered.
+ *
+ * Review round 3 of #1648 (Y5) — git writes the clone's `.git` with the git folder's absolute path: renaming the clone
+ * broke it, and a copy used the original's index and refs. The wrapper rewrites it relative to the clone
+ * (`gitdir: .git-dir-<random>` — git reads a relative `gitdir:` from the `.git` file's folder), and makes a
+ * `core.worktree` git wrote for the git folder (the clone, by absolute path) relative too (`..`).
  */
 export const GIT_WRAPPER = `#!/bin/sh
 # soma-agent git wrapper (#1647): a clone keeps its git folder inside the clone as .git-dir-<random>; everything else
@@ -258,6 +264,31 @@ if [ -d "$target/$store" ]; then
       "remove $target and clone again" >&2
     [ "$code" -ne 0 ] || code=1
   fi
+fi
+# Review round 3 of #1648 (Y5): git wrote the clone's .git with the git folder's absolute path; it names it relative
+# to the clone instead, so a renamed clone keeps working and a copy uses its own git folder. A work tree git wrote for
+# the git folder (core.worktree, the clone) is made relative too.
+if [ -d "$target/$store" ] && [ -f "$target/.git" ]; then
+  clone_real=$(CDPATH= cd -- "$target" 2>/dev/null && pwd -P)
+  pointer=$(sed -n '1s/^gitdir: //p' "$target/.git" 2>/dev/null)
+  pointer_at=
+  case $pointer in */"$store") pointer_at=$(CDPATH= cd -- "\${pointer%/*}" 2>/dev/null && pwd -P) ;; esac
+  if [ -n "$clone_real" ] && [ "$pointer_at" = "$clone_real" ]; then
+    if printf 'gitdir: %s\\n' "$store" 2>/dev/null > "$target/.git.soma-$rand" &&
+      mv -f "$target/.git.soma-$rand" "$target/.git" 2>/dev/null; then :; else
+      rm -f "$target/.git.soma-$rand" 2>/dev/null
+      echo "soma-agent: the clone's .git still names its git folder by its full path: renaming or copying the" \\
+        "clone breaks it" >&2
+    fi
+  fi
+  worktree=$("$real" config --file "$target/$store/config" --get core.worktree 2>/dev/null)
+  case $worktree in
+    /*)
+      if [ "$(CDPATH= cd -- "$worktree" 2>/dev/null && pwd -P)" = "$clone_real" ]; then
+        "$real" config --file "$target/$store/config" core.worktree .. 2>/dev/null
+      fi
+      ;;
+  esac
 fi
 exit "$code"
 `;

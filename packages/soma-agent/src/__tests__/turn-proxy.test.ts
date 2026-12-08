@@ -269,11 +269,15 @@ describe('the node’s loopback turn proxy', () => {
         const ran = await run('/bin/sh', ['-c', [...seed, ...script].join('\n')], env, '');
         return { ...ran, card: fs.realpathSync(card) };
       }
+      /** The git folder the clone's `.git` names — relative to the clone (review round 3, Y5). */
       const gitdirOf = (dir: string) =>
-        fs
-          .readFileSync(path.join(dir, '.git'), 'utf8')
-          .replace(/^gitdir: /, '')
-          .trim();
+        path.resolve(
+          dir,
+          fs
+            .readFileSync(path.join(dir, '.git'), 'utf8')
+            .replace(/^gitdir: /, '')
+            .trim(),
+        );
 
       it('a plain clone: the git folder is `<clone>/.git-dir-<random>`, the clone’s status is clean; commit and `push -u` work', async () => {
         const ran = await inCard([
@@ -404,20 +408,26 @@ describe('the node’s loopback turn proxy', () => {
        * the wrapper's folder) breaks what the wrapper writes next into the git folder, as a full disk would: `marker`
        * leaves the git folder unwritable (its `.git` cannot be made), `exclude` leaves `info/exclude` unwritable.
        */
-      function breakingGit(mode: 'marker' | 'exclude'): string {
-        const shim = path.join(root, `shim-${mode}`);
+      /** A "real" git first on PATH after the wrapper's folder: git itself, then `then` on the git folder (`$d`). */
+      function gitThen(name: string, then: string): string {
+        const shim = path.join(root, `shim-${name}`);
         fs.mkdirSync(shim, { recursive: true });
         const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-        const breakIt =
-          mode === 'marker'
-            ? 'mkdir -p "$d/info" && chmod a-w "$d"'
-            : 'mkdir -p "$d/info" && : > "$d/info/exclude" && chmod a-w "$d/info/exclude"';
         fs.writeFileSync(
           path.join(shim, 'git'),
-          `#!/bin/sh\n'${realGit}' "$@"\ncode=$?\nfor a in "$@"; do\n  case $a in --separate-git-dir=*) d=\${a#--separate-git-dir=}; [ -d "$d" ] && { ${breakIt}; } ;; esac\ndone\nexit $code\n`,
+          `#!/bin/sh\n'${realGit}' "$@"\ncode=$?\nfor a in "$@"; do\n  case $a in --separate-git-dir=*) d=\${a#--separate-git-dir=}; [ -d "$d" ] && { ${then}; } ;; esac\ndone\nexit $code\n`,
           { mode: 0o755 },
         );
         return shim;
+      }
+
+      function breakingGit(mode: 'marker' | 'exclude'): string {
+        return gitThen(
+          mode,
+          mode === 'marker'
+            ? 'mkdir -p "$d/info" && chmod a-w "$d"'
+            : 'mkdir -p "$d/info" && : > "$d/info/exclude" && chmod a-w "$d/info/exclude"',
+        );
       }
 
       it.each([
@@ -444,6 +454,47 @@ describe('the node’s loopback turn proxy', () => {
         });
         expect(ran.stderr).toBe('');
         expect(ran.stdout).toContain('clone=ok');
+      }, 30_000);
+
+      it('Y5 — the clone’s `.git` names its git folder relative to the clone: renamed, and copied, each clone works on its own', async () => {
+        const ran = await inCard([
+          'git clone -q origin.git orig',
+          'echo "dotgit=$(cat orig/.git)"',
+          'cp -R orig copy && mv orig moved',
+          'for c in moved copy; do',
+          '  (cd "$c" && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "in-$c" &&',
+          '    echo "$c=$(git log --format=%s -1) status=[$(git status --porcelain)]")',
+          'done',
+          'echo "after: moved=$(git -C moved log --format=%s -1) copy=$(git -C copy log --format=%s -1)"',
+          'echo "gitdirs: $(git -C moved rev-parse --absolute-git-dir) $(git -C copy rev-parse --absolute-git-dir)"',
+        ]);
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        expect(ran.stdout).toMatch(/^dotgit=gitdir: \.git-dir-[0-9a-f]+$/m);
+        expect(ran.stdout).toContain('moved=in-moved status=[]');
+        expect(ran.stdout).toContain('copy=in-copy status=[]');
+        // The copy's commit went to its own git folder: the renamed original does not see it, nor the other way round.
+        expect(ran.stdout).toContain('after: moved=in-moved copy=in-copy');
+        const [moved, copy] = /gitdirs: (\S+) (\S+)/.exec(ran.stdout)?.slice(1) ?? [];
+        expect(path.dirname(moved ?? '')).toBe(path.join(ran.card, 'moved'));
+        expect(path.dirname(copy ?? '')).toBe(path.join(ran.card, 'copy'));
+      }, 30_000);
+
+      it('Y5 — a git folder git gave an absolute work tree (`core.worktree`) keeps it relative: the renamed clone still works', async () => {
+        const ran = await inCard(
+          [
+            'git clone -q origin.git wt',
+            'echo "worktree=[$(git config --file wt/.git-dir-*/config --get core.worktree || true)]"',
+            'mv wt wt2 && cd wt2',
+            'echo "top=$(git rev-parse --show-toplevel) status=[$(git status --porcelain)]"',
+          ],
+          // A git that writes the clone's absolute path as its git folder's work tree.
+          { pathBefore: gitThen('worktree', 'git config --file "$d/config" core.worktree "$(dirname "$d")"') },
+        );
+        expect(ran.stderr).toBe('');
+        expect(ran.code).toBe(0);
+        expect(ran.stdout).toContain('worktree=[..]');
+        expect(ran.stdout).toContain(`top=${path.join(ran.card, 'wt2')} status=[]`);
       }, 30_000);
 
       it('X4 — an omitted directory gets git’s own name, also one that starts with `-` (given after `--`)', async () => {

@@ -356,6 +356,7 @@ describe('#1648 — a clone the turn’s git wrapper made (`.git` names `<clone>
     turnGit(folder, ['clone', '-q', ...from, dest]);
     const top = dest === '.' ? folder : path.join(folder, dest);
     const store = path.resolve(
+      top,
       fs
         .readFileSync(path.join(top, '.git'), 'utf8')
         .replace(/^gitdir: /, '')

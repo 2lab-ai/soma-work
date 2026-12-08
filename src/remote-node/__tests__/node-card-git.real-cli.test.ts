@@ -110,7 +110,8 @@ describe('#1647 — a node card’s git in its own folder, default sandbox (real
     const gitdir = /gitdir=(\S+)/.exec(output ?? '')?.[1] ?? '';
     expect(path.dirname(gitdir)).toBe(path.join(card, 'm1'));
     expect(path.basename(gitdir)).toMatch(/^\.git-dir-[0-9a-f]+$/);
-    expect(fs.readFileSync(path.join(card, 'm1', '.git'), 'utf8')).toBe(`gitdir: ${gitdir}\n`);
+    // Review round 3 of #1648 (Y5) — named relative to the clone: a renamed or copied clone keeps its own.
+    expect(fs.readFileSync(path.join(card, 'm1', '.git'), 'utf8')).toBe(`gitdir: ${path.basename(gitdir)}\n`);
     expect(fs.existsSync(path.join(gitdir, 'config'))).toBe(true);
     expect(fs.existsSync(path.join(gitdir, 'hooks'))).toBe(false);
     expect(output).toContain('status=[]');
@@ -129,10 +130,14 @@ describe('#1647 — a node card’s git in its own folder, default sandbox (real
     expect(staged.filter((name) => /^\.git-dir-[0-9a-f]+\//.test(name))).toEqual([]);
     expect(output).toContain('fc=failed');
     expect(output).toContain('fclog=boom fcuntracked=[]');
-    const fcGitdir = fs
-      .readFileSync(path.join(card, 'fc', '.git'), 'utf8')
-      .replace(/^gitdir: /, '')
-      .trim();
+    const fcGitdir = path.resolve(
+      card,
+      'fc',
+      fs
+        .readFileSync(path.join(card, 'fc', '.git'), 'utf8')
+        .replace(/^gitdir: /, '')
+        .trim(),
+    );
     expect(fs.readFileSync(path.join(fcGitdir, '.git'), 'utf8')).toBe('gitdir: .\n');
     console.log(`[rn1647-receipt] card-folder git under the node sandbox: ${output?.trim().replace(/\n/g, ' | ')}`);
   }, 180_000);
