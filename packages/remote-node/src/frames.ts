@@ -652,6 +652,13 @@ export function decodeFrame(text: string): Frame {
         cliVersion: str(value, 'cliVersion'),
         turnId: str(value, 'turnId'),
       };
+      // Review R3 R1 (#1540) — a checkout turn's rules travel in its profile (the git writes denied, the program folders
+      // kept off): a checkout without one is no frame. A card folder's spawn may still come without (before RN-4c).
+      if (value.checkout !== undefined && value.profile === undefined) {
+        throw new FrameProtocolError(
+          'spawn.checkout needs spawn.profile: a checkout turn always runs with its profile',
+        );
+      }
       const profiled = value.profile === undefined ? frame : { ...frame, profile: spawnProfile(value.profile) };
       const withProfile =
         value.checkout === undefined ? profiled : { ...profiled, checkout: spawnCheckout(value.checkout, frame.cwd) };

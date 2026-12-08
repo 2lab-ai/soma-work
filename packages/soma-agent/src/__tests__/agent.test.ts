@@ -496,6 +496,7 @@ describe('RN-9 — a chosen checkout', { timeout: 60_000 }, () => {
       cliVersion: CLI,
       turnId: 'co',
       checkout: { root: allowed, cardFolder: 'card-co' },
+      profile: { plugins: [], uploads: [] },
     });
     channel.send({ type: 'stdin-end' });
     await waitFor(() => turn.exit(), 10_000, 'the env CLI to exit');
@@ -513,6 +514,7 @@ describe('RN-9 — a chosen checkout', { timeout: 60_000 }, () => {
       cliVersion: CLI,
       turnId: 'out',
       checkout: { root: allowed, cardFolder: 'card-out' },
+      profile: { plugins: [], uploads: [] },
     });
     await waitFor(() => refused.exit(), 10_000, 'the refusal');
     expect(refused.frames.map((f) => f.type)).toEqual(['error', 'exit']);

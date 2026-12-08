@@ -642,10 +642,61 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const session = serve('envDump', { workRoot, materialize: async () => [] });
       const nock = checkoutOf('repo');
-      session.main.send(spawnFrame(nock.path, { checkout: { root: nock.root, cardFolder: 's-nock' } }));
+      session.main.send(
+        spawnFrame(nock.path, {
+          checkout: { root: nock.root, cardFolder: 's-nock' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/checkout/);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
+
+    // Review R3 R1 — the profile is where a checkout turn's git and program-folder rules go: a checkout spawn without
+    // one, or on a node that makes none, is refused before its check — nothing checked, nothing started.
+    it('review R3 R1: a checkout spawn with no profile is refused before its check — nothing checked or started', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const asked: unknown[] = [];
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => {
+          asked.push(c);
+          return { path: c.path };
+        },
+        materialize: async () => [],
+      });
+      const bare = checkoutOf('repo');
+      session.main.send(spawnFrame(bare.path, { checkout: { root: bare.root, cardFolder: 's-bare' } }));
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/profile/);
+      expect(asked).toEqual([]);
+      expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    });
+
+    it('review R3 R1: a node that makes no profile (no `materialize`) refuses a checkout spawn — nothing started', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const asked: unknown[] = [];
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => {
+          asked.push(c);
+          return { path: c.path };
+        },
+      });
+      const bare = checkoutOf('repo');
+      session.main.send(
+        spawnFrame(bare.path, {
+          checkout: { root: bare.root, cardFolder: 's-nomat' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect((session.received[0] as { message: string }).message).toMatch(/profile/);
+      expect(asked).toEqual([]);
       expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
     });
 
@@ -661,7 +712,12 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
         },
       });
       const out = checkoutOf('repo');
-      session.main.send(spawnFrame(out.path, { checkout: { root: out.root, cardFolder: 's-out' } }));
+      session.main.send(
+        spawnFrame(out.path, {
+          checkout: { root: out.root, cardFolder: 's-out' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/through a link/);
@@ -679,7 +735,12 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
         materialize: async () => [],
       });
       const thrown = checkoutOf('repo');
-      session.main.send(spawnFrame(thrown.path, { checkout: { root: thrown.root, cardFolder: 's-throw' } }));
+      session.main.send(
+        spawnFrame(thrown.path, {
+          checkout: { root: thrown.root, cardFolder: 's-throw' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect((session.received[0] as { message: string }).message).toMatch(/git did not answer/);
@@ -727,7 +788,12 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
           return [];
         },
       });
-      session.main.send(spawnFrame(checkout.path, { checkout: { root: checkout.root, cardFolder: 's-witness' } }));
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-witness' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect(made).toEqual([]);
@@ -807,7 +873,12 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
           return {};
         },
       });
-      session.main.send(spawnFrame(checkout.path, { checkout: { root: checkout.root, cardFolder: 's-k3' } }));
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-k3' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       session.main.send({ type: 'stdin-end' });
       await until(() => session.exit(), 10_000, 'exit');
       const out = JSON.parse(session.stdout()) as { cwd: string };
@@ -835,7 +906,12 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
           return [];
         },
       });
-      session.main.send(spawnFrame(checkout.path, { checkout: { root: checkout.root, cardFolder: 's-cochk' } }));
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-cochk' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
       expect(made).toEqual([]);

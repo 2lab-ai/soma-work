@@ -606,6 +606,16 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
    */
   const startInCheckout = (frame: SpawnFrame, spawnCheckout: SpawnCheckout, executable: string, cardFolder: string) => {
     const checkout = { root: spawnCheckout.root, path: frame.cwd };
+    // Review R3 R1 — the profile is what holds a checkout turn to its rules (the git writes denied, the program folders
+    // kept off): without one, or without a way to make one here, nothing is checked or started.
+    if (frame.profile === undefined || !config.materialize) {
+      return refuse(
+        `a spawn in a chosen checkout (${checkout.path}) needs its turn profile, ${
+          frame.profile === undefined ? 'and this one names none' : 'and this node cannot make one'
+        }`,
+        frame.turnId,
+      );
+    }
     const check = config.checkCheckout;
     if (!check) {
       return refuse(
@@ -674,9 +684,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
           const materialize = config.materialize;
           let profile: Promise<readonly string[]>;
           if (materialize) profile = materialize(frame, cardFolder, checkout.path, cardFd);
-          else if (frame.profile !== undefined)
-            profile = Promise.reject(new Error('this node cannot make the turn profile the main side asked for'));
-          else profile = Promise.resolve([]);
+          else profile = Promise.reject(new Error('this node cannot make the turn profile the main side asked for'));
           profile.then(
             (extra) =>
               guarded(() => {
