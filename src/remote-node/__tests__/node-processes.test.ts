@@ -256,13 +256,42 @@ describe('the node card’s processes, from its node (RN-6)', () => {
     const c = nodeTurn('C2:c', 'node_b', [proc(300)]);
     const callers = [a.caller, b.caller, c.caller];
     const h = host([], { callers: () => callers });
-    expect(h.usageByNode().size).toBe(0);
+    // Live turns not read yet are cards whose processes are unknown — never a measured zero.
+    expect(h.usageByNode().get('node_a')).toEqual({ cards: 2, processCount: 0, cpuPercent: 0, rssBytes: 0, unread: 2 });
     await h.sampleAll();
     // snapshotOf gives each card 6% CPU and 200 MB; the process count is its tree's.
-    expect(h.usageByNode().get('node_a')).toEqual({ cards: 2, processCount: 3, cpuPercent: 12, rssBytes: 400_000_000 });
-    expect(h.usageByNode().get('node_b')).toEqual({ cards: 1, processCount: 1, cpuPercent: 6, rssBytes: 200_000_000 });
+    expect(h.usageByNode().get('node_a')).toEqual({
+      cards: 2,
+      processCount: 3,
+      cpuPercent: 12,
+      rssBytes: 400_000_000,
+      unread: 0,
+    });
+    expect(h.usageByNode().get('node_b')).toEqual({
+      cards: 1,
+      processCount: 1,
+      cpuPercent: 6,
+      rssBytes: 200_000_000,
+      unread: 0,
+    });
+    // A read that fails leaves its card counted, its processes unknown.
+    b.call.mockRejectedValueOnce(new Error('late'));
+    await h.sampleAll();
+    expect(h.usageByNode().get('node_a')).toEqual({
+      cards: 2,
+      processCount: 2,
+      cpuPercent: 6,
+      rssBytes: 200_000_000,
+      unread: 1,
+    });
     callers.splice(1, 2);
-    expect(h.usageByNode().get('node_a')).toEqual({ cards: 1, processCount: 2, cpuPercent: 6, rssBytes: 200_000_000 });
+    expect(h.usageByNode().get('node_a')).toEqual({
+      cards: 1,
+      processCount: 2,
+      cpuPercent: 6,
+      rssBytes: 200_000_000,
+      unread: 0,
+    });
     expect(h.usageByNode().has('node_b')).toBe(false);
   });
 });

@@ -223,8 +223,47 @@ describe('the tiles (#1556)', () => {
     const order = ['high3', 'low2', 'idle1'].map((n) => html.indexOf(`>🟢 ${n}<`));
     expect(order.every((i) => i > -1)).toBe(true);
     expect(order).toEqual([...order].sort((x, y) => x - y));
-    expect(html).toContain('title="🟢 idle4\n⚪ off0">+2</span>');
+    expect(html).toContain('title="🟢 idle4 — 작업 0개 · 프로세스 0개 · CPU 0%\n⚪ off0 — 오프라인">+2</span>');
     expect(html).toContain('작업 2개 · 프로세스 2개');
+  });
+
+  it('other nodes (R2): usage the host could not read is never shown as a measured zero', () => {
+    const html = load().capOtherTileHtml([
+      { id: 'a', name: 'nousage', online: true, cores: 4 },
+      {
+        id: 'b',
+        name: 'partial',
+        online: true,
+        cores: 4,
+        usage: { cards: 2, processCount: 3, cpuPercent: 50, unread: 1 },
+      },
+    ]);
+    // No usage at all (the source failed): unknown, not "0 processes".
+    expect(html).toMatch(
+      /🟢 nousage<\/span><span class="cap-meter" style="--cap-v:0%" aria-hidden="true"><i><\/i><\/span><span class="cap-r-v">사용량 모름<\/span>/,
+    );
+    // A card whose processes were not read: the figures say so.
+    expect(html).toContain('프로세스 3개+ · CPU 50%+');
+    expect(html).toContain('작업 2개 · 프로세스 3개+');
+    expect(html).toContain('프로세스를 못 읽은 작업 1개');
+  });
+
+  it('other nodes (R2): the hidden nodes behind +N show their figures on hover', () => {
+    const busy = (id: string, cpu: number) => ({
+      id,
+      name: id,
+      online: true,
+      cores: 4,
+      usage: { cards: 1, processCount: 2, cpuPercent: cpu, rssBytes: 1, unread: 0 },
+    });
+    const html = load().capOtherTileHtml([busy('n1', 40), busy('n2', 30), busy('n3', 20), busy('n4', 10)]);
+    expect(html).toContain('title="🟢 n4 — 작업 1개 · 프로세스 2개 · CPU 10%">+1</span>');
+  });
+
+  it('other nodes (R2): a name with $-patterns stays text inside the hover', () => {
+    const html = load().capOtherTileHtml([{ id: 'x', name: "R$&D$'$`", online: true, cores: 1 }]);
+    expect(html).toContain('<span class="cap-r" title="R$&amp;D$&#39;$`');
+    expect(html.match(/<span class="cap-r"/g)?.length).toBe(1);
   });
 
   it('other nodes: a name is text, never markup — in the row and on hover', () => {
@@ -366,6 +405,15 @@ describe('the row (#1556)', () => {
     await api.loadOtherNodes();
     expect(api.__get('_otherNodes')).toEqual([{ id: 'mine' }]);
     expect(api.__get('_otherNodesScope')).toBe('off');
+  });
+
+  it('other nodes (R2): turning admin mode off repaints the tile at once and reads the list in the new mode', () => {
+    const fn = TEMPLATE.slice(
+      TEMPLATE.indexOf('\nfunction toggleAdminMode('),
+      TEMPLATE.indexOf('\n}\n', TEMPLATE.indexOf('\nfunction toggleAdminMode(')),
+    );
+    expect(fn).toContain('paintCapTiles();');
+    expect(fn).toContain('loadOtherNodes();');
   });
 
   it('other nodes (#1642): read on load, every 15 s and when the tab comes back', () => {

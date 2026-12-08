@@ -158,13 +158,19 @@ describe('#1642 — the list says what the node cards use on each node (the dash
     const mine = addNode(server, OWNER, 'owner-mac');
     const idle = await api(server, 'GET', '/api/remote-nodes', { user: OWNER });
     expect(idle.status).toBe(200);
-    expect(idle.body.nodes[0].usage).toEqual({ cards: 0, processCount: 0, cpuPercent: 0, rssBytes: 0 });
-    const busy = { cards: 2, processCount: 7, cpuPercent: 123.456, rssBytes: 5e8 };
+    expect(idle.body.nodes[0].usage).toEqual({ cards: 0, processCount: 0, cpuPercent: 0, rssBytes: 0, unread: 0 });
+    const busy = { cards: 2, processCount: 7, cpuPercent: 123.456, rssBytes: 5e8, unread: 1 };
     (server.services as { nodeProcesses: unknown }).nodeProcesses = async () => ({
       usageByNode: () => new Map([[mine.id, busy]]),
     });
     const list = await api(server, 'GET', '/api/remote-nodes', { user: OWNER });
-    expect(list.body.nodes[0].usage).toEqual({ cards: 2, processCount: 7, cpuPercent: 123.5, rssBytes: 5e8 });
+    expect(list.body.nodes[0].usage).toEqual({
+      cards: 2,
+      processCount: 7,
+      cpuPercent: 123.5,
+      rssBytes: 5e8,
+      unread: 1,
+    });
   });
 
   it('dispatch on: a failing process source leaves the list up, without usage', async () => {
