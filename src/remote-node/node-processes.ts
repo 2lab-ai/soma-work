@@ -53,6 +53,8 @@ export interface NodeUsage {
   /** 100 is one core, as everywhere. */
   readonly cpuPercent: number;
   readonly rssBytes: number;
+  /** Live cards whose processes are not read (yet, or their last read failed): the figures are a floor, not a zero. */
+  readonly unread: number;
 }
 
 /** One node card's tree, as last read from its node — through which turn. */
@@ -90,22 +92,26 @@ export class NodeProcessHost {
   }
 
   /**
-   * #1642 — what the node cards use on each node: every live turn's last tree, summed by its node (the registry's id).
-   * A card whose turn ended, or whose last read failed, counts nowhere.
+   * #1642 — what the node cards use on each node: every live turn is a card of its node (the registry's id), its last
+   * tree summed in; a live card with no tree read (not yet, or its last read failed) is counted as `unread`, never as a
+   * zero. A card whose turn ended counts nowhere.
    */
   usageByNode(): Map<string, NodeUsage> {
-    const live = new Set(this.options.callers());
     const out = new Map<string, NodeUsage>();
-    for (const kept of this.kept.values()) {
-      if (!live.has(kept.caller)) continue;
-      const was = out.get(kept.caller.nodeId) ?? { cards: 0, processCount: 0, cpuPercent: 0, rssBytes: 0 };
+    for (const caller of this.options.callers()) {
+      const was = out.get(caller.nodeId) ?? { cards: 0, processCount: 0, cpuPercent: 0, rssBytes: 0, unread: 0 };
+      const kept = this.kept.get(caller.sessionKey);
+      if (!kept || kept.caller !== caller) {
+        out.set(caller.nodeId, { ...was, cards: was.cards + 1, unread: was.unread + 1 });
+        continue;
+      }
       let { processCount, cpuPercent, rssBytes } = was;
       for (const s of kept.snapshot.sessions) {
         processCount += s.processCount;
         cpuPercent += s.cpuPercent;
         rssBytes += s.rssBytes;
       }
-      out.set(kept.caller.nodeId, { cards: was.cards + 1, processCount, cpuPercent, rssBytes });
+      out.set(caller.nodeId, { cards: was.cards + 1, processCount, cpuPercent, rssBytes, unread: was.unread });
     }
     return out;
   }

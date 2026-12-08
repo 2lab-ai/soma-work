@@ -41,8 +41,8 @@ import type { RemoteNodesConfig } from '../remote-nodes-config';
 import { userSettingsStore } from '../user-settings-store';
 import { defaultAgentBundlePath, readAgentBundle } from './agent-bundle';
 import { renderInstallScript } from './install-script';
-import type { RemoteNodeRecord } from './registry';
 import type { NodeUsage } from './node-processes';
+import type { RemoteNodeRecord } from './registry';
 import type { RemoteNodeServices } from './services';
 
 const logger = new Logger('RemoteNodeRoutes');
@@ -375,6 +375,7 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
     processCount: u?.processCount ?? 0,
     cpuPercent: Math.round((u?.cpuPercent ?? 0) * 10) / 10,
     rssBytes: u?.rssBytes ?? 0,
+    unread: u?.unread ?? 0,
   });
 
   server.get('/api/remote-nodes', read, async (request, reply) => {

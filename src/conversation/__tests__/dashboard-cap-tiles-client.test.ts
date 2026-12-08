@@ -195,12 +195,12 @@ describe('the tiles (#1556)', () => {
     expect(html).toContain('title="laptop (node_b)\n오프라인 · 코어 8개 · 메모리 17GB"');
   });
 
-  it('other nodes: an offline node’s last usage never counts; a node without usage reads zero', () => {
+  it('other nodes: an offline node’s last usage never counts; an idle node reads zero', () => {
     const html = load().capOtherTileHtml([
       { id: 'x', name: 'gone', online: false, cores: 4, usage: { cards: 1, processCount: 9, cpuPercent: 400 } },
-      { id: 'y', name: 'idle', online: true, cores: 4 },
+      { id: 'y', name: 'idle', online: true, cores: 4, usage: { cards: 0, processCount: 0, cpuPercent: 0, unread: 0 } },
     ]);
-    expect(html).toContain('작업 0개 · 프로세스 0개');
+    expect(html).toContain('작업 0개 · 프로세스 0개</span>');
     expect(html).toContain('프로세스 0개 · CPU 0%');
   });
 
@@ -217,7 +217,7 @@ describe('the tiles (#1556)', () => {
       { id: 'idle1', name: 'idle1', online: true, cores: 4 },
       busy('low2', 10),
       busy('high3', 300),
-      { id: 'idle4', name: 'idle4', online: true, cores: 4 },
+      { id: 'idle4', name: 'idle4', online: true, cores: 4, usage: { cards: 0, processCount: 0, cpuPercent: 0 } },
     ];
     const html = load().capOtherTileHtml(many);
     const order = ['high3', 'low2', 'idle1'].map((n) => html.indexOf(`>🟢 ${n}<`));

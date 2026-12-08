@@ -12923,6 +12923,10 @@ function toggleAdminMode() {
   // The admin approval cards lock and unlock with admin mode.
   if (_adminInboxOpen) paintAdminInbox();
   repaintViewerControls();
+  // #1642 — the other nodes' tile lists the nodes of the mode it was read in: repaint now (another mode's list is not
+  // shown), and read the list in the new mode.
+  paintCapTiles();
+  loadOtherNodes();
 }
 // Who may do what (viewerCanManage / viewerCanInstruct) changed — the signed-in viewer became known, or
 // 관리자 모드 flipped: the board's cards and the open panel draw their controls again (SSOT 2026-11-02).
@@ -28142,40 +28146,64 @@ function capOtherTileHtml(nodes) {
   if (list.length === 0) {
     return '<span class="cap-tile-head">' + title + '</span><span class="cap-tile-note">연결된 노드 없음</span>';
   }
+  // An online node's usage, or null when the host gave none (unknown — never a measured zero). An offline node has none.
   function useOf(n) {
-    var u = n.online === true && n.usage && typeof n.usage === 'object' ? n.usage : null;
+    if (n.online !== true) return { cards: 0, procs: 0, cpu: 0, rss: 0, unread: 0 };
+    var u = n.usage && typeof n.usage === 'object' ? n.usage : null;
+    if (!u) return null;
     return {
-      cards: u ? Math.max(0, Number(u.cards) || 0) : 0,
-      procs: u ? Math.max(0, Number(u.processCount) || 0) : 0,
-      cpu: u ? Math.max(0, Number(u.cpuPercent) || 0) : 0,
-      rss: u ? Math.max(0, Number(u.rssBytes) || 0) : 0,
+      cards: Math.max(0, Number(u.cards) || 0),
+      procs: Math.max(0, Number(u.processCount) || 0),
+      cpu: Math.max(0, Number(u.cpuPercent) || 0),
+      rss: Math.max(0, Number(u.rssBytes) || 0),
+      unread: Math.max(0, Number(u.unread) || 0),
     };
   }
-  function rank(n) { return n.online !== true ? 2 : useOf(n).cards > 0 ? 0 : 1; }
+  function cpuOf(n) { var u = useOf(n); return u ? u.cpu : 0; }
+  function rank(n) { var u = useOf(n); return n.online !== true ? 2 : u && u.cards > 0 ? 0 : 1; }
+  // A node's figures in one phrase: '+' marks a floor when some card's processes were not read.
+  function figures(u) {
+    var plus = u.unread > 0 ? '+' : '';
+    return '프로세스 ' + u.procs + '개' + plus + ' · CPU ' + procCpuText(u.cpu) + plus;
+  }
   var ordered = list.map(function(n, i) { return { n: n, i: i }; }).sort(function(x, y) {
-    return rank(x.n) - rank(y.n) || useOf(y.n).cpu - useOf(x.n).cpu || x.i - y.i;
+    return rank(x.n) - rank(y.n) || cpuOf(y.n) - cpuOf(x.n) || x.i - y.i;
   }).map(function(x) { return x.n; });
   var online = list.filter(function(n) { return n.online === true; }).length;
-  var totalCards = 0, totalProcs = 0;
-  list.forEach(function(n) { var u = useOf(n); totalCards += u.cards; totalProcs += u.procs; });
+  var totalCards = 0, totalProcs = 0, partial = false;
+  list.forEach(function(n) {
+    var u = useOf(n);
+    if (!u) { partial = true; return; }
+    totalCards += u.cards;
+    totalProcs += u.procs;
+    if (u.unread > 0) partial = true;
+  });
   var rows = ordered.slice(0, 3).map(function(n) {
     var on = n.online === true;
     var u = useOf(n);
     var cores = Math.max(0, Number(n.cores) || 0);
-    var share = on && cores > 0 ? u.cpu / cores : 0;
+    var share = on && u && cores > 0 ? u.cpu / cores : 0;
     var name = String(n.name || n.id || '');
-    var text = on ? '프로세스 ' + u.procs + '개 · CPU ' + procCpuText(u.cpu) : '오프라인';
+    var text = !on ? '오프라인' : u ? figures(u) : '사용량 모름';
     var tip = name + (n.id && n.id !== name ? ' (' + n.id + ')' : '') + '\\n' + (on ? '온라인' : '오프라인')
       + (cores > 0 ? ' · 코어 ' + cores + '개' : '') + (Number(n.memBytes) > 0 ? ' · 메모리 ' + procBytesText(n.memBytes) : '')
-      + (on ? '\\n작업 ' + u.cards + '개 · 프로세스 ' + u.procs + '개 · CPU ' + procCpuText(u.cpu) + ' · 메모리 ' + procBytesText(u.rss) : '');
+      + (on && u ? '\\n작업 ' + u.cards + '개 · ' + figures(u) + ' · 메모리 ' + procBytesText(u.rss) : '')
+      + (on && u && u.unread > 0 ? '\\n프로세스를 못 읽은 작업 ' + u.unread + '개' : '');
+    var head = '<span class="cap-r" title="' + escAttr(tip) + '">';
+    // A function, not a string: a name's $& or $' must never be read as a replacement pattern.
     return capRowHtml((on ? '🟢 ' : '⚪ ') + name, share, text, share >= 90 ? 'hot' : share >= 70 ? 'low' : '')
-      .replace('<span class="cap-r">', '<span class="cap-r" title="' + escAttr(tip) + '">');
+      .replace('<span class="cap-r">', function() { return head; });
   }).join('');
-  var rest = ordered.slice(3).map(function(n) { return (n.online === true ? '🟢 ' : '⚪ ') + String(n.name || n.id || ''); });
+  var rest = ordered.slice(3).map(function(n) {
+    var u = useOf(n);
+    var name = (n.online === true ? '🟢 ' : '⚪ ') + String(n.name || n.id || '');
+    if (n.online !== true) return name + ' — 오프라인';
+    return name + ' — ' + (u ? '작업 ' + u.cards + '개 · ' + figures(u) : '사용량 모름');
+  });
   var more = rest.length ? '<span class="cap-tile-note" title="' + escAttr(rest.join('\\n')) + '">+' + rest.length + '</span>' : '';
   return '<span class="cap-tile-head">' + title + '<span class="cap-tile-sub">온라인 ' + online + ' / ' + list.length + '</span></span>'
     + '<span class="cap-rows">' + rows + '</span>' + more
-    + '<span class="cap-tile-note">작업 ' + totalCards + '개 · 프로세스 ' + totalProcs + '개</span>';
+    + '<span class="cap-tile-note">작업 ' + totalCards + '개 · 프로세스 ' + totalProcs + '개' + (partial ? '+' : '') + '</span>';
 }
 function paintCapTiles() {
   var llm = document.getElementById('cap-tile-llm');
