@@ -757,7 +757,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
         : cliEnv,
       resolveCli: (version) => (executable && version === frame.cliVersion ? gatePath : undefined),
       // The turn token makes the proxy serve this turn, on this connection; the CLI's env points at it.
-      spawnEnv: (spawn, env) => {
+      spawnEnv: (spawn, env, folderFd) => {
         if (spawn.turnToken === undefined) return {};
         if (!proxy) throw new Error('its loopback turn proxy is not running');
         proxied?.end();
@@ -769,8 +769,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
               return inner.isClosed;
             },
           },
-          // The turn's folder: the only place the main side may read a file from (#1532, the file bridge).
-          { workDir: spawn.cwd },
+          // The turn's folder: the only place the main side may read a file from (#1532, the file bridge). RN-9
+          // (review K3) — a checkout turn's: the folder that passed the check, held open (not its path again).
+          { workDir: spawn.cwd, ...(folderFd !== undefined ? { folderFd } : {}) },
         );
         return proxied.env(env);
       },
@@ -785,10 +786,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here. The
       // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
       // (where the CLI works and the turn writes) named, the uploads still in the card's folder.
-      materialize: async (spawn, cwd, checkout) => {
+      materialize: async (spawn, cwd, checkout, cardFolderFd) => {
         const made = await materializeProfile({
           profile: spawn.profile,
           folder: cwd,
+          // RN-9 (review K2) — the card's folder held open since before the checkout's check: the uploads go there.
+          ...(cardFolderFd !== undefined ? { folderFd: cardFolderFd } : {}),
           ...(checkout !== undefined ? { checkout } : {}),
           pluginsDir: paths.plugins,
           projectConfigDir: paths.projectConfig,

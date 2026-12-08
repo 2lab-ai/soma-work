@@ -44,7 +44,7 @@ import {
 import { MCP_RELAY_ROUTE } from './mcp-relay';
 import { answerPathFacts } from './path-facts';
 import { type AgentHome, TURN_BIN_DIR } from './paths';
-import { pinTurnFolder, readTurnFile, releaseTurnFolder, type TurnFolder } from './turn-files';
+import { pinHeldTurnFolder, pinTurnFolder, readTurnFile, releaseTurnFolder, type TurnFolder } from './turn-files';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
 /** The folder (in the agent's run folder) with the git credential helper and the gh wrapper (`paths.ts`). */
@@ -142,7 +142,7 @@ export interface TurnProxy {
   /** The address the server is bound to (always {@link TURN_PROXY_HOST}). */
   readonly address: string;
   /** Serve a turn: its token, its connection, and (#1532) its folder — the only one the file bridge reads from. */
-  addTurn(token: string, link: TurnLink, scope?: { readonly workDir: string }): TurnHandle;
+  addTurn(token: string, link: TurnLink, scope?: { readonly workDir: string; readonly folderFd?: number }): TurnHandle;
   close(): Promise<void>;
 }
 
@@ -569,7 +569,10 @@ export async function startTurnProxy(options: {
       let folder: TurnFolder | undefined;
       if (scope) {
         try {
-          folder = pinTurnFolder(scope.workDir);
+          folder =
+            scope.folderFd !== undefined
+              ? pinHeldTurnFolder(scope.workDir, scope.folderFd)
+              : pinTurnFolder(scope.workDir);
         } catch (error) {
           log(
             `turn folder ${scope.workDir} could not be fixed (${(error as Error).message}); the file bridge reads nothing`,

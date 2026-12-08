@@ -734,6 +734,90 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
     });
 
+    it('review K2: the card folder swapped while the checkout is checked — refused, no profile (no upload) made', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const made: string[] = [];
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => {
+          const card = path.join(fs.realpathSync(workRoot), 's-k2');
+          fs.renameSync(card, `${card}.moved`);
+          fs.mkdirSync(card);
+          const stat = fs.statSync(c.path);
+          return { path: c.path, dev: stat.dev, ino: stat.ino };
+        },
+        materialize: async (_frame, cwd) => {
+          made.push(cwd);
+          return [];
+        },
+      });
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-k2' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
+      await until(session.closed, 5_000, 'close');
+      expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+      expect(made).toEqual([]);
+    });
+
+    it('review K2: the profile gets the card folder held open since before the probe (its uploads go through it)', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const held: Array<{ ino: number; card: number }> = [];
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => ({ path: c.path }),
+        materialize: async (_frame, cwd, _checkout, cardFd) => {
+          held.push({ ino: cardFd === undefined ? -1 : fs.fstatSync(cardFd).ino, card: fs.statSync(cwd).ino });
+          return [];
+        },
+      });
+      session.main.send(
+        spawnFrame(checkout.path, {
+          checkout: { root: checkout.root, cardFolder: 's-k2fd' },
+          profile: { plugins: [], uploads: [] },
+        }),
+      );
+      session.main.send({ type: 'stdin-end' });
+      await until(() => session.exit(), 10_000, 'exit');
+      expect(held).toHaveLength(1);
+      expect(held[0].ino).toBe(held[0].card);
+    });
+
+    it('review K3: the CLI starts in the checkout that passed the check — even when its path is swapped right before', async () => {
+      const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+      const checkout = checkoutOf('repo');
+      const checked = fs.statSync(checkout.path).ino;
+      const bridged: number[] = [];
+      const session = serve('envDump', {
+        workRoot,
+        checkCheckout: async (c) => {
+          const stat = fs.statSync(c.path);
+          return { path: c.path, dev: stat.dev, ino: stat.ino };
+        },
+        materialize: async () => [],
+        // Right before the CLI is started (the turn's env is made): the path is swapped for another folder.
+        spawnEnv: (_frame, _env, folderFd) => {
+          if (folderFd !== undefined) bridged.push(fs.fstatSync(folderFd).ino);
+          fs.renameSync(checkout.path, `${checkout.path}.moved`);
+          fs.mkdirSync(checkout.path);
+          return {};
+        },
+      });
+      session.main.send(spawnFrame(checkout.path, { checkout: { root: checkout.root, cardFolder: 's-k3' } }));
+      session.main.send({ type: 'stdin-end' });
+      await until(() => session.exit(), 10_000, 'exit');
+      const out = JSON.parse(session.stdout()) as { cwd: string };
+      // The CLI's folder is the one checked (now at its new name), not the folder put at the path.
+      expect(fs.statSync(out.cwd).ino).toBe(checked);
+      expect(out.cwd).toBe(fs.realpathSync(`${checkout.path}.moved`));
+      // The file bridge is handed that same folder.
+      expect(bridged).toEqual([checked]);
+    });
+
     it('the checkout replaced while the node checked it: refused before the profile is made', async () => {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const checkout = checkoutOf('repo');

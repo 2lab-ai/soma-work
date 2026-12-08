@@ -416,6 +416,32 @@ describe('materializeProfile', () => {
       made.release();
     });
 
+    it('review K2: given the card folder held open, an upload goes through it — not to whatever its path names now', async () => {
+      const n = node('co-upload-fd');
+      const checkout = checkoutOf(n);
+      const fd = fs.openSync(n.folder, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try {
+        fs.renameSync(n.folder, `${n.folder}.moved`);
+        fs.mkdirSync(n.folder);
+        const bytes = Buffer.from('hello');
+        const made = await materializeProfile({
+          profile: { plugins: [], uploads: [{ id: 'upload_0001', path: 'uploads/a.txt', size: bytes.length }] },
+          ...n,
+          folderFd: fd,
+          checkout,
+          agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+          read: mainSide({ uploads: { upload_0001: bytes } }).read,
+        });
+        expect(fs.readFileSync(path.join(`${n.folder}.moved`, 'uploads', 'a.txt'), 'utf8')).toBe('hello');
+        expect(fs.existsSync(path.join(n.folder, 'uploads'))).toBe(false);
+        made.release();
+        // Still open: the caller's to close.
+        expect(fs.fstatSync(fd).isDirectory()).toBe(true);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+
     it('the uploads still go to the card’s folder, not the checkout', async () => {
       const n = node('co-uploads');
       const checkout = checkoutOf(n);

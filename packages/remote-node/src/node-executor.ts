@@ -93,6 +93,8 @@ export interface NodeExecutorConfig {
   readonly spawnEnv?: (
     frame: SpawnFrame,
     env: Readonly<Record<string, string>>,
+    /** RN-9 (review K3) — a turn in a checkout: that folder, held open since it was checked (the file bridge's). */
+    folderFd?: number,
   ) => Readonly<Record<string, string | undefined>>;
   /**
    * #1533 — the node profile: called with the spawn frame and the turn's folder (made, its real path) before the CLI
@@ -100,7 +102,13 @@ export interface NodeExecutorConfig {
    * root). Frames that arrive meanwhile wait, in order. A rejection refuses the spawn. Without it, a frame that asks
    * for a profile is refused.
    */
-  readonly materialize?: (frame: SpawnFrame, cwd: string, checkout?: string) => Promise<readonly string[]>;
+  readonly materialize?: (
+    frame: SpawnFrame,
+    cwd: string,
+    checkout?: string,
+    /** RN-9 (review K2) — the card's folder held open since before the checkout's check: the uploads go through it. */
+    cardFolderFd?: number,
+  ) => Promise<readonly string[]>;
   /**
    * RN-9 (#1540, D6) — check a spawn's chosen checkout on this node's disk, at this spawn (never a check made earlier):
    * resolves with the checkout's path (its real path, which must be the path asked — no link on its way) or why not. A
@@ -292,6 +300,48 @@ function stillTheFolder(real: string, identity: { dev: number; ino: number } | u
     return false;
   }
 }
+
+/**
+ * RN-9 (review K2 · K3) — `real` opened as a folder (no link followed) and held, only when it is the folder `identity`
+ * names (device, inode); else undefined.
+ */
+function openHeldFolder(real: string, identity: { dev: number; ino: number } | undefined): number | undefined {
+  if (!identity) return undefined;
+  let fd: number;
+  try {
+    fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  } catch {
+    return undefined;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (stat.isDirectory() && stat.dev === identity.dev && stat.ino === identity.ino) return fd;
+  } catch {
+    // Not readable: not held.
+  }
+  closeQuietly(fd);
+  return undefined;
+}
+
+function closeQuietly(fd: number | undefined): void {
+  if (fd === undefined) return;
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Already closed.
+  }
+}
+
+/**
+ * RN-9 (review K3) — run the CLI in the folder held open as fd 3: change into that folder (`fchdir` — wherever its path
+ * points by now), close the descriptor, become the CLI. Each failure is its own exit code (nothing started).
+ */
+const ENTER_HELD_FOLDER_AND_EXEC = `open(my $d, '<&=', 3) or do { print STDERR "the checkout folder could not be taken\\n"; exit 126 };
+chdir($d) or do { print STDERR "the checkout folder could not be entered\\n"; exit 126 };
+close($d);
+exec { $ARGV[0] } @ARGV;
+print STDERR "the CLI could not be started\\n";
+exit 127;`;
 
 /** Serve one CLI process over `channel`. The channel's first frame must be `spawn`. */
 export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorConfig): void {
@@ -564,8 +614,22 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       );
     }
     const cardIdentity = folderIdentity(cardFolder);
+    // Review K2 — the card's folder held open from before the (asynchronous) check: the uploads go through this very
+    // folder, and a path swapped meanwhile is refused below — it never receives one.
+    let cardFd: number | undefined = openHeldFolder(cardFolder, cardIdentity);
+    if (cardFd === undefined)
+      return refuse(`working directory ${spawnCheckout.cardFolder} could not be held open`, frame.turnId);
+    /** Review K3 — the checkout that passed the check, held open: the CLI starts in it and the file bridge reads it. */
+    let checkoutFd: number | undefined;
+    const release = () => {
+      closeQuietly(cardFd);
+      cardFd = undefined;
+      closeQuietly(checkoutFd);
+      checkoutFd = undefined;
+    };
     preparing = true;
     const fail = (problem: string) => {
+      release();
       preparing = false;
       held.length = 0;
       if (channel.isClosed) return;
@@ -583,10 +647,16 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       (answer) =>
         guarded(() => {
           if (channel.isClosed) {
+            release();
             preparing = false;
             return;
           }
           if ('problem' in answer) return fail(`checkout ${checkout.path}: ${answer.problem}`);
+          // Review K2 — the card's folder must still be the one held open: a folder put at its path during the check
+          // gets nothing.
+          if (!stillTheFolder(cardFolder, cardIdentity)) {
+            return fail(`working directory ${spawnCheckout.cardFolder} changed while the checkout was checked`);
+          }
           // The checkout as the check left it — a real folder at its own real path, the one asked: what the CLI's start
           // is held to.
           // Review P3-1 — the check's own witness (taken before its git probe) when it gives one.
@@ -599,9 +669,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
           if (!stillTheFolder(checkout.path, identity)) {
             return fail(`checkout ${checkout.path} is not the folder this node checked`);
           }
+          checkoutFd = openHeldFolder(checkout.path, identity);
+          if (checkoutFd === undefined) return fail(`checkout ${checkout.path} could not be held open`);
           const materialize = config.materialize;
           let profile: Promise<readonly string[]>;
-          if (materialize) profile = materialize(frame, cardFolder, checkout.path);
+          if (materialize) profile = materialize(frame, cardFolder, checkout.path, cardFd);
           else if (frame.profile !== undefined)
             profile = Promise.reject(new Error('this node cannot make the turn profile the main side asked for'));
           else profile = Promise.resolve([]);
@@ -609,8 +681,14 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
             (extra) =>
               guarded(() => {
                 preparing = false;
-                if (channel.isClosed) return;
+                closeQuietly(cardFd);
+                cardFd = undefined;
+                if (channel.isClosed) {
+                  release();
+                  return;
+                }
                 if (!stillTheFolder(cardFolder, cardIdentity)) {
+                  release();
                   held.length = 0;
                   refuse(
                     `working directory ${spawnCheckout.cardFolder} changed while the turn's profile was made`,
@@ -619,11 +697,18 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                   return;
                 }
                 if (!stillTheFolder(checkout.path, identity)) {
+                  release();
                   held.length = 0;
                   refuse(`checkout ${checkout.path} changed while the turn's profile was made`, frame.turnId);
                   return;
                 }
-                launch({ ...frame, cwd: checkout.path }, executable, extra);
+                // Review K3 — the CLI starts in the held folder itself (`fchdir`), not in whatever the path names by
+                // then; the child keeps its own copy of the descriptor only until it is inside.
+                try {
+                  launch({ ...frame, cwd: checkout.path }, executable, extra, checkoutFd);
+                } finally {
+                  release();
+                }
                 for (const next of held.splice(0)) deliver(next);
               }),
             (error: Error) => fail(`this node could not make the turn's profile: ${error?.message ?? String(error)}`),
@@ -634,11 +719,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     );
   };
 
-  const launch = (frame: SpawnFrame, executable: string, extraArgs: readonly string[]) => {
+  const launch = (frame: SpawnFrame, executable: string, extraArgs: readonly string[], folderFd?: number) => {
     const settled = { ...config.baseEnv, ...dropForbiddenEnv(frame.env) };
     let turnEnv: Readonly<Record<string, string | undefined>> = {};
     try {
-      turnEnv = config.spawnEnv?.(frame, settled) ?? {};
+      turnEnv = config.spawnEnv?.(frame, settled, folderFd) ?? {};
     } catch (error) {
       return refuse(`this node could not prepare the turn: ${(error as Error).message}`, frame.turnId);
     }
@@ -652,14 +737,26 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     env[TURN_MARKER_ENV] = marker;
     let proc: ChildProcess;
     try {
-      proc = spawn(executable, [...frame.args, ...extraArgs], {
-        cwd: frame.cwd,
-        env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        // A process group of its own: the tree can be signalled as a whole, and leftovers found after the exit.
-        detached: true,
-        windowsHide: true,
-      });
+      proc =
+        folderFd === undefined
+          ? spawn(executable, [...frame.args, ...extraArgs], {
+              cwd: frame.cwd,
+              env,
+              stdio: ['pipe', 'pipe', 'pipe'],
+              // A process group of its own: the tree can be signalled as a whole, and leftovers found after the exit.
+              detached: true,
+              windowsHide: true,
+            })
+          : // RN-9 (review K3) — a turn in a checkout: perl takes the held folder as fd 3, changes into it (`fchdir`),
+            // closes it and becomes the CLI (`exec` — the same process: its pid, group and start time are the CLI's).
+            // `--`: nothing after it is read as one of perl's own switches.
+            spawn(perl, ['-e', ENTER_HELD_FOLDER_AND_EXEC, '--', executable, ...frame.args, ...extraArgs], {
+              cwd: '/',
+              env,
+              stdio: ['pipe', 'pipe', 'pipe', folderFd],
+              detached: true,
+              windowsHide: true,
+            });
     } catch (error) {
       // Rejected before any process existed (a NUL in an argument, an invalid option): this turn fails, not the node.
       return refuse(`could not start the CLI: ${(error as Error).message}`, frame.turnId);

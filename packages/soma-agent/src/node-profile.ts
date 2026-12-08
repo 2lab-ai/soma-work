@@ -71,6 +71,11 @@ export interface MaterializeInput {
   /** The turn's folder (its real path, made by the executor). */
   readonly folder: string;
   /**
+   * RN-9 (review K2) — that folder, already held open by the caller (the executor, since before an asynchronous check):
+   * the uploads are written through it, not through {@link folder}'s path. Not closed here.
+   */
+  readonly folderFd?: number;
+  /**
    * RN-9 (#1540, D6-c) — the card's chosen checkout (its real path, checked by the executor), where the CLI works and the
    * turn writes: held like the card's folder — no program folder in it or holding it, no project config root in it. The
    * uploads still go to {@link folder}. Absent: the card's folder is where the CLI works.
@@ -543,7 +548,8 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
     );
   // The card folder is held now, before anything is awaited (bot review of #1553): it is the folder the executor
   // checked in this same step, and the uploads go into it whatever its path names by the time their bytes arrive.
-  const folderFd = profile.uploads.length > 0 ? pinFolder(input.folder) : undefined;
+  const ownFd = profile.uploads.length > 0 && input.folderFd === undefined;
+  const folderFd = profile.uploads.length > 0 ? (input.folderFd ?? pinFolder(input.folder)) : undefined;
   try {
     const args: string[] = [];
     const copies: Array<{ hash: string; dir: string }> = [];
@@ -591,6 +597,6 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
       },
     };
   } finally {
-    if (folderFd !== undefined) fs.closeSync(folderFd);
+    if (folderFd !== undefined && ownFd) fs.closeSync(folderFd);
   }
 }

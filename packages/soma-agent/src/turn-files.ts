@@ -45,6 +45,31 @@ export function pinTurnFolder(workDir: string): TurnFolder {
   return { given: path.resolve(workDir), path: real, fd };
 }
 
+/**
+ * RN-9 (#1540, review K3) — hold the turn's folder from a descriptor the caller holds already (the checkout that passed
+ * the node's check): a copy of that very folder (`/dev/fd/<n>` — the same open folder, not its path again), whatever
+ * `workDir` names by now. Throws when the copy is not that folder.
+ */
+export function pinHeldTurnFolder(workDir: string, heldFd: number): TurnFolder {
+  let fd: number;
+  try {
+    fd = fs.openSync(`/dev/fd/${heldFd}`, fs.constants.O_RDONLY);
+  } catch {
+    throw new TurnFileRefusedError('the task folder could not be held');
+  }
+  try {
+    const held = fs.fstatSync(heldFd);
+    const copy = fs.fstatSync(fd);
+    if (!copy.isDirectory() || copy.dev !== held.dev || copy.ino !== held.ino) {
+      throw new TurnFileRefusedError('the task folder is not the one held');
+    }
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error instanceof TurnFileRefusedError ? error : new TurnFileRefusedError('the task folder could not be held');
+  }
+  return { given: path.resolve(workDir), path: path.resolve(workDir), fd };
+}
+
 /** The turn is over: its folder is not held any more. */
 export function releaseTurnFolder(folder: TurnFolder): void {
   try {
