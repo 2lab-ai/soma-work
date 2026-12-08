@@ -402,6 +402,35 @@ describe('materializeProfile', () => {
       made.release();
     });
 
+    it("review K8': every name of .git that is configuration (commondir, info, worktrees … — not git's content) is denied", async () => {
+      const n = node('co-git-names');
+      const checkout = checkoutOf(n);
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        checkout,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        read: mainSide({}).read,
+      });
+      const root = after(made.args, '--project-config-root');
+      const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+      const names = ['config', 'config.worktree', 'hooks', 'commondir', 'gitdir', 'info', 'worktrees', 'modules'];
+      expect(settings.sandbox.filesystem.denyWrite).toEqual(
+        expect.arrayContaining(names.map((name) => path.join(checkout, '.git', name))),
+      );
+      expect(settings.permissions.deny).toEqual(
+        expect.arrayContaining(
+          names.flatMap((name) => [`Edit(/${checkout}/.git/${name})`, `Edit(/${checkout}/.git/${name}/**)`]),
+        ),
+      );
+      // Git's content stays writable: nothing denies the git folder itself, its objects, refs or index.
+      const denied: string[] = settings.sandbox.filesystem.denyWrite;
+      for (const content of ['', 'objects', 'refs', 'index', 'HEAD', 'logs']) {
+        expect(denied).not.toContain(path.join(checkout, '.git', content));
+      }
+      made.release();
+    });
+
     it('review K8: a turn in the card folder gets no such rule (golden)', async () => {
       const n = node('co-git-guard-none');
       const made = await materializeProfile({

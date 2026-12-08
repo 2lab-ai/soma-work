@@ -329,7 +329,7 @@ function checkReading(
   }
   // RN-9 (#1540, review K8) — a place inside the roots that is still not written (a checkout's git hooks and config).
   if (denied.some((place) => isInside(target.path, place))) {
-    return `${toolName} to ${raw}: the checkout's git hooks and git config are not written — git runs them outside the sandbox`;
+    return `${toolName} to ${raw}: the checkout's git folder is not written by the file tools — git writes it itself, and what is configuration there runs outside the sandbox`;
   }
   const stat = facts.stat(target.path);
   if (stat.ok) {
@@ -355,7 +355,7 @@ export function createNativeWriteCheck(
   facts: PathFactsHost = localPathFacts,
   /**
    * RN-9 (#1540, review K8) — `denied`: places inside the roots no write lands in (each and what is under it) — a node
-   * card's checkout's git hooks and git config, which git runs outside any sandbox.
+   * card's checkout's git folder (review K8'), whose configuration git runs outside any sandbox.
    */
   options: { readonly denied?: readonly string[] } = {},
 ): NativeWriteCheck {

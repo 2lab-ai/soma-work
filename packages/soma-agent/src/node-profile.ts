@@ -34,6 +34,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { CHECKOUT_GIT_UNWRITTEN } from '@soma/remote-node/checkout-git';
 import { MAX_FRAME_DATA_BYTES, MAX_PROFILE_FILE_BYTES, type SpawnProfile } from '@soma/remote-node/frames';
 import {
   MAX_PLUGIN_BUNDLE_BYTES,
@@ -356,20 +357,23 @@ function realOr(p: string): string {
 }
 
 /**
- * RN-9 (#1540, review K8) — a turn in a chosen checkout writes the checkout, never its git hooks or its git config (git
- * runs them outside any sandbox when the owner uses the checkout himself): sandbox `denyWrite` and file-tool `Edit`
- * deny for each, by both spellings of the checkout. Commits, refs, objects and the index stay writable. For every such
- * turn — the owner's sandbox-off ones too (that lifts the folder rule, not this).
+ * RN-9 (#1540, review K8 · K8') — a turn in a chosen checkout writes the checkout, never what of its `.git` is
+ * configuration (git runs it outside any sandbox when the owner uses the checkout himself): sandbox `denyWrite` and
+ * file-tool `Edit` deny for each name of {@link CHECKOUT_GIT_UNWRITTEN} (each and what is under it), by both spellings of
+ * the checkout. The sandbox's write rules are an allow list with denies inside it — a deeper allow cannot re-open a
+ * denied folder — so git's content (objects, refs, logs, the index, HEAD …) stays writable and the rest is named; what a
+ * name cannot cover (a pointer elsewhere, a hooks path, an include) the node's git setup check refuses at every spawn
+ * (`checkout.ts`). Each deny also keeps `.git` itself from being moved or replaced: the sandbox refuses removing or
+ * creating every folder above a denied path. For every such turn — the owner's sandbox-off ones too (that lifts the
+ * folder rule, not this).
  */
 function checkoutGitGuards(checkout: string | undefined): { denyWrite: string[]; edit: string[] } {
   if (checkout === undefined) return { denyWrite: [], edit: [] };
   const spellings = [...new Set([checkout, realOr(checkout)])];
-  const denyWrite = spellings.flatMap((c) => [path.join(c, '.git', 'hooks'), path.join(c, '.git', 'config')]);
-  const edit = spellings.flatMap((c) => [
-    `Edit(/${c}/.git/hooks)`,
-    `Edit(/${c}/.git/hooks/**)`,
-    `Edit(/${c}/.git/config)`,
-  ]);
+  const denyWrite = spellings.flatMap((c) => CHECKOUT_GIT_UNWRITTEN.map((name) => path.join(c, '.git', name)));
+  const edit = spellings.flatMap((c) =>
+    CHECKOUT_GIT_UNWRITTEN.flatMap((name) => [`Edit(/${c}/.git/${name})`, `Edit(/${c}/.git/${name}/**)`]),
+  );
   return { denyWrite, edit };
 }
 

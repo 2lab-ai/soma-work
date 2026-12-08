@@ -229,12 +229,15 @@ export function nodeCardFolder(placement: Pick<NodePlacement, 'workDir' | 'check
 }
 
 /**
- * RN-9 (#1540, review K8) — what of a card's chosen checkout its turns never write: the git hooks and the git config
- * (git runs them outside any sandbox when the owner uses the checkout himself). None without a checkout.
+ * RN-9 (#1540, review K8 · K8') — what of a card's chosen checkout its file tools never write: its git folder, `.git`
+ * itself and all in it. Git writes its own content there (a turn's `git commit` runs in the sandbox, which keeps it off
+ * the configuration — the node's profile); a file tool has no business in it, and what is configuration there (hooks,
+ * config, a `commondir` to another git folder …) git runs outside any sandbox when the owner uses the checkout himself.
+ * None without a checkout.
  */
 export function checkoutGitGuards(placement: Pick<NodePlacement, 'checkout'>): string[] {
   const checkout = placement.checkout?.path;
-  return checkout ? [`${checkout}/.git/hooks`, `${checkout}/.git/config`] : [];
+  return checkout ? [`${checkout}/.git`] : [];
 }
 
 /**

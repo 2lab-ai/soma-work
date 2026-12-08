@@ -139,15 +139,28 @@ describe('RN-9 — the checkout is the card’s folder on the main side', () => 
     expect(climbing.hookSpecificOutput?.permissionDecision).toBe('deny');
   });
 
-  it('review K8: the checkout’s git hooks and git config are not written; its refs are', async () => {
+  it('review K8: the checkout’s git hooks and git config are not written; its files are', async () => {
     const hook = await hookFor();
     const hookFile = await write(hook, path.join(CHECKOUT, '.git', 'hooks', 'pre-commit'), CHECKOUT);
     expect(hookFile.hookSpecificOutput?.permissionDecision).toBe('deny');
     expect(hookFile.hookSpecificOutput?.permissionDecisionReason).toMatch(/git/);
     const config = await write(hook, '.git/config', CHECKOUT);
     expect(config.hookSpecificOutput?.permissionDecision).toBe('deny');
-    const ref = await write(hook, path.join(CHECKOUT, '.git', 'refs', 'heads', 'x'), CHECKOUT);
-    expect(ref.hookSpecificOutput?.permissionDecisionReason ?? '').not.toMatch(/writable directories|git hooks/);
+    const source = await write(hook, path.join(CHECKOUT, 'src.ts'), CHECKOUT);
+    expect(source.hookSpecificOutput?.permissionDecisionReason ?? '').not.toMatch(/writable directories|git folder/);
+  });
+
+  it.each([
+    ['a commondir pointer', '.git/commondir'],
+    ['an alternate git folder in .git', '.git/alt/config'],
+    ['info/attributes', '.git/info/attributes'],
+    ['a ref (git writes its own content)', '.git/refs/heads/x'],
+    ['.git itself (a .git file in its place)', '.git'],
+  ])("review K8': the file tools write nothing in the checkout's git folder — %s", async (_what, file) => {
+    const hook = await hookFor();
+    const out = await write(hook, file, CHECKOUT);
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(out.hookSpecificOutput?.permissionDecisionReason).toMatch(/git folder/);
   });
 
   it('without a checkout the card’s folder is the write root, as before', async () => {
