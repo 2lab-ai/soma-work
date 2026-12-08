@@ -143,6 +143,19 @@ async function leadsTo(p: string): Promise<string> {
   return '/';
 }
 
+/**
+ * Whether `p` (a real path) is a folder to walk: a folder, or one that cannot be looked at (other than not being there)
+ * — then the walk's listing decides, as for any folder (review R4 L3: never skipped unseen).
+ */
+async function isFolder(p: string): Promise<boolean> {
+  try {
+    return (await fs.promises.stat(p)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
+}
+
 /** Whether a folder that cannot be listed is one this user cannot write either (then no turn writes there). */
 async function unwritable(folder: string): Promise<boolean> {
   try {
@@ -157,8 +170,8 @@ async function unwritable(folder: string): Promise<boolean> {
  * RN-9 (#1540, review K7' · R3 R5) — where this node's protected places lead through links, as its disk resolves them
  * now: each place of `protectedPlacesOf` (startup and trust files, launch folders, logins) that is a link or has one on
  * its way, and each link inside such a folder down to {@link PROTECTED_WALK_DEPTH} levels (a LaunchAgent plist, a login
- * key folder's config, fish's `conf.d` and `functions`, a shell's `*.d` folder) — not through a linked folder: where it
- * leads is a target itself — as its real path (a target not there yet: its nearest folder's real path with the rest — a
+ * key folder's config, fish's `conf.d` and `functions`, a shell's `*.d` folder) — a linked folder too: where it leads is
+ * a target itself and is walked as a folder there would be (review R4 L3), each real folder once — as its real path (a target not there yet: its nearest folder's real path with the rest — a
  * turn could make that file). A checkout holding one would let a turn write what runs or is trusted outside the sandbox
  * (an rc file linked into a dotfiles checkout). Fails closed, naming the place (`unseen`): a protected folder that
  * cannot be listed (other than not being there; a subfolder this user can neither list nor write is skipped — no turn
@@ -187,6 +200,8 @@ export async function protectedLinkTargets(
     let budget = MAX_PROTECTED_FOLDER_ENTRIES;
     let seen = true;
     let level = [real];
+    // Review R4 L3 — folders walked (real paths): a linked folder leading to one already walked is not walked again.
+    const walked = new Set(level);
     for (let depth = 1; seen && depth <= PROTECTED_WALK_DEPTH && level.length > 0; depth += 1) {
       const next: string[] = [];
       for (const folder of level) {
@@ -225,8 +240,19 @@ export async function protectedLinkTargets(
               continue;
             }
           }
-          if (kind.isSymbolicLink()) targets.add(await leadsTo(entry));
-          else if (kind.isDirectory() && depth < PROTECTED_WALK_DEPTH) next.push(entry);
+          if (kind.isSymbolicLink()) {
+            const target = await leadsTo(entry);
+            targets.add(target);
+            // Review R4 L3 — a link to a folder (fish's `conf.d` linked into a dotfiles folder): its entries are read
+            // at startup too, so it is walked where it leads, as a folder here would be (same depth, budget and clock).
+            if (depth < PROTECTED_WALK_DEPTH && !walked.has(target) && (await isFolder(target))) {
+              walked.add(target);
+              next.push(target);
+            }
+          } else if (kind.isDirectory() && depth < PROTECTED_WALK_DEPTH && !walked.has(entry)) {
+            walked.add(entry);
+            next.push(entry);
+          }
         }
       }
       level = next;

@@ -87,6 +87,45 @@ describe("review K7' — where the protected places lead", () => {
     ).toMatchObject({ problem: expect.stringContaining(path.join(fishRepo, 'conf', 'x.fish')) });
   });
 
+  // Review R4 L3 — a walked folder that is itself a link to a folder (fish's `conf.d` linked into a dotfiles folder) is
+  // walked where it leads, within the same budget; a linked folder leading back is walked once.
+  it('review R4 L3: fish’s conf.d linked to a folder elsewhere — its links are followed and the checkout they reach refused', async () => {
+    const lHome = path.join(base, 'home-fish-linked');
+    fs.mkdirSync(path.join(lHome, '.soma-agent'), { recursive: true });
+    const lRoot = path.join(lHome, 'src');
+    const lRepo = path.join(lRoot, 'target');
+    fs.mkdirSync(lRepo, { recursive: true });
+    git(lRepo, 'init', '-q');
+    fs.writeFileSync(path.join(lRepo, 't.fish'), '# conf\n');
+    const dots = path.join(base, 'dots-l3', 'conf.d');
+    fs.mkdirSync(dots, { recursive: true });
+    fs.symlinkSync(path.join(lRepo, 't.fish'), path.join(dots, 't.fish'));
+    fs.mkdirSync(path.join(lHome, '.config', 'fish'), { recursive: true });
+    fs.symlinkSync(dots, path.join(lHome, '.config', 'fish', 'conf.d'));
+    const { targets, unseen } = await protectedLinkTargets(lHome);
+    expect(unseen).toEqual([]);
+    expect(targets).toContain(dots);
+    expect(targets).toContain(path.join(lRepo, 't.fish'));
+    expect(
+      await checkNodeCheckout(
+        { root: lRoot, path: lRepo },
+        { home: lHome, agentHome: path.join(lHome, '.soma-agent') },
+      ),
+    ).toMatchObject({ problem: expect.stringContaining(path.join(lRepo, 't.fish')) });
+  });
+
+  it('review R4 L3: a linked folder leading back up is walked once — the place is fully seen', async () => {
+    const cHome = path.join(base, 'home-fish-cycle');
+    fs.mkdirSync(path.join(cHome, '.soma-agent'), { recursive: true });
+    const confD = path.join(cHome, '.config', 'fish', 'conf.d');
+    fs.mkdirSync(confD, { recursive: true });
+    fs.symlinkSync('..', path.join(confD, 'up'));
+    fs.symlinkSync(confD, path.join(confD, 'self'));
+    const { targets, unseen } = await protectedLinkTargets(cHome);
+    expect(unseen).toEqual([]);
+    expect(targets).toContain(path.join(cHome, '.config', 'fish'));
+  });
+
   it('review R3 R5: a protected folder too big, or a look too long, is not fully seen — every checkout refused, naming it', async () => {
     const bigHome = path.join(base, 'home-big');
     fs.mkdirSync(path.join(bigHome, '.soma-agent'), { recursive: true });
