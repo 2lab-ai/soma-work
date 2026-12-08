@@ -2,6 +2,7 @@ import { Logger } from '@soma/common/logger';
 import { type SafeguardFlagInfo, safeguardFlagOf } from '@soma/common/safeguard';
 import type { SessionLink, SessionLinks } from './directives/session-link-directive';
 import type { HandoffContext, WorkflowType } from './handoff-budget';
+import { neutralizeSlackMentions } from './slack-mentions';
 
 export interface SessionLinkHistory {
   issues: SessionLink[];
@@ -839,10 +840,16 @@ export class SummaryService {
    * at most {@link TLDR_MAX_LINES} TL;DR lines. With no TL;DR, a single pointer
    * line stands in — the surface is never left blank, because it is also the
    * "summary arrived" signal.
+   *
+   * The lines mirror the model's own words, so their mentions are broken with
+   * a zero-width space: whoever the summary names was mentioned where the
+   * model said it, and this surface must not ping them again.
    */
   buildTldrBlocks(tldr: string[]): any[] {
     const lines =
-      tldr.length > 0 ? tldr.map((line) => `• ${SummaryService.formatTldrLineForSlack(line)}`) : [TLDR_MISSING_POINTER];
+      tldr.length > 0
+        ? tldr.map((line) => `• ${neutralizeSlackMentions(SummaryService.formatTldrLineForSlack(line))}`)
+        : [TLDR_MISSING_POINTER];
     return [
       { type: 'divider' },
       {
@@ -951,7 +958,9 @@ export class SummaryService {
     // Full ES in the thread: TL;DR on top (same lines as the surface), then
     // the whole document with the `<tldr>` envelope removed.
     const blocks = this.buildSummaryBlocks(composeInThreadSummary(parseExecutiveSummary(summaryText)));
-    const fallbackText = session.sessionTitle ? `Executive Summary — ${session.sessionTitle}` : 'Executive Summary';
+    const fallbackText = neutralizeSlackMentions(
+      session.sessionTitle ? `Executive Summary — ${session.sessionTitle}` : 'Executive Summary',
+    );
 
     try {
       await this.slackApi.postMessage(session.channelId, fallbackText, {
@@ -983,13 +992,17 @@ export class SummaryService {
    * blocks). Slack mrkdwn uses `*bold*` and has no native heading syntax, so we
    * normalize before emitting the mrkdwn section.
    * See `formatSummaryForSlack` for the line-by-line, fence-aware rewrite.
+   *
+   * The document mirrors what the model already said in the thread, so its
+   * mentions are broken with a zero-width space (code included). That happens
+   * before the length check, so every chunk counts the added characters.
    */
   buildSummaryBlocks(summaryText: string): any[] {
     const blocks: any[] = [{ type: 'divider' }];
     const header = '*Executive Summary*\n';
     const maxChunkSize = SummaryService.SLACK_SECTION_TEXT_LIMIT - header.length;
 
-    const mrkdwnText = SummaryService.formatSummaryForSlack(summaryText);
+    const mrkdwnText = neutralizeSlackMentions(SummaryService.formatSummaryForSlack(summaryText));
 
     if (mrkdwnText.length <= maxChunkSize) {
       blocks.push({

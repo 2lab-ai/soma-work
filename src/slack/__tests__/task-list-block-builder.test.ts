@@ -207,8 +207,10 @@ describe('TaskListBlockBuilder.buildPlanTasks (P2 plan/task_card)', () => {
     expect(sectionFallback.text.text).not.toContain('*bold*');
     expect(sectionFallback.text.text).not.toContain('_italic_');
     expect(sectionFallback.text.text).not.toContain('<@U123>');
-    // Top-level text is plain — raw user text is allowed there (Slack shows it verbatim).
+    // Top-level text keeps the raw characters (no entity escaping), but its mentions are broken: the task list
+    // mirrors the model's todos and must not ping anyone (packages/slack/src/__tests__/slack-mentions.test.ts).
     expect(result.text).toContain('evil');
+    expect(result.text).not.toContain('<@U123>');
   });
 
   it('neutralises mentions, entities, strike-through and newlines in the fallback text', () => {

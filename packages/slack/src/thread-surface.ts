@@ -7,6 +7,7 @@ import type { FollowupQueueView } from './followup-queue-blocks';
 import type { RequestCoordinator } from './request-coordinator';
 import { SAFEGUARD_ERROR_LABEL } from './safeguard';
 import type { SlackApiHelper, ThreadPostEvent } from './slack-api-helper';
+import { neutralizeSlackMentions } from './slack-mentions';
 import {
   type BeginPostOutcome,
   type DeliveryIntentRecord,
@@ -1723,7 +1724,9 @@ export class ThreadSurface {
    * per-item messages carry their own (escaped) fallback.
    */
   private buildFallbackText(session: ConversationSession, overrides?: { closed?: boolean }): string {
-    const title = session.title || 'Session';
+    // Most writers sanitize the title, not all (an epic child's title is copied as is): its mentions are broken so
+    // this text pings no one. The owner part is left as it is.
+    const title = neutralizeSlackMentions(session.title || 'Session');
     const owner = session.ownerName || session.ownerId || '';
     const isClosed = overrides?.closed || !session.isActive || session.terminated === true;
     const closed = isClosed ? ' [종료됨]' : '';
