@@ -61,6 +61,8 @@ export function memoryNode(
     readonly programLinks?: readonly string[];
     /** RN-9 (review K7') — where the protected places lead through links (`protectedLinks`); default none. */
     readonly protectedLinks?: readonly string[];
+    /** Review R3 R5 — the protected places it could not walk in full (`protectedUnseen`); default none. */
+    readonly protectedUnseen?: readonly string[];
   } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
@@ -136,6 +138,7 @@ export function memoryNode(
                 p.startsWith(`${query.protectedLinks}/`) ||
                 (query.protectedLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
             ),
+            protectedUnseen: [...(options.protectedUnseen ?? [])],
           }
         : {}),
       ...(query.gitSetup !== undefined

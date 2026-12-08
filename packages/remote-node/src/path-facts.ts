@@ -108,6 +108,8 @@ export interface PathFactsAnswer {
   readonly programLinks?: readonly string[];
   /** RN-9 (review K7') — those link targets (at most {@link MAX_PROGRAM_FOLDERS}). */
   readonly protectedLinks?: readonly string[];
+  /** RN-9 (review R3 R5) — with them, the protected places the node could not walk in full (any one refuses). */
+  readonly protectedUnseen?: readonly string[];
 }
 
 /** A query or an answer that is not what the wire allows: refused (a query) or incomplete (an answer). */
@@ -229,6 +231,8 @@ export function encodePathFactsAnswer(
     readonly programLinks?: readonly string[];
     /** RN-9 (review K7') — the protected places' link targets near the place asked, when asked. */
     readonly protectedLinks?: readonly string[];
+    /** RN-9 (review R3 R5) — and the protected places not walked in full, with them. */
+    readonly protectedUnseen?: readonly string[];
   },
 ): Record<string, string> {
   if (facts.paths.length !== query.paths.length) throw new PathFactsError('one fact per path asked');
@@ -265,8 +269,11 @@ export function encodePathFactsAnswer(
     out.programLinks = JSON.stringify(facts.programLinks.slice(0, MAX_PROGRAM_FOLDERS));
   }
   if (query.protectedLinks !== undefined) {
-    if (!facts.protectedLinks) throw new PathFactsError('the protected links question has no answer');
+    if (!facts.protectedLinks || !facts.protectedUnseen) {
+      throw new PathFactsError('the protected links question has no answer');
+    }
     out.protectedLinks = JSON.stringify(facts.protectedLinks.slice(0, MAX_PROGRAM_FOLDERS));
+    out.protectedUnseen = JSON.stringify(facts.protectedUnseen.slice(0, MAX_PROGRAM_FOLDERS));
   }
   return out;
 }
@@ -374,7 +381,10 @@ export function decodePathFactsAnswer(
   if (query.programs) expected.add('programs');
   if (query.gitSetup !== undefined) expected.add('gitSetup');
   if (query.programLinks !== undefined) expected.add('programLinks');
-  if (query.protectedLinks !== undefined) expected.add('protectedLinks');
+  if (query.protectedLinks !== undefined) {
+    expected.add('protectedLinks');
+    expected.add('protectedUnseen');
+  }
   for (const key of Object.keys(result)) {
     if (!expected.has(key)) throw new PathFactsError(`the answer is incomplete: ${key} was not asked`);
   }
@@ -402,6 +412,8 @@ export function decodePathFactsAnswer(
     query.programLinks !== undefined ? decodePrograms(result.programLinks, 'programLinks') : undefined;
   const protectedLinks =
     query.protectedLinks !== undefined ? decodePrograms(result.protectedLinks, 'protectedLinks') : undefined;
+  const protectedUnseen =
+    query.protectedLinks !== undefined ? decodePrograms(result.protectedUnseen, 'protectedUnseen') : undefined;
   return {
     paths,
     ...(git ? { git } : {}),
@@ -411,6 +423,7 @@ export function decodePathFactsAnswer(
     ...(gitSetup ? { gitSetup } : {}),
     ...(programLinks ? { programLinks } : {}),
     ...(protectedLinks ? { protectedLinks } : {}),
+    ...(protectedUnseen ? { protectedUnseen } : {}),
   };
 }
 

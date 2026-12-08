@@ -65,6 +65,7 @@ function source(
     gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
     programLinks?: readonly string[];
     protectedLinks?: readonly string[];
+    protectedUnseen?: readonly string[];
   } = {},
 ): NodeFactsSource & { readonly asked: () => number } {
   const node = memoryNode(entries, {
@@ -74,6 +75,7 @@ function source(
     ...(state.gitSetup ? { gitSetup: state.gitSetup } : {}),
     ...(state.programLinks ? { programLinks: state.programLinks } : {}),
     ...(state.protectedLinks ? { protectedLinks: state.protectedLinks } : {}),
+    ...(state.protectedUnseen ? { protectedUnseen: state.protectedUnseen } : {}),
   });
   const pathFacts = vi.fn((_id: string, params: Record<string, string>) => node.answer(params));
   return {
@@ -242,6 +244,14 @@ describe('RN-9 — choosing a card’s checkout, on the node’s facts', () => {
   it("review K4': PATH links that lead elsewhere do not touch the choice", async () => {
     const verdict = await judgeCheckout(source(BASE, { programLinks: ['/opt/tools/Cellar/x/bin'] }), WITH_ROOT, REPO);
     expect(verdict).toMatchObject({ ok: true });
+  });
+
+  // Review R3 R5 — a protected place the node could not walk in full may hold a link to anywhere: nothing is chosen.
+  it('review R3 R5: a protected place the node could not walk refuses the checkout and the root, naming it', async () => {
+    const fish = `${HOME}/.config/fish`;
+    const s = source(BASE, { protectedUnseen: [fish] });
+    expect(await judgeCheckout(s, WITH_ROOT, REPO)).toMatchObject({ ok: false, reason: expect.stringContaining(fish) });
+    expect(await judgeAllowedRoot(s, NODE, SRC)).toMatchObject({ ok: false, reason: expect.stringContaining(fish) });
   });
 
   it('review K4: program folders elsewhere do not touch the choice', async () => {

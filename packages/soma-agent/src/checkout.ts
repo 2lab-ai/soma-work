@@ -103,18 +103,22 @@ export async function refusedRoot(root: string, places: NodeCheckoutPlaces): Pro
   return undefined;
 }
 
-/** RN-9 (review K7') — the most entries of one protected folder looked at for links; more is a folder not fully seen. */
-export const MAX_PROTECTED_FOLDER_ENTRIES = 1024;
-
 /**
- * RN-9 (#1540, review K7') — where this node's protected places lead through links, as its disk resolves them now: each
- * place of `protectedPlacesOf` (startup and trust files, launch folders, logins) that is a link or has one on its way,
- * and each link directly inside such a folder (a login key folder's config, a LaunchAgent plist), as its real path (a
- * target not there yet: its nearest folder's real path with the rest — a turn could make that file). A checkout holding
- * one would let a turn write what runs or is trusted outside the sandbox (an rc file linked into a dotfiles checkout).
- * Fails closed: a protected folder that cannot be listed (other than not being there), or has more than
- * {@link MAX_PROTECTED_FOLDER_ENTRIES} entries, gives `/`.
+ * RN-9 (review K7' · R3 R5) — the most entries of one protected place looked at for links (all its levels together);
+ * more is a place not fully seen.
  */
+export const MAX_PROTECTED_FOLDER_ENTRIES = 2048;
+/** RN-9 (review R3 R5) — how many levels of a protected folder are looked through (fish `conf.d`, a shell `*.d`). */
+export const PROTECTED_WALK_DEPTH = 3;
+/** RN-9 (review R3 R5) — how long the whole look may take; longer leaves the place it was in not fully seen. */
+export const PROTECTED_WALK_MS = 2_000;
+
+/** Where the protected places lead through links — and the places not fully seen (any one refuses every checkout). */
+export interface ProtectedLinks {
+  readonly targets: string[];
+  readonly unseen: string[];
+}
+
 /**
  * Where `p` leads: its real path; for a link whose target is not there (yet), where that target would be (its nearest
  * folder's real path with the rest), following such links up to 40 times.
@@ -139,36 +143,94 @@ async function leadsTo(p: string): Promise<string> {
   return '/';
 }
 
-export async function protectedLinkTargets(home: string | undefined): Promise<string[]> {
+/** Whether a folder that cannot be listed is one this user cannot write either (then no turn writes there). */
+async function unwritable(folder: string): Promise<boolean> {
+  try {
+    await fs.promises.access(folder, fs.constants.W_OK);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * RN-9 (#1540, review K7' · R3 R5) — where this node's protected places lead through links, as its disk resolves them
+ * now: each place of `protectedPlacesOf` (startup and trust files, launch folders, logins) that is a link or has one on
+ * its way, and each link inside such a folder down to {@link PROTECTED_WALK_DEPTH} levels (a LaunchAgent plist, a login
+ * key folder's config, fish's `conf.d` and `functions`, a shell's `*.d` folder) — not through a linked folder: where it
+ * leads is a target itself — as its real path (a target not there yet: its nearest folder's real path with the rest — a
+ * turn could make that file). A checkout holding one would let a turn write what runs or is trusted outside the sandbox
+ * (an rc file linked into a dotfiles checkout). Fails closed, naming the place (`unseen`): a protected folder that
+ * cannot be listed (other than not being there; a subfolder this user can neither list nor write is skipped — no turn
+ * writes it either), more than {@link MAX_PROTECTED_FOLDER_ENTRIES} entries in a place, or a look past
+ * {@link PROTECTED_WALK_MS}.
+ */
+export async function protectedLinkTargets(
+  home: string | undefined,
+  options: { readonly now?: () => number } = {},
+): Promise<ProtectedLinks> {
+  const now = options.now ?? Date.now;
+  const started = now();
   const homes = await spellings(home);
   const targets = new Set<string>();
+  const unseen: string[] = [];
   for (const place of protectedPlacesOf(homes)) {
     const real = await leadsTo(place);
     if (real !== place) targets.add(real);
-    let names: string[];
     try {
       if (!(await fs.promises.stat(place)).isDirectory()) continue;
-      names = await fs.promises.readdir(place);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') targets.add('/');
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unseen.push(place);
       continue;
     }
-    if (names.length > MAX_PROTECTED_FOLDER_ENTRIES) {
-      targets.add('/');
-      continue;
-    }
-    for (const name of names) {
-      const entry = path.join(real, name);
-      try {
-        if (!(await fs.promises.lstat(entry)).isSymbolicLink()) continue;
-      } catch {
-        continue;
+    let budget = MAX_PROTECTED_FOLDER_ENTRIES;
+    let seen = true;
+    let level = [real];
+    for (let depth = 1; seen && depth <= PROTECTED_WALK_DEPTH && level.length > 0; depth += 1) {
+      const next: string[] = [];
+      for (const folder of level) {
+        if (now() - started > PROTECTED_WALK_MS) {
+          seen = false;
+          break;
+        }
+        let names: string[];
+        try {
+          names = await fs.promises.readdir(folder);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          // A subfolder gone meanwhile, or one this user can neither list nor write: nothing a turn reaches.
+          if (
+            folder !== real &&
+            (code === 'ENOENT' || ((code === 'EACCES' || code === 'EPERM') && (await unwritable(folder))))
+          ) {
+            continue;
+          }
+          seen = false;
+          break;
+        }
+        budget -= names.length;
+        if (budget < 0) {
+          seen = false;
+          break;
+        }
+        for (const name of names) {
+          const entry = path.join(folder, name);
+          let stats: fs.Stats;
+          try {
+            stats = await fs.promises.lstat(entry);
+          } catch {
+            continue;
+          }
+          if (stats.isSymbolicLink()) targets.add(await leadsTo(entry));
+          else if (stats.isDirectory() && depth < PROTECTED_WALK_DEPTH) next.push(entry);
+        }
       }
-      targets.add(await leadsTo(entry));
+      level = next;
     }
+    if (!seen) unseen.push(place);
   }
-  return [...targets];
+  return { targets: [...targets], unseen };
 }
 
 /** The kind of what `p` is itself (a link is a link), or why it could not be read. */
@@ -222,7 +284,14 @@ export async function checkNodeCheckout(
   const refused = await refusedRoot(root, places);
   if (refused) return { problem: refused };
   // Review K7' — nor where those places lead through links: a root inside such a target, a checkout holding or inside one.
-  const targets = await protectedLinkTargets(places.home);
+  const links = await protectedLinkTargets(places.home);
+  // Review R3 R5 — a protected place not fully seen may hold a link to anywhere: no checkout, naming it.
+  if (links.unseen.length > 0) {
+    return {
+      problem: `this node could not look through all of ${links.unseen[0]} (a startup or credential place: ${PROTECTED_WALK_DEPTH} levels, ${MAX_PROTECTED_FOLDER_ENTRIES} entries, ${PROTECTED_WALK_MS / 1000} s) — where its links lead is not known`,
+    };
+  }
+  const targets = links.targets;
   const rootTarget = protectedTargetOf(root, targets, 'root');
   if (rootTarget) {
     return {

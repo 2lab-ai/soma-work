@@ -893,7 +893,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // Review R3 R4 — the choose-time answer may reuse a folder's minute; the spawn's look (the profile's) never does.
       programLinks: (near) => overlapping(pathLinkFolders(cliEnv.PATH, Date.now, { reuse: true }), near),
       // Review K7' — and where its startup and credential places lead through links, near the place asked.
-      protectedLinks: async (near) => overlapping(await protectedLinkTargets(cliEnv.HOME ?? os.homedir()), near),
+      // Review R3 R5 — with the places it could not walk in full (any one refuses, named).
+      protectedLinks: async (near) => {
+        const links = await protectedLinkTargets(cliEnv.HOME ?? os.homedir());
+        return { targets: overlapping(links.targets, near), unseen: links.unseen };
+      },
     })
       .then(
         (result) => {

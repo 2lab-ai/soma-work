@@ -8,7 +8,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkNodeCheckout, type NodeCheckoutPlaces, protectedLinkTargets } from '../checkout';
+import {
+  checkNodeCheckout,
+  MAX_PROTECTED_FOLDER_ENTRIES,
+  type NodeCheckoutPlaces,
+  PROTECTED_WALK_MS,
+  protectedLinkTargets,
+} from '../checkout';
 
 let base: string;
 let home: string;
@@ -44,7 +50,8 @@ afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
 describe("review K7' — where the protected places lead", () => {
   it('names the targets: an rc file link, and a link directly inside a launch folder (even one not there yet)', async () => {
-    const targets = await protectedLinkTargets(home);
+    const { targets, unseen } = await protectedLinkTargets(home);
+    expect(unseen).toEqual([]);
     expect(targets).toContain(path.join(dotfiles, 'zsh', 'zshrc'));
     expect(targets).toContain(path.join(dotfiles, 'agents', 'x.plist'));
     expect(targets.some((t) => t.startsWith(other))).toBe(false);
@@ -55,6 +62,57 @@ describe("review K7' — where the protected places lead", () => {
       problem: expect.stringContaining(path.join(dotfiles, 'zsh', 'zshrc')),
     });
     expect(await checkNodeCheckout({ root, path: other }, places)).toMatchObject({ path: other });
+  });
+
+  // Review R3 R5 — startup reads subfolders too (fish `conf.d` and `functions`, shell `*.d` folders): links there are
+  // followed, down to three levels; a folder too big (or a look too long) to walk is not fully seen and refuses.
+  it('review R3 R5: a link in fish’s conf.d leads into a checkout — it is named and that checkout refused', async () => {
+    const fishHome = path.join(base, 'home-fish');
+    fs.mkdirSync(path.join(fishHome, '.soma-agent'), { recursive: true });
+    const fishRoot = path.join(fishHome, 'src');
+    const fishRepo = path.join(fishRoot, 'fishrc');
+    fs.mkdirSync(path.join(fishRepo, 'conf'), { recursive: true });
+    git(fishRepo, 'init', '-q');
+    fs.writeFileSync(path.join(fishRepo, 'conf', 'x.fish'), '# conf\n');
+    fs.mkdirSync(path.join(fishHome, '.config', 'fish', 'conf.d'), { recursive: true });
+    fs.symlinkSync(path.join(fishRepo, 'conf', 'x.fish'), path.join(fishHome, '.config', 'fish', 'conf.d', 'x.fish'));
+    const { targets, unseen } = await protectedLinkTargets(fishHome);
+    expect(unseen).toEqual([]);
+    expect(targets).toContain(path.join(fishRepo, 'conf', 'x.fish'));
+    expect(
+      await checkNodeCheckout(
+        { root: fishRoot, path: fishRepo },
+        { home: fishHome, agentHome: path.join(fishHome, '.soma-agent') },
+      ),
+    ).toMatchObject({ problem: expect.stringContaining(path.join(fishRepo, 'conf', 'x.fish')) });
+  });
+
+  it('review R3 R5: a protected folder too big, or a look too long, is not fully seen — every checkout refused, naming it', async () => {
+    const bigHome = path.join(base, 'home-big');
+    fs.mkdirSync(path.join(bigHome, '.soma-agent'), { recursive: true });
+    const functions = path.join(bigHome, '.config', 'fish', 'functions');
+    fs.mkdirSync(functions, { recursive: true });
+    for (let i = 0; i <= MAX_PROTECTED_FOLDER_ENTRIES; i += 1) fs.writeFileSync(path.join(functions, `f${i}.fish`), '');
+    expect((await protectedLinkTargets(bigHome)).unseen).toEqual([path.join(bigHome, '.config', 'fish')]);
+    const bigRoot = path.join(bigHome, 'src');
+    const bigRepo = path.join(bigRoot, 'r');
+    fs.mkdirSync(bigRepo, { recursive: true });
+    git(bigRepo, 'init', '-q');
+    expect(
+      await checkNodeCheckout(
+        { root: bigRoot, path: bigRepo },
+        { home: bigHome, agentHome: path.join(bigHome, '.soma-agent') },
+      ),
+    ).toMatchObject({ problem: expect.stringContaining(path.join(bigHome, '.config', 'fish')) });
+    // A clock past the limit: the place it was walking is not fully seen.
+    let t = 0;
+    const late = await protectedLinkTargets(home, {
+      now: () => {
+        t += PROTECTED_WALK_MS;
+        return t;
+      },
+    });
+    expect(late.unseen.length).toBeGreaterThan(0);
   });
 
   it('a root inside where a protected place leads is refused', async () => {

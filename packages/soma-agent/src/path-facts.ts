@@ -242,7 +242,9 @@ export async function answerPathFacts(
     /** RN-9 (review R3 R3) — the PATH the checkout's configured programs are looked up in (the CLI's). */
     readonly programPath?: string;
     /** RN-9 (review K7') — where its protected places lead through links, near a place (`protectedLinks`). */
-    readonly protectedLinks?: (near: string) => Promise<readonly string[]>;
+    readonly protectedLinks?: (
+      near: string,
+    ) => Promise<{ readonly targets: readonly string[]; readonly unseen: readonly string[] }>;
   },
 ): Promise<Record<string, string>> {
   const query = decodePathFactsQuery(params);
@@ -278,7 +280,9 @@ export async function answerPathFacts(
     ...(query.programLinks !== undefined && options.programLinks
       ? { programLinks: [...options.programLinks(query.programLinks)] }
       : {}),
-    ...(protectedLinks ? { protectedLinks: [...protectedLinks] } : {}),
+    ...(protectedLinks
+      ? { protectedLinks: [...protectedLinks.targets], protectedUnseen: [...protectedLinks.unseen] }
+      : {}),
   });
 }
 

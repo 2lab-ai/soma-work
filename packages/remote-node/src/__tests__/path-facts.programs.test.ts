@@ -69,8 +69,15 @@ describe("RN-9 (review K7') — where the protected places lead, near a place", 
     const query = decodePathFactsQuery(encodePathFactsQuery({ paths: [], protectedLinks: '/n/src/dotfiles' }));
     expect(query).toEqual({ paths: [], protectedLinks: '/n/src/dotfiles' });
     const targets = ['/n/src/dotfiles/zsh/zshrc'];
-    const answer = decodePathFactsAnswer(encodePathFactsAnswer(query, { paths: [], protectedLinks: targets }), query);
+    // Review R3 R5 — with the protected places the node could not walk in full.
+    const unseen = ['/n/home/.config/fish'];
+    const answer = decodePathFactsAnswer(
+      encodePathFactsAnswer(query, { paths: [], protectedLinks: targets, protectedUnseen: unseen }),
+      query,
+    );
     expect(answer.protectedLinks).toEqual(targets);
+    expect(answer.protectedUnseen).toEqual(unseen);
     expect(() => decodePathFactsAnswer({}, query)).toThrow(/incomplete/);
+    expect(() => decodePathFactsAnswer({ protectedLinks: JSON.stringify(targets) }, query)).toThrow(/incomplete/);
   });
 });

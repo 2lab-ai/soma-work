@@ -172,7 +172,12 @@ function rootPlaceProblem(root: string, places: ClosedPlaces): string | undefine
  */
 function linkedPlaceProblem(p: string, facts: PathFactsAnswer, kind: 'root' | 'checkout'): string | undefined {
   const targets = facts.protectedLinks;
-  if (!targets) return INCOMPLETE_TEXT;
+  if (!targets || !facts.protectedUnseen) return INCOMPLETE_TEXT;
+  // Review R3 R5 — a protected place the node could not walk in full may hold a link to anywhere.
+  const unseen = facts.protectedUnseen[0];
+  if (unseen !== undefined) {
+    return `노드가 시작 · 자격 파일 자리 \`${unseen}\`를 다 살펴보지 못했습니다(3단계 · 2048개 · 2초 안에) — 그 안의 링크가 어디로 가는지 몰라 고르지 않습니다. 그 폴더를 줄이고 다시 해 보세요`;
+  }
   const target = protectedTargetOf(p, targets, kind);
   if (!target) return undefined;
   const what = kind === 'root' ? '허용 루트' : '체크아웃';
