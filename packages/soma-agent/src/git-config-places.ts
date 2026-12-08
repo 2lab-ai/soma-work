@@ -276,8 +276,27 @@ function programAt(word: string, search: ProgramSearch, first: readonly string[]
   return { places: [...new Set(places)] };
 }
 
-/** The program a shell command `command` runs first, placed — or why not for certain. */
+/**
+ * The programs a shell command runs, placed: each command of a plain pipeline or list (`diff-so-fancy | less -R`) —
+ * only when nothing in it is quoted, nested or redirected (then the separators are what they look like) — or why not
+ * for certain.
+ */
 function shellProgram(command: string, search: ProgramSearch): Placed {
+  if (!/[;&|]/.test(command)) return oneShellProgram(command, search);
+  if (/['"`()<>\n\r\\]/.test(command)) return { unsure: 'it is more than one plain command' };
+  const places: string[] = [];
+  for (const part of command.split(/\|\||&&|[|;&]/)) {
+    if (part.trim() === '') continue;
+    const placed = oneShellProgram(part, search);
+    if ('unsure' in placed) return placed;
+    places.push(...placed.places);
+  }
+  if (places.length === 0) return { unsure: 'it names no program' };
+  return { places: [...new Set(places)] };
+}
+
+/** The program one plain shell command runs, placed — or why not for certain. */
+function oneShellProgram(command: string, search: ProgramSearch): Placed {
   const first = firstWord(command);
   if ('unsure' in first) return first;
   const name = path.basename(first.word);

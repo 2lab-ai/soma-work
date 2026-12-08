@@ -104,15 +104,15 @@ describe("review K7' — where the protected places lead", () => {
         { home: bigHome, agentHome: path.join(bigHome, '.soma-agent') },
       ),
     ).toMatchObject({ problem: expect.stringContaining(path.join(bigHome, '.config', 'fish')) });
-    // A clock past the limit: the place it was walking is not fully seen.
+    // A clock past the limit at every look: the place being walked is not fully seen.
     let t = 0;
     const late = await protectedLinkTargets(home, {
       now: () => {
-        t += PROTECTED_WALK_MS;
+        t += 2 * PROTECTED_WALK_MS;
         return t;
       },
     });
-    expect(late.unseen.length).toBeGreaterThan(0);
+    expect(late.unseen).toContain(path.join(home, 'Library', 'LaunchAgents'));
   });
 
   it('a root inside where a protected place leads is refused', async () => {

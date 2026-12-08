@@ -208,6 +208,13 @@ describe("review K8' — the checkout's git setup, read by the node at every spa
       problem: expect.stringMatching(/core\.editor.*certain/),
     });
     git(repo, 'config', '--unset', 'core.editor');
+    // A plain pipeline: each of its programs is placed — one in the checkout refuses.
+    git(repo, 'config', 'core.pager', 'cat | ./fmt');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
+      problem: expect.stringMatching(/core\.pager.*fmt/),
+    });
+    git(repo, 'config', 'core.pager', 'cat | less -R');
+    expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({ path: repo });
     git(repo, 'config', 'diff.x.textconv', 'cat $(pwd)/conv');
     expect(await checkNodeCheckout({ root, path: repo }, places)).toMatchObject({
       problem: expect.stringMatching(/diff\.x\.textconv.*certain/),

@@ -110,7 +110,7 @@ export async function refusedRoot(root: string, places: NodeCheckoutPlaces): Pro
 export const MAX_PROTECTED_FOLDER_ENTRIES = 2048;
 /** RN-9 (review R3 R5) — how many levels of a protected folder are looked through (fish `conf.d`, a shell `*.d`). */
 export const PROTECTED_WALK_DEPTH = 3;
-/** RN-9 (review R3 R5) — how long the whole look may take; longer leaves the place it was in not fully seen. */
+/** RN-9 (review R3 R5) — how long the look into one protected place may take; longer leaves it not fully seen. */
 export const PROTECTED_WALK_MS = 2_000;
 
 /** Where the protected places lead through links — and the places not fully seen (any one refuses every checkout). */
@@ -162,7 +162,7 @@ async function unwritable(folder: string): Promise<boolean> {
  * turn could make that file). A checkout holding one would let a turn write what runs or is trusted outside the sandbox
  * (an rc file linked into a dotfiles checkout). Fails closed, naming the place (`unseen`): a protected folder that
  * cannot be listed (other than not being there; a subfolder this user can neither list nor write is skipped — no turn
- * writes it either), more than {@link MAX_PROTECTED_FOLDER_ENTRIES} entries in a place, or a look past
+ * writes it either), more than {@link MAX_PROTECTED_FOLDER_ENTRIES} entries in a place, or a look into one place past
  * {@link PROTECTED_WALK_MS}.
  */
 export async function protectedLinkTargets(
@@ -170,7 +170,6 @@ export async function protectedLinkTargets(
   options: { readonly now?: () => number } = {},
 ): Promise<ProtectedLinks> {
   const now = options.now ?? Date.now;
-  const started = now();
   const homes = await spellings(home);
   const targets = new Set<string>();
   const unseen: string[] = [];
@@ -184,6 +183,7 @@ export async function protectedLinkTargets(
       if (code !== 'ENOENT' && code !== 'ENOTDIR') unseen.push(place);
       continue;
     }
+    const started = now();
     let budget = MAX_PROTECTED_FOLDER_ENTRIES;
     let seen = true;
     let level = [real];
@@ -194,9 +194,9 @@ export async function protectedLinkTargets(
           seen = false;
           break;
         }
-        let names: string[];
+        let names: fs.Dirent[];
         try {
-          names = await fs.promises.readdir(folder);
+          names = await fs.promises.readdir(folder, { withFileTypes: true });
         } catch (error) {
           const code = (error as NodeJS.ErrnoException)?.code;
           // A subfolder gone meanwhile, or one this user can neither list nor write: nothing a turn reaches.
@@ -215,15 +215,18 @@ export async function protectedLinkTargets(
           break;
         }
         for (const name of names) {
-          const entry = path.join(folder, name);
-          let stats: fs.Stats;
-          try {
-            stats = await fs.promises.lstat(entry);
-          } catch {
-            continue;
+          const entry = path.join(folder, name.name);
+          // The kind the listing gives; a file system that gives none is asked (`lstat`).
+          let kind: fs.Dirent | fs.Stats = name;
+          if (!name.isFile() && !name.isDirectory() && !name.isSymbolicLink()) {
+            try {
+              kind = await fs.promises.lstat(entry);
+            } catch {
+              continue;
+            }
           }
-          if (stats.isSymbolicLink()) targets.add(await leadsTo(entry));
-          else if (stats.isDirectory() && depth < PROTECTED_WALK_DEPTH) next.push(entry);
+          if (kind.isSymbolicLink()) targets.add(await leadsTo(entry));
+          else if (kind.isDirectory() && depth < PROTECTED_WALK_DEPTH) next.push(entry);
         }
       }
       level = next;

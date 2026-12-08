@@ -33,6 +33,18 @@ describe('review R3 R3 — the program a configured command runs', () => {
     expect(firstWord(command)).toHaveProperty('unsure');
   });
 
+  it('a plain pipeline places each program; a quoted or nested one is not certain', () => {
+    const entries = parseGitConfigList(
+      'file:.git/config\0core.pager\ncat | /usr/bin/less -R\0file:.git/config\0pager.log\ncat | sh -c "x"\0',
+    );
+    const [pager, log] = programPlaces(entries, { cwd: '/n/repo', pathEnv: '/bin:/usr/bin' });
+    expect(pager).toMatchObject({
+      key: 'core.pager',
+      places: expect.arrayContaining([expect.stringMatching(/\/less$/)]),
+    });
+    expect(log).toEqual({ key: 'pager.log', unsure: 'it is more than one plain command' });
+  });
+
   it('a launcher, an interpreter and a valueless key: unsure, unsure, nothing to run', () => {
     const entries = parseGitConfigList(
       'file:.git/config\0core.editor\nenv EDITOR=x vi\0file:.git/config\0alias.t\n!python3 t.py\0file:.git/config\0pager.log\0',
