@@ -133,12 +133,17 @@ export function ownNodePlacement(
 
 /**
  * One of `userId`'s own live nodes by its id or name (case-insensitive); with no reference, the person's only node.
- * Never anyone else's.
+ * Never anyone else's. Two nodes may share a name (a Mac installed again after a failed first try keeps the earlier,
+ * never-connected row): by name the one node seen online is taken; when the name cannot tell them apart (none online,
+ * more than one, or a state that could not be read) nothing is guessed — the answer asks for an id and lists each
+ * name, id and state (🟢 online · ⚪ offline · ❔ unknown — symbols, so the list reads the same in every language).
+ * `exactId`: an id only, no name (the settings page sends ids).
  */
 export function findOwnNode(
   directory: UserNodeDirectory,
   userId: string,
   ref: string | undefined,
+  options: { readonly exactId?: boolean } = {},
 ): { readonly ok: true; readonly node: UserNode } | { readonly ok: false; readonly reason: string } {
   let mine: UserNode[];
   try {
@@ -149,17 +154,42 @@ export function findOwnNode(
   if (mine.length === 0) {
     return { ok: false, reason: '등록한 노드가 없습니다 — `agent install`로 내 맥을 노드로 등록하세요.' };
   }
+  // One read of each node's state: the choice and the list shown stand on the same observation.
+  const state = new Map<string, boolean | undefined>();
+  const stateOf = (n: UserNode): boolean | undefined => {
+    if (!state.has(n.id)) {
+      try {
+        state.set(n.id, directory.isOnline(n.id) === true);
+      } catch {
+        state.set(n.id, undefined);
+      }
+    }
+    return state.get(n.id);
+  };
+  const mark = (n: UserNode) => {
+    const s = stateOf(n);
+    return s === true ? '🟢' : s === false ? '⚪' : '❔';
+  };
+  const listed = (nodes: readonly UserNode[]) => nodes.map((n) => `\`${n.name}\` \`${n.id}\` ${mark(n)}`).join(', ');
   if (ref === undefined || ref === '') {
     if (mine.length === 1) return { ok: true, node: mine[0] };
-    return {
-      ok: false,
-      reason: `노드가 ${mine.length}대입니다 — 이름을 붙여 주세요 (${mine.map((n) => `\`${n.name}\``).join(', ')}).`,
-    };
+    // Each with its id: a name may repeat, or be another node's id (the id would win when typed back).
+    return { ok: false, reason: `노드가 ${mine.length}대입니다 — 이름이나 id를 붙여 주세요 (${listed(mine)}).` };
   }
+  const byId = mine.find((n) => n.id === ref);
+  if (byId) return { ok: true, node: byId };
+  if (options.exactId) return { ok: false, reason: `내 노드 중에 \`${ref}\`가 없습니다.` };
   const wanted = ref.toLowerCase();
-  const node = mine.find((n) => n.id === ref) ?? mine.find((n) => n.name.toLowerCase() === wanted);
-  if (!node) return { ok: false, reason: `내 노드 중에 \`${ref}\`가 없습니다.` };
-  return { ok: true, node };
+  const named = mine.filter((n) => n.name.toLowerCase() === wanted);
+  if (named.length === 0) return { ok: false, reason: `내 노드 중에 \`${ref}\`가 없습니다.` };
+  if (named.length === 1) return { ok: true, node: named[0] };
+  const states = named.map(stateOf);
+  const live = named.filter((_n, i) => states[i] === true);
+  if (live.length === 1 && !states.includes(undefined)) return { ok: true, node: live[0] };
+  return {
+    ok: false,
+    reason: `\`${ref}\` 이름의 노드가 ${named.length}대입니다 — id로 골라 주세요 (${listed(named)}).`,
+  };
 }
 
 /** The person's first own node that is online now, else their first (oldest) one; never anyone else's. */
@@ -619,12 +649,13 @@ export function setDefaultRunLocation(
   defaults: RunLocationDefaults,
   userId: string,
   ref: string | null,
+  options: { readonly exactId?: boolean } = {},
 ): { readonly ok: true; readonly node?: UserNode } | { readonly ok: false; readonly reason: string } {
   if (ref === null) {
     defaults.set(userId, undefined);
     return { ok: true };
   }
-  const found = findOwnNode(directory, userId, ref);
+  const found = findOwnNode(directory, userId, ref, options);
   if (!found.ok) return found;
   if (defaults.set(userId, found.node.id) === false) return { ok: false, reason: NO_SETTINGS_RECORD_TEXT };
   return { ok: true, node: found.node };

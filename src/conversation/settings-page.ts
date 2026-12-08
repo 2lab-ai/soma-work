@@ -35,6 +35,7 @@ import { SECRETS_CLIENT_JS, SECRETS_TAB_CSS, SECRETS_TAB_HTML } from './settings
 import { SERVER_TOOLS_CLIENT_JS, SERVER_TOOLS_TAB_CSS, SERVER_TOOLS_TAB_HTML } from './settings-server-tools-tab';
 import { SKILLS_CLIENT_JS, SKILLS_TAB_CSS, SKILLS_TAB_HTML } from './settings-skills-tab';
 import { TASK_QUEUE_CLIENT_JS, TASK_QUEUE_TAB_CSS, TASK_QUEUE_TAB_HTML } from './settings-task-queue-tab';
+import { TOKEN_ALERT_CLIENT_JS, TOKEN_ALERT_TAB_CSS, TOKEN_ALERT_TAB_HTML } from './settings-token-alert-tab';
 import { WORKERS_CLIENT_JS, WORKERS_TAB_CSS, WORKERS_TAB_HTML } from './settings-workers-tab';
 import { soundClientJs } from './sound-client';
 import { themeClientJs } from './theme-client';
@@ -67,6 +68,8 @@ export const SETTINGS_TABS: SettingsPageTab[] = [
   { id: 'workers', label: '작업 워커', icon: 'tree', adminOnly: true },
   // Claude Code 키: who may take their llmux key out with `key` (off for everyone by default) — admins only.
   { id: 'llmux-keys', label: 'Claude Code 키', icon: 'user', adminOnly: true },
+  // 토큰 알림: each provider's hourly pace and when it runs out; where the alert goes and whom it calls — admins only.
+  { id: 'token-alert', label: '토큰 알림', icon: 'alert', adminOnly: true },
   // 대시보드 화면 (SSOT 2026-11-02, .prd/21): the surface editor — card, open card, detail card, thread card.
   { id: 'layout', label: '대시보드 화면', icon: 'board' },
   // 받아쓰기 (SSOT 2026-11-02, epic #737): this device's engine — kept in this browser only — and its recogniser's details.
@@ -751,7 +754,7 @@ function preferencesTab(): string {
 </div>`;
 }
 
-// Tab hooks: a tab loads its data the first time it is shown.
+// Tab hooks: a tab loads its data the first time it is shown (노드: every time, and while open — ndShown).
 const TAB_HOOKS_JS = String.raw`
 function onTabShown(id) {
   if (id === 'memory' && !_memLoaded) loadMemory();
@@ -762,7 +765,8 @@ function onTabShown(id) {
   if (id === 'task-queue' && !_tqLoaded) loadTaskQueue();
   if (id === 'workers' && !_wkLoaded) loadWorkers();
   if (id === 'llmux-keys' && !_lkLoaded) loadLlmuxKeys();
-  if (id === 'nodes' && !_ndLoaded && typeof loadNodes === 'function') loadNodes();
+  if (id === 'token-alert' && !_taLoaded) loadTokenAlert();
+  if (id === 'nodes' && typeof ndShown === 'function') ndShown();
   if (id === 'layout' && !_layLoaded) loadLayout();
   if (id === 'dictation' && !_dicLoaded) loadDictationTab();
 }
@@ -791,7 +795,7 @@ export function renderSettingsPage(tabs: SettingsPageTab[] = SETTINGS_TABS): str
 <style id="ui-kit">
 ${uiLibKitCss()}
 </style>
-<style>${SETTINGS_PAGE_CSS}${MEMORY_TAB_CSS}${PROJECT_TAB_CSS}${SKILLS_TAB_CSS}${SECRETS_TAB_CSS}${SERVER_TOOLS_TAB_CSS}${TASK_QUEUE_TAB_CSS}${WORKERS_TAB_CSS}${LLMUX_KEYS_TAB_CSS}${nodes ? NODES_TAB_CSS : ''}${LAYOUT_TAB_CSS}${DICTATION_TAB_CSS}</style>
+<style>${SETTINGS_PAGE_CSS}${MEMORY_TAB_CSS}${PROJECT_TAB_CSS}${SKILLS_TAB_CSS}${SECRETS_TAB_CSS}${SERVER_TOOLS_TAB_CSS}${TASK_QUEUE_TAB_CSS}${WORKERS_TAB_CSS}${LLMUX_KEYS_TAB_CSS}${TOKEN_ALERT_TAB_CSS}${nodes ? NODES_TAB_CSS : ''}${LAYOUT_TAB_CSS}${DICTATION_TAB_CSS}</style>
 <!-- Tokens — @2lab.ai/ui is the single source, as on the dashboard (P10, P9): its tokens.css puts every
      --ui-* on :root and [data-theme="light|dark"], and the page's names are aliases of them. -->
 <style id="ui-tokens">
@@ -814,6 +818,7 @@ ${SERVER_TOOLS_TAB_HTML}
 ${TASK_QUEUE_TAB_HTML}
 ${WORKERS_TAB_HTML}
 ${LLMUX_KEYS_TAB_HTML}
+${TOKEN_ALERT_TAB_HTML}
 ${nodes ? NODES_TAB_HTML : ''}
 ${LAYOUT_TAB_HTML}
 ${DICTATION_TAB_HTML}
@@ -829,7 +834,7 @@ ${DICTATION_TAB_HTML}
     </div>
   </form>
 </dialog>
-<script>${MEMORY_CLIENT_JS}${PROJECT_CLIENT_JS}${SKILLS_CLIENT_JS}${SECRETS_CLIENT_JS}${SERVER_TOOLS_CLIENT_JS}${TASK_QUEUE_CLIENT_JS}${WORKERS_CLIENT_JS}${LLMUX_KEYS_CLIENT_JS}${nodes ? NODES_CLIENT_JS : ''}${VIEW_LAYOUT_CLIENT_JS}${LAYOUT_CLIENT_JS}${DICTATION_PREF_JS}${DICTATION_SERVER_JS}${DICTATION_BROWSER_JS}${DICTATION_CLIENT_JS}${TAB_HOOKS_JS}${SETTINGS_CLIENT_JS}</script>
+<script>${MEMORY_CLIENT_JS}${PROJECT_CLIENT_JS}${SKILLS_CLIENT_JS}${SECRETS_CLIENT_JS}${SERVER_TOOLS_CLIENT_JS}${TASK_QUEUE_CLIENT_JS}${WORKERS_CLIENT_JS}${LLMUX_KEYS_CLIENT_JS}${TOKEN_ALERT_CLIENT_JS}${nodes ? NODES_CLIENT_JS : ''}${VIEW_LAYOUT_CLIENT_JS}${LAYOUT_CLIENT_JS}${DICTATION_PREF_JS}${DICTATION_SERVER_JS}${DICTATION_BROWSER_JS}${DICTATION_CLIENT_JS}${TAB_HOOKS_JS}${SETTINGS_CLIENT_JS}</script>
 <script type="module" src="/dashboard/ui/app-bar.js?v=${UI_LIB_VERSION}"></script>
 <script type="module" src="/dashboard/ui/setting-row.js?v=${UI_LIB_VERSION}"></script>
 <!-- <ui-settings-nav> and the library's own row filter (applySettingsFilter) for the page script's applyFilter. -->

@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { checkCronPromptValues } from 'somalib/cron/cron-condition';
 import { type CronJobPatch, CronStorage, isValidCronExpression, isValidCronName } from 'somalib/cron/cron-storage';
 import { isAdminUser } from '../../admin-utils';
 import { DATA_DIR } from '../../env-paths';
@@ -91,6 +92,11 @@ export class CronEditViewSubmissionHandler {
       // 4000-char storage cap is reachable only via the text command / MCP.
       if (!prompt || prompt.length > 3000) {
         errors[CRON_EDIT_PROMPT_BLOCK] = '프롬프트는 1-3000자여야 합니다 (더 길게는 cron prompt 명령).';
+      } else {
+        // A `${ … }` value that cannot be computed would stop every fire — refused now, as cron_update does.
+        const values = checkCronPromptValues(prompt);
+        if (!values.ok)
+          errors[CRON_EDIT_PROMPT_BLOCK] = `프롬프트 값을 계산할 수 없어요: ${values.error}`.slice(0, 150);
       }
       if (Object.keys(errors).length > 0) {
         await ack({ response_action: 'errors', errors });

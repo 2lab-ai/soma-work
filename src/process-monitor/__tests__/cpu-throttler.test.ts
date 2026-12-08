@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { runReadOnly } from '@soma/common/process-sampler/read-only';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CpuThrottler, createThrottleReader, parseThrottleRows, THROTTLE_PERIOD_MS } from '../cpu-throttler';
-import { runReadOnly } from '../index';
 import type { ProcessSample, SessionProcessDetail } from '../types';
 
 /**

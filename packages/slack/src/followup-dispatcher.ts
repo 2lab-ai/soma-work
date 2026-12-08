@@ -285,7 +285,7 @@ export interface FollowupQueuePort {
   markConsumed(sessionKey: string, uuid: string): FollowupOpResult;
   /** `steered → queued` at the same seq. The returned item carries the NEW epoch a reserve must use. */
   unsteer(sessionKey: string, uuid: string, reason?: string): FollowupOpResult;
-  /** `resolved (consumed) → queued`: the reading turn's settlement said the message was discarded. */
+  /** `resolved (consumed) → queued`: the reading turn failed and dropped the SDK session (06 §6.12). */
   reopenConsumed(sessionKey: string, uuid: string, reason?: string): FollowupOpResult;
   /** End-of-turn sweep: every `steered` item of the session back to `queued`, returned. */
   unsteerAll(sessionKey: string, reason: string): FollowupItem[];
@@ -425,6 +425,18 @@ export class FollowupDispatcher {
 
   drainHalt(sessionKey: string): DrainHalt | undefined {
     return this.halts.get(sessionKey);
+  }
+
+  /**
+   * The halt that keeps new work out of the LIVE run too, or `undefined` (06 §6.13). A
+   * {@link DrainHalt.withoutItem} error only holds the next drain until a healthy run lifts it: the run
+   * live while it stands is the lane's next attempt (the host's retry, a person's message), so a message
+   * handed to it is settled by that run like any other steer. Every other halt waits for a person — a
+   * Retry, a Resume, an answer, a grant — and keeps the steer out as well.
+   */
+  steerBlockingHalt(sessionKey: string): DrainHalt | undefined {
+    const halt = this.halts.get(sessionKey);
+    return halt?.withoutItem === true ? undefined : halt;
   }
 
   /**
@@ -747,9 +759,10 @@ export class FollowupDispatcher {
   }
 
   /**
-   * The settlement of the turn that read a message says it was discarded: the
-   * row the read receipt closed goes back in line (`FollowupQueue.reopenConsumed`).
-   * Same pass-through discipline as `markConsumed`.
+   * The turn that read a message failed and its error handling dropped the SDK
+   * session: the row the read receipt closed goes back in line
+   * (`FollowupQueue.reopenConsumed`, 06 §6.12). Same pass-through discipline as
+   * `markConsumed`.
    */
   reopenConsumed(sessionKey: string, uuid: string, reason: string): FollowupOpResult {
     const result = this.deps.queue.reopenConsumed(sessionKey, uuid, reason);

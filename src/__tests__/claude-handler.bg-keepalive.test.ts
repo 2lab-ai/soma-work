@@ -61,7 +61,6 @@ import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-pro
 import { STEER_SETTLEMENT_SUBTYPE } from '../agent-runtime/steer-settlement';
 import {
   BG_FOLLOWUP_GRACE_MS,
-  BG_KEEPALIVE_HARD_CEILING_FACTOR,
   ClaudeHandler,
   HOST_LAG_WATCH_MS,
   KEEPALIVE_BACKSTOP_IDLE_MS,
@@ -1096,7 +1095,7 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     }
   });
 
-  // Review (PR #1428): a person talking into a hold only a shell keeps must not push the idle cap out to the ceiling.
+  // Review (PR #1428): a person talking into a hold only a shell keeps must not push the idle cap out.
   it('a steer answered while only a shell holds the turn does not re-arm the idle cap (#1425)', async () => {
     vi.useFakeTimers();
     vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
@@ -1335,56 +1334,130 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     }
   });
 
-  // RoL review (PR #1428): the ceiling firing over an idle cap held for a running turn stops the tasks once.
-  it('the ceiling over an idle cap held for a running turn stops the tasks and notes it exactly once (#1425)', async () => {
+  /**
+   * #1425 — a hold only a shell keeps; a person's steer opens a turn that runs until `finish`, sending one frame per
+   * `beat`. Every later send (the host's cap note) gets its own turn, echoing its uuid.
+   */
+  function installShellHoldWithLongTurn(cli: FakeCli) {
+    const pulledPastOpening = deferred();
+    const turnStarted = deferred();
+    const finish = deferred();
+    let pulse = deferred();
+    let pulled = deferred();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield* openingTurnHead([{ task_id: 'bash-1', task_type: 'local_bash', description: 'dev server' }]);
+      yield openingResult(cli.opening?.uuid);
+      pulledPastOpening.resolve();
+      cli.received.push((await inputs.next()).value);
+      yield INIT;
+      yield assistantText('a very long answer');
+      turnStarted.resolve();
+      for (;;) {
+        const which = await Promise.race([
+          pulse.promise.then(() => 'pulse' as const),
+          finish.promise.then(() => 'finish' as const),
+        ]);
+        if (which === 'finish') break;
+        pulse = deferred();
+        yield assistantText('still working');
+        const p = pulled;
+        pulled = deferred();
+        p.resolve();
+      }
+      yield successResult({ result: 'DONE', num_turns: 1, uuid: 'steer-result-uuid', user_message_uuid: 'u-steer' });
+      for (;;) {
+        const next = await inputs.next();
+        if (next.done) break;
+        const sent = next.value as { uuid?: string };
+        cli.received.push(sent);
+        yield INIT;
+        yield assistantText('REPORTED');
+        yield successResult({ result: 'REPORTED', num_turns: 1, uuid: 'note-result', user_message_uuid: sent.uuid });
+      }
+      cli.inputEnded = true;
+    });
+    return {
+      pulledPastOpening: pulledPastOpening.promise,
+      turnStarted: turnStarted.promise,
+      async beat() {
+        const p = pulled.promise;
+        pulse.resolve();
+        await p;
+      },
+      finish: () => finish.resolve(),
+    };
+  }
+
+  // RoL review (PR #1428): an idle cap held for a running turn stops the tasks once. No ceiling cuts that turn: a
+  // turn still running is work, however long it runs.
+  it('an idle cap held for a running turn waits for it however long, then stops the tasks and notes it once (#1425)', async () => {
     vi.useFakeTimers();
     vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     const info = vi.spyOn(Logger.prototype, 'info').mockImplementation(() => {});
     try {
       const cli = newFakeCli();
-      const pulledPastOpening = deferred();
-      const turnStarted = deferred();
-      const finishTurn = deferred();
       const handler = newHandler();
-      installScriptedQuery(cli, async function* (inputs) {
-        await readOpening(inputs, cli);
-        yield* openingTurnHead([{ task_id: 'bash-1', task_type: 'local_bash', description: 'dev server' }]);
-        yield openingResult(cli.opening?.uuid);
-        pulledPastOpening.resolve();
-        cli.received.push((await inputs.next()).value);
-        yield INIT;
-        yield assistantText('a very long answer');
-        turnStarted.resolve();
-        await finishTurn.promise;
-        yield successResult({ result: 'DONE', num_turns: 1, uuid: 'steer-result-uuid', user_message_uuid: 'u-steer' });
-        // Every later send (the host's cap note) gets its own turn, echoing its uuid.
-        for (;;) {
-          const next = await inputs.next();
-          if (next.done) break;
-          const sent = next.value as { uuid?: string };
-          cli.received.push(sent);
-          yield INIT;
-          yield assistantText('REPORTED');
-          yield successResult({ result: 'REPORTED', num_turns: 1, uuid: 'note-result', user_message_uuid: sent.uuid });
-        }
-        cli.inputEnded = true;
-      });
+      const turn = installShellHoldWithLongTurn(cli);
 
       const framesPromise = collect(startTurn(handler));
-      await pulledPastOpening.promise;
+      await turn.pulledPastOpening;
       await vi.advanceTimersByTimeAsync(CAP_MS - 60_000);
       expect(handler.steerTurn(SESSION_KEY, { uuid: 'u-steer', text: 'status?' })).toBe(true);
-      await turnStarted.promise;
-      // The idle cap comes due mid-turn (held), then the ceiling fires while the turn still runs.
-      await vi.advanceTimersByTimeAsync(CAP_MS * BG_KEEPALIVE_HARD_CEILING_FACTOR);
-      expect(cli.stopTask).toHaveBeenCalledTimes(1);
+      await turn.turnStarted;
+      // The idle cap comes due mid-turn (held); the turn keeps working past the old 8x ceiling and nothing stops.
+      const step = CAP_MS / 2;
+      for (let elapsed = 0; elapsed < CAP_MS * 20; elapsed += step) {
+        await vi.advanceTimersByTimeAsync(step);
+        expect(cli.stopTask).not.toHaveBeenCalled();
+        await turn.beat();
+      }
 
-      finishTurn.resolve();
+      turn.finish();
       await vi.advanceTimersByTimeAsync(BG_FOLLOWUP_GRACE_MS + 1);
       await framesPromise;
       expect(cli.stopTask).toHaveBeenCalledTimes(1);
       expect(cli.stopTask).toHaveBeenCalledWith('bash-1');
+      const notes = cli.received.filter((m) => JSON.stringify(m).includes('[host: keepalive cap]'));
+      expect(notes).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  // Review (PR #1640): with no ceiling, a running turn that goes silent must still be bounded — by silence.
+  it('an idle cap held for a running turn stops the tasks once that turn goes silent for the cap (#1425)', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(Logger.prototype, 'info').mockImplementation(() => {});
+    try {
+      const cli = newFakeCli();
+      const handler = newHandler();
+      const turn = installShellHoldWithLongTurn(cli);
+
+      const framesPromise = collect(startTurn(handler));
+      await turn.pulledPastOpening;
+      await vi.advanceTimersByTimeAsync(CAP_MS - 60_000);
+      expect(handler.steerTurn(SESSION_KEY, { uuid: 'u-steer', text: 'status?' })).toBe(true);
+      await turn.turnStarted;
+      // The idle cap comes due 60 s later and waits for the turn. Half a cap after that the turn sends one frame —
+      // the silence counts from there — then nothing.
+      await vi.advanceTimersByTimeAsync(60_000 + CAP_MS / 2);
+      expect(cli.stopTask).not.toHaveBeenCalled();
+      await turn.beat();
+      await vi.advanceTimersByTimeAsync(CAP_MS - 1);
+      expect(cli.stopTask).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cli.stopTask).toHaveBeenCalledTimes(1);
+      expect(cli.stopTask).toHaveBeenCalledWith('bash-1');
+
+      turn.finish();
+      await vi.advanceTimersByTimeAsync(BG_FOLLOWUP_GRACE_MS + 1);
+      await framesPromise;
+      expect(cli.stopTask).toHaveBeenCalledTimes(1);
       const notes = cli.received.filter((m) => JSON.stringify(m).includes('[host: keepalive cap]'));
       expect(notes).toHaveLength(1);
     } finally {
@@ -2679,8 +2752,8 @@ describe('ClaudeHandler: a late result does not cut a notification turn of a bac
  * cap fired exactly 30 minutes after the hold began, and `stopTask` killed it.
  * The CLI reported it as "was stopped by user"; the model told the user they had
  * stopped it. The cap now re-arms on every activity frame while the turn is held
- * and fires only after SOMA_BG_KEEPALIVE_MAX_MS of silence, under a hard ceiling
- * of BG_KEEPALIVE_HARD_CEILING_FACTOR times that.
+ * and fires only after SOMA_BG_KEEPALIVE_MAX_MS of silence. Since 2026-12-08
+ * there is no age ceiling at all: work that keeps moving is never stopped.
  */
 describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => {
   beforeEach(() => {
@@ -2694,15 +2767,20 @@ describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => 
   });
 
   /** A held turn whose agent emits one frame per `pulse()`, until `finish()`. */
-  function installWorkingAgent(cli: FakeCli, frame: Record<string, unknown> = SUBAGENT_ASSISTANT) {
+  function installWorkingAgent(
+    cli: FakeCli,
+    frame: Record<string, unknown> = SUBAGENT_ASSISTANT,
+    tasks: Array<Record<string, unknown>> = [agentTask(AGENT_ID)],
+  ) {
     const pulledPastOpening = deferred();
     let pulse = deferred();
     let pulled = deferred();
     let finished = false;
     const finish = deferred();
+    const taskIds = tasks.map((t) => String(t.task_id));
     installScriptedQuery(cli, async function* (inputs) {
       await readOpening(inputs, cli);
-      yield* openingTurnHead([agentTask(AGENT_ID)]);
+      yield* openingTurnHead(tasks);
       yield openingResult(cli.opening?.uuid);
       const drained = drainInputs(inputs, cli);
       pulledPastOpening.resolve();
@@ -2725,9 +2803,9 @@ describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => 
       }
       if (finished) {
         yield level([]);
-        yield taskNotification(AGENT_ID, 'completed');
+        for (const id of taskIds) yield taskNotification(id, 'completed');
       } else {
-        yield taskNotification(AGENT_ID, 'stopped');
+        for (const id of taskIds) yield taskNotification(id, 'stopped');
         yield level([]);
       }
       yield INIT;
@@ -3260,7 +3338,80 @@ describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => 
     }
   });
 
-  it('stops an agent that never goes silent at the hard ceiling', async () => {
+  const FLOW_ID = 'flow-1';
+  const flowTask = { task_id: FLOW_ID, task_type: 'local_workflow', description: 'workflow' };
+  /** A workflow's own progress report: the CLI sends one as its agents move (shells send none). */
+  const workflowProgress = {
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: FLOW_ID,
+    description: 'workflow: phase 2',
+    usage: { total_tokens: 1, tool_uses: 1, duration_ms: 1 },
+    session_id: 'sess-1',
+    uuid: 'flow-progress-uuid',
+  };
+
+  // Review (PR #1640): a workflow's agents have no task of their own — its `task_progress` is the only sign it works.
+  it('never stops a workflow that keeps reporting progress; only silence stops it', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(Logger.prototype, 'info').mockImplementation(() => {});
+    try {
+      const cli = newFakeCli();
+      const flow = installWorkingAgent(cli, workflowProgress, [flowTask]);
+      const framesPromise = collect(startTurn(newHandler()));
+      await flow.pulledPastOpening;
+
+      const step = CAP_MS / 2;
+      for (let elapsed = 0; elapsed < CAP_MS * 20; elapsed += step) {
+        await vi.advanceTimersByTimeAsync(step);
+        expect(cli.stopTask).not.toHaveBeenCalled();
+        await flow.beat();
+      }
+      expect(callsOf(warn, CAP_LOG)).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(CAP_MS);
+      await framesPromise;
+      expect(cli.stopTask).toHaveBeenCalledTimes(1);
+      expect(cli.stopTask).toHaveBeenCalledWith(FLOW_ID);
+    } finally {
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  it('keeps an agent and a workflow while the workflow still moves, though the agent is quiet', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(Logger.prototype, 'info').mockImplementation(() => {});
+    try {
+      const cli = newFakeCli();
+      const work = installWorkingAgent(cli, workflowProgress, [agentTask(AGENT_ID), flowTask]);
+      const framesPromise = collect(startTurn(newHandler()));
+      await work.pulledPastOpening;
+
+      const step = CAP_MS / 2;
+      for (let elapsed = 0; elapsed < CAP_MS * 20; elapsed += step) {
+        await vi.advanceTimersByTimeAsync(step);
+        expect(cli.stopTask).not.toHaveBeenCalled();
+        await work.beat();
+      }
+
+      await vi.advanceTimersByTimeAsync(CAP_MS);
+      await framesPromise;
+      expect(cli.stopTask).toHaveBeenCalledWith(AGENT_ID);
+      expect(cli.stopTask).toHaveBeenCalledWith(FLOW_ID);
+    } finally {
+      warn.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  // Dev, 9 November 2026: five coders still working were stopped together at the old 8x ceiling (240 minutes) and
+  // could not be resumed. Z: an agent that is actually working is never stopped automatically — only silence is.
+  it('never stops an agent that keeps working, however long; only silence stops it', async () => {
     vi.useFakeTimers();
     vi.stubEnv(KEEPALIVE_ENV, String(CAP_MS));
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
@@ -3270,22 +3421,30 @@ describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => 
       const framesPromise = collect(startTurn(newHandler()));
       await agent.pulledPastOpening;
 
-      const ceiling = CAP_MS * BG_KEEPALIVE_HARD_CEILING_FACTOR;
+      // Activity every half cap for 20 caps — well past the old 8x ceiling.
       const step = CAP_MS / 2;
-      let elapsed = 0;
-      while (elapsed + step < ceiling) {
+      for (let elapsed = 0; elapsed < CAP_MS * 20; elapsed += step) {
         await vi.advanceTimersByTimeAsync(step);
-        elapsed += step;
+        expect(cli.stopTask).not.toHaveBeenCalled();
         await agent.beat();
       }
       expect(cli.stopTask).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(ceiling - elapsed);
+      expect(cli.inputEnded).toBe(false);
+      expect(callsOf(warn, CAP_LOG)).toHaveLength(0);
+
+      // Silent from its last frame: the idle cap still stops it.
+      await vi.advanceTimersByTimeAsync(CAP_MS);
       const frames = await framesPromise;
 
       expect(cli.stopTask).toHaveBeenCalledWith(AGENT_ID);
       const note = cli.received.slice(1).map(textOf).join('\n');
       expect(note).toContain('[host: keepalive cap]');
-      expect(note).toMatch(/ran past the 40-minute ceiling/);
+      expect(note).toMatch(/no output for 5 minutes/);
+      expect(note).not.toMatch(/ceiling/);
+      // The CLI refuses SendMessage to an agent stopped this way: the note says so and points to a new agent.
+      expect(note).not.toMatch(/resumed later/);
+      expect(note).toMatch(/SendMessage cannot resume an agent stopped this way/);
+      expect(note).toMatch(/start a new agent/);
       expect(resultsOf(frames)).toHaveLength(1);
     } finally {
       warn.mockRestore();

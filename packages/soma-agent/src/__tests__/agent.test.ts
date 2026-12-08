@@ -112,6 +112,29 @@ async function waitFor<T>(probe: () => T | undefined | false, ms: number, what: 
   }
 }
 
+// Review R1 of #1616 (I6): the installer tells a running agent of the bundle on disk from one of an older bundle.
+describe('state.json names the bundle the running agent was started from', { timeout: 30_000 }, () => {
+  it('bundleSha256 as given, once the agent holds the home', async () => {
+    const agent = startAgent({
+      paths,
+      credentials,
+      cliCache: createCliCache({ dir: paths.cliCache, registry: registry.url }),
+      cliEnv: {},
+      timing: FAST,
+      machine: MACHINE,
+      log: (line) => logs.push(line),
+      bundleSha256: 'b'.repeat(64),
+    });
+    agents.push(agent);
+    const state = await waitFor(
+      () => (fs.existsSync(paths.state) ? JSON.parse(fs.readFileSync(paths.state, 'utf8')) : undefined),
+      10_000,
+      'state.json',
+    );
+    expect(state.bundleSha256).toBe('b'.repeat(64));
+  });
+});
+
 interface Turn {
   readonly frames: Frame[];
   stdout(): string;

@@ -1,5 +1,5 @@
-import { parseCpuTime, parseParentMap } from './ps-table';
-import type { ReadCpuSeconds, RunPs } from './tree-sampler';
+import { parseCpuTime, parseParentMap } from '@soma/common/process-sampler/ps-table';
+import type { ReadCpuSeconds, RunPs } from '@soma/common/process-sampler/tree-sampler';
 import type { SessionProcessDetail } from './types';
 
 /**

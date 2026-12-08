@@ -698,3 +698,99 @@ describe('safeguards — review round 8 (astra P1)', () => {
     expect(session.safeguardHalt?.detail).toBe('reasoning_extraction');
   });
 });
+
+/**
+ * 06 §6.12 (dev 2026-12-04, review R2 of the steering fix) — the host confirms a steered message the model read only
+ * when a model turn finished healthy: the executor's `onTurnCompleted`. Not for a turn whose content-shaped error the
+ * executor turns into a retry (a pool 429 as text), and not for a turn that failed.
+ */
+describe('onTurnCompleted — a healthy model turn carried the transcript', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com');
+  });
+
+  async function* healthyStream(): AsyncGenerator<any> {
+    yield { type: 'assistant', message: { content: [{ type: 'text', text: '작업을 이어갑니다.' }] } };
+    yield { type: 'result', subtype: 'success', total_cost_usd: 0, usage: {} };
+  }
+
+  async function* poolRateLimitAsContent(): AsyncGenerator<any> {
+    yield {
+      type: 'assistant',
+      message: {
+        content: [
+          {
+            type: 'text',
+            text: 'API Error: Request rejected (429) · All 3 eligible accounts are rate-limited right now; retry in 12546s.',
+          },
+        ],
+      },
+    };
+    yield { type: 'result', subtype: 'success', total_cost_usd: 0, usage: {} };
+  }
+
+  it('fires once for a healthy turn, under the executor session key and the run generation', async () => {
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(healthyStream), onTurnCompleted };
+    const executor = new StreamExecutor(deps);
+    const session = createSession();
+
+    await executor.execute({
+      ...createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }), session),
+      followupTurnEpoch: 4,
+    });
+
+    expect(onTurnCompleted).toHaveBeenCalledTimes(1);
+    expect(onTurnCompleted).toHaveBeenCalledWith({ sessionKey: 'C777:thread777', turnEpoch: 4 });
+  });
+
+  it('does not fire for a pool 429 delivered as the turn text — the executor turns it into a retry', async () => {
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(poolRateLimitAsContent), onTurnCompleted };
+    const executor = new StreamExecutor(deps);
+
+    await executor.execute(createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }), createSession()));
+
+    expect(onTurnCompleted).not.toHaveBeenCalled();
+  });
+
+  // Review R3 (P1) — no SDK error is not a healthy end: a stream that stops without a result, or a success-shaped
+  // result that says it is an error, carried nothing to a healthy end.
+  it('does not fire when the stream ends without a result', async () => {
+    async function* noResult(): AsyncGenerator<any> {
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: '작업을 이어갑니다.' }] } };
+    }
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(noResult), onTurnCompleted };
+    const executor = new StreamExecutor(deps);
+
+    await executor.execute(createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }), createSession()));
+
+    expect(onTurnCompleted).not.toHaveBeenCalled();
+  });
+
+  it('does not fire for a success-shaped result that is no healthy end', async () => {
+    async function* unhealthySuccess(): AsyncGenerator<any> {
+      yield { type: 'assistant', message: { content: [{ type: 'text', text: '작업을 이어갑니다.' }] } };
+      yield { type: 'result', subtype: 'success', is_error: true, total_cost_usd: 0, usage: {} };
+    }
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(unhealthySuccess), onTurnCompleted };
+    const executor = new StreamExecutor(deps);
+
+    await executor.execute(createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }), createSession()));
+
+    expect(onTurnCompleted).not.toHaveBeenCalled();
+  });
+
+  it('does not fire for a turn the SDK threw out of', async () => {
+    const onTurnCompleted = vi.fn();
+    const deps = { ...createDeps(safeguardThrownStream), onTurnCompleted };
+    const executor = new StreamExecutor(deps);
+
+    await executor.execute(createParams(vi.fn().mockResolvedValue({ ts: 'msg_ts' }), createSession()));
+
+    expect(onTurnCompleted).not.toHaveBeenCalled();
+  });
+});

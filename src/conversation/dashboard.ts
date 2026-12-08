@@ -236,6 +236,7 @@ import type {
   NodeProcessSnapshot,
   ProcessControlResult,
   ProcessInspectResult,
+  SessionProcessDetail,
   SessionProcessUsage,
 } from '../process-monitor/types';
 
@@ -1357,8 +1358,91 @@ let _processUnsubscribe: (() => void) | null = null;
 /** sessionKey → the card's last pushed usage, so only a card whose node badge changes is pushed again. */
 const _procPushed = new Map<string, string>();
 
+/**
+ * RN-6 (#1537) — the processes of the cards placed on remote nodes (`src/remote-node/node-processes.ts`): each card's
+ * tree is read from its node through its live turn, and a pause or resume goes back the same way. Per card, because
+ * each card's node is its own. Installed by the daemon with both remote-node switches on (`index.ts`); absent, a node
+ * card's 프로세스 tab answers the monitor's 503. A node card never reads this host's monitor: none of its processes
+ * are here.
+ */
+export interface DashboardNodeProcessSource {
+  /** The card's tree as last read (null: no live node turn, or its last read failed). */
+  latest(sessionKey: string): NodeProcessSnapshot | null;
+  /** No older than `maxAgeMs`; null when the card has no live node turn; rejects when the node did not answer right. */
+  fresh(sessionKey: string, maxAgeMs?: number): Promise<NodeProcessSnapshot | null>;
+  control(input: ProcessControlInput): Promise<ProcessControlResult>;
+  inspect(input: ProcessInspectInput): Promise<ProcessInspectResult>;
+  /** A node's name as registered (the badge and the tab's node line read it). */
+  nameOf?(nodeId: string): string | undefined;
+  /** After every round, with every node card's tree read in it. */
+  onSample(listener: (snapshots: readonly NodeProcessSnapshot[]) => void): () => void;
+}
+let _nodeProcessSource: DashboardNodeProcessSource | null = null;
+let _nodeProcessUnsubscribe: (() => void) | null = null;
+/** As `_procPushed`, for the node cards. */
+const _nodeProcPushed = new Map<string, string>();
+
+/** The node a card is placed on (RN-3 · RN-5), or undefined for a card that runs here. */
+function placedNodeOf(sessionKey: string): string | undefined {
+  const placement = (_getSessionsFn?.()?.get(sessionKey) as { nodePlacement?: { nodeId?: unknown } } | undefined)
+    ?.nodePlacement;
+  return placement && typeof placement.nodeId === 'string' ? placement.nodeId : undefined;
+}
+
+/**
+ * RN-6 — a node card on a host with no node process source (a remote-node switch off): its processes are answered as
+ * before RN-6 — 409 `node_card_unsupported` (#1533, R21), never this host's monitor. True when it answered.
+ */
+function refuseNodeCardProcesses(reply: any, sessionKey: string): boolean {
+  return !_nodeProcessSource && refuseNodeCard(reply, sessionKey, 'processes');
+}
+
+/**
+ * RN-6 — the source a card's processes are read from and paused through: a card placed on a node, its node's (never
+ * this host's monitor — none of its processes are here); any other card, this host's monitor. Null: none here.
+ */
+function processSourceOf(
+  sessionKey: string,
+): Pick<DashboardProcessSource, 'control' | 'inspect'> | null {
+  return placedNodeOf(sessionKey) === undefined ? _processSource : _nodeProcessSource;
+}
+
+/**
+ * The 프로세스 tab's read of a card: its node (named as its worker nickname, or as the node is registered), when it was
+ * sampled, and the card's tree (null: no process of it now — a node card between turns shows its node and no tree).
+ * Null when the card has no process source here. Rejects when the sample failed (a node's late or broken answer).
+ */
+async function readCardProcesses(sessionKey: string): Promise<{
+  node: NodeCapacity | { nodeId: string };
+  nodeName: string | undefined;
+  sampledAt: number;
+  session: SessionProcessDetail | null;
+} | null> {
+  const placedNode = placedNodeOf(sessionKey);
+  if (placedNode === undefined) {
+    if (!_processSource) return null;
+    const snapshot = await _processSource.fresh(2_000);
+    return {
+      node: snapshot.node,
+      // The node line reads the worker's nickname when it has one (settings 작업 워커).
+      nodeName: getActiveWorkerNicknames()?.nicknameOf(snapshot.node.nodeId),
+      sampledAt: snapshot.sampledAt,
+      session: snapshot.sessions.find((x) => x.sessionKey === sessionKey) ?? null,
+    };
+  }
+  if (!_nodeProcessSource) return null;
+  const snapshot = await _nodeProcessSource.fresh(sessionKey, 2_000);
+  const node = snapshot?.node ?? { nodeId: placedNode };
+  return {
+    node,
+    nodeName: _nodeProcessSource.nameOf?.(node.nodeId),
+    sampledAt: snapshot?.sampledAt ?? Date.now(),
+    session: snapshot?.sessions.find((x) => x.sessionKey === sessionKey) ?? null,
+  };
+}
+
 /** What the card shows changes only at this grain: whole CPU percents, 10 MB of memory, the counts. */
-function procSignature(u: SessionProcessUsage, node?: NodeCapacity): string {
+function procSignature(u: SessionProcessUsage, node?: NodeCapacity, nodeName?: string): string {
   // CPU in 5-point buckets (whole points under 10%): a busy tree's CPU moves every sample, and a push per sample per
   // card to every viewer costs more than the badge's last few points are worth.
   const cpu = u.cpuPercent < 10 ? Math.round(u.cpuPercent) : 10 + Math.round((u.cpuPercent - 10) / 5);
@@ -1380,8 +1464,8 @@ function procSignature(u: SessionProcessUsage, node?: NodeCapacity): string {
     gauges.mem === null ? -1 : gaugeStep(gauges.mem),
     u.cpuCapPercent ?? '',
     u.throttling ? 1 : 0,
-    // A worker renamed in settings: its cards' badges change on the next sample.
-    getActiveWorkerNicknames()?.nicknameOf(u.nodeId) ?? '',
+    // A worker renamed in settings (a node card: its node renamed): its cards' badges change on the next sample.
+    nodeName ?? getActiveWorkerNicknames()?.nicknameOf(u.nodeId) ?? '',
   ].join('|');
 }
 
@@ -1428,6 +1512,27 @@ export function setDashboardProcessSource(
 }
 
 /**
+ * RN-6 — wire the node cards' process source. Every round pushes the node cards whose badge changed, and once more a
+ * card whose turn ended (its badge goes away) — the same per-viewer single-card push as the monitor's.
+ */
+export function setDashboardNodeProcessSource(
+  source: DashboardNodeProcessSource | null,
+  pushCard: (sessionKey: string) => void = scheduleLiveSessionUpdate,
+): void {
+  _nodeProcessUnsubscribe?.();
+  _nodeProcessUnsubscribe = null;
+  _nodeProcessSource = source;
+  _nodeProcPushed.clear();
+  if (!source) return;
+  _nodeProcessUnsubscribe = source.onSample((snapshots) => {
+    const all = snapshots.flatMap((snap) =>
+      snap.sessions.map((session) => ({ session, node: snap.node, name: source.nameOf?.(snap.node.nodeId) })),
+    );
+    for (const key of cardsToPush(_nodeProcPushed, all)) pushCard(key);
+  });
+}
+
+/**
  * The cards a sample changes: a session whose badge reads differently now, and a session that had a badge and has no
  * process left. Updates `pushed` (sessionKey → the signature last pushed) in place.
  */
@@ -1435,11 +1540,22 @@ export function procCardsToPush(
   pushed: Map<string, string>,
   snapshot: Pick<NodeProcessSnapshot, 'sessions'> & Partial<Pick<NodeProcessSnapshot, 'node'>>,
 ): string[] {
+  return cardsToPush(
+    pushed,
+    snapshot.sessions.map((session) => ({ session, node: snapshot.node })),
+  );
+}
+
+/** {@link procCardsToPush} over sessions that each carry their own node (RN-6: node cards, one node each). */
+function cardsToPush(
+  pushed: Map<string, string>,
+  sessions: ReadonlyArray<{ session: SessionProcessUsage; node?: NodeCapacity; name?: string }>,
+): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const s of snapshot.sessions) {
+  for (const { session: s, node, name } of sessions) {
     seen.add(s.sessionKey);
-    const sig = procSignature(s, snapshot.node);
+    const sig = procSignature(s, node, name);
     if (pushed.get(s.sessionKey) === sig) continue;
     pushed.set(s.sessionKey, sig);
     out.push(s.sessionKey);
@@ -1453,10 +1569,14 @@ export function procCardsToPush(
 }
 
 function procUsageField(key: string): { procUsage?: KanbanProcUsage } {
-  const snapshot = _processSource?.latest();
+  // RN-6 — a node card's tree is its node's (only node cards have one there); any other card's, this host's monitor's.
+  const nodeSnapshot = _nodeProcessSource?.latest(key) ?? null;
+  const snapshot = nodeSnapshot ?? _processSource?.latest();
   const u = snapshot?.sessions.find((x) => x.sessionKey === key);
   if (!snapshot || !u) return {};
-  const nodeName = getActiveWorkerNicknames()?.nicknameOf(u.nodeId);
+  const nodeName = nodeSnapshot
+    ? _nodeProcessSource?.nameOf?.(u.nodeId)
+    : getActiveWorkerNicknames()?.nicknameOf(u.nodeId);
   return {
     procUsage: {
       nodeId: u.nodeId,
@@ -5225,14 +5345,15 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
-      if (refuseNodeCard(reply, originalKey, 'processes')) return;
-      if (!_processSource) {
-        reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
-        return;
-      }
+      if (refuseNodeCardProcesses(reply, originalKey)) return;
       try {
-        const snapshot = await _processSource.fresh(2_000);
-        const found = snapshot.sessions.find((x) => x.sessionKey === originalKey) ?? null;
+        // RN-6 (#1537) — a node card's tree is read from its node (`readCardProcesses`).
+        const read = await readCardProcesses(originalKey);
+        if (!read) {
+          reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
+          return;
+        }
+        const found = read.session;
         // Commands carry the model's shell lines and paths: the work log's rule — the task's owner and admins only
         // (admin = authContext.isAdmin, a read needs no admin mode). Everyone else sees the same rows without them.
         const auth = (request as any).authContext;
@@ -5242,11 +5363,9 @@ export async function registerDashboardRoutes(
           found && !seesCommands
             ? { ...found, processes: found.processes.map((p) => ({ ...p, command: '', cwd: '' })) }
             : found;
-        // The node line reads the worker's nickname when it has one (settings 작업 워커).
-        const nodeName = getActiveWorkerNicknames()?.nicknameOf(snapshot.node.nodeId);
         reply.send({
-          node: nodeName ? { ...snapshot.node, name: nodeName } : snapshot.node,
-          sampledAt: snapshot.sampledAt,
+          node: read.nodeName ? { ...read.node, name: read.nodeName } : read.node,
+          sampledAt: read.sampledAt,
           session,
           commands: seesCommands,
         });
@@ -5267,7 +5386,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
-      if (refuseNodeCard(reply, originalKey, 'processes')) return;
+      if (refuseNodeCardProcesses(reply, originalKey)) return;
       const rawPid = request.params.pid ?? '';
       const pid = /^[1-9]\d{0,9}$/.test(rawPid) ? Number(rawPid) : Number.NaN;
       const startToken = request.query?.start;
@@ -5281,12 +5400,14 @@ export async function registerDashboardRoutes(
         reply.status(403).send({ error: 'Only the task owner and admins can open a process', code: 'forbidden' });
         return;
       }
-      if (!_processSource) {
+      // RN-6 — a node card's: its node source, which does not read a process in depth (`unsupported`, 501).
+      const source = processSourceOf(originalKey);
+      if (!source) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
       }
       try {
-        const result = await _processSource.inspect({ sessionKey: originalKey, pid, startToken });
+        const result = await source.inspect({ sessionKey: originalKey, pid, startToken });
         if (result.ok) {
           reply.send({ ok: true, detail: result.detail });
           return;
@@ -5320,13 +5441,16 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
-      if (refuseNodeCard(reply, resolved.originalKey, 'processes')) return;
-      if (!_processSource) {
+      if (refuseNodeCardProcesses(reply, resolved.originalKey)) return;
+      // RN-6 (V6.1) — a node card's pause goes to its node with the pid and the start time; the node checks both
+      // against that card's own tree before it signals (ADR 0003). This host signals nothing for it.
+      const source = processSourceOf(resolved.originalKey);
+      if (!source) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
       }
       try {
-        const result = await _processSource.control({ sessionKey: resolved.originalKey, pid, startToken, action: op });
+        const result = await source.control({ sessionKey: resolved.originalKey, pid, startToken, action: op });
         logger.info('Process control from the dashboard', {
           sessionKey: resolved.originalKey,
           pid,
@@ -8736,6 +8860,21 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .cron-detail-note, .cron-edit-hint { margin: 8px 0 0; font-size: 12px; color: var(--text-tertiary); }
 .cron-edit-hint { display: block; margin-top: 3px; }
 .cron-edit-model-id { margin-top: 6px; }
+/* The schedule picked by clicks (Korean time) above the raw expression it writes: the kit's chips as toggles (aria-pressed
+   reads as on), the 24 hours in two rows of 12 (four of 6 on a phone), the minute and interval as kit selects, and the
+   line that says what it means — in the fail tone when the picked hours cannot be one expression. */
+.cron-sched { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.cron-sched-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.cron-sched-hours { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; }
+.cron-sched-hours > .ui-chip { justify-content: center; min-width: 0; padding-left: 0; padding-right: 0; font-variant-numeric: tabular-nums; }
+@media (max-width: 599px) { .cron-sched-hours { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+/* A picked chip in the accent tint (the kit's on-face alone is too quiet among 24 hours); a finger gets 44px. */
+.cron-sched .ui-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--tint-accent-fg); font-weight: 600; }
+@media (pointer: coarse) { .cron-sched .ui-chip { min-height: 44px; } }
+.cron-sched-field { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.cron-sched-field > select { width: auto; min-width: 88px; }
+.cron-sched-say { margin: 0; font-size: 12px; color: var(--text-secondary); }
+.cron-sched-say[data-tone="fail"] { color: var(--st-fail-text); }
 .cron-detail-status { margin-top: 4px; }
 
 
@@ -9180,7 +9319,7 @@ ${INSTRUCTION_HISTORY_CSS}
          route through llmux. -->
     <!-- The capacity row (#1556): LLM 가용량 · 메인 노드 · 기타 노드 as tiles like the board's three columns; a tile opens
          its wide view under the row (one at a time, the choice kept on this device). The LLM view is the capacity
-         element unfolded; the main node's is #node-detail (#1557); other nodes have none yet. -->
+         element unfolded; the main node's is #node-detail (#1557); the other nodes' tile (#1642) lists them, no view. -->
     <section class="cap-row ui-tok" id="cap-row" aria-label="가용량">
       <div class="cap-tiles">
         <button type="button" class="cap-tile" id="cap-tile-llm" data-cap="llm" aria-expanded="false" aria-controls="cap-detail" hidden></button>
@@ -12784,6 +12923,10 @@ function toggleAdminMode() {
   // The admin approval cards lock and unlock with admin mode.
   if (_adminInboxOpen) paintAdminInbox();
   repaintViewerControls();
+  // #1642 — the other nodes' tile lists the nodes of the mode it was read in: repaint now (another mode's list is not
+  // shown), and read the list in the new mode.
+  paintCapTiles();
+  loadOtherNodes();
 }
 // Who may do what (viewerCanManage / viewerCanInstruct) changed — the signed-in viewer became known, or
 // 관리자 모드 flipped: the board's cards and the open panel draw their controls again (SSOT 2026-11-02).
@@ -26559,8 +26702,9 @@ function cronRunGlyph(run) {
   // A queue entry is an event, not a state: the drain that follows is not
   // recorded, and the thread's current activity is not this entry's run.
   if (run && run.status === 'queued') return { tone: '', glyph: 'circle-dashed', label: '대기열에 넣음 (세션 사용 중 — 이후 실행 결과는 기록 없음)' };
-  // Its precheck found no work: no session started — never a success, whatever the job's thread is doing.
-  if (run && run.status === 'skipped') return { tone: '', glyph: 'circle-dashed', label: '건너뜀 (사전 검사: 할 일 없음)' + (run.repeats > 1 ? ' ×' + run.repeats : '') };
+  // Its precheck found no work, or its condition was false: no session started — never a success, whatever the
+  // job's thread is doing. A condition skip's values ride in run.detail (the row's status line).
+  if (run && run.status === 'skipped') return { tone: '', glyph: 'circle-dashed', label: (run.executionPath === 'condition' ? '건너뜀 (실행 조건 미충족)' : '건너뜀 (사전 검사: 할 일 없음)') + (run.repeats > 1 ? ' ×' + run.repeats : '') };
   // A recorded failure stands even if the thread still reads as busy.
   if (run && run.status === 'failed') return { tone: 'fail', glyph: 'cross', label: '실패' };
   var s = run && run.session;
@@ -26964,6 +27108,7 @@ function renderCronRunRow(run, g, nowMs) {
     + (title === gl.label ? '' : '<span class="ui-sr-only">' + esc(gl.label) + '</span>')
     + '<small>' + bits.join('<span aria-hidden="true"> · </span>') + '</small>'
     + (run.error ? '<span class="ui-status-line" data-tone="fail">' + esc(run.error) + '</span>' : '')
+    + (run.detail ? '<span class="ui-status-line">' + esc(run.detail) + '</span>' : '')
     + '</div>'
     + (actions.length ? '<div class="is-end">' + actions.join('') + '</div>' : '')
     + '</li>';
@@ -26978,6 +27123,7 @@ function renderCronDrawerMeta(g, nowMs) {
     ['스케줄', esc(cronScheduleLabel(j.expression, j.nextRunAt) + ' · ' + j.expression + ' (UTC)')],
     ['다음 실행', j.nextRunAt ? esc(capClockLabel(j.nextRunAt / 1000, nowMs)) + ' (' + cronCountdownHtml(j.nextRunAt) + ')' : '8일 안에 없음'],
     ['실행 방식', esc((j.mode === 'fastlane' ? '항상 새 스레드' : '잡의 세션이 쉬면 주입, 없으면 새 스레드') + ' · 출력 ' + j.target + ' · 모델 ' + j.model)],
+    ['실행 조건', esc(j.condition || CRON_CONDITION_NONE)],
     ['실행 기록', esc('잡마다 최근 ' + (j.historyCap || 20) + '회까지 보관')],
   ];
   return cronActionBar(g) + '<dl class="ui-dl">' + rows.map(function(r) { return '<div><dt>' + esc(r[0]) + '</dt><dd>' + r[1] + '</dd></div>'; }).join('') + '</dl>' + cronDetailGate(g);
@@ -27102,6 +27248,11 @@ var _cronDetail = null; // { key, jobId, job, loading, draft, saving, say, tone 
 var CRON_MODE_LABEL = { default: '잡의 세션이 쉬면 주입, 없으면 새 스레드', fastlane: '항상 새 스레드' };
 var CRON_TARGET_LABEL = { channel: '채널 — 세션에서 실행', thread: '스레드 답글 — 프롬프트 글만 올림', dm: 'DM — 프롬프트 글만 보냄' };
 var CRON_MODEL_LABEL = { default: '만든 사람의 지금 기본 모델', opus: 'Opus (최신)', fable: 'Fable (최신)', fast: '빠른 모델', custom: '직접 입력' };
+// A job with no condition fires on every scheduled minute; the hint says what a condition is (#cron condition).
+// A prompt can carry values computed at each fire, in the condition's language.
+var CRON_PROMPT_HINT = '1–4,000자. \u0024{ MAX(5, claude.subscriptions) }처럼 쓰면 실행할 때 그 값으로 바꿔 넣어요 (소수는 둘째 자리까지)';
+var CRON_CONDITION_NONE = '없음 — 예약 시각마다 실행';
+var CRON_CONDITION_HINT = '예약 실행 전에 확인해요. 거짓이면 실행하지 않고 그 값을 실행 기록에 남겨요 (수동 실행은 확인 안 함). 비우면 항상 실행. 예: claude.subscriptions > 5.0 · kst.weekday in {1..5}. 값: claude.subscriptions(지금 쓸 수 있는 Claude 계정분) · claude.week · claude.total · claude.percent · claude.accounts · codex.* · kst.hour · kst.minute · kst.weekday(0=일) · kst.day · kst.month · utc.*. 연산: > >= < <= == != && || ! in () + - * / MAX MIN ROUND FLOOR CEIL ABS';
 var CRON_ACT_LABEL = { bar: '잡 다루기', run: '지금 실행', runArmed: '한 번 더 눌러 실행', edit: '편집', delete: '삭제', deleteArmed: '한 번 더 눌러 삭제', detail: '내용 보기', hide: '접기' };
 // Who may act on a job, for everyone else (the row is not theirs).
 var CRON_NOTE_OTHERS = '실행·편집·삭제와 프롬프트를 포함한 전체 내용은 소유자나 관리자 모드를 켠 관리자만 다룰 수 있어요';
@@ -27200,6 +27351,7 @@ function renderCronDetail(g, j, nowMs) {
   var rows = [
     ['스케줄', esc(cronScheduleLabel(j.expression, next) + ' · ' + j.expression + ' (UTC)')],
     ['다음 실행', next ? esc(capClockLabel(next / 1000, nowMs)) + ' (' + cronCountdownHtml(next) + ')' : '8일 안에 없음'],
+    ['실행 조건', esc(j.condition || CRON_CONDITION_NONE)],
     ['프롬프트', '<pre class="cron-prompt">' + esc(j.prompt) + '</pre>'],
     ['채널', esc(j.channel)],
     ['스레드', j.threadTs ? esc(j.threadTs) : '없음'],
@@ -27218,7 +27370,7 @@ function renderCronDetail(g, j, nowMs) {
 // The form's values, from the job.
 function cronDraftOf(j) {
   var m = j.model || { type: 'default' };
-  return { name: j.name, expression: j.expression, prompt: j.prompt, channel: j.channel, mode: j.mode || 'default', target: j.target || 'channel', modelType: m.type || 'default', modelId: m.type === 'custom' ? m.model || '' : '' };
+  return { name: j.name, expression: j.expression, prompt: j.prompt, channel: j.channel, mode: j.mode || 'default', target: j.target || 'channel', modelType: m.type || 'default', modelId: m.type === 'custom' ? m.model || '' : '', condition: j.condition || '' };
 }
 function cronEditOptions(labels, current, off) {
   var out = '';
@@ -27227,22 +27379,273 @@ function cronEditOptions(labels, current, off) {
 }
 // 편집: the job's fields as a form, drawn once from the draft. A thread reply needs the thread the job is
 // anchored to — the dashboard cannot pick a Slack thread — so without one it is not offered.
-function renderCronEditForm(j, f) {
+// The schedule is picked by clicks (s: the picker's state, cronSchedOf) above the raw expression it writes.
+function renderCronEditForm(j, f, s) {
   var targets = { channel: CRON_TARGET_LABEL.channel, thread: j.threadTs ? CRON_TARGET_LABEL.thread : '스레드 답글 — 연결된 스레드가 없어요', dm: CRON_TARGET_LABEL.dm };
   function input(field, id, value, hint) {
     return '<input class="ui-input is-block" id="' + id + '" data-cron-field="' + field + '" value="' + escAttr(value) + '" autocomplete="off" spellcheck="false" aria-describedby="' + id + '-hint"><small class="cron-edit-hint" id="' + id + '-hint">' + esc(hint) + '</small>';
   }
   return '<form class="cron-edit" id="cron-edit-form" novalidate><dl class="ui-dl is-stacked">'
     + '<dt><label for="cron-edit-name">이름</label></dt><dd>' + input('name', 'cron-edit-name', f.name, '영문, 숫자, 하이픈(-), 밑줄(_)로 1–64자') + '</dd>'
-    + '<dt><label for="cron-edit-expression">스케줄</label></dt><dd>' + input('expression', 'cron-edit-expression', f.expression, 'cron 식 5칸: 분 시 일 월 요일. 시각은 UTC예요 (한국 시간에서 9시간을 빼요) — 예: 0 0 * * 1-5 는 평일 한국 시간 오전 9시') + '</dd>'
+    + '<dt><label for="cron-edit-expression">스케줄</label></dt><dd>'
+    + '<div class="cron-sched" id="cron-sched" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.group) + '">' + renderCronSchedPicker(s || cronSchedOf(f.expression), f.expression, Date.now()) + '</div>'
+    + input('expression', 'cron-edit-expression', f.expression, 'cron 식 5칸: 분 시 일 월 요일. 시각은 UTC예요 (한국 시간에서 9시간을 빼요) — 예: 0 0 * * 1-5 는 평일 한국 시간 오전 9시') + '</dd>'
     // The parser drops one line break right after <textarea>: one is written, so a prompt's own first one stays.
-    + '<dt><label for="cron-edit-prompt">프롬프트</label></dt><dd><textarea class="ui-input" id="cron-edit-prompt" data-cron-field="prompt" rows="8" maxlength="4000" aria-describedby="cron-edit-prompt-hint">\\n' + esc(f.prompt) + '</textarea><small class="cron-edit-hint" id="cron-edit-prompt-hint">1–4,000자</small></dd>'
+    + '<dt><label for="cron-edit-prompt">프롬프트</label></dt><dd><textarea class="ui-input" id="cron-edit-prompt" data-cron-field="prompt" rows="8" maxlength="4000" aria-describedby="cron-edit-prompt-hint">\\n' + esc(f.prompt) + '</textarea><small class="cron-edit-hint" id="cron-edit-prompt-hint">' + esc(CRON_PROMPT_HINT) + '</small></dd>'
     + '<dt><label for="cron-edit-channel">채널 ID</label></dt><dd>' + input('channel', 'cron-edit-channel', f.channel, 'Slack 채널 ID(C…)나 DM ID(D…). 채널을 바꾸면 스레드 연결이 풀려요') + '</dd>'
     + '<dt><label for="cron-edit-mode">실행 방식</label></dt><dd><select class="ui-input is-block" id="cron-edit-mode" data-cron-field="mode">' + cronEditOptions(CRON_MODE_LABEL, f.mode) + '</select></dd>'
     + '<dt><label for="cron-edit-target">출력</label></dt><dd><select class="ui-input is-block" id="cron-edit-target" data-cron-field="target">' + cronEditOptions(targets, f.target, j.threadTs ? null : { thread: true }) + '</select></dd>'
     + '<dt><label for="cron-edit-model">모델</label></dt><dd><select class="ui-input is-block" id="cron-edit-model" data-cron-field="modelType">' + cronEditOptions(CRON_MODEL_LABEL, f.modelType) + '</select>'
     + '<div class="cron-edit-model-id" id="cron-edit-model-id-row"' + (f.modelType === 'custom' ? '' : ' hidden') + '><label class="ui-sr-only" for="cron-edit-model-id">모델 ID</label><input class="ui-input is-block" id="cron-edit-model-id" data-cron-field="modelId" value="' + escAttr(f.modelId) + '" placeholder="claude-sonnet-4-20250514" autocomplete="off" spellcheck="false"></div></dd>'
+    + '<dt><label for="cron-edit-condition">실행 조건</label></dt><dd>' + input('condition', 'cron-edit-condition', f.condition || '', CRON_CONDITION_HINT) + '</dd>'
     + '</dl><div class="cron-detail-actions"><button type="submit" class="ui-btn is-sm is-primary" id="cron-edit-save">저장</button><button type="button" class="ui-btn is-sm" data-cron-act="cancel">취소</button></div></form>';
+}
+// ── 스케줄 by clicks ──
+// The form's schedule is picked in Korean time (UTC+9, no daylight saving) — 매일 · 요일 지정 at the pressed hours and
+// minute, 매시간 at a minute, N분마다 — and written into the raw field as the 5-field UTC expression the scheduler
+// reads (the server contract is unchanged: the raw field is the value sent). An expression the picker cannot say
+// opens in 직접 입력, and typing in the raw field moves the picker along. Under it: what it says and the next fires.
+var CRON_SCHED_MODE = { daily: '매일', weekly: '요일 지정', hourly: '매시간', every: 'N분마다', custom: '직접 입력' };
+var CRON_SCHED_DAY = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
+var CRON_SCHED_EVERY = [5, 10, 15, 20, 30];
+var CRON_SCHED_WORD = { group: '스케줄 고르기 (한국 시간)', mode: '반복', days: '요일', hours: '시 (한국 시간)', minute: '분', every: '간격', daily: '매일 ', weekdays: '평일 ', weekend: '주말 ', hourly: '매시 ', everyUnit: '분마다' };
+var CRON_SCHED_SAID = { straddle: '고른 시각이 한국 시간 오전 9시 앞뒤로 나뉘어 요일을 한 식으로 쓸 수 없어요 — 9시 전이나 9시부터로만 고르거나 직접 입력을 쓰세요', noHour: '시를 하나 이상 골라 주세요', noDay: '요일을 하나 이상 골라 주세요', bad: '5칸 cron 식이 아니에요 — 분 시 일 월 요일, UTC 기준', none: '1년 안에 실행되는 때가 없어요', next: '다음 실행 (한국 시간)' };
+// One cron field as the set of values it matches, by soma-lib's rules (*, N, N-M, */S, N-M/S, N/S = N to the top, in
+// lists) — or null when the scheduler would not take it.
+function cronFieldSet(field, min, max) {
+  var parts = String(field).split(',');
+  var set = {};
+  for (var i = 0; i < parts.length; i++) {
+    var m = /^([*]|([0-9]+)(-([0-9]+))?)([/]([0-9]+))?$/.exec(parts[i]);
+    if (!m) return null;
+    var lo = m[1] === '*' ? min : Number(m[2]);
+    var hi = m[1] === '*' ? max : m[4] !== undefined ? Number(m[4]) : m[6] !== undefined ? max : lo;
+    var step = m[6] !== undefined ? Number(m[6]) : 1;
+    if (!(step > 0) || lo < min || hi > max || lo > hi) return null;
+    for (var v = lo; v <= hi; v += step) set[v] = true;
+  }
+  return set;
+}
+// Sorted values as a cron field, a run of three or more as a range (1,2,3,4,5 → 1-5).
+function cronFieldList(vals) {
+  var v = vals.slice().sort(function(a, b) { return a - b; });
+  var out = [];
+  for (var i = 0; i < v.length; i++) {
+    if (i > 0 && v[i] === v[i - 1]) continue;
+    var j = i;
+    while (j + 1 < v.length && v[j + 1] <= v[j] + 1) j++;
+    out.push(v[j] - v[i] >= 2 ? v[i] + '-' + v[j] : String(v[i]));
+    if (v[j] - v[i] === 1) out.push(String(v[j]));
+    i = j;
+  }
+  return out.join(',');
+}
+// The next n fires after nowMs, read as the scheduler reads the expression: UTC, every field must match (day of month
+// AND weekday, as soma-lib does), weekday 7 is Sunday too. Null when the scheduler would not take it; fewer than n when
+// the year ahead has fewer.
+function cronNextFires(expr, nowMs, n) {
+  var f = String(expr || '').trim().split(/ +/);
+  if (f.length !== 5) return null;
+  var mi = cronFieldSet(f[0], 0, 59), ho = cronFieldSet(f[1], 0, 23), dm = cronFieldSet(f[2], 1, 31), mo = cronFieldSet(f[3], 1, 12), dw = cronFieldSet(f[4], 0, 7);
+  if (!mi || !ho || !dm || !mo || !dw) return null;
+  if (dw[7]) dw[0] = true;
+  var out = [];
+  var day0 = Math.floor(nowMs / 86400000) * 86400000;
+  for (var d = 0; d < 400 && out.length < n; d++) {
+    var at = new Date(day0 + d * 86400000);
+    if (!mo[at.getUTCMonth() + 1] || !dm[at.getUTCDate()] || !dw[at.getUTCDay()]) continue;
+    for (var h = 0; h < 24 && out.length < n; h++) {
+      if (!ho[h]) continue;
+      for (var m = 0; m < 60 && out.length < n; m++) {
+        var t = day0 + d * 86400000 + h * 3600000 + m * 60000;
+        if (mi[m] && t > nowMs) out.push(t);
+      }
+    }
+  }
+  return out;
+}
+// A fire in Korean time: 12/5 금요일 05:00.
+function cronKstClock(ms) {
+  var d = new Date(ms + 9 * 3600000);
+  return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + ' ' + CRON_SCHED_DAY[d.getUTCDay()] + ' ' + ('0' + d.getUTCHours()).slice(-2) + ':' + ('0' + d.getUTCMinutes()).slice(-2);
+}
+// The picker's state for an expression, UTC read back into Korean time: { mode, hours (KST), minute, days (KST, 0 =
+// Sunday), every }. 직접 입력 when the picker cannot say it — a day of month or a month, a minute that is not one
+// number, a weekday set whose hours fall on two Korean days.
+function cronSchedOf(expr) {
+  var f = String(expr || '').trim().split(/ +/);
+  var s = { mode: 'custom', hours: [], minute: 0, days: [], every: 10 };
+  if (f.length !== 5 || f[2] !== '*' || f[3] !== '*') return s;
+  var ev = /^[*][/]([0-9]+)$/.exec(f[0]);
+  if (ev && f[1] === '*' && f[4] === '*') {
+    if (Number(ev[1]) >= 1 && Number(ev[1]) <= 59) { s.mode = 'every'; s.every = Number(ev[1]); }
+    return s;
+  }
+  if (!/^[0-9]+$/.test(f[0]) || Number(f[0]) > 59) return s;
+  var minute = Number(f[0]);
+  if (f[1] === '*') {
+    if (f[4] === '*') { s.mode = 'hourly'; s.minute = minute; }
+    return s;
+  }
+  var ho = cronFieldSet(f[1], 0, 23), dw = cronFieldSet(f[4], 0, 7);
+  if (!ho || !dw) return s;
+  if (dw[7]) dw[0] = true;
+  var hours = [], late = 0, early = 0;
+  for (var h = 0; h < 24; h++) if (ho[h]) { hours.push((h + 9) % 24); if (h >= 15) late++; else early++; }
+  var days = [];
+  for (var d = 0; d < 7; d++) if (dw[d]) days.push(d);
+  s.hours = hours.sort(function(a, b) { return a - b; });
+  s.minute = minute;
+  if (days.length === 7) { s.mode = 'daily'; return s; }
+  // From 15:00 UTC on it is already the next day in Korea: those hours carry the weekday one day forward.
+  if (late && early) { s.hours = []; s.minute = 0; return s; }
+  s.mode = 'weekly';
+  s.days = days.map(function(x) { return late ? (x + 1) % 7 : x; }).sort(function(a, b) { return a - b; });
+  return s;
+}
+// The expression the picker says, Korean time → UTC: { expr }, or { say } when it cannot (no hour, no day, or a weekday
+// set whose hours fall on two UTC days). 직접 입력 says nothing: the raw field is the value.
+function cronSchedExpr(s) {
+  if (s.mode === 'every') return { expr: '*/' + s.every + ' * * * *' };
+  if (s.mode === 'hourly') return { expr: s.minute + ' * * * *' };
+  if (s.mode !== 'daily' && s.mode !== 'weekly') return { say: '' };
+  if (!s.hours.length) return { say: CRON_SCHED_SAID.noHour };
+  var utc = [], late = 0, early = 0;
+  for (var i = 0; i < s.hours.length; i++) {
+    utc.push((s.hours[i] + 15) % 24);
+    // Before 09:00 in Korea it is still the day before in UTC.
+    if (s.hours[i] < 9) late++; else early++;
+  }
+  var dow = '*';
+  if (s.mode === 'weekly') {
+    if (!s.days.length) return { say: CRON_SCHED_SAID.noDay };
+    if (s.days.length < 7) {
+      if (late && early) return { say: CRON_SCHED_SAID.straddle };
+      dow = cronFieldList(s.days.map(function(x) { return late ? (x + 6) % 7 : x; }));
+    }
+  }
+  return { expr: s.minute + ' ' + cronFieldList(utc) + ' * * ' + dow };
+}
+// Why the picked state cannot be saved — the picker shows a pick that is not one expression (hours on both sides of
+// 09:00 KST on chosen weekdays, no hour, no day), so the raw field still holds an earlier one — or '' when it can.
+function cronSchedBlocked(s) {
+  if (!s || s.mode === 'custom') return '';
+  return cronSchedExpr(s).say || '';
+}
+// The picker's state in words, Korean time: 매일 05:00 · 평일 09:00, 13:00 · 월요일, 수요일 09:30 · 매시 30분 · 10분마다.
+function cronSchedWords(s) {
+  var mm = ('0' + s.minute).slice(-2);
+  if (s.mode === 'every') return s.every + CRON_SCHED_WORD.everyUnit;
+  if (s.mode === 'hourly') return CRON_SCHED_WORD.hourly + mm + CRON_SCHED_WORD.minute;
+  var times = s.hours.map(function(h) { return ('0' + h).slice(-2) + ':' + mm; }).join(', ');
+  if (s.mode === 'daily' || s.days.length === 7) return CRON_SCHED_WORD.daily + times;
+  var key = s.days.join(',');
+  if (key === '1,2,3,4,5') return CRON_SCHED_WORD.weekdays + times;
+  if (key === '0,6') return CRON_SCHED_WORD.weekend + times;
+  // Monday first, Sunday last.
+  var names = s.days.slice().sort(function(a, b) { return (a + 6) % 7 - (b + 6) % 7; }).map(function(d) { return CRON_SCHED_DAY[d]; });
+  return names.join(', ') + ' ' + times;
+}
+// The line under the picker: why the picked state says nothing, or what the raw field says and its next three fires.
+function cronSchedPreview(s, expr, nowMs) {
+  var made = s.mode === 'custom' ? null : cronSchedExpr(s);
+  if (made && made.say) return { tone: 'fail', text: made.say };
+  var next = cronNextFires(expr, nowMs, 3);
+  if (!next) return { tone: 'fail', text: CRON_SCHED_SAID.bad };
+  if (!next.length) return { tone: '', text: CRON_SCHED_SAID.none };
+  return { tone: '', text: (s.mode === 'custom' ? '' : cronSchedWords(s) + ' · ') + CRON_SCHED_SAID.next + ': ' + next.map(cronKstClock).join(', ') };
+}
+function renderCronSchedPicker(s, expr, nowMs) {
+  function chip(kind, v, label, on) {
+    return '<button type="button" class="ui-chip is-sm" data-cron-pick="' + kind + '" data-v="' + escAttr(String(v)) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+  }
+  function select(kind, label, values, current, unit) {
+    var opts = values.slice();
+    if (opts.indexOf(current) < 0) opts.push(current);
+    opts.sort(function(a, b) { return a - b; });
+    var out = '<label class="cron-sched-field"><span>' + esc(label) + '</span><select class="ui-input" data-cron-pick="' + kind + '">';
+    for (var i = 0; i < opts.length; i++) out += '<option value="' + opts[i] + '"' + (opts[i] === current ? ' selected' : '') + '>' + (unit ? opts[i] + esc(unit) : ('0' + opts[i]).slice(-2)) + '</option>';
+    return out + '</select></label>';
+  }
+  var minutes = [];
+  for (var m = 0; m < 60; m += 5) minutes.push(m);
+  var out = '<div class="cron-sched-row" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.mode) + '">';
+  for (var k in CRON_SCHED_MODE) out += chip('mode', k, CRON_SCHED_MODE[k], s.mode === k);
+  out += '</div>';
+  if (s.mode === 'weekly') {
+    out += '<div class="cron-sched-row" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.days) + '">';
+    for (var i = 1; i <= 7; i++) out += chip('day', i % 7, CRON_SCHED_DAY[i % 7], s.days.indexOf(i % 7) >= 0);
+    out += '</div>';
+  }
+  if (s.mode === 'daily' || s.mode === 'weekly') {
+    out += '<div class="cron-sched-hours" role="group" aria-label="' + escAttr(CRON_SCHED_WORD.hours) + '">';
+    for (var h = 0; h < 24; h++) out += chip('hour', h, ('0' + h).slice(-2), s.hours.indexOf(h) >= 0);
+    out += '</div>' + select('minute', CRON_SCHED_WORD.minute, minutes, s.minute);
+  }
+  if (s.mode === 'hourly') out += select('minute', CRON_SCHED_WORD.minute, minutes, s.minute);
+  if (s.mode === 'every') out += select('every', CRON_SCHED_WORD.every, CRON_SCHED_EVERY, s.every, CRON_SCHED_WORD.everyUnit);
+  var p = cronSchedPreview(s, expr, nowMs);
+  return out + '<p class="cron-sched-say" id="cron-sched-say" aria-live="polite"' + (p.tone ? ' data-tone="' + p.tone + '"' : '') + '>' + esc(p.text) + '</p>';
+}
+// A press on the picker — a mode, an hour, a weekday. Moving to 매일 or 요일 지정 with nothing picked starts at 09:00
+// (요일 지정: 월–금), so the expression changes at once.
+function cronSchedPress(b) {
+  var st = _cronDetail;
+  if (!st || !st.draft || !st.sched || st.saving) return;
+  var s = st.sched;
+  var kind = b.getAttribute('data-cron-pick');
+  var v = b.getAttribute('data-v');
+  if (kind === 'mode') {
+    if (!Object.prototype.hasOwnProperty.call(CRON_SCHED_MODE, v) || s.mode === v) return;
+    if ((v === 'daily' || v === 'weekly') && !s.hours.length) s.hours = [9];
+    if (v === 'weekly' && !s.days.length) s.days = [1, 2, 3, 4, 5];
+    s.mode = v;
+  } else if (kind === 'hour' || kind === 'day') {
+    var list = kind === 'hour' ? s.hours : s.days;
+    var n = Number(v);
+    var at = list.indexOf(n);
+    if (at >= 0) list.splice(at, 1);
+    else { list.push(n); list.sort(function(a, c) { return a - c; }); }
+  } else return;
+  cronSchedApply('[data-cron-pick="' + kind + '"][data-v="' + v + '"]');
+}
+// The picker's selects (minute, interval) arrive as input events.
+function cronSchedInput(t) {
+  var st = _cronDetail;
+  if (!st || !st.draft || !st.sched || st.saving) return;
+  var kind = t.getAttribute('data-cron-pick');
+  var n = Number(t.value);
+  if (kind === 'minute' && n >= 0 && n <= 59) st.sched.minute = n;
+  else if (kind === 'every' && n >= 1 && n <= 59) st.sched.every = n;
+  else return;
+  cronSchedApply('select[data-cron-pick="' + kind + '"]');
+}
+// The picked state into the form: the expression it says goes to the draft and the raw field. A state it cannot say
+// leaves the expression as it was (the line says why).
+function cronSchedApply(focusSel) {
+  var st = _cronDetail;
+  var made = cronSchedExpr(st.sched);
+  if (made.expr) {
+    st.draft.expression = made.expr;
+    var raw = document.getElementById('cron-edit-expression');
+    if (raw) { raw.value = made.expr; raw.removeAttribute('aria-invalid'); }
+  }
+  cronSchedPaint(focusSel);
+}
+// The picker drawn again from its state; focus back on the control that was used (the repaint replaced it).
+function cronSchedPaint(focusSel) {
+  var st = _cronDetail;
+  var box = document.getElementById('cron-sched');
+  if (!st || !st.sched || !st.draft || !box) return;
+  // A 저장 the pick held back said why in the status line: a pick (or a typed expression) that is one expression again
+  // takes those words away.
+  if (st.schedBlock && !cronSchedBlocked(st.sched)) {
+    if (st.say === st.schedBlock) { st.say = ''; st.tone = ''; cronDetailStatus(); }
+    st.schedBlock = '';
+  }
+  box.innerHTML = renderCronSchedPicker(st.sched, st.draft.expression, Date.now());
+  var el = focusSel && box.querySelector ? box.querySelector(focusSel) : null;
+  if (el && typeof el.focus === 'function') el.focus();
 }
 // What the form changed, as the PATCH body: only the fields that differ from the job.
 function cronEditPatch(j, f) {
@@ -27261,6 +27664,9 @@ function cronEditPatch(j, f) {
   if (f.modelType !== (m.type || 'default') || (f.modelType === 'custom' && modelId !== (m.model || ''))) {
     p.model = f.modelType === 'custom' ? { type: 'custom', model: modelId } : { type: f.modelType };
   }
+  // Empty clears it (the server stores no condition: the job always fires).
+  var condition = String(f.condition || '').trim();
+  if (condition !== (j.condition || '')) p.condition = condition;
   return p;
 }
 // The drawer's status line says what the state says — written only when it changed (no repeat for a screen reader).
@@ -27325,10 +27731,11 @@ function cronDetailEdit() {
   }
   if (st.draft || st.busy) return;
   st.draft = cronDraftOf(st.job);
+  st.sched = cronSchedOf(st.draft.expression);
   st.say = '';
   cronDetailStatus();
   var meta = document.getElementById('cron-drawer-meta');
-  if (meta) { meta.innerHTML = renderCronEditForm(st.job, st.draft); meta._cronHtml = ''; }
+  if (meta) { meta.innerHTML = renderCronEditForm(st.job, st.draft, st.sched); meta._cronHtml = ''; }
   cronDetailFocus('#cron-edit-name');
 }
 // 취소: the typing goes, the whole job shows again.
@@ -27348,6 +27755,9 @@ function cronDetailHide() {
   cronDetailFocus('[data-cron-act="detail"]');
 }
 function onCronDetailClick(e) {
+  // The schedule picker's buttons (a mode, an hour, a weekday) — its selects arrive as input (onCronDetailInput).
+  var p = e.target && e.target.closest ? e.target.closest('[data-cron-pick]') : null;
+  if (p && p.getAttribute('data-cron-pick') && p.getAttribute('data-v') !== null) { cronSchedPress(p); return; }
   var b = e.target && e.target.closest ? e.target.closest('[data-cron-act]') : null;
   if (!b || b.getAttribute('aria-disabled') === 'true') return;
   var act = b.getAttribute('data-cron-act');
@@ -27358,13 +27768,19 @@ function onCronDetailClick(e) {
   else if (act === 'cancel') cronDetailCancel();
   else if (act === 'hide') cronDetailHide();
 }
-// Typing goes to the draft; 직접 입력 shows the model id.
+// Typing goes to the draft; 직접 입력 shows the model id. The schedule picker's selects go to the picker, and typing in
+// the raw expression moves the picker along (an expression it cannot say turns it to 직접 입력).
 function onCronDetailInput(e) {
   var t = e.target;
+  if (t && t.getAttribute && t.getAttribute('data-cron-pick')) { cronSchedInput(t); return; }
   var field = t && t.getAttribute ? t.getAttribute('data-cron-field') : null;
   if (!field || !_cronDetail || !_cronDetail.draft) return;
   _cronDetail.draft[field] = String(t.value);
   t.removeAttribute('aria-invalid');
+  if (field === 'expression' && _cronDetail.sched) {
+    _cronDetail.sched = cronSchedOf(t.value);
+    cronSchedPaint();
+  }
   if (field === 'modelType') {
     var row = document.getElementById('cron-edit-model-id-row');
     if (row) row.hidden = t.value !== 'custom';
@@ -27400,7 +27816,7 @@ function cronEditBusy(on) {
 }
 // The field the server refused, marked and focused (its words are in the status line).
 function cronEditInvalid(field) {
-  var ids = ['name', 'expression', 'prompt', 'channel', 'mode', 'target', 'model', 'model-id'];
+  var ids = ['name', 'expression', 'prompt', 'channel', 'mode', 'target', 'model', 'model-id', 'condition'];
   for (var i = 0; i < ids.length; i++) {
     var el = document.getElementById('cron-edit-' + ids[i]);
     if (el) el.removeAttribute('aria-invalid');
@@ -27417,6 +27833,17 @@ function cronEditInvalid(field) {
 async function cronDetailSave() {
   var st = _cronDetail;
   if (!st || !st.job || !st.draft || st.saving) return;
+  // The picker shows a pick the raw field does not hold (it cannot be one expression): saving would send the earlier
+  // expression under a pick that says otherwise. Nothing is sent; the status line says why and focus goes to the picker.
+  var blocked = st.sched ? cronSchedBlocked(st.sched) : '';
+  if (blocked) {
+    st.schedBlock = blocked;
+    st.say = blocked;
+    st.tone = 'fail';
+    cronDetailStatus();
+    cronDetailFocus('#cron-sched [data-cron-pick="mode"][aria-pressed="true"]');
+    return;
+  }
   var patch = cronEditPatch(st.job, st.draft);
   if (!Object.keys(patch).length) { cronDetailCancel(); return; }
   st.saving = true;
@@ -27708,9 +28135,80 @@ function capNodeTileHtml(nv, err) {
       : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
   return head + '<span class="cap-rows">' + rows + '</span>' + note;
 }
-// Pure: the other nodes' tile — none is connected yet (remote nodes, ADR 0004).
-function capOtherTileHtml() {
-  return '<span class="cap-tile-head"><span class="cap-tile-title">기타 노드 가용량</span></span><span class="cap-tile-note">연결된 노드 없음</span>';
+// Pure: the other nodes' tile (#1642) — the viewer's remote nodes as the settings 노드 tab lists them (their own; an
+// admin in admin mode everyone's), each with what soma-work's node cards use there now (its usage, from the nodes' live
+// turns on the host — RN-6 — not from the board, which may show another person's cards). Busy nodes first (most CPU
+// first), then idle online ones, then offline ones; at most three rows, the rest as +N with their names on hover. A
+// row's meter is the cards' CPU against the node's cores (100% is one core). No list, routes off, or no node: none.
+function capOtherTileHtml(nodes) {
+  var title = '<span class="cap-tile-title">기타 노드 가용량</span>';
+  var list = Array.isArray(nodes) ? nodes.filter(function(n) { return n && typeof n === 'object'; }) : [];
+  if (list.length === 0) {
+    return '<span class="cap-tile-head">' + title + '</span><span class="cap-tile-note">연결된 노드 없음</span>';
+  }
+  // An online node's usage, or null when the host gave none (unknown — never a measured zero). An offline node has none.
+  function useOf(n) {
+    if (n.online !== true) return { cards: 0, procs: 0, cpu: 0, rss: 0, unread: 0 };
+    var u = n.usage && typeof n.usage === 'object' ? n.usage : null;
+    if (!u) return null;
+    return {
+      cards: Math.max(0, Number(u.cards) || 0),
+      procs: Math.max(0, Number(u.processCount) || 0),
+      cpu: Math.max(0, Number(u.cpuPercent) || 0),
+      rss: Math.max(0, Number(u.rssBytes) || 0),
+      unread: Math.max(0, Number(u.unread) || 0),
+    };
+  }
+  function cpuOf(n) { var u = useOf(n); return u ? u.cpu : 0; }
+  function rank(n) { var u = useOf(n); return n.online !== true ? 2 : u && u.cards > 0 ? 0 : 1; }
+  // A node's figures in one phrase: '+' marks a floor when some card's processes were not read.
+  function figures(u) {
+    var plus = u.unread > 0 ? '+' : '';
+    return '프로세스 ' + u.procs + '개' + plus + ' · CPU ' + procCpuText(u.cpu) + plus;
+  }
+  var ordered = list.map(function(n, i) { return { n: n, i: i }; }).sort(function(x, y) {
+    return rank(x.n) - rank(y.n) || cpuOf(y.n) - cpuOf(x.n) || x.i - y.i;
+  }).map(function(x) { return x.n; });
+  var online = list.filter(function(n) { return n.online === true; }).length;
+  // Totals are floors ('+') when a node's usage is unknown (its cards too) or a card's processes were not read.
+  var totalCards = 0, totalProcs = 0, unknown = false, partial = false;
+  list.forEach(function(n) {
+    var u = useOf(n);
+    if (!u) { unknown = true; partial = true; return; }
+    totalCards += u.cards;
+    totalProcs += u.procs;
+    if (u.unread > 0) partial = true;
+  });
+  // A node's detail, as its row's hover gives it and +N's hover repeats it: id, state, cores, memory, its cards.
+  function detail(n) {
+    var on = n.online === true;
+    var u = useOf(n);
+    var cores = Math.max(0, Number(n.cores) || 0);
+    var name = String(n.name || n.id || '');
+    var plus = u && u.unread > 0 ? '+' : '';
+    return name + (n.id && n.id !== name ? ' (' + n.id + ')' : '') + '\\n' + (on ? '온라인' : '오프라인')
+      + (cores > 0 ? ' · 코어 ' + cores + '개' : '') + (Number(n.memBytes) > 0 ? ' · 메모리 ' + procBytesText(n.memBytes) : '')
+      + (on && u ? '\\n작업 ' + u.cards + '개 · ' + figures(u) + ' · 메모리 ' + procBytesText(u.rss) + plus : '')
+      + (on && !u ? '\\n사용량 모름' : '')
+      + (on && u && u.unread > 0 ? '\\n프로세스를 못 읽은 작업 ' + u.unread + '개' : '');
+  }
+  var rows = ordered.slice(0, 3).map(function(n) {
+    var on = n.online === true;
+    var u = useOf(n);
+    var cores = Math.max(0, Number(n.cores) || 0);
+    var share = on && u && cores > 0 ? u.cpu / cores : 0;
+    var name = String(n.name || n.id || '');
+    var text = !on ? '오프라인' : u ? figures(u) : '사용량 모름';
+    var head = '<span class="cap-r" title="' + escAttr(detail(n)) + '">';
+    // A function, not a string: a name's $& or $' must never be read as a replacement pattern.
+    return capRowHtml((on ? '🟢 ' : '⚪ ') + name, share, text, share >= 90 ? 'hot' : share >= 70 ? 'low' : '')
+      .replace('<span class="cap-r">', function() { return head; });
+  }).join('');
+  var rest = ordered.slice(3).map(detail);
+  var more = rest.length ? '<span class="cap-tile-note" title="' + escAttr(rest.join('\\n\\n')) + '">+' + rest.length + '</span>' : '';
+  return '<span class="cap-tile-head">' + title + '<span class="cap-tile-sub">온라인 ' + online + ' / ' + list.length + '</span></span>'
+    + '<span class="cap-rows">' + rows + '</span>' + more
+    + '<span class="cap-tile-note">작업 ' + totalCards + '개' + (unknown ? '+' : '') + ' · 프로세스 ' + totalProcs + '개' + (partial ? '+' : '') + '</span>';
 }
 function paintCapTiles() {
   var llm = document.getElementById('cap-tile-llm');
@@ -27724,7 +28222,14 @@ function paintCapTiles() {
   node.hidden = false;
   node.innerHTML = capNodeTileHtml(_nodeView, typeof _nodeViewError === 'string' ? _nodeViewError : '');
   node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
-  if (other) other.innerHTML = capOtherTileHtml();
+  if (other) {
+    // A list read in another admin mode is not this view's (an admin who just left admin mode sees only their own).
+    var nodes = _otherNodesScope === (_isAdminModeOn() ? 'on' : 'off') ? _otherNodes : null;
+    var hasNodes = Array.isArray(nodes) && nodes.length > 0;
+    other.innerHTML = capOtherTileHtml(nodes);
+    other.classList.toggle('is-empty', !hasNodes);
+    other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
+  }
   var open = capOpenTile();
   if (open === 'llm' && llmOff) open = '';
   llm.setAttribute('aria-expanded', open === 'llm' ? 'true' : 'false');
@@ -27733,6 +28238,40 @@ function paintCapTiles() {
   var nd = document.getElementById('node-detail');
   if (nd) nd.hidden = open !== 'node';
   if (open === 'node' && typeof paintNodeDetail === 'function') paintNodeDetail();
+}
+// The other nodes' tile (#1642): the viewer's remote nodes, the settings 노드 tab's read (an admin's admin mode sent, as
+// there). One read at a time, with a deadline. 404 (the remote-node routes are off) and 401/403 (signed out) empty the
+// tile; any other failure keeps the last list.
+var _otherNodes = null; // the last list read, or null: none read, routes off, or signed out
+var _otherNodesScope = ''; // the admin mode it was read in ('on' | 'off'): a list of another mode is not shown
+var _otherNodesLoading = false;
+async function loadOtherNodes() {
+  if (document.hidden || _otherNodesLoading) return;
+  _otherNodesLoading = true;
+  var scope = _isAdminModeOn() ? 'on' : 'off';
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
+  try {
+    var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': scope }, signal: ctrl ? ctrl.signal : undefined });
+    if (scope !== (_isAdminModeOn() ? 'on' : 'off')) {
+      // The mode changed while it was read: not this view's answer (the next read asks in the new mode).
+    } else if (res.status === 404 || res.status === 401 || res.status === 403) {
+      _otherNodes = null;
+      _otherNodesScope = scope;
+    } else if (res.ok) {
+      var got = await res.json();
+      if (got && Array.isArray(got.nodes) && scope === (_isAdminModeOn() ? 'on' : 'off')) {
+        _otherNodes = got.nodes;
+        _otherNodesScope = scope;
+      }
+    }
+  } catch (_e) {
+    // a failed read keeps the last list
+  } finally {
+    if (timer) clearTimeout(timer);
+    _otherNodesLoading = false;
+  }
+  paintCapTiles();
 }
 // A tile's press: open its wide view under the row, or close it when it is the open one (one open at a time).
 function toggleCapTile(which) {
@@ -32009,11 +32548,14 @@ loadCronJobs();
 loadCapacity();
 // A node view restored open (this device's choice) looks for strays as opening it does.
 loadNodeView(capOpenTile() === 'node');
+loadOtherNodes();
 setInterval(loadCronJobs, 60000);
 setInterval(loadCapacity, 60000);
 // The main node tile (#1556): every 10 s; every 3 s while its wide view is open (the 프로세스 tab's cadence).
 setInterval(function() { if (capOpenTile() !== 'node') loadNodeView(false); }, 10000);
 setInterval(function() { if (capOpenTile() === 'node') loadNodeView(false); }, 3000);
+// The other nodes' tile (#1642): the node list every 15 s (the cards' figures repaint with every main node read).
+setInterval(loadOtherNodes, 15000);
 document.addEventListener('click', function(e) {
   var tile = e.target && e.target.closest ? e.target.closest('.cap-tile[data-cap]') : null;
   if (tile) { toggleCapTile(tile.getAttribute('data-cap')); return; }
@@ -32023,7 +32565,7 @@ document.addEventListener('click', function(e) {
 });
 setInterval(function() { paintCapacity(); paintSaveModeChip(); }, 30000);
 document.addEventListener('visibilitychange', function() {
-  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); }
+  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); loadOtherNodes(); }
 });
 // The capacity section sits above the board, outside #inbox: no observer sees the
 // board move when it appears, folds or changes height, so the shift cache learns it

@@ -113,7 +113,7 @@ transport"로 이 미래를 남겨 두었다.
 ### 4.1 사용자 — 카드 주인
 
 - Slack `agent install`(또는 대시보드 설정 "내 맥 연결") → 그 사람에 묶인 1회용 등록 토큰(1시간)이 든 한 줄:
-  `curl -fsSL https://<대시보드 주소>/agent/install.sh | bash -s -- --token swreg_…`. 등록 스위치가 꺼진 호스트에서는 명령이 "이
+  `curl -fsSL https://<대시보드 주소>/agent/install.sh | SOMA_AGENT_TOKEN='swreg_…' bash`(토큰은 환경 변수로 — 명령행은 다른 사용자도 `ps`로 본다, #1610 리뷰 R1). 등록 스위치가 꺼진 호스트에서는 명령이 "이
   호스트에서는 노드 등록이 꺼져 있다"고 답하고 라우트도 없다(404).
 - 맥에서 실행 → macOS · 아키텍처 확인(그 밖은 안내 후 종료) → 에이전트 번들(자체 node 동봉, 체크섬 확인)을 `~/.soma-agent/`에 →
   키쌍을 맥에서 만들고 공개키만 등록 → 사용자 LaunchAgent(sudo 없음)로 상주 → 대시보드 노드 목록에 "owner-mac · 온라인 · 코어 ·
