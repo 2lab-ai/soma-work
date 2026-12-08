@@ -88,17 +88,35 @@ export async function listCheckoutDirsWith(
   // git reports real paths (`/private/var/…` on macOS): compare against the dirs as given and as resolved.
   const bases = [...roots, ...(await Promise.all(roots.map((r) => fs.realpath(r).catch(() => r))))];
   const under = (p: string) => bases.some((r) => p === r || p.startsWith(`${r}${path.sep}`));
-  const seen = new Set(await Promise.all(candidates.map((c) => fs.realpath(c).catch(() => c))));
+  const realOf = new Map(
+    await Promise.all(candidates.map(async (c) => [c, await fs.realpath(c).catch(() => c)] as const)),
+  );
+  const seen = new Set(realOf.values());
+  // #1648 — git lists a repository whose git dir sits apart (`git clone --separate-git-dir`, as a node turn's wrapped
+  // `git clone` makes) with that git dir as its main work tree. A git dir is no checkout: not added, and dropped when the
+  // scan found it as a folder (a wrapped clone's git folder holds a `.git` naming itself).
+  const gitDirs = new Set<string>();
   for (const repo of [...new Set(candidates)].slice(0, max)) {
     const list = await options.git(repo, ['worktree', 'list', '--porcelain']);
+    const self = realOf.get(repo) ?? repo;
+    let common: string | undefined;
     for (const line of (list ?? '').split('\n')) {
       const wt = line.startsWith('worktree ') ? path.resolve(line.slice('worktree '.length)) : undefined;
-      if (!wt || seen.has(wt) || !under(wt)) continue;
+      if (!wt || wt === self || !under(wt)) continue;
+      common ??= await options
+        .git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+        .then((c) => (c ? fs.realpath(c.trim()).catch(() => path.resolve(c.trim())) : ''));
+      if (wt === common) {
+        gitDirs.add(wt);
+        continue;
+      }
+      if (seen.has(wt)) continue;
       seen.add(wt);
       candidates.push(wt);
+      realOf.set(wt, wt);
     }
   }
-  return { dirs: [...new Set(candidates)], complete: read };
+  return { dirs: [...new Set(candidates)].filter((c) => !gitDirs.has(realOf.get(c) ?? c)), complete: read };
 }
 
 /**
