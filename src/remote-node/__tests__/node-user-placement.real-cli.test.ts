@@ -37,6 +37,7 @@ import { resolveNodeDispatch } from '../../remote-node-dispatch';
 import { createNodeRunPlanner, pinNodePlacement, setUserNodeDirectory } from '../../remote-node-placement';
 import { setRemoteNodesConfig } from '../../remote-nodes-config';
 import type { ConversationSession } from '../../types';
+import { CARD_GIT_SCRIPT } from '../__fixtures__/card-git-script';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 
 const nodeRequire = createRequire(__filename);
@@ -54,6 +55,8 @@ const MODEL = 'claude-sonnet-4-5';
 const OWNER = 'U0NODEOWNR3';
 const MAIN_TENANT_KEY = 'llmux-tenant-key-of-the-owner-SECRET-1535';
 const SESSION_KEY = 'C1535:20.0';
+/** #1646 — the token the main side's (fake) GitHub App mints for the card's repository. */
+const M1_GIT_TOKEN = 'ghs_m1_node_card_token_0123456789abcdef';
 
 let root: string;
 let nodeHome: string;
@@ -130,7 +133,10 @@ beforeAll(async () => {
   main = await startRoutesServer({
     dataDir: path.join(root, 'main-data'),
     dispatch: true,
-    gitAuthority: { mint: async () => ({ token: 'unused', expiresAt: Date.now() }), revoke: async () => undefined },
+    gitAuthority: {
+      mint: async () => ({ token: M1_GIT_TOKEN, expiresAt: Date.now() + 3_600_000 }),
+      revoke: async () => undefined,
+    },
     llmModels: () => [MODEL],
   });
   const resolveBinary = PLATFORM_BINARIES[`${process.platform}-${process.arch}`];
@@ -274,5 +280,80 @@ describe('V3.2 — the default run location is my node: a new card runs there fr
     expect(typeof session.nodePlacement?.pinnedAt).toBe('number');
     expect(notices).toEqual([]);
     console.log(`[rn3-receipt] V3.2 default node: first turn on the node — pwd=${pwd}, pinned`);
+  }, 300_000);
+
+  it('M1 A42 (#1646 · #1647): a card placed by `node default` in a channel mapped to a repository gets that repository’s token and clones, commits and pushes in its folder', async () => {
+    const sessionKey = 'C1646:30.0';
+    const planner = createNodeRunPlanner({
+      directory: () => main.services.userNodes,
+      defaults: { get: (user) => (user === OWNER ? credentials.nodeId : undefined), set: () => undefined },
+      notify: () => undefined,
+      save: () => undefined,
+      // The channel registry: this channel is mapped to one repository.
+      channelRepos: (channelId) => (channelId === 'C1646' ? ['owner/m1-repo'] : undefined),
+    });
+    const session = {
+      ownerId: OWNER,
+      userId: OWNER,
+      channelId: 'C1646',
+      threadTs: '30.0',
+      isActive: true,
+      lastActivity: new Date(),
+      model: MODEL,
+    } as ConversationSession;
+    expect(planner.placeNewCard(session, sessionKey, credentials.nodeId)).toBe(true);
+    expect(session.nodePlacement).toMatchObject({ nodeId: credentials.nodeId, repo: 'owner/m1-repo', placedBy: OWNER });
+    const dispatch = await resolveNodeDispatch(session, { load: async () => main.services.nodeTurns });
+    expect(dispatch.kind).toBe('node');
+    if (dispatch.kind !== 'node') return;
+
+    // One Bash in the card's folder: the node's git asks the main side for the card's repository (#1646), then a bare
+    // remote, a clone, a commit and a push there (#1647 — the node's git wrapper keeps the git folder in `.git-dirs/`).
+    const command = [
+      "printf 'protocol=https\\nhost=github.com\\npath=owner/m1-repo.git\\n\\n' | git credential fill | sed -n 's/^password=/token=/p'",
+      CARD_GIT_SCRIPT,
+    ].join('\n');
+    let output: string | undefined;
+    mock.setScript(({ body }) => {
+      const last = lastToolResults(body)[0];
+      if (body.messages.length === 1) return toolUse('toolu_git', 'Bash', { command });
+      if (last?.toolUseId === 'toolu_git') {
+        output = last.text;
+        return { blocks: [{ type: 'text', text: 'done' }], stopReason: 'end_turn' };
+      }
+      return undefined;
+    });
+    const { options, getStderrBuffer } = await buildStreamOptions(
+      {
+        queryEnv: {
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+          ANTHROPIC_BASE_URL: mock.url,
+          ANTHROPIC_API_KEY: MAIN_TENANT_KEY,
+          DISABLE_AUTO_COMPACT: '1',
+        },
+        session,
+        slackContext: { user: OWNER, channel: 'C1646', threadTs: '30.0' } as SlackContext,
+        processOwner: { sessionKey },
+      },
+      deps(dispatch.port),
+    );
+    const messages: SDKMessage[] = [];
+    let error: Error | undefined;
+    try {
+      for await (const message of query({ prompt: 'clone, commit and push', options })) messages.push(message);
+    } catch (caught) {
+      error = caught as Error;
+    }
+    await waitFor(() => !getClaudeChildProcessRegistry().hasLiveChildFor(sessionKey), 90_000, 'the CLI to end');
+    expect(error, getStderrBuffer()).toBeUndefined();
+    expect(messages.find((m) => m.type === 'result')?.subtype).toBe('success');
+    expect(output, 'the Bash tool ran').toBeDefined();
+    expect(output).toContain(`token=${M1_GIT_TOKEN}`);
+    expect(output).not.toMatch(/Operation not permitted|could not lock config|cannot copy/);
+    expect(output).toMatch(/pushed=[0-9a-f]{40}/);
+    const folder = fs.realpathSync(session.nodePlacement?.workDir as string);
+    const gitdir = /gitdir=(\S+)/.exec(output ?? '')?.[1] ?? '';
+    expect(gitdir.startsWith(`${folder}/.git-dirs/clone-`), gitdir).toBe(true);
+    console.log(`[rn3-receipt] M1 A42 on the node: ${output?.trim().replace(/\n/g, ' | ')}`);
   }, 300_000);
 });
