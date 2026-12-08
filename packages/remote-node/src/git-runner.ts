@@ -11,7 +11,11 @@
  *     every transport is refused, by name too (a repository's `protocol.<name>.allow` outranks a general
  *     `protocol.allow`), and lazy fetching is off (`GIT_NO_LAZY_FETCH`); submodules are never entered; no pager; no gc;
  *   - no global or system config, no tokens in the environment, no optional index writes;
- *   - diffs are between two commits only, with `--no-ext-diff --no-textconv`, and logs with `--no-show-signature`.
+ *   - diffs are between two commits only, with `--no-ext-diff --no-textconv`, and logs with `--no-show-signature`;
+ *   - no global attributes file (`core.attributesFile`); a node's runner (RN-7, #1538) also reads no attribute from the
+ *     work tree or the index — `--attr-source=<empty tree>` (git 2.41+, `gitRunnersOf`) — so a turn's `.gitattributes`
+ *     neither names a driver nor changes what a read reports. (`$GIT_DIR/info/attributes` is still read: it can name a
+ *     driver, but no call here runs one — no filter, textconv or external diff.)
  *
  * `checkoutSafety` adds what a check can give: the work tree, git dir and common dir inside the session's folders, no
  * alternates, no link anywhere in the git dirs, and no command-running key in the config (a repository that asks for one
@@ -50,6 +54,10 @@ const SAFE_FLAGS = [
   '-c',
   'core.hooksPath=/dev/null',
   '-c',
+  'core.pager=cat',
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
   'diff.external=',
   '-c',
   'core.untrackedCache=false',
@@ -85,12 +93,25 @@ export type GitRun = (dir: string, args: string[]) => Promise<string | undefined
 
 export type GitRunBytes = (dir: string, args: string[]) => Promise<Buffer | undefined>;
 
-function gitBytesWith(program: string, env: NodeJS.ProcessEnv): GitRunBytes {
+/** git's empty tree in each object format. */
+export const EMPTY_TREES = {
+  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
+} as const;
+
+/**
+ * RN-7 (#1538) — read attributes from the empty tree of `format` (git 2.41+): none from the work tree or the index, which
+ * a turn writes. git resolves it only when a command reads attributes, and a tree of the wrong format fails that command
+ * (closed, not open); a later one on the same command line wins.
+ */
+export const attrSourceFlag = (format: keyof typeof EMPTY_TREES = 'sha1') => `--attr-source=${EMPTY_TREES[format]}`;
+
+function gitBytesWith(program: string, env: NodeJS.ProcessEnv, lead: readonly string[] = []): GitRunBytes {
   return (dir, args) =>
     new Promise((resolve) => {
       execFile(
         program,
-        [...SAFE_FLAGS, '-C', dir, ...args],
+        [...SAFE_FLAGS, ...lead, '-C', dir, ...args],
         { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env, encoding: 'buffer' },
         (error, stdout) => resolve(error ? undefined : (stdout as Buffer)),
       );
@@ -111,19 +132,23 @@ export type GitRunDetailed = (dir: string, args: string[]) => Promise<{ out?: st
 
 /**
  * RN-7 (review R1 of #1611, F3) — the same hardened runner with an absolute `program` and `path` as the only PATH: a node
- * runs git outside every turn's sandbox, so never one found on its agent's PATH (folders a turn may write).
+ * runs git outside every turn's sandbox, so never one found on its agent's PATH (folders a turn may write). With
+ * `noWorkTreeAttributes` every call reads its attributes from the (sha1) empty tree (`attrSourceFlag` — the program must
+ * be git 2.41+); a sha256 checkout's reads name their own (`checkoutChanges`, `noWorkTreeAttributes`).
  */
 export function gitRunnersOf(
   program: string,
   path: string,
+  options: { readonly noWorkTreeAttributes?: boolean } = {},
 ): { readonly run: GitRun; readonly runBytes: GitRunBytes; readonly runDetailed: GitRunDetailed } {
   const env = { ...GIT_ENV, PATH: path };
-  const runBytes = gitBytesWith(program, env);
+  const lead = options.noWorkTreeAttributes ? [attrSourceFlag()] : [];
+  const runBytes = gitBytesWith(program, env, lead);
   const runDetailed: GitRunDetailed = (dir, args) =>
     new Promise((resolve) => {
       execFile(
         program,
-        [...SAFE_FLAGS, '-C', dir, ...args],
+        [...SAFE_FLAGS, ...lead, '-C', dir, ...args],
         { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env, encoding: 'utf8' },
         (error, stdout) => {
           if (!error) resolve({ out: stdout as string });
@@ -136,13 +161,16 @@ export function gitRunnersOf(
 
 /**
  * A runner whose every call starts in the work tree and names the git dir `checkoutSafety` resolved (not whatever `.git`
- * says now). The `dir` a caller passes is ignored: every path git prints is relative to the work tree's top.
+ * says now). The `dir` a caller passes is ignored: every path git prints is relative to the work tree's top. With an
+ * `attrSource` (a tree), every call reads its attributes from it (`--attr-source`, git 2.41+).
  */
 export function pinGit<T>(
   git: (dir: string, args: string[]) => Promise<T>,
-  pin: { gitDir: string; top: string },
+  pin: { gitDir: string; top: string; attrSource?: string },
 ): (dir: string, args: string[]) => Promise<T> {
-  return (_dir, args) => git(pin.top, [`--git-dir=${pin.gitDir}`, `--work-tree=${pin.top}`, ...args]);
+  const lead = [`--git-dir=${pin.gitDir}`, `--work-tree=${pin.top}`];
+  if (pin.attrSource) lead.push(`--attr-source=${pin.attrSource}`);
+  return (_dir, args) => git(pin.top, [...lead, ...args]);
 }
 
 /**

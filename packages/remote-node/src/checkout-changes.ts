@@ -33,16 +33,16 @@ import {
   parseNumstatZ,
   splitPatch,
 } from './git-diff-parse';
-import { checkoutSafety, type GitRun, type GitRunBytes, pinGit, runGit, runGitBytes } from './git-runner';
+import { checkoutSafety, EMPTY_TREES, type GitRun, type GitRunBytes, pinGit, runGit, runGitBytes } from './git-runner';
 import { lineDiff } from './line-diff';
 
 /** A git read whose answer the layer needs did not come (a timeout, a lock): the layer is marked, not emptied. */
 class GitReadFailed extends Error {}
 
 /** git's empty tree (sha1): the base of a checkout with no commit, and of a root commit's range. */
-export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+export const EMPTY_TREE = EMPTY_TREES.sha1;
 /** The same in a sha256 repository. */
-export const EMPTY_TREE_SHA256 = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
+export const EMPTY_TREE_SHA256 = EMPTY_TREES.sha256;
 const emptyTreeOf = (format: 'sha1' | 'sha256') => (format === 'sha256' ? EMPTY_TREE_SHA256 : EMPTY_TREE);
 export const MAX_LAYER_FILES = 1000;
 const MAX_UNTRACKED_PATCHES = 200;
@@ -98,6 +98,11 @@ export interface CheckoutInput {
   trimPulls?: (files: ChangedFile[]) => boolean;
   git?: GitRun;
   gitBytes?: GitRunBytes;
+  /**
+   * RN-7 (#1538) — read no attribute from the work tree or the index (a node's read: a turn writes both): every call
+   * after the object format is known names that format's empty tree (`--attr-source`, git 2.41+ — `git` must take it).
+   */
+  noWorkTreeAttributes?: boolean;
 }
 
 /**
@@ -799,14 +804,20 @@ export async function checkoutChanges(input: CheckoutInput): Promise<CheckoutRea
   });
   if (!safety.ok) return unread(safety.reason);
   // Every later call names the git dir and work tree resolved above, not whatever `.git` says by then.
-  const git = pinGit(input.git ?? runGit, safety);
-  const gitBytes = pinGit(input.gitBytes ?? runGitBytes, safety);
+  let git = pinGit(input.git ?? runGit, safety);
+  let gitBytes = pinGit(input.gitBytes ?? runGitBytes, safety);
   const top = safety.top;
   const head = trim(await git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])) || undefined;
   const branch = trim(await git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD'])) || undefined;
   // No HEAD commit: a branch with no commit yet — or git failed, which must not read every file as new.
   if (!head && !(await unborn(git, top))) return unread(GIT_FAILED);
   const format = trim(await git(top, ['rev-parse', '--show-object-format'])) === 'sha256' ? 'sha256' : 'sha1';
+  if (input.noWorkTreeAttributes) {
+    // Every read from here on (the diffs, the blobs) takes its attributes from this format's empty tree, not the turn's.
+    const pin = { ...safety, attrSource: emptyTreeOf(format) };
+    git = pinGit(input.git ?? runGit, pin);
+    gitBytes = pinGit(input.gitBytes ?? runGitBytes, pin);
+  }
   const remote = githubRemoteOf(trim(await git(top, ['config', '--get', 'remote.origin.url'])));
   const repo = remote ? `${remote.owner}/${remote.name}`.toLowerCase() : `local:${path.basename(dir)}`;
   const uncommitted = await uncommittedLayer(git, gitBytes, top, head, format);

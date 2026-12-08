@@ -13,7 +13,10 @@
  * - a file is opened step by step from the open work root, never through a link, a regular file with one name only, at
  *   most the size asked for (`readAnchored`);
  * - git is an absolute one from the system folders with the system PATH (`system-git.ts`), never one on the agent's
- *   PATH (review R1 of #1611, F3), and every subprocess (git, the anchored read) has its own timeout.
+ *   PATH (review R1 of #1611, F3), and every subprocess (git, the anchored read) has its own timeout. Nothing a turn
+ *   wrote into a checkout runs: the runner turns off hooks, fsmonitor, pagers, external diffs and textconv on every call
+ *   (whatever the config says by then), never runs a filter, and reads no attribute from the work tree or the index
+ *   (git 2.41+, `--attr-source=<empty tree>` — `node-reads.turn-git.test.ts`).
  *
  * The answers are paged over the control connection ({@link createNodeReadServer}): the first `read-piece` (or
  * `read-failed`) at once, each next one when the main side asks (`read-next`); an answer longer than one piece is held
@@ -185,12 +188,14 @@ export interface NodeGit {
 let chosenGit: NodeGit | null | undefined;
 /**
  * Review R1 of #1611 (F3) — the node's git: an absolute one from the system folders with the system PATH
- * (`system-git.ts`), chosen once; null when the node has none (every git read is refused then).
+ * (`system-git.ts`), chosen once — a git 2.41+ whose every call reads no attribute from the work tree or the index
+ * (`--attr-source=<empty tree>`, RN-7 #1538: a turn writes both); null when the node has none (every git read is
+ * refused then).
  */
-function nodeGit(): NodeGit | null {
+export function nodeGit(): NodeGit | null {
   if (chosenGit === undefined) {
     const program = systemGit();
-    chosenGit = program ? gitRunnersOf(program, SYSTEM_PATH) : null;
+    chosenGit = program ? gitRunnersOf(program, SYSTEM_PATH, { noWorkTreeAttributes: true }) : null;
   }
   return chosenGit;
 }
@@ -209,7 +214,7 @@ export async function answerNodeRead(
   const folder = resolveCardFolder(options.workRoot, query.folder);
   if (query.kind === 'file') return readCardFile(options.workRoot, query.folder, query.path, query.max);
   const git = options.git ?? nodeGit();
-  if (!git) throw refused('this node has no git in its system folders');
+  if (!git) throw refused('this node has no git 2.41+ in its system folders');
   switch (query.kind) {
     case 'checkout-dirs': {
       const missing = { incomplete: false };
@@ -227,6 +232,7 @@ export async function answerNodeRead(
         roots: [folder],
         git: git.run,
         gitBytes: git.runBytes,
+        noWorkTreeAttributes: true,
         ...(query.startedAt !== undefined ? { sessionStartedAt: query.startedAt } : {}),
         ...(query.prHeads ? { prHeads: [...query.prHeads] } : {}),
         ...(query.commits ? { commits: { since: query.commits.since, skip: new Set(query.commits.skip) } } : {}),
