@@ -250,6 +250,30 @@ describe('the node card’s processes, from its node (RN-6)', () => {
     expect(h.latest('C1:a')).toBeNull();
   });
 
+  it('an agent too old to answer `processes` is never asked — its turn would end on the unknown call', async () => {
+    const old = nodeTurn('C1:old', 'node_old', [proc(200)]);
+    const cur = nodeTurn('C1:new', 'node_a', [proc(300)]);
+    const h = host([old.caller, cur.caller], { answers: (nodeId) => nodeId !== 'node_old' });
+    await h.sampleAll();
+    expect(old.call).not.toHaveBeenCalled();
+    expect(cur.call).toHaveBeenCalledWith('processes', {});
+    expect(await h.fresh('C1:old')).toBeNull();
+    expect(h.latest('C1:old')).toBeNull();
+    expect(await h.control({ sessionKey: 'C1:old', pid: 200, startToken: START, action: 'pause' })).toEqual({
+      ok: false,
+      reason: 'unsupported',
+    });
+    expect(old.call).not.toHaveBeenCalled();
+    // Its live card counts on the tile as a card whose processes are unknown (#1642), never as zero.
+    expect(h.usageByNode().get('node_old')).toEqual({
+      cards: 1,
+      processCount: 0,
+      cpuPercent: 0,
+      rssBytes: 0,
+      unread: 1,
+    });
+  });
+
   it('#1642 — what the node cards use on each node: the live turns’ last trees summed by node; an ended turn counts nowhere', async () => {
     const a = nodeTurn('C1:a', 'node_a', [proc(200), proc(400, { ppid: 200, depth: 1, role: 'child' })]);
     const b = nodeTurn('C1:b', 'node_a', [proc(250)]);

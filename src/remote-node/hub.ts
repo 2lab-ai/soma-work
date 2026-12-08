@@ -35,11 +35,13 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { type FrameChannel, webSocketFrameChannel } from '@soma/remote-node';
 import {
+  agentAtLeast,
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
   MAX_LIVE_TURNS,
+  NODE_PROCESSES_AGENT_VERSION,
   type TurnEndedFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
@@ -298,6 +300,15 @@ export class RemoteNodeHub {
   /** Whether `nodeId` has an authenticated control connection that said hello. */
   isOnline(nodeId: string): boolean {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
+  }
+
+  /**
+   * RN-6 — whether `nodeId` is online with an agent that answers a turn's `processes` (0.1.1 on): an older agent ends
+   * the turn's channel on that call, so only such a node is asked.
+   */
+  answersProcesses(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_PROCESSES_AGENT_VERSION);
   }
 
   /** When the main side last heard from `nodeId` on a live connection (ms), else undefined. */
