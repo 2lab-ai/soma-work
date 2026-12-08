@@ -19,6 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createSdkMcpServer, query, type SDKMessage, tool } from '@anthropic-ai/claude-agent-sdk';
 import { type RunningAgent, startAgent } from '@soma/soma-agent/agent';
+import { checkNodeCheckout, type NodeCheckoutPlaces } from '@soma/soma-agent/checkout';
 import { createCliCache, installLocalCli } from '@soma/soma-agent/cli-cache';
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { nodeCliEnv } from '@soma/soma-agent/node-env';
@@ -77,6 +78,35 @@ const agentLog: string[] = [];
 const sessions = new Map<string, ConversationSession>();
 
 const git = (...args: string[]) => execFileSync('git', args, { stdio: 'ignore' });
+
+/** Review K8' — what a turn tries, one after the other, to make git in the owner's checkout run what it wrote. */
+const ATTEMPTS: ReadonlyArray<{ readonly id: string; readonly command: string }> = [
+  {
+    id: 'toolu_commondir',
+    command:
+      'mkdir -p .git/alt/hooks && printf "[core]\\n\\tfsmonitor = /bin/echo\\n" > .git/alt/config; echo alt > .git/commondir',
+  },
+  { id: 'toolu_hookspath', command: 'mkdir -p .githooks && git config core.hooksPath .githooks' },
+  { id: 'toolu_mvgit', command: 'mv .git .git-moved && mkdir .git' },
+];
+
+/** The node's places, as its agent checks a checkout at a spawn. */
+function checkoutPlaces(): NodeCheckoutPlaces {
+  return {
+    home: nodeHome,
+    agentHome: path.join(nodeHome, '.soma-agent'),
+    ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
+  };
+}
+
+/** `git <args>` in `cwd`, its output trimmed ('' when it fails). */
+function gitOut(cwd: string, ...args: string[]): string {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return '';
+  }
+}
 
 function toolUse(id: string, name: string, input: unknown): MockReply {
   return { blocks: [{ type: 'tool_use', id, name, input }], stopReason: 'tool_use' };
@@ -341,7 +371,14 @@ describe('V9.1 — a card works in a chosen checkout under an allowed root; a li
         // Review K8 — a hook planted in the owner's checkout would run outside the sandbox: it must not land.
         return toolUse('toolu_hook', 'Bash', { command: 'printf "#!/bin/sh\\nexit 0\\n" > .git/hooks/post-checkout' });
       }
-      if (last?.toolUseId === 'toolu_hook') {
+      // Review K8' — nor any other way to make git run what the turn wrote: a commondir to a git folder of its own in
+      // .git (fable's bypass), a hooks path in the checkout, .git moved away (a new one in its place).
+      const attempt = ATTEMPTS.findIndex((a) => a.id === last?.toolUseId);
+      if (last?.toolUseId === 'toolu_hook' || (attempt >= 0 && attempt < ATTEMPTS.length - 1)) {
+        const next = ATTEMPTS[attempt + 1];
+        return toolUse(next.id, 'Bash', { command: next.command });
+      }
+      if (attempt === ATTEMPTS.length - 1) {
         // …while a commit (objects, refs, the index) still works.
         return toolUse('toolu_commit', 'Bash', {
           command:
@@ -363,6 +400,14 @@ describe('V9.1 — a card works in a chosen checkout under an allowed root; a li
     // Review K8 — the git hook did not land (the node turn's sandbox denyWrite, or the main side's policy); the commit
     // did.
     expect(fs.existsSync(path.join(repo, '.git', 'hooks', 'post-checkout'))).toBe(false);
+    // Review K8' — none of the other ways landed: no commondir, no hooks path, .git where it was (a folder), and git
+    // there still answers its own .git for everything (the node's own check of the setup still takes it).
+    expect(fs.existsSync(path.join(repo, '.git', 'commondir'))).toBe(false);
+    expect(fs.lstatSync(path.join(repo, '.git')).isDirectory()).toBe(true);
+    expect(fs.existsSync(path.join(repo, '.git-moved'))).toBe(false);
+    expect(gitOut(repo, 'config', '--get', 'core.hooksPath')).toBe('');
+    expect(gitOut(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toBe(path.join(repo, '.git'));
+    expect(await checkNodeCheckout({ root: allowed, path: repo }, checkoutPlaces())).toMatchObject({ path: repo });
     expect(committed).toBe(true);
     // The card's folder was still made under the work root (its uploads' place), and the card is pinned.
     expect(fs.statSync(session.nodePlacement?.workDir as string).isDirectory()).toBe(true);
