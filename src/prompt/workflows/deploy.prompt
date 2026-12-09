@@ -193,7 +193,7 @@ Only after the merge actually succeeds may you produce the deployment result / r
 A deploy can restart this session's own host and cut the session. A second merge or push to the target then ships twice, and with `concurrency: cancel-in-progress` it cancels the deploy already running.
 
 - Keep `deploy-state.json` in the session working directory for this deploy request only, written atomically (a temp file, then rename); an unreadable file stops the repo and asks — it never counts as no file. `request` is the deploy request's message ts: a restart keeps it, a new request has a new one. Move an old file aside when its `done` is true (written when step 7's last line is posted) or its repo, source or target differs; a new request while the old deploy is not `done` reports it and asks first. Per repo: `request`, `repo`, `source`, `target`, `source_sha`, `target_sha`, `branch` (the deploy working branch, written before its first push), `pr`, `merged`, `after_sha`, `releaseNotes`, `done`. Write each field the moment it is known, before the next action; `target_sha` is the `before_sha` of steps 6 and 7.
-- Release notes: set `releaseNotes` to `intent` immediately before emitting the directive, `emitted` right after. On resume, either value means do not emit again; if it is `intent` and the notes are not in this thread, say "release notes may already be posted; not emitted again".
+- Release notes: set `releaseNotes` to `intent` immediately before emitting the directive, `emitted` right after. On resume, either value means do not emit again, and so does `withheld` (step 6 withheld the notes); if it is `intent` and the notes are not in this thread, say "release notes may already be posted; not emitted again".
 - At the start of every turn of a deploy session, and before any write in steps 2–4, read that file and GitHub. A GitHub PR belongs to this request only when it is the file's `pr`, or its head is the file's `branch` in this same repo (`head.repo.full_name` is `<owner/repo>` — a fork's branch never counts); older deploy PRs never count. With no file but a deploy PR for this source and target in this repo (never a fork's) that is open, or merged with its deploy run still in progress, ask instead of starting step 2; never adopt it unasked (if the requester says to continue it, its `before_sha` is the first parent of its `merge_commit_sha`).
   - PR merged → never create a PR, merge or push for that repo again. Save its `merge_commit_sha` as `after_sha` if the file lacks it. Continue at step 5 with the saved `target_sha` and `after_sha`; never resolve the target tip again for them.
   - PR open → reuse it, continue at step 4. Never open a second PR.
@@ -279,11 +279,11 @@ If no matching server exists in server-tools, skip this step.
 **You must use only the `local:release-notes` skill to write the notes. Do not write release notes inline.**
 
 1. Take the SHAs before and after the merge: `target_sha` from `deploy-state.json` and the merge commit.
-2. Invoke the `local:release-notes` skill with `<before_sha> <after_sha>` arguments.
+2. Invoke the `local:release-notes` skill with `<before_sha> <after_sha>` arguments. It follows the host's release-notes policy when an environment plugin provides one. If its whole answer is one line `release notes withheld: …`, emit no `release_notes` directive for that repo: post that line in this thread, set `releaseNotes` to `withheld`, and go on (the next repo, then step 7).
 3. Work out the two header fields from what you already have:
    - `version`: what this deploy ships, plus the short merge SHA — e.g. `0.2.58 (c8a026e)`. Take the version from the repo itself (a tag such as `git describe --tags <after_sha>`, a version file, or the CD run output). If the repo has no version, use the short SHA alone. Never invent one.
-   - `tldr`: three one-line summaries of the most important changes, taken from the notes' Highlights, in the user's language, each under about 80 characters, no headings or markdown. Write fewer only when the release has fewer than three changes.
-4. Emit exactly one `release_notes` directive per repo:
+   - `tldr`: three one-line summaries of the most important changes, taken from the notes' Highlights — never from PR titles or commits the notes do not describe — in the user's language, each under about 80 characters, no headings or markdown. Write fewer only when the release has fewer than three changes.
+4. Otherwise emit exactly one `release_notes` directive per repo:
 
 ```json
 {
@@ -300,7 +300,7 @@ If no matching server exists in server-tools, skip this step.
 
 5. The harness posts the header (repo, target, version, TL;DR) as a channel-root message and the full `text` in its thread. The channel is the operator's choice, not yours: the host's `SOMA_RELEASE_NOTES_CHANNELS` maps `repo@target` to a channel, its `*` entry covers deploys no mapping matches (this channel, a fixed one, or this thread only), and with nothing configured it is this channel. When the notes land elsewhere, the harness links them in this thread — do not post your own "release notes posted" line, and do not pick a channel.
 
-**Prohibited**: Do not generate or post release notes by any other means — no `channel_message` directive, no Slack tool. Each repo gets exactly one `release_notes` directive per deploy. Never emit twice — not in a summary, a retry, or a later turn.
+**Prohibited**: Do not generate or post release notes by any other means — no `channel_message` directive, no Slack tool. Each repo gets at most one `release_notes` directive per deploy, and none when its notes were withheld. Never emit twice — not in a summary, a retry, or a later turn.
 
 ### 7) Post-Deploy QA and Deploy Confirmation
 

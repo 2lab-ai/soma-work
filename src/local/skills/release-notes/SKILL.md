@@ -35,7 +35,15 @@ git rev-parse --verify HEAD_REF
 
 If either fails, report the invalid ref and stop.
 
-### 2. Gather Raw Data (parallel)
+### 2. Environment Policy
+
+What the notes may say about a change can depend on the host. A host can keep some of its tracker's issues private while its release notes are posted where people outside that tracker read them, so a change tied to such an issue may appear only in the short form the host allows. That host has an environment plugin that provides a skill named `release-notes-policy` (`<plugin>:release-notes-policy` in your skill list).
+
+- **The skill exists**: invoke it with `BASE_REF HEAD_REF` before Step 3 and follow its answer for the whole range; where it differs from the steps below, it wins. A change it limits appears only in the form it gives, in both languages, and nowhere else: not in the theme sentence, the Highlights, another bullet, or a heading. Do not read such a change's diff or files for Step 4.
+- **The skill is denied** (an environment skill that needs an admin's approval), **errors, or answers that the notes cannot be written**: write no notes. Your whole output is one line, `release notes withheld: <plugin>:release-notes-policy <reason>`. Never fall back to notes written without the policy.
+- **No such skill**: continue with Step 3.
+
+### 3. Gather Raw Data (parallel)
 
 Run all of these in parallel:
 
@@ -67,7 +75,7 @@ git remote get-url origin
 
 Construct: `https://github.com/OWNER/REPO/compare/BASE_REF...HEAD_REF`
 
-### 3. Analyze Changes
+### 4. Analyze Changes
 
 Read relevant source files referenced in the diff to understand the **user impact** of each change. Do not just parrot commit messages — understand what each change means for someone using the software.
 
@@ -88,7 +96,7 @@ Classify every change into one of these categories (skip empty categories in out
 - Internal refactors with no user-visible effect go under Changed only if they affect performance/reliability; otherwise omit them
 - Group related commits into a single bullet when they serve one logical change
 
-### 4. Generate English Release Notes
+### 5. Generate English Release Notes
 
 Use this exact structure (omit empty sections):
 
@@ -134,7 +142,7 @@ Use this exact structure (omit empty sections):
 **Full diff:** [BASE_REF...HEAD_REF](compare_url)
 ```
 
-### 5. Generate Korean Release Notes
+### 6. Generate Korean Release Notes
 
 Translate the English notes into Korean following these rules:
 
@@ -157,20 +165,20 @@ Use this structure for Korean headers:
 | Deprecated | 지원 중단 예정 |
 | Security | 보안 |
 
-### 6. Output
+### 7. Output
 
-Present both versions in a single response:
+When Step 2 withheld the notes, its one line is the whole output. Otherwise present both versions in a single response:
 
 ```
 # Release Notes (English)
 
-[English release notes from Step 4]
+[English release notes from Step 5]
 
 ---
 
 # 릴리즈 노트 (한국어)
 
-[Korean release notes from Step 5]
+[Korean release notes from Step 6]
 ```
 
 ## Error Handling

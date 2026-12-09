@@ -157,6 +157,27 @@ describe('PromptBuilder', () => {
       expect(section).toMatch(/never emit twice/i);
     });
 
+    // A host's release-notes policy can withhold the notes: then nothing is posted for that repo, and a resume
+    // does not try again.
+    it('deploy workflow emits no release_notes directive when the release-notes skill withholds the notes', () => {
+      const prompt = builder.loadWorkflowPrompt('deploy')!;
+      const section = prompt.slice(prompt.indexOf('### 6) Release Notes'), prompt.indexOf('### 7) Post-Deploy QA'));
+      const reattach = prompt.slice(prompt.indexOf('## Restart Re-Attach'), prompt.indexOf('## Conflict Handling'));
+
+      expect(section).toMatch(
+        /`release notes withheld: …`, emit no `release_notes` directive for that repo: post that line in this thread, set `releaseNotes` to `withheld`/,
+      );
+      expect(section).toContain('4. Otherwise emit exactly one `release_notes` directive per repo:');
+      expect(section).toContain(
+        'at most one `release_notes` directive per deploy, and none when its notes were withheld',
+      );
+      // The header cannot carry what the notes left out.
+      expect(section).toMatch(/Highlights — never from PR titles or commits the notes do not describe/);
+      expect(reattach).toMatch(
+        /either value means do not emit again, and so does `withheld` \(step 6 withheld the notes\)/,
+      );
+    });
+
     // #1232 — the requester sees what ships, and a risky delta does not merge on a default answer.
     it('deploy workflow shows a delta summary and stops on risk signals before the confirmation', () => {
       const prompt = builder.loadWorkflowPrompt('deploy')!;
