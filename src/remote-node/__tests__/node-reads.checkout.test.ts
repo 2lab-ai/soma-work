@@ -110,6 +110,34 @@ describe('RN-9 — a checkout card’s node reads are of its checkout', () => {
     expect(asked).toHaveLength(1);
   });
 
+  it('review C1: ONE reader checks the root on every query — a root removed after it was made stops the next read', async () => {
+    const { hub, asked } = fakeHub();
+    let row: typeof ROW & { allowedRoots: string[]; revokedAt?: string } = { ...ROW, allowedRoots: [ROOT] };
+    const reader = createNodeCardReads({ hub, nodes: () => row })(CARD);
+    await reader.listCheckoutDirs();
+    expect(asked).toHaveLength(1);
+    // The owner narrows to a root that still holds the checkout: the next query names the root allowed now.
+    row = { ...row, allowedRoots: ['/Users/o'] };
+    await reader.workBranches();
+    expect(asked[1]?.checkout).toEqual({ root: '/Users/o', path: REPO });
+    // The owner removes it: the SAME reader sends nothing more — every checkout query is refused.
+    row = { ...row, allowedRoots: ['/Users/o/other'] };
+    await expect(reader.listCheckoutDirs()).rejects.toThrow(NodeReadRefusedError);
+    await expect(reader.checkoutChanges({ dir: REPO, sessionRoot: REPO })).rejects.toThrow(NodeReadRefusedError);
+    await expect(reader.workBranches()).rejects.toThrow(NodeReadRefusedError);
+    await expect(reader.containsCommit(REPO, SHA)).rejects.toThrow(NodeReadRefusedError);
+    await expect(reader.readFile('src/a.ts')).rejects.toThrow(NodeReadRefusedError);
+    expect(await reader.artifactBytes(`${REPO}/a.png`)).toBeNull();
+    // The node revoked (or its row gone) mid-use: refused as well.
+    row = { ...row, allowedRoots: [ROOT], revokedAt: '2026-12-11T00:00:00Z' };
+    await expect(reader.listCheckoutDirs()).rejects.toThrow(NodeReadRefusedError);
+    expect(asked).toHaveLength(2);
+    // Allowed again: read again.
+    row = { ...ROW, allowedRoots: [ROOT] };
+    await reader.listCheckoutDirs();
+    expect(asked[2]?.checkout).toEqual({ root: ROOT, path: REPO });
+  });
+
   it('an agent older than checkouts is never asked: not supported, nothing sent (online by its hello, offline by its row)', async () => {
     const online = fakeHub({ checkouts: false });
     const old = createNodeCardReads({ hub: online.hub, nodes: () => ({ ...ROW, agentVersion: '0.3.0' }) })(CARD);

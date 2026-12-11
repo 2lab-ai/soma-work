@@ -160,14 +160,21 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       throw new NodeReadRefusedError('the card folder is not inside the node’s work root');
     }
     // RN-9 — a card in a chosen checkout is read there, under a root the node's owner still allows (else not at all).
-    let checkout: NodeReadCheckout | undefined;
-    if (placement.checkout !== undefined) {
-      const root = allowedRootOf(row, placement.checkout);
+    // Review C1: the root is resolved again for every query sent — a root removed after the reader was made (between
+    // the checkout discovery and the changes read) stops the next read, nothing sent.
+    const chosen = placement.checkout;
+    const allowedCheckout = (): NodeReadCheckout | undefined => {
+      if (chosen === undefined) return undefined;
+      const now = deps.nodes(nodeId);
+      if (!now || now.revokedAt !== undefined) throw new NodeReadRefusedError('the card’s node is not registered');
+      if (now.owner !== card.ownerId) throw new NodeReadRefusedError('the card is not its node owner’s');
+      const root = allowedRootOf(now, chosen);
       if (root === undefined) {
         throw new NodeReadRefusedError('the card’s checkout lies under no root its node’s owner allows any more');
       }
-      checkout = { root, path: placement.checkout.path };
-    }
+      return { root, path: chosen.path };
+    };
+    const checkout = allowedCheckout();
     const folder = checkout?.path ?? cardFolder;
     const scope = checkout !== undefined ? { checkout } : {};
     const nodePath = (rel: string) => (rel === '.' ? folder : path.posix.join(folder, rel));
@@ -177,7 +184,14 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       return rel;
     };
 
-    const ask = async (query: NodeReadQuery, maxBytes?: number): Promise<Buffer> => {
+    const ask = async (asked: NodeReadQuery, maxBytes?: number): Promise<Buffer> => {
+      // Review C1 — a checkout query names the root allowed now (re-resolved here, per dispatch), or is not sent.
+      let query = asked;
+      if (asked.checkout !== undefined) {
+        const now = allowedCheckout();
+        if (now === undefined) throw new NodeReadRefusedError('the card has no chosen checkout');
+        query = { ...asked, checkout: now };
+      }
       const text = encodeNodeReadQuery(query);
       if (!deps.hub.isOnline(nodeId)) throw new NodeOfflineError();
       // RN-9 — a read of a checkout only to an agent that works in checkouts (an older one refuses the field).
