@@ -497,6 +497,32 @@ describe('the node’s loopback turn proxy', () => {
         expect(ran.stdout).toContain(`top=${path.join(ran.card, 'wt2')} status=[]`);
       }, 30_000);
 
+      it.each([
+        // The clone's own folder unwritable after git: the relative `.git` cannot be written in its place.
+        ['pointer', 'chmod a-w "$(dirname "$d")"', "the clone's .git could not be rewritten"],
+        // git gave the git folder an absolute work tree, and its config is locked: it cannot be made relative.
+        [
+          'worktree',
+          'git config --file "$d/config" core.worktree "$(dirname "$d")" && : > "$d/config.lock"',
+          'core.worktree could not be made relative',
+        ],
+      ] as const)(
+        'Y5 (review round 4) — a rewrite the wrapper needs that fails (%s) fails the clone, with a line that says why',
+        async (_mode, then, line) => {
+          const ran = await inCard(
+            [
+              'if git clone -q origin.git rw; then echo clone=ok; else echo "clone=failed:$?"; fi',
+              'chmod -R u+w rw 2>/dev/null || true',
+            ],
+            { pathBefore: gitThen(`y5-${_mode}`, then) },
+          );
+          expect(ran.code).toBe(0);
+          expect(ran.stdout).toMatch(/clone=failed:[1-9]/);
+          expect(ran.stderr).toContain(line);
+        },
+        30_000,
+      );
+
       it('X4 — an omitted directory gets git’s own name, also one that starts with `-` (given after `--`)', async () => {
         const ran = await inCard([
           'git clone -q --bare origin.git ./-demo.git',
