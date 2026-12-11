@@ -191,14 +191,29 @@ describe("review K8' — the checkout's git setup, read by the node at every spa
     const repo = checkout();
     git(repo, 'config', 'core.pager', 'less -R');
     const bin = path.join(root, 'bin');
-    expect(
-      await checkNodeCheckout({ root, path: repo }, { ...places, programPath: `${bin}:/usr/bin:/bin` }),
-    ).toMatchObject({
-      problem: expect.stringMatching(new RegExp(`core\\.pager.*${bin}/less`)),
-    });
-    expect(await checkNodeCheckout({ root, path: repo }, { ...places, programPath: '/usr/bin:/bin' })).toMatchObject({
-      path: repo,
-    });
+    // Only the checkout's own config is read here: the host's global or system config may name programs of its own (a
+    // CI runner's `filter.lfs.*` → `git-lfs`, not in `/usr/bin:/bin`), which this very rule refuses first.
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, noSystem: process.env.GIT_CONFIG_NOSYSTEM };
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    try {
+      expect(
+        await checkNodeCheckout({ root, path: repo }, { ...places, programPath: `${bin}:/usr/bin:/bin` }),
+      ).toMatchObject({
+        problem: expect.stringMatching(new RegExp(`core\\.pager.*${bin}/less`)),
+      });
+      expect(await checkNodeCheckout({ root, path: repo }, { ...places, programPath: '/usr/bin:/bin' })).toMatchObject({
+        path: repo,
+      });
+    } finally {
+      for (const [key, value] of [
+        ['GIT_CONFIG_GLOBAL', saved.global],
+        ['GIT_CONFIG_NOSYSTEM', saved.noSystem],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it('review R3 R3: a value with no certain program (a launcher, more than one command) is refused, naming the key', async () => {
