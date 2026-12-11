@@ -26,7 +26,7 @@
  * Every call is bounded (10 s, 16 MiB of output) and answers undefined on any failure — never throws.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PathWitness } from './path-witness';
@@ -156,6 +156,80 @@ export function gitRunnersOf(
         },
       );
     });
+  return { run: (dir, args) => runBytes(dir, args).then((out) => out?.toString('utf8')), runBytes, runDetailed };
+}
+
+/**
+ * RN-9 (review C2b) — git started in a folder held open: perl takes the folder as fd 3, changes into it (`fchdir` —
+ * wherever its path points by now, never through it), closes it and becomes git. Its own exit codes (126, 127): git
+ * was not started.
+ */
+const ENTER_HELD_FOLDER_AND_EXEC_GIT = `open(my $d, '<&=', 3) or exit 126;
+chdir($d) or exit 126;
+close($d);
+exec { $ARGV[0] } @ARGV;
+exit 127;`;
+
+/** RN-9 (review C2b) — a folder held open (`fd`) and the perl that starts a program in it. */
+export interface HeldFolder {
+  readonly fd: number;
+  readonly perl: string;
+}
+
+/**
+ * RN-9 (review C2b) — {@link gitRunnersOf}, every call started in the folder `held` (see
+ * {@link ENTER_HELD_FOLDER_AND_EXEC_GIT}): the `dir` a call names is relative to that folder (`.` for itself) — an
+ * absolute one is not run (a failed call). The caller holds `held.fd` open until its last call settled.
+ */
+export function heldGitRunnersOf(
+  program: string,
+  pathEnv: string,
+  held: HeldFolder,
+  options: { readonly noWorkTreeAttributes?: boolean } = {},
+): { readonly run: GitRun; readonly runBytes: GitRunBytes; readonly runDetailed: GitRunDetailed } {
+  const env = { ...GIT_ENV, PATH: pathEnv };
+  const lead = options.noWorkTreeAttributes ? [attrSourceFlag()] : [];
+  const call = (dir: string, args: string[]): Promise<{ out?: Buffer; code?: number | 'failed' }> =>
+    new Promise((resolve) => {
+      if (path.isAbsolute(dir)) return resolve({ code: 'failed' });
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(
+          held.perl,
+          ['-e', ENTER_HELD_FOLDER_AND_EXEC_GIT, '--', program, ...SAFE_FLAGS, ...lead, '-C', dir, ...args],
+          { cwd: '/', env, stdio: ['ignore', 'pipe', 'ignore', held.fd], windowsHide: true },
+        );
+      } catch {
+        return resolve({ code: 'failed' });
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let failed = false;
+      const timer = setTimeout(() => {
+        failed = true;
+        child.kill('SIGKILL');
+      }, GIT_TIMEOUT_MS);
+      child.stdout?.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > GIT_MAX_BUFFER) {
+          failed = true;
+          child.kill('SIGKILL');
+          return;
+        }
+        chunks.push(chunk);
+      });
+      child.on('error', () => {
+        failed = true;
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (failed || typeof code !== 'number' || code === 126 || code === 127) return resolve({ code: 'failed' });
+        resolve(code === 0 ? { out: Buffer.concat(chunks) } : { code });
+      });
+    });
+  const runBytes: GitRunBytes = (dir, args) => call(dir, args).then((r) => r.out);
+  const runDetailed: GitRunDetailed = (dir, args) =>
+    call(dir, args).then((r) => (r.out !== undefined ? { out: r.out.toString('utf8') } : { code: r.code ?? 'failed' }));
   return { run: (dir, args) => runBytes(dir, args).then((out) => out?.toString('utf8')), runBytes, runDetailed };
 }
 

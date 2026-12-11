@@ -118,7 +118,8 @@ export interface PreparedNodeTurn {
   readonly clearances: NodeTurnClearances;
   /**
    * #1533 — the card's folder relative to the node's work root (carried from #1545 a): the spawn's `cwd`. No node path
-   * crosses, so a main side whose HOME is spelled like the node's has nothing its main-path guard would refuse.
+   * crosses, so a main side whose HOME is spelled like the node's has nothing its main-path guard would refuse. RN-9
+   * (#1540) — a card in its chosen checkout: that checkout, an absolute node path (the guard takes it for the node's).
    */
   readonly cwd: string;
   /**
@@ -218,6 +219,32 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   if (p.pinnedAt !== undefined && (typeof p.pinnedAt !== 'number' || !Number.isFinite(p.pinnedAt))) {
     throw new NodeTurnUnavailableError('배치 기록의 고정 시각이 손상됨');
   }
+  // RN-9 (#1540) — a chosen checkout: exactly `{root, path}`, each an absolute path as written (normalised, no trailing
+  // `/`, no control character), the path the root or below it. The wire's own rule (`isNodeCheckout`) is applied again
+  // by the node-turn port before anything is sent — this module loads no remote code.
+  let checkout: { root: string; path: string } | undefined;
+  if (p.checkout !== undefined) {
+    const c = p.checkout as Record<string, unknown> | null;
+    const canonical = (v: unknown): v is string =>
+      typeof v === 'string' &&
+      path.posix.isAbsolute(v) &&
+      v !== '/' &&
+      path.posix.normalize(v) === v &&
+      !v.endsWith('/') &&
+      !/[\\\0-\x1f\x7f]/.test(v);
+    if (
+      !c ||
+      typeof c !== 'object' ||
+      Array.isArray(c) ||
+      Object.keys(c).some((key) => key !== 'root' && key !== 'path') ||
+      !canonical(c.root) ||
+      !canonical(c.path) ||
+      !(c.path === c.root || c.path.startsWith(`${c.root}/`))
+    ) {
+      throw new NodeTurnUnavailableError('배치 기록의 체크아웃이 손상됨');
+    }
+    checkout = { root: c.root, path: c.path };
+  }
   return {
     nodeId: p.nodeId,
     workDir: p.workDir,
@@ -227,7 +254,29 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
     ...(p.repoPending === true ? { repoPending: true as const } : {}),
     ...(p.placedBy !== undefined ? { placedBy: p.placedBy as string } : {}),
     ...(p.pinnedAt !== undefined ? { pinnedAt: p.pinnedAt as number } : {}),
+    ...(checkout ? { checkout } : {}),
   };
+}
+
+/**
+ * RN-9 (#1540, D6-c) — the card's folder on the node, as the main side's judgment of the turn uses it (the write
+ * boundary's root, where a relative path lands, the file bridge's folder): the chosen checkout when there is one, else
+ * the card's folder under the work root.
+ */
+export function nodeCardFolder(placement: Pick<NodePlacement, 'workDir' | 'checkout'>): string {
+  return placement.checkout?.path ?? placement.workDir;
+}
+
+/**
+ * RN-9 (#1540, review K8 · K8') — what of a card's chosen checkout its file tools never write: its git folder, `.git`
+ * itself and all in it. Git writes its own content there (a turn's `git commit` runs in the sandbox, which keeps it off
+ * the configuration — the node's profile); a file tool has no business in it, and what is configuration there (hooks,
+ * config, a `commondir` to another git folder …) git runs outside any sandbox when the owner uses the checkout himself.
+ * None without a checkout.
+ */
+export function checkoutGitGuards(placement: Pick<NodePlacement, 'checkout'>): string[] {
+  const checkout = placement.checkout?.path;
+  return checkout ? [`${checkout}/.git`] : [];
 }
 
 /**

@@ -57,6 +57,15 @@ describe('the node’s path facts (#1534)', () => {
     expect(answer.home).toBe(root);
   });
 
+  it('RN-9 (review K4): answers the folders it runs programs from when asked — and refuses when it cannot name them', async () => {
+    const answer = await answerPathFacts(
+      { programs: '1' },
+      { home: '/Users/me', programs: () => ['/usr/bin', '/opt/n/bin'] },
+    );
+    expect(JSON.parse(answer.programs)).toEqual(['/usr/bin', '/opt/n/bin']);
+    await expect(answerPathFacts({ programs: '1' }, { home: '/Users/me' })).rejects.toThrow(/program/);
+  });
+
   it('answers the git repository of a folder, or that there is none', async () => {
     const repo = path.join(root, 'repo');
     fs.mkdirSync(path.join(repo, 'sub'), { recursive: true });

@@ -49,22 +49,27 @@
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import { type FrameChannel, serveProcessChannel, webSocketFrameChannel } from '@soma/remote-node';
 import {
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
   MAX_CONTROL_FRAME_BYTES,
+  MAX_CONTROL_PATH_FACTS_PATHS,
   MAX_LIVE_TURNS,
   type OpenChannelFrame,
+  type PathFactsFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
 import { type Frame, fromWireData, isTurnChannelFrame, type RpcFrame } from '@soma/remote-node/frames';
 import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
 import type { NodeExecutorEvent } from '@soma/remote-node/node-executor';
+import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import WebSocket from 'ws';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from './backoff';
+import { checkNodeCheckout, type NodeCheckoutTarget, protectedLinkTargets } from './checkout';
 import type { CliCache } from './cli-cache';
 import {
   type AgentLock,
@@ -80,10 +85,11 @@ import { deleteCredentials, type NodeCredentials } from './credentials';
 import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED } from './exit-codes';
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
-import { runnablePath, TURN_TEMP_ROOTS } from './node-env';
+import { overlapping, pathLinkFolders, runnablePath, TURN_TEMP_ROOTS } from './node-env';
 import { materializeProfile, programFolders } from './node-profile';
 import { createNodeReadServer } from './node-reads';
 import { AgentHomeError, requireAgentHome } from './ownership';
+import { answerPathFacts } from './path-facts';
 import { type AgentPaths, agentHomeOf } from './paths';
 import { cliConfigDir, withTurnMirror } from './turn-mirror';
 import { createTurnProcessHost, nodeTurnProcessDeps, type TurnProcessDeps } from './turn-processes';
@@ -140,6 +146,10 @@ const PROFILE_READ_TIMEOUT_MS = 60_000;
 const PROFILE_CALL_FIRST_ID = 0x40000000;
 /** On stop, how long past the kill grace the agent waits for its CLIs' exits before ending what is left by pid. */
 const STOP_BACKSTOP_MS = 5_000;
+/** RN-9 (#1540) — control `path-facts` questions read at once; past it, `busy` (each slot frees when its read settles). */
+const CONTROL_FACTS_AT_ONCE = 4;
+/** RN-9 — how long a control `path-facts` answer may take before it is given up (`path-facts-failed`). */
+const CONTROL_FACTS_TIMEOUT_MS = 20_000;
 /** The launch gate, in the run folder: holds a CLI's exec until the agent has recorded the process. */
 const GATE_NAME = 'launch-gate.sh';
 const GATE_SCRIPT = `#!/bin/sh
@@ -303,6 +313,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const wsOrigin = webSocketOrigin(credentials.url);
   const processStartedAt = processStartTime(process.pid) ?? '';
   const gatePath = `${paths.run}/${GATE_NAME}`;
+  // RN-9 (#1540, D6) — a card's chosen checkout, checked on this disk (`checkout.ts`): at each spawn, and before each
+  // read of it (`node-reads.ts` — the 변경점 of a checkout card).
+  const checkCheckout = (checkout: NodeCheckoutTarget) =>
+    checkNodeCheckout(checkout, {
+      ...(cliEnv.HOME ? { home: cliEnv.HOME } : {}),
+      agentHome: paths.home,
+      ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
+      // Review R3 R3 — the checkout's configured programs are looked up in the CLI's PATH.
+      ...(cliEnv.PATH !== undefined ? { programPath: cliEnv.PATH } : {}),
+    });
   const sweepHooks = {
     table: hooks.table,
     listSession: hooks.listSession,
@@ -805,7 +825,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
         : cliEnv,
       resolveCli: (version) => (executable && version === frame.cliVersion ? gatePath : undefined),
       // The turn token makes the proxy serve this turn, on this connection; the CLI's env points at it.
-      spawnEnv: (spawn, env) => {
+      spawnEnv: (spawn, env, folderFd) => {
         if (spawn.turnToken === undefined) return {};
         if (!proxy) throw new Error('its loopback turn proxy is not running');
         proxied?.end();
@@ -817,29 +837,45 @@ export function startAgent(options: AgentOptions): RunningAgent {
               return inner.isClosed;
             },
           },
-          // The turn's folder: the only place the main side may read a file from (#1532, the file bridge).
-          { workDir: spawn.cwd, processes },
+          // The turn's folder: the only place the main side may read a file from (#1532, the file bridge). RN-9
+          // (review K3) — a checkout turn's: the folder that passed the check, held open (not its path again).
+          { workDir: spawn.cwd, processes, ...(folderFd !== undefined ? { folderFd } : {}) },
         );
         return proxied.env(env);
       },
       workRoot: credentials.workRoot,
+      // RN-9 (#1540, D6) — a card's chosen checkout, checked on this disk at this spawn (`checkout.ts`).
+      checkCheckout,
       // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here. The
-      // root is the turn's own and goes when its connection does (review R1 of #1553).
-      materialize: async (spawn, cwd) => {
+      // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
+      // (where the CLI works and the turn writes) named, the uploads still in the card's folder.
+      materialize: async (spawn, cwd, checkout, cardFolderFd) => {
         const made = await materializeProfile({
           profile: spawn.profile,
           folder: cwd,
+          // RN-9 (review K2) — the card's folder held open since before the checkout's check: the uploads go there.
+          ...(cardFolderFd !== undefined ? { folderFd: cardFolderFd } : {}),
+          ...(checkout !== undefined ? { checkout } : {}),
           pluginsDir: paths.plugins,
           projectConfigDir: paths.projectConfig,
           // Review round 1 of #1564 — the turn's project settings close this agent's home to its commands and tools;
           // review round 2 — and keep every command off the folders this node runs programs from.
           agentHome: agentHomeOf(paths),
           // Bot review of #1564 at f3af6e14 — and the agent's own entry point (what a relayed MCP server starts).
-          programFolders: programFolders(
-            cliEnv,
-            [process.execPath, ...(options.selfCommand ?? [])],
-            [...(credentials.workRoot ? [credentials.workRoot] : []), ...TURN_TEMP_ROOTS],
-          ),
+          // Review K4' — with a checkout, also where the programs of the CLI's PATH lead through links into or above it
+          // (any one refuses the turn, naming it) — read fresh at this spawn (review R3 R4: never a cached answer).
+          programFolders: [
+            ...programFolders(
+              cliEnv,
+              [process.execPath, ...(options.selfCommand ?? [])],
+              [
+                ...(credentials.workRoot ? [credentials.workRoot] : []),
+                ...TURN_TEMP_ROOTS,
+                ...(checkout !== undefined ? [checkout] : []),
+              ],
+            ),
+            ...(checkout !== undefined ? overlapping(pathLinkFolders(cliEnv.PATH), checkout) : []),
+          ],
           ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
           read: (kind, id, offset, length) => profileRead(spawn.turnToken, kind, id, offset, length),
           log: (line) => log(`channel ${frame.channelId}: ${line}`),
@@ -857,6 +893,92 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // frames through as they come.
     attached = true;
     for (const next of waiting.splice(0)) deliver(next);
+  };
+
+  // ── path facts with no turn running (RN-9) ─────────────────────────────────────────────────────────────────────
+
+  /** Control `path-facts` questions being read now (each settles before its slot is free). */
+  let factsReading = 0;
+  /**
+   * RN-9 (#1540, D6) — answer the main side's `path-facts` on the control connection (an owner allowing a root, a card's
+   * owner choosing its checkout): RN-5's answer (`answerPathFacts` — facts only, read-only, the git probe async with its
+   * timeout), at most {@link MAX_CONTROL_PATH_FACTS_PATHS} paths, {@link CONTROL_FACTS_AT_ONCE} at once, given up after
+   * {@link CONTROL_FACTS_TIMEOUT_MS}. Anything else is answered `path-facts-failed` — never a closed control connection.
+   */
+  const answerControlFacts = (frame: PathFactsFrame, reply: (frame: ControlFrame) => void) => {
+    const failed = (reason: string) => reply({ type: 'path-facts-failed', id: frame.id, reason: reason.slice(0, 500) });
+    let params: Record<string, string>;
+    try {
+      const parsed: unknown = JSON.parse(frame.query);
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        !Object.values(parsed).every((value) => typeof value === 'string')
+      ) {
+        throw new Error('the query is not its questions by name');
+      }
+      params = parsed as Record<string, string>;
+      if (decodePathFactsQuery(params).paths.length > MAX_CONTROL_PATH_FACTS_PATHS) {
+        throw new Error(`a control path-facts call asks about at most ${MAX_CONTROL_PATH_FACTS_PATHS} paths`);
+      }
+    } catch (error) {
+      failed(`refused: ${(error as Error).message}`);
+      return;
+    }
+    if (factsReading >= CONTROL_FACTS_AT_ONCE) {
+      failed('busy: too many path-facts questions at once');
+      return;
+    }
+    factsReading += 1;
+    let answered = false;
+    const timer = setTimeout(() => {
+      if (answered) return;
+      answered = true;
+      failed('the facts were not read in time');
+    }, CONTROL_FACTS_TIMEOUT_MS);
+    timer.unref?.();
+    answerPathFacts(params, {
+      home: cliEnv.HOME ?? os.homedir(),
+      agentHome: agentHomeOf(paths),
+      // Review R3 R3 — the checkout's configured programs are looked up in the CLI's PATH, as at the spawn.
+      ...(cliEnv.PATH !== undefined ? { programPath: cliEnv.PATH } : {}),
+      // Review K4 — where this node runs programs from outside the sandbox: a checkout may hold none of them.
+      programs: () =>
+        programFolders(
+          cliEnv,
+          [process.execPath, ...(options.selfCommand ?? [])],
+          [...(credentials.workRoot ? [credentials.workRoot] : []), ...TURN_TEMP_ROOTS],
+        ),
+      // Review K4' — and where the programs of its CLI's PATH lead through links, near the place asked.
+      // Review R3 R4 — the choose-time answer may reuse a folder's minute; the spawn's look (the profile's) never does.
+      programLinks: (near) => overlapping(pathLinkFolders(cliEnv.PATH, Date.now, { reuse: true }), near),
+      // Review K7' — and where its startup and credential places lead through links, near the place asked.
+      // Review R3 R5 — with the places it could not walk in full (any one refuses, named).
+      protectedLinks: async (near) => {
+        const links = await protectedLinkTargets(cliEnv.HOME ?? os.homedir());
+        // Review R7 P1 — every folder a `..` leaves: the answer names those strictly inside the scope asked (the root).
+        return { targets: overlapping(links.targets, near), unseen: links.unseen, left: links.left };
+      },
+    })
+      .then(
+        (result) => {
+          if (answered) return;
+          answered = true;
+          const answer = JSON.stringify(result);
+          if (answer.length > MAX_CONTROL_FRAME_BYTES - 1024) failed('the answer is too large for one frame');
+          else reply({ type: 'path-facts-answer', id: frame.id, answer });
+        },
+        (error: Error) => {
+          if (answered) return;
+          answered = true;
+          failed(`refused: ${error?.message ?? 'the facts could not be read'}`);
+        },
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        factsReading -= 1;
+      });
   };
 
   // ── control connection ───────────────────────────────────────────────────────────────────────────────────────────
@@ -915,7 +1037,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (socket.readyState === WebSocket.OPEN) socket.send(encodeControlFrame(frame));
     };
     // RN-7 (#1538) — the main side's reads of a card folder on this connection: each answered at once, never dropped.
-    const reads = createNodeReadServer({ workRoot: credentials.workRoot, send, log });
+    const reads = createNodeReadServer({ workRoot: credentials.workRoot, checkCheckout, send, log });
     const abandon = (why: string) => {
       lastError = why;
       log(`control: ${why}`);
@@ -997,6 +1119,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
           if (!helloSent) return abandon(`protocol: ${frame.type} before the challenge`);
           accept();
           reads.take(frame);
+          return;
+        case 'path-facts':
+          // RN-9 (#1540) — the main side may ask as soon as it has the hello — before its pong to the node's ping.
+          if (!helloSent) return abandon('protocol: path-facts before the challenge');
+          accept();
+          answerControlFacts(frame, send);
           return;
         case 'turn-ended-ack':
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');

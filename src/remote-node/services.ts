@@ -24,7 +24,7 @@ import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
 import { notifyNodeOwner } from '../remote-node-dispatch';
-import type { UserNodeDirectory } from '../remote-node-placement';
+import type { NodeCheckouts, UserNodeDirectory } from '../remote-node-placement';
 import { isNodeDispatchOn } from '../remote-nodes-config';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import type { ConversationMirror } from './conversation-mirror';
@@ -34,10 +34,13 @@ import type { NodeProcessHost } from './node-processes';
 import type { NodeCardReads } from './node-reads';
 import { createNodeTurns, type NodeTurnNotice } from './node-turns';
 import { RegistrationTokens } from './registration-tokens';
-import { RemoteNodeRegistry } from './registry';
+import { MAX_ALLOWED_ROOTS, NodeAllowedRootRefusedError, RemoteNodeRegistry } from './registry';
 import { TurnTokens } from './turn-tokens';
 
 const logger = new Logger('RemoteNodes');
+
+/** RN-9 (review P3-3) — the words when a root change cannot be put on the audit ledger (and so is not made). */
+const AUDIT_REFUSED_TEXT = '감사 기록을 남기지 못해 허용 루트를 바꾸지 않았습니다 — 잠시 뒤 다시 해 보세요';
 
 export interface RemoteNodeServices {
   readonly dataDir: string;
@@ -184,6 +187,90 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     mirror: () => mirror,
     agentVersion: (id) => hub.agentVersionOf(id),
   });
+  // RN-9 (#1540, D6) — a node's allowed roots and its cards' checkouts, judged on the node's facts (the judgment loaded
+  // only when a user surface asks — both switches on — never with registration alone).
+  const factsSource = {
+    isOnline: (id: string) => hub.isOnline(id),
+    worksInCheckouts: (id: string) => hub.worksInCheckouts(id),
+    pathFacts: (id: string, params: Readonly<Record<string, string>>) => hub.pathFacts(id, params),
+  };
+  const ownersNode = (id: string, userId: string) => {
+    const node = registry.get(id);
+    if (!node || node.revokedAt !== undefined) return { ok: false as const, reason: '그런 노드가 등록부에 없습니다' };
+    if (node.owner !== userId) {
+      return {
+        ok: false as const,
+        reason: '허용 루트는 노드 주인만 정합니다 — 관리자도 남의 노드의 허용 루트는 바꾸지 못합니다',
+      };
+    }
+    return { ok: true as const, node };
+  };
+  const rootRefusal = (error: unknown) => {
+    if (!(error instanceof NodeAllowedRootRefusedError)) throw error;
+    return {
+      ok: false as const,
+      reason: /at most/.test(error.message)
+        ? `허용 루트는 노드마다 ${MAX_ALLOWED_ROOTS}개까지입니다 — 먼저 \`node root remove <경로>\`로 하나를 지우세요`
+        : /not an allowed root/.test(error.message)
+          ? '그 경로는 이 노드의 허용 루트가 아닙니다 (`node root`로 보기)'
+          : '허용 루트를 바꾸지 못했습니다',
+    };
+  };
+  const checkouts: NodeCheckouts = {
+    works: (id) => hub.worksInCheckouts(id),
+    addRoot: async (id, userId, root) => {
+      const owned = ownersNode(id, userId);
+      if (!owned.ok) return owned;
+      const { judgeAllowedRoot } = await import('./node-checkouts');
+      const verdict = await judgeAllowedRoot(factsSource, owned.node, root);
+      if (!verdict.ok) return verdict;
+      // Review P3-3 — the record first (what the registry would refuse is refused before it): a root nobody can trace
+      // is not added.
+      const roots = owned.node.allowedRoots ?? [];
+      if (roots.includes(verdict.root)) return { ok: true, node: owned.node, root: verdict.root };
+      if (roots.length >= MAX_ALLOWED_ROOTS) return rootRefusal(new NodeAllowedRootRefusedError('at most'));
+      if (!audit({ action: 'node.root-add', actor: userId, nodeId: id, reason: verdict.root })) {
+        return { ok: false, reason: AUDIT_REFUSED_TEXT };
+      }
+      try {
+        const node = registry.addAllowedRoot(id, userId, verdict.root);
+        return { ok: true, node, root: verdict.root };
+      } catch (error) {
+        return rootRefusal(error);
+      }
+    },
+    removeRoot: (id, userId, root) => {
+      const owned = ownersNode(id, userId);
+      if (!owned.ok) return owned;
+      if (!(owned.node.allowedRoots ?? []).includes(root)) {
+        return rootRefusal(new NodeAllowedRootRefusedError('not an allowed root of the node'));
+      }
+      // Review P3-3 — the record first: a root nobody can trace is not taken back.
+      if (!audit({ action: 'node.root-remove', actor: userId, nodeId: id, reason: root })) {
+        return { ok: false, reason: AUDIT_REFUSED_TEXT };
+      }
+      try {
+        const node = registry.removeAllowedRoot(id, userId, root);
+        return { ok: true, node };
+      } catch (error) {
+        return rootRefusal(error);
+      }
+    },
+    check: async (id, path) => {
+      const node = registry.get(id);
+      if (!node || node.revokedAt !== undefined) return { ok: false, reason: '그런 노드가 등록부에 없습니다' };
+      const { judgeCheckout } = await import('./node-checkouts');
+      return judgeCheckout(factsSource, node, path);
+    },
+    record: (entry) =>
+      audit({
+        action: 'card.checkout',
+        actor: entry.actor,
+        nodeId: entry.nodeId,
+        session: entry.session,
+        reason: entry.path ?? 'reset',
+      }),
+  };
   // RN-7 — only with both switches on: with dispatch off no card runs on a node, and the module is never loaded
   // (golden: `services.node-reads.test.ts`).
   let nodeCardReads: Promise<NodeCardReads> | undefined;
@@ -232,6 +319,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)),
       isOnline: (id) => hub.isOnline(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
+      checkouts,
     },
     nodeCardReads: loadNodeCardReads,
     nodeProcesses,

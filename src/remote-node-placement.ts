@@ -41,6 +41,52 @@ export interface UserNode {
   readonly workRoot: string;
   readonly revokedAt?: string;
   readonly sandboxOff?: true;
+  /** RN-9 (#1540, D6-a) — where its owner allows a card's existing checkout (real node paths). Absent: none. */
+  readonly allowedRoots?: readonly string[];
+}
+
+/** RN-9 (#1540, D6) — a card's chosen checkout: the folder on the node and the allowed root it was chosen under. */
+export interface NodeCheckout {
+  readonly root: string;
+  readonly path: string;
+}
+
+export type CheckoutRefusal = { readonly ok: false; readonly reason: string };
+
+/**
+ * RN-9 (#1540, D6) — a node's allowed roots and its cards' checkouts, as the user surfaces reach them (both switches on;
+ * the services' port — `src/remote-node/services.ts`, judged on the node's facts by `node-checkouts.ts`, loaded lazily).
+ */
+export interface NodeCheckouts {
+  /** The node is online with an agent that works in checkouts (from 0.4.0 — older ones get no checkout option). */
+  works(nodeId: string): boolean;
+  /** The owner allows `root` on their own node, judged on the node's facts now; stored as its real path. */
+  addRoot(
+    nodeId: string,
+    userId: string,
+    root: string,
+  ): Promise<{ readonly ok: true; readonly node: UserNode; readonly root: string } | CheckoutRefusal>;
+  /** The owner takes `root` back. */
+  removeRoot(
+    nodeId: string,
+    userId: string,
+    root: string,
+  ): { readonly ok: true; readonly node: UserNode } | CheckoutRefusal;
+  /** `path` may be a card's checkout on `nodeId`: inside one of its allowed roots, judged on the node's facts now. */
+  check(
+    nodeId: string,
+    path: string,
+  ): Promise<{ readonly ok: true; readonly checkout: NodeCheckout } | CheckoutRefusal>;
+  /**
+   * Put on the ledger that `actor` chose (or, `path` undefined, reset) a card's checkout. `false`: it could not be — the
+   * choice is not made (review P3-3: nothing untraceable).
+   */
+  record?(entry: {
+    readonly actor: string;
+    readonly nodeId: string;
+    readonly session: string;
+    readonly path?: string;
+  }): boolean | void;
 }
 
 /** What the user surfaces read and change of the node services — synchronously (the ingress gate cannot await). */
@@ -53,6 +99,8 @@ export interface UserNodeDirectory {
   isOnline(id: string): boolean;
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
   setSandbox(id: string, userId: string, off: boolean): UserNode;
+  /** RN-9 (#1540) — allowed roots and checkouts (absent: this host has none to offer). */
+  readonly checkouts?: NodeCheckouts;
 }
 
 /** Where a person's default run location is kept: a node id, or nothing (the main host) — the user settings store. */
@@ -75,6 +123,157 @@ export function setUserNodeDirectory(next: UserNodeDirectory | undefined): void 
 /** The node directory while the user surfaces are on (both switches, and installed); undefined otherwise. */
 export function userNodeDirectory(): UserNodeDirectory | undefined {
   return isNodeDispatchOn() ? installed : undefined;
+}
+
+/** RN-9 — a card as the checkout rules read it (a session). */
+export interface CheckoutCard {
+  readonly nodePlacement?: unknown;
+  readonly terminated?: boolean;
+  readonly title?: string;
+  readonly channelId?: string;
+  readonly threadTs?: string;
+}
+
+/** RN-9 — two checkouts overlap: the same folder, or one inside the other (review P3-5 — a nested repository). */
+export function checkoutsOverlap(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/**
+ * RN-9 (#1540, D6-b) — the live card (not terminated) other than `self` that works in `path` on node `nodeId`, or in a
+ * checkout inside it or holding it — one live card per checkout of a node at a time — or undefined.
+ */
+export function checkoutHolder(
+  cards: Iterable<readonly [string, CheckoutCard]>,
+  nodeId: string,
+  path: string,
+  self?: unknown,
+): { readonly key: string; readonly card: CheckoutCard; readonly path: string } | undefined {
+  for (const [key, card] of cards) {
+    if (card === self || card.terminated === true) continue;
+    const placement = card.nodePlacement as { nodeId?: unknown; checkout?: { path?: unknown } } | null | undefined;
+    const held = placement?.checkout?.path;
+    if (placement?.nodeId === nodeId && typeof held === 'string' && checkoutsOverlap(held, path)) {
+      return { key, card, path: held };
+    }
+  }
+  return undefined;
+}
+
+/** RN-9 — how a card is named to its owner: its title, or its thread. */
+export function cardLabel(card: CheckoutCard, key: string): string {
+  if (card.title) return `*${card.title}*`;
+  if (card.channelId) return `<#${card.channelId}>${card.threadTs ? ` 스레드 \`${card.threadTs}\`` : ''}`;
+  return `\`${key}\``;
+}
+
+/** RN-9 — the words when another live card already works in the checkout. */
+export function checkoutTakenText(
+  path: string,
+  holder: { readonly key: string; readonly card: CheckoutCard; readonly path?: string },
+): string {
+  if (holder.path !== undefined && holder.path !== path) {
+    return `🚫 체크아웃 \`${path}\`은 다른 카드가 일하는 체크아웃 \`${holder.path}\`과 겹칩니다 — ${cardLabel(holder.card, holder.key)}. 겹치는 체크아웃(그 안 · 그 위)에서도 한 번에 한 카드만 돕니다${CHECKOUT_WAY_OUT}`;
+  }
+  return `🚫 체크아웃 \`${path}\`에서는 다른 카드가 일하고 있습니다 — ${cardLabel(holder.card, holder.key)}. 한 체크아웃에는 한 번에 한 카드만 돕니다${CHECKOUT_WAY_OUT}`;
+}
+
+/** RN-9 (review fable 6) — how a checkout another card holds comes free. */
+const CHECKOUT_WAY_OUT = ' — 그 카드 스레드에서 `close`로 카드를 끝내면 고를 수 있습니다';
+
+/**
+ * RN-9 (#1540, D6-b) — a checkout chosen in a thread before its card exists (`node folder <path>` in a new thread): kept
+ * for the new card that thread starts, used by {@link NodeRunPlanner.placeNewCard} only when that card is placed on the
+ * node it was chosen on, by the person who chose it — once. In memory only (a restart forgets it: the card then works in
+ * its card folder), at most {@link MAX_PENDING_CHECKOUTS}, each for {@link PENDING_CHECKOUT_TTL_MS}.
+ */
+export interface PendingCheckout {
+  readonly nodeId: string;
+  readonly by: string;
+  readonly checkout: NodeCheckout;
+  /** When it was chosen (ms). */
+  readonly at: number;
+  /**
+   * Review K10 — the thread's card was waiting in its owner's line then: that entry's id. When the entry leaves the line
+   * without starting (cancelled, its thread closed) the choice goes with it (`forgetPendingCheckoutOfEntry`).
+   */
+  readonly entryId?: string;
+}
+
+/** RN-9 — how long a checkout chosen before its card exists is kept. */
+export const PENDING_CHECKOUT_TTL_MS = 24 * 60 * 60 * 1000;
+/** RN-9 (review fable 4) — the most checkouts one person keeps for cards not started yet; past it their oldest goes. */
+export const MAX_PENDING_CHECKOUTS_PER_USER = 16;
+/** RN-9 — the most kept at all: past it a new choice is refused (nobody's is pushed out by someone else's). */
+export const MAX_PENDING_CHECKOUTS = 4096;
+
+const pendingCheckouts = new Map<string, PendingCheckout>();
+
+/** RN-9 — `placement` with the card's chosen checkout on it (or none): the same node, the same maker — only the folder. */
+export function withCheckout(placement: NodePlacement, checkout: NodeCheckout | undefined): NodePlacement {
+  const { checkout: _was, ...rest } = placement;
+  return checkout ? { ...rest, checkout: { root: checkout.root, path: checkout.path } } : rest;
+}
+
+/**
+ * RN-9 (#1540, D6-b) — the card's owner chose `checkout` for it (or, undefined, went back to the card's folder): on the
+ * placement it has. The caller checked who may (`node folder` — the owner, before the first node turn).
+ */
+export function setCardCheckout(session: { nodePlacement?: NodePlacement }, checkout: NodeCheckout | undefined): void {
+  if (!session.nodePlacement) return;
+  session.nodePlacement = withCheckout(session.nodePlacement, checkout);
+}
+
+/**
+ * RN-9 — keep `choice` for the new card of `sessionKey` (replacing one kept before). Past
+ * {@link MAX_PENDING_CHECKOUTS_PER_USER} of the chooser's, their oldest goes (review fable 4 — never anyone else's);
+ * false when the store is full ({@link MAX_PENDING_CHECKOUTS}) and nothing was kept.
+ */
+export function setPendingCheckout(sessionKey: string, choice: PendingCheckout): boolean {
+  if (!pendingCheckouts.has(sessionKey) && pendingCheckouts.size >= MAX_PENDING_CHECKOUTS) return false;
+  pendingCheckouts.delete(sessionKey);
+  pendingCheckouts.set(sessionKey, choice);
+  const mine = [...pendingCheckouts].filter(([, kept]) => kept.by === choice.by);
+  for (const [key] of mine.slice(0, Math.max(0, mine.length - MAX_PENDING_CHECKOUTS_PER_USER))) {
+    pendingCheckouts.delete(key);
+  }
+  return true;
+}
+
+/** RN-9 (review K10) — the waiting entry `entryId` left the line without starting: a choice tied to it goes. */
+export function forgetPendingCheckoutOfEntry(entryId: string): void {
+  for (const [key, choice] of [...pendingCheckouts]) if (choice.entryId === entryId) pendingCheckouts.delete(key);
+}
+
+/** RN-9 — the checkout kept for the new card of `sessionKey`, unless it is too old (then it goes). */
+export function pendingCheckoutOf(sessionKey: string, now: number = Date.now()): PendingCheckout | undefined {
+  const choice = pendingCheckouts.get(sessionKey);
+  if (!choice) return undefined;
+  if (now - choice.at > PENDING_CHECKOUT_TTL_MS) {
+    pendingCheckouts.delete(sessionKey);
+    return undefined;
+  }
+  return choice;
+}
+
+/** RN-9 — forget the checkout kept for `sessionKey`; true when there was one. */
+export function clearPendingCheckout(sessionKey: string): boolean {
+  return pendingCheckouts.delete(sessionKey);
+}
+
+/** RN-9 — the thread (other than `exceptKey`) whose new card was given `path` on `nodeId`, or undefined. */
+export function pendingCheckoutHolder(nodeId: string, path: string, exceptKey?: string): string | undefined {
+  for (const [key] of [...pendingCheckouts]) {
+    if (key === exceptKey) continue;
+    const choice = pendingCheckoutOf(key);
+    if (choice && choice.nodeId === nodeId && checkoutsOverlap(choice.checkout.path, path)) return key;
+  }
+  return undefined;
+}
+
+/** Tests: forget every kept choice. */
+export function resetPendingCheckouts(): void {
+  pendingCheckouts.clear();
 }
 
 /** The card's folder name on the node: its session key, with every character a folder name may not hold replaced. */
@@ -544,10 +743,11 @@ export interface NodeRunPlanner {
   plan<E extends PlanEvent>(input: TurnPlanInput<E>): TurnPlan<E>;
   /**
    * The session initializer's step before a new card's first turn: place it on the planned node — the owner's own card
-   * on the owner's own node, or not at all (the card then stays on the main host). True when placed.
+   * on the owner's own node, or not at all (the card then stays on the main host). True when placed. RN-9 — with the
+   * checkout chosen in its thread before it existed, when chosen on that node by its owner (once).
    */
   placeNewCard(
-    session: { nodePlacement?: unknown; ownerId?: string; channelId?: string },
+    session: { nodePlacement?: unknown; ownerId?: string; channelId?: string; threadTs?: string },
     sessionKey: string,
     nodeId: string,
   ): boolean;
@@ -697,6 +897,10 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
     },
 
     placeNewCard(session, sessionKey, nodeId) {
+      // RN-9 (#1540, D6-b) — a checkout chosen in this thread before the card existed is the card's to use now, or
+      // nobody's: taken first, so no way out of here leaves it behind (review P2-2).
+      const chosen = pendingCheckoutOf(sessionKey);
+      clearPendingCheckout(sessionKey);
       const directory = deps.directory();
       if (!directory || session.nodePlacement !== undefined) return false;
       const own = ownNodePlacement(directory, {
@@ -709,7 +913,24 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       // Review round 3 of #1648 (Y2) — the repository is not bound here: a binding is used only once a save took it,
       // and nothing here saves (throwing). The card's first node turn binds it — the one binder that records, saves and
       // only then lets the turn use it ({@link bindPendingPlacementRepo}).
-      session.nodePlacement = deps.repoSource ? { ...own.placement, repoPending: true } : own.placement;
+      const pending = deps.repoSource ? { repoPending: true as const } : {};
+      // Used on that node, for its chooser.
+      if (chosen && chosen.nodeId === nodeId && chosen.by === session.ownerId) {
+        session.nodePlacement = withCheckout({ ...own.placement, ...pending }, chosen.checkout);
+        return true;
+      }
+      session.nodePlacement = { ...own.placement, ...pending };
+      if (chosen && session.channelId) {
+        try {
+          deps.notify(
+            session.channelId,
+            session.threadTs ?? '',
+            `⚠️ 이 스레드에서 고른 체크아웃 \`${chosen.checkout.path}\`은 쓰지 않습니다 — 카드가 그 노드에서, 고른 사람의 카드로 시작하지 않았습니다. 카드는 카드 폴더에서 돕니다.`,
+          );
+        } catch {
+          // A notice never touches the turn.
+        }
+      }
       return true;
     },
 

@@ -52,7 +52,16 @@ export type FakeMainEvent =
       readonly at: number;
     }
   | { readonly type: 'held'; readonly sessionKey: string; readonly turnId: string; readonly at: number }
-  | { readonly type: 'released'; readonly sessionKey: string; readonly turnId: string; readonly at: number };
+  | { readonly type: 'released'; readonly sessionKey: string; readonly turnId: string; readonly at: number }
+  /** RN-9 (#1540) — the node's answer to a control `path-facts` (`sendControl`). */
+  | {
+      readonly type: 'path-facts-answer' | 'path-facts-failed';
+      readonly nodeId: string;
+      readonly id: number;
+      readonly answer?: string;
+      readonly reason?: string;
+      readonly at: number;
+    };
 
 export interface RegisteredNode {
   readonly nodeId: string;
@@ -235,6 +244,14 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
             held.delete(frame.sessionKey);
             record({ type: 'released', sessionKey: frame.sessionKey, turnId: frame.turnId, at: Date.now() });
           }
+          return;
+        case 'path-facts-answer':
+          if (!nodeId) return refuse('protocol: path-facts-answer before auth');
+          record({ type: 'path-facts-answer', nodeId, id: frame.id, answer: frame.answer, at: Date.now() });
+          return;
+        case 'path-facts-failed':
+          if (!nodeId) return refuse('protocol: path-facts-failed before auth');
+          record({ type: 'path-facts-failed', nodeId, id: frame.id, reason: frame.reason, at: Date.now() });
           return;
         case 'bye':
           socket.close();

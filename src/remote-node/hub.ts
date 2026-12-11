@@ -48,8 +48,11 @@ import {
   encodeControlFrame,
   type HelloFrame,
   MAX_LIVE_TURNS,
+  NODE_CHECKOUT_AGENT_VERSION,
   NODE_PROCESSES_AGENT_VERSION,
   NODE_READS_AGENT_VERSION,
+  type PathFactsAnswerFrame,
+  type PathFactsFailedFrame,
   type ReadFailedFrame,
   type ReadPieceFrame,
   type TurnEndedFrame,
@@ -61,6 +64,16 @@ import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
 import type { RemoteNodeAuditRecord } from './audit';
 import type { RemoteNodeRegistry } from './registry';
+
+/**
+ * RN-9 (#1540) — how long a control `path-facts` question waits for its answer (ms): longer than the node's own limit
+ * (20 s), so a node that gives up says so first.
+ */
+export const PATH_FACTS_TIMEOUT_MS = 25_000;
+/** RN-9 — control `path-facts` questions in flight to one node at once; past them, `busy` (the node reads 4 at once). */
+export const MAX_PATH_FACTS_PER_NODE = 4;
+/** RN-9 — a `path-facts` question's id: a positive whole number below 2³¹ (the wire's bound). */
+const MAX_PATH_FACTS_ID = 0x7fffffff;
 
 /** How long a channel token is good for (ms): the node dials its data connection as soon as it is asked. */
 export const CHANNEL_TOKEN_TTL_MS = 30_000;
@@ -146,6 +159,8 @@ export interface HubTiming {
   readonly readAnswerTimeoutMs: number;
   /** RN-7 — a read's wait for each further piece. */
   readonly readPieceTimeoutMs: number;
+  /** RN-9 — a control `path-facts` question's wait for its answer. */
+  readonly factsTimeoutMs: number;
 }
 
 /** The numeric caps (C8): over one, the new thing is refused outright and what already runs is left alone. */
@@ -226,6 +241,22 @@ export class NodeReadError extends Error {
   }
 }
 
+/**
+ * RN-9 (#1540) — why a node's path facts were not had: never a partial answer. `offline` and `unsupported` (the agent is
+ * older than 0.4.0) before anything was sent; `busy` past {@link MAX_PATH_FACTS_PER_NODE}; `refused` (the node's own
+ * reason is the message); `timeout`; `protocol` (an answer of the wrong shape).
+ */
+export type NodeFactsFailure = 'offline' | 'unsupported' | 'busy' | 'refused' | 'timeout' | 'protocol';
+
+export class NodeFactsError extends Error {
+  readonly kind: NodeFactsFailure;
+  constructor(kind: NodeFactsFailure, message: string) {
+    super(message);
+    this.name = 'NodeFactsError';
+    this.kind = kind;
+  }
+}
+
 /** RN-7 — a read in flight on one control connection. */
 interface PendingRead {
   readonly id: number;
@@ -237,6 +268,15 @@ interface PendingRead {
   timer?: ReturnType<typeof setTimeout>;
   readonly resolve: (answer: Buffer) => void;
   readonly reject: (error: NodeReadError) => void;
+}
+
+/** RN-9 — a `path-facts` question on one control connection. */
+interface PendingFacts {
+  readonly id: number;
+  readonly control: Control;
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly resolve: (answer: Record<string, string>) => void;
+  readonly reject: (error: NodeFactsError) => void;
 }
 
 interface Control {
@@ -302,6 +342,8 @@ interface NodeState {
   readonly reads: Map<number, PendingRead>;
   /** RN-7 (review R3, H3) — reads waiting for a slot (`MAX_READS_PER_NODE`), first come first sent. */
   readonly readQueue: Array<{ readonly read: PendingRead; readonly send: () => void }>;
+  /** RN-9 — `path-facts` questions in flight, by id (each tied to the control connection it was sent on). */
+  readonly facts: Map<number, PendingFacts>;
 }
 
 const logger = new Logger('RemoteNodeHub');
@@ -337,6 +379,8 @@ export class RemoteNodeHub {
   private readSeq = 0;
   /** Reads in flight to one node at once (review R3 of #1611, H3). */
   readonly maxReadsPerNode: number = MAX_READS_PER_NODE;
+  /** RN-9 — the last `path-facts` question id sent (ids are per hub, unique per node while in flight). */
+  private factsSeq = 0;
 
   constructor(options: HubOptions) {
     this.registry = options.registry;
@@ -348,6 +392,7 @@ export class RemoteNodeHub {
       channelTokenTtlMs: CHANNEL_TOKEN_TTL_MS,
       readAnswerTimeoutMs: READ_ANSWER_TIMEOUT_MS,
       readPieceTimeoutMs: READ_PIECE_TIMEOUT_MS,
+      factsTimeoutMs: PATH_FACTS_TIMEOUT_MS,
       ...options.timing,
     };
     this.limits = {
@@ -380,6 +425,104 @@ export class RemoteNodeHub {
   answersProcesses(nodeId: string): boolean {
     const hello = this.nodes.get(nodeId)?.control?.hello;
     return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_PROCESSES_AGENT_VERSION);
+  }
+
+  // ── path facts with no turn running (RN-9) ────────────────────────────────────────────────────────────────────────
+
+  /**
+   * RN-9 (#1540, D6) — whether `nodeId` is online with an agent that works in a chosen checkout (its live
+   * `hello.agentVersion` from 0.4.0 on): only such a node is asked `path-facts` here or sent a spawn naming a checkout.
+   */
+  worksInCheckouts(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_CHECKOUT_AGENT_VERSION);
+  }
+
+  /**
+   * RN-9 (#1540, D6) — ask `nodeId` for path facts with no turn running: `params` is RN-5's query as `rpc` params
+   * (`encodePathFactsQuery`), the answer RN-5's answer (`decodePathFactsAnswer` reads it against the query). Rejects
+   * with {@link NodeFactsError}: `offline` or `unsupported` before anything is sent, `busy`, `refused` (the node's
+   * reason), `timeout`, `protocol`; the control connection ending meanwhile fails it as `offline`.
+   */
+  pathFacts(nodeId: string, params: Readonly<Record<string, string>>): Promise<Record<string, string>> {
+    const state = this.nodes.get(nodeId);
+    const control = state?.control;
+    if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
+      return Promise.reject(new NodeFactsError('offline', `node ${nodeId} is not online`));
+    }
+    if (!agentAtLeast(control.hello.agentVersion, NODE_CHECKOUT_AGENT_VERSION)) {
+      return Promise.reject(
+        new NodeFactsError(
+          'unsupported',
+          `node ${nodeId} runs agent ${control.hello.agentVersion}, older than checkouts`,
+        ),
+      );
+    }
+    if (state.facts.size >= MAX_PATH_FACTS_PER_NODE) {
+      return Promise.reject(new NodeFactsError('busy', `node ${nodeId} is being asked enough already`));
+    }
+    let id = this.factsSeq;
+    do id = id >= MAX_PATH_FACTS_ID ? 1 : id + 1;
+    while (state.facts.has(id));
+    this.factsSeq = id;
+    return new Promise<Record<string, string>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.settleFacts(
+          state,
+          id,
+          new NodeFactsError('timeout', `no answer from the node within ${this.timing.factsTimeoutMs} ms`),
+        );
+      }, this.timing.factsTimeoutMs);
+      timer.unref?.();
+      state.facts.set(id, { id, control, timer, resolve, reject });
+      try {
+        control.socket.send(encodeControlFrame({ type: 'path-facts', id, query: JSON.stringify(params) }));
+      } catch {
+        this.settleFacts(state, id, new NodeFactsError('offline', `node ${nodeId} could not be asked`));
+      }
+    });
+  }
+
+  /** The question `id` is over: answered (`outcome` its answer) or failed. Once only. */
+  private settleFacts(state: NodeState, id: number, outcome: Record<string, string> | NodeFactsError): void {
+    const pending = state.facts.get(id);
+    if (!pending) return;
+    state.facts.delete(id);
+    clearTimeout(pending.timer);
+    if (outcome instanceof NodeFactsError) pending.reject(outcome);
+    else pending.resolve(outcome);
+  }
+
+  /** A node's `path-facts-answer` or `path-facts-failed`: only for a question asked on that same connection. */
+  private factsAnswered(control: Control, frame: PathFactsAnswerFrame | PathFactsFailedFrame): void {
+    const state = this.stateOf(control.nodeId);
+    const pending = state.facts.get(frame.id);
+    if (!pending || pending.control !== control) {
+      logger.debug('A node answered a path-facts question this side is not waiting for; ignored', {
+        nodeId: control.nodeId,
+      });
+      return;
+    }
+    if (frame.type === 'path-facts-failed') {
+      this.settleFacts(state, frame.id, new NodeFactsError('refused', frame.reason));
+      return;
+    }
+    let answer: unknown;
+    try {
+      answer = JSON.parse(frame.answer);
+    } catch {
+      answer = undefined;
+    }
+    if (
+      typeof answer !== 'object' ||
+      answer === null ||
+      Array.isArray(answer) ||
+      !Object.values(answer).every((value) => typeof value === 'string')
+    ) {
+      this.settleFacts(state, frame.id, new NodeFactsError('protocol', 'the answer is not the facts by question'));
+      return;
+    }
+    this.settleFacts(state, frame.id, answer as Record<string, string>);
   }
 
   /** When the main side last heard from `nodeId` on a live connection (ms), else undefined. */
@@ -537,6 +680,11 @@ export class RemoteNodeHub {
           if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
           this.readAnswered(control, frame);
           return;
+        case 'path-facts-answer':
+        case 'path-facts-failed':
+          if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
+          this.factsAnswered(control, frame);
+          return;
         case 'bye': {
           phase = 'done';
           // The node is leaving: its generation ends now, not when the close handshake finishes.
@@ -616,6 +764,12 @@ export class RemoteNodeHub {
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason);
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason);
     for (const data of [...state.data.values()]) data.channel.close(reason);
+    // RN-9 — the questions asked on that connection have no answer to wait for any more.
+    for (const pending of [...state.facts.values()]) {
+      if (pending.control === control) {
+        this.settleFacts(state, pending.id, new NodeFactsError('offline', `the control connection ended: ${reason}`));
+      }
+    }
     for (const waiting of state.readQueue.splice(0)) {
       waiting.read.reject(new NodeReadError('offline', `the control connection ended: ${reason}`));
     }
@@ -638,8 +792,15 @@ export class RemoteNodeHub {
    * online (or when its connection ends mid-read), `unsupported` before anything is sent when its agent predates the
    * reads, `refused` with the node's reason, `timeout`, `protocol`, or `too-large` past `maxBytes` (at most
    * {@link MAX_NODE_READ_ANSWER_BYTES}).
+   *
+   * Review C1b (RN-9) — `authorize`, when given, runs at the moment the frame would be sent (at once, or when a slot
+   * opens for a read that waited in the node's line): a throw and the read is not sent, it fails with that error.
    */
-  read(nodeId: string, query: string, options: { readonly maxBytes?: number } = {}): Promise<Buffer> {
+  read(
+    nodeId: string,
+    query: string,
+    options: { readonly maxBytes?: number; readonly authorize?: () => void } = {},
+  ): Promise<Buffer> {
     const state = this.nodes.get(nodeId);
     const control = state?.control;
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
@@ -659,6 +820,12 @@ export class RemoteNodeHub {
     return new Promise<Buffer>((resolve, reject) => {
       const read: PendingRead = { id, control, maxBytes, received: 0, chunks: [], resolve, reject };
       const send = () => {
+        try {
+          options.authorize?.();
+        } catch (error) {
+          reject(error);
+          return;
+        }
         state.reads.set(id, read);
         this.armRead(state, read, this.timing.readAnswerTimeoutMs);
         try {
@@ -1141,6 +1308,7 @@ export class RemoteNodeHub {
         turns: new Map(),
         reads: new Map(),
         readQueue: [],
+        facts: new Map(),
       };
       this.nodes.set(nodeId, state);
     }

@@ -7,9 +7,11 @@
  * together), so a call made after a pause opens a new round.
  */
 import * as path from 'node:path';
+import type { CheckoutGitSetup } from '@soma/remote-node/checkout-git';
 import {
   decodePathFactsQuery,
   encodePathFactsAnswer,
+  type GitFact,
   type PathFact,
   type PathFactsQuery,
 } from '@soma/remote-node/path-facts';
@@ -29,9 +31,41 @@ export interface MemoryNode {
   readonly asked: () => string[];
 }
 
+/** RN-9 (review K8') — the git setup of a plain checkout at `folder`: its own `.git`, nothing else. */
+export function plainGitSetup(folder: string): CheckoutGitSetup {
+  return {
+    state: 'read',
+    dotGit: 'directory',
+    gitDir: `${folder}/.git`,
+    common: `${folder}/.git`,
+    pointers: [],
+    hooks: `${folder}/.git/hooks`,
+    configFiles: [`${folder}/.git/config`],
+    includes: [],
+    programs: [],
+  };
+}
+
 export function memoryNode(
   entries: Record<string, MemoryEntry>,
-  options: { readonly home?: string; readonly agentHome?: string } = {},
+  options: {
+    readonly home?: string;
+    readonly agentHome?: string;
+    /** RN-9 — the git answer for a folder asked (`git`); a folder not named here is in no repository. */
+    readonly git?: Readonly<Record<string, GitFact>>;
+    /** RN-9 (review K4) — the folders the node runs programs from (`programs`); default `/usr/bin`. */
+    readonly programs?: readonly string[];
+    /** RN-9 (review K8') — a checkout's git setup (`gitSetup`); default: a plain one, its own `.git`. */
+    readonly gitSetup?: Readonly<Record<string, CheckoutGitSetup>>;
+    /** RN-9 (review K4') — the folders the PATH's programs lead to through links (`programLinks`); default none. */
+    readonly programLinks?: readonly string[];
+    /** RN-9 (review K7') — where the protected places lead through links (`protectedLinks`); default none. */
+    readonly protectedLinks?: readonly string[];
+    /** Review R3 R5 — the protected places it could not walk in full (`protectedUnseen`); default none. */
+    readonly protectedUnseen?: readonly string[];
+    /** Review R6 N2 — the folders a `..` on the protected places' way leaves (`protectedLeft`); default none. */
+    readonly protectedLeft?: readonly string[];
+  } = {},
 ): MemoryNode {
   const home = options.home ?? '/node/home';
   const agentHome = options.agentHome ?? `${home}/.soma-agent`;
@@ -85,8 +119,35 @@ export function memoryNode(
     const spellings = [...new Set([agentHome, ...(typeof realAgentHome === 'string' ? [realAgentHome] : [])])];
     return encodePathFactsAnswer(query, {
       paths: query.paths.map(factOf),
-      ...(query.git !== undefined ? { git: { repository: 'no' as const } } : {}),
+      ...(query.git !== undefined ? { git: options.git?.[query.git] ?? { repository: 'no' as const } } : {}),
       ...(query.home ? { home } : {}),
+      ...(query.programs ? { programs: [...(options.programs ?? ['/usr/bin'])] } : {}),
+      ...(query.programLinks !== undefined
+        ? {
+            programLinks: (options.programLinks ?? []).filter(
+              (p) =>
+                p === query.programLinks ||
+                p.startsWith(`${query.programLinks}/`) ||
+                (query.programLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
+            ),
+          }
+        : {}),
+      ...(query.protectedLinks !== undefined
+        ? {
+            protectedLinks: (options.protectedLinks ?? []).filter(
+              (p) =>
+                p === query.protectedLinks ||
+                p.startsWith(`${query.protectedLinks}/`) ||
+                (query.protectedLinks as string).startsWith(p === '/' ? '/' : `${p}/`),
+            ),
+            protectedUnseen: [...(options.protectedUnseen ?? [])],
+            // As the node: all of them — the answer names those strictly inside the scope asked.
+            protectedLeft: [...(options.protectedLeft ?? [])],
+          }
+        : {}),
+      ...(query.gitSetup !== undefined
+        ? { gitSetup: options.gitSetup?.[query.gitSetup] ?? plainGitSetup(query.gitSetup) }
+        : {}),
       // As the agent names it: its home, and what a turn reaches in it (`turnReachable`).
       ...(query.agent
         ? {

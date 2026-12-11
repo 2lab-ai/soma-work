@@ -10,12 +10,14 @@
  * behind (ended at startup). The CLI is a stand-in (`__fixtures__/fake-cli.ts`); the real CLI runs through the same
  * agent in `agent.real-cli.test.ts`.
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { FrameChannel } from '@soma/remote-node';
+import { MAX_CONTROL_PATH_FACTS_PATHS } from '@soma/remote-node/control-frames';
 import { type Frame, fromWireData, toWireData } from '@soma/remote-node/frames';
+import { decodePathFactsAnswer, encodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { isProcessAlive } from '@soma/remote-node/process-tree';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { writeFakeClaude } from '../__fixtures__/fake-cli';
@@ -433,5 +435,90 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     const second = start();
     expect(await second.done).not.toBe(EXIT_OK);
     expect(isProcessAlive(pid)).toBe(true);
+  });
+});
+
+// RN-9 (#1540, D6) — the agent from 0.4.0 on: it answers the main side's path facts with no turn running (an owner
+// allowing a root, a card's owner choosing a checkout), and runs a turn in a card's chosen checkout — checked again on its
+// own disk at the spawn: a link out of the allowed root is refused.
+describe('RN-9 — a chosen checkout', { timeout: 60_000 }, () => {
+  const git = (...args: string[]) => execFileSync('git', args, { stdio: 'ignore' });
+
+  it('answers a control path-facts with RN-5 facts, and refuses a malformed or oversized one without leaving', async () => {
+    const agent = start();
+    await main.waitFor('hello');
+    await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+    const query = { paths: [userHome], home: true, agent: true, programs: true };
+    main.sendControl(credentials.nodeId, {
+      type: 'path-facts',
+      id: 1,
+      query: JSON.stringify(encodePathFactsQuery(query)),
+    });
+    const answered = await main.waitFor('path-facts-answer', (e) => e.id === 1);
+    const facts = decodePathFactsAnswer(JSON.parse(answered.answer as string), query);
+    expect(facts.home).toBe(userHome);
+    expect(facts.paths.get(userHome)?.lstat).toMatchObject({ kind: 'directory' });
+    expect(facts.agent?.home).toContain(paths.home);
+    // RN-9 (review K4) — and where it runs programs from outside the sandbox (its Node.js among them).
+    expect(facts.programs).toEqual(expect.arrayContaining([path.dirname(process.execPath)]));
+
+    main.sendControl(credentials.nodeId, { type: 'path-facts', id: 2, query: 'not json' });
+    await main.waitFor('path-facts-failed', (e) => e.id === 2);
+    const tooMany = Object.fromEntries(
+      Array.from({ length: MAX_CONTROL_PATH_FACTS_PATHS + 1 }, (_, i) => [`p${i}`, `/tmp/p${i}`]),
+    );
+    main.sendControl(credentials.nodeId, { type: 'path-facts', id: 3, query: JSON.stringify(tooMany) });
+    await main.waitFor('path-facts-failed', (e) => e.id === 3);
+    // The control connection stayed up through both refusals.
+    expect(main.count('control-closed')).toBe(0);
+    expect(await main.pingNode(credentials.nodeId)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('runs the CLI in the chosen checkout — the card folder still made — and refuses a link out of the root', async () => {
+    const allowed = path.join(root, 'src');
+    const repo = path.join(allowed, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    git('init', '-q', repo);
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    git('init', '-q', outside);
+    fs.symlinkSync(outside, path.join(allowed, 'out'));
+    start();
+    await main.waitFor('hello');
+
+    const channel = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
+    const turn = watch(channel);
+    channel.send({
+      type: 'spawn',
+      cwd: repo,
+      args: ['env'],
+      env: {},
+      cliVersion: CLI,
+      turnId: 'co',
+      checkout: { root: allowed, cardFolder: 'card-co' },
+      profile: { plugins: [], uploads: [] },
+    });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 10_000, 'the env CLI to exit');
+    const report = JSON.parse(turn.stdout()) as { cwd: string };
+    expect(report.cwd).toBe(repo);
+    expect(fs.statSync(path.join(credentials.workRoot, 'card-co')).isDirectory()).toBe(true);
+
+    const second = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
+    const refused = watch(second);
+    second.send({
+      type: 'spawn',
+      cwd: path.join(allowed, 'out'),
+      args: ['env'],
+      env: {},
+      cliVersion: CLI,
+      turnId: 'out',
+      checkout: { root: allowed, cardFolder: 'card-out' },
+      profile: { plugins: [], uploads: [] },
+    });
+    await waitFor(() => refused.exit(), 10_000, 'the refusal');
+    expect(refused.frames.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect((refused.frames[0] as { message: string }).message).toMatch(/checkout/);
+    expect(refused.stdout()).toBe('');
   });
 });

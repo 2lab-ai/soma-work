@@ -38,6 +38,12 @@ export type RemoteNodeAuditAction =
    * `reason` whose exits the node never confirmed.
    */
   | 'session.release'
+  /** RN-9 (#1540) — `actor` (the node's owner) allowed the root `reason` on their node `nodeId`. */
+  | 'node.root-add'
+  /** RN-9 — `actor` (the node's owner) took the root `reason` back from their node `nodeId`. */
+  | 'node.root-remove'
+  /** RN-9 — `actor` (the card's owner) chose the checkout `reason` on `nodeId` for the card `session` (or reset it). */
+  | 'card.checkout'
   /**
    * #1646 (review round 1 of #1648, D1) — the card `session` its owner `actor` placed on their node `nodeId` is bound to
    * the repository `repo` its channel `channel` is mapped to: the one the node turn's git token opens.

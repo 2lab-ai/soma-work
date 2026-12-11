@@ -82,6 +82,76 @@ afterAll(async () => {
   if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
+// RN-9 (#1540) × RN-7 — merge condition of PR #1637: a card working in a chosen checkout has its 변경점 read there.
+describe('a checkout card’s 변경점, read from its chosen checkout with the node’s own check (RN-9)', () => {
+  it('the collect reads the checkout, not the card folder; a checkout the node’s check refuses is not read', async () => {
+    const allowed = path.join(root, 'src');
+    const repo = path.join(allowed, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    git(repo, ['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'alpha\nbeta\n');
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-q', '-m', 'init']);
+    git(repo, ['checkout', '-q', '-b', 'feat/rn9']);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/owner/checkout.git']);
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'alpha\nBETA\n');
+    fs.mkdirSync(path.join(repo, 'sub'));
+    const head = git(repo, ['rev-parse', 'HEAD']);
+    main.services.registry.addAllowedRoot(credentials.nodeId, OWNER, allowed);
+    // The card's own folder holds a checkout too: it is not the one read.
+    const workDir = path.join(credentials.workRoot, 'card-checkout');
+    fs.mkdirSync(path.join(workDir, 'decoy'), { recursive: true });
+    git(path.join(workDir, 'decoy'), ['init', '-q', '-b', 'main']);
+
+    const session = {
+      conversationId: 'conv-rn9',
+      ownerId: OWNER,
+      startedAt: Date.now() - 600_000,
+      nodePlacement: { nodeId: credentials.nodeId, workDir, checkout: { root: allowed, path: repo } },
+    };
+    const reader = reads(session);
+    expect(reader.folder).toBe(repo);
+    expect(reader.answersReads()).toBe(true);
+    const store = new CodeChangesStore(path.join(root, 'main-data', 'code-changes-rn9'));
+    const sessions = new Map([['work:C1540:1.1', session]]);
+    const service = createCodeChangesService({
+      getSessionByKey: (key) => sessions.get(key),
+      allSessions: () => sessions.entries(),
+      persist: () => undefined,
+      pushCard: () => undefined,
+      store,
+      collect: { fetchPullDetail: async () => undefined, fetchPullFiles: async () => undefined },
+      scheduler: { delayMs: 0, minIntervalMs: 0 },
+      nodeCard: (s) => nodeCardCollect(reads(s)),
+    });
+    expect(await service.refresh('conv-rn9', 60_000)).toBe(true);
+    const doc = store.read('conv-rn9');
+    expect(doc?.checkouts).toHaveLength(1);
+    expect(doc?.checkouts[0]).toMatchObject({ repo: 'owner/checkout', branch: 'feat/rn9', head });
+    expect(doc?.checkouts[0]?.uncommitted.files).toEqual([
+      expect.objectContaining({ path: 'b.txt', status: 'modified', additions: 1, deletions: 1 }),
+    ]);
+    expect((await reader.readFile('b.txt')).toString()).toBe('alpha\nBETA\n');
+    expect(await reader.findCheckouts()).toEqual([
+      { dir: repo, owner: 'owner', name: 'checkout', branch: 'feat/rn9', sha: head },
+    ]);
+    expect((await reader.artifactBytes(path.join(repo, 'b.txt')))?.toString()).toBe('alpha\nBETA\n');
+
+    // A checkout the node's own check refuses (not the top of its git checkout): refused with the fixed reason (review
+    // C3 — the check's own words stay in the node's log), nothing read.
+    const below = reads({
+      ...session,
+      nodePlacement: { ...session.nodePlacement, checkout: { root: allowed, path: path.join(repo, 'sub') } },
+    });
+    const refused = await below.listCheckoutDirs().catch((error: Error) => error);
+    expect(refused).toBeInstanceOf(NodeReadRefusedError);
+    expect((refused as Error).message).toBe('checkout refused by the node’s check');
+    // The owner takes the root back: the card's checkout is not read at all.
+    main.services.registry.removeAllowedRoot(credentials.nodeId, OWNER, allowed);
+    expect(() => reads(session)).toThrow(NodeReadRefusedError);
+  }, 120_000);
+});
+
 describe('a node card’s folder, read from its node with no turn (RN-7)', () => {
   it('the known diff, work branch, head commit and file bytes; the refusals; offline said and nothing written', async () => {
     const workDir = path.join(credentials.workRoot, 'card-1');

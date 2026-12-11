@@ -196,6 +196,12 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   바뀜) 읽은 것을 버린다(N6 — 읽는 동안 바뀌어도 그 읽기를 버리고, 서브에이전트 메타 캐시도 `start`로 가른다, R2). 두 스위치가 켜졌는데 미러가 뜨지 못하면 노드 카드는 읽지 않는다(N9). SDK `sessionStore`(alpha)는 쓰지 않는다: 0.3.321의
   부모 쪽 배처는 `transcript_mirror` 프레임의 파일 경로를 부모의 `CLAUDE_CONFIG_DIR` 기준으로 풀어 커스텀 스포너의 CLI 설정 폴더가
   다르면 버리고(노드의 것은 전선에 없다), `resume`이면 저장소를 읽어 메인의 임시 폴더를 CLI의 `CLAUDE_CONFIG_DIR`로 준다.
+  RN-9(#1540)가 턴 없이 묻는 control `path-facts {id, query}` → `path-facts-answer {id, answer}` | `path-facts-failed {id, reason}`
+  (RN-5의 질의 · 답 모양을 JSON 글로, 8경로까지 — 허용 루트를 더할 때와 카드의 체크아웃을 고를 때)와 spawn의 `checkout {root, cardFolder}`
+  (그때 `cwd`는 고른 체크아웃의 절대 노드 경로 — 작업 루트 밖이라 상대로 보낼 수 없다; 카드 폴더는 작업 루트 기준 상대, 업로드 자리)를 더했다.
+  둘 다 에이전트 0.4.0부터만 보낸다(`agentAtLeast(…, NODE_CHECKOUT_AGENT_VERSION)`). RN-7의 `read` 질의도 체크아웃 카드면
+  `checkout {root, path}`를 지닌다 — 읽는 폴더가 그 체크아웃이고(`dir` · `path`는 그 기준), 노드는 읽기마다 스폰과 같은 확인
+  (`checkNodeCheckout`)을 통과한 체크아웃만 읽는다; 이 필드도 0.4.0부터에게만.
   `seq`는 RN-10의 재접속 이어 붙이기가 쓴다 (그 전까지 단절 = 턴 실패).
 
 control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 표이고, 시험(`control-frames.doc.test.ts`)이 이 표를 글자
@@ -218,6 +224,9 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `read-next` | 메인 → 노드 | `id` · `offset` |
 | `read-piece` | 노드 → 메인 | `id` · `size` · `offset` · `data` |
 | `read-failed` | 노드 → 메인 | `id` · `reason` |
+| `path-facts` | 메인 → 노드 | `id` · `query` |
+| `path-facts-answer` | 노드 → 메인 | `id` · `answer` |
+| `path-facts-failed` | 노드 → 메인 | `id` · `reason` |
 <!-- control-frames:end -->
 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,
@@ -566,7 +575,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | V6.1 | 두 카드 중 고른 카드의 트리만 멈춤 · 재개, (pid, 시작 시각) 확인을 노드에서 | CI + 실측 | A48 | R21 | RN-6 |
 | V7.1 | 알려진 diff · PR · 파일 내용 일치, 남의 것 · 루트 밖 거절 | 단위 + 실측 | A49 | R9, R21 | RN-7 |
 | V8.1 | 재시작 뒤 복원 · 되감기 · 요약 fork, 미러가 불완전하면 성공으로 표시하지 않음 | 단위 + 실측 | A50 | R20, R21 | RN-8 |
-| V9.1 | 허용 루트 안의 실제 체크아웃만 선택, 링크로 루트 밖에 못 나감 | 단위 + 실측 | A51 | D6 | RN-9 |
+| V9.1 | 허용 루트 안의 실제 체크아웃만 선택, 링크로 루트 밖에 못 나감 — 구현 #1540: 허용 루트는 노드 주인만(등록부 `allowedRoots`, 16), 노드 사실로 판단(링크 없는 실제 경로 · `/` · 홈과 그 위 · 에이전트 홈 · 작업 루트와 겹침 거절), 체크아웃은 첫 노드 턴 전에만(배치 · 미고정 카드, 또는 카드 없는 스레드의 새 카드 — 24시간) · git 맨 위이고 git 폴더가 그 안(연결된 worktree · 하위 모듈 거절로 좁힘) · 노드의 한 체크아웃에 살아 있는 카드 하나, 스폰마다 노드가 다시 확인 | 단위 + CI 실CLI | A51 | D6 | RN-9 — `src/remote-node/__tests__/node-checkout.real-cli.test.ts` · `node-checkouts.test.ts` · `packages/soma-agent/src/__tests__/checkout.test.ts` · `node-handler.checkout.test.ts` 외 |
 | V10.1 | 단절 전후 누락 · 중복 0 또는 명시적 실패, 버전 불일치 노드 배치 금지, 검증 실패 업데이트는 기존 버전 유지 | CI + 실측 | A52 | R11, R12 | RN-10 |
 
 결정마다 시험(빈 칸 0 — RN-0 게이트):

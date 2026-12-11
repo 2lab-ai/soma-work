@@ -267,6 +267,13 @@ export interface NodePlacement {
    * placement before its first node turn goes back to main when the node is offline then, V3.4).
    */
   readonly pinnedAt?: number;
+  /**
+   * RN-9 (#1540, D6) — the existing checkout on the node its owner chose for this card (before its first node turn):
+   * `path` is the checkout, `root` the node's allowed root it was chosen under. From then on the checkout is the card's
+   * folder wherever the card's folder is used — the CLI's folder, the write boundary's root, the sandbox's writes —
+   * while {@link workDir} keeps the card's uploads. The node checks it again at every spawn. Absent: the card's folder.
+   */
+  readonly checkout?: { readonly root: string; readonly path: string };
 }
 
 export interface ConversationSession {

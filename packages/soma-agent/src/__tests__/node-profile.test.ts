@@ -320,6 +320,174 @@ describe('materializeProfile', () => {
     made.release();
   });
 
+  // RN-9 (#1540, D6-c) — a turn in a chosen checkout writes the checkout (the sandbox's write root is the CLI's folder):
+  // a folder the node runs programs from inside it, or one holding it, refuses the spawn as the card's folder does; and
+  // the turn's project config root may not lie inside it.
+  describe('RN-9 — a turn in a chosen checkout', () => {
+    const checkoutOf = (n: ReturnType<typeof node>) => {
+      const checkout = path.join(path.dirname(n.workRoot), 'src', 'repo');
+      fs.mkdirSync(checkout, { recursive: true });
+      return checkout;
+    };
+
+    it('a program folder inside the checkout refuses the spawn', async () => {
+      const n = node('co-program-inside');
+      const checkout = checkoutOf(n);
+      const bin = path.join(checkout, 'node_modules', '.bin');
+      fs.mkdirSync(bin, { recursive: true });
+      await expect(
+        materializeProfile({
+          profile: { plugins: [], uploads: [] },
+          ...n,
+          checkout,
+          agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+          programFolders: [bin],
+          read: mainSide({}).read,
+        }),
+      ).rejects.toThrow(/checkout/);
+      expect(fs.readdirSync(n.projectConfigDir).filter((name) => name.startsWith('turn-'))).toEqual([]);
+    });
+
+    it('a program folder that holds the checkout refuses the spawn', async () => {
+      const n = node('co-program-holds');
+      const checkout = checkoutOf(n);
+      await expect(
+        materializeProfile({
+          profile: { plugins: [], uploads: [] },
+          ...n,
+          checkout,
+          agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+          programFolders: [path.dirname(checkout)],
+          read: mainSide({}).read,
+        }),
+      ).rejects.toThrow(/checkout/);
+    });
+
+    it('a project config folder inside the checkout refuses the spawn', async () => {
+      const n = node('co-config-inside');
+      const checkout = checkoutOf(n);
+      await expect(
+        materializeProfile({
+          profile: { plugins: [], uploads: [] },
+          ...n,
+          checkout,
+          projectConfigDir: path.join(checkout, '.soma-project-config'),
+          read: mainSide({}).read,
+        }),
+      ).rejects.toThrow(/inside a folder a turn writes/);
+    });
+
+    it('review K8: the turn’s project settings keep its writes off the checkout’s git hooks and git config', async () => {
+      const n = node('co-git-guard');
+      const checkout = checkoutOf(n);
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        checkout,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        read: mainSide({}).read,
+      });
+      const root = after(made.args, '--project-config-root');
+      const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+      expect(settings.sandbox.filesystem.denyWrite).toEqual(
+        expect.arrayContaining([path.join(checkout, '.git', 'hooks'), path.join(checkout, '.git', 'config')]),
+      );
+      expect(settings.permissions.deny).toEqual(
+        expect.arrayContaining([
+          `Edit(/${checkout}/.git/hooks)`,
+          `Edit(/${checkout}/.git/hooks/**)`,
+          `Edit(/${checkout}/.git/config)`,
+        ]),
+      );
+      made.release();
+    });
+
+    it("review K8': every name of .git that is configuration (commondir, info, worktrees … — not git's content) is denied", async () => {
+      const n = node('co-git-names');
+      const checkout = checkoutOf(n);
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        checkout,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        read: mainSide({}).read,
+      });
+      const root = after(made.args, '--project-config-root');
+      const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+      const names = ['config', 'config.worktree', 'hooks', 'commondir', 'gitdir', 'info', 'worktrees', 'modules'];
+      expect(settings.sandbox.filesystem.denyWrite).toEqual(
+        expect.arrayContaining(names.map((name) => path.join(checkout, '.git', name))),
+      );
+      expect(settings.permissions.deny).toEqual(
+        expect.arrayContaining(
+          names.flatMap((name) => [`Edit(/${checkout}/.git/${name})`, `Edit(/${checkout}/.git/${name}/**)`]),
+        ),
+      );
+      // Git's content stays writable: nothing denies the git folder itself, its objects, refs or index.
+      const denied: string[] = settings.sandbox.filesystem.denyWrite;
+      for (const content of ['', 'objects', 'refs', 'index', 'HEAD', 'logs']) {
+        expect(denied).not.toContain(path.join(checkout, '.git', content));
+      }
+      made.release();
+    });
+
+    it('review K8: a turn in the card folder gets no such rule (golden)', async () => {
+      const n = node('co-git-guard-none');
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [] },
+        ...n,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        read: mainSide({}).read,
+      });
+      const root = after(made.args, '--project-config-root');
+      const settings = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+      expect(settings.sandbox.filesystem.denyWrite).toBeUndefined();
+      made.release();
+    });
+
+    it('review K2: given the card folder held open, an upload goes through it — not to whatever its path names now', async () => {
+      const n = node('co-upload-fd');
+      const checkout = checkoutOf(n);
+      const fd = fs.openSync(n.folder, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try {
+        fs.renameSync(n.folder, `${n.folder}.moved`);
+        fs.mkdirSync(n.folder);
+        const bytes = Buffer.from('hello');
+        const made = await materializeProfile({
+          profile: { plugins: [], uploads: [{ id: 'upload_0001', path: 'uploads/a.txt', size: bytes.length }] },
+          ...n,
+          folderFd: fd,
+          checkout,
+          agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+          read: mainSide({ uploads: { upload_0001: bytes } }).read,
+        });
+        expect(fs.readFileSync(path.join(`${n.folder}.moved`, 'uploads', 'a.txt'), 'utf8')).toBe('hello');
+        expect(fs.existsSync(path.join(n.folder, 'uploads'))).toBe(false);
+        made.release();
+        // Still open: the caller's to close.
+        expect(fs.fstatSync(fd).isDirectory()).toBe(true);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+
+    it('the uploads still go to the card’s folder, not the checkout', async () => {
+      const n = node('co-uploads');
+      const checkout = checkoutOf(n);
+      const bytes = Buffer.from('hello');
+      const made = await materializeProfile({
+        profile: { plugins: [], uploads: [{ id: 'upload_0001', path: 'uploads/a.txt', size: bytes.length }] },
+        ...n,
+        checkout,
+        agentHome: agentHomeOf(agentPaths(path.dirname(n.pluginsDir))),
+        read: mainSide({ uploads: { upload_0001: bytes } }).read,
+      });
+      expect(fs.readFileSync(path.join(n.folder, 'uploads', 'a.txt'), 'utf8')).toBe('hello');
+      expect(fs.existsSync(path.join(checkout, 'uploads'))).toBe(false);
+      made.release();
+    });
+  });
+
   // Review round 3 of #1564: an owner's sandbox-off turn writes the whole work root — the CLI's settings folder or the
   // agent's Node.js inside it is one a turn could rewrite: the spawn is refused.
   it('review round 3 of #1564: a program folder inside the work root refuses the spawn', async () => {

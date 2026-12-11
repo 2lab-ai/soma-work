@@ -144,6 +144,46 @@ describe('a read query names the card folder relative to the work root, and path
   });
 });
 
+describe('RN-9 (#1540) — a query may name the card’s chosen checkout: the folder read is then it', () => {
+  const checkout = { root: '/Users/o/src', path: '/Users/o/src/repo' };
+  const queries: NodeReadQuery[] = [
+    { kind: 'checkout-dirs', folder: 'card-1', checkout },
+    { kind: 'checkouts', folder: 'card-1', checkout },
+    { kind: 'contains', folder: 'card-1', dir: '.', sha: SHA, checkout },
+    {
+      kind: 'file',
+      folder: 'card-1',
+      path: 'src/a.ts',
+      max: 1024,
+      checkout: { root: '/Users/o/src', path: '/Users/o/src' },
+    },
+    { kind: 'checkout-read', folder: 'card-1', dir: '.', startedAt: 5, checkout },
+  ];
+
+  it.each(queries.map((q) => [q.kind, q] as const))('%s with a checkout round-trips', (_kind, query) => {
+    expect(decodeNodeReadQuery(encodeNodeReadQuery(query))).toEqual(query);
+  });
+
+  it('refuses a checkout off its shape: not canonical, outside its root, the root `/`, a field more or missing', () => {
+    const bad: unknown[] = [
+      { root: '/Users/o/src', path: '/Users/o/other' },
+      { root: '/Users/o/src', path: '/Users/o/src/../other' },
+      { root: '/Users/o/src/', path: '/Users/o/src/repo' },
+      { root: 'Users/o/src', path: 'Users/o/src/repo' },
+      { root: '/', path: '/repo' },
+      { root: '/Users/o/src', path: '/Users/o/src/repo', extra: 1 },
+      { root: '/Users/o/src' },
+      '/Users/o/src/repo',
+      null,
+    ];
+    for (const value of bad) {
+      const query = { kind: 'checkout-dirs', folder: 'card-1', checkout: value };
+      expect(() => encodeNodeReadQuery(query as NodeReadQuery), JSON.stringify(value)).toThrow(NodeReadShapeError);
+      expect(() => decodeNodeReadQuery(JSON.stringify(query)), JSON.stringify(value)).toThrow(NodeReadShapeError);
+    }
+  });
+});
+
 describe('the node’s answers, decoded strictly', () => {
   const checkout = {
     id: '0123456789',

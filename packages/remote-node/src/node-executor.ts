@@ -11,6 +11,11 @@
  *   only an existing absolute folder is taken;
  * - the profile (#1533): what its own preparation adds to the arguments before the CLI starts (`materialize` — its
  *   plugin copies, its project config root, the turn's uploads); a frame asking for one where there is none is refused;
+ * - RN-9 (#1540, D6): a chosen checkout (`spawn.checkout` — `cwd` is then the checkout, an absolute path in its allowed
+ *   root) — checked on this node's own disk before anything else of the turn is made (`checkCheckout`: its allowed
+ *   root, no link on its way, the top of a git checkout), the card's folder (`checkout.cardFolder`, relative to the work
+ *   root) still made — its uploads land there — and both held to what was checked until the CLI starts in the
+ *   checkout. A node that cannot check one refuses the spawn;
  * - the arguments: a credential inside them (an MCP server's env or headers in `--mcp-config`, the env in
  *   `--settings`) refuses the spawn — the main side should never have sent it (`wire-guard.ts`).
  *
@@ -30,11 +35,13 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from './channel';
+import { CHECKOUT_REFUSED_REASON } from './checkout-git';
 import {
   type Frame,
   fromWireData,
   isNodeRelativePath,
   MAX_FRAME_DATA_BYTES,
+  type SpawnCheckout,
   type SpawnFrame,
   toWireData,
 } from './frames';
@@ -87,6 +94,8 @@ export interface NodeExecutorConfig {
   readonly spawnEnv?: (
     frame: SpawnFrame,
     env: Readonly<Record<string, string>>,
+    /** RN-9 (review K3) — a turn in a checkout: that folder, held open since it was checked (the file bridge's). */
+    folderFd?: number,
   ) => Readonly<Record<string, string | undefined>>;
   /**
    * #1533 — the node profile: called with the spawn frame and the turn's folder (made, its real path) before the CLI
@@ -94,7 +103,32 @@ export interface NodeExecutorConfig {
    * root). Frames that arrive meanwhile wait, in order. A rejection refuses the spawn. Without it, a frame that asks
    * for a profile is refused.
    */
-  readonly materialize?: (frame: SpawnFrame, cwd: string) => Promise<readonly string[]>;
+  readonly materialize?: (
+    frame: SpawnFrame,
+    cwd: string,
+    checkout?: string,
+    /** RN-9 (review K2) — the card's folder held open since before the checkout's check: the uploads go through it. */
+    cardFolderFd?: number,
+  ) => Promise<readonly string[]>;
+  /**
+   * RN-9 (#1540, D6) — check a spawn's chosen checkout on this node's disk, at this spawn (never a check made earlier):
+   * resolves with the checkout's path (its real path, which must be the path asked — no link on its way) or why not. A
+   * rejection refuses the spawn too. The profile (`materialize`, its third argument) is made only after it, and the CLI
+   * starts in the checkout only while it is still the folder checked (device, inode, real path). Without it, a frame
+   * naming a checkout is refused.
+   */
+  readonly checkCheckout?: (checkout: { readonly root: string; readonly path: string }) => Promise<
+    // Review P3-1 — with what the folder was when the check began (device, inode): the start is held to that one.
+    // Review R3 R6 — and its `.git` folder's (`gitDev`, `gitIno`), held the same way when given.
+    | {
+        readonly path: string;
+        readonly dev?: number;
+        readonly ino?: number;
+        readonly gitDev?: number;
+        readonly gitIno?: number;
+      }
+    | { readonly problem: string }
+  >;
   /** This node's executable for a Claude Code version, or undefined when it has none. */
   readonly resolveCli: (cliVersion: string) => string | undefined;
   /** SIGTERM → SIGKILL grace for a CLI tree whose channel is lost (ms). Default {@link DEFAULT_KILL_GRACE_MS}. */
@@ -282,6 +316,48 @@ function stillTheFolder(real: string, identity: { dev: number; ino: number } | u
   }
 }
 
+/**
+ * RN-9 (review K2 · K3) — `real` opened as a folder (no link followed) and held, only when it is the folder `identity`
+ * names (device, inode); else undefined.
+ */
+function openHeldFolder(real: string, identity: { dev: number; ino: number } | undefined): number | undefined {
+  if (!identity) return undefined;
+  let fd: number;
+  try {
+    fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  } catch {
+    return undefined;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (stat.isDirectory() && stat.dev === identity.dev && stat.ino === identity.ino) return fd;
+  } catch {
+    // Not readable: not held.
+  }
+  closeQuietly(fd);
+  return undefined;
+}
+
+function closeQuietly(fd: number | undefined): void {
+  if (fd === undefined) return;
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Already closed.
+  }
+}
+
+/**
+ * RN-9 (review K3) — run the CLI in the folder held open as fd 3: change into that folder (`fchdir` — wherever its path
+ * points by now), close the descriptor, become the CLI. Each failure is its own exit code (nothing started).
+ */
+const ENTER_HELD_FOLDER_AND_EXEC = `open(my $d, '<&=', 3) or do { print STDERR "the checkout folder could not be taken\\n"; exit 126 };
+chdir($d) or do { print STDERR "the checkout folder could not be entered\\n"; exit 126 };
+close($d);
+exec { $ARGV[0] } @ARGV;
+print STDERR "the CLI could not be started\\n";
+exit 127;`;
+
 /** Serve one CLI process over `channel`. The channel's first frame must be `spawn`. */
 export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorConfig): void {
   const killGraceMs = config.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
@@ -328,11 +404,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     }
   };
 
-  const refuse = (reason: string, turnId?: string) => {
+  /** `detail` (review C3b): the node's own reason, for its log only — `reason` is what the main side is sent. */
+  const refuse = (reason: string, turnId?: string, detail?: string) => {
     channel.send({ type: 'error', message: reason });
     // Nothing ran: nothing can be left behind.
     channel.send({ type: 'exit', code: null, signal: null, cleared: true });
-    emit({ type: 'refused', turnId, reason });
+    emit({ type: 'refused', turnId, reason: detail ?? reason });
     channel.close('refused');
   };
 
@@ -497,9 +574,11 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     if (carried.length > 0) return refuse(`refused: the spawn frame carries ${carried.join(', ')}`, frame.turnId);
     const executable = config.resolveCli(frame.cliVersion);
     if (!executable) return refuse(`this node has no Claude Code CLI version ${frame.cliVersion}`, frame.turnId);
-    const folder = prepareWorkingDirectory(frame.cwd, config.workRoot);
+    // RN-9 — with a chosen checkout the card's own folder is `checkout.cardFolder` (its uploads); the CLI's is `cwd`.
+    const folder = prepareWorkingDirectory(frame.checkout ? frame.checkout.cardFolder : frame.cwd, config.workRoot);
     if ('problem' in folder) return refuse(folder.problem, frame.turnId);
     if (folder.created) emit({ type: 'created-cwd', turnId: frame.turnId, cwd: folder.path });
+    if (frame.checkout !== undefined) return startInCheckout(frame, frame.checkout, executable, folder.path);
     // From here on the frame names the folder as it is on this node.
     const placed: SpawnFrame = { ...frame, cwd: folder.path };
     const materialize = config.materialize;
@@ -535,11 +614,156 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     );
   };
 
-  const launch = (frame: SpawnFrame, executable: string, extraArgs: readonly string[]) => {
+  /**
+   * RN-9 (#1540, D6) — a spawn in the card's chosen checkout: this node checks it first (`checkCheckout`, at this spawn),
+   * then makes the profile (into the card's folder — its uploads — with the checkout named), then starts the CLI in the
+   * checkout — only while both folders are still the ones checked (a folder swapped for a link, or for another folder,
+   * meanwhile is not). What arrives meanwhile waits; any failure refuses the spawn, nothing started.
+   */
+  const startInCheckout = (frame: SpawnFrame, spawnCheckout: SpawnCheckout, executable: string, cardFolder: string) => {
+    const checkout = { root: spawnCheckout.root, path: frame.cwd };
+    // Review R3 R1 — the profile is what holds a checkout turn to its rules (the git writes denied, the program folders
+    // kept off): without one, or without a way to make one here, nothing is checked or started.
+    if (frame.profile === undefined || !config.materialize) {
+      return refuse(
+        `a spawn in a chosen checkout (${checkout.path}) needs its turn profile, ${
+          frame.profile === undefined ? 'and this one names none' : 'and this node cannot make one'
+        }`,
+        frame.turnId,
+      );
+    }
+    const check = config.checkCheckout;
+    if (!check) {
+      return refuse(
+        `this node cannot work in a chosen checkout (${checkout.path}) — its agent is older than that`,
+        frame.turnId,
+      );
+    }
+    const cardIdentity = folderIdentity(cardFolder);
+    // Review K2 — the card's folder held open from before the (asynchronous) check: the uploads go through this very
+    // folder, and a path swapped meanwhile is refused below — it never receives one.
+    let cardFd: number | undefined = openHeldFolder(cardFolder, cardIdentity);
+    if (cardFd === undefined)
+      return refuse(`working directory ${spawnCheckout.cardFolder} could not be held open`, frame.turnId);
+    /** Review K3 — the checkout that passed the check, held open: the CLI starts in it and the file bridge reads it. */
+    let checkoutFd: number | undefined;
+    const release = () => {
+      closeQuietly(cardFd);
+      cardFd = undefined;
+      closeQuietly(checkoutFd);
+      checkoutFd = undefined;
+    };
+    preparing = true;
+    const fail = (problem: string, detail?: string) => {
+      release();
+      preparing = false;
+      held.length = 0;
+      if (channel.isClosed) return;
+      refuse(problem, frame.turnId, detail);
+    };
+    let checked: ReturnType<NonNullable<NodeExecutorConfig['checkCheckout']>>;
+    try {
+      checked = check(checkout);
+    } catch (error) {
+      checked = Promise.reject(error);
+    }
+    checked.then(
+      (answer) =>
+        guarded(() => {
+          if (channel.isClosed) {
+            release();
+            preparing = false;
+            return;
+          }
+          // Review C3b — the check's words can quote git (a config key with URL userinfo): a fixed reason is sent.
+          if ('problem' in answer) return fail(CHECKOUT_REFUSED_REASON, `checkout ${checkout.path}: ${answer.problem}`);
+          // Review K2 — the card's folder must still be the one held open: a folder put at its path during the check
+          // gets nothing.
+          if (!stillTheFolder(cardFolder, cardIdentity)) {
+            return fail(`working directory ${spawnCheckout.cardFolder} changed while the checkout was checked`);
+          }
+          // The checkout as the check left it — a real folder at its own real path, the one asked: what the CLI's start
+          // is held to.
+          // Review P3-1 — the check's own witness (taken before its git probe) when it gives one.
+          const identity =
+            answer.path !== checkout.path
+              ? undefined
+              : answer.dev !== undefined && answer.ino !== undefined
+                ? { dev: answer.dev, ino: answer.ino }
+                : folderIdentity(answer.path);
+          if (!stillTheFolder(checkout.path, identity)) {
+            return fail(`checkout ${checkout.path} is not the folder this node checked`);
+          }
+          // Review R3 R6 — its `.git` as the check saw it (when the check names it): another one put there is refused.
+          const dotGit = path.join(checkout.path, '.git');
+          const gitIdentity =
+            answer.gitDev !== undefined && answer.gitIno !== undefined
+              ? { dev: answer.gitDev, ino: answer.gitIno }
+              : undefined;
+          const sameGit = () => gitIdentity === undefined || stillTheFolder(dotGit, gitIdentity);
+          if (!sameGit()) return fail(`checkout ${checkout.path}: its .git is not the folder this node checked`);
+          checkoutFd = openHeldFolder(checkout.path, identity);
+          if (checkoutFd === undefined) return fail(`checkout ${checkout.path} could not be held open`);
+          const materialize = config.materialize;
+          let profile: Promise<readonly string[]>;
+          if (materialize) profile = materialize(frame, cardFolder, checkout.path, cardFd);
+          else profile = Promise.reject(new Error('this node cannot make the turn profile the main side asked for'));
+          profile.then(
+            (extra) =>
+              guarded(() => {
+                preparing = false;
+                closeQuietly(cardFd);
+                cardFd = undefined;
+                if (channel.isClosed) {
+                  release();
+                  return;
+                }
+                if (!stillTheFolder(cardFolder, cardIdentity)) {
+                  release();
+                  held.length = 0;
+                  refuse(
+                    `working directory ${spawnCheckout.cardFolder} changed while the turn's profile was made`,
+                    frame.turnId,
+                  );
+                  return;
+                }
+                if (!stillTheFolder(checkout.path, identity)) {
+                  release();
+                  held.length = 0;
+                  refuse(`checkout ${checkout.path} changed while the turn's profile was made`, frame.turnId);
+                  return;
+                }
+                if (!sameGit()) {
+                  release();
+                  held.length = 0;
+                  refuse(`checkout ${checkout.path}: its .git changed while the turn's profile was made`, frame.turnId);
+                  return;
+                }
+                // Review K3 — the CLI starts in the held folder itself (`fchdir`), not in whatever the path names by
+                // then; the child keeps its own copy of the descriptor only until it is inside.
+                try {
+                  launch({ ...frame, cwd: checkout.path }, executable, extra, checkoutFd);
+                } finally {
+                  release();
+                }
+                for (const next of held.splice(0)) deliver(next);
+              }),
+            (error: Error) => fail(`this node could not make the turn's profile: ${error?.message ?? String(error)}`),
+          );
+        }),
+      (error: Error) =>
+        fail(
+          CHECKOUT_REFUSED_REASON,
+          `this node could not check the checkout ${checkout.path}: ${error?.message ?? String(error)}`,
+        ),
+    );
+  };
+
+  const launch = (frame: SpawnFrame, executable: string, extraArgs: readonly string[], folderFd?: number) => {
     const settled = { ...config.baseEnv, ...dropForbiddenEnv(frame.env) };
     let turnEnv: Readonly<Record<string, string | undefined>> = {};
     try {
-      turnEnv = config.spawnEnv?.(frame, settled) ?? {};
+      turnEnv = config.spawnEnv?.(frame, settled, folderFd) ?? {};
     } catch (error) {
       return refuse(`this node could not prepare the turn: ${(error as Error).message}`, frame.turnId);
     }
@@ -553,14 +777,26 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     env[TURN_MARKER_ENV] = marker;
     let proc: ChildProcess;
     try {
-      proc = spawn(executable, [...frame.args, ...extraArgs], {
-        cwd: frame.cwd,
-        env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        // A process group of its own: the tree can be signalled as a whole, and leftovers found after the exit.
-        detached: true,
-        windowsHide: true,
-      });
+      proc =
+        folderFd === undefined
+          ? spawn(executable, [...frame.args, ...extraArgs], {
+              cwd: frame.cwd,
+              env,
+              stdio: ['pipe', 'pipe', 'pipe'],
+              // A process group of its own: the tree can be signalled as a whole, and leftovers found after the exit.
+              detached: true,
+              windowsHide: true,
+            })
+          : // RN-9 (review K3) — a turn in a checkout: perl takes the held folder as fd 3, changes into it (`fchdir`),
+            // closes it and becomes the CLI (`exec` — the same process: its pid, group and start time are the CLI's).
+            // `--`: nothing after it is read as one of perl's own switches.
+            spawn(perl, ['-e', ENTER_HELD_FOLDER_AND_EXEC, '--', executable, ...frame.args, ...extraArgs], {
+              cwd: '/',
+              env,
+              stdio: ['pipe', 'pipe', 'pipe', folderFd],
+              detached: true,
+              windowsHide: true,
+            });
     } catch (error) {
       // Rejected before any process existed (a NUL in an argument, an invalid option): this turn fails, not the node.
       return refuse(`could not start the CLI: ${(error as Error).message}`, frame.turnId);

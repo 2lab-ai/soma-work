@@ -15,7 +15,7 @@
  * Findings name where, never the value.
  */
 import { posix } from 'node:path';
-import type { SpawnFrame } from './frames';
+import { isNodeCheckout, type SpawnFrame } from './frames';
 import { isForbiddenWireEnvKey, isSecretEnvKey } from './wire-env';
 
 /** Header names that carry credentials whatever their value. */
@@ -213,7 +213,7 @@ function stringsIn(value: unknown, out: string[] = []): string[] {
  * frame may be sent.
  */
 export function inspectSpawnFrame(
-  frame: Pick<SpawnFrame, 'cwd' | 'args' | 'env'>,
+  frame: Pick<SpawnFrame, 'cwd' | 'args' | 'env'> & { readonly checkout?: SpawnFrame['checkout'] },
   options: {
     readonly secretValues?: readonly string[];
     readonly mainPaths?: readonly string[];
@@ -222,6 +222,11 @@ export function inspectSpawnFrame(
      * side's are spelled. Taken out of a text only where it names exactly that path.
      */
     readonly nodePaths?: readonly string[];
+    /**
+     * RN-9 (#1540, review K6) — the checkout the card's placement approved (its allowed root and path): a frame's `cwd`
+     * and `checkout.root` are node paths only when they are exactly this. Absent: no checkout field is exempt.
+     */
+    readonly checkout?: { readonly root: string; readonly path: string };
   } = {},
 ): string[] {
   const findings: string[] = [];
@@ -261,6 +266,25 @@ export function inspectSpawnFrame(
       ...frame.args.map((arg, index): [string, string[]] => [`args[${index}]`, [arg, ...(decoded.get(index) ?? [])]]),
       ...Object.entries(frame.env).map(([key, value]): [string, string[]] => [`env.${key}`, [value]]),
     ];
+    // RN-9 (#1540) — a spawn in a chosen checkout: its `cwd` (the checkout) and `checkout.root` are node paths by what
+    // they are (the owner's checkout and root, confirmed on the node): a credential value or a file URI there refuses the
+    // frame, the main-side path rule does not apply to them — only to them: the same spelling anywhere else in the frame
+    // (an argument, an env value) is still a main path, and so is a `cwd` of a frame without a checkout.
+    // Review P3-4 — only a frame whose cwd really is a checkout inside its root gets that (the wire's own rule); review
+    // K6 — and only the checkout the placement approved, handed in on its own: a sibling folder is a main path again.
+    const nodeFolders = new Set<string>();
+    const strayCheckout =
+      frame.checkout !== undefined && !isNodeCheckout({ root: frame.checkout.root, path: frame.cwd });
+    const approved = options.checkout;
+    const unapproved =
+      frame.checkout !== undefined &&
+      !strayCheckout &&
+      approved !== undefined &&
+      (frame.cwd !== approved.path || frame.checkout.root !== approved.root);
+    if (frame.checkout) {
+      places.push(['checkout.root', [frame.checkout.root]], ['checkout.cardFolder', [frame.checkout.cardFolder]]);
+      if (!strayCheckout && approved !== undefined && !unapproved) nodeFolders.add('cwd').add('checkout.root');
+    }
     for (const [where, texts] of places) {
       // The main side never needs to send a node a file: URI — any of them, anywhere, is refused outright.
       if (texts.some(holdsFileUri)) {
@@ -270,10 +294,15 @@ export function inspectSpawnFrame(
       if (texts.some((text) => holdsSecret(text, needles))) {
         findings.push(`${where}: a main-side credential value`);
       }
-      if (texts.some((text) => mainPaths.some((path) => namesMainPath(withoutNodePaths(text, nodePaths), path)))) {
+      if (
+        !nodeFolders.has(where) &&
+        texts.some((text) => mainPaths.some((path) => namesMainPath(withoutNodePaths(text, nodePaths), path)))
+      ) {
         findings.push(`${where}: a main-side path`);
       }
     }
+    if (strayCheckout) findings.push('checkout: cwd is not a checkout inside checkout.root');
+    if (unapproved) findings.push('checkout: cwd is not the approved checkout');
   }
   return findings;
 }

@@ -46,7 +46,7 @@ import {
 import { MCP_RELAY_ROUTE } from './mcp-relay';
 import { answerPathFacts } from './path-facts';
 import { type AgentHome, TURN_BIN_DIR } from './paths';
-import { pinTurnFolder, readTurnFile, releaseTurnFolder, type TurnFolder } from './turn-files';
+import { pinHeldTurnFolder, pinTurnFolder, readTurnFile, releaseTurnFolder, type TurnFolder } from './turn-files';
 
 export const TURN_PROXY_HOST = '127.0.0.1';
 /** The folder (in the agent's run folder) with the git credential helper and the gh wrapper (`paths.ts`). */
@@ -352,6 +352,8 @@ export interface TurnProcessAnswer {
 /** What a turn is served with besides its token and connection. */
 export interface TurnScope {
   readonly workDir: string;
+  /** RN-9 (review K3) — a checkout turn's folder, held open since its check: the bridge pins it, not its path again. */
+  readonly folderFd?: number;
   readonly processes?: TurnProcessAnswer;
 }
 
@@ -795,7 +797,10 @@ export async function startTurnProxy(options: {
       let folder: TurnFolder | undefined;
       if (scope) {
         try {
-          folder = pinTurnFolder(scope.workDir);
+          folder =
+            scope.folderFd !== undefined
+              ? pinHeldTurnFolder(scope.workDir, scope.folderFd)
+              : pinTurnFolder(scope.workDir);
         } catch (error) {
           log(
             `turn folder ${scope.workDir} could not be fixed (${(error as Error).message}); the file bridge reads nothing`,

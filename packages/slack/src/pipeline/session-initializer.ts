@@ -307,6 +307,11 @@ interface SessionInitializerDeps {
    * placed). Absent → no card is ever placed here.
    */
   placeNewCardOnNode?(session: ConversationSession, sessionKey: string, nodeId: string): boolean;
+  /**
+   * RN-9 (#1540) — a new card exists now: whatever is left of a checkout chosen in its thread before it existed is
+   * forgotten (its placement, just above, used it — or nothing will). Absent → nothing to forget.
+   */
+  forgetPendingCheckout?(sessionKey: string): void;
 }
 
 /**
@@ -543,8 +548,12 @@ export class SessionInitializer {
     // owner's node (`routeContext.nodeRun`, host-only — a Slack event's is dropped at the door) is placed there now,
     // before anything can start its turn. An incident or an epic child is never planned there.
     const nodeRun = event.routeContext?.nodeRun;
-    if (isNewSession && typeof nodeRun === 'string' && nodeRun && !session.incidentRequest && !event.epicChild) {
-      const placed = this.deps.placeNewCardOnNode?.(session, sessionKey, nodeRun) ?? false;
+    const planned =
+      isNewSession && typeof nodeRun === 'string' && !!nodeRun && !session.incidentRequest && !event.epicChild;
+    const placed = planned ? (this.deps.placeNewCardOnNode?.(session, sessionKey, nodeRun as string) ?? false) : false;
+    // RN-9 (#1540, review P2-2) — the card exists: a checkout chosen in its thread before it did is used (above) or gone.
+    if (isNewSession) this.deps.forgetPendingCheckout?.(sessionKey);
+    if (planned) {
       this.logger.info(placed ? 'New card placed on its owner’s node' : 'New card not placed on a node', {
         sessionKey,
         nodeId: nodeRun,

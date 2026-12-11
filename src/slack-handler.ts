@@ -69,7 +69,13 @@ import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
-import { type NodeRunPlanner, pinNodePlacement, setNodeRunLine, type TurnPlan } from './remote-node-placement';
+import {
+  clearPendingCheckout,
+  type NodeRunPlanner,
+  pinNodePlacement,
+  setNodeRunLine,
+  type TurnPlan,
+} from './remote-node-placement';
 import { readCardTranscript } from './remote-node-transcripts';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
@@ -1007,6 +1013,10 @@ export class SlackHandler {
         if (!placed)
           this.logger.warn('A new card planned onto a node was not placed — it runs on the main host', { sessionKey });
         return placed;
+      },
+      // RN-9 (#1540) — a new card exists: a checkout chosen in its thread before it did is used or gone.
+      forgetPendingCheckout: (sessionKey) => {
+        clearPendingCheckout(sessionKey);
       },
     });
 

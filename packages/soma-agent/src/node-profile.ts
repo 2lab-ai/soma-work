@@ -34,6 +34,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { CHECKOUT_GIT_UNWRITTEN } from '@soma/remote-node/checkout-git';
 import { MAX_FRAME_DATA_BYTES, MAX_PROFILE_FILE_BYTES, type SpawnProfile } from '@soma/remote-node/frames';
 import {
   MAX_PLUGIN_BUNDLE_BYTES,
@@ -70,6 +71,17 @@ export interface MaterializeInput {
   readonly programFolders?: readonly string[];
   /** The turn's folder (its real path, made by the executor). */
   readonly folder: string;
+  /**
+   * RN-9 (review K2) — that folder, already held open by the caller (the executor, since before an asynchronous check):
+   * the uploads are written through it, not through {@link folder}'s path. Not closed here.
+   */
+  readonly folderFd?: number;
+  /**
+   * RN-9 (#1540, D6-c) — the card's chosen checkout (its real path, checked by the executor), where the CLI works and the
+   * turn writes: held like the card's folder — no program folder in it or holding it, no project config root in it. The
+   * uploads still go to {@link folder}. Absent: the card's folder is where the CLI works.
+   */
+  readonly checkout?: string;
   readonly pluginsDir: string;
   /** Where the turns' project config roots are made, one fresh folder each. */
   readonly projectConfigDir: string;
@@ -213,7 +225,7 @@ function makeProjectConfigRoot(input: MaterializeInput): string {
   if (!parentStat.isDirectory() || parentStat.isSymbolicLink())
     throw new NodeProfileError('the project config folder is not a plain folder');
   const realParent = fs.realpathSync(parent);
-  for (const writable of [input.workRoot, input.folder]) {
+  for (const writable of [input.workRoot, input.folder, input.checkout]) {
     if (writable === undefined) continue;
     let realWritable: string;
     try {
@@ -312,9 +324,16 @@ export function programFolders(
 function programFolderRules(input: MaterializeInput): string[] {
   const keep = [input.workRoot, input.folder].filter((p): p is string => p !== undefined).map((p) => realOr(p));
   const writable = [...keep, ...TURN_TEMP_ROOTS.flatMap((p) => [p, realOr(p)])];
+  // RN-9 (#1540) — a turn in a chosen checkout writes it: no program folder in it, and none holding it.
+  const checkout = input.checkout === undefined ? [] : [...new Set([input.checkout, realOr(input.checkout)])];
   const rules: string[] = [];
   for (const folder of input.programFolders ?? []) {
     for (const spelling of new Set([folder, realOr(folder)])) {
+      if (checkout.some((p) => isWithin(p, spelling) || isWithin(spelling, p))) {
+        throw new NodeProfileError(
+          `a folder this node runs programs from (${spelling}) holds or lies inside the chosen checkout`,
+        );
+      }
       if (keep.some((p) => isWithin(p, spelling))) {
         throw new NodeProfileError(`a folder this node runs programs from holds the work root or the turn's folder`);
       }
@@ -339,7 +358,33 @@ function realOr(p: string): string {
   }
 }
 
-function writeAgentHomeSettings(root: string, agentHome: AgentHome, programRules: readonly string[] = []): void {
+/**
+ * RN-9 (#1540, review K8 · K8') — a turn in a chosen checkout writes the checkout, never what of its `.git` is
+ * configuration (git runs it outside any sandbox when the owner uses the checkout himself): sandbox `denyWrite` and
+ * file-tool `Edit` deny for each name of {@link CHECKOUT_GIT_UNWRITTEN} (each and what is under it), by both spellings of
+ * the checkout. The sandbox's write rules are an allow list with denies inside it — a deeper allow cannot re-open a
+ * denied folder — so git's content (objects, refs, logs, the index, HEAD …) stays writable and the rest is named; what a
+ * name cannot cover (a pointer elsewhere, a hooks path, an include) the node's git setup check refuses at every spawn
+ * (`checkout.ts`). Each deny also keeps `.git` itself from being moved or replaced: the sandbox refuses removing or
+ * creating every folder above a denied path. For every such turn — the owner's sandbox-off ones too (that lifts the
+ * folder rule, not this).
+ */
+function checkoutGitGuards(checkout: string | undefined): { denyWrite: string[]; edit: string[] } {
+  if (checkout === undefined) return { denyWrite: [], edit: [] };
+  const spellings = [...new Set([checkout, realOr(checkout)])];
+  const denyWrite = spellings.flatMap((c) => CHECKOUT_GIT_UNWRITTEN.map((name) => path.join(c, '.git', name)));
+  const edit = spellings.flatMap((c) =>
+    CHECKOUT_GIT_UNWRITTEN.flatMap((name) => [`Edit(/${c}/.git/${name})`, `Edit(/${c}/.git/${name}/**)`]),
+  );
+  return { denyWrite, edit };
+}
+
+function writeAgentHomeSettings(
+  root: string,
+  agentHome: AgentHome,
+  programRules: readonly string[] = [],
+  guards: { readonly denyWrite: readonly string[]; readonly edit: readonly string[] } = { denyWrite: [], edit: [] },
+): void {
   let real = agentHome.home;
   try {
     real = fs.realpathSync(agentHome.home);
@@ -360,12 +405,13 @@ function writeAgentHomeSettings(root: string, agentHome: AgentHome, programRules
           `Edit(/${home})`,
           `Edit(/${home}/**)`,
         ])
-        .concat(programRules),
+        .concat(programRules, guards.edit),
     },
     sandbox: {
       filesystem: {
         denyRead: spellings,
         allowRead: [...new Set(spellings.flatMap((home) => parts.map((part) => path.join(home, part))))],
+        ...(guards.denyWrite.length > 0 ? { denyWrite: [...guards.denyWrite] } : {}),
       },
     },
   };
@@ -508,7 +554,8 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
     );
   // The card folder is held now, before anything is awaited (bot review of #1553): it is the folder the executor
   // checked in this same step, and the uploads go into it whatever its path names by the time their bytes arrive.
-  const folderFd = profile.uploads.length > 0 ? pinFolder(input.folder) : undefined;
+  const ownFd = profile.uploads.length > 0 && input.folderFd === undefined;
+  const folderFd = profile.uploads.length > 0 ? (input.folderFd ?? pinFolder(input.folder)) : undefined;
   try {
     const args: string[] = [];
     const copies: Array<{ hash: string; dir: string }> = [];
@@ -527,13 +574,19 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
     const root = makeProjectConfigRoot(input);
     if (input.agentHome !== undefined) {
       try {
-        writeAgentHomeSettings(root, input.agentHome, programFolderRules(input));
+        writeAgentHomeSettings(root, input.agentHome, programFolderRules(input), checkoutGitGuards(input.checkout));
       } catch (error) {
         fs.rmSync(root, { recursive: true, force: true });
         throw error instanceof NodeProfileError
           ? error
           : new NodeProfileError("the turn's project settings could not be written");
       }
+    } else if (input.checkout !== undefined) {
+      // RN-9 (review K8) — a turn in a checkout runs only with the settings that keep it off the git hooks and config.
+      fs.rmSync(root, { recursive: true, force: true });
+      throw new NodeProfileError(
+        "a turn in a chosen checkout needs its project settings, and this node's home is not named",
+      );
     }
     args.push('--project-config-root', root);
     let released = false;
@@ -550,6 +603,6 @@ export async function materializeProfile(input: MaterializeInput): Promise<Mater
       },
     };
   } finally {
-    if (folderFd !== undefined) fs.closeSync(folderFd);
+    if (folderFd !== undefined && ownFd) fs.closeSync(folderFd);
   }
 }

@@ -95,6 +95,7 @@ import {
 import { type ExecutionContext, executionContextFromSlack } from '../execution-context';
 import {
   assertNodePlacement,
+  checkoutGitGuards,
   type NodePlacement,
   type NodeTurnClearances,
   type NodeTurnPolicy,
@@ -102,6 +103,7 @@ import {
   NodeTurnUnavailableError,
   type NodeTurnWorkspace,
   type NodeUpload,
+  nodeCardFolder,
 } from '../node-placement';
 import { approvalRecordPaths, secretStoreDenyRules } from '../policy/devops-secret-guard';
 import { createNativeWriteCheck } from '../policy/native-write-boundary';
@@ -558,7 +560,11 @@ export async function buildStreamOptions(
       },
       ...(nodePlacement
         ? {
-            checkNativeWrite: createNativeWriteCheck([nodePlacement.workDir], hookCwd, facts),
+            // RN-9 (#1540, D6-c) — the write root is the card's folder on the node: its chosen checkout, if any.
+            checkNativeWrite: createNativeWriteCheck([nodeCardFolder(nodePlacement)], hookCwd, facts, {
+              // Review K8 — nor the checkout's git hooks and git config.
+              denied: checkoutGitGuards(nodePlacement),
+            }),
             pathFacts: facts,
             // Review round 1 of #1564 — a relative path is judged where it lands from the card's folder on the node.
             pathCwd: hookCwd,
@@ -581,7 +587,7 @@ export async function buildStreamOptions(
       // The node endpoints' policy (#1532): the turn's own context at the stage the endpoint gives. An endpoint judges
       // MCP calls only — no path fact is asked there (any such check refuses).
       nodeTurnPolicy = (tool, toolInput, stage) =>
-        evaluateToolPolicy(tool, toolInput, policyContext(nodePlacement.workDir, stage));
+        evaluateToolPolicy(tool, toolInput, policyContext(nodeCardFolder(nodePlacement), stage));
     }
     /** #1534 — the hook's stage: on a node card, whether the speaker is the node's owner (the MCP list is theirs only). */
     const hookStage = (): NodeTurnStage =>
@@ -597,7 +603,8 @@ export async function buildStreamOptions(
       // The session's directory now (a worktree switch moves it): relative targets and
       // the repository of a new worktree are resolved from it, as the SDK does. On a node card: the node's.
       const hookCwd =
-        (input as { cwd?: string }).cwd || (nodePlacement ? nodePlacement.workDir : workingDirectory || process.cwd());
+        (input as { cwd?: string }).cwd ||
+        (nodePlacement ? nodeCardFolder(nodePlacement) : workingDirectory || process.cwd());
       // #1534 (D7) — a node card's call is judged on the node's path facts, asked over the turn's connection; without
       // them (the turn not prepared) every path check refuses.
       const judge = (facts?: PathFactsHost) =>

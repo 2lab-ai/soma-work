@@ -39,7 +39,11 @@ afterEach(async () => {
 });
 
 /** A turn whose main side answers each `mcp` request with `reply(message)` (undefined: a notification's no answer). */
-function mainSide(reply: (message: Record<string, unknown>) => Record<string, unknown> | undefined, workDir?: string) {
+function mainSide(
+  reply: (message: Record<string, unknown>) => Record<string, unknown> | undefined,
+  workDir?: string,
+  folderFd?: number,
+) {
   const sent: TurnChannelFrame[] = [];
   const handle = proxy.addTurn(
     TOKEN,
@@ -60,7 +64,7 @@ function mainSide(reply: (message: Record<string, unknown>) => Record<string, un
       },
       isClosed: false,
     },
-    workDir ? { workDir } : undefined,
+    workDir ? { workDir, ...(folderFd !== undefined ? { folderFd } : {}) } : undefined,
   );
   return { handle, sent };
 }
@@ -241,6 +245,35 @@ describe('the file bridge, on the node (V4b.4)', () => {
     fs.renameSync(path.join(work, 'out'), path.join(work, 'out.moved'));
     fs.symlinkSync(path.join(elsewhere, 'out'), path.join(work, 'out'));
     expect(await ask(path.join(work, 'out', 'a.txt'))).toBe('refused');
+  });
+
+  it('review K3: a turn handed its checkout held open reads that folder — not what its path names by the time the turn is served', async () => {
+    const work = path.join(root, 'checkout');
+    fs.mkdirSync(path.join(work, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'checked');
+    const held = fs.openSync(work, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    // Between the node's check and the turn's start, the path is given to another folder.
+    fs.renameSync(work, path.join(root, 'checkout.moved'));
+    fs.mkdirSync(path.join(work, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'out', 'a.txt'), 'not checked');
+    const { handle, sent } = mainSide(() => undefined, work, held);
+    // The proxy holds its own copy: the caller's descriptor may go.
+    fs.closeSync(held);
+    let id = 0;
+    const ask = async (file: string) => {
+      id += 1;
+      handle.deliver({
+        ch: 'rpc',
+        type: 'call',
+        id,
+        method: 'file-read',
+        token: TOKEN,
+        params: { path: file, offset: '0', length: '100' },
+      });
+      const frame = await answerOf(sent, id);
+      return frame.type === 'result' ? fromWireData(frame.result.data).toString() : 'refused';
+    };
+    expect(await ask(path.join(work, 'out', 'a.txt'))).toBe('checked');
   });
 
   it('a FIFO with no writer is refused at once — the agent never waits on it (review round 1, P1)', {

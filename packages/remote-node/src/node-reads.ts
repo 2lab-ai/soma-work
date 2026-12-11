@@ -21,10 +21,15 @@
  *                                                                                    on GitHub (the PR reconcile's question)
  *   contains {folder, dir, sha}                     → {contains}  whether a checkout's HEAD holds a commit
  *   file {folder, path, max}                        → the file's bytes (a regular file, at most `max`)
+ *
+ * RN-9 (#1540): any query may carry `checkout {root, path}` — the card works in that chosen checkout (an absolute node
+ * path inside the allowed root `root`, `isNodeCheckout`), so the folder read is the checkout: `dir` and `path` are then
+ * relative to it (`folder` still names the card's own folder). The node checks the checkout on its own disk as at a
+ * spawn before it reads. Sent only to an agent from `NODE_CHECKOUT_AGENT_VERSION` on (an older one refuses the field).
  */
 import type { CheckoutRead, LocalPull, PrHead, SessionCommit } from './checkout-changes';
 import type { ChangedFile, CheckoutChanges, CommitRef, LayerFiles, PullAsk } from './checkout-types';
-import { isNodeRelativePath } from './frames';
+import { isNodeCheckout, isNodeRelativePath } from './frames';
 import { MAX_NODE_FILE_BYTES, MAX_NODE_READ_QUERY_BYTES } from './node-read-limits';
 
 export { NODE_READS_AGENT_VERSION } from './control-frames';
@@ -53,7 +58,13 @@ const MAX_PULLS = 20;
 export const MAX_NODE_READ_DIRS = 64;
 const MAX_CHECKOUTS = 64;
 
-export type NodeReadQuery =
+/** RN-9 — the chosen checkout a query reads instead of the card's folder (absolute node paths, `isNodeCheckout`). */
+export interface NodeReadCheckout {
+  readonly root: string;
+  readonly path: string;
+}
+
+export type NodeReadQuery = (
   | { readonly kind: 'checkout-dirs'; readonly folder: string }
   | {
       readonly kind: 'checkout-read';
@@ -67,7 +78,11 @@ export type NodeReadQuery =
     }
   | { readonly kind: 'checkouts'; readonly folder: string }
   | { readonly kind: 'contains'; readonly folder: string; readonly dir: string; readonly sha: string }
-  | { readonly kind: 'file'; readonly folder: string; readonly path: string; readonly max: number };
+  | { readonly kind: 'file'; readonly folder: string; readonly path: string; readonly max: number }
+) & {
+  /** RN-9 — the card's chosen checkout: the folder read is it, `dir` and `path` relative to it. */
+  readonly checkout?: NodeReadCheckout;
+};
 
 /** A work branch of the card's folder on a GitHub remote (`checkouts`), its folder relative to the card's. */
 export interface NodeCheckout {
@@ -200,8 +215,23 @@ function pullAsk(value: unknown, where: string): PullAsk {
   };
 }
 
+/** RN-9 — a query's `checkout`: exactly `{root, path}`, a checkout inside its allowed root. */
+function readCheckout(value: unknown): NodeReadCheckout {
+  const v = object(value, 'query.checkout');
+  keys(v, 'query.checkout', ['root', 'path']);
+  if (!isNodeCheckout({ root: v.root, path: v.path })) {
+    fail('query.checkout must be a canonical absolute node path inside its allowed root (not /)');
+  }
+  return { root: v.root as string, path: v.path as string };
+}
+
 function checkQuery(value: unknown): NodeReadQuery {
   const v = object(value, 'query');
+  const checked = checkQueryOf(v);
+  return 'checkout' in v ? { ...checked, checkout: readCheckout(v.checkout) } : checked;
+}
+
+function checkQueryOf(v: Obj): NodeReadQuery {
   const kind = v.kind;
   if (typeof kind !== 'string' || !(NODE_READ_KINDS as readonly string[]).includes(kind)) {
     fail(`unknown read ${JSON.stringify(kind)}`);
@@ -210,10 +240,10 @@ function checkQuery(value: unknown): NodeReadQuery {
   switch (kind as NodeReadKind) {
     case 'checkout-dirs':
     case 'checkouts':
-      keys(v, kind, ['kind', 'folder']);
+      keys(v, kind, ['kind', 'folder'], ['checkout']);
       return { kind: kind as 'checkouts', folder: folder() };
     case 'contains':
-      keys(v, kind, ['kind', 'folder', 'dir', 'sha']);
+      keys(v, kind, ['kind', 'folder', 'dir', 'sha'], ['checkout']);
       return {
         kind: 'contains',
         folder: folder(),
@@ -221,7 +251,7 @@ function checkQuery(value: unknown): NodeReadQuery {
         sha: matching(v.sha, 'query.sha', SHORT_SHA),
       };
     case 'file':
-      keys(v, kind, ['kind', 'folder', 'path', 'max']);
+      keys(v, kind, ['kind', 'folder', 'path', 'max'], ['checkout']);
       return {
         kind: 'file',
         folder: folder(),
@@ -229,7 +259,7 @@ function checkQuery(value: unknown): NodeReadQuery {
         max: count(v.max, 'query.max', MAX_NODE_FILE_BYTES),
       };
     case 'checkout-read': {
-      keys(v, kind, ['kind', 'folder', 'dir'], ['startedAt', 'commits', 'prHeads', 'pulls']);
+      keys(v, kind, ['kind', 'folder', 'dir'], ['startedAt', 'commits', 'prHeads', 'pulls', 'checkout']);
       const query = { kind: 'checkout-read', folder: folder(), dir: relative(v.dir, 'query.dir', true) } as Obj;
       if ('startedAt' in v) query.startedAt = count(v.startedAt, 'query.startedAt');
       if ('commits' in v) {

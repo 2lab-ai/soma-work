@@ -4,7 +4,10 @@
  *
  *   id · owner (the Slack user whose token registered it) · name · kind ('personal') · os · arch · cores · memBytes ·
  *   workRoot · publicKey (base64 DER SPKI, Ed25519) · createdAt · lastSeen · revokedAt? · sandboxOff? (#1533 — the
- *   owner turned the node's sandbox off: absent = on, D3; only the owner changes it, `setSandbox`)
+ *   owner turned the node's sandbox off: absent = on, D3; only the owner changes it, `setSandbox`) · allowedRoots?
+ *   (RN-9 #1540, D6 — the folders of the node under which its owner allows a card to work in an existing checkout:
+ *   canonical absolute node paths, each the real path the node answered when it was added; only the owner changes them,
+ *   `addAllowedRoot` · `removeAllowedRoot`; absent = none — the work root is not one by itself)
  *
  * Deleting a node (`revoke`) drops its key and stamps `revokedAt`; the row stays, so who had which node is still
  * known, and a login with the old key is answered `revoked`. Only the key the node made is here — never anything
@@ -14,6 +17,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import { isCanonicalNodePath, isNodeCheckout } from '@soma/remote-node/frames';
 import { Logger } from '../logger';
 
 export const REMOTE_NODES_FILE = 'remote-nodes.json';
@@ -46,6 +50,44 @@ export interface RemoteNodeRecord {
    * it while the node is offline too (no read is sent to judge it). Absent: no hello since it was kept.
    */
   readonly agentVersion?: string;
+  /**
+   * RN-9 (#1540, D6-a) — where on the node its owner allows a card's existing checkout: canonical absolute node paths
+   * (each the real path the node answered when it was allowed), at most {@link MAX_ALLOWED_ROOTS}. Absent: none — the
+   * node's work root is not one by itself. Only the owner changes them (an admin neither, R16).
+   */
+  readonly allowedRoots?: readonly string[];
+}
+
+/** RN-9 (#1540) — the most allowed roots one node keeps. */
+export const MAX_ALLOWED_ROOTS = 16;
+
+/** RN-9 — an allowed root a node row may hold: a canonical absolute node path, not `/`. */
+function isAllowedRoot(value: unknown): value is string {
+  return typeof value === 'string' && value !== '/' && isCanonicalNodePath(value);
+}
+
+/**
+ * RN-9 — the allowed root of `row` a card's checkout lies in now: the one it was chosen under while that is still
+ * allowed, else (review fable 7 — that root taken back) the deepest allowed root that still holds it; undefined when none
+ * does. The node turns (each spawn) and the node reads (each card read) both ask it.
+ */
+export function allowedRootOf(
+  row: { readonly allowedRoots?: readonly string[] },
+  checkout: { readonly root: string; readonly path: string },
+): string | undefined {
+  const roots = row.allowedRoots ?? [];
+  if (roots.includes(checkout.root)) return checkout.root;
+  return [...roots]
+    .filter((root) => isNodeCheckout({ root, path: checkout.path }))
+    .sort((a, b) => b.length - a.length)[0];
+}
+
+/** RN-9 — an allowed root was not changed: not the node's owner, no such (live) node, a bad path, or past the cap. */
+export class NodeAllowedRootRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NodeAllowedRootRefusedError';
+  }
 }
 
 /** #1533 — the sandbox switch of a node was not changed: not its owner, or no such (live) node. */
@@ -97,6 +139,18 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
   if (r.revokedAt !== undefined && typeof r.revokedAt !== 'string') throw new Error('a node row has a bad revokedAt');
   // Never read as off by accident: only `true` means off, and anything else but absence is a damaged row.
   if (r.sandboxOff !== undefined && r.sandboxOff !== true) throw new Error('a node row has a bad sandboxOff');
+  // RN-9 — never read as "no roots" by accident: anything but a short list of distinct canonical roots is damage.
+  const roots = r.allowedRoots;
+  if (
+    roots !== undefined &&
+    (!Array.isArray(roots) ||
+      roots.length === 0 ||
+      roots.length > MAX_ALLOWED_ROOTS ||
+      !roots.every(isAllowedRoot) ||
+      new Set(roots).size !== roots.length)
+  ) {
+    throw new Error('a node row has bad allowedRoots');
+  }
   if (r.agentVersion !== undefined && typeof r.agentVersion !== 'string')
     throw new Error('a node row has a bad agentVersion');
   return {
@@ -114,6 +168,7 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
     lastSeen: r.lastSeen as string | null,
     ...(r.revokedAt !== undefined ? { revokedAt: r.revokedAt as string } : {}),
     ...(r.sandboxOff === true ? { sandboxOff: true as const } : {}),
+    ...(roots !== undefined ? { allowedRoots: [...(roots as string[])] } : {}),
     ...(r.agentVersion !== undefined ? { agentVersion: r.agentVersion as string } : {}),
   };
 }
@@ -207,6 +262,47 @@ export class RemoteNodeRegistry {
     });
     if (!next) throw new NodeSandboxSwitchRefusedError('no such node');
     return next;
+  }
+
+  /**
+   * RN-9 (#1540, D6-a) — the owner allows `root` on the node (the real path the node answered — the caller asked it).
+   * Nobody else may — an admin neither; a deleted or unknown node neither; a root that is not a canonical absolute path,
+   * or one past {@link MAX_ALLOWED_ROOTS}, neither ({@link NodeAllowedRootRefusedError}). A root it has already: the row
+   * as it is. The row as it is now.
+   */
+  addAllowedRoot(id: string, userId: string, root: string): RemoteNodeRecord {
+    const node = this.ownersLiveNode(id, userId);
+    if (!isAllowedRoot(root)) throw new NodeAllowedRootRefusedError('an allowed root is a canonical absolute path');
+    const roots = node.allowedRoots ?? [];
+    if (roots.includes(root)) return node;
+    if (roots.length >= MAX_ALLOWED_ROOTS) {
+      throw new NodeAllowedRootRefusedError(`a node keeps at most ${MAX_ALLOWED_ROOTS} allowed roots`);
+    }
+    const next = this.update(id, (row) => ({ ...row, allowedRoots: [...(row.allowedRoots ?? []), root] }));
+    if (!next) throw new NodeAllowedRootRefusedError('no such node');
+    return next;
+  }
+
+  /** RN-9 — the owner takes `root` back (only the owner; a root the node does not have is refused). The row now. */
+  removeAllowedRoot(id: string, userId: string, root: string): RemoteNodeRecord {
+    const node = this.ownersLiveNode(id, userId);
+    if (!(node.allowedRoots ?? []).includes(root))
+      throw new NodeAllowedRootRefusedError('not an allowed root of the node');
+    const next = this.update(id, (row) => {
+      const { allowedRoots: was, ...rest } = row;
+      const kept = (was ?? []).filter((r) => r !== root);
+      return kept.length > 0 ? { ...rest, allowedRoots: kept } : rest;
+    });
+    if (!next) throw new NodeAllowedRootRefusedError('no such node');
+    return next;
+  }
+
+  /** RN-9 — the live node `id` of `userId`, or {@link NodeAllowedRootRefusedError}. */
+  private ownersLiveNode(id: string, userId: string): RemoteNodeRecord {
+    const node = this.get(id);
+    if (!node || node.revokedAt !== undefined) throw new NodeAllowedRootRefusedError('no such node');
+    if (node.owner !== userId) throw new NodeAllowedRootRefusedError("only the node's owner changes its allowed roots");
+    return node;
   }
 
   /** The node was heard from now. */
