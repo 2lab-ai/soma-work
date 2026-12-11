@@ -24,13 +24,28 @@ export interface CheckoutScanOptions {
   readonly git: CheckoutGit;
   /** A folder entry of a session folder that is nobody's checkout (a main host's folder parked for its delete). */
   readonly skipEntry?: (name: string) => boolean;
+  /**
+   * RN-9 (review C2b) — a root read by this instead of by its path (a node reads a chosen checkout through the folder
+   * it holds open): whether the root is a checkout, and which of its immediate child folders are (by name, the first
+   * {@link MAX_CHILDREN} folders looked at, as below). Undefined: the root could not be read.
+   */
+  readonly listFolder?: (root: string) => Promise<FolderListing | undefined>;
+}
+
+/** RN-9 (review C2b) — a root as {@link CheckoutScanOptions.listFolder} read it. */
+export interface FolderListing {
+  readonly checkout: boolean;
+  readonly checkouts: readonly string[];
+  /** False when more child folders were there than were looked at, or one could not be read. */
+  readonly complete: boolean;
 }
 
 export const MAX_CHECKOUTS = 20;
-const MAX_CHILDREN = 200;
+/** The most child folders of a root looked at. */
+export const MAX_CHILDREN = 200;
 
 /** Review round 3 of #1648 (Y4) — the most of a `.git` file read for its `gitdir:` line. */
-const MAX_GITFILE_BYTES = 4096;
+export const MAX_GITFILE_BYTES = 4096;
 
 /**
  * Whether `dir` holds a `.git` and is not a git dir itself. Review round 3 of #1648 (Y4) — a `.git` *file* whose
@@ -110,6 +125,14 @@ export async function listCheckoutDirsWith(
   // leaves the scan incomplete — a caller asking "does anyone else have this branch" must then assume yes.
   let read = true;
   for (const root of roots) {
+    if (options.listFolder) {
+      const listed = await options.listFolder(root);
+      if (!listed?.complete) read = false;
+      if (!listed) continue;
+      if (listed.checkout) candidates.push(root);
+      for (const name of listed.checkouts) candidates.push(path.join(root, name));
+      continue;
+    }
     if (await isCheckout(root)) candidates.push(root);
     let entries: string[] = [];
     try {

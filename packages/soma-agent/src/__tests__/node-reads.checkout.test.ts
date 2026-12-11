@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ControlFrame } from '@soma/remote-node/control-frames';
+import type { HeldFolder } from '@soma/remote-node/git-runner';
 import {
   decodeCheckoutDirsAnswer,
   decodeCheckoutReadAnswer,
@@ -20,9 +21,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   answerNodeRead,
   createNodeReadServer,
+  listHeldFolder,
   type NodeGit,
   NodeReadRefusedError,
-  nodeGit,
+  nodeGitIn,
   type ReadCheckoutCheck,
 } from '../node-reads';
 
@@ -83,7 +85,15 @@ function makeDecoy(): string {
   fs.writeFileSync(path.join(decoyRepo, 'a.txt'), 'DECOY\n');
   git(decoyRepo, ['add', '-A']);
   git(decoyRepo, ['commit', '-q', '-m', 'decoy']);
+  fs.mkdirSync(path.join(decoyRepo, 'decoy-child'));
+  git(path.join(decoyRepo, 'decoy-child'), ['init', '-q', '-b', 'decoy-branch']);
   return decoy;
+}
+
+/** Review C2b — the swap undone: the link gone, the checked root back in its place. */
+function restoreRoot(): void {
+  fs.unlinkSync(allowed);
+  fs.renameSync(path.join(root, 'src.checked'), allowed);
 }
 
 /** Review C2 — the allowed root swapped for a link to `decoy` (the checked folder kept, renamed aside). */
@@ -159,40 +169,101 @@ describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
     }
   });
 
-  it('review C2: the allowed root swapped while git runs — the answer is dropped, refused (re-checked after each run)', async () => {
+  it('review C2b: the allowed root swapped and put back while git runs — git ran in the checked folder, the decoy never read', async () => {
     const decoy = makeDecoy();
-    const real = nodeGit();
-    expect(real).not.toBeNull();
+    const real = (held: HeldFolder) => nodeGitIn(held) as NodeGit;
+    let swaps = 0;
+    /** Around its first run: the root swapped for the decoy, then put back before the next check. */
+    const swapAround =
+      <R>(run: (dir: string, args: string[]) => Promise<R>) =>
+      async (dir: string, args: string[]) => {
+        if (swaps > 0) return run(dir, args);
+        swaps += 1;
+        swapRootFor(decoy);
+        try {
+          return await run(dir, args);
+        } finally {
+          restoreRoot();
+        }
+      };
+    const gitIn = (held: HeldFolder): NodeGit => {
+      const git = real(held);
+      return {
+        run: swapAround(git.run),
+        runBytes: swapAround(git.runBytes),
+        ...(git.runDetailed ? { runDetailed: swapAround(git.runDetailed) } : {}),
+      };
+    };
+    for (const query of [
+      { kind: 'checkout-read', folder: 'card-1', dir: '.' },
+      { kind: 'checkouts', folder: 'card-1' },
+      { kind: 'contains', folder: 'card-1', dir: '.', sha: head },
+    ] satisfies NodeReadQuery[]) {
+      swaps = 0;
+      const read = await answerNodeRead(inCheckout(query), { workRoot, checkCheckout: passing(), gitIn }).catch(
+        (error: Error) => error,
+      );
+      expect(swaps, query.kind).toBe(1);
+      // Refused (git said where it really stood, outside the checkout), or the checked folder's own facts.
+      if (!(read instanceof NodeReadRefusedError)) {
+        expect(read.toString()).not.toMatch(/DECOY|decoy-branch|decoy-child/);
+      }
+    }
+  });
+
+  it('review C2b: the checkout’s folders are listed through the folder held open — a root swapped meanwhile lists the checked one', async () => {
+    const decoy = makeDecoy();
     let swapped = false;
-    const swapOnce = () => {
-      if (!swapped) swapRootFor(decoy);
+    // Swapped once the folder is held (the listing runs then), put back at git's first run.
+    const gitIn = (held: HeldFolder): NodeGit => {
+      swapRootFor(decoy);
       swapped = true;
+      const git = nodeGitIn(held) as NodeGit;
+      const back =
+        <R>(run: (dir: string, args: string[]) => Promise<R>) =>
+        async (dir: string, args: string[]) => {
+          if (swapped) restoreRoot();
+          swapped = false;
+          return run(dir, args);
+        };
+      return {
+        run: back(git.run),
+        runBytes: back(git.runBytes),
+        ...(git.runDetailed ? { runDetailed: back(git.runDetailed) } : {}),
+      };
     };
-    const swapping: NodeGit = {
-      run: async (dir, args) => {
-        swapOnce();
-        return real!.run(dir, args);
-      },
-      runBytes: async (dir, args) => {
-        swapOnce();
-        return real!.runBytes(dir, args);
-      },
-      ...(real!.runDetailed
-        ? {
-            runDetailed: async (dir: string, args: string[]) => {
-              swapOnce();
-              return real!.runDetailed!(dir, args);
-            },
-          }
-        : {}),
-    };
-    const read = await answerNodeRead(inCheckout({ kind: 'checkout-read', folder: 'card-1', dir: '.' }), {
+    const read = await answerNodeRead(inCheckout({ kind: 'checkout-dirs', folder: 'card-1' }), {
       workRoot,
       checkCheckout: passing(),
-      git: swapping,
+      gitIn,
     }).catch((error: Error) => error);
-    expect(swapped).toBe(true);
-    expect(read).toBeInstanceOf(NodeReadRefusedError);
+    if (swapped) restoreRoot();
+    // Refused (the folder was seen moved before git ran), or the checked folder's own listing — never the decoy's.
+    if (!(read instanceof NodeReadRefusedError)) {
+      expect(decodeCheckoutDirsAnswer(read as Buffer)).toEqual({ dirs: ['.'], complete: true });
+    }
+    // Listed directly (the held folder): itself a checkout, no child one; the decoy's child is not there.
+    const fd = fs.openSync(repo, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    try {
+      swapRootFor(decoy);
+      expect(await listHeldFolder({ fd, perl: '/usr/bin/perl' })).toEqual({
+        checkout: true,
+        checkouts: [],
+        complete: true,
+      });
+      restoreRoot();
+      fs.mkdirSync(path.join(repo, 'nested', '.git'), { recursive: true });
+      // A wrapped clone's own git files (a `.git` file naming the folder itself) are no checkout.
+      fs.mkdirSync(path.join(repo, 'wrapped'));
+      fs.writeFileSync(path.join(repo, 'wrapped', '.git'), 'gitdir: .\n');
+      expect(await listHeldFolder({ fd, perl: '/usr/bin/perl' })).toEqual({
+        checkout: true,
+        checkouts: ['nested'],
+        complete: true,
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
   });
 
   it('review C3: a failed check sends a fixed reason — git’s diagnostic (a config key with URL userinfo) only in the node’s log', async () => {

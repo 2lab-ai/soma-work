@@ -16,8 +16,9 @@
  *   the checkout passes this node's own check, the very one a spawn there passes (`checkNodeCheckout`: the root its own
  *   real path and no place this node keeps closed, the checkout its own real path, the top of a git checkout whose git
  *   runs nothing a turn wrote); the checkout then stands where the card folder stood, bound to the very folder the
- *   check saw (review C2 — device, inode): a file opened step by step from that folder held open, each git run with
- *   the folder checked again right before and after it, and a read whose folder changed meanwhile refused whole;
+ *   check saw (review C2 — device, inode): a file opened step by step from that folder held open; git started in that
+ *   folder (`fchdir`) with every path relative to it and its folders listed through it (review C2b), the folder
+ *   checked again right before and after each run; a read whose folder changed meanwhile refused whole;
  * - git is an absolute one from the system folders with the system PATH (`system-git.ts`), never one on the agent's
  *   PATH (review R1 of #1611, F3), and every subprocess (git, the anchored read) has its own timeout. Nothing a turn
  *   wrote into a checkout runs: the runner turns off hooks, fsmonitor, pagers, external diffs and textconv on every call
@@ -28,14 +29,18 @@
  * `read-failed`) at once, each next one when the main side asks (`read-next`); an answer longer than one piece is held
  * only while it is read — a bounded number of them, each for a bounded time after its last piece.
  */
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutChanges } from '@soma/remote-node/checkout-changes';
 import {
   type CheckoutGit,
   containsCommitWith,
+  type FolderListing,
   listCheckoutDirsWith,
   MAX_CHECKOUTS,
+  MAX_CHILDREN,
+  MAX_GITFILE_BYTES,
   scanGitCheckoutsWith,
 } from '@soma/remote-node/checkout-dirs';
 import type { ControlFrame, ReadFrame, ReadNextFrame } from '@soma/remote-node/control-frames';
@@ -43,10 +48,13 @@ import { isNodeRelativePath } from '@soma/remote-node/frames';
 import {
   type CheckoutSafety,
   checkoutSafety,
+  GIT_TIMEOUT_MS,
   type GitRun,
   type GitRunBytes,
   type GitRunDetailed,
   gitRunnersOf,
+  type HeldFolder,
+  heldGitRunnersOf,
   pinGit,
 } from '@soma/remote-node/git-runner';
 import {
@@ -58,6 +66,7 @@ import {
   type NodeReadQuery,
   NodeReadShapeError,
 } from '@soma/remote-node/node-reads';
+import { DARWIN_PERL } from '@soma/remote-node/process-tree';
 import { SYSTEM_PATH, systemGit } from './system-git';
 import { readAnchored, TurnFileRefusedError } from './turn-files';
 
@@ -210,6 +219,22 @@ export function nodeGit(): NodeGit | null {
   return chosenGit;
 }
 
+let chosenProgram: string | null | undefined;
+/** Review C2b — the node's git ({@link nodeGit}'s program) with every run started in the folder `held`. */
+export function nodeGitIn(held: HeldFolder): NodeGit | null {
+  if (chosenProgram === undefined) chosenProgram = systemGit() ?? null;
+  return chosenProgram ? heldGitRunnersOf(chosenProgram, SYSTEM_PATH, held, { noWorkTreeAttributes: true }) : null;
+}
+
+function executable(program: string): boolean {
+  try {
+    fs.accessSync(program, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function answer(value: unknown): Buffer {
   const bytes = Buffer.from(JSON.stringify(value), 'utf8');
   if (bytes.length > MAX_NODE_READ_ANSWER_BYTES) throw refused('the answer is too large');
@@ -268,20 +293,52 @@ function stillChecked(checked: CheckedCheckout): boolean {
 }
 
 /**
- * Review C2 — `git` bound to the checked folder: before and after each run the folder is checked again
- * ({@link stillChecked}); a run on either side of a change is not run or not kept (a failed run), and `bound.changed`
- * says so — the read is then refused whole, whatever its readers made of the failed run.
+ * Review C2 · C2b — `git` bound to the checked folder: every run starts IN the folder held open (`git` is a runner of
+ * that folder — {@link heldGitRunnersOf}), every path it is given is rewritten relative to it (`-C`, `--git-dir`,
+ * `--work-tree`, a path argument), and one outside it is not run at all. Before and after each run the folder is
+ * checked again ({@link stillChecked}); git's own absolute paths (`rev-parse` — from where it really stands) must lie in
+ * the folder too: a folder moved aside even for the run's length is seen there. A run on either side of a change is not
+ * run or not kept (a failed run), and `bound.changed` says so — the read is then refused whole.
  */
 function boundGit(git: NodeGit, checked: CheckedCheckout, bound: { changed: boolean }): NodeGit {
+  const top = checked.path;
+  const inside = (p: string) => p === top || p.startsWith(`${top}${path.sep}`);
+  const from = (dir: string, p: string) => path.relative(dir, p) || '.';
+  /** The call as the held folder's runner takes it; undefined: a path outside the folder (not run). */
+  const rewrite = (dir: string, args: string[]): [string, string[]] | undefined => {
+    if (!path.isAbsolute(dir) || !inside(dir)) return undefined;
+    const out: string[] = [];
+    for (const arg of args) {
+      const flag = ['--git-dir=', '--work-tree='].find((f) => arg.startsWith(f));
+      const value = flag ? arg.slice(flag.length) : arg;
+      if (!path.isAbsolute(value)) {
+        out.push(arg);
+        continue;
+      }
+      if (!inside(value)) {
+        if (flag) return undefined;
+        out.push(arg);
+        continue;
+      }
+      out.push(`${flag ?? ''}${from(dir, value)}`);
+    }
+    return [from(top, dir), out];
+  };
+  /** Whether git's own absolute paths (a `rev-parse`) lie in the folder. */
+  const sawFolder = (args: string[], out: string | undefined) =>
+    !args.includes('rev-parse') ||
+    out === undefined ||
+    out.split('\n').every((line) => !path.isAbsolute(line.trim()) || inside(line.trim()));
   const guard =
-    <R>(run: (dir: string, args: string[]) => Promise<R>, failed: R) =>
+    <R>(run: (dir: string, args: string[]) => Promise<R>, failed: R, text: (r: R) => string | undefined) =>
     async (dir: string, args: string[]): Promise<R> => {
-      if (bound.changed || !stillChecked(checked)) {
+      const call = rewrite(dir, args);
+      if (!call || bound.changed || !stillChecked(checked)) {
         bound.changed = true;
         return failed;
       }
-      const out = await run(dir, args);
-      if (!stillChecked(checked)) {
+      const out = await run(...call);
+      if (!stillChecked(checked) || !sawFolder(args, text(out))) {
         bound.changed = true;
         return failed;
       }
@@ -289,10 +346,98 @@ function boundGit(git: NodeGit, checked: CheckedCheckout, bound: { changed: bool
     };
   const runDetailed = git.runDetailed;
   return {
-    run: guard(git.run, undefined),
-    runBytes: guard(git.runBytes, undefined),
-    ...(runDetailed ? { runDetailed: guard(runDetailed, { code: 'failed' as const }) } : {}),
+    run: guard(git.run, undefined, (o) => o),
+    runBytes: guard(git.runBytes, undefined, (o) => o?.toString('utf8')),
+    ...(runDetailed ? { runDetailed: guard(runDetailed, { code: 'failed' as const }, (o) => o.out) } : {}),
   };
+}
+
+/**
+ * Review C2b — a root of the checkout read through the folder held open (never by its path): perl takes the folder as
+ * fd 3, changes into it (`fchdir`), and tells whether it and each of its first {@link MAX_CHILDREN} child folders (no
+ * link) is a git checkout — as `checkout-dirs` `isCheckout` tells it (a `.git`; a `.git` file whose `gitdir:` names
+ * the folder itself is none). NUL-separated: `self:0|1`, `more`, `unread`, `dir:<name>`.
+ */
+const LIST_HELD_FOLDER = String.raw`use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK);
+open(my $d, '<&=', 3) or exit 126;
+chdir($d) or exit 126;
+close($d);
+my ($max, $gitmax) = @ARGV;
+sub checkout {
+  my ($dir) = @_;
+  my $g = "$dir/.git";
+  lstat($g) or return 0;
+  return 1 unless -f _;
+  return 1 if -s _ > $gitmax;
+  sysopen(my $f, $g, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return 1;
+  my $buf = '';
+  sysread($f, $buf, $gitmax);
+  close($f);
+  my ($line) = split(/\n/, $buf, 2);
+  $line = '' unless defined $line;
+  $line =~ s/^\s+|\s+$//g;
+  return 1 unless $line =~ /^gitdir:(.*)$/;
+  my $named = $1;
+  $named =~ s/^\s+|\s+$//g;
+  my @a = stat($dir);
+  my @b = stat($named =~ m{^/} ? $named : "$dir/$named");
+  return 1 unless @a && @b;
+  return ($a[0] == $b[0] && $a[1] == $b[1]) ? 0 : 1;
+}
+my @out = ('self:' . (checkout('.') ? 1 : 0));
+if (!opendir(my $h, '.')) {
+  push @out, 'unread';
+} else {
+  my @dirs;
+  while (defined(my $n = readdir($h))) {
+    next if $n eq '.' || $n eq '..';
+    next unless lstat($n) && -d _;
+    if (@dirs >= $max) { push @out, 'more'; last; }
+    push @dirs, $n;
+  }
+  closedir($h);
+  for my $n (@dirs) { push @out, "dir:$n" if checkout($n); }
+}
+print join("\0", @out);
+exit 0;`;
+
+/** Review C2b — the checkout's own listing through the folder held open ({@link LIST_HELD_FOLDER}); undefined: unread. */
+export function listHeldFolder(held: HeldFolder): Promise<FolderListing | undefined> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(held.perl, ['-e', LIST_HELD_FOLDER, '--', String(MAX_CHILDREN), String(MAX_GITFILE_BYTES)], {
+        cwd: '/',
+        env: { PATH: SYSTEM_PATH, LC_ALL: 'C' },
+        stdio: ['ignore', 'pipe', 'ignore', held.fd],
+      });
+    } catch {
+      return resolve(undefined);
+    }
+    const chunks: Buffer[] = [];
+    let failed = false;
+    const timer = setTimeout(() => {
+      failed = true;
+      child.kill('SIGKILL');
+    }, GIT_TIMEOUT_MS);
+    child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk));
+    child.on('error', () => {
+      failed = true;
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (failed || code !== 0) return resolve(undefined);
+      const records = Buffer.concat(chunks).toString('utf8').split('\0');
+      const self = records[0];
+      if (self !== 'self:0' && self !== 'self:1') return resolve(undefined);
+      const names = records.filter((r) => r.startsWith('dir:')).map((r) => r.slice('dir:'.length));
+      resolve({
+        checkout: self === 'self:1',
+        checkouts: names.filter((n) => n !== '' && !n.includes('/')),
+        complete: !records.includes('more') && !records.includes('unread'),
+      });
+    });
+  });
 }
 
 /**
@@ -320,18 +465,36 @@ function openChecked(checked: CheckedCheckout): number {
 /** The answer to `query` about this node's work root `workRoot`, as bytes; throws {@link NodeReadRefusedError}. */
 export async function answerNodeRead(
   query: NodeReadQuery,
-  options: { readonly workRoot: string; readonly git?: NodeGit; readonly checkCheckout?: ReadCheckoutCheck },
+  options: {
+    readonly workRoot: string;
+    readonly git?: NodeGit;
+    readonly checkCheckout?: ReadCheckoutCheck;
+    /** Review C2b — the git of a checkout read: one that starts every run in the folder held open (default: the node's). */
+    readonly gitIn?: (held: HeldFolder) => NodeGit | null;
+    /** Review C2b — the perl that starts git and the listing in the held folder (default: the system's). */
+    readonly perl?: string;
+  },
 ): Promise<Buffer> {
   if (query.checkout !== undefined) {
     // RN-9 — the checkout stands where the card folder stood, bound to the folder this node's check saw (review C2).
     const checked = await checkedCheckout(query.checkout, options.checkCheckout);
     if (query.kind === 'file') return readFileIn(openChecked(checked), query.path.split('/'), query.max);
-    const git = options.git ?? nodeGit();
-    if (!git) throw refused('this node has no git 2.41+ in its system folders');
-    const bound = { changed: false };
-    const read = await answerGitRead(query, checked.path, boundGit(git, checked, bound));
-    if (bound.changed || !stillChecked(checked)) throw CHECKOUT_CHANGED();
-    return read;
+    // Review C2b — git and the folder listing run in the folder held open, never through its path.
+    const perl = options.perl ?? DARWIN_PERL;
+    if (!executable(perl)) throw refused('this node has no perl to read a chosen checkout through');
+    const fd = openChecked(checked);
+    try {
+      const held = { fd, perl };
+      const git = (options.gitIn ?? nodeGitIn)(held);
+      if (!git) throw refused('this node has no git 2.41+ in its system folders');
+      const bound = { changed: false };
+      const listFolder = (root: string) => (root === checked.path ? listHeldFolder(held) : Promise.resolve(undefined));
+      const read = await answerGitRead(query, checked.path, boundGit(git, checked, bound), listFolder);
+      if (bound.changed || !stillChecked(checked)) throw CHECKOUT_CHANGED();
+      return read;
+    } finally {
+      fs.closeSync(fd);
+    }
   }
   const folder = resolveCardFolder(options.workRoot, query.folder);
   if (query.kind === 'file') {
@@ -347,11 +510,16 @@ async function answerGitRead(
   query: Exclude<NodeReadQuery, { kind: 'file' }>,
   folder: string,
   git: NodeGit,
+  listFolder?: (root: string) => Promise<FolderListing | undefined>,
 ): Promise<Buffer> {
+  const scanOf = (missing: { incomplete: boolean }) => ({
+    git: safeGit(folder, git, missing),
+    ...(listFolder ? { listFolder } : {}),
+  });
   switch (query.kind) {
     case 'checkout-dirs': {
       const missing = { incomplete: false };
-      const scan = await listCheckoutDirsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git, missing) });
+      const scan = await listCheckoutDirsWith([folder], MAX_CHECKOUTS, scanOf(missing));
       const all = scan.dirs.map((d) => relativeTo(folder, d));
       const dirs = all.filter((d): d is string => d !== undefined).slice(0, MAX_NODE_READ_DIRS);
       return answer({ dirs, complete: scan.complete && !missing.incomplete && dirs.length === all.length });
@@ -375,7 +543,7 @@ async function answerGitRead(
     }
     case 'checkouts': {
       const missing = { incomplete: false };
-      const scan = await scanGitCheckoutsWith([folder], MAX_CHECKOUTS, { git: safeGit(folder, git, missing) });
+      const scan = await scanGitCheckoutsWith([folder], MAX_CHECKOUTS, scanOf(missing));
       const checkouts = scan.checkouts.flatMap((c) => {
         const dir = relativeTo(folder, c.dir);
         return dir === undefined ? [] : [{ dir, owner: c.owner, name: c.name, branch: c.branch, sha: c.sha }];
