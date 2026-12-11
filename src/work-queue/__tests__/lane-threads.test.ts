@@ -481,6 +481,79 @@ describe('LaneThreads — how a run ends is what it reported, not how the lane w
     expect(result).not.toContain('<!channel>');
   });
 
+  it('every issue got its result, ended with a summary reason → the issues decide the label; the reason stays in the result reply', async () => {
+    const { root, result } = await runAndEnd(
+      {
+        started: true,
+        issues: [
+          { key: 'ABC-1', status: 'passed' },
+          { key: 'ABC-2', status: 'failed' },
+        ],
+      },
+      '2건 QA 끝 — 케이스 통과 9·실패 1',
+    );
+    expect(root).toContain(':x:');
+    expect(root).toContain('QA 완료 — 실패 1');
+    expect(root).not.toContain('QA 미완');
+    expect(result).toContain('QA 완료 — 실패 1 · 1분: 2건 QA 끝 — 케이스 통과 9·실패 1.');
+    expect(result).toContain('끝난 이슈 2/2: 통과 1 · 실패 1');
+    expect(result).not.toContain('QA 미완');
+  });
+
+  it.each([
+    { first: 'passed', second: 'passed', emoji: ':white_check_mark:', label: 'QA 완료' },
+    { first: 'blocked', second: 'blocked', emoji: ':warning:', label: 'QA 완료 — 막힘 2' },
+    { first: 'passed', second: 'skipped', emoji: ':warning:', label: 'QA 완료 — 보류 1' },
+  ])('$first + $second, ended with a summary reason → $label, never QA 미완', async (row) => {
+    const { root, result } = await runAndEnd(
+      {
+        started: true,
+        issues: [
+          { key: 'ABC-1', status: row.first },
+          { key: 'ABC-2', status: row.second },
+        ],
+      },
+      'summary line',
+    );
+    expect(root).toContain(row.emoji);
+    expect(root).toContain(`${row.label} · 1분`);
+    expect(root).not.toContain('QA 미완');
+    expect(result).toContain(`${row.label} · 1분: summary line.`);
+  });
+
+  it('every issue skipped, ended with a reason → QA 미완: no issue got a result, so the reason decides', async () => {
+    const { root, result } = await runAndEnd(
+      {
+        started: true,
+        issues: [
+          { key: 'ABC-1', status: 'skipped' },
+          { key: 'ABC-2', status: 'skipped' },
+        ],
+      },
+      'stopped at the precondition gate',
+    );
+    expect(root).toContain(':warning:');
+    expect(root).toContain('QA 미완 · 1분');
+    expect(root).not.toContain('QA 완료');
+    expect(result).toContain('QA 미완 · 1분: stopped at the precondition gate. 끝난 이슈 2/2: 보류 2');
+  });
+
+  it('no issue at all, ended with a reason → QA 미완: the reason is all there is to decide by', async () => {
+    const h = harness();
+    // Lining up refuses an entry with no keys; a ledger as read from disk may still hold one.
+    let l = enter(emptyLedger(), A, ['ABC-1'], T0);
+    l = { ...l, entries: l.entries.map((e) => ({ ...e, keys: [] })) };
+    l = setProgress(l, { id: 'wq-1', actor: A, progress: { started: true } }, T0 + 1).ledger;
+    await h.threads.sync(l);
+    const end = { id: 'wq-1', end: 'done', actor: A, reason: 'stopped at the precondition gate' } as const;
+    l = endEntry(l, end, T0 + 60_000).ledger;
+    await h.threads.sync(l);
+    const root = lastOf(h.calls.filter((c) => c.op === 'update')).text;
+    expect(root).toContain(':warning:');
+    expect(root).toContain('QA 미완 · 1분');
+    expect(lastOf(h.posted).text).toContain('QA 미완 · 1분: stopped at the precondition gate. 끝난 이슈 0/0: 없음');
+  });
+
   it('nothing reported at all → QA 종료, not a claim of success', async () => {
     const { root } = await runAndEnd(undefined);
     expect(root).toContain('QA 종료');
