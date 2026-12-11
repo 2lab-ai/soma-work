@@ -112,7 +112,7 @@ describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
     expect(asked).toEqual(Array(4).fill({ root: allowed, path: repo }));
   });
 
-  it('refuses with no check, a failed check (its reason said) or a check of another folder — nothing read', async () => {
+  it('refuses with no check, a failed check (a fixed reason) or a check of another folder — nothing read', async () => {
     const query = inCheckout({ kind: 'file', folder: 'card-1', path: 'a.txt', max: 1024 });
     const refusal = (check?: ReadCheckoutCheck) =>
       answerNodeRead(query, { workRoot, ...(check ? { checkCheckout: check } : {}) }).catch((error: Error) => error);
@@ -121,7 +121,7 @@ describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
     expect((none as Error).message).toMatch(/does not read a chosen checkout/);
     const failed = await refusal(async () => ({ problem: 'the folder is not the top of its git checkout' }));
     expect(failed).toBeInstanceOf(NodeReadRefusedError);
-    expect((failed as Error).message).toMatch(/not the top of its git checkout/);
+    expect((failed as Error).message).toBe('checkout refused by the node’s check');
     const seen = fs.statSync(allowed);
     const other = await refusal(async () => ({ path: allowed, dev: seen.dev, ino: seen.ino }));
     expect(other).toBeInstanceOf(NodeReadRefusedError);
@@ -193,6 +193,26 @@ describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
     }).catch((error: Error) => error);
     expect(swapped).toBe(true);
     expect(read).toBeInstanceOf(NodeReadRefusedError);
+  });
+
+  it('review C3: a failed check sends a fixed reason — git’s diagnostic (a config key with URL userinfo) only in the node’s log', async () => {
+    const problem =
+      'git’s credential.https://someone:s3cr3t-token@example.com.helper runs a program from /tmp/x, where a turn writes';
+    const sent: ControlFrame[] = [];
+    const logged: string[] = [];
+    const server = createNodeReadServer({
+      workRoot,
+      checkCheckout: async () => ({ problem }),
+      send: (f) => sent.push(f),
+      log: (line) => logged.push(line),
+    });
+    server.take({ type: 'read', id: 7, query: JSON.stringify(inCheckout({ kind: 'checkouts', folder: 'card-1' })) });
+    for (let i = 0; i < 200 && sent.length < 1; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    server.close();
+    expect(sent).toEqual([{ type: 'read-failed', id: 7, reason: 'checkout refused by the node’s check' }]);
+    expect(JSON.stringify(sent)).not.toMatch(/s3cr3t|someone|credential|example\.com/);
+    // The node keeps the reason in its own log.
+    expect(logged.some((line) => line.includes(problem))).toBe(true);
   });
 
   it('the read server hands the node’s check to every read (a server with none reads no checkout)', async () => {

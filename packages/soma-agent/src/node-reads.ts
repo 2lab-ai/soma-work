@@ -63,9 +63,12 @@ import { readAnchored, TurnFileRefusedError } from './turn-files';
 
 /** A read this node will not answer (outside the card folder, a link on the way, too large, …): the reason is sent. */
 export class NodeReadRefusedError extends Error {
-  constructor(message: string) {
+  /** Review C3 — why, in this node's own words: written to its log only, never sent (the message is what is sent). */
+  readonly detail?: string;
+  constructor(message: string, detail?: string) {
     super(message);
     this.name = 'NodeReadRefusedError';
+    if (detail !== undefined) this.detail = detail;
   }
 }
 
@@ -229,18 +232,23 @@ interface CheckedCheckout {
   readonly ino: number;
 }
 
-/** RN-9 — the checkout a query names, once it passed this node's check (else refused, naming why). */
+/** RN-9 — the checkout a query names, once it passed this node's check (else refused: review C3, a fixed reason). */
 async function checkedCheckout(
   checkout: NodeReadCheckout,
   check: ReadCheckoutCheck | undefined,
 ): Promise<CheckedCheckout> {
   if (!check) throw refused('this node does not read a chosen checkout');
   const answer = await check(checkout);
-  if ('problem' in answer) throw refused(`the card's checkout is not read: ${answer.problem}`);
+  // Review C3 — the check's reason can quote git (a config key, URL userinfo in a credential helper's): a fixed reason
+  // is sent, the reason itself kept for this node's log.
+  if ('problem' in answer) throw new NodeReadRefusedError(CHECKOUT_REFUSED, answer.problem);
   if (answer.path !== checkout.path) throw refused('the card’s checkout is not the folder checked');
   if (!stillChecked(answer)) throw CHECKOUT_CHANGED();
   return answer;
 }
+
+/** Review C3 — the one reason sent for a chosen checkout this node's check refused. */
+export const CHECKOUT_REFUSED = 'checkout refused by the node’s check';
 
 /** Review C2 — the checkout changed (a link, another folder) since this node's check: nothing of it is answered. */
 const CHECKOUT_CHANGED = () => refused('the card’s checkout changed since this node checked it');
@@ -505,7 +513,10 @@ export function createNodeReadServer(options: NodeReadServerOptions): NodeReadSe
       })
       .catch((error: unknown) => {
         working.delete(id);
-        if (error instanceof NodeReadRefusedError) return fail(id, error.message);
+        if (error instanceof NodeReadRefusedError) {
+          if (error.detail !== undefined) options.log?.(`read ${id} (${query.kind}) refused: ${error.detail}`);
+          return fail(id, error.message);
+        }
         options.log?.(`read ${id} (${query.kind}) failed: ${(error as Error)?.message ?? String(error)}`);
         fail(id, 'the read failed on this node');
       });
