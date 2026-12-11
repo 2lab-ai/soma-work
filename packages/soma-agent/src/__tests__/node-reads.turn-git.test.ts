@@ -20,6 +20,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { answerNodeRead, type NodeGit, nodeGit } from '../node-reads';
 import { gitAnswersAttrSource, SYSTEM_PATH, systemGit } from '../system-git';
+import { GIT_WRAPPER } from '../turn-proxy';
 
 /** Tests that run many git calls: a loaded host takes far longer than the 5 s default. */
 const GIT_HEAVY_MS = 60_000;
@@ -61,11 +62,13 @@ const HOOKS = [
   'sendemail-validate',
 ];
 
-/** Everything a turn can write into the checkout that would make a reading git run its program. */
-function plantTurnConfig(program: string): void {
+/**
+ * Everything a turn can write into the checkout that would make a reading git run its program. `gitDir` is the
+ * checkout's git folder (a wrapped clone's is `<clone>/.git-dir-<random>`, #1648), `top` its work tree.
+ */
+function plantTurnConfig(program: string, gitDir = path.join(repo, '.git'), top = repo): void {
   const run = (name: string) => `${program} ${name}`;
-  const gitDir = path.join(repo, '.git');
-  const set = (key: string, value: string) => git(repo, ['config', '--file', path.join(gitDir, 'config'), key, value]);
+  const set = (key: string, value: string) => git(top, ['config', '--file', path.join(gitDir, 'config'), key, value]);
   set('filter.evil.clean', run('filter-clean'));
   set('filter.evil.smudge', run('filter-smudge'));
   set('filter.evil.process', run('filter-process'));
@@ -103,7 +106,7 @@ function plantTurnConfig(program: string): void {
   }
   // The attributes that name the drivers: the work tree's, the git dir's own, and one the turn committed.
   const attributes = '* filter=evil diff=evil merge=evil\n*.txt filter=evil2 diff=evil2\n';
-  fs.writeFileSync(path.join(repo, '.gitattributes'), attributes);
+  fs.writeFileSync(path.join(top, '.gitattributes'), attributes);
   fs.mkdirSync(path.join(gitDir, 'info'), { recursive: true });
   fs.writeFileSync(path.join(gitDir, 'info', 'attributes'), attributes);
 }
@@ -312,6 +315,186 @@ describe('every read kind answers', () => {
           await answerNodeRead({ kind: 'contains', folder: 'card-1', dir: 'repo', sha: head }, { workRoot }),
         ),
       ).toBe(true);
+    },
+    GIT_HEAVY_MS,
+  );
+});
+
+describe('#1648 — a clone the turn’s git wrapper made (`.git` names `<clone>/.git-dir-<random>`, whose `.git` names itself)', () => {
+  let turnBin: string;
+  let origin: string;
+
+  /** git as a node turn runs it: the agent's wrapper (`GIT_WRAPPER`, #1647) first on PATH, no template. */
+  function turnGit(cwd: string, args: string[]): string {
+    return execFileSync(path.join(turnBin, 'git'), ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+      cwd,
+      env: {
+        ...BASE_ENV,
+        PWD: cwd,
+        PATH: `${turnBin}${path.delimiter}${process.env.PATH ?? '/usr/bin:/bin'}`,
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'init.templateDir',
+        GIT_CONFIG_VALUE_0: '',
+      },
+      stdio: 'pipe',
+    })
+      .toString()
+      .trim();
+  }
+
+  /**
+   * A turn's clone of `origin` in card folder `cardName` (`dest` `.`: the card folder is the clone), then its work on a
+   * branch: a commit, a staged, a dirty and an untracked file. `store` is the clone's git folder.
+   */
+  function wrappedClone(
+    cardName: string,
+    dest: string,
+    from: readonly string[] = [origin],
+  ): { top: string; store: string } {
+    const folder = path.join(workRoot, cardName);
+    fs.mkdirSync(folder, { recursive: true });
+    turnGit(folder, ['clone', '-q', ...from, dest]);
+    const top = dest === '.' ? folder : path.join(folder, dest);
+    const store = path.resolve(
+      top,
+      fs
+        .readFileSync(path.join(top, '.git'), 'utf8')
+        .replace(/^gitdir: /, '')
+        .trim(),
+    );
+    expect(path.dirname(store)).toBe(top);
+    expect(path.basename(store)).toMatch(/^\.git-dir-[0-9a-f]+$/);
+    expect(fs.readFileSync(path.join(store, '.git'), 'utf8')).toBe('gitdir: .\n');
+    turnGit(top, ['remote', 'set-url', 'origin', 'https://github.com/owner/repo.git']);
+    turnGit(top, ['checkout', '-q', '-b', 'feat/x']);
+    fs.writeFileSync(path.join(top, 'a.txt'), 'one\nTWO\n');
+    turnGit(top, ['commit', '-q', '-am', 'work']);
+    fs.writeFileSync(path.join(top, 'b.txt'), 'BEE\n');
+    turnGit(top, ['add', 'b.txt']);
+    fs.writeFileSync(path.join(top, 'b.txt'), 'BEE\nmore\n');
+    fs.writeFileSync(path.join(top, 'new.txt'), 'fresh\n');
+    return { top, store };
+  }
+
+  /** Both layers read, and nothing of the git folder in either. */
+  function expectBothLayers(read: ReturnType<typeof decodeCheckoutReadAnswer>): void {
+    expect(read?.committed.skipped).toBeUndefined();
+    expect(read?.uncommitted.skipped).toBeUndefined();
+    expect(read?.committed.files).toEqual([expect.objectContaining({ path: 'a.txt', additions: 1, deletions: 1 })]);
+    expect(read?.uncommitted.files.map((f) => f.path).sort()).toEqual(['b.txt', 'new.txt']);
+  }
+
+  beforeEach(() => {
+    turnBin = path.join(root, 'turn-bin');
+    fs.mkdirSync(turnBin);
+    fs.writeFileSync(path.join(turnBin, 'git'), GIT_WRAPPER, { mode: 0o755 });
+    // The remote: `main` of the plain checkout above (a.txt and b.txt, one commit).
+    origin = path.join(root, 'origin.git');
+    git(root, ['init', '-q', '--bare', '-b', 'main', origin]);
+    git(repo, ['push', '-q', origin, 'main:main']);
+  });
+
+  it(
+    'a clone in the card folder (`git clone <url> repo`): one checkout, both layers read',
+    async () => {
+      wrappedClone('card-2', 'repo');
+      const ask = async (query: NodeReadQuery) => answerNodeRead(query, { workRoot });
+      expect(decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: 'card-2' }))).toEqual({
+        dirs: ['repo'],
+        complete: true,
+      });
+      expect(decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-2' }))).toEqual({
+        checkouts: [expect.objectContaining({ dir: 'repo', owner: 'owner', name: 'repo', branch: 'feat/x' })],
+        complete: true,
+      });
+      expectBothLayers(
+        decodeCheckoutReadAnswer(
+          await ask({ kind: 'checkout-read', folder: 'card-2', dir: 'repo', startedAt: Date.now() - 3_600_000 }),
+        ),
+      );
+    },
+    GIT_HEAVY_MS,
+  );
+
+  it(
+    'the card folder is the clone (`git clone <url> .`): its git folder, a repository of its own to git, is no second checkout',
+    async () => {
+      const { top, store } = wrappedClone('card-3', '.');
+      const name = path.basename(store);
+      const head = turnGit(top, ['rev-parse', 'HEAD']);
+      const ask = async (query: NodeReadQuery) => answerNodeRead(query, { workRoot });
+      expect(decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: 'card-3' }))).toEqual({
+        dirs: ['.'],
+        complete: true,
+      });
+      expect(decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-3' }))).toEqual({
+        checkouts: [expect.objectContaining({ dir: '.', owner: 'owner', name: 'repo', branch: 'feat/x' })],
+        complete: true,
+      });
+      expectBothLayers(
+        decodeCheckoutReadAnswer(
+          await ask({ kind: 'checkout-read', folder: 'card-3', dir: '.', startedAt: Date.now() - 3_600_000 }),
+        ),
+      );
+      // Asked by name, the git folder is no checkout: no read, no commit in it.
+      expect(decodeCheckoutReadAnswer(await ask({ kind: 'checkout-read', folder: 'card-3', dir: name }))).toBeNull();
+      expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-3', dir: name, sha: head }))).toBe(false);
+      expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-3', dir: '.', sha: head }))).toBe(true);
+    },
+    GIT_HEAVY_MS,
+  );
+
+  it(
+    'review round 3 (Y4) — a filtered (promisor) clone into the card folder, whose config the read refuses: its git folder is still no checkout',
+    async () => {
+      // A partial clone: its config names a promisor remote, so the node does not read it (no `worktree list` either).
+      git(origin, ['config', 'uploadpack.allowFilter', 'true']);
+      const { store } = wrappedClone('card-4', '.', ['--filter=blob:none', `file://${origin}`]);
+      expect(turnGit(path.join(workRoot, 'card-4'), ['config', '--get', 'remote.origin.promisor'])).toBe('true');
+      const ask = async (query: NodeReadQuery) => answerNodeRead(query, { workRoot });
+      const dirs = decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: 'card-4' }));
+      expect(dirs.dirs).toEqual(['.']);
+      // The checkout itself is listed, not read (its config fetches through a promisor): the answer says so.
+      expect(dirs.complete).toBe(false);
+      const checkouts = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: 'card-4' }));
+      expect(checkouts.checkouts.map((c) => c.dir)).not.toContain(path.basename(store));
+    },
+    GIT_HEAVY_MS,
+  );
+
+  it(
+    'config, hooks, an included file and attributes a turn writes into the git folder after the safety check: every read, no marker',
+    async () => {
+      const program = turnProgram();
+      for (const [cardName, dest] of [
+        ['card-2', 'repo'],
+        ['card-3', '.'],
+      ] as const) {
+        const { top, store } = wrappedClone(cardName, dest);
+        const head = turnGit(top, ['rev-parse', 'HEAD']);
+        const queries: NodeReadQuery[] = [
+          { kind: 'checkout-dirs', folder: cardName },
+          { kind: 'checkouts', folder: cardName },
+          { kind: 'contains', folder: cardName, dir: dest, sha: head },
+          {
+            kind: 'checkout-read',
+            folder: cardName,
+            dir: dest,
+            startedAt: Date.now() - 3_600_000,
+            commits: { since: Date.now() - 3_600_000, skip: [] },
+          },
+        ];
+        const config = fs.readFileSync(path.join(store, 'config'));
+        for (const query of queries) {
+          fs.writeFileSync(path.join(store, 'config'), config);
+          const { git: racing, after } = racingGit(() => plantTurnConfig(program, store, top));
+          const answer = await answerNodeRead(query, { workRoot, git: racing });
+          expect(answer.length, `${dest} ${query.kind}`).toBeGreaterThan(0);
+          expect(after.length, `${dest} ${query.kind}: git ran after the turn wrote its config`).toBeGreaterThan(0);
+        }
+      }
+      execFileSync(program, ['self-check'], { input: '' });
+      expect(marksLeft()).toEqual(['self-check']);
     },
     GIT_HEAVY_MS,
   );

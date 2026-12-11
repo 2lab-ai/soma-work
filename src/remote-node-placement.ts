@@ -87,6 +87,132 @@ export type OwnPlacement =
   | { readonly ok: false; readonly reason: string };
 
 /**
+ * An `owner/repo` the node turn's git token can be held to — the rule `agent place <node> owner/repo` takes its
+ * repository by (`agent-place-handler.ts`'s grammar) and the git credential ledger serves (`git-credentials.ts`).
+ */
+const PLACEABLE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/**
+ * #1646 — the card's repository for a user placement, the way a main-host card knows it: the one repository its
+ * channel is mapped to (the channel registry's `repos`, read from the channel's topic and purpose — the same single
+ * repository `card-where.ts` shows for a main card), held to {@link PLACEABLE_REPO}. None, more than one (which one is
+ * the card's is not guessed), or a name the ledger cannot serve: no repository — the card is placed all the same, and
+ * the node's push is refused with the reason and the way out (`git-credentials.ts`).
+ *
+ * Bound once, not read at each turn: the scope of the node's push token is decided at a moment the owner caused (as
+ * `agent place` decides it), and it does not move under a pinned card whose clone already lives on the node — a later
+ * edit of the channel's topic (any member may make one) never points a running node card's token at another
+ * repository. The binding is made at the card's first node turn ({@link bindPendingPlacementRepo}) — review round 3
+ * of #1648 (Y2): there, and only there, it is saved before it is used; a placement never binds. D1 — no per-user GitHub authorization is asked, on purpose: parity with the main host,
+ * where a card already runs git and gh as the bot with the installation-wide token; the node's token is narrower (one
+ * repository, contents and pull requests, revoked at the turn's end). Every binding is in the remote-node audit ledger
+ * (`card.repo`) before it is made.
+ */
+export function placementRepoOf(repos: readonly string[] | undefined): string | undefined {
+  if (!Array.isArray(repos) || repos.length !== 1) return undefined;
+  const [repo] = repos;
+  return typeof repo === 'string' && PLACEABLE_REPO.test(repo) ? repo : undefined;
+}
+
+/** #1646 — one binding of a card to its channel's repository, as the audit ledger records it (`card.repo`). */
+export interface PlacementRepoBinding {
+  /** The card's owner — who placed it. */
+  readonly actor: string;
+  readonly channel: string;
+  readonly repo: string;
+  readonly nodeId: string;
+  /** The card (its session key). */
+  readonly session: string;
+}
+
+/** #1646 — where a user placement's repository comes from, and where its binding is recorded. */
+export interface PlacementRepoSource {
+  /** The repositories the channel is mapped to; undefined: the registry cannot say (not read yet, channel unknown). */
+  readonly channelRepos: (channelId: string) => readonly string[] | undefined;
+  /** Record the binding in the remote-node audit ledger; false: not recorded — then it is not made. */
+  readonly record: (binding: PlacementRepoBinding) => boolean;
+}
+
+let repoSource: PlacementRepoSource | undefined;
+
+/** Install the daemon's repository source (boot, with both switches on — off: none, no binding anywhere). */
+export function setPlacementRepoSource(next: PlacementRepoSource | undefined): void {
+  repoSource = next;
+}
+
+/**
+ * The card's repository now: `bound` (to the channel's one repository, recorded in the audit ledger first — or to
+ * none), `unknown` (the registry cannot say), or `unrecorded` (a binding the ledger did not take — nobody could trace
+ * it, so it is not made).
+ */
+type RepoLookup =
+  | { readonly state: 'bound'; readonly repo?: string }
+  | { readonly state: 'unknown' }
+  | { readonly state: 'unrecorded' };
+
+function lookUpRepo(
+  source: PlacementRepoSource,
+  card: { readonly ownerId?: string; readonly channelId?: string },
+  nodeId: string,
+  sessionKey: string,
+): RepoLookup {
+  const channel = typeof card.channelId === 'string' ? card.channelId : '';
+  if (!channel) return { state: 'bound' };
+  let repos: readonly string[] | undefined;
+  try {
+    repos = source.channelRepos(channel);
+  } catch {
+    return { state: 'unknown' };
+  }
+  if (repos === undefined) return { state: 'unknown' };
+  const repo = placementRepoOf(repos);
+  if (!repo) return { state: 'bound' };
+  let kept = false;
+  try {
+    kept = source.record({ actor: card.ownerId ?? '', channel, repo, nodeId, session: sessionKey });
+  } catch {
+    kept = false;
+  }
+  return kept ? { state: 'bound', repo } : { state: 'unrecorded' };
+}
+
+/**
+ * Review round 1 of #1648 (M4) — the card's first node turn (before its options are built): the placement's pending
+ * repository (every user placement's, review round 3 Y2) is looked up and bound — to the channel's one repository, or
+ * (the registry cannot say) to none, so the push refusal names why. Once bound it is never read again. A binding the audit ledger did not take
+ * stays pending for the next turn. Review round 2 (X3) — the binding is used only once it is saved: `save` must throw
+ * when the sessions are not written (`saveSessionsOrThrow`); then the placement is put back to pending — this turn
+ * runs without a repository (the push refusal says it is not bound yet), the next turn binds it again — and the save's
+ * error is thrown on. True when the placement was bound and saved.
+ */
+export function bindPendingPlacementRepo(
+  session: { nodePlacement?: NodePlacement; readonly ownerId?: string; readonly channelId?: string },
+  sessionKey: string,
+  save: () => void,
+  source: PlacementRepoSource | undefined = repoSource,
+): boolean {
+  const placement = session.nodePlacement;
+  if (!placement || placement.repoPending !== true || !source) return false;
+  const found = lookUpRepo(source, session, placement.nodeId, sessionKey);
+  if (found.state === 'unrecorded') return false;
+  const { repoPending: _pending, ...bound } = placement;
+  session.nodePlacement = withRepo(bound, found.state === 'bound' ? found : { state: 'bound' });
+  try {
+    save();
+  } catch (error) {
+    session.nodePlacement = placement;
+    throw error;
+  }
+  return true;
+}
+
+/** The placement with what the lookup found: its repository (bound), none (bound to none), or pending. */
+function withRepo(placement: NodePlacement, found: RepoLookup): NodePlacement {
+  if (found.state !== 'bound') return { ...placement, repoPending: true };
+  return found.repo ? { ...placement, repo: found.repo } : placement;
+}
+
+/**
  * `userId`'s own card on `userId`'s own live node: the placement (the card's folder under the node's work root, D6;
  * `placedBy` the person). Anyone else's card, anyone else's node, a deleted or unknown node: refused.
  */
@@ -420,7 +546,11 @@ export interface NodeRunPlanner {
    * The session initializer's step before a new card's first turn: place it on the planned node — the owner's own card
    * on the owner's own node, or not at all (the card then stays on the main host). True when placed.
    */
-  placeNewCard(session: { nodePlacement?: unknown; ownerId?: string }, sessionKey: string, nodeId: string): boolean;
+  placeNewCard(
+    session: { nodePlacement?: unknown; ownerId?: string; channelId?: string },
+    sessionKey: string,
+    nodeId: string,
+  ): boolean;
   /** The session is a node card (its task runs outside the limit, D5). */
   isNodeCard(session: { readonly nodePlacement?: unknown; readonly ownerId?: string } | undefined): boolean;
 }
@@ -433,6 +563,12 @@ export interface NodeRunPlannerDeps {
   readonly notify: (channel: string, threadTs: string, text: string) => void;
   /** Persist the sessions (a placement dropped). */
   readonly save: () => void;
+  /**
+   * #1646 — the card's repository: a new card placed on its owner's node carries the one its channel names
+   * ({@link placementRepoOf}, recorded first), or waits for its first node turn when the registry cannot say yet.
+   * Absent: the placement names none (the switches' golden path).
+   */
+  readonly repoSource?: PlacementRepoSource;
 }
 
 /** The thread's words when its card runs on the main host because its node is offline before the first turn. */
@@ -570,7 +706,10 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
         nodeId,
       });
       if (!own.ok) return false;
-      session.nodePlacement = own.placement;
+      // Review round 3 of #1648 (Y2) — the repository is not bound here: a binding is used only once a save took it,
+      // and nothing here saves (throwing). The card's first node turn binds it — the one binder that records, saves and
+      // only then lets the turn use it ({@link bindPendingPlacementRepo}).
+      session.nodePlacement = deps.repoSource ? { ...own.placement, repoPending: true } : own.placement;
       return true;
     },
 

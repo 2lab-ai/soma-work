@@ -108,6 +108,7 @@ import type { SdkPluginPath } from './plugin/types';
 import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
+  bindPendingPlacementRepo,
   fallBackToMain,
   nodeOfflineFallbackText,
   nodeRunStarted,
@@ -1883,6 +1884,20 @@ export class ClaudeHandler implements TurnSteeringPort {
       }
       // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
       if (dispatch.kind === 'node' && sessionKey) takeNodeOfflineBeforeSpawn(sessionKey);
+      // #1646 (review round 1 of #1648, M4) — a repository the channel registry could not say at placement is bound now,
+      // before this turn's options are built (its port reads the placement): once, recorded, then never read again.
+      // Review round 2 (X3) — used only once saved: a save that fails puts it back to pending; this turn runs without a
+      // repository (its push refusal says the binding is not made yet) and the next turn binds it again.
+      if (dispatch.kind === 'node' && session && sessionKey) {
+        try {
+          bindPendingPlacementRepo(session, sessionKey, () => this.sessionRegistry.saveSessionsOrThrow());
+        } catch (error) {
+          this.logger.warn('A node card’s repository binding was not saved — this turn runs without it', {
+            sessionKey,
+            error: (error as Error)?.message ?? String(error),
+          });
+        }
+      }
       const llmuxTenant =
         session?.nodePlacement !== undefined
           ? await nodeCardTenantKey(session.ownerId)

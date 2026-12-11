@@ -1530,8 +1530,13 @@ const NODE_TURN_OPTION_KEYS = [
  * excluded (a project's `excludedCommands` are ignored under this `--settings`, and a node turn loads no user settings —
  * `settingSources: ['project']`), and unix sockets stay shut (a socket of a program outside the sandbox — a terminal
  * multiplexer, a container daemon — would run a command outside it).
+ *
+ * #1647 — the CLI's sandbox also refuses every write to a `.git/config` and under a `.git/hooks` below its working
+ * folder (the card's), with no setting of the pinned CLI to lift it (the runtime's `allowGitConfig` is not one it
+ * takes): the node's `git` wrapper keeps a clone's git folder inside the clone as `.git-dir-<random>` (`turn-proxy.ts`,
+ * real-CLI `node-card-git.real-cli.test.ts`). Exported for that test.
  */
-function nodeSandboxProfile(options: {
+export function nodeSandboxProfile(options: {
   /** The owner's own turn with the owner's sandbox switch off (the port's `sandbox: 'off'`). */
   readonly ownerSwitchOff: boolean;
   /** The node's registered work root (the port's — a node path), written by the owner's sandbox-off turn. */

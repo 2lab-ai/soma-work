@@ -45,6 +45,7 @@ import type { McpManager } from '../mcp-manager';
 import {
   noteNodeOfflineBeforeSpawn,
   setNodeRunLine,
+  setPlacementRepoSource,
   setUserNodeDirectory,
   type UserNodeDirectory,
 } from '../remote-node-placement';
@@ -139,6 +140,7 @@ beforeEach(() => {
   setUserNodeDirectory(directory);
 });
 afterEach(() => {
+  setPlacementRepoSource(undefined);
   setNodeRunLine(undefined);
   setRemoteNodesConfig({ registration: false });
   setUserNodeDirectory(undefined);
@@ -302,6 +304,92 @@ describe('a user’s own node card in the Claude handler', () => {
     const session = card(false);
     expect(await runTurn(session, OWNER)).toBeUndefined();
     expect(started).toEqual([SESSION_KEY]);
+  });
+
+  it('review round 1 of #1648 (M4) — a repository pending at placement is bound before the first node turn’s options are built, and saved', async () => {
+    const bindings: unknown[] = [];
+    setPlacementRepoSource({
+      channelRepos: (channel) => (channel === 'C1535' ? ['owner/repo'] : undefined),
+      record: (binding) => {
+        bindings.push(binding);
+        return true;
+      },
+    });
+    const session = card();
+    session.nodePlacement = {
+      ...(session.nodePlacement as NonNullable<ConversationSession['nodePlacement']>),
+      repoPending: true,
+    };
+    let seen: unknown;
+    buildStreamOptionsMock.mockImplementationOnce(async (input: unknown) => {
+      seen = { ...((input as { session: ConversationSession }).session.nodePlacement ?? {}) };
+      return { options: { model: 'claude-test' }, getStderrBuffer: () => '' };
+    });
+    // Review round 2 of #1648 (X3): saved with the save that reports failure, the binding in what it writes.
+    const savedPlacements: unknown[] = [];
+    const save = vi
+      .spyOn(SessionRegistry.prototype, 'saveSessionsOrThrow')
+      .mockImplementation(() => void savedPlacements.push({ ...session.nodePlacement }));
+    try {
+      expect(await runTurn(session, OWNER)).toBeUndefined();
+      expect(seen).toMatchObject({ repo: 'owner/repo' });
+      expect(seen).not.toHaveProperty('repoPending');
+      expect(bindings).toEqual([
+        { actor: OWNER, channel: 'C1535', repo: 'owner/repo', nodeId: 'node_mine', session: SESSION_KEY },
+      ]);
+      expect(savedPlacements[0]).toMatchObject({ repo: 'owner/repo' });
+      expect(session.nodePlacement?.repo).toBe('owner/repo');
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it('review round 2 of #1648 (X3) — a first-turn binding whose save fails is not used: the turn runs with it pending, the next turn binds it', async () => {
+    const bindings: unknown[] = [];
+    setPlacementRepoSource({
+      channelRepos: (channel) => (channel === 'C1535' ? ['owner/repo'] : undefined),
+      record: (binding) => {
+        bindings.push(binding);
+        return true;
+      },
+    });
+    const session = card();
+    session.nodePlacement = {
+      ...(session.nodePlacement as NonNullable<ConversationSession['nodePlacement']>),
+      repoPending: true,
+    };
+    const seen: unknown[] = [];
+    const options = async (input: unknown) => {
+      seen.push({ ...((input as { session: ConversationSession }).session.nodePlacement ?? {}) });
+      return { options: { model: 'claude-test' }, getStderrBuffer: () => '' as const };
+    };
+    buildStreamOptionsMock.mockImplementationOnce(options).mockImplementationOnce(options);
+    const order: string[] = [];
+    let failNext = true;
+    const save = vi.spyOn(SessionRegistry.prototype, 'saveSessionsOrThrow').mockImplementation(() => {
+      order.push(session.nodePlacement?.repo ? 'save bound' : 'save');
+      if (failNext) {
+        failNext = false;
+        throw new Error('disk full');
+      }
+    });
+    try {
+      // The first turn: the binding is what the failed save would have written; the turn's options see it pending.
+      expect(await runTurn(session, OWNER)).toBeUndefined();
+      expect(order[0]).toBe('save bound');
+      expect(seen[0]).toMatchObject({ repoPending: true });
+      expect(seen[0]).not.toHaveProperty('repo');
+      expect(session.nodePlacement?.repoPending).toBe(true);
+      expect(session.nodePlacement?.repo).toBeUndefined();
+      // The next turn binds it again, saved, before its options are built.
+      expect(await runTurn(session, OWNER)).toBeUndefined();
+      expect(seen[1]).toMatchObject({ repo: 'owner/repo' });
+      expect(seen[1]).not.toHaveProperty('repoPending');
+      expect(session.nodePlacement?.repo).toBe('owner/repo');
+      expect(bindings).toHaveLength(2);
+    } finally {
+      save.mockRestore();
+    }
   });
 
   it('golden: a main card is neither placed nor pinned by its turn', async () => {

@@ -4,7 +4,8 @@
  * on the node's disk). Moved here from `src/session-pr-reconciler.ts` (rules/packaging.md — one body, both sides). Each
  * side brings its own git: the main host its plain reconcile git, a node the hardened runner (`git-runner.ts`).
  */
-import fs from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 
 /** A work-branch checkout on a GitHub remote: where it is, which repository, which branch, at which commit. */
@@ -28,12 +29,51 @@ export interface CheckoutScanOptions {
 export const MAX_CHECKOUTS = 20;
 const MAX_CHILDREN = 200;
 
+/** Review round 3 of #1648 (Y4) — the most of a `.git` file read for its `gitdir:` line. */
+const MAX_GITFILE_BYTES = 4096;
+
+/**
+ * Whether `dir` holds a `.git` and is not a git dir itself. Review round 3 of #1648 (Y4) — a `.git` *file* whose
+ * `gitdir:` names `dir` (a wrapped clone's `.git-dir-<random>` says `gitdir: .`, so `git clean -fdx` in the clone
+ * leaves it) makes git read `dir` as a repository whose work tree is its own git files: told by that shape, not by
+ * asking git (a checkout whose config the node refuses — a promisor clone — is asked nothing).
+ */
 async function isCheckout(dir: string): Promise<boolean> {
+  const dotGit = path.join(dir, '.git');
+  let st: Awaited<ReturnType<typeof fs.lstat>>;
   try {
-    await fs.lstat(path.join(dir, '.git'));
-    return true;
+    st = await fs.lstat(dotGit);
   } catch {
     return false;
+  }
+  return !st.isFile() || !(await namesItself(dir, dotGit));
+}
+
+/**
+ * Whether the gitfile `dotGit` points git at `dir` itself. Opened without following a link and without waiting on a
+ * FIFO, a regular file of at most MAX_GITFILE_BYTES; anything unreadable is not "itself" (the folder stays listed).
+ */
+async function namesItself(dir: string, dotGit: string): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await fs.open(
+      dotGit,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+    );
+    const st = await handle.stat();
+    if (!st.isFile() || st.size > MAX_GITFILE_BYTES) return false;
+    const buffer = Buffer.alloc(st.size);
+    const { bytesRead } = await handle.read(buffer, 0, st.size, 0);
+    const line = buffer.subarray(0, bytesRead).toString('utf8').split('\n')[0]?.trim() ?? '';
+    if (!line.startsWith('gitdir:')) return false;
+    const named = path.resolve(dir, line.slice('gitdir:'.length).trim());
+    if (named === path.resolve(dir)) return true;
+    const [realNamed, realDir] = await Promise.all([named, dir].map((p) => fs.realpath(p).catch(() => p)));
+    return realNamed === realDir;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
@@ -88,17 +128,35 @@ export async function listCheckoutDirsWith(
   // git reports real paths (`/private/var/…` on macOS): compare against the dirs as given and as resolved.
   const bases = [...roots, ...(await Promise.all(roots.map((r) => fs.realpath(r).catch(() => r))))];
   const under = (p: string) => bases.some((r) => p === r || p.startsWith(`${r}${path.sep}`));
-  const seen = new Set(await Promise.all(candidates.map((c) => fs.realpath(c).catch(() => c))));
+  const realOf = new Map(
+    await Promise.all(candidates.map(async (c) => [c, await fs.realpath(c).catch(() => c)] as const)),
+  );
+  const seen = new Set(realOf.values());
+  // #1648 — git lists a repository whose git dir sits apart (`git clone --separate-git-dir`, as a node turn's wrapped
+  // `git clone` makes) with that git dir as its main work tree. A git dir is no checkout: not added, and dropped when the
+  // scan found it as a folder (a wrapped clone's git folder holds a `.git` naming itself).
+  const gitDirs = new Set<string>();
   for (const repo of [...new Set(candidates)].slice(0, max)) {
     const list = await options.git(repo, ['worktree', 'list', '--porcelain']);
+    const self = realOf.get(repo) ?? repo;
+    let common: string | undefined;
     for (const line of (list ?? '').split('\n')) {
       const wt = line.startsWith('worktree ') ? path.resolve(line.slice('worktree '.length)) : undefined;
-      if (!wt || seen.has(wt) || !under(wt)) continue;
+      if (!wt || wt === self || !under(wt)) continue;
+      common ??= await options
+        .git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+        .then((c) => (c ? fs.realpath(c.trim()).catch(() => path.resolve(c.trim())) : ''));
+      if (wt === common) {
+        gitDirs.add(wt);
+        continue;
+      }
+      if (seen.has(wt)) continue;
       seen.add(wt);
       candidates.push(wt);
+      realOf.set(wt, wt);
     }
   }
-  return { dirs: [...new Set(candidates)], complete: read };
+  return { dirs: [...new Set(candidates)].filter((c) => !gitDirs.has(realOf.get(c) ?? c)), complete: read };
 }
 
 /**

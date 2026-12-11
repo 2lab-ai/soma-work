@@ -118,6 +118,9 @@ describe('agent place (V5.4: admin placements only)', () => {
     const audit = fs.readFileSync(path.join(dataDir, 'remote-node-audit.jsonl'), 'utf8');
     expect(audit).toContain('"action":"card.place"');
     expect(audit).toContain(`"actor":"${ADMIN}"`);
+    // #1646 (review round 1 of #1648, D1) — the repository the card is bound to, and where it was placed from.
+    expect(audit).toContain('"repo":"owner/repo"');
+    expect(audit).toContain(`"channel":"${c.channel}"`);
   });
 
   it('nobody but an admin places a card', async () => {

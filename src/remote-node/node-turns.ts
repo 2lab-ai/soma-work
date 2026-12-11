@@ -575,7 +575,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             }
             try {
               const answer = await options.git.issue(
-                { ...binding, repo: placement.repo },
+                { ...binding, repo: placement.repo, repoPending: placement.repoPending === true },
                 { protocol: call.params.protocol, host: call.params.host, path: call.params.path },
               );
               reply({

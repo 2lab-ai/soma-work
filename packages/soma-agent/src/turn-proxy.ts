@@ -79,11 +79,22 @@ const GIT_HELPER = `#!/bin/sh
 # soma-agent git credential helper (#1531): git asks it for a credential; it asks the agent's loopback turn proxy, which
 # asks the main host over this turn's connection. The answer goes to git on stdout, nowhere else. The turn token is
 # read from the env and written into the request body by the shell itself (printf is a builtin): never an argument.
+# #1646 — a refusal goes to git's stderr in the main host's words (control characters dropped): the turn sees why it
+# has no credential (a card with no repository, another repository), not git's "could not read Username".
 [ "$1" = get ] || { cat > /dev/null; exit 0; }
 [ -n "$SOMA_AGENT_TURN_URL" ] && [ -n "$SOMA_AGENT_TURN_TOKEN" ] || exit 1
-{ printf 'token=%s\\n' "$SOMA_AGENT_TURN_TOKEN"; cat; } |
-  curl --silent --fail --max-time 90 --noproxy '*' -H 'content-type: text/plain' --data-binary @- \\
-    "$SOMA_AGENT_TURN_URL/git-credential"
+answer=$({ printf 'token=%s\\n' "$SOMA_AGENT_TURN_TOKEN"; cat; } |
+  curl --silent --max-time 90 --noproxy '*' -H 'content-type: text/plain' --data-binary @- \\
+    --write-out '\\n%{http_code}' "$SOMA_AGENT_TURN_URL/git-credential") || {
+  echo 'soma-agent: the node could not ask the main host for a git credential' >&2
+  exit 1
+}
+status=$(printf '%s\\n' "$answer" | sed -n '$p')
+body=$(printf '%s\\n' "$answer" | sed '$d')
+[ "$status" = 200 ] && { printf '%s\\n' "$body"; exit 0; }
+[ -n "$body" ] || body="the main host gave no git credential (HTTP $status)"
+printf 'soma-agent: %s\\n' "$body" | tr -d '\\000-\\011\\013-\\037\\177' >&2
+exit 1
 `;
 
 const GH_WRAPPER = `#!/bin/sh
@@ -106,6 +117,188 @@ token=$(printf 'protocol=https\\nhost=github.com\\n\\n' | "$here/${GIT_HELPER_NA
 GH_TOKEN=$token
 export GH_TOKEN
 exec "$real" "$@"
+`;
+
+/**
+ * #1647 — the turn's `git` (first on the CLI's PATH, as `gh` is): `git clone` keeps the clone's git folder inside the
+ * clone, as `<clone>/.git-dir-<random>` (`--separate-git-dir`; the clone's `.git` is a file naming it, and the git
+ * folder's own `info/exclude` keeps it out of the clone's status). Every other command is git's own. The Claude Code
+ * CLI's sandbox refuses every write to a `.git/config` or under a `.git/hooks` below its working folder — the card's
+ * folder, a node card's only write root — and no setting of the pinned CLI lifts it, so a plain clone there failed
+ * (`could not lock config file …/.git/config: Operation not permitted`).
+ *
+ * Review round 1 of #1648 — the wrapper makes nothing before git checks the destination (git makes the git folder
+ * itself, after it found the destination empty: `git clone <url> .` works, and again after a failed clone); it follows
+ * git's own global options before `clone` (`-C <path>`, `-c <name>=<value>`, the plain flags) so those clones are
+ * wrapped too; and the git folder inside the clone means a clone inside another repository adds only the child folder
+ * to the parent's status, as any nested clone does. What it does not understand — another global option (`--git-dir`
+ * …), a short option with its value attached, a third operand, a name it cannot tell the destination from — and a
+ * clone with `--bare`, `--mirror` or its own `--separate-git-dir` is left to git as given. It writes no git setting
+ * anywhere (no global config, no `safe.directory`): only the new clone's `info/exclude`, the git folder's `.git`, the
+ * clone's `.git` (made relative, Y5) and — when git wrote one — the git folder's `core.worktree` (made relative).
+ *
+ * Review round 2 of #1648 (X1) — the git folder sits in the clone's work tree, so to git it was an ignored folder:
+ * `git clean -fdx` / `-fdX` and `git stash --all` deleted it (the repository and its unpushed commits) and `git add -f
+ * .` staged its files. Whenever git kept it (a clone, and one whose checkout failed) the wrapper writes
+ * `<git folder>/.git` = `gitdir: .`: git then sees a repository of its own there, which cleaning and stashing leave
+ * and `add -f` records as one gitlink entry, never its files. A folder outside the work tree is not always there
+ * inside the card's one write root (`git clone <url> .` in the card's folder), so the git folder stays inside.
+ *
+ * Review round 3 of #1648 (Y1) — the marker and the exclude line are checked after they are written: a git folder
+ * left unmarked (a full disk, a folder it cannot write) is one the next `git clean -fdx` deletes, so the clone then
+ * fails (non-zero, a line on stderr that says why and what to do) whatever git answered.
+ *
+ * Review round 3 of #1648 (Y5) — git writes the clone's `.git` with the git folder's absolute path: renaming the clone
+ * broke it, and a copy used the original's index and refs. The wrapper rewrites it relative to the clone
+ * (`gitdir: .git-dir-<random>` — git reads a relative `gitdir:` from the `.git` file's folder), and makes a
+ * `core.worktree` git wrote for the git folder (the clone, by absolute path) relative too (`..`).
+ */
+export const GIT_WRAPPER = `#!/bin/sh
+# soma-agent git wrapper (#1647): a clone keeps its git folder inside the clone as .git-dir-<random>; everything else
+# is git's own.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+real=
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  [ -n "$dir" ] || continue
+  resolved=$(CDPATH= cd -- "$dir" 2>/dev/null && pwd -P) || continue
+  [ "$resolved" = "$here" ] && continue
+  if [ -x "$dir/git" ] && [ ! -d "$dir/git" ]; then real="$dir/git"; break; fi
+done
+IFS=$old_ifs
+[ -n "$real" ] || { echo "soma-agent: git is not installed on this node" >&2; exit 127; }
+# git's global options before the subcommand: -C and -c are followed, plain flags pass; anything else is git's own.
+base=$PWD
+at=0
+expect=
+sub=
+for arg in "$@"; do
+  at=$((at + 1))
+  if [ -n "$expect" ]; then
+    if [ "$expect" = C ] && [ -n "$arg" ]; then
+      case $arg in /*) base=$arg ;; *) base=$base/$arg ;; esac
+    fi
+    expect=
+    continue
+  fi
+  case $arg in
+    -C | -c) expect=\${arg#-} ;;
+    -p | --paginate | -P | --no-pager | --no-replace-objects | --no-lazy-fetch | --no-optional-locks | --no-advice | \\
+      --literal-pathspecs | --glob-pathspecs | --noglob-pathspecs | --icase-pathspecs) ;;
+    clone) sub=clone; break ;;
+    *) break ;;
+  esac
+done
+[ "$sub" = clone ] || exec "$real" "$@"
+# clone's own options and operands: <repository> [<directory>].
+i=0
+expect=
+operands=0
+dashdash=
+repo=
+dest=
+for arg in "$@"; do
+  i=$((i + 1))
+  [ "$i" -gt "$at" ] || continue
+  if [ -n "$expect" ]; then expect=; continue; fi
+  if [ -z "$dashdash" ]; then
+    case $arg in
+      --) dashdash=1; continue ;;
+      --bare | --mirror | --separate-git-dir | --separate-git-dir=*) exec "$real" "$@" ;;
+      -o | -b | -u | -c | -j | --origin | --branch | --upload-pack | --reference | --reference-if-able | --depth | \\
+        --shallow-since | --shallow-exclude | --config | --jobs | --template | --server-option | --filter | \\
+        --bundle-uri | --ref-format | --revision) expect=1; continue ;;
+      --*) continue ;;
+      -*[!qvlns]*) exec "$real" "$@" ;;
+      -?*) continue ;;
+    esac
+  fi
+  operands=$((operands + 1))
+  case $operands in 1) repo=$arg ;; 2) dest=$arg ;; *) exec "$real" "$@" ;; esac
+done
+[ -z "$expect" ] && [ -n "$repo" ] || exec "$real" "$@"
+named=
+if [ -z "$dest" ]; then
+  # git's own name for it (the last part of the repository, without a trailing .git), given to git as the directory.
+  dest=\${repo%/}
+  dest=\${dest%/.git}
+  dest=\${dest%.git}
+  dest=\${dest%/}
+  dest=\${dest##*/}
+  dest=\${dest##*:}
+  case $dest in '' | . | .. | *[!A-Za-z0-9._-]*) exec "$real" "$@" ;; esac
+  named=1
+fi
+case $dest in /*) target=$dest ;; *) target=$base/$dest ;; esac
+rand=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \\n')
+[ -n "$rand" ] || rand=$$
+store=.git-dir-$rand
+# The same arguments, with the git folder named right after clone (and the directory last when git would name it).
+count=$#
+i=0
+for arg in "$@"; do
+  i=$((i + 1))
+  set -- "$@" "$arg"
+  [ "$i" -eq "$at" ] && set -- "$@" "--separate-git-dir=$target/$store"
+done
+shift "$count"
+# Review round 2 of #1648 (X4) — after "--" (unless the clone has one already), so a name that starts with "-" is
+# git's directory, not an option.
+if [ -n "$named" ]; then
+  if [ -n "$dashdash" ]; then set -- "$@" "$dest"; else set -- "$@" -- "$dest"; fi
+fi
+"$real" "$@"
+code=$?
+# Whenever git kept the git folder (a clone, or one whose checkout failed): out of the clone's status, and a
+# repository of its own to the clone (its .git names itself), so clean -fdx/-fdX, stash --all and add -f leave it.
+# Review round 3 of #1648 (Y1): checked, not only written: a git folder left unmarked (a full disk) is one the next
+# git clean -fdx deletes, so the clone fails then.
+if [ -d "$target/$store" ]; then
+  mkdir -p "$target/$store/info" 2>/dev/null && printf '/%s/\\n' "$store" 2>/dev/null >> "$target/$store/info/exclude"
+  [ -e "$target/$store/.git" ] || printf 'gitdir: .\\n' 2>/dev/null > "$target/$store/.git"
+  if [ "$(cat "$target/$store/.git" 2>/dev/null)" != 'gitdir: .' ] ||
+    ! grep -qxF "/$store/" "$target/$store/info/exclude" 2>/dev/null; then
+    echo "soma-agent: the clone's git folder $store (in $target) could not be marked as a repository of its own" \\
+      "(its .git and info/exclude): git clean -fdx in the clone would delete it, so the clone failed:" \\
+      "remove $target and clone again" >&2
+    [ "$code" -ne 0 ] || code=1
+  fi
+fi
+# Review round 3 of #1648 (Y5): git wrote the clone's .git with the git folder's absolute path; it names it relative
+# to the clone instead, so a renamed clone keeps working and a copy uses its own git folder. A work tree git wrote for
+# the git folder (core.worktree, the clone) is made relative too. Review round 4: either rewrite failing fails the clone.
+if [ -d "$target/$store" ] && [ -f "$target/.git" ]; then
+  clone_real=$(CDPATH= cd -- "$target" 2>/dev/null && pwd -P)
+  pointer=$(sed -n '1s/^gitdir: //p' "$target/.git" 2>/dev/null)
+  pointer_at=
+  case $pointer in */"$store") pointer_at=$(CDPATH= cd -- "\${pointer%/*}" 2>/dev/null && pwd -P) ;; esac
+  if [ -n "$clone_real" ] && [ "$pointer_at" = "$clone_real" ]; then
+    if printf 'gitdir: %s\\n' "$store" 2>/dev/null > "$target/.git.soma-$rand" &&
+      mv -f "$target/.git.soma-$rand" "$target/.git" 2>/dev/null; then :; else
+      rm -f "$target/.git.soma-$rand" 2>/dev/null
+      echo "soma-agent: the clone's .git could not be rewritten to name its git folder relative to the clone (a full" \\
+        "disk?): a copy of the clone would use this clone's index and refs, so the clone failed:" \\
+        "remove $target and clone again" >&2
+      [ "$code" -ne 0 ] || code=1
+    fi
+  fi
+  worktree=$("$real" config --file "$target/$store/config" --get core.worktree 2>/dev/null)
+  case $worktree in
+    /*)
+      if [ "$(CDPATH= cd -- "$worktree" 2>/dev/null && pwd -P)" = "$clone_real" ]; then
+        # Review round 4 of #1648 — a work tree left absolute ties a copy of the clone to this one: the clone fails.
+        if ! "$real" config --file "$target/$store/config" core.worktree .. 2>/dev/null; then
+          echo "soma-agent: the git folder's core.worktree could not be made relative to the clone (a full disk?):" \\
+            "a copy of the clone would work on this clone's files, so the clone failed: remove $target and clone" \\
+            "again" >&2
+          [ "$code" -ne 0 ] || code=1
+        fi
+      fi
+      ;;
+  esac
+fi
+exit "$code"
 `;
 
 /** A turn's data connection, as the proxy uses it: frames to the main side. */
@@ -287,6 +480,7 @@ export async function startTurnProxy(options: {
   const helperPath = path.join(binDir, GIT_HELPER_NAME);
   writeExecutable(helperPath, GIT_HELPER);
   writeExecutable(path.join(binDir, 'gh'), GH_WRAPPER);
+  writeExecutable(path.join(binDir, 'git'), GIT_WRAPPER);
   if (options.selfCommand && options.selfCommand.length > 0) {
     writeExecutable(path.join(binDir, RELAY_PROGRAM), selfWrapper(options.selfCommand));
   } else {
@@ -680,7 +874,7 @@ export async function startTurnProxy(options: {
             PATH: base.PATH ? `${binDir}${path.delimiter}${base.PATH}` : binDir,
             // Nobody sits at a terminal of a node turn: git fails instead of waiting for a password.
             GIT_TERMINAL_PROMPT: '0',
-            GIT_CONFIG_COUNT: '3',
+            GIT_CONFIG_COUNT: '4',
             // An empty helper first clears the helpers git's own config names, then ours is the only one.
             GIT_CONFIG_KEY_0: 'credential.helper',
             GIT_CONFIG_VALUE_0: '',
@@ -689,6 +883,11 @@ export async function startTurnProxy(options: {
             // The helper hears the repository's path, so the main side can hold the token to it.
             GIT_CONFIG_KEY_2: 'credential.useHttpPath',
             GIT_CONFIG_VALUE_2: 'true',
+            // #1647 — no template: git copies no sample hooks into a clone or init. The CLI's sandbox refuses every write
+            // under a `.git/hooks` below the turn's folder (a hook would run outside the sandbox), so a clone in the card's
+            // folder with git's default template fails at its first sample hook.
+            GIT_CONFIG_KEY_3: 'init.templateDir',
+            GIT_CONFIG_VALUE_3: '',
           };
         },
         end: () => endTurn(turn),
