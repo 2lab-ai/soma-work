@@ -10,6 +10,12 @@
  *   path in a query is relative to the folder (no path of this host, no step out, nothing absolute);
  * - a checkout or a file asked for is inside the folder.
  *
+ * RN-9 (#1540) — a card that works in a chosen checkout (`nodePlacement.checkout`) is read there: its folder here is the
+ * checkout (its code changes, work branches, file view), each query names it as `checkout {root, path}` under a root the
+ * node's owner still allows (`allowedRootOf` — none: the card is not read), and only an agent from
+ * `NODE_CHECKOUT_AGENT_VERSION` on is asked; an artifact is read in the checkout or in the card's own folder (its
+ * uploads).
+ *
  * The answer is decoded strictly (`@soma/remote-node/node-reads`); an offline node is {@link NodeOfflineError}
  * ("노드 오프라인") — never an empty answer — and the node's refusal is {@link NodeReadRefusedError} with its reason.
  * Loaded only by the services, and only with both remote-node switches on (`services.ts`: `nodeCardReads`).
@@ -17,7 +23,7 @@
 import * as path from 'node:path';
 import type { CheckoutInput, CheckoutRead, PrHead } from '@soma/remote-node/checkout-changes';
 import type { Checkout } from '@soma/remote-node/checkout-dirs';
-import { agentAtLeast, NODE_READS_AGENT_VERSION } from '@soma/remote-node/control-frames';
+import { agentAtLeast, NODE_CHECKOUT_AGENT_VERSION, NODE_READS_AGENT_VERSION } from '@soma/remote-node/control-frames';
 import { isNodeRelativePath } from '@soma/remote-node/frames';
 import {
   decodeCheckoutDirsAnswer,
@@ -27,6 +33,7 @@ import {
   encodeNodeReadQuery,
   MAX_NODE_FILE_BYTES,
   MAX_SKIP_COMMITS,
+  type NodeReadCheckout,
   type NodeReadQuery,
 } from '@soma/remote-node/node-reads';
 import {
@@ -38,6 +45,7 @@ import {
 } from '../agent-runtime/node-placement';
 import type { NodeCardCollect } from '../code-changes/service';
 import { NodeReadError } from './hub';
+import { allowedRootOf } from './registry';
 
 /** The most bytes the 변경점 file view asks a node for (a file larger is refused, said so). */
 export const MAX_NODE_VIEW_BYTES = 1024 * 1024;
@@ -47,6 +55,8 @@ export interface NodeReadHub {
   isOnline(nodeId: string): boolean;
   /** Whether the node's agent answers reads (review R1 of #1611); absent: as online. */
   answersReads?(nodeId: string): boolean;
+  /** RN-9 — whether the node is online with an agent that works in checkouts (absent: none does). */
+  worksInCheckouts?(nodeId: string): boolean;
   read(nodeId: string, query: string, options?: { readonly maxBytes?: number }): Promise<Buffer>;
 }
 
@@ -57,6 +67,8 @@ export interface NodeReadRow {
   readonly revokedAt?: string;
   /** The agent version of the node's last hello (review R2 of #1611, G4). */
   readonly agentVersion?: string;
+  /** RN-9 — the roots its owner allows a card's chosen checkout under. */
+  readonly allowedRoots?: readonly string[];
 }
 
 /** A card as the reader sees it: its owner and its placement (a live session, or an archived one). */
@@ -68,7 +80,7 @@ export interface NodeCardLike {
 /** One node card's reads. Paths in and out are the node's (the card's `workDir` and below), never this host's. */
 export interface NodeCardReader {
   readonly nodeId: string;
-  /** The card's folder on the node (its placement's `workDir`). */
+  /** The card's folder on the node (its placement's `workDir`) — RN-9: its chosen checkout, when it has one. */
   readonly folder: string;
   online(): boolean;
   /**
@@ -140,13 +152,24 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
     if (!card.ownerId || row.owner !== card.ownerId) {
       throw new NodeReadRefusedError('the card is not its node owner’s');
     }
-    const folder = path.posix.normalize(placement.workDir);
+    const cardFolder = path.posix.normalize(placement.workDir);
     const relFolder = path.posix.isAbsolute(row.workRoot)
-      ? path.posix.relative(path.posix.normalize(row.workRoot), folder)
+      ? path.posix.relative(path.posix.normalize(row.workRoot), cardFolder)
       : '';
     if (!isNodeRelativePath(relFolder)) {
       throw new NodeReadRefusedError('the card folder is not inside the node’s work root');
     }
+    // RN-9 — a card in a chosen checkout is read there, under a root the node's owner still allows (else not at all).
+    let checkout: NodeReadCheckout | undefined;
+    if (placement.checkout !== undefined) {
+      const root = allowedRootOf(row, placement.checkout);
+      if (root === undefined) {
+        throw new NodeReadRefusedError('the card’s checkout lies under no root its node’s owner allows any more');
+      }
+      checkout = { root, path: placement.checkout.path };
+    }
+    const folder = checkout?.path ?? cardFolder;
+    const scope = checkout !== undefined ? { checkout } : {};
     const nodePath = (rel: string) => (rel === '.' ? folder : path.posix.join(folder, rel));
     const checkoutOf = (dir: string) => {
       const rel = inside(folder, dir);
@@ -157,6 +180,10 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
     const ask = async (query: NodeReadQuery, maxBytes?: number): Promise<Buffer> => {
       const text = encodeNodeReadQuery(query);
       if (!deps.hub.isOnline(nodeId)) throw new NodeOfflineError();
+      // RN-9 — a read of a checkout only to an agent that works in checkouts (an older one refuses the field).
+      if (query.checkout !== undefined && deps.hub.worksInCheckouts?.(nodeId) !== true) {
+        throw new NodeReadsUnsupportedError();
+      }
       try {
         return await deps.hub.read(nodeId, text, maxBytes !== undefined ? { maxBytes } : undefined);
       } catch (error) {
@@ -171,12 +198,19 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       nodeId,
       folder,
       online: () => deps.hub.isOnline(nodeId),
-      answersReads: () =>
-        deps.hub.isOnline(nodeId)
+      answersReads: () => {
+        const online = deps.hub.isOnline(nodeId);
+        const reads = online
           ? (deps.hub.answersReads?.(nodeId) ?? true)
-          : agentAtLeast(deps.nodes(nodeId)?.agentVersion ?? '', NODE_READS_AGENT_VERSION),
+          : agentAtLeast(deps.nodes(nodeId)?.agentVersion ?? '', NODE_READS_AGENT_VERSION);
+        if (!reads || checkout === undefined) return reads;
+        // RN-9 — a checkout card's reads name its checkout: an agent from 0.4.0 on (live hello, else the row's last).
+        return online
+          ? deps.hub.worksInCheckouts?.(nodeId) === true
+          : agentAtLeast(deps.nodes(nodeId)?.agentVersion ?? '', NODE_CHECKOUT_AGENT_VERSION);
+      },
       async listCheckoutDirs() {
-        const answer = decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: relFolder }));
+        const answer = decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: relFolder, ...scope }));
         return { dirs: answer.dirs.map(nodePath), complete: answer.complete };
       },
       async checkoutChanges(input) {
@@ -188,6 +222,7 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
             kind: 'checkout-read',
             folder: relFolder,
             dir,
+            ...scope,
             ...(input.sessionStartedAt !== undefined
               ? { startedAt: Math.max(0, Math.floor(input.sessionStartedAt)) }
               : {}),
@@ -204,7 +239,7 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
         return read;
       },
       async workBranches() {
-        const found = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: relFolder }));
+        const found = decodeCheckoutsAnswer(await ask({ kind: 'checkouts', folder: relFolder, ...scope }));
         return {
           checkouts: found.checkouts.map((c) => ({
             dir: nodePath(c.dir),
@@ -221,20 +256,21 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       },
       async containsCommit(dir, sha) {
         const rel = checkoutOf(dir);
-        return decodeContainsAnswer(await ask({ kind: 'contains', folder: relFolder, dir: rel, sha }));
+        return decodeContainsAnswer(await ask({ kind: 'contains', folder: relFolder, dir: rel, sha, ...scope }));
       },
       async readFile(rel, max = MAX_NODE_VIEW_BYTES) {
         if (typeof rel !== 'string' || !isNodeRelativePath(rel)) {
           throw new NodeReadRefusedError('the path is not inside the card folder');
         }
-        return ask({ kind: 'file', folder: relFolder, path: rel, max }, max);
+        return ask({ kind: 'file', folder: relFolder, path: rel, max, ...scope }, max);
       },
       async artifactBytes(filePath) {
-        const rel = inside(folder, filePath);
+        // RN-9 — in the checkout (where the CLI works) or in the card's own folder (its uploads).
+        const inCheckout = checkout !== undefined ? inside(checkout.path, filePath) : undefined;
+        const rel = inCheckout ?? inside(cardFolder, filePath);
         if (rel === undefined || rel === '.') return null;
-        return ask({ kind: 'file', folder: relFolder, path: rel, max: MAX_NODE_FILE_BYTES }, MAX_NODE_FILE_BYTES).catch(
-          () => null,
-        );
+        const query = { kind: 'file' as const, folder: relFolder, path: rel, max: MAX_NODE_FILE_BYTES };
+        return ask(inCheckout !== undefined ? { ...query, ...scope } : query, MAX_NODE_FILE_BYTES).catch(() => null);
       },
     };
   };

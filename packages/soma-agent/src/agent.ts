@@ -69,7 +69,7 @@ import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import WebSocket from 'ws';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from './backoff';
-import { checkNodeCheckout, protectedLinkTargets } from './checkout';
+import { checkNodeCheckout, type NodeCheckoutTarget, protectedLinkTargets } from './checkout';
 import type { CliCache } from './cli-cache';
 import {
   type AgentLock,
@@ -313,6 +313,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const wsOrigin = webSocketOrigin(credentials.url);
   const processStartedAt = processStartTime(process.pid) ?? '';
   const gatePath = `${paths.run}/${GATE_NAME}`;
+  // RN-9 (#1540, D6) — a card's chosen checkout, checked on this disk (`checkout.ts`): at each spawn, and before each
+  // read of it (`node-reads.ts` — the 변경점 of a checkout card).
+  const checkCheckout = (checkout: NodeCheckoutTarget) =>
+    checkNodeCheckout(checkout, {
+      ...(cliEnv.HOME ? { home: cliEnv.HOME } : {}),
+      agentHome: paths.home,
+      ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
+      // Review R3 R3 — the checkout's configured programs are looked up in the CLI's PATH.
+      ...(cliEnv.PATH !== undefined ? { programPath: cliEnv.PATH } : {}),
+    });
   const sweepHooks = {
     table: hooks.table,
     listSession: hooks.listSession,
@@ -835,14 +845,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       },
       workRoot: credentials.workRoot,
       // RN-9 (#1540, D6) — a card's chosen checkout, checked on this disk at this spawn (`checkout.ts`).
-      checkCheckout: (checkout) =>
-        checkNodeCheckout(checkout, {
-          ...(cliEnv.HOME ? { home: cliEnv.HOME } : {}),
-          agentHome: paths.home,
-          ...(credentials.workRoot ? { workRoot: credentials.workRoot } : {}),
-          // Review R3 R3 — the checkout's configured programs are looked up in the CLI's PATH.
-          ...(cliEnv.PATH !== undefined ? { programPath: cliEnv.PATH } : {}),
-        }),
+      checkCheckout,
       // #1533 — the node profile: the turn's plugin copies, its project config root and its uploads, made here. The
       // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
       // (where the CLI works and the turn writes) named, the uploads still in the card's folder.
@@ -1034,7 +1037,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (socket.readyState === WebSocket.OPEN) socket.send(encodeControlFrame(frame));
     };
     // RN-7 (#1538) — the main side's reads of a card folder on this connection: each answered at once, never dropped.
-    const reads = createNodeReadServer({ workRoot: credentials.workRoot, send, log });
+    const reads = createNodeReadServer({ workRoot: credentials.workRoot, checkCheckout, send, log });
     const abandon = (why: string) => {
       lastError = why;
       log(`control: ${why}`);

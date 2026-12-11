@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
-import { isCanonicalNodePath } from '@soma/remote-node/frames';
+import { isCanonicalNodePath, isNodeCheckout } from '@soma/remote-node/frames';
 import { Logger } from '../logger';
 
 export const REMOTE_NODES_FILE = 'remote-nodes.json';
@@ -64,6 +64,22 @@ export const MAX_ALLOWED_ROOTS = 16;
 /** RN-9 — an allowed root a node row may hold: a canonical absolute node path, not `/`. */
 function isAllowedRoot(value: unknown): value is string {
   return typeof value === 'string' && value !== '/' && isCanonicalNodePath(value);
+}
+
+/**
+ * RN-9 — the allowed root of `row` a card's checkout lies in now: the one it was chosen under while that is still
+ * allowed, else (review fable 7 — that root taken back) the deepest allowed root that still holds it; undefined when none
+ * does. The node turns (each spawn) and the node reads (each card read) both ask it.
+ */
+export function allowedRootOf(
+  row: { readonly allowedRoots?: readonly string[] },
+  checkout: { readonly root: string; readonly path: string },
+): string | undefined {
+  const roots = row.allowedRoots ?? [];
+  if (roots.includes(checkout.root)) return checkout.root;
+  return [...roots]
+    .filter((root) => isNodeCheckout({ root, path: checkout.path }))
+    .sort((a, b) => b.length - a.length)[0];
 }
 
 /** RN-9 — an allowed root was not changed: not the node's owner, no such (live) node, a bad path, or past the cap. */

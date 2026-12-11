@@ -1,0 +1,129 @@
+/**
+ * RN-9 (#1540) × RN-7 (#1538) — a card that works in a chosen checkout has its reads answered from that checkout: a
+ * query's `checkout {root, path}` is read only once it passes this node's own check (the one a spawn there passes —
+ * `checkNodeCheckout`, injected here), and the checkout then stands where the card folder stood: its checkouts, its
+ * changes, a file of it opened step by step from the open allowed root (no link followed). No check, a failed check, or
+ * a check of another folder: refused, nothing read.
+ */
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { ControlFrame } from '@soma/remote-node/control-frames';
+import {
+  decodeCheckoutDirsAnswer,
+  decodeCheckoutReadAnswer,
+  decodeContainsAnswer,
+  type NodeReadQuery,
+} from '@soma/remote-node/node-reads';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { answerNodeRead, createNodeReadServer, NodeReadRefusedError, type ReadCheckoutCheck } from '../node-reads';
+
+let root: string;
+let workRoot: string;
+let allowed: string;
+let repo: string;
+let head: string;
+
+const BASE_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+    cwd,
+    env: BASE_ENV,
+    stdio: 'pipe',
+  })
+    .toString()
+    .trim();
+}
+
+beforeEach(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'node-reads-checkout-')));
+  workRoot = path.join(root, 'soma-work');
+  fs.mkdirSync(path.join(workRoot, 'card-1'), { recursive: true });
+  allowed = path.join(root, 'src');
+  repo = path.join(allowed, 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  git(repo, ['init', '-q', '-b', 'main']);
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\n');
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-q', '-m', 'init']);
+  git(repo, ['checkout', '-q', '-b', 'feat/checkout']);
+  git(repo, ['remote', 'add', 'origin', 'https://github.com/owner/repo.git']);
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\nTWO\n');
+  head = git(repo, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(root, 'outside.txt'), 'outside the allowed root');
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** A check that passes the checkout as it is (the node's real one is `checkNodeCheckout`, run by the agent). */
+function passing(asked: Array<{ root: string; path: string }> = []): ReadCheckoutCheck {
+  return async (checkout) => {
+    asked.push({ root: checkout.root, path: checkout.path });
+    return { path: checkout.path };
+  };
+}
+
+const inCheckout = (query: NodeReadQuery): NodeReadQuery => ({ ...query, checkout: { root: allowed, path: repo } });
+
+describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
+  it('reads the checkout once it passed the node’s check: its checkouts, its changes, a commit, a file', async () => {
+    const asked: Array<{ root: string; path: string }> = [];
+    const ask = (query: NodeReadQuery) =>
+      answerNodeRead(inCheckout(query), { workRoot, checkCheckout: passing(asked) });
+    expect(decodeCheckoutDirsAnswer(await ask({ kind: 'checkout-dirs', folder: 'card-1' }))).toEqual({
+      dirs: ['.'],
+      complete: true,
+    });
+    const read = decodeCheckoutReadAnswer(await ask({ kind: 'checkout-read', folder: 'card-1', dir: '.' }));
+    expect(read).toMatchObject({ repo: 'owner/repo', branch: 'feat/checkout', head });
+    expect(read?.uncommitted.files).toEqual([expect.objectContaining({ path: 'a.txt', status: 'modified' })]);
+    expect(decodeContainsAnswer(await ask({ kind: 'contains', folder: 'card-1', dir: '.', sha: head }))).toBe(true);
+    expect((await ask({ kind: 'file', folder: 'card-1', path: 'a.txt', max: 1024 })).toString()).toBe('one\nTWO\n');
+    // Every read checked the checkout first — the very root and path the query named.
+    expect(asked).toEqual(Array(4).fill({ root: allowed, path: repo }));
+  });
+
+  it('refuses with no check, a failed check (its reason said) or a check of another folder — nothing read', async () => {
+    const query = inCheckout({ kind: 'file', folder: 'card-1', path: 'a.txt', max: 1024 });
+    const refusal = (check?: ReadCheckoutCheck) =>
+      answerNodeRead(query, { workRoot, ...(check ? { checkCheckout: check } : {}) }).catch((error: Error) => error);
+    const none = await refusal();
+    expect(none).toBeInstanceOf(NodeReadRefusedError);
+    expect((none as Error).message).toMatch(/does not read a chosen checkout/);
+    const failed = await refusal(async () => ({ problem: 'the folder is not the top of its git checkout' }));
+    expect(failed).toBeInstanceOf(NodeReadRefusedError);
+    expect((failed as Error).message).toMatch(/not the top of its git checkout/);
+    const other = await refusal(async () => ({ path: allowed }));
+    expect(other).toBeInstanceOf(NodeReadRefusedError);
+  });
+
+  it('a file of the checkout is opened from the open allowed root: a link on the way is not followed', async () => {
+    fs.symlinkSync(path.join(root, 'outside.txt'), path.join(repo, 'leak.txt'));
+    const read = await answerNodeRead(inCheckout({ kind: 'file', folder: 'card-1', path: 'leak.txt', max: 1024 }), {
+      workRoot,
+      checkCheckout: passing(),
+    }).catch((error: Error) => error);
+    expect(read).toBeInstanceOf(NodeReadRefusedError);
+    expect(String((read as Error).message)).not.toContain('outside the allowed root');
+  });
+
+  it('the read server hands the node’s check to every read (a server with none reads no checkout)', async () => {
+    const sent: ControlFrame[] = [];
+    const query = JSON.stringify(inCheckout({ kind: 'file', folder: 'card-1', path: 'a.txt', max: 1024 }));
+    const server = createNodeReadServer({ workRoot, checkCheckout: passing(), send: (f) => sent.push(f) });
+    server.take({ type: 'read', id: 1, query });
+    const without = createNodeReadServer({ workRoot, send: (f) => sent.push(f) });
+    without.take({ type: 'read', id: 2, query });
+    for (let i = 0; i < 200 && sent.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    server.close();
+    without.close();
+    const piece = sent.find((f) => f.type === 'read-piece' && f.id === 1);
+    expect(piece && piece.type === 'read-piece' ? Buffer.from(piece.data, 'base64').toString() : piece).toBe(
+      'one\nTWO\n',
+    );
+    expect(sent.find((f) => f.type === 'read-failed' && f.id === 2)).toBeDefined();
+  });
+});

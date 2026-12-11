@@ -223,6 +223,48 @@ describe('RN-9 — the node-turn port and a chosen checkout', () => {
     expect((nodeEnd as { received: Array<{ type?: string }> }).received.some((f) => f.type === 'spawn')).toBe(false);
   });
 
+  it('merge with RN-8: the agent came back older than 0.4.0 while the data channel opened — the spawn never goes', async () => {
+    let release: (channel: FrameChannel) => void = () => {};
+    let nodeEnd: { received: unknown[] } | undefined;
+    let current = true;
+    const slow = createNodeTurns({
+      hub: {
+        openChannel: () =>
+          new Promise<FrameChannel>((resolve) => {
+            const { main, node } = channelPair();
+            nodeEnd = node;
+            release = () => resolve(main);
+          }),
+        isOnline: () => true,
+        worksInCheckouts: () => current,
+      },
+      tokens,
+      git,
+      nodes: (id) => rows[id],
+      notifyOwner: async () => undefined,
+      cliVersion: '2.1.321',
+      sdkVersion: '0.3.1',
+      models: () => ['claude-sonnet-4-5'],
+    });
+    const prepared = slow.prepare({
+      sessionOwner: OWNER,
+      sessionKey: SESSION,
+      placement: PLACEMENT as never,
+      mainEnv: MAIN_ENV,
+      speaker: OWNER,
+    });
+    const child = prepared.factory(spawnOptions(prepared.env, prepared.cwd));
+    const errors: Error[] = [];
+    child.on('error', (error: Error) => errors.push(error));
+    await waitFor(() => nodeEnd, 'the channel to be asked for');
+    current = false;
+    release(undefined as never);
+    await waitFor(() => errors.length > 0, 'the failure');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(errors[0].message).toMatch(/에이전트/);
+    expect((nodeEnd as { received: Array<{ type?: string }> }).received.some((f) => f.type === 'spawn')).toBe(false);
+  });
+
   it('review fable 7: its root taken back, but another allowed root holds the checkout — it runs, under that root', async () => {
     rows.node_a = { ...rows.node_a, allowedRoots: [CHECKOUT.path] };
     const prepared = prepare();

@@ -12,6 +12,11 @@
  *   other checkout at all — the scans included;
  * - a file is opened step by step from the open work root, never through a link, a regular file with one name only, at
  *   most the size asked for (`readAnchored`);
+ * - RN-9 (#1540) — a card that works in a chosen checkout is read there (the query's `checkout {root, path}`) only once
+ *   the checkout passes this node's own check, the very one a spawn there passes (`checkNodeCheckout`: the root its own
+ *   real path and no place this node keeps closed, the checkout its own real path, the top of a git checkout whose git
+ *   runs nothing a turn wrote); the checkout then stands where the card folder stood (a file opened step by step from
+ *   the open allowed root);
  * - git is an absolute one from the system folders with the system PATH (`system-git.ts`), never one on the agent's
  *   PATH (review R1 of #1611, F3), and every subprocess (git, the anchored read) has its own timeout. Nothing a turn
  *   wrote into a checkout runs: the runner turns off hooks, fsmonitor, pagers, external diffs and textconv on every call
@@ -48,6 +53,7 @@ import {
   MAX_NODE_READ_ANSWER_BYTES,
   MAX_NODE_READ_DIRS,
   MAX_NODE_READ_PIECE_BYTES,
+  type NodeReadCheckout,
   type NodeReadQuery,
   NodeReadShapeError,
 } from '@soma/remote-node/node-reads';
@@ -206,13 +212,42 @@ function answer(value: unknown): Buffer {
   return bytes;
 }
 
+/** RN-9 — this node's check of a card's chosen checkout, as at a spawn (`checkout.ts` `checkNodeCheckout`). */
+export type ReadCheckoutCheck = (checkout: {
+  readonly root: string;
+  readonly path: string;
+}) => Promise<{ readonly path: string } | { readonly problem: string }>;
+
+/** RN-9 — the checkout a query names, once it passed this node's check (else refused, naming why). */
+async function checkedCheckout(checkout: NodeReadCheckout, check: ReadCheckoutCheck | undefined): Promise<string> {
+  if (!check) throw refused('this node does not read a chosen checkout');
+  const answer = await check(checkout);
+  if ('problem' in answer) throw refused(`the card's checkout is not read: ${answer.problem}`);
+  if (answer.path !== checkout.path) throw refused('the card’s checkout is not the folder checked');
+  return answer.path;
+}
+
 /** The answer to `query` about this node's work root `workRoot`, as bytes; throws {@link NodeReadRefusedError}. */
 export async function answerNodeRead(
   query: NodeReadQuery,
-  options: { readonly workRoot: string; readonly git?: NodeGit },
+  options: { readonly workRoot: string; readonly git?: NodeGit; readonly checkCheckout?: ReadCheckoutCheck },
 ): Promise<Buffer> {
-  const folder = resolveCardFolder(options.workRoot, query.folder);
-  if (query.kind === 'file') return readCardFile(options.workRoot, query.folder, query.path, query.max);
+  const checkout = query.checkout;
+  const folder =
+    checkout !== undefined
+      ? await checkedCheckout(checkout, options.checkCheckout)
+      : resolveCardFolder(options.workRoot, query.folder);
+  if (query.kind === 'file') {
+    return checkout !== undefined
+      ? readFileUnder(
+          checkout.root,
+          'allowed root',
+          stepsOf(path.relative(checkout.root, folder)),
+          query.path,
+          query.max,
+        )
+      : readFileUnder(options.workRoot, 'work root', stepsOf(query.folder), query.path, query.max);
+  }
   const git = options.git ?? nodeGit();
   if (!git) throw refused('this node has no git 2.41+ in its system folders');
   switch (query.kind) {
@@ -261,16 +296,30 @@ export async function answerNodeRead(
   }
 }
 
-/** The bytes of `rel` in the card folder, opened step by step from the open work root (see the module comment). */
-async function readCardFile(workRoot: string, folder: string, rel: string, max: number): Promise<Buffer> {
+/** The steps of a relative path (none for the folder itself). */
+function stepsOf(rel: string): string[] {
+  return rel === '' || rel === '.' ? [] : rel.split('/');
+}
+
+/**
+ * The bytes of `rel` in the card folder (or, RN-9, the card's checkout), opened step by step from the open `anchor` —
+ * the work root, or the checkout's allowed root — down `folderSteps` (see the module comment).
+ */
+async function readFileUnder(
+  anchor: string,
+  anchorName: string,
+  folderSteps: readonly string[],
+  rel: string,
+  max: number,
+): Promise<Buffer> {
   let fd: number;
   try {
-    fd = fs.openSync(fs.realpathSync.native(workRoot), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    fd = fs.openSync(fs.realpathSync.native(anchor), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
   } catch {
-    throw refused('the work root could not be opened on this node');
+    throw refused(`the ${anchorName} could not be opened on this node`);
   }
   try {
-    const { size, data } = await readAnchored(fd, [...folder.split('/'), ...rel.split('/')], 0, max, {
+    const { size, data } = await readAnchored(fd, [...folderSteps, ...rel.split('/')], 0, max, {
       singleName: true,
     });
     if (size > max) throw refused(`the file is larger than ${max} bytes`);
@@ -287,6 +336,8 @@ async function readCardFile(workRoot: string, folder: string, rel: string, max: 
 
 export interface NodeReadServerOptions {
   readonly workRoot: string;
+  /** RN-9 — this node's check of a card's chosen checkout (absent: no checkout is read). */
+  readonly checkCheckout?: ReadCheckoutCheck;
   /** Send a frame on the control connection the reads came on. */
   readonly send: (frame: ControlFrame) => void;
   readonly maxHeld?: number;
@@ -351,7 +402,10 @@ export function createNodeReadServer(options: NodeReadServerOptions): NodeReadSe
       return fail(id, error instanceof NodeReadShapeError ? error.message : 'the query is off its shape');
     }
     working.add(id);
-    void answerNodeRead(query, { workRoot: options.workRoot })
+    void answerNodeRead(query, {
+      workRoot: options.workRoot,
+      ...(options.checkCheckout ? { checkCheckout: options.checkCheckout } : {}),
+    })
       .then((bytes) => {
         working.delete(id);
         sendFrom(id, bytes, 0);

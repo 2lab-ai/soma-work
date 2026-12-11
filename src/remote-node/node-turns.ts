@@ -88,6 +88,7 @@ import { GitCredentialRefusedError, type GitCredentials } from './git-credential
 import type { ChannelRequest } from './hub';
 import { createApiEndpoint } from './llm-proxy';
 import { type ConnectRelayedServer, connectRelayedServer, createMcpRelayEndpoint } from './mcp-relay';
+import { allowedRootOf } from './registry';
 import { gateSdkMcpServers } from './sdk-mcp-gate';
 import { deferredChannel, splitTurnChannel } from './turn-channel';
 import type { TurnBinding, TurnTokens } from './turn-tokens';
@@ -146,18 +147,6 @@ export const CHECKOUT_AGENT_TOO_OLD =
 /** RN-9 — the words when a card's checkout lies under no root the node's owner allows any more. */
 export const CHECKOUT_ROOT_NOT_ALLOWED =
   '이 카드가 고른 체크아웃이 노드의 허용 루트 안에 있지 않습니다 — 노드 주인이 `node root add`로 그 루트를 다시 허용하면 돕니다';
-
-/**
- * RN-9 — the allowed root of `row` the checkout lies in now: the one it was chosen under while that is still allowed,
- * else (review fable 7 — that root taken back) the deepest allowed root that still holds it; undefined when none does.
- */
-function allowedRootOf(row: NodeRow, checkout: { readonly root: string; readonly path: string }): string | undefined {
-  const roots = row.allowedRoots ?? [];
-  if (roots.includes(checkout.root)) return checkout.root;
-  return [...roots]
-    .filter((root) => isNodeCheckout({ root, path: checkout.path }))
-    .sort((a, b) => b.length - a.length)[0];
-}
 
 /** #1534 (V5.6) — what the node's owner is told before a turn someone else started reaches their node. */
 export interface NodeTurnNotice {
