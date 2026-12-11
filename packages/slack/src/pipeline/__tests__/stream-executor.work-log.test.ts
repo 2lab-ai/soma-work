@@ -646,19 +646,23 @@ describe('StreamExecutor — a notice after narration is the error the session k
     readonly retryAfterMs?: number;
   }
 
+  const POOL_PREFIX = 'Claude pool rate-limited (surfaced as turn content): ';
+  const POOL_NOTICE =
+    'API Error: Request rejected (429) · All 6 eligible accounts are rate-limited right now; retry in 600s.';
+
   const CASES: readonly NoticeAfterNarration[] = [
     {
       guard: 'pool rate limit',
-      prefix: 'Claude pool rate-limited (surfaced as turn content): ',
-      notice: 'API Error: Request rejected (429) · All 6 eligible accounts are rate-limited right now; retry in 600s.',
+      prefix: POOL_PREFIX,
+      notice: POOL_NOTICE,
       oneBlock: false,
       retryAfterMs: 600_000,
     },
     {
       // The narration names a wait of its own: the retry waits what the notice says, not the first "retry in" of the text.
       guard: 'pool rate limit after narration with its own retry time',
-      prefix: 'Claude pool rate-limited (surfaced as turn content): ',
-      notice: 'API Error: Request rejected (429) · All 6 eligible accounts are rate-limited right now; retry in 600s.',
+      prefix: POOL_PREFIX,
+      notice: POOL_NOTICE,
       narration: 'I will retry in 2 minutes if this fails.',
       oneBlock: false,
       retryAfterMs: 600_000,
@@ -717,6 +721,39 @@ describe('StreamExecutor — a notice after narration is the error the session k
       if (retryAfterMs !== undefined) expect(result.retryAfterMs).toBe(retryAfterMs);
     });
   }
+
+  // Narration and notice on ONE line, longer than the 200-char excerpt and padded so that its 200th character is
+  // the first digit of the retry time. Its first 200 characters read "… retry in 6": still a pool rejection to the
+  // predicate, and a 6 s wait to the parser — so the wait is read from the whole line and the excerpt keeps the end.
+  it('pool rate limit, narration and notice on one over-long line: the wait and the kept error are the notice’s', async () => {
+    const line = `${'Reading the three service manifests the deployment configuration references'.padEnd(
+      200 - POOL_NOTICE.indexOf('600s.') - 2,
+      '.',
+    )} ${POOL_NOTICE}`;
+    expect(line.includes('\n')).toBe(false);
+    expect(line.slice(0, 200).endsWith('retry in 6')).toBe(true);
+    const deps = createDeps(() =>
+      (async function* () {
+        yield { type: 'assistant_delta', text: line };
+        yield { type: 'result', stopReason: 'end_turn', finalText: line };
+      })(),
+    );
+    const executor = new StreamExecutor(deps);
+    const handleError = spyOnHandleError(executor);
+    const session = createSession(LOG_MINIMAL);
+
+    const result = await executor.execute(createParams(session));
+    await settle();
+
+    expect(handleError).toHaveBeenCalledTimes(1);
+    const thrown = String((handleError.mock.calls[0]?.[0] as Error).message);
+    expect({ retryAfterMs: result.retryAfterMs, thrown, kept: session.lastTurnError?.text }).toEqual({
+      retryAfterMs: 600_000,
+      thrown: `${POOL_PREFIX}${line.slice(-200)}`,
+      kept: `${POOL_PREFIX}${line.slice(-200)}`,
+    });
+    expect(thrown.endsWith('retry in 600s.')).toBe(true);
+  });
 });
 
 describe('StreamExecutor — the threshold checker gets the turn work-log sink', () => {

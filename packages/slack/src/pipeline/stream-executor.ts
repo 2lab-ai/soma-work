@@ -1053,28 +1053,44 @@ function textIndicatesEmptyContentBlock400(text: unknown): boolean {
 }
 
 /**
+ * The first line of `text` that `matches`, whole: trimmed, never cut. Anything parsed out of a notice (a retry time)
+ * is read from this line, not from the excerpt {@link guardNoticeLine} cuts for display — a cut can stop inside a
+ * number.
+ */
+export function matchedNoticeLine(
+  text: string | null | undefined,
+  matches: (line: string) => boolean,
+): string | undefined {
+  return String(text ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line.length > 0 && matches(line));
+}
+
+/**
  * What a content guard puts after the prefix of the error it throws: the first line of `text` that `matches` — the
  * notice itself, not whatever the turn text started with — because only the first line of an error is kept as the
  * error a turn ended on (`turnErrorLine`), so the line that carries the notice must come first.
  *
- * At most `maxChars`. A matching line longer than that keeps its start while the start still matches, else its end
- * (narration and notice on one line). When no single line matches (a notice split over lines), the end of the text on
- * one line: a leak is what the turn ended on. An end is cut only after secrets are masked — the masking an error gets
- * later recognizes a credential whose end was cut off, not one whose start is gone.
+ * At most `maxChars`, and for display only. A matching line longer than that keeps its END while the end still
+ * matches (narration and notice on one line): the notice is what the turn ended on, and a kept start can stop inside
+ * it ("retry in 6" of "retry in 600s"). Else its start, when the start matches (a notice followed by other text —
+ * its reset time stays readable). Else the end. When no single line matches (a notice split over lines), the end of
+ * the text on one line. An end is cut only after secrets are masked — the masking an error gets later recognizes a
+ * credential whose end was cut off, not one whose start is gone.
  */
 export function guardNoticeLine(
   text: string | null | undefined,
   matches: (line: string) => boolean,
   maxChars: number,
 ): string {
-  const whole = String(text ?? '');
-  const notice = whole
-    .split('\n')
-    .map((line) => line.trim())
-    .find((line) => line.length > 0 && matches(line));
-  if (notice === undefined) return endOfText(whole, maxChars);
+  const notice = matchedNoticeLine(text, matches);
+  if (notice === undefined) return endOfText(String(text ?? ''), maxChars);
+  if (Array.from(notice).length <= maxChars) return notice;
+  const end = endOfText(notice, maxChars);
+  if (matches(end)) return end;
   const start = Array.from(notice).slice(0, maxChars).join('');
-  return start === notice || matches(start) ? start : endOfText(notice, maxChars);
+  return matches(start) ? start : end;
 }
 
 /** The last `maxChars` characters of `text` on one line, secrets masked before the cut. */
@@ -3223,14 +3239,18 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // triggering a futile rotation.
       if (textMayBeTransportError && textIndicatesRetryableRateLimit(guardText)) {
         const notice = guardNoticeLine(guardText, textIndicatesRetryableRateLimit, 200);
-        // The wait is the notice's own: narration before it can name another
-        // ("I will retry in 2 minutes"). The whole text is the fallback for an
-        // excerpt whose cut lost the hint.
-        const delayMs = boundRateLimitDelayMs(parseRetryAfterMs(notice) ?? parseRetryAfterMs(guardText));
+        // The wait is the notice's own, read from the WHOLE line that carries
+        // it: narration before the notice can name another ("I will retry in 2
+        // minutes"), and the excerpt above is cut for display — a cut inside
+        // "retry in 600s" reads as a 6 s wait. With no single matching line (a
+        // notice split over lines) the whole text is read, as before.
+        const delayMs = boundRateLimitDelayMs(
+          parseRetryAfterMs(matchedNoticeLine(guardText, textIndicatesRetryableRateLimit) ?? guardText),
+        );
         this.logger.warn('Pool rate-limit surfaced as turn content — converting to timed-retry path', {
           sessionKey,
           delayMs,
-          preview: notice.slice(0, 120),
+          preview: notice,
         });
         const rlError = new Error(`Claude pool rate-limited (surfaced as turn content): ${notice}`);
         (rlError as { poolRateLimitRetryMs?: number }).poolRateLimitRetryMs = delayMs;
@@ -3257,7 +3277,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const notice = guardNoticeLine(guardText, textIndicatesUsageLimit, 200);
         this.logger.warn('Usage limit surfaced as turn content — converting to rotation path', {
           sessionKey,
-          preview: notice.slice(0, 120),
+          preview: notice,
         });
         const capError = new Error(`Claude usage limit hit (surfaced as turn content): ${notice}`);
         (capError as { usageLimitFromContent?: boolean }).usageLimitFromContent = true;
@@ -3284,7 +3304,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const notice = guardNoticeLine(guardText, textIndicatesPromptTooLong, 200);
         this.logger.warn('Prompt-too-long surfaced as turn content — converting to fallback-compact path', {
           sessionKey,
-          preview: notice.slice(0, 120),
+          preview: notice,
         });
         throw new Error(`Prompt is too long (surfaced as turn content): ${notice}`);
       }
