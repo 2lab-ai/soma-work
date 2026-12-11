@@ -619,6 +619,143 @@ describe('StreamExecutor — a leak after narration still reaches the recovery r
   });
 });
 
+/**
+ * The content guards match a notice anywhere in the turn text, and the session
+ * keeps only the first line of the error they throw (`lastTurnError`). The
+ * error must therefore be built from the notice, not from the start of the
+ * text: with narration first, the kept error was the narration and the notice
+ * (with its retry time) was gone.
+ */
+describe('StreamExecutor — a notice after narration is the error the session keeps', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  interface NoticeAfterNarration {
+    readonly guard: string;
+    readonly prefix: string;
+    readonly notice: string;
+    /** What the model wrote before the notice (`NARRATION` when left out). */
+    readonly narration?: string;
+    /** Whether narration and notice arrive as one text block (two lines) or as two blocks around a tool call. */
+    readonly oneBlock: boolean;
+    readonly retryAfterMs?: number;
+  }
+
+  const POOL_PREFIX = 'Claude pool rate-limited (surfaced as turn content): ';
+  const POOL_NOTICE =
+    'API Error: Request rejected (429) · All 6 eligible accounts are rate-limited right now; retry in 600s.';
+
+  const CASES: readonly NoticeAfterNarration[] = [
+    {
+      guard: 'pool rate limit',
+      prefix: POOL_PREFIX,
+      notice: POOL_NOTICE,
+      oneBlock: false,
+      retryAfterMs: 600_000,
+    },
+    {
+      // The narration names a wait of its own: the retry waits what the notice says, not the first "retry in" of the text.
+      guard: 'pool rate limit after narration with its own retry time',
+      prefix: POOL_PREFIX,
+      notice: POOL_NOTICE,
+      narration: 'I will retry in 2 minutes if this fails.',
+      oneBlock: false,
+      retryAfterMs: 600_000,
+    },
+    {
+      guard: 'usage limit',
+      prefix: 'Claude usage limit hit (surfaced as turn content): ',
+      notice: 'You’ve hit your limit · resets 9pm (Asia/Seoul)',
+      oneBlock: false,
+    },
+    {
+      guard: 'prompt too long',
+      prefix: 'Prompt is too long (surfaced as turn content): ',
+      notice: 'Prompt is too long',
+      oneBlock: true,
+    },
+    {
+      guard: 'empty text block 400',
+      prefix: 'API error surfaced as turn content: ',
+      notice:
+        'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"messages: text content blocks must be non-empty"},"request_id":"req_x"}',
+      oneBlock: true,
+    },
+  ];
+
+  for (const { guard, prefix, notice, narration = NARRATION, oneBlock, retryAfterMs } of CASES) {
+    it(`${guard}: the thrown error and lastTurnError carry the notice, not the narration`, async () => {
+      const deps = createDeps(() =>
+        (async function* () {
+          if (oneBlock) {
+            yield { type: 'assistant_delta', text: `${narration}\n${notice}` };
+            yield { type: 'result', stopReason: 'end_turn', finalText: `${narration}\n${notice}` };
+            return;
+          }
+          yield { type: 'assistant_delta', text: narration };
+          yield { type: 'tool_call', toolCallId: 'tu_1', name: 'Read', input: {} };
+          yield { type: 'tool_result', toolCallId: 'tu_1', content: [{ type: 'text', text: 'ok' }] };
+          yield { type: 'assistant_delta', text: notice };
+          yield { type: 'result', stopReason: 'end_turn', finalText: notice };
+        })(),
+      );
+      const executor = new StreamExecutor(deps);
+      // The real handleError runs: it is what records `lastTurnError`.
+      const handleError = spyOnHandleError(executor);
+      // A recent repair stamp keeps the empty-block guard off the transcript files.
+      const session = createSession(LOG_MINIMAL, { transcriptRepairAttemptedAtMs: Date.now() });
+
+      const result = await executor.execute(createParams(session));
+      await settle();
+
+      expect(handleError).toHaveBeenCalledTimes(1);
+      expect({
+        thrown: String((handleError.mock.calls[0]?.[0] as Error).message),
+        kept: session.lastTurnError?.text,
+      }).toEqual({ thrown: `${prefix}${notice}`, kept: `${prefix}${notice}` });
+      if (retryAfterMs !== undefined) expect(result.retryAfterMs).toBe(retryAfterMs);
+    });
+  }
+
+  // Narration and notice on ONE line, longer than the 200-char excerpt and padded so that its 200th character is
+  // the first digit of the retry time. Its first 200 characters read "… retry in 6": still a pool rejection to the
+  // predicate, and a 6 s wait to the parser — so the wait is read from the whole line and the excerpt keeps the end.
+  it('pool rate limit, narration and notice on one over-long line: the wait and the kept error are the notice’s', async () => {
+    const line = `${'Reading the three service manifests the deployment configuration references'.padEnd(
+      200 - POOL_NOTICE.indexOf('600s.') - 2,
+      '.',
+    )} ${POOL_NOTICE}`;
+    expect(line.includes('\n')).toBe(false);
+    expect(line.slice(0, 200).endsWith('retry in 6')).toBe(true);
+    const deps = createDeps(() =>
+      (async function* () {
+        yield { type: 'assistant_delta', text: line };
+        yield { type: 'result', stopReason: 'end_turn', finalText: line };
+      })(),
+    );
+    const executor = new StreamExecutor(deps);
+    const handleError = spyOnHandleError(executor);
+    const session = createSession(LOG_MINIMAL);
+
+    const result = await executor.execute(createParams(session));
+    await settle();
+
+    expect(handleError).toHaveBeenCalledTimes(1);
+    const thrown = String((handleError.mock.calls[0]?.[0] as Error).message);
+    expect({ retryAfterMs: result.retryAfterMs, thrown, kept: session.lastTurnError?.text }).toEqual({
+      retryAfterMs: 600_000,
+      thrown: `${POOL_PREFIX}${line.slice(-200)}`,
+      kept: `${POOL_PREFIX}${line.slice(-200)}`,
+    });
+    expect(thrown.endsWith('retry in 600s.')).toBe(true);
+  });
+});
+
 describe('StreamExecutor — the threshold checker gets the turn work-log sink', () => {
   beforeEach(() => {
     vi.clearAllMocks();

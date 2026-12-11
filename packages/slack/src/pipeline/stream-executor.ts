@@ -1052,6 +1052,53 @@ function textIndicatesEmptyContentBlock400(text: unknown): boolean {
   return t.includes('api error: 400') && t.includes('text content blocks must be non-empty');
 }
 
+/**
+ * The first line of `text` that `matches`, whole: trimmed, never cut. Anything parsed out of a notice (a retry time)
+ * is read from this line, not from the excerpt {@link guardNoticeLine} cuts for display — a cut can stop inside a
+ * number.
+ */
+export function matchedNoticeLine(
+  text: string | null | undefined,
+  matches: (line: string) => boolean,
+): string | undefined {
+  return String(text ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line.length > 0 && matches(line));
+}
+
+/**
+ * What a content guard puts after the prefix of the error it throws: the first line of `text` that `matches` — the
+ * notice itself, not whatever the turn text started with — because only the first line of an error is kept as the
+ * error a turn ended on (`turnErrorLine`), so the line that carries the notice must come first.
+ *
+ * At most `maxChars`, and for display only. A matching line longer than that keeps its END while the end still
+ * matches (narration and notice on one line): the notice is what the turn ended on, and a kept start can stop inside
+ * it ("retry in 6" of "retry in 600s"). Else its start, when the start matches (a notice followed by other text —
+ * its reset time stays readable). Else the end. When no single line matches (a notice split over lines), the end of
+ * the text on one line. An end is cut only after secrets are masked — the masking an error gets later recognizes a
+ * credential whose end was cut off, not one whose start is gone.
+ */
+export function guardNoticeLine(
+  text: string | null | undefined,
+  matches: (line: string) => boolean,
+  maxChars: number,
+): string {
+  const notice = matchedNoticeLine(text, matches);
+  if (notice === undefined) return endOfText(String(text ?? ''), maxChars);
+  if (Array.from(notice).length <= maxChars) return notice;
+  const end = endOfText(notice, maxChars);
+  if (matches(end)) return end;
+  const start = Array.from(notice).slice(0, maxChars).join('');
+  return matches(start) ? start : end;
+}
+
+/** The last `maxChars` characters of `text` on one line, secrets masked before the cut. */
+function endOfText(text: string, maxChars: number): string {
+  const chars = Array.from(redactErrorText(text).replace(/\s+/g, ' ').trim());
+  return chars.slice(Math.max(0, chars.length - maxChars)).join('');
+}
+
 /** Issue #816 — single-line preview for the MCP parse-fail Slack post. */
 function stringifyAndTruncate(value: unknown, max: number): string {
   if (value === null || value === undefined) return '(empty response)';
@@ -3114,7 +3161,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // ("narration\nleak") the short-text and starts-with predicates missed a
       // real leak, and after a recovered leak ("leak\nanswer") they fired on a
       // turn that had answered. `collectedText` is the fallback for producers
-      // that do not set it.
+      // that do not set it. It can still be narration followed by a notice,
+      // so the four guards after the compaction one build their error from the
+      // line they matched (`guardNoticeLine`), not from the start of the text.
       const guardText = streamResult.guardText ?? streamResult.transportLeak ?? streamResult.collectedText;
 
       // Compaction-failure-as-content guard (field incident 2026-07-07,
@@ -3189,15 +3238,21 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // usage-limit guard so the retry-after hint is honored rather than
       // triggering a futile rotation.
       if (textMayBeTransportError && textIndicatesRetryableRateLimit(guardText)) {
-        const delayMs = boundRateLimitDelayMs(parseRetryAfterMs(guardText));
+        const notice = guardNoticeLine(guardText, textIndicatesRetryableRateLimit, 200);
+        // The wait is the notice's own, read from the WHOLE line that carries
+        // it: narration before the notice can name another ("I will retry in 2
+        // minutes"), and the excerpt above is cut for display — a cut inside
+        // "retry in 600s" reads as a 6 s wait. With no single matching line (a
+        // notice split over lines) the whole text is read, as before.
+        const delayMs = boundRateLimitDelayMs(
+          parseRetryAfterMs(matchedNoticeLine(guardText, textIndicatesRetryableRateLimit) ?? guardText),
+        );
         this.logger.warn('Pool rate-limit surfaced as turn content — converting to timed-retry path', {
           sessionKey,
           delayMs,
-          preview: String(guardText).slice(0, 120),
+          preview: notice,
         });
-        const rlError = new Error(
-          `Claude pool rate-limited (surfaced as turn content): ${String(guardText).slice(0, 200)}`,
-        );
+        const rlError = new Error(`Claude pool rate-limited (surfaced as turn content): ${notice}`);
         (rlError as { poolRateLimitRetryMs?: number }).poolRateLimitRetryMs = delayMs;
         throw rlError;
       }
@@ -3219,13 +3274,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // (isRecoverableClaudeSdkError), so the next attempt runs on a fresh
       // credential instead of replaying the cap notice to the user.
       if (textMayBeTransportError && textIndicatesUsageLimit(guardText)) {
+        const notice = guardNoticeLine(guardText, textIndicatesUsageLimit, 200);
         this.logger.warn('Usage limit surfaced as turn content — converting to rotation path', {
           sessionKey,
-          preview: String(guardText).slice(0, 120),
+          preview: notice,
         });
-        const capError = new Error(
-          `Claude usage limit hit (surfaced as turn content): ${String(guardText).slice(0, 200)}`,
-        );
+        const capError = new Error(`Claude usage limit hit (surfaced as turn content): ${notice}`);
         (capError as { usageLimitFromContent?: boolean }).usageLimitFromContent = true;
         throw capError;
       }
@@ -3247,11 +3301,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // handleError arms the fallback (stash model → switch to the 1M compact
       // model → `/compact` retry → restore at the boundary).
       if (textMayBeTransportError && textIndicatesPromptTooLong(guardText)) {
+        const notice = guardNoticeLine(guardText, textIndicatesPromptTooLong, 200);
         this.logger.warn('Prompt-too-long surfaced as turn content — converting to fallback-compact path', {
           sessionKey,
-          preview: String(guardText).slice(0, 120),
+          preview: notice,
         });
-        throw new Error(`Prompt is too long (surfaced as turn content): ${String(guardText).slice(0, 200)}`);
+        throw new Error(`Prompt is too long (surfaced as turn content): ${notice}`);
       }
 
       // Empty-text-block 400 surfaced as content on a NORMAL turn (post-
@@ -3261,7 +3316,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // the 400 persists, fall through to the generic throw so
       // `shouldClearSessionOnError` policy decides.
       if (textMayBeTransportError && textIndicatesEmptyContentBlock400(guardText)) {
-        const collected = String(guardText);
+        const notice = guardNoticeLine(guardText, textIndicatesEmptyContentBlock400, 300);
         const repairRecentlyAttempted =
           typeof session.transcriptRepairAttemptedAtMs === 'number' &&
           Date.now() - session.transcriptRepairAttemptedAtMs < StreamExecutor.TRANSCRIPT_REPAIR_COOLDOWN_MS;
@@ -3276,7 +3331,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             repairedBlocks: repair.repairedBlocks,
           });
         }
-        const contentErr = new Error(`API error surfaced as turn content: ${collected.slice(0, 300)}`);
+        const contentErr = new Error(`API error surfaced as turn content: ${notice}`);
         // Repair fixed something → deterministic quiet retry (handleError
         // rail); nothing repaired → generic error policy decides.
         (contentErr as any).transcriptRepairedRetry = repairedBlocks > 0;
