@@ -48,6 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node/channel';
+import { agentAtLeast, NODE_MIRROR_AGENT_VERSION } from '@soma/remote-node/control-frames';
 import {
   isNodeCheckout,
   isNodeRelativePath,
@@ -81,6 +82,7 @@ import {
 import { modelCatalog } from '../model-catalog';
 import { noteNodeOfflineBeforeSpawn } from '../remote-node-placement';
 import { CallClearance } from './call-clearance';
+import type { ConversationMirror, MirrorTurn } from './conversation-mirror';
 import { FileBridge, withUploadRoot } from './file-bridge';
 import { GitCredentialRefusedError, type GitCredentials } from './git-credentials';
 import type { ChannelRequest } from './hub';
@@ -289,6 +291,16 @@ export interface NodeTurnsOptions {
   readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
   /** #1534 — keep the record of a node turn (throws when it cannot: the turn does not start). Absent: not recorded. */
   readonly record?: (record: NodeTurnRecord) => void;
+  /**
+   * RN-8 (#1539) — the card's conversation mirror, once installed (both switches on; the daemon installs it at boot).
+   * Absent or undefined: no spawn asks for it — as before RN-8.
+   */
+  readonly mirror?: () => ConversationMirror | undefined;
+  /**
+   * RN-8 — the agent version the node's live `hello` said: only an agent of 0.3.0 on is asked for the mirror
+   * (`agentAtLeast(…, NODE_MIRROR_AGENT_VERSION)`); an older one would refuse the spawn and end the turn's channel.
+   */
+  readonly agentVersion?: (nodeId: string) => string | undefined;
 }
 
 let pinned: { sdkVersion: string; cliVersion: string } | undefined;
@@ -307,10 +319,22 @@ function pinnedVersions(): { sdkVersion: string; cliVersion: string } {
   return pinned;
 }
 
+/**
+ * RN-6 (#1537) — a live node turn's own `rpc` to its node: the call goes on that turn's data connection with that
+ * turn's token, and fails once the turn ended. The process host asks a card's node through it.
+ */
+export interface NodeTurnCaller {
+  readonly nodeId: string;
+  readonly sessionKey: string;
+  call(method: RpcMethod, params: Record<string, string>): Promise<Readonly<Record<string, string>>>;
+}
+
 /** The port, and the end of a turn's powers by its (node, session, turn) — for the control connection's `turn-ended`. */
 export interface NodeTurns extends NodeTurnsPort {
   /** End the turn's powers now (idempotent: false when it had already ended, or is not one of these turns). */
   endTurn(binding: TurnBinding): boolean;
+  /** RN-6 — each live node turn's caller (one per session: a session runs one turn at a time). */
+  liveCallers(): NodeTurnCaller[];
 }
 
 const bindingKey = (b: TurnBinding) => `${b.nodeId}\u0000${b.sessionKey}\u0000${b.turnId}`;
@@ -318,6 +342,8 @@ const bindingKey = (b: TurnBinding) => `${b.nodeId}\u0000${b.sessionKey}\u0000${
 export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
   /** The turns whose powers have not ended yet, each with its one end. */
   const live = new Map<string, () => void>();
+  /** RN-6 — the live turns' callers, by session (the latest spawn of a session wins; its end removes only its own). */
+  const callers = new Map<string, NodeTurnCaller>();
   const versions = () => ({
     sdkVersion: options.sdkVersion ?? pinnedVersions().sdkVersion,
     cliVersion: options.cliVersion ?? pinnedVersions().cliVersion,
@@ -417,6 +443,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const relayedSecrets = mcpSplit.relays.flatMap((relay) => relayedValues(relay.config));
       const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
       const turnTokens = new Map<string, string>();
+      /** RN-8 — each spawn's mirror record, from its frame to its connection. */
+      const mirrorTurns = new Map<string, MirrorTurn>();
+      /** Whether the node's agent mirrors, by its live hello (asked at the spawn, and again when the connection opens). */
+      const nodeMirrors = () => agentAtLeast(options.agentVersion?.(placement.nodeId) ?? '', NODE_MIRROR_AGENT_VERSION);
 
       // #1534 — the record (every turn: who spoke, on whose node) before anything goes out; one that cannot be kept
       // keeps the turn off the node.
@@ -483,43 +513,73 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           turnTokens.set(turnId, token);
           return token;
         },
+        // RN-8 — the session the spawn resumes is `running` in the mirror from now on (on disk, before anything goes
+        // out); an agent that does not mirror gets no `mirror` field (it would refuse the spawn) and leaves it unproven.
+        mirror: (turnId, args) => {
+          const installed = options.mirror?.();
+          if (!installed) return undefined;
+          const turn = installed.begin(bindingOf(turnId), args, { mirrors: nodeMirrors() });
+          if (!turn) return undefined;
+          mirrorTurns.set(turnId, turn);
+          return turn.spawn;
+        },
         openChannel: (turnId) => {
           const binding = bindingOf(turnId);
+          const mirrorTurn = mirrorTurns.get(turnId);
+          mirrorTurns.delete(turnId);
           // #1534 — at the spawn: the owner told (someone else's turn), and the node still the session owner's (V5.5).
-          const opened = admitted.then(() => {
-            const now = options.nodes(placement.nodeId);
-            if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
-              throw new Error('the placed node is no longer the card owner’s');
-            }
-            // RN-9 — at the spawn too: the checkout's root still allowed, and an agent that takes a checkout (an older
-            // one would refuse the frame). Nothing is sent otherwise.
-            if (checkout !== undefined) {
-              if (!stillAllowed(now)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
-              // Review P2-1 — "too old" only of a node that is online: an offline one is the hub's to refuse (as
-              // offline — a card before its first node turn may then fall back to main, V3.4).
-              const online = options.hub.isOnline?.(placement.nodeId) ?? true;
-              if (online && options.hub.worksInCheckouts?.(placement.nodeId) !== true) {
-                throw new Error(CHECKOUT_AGENT_TOO_OLD);
+          // RN-8 (review R1 of #1627, N3) — the spawn says what the mirror holds only once its claim is made in order
+          // (the previous turn on the session settled): the frame waits in the deferred channel until then.
+          const opened = admitted
+            .then(() => mirrorTurn?.ready)
+            .then(() => {
+              const now = options.nodes(placement.nodeId);
+              if (!now || now.revokedAt !== undefined || now.owner !== request.sessionOwner) {
+                throw new Error('the placed node is no longer the card owner’s');
               }
-            }
-            // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
-            // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
-            return options.hub
-              .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
-              .catch((error: unknown) => {
-                if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
-                throw error;
-              })
-              .then((opened) => {
-                // Review K5 — the data connection took its time: the queued spawn frame goes only if the checkout's
-                // root is still allowed now, right before it is released (nothing was sent yet).
-                if (checkout !== undefined && !stillAllowed(options.nodes(placement.nodeId))) {
-                  opened.close('the checkout root is no longer allowed');
-                  throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+              // RN-9 — at the spawn too: the checkout's root still allowed, and an agent that takes a checkout (an older
+              // one would refuse the frame). Nothing is sent otherwise.
+              if (checkout !== undefined) {
+                if (!stillAllowed(now)) throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+                // Review P2-1 — "too old" only of a node that is online: an offline one is the hub's to refuse (as
+                // offline — a card before its first node turn may then fall back to main, V3.4).
+                const online = options.hub.isOnline?.(placement.nodeId) ?? true;
+                if (online && options.hub.worksInCheckouts?.(placement.nodeId) !== true) {
+                  throw new Error(CHECKOUT_AGENT_TOO_OLD);
                 }
-                return opened;
-              });
-          });
+              }
+              // #1535 (review round 2 of #1571) — the hub refused the node as offline before anything was sent (no
+              // open-channel, no spawn frame): the card may fall back to main. Any other refusal is the turn's error.
+              return options.hub
+                .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
+                .catch((error: unknown) => {
+                  if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
+                  throw error;
+                })
+                .then((opened) => {
+                  // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse
+                  // a spawn that asks for the mirror, so nothing is sent (the turn fails, the session stays unproven).
+                  if (mirrorTurn && !nodeMirrors()) {
+                    opened.close('the node’s agent no longer mirrors');
+                    throw new Error('the node’s agent changed to one that does not mirror the conversation');
+                  }
+                  if (checkout !== undefined) {
+                    // Review K5 — the data connection took its time: the queued spawn frame goes only if the checkout's
+                    // root is still allowed now, right before it is released (nothing was sent yet).
+                    if (!stillAllowed(options.nodes(placement.nodeId))) {
+                      opened.close('the checkout root is no longer allowed');
+                      throw new Error(CHECKOUT_ROOT_NOT_ALLOWED);
+                    }
+                    // Merge with RN-8 — likewise the agent: one that came back older than checkouts meanwhile is never
+                    // sent a spawn naming a checkout (it would refuse the frame).
+                    if (options.hub.worksInCheckouts?.(placement.nodeId) !== true) {
+                      opened.close('the node’s agent no longer works in checkouts');
+                      throw new Error(CHECKOUT_AGENT_TOO_OLD);
+                    }
+                  }
+                  return opened;
+                });
+            });
           const channel = deferredChannel(opened);
           const split = splitTurnChannel(channel);
           const api = createApiEndpoint({ binding, upstream, models }, (frame) => split.sendTurnFrame(frame), {
@@ -662,6 +722,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             else call.reject(new Error(frame.message));
           };
           callLive = callNode;
+          const caller: NodeTurnCaller = { nodeId: placement.nodeId, sessionKey, call: callNode };
+          callers.set(sessionKey, caller);
           const files = new FileBridge({
             // RN-9 — the turn's folder on the node: its chosen checkout, if any (where the CLI works).
             workDir: nodeCardFolder(placement),
@@ -683,6 +745,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             : undefined;
           split.onTurnFrame((frame) => {
             if (frame.ch === 'api') api.onFrame(frame);
+            // RN-8 — the node's mirror of the turn's conversation, to its record (none asked: ignored).
+            else if (frame.ch === 'mirror') mirrorTurn?.onFrame(frame);
             else if (frame.ch === 'mcp') {
               if (frame.type === 'request') mcp?.onRequest(frame);
             } else if (frame.type === 'call') void serveRpc(frame);
@@ -710,6 +774,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             }
             calls.clear();
             if (callLive === callNode) callLive = undefined;
+            if (callers.get(sessionKey) === caller) callers.delete(sessionKey);
             api.close();
             void options.git
               .revokeTurn(binding)
@@ -718,10 +783,17 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               );
           };
           live.set(key, end);
+          // RN-8 — the mirror is judged when the connection ends (the node seals it before its exit), never on the
+          // control `turn-ended`: that may come before the seal does.
           split.stdio.onFrame((frame) => {
-            if (frame.type === 'exit') end();
+            if (frame.type === 'exit') {
+              end();
+              void mirrorTurn?.end();
+            }
           });
           channel.onClose(end);
+          // A connection that never opened carried no spawn: nothing changed on the node.
+          channel.onClose((info) => void mirrorTurn?.end({ neverRan: info.neverOpened === true }));
           return split.stdio;
         },
       });
@@ -743,5 +815,6 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       end();
       return true;
     },
+    liveCallers: () => [...callers.values()],
   };
 }

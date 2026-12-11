@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  agentWorksInCheckouts,
+  agentAtLeast,
   decodeControlFrame,
   encodeControlFrame,
   MAX_CONTROL_PATH_FACTS_PATHS,
@@ -58,9 +58,11 @@ describe('RN-9 — path facts on the control connection', () => {
 describe('RN-9 — which agents work in a chosen checkout (`hello.agentVersion`)', () => {
   it('from 0.4.0 on (RN-7 took 0.2.0, RN-8a 0.3.0)', () => {
     expect(NODE_CHECKOUT_AGENT_VERSION).toBe('0.4.0');
-    for (const v of ['0.4.0', '0.4.1', '0.10.0', '1.0.0', '0.4.0+build.1']) expect(agentWorksInCheckouts(v)).toBe(true);
+    for (const v of ['0.4.0', '0.4.1', '0.10.0', '1.0.0', '0.4.0+build.1']) {
+      expect(agentAtLeast(v, NODE_CHECKOUT_AGENT_VERSION)).toBe(true);
+    }
     for (const v of ['0.1.0', '0.2.0', '0.3.9', '0.4.0-beta.1', '0.0.99', 'x', '']) {
-      expect(agentWorksInCheckouts(v)).toBe(false);
+      expect(agentAtLeast(v, NODE_CHECKOUT_AGENT_VERSION)).toBe(false);
     }
   });
 });

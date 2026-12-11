@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { displayLangOf, runWithDisplayLang, stripEchoedDisplayLangTag } from '@soma/common/i18n';
-import { Logger, redactAnthropicSecrets } from '@soma/common/logger';
+import { Logger, redactAnthropicSecrets, redactErrorText } from '@soma/common/logger';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -8,6 +8,7 @@ import {
   textIndicatesUsageLimit,
 } from '@soma/common/rate-limit';
 import {
+  formatSafeguardDetail,
   parseSafeguardFlag,
   type SafeguardFlagInfo,
   type SafeguardHalt,
@@ -3171,9 +3172,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           }
         }
 
-        const failErr = new Error(
-          `Compaction failed (surfaced as turn content): ${this.sanitizeSdkDetails(collected)}`,
-        );
+        const failErr = new Error(`Compaction failed (surfaced as turn content): ${redactErrorText(collected)}`);
         (failErr as any).compactTerminalFailure = true;
         (failErr as any).compactFailureIsEmptyBlock400 = emptyBlock400;
         throw failErr;
@@ -3299,6 +3298,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       // Issue #122 followup: treat SDK result errors as failures
       const hasSdkError = !!streamResult.sdkResultError;
+      if (streamResult.sdkResultError) {
+        // The turn ended on an error that never threw: the session keeps it
+        // like one that did (`lastTurnError`, set before any await below);
+        // only a turn that completes clears it.
+        const { subtype, errors } = streamResult.sdkResultError;
+        session.lastTurnError = { text: this.turnErrorLine([subtype, ...errors].join(': ')), at: Date.now() };
+      }
 
       // Update reaction based on whether user choice is pending.
       // A choice this turn asked can already be answered before the turn ends
@@ -3405,6 +3411,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
+        // A turn completed: no error stops this session any more.
+        session.lastTurnError = undefined;
       }
       // 06 §6.12 — the transcript was carried to a healthy end: a terminal result arrived and was healthy (an absent
       // SDK error alone is not that — a stream can end with no result). The reads in it are final.
@@ -3860,7 +3868,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Written after handleError, in a finally, so a throw there still logs.
       const turnErrorText = requestAborted
         ? `aborted${abortReason ? ` (${abortReason})` : ''}`
-        : this.sanitizeSdkDetails(String((error as Error)?.message ?? error));
+        : redactErrorText(String((error as Error)?.message ?? error));
       let scheduledRetryMs: number | undefined;
       // Issue #525 P1: close the B1 stream before handleError posts the
       // error block — otherwise the stream would linger until finally and
@@ -4278,6 +4286,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   private static readonly ONE_M_FALLBACK_RETRY_DELAY_MS = 500;
   /** Max SDK-details tail length (chars) surfaced in formatted error messages. */
   private static readonly SDK_DETAILS_MAX_CHARS = 500;
+  /** Max length (chars) of the error a turn ended on, as the session keeps it (`lastTurnError`). */
+  private static readonly LAST_TURN_ERROR_MAX_CHARS = 500;
   /**
    * Min interval between transcript empty-text-block repair attempts for one
    * session. A second empty-block 400 inside this window means the repair did
@@ -4408,6 +4418,15 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   ): Promise<undefined> {
     const halt: SafeguardHalt = { atMs: Date.now(), ...flag };
     session.safeguardHalt = halt;
+    // The halt stops the work until an admin lifts it: the session keeps the
+    // error like any turn that ended on one (`lastTurnError`). Named from the
+    // flag, not the error's first line — a thrown flag's first line is only
+    // "Claude Code process exited with code 1".
+    const what = formatSafeguardDetail(flag).replace(/`/g, '');
+    session.lastTurnError = {
+      text: this.turnErrorLine(what ? `${SAFEGUARD_ERROR_LABEL} — ${what}` : SAFEGUARD_ERROR_LABEL),
+      at: halt.atMs,
+    };
     // The lock belongs to the THREAD: when the session was closed or replaced
     // during this turn's teardown, lock the live one (or leave a tombstone),
     // and stop a turn it started (review R7, astra P1).
@@ -4613,6 +4632,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // transcript is still poisoned beyond repair → clear the SDK session so
     // the next turn starts clean instead of 400-ing forever.
     if ((error as any).compactTerminalFailure) {
+      // A compaction that failed for good stops the work like any other error:
+      // the session keeps it (`lastTurnError`) before anything here awaits.
+      session.lastTurnError = { text: this.turnErrorLine(error), at: Date.now() };
       const emptyBlock400 = Boolean((error as any).compactFailureIsEmptyBlock400);
       const restoredModel = session.fallbackCompactOriginalModel ?? null;
       const hadFallback = Boolean(session.fallbackCompactActive);
@@ -4647,7 +4669,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         sessionResetNote = ' 대화 기록이 복구 불가능하게 손상되어 세션을 초기화했습니다.';
       }
 
-      const reason = this.sanitizeSdkDetails(String(error.message ?? error));
+      const reason = redactErrorText(String(error.message ?? error));
       this.logger.error('Fallback compact failed terminally — session unwedged', {
         sessionKey,
         emptyBlock400,
@@ -4794,6 +4816,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
     if (!isAbort) {
       this.logger.error('Error handling message', error);
+
+      // The session keeps the error this turn ended on until a turn completes
+      // — whether a retry is armed below or its budget runs out (nothing is
+      // armed then, and the error would otherwise be gone). The work queue
+      // host reads it to say why a lane run stopped. Set before any await
+      // here, so a status update or token rotation that throws cannot skip it.
+      session.lastTurnError = { text: this.turnErrorLine(error), at: Date.now() };
 
       // Start status page fetch in parallel (non-blocking, 3s timeout)
       // Trace: docs/current/plans/api-error-status/trace.md, Scenario 5, Section 3a
@@ -5861,7 +5890,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    */
   private appendSdkDetails(lines: string[], error: any): void {
     if (!error?.stderrContent) return;
-    const sanitized = this.sanitizeSdkDetails(String(error.stderrContent));
+    const sanitized = redactErrorText(String(error.stderrContent));
     // Take last SDK_DETAILS_MAX_CHARS chars to keep message manageable
     const max = StreamExecutor.SDK_DETAILS_MAX_CHARS;
     const truncated = sanitized.length > max ? `…${sanitized.slice(-max)}` : sanitized;
@@ -5869,27 +5898,20 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     lines.push(`> \`\`\`${truncated.trim()}\`\`\``);
   }
 
-  private sanitizeSdkDetails(raw: string): string {
-    // Strip ANSI escape codes and mask non-Anthropic credentials locally;
-    // Anthropic tokens (sk-ant-{oat01,ort01,api03,admin01}-...) are handled
-    // by the shared `redactAnthropicSecrets` helper from logger.ts so every
-    // log path masks them the same way (W3-B consolidation).
-    const nonAnthropicSanitized = raw
-      .replace(
-        /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g,
-        '[REDACTED]',
-      )
-      .replace(
-        /(["'](?:authorization|[a-z0-9_-]*(?:key|token|secret|password|credential)s?)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
-        '$1"[REDACTED]"',
-      )
-      .replace(/[\x1B\x9B](?:\[[0-9;]*[a-zA-Z]|\].*?(?:\x07|\x1B\\)|\([A-Z])/g, '') // strip ANSI
-      .replace(/(?:authorization|bearer)[=:\s]+\S+(?:\s+\S+)?/gi, '[REDACTED]') // auth headers ("Bearer <token>")
-      .replace(/(?:oauth|token|key|secret|password|credential)[=:\s]+\S+/gi, '[REDACTED]')
-      .replace(/\bxox[bpras]-[a-zA-Z0-9-]+/g, '[REDACTED]') // Slack tokens
-      .replace(/\bgh[pus]_[a-zA-Z0-9]+/g, '[REDACTED]') // GitHub PATs
-      .replace(/\bgithub_pat_[a-zA-Z0-9_]+/g, '[REDACTED]'); // GitHub fine-grained PATs
-    return redactAnthropicSecrets(nonAnthropicSanitized) as string;
+  /**
+   * The error a turn ended on, as the session keeps it (`lastTurnError`):
+   * secrets masked over the whole message first (a key block spans lines),
+   * then its first non-empty line, whitespace collapsed, at most
+   * {@link StreamExecutor.LAST_TURN_ERROR_MAX_CHARS} chars. An error with no
+   * text keeps its name.
+   */
+  private turnErrorLine(error: unknown): string {
+    const line = redactErrorText(coalesceErrorMessage(error))
+      .split('\n')
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .find((l) => l.length > 0);
+    const text = line ?? (String((error as Error | null | undefined)?.name ?? '').trim() || 'Error');
+    return Array.from(text).slice(0, StreamExecutor.LAST_TURN_ERROR_MAX_CHARS).join('');
   }
 
   /**

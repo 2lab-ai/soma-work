@@ -16,7 +16,8 @@
  *
  * With `remoteNodes.dispatch` on too (#1535, RN-3 — the user's own placements), the 노드 tab's user surfaces:
  *
- *   GET    /api/remote-nodes            + `placement: {defaultNode}` and, per node, `mine` · `sandboxOff`
+ *   GET    /api/remote-nodes            + `placement: {defaultNode}` and, per node, `mine` · `sandboxOff` · `usage`
+ *                                       (what its node cards use now — RN-6's live trees, #1642)
  *   PUT    /api/remote-nodes/default-location   {nodeId | null}: my default run location — my own live node, or main
  *   POST   /api/remote-nodes/:id/sandbox        {off}: the node's sandbox switch — its owner only (admin mode neither)
  *   POST   /api/remote-nodes/:id/roots          RN-9 (#1540, D6-a) {root}: allow a root on the node — its owner only
@@ -44,6 +45,7 @@ import type { RemoteNodesConfig } from '../remote-nodes-config';
 import { userSettingsStore } from '../user-settings-store';
 import { defaultAgentBundlePath, readAgentBundle } from './agent-bundle';
 import { renderInstallScript } from './install-script';
+import type { NodeUsage } from './node-processes';
 import type { RemoteNodeRecord } from './registry';
 import type { RemoteNodeServices } from './services';
 
@@ -362,6 +364,24 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
     set: (userId, nodeId) => userSettingsStore.setUserDefaultRunNode(userId, nodeId),
   };
 
+  // #1642 — what soma-work's node cards use on each node now (RN-6's live trees), for the dashboard's 기타 노드 가용량
+  // tile. Only with dispatch on (no card runs on a node otherwise); a source that fails leaves the list without it.
+  const nodeUsage = async (): Promise<Map<string, NodeUsage> | undefined> => {
+    try {
+      return (await services.nodeProcesses())?.usageByNode();
+    } catch (error) {
+      logger.warn('The node cards’ usage could not be read for the node list', { error: (error as Error)?.message });
+      return undefined;
+    }
+  };
+  const usageView = (u: NodeUsage | undefined): NodeUsage => ({
+    cards: u?.cards ?? 0,
+    processCount: u?.processCount ?? 0,
+    cpuPercent: Math.round((u?.cpuPercent ?? 0) * 10) / 10,
+    rssBytes: u?.rssBytes ?? 0,
+    unread: u?.unread ?? 0,
+  });
+
   server.get('/api/remote-nodes', read, async (request, reply) => {
     const person = personOf(request, reply);
     if (!person) return;
@@ -376,6 +396,7 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
         return;
       }
       const defaultNode = runLocation.get(person.userId);
+      const usage = await nodeUsage();
       reply.header('Cache-Control', 'no-store').send({
         nodes: nodes.map((n) => ({
           ...view(n),
@@ -385,6 +406,7 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
           ...(n.owner === person.userId
             ? { allowedRoots: [...(n.allowedRoots ?? [])], checkouts: services.hub.worksInCheckouts(n.id) }
             : {}),
+          ...(usage ? { usage: usageView(usage.get(n.id)) } : {}),
         })),
         all,
         placement: {

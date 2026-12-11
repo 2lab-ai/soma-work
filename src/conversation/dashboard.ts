@@ -236,6 +236,7 @@ import type {
   NodeProcessSnapshot,
   ProcessControlResult,
   ProcessInspectResult,
+  SessionProcessDetail,
   SessionProcessUsage,
 } from '../process-monitor/types';
 
@@ -1357,8 +1358,91 @@ let _processUnsubscribe: (() => void) | null = null;
 /** sessionKey → the card's last pushed usage, so only a card whose node badge changes is pushed again. */
 const _procPushed = new Map<string, string>();
 
+/**
+ * RN-6 (#1537) — the processes of the cards placed on remote nodes (`src/remote-node/node-processes.ts`): each card's
+ * tree is read from its node through its live turn, and a pause or resume goes back the same way. Per card, because
+ * each card's node is its own. Installed by the daemon with both remote-node switches on (`index.ts`); absent, a node
+ * card's 프로세스 tab answers the monitor's 503. A node card never reads this host's monitor: none of its processes
+ * are here.
+ */
+export interface DashboardNodeProcessSource {
+  /** The card's tree as last read (null: no live node turn, or its last read failed). */
+  latest(sessionKey: string): NodeProcessSnapshot | null;
+  /** No older than `maxAgeMs`; null when the card has no live node turn; rejects when the node did not answer right. */
+  fresh(sessionKey: string, maxAgeMs?: number): Promise<NodeProcessSnapshot | null>;
+  control(input: ProcessControlInput): Promise<ProcessControlResult>;
+  inspect(input: ProcessInspectInput): Promise<ProcessInspectResult>;
+  /** A node's name as registered (the badge and the tab's node line read it). */
+  nameOf?(nodeId: string): string | undefined;
+  /** After every round, with every node card's tree read in it. */
+  onSample(listener: (snapshots: readonly NodeProcessSnapshot[]) => void): () => void;
+}
+let _nodeProcessSource: DashboardNodeProcessSource | null = null;
+let _nodeProcessUnsubscribe: (() => void) | null = null;
+/** As `_procPushed`, for the node cards. */
+const _nodeProcPushed = new Map<string, string>();
+
+/** The node a card is placed on (RN-3 · RN-5), or undefined for a card that runs here. */
+function placedNodeOf(sessionKey: string): string | undefined {
+  const placement = (_getSessionsFn?.()?.get(sessionKey) as { nodePlacement?: { nodeId?: unknown } } | undefined)
+    ?.nodePlacement;
+  return placement && typeof placement.nodeId === 'string' ? placement.nodeId : undefined;
+}
+
+/**
+ * RN-6 — a node card on a host with no node process source (a remote-node switch off): its processes are answered as
+ * before RN-6 — 409 `node_card_unsupported` (#1533, R21), never this host's monitor. True when it answered.
+ */
+function refuseNodeCardProcesses(reply: any, sessionKey: string): boolean {
+  return !_nodeProcessSource && refuseNodeCard(reply, sessionKey, 'processes');
+}
+
+/**
+ * RN-6 — the source a card's processes are read from and paused through: a card placed on a node, its node's (never
+ * this host's monitor — none of its processes are here); any other card, this host's monitor. Null: none here.
+ */
+function processSourceOf(
+  sessionKey: string,
+): Pick<DashboardProcessSource, 'control' | 'inspect'> | null {
+  return placedNodeOf(sessionKey) === undefined ? _processSource : _nodeProcessSource;
+}
+
+/**
+ * The 프로세스 tab's read of a card: its node (named as its worker nickname, or as the node is registered), when it was
+ * sampled, and the card's tree (null: no process of it now — a node card between turns shows its node and no tree).
+ * Null when the card has no process source here. Rejects when the sample failed (a node's late or broken answer).
+ */
+async function readCardProcesses(sessionKey: string): Promise<{
+  node: NodeCapacity | { nodeId: string };
+  nodeName: string | undefined;
+  sampledAt: number;
+  session: SessionProcessDetail | null;
+} | null> {
+  const placedNode = placedNodeOf(sessionKey);
+  if (placedNode === undefined) {
+    if (!_processSource) return null;
+    const snapshot = await _processSource.fresh(2_000);
+    return {
+      node: snapshot.node,
+      // The node line reads the worker's nickname when it has one (settings 작업 워커).
+      nodeName: getActiveWorkerNicknames()?.nicknameOf(snapshot.node.nodeId),
+      sampledAt: snapshot.sampledAt,
+      session: snapshot.sessions.find((x) => x.sessionKey === sessionKey) ?? null,
+    };
+  }
+  if (!_nodeProcessSource) return null;
+  const snapshot = await _nodeProcessSource.fresh(sessionKey, 2_000);
+  const node = snapshot?.node ?? { nodeId: placedNode };
+  return {
+    node,
+    nodeName: _nodeProcessSource.nameOf?.(node.nodeId),
+    sampledAt: snapshot?.sampledAt ?? Date.now(),
+    session: snapshot?.sessions.find((x) => x.sessionKey === sessionKey) ?? null,
+  };
+}
+
 /** What the card shows changes only at this grain: whole CPU percents, 10 MB of memory, the counts. */
-function procSignature(u: SessionProcessUsage, node?: NodeCapacity): string {
+function procSignature(u: SessionProcessUsage, node?: NodeCapacity, nodeName?: string): string {
   // CPU in 5-point buckets (whole points under 10%): a busy tree's CPU moves every sample, and a push per sample per
   // card to every viewer costs more than the badge's last few points are worth.
   const cpu = u.cpuPercent < 10 ? Math.round(u.cpuPercent) : 10 + Math.round((u.cpuPercent - 10) / 5);
@@ -1380,8 +1464,8 @@ function procSignature(u: SessionProcessUsage, node?: NodeCapacity): string {
     gauges.mem === null ? -1 : gaugeStep(gauges.mem),
     u.cpuCapPercent ?? '',
     u.throttling ? 1 : 0,
-    // A worker renamed in settings: its cards' badges change on the next sample.
-    getActiveWorkerNicknames()?.nicknameOf(u.nodeId) ?? '',
+    // A worker renamed in settings (a node card: its node renamed): its cards' badges change on the next sample.
+    nodeName ?? getActiveWorkerNicknames()?.nicknameOf(u.nodeId) ?? '',
   ].join('|');
 }
 
@@ -1428,6 +1512,27 @@ export function setDashboardProcessSource(
 }
 
 /**
+ * RN-6 — wire the node cards' process source. Every round pushes the node cards whose badge changed, and once more a
+ * card whose turn ended (its badge goes away) — the same per-viewer single-card push as the monitor's.
+ */
+export function setDashboardNodeProcessSource(
+  source: DashboardNodeProcessSource | null,
+  pushCard: (sessionKey: string) => void = scheduleLiveSessionUpdate,
+): void {
+  _nodeProcessUnsubscribe?.();
+  _nodeProcessUnsubscribe = null;
+  _nodeProcessSource = source;
+  _nodeProcPushed.clear();
+  if (!source) return;
+  _nodeProcessUnsubscribe = source.onSample((snapshots) => {
+    const all = snapshots.flatMap((snap) =>
+      snap.sessions.map((session) => ({ session, node: snap.node, name: source.nameOf?.(snap.node.nodeId) })),
+    );
+    for (const key of cardsToPush(_nodeProcPushed, all)) pushCard(key);
+  });
+}
+
+/**
  * The cards a sample changes: a session whose badge reads differently now, and a session that had a badge and has no
  * process left. Updates `pushed` (sessionKey → the signature last pushed) in place.
  */
@@ -1435,11 +1540,22 @@ export function procCardsToPush(
   pushed: Map<string, string>,
   snapshot: Pick<NodeProcessSnapshot, 'sessions'> & Partial<Pick<NodeProcessSnapshot, 'node'>>,
 ): string[] {
+  return cardsToPush(
+    pushed,
+    snapshot.sessions.map((session) => ({ session, node: snapshot.node })),
+  );
+}
+
+/** {@link procCardsToPush} over sessions that each carry their own node (RN-6: node cards, one node each). */
+function cardsToPush(
+  pushed: Map<string, string>,
+  sessions: ReadonlyArray<{ session: SessionProcessUsage; node?: NodeCapacity; name?: string }>,
+): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const s of snapshot.sessions) {
+  for (const { session: s, node, name } of sessions) {
     seen.add(s.sessionKey);
-    const sig = procSignature(s, snapshot.node);
+    const sig = procSignature(s, node, name);
     if (pushed.get(s.sessionKey) === sig) continue;
     pushed.set(s.sessionKey, sig);
     out.push(s.sessionKey);
@@ -1453,10 +1569,14 @@ export function procCardsToPush(
 }
 
 function procUsageField(key: string): { procUsage?: KanbanProcUsage } {
-  const snapshot = _processSource?.latest();
+  // RN-6 — a node card's tree is its node's (only node cards have one there); any other card's, this host's monitor's.
+  const nodeSnapshot = _nodeProcessSource?.latest(key) ?? null;
+  const snapshot = nodeSnapshot ?? _processSource?.latest();
   const u = snapshot?.sessions.find((x) => x.sessionKey === key);
   if (!snapshot || !u) return {};
-  const nodeName = getActiveWorkerNicknames()?.nicknameOf(u.nodeId);
+  const nodeName = nodeSnapshot
+    ? _nodeProcessSource?.nameOf?.(u.nodeId)
+    : getActiveWorkerNicknames()?.nicknameOf(u.nodeId);
   return {
     procUsage: {
       nodeId: u.nodeId,
@@ -5225,14 +5345,15 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
-      if (refuseNodeCard(reply, originalKey, 'processes')) return;
-      if (!_processSource) {
-        reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
-        return;
-      }
+      if (refuseNodeCardProcesses(reply, originalKey)) return;
       try {
-        const snapshot = await _processSource.fresh(2_000);
-        const found = snapshot.sessions.find((x) => x.sessionKey === originalKey) ?? null;
+        // RN-6 (#1537) — a node card's tree is read from its node (`readCardProcesses`).
+        const read = await readCardProcesses(originalKey);
+        if (!read) {
+          reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
+          return;
+        }
+        const found = read.session;
         // Commands carry the model's shell lines and paths: the work log's rule — the task's owner and admins only
         // (admin = authContext.isAdmin, a read needs no admin mode). Everyone else sees the same rows without them.
         const auth = (request as any).authContext;
@@ -5242,11 +5363,9 @@ export async function registerDashboardRoutes(
           found && !seesCommands
             ? { ...found, processes: found.processes.map((p) => ({ ...p, command: '', cwd: '' })) }
             : found;
-        // The node line reads the worker's nickname when it has one (settings 작업 워커).
-        const nodeName = getActiveWorkerNicknames()?.nicknameOf(snapshot.node.nodeId);
         reply.send({
-          node: nodeName ? { ...snapshot.node, name: nodeName } : snapshot.node,
-          sampledAt: snapshot.sampledAt,
+          node: read.nodeName ? { ...read.node, name: read.nodeName } : read.node,
+          sampledAt: read.sampledAt,
           session,
           commands: seesCommands,
         });
@@ -5267,7 +5386,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const originalKey = resolveSelfActionKey(request.params.key ?? '', reply);
       if (originalKey === null) return;
-      if (refuseNodeCard(reply, originalKey, 'processes')) return;
+      if (refuseNodeCardProcesses(reply, originalKey)) return;
       const rawPid = request.params.pid ?? '';
       const pid = /^[1-9]\d{0,9}$/.test(rawPid) ? Number(rawPid) : Number.NaN;
       const startToken = request.query?.start;
@@ -5281,12 +5400,14 @@ export async function registerDashboardRoutes(
         reply.status(403).send({ error: 'Only the task owner and admins can open a process', code: 'forbidden' });
         return;
       }
-      if (!_processSource) {
+      // RN-6 — a node card's: its node source, which does not read a process in depth (`unsupported`, 501).
+      const source = processSourceOf(originalKey);
+      if (!source) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
       }
       try {
-        const result = await _processSource.inspect({ sessionKey: originalKey, pid, startToken });
+        const result = await source.inspect({ sessionKey: originalKey, pid, startToken });
         if (result.ok) {
           reply.send({ ok: true, detail: result.detail });
           return;
@@ -5320,13 +5441,16 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
-      if (refuseNodeCard(reply, resolved.originalKey, 'processes')) return;
-      if (!_processSource) {
+      if (refuseNodeCardProcesses(reply, resolved.originalKey)) return;
+      // RN-6 (V6.1) — a node card's pause goes to its node with the pid and the start time; the node checks both
+      // against that card's own tree before it signals (ADR 0003). This host signals nothing for it.
+      const source = processSourceOf(resolved.originalKey);
+      if (!source) {
         reply.status(503).send({ error: 'Process monitor is not running', code: 'monitor_off' });
         return;
       }
       try {
-        const result = await _processSource.control({ sessionKey: resolved.originalKey, pid, startToken, action: op });
+        const result = await source.control({ sessionKey: resolved.originalKey, pid, startToken, action: op });
         logger.info('Process control from the dashboard', {
           sessionKey: resolved.originalKey,
           pid,
@@ -9195,7 +9319,7 @@ ${INSTRUCTION_HISTORY_CSS}
          route through llmux. -->
     <!-- The capacity row (#1556): LLM 가용량 · 메인 노드 · 기타 노드 as tiles like the board's three columns; a tile opens
          its wide view under the row (one at a time, the choice kept on this device). The LLM view is the capacity
-         element unfolded; the main node's is #node-detail (#1557); other nodes have none yet. -->
+         element unfolded; the main node's is #node-detail (#1557); the other nodes' tile (#1642) lists them, no view. -->
     <section class="cap-row ui-tok" id="cap-row" aria-label="가용량">
       <div class="cap-tiles">
         <button type="button" class="cap-tile" id="cap-tile-llm" data-cap="llm" aria-expanded="false" aria-controls="cap-detail" hidden></button>
@@ -12799,6 +12923,10 @@ function toggleAdminMode() {
   // The admin approval cards lock and unlock with admin mode.
   if (_adminInboxOpen) paintAdminInbox();
   repaintViewerControls();
+  // #1642 — the other nodes' tile lists the nodes of the mode it was read in: repaint now (another mode's list is not
+  // shown), and read the list in the new mode.
+  paintCapTiles();
+  loadOtherNodes();
 }
 // Who may do what (viewerCanManage / viewerCanInstruct) changed — the signed-in viewer became known, or
 // 관리자 모드 flipped: the board's cards and the open panel draw their controls again (SSOT 2026-11-02).
@@ -28007,9 +28135,80 @@ function capNodeTileHtml(nv, err) {
       : '<span class="cap-tile-note">작업 ' + tasks + '개 · 프로세스 ' + procs + '개</span>';
   return head + '<span class="cap-rows">' + rows + '</span>' + note;
 }
-// Pure: the other nodes' tile — none is connected yet (remote nodes, ADR 0004).
-function capOtherTileHtml() {
-  return '<span class="cap-tile-head"><span class="cap-tile-title">기타 노드 가용량</span></span><span class="cap-tile-note">연결된 노드 없음</span>';
+// Pure: the other nodes' tile (#1642) — the viewer's remote nodes as the settings 노드 tab lists them (their own; an
+// admin in admin mode everyone's), each with what soma-work's node cards use there now (its usage, from the nodes' live
+// turns on the host — RN-6 — not from the board, which may show another person's cards). Busy nodes first (most CPU
+// first), then idle online ones, then offline ones; at most three rows, the rest as +N with their names on hover. A
+// row's meter is the cards' CPU against the node's cores (100% is one core). No list, routes off, or no node: none.
+function capOtherTileHtml(nodes) {
+  var title = '<span class="cap-tile-title">기타 노드 가용량</span>';
+  var list = Array.isArray(nodes) ? nodes.filter(function(n) { return n && typeof n === 'object'; }) : [];
+  if (list.length === 0) {
+    return '<span class="cap-tile-head">' + title + '</span><span class="cap-tile-note">연결된 노드 없음</span>';
+  }
+  // An online node's usage, or null when the host gave none (unknown — never a measured zero). An offline node has none.
+  function useOf(n) {
+    if (n.online !== true) return { cards: 0, procs: 0, cpu: 0, rss: 0, unread: 0 };
+    var u = n.usage && typeof n.usage === 'object' ? n.usage : null;
+    if (!u) return null;
+    return {
+      cards: Math.max(0, Number(u.cards) || 0),
+      procs: Math.max(0, Number(u.processCount) || 0),
+      cpu: Math.max(0, Number(u.cpuPercent) || 0),
+      rss: Math.max(0, Number(u.rssBytes) || 0),
+      unread: Math.max(0, Number(u.unread) || 0),
+    };
+  }
+  function cpuOf(n) { var u = useOf(n); return u ? u.cpu : 0; }
+  function rank(n) { var u = useOf(n); return n.online !== true ? 2 : u && u.cards > 0 ? 0 : 1; }
+  // A node's figures in one phrase: '+' marks a floor when some card's processes were not read.
+  function figures(u) {
+    var plus = u.unread > 0 ? '+' : '';
+    return '프로세스 ' + u.procs + '개' + plus + ' · CPU ' + procCpuText(u.cpu) + plus;
+  }
+  var ordered = list.map(function(n, i) { return { n: n, i: i }; }).sort(function(x, y) {
+    return rank(x.n) - rank(y.n) || cpuOf(y.n) - cpuOf(x.n) || x.i - y.i;
+  }).map(function(x) { return x.n; });
+  var online = list.filter(function(n) { return n.online === true; }).length;
+  // Totals are floors ('+') when a node's usage is unknown (its cards too) or a card's processes were not read.
+  var totalCards = 0, totalProcs = 0, unknown = false, partial = false;
+  list.forEach(function(n) {
+    var u = useOf(n);
+    if (!u) { unknown = true; partial = true; return; }
+    totalCards += u.cards;
+    totalProcs += u.procs;
+    if (u.unread > 0) partial = true;
+  });
+  // A node's detail, as its row's hover gives it and +N's hover repeats it: id, state, cores, memory, its cards.
+  function detail(n) {
+    var on = n.online === true;
+    var u = useOf(n);
+    var cores = Math.max(0, Number(n.cores) || 0);
+    var name = String(n.name || n.id || '');
+    var plus = u && u.unread > 0 ? '+' : '';
+    return name + (n.id && n.id !== name ? ' (' + n.id + ')' : '') + '\\n' + (on ? '온라인' : '오프라인')
+      + (cores > 0 ? ' · 코어 ' + cores + '개' : '') + (Number(n.memBytes) > 0 ? ' · 메모리 ' + procBytesText(n.memBytes) : '')
+      + (on && u ? '\\n작업 ' + u.cards + '개 · ' + figures(u) + ' · 메모리 ' + procBytesText(u.rss) + plus : '')
+      + (on && !u ? '\\n사용량 모름' : '')
+      + (on && u && u.unread > 0 ? '\\n프로세스를 못 읽은 작업 ' + u.unread + '개' : '');
+  }
+  var rows = ordered.slice(0, 3).map(function(n) {
+    var on = n.online === true;
+    var u = useOf(n);
+    var cores = Math.max(0, Number(n.cores) || 0);
+    var share = on && u && cores > 0 ? u.cpu / cores : 0;
+    var name = String(n.name || n.id || '');
+    var text = !on ? '오프라인' : u ? figures(u) : '사용량 모름';
+    var head = '<span class="cap-r" title="' + escAttr(detail(n)) + '">';
+    // A function, not a string: a name's $& or $' must never be read as a replacement pattern.
+    return capRowHtml((on ? '🟢 ' : '⚪ ') + name, share, text, share >= 90 ? 'hot' : share >= 70 ? 'low' : '')
+      .replace('<span class="cap-r">', function() { return head; });
+  }).join('');
+  var rest = ordered.slice(3).map(detail);
+  var more = rest.length ? '<span class="cap-tile-note" title="' + escAttr(rest.join('\\n\\n')) + '">+' + rest.length + '</span>' : '';
+  return '<span class="cap-tile-head">' + title + '<span class="cap-tile-sub">온라인 ' + online + ' / ' + list.length + '</span></span>'
+    + '<span class="cap-rows">' + rows + '</span>' + more
+    + '<span class="cap-tile-note">작업 ' + totalCards + '개' + (unknown ? '+' : '') + ' · 프로세스 ' + totalProcs + '개' + (partial ? '+' : '') + '</span>';
 }
 function paintCapTiles() {
   var llm = document.getElementById('cap-tile-llm');
@@ -28023,7 +28222,14 @@ function paintCapTiles() {
   node.hidden = false;
   node.innerHTML = capNodeTileHtml(_nodeView, typeof _nodeViewError === 'string' ? _nodeViewError : '');
   node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
-  if (other) other.innerHTML = capOtherTileHtml();
+  if (other) {
+    // A list read in another admin mode is not this view's (an admin who just left admin mode sees only their own).
+    var nodes = _otherNodesScope === (_isAdminModeOn() ? 'on' : 'off') ? _otherNodes : null;
+    var hasNodes = Array.isArray(nodes) && nodes.length > 0;
+    other.innerHTML = capOtherTileHtml(nodes);
+    other.classList.toggle('is-empty', !hasNodes);
+    other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
+  }
   var open = capOpenTile();
   if (open === 'llm' && llmOff) open = '';
   llm.setAttribute('aria-expanded', open === 'llm' ? 'true' : 'false');
@@ -28032,6 +28238,40 @@ function paintCapTiles() {
   var nd = document.getElementById('node-detail');
   if (nd) nd.hidden = open !== 'node';
   if (open === 'node' && typeof paintNodeDetail === 'function') paintNodeDetail();
+}
+// The other nodes' tile (#1642): the viewer's remote nodes, the settings 노드 tab's read (an admin's admin mode sent, as
+// there). One read at a time, with a deadline. 404 (the remote-node routes are off) and 401/403 (signed out) empty the
+// tile; any other failure keeps the last list.
+var _otherNodes = null; // the last list read, or null: none read, routes off, or signed out
+var _otherNodesScope = ''; // the admin mode it was read in ('on' | 'off'): a list of another mode is not shown
+var _otherNodesLoading = false;
+async function loadOtherNodes() {
+  if (document.hidden || _otherNodesLoading) return;
+  _otherNodesLoading = true;
+  var scope = _isAdminModeOn() ? 'on' : 'off';
+  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, PROCS_CONTROL_TIMEOUT_MS) : null;
+  try {
+    var res = await fetch('/api/remote-nodes', { headers: { 'X-Admin-Mode': scope }, signal: ctrl ? ctrl.signal : undefined });
+    if (scope !== (_isAdminModeOn() ? 'on' : 'off')) {
+      // The mode changed while it was read: not this view's answer (the next read asks in the new mode).
+    } else if (res.status === 404 || res.status === 401 || res.status === 403) {
+      _otherNodes = null;
+      _otherNodesScope = scope;
+    } else if (res.ok) {
+      var got = await res.json();
+      if (got && Array.isArray(got.nodes) && scope === (_isAdminModeOn() ? 'on' : 'off')) {
+        _otherNodes = got.nodes;
+        _otherNodesScope = scope;
+      }
+    }
+  } catch (_e) {
+    // a failed read keeps the last list
+  } finally {
+    if (timer) clearTimeout(timer);
+    _otherNodesLoading = false;
+  }
+  paintCapTiles();
 }
 // A tile's press: open its wide view under the row, or close it when it is the open one (one open at a time).
 function toggleCapTile(which) {
@@ -32308,11 +32548,14 @@ loadCronJobs();
 loadCapacity();
 // A node view restored open (this device's choice) looks for strays as opening it does.
 loadNodeView(capOpenTile() === 'node');
+loadOtherNodes();
 setInterval(loadCronJobs, 60000);
 setInterval(loadCapacity, 60000);
 // The main node tile (#1556): every 10 s; every 3 s while its wide view is open (the 프로세스 tab's cadence).
 setInterval(function() { if (capOpenTile() !== 'node') loadNodeView(false); }, 10000);
 setInterval(function() { if (capOpenTile() === 'node') loadNodeView(false); }, 3000);
+// The other nodes' tile (#1642): the node list every 15 s (the cards' figures repaint with every main node read).
+setInterval(loadOtherNodes, 15000);
 document.addEventListener('click', function(e) {
   var tile = e.target && e.target.closest ? e.target.closest('.cap-tile[data-cap]') : null;
   if (tile) { toggleCapTile(tile.getAttribute('data-cap')); return; }
@@ -32322,7 +32565,7 @@ document.addEventListener('click', function(e) {
 });
 setInterval(function() { paintCapacity(); paintSaveModeChip(); }, 30000);
 document.addEventListener('visibilitychange', function() {
-  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); }
+  if (!document.hidden) { loadCapacity(); loadCronJobs(); loadNodeView(false); loadOtherNodes(); }
 });
 // The capacity section sits above the board, outside #inbox: no observer sees the
 // board move when it appears, folds or changes height, so the shift cache learns it

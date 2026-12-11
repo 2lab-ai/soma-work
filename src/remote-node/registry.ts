@@ -46,6 +46,11 @@ export interface RemoteNodeRecord {
    */
   readonly sandboxOff?: true;
   /**
+   * RN-7 (review R2 of #1611, G4) — the agent version the node's last `hello` said: whether it answers reads is judged by
+   * it while the node is offline too (no read is sent to judge it). Absent: no hello since it was kept.
+   */
+  readonly agentVersion?: string;
+  /**
    * RN-9 (#1540, D6-a) — where on the node its owner allows a card's existing checkout: canonical absolute node paths
    * (each the real path the node answered when it was allowed), at most {@link MAX_ALLOWED_ROOTS}. Absent: none — the
    * node's work root is not one by itself. Only the owner changes them (an admin neither, R16).
@@ -88,13 +93,14 @@ export interface NewRemoteNode {
   readonly publicKey: string;
 }
 
-/** What a node's `hello` says about the machine — kept when it differs from the row. */
+/** What a node's `hello` says about the machine (and its agent) — kept when it differs from the row. */
 export interface MachineFacts {
   readonly os: string;
   readonly arch: string;
   readonly cores: number;
   readonly memBytes: number;
   readonly workRoot: string;
+  readonly agentVersion?: string;
 }
 
 interface RegistryFile {
@@ -129,6 +135,8 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
   ) {
     throw new Error('a node row has bad allowedRoots');
   }
+  if (r.agentVersion !== undefined && typeof r.agentVersion !== 'string')
+    throw new Error('a node row has a bad agentVersion');
   return {
     id: str('id'),
     owner: str('owner'),
@@ -145,6 +153,7 @@ function parseRecord(raw: unknown): RemoteNodeRecord {
     ...(r.revokedAt !== undefined ? { revokedAt: r.revokedAt as string } : {}),
     ...(r.sandboxOff === true ? { sandboxOff: true as const } : {}),
     ...(roots !== undefined ? { allowedRoots: [...(roots as string[])] } : {}),
+    ...(r.agentVersion !== undefined ? { agentVersion: r.agentVersion as string } : {}),
   };
 }
 
@@ -292,7 +301,8 @@ export class RemoteNodeRegistry {
       node.arch === facts.arch &&
       node.cores === facts.cores &&
       node.memBytes === facts.memBytes &&
-      node.workRoot === facts.workRoot
+      node.workRoot === facts.workRoot &&
+      (facts.agentVersion === undefined || node.agentVersion === facts.agentVersion)
         ? undefined
         : { ...node, ...facts },
     );

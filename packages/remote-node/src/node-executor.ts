@@ -177,6 +177,12 @@ export type NodeExecutorEvent =
       readonly since: number;
     }
   | { readonly type: 'refused'; readonly turnId?: string; readonly reason: string }
+  /**
+   * RN-6 (#1537) — the CLI has exited and the cleanup of its session starts now, before its first signal: whoever holds
+   * a process of the turn stopped continues it first (a stopped process does not act on SIGTERM; it would only meet
+   * the SIGKILL after the grace).
+   */
+  | { readonly type: 'cleanup-starting'; readonly pid: number }
   | { readonly type: 'exited'; readonly pid: number; readonly code: number | null; readonly signal: string | null }
   | { readonly type: 'channel-lost'; readonly pid: number; readonly reason: string }
   /** `ps` failed while cleaning up: escaped descendants may survive (the CLI and its group were still signalled). */
@@ -874,6 +880,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       clearInterval(watch);
       exited = true;
       exitStatus = { code, signal };
+      // RN-6 — what the turn paused is continued before the cleanup's first signal (the listener acts synchronously).
+      if (pid !== undefined) emit({ type: 'cleanup-starting', pid });
       // Whatever the CLI left in its session is an orphan now: end it all and confirm, then report the exit.
       const cleared = endSession();
       // The CLI is gone, so what is still in the pipe is bounded: let it out even if a pause is in force.

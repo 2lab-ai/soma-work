@@ -419,6 +419,18 @@ export class ArtifactStore {
     if (persist) this.persist(conversationId);
   }
 
+  /**
+   * RN-7 (review R4 of #1611, L1) — the work-log backfill runs again: an upload was recorded without bytes because its
+   * node card's reads were not up, and the next backfill fills it (`fillUnstored`). Persisted when it was marked.
+   */
+  reopenBackfill(conversationId: string): void {
+    if (!this.dir(conversationId)) return;
+    const idx = this.index(conversationId);
+    if (idx.backfilled !== true) return;
+    idx.backfilled = false;
+    this.persistLogged(conversationId);
+  }
+
   summary(conversationId: string | undefined): ArtifactSummary | undefined {
     if (!conversationId) return undefined;
     const latest = latestPerKey(this.rowsNewestFirst(conversationId));
@@ -457,6 +469,26 @@ export class ArtifactStore {
       return { id, size: src.size, sha256: await sha256Of(staged) };
     } catch (err) {
       logger.warn(`Could not snapshot an upload for ${conversationId}`, err);
+      await fs.promises.unlink(staged).catch(() => {});
+      return null;
+    }
+  }
+
+  /**
+   * RN-7 (#1538) — keep `bytes` as an upload's snapshot: a node card's file, read from its node (its path names a file
+   * of the node, never one of this host). null when over the cap or the write fails.
+   */
+  async snapshotBytes(conversationId: string, bytes: Buffer): Promise<ArtifactSnapshot | null> {
+    const dir = this.dir(conversationId);
+    if (!dir || bytes.length > MAX_STORED_BYTES) return null;
+    const id = ulid();
+    const staged = path.join(dir, PENDING_PREFIX + id);
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(staged, bytes, { flag: 'wx', mode: 0o600 });
+      return { id, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    } catch (err) {
+      logger.warn(`Could not keep a node upload for ${conversationId}`, err);
       await fs.promises.unlink(staged).catch(() => {});
       return null;
     }
@@ -519,6 +551,16 @@ export class ArtifactStore {
     const fileId = input.slackFileId;
     const reservation = fileId ? `${conversationId}|file:${fileId}` : undefined;
     if (reservation && (this.reserved.has(reservation) || this.knowsSlackFile(conversationId, fileId as string))) {
+      // RN-7 (review R3 of #1611, H4): an upload recorded without bytes (a node card's, its node reads not up then) takes
+      // verified bytes of the same file when they come — never replacing bytes already kept.
+      if (input.snapshot && !this.reserved.has(reservation)) {
+        this.reserved.add(reservation);
+        try {
+          if (await this.fillUnstored(conversationId, fileId as string, input.snapshot, input)) return null;
+        } finally {
+          this.reserved.delete(reservation);
+        }
+      }
       await this.discardSnapshot(conversationId, input.snapshot);
       return null;
     }
@@ -652,6 +694,56 @@ export class ArtifactStore {
   }
 
   /** A Slack file already recorded — as a version, or as an unchanged re-send of one. */
+  /**
+   * RN-7 (review R3 of #1611, H4) — the entry of Slack file `fileId` kept without bytes takes `snap` when it is verified
+   * as the bytes Slack got (the hash recorded or reported; else the size recorded or reported) and is still among the
+   * kept versions of its key (review R4, L2). True when it did; false leaves everything as it was (the caller drops the
+   * snapshot). An entry with bytes is never touched.
+   */
+  private async fillUnstored(
+    conversationId: string,
+    fileId: string,
+    snap: ArtifactSnapshot,
+    input: { readonly size?: number; readonly sha256?: string },
+  ): Promise<boolean> {
+    const entry = this.files(conversationId).find((a) => a.slackFileId === fileId);
+    if (!entry || entry.stored || !this.withinKeptVersions(conversationId, entry)) return false;
+    const sha = entry.sha256 ?? (isSha256Hex(input.sha256) ? input.sha256 : undefined);
+    const size =
+      entry.size > 0 ? entry.size : typeof input.size === 'number' && input.size > 0 ? input.size : undefined;
+    if (sha ? snap.sha256 !== sha : size === undefined || snap.size !== size) return false;
+    if (!(await this.adopt(conversationId, snap, size))) return false;
+    // Nothing awaits from here to the index write.
+    const live = this.files(conversationId).find((a) => a.slackFileId === fileId);
+    if (!live || live.stored || !this.withinKeptVersions(conversationId, live)) {
+      await this.unlinkUnreferenced(conversationId, [snap.id]);
+      return false;
+    }
+    live.stored = true;
+    if (snap.id !== live.id) live.blob = snap.id;
+    if (!live.sha256 && snap.sha256) live.sha256 = snap.sha256;
+    if (!live.size) live.size = snap.size;
+    if (!this.persistLogged(conversationId)) {
+      live.stored = false;
+      delete live.blob;
+      await this.unlinkUnreferenced(conversationId, [snap.id]);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * RN-7 (review R4 of #1611, L2) — whether `entry` is among the newest MAX_KEPT_VERSIONS versions of its key, the ones
+   * whose bytes are kept (`append`): a version past them stays a row and a Slack link, filled or not.
+   */
+  private withinKeptVersions(conversationId: string, entry: SessionArtifact): boolean {
+    const ofKey = this.files(conversationId)
+      .filter((a) => a.key === entry.key)
+      .sort((x, y) => (y.version ?? 0) - (x.version ?? 0));
+    const at = ofKey.indexOf(entry);
+    return at >= 0 && at < MAX_KEPT_VERSIONS;
+  }
+
   private knowsSlackFile(conversationId: string, fileId: string): boolean {
     return this.files(conversationId).some((a) => a.slackFileId === fileId || a.resentFileIds?.includes(fileId));
   }

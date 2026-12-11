@@ -42,6 +42,8 @@ registerSkillStore({
 import '@soma/common/i18n-en';
 import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
 import type { WebClient } from '@slack/web-api';
+import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
+import { runReadOnly } from '@soma/common/process-sampler/read-only';
 import type { AgentTreeEvent } from '@soma/slack/agent-tree';
 import type { LiveUsageCall } from '@soma/slack/live-usage';
 import * as path from 'path';
@@ -63,7 +65,7 @@ import { setQueryEnvAdditional } from './auth/query-env-builder';
 import { getAllChannels, getChannel, scanChannels } from './channel-registry';
 import { ClaudeHandler } from './claude-handler';
 import { emitCodeMetrics, sessionMergeSink } from './code-changes/metrics';
-import { createCodeChangesService } from './code-changes/service';
+import { createCodeChangesService, type NodeCardCollect } from './code-changes/service';
 import { getCodeChangesStore } from './code-changes/store';
 import {
   config,
@@ -82,6 +84,7 @@ import {
   broadcastSummaryTitleChanged,
   broadcastTaskUpdate,
   broadcastWorkLog,
+  getConversation,
   getDashboardSessionUrl,
   getViewerBaseUrl,
   initRecorder,
@@ -105,6 +108,7 @@ import {
   setDashboardModelHandler,
   setDashboardMultiChoiceAnswerHandler,
   setDashboardNewTaskProvider,
+  setDashboardNodeProcessSource,
   setDashboardPermissionAnswerHandler,
   setDashboardProcessSource,
   setDashboardRollbackHandler,
@@ -123,9 +127,12 @@ import {
   startWebServer,
   stopWebServer,
 } from './conversation';
+import { nodeCardSnapshotSource, setArtifactSnapshotSource } from './conversation/artifact-capture';
 import { getArtifactStore } from './conversation/artifacts';
 import {
   conversationCardFinder,
+  setCodeChangesNodeFiles,
+  setCodeChangesNodeSupport,
   setCodeChangesRefresher,
   setCodeChangesSessionOf,
 } from './conversation/code-changes-routes';
@@ -196,9 +203,8 @@ import { getPhoneCallStore } from './phone/store-instance';
 import { acquirePidLock, releasePidLock } from './pid-lock';
 import { BUNDLED_PLUGINS } from './plugin/bundled';
 import { PluginManager } from './plugin/plugin-manager';
-import { runReadOnly, startProcessMonitor } from './process-monitor';
+import { startProcessMonitor } from './process-monitor';
 import { setActiveCpuLimits, taskCpuCap, UserCpuLimits } from './process-monitor/cpu-limits';
-import { createCwdReader } from './process-monitor/cwd-reader';
 import { findTaskOfFolder, LeftoverKeeper } from './process-monitor/leftover-keeper';
 import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
 import { taskBaseDirs } from './process-monitor/stray-scan';
@@ -209,6 +215,13 @@ import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatc
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import { createNodeRunPlanner, setUserNodeDirectory, userNodeDirectory } from './remote-node-placement';
 import {
+  type NodeCardMirror,
+  provenView,
+  setNodeCardMirror,
+  transcriptSourceOfAsync,
+  unavailableNodeCardMirror,
+} from './remote-node-transcripts';
+import {
   getRemoteNodesConfig,
   isNodeDispatchOn,
   isNodeRegistrationOn,
@@ -217,21 +230,32 @@ import {
 } from './remote-nodes-config';
 import { clearDaemonReady, clearStaleDaemonReady, publishDaemonReadiness } from './service-readiness';
 import { applyAgentEvent } from './session/agent-registry';
-import { backfillAgentSpend, createAgentSpendReader } from './session/agent-spend';
+import {
+  type AgentSpendReader,
+  type AgentSpendReaderOptions,
+  backfillAgentSpend,
+  createAgentSpendReader,
+} from './session/agent-spend';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { allowedEffortsFor } from './session/effort-menu';
 import { switchSessionEffort } from './session/effort-switch';
 import { productionModelCatalogDeps } from './session/model-catalog-deps';
 import { switchSessionModel } from './session/model-switch';
 import { applyTodoList, creditTaskUsage, emptyTaskLedger, ledgerTasks } from './session/task-ledger';
-import { createMainCallReader, reconcileTaskCalls, type TranscriptCall } from './session/task-usage-reconcile';
+import {
+  createMainCallReader,
+  type MainCallReader,
+  reconcileTaskCalls,
+  type TranscriptCall,
+} from './session/task-usage-reconcile';
 import { getArchiveStore, resolveArchivedResume } from './session-archive';
 import {
+  checkedOutElsewhereWith,
   createSessionPrReconciler,
   findGitCheckouts,
   gitContainsCommit,
+  type NodeCheckouts,
   scanGitCheckouts,
-  sessionDirs,
 } from './session-pr-reconciler';
 import {
   createFilePrWatchStore,
@@ -304,7 +328,7 @@ import { getActiveUserTaskQueue, setActiveUserTaskQueue } from './user-task-queu
 import { createUserTaskQueueHost } from './user-task-queue/host';
 import { prWatchDeliveryPorts } from './user-task-queue/pr-watch-ports';
 import { registerUserTaskQueueActions } from './user-task-queue/slack-surface';
-import { setActiveWorkQueueHost, WorkQueueHost } from './work-queue/host';
+import { holderErrorOf, setActiveWorkQueueHost, WorkQueueHost } from './work-queue/host';
 import { waitsOnHost } from './work-queue/host-wait';
 import {
   LANE_THREADS_FILE,
@@ -736,11 +760,31 @@ async function start() {
     if (isNodeRegistrationOn()) timing(`Remote node registration on (nodes dial ${getRemoteNodesConfig().publicUrl})`);
     // #1534 (RN-5) — dispatch: an admin's placed cards run on their nodes. A turn someone other than the node's owner
     // speaks in reaches the node only once the owner got this DM (V5.6).
+    // RN-8 (#1539) — the node cards' conversation mirror: installed here, before the app starts taking messages, so no
+    // node turn runs without it; the readers below read a node card's conversation only from it, proven.
+    let nodeCardConversations: NodeCardMirror | undefined;
     if (isNodeDispatchOn()) {
       setNodeOwnerNotifier(async (notice) => {
         await app.client.chat.postMessage({ channel: notice.owner, text: nodeOwnerNoticeText(notice) });
       });
       timing('Remote node dispatch on (admin placements only)');
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        const loaded = await getRemoteNodeServices().conversationMirror();
+        if (!loaded) throw new Error('the conversation mirror is off although both switches are on');
+        nodeCardConversations = loaded;
+        setNodeCardMirror(nodeCardConversations);
+        // N5 — the proofs of the last day's sessions are checked against the bytes before anything reads them (the
+        // restart redelivery reads them when the sessions load, below); the rest are checked when first asked.
+        await loaded.warm({ sinceMs: 24 * 60 * 60_000, budgetMs: 20_000 });
+        timing('Node cards’ conversation mirror on');
+      } catch (error) {
+        // N9 — never this host's own file of a node card's session instead: its conversation is not read here.
+        setNodeCardMirror(unavailableNodeCardMirror('the conversation mirror did not start on this host'));
+        logger.error('The node cards’ conversation mirror did not load — their conversations are not read here', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
     // Node turns' GitHub tokens a previous run left usable are revoked now, whatever the switch says (#1531): no turn
     // outlives a restart. Only the ledger is read — with none on disk nothing of the remote code is loaded.
@@ -1551,7 +1595,7 @@ async function start() {
     // spend reader reads their transcripts (`onCalls`).
     const priceTranscriptCall = (model: string | undefined, c: TranscriptCall) =>
       calculateTokenCost(model, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.cacheCreateTokens);
-    const agentSpendReader = createAgentSpendReader({
+    const spendReaderOptions: AgentSpendReaderOptions = {
       price: (model, t) =>
         calculateTokenCost(model, t.inputTokens, t.outputTokens, t.cacheReadTokens, t.cacheCreateTokens),
       isPriced: hasModelPricing,
@@ -1562,8 +1606,44 @@ async function start() {
           priceTranscriptCall(c.model && hasModelPricing(c.model) ? c.model : (credited ?? session.model), c),
         );
       },
-    });
+    };
+    const agentSpendReader = createAgentSpendReader(spendReaderOptions);
     const mainCallReader = createMainCallReader();
+    // RN-8 (#1539) — a node card's transcripts are read from its node's proven mirror: one reader per node (their read
+    // positions never mix), none while the card's session is not proven. Review R1 of #1627 (N6): each reader proves
+    // every session id it reads on its own (`provenView`), reads no byte past what was proven, and drops what it read
+    // when a copy started again. A main card's, as before.
+    const mirrorSpendReaders = new Map<string, AgentSpendReader>();
+    const mirrorCallReaders = new Map<string, MainCallReader>();
+    const nodeOf = (session: ConversationSession) => (session.nodePlacement as { nodeId?: string } | undefined)?.nodeId;
+    const spendReaderOf = async (session: ConversationSession): Promise<AgentSpendReader | undefined> => {
+      const source = await transcriptSourceOfAsync(session);
+      const nodeId = nodeOf(session);
+      if (source.kind === 'main') return agentSpendReader;
+      if (source.kind === 'unavailable' || !nodeId) return undefined;
+      let reader = mirrorSpendReaders.get(nodeId);
+      if (!reader) {
+        reader = createAgentSpendReader({
+          ...spendReaderOptions,
+          configDir: source.configDir,
+          view: (sid) => provenView(nodeId, sid),
+        });
+        mirrorSpendReaders.set(nodeId, reader);
+      }
+      return reader;
+    };
+    const callReaderOf = async (session: ConversationSession, sid: string): Promise<MainCallReader | undefined> => {
+      const source = await transcriptSourceOfAsync(session, sid);
+      const nodeId = nodeOf(session);
+      if (source.kind === 'main') return mainCallReader;
+      if (source.kind === 'unavailable' || !nodeId) return undefined;
+      let reader = mirrorCallReaders.get(nodeId);
+      if (!reader) {
+        reader = createMainCallReader({ configDir: source.configDir, view: (id) => provenView(nodeId, id) });
+        mirrorCallReaders.set(nodeId, reader);
+      }
+      return reader;
+    };
     const reconciledAt = new Map<string, number>();
     const RECONCILED_KEPT = 1024;
     const reconcileTaskUsage = (
@@ -1578,8 +1658,8 @@ async function start() {
       reconciledAt.delete(sessionKey);
       reconciledAt.set(sessionKey, at);
       while (reconciledAt.size > RECONCILED_KEPT) reconciledAt.delete(reconciledAt.keys().next().value as string);
-      void mainCallReader
-        .read(sid, { force })
+      void callReaderOf(session, sid)
+        .then((callReader) => callReader?.read(sid, { force }) ?? new Map<string, TranscriptCall>())
         .then((calls) => {
           // The ledger object may have been replaced meanwhile (a new list): its credits moved with it.
           const ledger = claudeHandler.getSessionRegistry().getSessionByKey(sessionKey)?.taskLedger;
@@ -1599,10 +1679,23 @@ async function start() {
     };
     const refreshAgentSpend = (sessionKey: string, session: ConversationSession, force: boolean) => {
       if (!session.agents?.agents.length) return;
-      void agentSpendReader.refresh(session, { force }).then((changed) => {
-        if (changed) scheduleLiveSessionUpdate(sessionKey);
-      });
+      void spendReaderOf(session)
+        .then((reader) => reader?.refresh(session, { force }) ?? false)
+        .then((changed) => {
+          if (changed) scheduleLiveSessionUpdate(sessionKey);
+        })
+        .catch(() => undefined);
     };
+    // RN-8 — a node turn's transcripts are proven once its node sealed them, after its turn end was heard: read then.
+    nodeCardConversations?.onSettled((nodeId, sessionId, complete) => {
+      if (!complete) return;
+      for (const [sessionKey, session] of claudeHandler.getAllSessions()) {
+        const placement = session.nodePlacement as { nodeId?: string } | undefined;
+        if (placement?.nodeId !== nodeId || session.sessionId !== sessionId) continue;
+        refreshAgentSpend(sessionKey, session, true);
+        reconcileTaskUsage(sessionKey, session, true);
+      }
+    });
     const appendSessionWorkLog = createSessionWorkLogAppender({
       getAllSessions: () => claudeHandler.getAllSessions(),
       scheduleLiveSessionUpdate,
@@ -1984,26 +2077,42 @@ async function start() {
     // #832 — GitHub is the receipt for a write the parser proposes: only a confirmed one reaches the card and metrics.
     workLogProviders.confirmGithubEffects = createGithubReceiptChecker({ fetchObject: fetchGitHubReceiptObject });
     setStreamExecutorProviders(workLogProviders);
+    // RN-7 (#1538) — a node card's folder read on its node (its code changes, PR heads, files, artifacts): set below
+    // only with both remote-node switches on; until then (and with one off) a node card is not read at all.
+    type NodeCardSource = NodeCheckouts &
+      NodeCardCollect & {
+        readFile(rel: string): Promise<Buffer>;
+        artifactBytes(filePath: string): Promise<Buffer | null>;
+      };
+    let nodeCardReads: ((card: { ownerId?: string; nodePlacement?: unknown }) => NodeCardSource) | undefined;
     // #833 (epic #831) — turn end: the PRs GitHub says the session's own branches have go on its card, however they
     // were made (REST, the web UI). Recorded by key (Slack sessions and tasks alike), then the card is pushed.
     const reconcileSessionPrs = createSessionPrReconciler({
       findCheckouts: findGitCheckouts,
       fetchPulls: fetchGitHubPullsForHead,
       containsCommit: gitContainsCommit,
+      // RN-7 — a node card's work branches and head commits, from its node.
+      nodeCheckouts: (session) => nodeCardReads?.(session),
       // Asked only when a new PR would become current: does another session check the same branch out? Read with the
       // same directories the session's own scan uses; a scan that could not read them all counts as shared.
-      checkedOutElsewhere: async (sessionKey, owner, name, branch) => {
-        const dirs: string[] = [];
-        for (const [key, other] of claudeHandler.getSessionRegistry().getAllSessions()) {
-          if (key === sessionKey || other.terminated) continue;
-          dirs.push(...sessionDirs(other));
-        }
-        const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-        const match = (c: { owner: string; name: string; branch: string }) =>
-          same(c.owner, owner) && same(c.name, name) && c.branch === branch;
-        const scan = await scanGitCheckouts(dirs, 100, match);
-        return !scan.complete || scan.checkouts.some(match);
-      },
+      // RN-7 (review R1 of #1611, F5 · R2, G1) — the other node cards are asked through their nodes (one at a time per
+      // node), else judged by what is last known of them; never their folders scanned here.
+      checkedOutElsewhere: checkedOutElsewhereWith({
+        others: (sessionKey) =>
+          [...claudeHandler.getSessionRegistry().getAllSessions()]
+            .filter(([key, other]) => key !== sessionKey && !other.terminated)
+            .map(([, other]) => other),
+        scan: (dirs, max, stop) => scanGitCheckouts(dirs, max, stop),
+        nodeCheckouts: (session) => nodeCardReads?.(session),
+        // Review R2 of #1611 (G1): a node that cannot answer — its card's stored change document says what it had.
+        lastKnown: (session) => {
+          const conversationId = (session as { conversationId?: unknown }).conversationId;
+          if (typeof conversationId !== 'string') return undefined;
+          return getCodeChangesStore()
+            .read(conversationId)
+            ?.checkouts.map((c) => ({ repo: c.repo, ...(c.branch ? { branch: c.branch } : {}) }));
+        },
+      }),
       noteLinks: (sessionKey, links, mode) =>
         claudeHandler.getSessionRegistry().noteSessionLinksByKey(sessionKey, links, mode),
       // .prd/29 — a PR under the issues its body closes, in the session's issue tree.
@@ -2041,6 +2150,8 @@ async function start() {
           },
         ),
       logger,
+      // RN-7 — a node card's checkouts, read on its node into the same document.
+      nodeCard: (session) => nodeCardReads?.(session),
     });
     // After the turn's PR reconcile settles: a PR it finds goes in the PR layer, not the committed one (#1299 review).
     setStreamExecutorProviders({
@@ -2049,19 +2160,45 @@ async function start() {
       },
     });
     setCodeChangesRefresher((conversationId) => codeChanges.refresh(conversationId));
-    // #1533 (R21) — the 변경점 routes answer a node card "노드 카드에서는 아직 지원 안 함": its checkouts are on its node.
-    // Closed or archived, a node card stays one (review R2 of #1553).
-    setCodeChangesSessionOf(
-      conversationCardFinder({
-        sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
-        sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
-        archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
-      }),
-    );
+    // #1533 (R21) — the 변경점 routes know a node card: its checkouts are on its node (read there with both switches on
+    // — RN-7 — else answered "노드 카드에서는 아직 지원 안 함"). Closed or archived, a node card stays one (review R2 of
+    // #1553).
+    const cardOfConversation = conversationCardFinder({
+      sessions: () => claudeHandler.getSessionRegistry().getAllSessions().entries(),
+      sessionKeyOf: (channelId, threadTs) => claudeHandler.getSessionRegistry().getSessionKey(channelId, threadTs),
+      archiveOf: (sessionKey, conversationId) => getArchiveStore().latestOfConversation(sessionKey, conversationId),
+    });
+    setCodeChangesSessionOf(cardOfConversation);
+    // RN-7 — a node card's upload is the node's file: its bytes from there, never this host's file at that path. In
+    // place before the web server serves an artifact list (review R1 of #1611, F4): until the node reads are up (set
+    // below, with both switches on) a node card's upload answers `later` — no bytes now, its backfill runs again later.
+    if (isNodeDispatchOn()) {
+      // Not up yet, or failed to start (review R2 of #1611, G3): `later` — nothing recorded, no backfill marked done.
+      setArtifactSnapshotSource(
+        nodeCardSnapshotSource({
+          cardOf: async (conversationId) => {
+            for (const [, s] of claudeHandler.getSessionRegistry().getAllSessions()) {
+              if (s.conversationId === conversationId) return s;
+            }
+            const record = await getConversation(conversationId);
+            return record ? cardOfConversation(conversationId, record) : undefined;
+          },
+          reads: () => nodeCardReads,
+        }),
+      );
+    }
     // SSOT 2026-10-26 T2 — subagents that ended before this process started
     // fire no more events: read the loaded sessions' spend once, in the
     // background, so every card shows its subagents' spend after a restart.
-    void backfillAgentSpend(claudeHandler.getAllSessions().entries(), agentSpendReader, scheduleLiveSessionUpdate);
+    void backfillAgentSpend(
+      claudeHandler.getAllSessions().entries(),
+      // RN-8 — each session read where its transcripts are (a node card's: its node's proven mirror, or not at all).
+      {
+        refresh: async (holder, o) =>
+          (await (await spendReaderOf(holder as ConversationSession))?.refresh(holder, o)) ?? false,
+      },
+      scheduleLiveSessionUpdate,
+    );
 
     // Dashboard v2.1 — wire session title bridge so the recorder can
     // regenerate session summaryTitle without importing session-registry
@@ -2617,6 +2754,9 @@ async function start() {
               envHandoffRuns.lastEndedAt(holder.channel, holder.threadTs) ?? 0,
             ),
             handoffActive: envHandoffRuns.isRunning(holder.channel, holder.threadTs),
+            // The error it is stopped on (its last turn's error, with when its auto-retry armed for this run
+            // fires): the lane thread shows it.
+            lastError: holderErrorOf(s),
           };
         },
         deliver: (holder, text, done, current) => {
@@ -2703,6 +2843,50 @@ async function start() {
       logger.error('User task queue not started — every request runs at once', {
         error: (error as Error)?.message ?? String(error),
       });
+    }
+    // #1538 (RN-7) — a node card's 변경점, PR links, file view and artifacts are read from its node over the control
+    // connection, turn or no turn (`src/remote-node/node-reads.ts`). Off: no node reads, nothing changes (a node card's
+    // 변경점 routes answer 409 as before, its PRs and checkouts are not looked for, its uploads read as before).
+    if (isNodeDispatchOn()) {
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        const reads = await getRemoteNodeServices().nodeCardReads();
+        if (!reads) throw new Error('the remote-node services have no node card reads');
+        nodeCardReads = reads;
+        setCodeChangesNodeFiles((card, rel) => reads(card).readFile(rel));
+        // Review R2 of #1611 (G4): a node whose agent predates the reads is said unsupported to whoever sees the card.
+        setCodeChangesNodeSupport((card) => {
+          try {
+            return reads(card).answersReads();
+          } catch {
+            return true;
+          }
+        });
+        timing('Node card reads on (변경점, PR links, files and artifacts from the node)');
+      } catch (error) {
+        nodeCardReads = undefined;
+        setCodeChangesNodeFiles(undefined);
+        setCodeChangesNodeSupport(undefined);
+        logger.error('Node card reads not started — a node card’s 변경점 say they are not supported yet', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
+    }
+    // #1537 (RN-6) — a node card's 프로세스 tab, its badge, pause and resume read its node through its live turn
+    // (`src/remote-node/node-processes.ts`), never this host's monitor. Off: no node source, nothing changes.
+    if (isNodeDispatchOn()) {
+      try {
+        const { getRemoteNodeServices } = await import('./remote-node/services');
+        const nodeProcesses = await getRemoteNodeServices().nodeProcesses();
+        if (!nodeProcesses) throw new Error('the remote-node services have no node process source');
+        setDashboardNodeProcessSource(nodeProcesses);
+        nodeProcesses.start();
+      } catch (error) {
+        setDashboardNodeProcessSource(null);
+        logger.error('Node card processes not started — a node card’s process tab says it is not supported yet', {
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
     }
     // #1535 (RN-3) — the user's own placements, only with both remote-node switches on: 내 맥에서 실행, the default
     // run location, personal-node cards outside the task-queue limit (D5). Off: no planner, nothing changes.

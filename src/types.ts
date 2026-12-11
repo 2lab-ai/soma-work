@@ -626,6 +626,16 @@ export interface ConversationSession {
    */
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
   /**
+   * The error the last turn ended on, until a turn completes or the
+   * conversation is reset (`/new`, `/renew`): its first line (secrets masked,
+   * whitespace collapsed, at most 500 chars) and when. Set for every turn that
+   * ends in an error — an armed retry or not, so it outlives a retry budget
+   * that ran out — and persisted. The work queue host reads it to say why a
+   * lane run stopped (`holderErrorOf`); an armed retry without it is one a
+   * completed turn already outran.
+   */
+  lastTurnError?: { text: string; at: number };
+  /**
    * Anthropic safeguards blocked a request in this session (persisted). While
    * set, no turn runs here — not a goal continuation, an auto-resume, a retry
    * or any message — until an admin lifts it with the button on the

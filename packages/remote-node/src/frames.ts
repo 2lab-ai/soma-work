@@ -80,11 +80,16 @@ export interface SpawnFrame {
   /** #1533 — the node profile this turn runs with (absent: a main side before RN-4c — none is made). */
   readonly profile?: SpawnProfile;
   /**
+   * RN-8 (#1539) — mirror this turn's conversation to the main side ({@link SpawnMirror}). Sent only to an agent of
+   * `NODE_MIRROR_AGENT_VERSION` or later (`agentAtLeast`, control-frames); absent, the node sends no `mirror` frame.
+   */
+  readonly mirror?: SpawnMirror;
+  /**
    * RN-9 (#1540, D6) — the card works in an existing checkout its owner chose: `cwd` is then that checkout, an absolute
    * node path (it lies outside the work root, so it cannot go relative to it) inside `checkout.root`, and the card's own
    * folder (where its uploads land) is `checkout.cardFolder`. The node checks the checkout again on its own disk before
-   * the CLI starts. Absent: `cwd` is the card's folder (RN-4c). Sent only to an agent that works in checkouts
-   * (`agentWorksInCheckouts`) — an older one refuses the unknown field.
+   * the CLI starts. Absent: `cwd` is the card's folder (RN-4c). Sent only to an agent of
+   * `NODE_CHECKOUT_AGENT_VERSION` or later (`agentAtLeast`, control-frames) — an older one refuses the unknown field.
    */
   readonly checkout?: SpawnCheckout;
 }
@@ -197,9 +202,18 @@ export const MAX_API_PATH = 8 * 1024;
  * (node → main, #1533: one piece of a plugin bundle or an upload the turn's profile names — `{kind, id, offset,
  * length}` → `{size, data, eof}`) and `path-facts` (main → node, #1534: facts about paths on the node — lstat, stat,
  * a link's target, realpath, a folder's git repository, the home — for the main side's write boundary and secret
- * paths; `path-facts.ts` holds its shape).
+ * paths; `path-facts.ts` holds its shape), and (RN-6, #1537) `processes` and `process-control` (main → node: the
+ * turn's CLI tree now, and a pause or resume of one process of it by pid and start time — the shape is the process
+ * sampler's, `@soma/common/process-sampler/rpc`).
  */
-export const RPC_METHODS = ['git-credential', 'file-read', 'profile-read', 'path-facts'] as const;
+export const RPC_METHODS = [
+  'git-credential',
+  'file-read',
+  'profile-read',
+  'path-facts',
+  'processes',
+  'process-control',
+] as const;
 export type RpcMethod = (typeof RPC_METHODS)[number];
 /** The most entries an `rpc` call's params or answer carries, and the longest value. */
 export const MAX_RPC_ENTRIES = 32;
@@ -323,8 +337,79 @@ export interface McpResponseFrame {
 }
 export type McpFrame = McpRequestFrame | McpResponseFrame;
 
-/** A frame of the turn's `api`, `rpc` or `mcp` channel. */
-export type TurnChannelFrame = ApiFrame | RpcFrame | McpFrame;
+// ── RN-8 (#1539): the conversation mirror (`ch: 'mirror'`, node → main) ─────────────────────────────────────────
+
+/** The most session files one turn mirrors (its transcript and its subagents' transcripts and metadata). */
+export const MAX_MIRROR_FILES = 256;
+/** The largest session file the mirror carries; a larger one is not mirrored (the turn's mirror is then lost). */
+export const MAX_MIRROR_FILE_BYTES = 1024 * 1024 * 1024;
+/** The longest reason a `lost` gives. */
+const MAX_MIRROR_REASON = 1024;
+
+/**
+ * A session file, relative to the CLI's project folder of the card (`<config>/projects/<project>/`): the session's
+ * transcript `<sessionId>.jsonl`, or a subagent's transcript or metadata `<sessionId>/subagents/<name>.jsonl` ·
+ * `<name>.meta.json`. Nothing else of the node's disk is ever named.
+ */
+const MIRROR_FILE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.jsonl|\/subagents\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\.(?:jsonl|meta\.json))$/i;
+/** The session id a mirror file belongs to: its first 36 characters. */
+export const MIRROR_SESSION_ID_LENGTH = 36;
+
+/** Whether `name` is a session file the mirror may carry ({@link MIRROR_FILE}). */
+export function isMirrorFile(name: string): boolean {
+  return MIRROR_FILE.test(name);
+}
+
+/** One session file as one side holds it: its size and the SHA-256 (hex) of its bytes. */
+export interface MirrorFileFacts {
+  readonly file: string;
+  readonly size: number;
+  readonly sha256: string;
+}
+
+/**
+ * main → node (in the spawn frame): what the main side holds of the card's session files. The node streams each file
+ * from the size held when its own file still begins with exactly those bytes, and from 0 — after a `reset` — when it
+ * does not.
+ */
+export interface SpawnMirror {
+  readonly held: readonly MirrorFileFacts[];
+}
+
+/** node → main: bytes of a session file at `offset` (base64, at most {@link MAX_FRAME_DATA_BYTES}). */
+export interface MirrorPieceFrame {
+  readonly ch: 'mirror';
+  readonly type: 'piece';
+  readonly file: string;
+  readonly offset: number;
+  readonly data: string;
+}
+/** node → main: the node's file no longer begins with what the main side holds — drop it; pieces start again at 0. */
+export interface MirrorResetFrame {
+  readonly ch: 'mirror';
+  readonly type: 'reset';
+  readonly file: string;
+}
+/**
+ * node → main, after the CLI exited and before the `exit`: every session file of the sessions the turn mirrored, as it
+ * is now on the node. The main side calls its copy complete only when it holds exactly these, byte for byte.
+ */
+export interface MirrorSealFrame {
+  readonly ch: 'mirror';
+  readonly type: 'seal';
+  readonly files: readonly MirrorFileFacts[];
+}
+/** node → main: this turn's mirror cannot be completed (a cap, an unreadable file) — it proves nothing. */
+export interface MirrorLostFrame {
+  readonly ch: 'mirror';
+  readonly type: 'lost';
+  readonly reason: string;
+}
+export type MirrorFrame = MirrorPieceFrame | MirrorResetFrame | MirrorSealFrame | MirrorLostFrame;
+
+/** A frame of the turn's `api`, `rpc`, `mcp` or (RN-8) `mirror` channel. */
+export type TurnChannelFrame = ApiFrame | RpcFrame | McpFrame | MirrorFrame;
 
 export type Frame = StdioFrame | TurnChannelFrame;
 
@@ -614,6 +699,76 @@ function decodeMcpFrame(value: Fields): McpFrame {
   }
 }
 
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+function mirrorFileName(value: unknown, where: string): string {
+  if (typeof value !== 'string' || !isMirrorFile(value)) throw new FrameProtocolError(`${where} is not a session file`);
+  return value;
+}
+
+function mirrorOffset(value: unknown, where: string, max: number): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > max)
+    throw new FrameProtocolError(`${where} must be a whole number from 0 to ${max}`);
+  return value;
+}
+
+/** RN-8 — a list of session files with their facts, strictly: each a session file, once, at most the cap. */
+function mirrorFacts(raw: unknown, where: string): MirrorFileFacts[] {
+  if (!Array.isArray(raw) || raw.length > MAX_MIRROR_FILES)
+    throw new FrameProtocolError(`${where} must be a list of at most ${MAX_MIRROR_FILES}`);
+  const seen = new Set<string>();
+  return raw.map((item) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item))
+      throw new FrameProtocolError(`${where} holds a non-object`);
+    const entry = item as Fields;
+    only({ ...entry, type: where }, ['type', 'file', 'size', 'sha256']);
+    const file = mirrorFileName(entry.file, `${where}.file`);
+    if (seen.has(file)) throw new FrameProtocolError(`${where} names a file twice`);
+    seen.add(file);
+    const size = mirrorOffset(entry.size, `${where}.size`, MAX_MIRROR_FILE_BYTES);
+    if (typeof entry.sha256 !== 'string' || !SHA256_HEX.test(entry.sha256))
+      throw new FrameProtocolError(`${where}.sha256 must be a SHA-256 in hex`);
+    return { file, size, sha256: entry.sha256 };
+  });
+}
+
+function spawnMirror(raw: unknown): SpawnMirror {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    throw new FrameProtocolError('spawn.mirror must be an object');
+  const value = raw as Fields;
+  only({ ...value, type: 'spawn.mirror' }, ['type', 'held']);
+  return { held: mirrorFacts(value.held, 'spawn.mirror.held') };
+}
+
+function decodeMirrorFrame(value: Fields): MirrorFrame {
+  switch (value.type) {
+    case 'piece': {
+      only(value, ['ch', 'type', 'file', 'offset', 'data']);
+      const file = mirrorFileName(value.file, 'mirror.piece.file');
+      const bytes = data(value);
+      const padding = bytes.endsWith('==') ? 2 : bytes.endsWith('=') ? 1 : 0;
+      const length = (bytes.length / 4) * 3 - padding;
+      const offset = mirrorOffset(value.offset, 'mirror.piece.offset', MAX_MIRROR_FILE_BYTES - length);
+      return { ch: 'mirror', type: 'piece', file, offset, data: bytes };
+    }
+    case 'reset':
+      only(value, ['ch', 'type', 'file']);
+      return { ch: 'mirror', type: 'reset', file: mirrorFileName(value.file, 'mirror.reset.file') };
+    case 'seal':
+      only(value, ['ch', 'type', 'files']);
+      return { ch: 'mirror', type: 'seal', files: mirrorFacts(value.files, 'mirror.seal.files') };
+    case 'lost': {
+      only(value, ['ch', 'type', 'reason']);
+      const reason = str(value, 'reason');
+      if (reason.length === 0 || reason.length > MAX_MIRROR_REASON)
+        throw new FrameProtocolError(`mirror.lost.reason must hold 1 to ${MAX_MIRROR_REASON} characters`);
+      return { ch: 'mirror', type: 'lost', reason };
+    }
+    default:
+      throw new FrameProtocolError(`unknown mirror type ${JSON.stringify(value.type)}`);
+  }
+}
+
 /** Parse one frame, or throw {@link FrameProtocolError}. */
 export function decodeFrame(text: string): Frame {
   let parsed: unknown;
@@ -629,11 +784,12 @@ export function decodeFrame(text: string): Frame {
     if (value.ch === 'api') return decodeApiFrame(value);
     if (value.ch === 'rpc') return decodeRpcFrame(value);
     if (value.ch === 'mcp') return decodeMcpFrame(value);
+    if (value.ch === 'mirror') return decodeMirrorFrame(value);
     throw new FrameProtocolError(`unknown channel ${JSON.stringify(value.ch)}`);
   }
   switch (value.type) {
     case 'spawn': {
-      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId', 'turnToken', 'profile', 'checkout']);
+      only(value, ['type', 'cwd', 'args', 'env', 'cliVersion', 'turnId', 'turnToken', 'profile', 'checkout', 'mirror']);
       const args = value.args;
       if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) {
         throw new FrameProtocolError('spawn.args must be a list of strings');
@@ -660,8 +816,10 @@ export function decodeFrame(text: string): Frame {
         );
       }
       const profiled = value.profile === undefined ? frame : { ...frame, profile: spawnProfile(value.profile) };
-      const withProfile =
+      const checkedOut =
         value.checkout === undefined ? profiled : { ...profiled, checkout: spawnCheckout(value.checkout, frame.cwd) };
+      const withProfile =
+        value.mirror === undefined ? checkedOut : { ...checkedOut, mirror: spawnMirror(value.mirror) };
       if (value.turnToken === undefined) return withProfile;
       const turnToken = str(value, 'turnToken');
       if (!TURN_TOKEN.test(turnToken)) throw new FrameProtocolError('spawn.turnToken is not a token');

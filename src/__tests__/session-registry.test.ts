@@ -5,9 +5,12 @@ vi.mock('../env-paths', () => ({
   DATA_DIR: '/tmp/soma-work-session-registry-test',
 }));
 
+import { enterQueue } from 'somalib/work-queue/ledger';
+import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
 import { modelCatalog } from '../model-catalog';
 import { SessionRegistry } from '../session-registry';
 import { DEFAULT_MODEL } from '../user-settings-store';
+import { holderErrorOf, WORK_QUEUE_IDLE_GRACE_MS, WorkQueueHost } from '../work-queue/host';
 
 const TEST_DATA_DIR = '/tmp/soma-work-session-registry-test';
 
@@ -882,6 +885,28 @@ describe('SessionRegistry persistence', () => {
     expect(session.pendingRetryDetail).toBeUndefined();
   });
 
+  it('resetSessionContext (`/new`, `/renew`) drops the error the old conversation stopped on, with the retry state', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession('U123', 'Tester', 'C_TURN_ERR', '171.R1');
+    session.sessionId = 'session-r1';
+    session.lastTurnError = { text: 'rate limit exceeded', at: 1 };
+
+    registry.resetSessionContext('C_TURN_ERR', '171.R1');
+
+    expect(session.lastTurnError).toBeUndefined();
+  });
+
+  it('clearSessionId keeps it: the error path clears the SDK session right after recording the error', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession('U123', 'Tester', 'C_TURN_ERR', '171.R2');
+    session.sessionId = 'session-r2';
+    session.lastTurnError = { text: 'Could not process image', at: 1 };
+
+    registry.clearSessionId('C_TURN_ERR', '171.R2');
+
+    expect(session.lastTurnError).toEqual({ text: 'Could not process image', at: 1 });
+  });
+
   it('pendingRetryDetail travels with the persisted retry marker (#351) and is dropped without it', () => {
     const writer = new SessionRegistry();
     const kept = writer.createSession('U123', 'Tester', 'C_TIMER', '171.T3');
@@ -903,6 +928,185 @@ describe('SessionRegistry persistence', () => {
     });
     // No marker → no detail (a card never shows a reason for a retry that is not armed).
     expect(reader.getSession('C_TIMER', '171.T4')?.pendingRetryDetail).toBeUndefined();
+  });
+
+  // The error the last turn ended on outlives its retries (nothing is armed once they ran out), so it is persisted on
+  // its own — the work queue host reads it to say why a lane run stopped.
+  it('lastTurnError survives a restart without a retry marker', () => {
+    const writer = new SessionRegistry();
+    const spent = writer.createSession('U123', 'Tester', 'C_TURN_ERR', '171.E1');
+    spent.sessionId = 'session-e1';
+    spent.lastTurnError = { text: 'API Error: Request rejected (429) · example', at: 1_700_000_000_000 };
+    const clean = writer.createSession('U123', 'Tester', 'C_TURN_ERR', '171.E2');
+    clean.sessionId = 'session-e2';
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C_TURN_ERR', '171.E1')?.lastTurnError).toEqual({
+      text: 'API Error: Request rejected (429) · example',
+      at: 1_700_000_000_000,
+    });
+    expect(reader.getSession('C_TURN_ERR', '171.E2')?.lastTurnError).toBeUndefined();
+  });
+
+  it('a session saved before lastTurnError, waiting on a retry armed for its run, loads with that retry’s reason as it (masked)', () => {
+    const writer = new SessionRegistry();
+    for (const threadTs of ['171.L1', '171.L2', '171.L3', '171.L4']) {
+      writer.createSession('U123', 'Tester', 'C_LEGACY', threadTs).sessionId = `session-${threadTs}`;
+    }
+    writer.saveSessions();
+    const file = `${TEST_DATA_DIR}/sessions.json`;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<Record<string, unknown>>;
+    const dueAt = Date.now() + 3 * 60 * 60_000;
+    for (const s of saved) {
+      delete s.lastTurnError;
+      s.pendingRetryAt = dueAt;
+      s.pendingRetrySessionId = s.sessionId;
+      s.pendingRetryDetail = { attempt: 1, maxAttempts: 3, reason: 'API Error: 401 token=abc123def456 rejected' };
+    }
+    // L2: a marker an earlier run left. L3: already carries its own lastTurnError. L4: no reason.
+    const at = (ts: string) => saved.find((s) => s.threadTs === ts) as Record<string, unknown>;
+    at('171.L2').pendingRetrySessionId = 'session-earlier';
+    at('171.L3').lastTurnError = { text: 'error_max_turns: Reached maximum number of turns (8)', at: 5 };
+    at('171.L4').pendingRetryDetail = { attempt: 1, maxAttempts: 3 };
+    fs.writeFileSync(file, JSON.stringify(saved));
+
+    const before = Date.now();
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const l1 = reader.getSession('C_LEGACY', '171.L1');
+    expect(l1?.lastTurnError).toEqual({ text: 'API Error: 401 [REDACTED] rejected', at: expect.any(Number) });
+    expect(l1?.lastTurnError?.at).toBeGreaterThanOrEqual(before);
+    expect(reader.getSession('C_LEGACY', '171.L2')?.lastTurnError).toBeUndefined();
+    expect(reader.getSession('C_LEGACY', '171.L3')?.lastTurnError).toEqual({
+      text: 'error_max_turns: Reached maximum number of turns (8)',
+      at: 5,
+    });
+    expect(reader.getSession('C_LEGACY', '171.L4')?.lastTurnError).toBeUndefined();
+  });
+
+  it('a session whose turn completed while its retry stays armed reloads with no lastTurnError — the outrun retry’s reason does not come back', () => {
+    const writer = new SessionRegistry();
+    const outran = writer.createSession('U123', 'Tester', 'C_OUTRAN', '171.U1');
+    outran.sessionId = 'session-u1';
+    // A person's turn ran during the backoff and completed: it cleared lastTurnError, the retry stays armed.
+    const dueAt = Date.now() + 3 * 60 * 60_000;
+    outran.pendingRetryAt = dueAt;
+    outran.pendingRetrySessionId = 'session-u1';
+    outran.pendingRetryDetail = { attempt: 1, maxAttempts: 3, reason: 'API Error: Request rejected (429) · example' };
+    outran.lastTurnError = undefined;
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const restored = reader.getSession('C_OUTRAN', '171.U1');
+    expect(restored?.pendingRetryAt).toBe(dueAt);
+    expect(restored?.lastTurnError).toBeUndefined();
+  });
+
+  it('a legacy retry reason cut before it was masked (its credential’s closing quote cut off) loads masked — and the host stamps and tells it masked', () => {
+    // What retryReasonLine kept before it masked: the first line, cut at 200 with an ellipsis.
+    const oldCut = (line: string) => `${line.slice(0, 199)}…`;
+    const SECRET = `q1w2e3r4${'Zx9'.repeat(80)}`;
+    const cases: Record<string, { reason: string; masked: string }> = {
+      '171.K1': {
+        reason: oldCut(`upstream rejected the call: {"api_key": "${SECRET}"}`),
+        masked: 'upstream rejected the call: {"api_key": "[REDACTED]"',
+      },
+      '171.K2': {
+        reason: oldCut(`upstream rejected the call: {"password": "it's-${SECRET}"}`),
+        masked: 'upstream rejected the call: {"password": "[REDACTED]"',
+      },
+    };
+    for (const { reason } of Object.values(cases)) {
+      expect(reason).toContain('q1w2e3r4');
+      expect(reason).not.toContain('"}');
+    }
+    const writer = new SessionRegistry();
+    for (const threadTs of Object.keys(cases)) {
+      writer.createSession('U123', 'Tester', 'C_LEGACY_CUT', threadTs).sessionId = `session-${threadTs}`;
+    }
+    writer.saveSessions();
+    const file = `${TEST_DATA_DIR}/sessions.json`;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<Record<string, unknown>>;
+    const dueAt = Date.now() + 3 * 60 * 60_000;
+    for (const s of saved) {
+      delete s.lastTurnError;
+      s.activityState = 'idle';
+      s.pendingRetryAt = dueAt;
+      s.pendingRetrySessionId = s.sessionId;
+      s.pendingRetryDetail = { attempt: 1, maxAttempts: 3, reason: cases[s.threadTs as string].reason };
+    }
+    fs.writeFileSync(file, JSON.stringify(saved));
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    for (const [threadTs, { masked }] of Object.entries(cases)) {
+      const session = reader.getSession('C_LEGACY_CUT', threadTs);
+      expect(session?.lastTurnError?.text).toBe(masked);
+      // The host reads it as src/index.ts does: stamped on the running entry, then the idle turn given back.
+      const clock = { now: Date.now() };
+      const start = clock.now;
+      const store = new MemoryWorkQueueStore();
+      const holder = { user: 'U123', channel: 'C_LEGACY_CUT', threadTs };
+      store.mutate((l) => enterQueue(l, { queue: 'qa-staging', keys: ['ABC-1'], holder }, start));
+      const posts: string[] = [];
+      const host = new WorkQueueHost({
+        store,
+        probe: () => ({
+          exists: true,
+          activity: 'idle',
+          activityChangedAt: start,
+          lastError: holderErrorOf(session, clock.now),
+        }),
+        deliver: () => undefined,
+        post: async (_holder, text) => {
+          posts.push(text);
+        },
+        now: () => clock.now,
+      });
+      host.sweep();
+      expect(store.read().entries[0].holderError?.text).toBe(masked);
+      const stamped = JSON.stringify(store.read());
+      clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+      host.sweep();
+      expect(store.read().records.slice(-1)[0]).toMatchObject({ reason: 'holder-idle', detail: masked });
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toContain(`마지막 오류: \`${masked}\``);
+      for (const text of [JSON.stringify(session?.lastTurnError), stamped, JSON.stringify(store.read()), ...posts]) {
+        expect(text).not.toContain('q1w2e3r4');
+        expect(text).not.toContain('Zx9Zx9');
+      }
+    }
+  });
+
+  it('an odd stored lastTurnError reads as none, and the session still loads', () => {
+    const odd: Record<string, unknown> = {
+      '171.O1': 'rate limit exceeded',
+      '171.O2': { text: '   ', at: 1 },
+      '171.O3': { text: 'rate limit exceeded', at: 'later' },
+      '171.O4': { text: 42, at: 1 },
+      '171.O5': { at: 1 },
+      '171.O6': { text: 'rate limit exceeded', at: Number.POSITIVE_INFINITY },
+    };
+    const writer = new SessionRegistry();
+    for (const threadTs of Object.keys(odd)) {
+      writer.createSession('U123', 'Tester', 'C_TURN_ODD', threadTs).sessionId = `session-${threadTs}`;
+    }
+    writer.saveSessions();
+    const file = `${TEST_DATA_DIR}/sessions.json`;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<Record<string, unknown>>;
+    for (const s of saved) s.lastTurnError = odd[s.threadTs as string];
+    fs.writeFileSync(file, JSON.stringify(saved));
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    for (const threadTs of Object.keys(odd)) {
+      const restored = reader.getSession('C_TURN_ODD', threadTs);
+      expect(restored?.sessionId).toBe(`session-${threadTs}`);
+      expect(restored?.lastTurnError).toBeUndefined();
+    }
   });
 
   // === Issue #391: Preserve activityState on restart ===

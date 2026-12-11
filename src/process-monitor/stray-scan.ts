@@ -9,8 +9,8 @@
  * `/proc`), one start-time re-read for the matches (a pid reused between the reads is never taken).
  */
 import { realpathSync } from 'node:fs';
-import type { ReadCwds } from './cwd-reader';
-import type { RunPs } from './tree-sampler';
+import type { ReadCwds } from '@soma/common/process-sampler/cwd-reader';
+import type { RunPs } from '@soma/common/process-sampler/tree-sampler';
 
 /** A process the scan found: its identity, where it works, and whose folder that is. */
 export interface StrayProcess {

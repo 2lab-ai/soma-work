@@ -136,6 +136,11 @@ export interface AgentRecord {
   sdkSessionId?: string;
   /** `spend` is final: read after the agent ended and its turn closed. */
   spendFinal?: true;
+  /**
+   * RN-8a — a node card's agent only: the mirror generation (`start`) of each transcript the final spend was read
+   * from, by its mirror name. A file sealed again under another start makes the spend read again (review R3 of #1627).
+   */
+  spendFinalStarts?: Record<string, string>;
   /** Run time the SDK reported. */
   durationMs?: number;
   /** The SDK's one-line summary (progress summary, or the settle's). */
@@ -261,6 +266,7 @@ export function applyAgentEvent(h: AgentHolder, event: AgentTreeEvent): boolean 
 function unseal(agent: AgentRecord): boolean {
   if (!agent.spendFinal) return false;
   delete agent.spendFinal;
+  delete agent.spendFinalStarts;
   return true;
 }
 
@@ -639,7 +645,16 @@ export function sanitizeAgentRegistry(raw: unknown): AgentRegistry | undefined {
     }
     if (typeof a.sdkSessionId === 'string' && a.sdkSessionId) rec.sdkSessionId = clip(a.sdkSessionId, TYPE_MAX);
     // A seal holds only for the current calculation: an older one is re-read.
-    if (a.spendFinal === true && rec.spend?.version === SPEND_CALC_VERSION) rec.spendFinal = true;
+    if (a.spendFinal === true && rec.spend?.version === SPEND_CALC_VERSION) {
+      rec.spendFinal = true;
+      const starts = a.spendFinalStarts;
+      if (starts && typeof starts === 'object' && !Array.isArray(starts)) {
+        const kept = Object.entries(starts as Record<string, unknown>)
+          .filter((e): e is [string, string] => typeof e[1] === 'string' && e[0].length <= 256 && e[1].length <= 8192)
+          .slice(0, 512);
+        if (kept.length) rec.spendFinalStarts = Object.fromEntries(kept);
+      }
+    }
     const ledger = sanitizeTaskLedger(a.ledger);
     if (ledger) rec.ledger = ledger;
     agents.push(rec);

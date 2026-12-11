@@ -1,0 +1,131 @@
+/**
+ * RN-8 (#1539) — where the main host reads a card's conversation (its CLI transcript): the cost and usage readers and
+ * the restart redelivery ask here. Not remote code: a slot the daemon fills with the node cards' mirror at boot, with
+ * both remote-node switches on (`src/remote-node/conversation-mirror.ts`, loaded only then), and the one rule:
+ *
+ * - a main card (no `nodePlacement`): this host's own CLI folder, as always;
+ * - a node card: its node's mirror on this host, only when proven complete (the node sealed the last turn that wrote
+ *   it, and the bytes here are the sealed ones — checked in this process, N5) and holding the card's latest point (its
+ *   context anchor — so a copy that turns run without a mirror left behind is not read); otherwise nothing is read
+ *   here, with the reason. What is read is no longer than what was proven (N6).
+ *
+ * Without the mirror (a switch off) nothing changes: every card is read in this host's folder, as before RN-8 (a node
+ * card's conversation is not there — nothing of it is found). With both switches on and a mirror that failed to start,
+ * a node card is not read at all (`unavailableNodeCardMirror`, N9) — never this host's own file of the same session.
+ *
+ * (`NodeCardMirror` repeats the shape of `ConversationMirror` rather than importing its type: this module is loaded
+ * with no switch on, and the golden reads every relative import of `src/remote-node/` from outside it as a load.)
+ */
+import { decodeContextAnchor } from '@soma/slack/context-anchor';
+
+/** One proven file: no byte past `size` is read; a new `start` means the copy began again from its first byte. */
+export interface ProvenFile {
+  readonly size: number;
+  readonly start: string;
+}
+
+/** A node's proof of one session: complete (where, and each file), or why not. */
+export type NodeCardProof =
+  | { readonly complete: true; readonly configDir: string; readonly files: ReadonlyMap<string, ProvenFile> }
+  | { readonly complete: false; readonly reason: string };
+
+/** The node cards' mirror, as the readers see it (`ConversationMirror`). */
+export interface NodeCardMirror {
+  /** From the check made in this process (none yet: not proven). `holds`: an entry the copy must have. */
+  proven(nodeId: string, sessionId: string, holds?: string): NodeCardProof;
+  /** The same, once the check of the record is made. */
+  prove(nodeId: string, sessionId: string, holds?: string): Promise<NodeCardProof>;
+  /** Heard after a node turn's seal (or its lack) judged a session, or a check finished: readers read a proven one. */
+  onSettled(listener: (nodeId: string, sessionId: string, complete: boolean) => void): void;
+}
+
+let mirror: NodeCardMirror | undefined;
+
+/** The daemon installs the mirror at boot (both switches on); undefined removes it (tests). */
+export function setNodeCardMirror(next: NodeCardMirror | undefined): void {
+  mirror = next;
+}
+
+/** N9 — the mirror the daemon installs when both switches are on and the real one failed to start: nothing proven. */
+export function unavailableNodeCardMirror(reason: string): NodeCardMirror {
+  const proof: NodeCardProof = { complete: false, reason };
+  return { proven: () => proof, prove: async () => proof, onSettled: () => undefined };
+}
+
+/** Where a card's conversation is read: this host's CLI folder, a node's proven mirror (a CLI config folder), or not. */
+export type TranscriptSource =
+  | { readonly kind: 'main' }
+  | { readonly kind: 'mirror'; readonly configDir: string; readonly files: ReadonlyMap<string, ProvenFile> }
+  | { readonly kind: 'unavailable'; readonly reason: string };
+
+interface CardLike {
+  readonly nodePlacement?: unknown;
+  readonly sessionId?: string;
+  readonly contextAnchor?: string;
+}
+
+/** The node card's question to the mirror, or the answer when there is none to ask. */
+function question(
+  card: CardLike | undefined,
+  sessionId: string | undefined,
+): { nodeId: string; sessionId: string; holds?: string } | TranscriptSource {
+  const placement = card?.nodePlacement as { readonly nodeId?: unknown } | null | undefined;
+  // A main card — or any card while the mirror is not installed (a switch off): this host's folder, as before RN-8.
+  if (placement === undefined || placement === null || !mirror) return { kind: 'main' };
+  if (typeof placement.nodeId !== 'string' || !sessionId) {
+    return { kind: 'unavailable', reason: 'the card has no conversation on its node yet' };
+  }
+  const anchor = decodeContextAnchor(card?.contextAnchor);
+  const holds = anchor && anchor.sid === sessionId ? anchor.uuid : undefined;
+  return { nodeId: placement.nodeId, sessionId, ...(holds ? { holds } : {}) };
+}
+
+function sourceOf(proof: NodeCardProof): TranscriptSource {
+  return proof.complete
+    ? { kind: 'mirror', configDir: proof.configDir, files: proof.files }
+    : { kind: 'unavailable', reason: proof.reason };
+}
+
+/** Where to read the conversation `sessionId` (default: the card's current one) of `card`, from the checks made. */
+export function transcriptSourceOf(card: CardLike | undefined, sessionId = card?.sessionId): TranscriptSource {
+  const q = question(card, sessionId);
+  if ('kind' in q) return q;
+  return sourceOf((mirror as NodeCardMirror).proven(q.nodeId, q.sessionId, q.holds));
+}
+
+/** {@link transcriptSourceOf}, once the mirror checked the record (a copy after a restart is checked before a read). */
+export async function transcriptSourceOfAsync(
+  card: CardLike | undefined,
+  sessionId = card?.sessionId,
+): Promise<TranscriptSource> {
+  const q = question(card, sessionId);
+  if ('kind' in q) return q;
+  return sourceOf(await (mirror as NodeCardMirror).prove(q.nodeId, q.sessionId, q.holds));
+}
+
+/**
+ * The card's transcript text through `read` (`readTranscriptText`: a session id and, for a node card, the mirror's
+ * config folder and the proven size — no byte past it), or undefined when it is not read here.
+ */
+export function readCardTranscript(
+  card: CardLike | undefined,
+  read: (sessionId: string, configDir?: string, limitBytes?: number) => string | undefined,
+): string | undefined {
+  const sessionId = card?.sessionId;
+  if (!sessionId) return undefined;
+  const source = transcriptSourceOf(card, sessionId);
+  if (source.kind === 'unavailable') return undefined;
+  if (source.kind === 'main') return read(sessionId);
+  const proven = source.files.get(`${sessionId}.jsonl`);
+  return proven ? read(sessionId, source.configDir, proven.size) : undefined;
+}
+
+/** A node's view of one session for the cost and usage readers (N6): its proven files, or null when not proven. */
+export async function provenView(
+  nodeId: string,
+  sessionId: string,
+): Promise<{ files: ReadonlyMap<string, ProvenFile> } | null> {
+  if (!mirror) return null;
+  const proof = await mirror.prove(nodeId, sessionId);
+  return proof.complete ? { files: proof.files } : null;
+}

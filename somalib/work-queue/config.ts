@@ -112,9 +112,10 @@ export function readPinnedQueuesFromConfigFile(
  * Where a lane's QA batches get their channel thread, `config.json#workQueueThreads`:
  * `{ "qa-staging": { "channel": "C0QATHRD01", "mention": "<!subteam^S…|qa-team>", "browse": "https://…/browse" } }`.
  * - `channel` — a channel id; the host's bot posts the root there (it must be a member).
- * - `mention` — who is called once when a run really starts: a user group `<!subteam^S…>` (optionally `|name`) or a
- *   user `<@U…>`. The call is a thread reply, where `<!here>`, `<!channel>` and `<!everyone>` notify nobody — they are
- *   left out with a warning. Absent: the start reply goes without one.
+ * - `mention` — who is called once when a run really starts, and once more by its result reply when that run ends with
+ *   issues left: a user group `<!subteam^S…>` (optionally `|name`) or a user `<@U…>`. A run that never started, or
+ *   whose root opened only after it ended, calls nobody. The calls are thread replies, where `<!here>`, `<!channel>`
+ *   and `<!everyone>` notify nobody — they are left out with a warning. Absent: the replies go without one.
  * - `browse` — where a Jira key links (`<browse>/<KEY>`); GitHub keys always link to github.com.
  * - `allow` — who may open the lane's channel thread besides the host's admins and environment users (`env:<name>`):
  *   Slack user ids (`U…`/`W…`) or `env:<name>`. Anyone else can still line up; their entry just gets no thread.

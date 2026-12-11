@@ -78,11 +78,23 @@ export function transcriptHasUuid(sessionId: string, uuid: string): boolean {
   }
 }
 
-/** The SDK transcript text of a session, or undefined. */
-export function readTranscriptText(sessionId: string): string | undefined {
+/**
+ * The SDK transcript text of a session (in `configDir`, default this host's CLI folder), or undefined. `limitBytes`
+ * (RN-8a — a node card's proven size): no byte past it is read.
+ */
+export function readTranscriptText(sessionId: string, configDir?: string, limitBytes?: number): string | undefined {
   try {
-    const file = findTranscriptPath(sessionId);
-    return file ? fs.readFileSync(file, 'utf8') : undefined;
+    const file = findTranscriptPath(sessionId, configDir);
+    if (!file) return undefined;
+    if (limitBytes === undefined) return fs.readFileSync(file, 'utf8');
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const buffer = Buffer.alloc(limitBytes);
+      const read = fs.readSync(fd, buffer, 0, limitBytes, 0);
+      return read === limitBytes ? buffer.toString('utf8') : undefined;
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return undefined;
   }

@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * Build the node agent the main host hands out (#1529): `packages/soma-agent` — and `@soma/remote-node`, `ws` — as one
- * ES module file, the thing `GET /agent/bundle/<sha256>.mjs` serves and the install script checks.
+ * Build the node agent the main host hands out (#1529): `packages/soma-agent` — and `@soma/remote-node`, the process
+ * sampler of `@soma/common` (RN-6, #1537), `ws` — as one ES module file, the thing `GET /agent/bundle/<sha256>.mjs`
+ * serves and the install script checks.
  *
  *   node scripts/build/agent-bundle.cjs [outfile]      default dist/agent/soma-agent.mjs
  *
  * `npm run build` runs it (`build:agent`), after `tsc`. It bundles from the TypeScript sources (the workspace's own
- * `@soma/remote-node`, aliased to its `src/`), so it never ships a stale package build. Node 20 is the oldest Node
+ * `@soma/remote-node` and `@soma/common/process-sampler`, aliased to their `src/`), so it never ships a stale package
+ * build — and of `@soma/common` only that folder (and the `logger.ts` it reads `redactSecrets` from) is reachable. Node 20 is the oldest Node
  * the installer accepts. `ws`'s optional native helpers stay out: it falls back to plain JS without them.
  *
  * An ES module has no `require`, which the bundled CommonJS (`ws`) calls for Node built-ins: the banner gives it one.
@@ -35,7 +37,10 @@ esbuild
     platform: 'node',
     format: 'esm',
     target: 'node20',
-    alias: { '@soma/remote-node': './packages/remote-node/src' },
+    alias: {
+      '@soma/remote-node': './packages/remote-node/src',
+      '@soma/common/process-sampler': './packages/common/src/process-sampler',
+    },
     external: ['bufferutil', 'utf-8-validate'],
     banner: {
       js: "import { createRequire as __somaAgentCreateRequire } from 'node:module';\nconst require = __somaAgentCreateRequire(import.meta.url);",

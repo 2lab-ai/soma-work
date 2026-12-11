@@ -146,7 +146,8 @@ export function getFollowupQueueCapacity(): number {
  * variable in the process (`rules/config.md` §절대규칙 1, `:12` `SOMA_` prefix).
  * How long a turn held open for the background agents it launched (#257) may
  * go without any sign of work before the agents are stopped — silence, not age
- * (#1039); 8x this is the hard ceiling. `0` disables the keepalive.
+ * (#1039). There is no ceiling on age: work that keeps moving is never stopped
+ * automatically. `0` disables the keepalive.
  * `ClaudeHandler` imports this and never touches `process.env`.
  *
  * A function rather than a field on {@link config}, read once per turn, so an

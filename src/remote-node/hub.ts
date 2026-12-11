@@ -10,6 +10,13 @@
  *   data     `/agent/channel/<channelId>` — opened by the node when asked with `open-channel`, with that channel's
  *            one-time token in `Authorization: Bearer`; carries one turn's RN-1 frames and its `api` · `rpc` frames
  *            (`ch`, RN-4a — served by `node-turns.ts`, not here).
+ *   reads    RN-7 (#1538) — on the control connection, turn or no turn: `read {id, query}`, then `read-next {id, offset}`
+ *            for each further piece until the node's `read-piece`s make up the size it named (`read`). Offline is
+ *            refused before anything is sent; `read-failed`, silence past the piece time, a piece off the order, a size
+ *            that changes, more than named or than the cap, or the control connection ending fail that read — never a
+ *            partial answer taken as whole. A piece for a read this side did not ask for is ignored. A node whose agent
+ *            predates the reads (`hello.agentVersion` below `NODE_READS_AGENT_VERSION`) is never sent one: it would take
+ *            `read` as a protocol error and end its control connection, and every turn with it (review R1 of #1611).
  *
  * Who gets what:
  * - `revoked` goes only to a node whose registry row is deleted, or that its owner is deleting (a delete ends the
@@ -35,18 +42,24 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { type FrameChannel, webSocketFrameChannel } from '@soma/remote-node';
 import {
-  agentWorksInCheckouts,
+  agentAtLeast,
   type ControlFrame,
   decodeControlFrame,
   encodeControlFrame,
   type HelloFrame,
   MAX_LIVE_TURNS,
+  NODE_CHECKOUT_AGENT_VERSION,
+  NODE_PROCESSES_AGENT_VERSION,
+  NODE_READS_AGENT_VERSION,
   type PathFactsAnswerFrame,
   type PathFactsFailedFrame,
+  type ReadFailedFrame,
+  type ReadPieceFrame,
   type TurnEndedFrame,
   type TurnRef,
 } from '@soma/remote-node/control-frames';
 import { newChallengeNonce, verifyNodeAuth } from '@soma/remote-node/node-auth';
+import { MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-read-limits';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
 import type { RemoteNodeAuditRecord } from './audit';
@@ -94,6 +107,19 @@ const LAST_SEEN_EVERY_MS = 60_000;
 const MAX_BYE_REASON = 200;
 /** When the main host stops: how long a node gets to answer the close before its sockets are cut (ms). */
 const STOP_GRACE_MS = 1_000;
+/** RN-7 — how long a read waits for its node's first piece (ms): the node reads its checkouts before it answers. */
+export const READ_ANSWER_TIMEOUT_MS = 60_000;
+/** RN-7 — how long a read waits for each further piece (ms). */
+export const READ_PIECE_TIMEOUT_MS = 15_000;
+/**
+ * RN-7 (review R3 of #1611, H3) — reads in flight to one node at once, whoever asks (the collect, the elsewhere check,
+ * the file view, the artifacts): the node holds 8 answers at once and refuses past them. A read past it waits for a slot,
+ * which is freed only when a read settles (answered, refused, timed out, its connection gone) — never when a caller
+ * stops waiting.
+ */
+export const MAX_READS_PER_NODE = 4;
+/** A read's id: a positive whole number below 2³¹ (the wire's bound). */
+const MAX_READ_ID = 0x7fffffff;
 
 /**
  * What the main side closes a control connection with — a fixed, short ASCII code (`ws` throws on a close reason over
@@ -129,6 +155,10 @@ export interface HubTiming {
   readonly pingIntervalMs: number;
   readonly deadAfterMs: number;
   readonly channelTokenTtlMs: number;
+  /** RN-7 — a read's wait for its first piece. */
+  readonly readAnswerTimeoutMs: number;
+  /** RN-7 — a read's wait for each further piece. */
+  readonly readPieceTimeoutMs: number;
   /** RN-9 — a control `path-facts` question's wait for its answer. */
   readonly factsTimeoutMs: number;
 }
@@ -196,6 +226,22 @@ export class HubRefusedError extends Error {
 }
 
 /**
+ * RN-7 — why a read of a node failed: never a partial answer. `unsupported`: the node's agent predates the reads — refused
+ * before anything was sent.
+ */
+export type NodeReadFailure = 'offline' | 'unsupported' | 'refused' | 'timeout' | 'protocol' | 'too-large';
+
+/** RN-7 — a read of a node failed (`kind`); `refused` carries the node's own reason as its message. */
+export class NodeReadError extends Error {
+  readonly kind: NodeReadFailure;
+  constructor(kind: NodeReadFailure, message: string) {
+    super(message);
+    this.name = 'NodeReadError';
+    this.kind = kind;
+  }
+}
+
+/**
  * RN-9 (#1540) — why a node's path facts were not had: never a partial answer. `offline` and `unsupported` (the agent is
  * older than 0.4.0) before anything was sent; `busy` past {@link MAX_PATH_FACTS_PER_NODE}; `refused` (the node's own
  * reason is the message); `timeout`; `protocol` (an answer of the wrong shape).
@@ -209,6 +255,19 @@ export class NodeFactsError extends Error {
     this.name = 'NodeFactsError';
     this.kind = kind;
   }
+}
+
+/** RN-7 — a read in flight on one control connection. */
+interface PendingRead {
+  readonly id: number;
+  readonly control: Control;
+  readonly maxBytes: number;
+  size?: number;
+  received: number;
+  readonly chunks: Buffer[];
+  timer?: ReturnType<typeof setTimeout>;
+  readonly resolve: (answer: Buffer) => void;
+  readonly reject: (error: NodeReadError) => void;
 }
 
 /** RN-9 — a `path-facts` question on one control connection. */
@@ -279,6 +338,10 @@ interface NodeState {
    * `turn-ended`) and its data connection is gone, or when no channel of it ever opened; never to make room.
    */
   readonly turns: Map<string, GivenTurn>;
+  /** RN-7 — reads in flight, by id (each tied to the control connection it was sent on). */
+  readonly reads: Map<number, PendingRead>;
+  /** RN-7 (review R3, H3) — reads waiting for a slot (`MAX_READS_PER_NODE`), first come first sent. */
+  readonly readQueue: Array<{ readonly read: PendingRead; readonly send: () => void }>;
   /** RN-9 — `path-facts` questions in flight, by id (each tied to the control connection it was sent on). */
   readonly facts: Map<number, PendingFacts>;
 }
@@ -313,6 +376,9 @@ export class RemoteNodeHub {
   private readonly nodes = new Map<string, NodeState>();
   private readonly handshakes = new Set<WebSocket>();
   private closed = false;
+  private readSeq = 0;
+  /** Reads in flight to one node at once (review R3 of #1611, H3). */
+  readonly maxReadsPerNode: number = MAX_READS_PER_NODE;
   /** RN-9 — the last `path-facts` question id sent (ids are per hub, unique per node while in flight). */
   private factsSeq = 0;
 
@@ -324,6 +390,8 @@ export class RemoteNodeHub {
       pingIntervalMs: PING_INTERVAL_MS,
       deadAfterMs: DEAD_AFTER_MS,
       channelTokenTtlMs: CHANNEL_TOKEN_TTL_MS,
+      readAnswerTimeoutMs: READ_ANSWER_TIMEOUT_MS,
+      readPieceTimeoutMs: READ_PIECE_TIMEOUT_MS,
       factsTimeoutMs: PATH_FACTS_TIMEOUT_MS,
       ...options.timing,
     };
@@ -345,6 +413,20 @@ export class RemoteNodeHub {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
   }
 
+  /** RN-8 (#1539) — the agent version `nodeId`'s live control connection said in its hello, else undefined. */
+  agentVersionOf(nodeId: string): string | undefined {
+    return this.nodes.get(nodeId)?.control?.hello?.agentVersion;
+  }
+
+  /**
+   * RN-6 — whether `nodeId` is online with an agent that answers a turn's `processes` (0.1.1 on): an older agent ends
+   * the turn's channel on that call, so only such a node is asked.
+   */
+  answersProcesses(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_PROCESSES_AGENT_VERSION);
+  }
+
   // ── path facts with no turn running (RN-9) ────────────────────────────────────────────────────────────────────────
 
   /**
@@ -353,7 +435,7 @@ export class RemoteNodeHub {
    */
   worksInCheckouts(nodeId: string): boolean {
     const hello = this.nodes.get(nodeId)?.control?.hello;
-    return hello !== undefined && agentWorksInCheckouts(hello.agentVersion);
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_CHECKOUT_AGENT_VERSION);
   }
 
   /**
@@ -368,7 +450,7 @@ export class RemoteNodeHub {
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
       return Promise.reject(new NodeFactsError('offline', `node ${nodeId} is not online`));
     }
-    if (!agentWorksInCheckouts(control.hello.agentVersion)) {
+    if (!agentAtLeast(control.hello.agentVersion, NODE_CHECKOUT_AGENT_VERSION)) {
       return Promise.reject(
         new NodeFactsError(
           'unsupported',
@@ -593,6 +675,11 @@ export class RemoteNodeHub {
           // Every report is answered — a repeat too — so the node stops re-sending it.
           send({ type: 'turn-ended-ack', sessionKey: frame.sessionKey, turnId: frame.turnId, cleared: frame.cleared });
           return;
+        case 'read-piece':
+        case 'read-failed':
+          if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
+          this.readAnswered(control, frame);
+          return;
         case 'path-facts-answer':
         case 'path-facts-failed':
           if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
@@ -683,6 +770,148 @@ export class RemoteNodeHub {
         this.settleFacts(state, pending.id, new NodeFactsError('offline', `the control connection ended: ${reason}`));
       }
     }
+    for (const waiting of state.readQueue.splice(0)) {
+      waiting.read.reject(new NodeReadError('offline', `the control connection ended: ${reason}`));
+    }
+    for (const read of [...state.reads.values()]) {
+      this.settleRead(state, read, new NodeReadError('offline', `the control connection ended: ${reason}`));
+    }
+  }
+
+  // ── reads (RN-7) ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Whether `nodeId` is online with an agent that answers `read` (its `hello.agentVersion`, review R1 of #1611). */
+  answersReads(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_READS_AGENT_VERSION);
+  }
+
+  /**
+   * Read from `nodeId` over its control connection: `query` is the `read` frame's (`encodeNodeReadQuery`). Resolves
+   * with the whole answer; rejects with {@link NodeReadError} — `offline` before anything is sent when the node is not
+   * online (or when its connection ends mid-read), `unsupported` before anything is sent when its agent predates the
+   * reads, `refused` with the node's reason, `timeout`, `protocol`, or `too-large` past `maxBytes` (at most
+   * {@link MAX_NODE_READ_ANSWER_BYTES}).
+   */
+  read(nodeId: string, query: string, options: { readonly maxBytes?: number } = {}): Promise<Buffer> {
+    const state = this.nodes.get(nodeId);
+    const control = state?.control;
+    if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
+      return Promise.reject(new NodeReadError('offline', `node ${nodeId} is not online`));
+    }
+    if (!agentAtLeast(control.hello.agentVersion, NODE_READS_AGENT_VERSION)) {
+      return Promise.reject(
+        new NodeReadError(
+          'unsupported',
+          `node ${nodeId} runs agent ${control.hello.agentVersion}, which does not answer reads`,
+        ),
+      );
+    }
+    this.readSeq = this.readSeq >= MAX_READ_ID ? 1 : this.readSeq + 1;
+    const id = this.readSeq;
+    const maxBytes = Math.min(options.maxBytes ?? MAX_NODE_READ_ANSWER_BYTES, MAX_NODE_READ_ANSWER_BYTES);
+    return new Promise<Buffer>((resolve, reject) => {
+      const read: PendingRead = { id, control, maxBytes, received: 0, chunks: [], resolve, reject };
+      const send = () => {
+        state.reads.set(id, read);
+        this.armRead(state, read, this.timing.readAnswerTimeoutMs);
+        try {
+          control.socket.send(encodeControlFrame({ type: 'read', id, query }));
+        } catch {
+          this.settleRead(state, read, new NodeReadError('offline', `node ${nodeId} could not be asked`));
+        }
+      };
+      // Review R3 of #1611 (H3): a slot of the node's share, or a place in its line.
+      if (state.reads.size < this.maxReadsPerNode) send();
+      else state.readQueue.push({ read, send });
+    });
+  }
+
+  /** A slot is free: the next read in the node's line goes — unless its control connection is gone (then: offline). */
+  private sendNextRead(state: NodeState): void {
+    while (state.reads.size < this.maxReadsPerNode && state.readQueue.length > 0) {
+      const next = state.readQueue.shift() as { read: PendingRead; send: () => void };
+      if (
+        state.control !== next.read.control ||
+        next.read.control.socket.readyState !== next.read.control.socket.OPEN
+      ) {
+        next.read.reject(new NodeReadError('offline', 'the control connection ended before the read was sent'));
+        continue;
+      }
+      next.send();
+    }
+  }
+
+  /** The read's wait for its next piece: `ms` from now, then it fails as timed out. */
+  private armRead(state: NodeState, read: PendingRead, ms: number): void {
+    if (read.timer) clearTimeout(read.timer);
+    read.timer = setTimeout(() => {
+      this.settleRead(state, read, new NodeReadError('timeout', `no answer from the node within ${ms} ms`));
+    }, ms);
+    read.timer.unref?.();
+  }
+
+  /** The read is over: answered (`outcome` a buffer) or failed. Once only. */
+  private settleRead(state: NodeState, read: PendingRead, outcome: Buffer | NodeReadError): void {
+    if (state.reads.get(read.id) !== read) return;
+    state.reads.delete(read.id);
+    if (read.timer) clearTimeout(read.timer);
+    if (outcome instanceof NodeReadError) read.reject(outcome);
+    else read.resolve(outcome);
+    // The slot is free only now that the read has settled (review R3 of #1611, H3).
+    this.sendNextRead(state);
+  }
+
+  /** A node's `read-piece` or `read-failed`: the piece is checked against what was asked and what came before. */
+  private readAnswered(control: Control, frame: ReadPieceFrame | ReadFailedFrame): void {
+    const state = this.stateOf(control.nodeId);
+    const read = state.reads.get(frame.id);
+    if (!read || read.control !== control) {
+      logger.debug('A node answered a read this side is not waiting for; ignored', { nodeId: control.nodeId });
+      return;
+    }
+    if (frame.type === 'read-failed') {
+      this.settleRead(state, read, new NodeReadError('refused', frame.reason));
+      return;
+    }
+    const fail = (detail: string) => this.settleRead(state, read, new NodeReadError('protocol', detail));
+    if (frame.offset !== read.received) {
+      fail('a piece of the answer came out of order');
+      return;
+    }
+    if (read.size === undefined) {
+      if (frame.size > read.maxBytes) {
+        this.settleRead(
+          state,
+          read,
+          new NodeReadError('too-large', `the answer is larger than ${read.maxBytes} bytes`),
+        );
+        return;
+      }
+      read.size = frame.size;
+    } else if (frame.size !== read.size) {
+      fail('the answer’s size changed between its pieces');
+      return;
+    }
+    const data = Buffer.from(frame.data, 'base64');
+    if (read.received + data.length > read.size) {
+      fail('the node sent more than the size it named');
+      return;
+    }
+    if (data.length === 0 && read.received < read.size) {
+      fail('an empty piece of an answer not yet whole');
+      return;
+    }
+    read.chunks.push(data);
+    read.received += data.length;
+    if (read.received === read.size) {
+      this.settleRead(state, read, Buffer.concat(read.chunks, read.size));
+      return;
+    }
+    this.armRead(state, read, this.timing.readPieceTimeoutMs);
+    if (control.socket.readyState === control.socket.OPEN) {
+      control.socket.send(encodeControlFrame({ type: 'read-next', id: read.id, offset: read.received }));
+    }
   }
 
   private recordHello(nodeId: string, hello: HelloFrame): void {
@@ -693,6 +922,8 @@ export class RemoteNodeHub {
         cores: hello.cores,
         memBytes: hello.memBytes,
         workRoot: hello.workRoot,
+        // RN-7 (review R2 of #1611, G4) — whether it answers reads, said of it while it is offline too.
+        agentVersion: hello.agentVersion,
       });
     } catch (error) {
       logger.warn('Could not record a node hello', { nodeId, error: (error as Error)?.name });
@@ -1062,6 +1293,8 @@ export class RemoteNodeHub {
         claimed: new Map(),
         data: new Map(),
         turns: new Map(),
+        reads: new Map(),
+        readQueue: [],
         facts: new Map(),
       };
       this.nodes.set(nodeId, state);
