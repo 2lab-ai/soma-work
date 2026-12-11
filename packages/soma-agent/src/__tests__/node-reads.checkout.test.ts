@@ -266,6 +266,31 @@ describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
     }
   });
 
+  it('review C2c: a child folder swapped for a link between the listing and its `.git` look — the link is not followed', async () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(path.join(elsewhere, '.git'), { recursive: true });
+    const plain = path.join(repo, 'plain');
+    fs.mkdirSync(plain);
+    const fd = fs.openSync(repo, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    try {
+      const listed = await listHeldFolder(
+        { fd, perl: '/usr/bin/perl' },
+        {
+          listed: () => {
+            fs.renameSync(plain, path.join(root, 'plain.moved'));
+            fs.symlinkSync(elsewhere, plain);
+          },
+        },
+      );
+      expect(fs.lstatSync(plain).isSymbolicLink()).toBe(true);
+      // `plain` was no checkout when listed; the link put in its place (to a folder with a `.git`) is not looked into —
+      // a child changed since the listing is a fact not read.
+      expect(listed).toEqual({ checkout: true, checkouts: [], complete: false });
+    } finally {
+      fs.closeSync(fd);
+    }
+  });
+
   it('review C3: a failed check sends a fixed reason — git’s diagnostic (a config key with URL userinfo) only in the node’s log', async () => {
     const problem =
       'git’s credential.https://someone:s3cr3t-token@example.com.helper runs a program from /tmp/x, where a turn writes';

@@ -356,16 +356,17 @@ function boundGit(git: NodeGit, checked: CheckedCheckout, bound: { changed: bool
  * Review C2b — a root of the checkout read through the folder held open (never by its path): perl takes the folder as
  * fd 3, changes into it (`fchdir`), and tells whether it and each of its first {@link MAX_CHILDREN} child folders (no
  * link) is a git checkout — as `checkout-dirs` `isCheckout` tells it (a `.git`; a `.git` file whose `gitdir:` names
- * the folder itself is none). NUL-separated: `self:0|1`, `more`, `unread`, `dir:<name>`.
+ * the folder itself is none). Review C2c — a child is looked into through itself: opened by its name in the held
+ * folder (`O_DIRECTORY|O_NOFOLLOW`), the very folder listed (device, inode), entered by `fchdir`, and left back to the
+ * held folder by `fchdir`; one changed since it was listed is not read (`unread`). NUL-separated: `self:0|1`, `more`,
+ * `unread`, `dir:<name>`.
  */
-const LIST_HELD_FOLDER = String.raw`use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK);
-open(my $d, '<&=', 3) or exit 126;
-chdir($d) or exit 126;
-close($d);
-my ($max, $gitmax) = @ARGV;
+const LIST_HELD_FOLDER = String.raw`use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK O_DIRECTORY);
+open(my $root, '<&=', 3) or exit 126;
+chdir($root) or exit 126;
+my ($max, $gitmax, $pause) = @ARGV;
 sub checkout {
-  my ($dir) = @_;
-  my $g = "$dir/.git";
+  my $g = './.git';
   lstat($g) or return 0;
   return 1 unless -f _;
   return 1 if -s _ > $gitmax;
@@ -379,38 +380,62 @@ sub checkout {
   return 1 unless $line =~ /^gitdir:(.*)$/;
   my $named = $1;
   $named =~ s/^\s+|\s+$//g;
-  my @a = stat($dir);
-  my @b = stat($named =~ m{^/} ? $named : "$dir/$named");
+  my @a = stat('.');
+  my @b = stat($named =~ m{^/} ? $named : "./$named");
   return 1 unless @a && @b;
   return ($a[0] == $b[0] && $a[1] == $b[1]) ? 0 : 1;
 }
-my @out = ('self:' . (checkout('.') ? 1 : 0));
+my @out = ('self:' . (checkout() ? 1 : 0));
 if (!opendir(my $h, '.')) {
   push @out, 'unread';
 } else {
   my @dirs;
   while (defined(my $n = readdir($h))) {
     next if $n eq '.' || $n eq '..';
-    next unless lstat($n) && -d _;
+    my @st = lstat($n) or next;
+    next unless -d _;
     if (@dirs >= $max) { push @out, 'more'; last; }
-    push @dirs, $n;
+    push @dirs, [$n, $st[0], $st[1]];
   }
   closedir($h);
-  for my $n (@dirs) { push @out, "dir:$n" if checkout($n); }
+  if ($pause) { syswrite(STDOUT, "listed\0"); my $go = <STDIN>; }
+  for my $d (@dirs) {
+    my ($n, $dev, $ino) = @$d;
+    # Review C2c — looked into through its own folder, opened (no link) and the very one listed; else not read.
+    my $c;
+    if (!sysopen($c, $n, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) { push @out, 'unread'; next; }
+    my @ct = stat($c);
+    if (!@ct || $ct[0] != $dev || $ct[1] != $ino || !chdir($c)) { close($c); push @out, 'unread'; next; }
+    my $is = checkout();
+    chdir($root) or exit 126;
+    close($c);
+    push @out, "dir:$n" if $is;
+  }
 }
 print join("\0", @out);
 exit 0;`;
 
-/** Review C2b — the checkout's own listing through the folder held open ({@link LIST_HELD_FOLDER}); undefined: unread. */
-export function listHeldFolder(held: HeldFolder): Promise<FolderListing | undefined> {
+/**
+ * Review C2b — the checkout's own listing through the folder held open ({@link LIST_HELD_FOLDER}); undefined: unread.
+ * `listed` (tests only): run once the child folders are listed, before any of them is looked into.
+ */
+export function listHeldFolder(
+  held: HeldFolder,
+  hooks: { readonly listed?: () => void | Promise<void> } = {},
+): Promise<FolderListing | undefined> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
+    const pause = hooks.listed !== undefined;
     try {
-      child = spawn(held.perl, ['-e', LIST_HELD_FOLDER, '--', String(MAX_CHILDREN), String(MAX_GITFILE_BYTES)], {
-        cwd: '/',
-        env: { PATH: SYSTEM_PATH, LC_ALL: 'C' },
-        stdio: ['ignore', 'pipe', 'ignore', held.fd],
-      });
+      child = spawn(
+        held.perl,
+        ['-e', LIST_HELD_FOLDER, '--', String(MAX_CHILDREN), String(MAX_GITFILE_BYTES), pause ? '1' : '0'],
+        {
+          cwd: '/',
+          env: { PATH: SYSTEM_PATH, LC_ALL: 'C' },
+          stdio: [pause ? 'pipe' : 'ignore', 'pipe', 'ignore', held.fd],
+        },
+      );
     } catch {
       return resolve(undefined);
     }
@@ -420,14 +445,24 @@ export function listHeldFolder(held: HeldFolder): Promise<FolderListing | undefi
       failed = true;
       child.kill('SIGKILL');
     }, GIT_TIMEOUT_MS);
-    child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk));
+    let paused = pause;
+    child.stdout?.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+      if (paused && Buffer.concat(chunks).includes('listed\0')) {
+        paused = false;
+        void Promise.resolve(hooks.listed?.()).finally(() => child.stdin?.end('\n'));
+      }
+    });
     child.on('error', () => {
       failed = true;
     });
     child.on('close', (code) => {
       clearTimeout(timer);
       if (failed || code !== 0) return resolve(undefined);
-      const records = Buffer.concat(chunks).toString('utf8').split('\0');
+      const records = Buffer.concat(chunks)
+        .toString('utf8')
+        .split('\0')
+        .filter((r) => r !== 'listed');
       const self = records[0];
       if (self !== 'self:0' && self !== 'self:1') return resolve(undefined);
       const names = records.filter((r) => r.startsWith('dir:')).map((r) => r.slice('dir:'.length));
