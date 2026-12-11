@@ -500,6 +500,27 @@ describe('LaneThreads — how a run ends is what it reported, not how the lane w
     expect(result).not.toContain('QA 미완');
   });
 
+  it.each([
+    { first: 'passed', second: 'passed', emoji: ':white_check_mark:', label: 'QA 완료' },
+    { first: 'blocked', second: 'blocked', emoji: ':warning:', label: 'QA 완료 — 막힘 2' },
+    { first: 'passed', second: 'skipped', emoji: ':warning:', label: 'QA 완료 — 보류 1' },
+  ])('$first + $second, ended with a summary reason → $label, never QA 미완', async (row) => {
+    const { root, result } = await runAndEnd(
+      {
+        started: true,
+        issues: [
+          { key: 'ABC-1', status: row.first },
+          { key: 'ABC-2', status: row.second },
+        ],
+      },
+      'summary line',
+    );
+    expect(root).toContain(row.emoji);
+    expect(root).toContain(`${row.label} · 1분`);
+    expect(root).not.toContain('QA 미완');
+    expect(result).toContain(`${row.label} · 1분: summary line.`);
+  });
+
   it('every issue skipped, ended with a reason → QA 미완: no issue got a result, so the reason decides', async () => {
     const { root, result } = await runAndEnd(
       {
