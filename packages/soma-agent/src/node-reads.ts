@@ -15,8 +15,9 @@
  * - RN-9 (#1540) — a card that works in a chosen checkout is read there (the query's `checkout {root, path}`) only once
  *   the checkout passes this node's own check, the very one a spawn there passes (`checkNodeCheckout`: the root its own
  *   real path and no place this node keeps closed, the checkout its own real path, the top of a git checkout whose git
- *   runs nothing a turn wrote); the checkout then stands where the card folder stood (a file opened step by step from
- *   the open allowed root);
+ *   runs nothing a turn wrote); the checkout then stands where the card folder stood, bound to the very folder the
+ *   check saw (review C2 — device, inode): a file opened step by step from that folder held open, each git run with
+ *   the folder checked again right before and after it, and a read whose folder changed meanwhile refused whole;
  * - git is an absolute one from the system folders with the system PATH (`system-git.ts`), never one on the agent's
  *   PATH (review R1 of #1611, F3), and every subprocess (git, the anchored read) has its own timeout. Nothing a turn
  *   wrote into a checkout runs: the runner turns off hooks, fsmonitor, pagers, external diffs and textconv on every call
@@ -212,19 +213,100 @@ function answer(value: unknown): Buffer {
   return bytes;
 }
 
-/** RN-9 — this node's check of a card's chosen checkout, as at a spawn (`checkout.ts` `checkNodeCheckout`). */
+/**
+ * RN-9 — this node's check of a card's chosen checkout, as at a spawn (`checkout.ts` `checkNodeCheckout`): its path and
+ * the folder it saw there (device, inode — review C2: the read is bound to that very folder).
+ */
 export type ReadCheckoutCheck = (checkout: {
   readonly root: string;
   readonly path: string;
-}) => Promise<{ readonly path: string } | { readonly problem: string }>;
+}) => Promise<{ readonly path: string; readonly dev: number; readonly ino: number } | { readonly problem: string }>;
+
+/** RN-9 — a checkout that passed this node's check: its path, and the folder (device, inode) the check saw there. */
+interface CheckedCheckout {
+  readonly path: string;
+  readonly dev: number;
+  readonly ino: number;
+}
 
 /** RN-9 — the checkout a query names, once it passed this node's check (else refused, naming why). */
-async function checkedCheckout(checkout: NodeReadCheckout, check: ReadCheckoutCheck | undefined): Promise<string> {
+async function checkedCheckout(
+  checkout: NodeReadCheckout,
+  check: ReadCheckoutCheck | undefined,
+): Promise<CheckedCheckout> {
   if (!check) throw refused('this node does not read a chosen checkout');
   const answer = await check(checkout);
   if ('problem' in answer) throw refused(`the card's checkout is not read: ${answer.problem}`);
   if (answer.path !== checkout.path) throw refused('the card’s checkout is not the folder checked');
-  return answer.path;
+  if (!stillChecked(answer)) throw CHECKOUT_CHANGED();
+  return answer;
+}
+
+/** Review C2 — the checkout changed (a link, another folder) since this node's check: nothing of it is answered. */
+const CHECKOUT_CHANGED = () => refused('the card’s checkout changed since this node checked it');
+
+/**
+ * Review C2 — whether `checked.path` is still the very folder the check saw: a folder (no link) of that device and
+ * inode, its own real path (no root or folder above it swapped for a link since).
+ */
+function stillChecked(checked: CheckedCheckout): boolean {
+  try {
+    const stat = fs.lstatSync(checked.path);
+    if (!stat.isDirectory() || stat.dev !== checked.dev || stat.ino !== checked.ino) return false;
+    return fs.realpathSync.native(checked.path) === checked.path;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Review C2 — `git` bound to the checked folder: before and after each run the folder is checked again
+ * ({@link stillChecked}); a run on either side of a change is not run or not kept (a failed run), and `bound.changed`
+ * says so — the read is then refused whole, whatever its readers made of the failed run.
+ */
+function boundGit(git: NodeGit, checked: CheckedCheckout, bound: { changed: boolean }): NodeGit {
+  const guard =
+    <R>(run: (dir: string, args: string[]) => Promise<R>, failed: R) =>
+    async (dir: string, args: string[]): Promise<R> => {
+      if (bound.changed || !stillChecked(checked)) {
+        bound.changed = true;
+        return failed;
+      }
+      const out = await run(dir, args);
+      if (!stillChecked(checked)) {
+        bound.changed = true;
+        return failed;
+      }
+      return out;
+    };
+  const runDetailed = git.runDetailed;
+  return {
+    run: guard(git.run, undefined),
+    runBytes: guard(git.runBytes, undefined),
+    ...(runDetailed ? { runDetailed: guard(runDetailed, { code: 'failed' as const }) } : {}),
+  };
+}
+
+/**
+ * Review C2 — the checked folder opened and held (no link followed at its last step; the folder the check saw, by
+ * device and inode — a root or folder above it swapped for a link opens another, refused): a file of the checkout is
+ * read from this fd, never from its path again.
+ */
+function openChecked(checked: CheckedCheckout): number {
+  let fd: number;
+  try {
+    fd = fs.openSync(checked.path, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  } catch {
+    throw CHECKOUT_CHANGED();
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (stat.isDirectory() && stat.dev === checked.dev && stat.ino === checked.ino) return fd;
+  } catch {
+    // Not readable: refused below.
+  }
+  fs.closeSync(fd);
+  throw CHECKOUT_CHANGED();
 }
 
 /** The answer to `query` about this node's work root `workRoot`, as bytes; throws {@link NodeReadRefusedError}. */
@@ -232,24 +314,32 @@ export async function answerNodeRead(
   query: NodeReadQuery,
   options: { readonly workRoot: string; readonly git?: NodeGit; readonly checkCheckout?: ReadCheckoutCheck },
 ): Promise<Buffer> {
-  const checkout = query.checkout;
-  const folder =
-    checkout !== undefined
-      ? await checkedCheckout(checkout, options.checkCheckout)
-      : resolveCardFolder(options.workRoot, query.folder);
+  if (query.checkout !== undefined) {
+    // RN-9 — the checkout stands where the card folder stood, bound to the folder this node's check saw (review C2).
+    const checked = await checkedCheckout(query.checkout, options.checkCheckout);
+    if (query.kind === 'file') return readFileIn(openChecked(checked), query.path.split('/'), query.max);
+    const git = options.git ?? nodeGit();
+    if (!git) throw refused('this node has no git 2.41+ in its system folders');
+    const bound = { changed: false };
+    const read = await answerGitRead(query, checked.path, boundGit(git, checked, bound));
+    if (bound.changed || !stillChecked(checked)) throw CHECKOUT_CHANGED();
+    return read;
+  }
+  const folder = resolveCardFolder(options.workRoot, query.folder);
   if (query.kind === 'file') {
-    return checkout !== undefined
-      ? readFileUnder(
-          checkout.root,
-          'allowed root',
-          stepsOf(path.relative(checkout.root, folder)),
-          query.path,
-          query.max,
-        )
-      : readFileUnder(options.workRoot, 'work root', stepsOf(query.folder), query.path, query.max);
+    return readFileUnder(options.workRoot, 'work root', stepsOf(query.folder), query.path, query.max);
   }
   const git = options.git ?? nodeGit();
   if (!git) throw refused('this node has no git 2.41+ in its system folders');
+  return answerGitRead(query, folder, git);
+}
+
+/** The answer to a git read `query` of the card folder (or, RN-9, the checkout) `folder`, as bytes. */
+async function answerGitRead(
+  query: Exclude<NodeReadQuery, { kind: 'file' }>,
+  folder: string,
+  git: NodeGit,
+): Promise<Buffer> {
   switch (query.kind) {
     case 'checkout-dirs': {
       const missing = { incomplete: false };
@@ -318,10 +408,13 @@ async function readFileUnder(
   } catch {
     throw refused(`the ${anchorName} could not be opened on this node`);
   }
+  return readFileIn(fd, [...folderSteps, ...rel.split('/')], max);
+}
+
+/** The bytes of the file `steps` name, opened step by step from the open folder `fd` (closed here). */
+async function readFileIn(fd: number, steps: readonly string[], max: number): Promise<Buffer> {
   try {
-    const { size, data } = await readAnchored(fd, [...folderSteps, ...rel.split('/')], 0, max, {
-      singleName: true,
-    });
+    const { size, data } = await readAnchored(fd, steps, 0, max, { singleName: true });
     if (size > max) throw refused(`the file is larger than ${max} bytes`);
     return data;
   } catch (error) {

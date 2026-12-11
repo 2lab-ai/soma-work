@@ -2,7 +2,7 @@
  * RN-9 (#1540) × RN-7 (#1538) — a card that works in a chosen checkout has its reads answered from that checkout: a
  * query's `checkout {root, path}` is read only once it passes this node's own check (the one a spawn there passes —
  * `checkNodeCheckout`, injected here), and the checkout then stands where the card folder stood: its checkouts, its
- * changes, a file of it opened step by step from the open allowed root (no link followed). No check, a failed check, or
+ * changes, a file of it opened step by step from the checked folder held open (no link followed). No check, a failed check, or
  * a check of another folder: refused, nothing read.
  */
 import { execFileSync } from 'node:child_process';
@@ -17,7 +17,14 @@ import {
   type NodeReadQuery,
 } from '@soma/remote-node/node-reads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { answerNodeRead, createNodeReadServer, NodeReadRefusedError, type ReadCheckoutCheck } from '../node-reads';
+import {
+  answerNodeRead,
+  createNodeReadServer,
+  type NodeGit,
+  NodeReadRefusedError,
+  nodeGit,
+  type ReadCheckoutCheck,
+} from '../node-reads';
 
 let root: string;
 let workRoot: string;
@@ -62,8 +69,27 @@ afterEach(() => {
 function passing(asked: Array<{ root: string; path: string }> = []): ReadCheckoutCheck {
   return async (checkout) => {
     asked.push({ root: checkout.root, path: checkout.path });
-    return { path: checkout.path };
+    const seen = fs.statSync(checkout.path);
+    return { path: checkout.path, dev: seen.dev, ino: seen.ino };
   };
+}
+
+/** Review C2 — a decoy beside the allowed root: a git checkout `repo` of the same name, another branch, other bytes. */
+function makeDecoy(): string {
+  const decoy = path.join(root, 'decoy');
+  const decoyRepo = path.join(decoy, 'repo');
+  fs.mkdirSync(decoyRepo, { recursive: true });
+  git(decoyRepo, ['init', '-q', '-b', 'decoy-branch']);
+  fs.writeFileSync(path.join(decoyRepo, 'a.txt'), 'DECOY\n');
+  git(decoyRepo, ['add', '-A']);
+  git(decoyRepo, ['commit', '-q', '-m', 'decoy']);
+  return decoy;
+}
+
+/** Review C2 — the allowed root swapped for a link to `decoy` (the checked folder kept, renamed aside). */
+function swapRootFor(decoy: string): void {
+  fs.renameSync(allowed, path.join(root, 'src.checked'));
+  fs.symlinkSync(decoy, allowed);
 }
 
 const inCheckout = (query: NodeReadQuery): NodeReadQuery => ({ ...query, checkout: { root: allowed, path: repo } });
@@ -96,11 +122,12 @@ describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
     const failed = await refusal(async () => ({ problem: 'the folder is not the top of its git checkout' }));
     expect(failed).toBeInstanceOf(NodeReadRefusedError);
     expect((failed as Error).message).toMatch(/not the top of its git checkout/);
-    const other = await refusal(async () => ({ path: allowed }));
+    const seen = fs.statSync(allowed);
+    const other = await refusal(async () => ({ path: allowed, dev: seen.dev, ino: seen.ino }));
     expect(other).toBeInstanceOf(NodeReadRefusedError);
   });
 
-  it('a file of the checkout is opened from the open allowed root: a link on the way is not followed', async () => {
+  it('a file of the checkout is opened from the checked folder held open: a link on the way is not followed', async () => {
     fs.symlinkSync(path.join(root, 'outside.txt'), path.join(repo, 'leak.txt'));
     const read = await answerNodeRead(inCheckout({ kind: 'file', folder: 'card-1', path: 'leak.txt', max: 1024 }), {
       workRoot,
@@ -108,6 +135,64 @@ describe('RN-9 — a read of a card’s chosen checkout, on the node', () => {
     }).catch((error: Error) => error);
     expect(read).toBeInstanceOf(NodeReadRefusedError);
     expect(String((read as Error).message)).not.toContain('outside the allowed root');
+  });
+
+  it('review C2: the allowed root swapped for a link after the check — no read follows it (the file, every git read)', async () => {
+    const seen = fs.statSync(repo);
+    const decoy = makeDecoy();
+    swapRootFor(decoy);
+    // The node's check saw the checkout before the swap: its folder (device, inode) is what the read is bound to.
+    const checked: ReadCheckoutCheck = async () => ({ path: repo, dev: seen.dev, ino: seen.ino });
+    const queries: NodeReadQuery[] = [
+      { kind: 'file', folder: 'card-1', path: 'a.txt', max: 1024 },
+      { kind: 'checkout-dirs', folder: 'card-1' },
+      { kind: 'checkout-read', folder: 'card-1', dir: '.' },
+      { kind: 'checkouts', folder: 'card-1' },
+      { kind: 'contains', folder: 'card-1', dir: '.', sha: head },
+    ];
+    for (const query of queries) {
+      const read = await answerNodeRead(inCheckout(query), { workRoot, checkCheckout: checked }).catch(
+        (error: Error) => error,
+      );
+      expect(read, query.kind).toBeInstanceOf(NodeReadRefusedError);
+      expect(String((read as Error).message)).not.toMatch(/DECOY|decoy-branch/);
+    }
+  });
+
+  it('review C2: the allowed root swapped while git runs — the answer is dropped, refused (re-checked after each run)', async () => {
+    const decoy = makeDecoy();
+    const real = nodeGit();
+    expect(real).not.toBeNull();
+    let swapped = false;
+    const swapOnce = () => {
+      if (!swapped) swapRootFor(decoy);
+      swapped = true;
+    };
+    const swapping: NodeGit = {
+      run: async (dir, args) => {
+        swapOnce();
+        return real!.run(dir, args);
+      },
+      runBytes: async (dir, args) => {
+        swapOnce();
+        return real!.runBytes(dir, args);
+      },
+      ...(real!.runDetailed
+        ? {
+            runDetailed: async (dir: string, args: string[]) => {
+              swapOnce();
+              return real!.runDetailed!(dir, args);
+            },
+          }
+        : {}),
+    };
+    const read = await answerNodeRead(inCheckout({ kind: 'checkout-read', folder: 'card-1', dir: '.' }), {
+      workRoot,
+      checkCheckout: passing(),
+      git: swapping,
+    }).catch((error: Error) => error);
+    expect(swapped).toBe(true);
+    expect(read).toBeInstanceOf(NodeReadRefusedError);
   });
 
   it('the read server hands the node’s check to every read (a server with none reads no checkout)', async () => {
