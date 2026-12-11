@@ -17,6 +17,13 @@
  */
 import * as path from 'node:path';
 
+/**
+ * RN-9 (review C3 · C3b) — the one reason sent across the node boundary for a checkout this node's check refused (a
+ * spawn in it, a read of it): the check's own words can quote git (a config key — a URL-scoped credential helper's
+ * carries URL userinfo), so they stay in the node's log.
+ */
+export const CHECKOUT_REFUSED_REASON = 'checkout refused by the node’s check';
+
 /** Names inside `<checkout>/.git` no turn writes (each, and what is under it). */
 export const CHECKOUT_GIT_UNWRITTEN: readonly string[] = [
   'config',

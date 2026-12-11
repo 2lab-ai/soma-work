@@ -43,6 +43,7 @@ import {
   MAX_GITFILE_BYTES,
   scanGitCheckoutsWith,
 } from '@soma/remote-node/checkout-dirs';
+import { CHECKOUT_REFUSED_REASON } from '@soma/remote-node/checkout-git';
 import type { ControlFrame, ReadFrame, ReadNextFrame } from '@soma/remote-node/control-frames';
 import { isNodeRelativePath } from '@soma/remote-node/frames';
 import {
@@ -272,8 +273,8 @@ async function checkedCheckout(
   return answer;
 }
 
-/** Review C3 — the one reason sent for a chosen checkout this node's check refused. */
-export const CHECKOUT_REFUSED = 'checkout refused by the node’s check';
+/** Review C3 — the one reason sent for a chosen checkout this node's check refused (`checkout-git.ts`). */
+export const CHECKOUT_REFUSED = CHECKOUT_REFUSED_REASON;
 
 /** Review C2 — the checkout changed (a link, another folder) since this node's check: nothing of it is answered. */
 const CHECKOUT_CHANGED = () => refused('the card’s checkout changed since this node checked it');

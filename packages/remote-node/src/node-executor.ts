@@ -35,6 +35,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FrameChannel } from './channel';
+import { CHECKOUT_REFUSED_REASON } from './checkout-git';
 import {
   type Frame,
   fromWireData,
@@ -403,11 +404,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     }
   };
 
-  const refuse = (reason: string, turnId?: string) => {
+  /** `detail` (review C3b): the node's own reason, for its log only — `reason` is what the main side is sent. */
+  const refuse = (reason: string, turnId?: string, detail?: string) => {
     channel.send({ type: 'error', message: reason });
     // Nothing ran: nothing can be left behind.
     channel.send({ type: 'exit', code: null, signal: null, cleared: true });
-    emit({ type: 'refused', turnId, reason });
+    emit({ type: 'refused', turnId, reason: detail ?? reason });
     channel.close('refused');
   };
 
@@ -652,12 +654,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       checkoutFd = undefined;
     };
     preparing = true;
-    const fail = (problem: string) => {
+    const fail = (problem: string, detail?: string) => {
       release();
       preparing = false;
       held.length = 0;
       if (channel.isClosed) return;
-      refuse(problem, frame.turnId);
+      refuse(problem, frame.turnId, detail);
     };
     let checked: ReturnType<NonNullable<NodeExecutorConfig['checkCheckout']>>;
     try {
@@ -673,7 +675,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
             preparing = false;
             return;
           }
-          if ('problem' in answer) return fail(`checkout ${checkout.path}: ${answer.problem}`);
+          // Review C3b — the check's words can quote git (a config key with URL userinfo): a fixed reason is sent.
+          if ('problem' in answer) return fail(CHECKOUT_REFUSED_REASON, `checkout ${checkout.path}: ${answer.problem}`);
           // Review K2 — the card's folder must still be the one held open: a folder put at its path during the check
           // gets nothing.
           if (!stillTheFolder(cardFolder, cardIdentity)) {
@@ -749,7 +752,10 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
           );
         }),
       (error: Error) =>
-        fail(`this node could not check the checkout ${checkout.path}: ${error?.message ?? String(error)}`),
+        fail(
+          CHECKOUT_REFUSED_REASON,
+          `this node could not check the checkout ${checkout.path}: ${error?.message ?? String(error)}`,
+        ),
     );
   };
 

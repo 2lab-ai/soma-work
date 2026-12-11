@@ -715,12 +715,14 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
     });
 
-    it('the node refusing the checkout refuses the spawn with its reason: nothing started, no profile made', async () => {
+    it('the node refusing the checkout refuses the spawn with a fixed reason (review C3b — its own in the node log): nothing started, no profile made', async () => {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const made: string[] = [];
+      const problem =
+        'git’s credential.https://someone:s3cr3t-token@example.com.helper runs a program from /tmp/x, where a turn writes';
       const session = serve('envDump', {
         workRoot,
-        checkCheckout: async () => ({ problem: 'the checkout leads out of its allowed root through a link' }),
+        checkCheckout: async () => ({ problem }),
         materialize: async (_frame, cwd) => {
           made.push(cwd);
           return [];
@@ -735,12 +737,17 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
-      expect((session.received[0] as { message: string }).message).toMatch(/through a link/);
+      expect((session.received[0] as { message: string }).message).toBe('checkout refused by the node’s check');
+      expect(JSON.stringify(session.received)).not.toMatch(/s3cr3t|someone|credential|example\.com/);
+      // The node's own event (its log) keeps the reason.
+      expect(session.events).toContainEqual(
+        expect.objectContaining({ type: 'refused', reason: expect.stringContaining(problem) }),
+      );
       expect(made).toEqual([]);
       expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
     });
 
-    it('a check that throws refuses the spawn (fail closed)', async () => {
+    it('a check that throws refuses the spawn (fail closed) — the fixed reason sent, the error in the node log', async () => {
       const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
       const session = serve('envDump', {
         workRoot,
@@ -758,7 +765,10 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       );
       await until(session.closed, 5_000, 'close');
       expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
-      expect((session.received[0] as { message: string }).message).toMatch(/git did not answer/);
+      expect((session.received[0] as { message: string }).message).toBe('checkout refused by the node’s check');
+      expect(session.events).toContainEqual(
+        expect.objectContaining({ type: 'refused', reason: expect.stringContaining('git did not answer') }),
+      );
     });
 
     it.each([
