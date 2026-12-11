@@ -57,7 +57,12 @@ export interface NodeReadHub {
   answersReads?(nodeId: string): boolean;
   /** RN-9 — whether the node is online with an agent that works in checkouts (absent: none does). */
   worksInCheckouts?(nodeId: string): boolean;
-  read(nodeId: string, query: string, options?: { readonly maxBytes?: number }): Promise<Buffer>;
+  /** Review C1b — `authorize` runs when the frame is sent (a read that waited for a slot included): a throw, not sent. */
+  read(
+    nodeId: string,
+    query: string,
+    options?: { readonly maxBytes?: number; readonly authorize?: () => void },
+  ): Promise<Buffer>;
 }
 
 /** What the reader reads of a node's registry row. */
@@ -198,8 +203,22 @@ export function createNodeCardReads(deps: NodeCardReadsDeps): NodeCardReads {
       if (query.checkout !== undefined && deps.hub.worksInCheckouts?.(nodeId) !== true) {
         throw new NodeReadsUnsupportedError();
       }
+      // Review C1b — authorized again when the frame is sent (a read that waits for a slot of the node's share): the
+      // root named must still be the one allowed then, else the read is refused, not sent.
+      const named = query.checkout;
+      const authorize =
+        named !== undefined
+          ? () => {
+              if (allowedCheckout()?.root !== named.root) {
+                throw new NodeReadRefusedError('the card’s checkout root changed while the read waited');
+              }
+            }
+          : undefined;
       try {
-        return await deps.hub.read(nodeId, text, maxBytes !== undefined ? { maxBytes } : undefined);
+        return await deps.hub.read(nodeId, text, {
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+          ...(authorize ? { authorize } : {}),
+        });
       } catch (error) {
         if (error instanceof NodeReadError && error.kind === 'offline') throw new NodeOfflineError();
         if (error instanceof NodeReadError && error.kind === 'unsupported') throw new NodeReadsUnsupportedError();

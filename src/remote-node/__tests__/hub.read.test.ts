@@ -17,8 +17,10 @@ import {
 import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { NodeReadRefusedError } from '../../agent-runtime/node-placement';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { NodeReadError } from '../hub';
+import { createNodeCardReads, type NodeReadRow } from '../node-reads';
 
 let dataDir: string;
 let main: RoutesServer;
@@ -281,6 +283,40 @@ describe('hub.read (RN-7)', () => {
     peer.socket.close();
     const errors = await Promise.all(readings);
     expect(errors.every((e) => e instanceof NodeReadError && e.kind === 'offline')).toBe(true);
+  });
+
+  it('review C1b: a checkout read queued behind busy slots is authorized again when its slot opens — a root removed meanwhile: not sent', async () => {
+    const { id, peer } = await online('0.4.0');
+    const limit = main.services.hub.maxReadsPerNode;
+    let row: NodeReadRow = {
+      owner: 'U_ALICE',
+      workRoot: '/Users/test/soma-work',
+      allowedRoots: ['/Users/test/src'],
+      agentVersion: '0.4.0',
+    };
+    const reader = createNodeCardReads({ hub: main.services.hub, nodes: () => row })({
+      ownerId: 'U_ALICE',
+      nodePlacement: {
+        nodeId: id,
+        workDir: '/Users/test/soma-work/card-1',
+        checkout: { root: '/Users/test/src', path: '/Users/test/src/repo' },
+      },
+    });
+    const busy = Array.from({ length: limit }, () => main.services.hub.read(id, QUERY).catch((e) => e));
+    const sent: number[] = [];
+    for (let i = 0; i < limit; i += 1) sent.push(((await peer.next('read')) as { id: number }).id);
+    // The checkout read passes its check now, and waits for a slot.
+    const waiting = reader.listCheckoutDirs().catch((e) => e);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(peer.count('read')).toBe(limit);
+    // The owner removes the root while it waits; then a slot opens.
+    row = { ...row, allowedRoots: [] };
+    peer.send(piece(sent[0] as number, Buffer.from('ok'), 0, 2));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(peer.count('read')).toBe(limit);
+    expect(await waiting).toBeInstanceOf(NodeReadRefusedError);
+    for (const rid of sent.slice(1)) peer.send(piece(rid, Buffer.from('ok'), 0, 2));
+    await Promise.all(busy);
   });
 
   it('a piece for a read the main side did not ask for closes nothing and is ignored', async () => {

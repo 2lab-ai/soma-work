@@ -792,8 +792,15 @@ export class RemoteNodeHub {
    * online (or when its connection ends mid-read), `unsupported` before anything is sent when its agent predates the
    * reads, `refused` with the node's reason, `timeout`, `protocol`, or `too-large` past `maxBytes` (at most
    * {@link MAX_NODE_READ_ANSWER_BYTES}).
+   *
+   * Review C1b (RN-9) — `authorize`, when given, runs at the moment the frame would be sent (at once, or when a slot
+   * opens for a read that waited in the node's line): a throw and the read is not sent, it fails with that error.
    */
-  read(nodeId: string, query: string, options: { readonly maxBytes?: number } = {}): Promise<Buffer> {
+  read(
+    nodeId: string,
+    query: string,
+    options: { readonly maxBytes?: number; readonly authorize?: () => void } = {},
+  ): Promise<Buffer> {
     const state = this.nodes.get(nodeId);
     const control = state?.control;
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
@@ -813,6 +820,12 @@ export class RemoteNodeHub {
     return new Promise<Buffer>((resolve, reject) => {
       const read: PendingRead = { id, control, maxBytes, received: 0, chunks: [], resolve, reject };
       const send = () => {
+        try {
+          options.authorize?.();
+        } catch (error) {
+          reject(error);
+          return;
+        }
         state.reads.set(id, read);
         this.armRead(state, read, this.timing.readAnswerTimeoutMs);
         try {
