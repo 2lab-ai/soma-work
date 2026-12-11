@@ -18,7 +18,8 @@
  *   out) → the running root says so under its header (`오류로 멈춤`), with the error as the session kept it (secrets
  *   masked) and, while a retry is armed, when it retries; the line goes when the error does.
  * - **every end** → by what the run reported, not by how the lane was freed: all passed `QA 완료`, failures
- *   `QA 완료 — 실패 n`, unfinished issues `QA 미완` (with the producer's reason), never ran `QA 미실행`, given back
+ *   `QA 완료 — 실패 n`, unfinished `QA 미완` (issues left open, or a reason when no issue passed, failed or blocked —
+ *   otherwise the issues decide the label and the reason shows in the result reply), never ran `QA 미실행`, given back
  *   `QA 중단`, nothing reported `QA 종료`; one result reply. A turn the host gave back while its session was stopped
  *   on a model error shows that error (`마지막 오류`) in the closed root and the result reply. A run that ends with
  *   issues left (still waiting, running or blocked — however it ended) lists them in that reply —
@@ -395,9 +396,13 @@ function phaseOf(v: RunView): { emoji: string; label: string; closed: boolean } 
   if (e?.end === 'cancelled') return { emoji: ':no_entry_sign:', label: `QA 취소${took}`, closed: true };
   if (e?.end === 'released') return { emoji: ':warning:', label: `QA 중단${took}`, closed: true };
   // done: what the run reported decides, not how the lane was freed. Green only when every issue of the batch —
-  // as many as its reported total — passed.
+  // as many as its reported total — passed. Unfinished: issues left open, or a reason when no issue got a result
+  // (none passed, failed or blocked). Issues that got their results decide the label; the result reply still says
+  // the reason.
   const open = count(issues, 'waiting') + count(issues, 'running') + unreported(v, issues);
-  if (open > 0 || e?.reason) return { emoji: ':warning:', label: `QA 미완${took}`, closed: true };
+  if (open > 0 || (e?.reason && !hasOutcome(issues))) {
+    return { emoji: ':warning:', label: `QA 미완${took}`, closed: true };
+  }
   const failed = count(issues, 'failed');
   const blocked = count(issues, 'blocked');
   const skipped = count(issues, 'skipped');
