@@ -323,6 +323,9 @@ export async function checkoutSafety(dir: string, roots: string[], git: GitRun =
   if (lines.length < 3 || !lines[0] || !lines[1] || !lines[2]) return { ok: false, reason: 'not-a-checkout' };
   const realRoots = await trustedRoots(roots.length ? roots : [dir]);
   const [top, gitDir, common] = await Promise.all(lines.slice(0, 3).map(real));
+  // #1648 — a folder that is its own git dir (a wrapped clone's `.git-dir-<random>`, whose `.git` names itself so that
+  // `git clean -fdx` in the clone leaves it) is a git folder, not a checkout: its "work tree" is the repository's files.
+  if (inside(top, [gitDir, common])) return { ok: false, reason: 'not-a-checkout' };
   if (!inside(top, realRoots) || !inside(gitDir, realRoots) || !inside(common, realRoots)) {
     return { ok: false, reason: 'outside-session' };
   }

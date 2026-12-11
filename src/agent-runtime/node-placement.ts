@@ -210,6 +210,9 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
   if (p.repo !== undefined && (typeof p.repo !== 'string' || !REPO.test(p.repo))) {
     throw new NodeTurnUnavailableError('배치 기록의 저장소가 손상됨');
   }
+  if (p.repoPending !== undefined && p.repoPending !== true) {
+    throw new NodeTurnUnavailableError('배치 기록의 저장소 대기 표시가 손상됨');
+  }
   if (p.placedBy !== undefined && (typeof p.placedBy !== 'string' || !SLACK_ID.test(p.placedBy))) {
     throw new NodeTurnUnavailableError('배치 기록의 배치한 사람이 손상됨');
   }
@@ -246,6 +249,9 @@ export function assertNodePlacement(candidate: unknown): NodePlacement {
     nodeId: p.nodeId,
     workDir: p.workDir,
     ...(p.repo !== undefined ? { repo: p.repo as string } : {}),
+    // Review round 3 of #1648 (Y3) — kept for the turn: a binding still pending (its save failed) is refused as "not
+    // bound yet — the next turn binds it", not as a card with no repository (`git-credentials.ts`).
+    ...(p.repoPending === true ? { repoPending: true as const } : {}),
     ...(p.placedBy !== undefined ? { placedBy: p.placedBy as string } : {}),
     ...(p.pinnedAt !== undefined ? { pinnedAt: p.pinnedAt as number } : {}),
     ...(checkout ? { checkout } : {}),

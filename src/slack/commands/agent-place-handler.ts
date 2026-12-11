@@ -34,7 +34,15 @@ export interface AgentPlaceServices {
       | { readonly owner: string; readonly name: string; readonly workRoot: string; readonly revokedAt?: string }
       | undefined;
   };
-  audit(record: { action: 'card.place'; actor: string; nodeId: string; owner: string; session: string }): boolean;
+  audit(record: {
+    action: 'card.place';
+    actor: string;
+    nodeId: string;
+    owner: string;
+    session: string;
+    channel?: string;
+    repo?: string;
+  }): boolean;
 }
 
 /** The thread's card, as the command reads and saves it. */
@@ -115,7 +123,9 @@ export class AgentPlaceHandler implements CommandHandler {
     const sessionKey = this.sessions.keyOf(ctx.channel, ctx.threadTs);
     const workDir = path.posix.join(node.workRoot, nodeFolderName(sessionKey));
     // The record first: a placement nobody can trace is not made.
-    if (!services.audit({ action: 'card.place', actor: ctx.user, nodeId, owner: node.owner, session: sessionKey })) {
+    // #1646 (review round 1 of #1648, D1) — the repository the card is bound to is on the record too.
+    const record = { action: 'card.place' as const, actor: ctx.user, nodeId, owner: node.owner, session: sessionKey };
+    if (!services.audit({ ...record, ...(repo ? { channel: ctx.channel, repo } : {}) })) {
       await reply('❌ 배치 기록을 남기지 못해 배치하지 않았습니다.');
       return { handled: true };
     }

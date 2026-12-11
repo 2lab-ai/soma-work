@@ -55,6 +55,26 @@ export type GitTokenPermissions = typeof GIT_TOKEN_PERMISSIONS;
 const GITHUB_HOST = 'github.com';
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
+/**
+ * #1646 — a node card with no repository asks for a git token: the reason and the way out, in words git shows the turn
+ * (the node's helper puts the refusal on git's stderr). A card its owner placed takes the one repository its channel is
+ * mapped to; an admin's `agent place` names one.
+ */
+export const NO_REPOSITORY_REASON =
+  'this card has no repository, so the main host gives it no GitHub token: a card placed on a node pushes only to ' +
+  'the one repository its channel is mapped to, and this channel names none (or more than one). Name one owner/repo ' +
+  'in the channel topic or purpose and start a new card there, or have an admin place this card with ' +
+  '`agent place <node> owner/repo`.';
+
+/**
+ * Review round 2 of #1648 (X3) — a card whose repository is still pending at this turn: the main host could not record
+ * or save its binding (or the registry could not say yet), so this turn has no repository; the card's next turn binds
+ * it again.
+ */
+export const REPOSITORY_PENDING_REASON =
+  'this card’s repository is not bound yet (the main host could not record or save the binding), so the main host ' +
+  'gives this turn no GitHub token: send the card another message — its next turn binds the repository again.';
+
 const logger = new Logger('RemoteNodeGitCredentials');
 const warn = (message: string, detail?: unknown) => logger.warn(message, detail);
 
@@ -112,6 +132,8 @@ interface LedgerFile {
 /** A turn's binding and the session repository its placement names. */
 export interface GitTurn extends TurnBinding {
   readonly repo?: string;
+  /** The placement's repository is still pending (review round 2 of #1648, X3): the refusal says so. */
+  readonly repoPending?: boolean;
 }
 
 export interface GitCredentialRequest {
@@ -243,7 +265,7 @@ export class GitCredentials {
   /** A token for the session repository of `turn`, or {@link GitCredentialRefusedError}. */
   async issue(turn: GitTurn, request: GitCredentialRequest): Promise<GitCredentialAnswer> {
     const repo = turn.repo && REPO.test(turn.repo) ? turn.repo : undefined;
-    if (!repo) throw new GitCredentialRefusedError('this session has no repository the main host knows');
+    if (!repo) throw new GitCredentialRefusedError(turn.repoPending ? REPOSITORY_PENDING_REASON : NO_REPOSITORY_REASON);
     if ((request.protocol ?? '').toLowerCase() !== 'https') {
       throw new GitCredentialRefusedError('only https is served');
     }
@@ -488,17 +510,22 @@ export async function sweepGitTokenLedger(
 
 /**
  * The authority of the main host's GitHub App (`config.github`): minting needs the App (built on first use; refused
- * when none is set up); revoking needs only the token.
+ * when none is set up) and mints only from the host's configured installation (review round 2 of #1648, X2 — a
+ * repository of another installation is refused like the ledger's other refusals); revoking needs only the token.
  */
 export function githubAppTokenAuthority(): GitTokenAuthority {
-  const app = async () => {
-    const { getGitHubAppAuth } = await import('../github-auth');
-    const auth = getGitHubAppAuth();
-    if (!auth) throw new GitCredentialRefusedError('this main host has no GitHub App');
-    return auth;
-  };
   return {
-    mint: async (repo, permissions) => (await app()).mintRepositoryToken(repo.owner, repo.name, permissions),
+    mint: async (repo, permissions) => {
+      const { ForeignInstallationError, getGitHubAppAuth } = await import('../github-auth');
+      const auth = getGitHubAppAuth();
+      if (!auth) throw new GitCredentialRefusedError('this main host has no GitHub App');
+      try {
+        return await auth.mintRepositoryToken(repo.owner, repo.name, permissions);
+      } catch (error) {
+        if (error instanceof ForeignInstallationError) throw new GitCredentialRefusedError(error.message);
+        throw error;
+      }
+    },
     // `DELETE /installation/token` is authenticated by the token itself: no App needed — the start's sweep and the
     // retries revoke with what the ledger holds even after the App's configuration is gone (review round 2 of #1549).
     revoke: async (token) => {

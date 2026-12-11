@@ -17,10 +17,23 @@ const logger = new Logger('GitHubAuth');
 export type { GitHubAppConfig };
 
 /**
+ * Review round 2 of #1648 (X2) — a per-repository token is asked for a repository outside this main host's configured
+ * installation of the App (`GITHUB_INSTALLATION_ID`), or the host has none configured. The App may be installed on
+ * other accounts too; the main host's own token reaches none of their repositories, so a node card's token may not
+ * either.
+ */
+export class ForeignInstallationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ForeignInstallationError';
+  }
+}
+
+/**
  * GitHubAppAuth - Facade that coordinates GitHub authentication components
  * Maintains backward compatibility while delegating to specialized classes
  */
-class GitHubAppAuth {
+export class GitHubAppAuth {
   private apiClient: GitHubApiClient;
   private credentialsManager: GitCredentialsManager;
   private tokenScheduler: TokenRefreshScheduler | null = null;
@@ -69,15 +82,29 @@ class GitHubAppAuth {
   /**
    * A token for one repository with `permissions` only, from the installation on that repository (#1531 — a node
    * turn's git token). Not cached, not written to the bot's git or gh config: it is the node turn's, and it is revoked
-   * when the turn ends.
+   * when the turn ends. Only from this main host's configured installation (review round 2 of #1648, X2): a repository
+   * of another installation of the App, or any when none is configured, is {@link ForeignInstallationError} before
+   * GitHub is asked for a token.
    */
   async mintRepositoryToken(
     owner: string,
     name: string,
     permissions: Readonly<Record<string, 'read' | 'write'>>,
   ): Promise<{ token: string; expiresAt: number }> {
+    const own = this.installationId;
+    if (own === undefined || !Number.isSafeInteger(own)) {
+      throw new ForeignInstallationError(
+        'this main host has no configured GitHub App installation, so it serves no repository token',
+      );
+    }
     const installationId = await this.apiClient.getRepositoryInstallationId(owner, name);
-    const info = await this.apiClient.createRepositoryToken(installationId, name, permissions);
+    if (installationId !== own) {
+      throw new ForeignInstallationError(
+        `${owner}/${name} is not in this main host’s GitHub App installation: only a repository the main host’s own ` +
+          'installation covers is served',
+      );
+    }
+    const info = await this.apiClient.createRepositoryToken(own, name, permissions);
     return { token: info.token, expiresAt: info.expiresAt.getTime() };
   }
 

@@ -1,7 +1,8 @@
 /**
  * The remote-node audit ledger (#1529): one JSON line per registration token handed out, node registered, node
  * deleted, and refusal (a registration, a node login, or a control connection that broke the protocol) — and (#1534)
- * per card placed on a node and per node turn started (who spoke, on whose node).
+ * per card placed on a node and per node turn started (who spoke, on whose node) — and (#1646) per card bound to its
+ * channel's repository.
  * `DATA_DIR/remote-node-audit.jsonl`, 0600, opened with O_APPEND and O_NOFOLLOW, synced. No model writes it (`approvalRecordPaths`).
  *
  * Never a value: no token, no key, no signature. The record type has no field for one, and the writer copies only
@@ -42,7 +43,12 @@ export type RemoteNodeAuditAction =
   /** RN-9 — `actor` (the node's owner) took the root `reason` back from their node `nodeId`. */
   | 'node.root-remove'
   /** RN-9 — `actor` (the card's owner) chose the checkout `reason` on `nodeId` for the card `session` (or reset it). */
-  | 'card.checkout';
+  | 'card.checkout'
+  /**
+   * #1646 (review round 1 of #1648, D1) — the card `session` its owner `actor` placed on their node `nodeId` is bound to
+   * the repository `repo` its channel `channel` is mapped to: the one the node turn's git token opens.
+   */
+  | 'card.repo';
 
 export interface RemoteNodeAuditRecord {
   action: RemoteNodeAuditAction;
@@ -58,9 +64,24 @@ export interface RemoteNodeAuditRecord {
   remote?: string;
   /** #1534 — the session (card) a placement or a turn belongs to. */
   session?: string;
+  /** #1646 — the Slack channel a card's repository was read from. */
+  channel?: string;
+  /** #1646 — `owner/name`: the repository a card is bound to (a name, never a token). */
+  repo?: string;
 }
 
-const FIELDS = ['action', 'actor', 'nodeId', 'owner', 'name', 'reason', 'remote', 'session'] as const;
+const FIELDS = [
+  'action',
+  'actor',
+  'nodeId',
+  'owner',
+  'name',
+  'reason',
+  'remote',
+  'session',
+  'channel',
+  'repo',
+] as const;
 const MAX_FIELD = 256;
 
 /** Append one record. Throws when it cannot be written and synced — the caller decides what that means. */
