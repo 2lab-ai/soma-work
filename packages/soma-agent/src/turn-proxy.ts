@@ -267,7 +267,7 @@ if [ -d "$target/$store" ]; then
 fi
 # Review round 3 of #1648 (Y5): git wrote the clone's .git with the git folder's absolute path; it names it relative
 # to the clone instead, so a renamed clone keeps working and a copy uses its own git folder. A work tree git wrote for
-# the git folder (core.worktree, the clone) is made relative too.
+# the git folder (core.worktree, the clone) is made relative too. Review round 4: either rewrite failing fails the clone.
 if [ -d "$target/$store" ] && [ -f "$target/.git" ]; then
   clone_real=$(CDPATH= cd -- "$target" 2>/dev/null && pwd -P)
   pointer=$(sed -n '1s/^gitdir: //p' "$target/.git" 2>/dev/null)
@@ -277,15 +277,23 @@ if [ -d "$target/$store" ] && [ -f "$target/.git" ]; then
     if printf 'gitdir: %s\\n' "$store" 2>/dev/null > "$target/.git.soma-$rand" &&
       mv -f "$target/.git.soma-$rand" "$target/.git" 2>/dev/null; then :; else
       rm -f "$target/.git.soma-$rand" 2>/dev/null
-      echo "soma-agent: the clone's .git still names its git folder by its full path: renaming or copying the" \\
-        "clone breaks it" >&2
+      echo "soma-agent: the clone's .git could not be rewritten to name its git folder relative to the clone (a full" \\
+        "disk?): a copy of the clone would use this clone's index and refs, so the clone failed:" \\
+        "remove $target and clone again" >&2
+      [ "$code" -ne 0 ] || code=1
     fi
   fi
   worktree=$("$real" config --file "$target/$store/config" --get core.worktree 2>/dev/null)
   case $worktree in
     /*)
       if [ "$(CDPATH= cd -- "$worktree" 2>/dev/null && pwd -P)" = "$clone_real" ]; then
-        "$real" config --file "$target/$store/config" core.worktree .. 2>/dev/null
+        # Review round 4 of #1648 — a work tree left absolute ties a copy of the clone to this one: the clone fails.
+        if ! "$real" config --file "$target/$store/config" core.worktree .. 2>/dev/null; then
+          echo "soma-agent: the git folder's core.worktree could not be made relative to the clone (a full disk?):" \\
+            "a copy of the clone would work on this clone's files, so the clone failed: remove $target and clone" \\
+            "again" >&2
+          [ "$code" -ne 0 ] || code=1
+        fi
       fi
       ;;
   esac
