@@ -137,14 +137,15 @@ describe('a checkout card’s 변경점, read from its chosen checkout with the 
     ]);
     expect((await reader.artifactBytes(path.join(repo, 'b.txt')))?.toString()).toBe('alpha\nBETA\n');
 
-    // A checkout the node's own check refuses (not the top of its git checkout): refused, its reason said, nothing read.
+    // A checkout the node's own check refuses (not the top of its git checkout): refused with the fixed reason (review
+    // C3 — the check's own words stay in the node's log), nothing read.
     const below = reads({
       ...session,
       nodePlacement: { ...session.nodePlacement, checkout: { root: allowed, path: path.join(repo, 'sub') } },
     });
     const refused = await below.listCheckoutDirs().catch((error: Error) => error);
     expect(refused).toBeInstanceOf(NodeReadRefusedError);
-    expect((refused as Error).message).toMatch(/top of its git checkout/);
+    expect((refused as Error).message).toBe('checkout refused by the node’s check');
     // The owner takes the root back: the card's checkout is not read at all.
     main.services.registry.removeAllowedRoot(credentials.nodeId, OWNER, allowed);
     expect(() => reads(session)).toThrow(NodeReadRefusedError);
