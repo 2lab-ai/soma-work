@@ -17,8 +17,8 @@ import {
 
 describe('model-registry', () => {
   describe('PRICING_VERSION', () => {
-    it('should be 2026-11-18 (gpt-6.2-sol / gpt-6.2-astra rows)', () => {
-      expect(PRICING_VERSION).toBe('2026-11-18');
+    it('should be 2026-12-13 (gpt-6.3-astra row)', () => {
+      expect(PRICING_VERSION).toBe('2026-12-13');
     });
   });
 
@@ -129,6 +129,10 @@ describe('model-registry', () => {
       ['gpt-6.2-sol[1m]', [2, 10, 0.1, 0, 0]],
       ['gpt-6.2-astra', [8, 40, 0.4, 0, 0]],
       ['gpt-6.2-astra[1m]', [8, 40, 0.4, 0, 0]],
+      ['gpt-6.3-astra', [8, 40, 0.4, 0, 0]],
+      ['gpt-6.3-astra[1m]', [8, 40, 0.4, 0, 0]],
+      // llmux's generation alias for gpt-6.3-astra (6.3 ships only astra).
+      ['gpt-6.3', [8, 40, 0.4, 0, 0]],
       ['grok-4.7', [2, 6, 0.5, 0, 0]],
       ['grok-4.7[1m]', [2, 6, 0.5, 0, 0]],
       // The Grok Build subscription id shares the grok-4.7 row by substring.

@@ -260,8 +260,10 @@ source of truth for any model not listed here:
 | `gpt-6.1-terra` (bare literal only) | 500,000 | 450,000 |
 | `gpt-6.2-sol[1m]` (aliases `sol`, `sol[1m]`, `gpt-6.2`; since 2026-11-18) | 1,000,000 | 600,000 |
 | `gpt-6.2-sol` (bare literal only) | 500,000 | 450,000 |
-| `gpt-6.2-astra[1m]` (aliases `astra`, `astra[1m]`; since 2026-11-18) | 1,000,000 | 600,000 |
+| `gpt-6.2-astra[1m]` (literal id only; the `astra` target from 2026-11-18 to 2026-12-13) | 1,000,000 | 600,000 |
 | `gpt-6.2-astra` (bare literal only) | 272,000 | 240,000 |
+| `gpt-6.3-astra[1m]` (aliases `astra`, `astra[1m]`, `gpt-6.3`; since 2026-12-13) | 1,000,000 | 600,000 |
+| `gpt-6.3-astra` (bare literal only) | 272,000 | 240,000 |
 | `grok-4.7` (the representative grok: dashboard `grok[1m]`, featured model button; `grok` resolves through the llmux catalog to the same pin) | 500,000 | 450,000 |
 | `grok-4.6` (literal id) | 500,000 | 450,000 |
 

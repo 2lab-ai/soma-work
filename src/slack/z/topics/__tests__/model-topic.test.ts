@@ -153,8 +153,24 @@ describe('model-topic.applyModel', () => {
     expect(userSettingsStore.getUserDefaultModel('U_SOL62_1M')).toBe('gpt-6.2-sol[1m]');
   });
 
-  it('resolves and persists `astra` as the newest astra [1m] id gpt-6.2-astra[1m]', async () => {
-    const r = await applyModel({ userId: 'U_ASTRA62', value: 'astra' });
+  it('resolves and persists `astra` as the newest astra [1m] id gpt-6.3-astra[1m]', async () => {
+    const r = await applyModel({ userId: 'U_ASTRA63', value: 'astra' });
+    expect(r.ok).toBe(true);
+    expect(r.description).toContain('gpt-6.3-astra[1m]');
+    const { userSettingsStore } = await import('../../../../user-settings-store');
+    expect(userSettingsStore.getUserDefaultModel('U_ASTRA63')).toBe('gpt-6.3-astra[1m]');
+  });
+
+  it('resolves and persists the generation alias `gpt-6.3` as gpt-6.3-astra[1m]', async () => {
+    const r = await applyModel({ userId: 'U_GPT63', value: 'gpt-6.3' });
+    expect(r.ok).toBe(true);
+    expect(r.description).toContain('gpt-6.3-astra[1m]');
+    const { userSettingsStore } = await import('../../../../user-settings-store');
+    expect(userSettingsStore.getUserDefaultModel('U_GPT63')).toBe('gpt-6.3-astra[1m]');
+  });
+
+  it('the literal gpt-6.2-astra[1m] stays selectable', async () => {
+    const r = await applyModel({ userId: 'U_ASTRA62', value: 'gpt-6.2-astra[1m]' });
     expect(r.ok).toBe(true);
     expect(r.description).toContain('gpt-6.2-astra[1m]');
     const { userSettingsStore } = await import('../../../../user-settings-store');

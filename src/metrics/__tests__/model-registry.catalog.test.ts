@@ -96,6 +96,31 @@ describe('resolveContextWindow — catalog overlay', () => {
     expect(resolveContextWindow('gpt-6.2-astra[1m]')).toBe(1_000_000);
   });
 
+  it('keeps gpt-6.3-astra (272k) on its declared window under the llmux `astra` / `gpt-6.3` rows', () => {
+    // llmux (2026-12-13): `astra` on the `[1m]` row, the generation alias `gpt-6.3` on the bare row.
+    modelCatalog.__testSeed([
+      GROK,
+      {
+        id: 'gpt-6.3-astra[1m]',
+        aliases: ['astra'],
+        name: 'GPT-6.3-Astra [1M]',
+        efforts: [],
+        max_context: 1_000_000,
+        group: 'codex',
+      },
+      {
+        id: 'gpt-6.3-astra',
+        aliases: ['gpt-6.3'],
+        name: 'GPT-6.3-Astra',
+        efforts: [],
+        max_context: 872_000,
+        group: 'codex',
+      },
+    ]);
+    expect(resolveContextWindow('gpt-6.3-astra')).toBe(272_000);
+    expect(resolveContextWindow('gpt-6.3-astra[1m]')).toBe(1_000_000);
+  });
+
   it('keeps gpt-6.1-terra on its declared 500k window when llmux advertises it with the `terra` alias', () => {
     modelCatalog.__testSeed([
       GROK,

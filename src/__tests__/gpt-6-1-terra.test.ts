@@ -13,7 +13,7 @@
  * Load-bearing contracts:
  *   1. The `terra` / `terra[1m]` shorthands select `gpt-6.1-terra[1m]` — a
  *      family shorthand lands on the newest `[1m]` row (same rule as `sol` →
- *      `gpt-6.2-sol[1m]`, `astra` → `gpt-6.2-astra[1m]`).
+ *      `gpt-6.2-sol[1m]`, `astra` → `gpt-6.3-astra[1m]`).
  *   2. gpt-5.6-terra stays selectable by its literal id; the DEFAULT stays
  *      gpt-5.6-sol and the `gpt` alias do not move (`luna` follows gpt-6-luna).
  *   3. Bare `gpt-6.1-terra` is a DECLARED policy row (500k / 477k / 450k — the
@@ -86,10 +86,11 @@ describe('gpt-6.1-terra — release wiring', () => {
     expect(MODEL_ALIASES['terra[1m]']).toBe('gpt-6.1-terra[1m]');
     // `gpt-6.1` stays on sol — sol is generation 6.1's flagship.
     expect(MODEL_ALIASES['gpt-6.1']).toBe('gpt-6.1-sol[1m]');
-    // `sol` / `astra` follow generation 6.2 (gpt-6-2.test.ts); 6.2 has no terra.
+    // `sol` follows generation 6.2 (gpt-6-2.test.ts) and `astra` generation
+    // 6.3 (gpt-6-3-astra.test.ts); neither has a terra tier.
     expect(MODEL_ALIASES.sol).toBe('gpt-6.2-sol[1m]');
     expect(MODEL_ALIASES.luna).toBe('gpt-6-luna[1m]');
-    expect(MODEL_ALIASES.astra).toBe('gpt-6.2-astra[1m]');
+    expect(MODEL_ALIASES.astra).toBe('gpt-6.3-astra[1m]');
   });
 
   it('resolveModelInput resolves the shorthands to gpt-6.1-terra[1m]', () => {
