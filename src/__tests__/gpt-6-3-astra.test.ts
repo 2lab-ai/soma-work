@@ -284,6 +284,16 @@ describe('gpt-6.3-astra — model-registry pricing', () => {
     }
   });
 
+  it('does not price ids that only share the gpt-6.3 prefix (llmux sends them to the codex fallback)', () => {
+    // 6.3 ships only Astra. A future 6.3 tier, or a different generation that
+    // starts with the same characters, must not inherit the astra card.
+    for (const id of ['gpt-6.3-sol', 'gpt-6.3-luna', 'gpt-6.30-sol', 'gpt-6.31']) {
+      expect(hasModelPricing(id)).toBe(false);
+      expect(findModelPricing(id)).toBeNull();
+      expect(getModelSpec(id)).not.toBe(getModelSpec('gpt-6.3-astra'));
+    }
+  });
+
   it('prices one million of each token class; cache creation costs nothing', () => {
     expect(calculateTokenCost('gpt-6.3-astra', 1e6, 1e6, 1e6, 1e6)).toBeCloseTo(8 + 40 + 0.4, 6);
     expect(calculateTokenCost('gpt-6.3-astra[1m]', 1e6, 1e6, 1e6, 1e6)).toBeCloseTo(8 + 40 + 0.4, 6);

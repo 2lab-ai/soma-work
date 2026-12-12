@@ -172,6 +172,7 @@ describe('model-topic.applyModel', () => {
   it('the literal gpt-6.2-astra[1m] stays selectable', async () => {
     const r = await applyModel({ userId: 'U_ASTRA62', value: 'gpt-6.2-astra[1m]' });
     expect(r.ok).toBe(true);
+    expect(r.description).toContain('gpt-6.2-astra[1m]');
     const { userSettingsStore } = await import('../../../../user-settings-store');
     expect(userSettingsStore.getUserDefaultModel('U_ASTRA62')).toBe('gpt-6.2-astra[1m]');
   });

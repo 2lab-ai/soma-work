@@ -353,18 +353,17 @@ const MODEL_REGISTRY: [pattern: string, spec: ModelSpec][] = [
   // them per request (soma-work gap #1368); neither is Fast mode (2x). 272k
   // window — the openai/codex models.json context_window; the `[1m]` twin
   // reaches 1M.
-  // The pattern is the generation spelling `gpt-6.3`, not the full id:
-  // generation 6.3 ships only astra, and llmux's generation alias `gpt-6.3`
-  // (→ gpt-6.3-astra) must price here too, so one row covers `gpt-6.3`,
-  // `gpt-6.3-astra`, `gpt-6.3-astra[1m]` and OpenAI's API-only
-  // `gpt-6.3-astra-healthcare` configuration (priced like the base model).
-  // No other pattern in this table is a substring of those ids (`gpt-6-` /
-  // `gpt-6.1-` / `gpt-6.2-` vs `gpt-6.3`), so before this row they fell to
-  // FALLBACK_SPEC's Sonnet rates. A future `gpt-6.3-<tier>` row with other
-  // rates MUST go ABOVE this one (first-wins, like gpt-5.6-terra above
-  // gpt-5.6); a broader `gpt-6` pattern MUST go below it.
+  // The pattern is the full `gpt-6.3-astra`, so it covers `gpt-6.3-astra`,
+  // `gpt-6.3-astra[1m]` and OpenAI's API-only `gpt-6.3-astra-healthcare`
+  // configuration (priced like the base model) but not a future
+  // `gpt-6.3-<tier>` or `gpt-6.30-*` id, which llmux also sends to the codex
+  // fallback. llmux's bare generation alias `gpt-6.3` (6.3 ships only astra)
+  // is priced here through EXACT_PRICING_ALIASES, an exact match, not a
+  // substring. No other pattern in this table is a substring of those ids
+  // (`gpt-6-` / `gpt-6.1-` / `gpt-6.2-`), so before this row they fell to
+  // FALLBACK_SPEC's Sonnet rates. A broader `gpt-6` pattern MUST go below it.
   [
-    'gpt-6.3',
+    'gpt-6.3-astra',
     {
       pricing: {
         inputPerMTok: 8,
@@ -708,12 +707,29 @@ const FALLBACK_SPEC: ModelSpec = {
 };
 
 /**
+ * Exact ids priced as another id. `gpt-6.3` is llmux's generation alias for
+ * gpt-6.3-astra (generation 6.3 ships only astra). It cannot be a substring
+ * pattern in MODEL_REGISTRY: `gpt-6.3` would also catch `gpt-6.3-sol` or
+ * `gpt-6.30-*` and quote the astra card for them.
+ */
+const EXACT_PRICING_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['gpt-6.3', 'gpt-6.3-astra'],
+  ['gpt-6.3[1m]', 'gpt-6.3-astra[1m]'],
+]);
+
+/** The id the price table is searched with: an exact alias's target, else the id itself. */
+function pricingLookupName(modelName: string): string {
+  return EXACT_PRICING_ALIASES.get(modelName) ?? modelName;
+}
+
+/**
  * Get full model spec by name pattern matching.
  */
 export function getModelSpec(modelName?: string): ModelSpec {
   if (!modelName) return FALLBACK_SPEC;
+  const name = pricingLookupName(modelName);
   for (const [pattern, spec] of MODEL_REGISTRY) {
-    if (modelName.includes(pattern)) return spec;
+    if (name.includes(pattern)) return spec;
   }
   return FALLBACK_SPEC;
 }
@@ -721,7 +737,8 @@ export function getModelSpec(modelName?: string): ModelSpec {
 /** Whether the price table knows `modelName` (otherwise `getModelSpec` falls back to Sonnet-tier rates). */
 export function hasModelPricing(modelName?: string): boolean {
   if (!modelName) return false;
-  for (const [pattern] of MODEL_REGISTRY) if (modelName.includes(pattern)) return true;
+  const name = pricingLookupName(modelName);
+  for (const [pattern] of MODEL_REGISTRY) if (name.includes(pattern)) return true;
   return false;
 }
 
@@ -741,8 +758,9 @@ export function getModelPricing(modelName?: string): ModelPricingSpec {
  */
 export function findModelPricing(modelName?: string): ModelPricingSpec | null {
   if (!modelName) return null;
+  const name = pricingLookupName(modelName);
   for (const [pattern, spec] of MODEL_REGISTRY) {
-    if (modelName.includes(pattern)) return spec.pricing;
+    if (name.includes(pattern)) return spec.pricing;
   }
   return null;
 }
