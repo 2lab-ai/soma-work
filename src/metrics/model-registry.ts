@@ -2,7 +2,7 @@
  * Unified model registry — single source of truth for pricing, context windows, and max output.
  * Source: https://docs.anthropic.com/en/docs/about-claude/models (claude rows); each non-claude
  * row names its own source.
- * Last updated: 2026-11-18 (gpt-6.2-sol and gpt-6.2-astra rows)
+ * Last updated: 2026-12-13 (gpt-6.3-astra row)
  */
 
 import { resolveModelProfile } from './model-profile';
@@ -35,7 +35,7 @@ export {
   stripOneMSuffix,
 } from './model-profile';
 
-export const PRICING_VERSION = '2026-11-18';
+export const PRICING_VERSION = '2026-12-13';
 
 export interface ModelPricingSpec {
   inputPerMTok: number;
@@ -316,8 +316,8 @@ const MODEL_REGISTRY: [pattern: string, spec: ModelSpec][] = [
       maxOutput: 128_000,
     },
   ],
-  // OpenAI gpt-6.2-astra (released 2026-11-17) — the newest astra
-  // generation: $8 in / $40 out / $0.40 cache read per MTok, cheaper than
+  // OpenAI gpt-6.2-astra (released 2026-11-17) — generation 6.2's astra:
+  // $8 in / $40 out / $0.40 cache read per MTok, cheaper than
   // gpt-6-astra's $10 / $50 / $1 (OpenAI model page
   // https://developers.openai.com/api/docs/models/gpt-6.2-astra and the
   // pricing page, read 2026-11-18). OpenAI's $10 30-minute cache-write rate
@@ -330,6 +330,41 @@ const MODEL_REGISTRY: [pattern: string, spec: ModelSpec][] = [
   // at the same Standard rates.
   [
     'gpt-6.2-astra',
+    {
+      pricing: {
+        inputPerMTok: 8,
+        outputPerMTok: 40,
+        cacheReadPerMTok: 0.4,
+        cache5minWritePerMTok: 0,
+        cache1hrWritePerMTok: 0,
+      },
+      contextWindow: 272_000,
+      maxOutput: 128_000,
+    },
+  ],
+  // OpenAI gpt-6.3-astra (released 2026-12-11) — the newest astra
+  // generation: $8 in / $40 out / $0.40 cache read per MTok, the same
+  // Standard card as gpt-6.2-astra (OpenAI model page
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra and the
+  // pricing page, read 2026-12-13). OpenAI's $10 30-minute and $20 12-hour
+  // cache-write rates never apply on the codex wire, so both cache-write
+  // fields stay 0. The >272k-input long-context rates (2x input and cache,
+  // 1.5x output, whole request) are not modeled here, although llmux prices
+  // them per request (soma-work gap #1368); neither is Fast mode (2x). 272k
+  // window — the openai/codex models.json context_window; the `[1m]` twin
+  // reaches 1M.
+  // The pattern is the generation spelling `gpt-6.3`, not the full id:
+  // generation 6.3 ships only astra, and llmux's generation alias `gpt-6.3`
+  // (→ gpt-6.3-astra) must price here too, so one row covers `gpt-6.3`,
+  // `gpt-6.3-astra`, `gpt-6.3-astra[1m]` and OpenAI's API-only
+  // `gpt-6.3-astra-healthcare` configuration (priced like the base model).
+  // No other pattern in this table is a substring of those ids (`gpt-6-` /
+  // `gpt-6.1-` / `gpt-6.2-` vs `gpt-6.3`), so before this row they fell to
+  // FALLBACK_SPEC's Sonnet rates. A future `gpt-6.3-<tier>` row with other
+  // rates MUST go ABOVE this one (first-wins, like gpt-5.6-terra above
+  // gpt-5.6); a broader `gpt-6` pattern MUST go below it.
+  [
+    'gpt-6.3',
     {
       pricing: {
         inputPerMTok: 8,

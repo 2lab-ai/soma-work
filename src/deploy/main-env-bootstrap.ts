@@ -61,6 +61,8 @@ const VALID_MODELS = new Set([
   'gpt-6.2-sol[1m]',
   'gpt-6.2-astra',
   'gpt-6.2-astra[1m]',
+  'gpt-6.3-astra',
+  'gpt-6.3-astra[1m]',
   'grok-4.7',
   'grok-4.6',
 ]);

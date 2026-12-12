@@ -79,7 +79,8 @@ const fireSettingsInvalidate = invalidator.fire;
 //     `gpt-6`/`gpt6` shorthand aliases point at the `[1m]` variant so a user
 //     typing the shorthand does not silently get a fifth of the window they
 //     meant. (`astra`
-//     followed the newest astra to gpt-6.2-astra on 2026-11-18.)
+//     followed the newest astra to gpt-6.2-astra on 2026-11-18 and to
+//     gpt-6.3-astra on 2026-12-13.)
 //   - `gpt-6.1-sol` (added 2026-10-14) rides the same llmux codex passthrough
 //     (llmux forwards the slug verbatim). It was the `sol` shorthand target
 //     from 2026-10-14 until gpt-6.2-sol replaced it on 2026-11-18. Its
@@ -109,8 +110,21 @@ const fireSettingsInvalidate = invalidator.fire;
 //     auto-compact), astra with the gpt-6-astra numbers (249k / 240k). Both
 //     `[1m]` opt-in variants ship alongside under the shared GPT `[1m]`
 //     policy. The `sol` / `sol[1m]` / `gpt-6.2` shorthands point at
-//     `gpt-6.2-sol[1m]` and `astra` / `astra[1m]` at `gpt-6.2-astra[1m]`.
+//     `gpt-6.2-sol[1m]`; `astra` / `astra[1m]` pointed at
+//     `gpt-6.2-astra[1m]` until gpt-6.3-astra replaced it on 2026-12-13.
 //     There is no 6.2 terra or luna tier, so `terra` and `luna` stay put.
+//   - `gpt-6.3-astra` (added 2026-12-13; OpenAI release 2026-12-11,
+//     openai/codex models.json 219674a — the new bundled Codex default) is
+//     generation 6.3's only tier and rides the same llmux codex passthrough
+//     (llmux moved its own `astra` alias to gpt-6.3-astra[1m] and added the
+//     generation alias `gpt-6.3` on 2026-12-13). Its openai/codex catalog
+//     context_window is 272,000 — the same as gpt-6.2-astra — so it is a
+//     declared row in metrics/model-profile.ts with the same numbers (249k
+//     blocking limit, 240k auto-compact). The `[1m]` opt-in variant ships
+//     alongside under the shared GPT `[1m]` policy. The `astra` /
+//     `astra[1m]` / `gpt-6.3` shorthands point at `gpt-6.3-astra[1m]`. There
+//     is no 6.3 sol, terra or luna tier, so `sol`, `terra`, `luna` and the
+//     pinned `gpt-6.2` stay put.
 //   - `claude-fable-5-2` (added 2026-11-10; Anthropic release 2026-11-09) is
 //     the newest fable and leads both claude blocks. Native 1M like 5.1 (no
 //     200K mode); the `[1m]` spelling carries the declared 750k policy row and
@@ -197,6 +211,8 @@ export const AVAILABLE_MODELS = [
   'gpt-6.2-sol[1m]',
   'gpt-6.2-astra',
   'gpt-6.2-astra[1m]',
+  'gpt-6.3-astra',
+  'gpt-6.3-astra[1m]',
   'grok-4.7',
   'grok-4.6',
 ] as const;
@@ -278,7 +294,8 @@ export const MODEL_ALIASES: Record<string, ModelId> = {
   // typing it is refused with a suggestion (model-profile.ts
   // RETIRED_MODEL_INPUTS). The canonical ids are already in AVAILABLE_MODELS,
   // so resolveModelInput accepts them directly — these aliases only cover the
-  // shorthand spellings.
+  // shorthand spellings. Codex retires gpt-5.6-sol on 2026-12-23; moving
+  // `gpt` / `gpt-5.6` off it is tracked in #1653.
   gpt: 'gpt-5.6-sol',
   // There is no bare `gpt-5.6` model — the spelling is kept as an alias to
   // the sol flagship so legacy persisted settings and muscle-memory input
@@ -295,7 +312,8 @@ export const MODEL_ALIASES: Record<string, ModelId> = {
   // `gpt-6.1` does not move. gpt-6.1-sol and gpt-5.6-sol stay reachable by
   // their literal ids (and gpt-5.6-sol by the pinned `gpt-5.6` / `gpt5.6`
   // aliases above); bump `sol` / `sol[1m]` (plus AVAILABLE_MODELS) when a
-  // newer sol generation lands.
+  // newer sol generation lands. Generation 6.3 has no sol tier, so `sol`
+  // stays on 6.2.
   sol: 'gpt-6.2-sol[1m]',
   'sol[1m]': 'gpt-6.2-sol[1m]',
   'gpt-6.2': 'gpt-6.2-sol[1m]',
@@ -305,7 +323,7 @@ export const MODEL_ALIASES: Record<string, ModelId> = {
   // `[1m]` row — the same newest-[1m] family-shorthand rule as `sol`. The
   // bare gpt-6.1-terra (500k) and gpt-5.6-terra stay reachable by their
   // literal ids. `gpt-6.1` stays on sol, generation 6.1's flagship.
-  // Generation 6.2 has no terra tier, so `terra` stays on 6.1.
+  // Generations 6.2 and 6.3 have no terra tier, so `terra` stays on 6.1.
   terra: 'gpt-6.1-terra[1m]',
   'terra[1m]': 'gpt-6.1-terra[1m]',
   // `luna` / `luna[1m]` follow the newest luna (gpt-6-luna, released
@@ -314,20 +332,25 @@ export const MODEL_ALIASES: Record<string, ModelId> = {
   // selectable by its literal id.
   luna: 'gpt-6-luna[1m]',
   'luna[1m]': 'gpt-6-luna[1m]',
-  // `astra` / `astra[1m]` follow the NEWEST astra generation (gpt-6.2-astra
-  // since 2026-11-18, matching llmux's own `astra` alias; it was gpt-6-astra
-  // from 2026-09-07) and land on its `[1m]` opt-in id — the shorthand a user
-  // types must land on the spelling whose SDK-side window is actually 1M
-  // (same rule as `sol` / `opus` / `fable`). `astra[1m]` is included for the
+  // `astra` / `astra[1m]` follow the NEWEST astra generation (gpt-6.3-astra
+  // since 2026-12-13, matching llmux's own `astra` alias; it was
+  // gpt-6.2-astra from 2026-11-18 and gpt-6-astra from 2026-09-07) and land
+  // on its `[1m]` opt-in id — the shorthand a user types must land on the
+  // spelling whose SDK-side window is actually 1M (same rule as `sol` /
+  // `opus` / `fable`). `astra[1m]` is included for the
   // same reason `sol[1m]` is: the tier-shorthand + explicit `[1m]` spelling
   // is real muscle-memory input and the llmux catalog only advertises the
   // bare `astra` alias, so without this row `astra[1m]` would resolve to
   // `null` at the store even though its resolved id is a valid allow-list
-  // member. The bare gpt-6.2-astra (272k) stays selectable by its literal
-  // spelling; bump these rows (plus AVAILABLE_MODELS) when a newer astra
-  // lands.
-  astra: 'gpt-6.2-astra[1m]',
-  'astra[1m]': 'gpt-6.2-astra[1m]',
+  // member. The bare gpt-6.3-astra (272k) and both gpt-6.2-astra ids stay
+  // selectable by their literal spellings; bump these rows (plus
+  // AVAILABLE_MODELS) when a newer astra lands. `gpt-6.3` is generation
+  // 6.3's spelling: 6.3 ships only astra, so it lands on the same `[1m]` id
+  // (llmux maps its own `gpt-6.3` to the bare gpt-6.3-astra). Like
+  // `gpt-6.2` / `gpt-6.1`, it is pinned to its generation and does not move.
+  astra: 'gpt-6.3-astra[1m]',
+  'astra[1m]': 'gpt-6.3-astra[1m]',
+  'gpt-6.3': 'gpt-6.3-astra[1m]',
   // gpt-6 (2026-09-03 release, wired 2026-09-07). Selectable, NOT the
   // default, and `gpt` above still points at gpt-5.6-sol. `gpt-6` / `gpt6` are
   // the pinned generation spellings and stay on generation 6's astra `[1m]`
@@ -1835,12 +1858,19 @@ export class UserSettingsStore {
         // Shared GPT [1m] policy: 1M window, 977k SDK block, 600k auto-compact.
         return 'GPT-6.2 Sol (1M)';
       case 'gpt-6.2-astra':
-        // Newest astra generation (llmux codex backend); 272k catalog window,
+        // Generation 6.2 astra (llmux codex backend); 272k catalog window,
         // 240k auto-compact (model-profile.ts).
         return 'GPT-6.2 Astra (272k)';
       case 'gpt-6.2-astra[1m]':
         // Shared GPT [1m] policy: 1M window, 977k SDK block, 600k auto-compact.
         return 'GPT-6.2 Astra (1M)';
+      case 'gpt-6.3-astra':
+        // Newest astra generation (llmux codex backend); 272k catalog window,
+        // 240k auto-compact (model-profile.ts).
+        return 'GPT-6.3 Astra (272k)';
+      case 'gpt-6.3-astra[1m]':
+        // Shared GPT [1m] policy: 1M window, 977k SDK block, 600k auto-compact.
+        return 'GPT-6.3 Astra (1M)';
       default:
         // llmux model-catalog overlay — catalog models carry their llmux
         // display name (e.g. `grok-4.5` → "Grok 4.5"); anything else echoes

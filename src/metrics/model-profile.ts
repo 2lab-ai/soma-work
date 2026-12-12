@@ -208,8 +208,9 @@ export const GPT_5_6_SDK_BLOCKING_LIMIT = sdkBlockingLimitFor(GPT_5_6_CONTEXT_WI
  * Upstream, generation 6 also grew sol and luna tiers (llmux catalog,
  * 2026-09-22). soma-work declares only `gpt-6-astra` statically; the other
  * gen-6 tiers reach users through the llmux catalog overlay. Generations 6.1
- * (`gpt-6.1-sol`, `gpt-6.1-terra`) and 6.2 (`gpt-6.2-sol`, `gpt-6.2-astra`)
- * are NOT matched here — each of their ids is a declared POLICY_PROFILES row.
+ * (`gpt-6.1-sol`, `gpt-6.1-terra`), 6.2 (`gpt-6.2-sol`, `gpt-6.2-astra`) and
+ * 6.3 (`gpt-6.3-astra`) are NOT matched here — each of their ids is a
+ * declared POLICY_PROFILES row.
  *
  * The lookahead pins the pattern to the generation boundary: it matches
  * `gpt-6`, `gpt-6-astra` and `gpt-6-astra[1m]`, but NOT `gpt-60` or
@@ -225,7 +226,7 @@ export function isGpt6Model(model: string): boolean {
 
 /**
  * gpt-6 context window: 272k — the openai/codex model catalog value
- * (context_window 272000 for gpt-6-astra and gpt-6.2-astra), the same class
+ * (context_window 272000 for gpt-6-astra, gpt-6.2-astra and gpt-6.3-astra), the same class
  * as gpt-5.5's 272k input cap and NOT gpt-5.6's 372k. Do NOT raise this
  * without re-checking the catalog. (gpt-6.1-sol also sat at 272000 until the
  * catalog raised it to 500000 on 2026-11-17; it now has its own 500k row.)
@@ -431,9 +432,22 @@ const POLICY_PROFILES: readonly ModelProfile[] = [
     // Bare gpt-6.2-astra (2026-11-17): 272k — the openai/codex models.json
     // context_window, the same as gpt-6-astra, so the same gen-6 numbers
     // (249k block, 240k auto-compact). Declared because GPT_6_RE does not
-    // match `gpt-6.2-*`. The `[1m]` variant (the `astra` shorthand target)
-    // uses the shared GPT 1M policy in the suffix branch.
+    // match `gpt-6.2-*`. The `[1m]` variant (the `astra` shorthand target
+    // until 2026-12-13) uses the shared GPT 1M policy in the suffix branch.
     modelId: 'gpt-6.2-astra',
+    contextWindow: GPT_6_CONTEXT_WINDOW,
+    sdkBlockingLimit: GPT_6_SDK_BLOCKING_LIMIT,
+    autoCompactTokens: GPT_6_AUTO_COMPACT_TOKENS,
+    compactHeadroom: DEFAULT_COMPACT_HEADROOM,
+  },
+  {
+    // Bare gpt-6.3-astra (2026-12-11): 272k — the openai/codex models.json
+    // context_window (219674a), the same as gpt-6.2-astra, so the same gen-6
+    // numbers (249k block, 240k auto-compact). Declared because GPT_6_RE
+    // does not match `gpt-6.3-*`. The `[1m]` variant (the `astra` /
+    // `gpt-6.3` shorthand target) uses the shared GPT 1M policy in the
+    // suffix branch.
+    modelId: 'gpt-6.3-astra',
     contextWindow: GPT_6_CONTEXT_WINDOW,
     sdkBlockingLimit: GPT_6_SDK_BLOCKING_LIMIT,
     autoCompactTokens: GPT_6_AUTO_COMPACT_TOKENS,
