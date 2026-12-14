@@ -7602,6 +7602,17 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
     }
   });
 
+  it('main parity: a synthetic turn with its user’s own authority (cron fire, goal continuation, resume) is the owner’s', async () => {
+    const { slackContext } = await overflow('U_OWNER', { isUserInput: false, ownerOriginated: true });
+    expect(slackContext).toMatchObject({ user: 'U_OWNER' });
+    expect(slackContext.actorUnknown).toBeUndefined();
+    // Never over a host turn's or an unknown send's mark: those carry words their user did not write.
+    for (const extra of [{ hostTurn: true }, { actorUnknown: true }]) {
+      const marked = await overflow('U_OWNER', { isUserInput: false, ownerOriginated: true, ...extra });
+      expect(marked.slackContext, JSON.stringify(extra)).toMatchObject({ actorUnknown: true });
+    }
+  });
+
   it('golden: any other card replays exactly as before this PR — as the owner, no mark, nothing new in the context', async () => {
     for (const extra of [{}, { actorUnknown: true }, { hostTurn: true }]) {
       const { session, slackContext } = await overflow('U_ADMIN', extra, false);

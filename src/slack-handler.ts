@@ -403,6 +403,20 @@ function isVerbatimPrompt(event: MessageEvent): boolean {
 }
 
 /**
+ * Main parity (remote node) — a synthetic turn the host makes for its user from that user's own authority: their cron
+ * job's fire (`cronFire`), their goal's continuation (`goalContinuation`), the resume of their turn a restart cut
+ * (`autoResume`). On the main host such a turn already runs with its user's mode and sandbox; on a node card it counts
+ * as that user's own turn, not as one nobody known said. Never a host turn (`hostTurn` — a pr-watch relay, an epic wake,
+ * another agent's mail) nor a send with no signed-in actor (`actorUnknown`): those carry words their user did not write.
+ */
+function ownerOriginatedTurn(event: MessageEvent): boolean {
+  const route = event.routeContext;
+  if ((event as { synthetic?: boolean }).synthetic !== true || !route) return false;
+  if (route.hostTurn === true || route.actorUnknown === true) return false;
+  return route.cronFire === true || route.goalContinuation === true || route.autoResume === true;
+}
+
+/**
  * A queued follow-up waiting for a run to open its input (#956, #962): pushed
  * into that run when it reaches the model. `turnEpoch` is the generation of the
  * run it waits for; absent for a row the boot put back in line, which waits for
@@ -3605,6 +3619,9 @@ export class SlackHandler {
         hostTurn: event.routeContext?.hostTurn === true,
         // #1533 — nobody known said it (a dashboard send with no signed-in actor, the host's own injection).
         actorUnknown: event.routeContext?.actorUnknown === true,
+        // Main parity — a synthetic turn that carries its user's own authority: their cron fire, their goal's
+        // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
+        ownerOriginated: ownerOriginatedTurn(event),
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -3895,6 +3912,8 @@ export class SlackHandler {
       hostTurn?: boolean;
       /** #1533 — nobody known said this turn (`routeContext.actorUnknown`): a node card takes no owner's sandbox-off. */
       actorUnknown?: boolean;
+      /** Main parity — a synthetic turn with its user's own authority (cron fire, goal continuation, resume). */
+      ownerOriginated?: boolean;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -3982,6 +4001,7 @@ export class SlackHandler {
       isUserInput: !context.synthetic,
       hostTurn: context.hostTurn === true,
       actorUnknown: context.actorUnknown === true,
+      ownerOriginated: context.ownerOriginated === true,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
