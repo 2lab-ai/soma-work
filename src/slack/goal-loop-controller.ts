@@ -41,6 +41,7 @@ import { parseSafeguardFlag, safeguardFlagOf } from '@soma/common/safeguard';
 import { OutputFlag } from '@soma/slack/output-flags';
 import { safeguardEvalHaltNoticeText } from '@soma/slack/safeguard';
 import type { SyntheticMessageEvent } from '../cron-scheduler';
+import { sdkEffortForModel } from '../model-catalog';
 import { buildGoalContinuationPrompt, type GoalVerdictReuse } from '../prompt/session-goal-block';
 import { retryReasonLine } from '../retry-reason';
 import type { ConversationSession, SessionGoal } from '../types';
@@ -1028,18 +1029,21 @@ export class GoalLoopController {
       this.deps.evalModelOverride || session.model
         ? undefined
         : this.deps.fallbackModel(session.ownerId || session.userId || undefined);
+    // S9: prefer the configured cheaper eval tier; otherwise match the
+    // work model so the eval is never weaker than the worker.
+    const evalModel = this.deps.evalModelOverride || session.model || fallback?.model || '';
+    // A legacy session with no model runs the fallback aux tier, with that tier's effort (Grok: medium) when it names
+    // one. The eval is a one-shot call: it runs the SDK level its model takes — `persistent` and `ultra` as the
+    // strongest one (never `max` on a model whose menu stops below it).
+    const requestedEffort = (fallback?.effort ?? session.effort) as EffortLevel | undefined;
     try {
       return await Promise.race([
         evaluateGoalCompletion(
           {
             objective,
             workSummary,
-            // S9: prefer the configured cheaper eval tier; otherwise match the
-            // work model so the eval is never weaker than the worker.
-            model: this.deps.evalModelOverride || session.model || fallback?.model || '',
-            // A legacy session with no model runs the fallback aux tier, with
-            // that tier's effort (Grok: medium) when it names one.
-            effort: (fallback?.effort ?? session.effort) as EffortLevel | undefined,
+            model: evalModel,
+            effort: requestedEffort && evalModel ? sdkEffortForModel(evalModel, requestedEffort) : requestedEffort,
             abortController,
             cwd: session.workingDirectory,
             previous,

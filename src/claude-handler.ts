@@ -1907,7 +1907,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       // The auth mode can flip while the owner's key is fetched: the builder re-reads it and may take the CCP path (the
       // lease's slot). A node turn runs on exactly the pair it got with the owner's key, or not at all.
       if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
-      const { options, getStderrBuffer } = await buildStreamOptions(
+      const { options, getStderrBuffer, promptTail } = await buildStreamOptions(
         {
           queryEnv,
           session,
@@ -1999,7 +1999,11 @@ export class ClaudeHandler implements TurnSteeringPort {
       // that answers this prompt, which is how that result is told apart from
       // one closing an orphan drain (#257).
       const openingUuid = randomUUID();
-      const channel = new TurnInputChannel(buildInitialUserMessage(prompt, openingUuid));
+      // `persistent` on a model without Codex's own mode: Codex's persistent instructions and deadline end the turn's
+      // input, as Codex sends them (`buildStreamOptions` → `promptTail`).
+      const channel = new TurnInputChannel(
+        buildInitialUserMessage(promptTail ? `${prompt}\n\n${promptTail}` : prompt, openingUuid),
+      );
       const activeQuery = query({ prompt: channel, options });
       // An incident attempt is never registered, whatever key reaches here: its
       // only input is the fixed host prompt. Unregistered, `steerTurn` answers

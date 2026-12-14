@@ -12,6 +12,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { SyntheticMessageEvent } from '../../cron-scheduler';
+import { modelCatalog } from '../../model-catalog';
 import { GOAL_NO_NEW_EVAL_MARK } from '../../prompt/session-goal-block';
 import type { ConversationSession, SessionGoal } from '../../types';
 import { commitGoalChange } from '../goal-commit';
@@ -167,6 +168,37 @@ describe('GoalLoopController', () => {
     await noUser.controller.settled(SESSION_KEY);
 
     expect(seen).toEqual(['U_DAN', 'U_OWNER', undefined]);
+  });
+
+  // Persistent is selectable on every model (2026-12-14); the eval is a one-shot call, so it runs at the strongest SDK
+  // level its model takes — never `max` on a model whose menu stops below it.
+  it('a persistent session is judged at the strongest level the eval model runs', async () => {
+    modelCatalog.__testSeed([
+      {
+        id: 'grok-4.5',
+        aliases: [],
+        name: 'Grok 4.5',
+        efforts: ['low', 'medium', 'high'],
+        max_context: 500_000,
+        group: 'grok',
+      },
+    ]);
+    try {
+      const efforts: (string | undefined)[] = [];
+      const dispatcher: GoalLoopControllerDeps['dispatcher'] = async (params) => {
+        efforts.push(params.effort);
+        return JSON.stringify({ completed: true, reason: 'all done', remaining: [] });
+      };
+      for (const model of ['grok-4.5', 'claude-opus-4']) {
+        const h = makeHarness({ dispatcher });
+        Object.assign(h.session, { model, effort: 'persistent' });
+        h.controller.onTurnSettled(SESSION_KEY);
+        await h.controller.settled(SESSION_KEY);
+      }
+      expect(efforts).toEqual(['high', 'max']);
+    } finally {
+      modelCatalog.__testReset();
+    }
   });
 
   // The eval matches the work model. A session with no model (legacy) runs the

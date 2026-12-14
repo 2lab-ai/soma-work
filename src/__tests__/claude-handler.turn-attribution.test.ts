@@ -50,6 +50,7 @@ vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
   })),
 }));
 
+import { buildStreamOptions } from '../agent-runtime/claude-code/build-stream-options';
 import { STEER_SETTLEMENT_SUBTYPE } from '../agent-runtime/steer-settlement';
 import { ClaudeHandler, NON_TURN_RESULT_IDLE_MS } from '../claude-handler';
 import { Logger } from '../logger';
@@ -337,6 +338,26 @@ describe('ClaudeHandler turn-result attribution (#257)', () => {
     expect(typeof first.opening?.uuid).toBe('string');
     expect((first.opening?.uuid as string).length).toBeGreaterThan(0);
     expect(second.opening?.uuid).not.toBe(first.opening?.uuid);
+  });
+
+  // Persistent on a model without Codex's own mode (2026-12-14): the turn's input ends with Codex's persistent
+  // instructions, the way Codex sends them — the builder says what, the handler appends it to the opening message.
+  it("appends the builder's prompt tail to the opening message, and only on the turn it was built for", async () => {
+    vi.mocked(buildStreamOptions).mockResolvedValueOnce({
+      options: { model: 'claude-test' },
+      getStderrBuffer: () => '',
+      promptTail: '<persistent_mode>\nT\n</persistent_mode>',
+    } as never);
+    const first = newFakeCli();
+    installOrphanDrainQuery(first);
+    await collect(startTurn(newHandler()));
+    expect(first.opening).toMatchObject({
+      message: { role: 'user', content: 'ping\n\n<persistent_mode>\nT\n</persistent_mode>' },
+    });
+    const second = newFakeCli();
+    installOrphanDrainQuery(second);
+    await collect(startTurn(newHandler()));
+    expect(second.opening).toMatchObject({ message: { role: 'user', content: 'ping' } });
   });
 
   it('skips the orphan drain result and ends the turn on the result that answers the prompt', async () => {

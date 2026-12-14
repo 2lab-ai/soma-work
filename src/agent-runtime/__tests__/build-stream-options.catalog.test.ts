@@ -288,10 +288,12 @@ describe('buildStreamOptions — ultra runs as max', () => {
   });
 });
 
-// Persistent (Codex's persistent mode; llmux lists it on gpt-6.3-astra only, llmux #349) is not an SDK `--effort`
-// value either. It runs as SDK effort max, and the session tells llmux in its `x-llmux-effort` header — the one way a
-// Claude Code client can name it. llmux reads that header on codex requests only, so the Claude subagents and small-model
-// calls of the same CLI process are sent unchanged.
+// Persistent is not an SDK `--effort` value. On a model whose llmux menu lists it (gpt-6.3-astra, llmux #349) it is
+// Codex's own persistent mode: SDK effort max, and the session tells llmux in its `x-llmux-effort` header — the one way
+// a Claude Code client can name it. llmux reads that header on codex requests only, so the Claude subagents and
+// small-model calls of the same CLI process are sent unchanged. Every other model runs it too (2026-12-14): its
+// strongest SDK level, with Codex's persistent turn instructions and deadline at the end of the turn's input
+// (`promptTail` — not the system prompt, which the CLI records on a conversation's first request and replays).
 describe('buildStreamOptions — persistent rides the x-llmux-effort header', () => {
   const ASTRA = {
     id: 'gpt-6.3-astra[1m]',
@@ -332,12 +334,55 @@ describe('buildStreamOptions — persistent rides the x-llmux-effort header', ()
     expect(options.env?.ANTHROPIC_CUSTOM_HEADERS).toBe('x-team: blue\nx-llmux-effort: persistent');
   });
 
-  it('on a model without the mode it clamps like ultra (SDK max) and sends no header', async () => {
-    modelCatalog.__testSeed([ASTRA, ASTRA_62]);
-    for (const model of ['gpt-6.2-astra[1m]', 'claude-opus-4-7']) {
-      const { options } = await buildStreamOptions({ queryEnv: {}, session: session(model, 'persistent') }, makeDeps());
-      expect(options.effort, model).toBe('max');
+  it("Codex runs its own mode: the native model gets no persistent block (llmux adds Codex's own)", async () => {
+    modelCatalog.__testSeed([ASTRA]);
+    const s = session('gpt-6.3-astra[1m]', 'persistent');
+    const { options, promptTail } = await buildStreamOptions({ queryEnv: {}, session: s }, makeDeps());
+    expect(promptTail).toBeUndefined();
+    expect(options.systemPrompt).toBe('x');
+  });
+
+  it('a model without the mode runs persistent itself: its strongest level plus the instructions, no header', async () => {
+    modelCatalog.__testSeed([ASTRA, ASTRA_62, GROK]);
+    const cases: Array<[string, string]> = [
+      ['gpt-6.2-astra[1m]', 'max'],
+      ['claude-opus-4-7', 'max'],
+      ['grok-4.5', 'high'],
+    ];
+    for (const [model, sdkEffort] of cases) {
+      const s = session(model, 'persistent');
+      const { options, promptTail } = await buildStreamOptions({ queryEnv: {}, session: s }, makeDeps());
+      expect(options.effort, model).toBe(sdkEffort);
       expect(options.env?.ANTHROPIC_CUSTOM_HEADERS, model).toBeUndefined();
+      expect(promptTail?.startsWith('<persistent_mode>\n# Instructions'), model).toBe(true);
+      expect(promptTail, model).toMatch(
+        /The task deadline is \d{4}-\d{2}-\d{2} (00|12):00:00 UTC\.\n<\/persistent_mode>$/,
+      );
+      // The system prompt stays as built (the CLI replays a conversation's first one): the block rides the turn.
+      expect(options.systemPrompt, model).toBe('x');
+      expect(s.systemPrompt, model).toBe('x');
+      expect(s.effort, model).toBe('persistent');
+    }
+  });
+
+  it('a stale effort line is dropped when the model runs persistent itself', async () => {
+    modelCatalog.__testSeed([ASTRA_62]);
+    const queryEnv = { ANTHROPIC_CUSTOM_HEADERS: 'x-team: blue\nx-llmux-effort: persistent' };
+    const { options } = await buildStreamOptions(
+      { queryEnv, session: session('gpt-6.2-astra[1m]', 'persistent') },
+      makeDeps(),
+    );
+    expect(options.env?.ANTHROPIC_CUSTOM_HEADERS).toBe('x-team: blue');
+  });
+
+  it('other levels add no persistent block', async () => {
+    modelCatalog.__testSeed([ASTRA_62]);
+    for (const effort of ['high', 'max', 'ultra']) {
+      const { promptTail } = await buildStreamOptions(
+        { queryEnv: {}, session: session('gpt-6.2-astra[1m]', effort) },
+        makeDeps(),
+      );
+      expect(promptTail, effort).toBeUndefined();
     }
   });
 
@@ -358,14 +403,15 @@ describe('buildStreamOptions — persistent rides the x-llmux-effort header', ()
     expect(second.options.env?.ANTHROPIC_CUSTOM_HEADERS).toBe('');
   });
 
-  it('before llmux lists persistent (or after a rollback), astra itself runs SDK max and sends no header', async () => {
+  it('before llmux lists persistent (or after a rollback), astra runs it like any other model: max + instructions', async () => {
     modelCatalog.__testSeed([{ ...ASTRA, efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }]);
-    const { options } = await buildStreamOptions(
+    const { options: second, promptTail } = await buildStreamOptions(
       { queryEnv: {}, session: session('gpt-6.3-astra[1m]', 'persistent') },
       makeDeps(),
     );
-    expect(options.effort).toBe('max');
-    expect(options.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
+    expect(second.effort).toBe('max');
+    expect(second.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
+    expect(promptTail).toContain('<persistent_mode>');
   });
 
   it('other levels send no header', async () => {
