@@ -319,6 +319,23 @@ export interface BuildStreamOptionsResult {
  * chunk into a buffer (exposed via `getStderrBuffer`) AND forwards to
  * `handleClaudeStderrChunk` for logging-policy — identical to the inline code.
  */
+/** llmux's per-request effort header (llmux #349): how a Claude Code client names an effort `--effort` cannot carry. */
+export const LLMUX_EFFORT_HEADER = 'x-llmux-effort';
+
+/**
+ * `ANTHROPIC_CUSTOM_HEADERS` (newline-separated `name: value` lines, as Claude Code reads it) with one
+ * {@link LLMUX_EFFORT_HEADER} line for `effort`: the operator's other lines stay, an effort line they already had is
+ * replaced.
+ */
+export function withLlmuxEffortHeader(existing: string | undefined, effort: string): string {
+  const kept = (existing ?? '').split(/\r?\n/).filter((line) => {
+    if (!line.trim()) return false;
+    const at = line.indexOf(':');
+    return at < 0 || line.slice(0, at).trim().toLowerCase() !== LLMUX_EFFORT_HEADER;
+  });
+  return [...kept, `${LLMUX_EFFORT_HEADER}: ${effort}`].join('\n');
+}
+
 export async function buildStreamOptions(
   input: BuildStreamOptionsInput,
   deps: BuildStreamOptionsDeps,
@@ -919,6 +936,14 @@ export async function buildStreamOptions(
     // rides every request of the CLI process — a Claude subagent or the CLI's
     // own small-model calls would carry `ultra` and be refused.
     options.effort = (isSdkEffortLevel(clamped) ? clamped : 'max') as typeof options.effort;
+    // `persistent` (Codex's persistent mode — only a model whose llmux menu lists it keeps it) cannot travel as
+    // `--effort` either. llmux takes it in its `x-llmux-effort` request header (llmux #349) and reads that header on
+    // codex requests only, so the Claude subagents and small-model calls of this CLI process are sent unchanged. The
+    // SDK effort above stays `max` for Claude Code's own accounting.
+    if (clamped === 'persistent') {
+      if (!options.env) options.env = {};
+      options.env.ANTHROPIC_CUSTOM_HEADERS = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, clamped);
+    }
     if (clamped !== session.effort) {
       logger.debug('Clamped session effort to model catalog menu', {
         model: options.model,

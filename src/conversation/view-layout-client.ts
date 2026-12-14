@@ -266,7 +266,7 @@ function procCpuText(p) {
   return (p < 10 && p > 0 ? p.toFixed(1) : String(Math.round(p))) + '%';
 }
 // The effort levels the face's gauge draws (@2lab.ai/ui 0.22.0), in Korean for the chip's title and name.
-var MODEL_EFFORT_KO = { low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대', ultra: '울트라' };
+var MODEL_EFFORT_KO = { low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대', ultra: '울트라', persistent: '지속' };
 // Each AI in its maker's colour (#805, as affectUI's agent rows draw them): every Claude model is Claude's clay,
 // Gemini is Google's blue. OpenAI's and xAI's marks are black, so they keep the chip's ink (no colour).
 var MODEL_MAKER_COLOR = { claude: '#d97757', gemini: '#4285f4' };

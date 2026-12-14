@@ -70,7 +70,7 @@ describe('opus-4.8 — model-registry pricing + context', () => {
 });
 
 describe('opus-4.8 — effort surface unchanged at the API level', () => {
-  it('EFFORT_LEVELS is the canonical set: the SDK five, then ultra (only a model whose catalog menu lists it runs it)', () => {
-    expect([...EFFORT_LEVELS]).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  it('EFFORT_LEVELS is the canonical set: the SDK five, then ultra and persistent (only a model whose catalog menu lists them runs them)', () => {
+    expect([...EFFORT_LEVELS]).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   });
 });

@@ -2852,5 +2852,6 @@
   "내 구독 풀은 봇과의 DM에서 `auth`로 볼 수 있습니다.": "Your subscription pools are shown in your DM with the bot: send `auth` there.",
   "이 llmux는 풀 보기를 지원하지 않습니다.": "This llmux does not support the pool view.",
   "llmux가 내 키를 받지 않아(폐기·정지·교체) 구독 풀을 표시하지 않습니다.": "llmux refuses your key (revoked, suspended or replaced), so your subscription pools are not shown.",
-  "구독 풀을 불러오지 못했습니다.": "Could not load your subscription pools."
+  "구독 풀을 불러오지 못했습니다.": "Could not load your subscription pools.",
+  "지속": "Persistent"
 }
