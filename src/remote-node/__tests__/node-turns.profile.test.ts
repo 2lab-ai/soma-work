@@ -185,6 +185,29 @@ describe('node turns — the node profile (main side)', () => {
     expect(sandbox(undefined)).toBe('on');
   });
 
+  it('main parity: the owner’s main sandbox-off setting turns the node’s sandbox off too — on the owner’s own turn only', () => {
+    const sandbox = (speaker: string | undefined, speakerSandboxOff: boolean | undefined) =>
+      nodeTurns().prepare({
+        sessionOwner: OWNER,
+        sessionKey: SESSION,
+        placement: PLACEMENT,
+        mainEnv: MAIN_ENV,
+        speaker,
+        ...(speakerSandboxOff === undefined ? {} : { speakerSandboxOff }),
+      }).sandbox;
+    // The node's own switch is on (absent): the speaker's main setting decides.
+    expect(sandbox(OWNER, true)).toBe('off');
+    expect(sandbox(OWNER, false)).toBe('on');
+    expect(sandbox(OWNER, undefined)).toBe('on');
+    // R16: another speaker's main setting never reaches the owner's node, and a turn nobody known said is nobody's.
+    expect(sandbox(ADMIN, true)).toBe('on');
+    expect(sandbox(undefined, true)).toBe('on');
+    // The node's switch still turns it off on its own (main setting on).
+    rows.node_a = { ...rows.node_a, sandboxOff: true };
+    expect(sandbox(OWNER, false)).toBe('off');
+    expect(sandbox(ADMIN, false)).toBe('on');
+  });
+
   it('review R1 of #1553: only the owner’s own turn is the owner’s — a turn with no known speaker is not (P2: its network too)', () => {
     const ownerTurn = (speaker: string | undefined) =>
       nodeTurns().prepare({

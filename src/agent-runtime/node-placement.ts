@@ -50,6 +50,12 @@ export interface NodeTurnRequest {
    */
   readonly speaker?: string;
   /**
+   * Main parity — the speaker asked for the sandbox off on the main host (`sandbox off`, the stored user setting). On
+   * the node owner's own turn it turns the node's sandbox off as the node's own switch does: one setting, every place
+   * the owner's turns run. Ignored on anyone else's turn (R16), like the node's switch.
+   */
+  readonly speakerSandboxOff?: boolean;
+  /**
    * #1533 — the plugin folders the ordinary assembly runs with, on this host (environment plugins left out): the port
    * bundles them by content hash, and the node runs its own copies — no path of these reaches the node.
    */

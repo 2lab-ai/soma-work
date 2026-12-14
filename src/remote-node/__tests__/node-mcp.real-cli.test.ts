@@ -96,13 +96,16 @@ function nodeFilesContaining(dir: string, needles: readonly string[]): string[] 
   return hits;
 }
 
-/** The turn's MCP config as the builder would give it: the prompt, an in-process server, a server with a secret. */
+/**
+ * The turn's MCP config as the builder would give it: the prompt, an in-process server, a server with a secret. Legacy
+ * mode: the person decides every call on the owner's turn too (in auto and bypass the owner's own turn runs a call the
+ * tiers pass as the main host does — main parity — so nothing would reach the prompt this test is about).
+ */
 function mcpConfig(): McpConfig {
   return {
-    permissionMode: 'bypassPermissions',
-    userBypass: true,
-    somaPermissionMode: 'bypass',
-    allowDangerouslySkipPermissions: true,
+    permissionMode: 'default',
+    userBypass: false,
+    somaPermissionMode: 'legacy',
     permissionPromptToolName: 'mcp__permission-prompt__permission_prompt',
     mcpServers: {
       // The person: approves every call but one whose text says otherwise.

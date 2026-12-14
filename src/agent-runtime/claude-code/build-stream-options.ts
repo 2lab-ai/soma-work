@@ -1248,6 +1248,8 @@ export async function buildStreamOptions(
       mcpOffPluginDirs,
       uploads,
       networkOff: networkDisabled,
+      // Main parity — the speaker's main sandbox-off setting; the port applies it on the node owner's own turn only.
+      speakerSandboxOff: sandboxOffRequested,
     });
     if (session) delete session.nodeUploads;
     return prepared;
@@ -1620,6 +1622,8 @@ function nodeTurnOptions(
     readonly uploads: readonly NodeUpload[];
     /** #1533 — the speaker turned the sandbox network allowlist off (applied on the node owner's own turn only). */
     readonly networkOff: boolean;
+    /** Main parity — the speaker turned the sandbox off on the main host (applied on the node owner's own turn only). */
+    readonly speakerSandboxOff: boolean;
   },
 ): BuildStreamOptionsResult {
   const prepared = args.port.prepare({
@@ -1631,6 +1635,7 @@ function nodeTurnOptions(
     ...(ordinary.permissionPromptToolName ? { permissionPromptToolName: ordinary.permissionPromptToolName } : {}),
     ...(args.policy ? { policy: args.policy } : {}),
     ...(args.speaker ? { speaker: args.speaker } : {}),
+    ...(args.speaker && args.speakerSandboxOff ? { speakerSandboxOff: true } : {}),
     ...(args.sessionOwner ? { sessionOwner: args.sessionOwner } : {}),
     ...(args.thread ? { thread: args.thread } : {}),
     pluginDirs: args.pluginDirs,

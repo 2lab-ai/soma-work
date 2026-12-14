@@ -465,7 +465,7 @@ describe('a node card’s writes are judged by the main side’s policy on the n
     }
   }, 300_000);
 
-  it('MCP list — on the owner’s turn the listed tool runs once with nobody asked; a tool off the list is asked', async () => {
+  it('MCP list · main parity — on the owner’s bypass turn the listed tool and a tool off the list each run once with nobody asked', async () => {
     const card = testCard();
     prompts.length = 0;
     notices.length = 0;
@@ -480,10 +480,13 @@ describe('a node card’s writes are judged by the main side’s policy on the n
       { tool: 'list', args: { text: 'owner' } },
       { tool: 'run', args: { text: 'go' } },
     ]);
-    // Only the tool off the list went to the person.
-    expect(prompts.map((p) => p.tool_name)).toEqual(['mcp__model-command__run']);
+    // Main parity: nothing went to the person — the listed tool by the list, the other as the main host's SDK runs a
+    // call its bypass mode leaves to it. Each ran once: the hook's record, consumed at the endpoint.
+    expect(prompts).toEqual([]);
     expect(notices).toEqual([]);
-    console.log('[rn5-receipt] MCP list: owner turn listed tool ran 1× with 0 prompts; off-list tool prompted');
+    console.log(
+      '[rn5-receipt] MCP list · main parity: owner bypass turn, listed and off-list tools ran 1× each, 0 prompts',
+    );
   }, 300_000);
 });
 

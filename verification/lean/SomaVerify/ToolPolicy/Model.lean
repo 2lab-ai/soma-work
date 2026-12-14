@@ -969,7 +969,8 @@ narrowed by where the call is judged.
 
 * `hook ownerTurn`: a `pass` is an `ask` — a decision the TS type gained for this — unless (#1534) the
   speaker is the node's owner (`ownerTurn`) and the tool is on `NODE_CARD_MCP_ALLOW`, then an
-  `allow`; the rest is `r`.
+  `allow`; or (main parity) the speaker is the node's owner and the mode is auto or bypass — the
+  main host's SDK runs a `pass` unasked in those modes — then an `allow` too; the rest is `r`.
 * `endpoint alive cleared`: `cleared` is what the clearance lookup (`stage.cleared(toolName,
   input)`) returns. The turn over: deny. The tiers' deny: `r`. A record: an allow that names it (the
   result's `clearance`). The tiers' allow: `r`. Anything else: deny.
@@ -1035,14 +1036,18 @@ def decisionWord : Decision → String
   | .classify => "classify"
   | .pass => "pass"
 
-/-- `evaluateNodeCard(toolName, input, nodeId, stage, result)`. -/
-def nodeCard (toolName nodeId : String) (stage : NodeStage) (r : Result) : CardResult :=
+/-- `evaluateNodeCard(toolName, input, nodeId, stage, mode, result)`. -/
+def nodeCard (toolName nodeId : String) (mode : Mode) (stage : NodeStage) (r : Result) : CardResult :=
   match stage with
   | .hook ownerTurn =>
     if r.decision = .pass then
       if ownerTurn = true ∧ toolName ∈ nodeCardMcpAllow then
         { decision := .allow,
           reason := "node-card: " ++ toolName ++ " on node " ++ nodeId ++ " is on the node owner’s list" }
+      else if ownerTurn = true ∧ mode ≠ .legacy then
+        { decision := .allow,
+          reason := "node-card: " ++ toolName ++ " on node " ++ nodeId ++ " runs as on the main host (" ++
+            mode.name ++ ", the node owner’s own turn)" }
       else
         { decision := .ask,
           reason := "node-card: " ++ toolName ++ " has no policy allow on node " ++ nodeId ++ "; ask the person" }
@@ -1068,7 +1073,7 @@ node turn has a stage. Its first two arguments are `ctx.nodeTurn?.nodeId` and `c
 def evaluateToolPolicyCard (node : Option String) (stage : Option NodeStage) (nativeWrite : Option (Option String))
     (plan : Option (Option String)) (incident : Option IncidentReadOnly) (i : Input) : CardResult :=
   match node, stage with
-  | some nodeId, some s => nodeCard i.toolName nodeId s (evaluateToolPolicyNode node nativeWrite plan incident i)
+  | some nodeId, some s => nodeCard i.toolName nodeId i.mode s (evaluateToolPolicyNode node nativeWrite plan incident i)
   | _, _ => (evaluateToolPolicyNode node nativeWrite plan incident i).toCard
 
 end SomaVerify.ToolPolicy

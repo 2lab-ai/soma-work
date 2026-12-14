@@ -24,7 +24,9 @@
  * allow/classify by permission mode. Then, on a node card only (#1532,
  * `ctx.nodeTurn.stage`), the node-card case: at the hook a `pass` is an `ask` (a
  * call nobody allowed is put to the person) — unless it is a tool of
- * {@link NODE_CARD_MCP_ALLOW} on the node owner's own turn (#1534) — and at a node
+ * {@link NODE_CARD_MCP_ALLOW} on the node owner's own turn (#1534), or the node
+ * owner's own turn runs in auto or bypass mode (main parity: as the main host's SDK
+ * runs a `pass`) — and at a node
  * endpoint (an MCP relay, an in-process SDK MCP server) only a call the hook
  * cleared or the policy allows outright runs — see {@link evaluateNodeCard}.
  *
@@ -471,7 +473,7 @@ export function evaluateToolPolicy(
   const result = evaluateTiers(toolName, toolInput, ctx);
   const stage = ctx.nodeTurn?.stage;
   return ctx.nodeTurn && stage
-    ? evaluateNodeCard(toolName, toolInput ?? {}, ctx.nodeTurn.nodeId, stage, result)
+    ? evaluateNodeCard(toolName, toolInput ?? {}, ctx.nodeTurn.nodeId, stage, ctx.mode, result)
     : result;
 }
 
@@ -481,8 +483,11 @@ export function evaluateToolPolicy(
  * (`pass`, `classify`) — and that only with a clearance record, which the hook made from the tiers' `allow` or a
  * person made by approving.
  *
- * - hook: `pass` → `allow` for a tool of {@link NODE_CARD_MCP_ALLOW} on the node owner's own turn (#1534), else `ask`
- *   (legacy, auto and bypass alike); anything else as the tiers decided.
+ * - hook: `pass` → `allow` for a tool of {@link NODE_CARD_MCP_ALLOW} on the node owner's own turn (#1534); on the node
+ *   owner's own turn in auto or bypass mode → `allow` too (main parity: the main host's SDK runs a `pass` unasked in those
+ *   modes — `bypassPermissions` — so the owner's own node does the same; the hook's record still gates the endpoint);
+ *   else `ask` (legacy on any turn, and every mode on anyone else's turn — R16: the node owner never borrows another
+ *   speaker's mode); anything else as the tiers decided.
  * - endpoint: the turn over → deny; the tiers' deny → that deny; a clearance record of this call → `allow` naming it
  *   (looked up first, even when the tiers allow: a record left unconsumed would let the call run once more after a
  *   later `pass`); else the tiers' `allow` → that allow (no record); else (`pass`, `classify`) → deny.
@@ -492,12 +497,19 @@ function evaluateNodeCard(
   input: Record<string, unknown>,
   nodeId: string,
   stage: NodeTurnStage,
+  mode: PermissionMode,
   result: ToolPolicyResult,
 ): ToolPolicyResult {
   if (stage.at === 'hook') {
     if (result.decision !== 'pass') return result;
     if (stage.ownerTurn === true && NODE_CARD_MCP_ALLOW.includes(toolName)) {
       return { decision: 'allow', reason: `node-card: ${toolName} on node ${nodeId} is on the node owner’s list` };
+    }
+    if (stage.ownerTurn === true && mode !== 'legacy') {
+      return {
+        decision: 'allow',
+        reason: `node-card: ${toolName} on node ${nodeId} runs as on the main host (${mode}, the node owner’s own turn)`,
+      };
     }
     return { decision: 'ask', reason: `node-card: ${toolName} has no policy allow on node ${nodeId}; ask the person` };
   }
