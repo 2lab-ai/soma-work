@@ -40,7 +40,7 @@ const SID = 'a1b2c3d4-0000-4000-8000-000000000001';
 const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SLACK = { user: 'U1', channel: 'C1', threadTs: '1.1' } as never;
 
-type TurnShape = { opens?: boolean; compacts?: boolean; answers?: boolean };
+type TurnShape = { opens?: boolean; compacts?: boolean; answers?: boolean; foreignResult?: boolean };
 
 /**
  * One turn of a fake CLI: records the opening content; opens the turn (`system/init`) unless told not to; can compact
@@ -55,6 +55,19 @@ function installTurn(openings: string[], opts: TurnShape = {}): void {
       if (opts.opens !== false)
         yield { type: 'system', subtype: 'init', session_id: SID, model: 'claude-test', tools: [] };
       if (opts.compacts) yield { type: 'system', subtype: 'compact_boundary', session_id: SID, compact_metadata: {} };
+      // A result for another send (an orphan drain's): it answers nothing of this turn.
+      if (opts.foreignResult) {
+        yield {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: '',
+          num_turns: 0,
+          session_id: SID,
+          uuid: U(98),
+          user_message_uuid: U(97),
+        };
+      }
       if (opts.answers === false) throw new Error('the CLI stopped before answering');
       yield {
         type: 'result',
@@ -266,14 +279,51 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
   });
 
   // Review round 3 of #1661: the mark is set when the CLI answers the opening message, at the epoch it was sent in.
-  it('a turn the CLI opened but never answered leaves no mark: the next turn sends the block', async () => {
+  // Review round 5 of #1661: once the CLI opened the turn the block may be recorded even if it never answers — a
+  // possible block (stale) is taken back by an off turn and sent again by a persistent one.
+  it('a turn the CLI opened but never answered leaves a possible block: the next persistent turn sends it again', async () => {
     const h = handler();
     const session = newSession();
     const openings: string[] = [];
     await turn(h, session, 'emulated', openings, { answers: false });
-    expect(session.persistentNotice).toBeUndefined();
+    expect(session.persistentNotice).toEqual({
+      deadline: persistentDeadline(NOW),
+      sessionId: SID,
+      epoch: 0,
+      stale: true,
+    });
     await turn(h, session, 'emulated', openings);
     expect(openings[1]).toContain('<persistent_mode>');
+    expect(session.persistentNotice).toEqual({ deadline: persistentDeadline(NOW), sessionId: SID, epoch: 0 });
+  });
+
+  it('a turn the CLI opened but never answered, then the owner switches off: the block is taken back', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings, { answers: false });
+    await turn(h, session, 'off', openings);
+    expect(openings[1]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+    await turn(h, session, 'off', openings);
+    expect(openings[2]).toBe('hi');
+  });
+
+  it('a result answering another send does not confirm the block', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings, { foreignResult: true, answers: false });
+    expect(session.persistentNotice.stale).toBe(true);
+    await turn(h, session, 'emulated', openings);
+    expect(openings[1]).toContain('<persistent_mode>');
+  });
+
+  it('a turn the CLI never opened leaves nothing at all', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings, false);
+    expect(session.persistentNotice).toBeUndefined();
   });
 
   it('a compaction inside the turn that carried the block: the next turn sends it again', async () => {

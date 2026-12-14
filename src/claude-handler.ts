@@ -2532,9 +2532,19 @@ export class ClaudeHandler implements TurnSteeringPort {
               adoptSdkSessionId(session, message.session_id);
               if (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null) {
                 persistentTurnOpened = true;
-                // The rollback is in (see rewindStamps): whatever this turn goes on to say, the conversation's earlier
-                // block or note may be cut or kept — stale until a turn says its piece again (review round 4 of #1661).
-                if (persistentRewound && session.persistentNotice) {
+                // From here the opening message may be recorded, answered or not (review round 5 of #1661): a block it
+                // carries is a possible block — stale, so an off turn takes it back and a persistent turn sends it
+                // again until the answer confirms it. A note it carries, or a rollback now in (see rewindStamps), leaves
+                // the earlier block or note cut or kept: stale until a turn says its piece again (round 4).
+                const carried = pendingPersistentMark?.mark;
+                if (carried && carried.deadline !== undefined && pendingPersistentMark) {
+                  session.persistentNotice = {
+                    deadline: carried.deadline,
+                    sessionId: message.session_id,
+                    epoch: pendingPersistentMark.epoch,
+                    stale: true,
+                  };
+                } else if ((persistentRewound || carried) && session.persistentNotice) {
                   session.persistentNotice = { ...session.persistentNotice, stale: true };
                 }
               }

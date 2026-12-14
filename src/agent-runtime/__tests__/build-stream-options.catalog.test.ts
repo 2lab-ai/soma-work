@@ -367,17 +367,6 @@ describe('buildStreamOptions — persistent rides the x-llmux-effort header', ()
     expect(options.env?.ANTHROPIC_CUSTOM_HEADERS).toBe('x-team: blue');
   });
 
-  it('other levels are not persistent mode', async () => {
-    modelCatalog.__testSeed([ASTRA_62]);
-    for (const effort of ['high', 'max', 'ultra']) {
-      const { persistentMode } = await buildStreamOptions(
-        { queryEnv: {}, session: session('gpt-6.2-astra[1m]', effort) },
-        makeDeps(),
-      );
-      expect(persistentMode, effort).toBe('off');
-    }
-  });
-
   it('switching away from persistent drops an effort line the operator left, and keeps their other headers', async () => {
     modelCatalog.__testSeed([ASTRA]);
     const withOther = { ANTHROPIC_CUSTOM_HEADERS: 'x-team: blue\nx-llmux-effort: persistent' };
@@ -409,11 +398,12 @@ describe('buildStreamOptions — persistent rides the x-llmux-effort header', ()
   it('other levels send no header', async () => {
     modelCatalog.__testSeed([ASTRA]);
     for (const effort of ['high', 'max', 'ultra']) {
-      const { options } = await buildStreamOptions(
+      const { options, persistentMode } = await buildStreamOptions(
         { queryEnv: {}, session: session('gpt-6.3-astra[1m]', effort) },
         makeDeps(),
       );
       expect(options.env?.ANTHROPIC_CUSTOM_HEADERS, effort).toBeUndefined();
+      expect(persistentMode, effort).toBe('off');
     }
   });
 });
