@@ -420,6 +420,36 @@ export interface LlmUpstream {
   readonly betas?: readonly string[];
 }
 
+/** llmux's per-request effort header (llmux #349): how a Claude Code client names an effort `--effort` cannot carry. */
+export const LLMUX_EFFORT_HEADER = 'x-llmux-effort';
+
+/**
+ * `ANTHROPIC_CUSTOM_HEADERS` (newline-separated `name: value` lines, as Claude Code reads it) with one
+ * {@link LLMUX_EFFORT_HEADER} line for `effort`, or none when `effort` is undefined: the operator's other lines stay,
+ * an effort line they already had is replaced or removed.
+ */
+export function withLlmuxEffortHeader(existing: string | undefined, effort: string | undefined): string {
+  const kept = (existing ?? '').split(/\r?\n/).filter((line) => {
+    if (!line.trim()) return false;
+    const at = line.indexOf(':');
+    return at < 0 || line.slice(0, at).trim().toLowerCase() !== LLMUX_EFFORT_HEADER;
+  });
+  return (effort === undefined ? kept : [...kept, `${LLMUX_EFFORT_HEADER}: ${effort}`]).join('\n');
+}
+
+/**
+ * The upstream header values a node turn's spawn frame must never carry (the wire guard's secret needles): every header
+ * the main side attaches — a credential, or an operator header that may be one — except an {@link LLMUX_EFFORT_HEADER}
+ * whose value is exactly the public level `persistent`, which ordinary text holds ("persistent memory" in a system
+ * prompt): as a needle it would refuse every node turn of a persistent session. Any other value under that name is
+ * still a needle — an operator could have put anything there.
+ */
+export function upstreamSecretValues(upstream: LlmUpstream): string[] {
+  return Object.entries(upstream.headers)
+    .filter(([name, value]) => !(name.toLowerCase() === LLMUX_EFFORT_HEADER && value.trim() === 'persistent'))
+    .map(([, value]) => value);
+}
+
 const ANTHROPIC_API_ORIGIN = 'https://api.anthropic.com';
 const OAUTH_BETA = 'oauth-2025-04-20';
 

@@ -31,6 +31,7 @@ import type { ModelCommandContext } from 'somalib/model-commands/types';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { isAdminUser } from '../../admin-utils';
 import { moveLlmuxKeyToHelper } from '../../auth/llmux-key-helper';
+import { withLlmuxEffortHeader } from '../../auth/query-env-builder';
 import {
   buildRepoContextBlock,
   buildThinkingOption,
@@ -919,6 +920,19 @@ export async function buildStreamOptions(
     // rides every request of the CLI process — a Claude subagent or the CLI's
     // own small-model calls would carry `ultra` and be refused.
     options.effort = (isSdkEffortLevel(clamped) ? clamped : 'max') as typeof options.effort;
+    // `persistent` (Codex's persistent mode — only a model whose llmux menu lists it keeps it) cannot travel as
+    // `--effort` either. llmux takes it in its `x-llmux-effort` request header (llmux #349) and reads that header on
+    // codex requests only, so the Claude subagents and small-model calls of this CLI process are sent unchanged. The
+    // SDK effort above stays `max` for Claude Code's own accounting.
+    // An explicit session effort decides the header either way: an operator line left in `claude.env` must not keep
+    // a session the owner switched to `high` in persistent mode.
+    if (clamped === 'persistent') {
+      if (!options.env) options.env = {};
+      options.env.ANTHROPIC_CUSTOM_HEADERS = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, clamped);
+    } else if (options.env?.ANTHROPIC_CUSTOM_HEADERS !== undefined) {
+      // An empty value, not a deleted key: an override that only removes a key could let an inherited value through.
+      options.env.ANTHROPIC_CUSTOM_HEADERS = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, undefined);
+    }
     if (clamped !== session.effort) {
       logger.debug('Clamped session effort to model catalog menu', {
         model: options.model,

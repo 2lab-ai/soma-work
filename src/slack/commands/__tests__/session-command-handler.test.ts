@@ -22,7 +22,7 @@ function resolveDetailedStub(raw: string): ModelInputResolution {
 // Stub user-settings-store so SessionCommandHandler's imports don't trigger real file I/O.
 vi.mock('../../../user-settings-store', () => ({
   DEFAULT_EFFORT: 'xhigh',
-  EFFORT_LEVELS: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  EFFORT_LEVELS: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
   DEFAULT_SHOW_THINKING: false,
   DEFAULT_THINKING_ENABLED: false,
   MODEL_ALIASES: { opus: 'claude-opus-4-1-20250805', sonnet: 'claude-sonnet-4-20250514' },
@@ -44,9 +44,11 @@ vi.mock('../../../user-settings-store', () => ({
 // The levels each model runs (the llmux catalog menu; the SDK five without one).
 vi.mock('../../../session/effort-menu', () => ({
   allowedEffortsFor: (model?: string) =>
-    model?.startsWith('gpt-6')
-      ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-      : ['low', 'medium', 'high', 'xhigh', 'max'],
+    model?.startsWith('gpt-6.3')
+      ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+      : model?.startsWith('gpt-6')
+        ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+        : ['low', 'medium', 'high', 'xhigh', 'max'],
 }));
 
 vi.mock('../../../utils/dir-size', () => ({
@@ -256,6 +258,17 @@ describe('SessionCommandHandler — %effort takes only a level the session’s m
     const session: Record<string, unknown> = { model: 'gpt-6.1-sol[1m]', effort: 'high' };
     await handlerFor(session).execute(ctxFor('%effort ultra'));
     expect(session.effort).toBe('ultra');
+  });
+
+  it('persistent (llmux #349) is set on gpt-6.3-astra and refused on a model whose menu lacks it', async () => {
+    const astra: Record<string, unknown> = { model: 'gpt-6.3-astra[1m]', effort: 'high' };
+    await handlerFor(astra).execute(ctxFor('%effort persistent'));
+    expect(astra.effort).toBe('persistent');
+    const sol: Record<string, unknown> = { model: 'gpt-6.1-sol[1m]', effort: 'high' };
+    const ctx = ctxFor('%effort persistent');
+    await handlerFor(sol).execute(ctx);
+    expect(sol.effort).toBe('high');
+    expect((ctx.say as ReturnType<typeof vi.fn>).mock.calls[0][0].text).toContain('does not run effort `persistent`');
   });
 });
 

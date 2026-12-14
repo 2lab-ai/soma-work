@@ -178,7 +178,7 @@ describe('T2 — every live time is the element in Korean; the settled ones say 
 });
 
 describe('T3 — the chrome is Korean', () => {
-  it('effort levels: 낮음 · 보통 · 높음 · 매우 높음 · 최대 · 울트라', () => {
+  it('effort levels: 낮음 · 보통 · 높음 · 매우 높음 · 최대 · 울트라 · 지속', () => {
     expect(page.EFFORT_LABELS).toEqual({
       low: '낮음',
       medium: '보통',
@@ -186,6 +186,7 @@ describe('T3 — the chrome is Korean', () => {
       xhigh: '매우 높음',
       max: '최대',
       ultra: '울트라',
+      persistent: '지속',
     });
   });
   it('session actions 중지 · 휴지통 · 닫기, the star 즐겨찾기 (both states), the starred group; the sibling lock in Korean', () => {

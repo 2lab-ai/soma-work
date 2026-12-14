@@ -251,6 +251,7 @@ const EFFORT_LABELS: Record<string, string> = {
   xhigh: '매우 높음',
   max: '최대',
   ultra: '울트라',
+  persistent: '지속',
 };
 // What each level shows, first; the Slack value in brackets.
 const VERBOSITY_LABELS: Record<string, string> = {

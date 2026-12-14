@@ -45,8 +45,9 @@ import {
   resolveContextWindow,
   resolveModelInputCompatibility,
 } from '../metrics/model-registry';
-import { modelCatalog } from '../model-catalog';
+import { clampEffortToModel, modelCatalog } from '../model-catalog';
 import { safeMaxAutoCompactTokens } from '../session/autocompact-policy';
+import { effortMenuFor } from '../session/effort-menu';
 import {
   AVAILABLE_MODELS,
   coerceToAvailableModel,
@@ -61,12 +62,13 @@ function makeStore(): UserSettingsStore {
 }
 
 // The llmux catalog rows as llmux advertises them from 2026-12-13: `astra` on
-// the astra `[1m]` id, the generation alias `gpt-6.3` on the bare id.
+// the astra `[1m]` id, the generation alias `gpt-6.3` on the bare id. Their
+// effort menu ends at `persistent` since 2026-12-14 (llmux #349).
 const ASTRA_1M_CATALOG_ROW = {
   id: 'gpt-6.3-astra[1m]',
   aliases: ['astra'],
   name: 'GPT-6.3-Astra [1M]',
-  efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
   max_context: 1_000_000,
   group: 'codex',
 };
@@ -74,7 +76,7 @@ const ASTRA_CATALOG_ROW = {
   id: 'gpt-6.3-astra',
   aliases: ['gpt-6.3'],
   name: 'GPT-6.3-Astra',
-  efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
   max_context: 272_000,
   group: 'codex',
 };
@@ -289,5 +291,27 @@ describe('gpt-6.3-astra — model-registry pricing', () => {
       expect(p.calculateTokenCost(id, 1e6, 1e6, 1e6, 0)).toBeCloseTo(8 + 40 + 0.4, 6);
       expect(p.calculateTokenCost(id, 0, 0, 0, 1e6)).toBe(0);
     }
+  });
+});
+
+describe('gpt-6.3-astra — persistent effort (llmux #349)', () => {
+  it('the model menu offers persistent; a model whose menu lacks it clamps to its strongest level', () => {
+    modelCatalog.__testSeed([
+      ASTRA_1M_CATALOG_ROW,
+      ASTRA_CATALOG_ROW,
+      {
+        id: 'gpt-6.2-astra[1m]',
+        aliases: [],
+        name: 'GPT-6.2-Astra [1M]',
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+        max_context: 1_000_000,
+        group: 'codex',
+      },
+    ]);
+    expect(effortMenuFor('gpt-6.3-astra[1m]')).toContain('persistent');
+    expect(clampEffortToModel('gpt-6.3-astra[1m]', 'persistent')).toBe('persistent');
+    expect(clampEffortToModel('gpt-6.3-astra', 'persistent')).toBe('persistent');
+    expect(clampEffortToModel('gpt-6.2-astra[1m]', 'persistent')).toBe('ultra');
+    expect(effortMenuFor('gpt-6.2-astra[1m]')).not.toContain('persistent');
   });
 });

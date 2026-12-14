@@ -20311,7 +20311,7 @@ async function changeModel(key, nickname) {
 // The owner picks one of the five levels; the session runs it from the next
 // turn (the %effort scope — the owner's default stays). When the session's
 // model caps the level, the note says what actually runs.
-var EFFORT_LABELS = { low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대', ultra: '울트라' };
+var EFFORT_LABELS = { low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대', ultra: '울트라', persistent: '지속' };
 function effortLabel(level) {
   return EFFORT_LABELS[level] || String(level || '');
 }
@@ -20350,7 +20350,10 @@ function effortSwitchNote(r) {
   if (res.status === 'unchanged') return { text: '이미 추론 강도 ' + effortLabel(res.effort) + '입니다', error: false };
   var capped = res.effective && res.effective !== res.effort ? ' (이 모델은 ' + effortLabel(res.effective) + '까지 실행)' : '';
   // Ultra is codex's top setting; its backend takes max as the strongest reasoning level (llmux sends that).
-  var wire = (res.effective || res.effort) === 'ultra' ? ' · 백엔드에는 최대(max)로 전달' : '';
+  // Persistent is Codex's persistent mode: llmux runs it with Codex's 24-hour deadline (llmux #349).
+  var level = res.effective || res.effort;
+  var wire = level === 'ultra' ? ' · 백엔드에는 최대(max)로 전달'
+    : level === 'persistent' ? ' · Codex 지속 모드: 24시간 마감 안에서 이어서 작업' : '';
   return { text: '추론 강도 ' + effortLabel(res.effort) + ' · 다음 턴부터 적용' + capped + wire, error: false };
 }
 // A level is a setting of the next turn, never a wait (SSOT 2026-11-05: "추론 강도 버튼 변경하면 왜 로딩을해"): the
