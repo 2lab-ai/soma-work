@@ -824,6 +824,12 @@ interface StreamExecuteParams {
    */
   actorUnknown?: boolean;
   /**
+   * Main parity — a synthetic turn (`isUserInput: false`) the host made from its user's own authority: their cron fire,
+   * their goal's continuation, the resume of their turn a restart cut (`slack-handler.ts` `ownerOriginatedTurn`). It is
+   * not "nobody known": a node card runs it as that user's own turn.
+   */
+  ownerOriginated?: boolean;
+  /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
    * Set by slack-handler; the adapter carries it on the first dispatch turn
@@ -1134,12 +1140,21 @@ interface RequestToolStats {
  * 스트림 처리 실행 및 정리
  */
 /**
- * #1533 (review R1 of #1553) — nobody known said this turn: a host turn, a synthetic one (goal continuation, resume),
- * or a send marked `actorUnknown` (no signed-in actor). Its `user` is the card's owner without the owner having said
- * it, so a node card's turn takes no owner's sandbox-off switch for it.
+ * #1533 (review R1 of #1553) — nobody known said this turn: a host turn, a synthetic one, or a send marked
+ * `actorUnknown` (no signed-in actor). Its `user` is the card's owner without the owner having said it, so a node card's
+ * turn takes no owner's sandbox-off switch for it. Main parity — except a synthetic turn the host makes from its user's
+ * own authority (`ownerOriginated`: their cron fire, their goal's continuation, the resume of their cut turn): that one
+ * is its user's, as it is on the main host.
  */
-function actorUnknownOf(params: { isUserInput?: boolean; hostTurn?: boolean; actorUnknown?: boolean }): boolean {
-  return params.actorUnknown === true || params.hostTurn === true || params.isUserInput === false;
+function actorUnknownOf(params: {
+  isUserInput?: boolean;
+  hostTurn?: boolean;
+  actorUnknown?: boolean;
+  ownerOriginated?: boolean;
+}): boolean {
+  if (params.actorUnknown === true || params.hostTurn === true) return true;
+  // Main parity — a synthetic turn with its user's own authority (their cron fire, goal continuation, resume) is theirs.
+  return params.isUserInput === false && params.ownerOriginated !== true;
 }
 
 /** #1533 — a card placed on a remote node. */

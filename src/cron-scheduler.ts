@@ -70,6 +70,8 @@ export interface SyntheticMessageEvent {
   /** Route context — skipAutoBotThread prevents duplicate root message creation */
   routeContext?: {
     skipAutoBotThread?: boolean;
+    /** Main parity — a cron fire: the job owner's own stored prompt (on a node card it is the owner's turn). */
+    cronFire?: boolean;
     /** The text goes to the model as-is: no command routing, no `!`/`%` parsing (a host turn's own words). */
     verbatimPrompt?: boolean;
     /** A host turn, never the user's answer. */
@@ -326,7 +328,7 @@ export class CronScheduler {
       text: input.text,
       synthetic: true,
       skipDispatch: true,
-      routeContext: { skipAutoBotThread: true },
+      routeContext: { skipAutoBotThread: true, cronFire: true },
     });
     return rootTs;
   }
@@ -804,7 +806,7 @@ export class CronScheduler {
       modelOverride: resolveModelOverride(job.modelConfig, job.owner),
       effortOverride: resolveEffortOverride(job.modelConfig, job.owner),
       cron: cronOrigin(job),
-      routeContext: { skipAutoBotThread: true },
+      routeContext: { skipAutoBotThread: true, cronFire: true },
     };
 
     logger.info('Injecting cron message', {
@@ -932,7 +934,7 @@ export class CronScheduler {
       modelOverride: resolveModelOverride(fired.modelConfig, fired.owner),
       effortOverride: resolveEffortOverride(fired.modelConfig, fired.owner),
       cron: cronOrigin(fired),
-      routeContext: { skipAutoBotThread: true },
+      routeContext: { skipAutoBotThread: true, cronFire: true },
     };
 
     this.deps.messageInjector(syntheticEvent).catch((err: any) => {
@@ -1030,7 +1032,7 @@ export class CronScheduler {
       modelOverride: resolveModelOverride(job.modelConfig, job.owner),
       effortOverride: resolveEffortOverride(job.modelConfig, job.owner),
       cron: cronOrigin(job),
-      routeContext: { skipAutoBotThread: true },
+      routeContext: { skipAutoBotThread: true, cronFire: true },
     };
 
     await this.deps.messageInjector(syntheticEvent);

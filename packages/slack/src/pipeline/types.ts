@@ -262,6 +262,12 @@ export interface MessageEvent {
      */
     autoResume?: boolean;
     /**
+     * Main parity — a cron fire (`CronScheduler`): the job owner's own stored prompt, run as that owner. With
+     * `goalContinuation` and `autoResume` it is a synthetic turn that carries the owner's own authority, so a node card
+     * counts it as the owner's turn (`ownerOriginated`), not as one nobody known said.
+     */
+    cronFire?: boolean;
+    /**
      * True when `text` is a `/z` command's verbatim `continueWithPrompt` (a
      * goal objective) that already went through command routing. The message
      * path dispatches it as the user's words: no second command routing, no

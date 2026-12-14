@@ -1039,6 +1039,8 @@ describe('CronScheduler — Duplicate Root Regression', () => {
 
     expect(injectedMessages).toHaveLength(1);
     expect(injectedMessages[0].routeContext?.skipAutoBotThread).toBe(true);
+    // Main parity — a cron fire is its owner's own turn on a node card too.
+    expect(injectedMessages[0].routeContext?.cronFire).toBe(true);
   });
 
   it('new-thread path synthetic event also has skipAutoBotThread', async () => {
@@ -1060,6 +1062,8 @@ describe('CronScheduler — Duplicate Root Regression', () => {
 
     expect(injectedMessages).toHaveLength(1);
     expect(injectedMessages[0].routeContext?.skipAutoBotThread).toBe(true);
+    // Main parity — a cron fire is its owner's own turn on a node card too.
+    expect(injectedMessages[0].routeContext?.cronFire).toBe(true);
   });
 
   it('drain-queue path synthetic event also has skipAutoBotThread', async () => {
@@ -1087,6 +1091,8 @@ describe('CronScheduler — Duplicate Root Regression', () => {
 
     expect(injectedMessages).toHaveLength(1);
     expect(injectedMessages[0].routeContext?.skipAutoBotThread).toBe(true);
+    // Main parity — a cron fire is its owner's own turn on a node card too.
+    expect(injectedMessages[0].routeContext?.cronFire).toBe(true);
   });
 });
 

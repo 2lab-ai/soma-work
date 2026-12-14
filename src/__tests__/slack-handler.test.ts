@@ -2723,6 +2723,45 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
     expect(plain.execute.mock.calls[0][0].actorUnknown).toBeFalsy();
   });
 
+  it('main parity: a synthetic turn with its user’s own authority (cron fire, goal continuation, resume) reaches the executor as theirs', async () => {
+    const owned = [{ cronFire: true }, { goalContinuation: true }, { autoResume: true }];
+    let n = 0;
+    for (const route of owned) {
+      const { handler, execute } = buildGoalHarness({ handled: false });
+      await handler.handleMessage(
+        {
+          user: 'U123',
+          channel: 'C123',
+          ts: `111.30${n++}`,
+          text: '예약 작업',
+          synthetic: true,
+          routeContext: { skipAutoBotThread: true, ...route },
+        } as any,
+        vi.fn().mockResolvedValue({ ts: 'msg130' }),
+      );
+      expect(execute.mock.calls[0]?.[0]?.ownerOriginated, JSON.stringify(route)).toBe(true);
+    }
+    // Not theirs: a host turn (a pr-watch relay, a wake, a mail), a send with no signed-in actor, a pr-watch hand-off,
+    // and the same marks on a message that is not the host's synthetic turn.
+    const notOwned: Array<Record<string, unknown>> = [
+      { synthetic: true, routeContext: { cronFire: true, hostTurn: true } },
+      { synthetic: true, routeContext: { autoResume: true, actorUnknown: true } },
+      { synthetic: true, routeContext: { skipAutoBotThread: true, userTaskReady: true } },
+      { synthetic: true, routeContext: { skipAutoBotThread: true } },
+      { routeContext: { cronFire: true } },
+    ];
+    for (const extra of notOwned) {
+      const { handler, execute } = buildGoalHarness({ handled: false });
+      await handler.handleMessage(
+        { user: 'U123', channel: 'C123', ts: `111.31${n++}`, text: '호스트 글', ...extra } as any,
+        vi.fn().mockResolvedValue({ ts: 'msg131' }),
+      );
+      if (execute.mock.calls.length > 0) {
+        expect(execute.mock.calls[0][0].ownerOriginated, JSON.stringify(extra)).toBeFalsy();
+      }
+    }
+  });
+
   it("a dashboard send's ref (event.dashboardClientRef) reaches the executor; a plain message has none (#785)", async () => {
     const { handler, execute } = buildGoalHarness({ handled: false });
     await handler.handleMessage(
