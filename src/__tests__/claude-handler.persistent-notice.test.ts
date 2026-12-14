@@ -40,7 +40,7 @@ const SID = 'a1b2c3d4-0000-4000-8000-000000000001';
 const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SLACK = { user: 'U1', channel: 'C1', threadTs: '1.1' } as never;
 
-type TurnShape = { opens?: boolean; compacts?: boolean; answers?: boolean; foreignResult?: boolean };
+type TurnShape = { opens?: boolean; compacts?: boolean; answers?: boolean; foreignResult?: boolean; errs?: boolean };
 
 /**
  * One turn of a fake CLI: records the opening content; opens the turn (`system/init`) unless told not to; can compact
@@ -71,8 +71,8 @@ function installTurn(openings: string[], opts: TurnShape = {}): void {
       if (opts.answers === false) throw new Error('the CLI stopped before answering');
       yield {
         type: 'result',
-        subtype: opts.opens === false ? 'error_during_execution' : 'success',
-        is_error: opts.opens === false,
+        subtype: opts.opens === false || opts.errs ? 'error_during_execution' : 'success',
+        is_error: opts.opens === false || opts.errs === true,
         result: 'done',
         num_turns: 1,
         session_id: SID,
@@ -98,7 +98,7 @@ async function turn(
   const turnShape = typeof shape === 'boolean' ? { opens: shape } : shape;
   installTurn(openings, turnShape);
   // Only a turn asked to fail may fail: any other error fails the test (review round 4 of #1661).
-  const failing = turnShape.opens === false || turnShape.answers === false;
+  const failing = turnShape.opens === false || turnShape.answers === false || turnShape.errs === true;
   try {
     for await (const _ of handler.streamQuery('hi', session, undefined, undefined, SLACK, 'C1:1.1')) {
       // consume
@@ -306,6 +306,17 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     expect(openings[1]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
     await turn(h, session, 'off', openings);
     expect(openings[2]).toBe('hi');
+  });
+
+  it('an error result echoing the opening does not confirm the block (review round 6)', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings, { errs: true });
+    expect(session.persistentNotice.stale).toBe(true);
+    await turn(h, session, 'emulated', openings);
+    expect(openings[1]).toContain('<persistent_mode>');
+    expect(session.persistentNotice.stale).toBeUndefined();
   });
 
   it('a result answering another send does not confirm the block', async () => {

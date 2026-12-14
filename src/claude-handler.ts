@@ -2770,6 +2770,8 @@ export class ClaudeHandler implements TurnSteeringPort {
               session?.sessionId &&
               pendingPersistentMark !== undefined &&
               persistentTurnOpened &&
+              // An error result does not prove the message recorded: the block stays possible (review round 6).
+              isHealthyTurnResult(raw) &&
               (echoedUuid === openingUuid ||
                 (typeof echoedUuid === 'string' && channel.pushedUuids().includes(echoedUuid)))
             ) {
