@@ -245,6 +245,75 @@ describe('server-tools routes — GitHub accounts', () => {
     expect(ledger().map((l) => l.action)).toContain('github.account.remove');
   });
 
+  // Review of #1657 (P1): a failed config write changes no credential. Root cannot be refused a write, so the case
+  // needs an ordinary user (every CI runner is one).
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  it.skipIf(asRoot)(
+    'a change whose config write fails leaves the token as it was — a new one gone, a replaced one back',
+    async () => {
+      const h = await headers();
+      const readOnly = () => fs.chmodSync(root, 0o555);
+      const writable = () => fs.chmodSync(root, 0o755);
+      try {
+        readOnly();
+        const fresh = await call('PUT', '/api/server-tools/github-accounts/reviewer', h, ACCOUNT);
+        expect(fresh.status).toBe(500);
+        expect(fs.existsSync(secretFile('github-reviewer'))).toBe(false);
+        writable();
+        expect((await call('PUT', '/api/server-tools/github-accounts/reviewer', h, ACCOUNT)).status).toBe(200);
+        readOnly();
+        const replaced = await call('PUT', '/api/server-tools/github-accounts/reviewer', h, {
+          ...ACCOUNT,
+          token: 'ghp_theNewTokenThatMustNotStick',
+          replace: true,
+        });
+        expect(replaced.status).toBe(500);
+        expect(fs.readFileSync(secretFile('github-reviewer'), 'utf-8')).toBe(ACCOUNT.token);
+      } finally {
+        writable();
+      }
+    },
+  );
+
+  it('never takes over a secret of that name the account does not already use', async () => {
+    fs.writeFileSync(secretFile('github-reviewer'), 'sentinel', { mode: 0o600 });
+    const r = await call('PUT', '/api/server-tools/github-accounts/reviewer', await headers(), ACCOUNT);
+    expect(r.status).toBe(409);
+    expect(fs.readFileSync(secretFile('github-reviewer'), 'utf-8')).toBe('sentinel');
+    expect(config()).toEqual(CONFIG);
+  });
+
+  it('removing keeps a token another server uses, and a token stored under a name of its own', async () => {
+    const h = await headers();
+    expect((await call('PUT', '/api/server-tools/github-accounts/reviewer', h, ACCOUNT)).status).toBe(200);
+    // Another server names the same secret.
+    const doc = config();
+    doc['server-tools'].mirror = { github: { ...doc['server-tools'].reviewer.github } };
+    fs.writeFileSync(configFile, `${JSON.stringify(doc, null, 2)}\n`);
+    const shared = await call('DELETE', '/api/server-tools/github-accounts/reviewer', h);
+    expect(shared.status).toBe(200);
+    expect(shared.body.tokenRemoved).toBe(false);
+    expect(fs.existsSync(secretFile('github-reviewer'))).toBe(true);
+    // An environment's account whose token has a hand-made name: the section goes, the secret and the server stay.
+    fs.writeFileSync(secretFile('gh-missing'), 'x', { mode: 0o600 });
+    const own = await call('DELETE', '/api/server-tools/github-accounts/dev2', h);
+    expect(own.status).toBe(200);
+    expect(own.body.tokenRemoved).toBe(false);
+    expect(fs.existsSync(secretFile('gh-missing'))).toBe(true);
+    const { github: _gone, ...rest } = CONFIG['server-tools'].dev2;
+    expect(config()['server-tools'].dev2).toEqual(rest);
+  });
+
+  it('a required check keeps the spaces in its name', async () => {
+    const h = await headers();
+    const r = await call('PUT', '/api/server-tools/github-accounts/reviewer', h, {
+      ...ACCOUNT,
+      requiredChecks: ['Build and test', 'lint'],
+    });
+    expect(r.status).toBe(200);
+    expect(config()['server-tools'].reviewer.github.requiredChecks).toEqual(['Build and test', 'lint']);
+  });
+
   it('only an admin in admin mode changes accounts', async () => {
     expect(
       (await call('PUT', '/api/server-tools/github-accounts/reviewer', await headers('U_A'), ACCOUNT)).status,

@@ -23,8 +23,10 @@ const PERMISSION_KEY = 'permission';
 const MERGE_METHODS = ['merge', 'squash', 'rebase'] as const;
 /** `owner/name` as GitHub spells them. */
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-/** A login, a `name[bot]` app, a branch or a check name: one word of printable characters. */
+/** A login, a `name[bot]` app or a branch: one word of printable characters. */
 const WORD = /^[^\s\0]{1,200}$/;
+/** A check name as GitHub shows it — spaces allowed (`Build and test`); no line break, comma or NUL (the form splits on commas). */
+const CHECK = /^[^\0\r\n,]{1,200}$/;
 
 export class GithubAccountError extends Error {
   constructor(
@@ -67,6 +69,11 @@ export function tokenSecretName(name: string): string {
 
 type Doc = Record<string, unknown>;
 
+/** The entry has its own `github` key (a JSON object: no inherited key is named so). */
+function hasGithub(entry: Doc): boolean {
+  return Object.keys(entry).includes('github');
+}
+
 function isObject(value: unknown): value is Doc {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -102,7 +109,7 @@ export function checkRules(body: Doc): GithubAccountRules {
     mergeAuthors: stringList(body.mergeAuthors, '머지할 PR 작성자', WORD),
     mergeBases: stringList(body.mergeBases, '머지할 base', WORD),
     mergeMethods: stringList(body.mergeMethods, '머지 방식', WORD),
-    requiredChecks: stringList(body.requiredChecks, '필수 체크', WORD),
+    requiredChecks: stringList(body.requiredChecks, '필수 체크', CHECK),
   };
   if (rules.repos.length === 0) throw new GithubAccountError('저장소를 하나 이상 적으세요 (owner/name)', 400);
   if (rules.approveBases.length === 0 && rules.mergeBases.length === 0) {
@@ -188,7 +195,7 @@ function tokenSecretOf(github: unknown): string | undefined {
 export function readGithubAccount(configFile: string, name: string): { exists: boolean; tokenSecret?: string } {
   const { section } = parse(configFile);
   const entry = section[name];
-  if (!isObject(entry) || !Object.prototype.hasOwnProperty.call(entry, 'github')) return { exists: false };
+  if (!isObject(entry) || !hasGithub(entry)) return { exists: false };
   const tokenSecret = tokenSecretOf(entry.github);
   return { exists: true, ...(tokenSecret ? { tokenSecret } : {}) };
 }
@@ -209,7 +216,7 @@ export function setGithubAccount(
   if (entry !== undefined && !isObject(entry)) {
     throw new GithubAccountError(`server-tools.${name}이 객체가 아닙니다 — 호스트에서 확인하세요`, 409);
   }
-  const had = isObject(entry) && Object.prototype.hasOwnProperty.call(entry, 'github');
+  const had = isObject(entry) && hasGithub(entry);
   if (had && !opts.replace) throw new GithubAccountError('같은 이름의 GitHub 계정이 이미 있습니다', 409);
   doc['server-tools'] = { ...section, [name]: { ...(isObject(entry) ? entry : {}), github } };
   writeBack(configFile, text, doc, hooks);
@@ -224,8 +231,7 @@ export function removeGithubAccount(
 ): { tokenSecret?: string; section: Doc } {
   const { text, doc, section } = parse(configFile);
   const entry = section[name];
-  if (!isObject(entry) || !Object.prototype.hasOwnProperty.call(entry, 'github'))
-    throw new GithubAccountError('그런 GitHub 계정이 없습니다', 404);
+  if (!isObject(entry) || !hasGithub(entry)) throw new GithubAccountError('그런 GitHub 계정이 없습니다', 404);
   const tokenSecret = tokenSecretOf(entry.github);
   const { github: _gone, ...rest } = entry;
   const next: Doc = { ...section };

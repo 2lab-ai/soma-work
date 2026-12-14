@@ -24,7 +24,13 @@ import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from '../env-paths';
 import { isEnvironmentId, loadEnvironments } from '../env-users';
 import { Logger } from '../logger';
 import { MAX_GRANT_DURATION_MS, mcpToolGrantStore, parseDuration } from '../mcp-tool-grant-store';
-import { deleteSecret, listSecrets, SecretAdminError, writeSecret } from '../secrets/secret-admin-store';
+import {
+  deleteSecret,
+  listSecrets,
+  readSecretForRestore,
+  SecretAdminError,
+  writeSecret,
+} from '../secrets/secret-admin-store';
 import { appendSecretAudit, type SecretAuditRecord } from '../secrets/secret-audit';
 import { loadServerToolsSection, secretUsages } from '../secrets/secret-usage';
 import {
@@ -365,6 +371,8 @@ export function registerServerToolsRoutes(
         // The token: a new one goes to this account's own secret; none keeps the one the section already names.
         let secret: string;
         let wroteSecret: { created: boolean } | undefined;
+        /** The value the account's token had before this change: put back if the config write fails (review P1). */
+        let previousToken: string | undefined;
         if (token) {
           secret = tokenSecretName(name);
           const stored = new Set(listSecrets(secretsDir).map((x) => x.name));
@@ -374,6 +382,7 @@ export function registerServerToolsRoutes(
             return;
           }
           githubSection(name, rules, secret); // the shape, checked before anything is written
+          previousToken = stored.has(secret) ? readSecretForRestore(secret, secretsDir) : undefined;
           wroteSecret = writeSecret(secret, token, { overwrite: true }, secretsDir);
           if (!audit({ actor, action: wroteSecret.created ? 'secret.create' : 'secret.overwrite', name: secret })) {
             logger.warn('GitHub account token written but not audited', { name, secret });
@@ -388,12 +397,14 @@ export function registerServerToolsRoutes(
         try {
           ({ created } = setGithubAccount(configFile, name, githubSection(name, rules, secret), { replace }));
         } catch (error) {
-          // A token written for an account the config never got: take it back, so no orphan secret is left.
-          if (wroteSecret?.created) {
+          // The config did not change: neither does the token. A new secret is taken back; an overwritten one gets its
+          // old value again, so the account keeps acting with the credential its rules were written for.
+          if (wroteSecret) {
             try {
-              deleteSecret(secret, secretsDir);
+              if (wroteSecret.created) deleteSecret(secret, secretsDir);
+              else if (previousToken !== undefined) writeSecret(secret, previousToken, { overwrite: true }, secretsDir);
             } catch {
-              logger.warn('A GitHub account token could not be taken back after the config write failed', { secret });
+              logger.error('A GitHub account token could not be put back after the config write failed', { secret });
             }
           }
           throw error;
@@ -419,18 +430,28 @@ export function registerServerToolsRoutes(
         const { tokenSecret, section } = removeGithubAccount(configFile, name);
         // The token goes with the account only when it is this account's own and nothing else names it.
         let tokenRemoved = false;
+        let tokenLeft: string | undefined;
         if (tokenSecret === tokenSecretName(name) && !secretUsages(section).has(tokenSecret)) {
           try {
             deleteSecret(tokenSecret, secretsDir);
             tokenRemoved = true;
             audit({ actor, action: 'secret.delete', name: tokenSecret });
           } catch (error) {
-            if (!(error instanceof SecretAdminError && error.statusCode === 404)) throw error;
+            // The account is already gone from the config: its removal stands, and the token left behind is named so
+            // the admin deletes it in the 비밀 tab (a new account of this name would refuse to take it over).
+            if (!(error instanceof SecretAdminError && error.statusCode === 404)) {
+              logger.error('GitHub account removed but its token secret could not be deleted', { secret: tokenSecret });
+              tokenLeft = tokenSecret;
+            }
           }
         }
         const audited = audit({ actor, action: 'github.account.remove', name });
         logger.info('GitHub account removed from the settings page', { name, tokenRemoved, actor });
-        reply.send({ ok: true, tokenRemoved, ...(audited ? {} : { warning: AUDIT_FAILED }) });
+        const warnings = [
+          ...(audited ? [] : [AUDIT_FAILED]),
+          ...(tokenLeft ? [`토큰 비밀 ${tokenLeft}을 지우지 못했습니다 — 비밀 탭에서 지우세요`] : []),
+        ];
+        reply.send({ ok: true, tokenRemoved, ...(warnings.length > 0 ? { warning: warnings.join(' · ') } : {}) });
       } catch (error) {
         refuse(reply, 'removing a GitHub account', error);
       }

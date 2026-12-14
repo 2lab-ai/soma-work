@@ -241,9 +241,7 @@ function stGhField(id, label, value, type) {
   return '<label>' + esc(label) + '<input class="ui-input" id="' + id + '" type="' + (type || 'text') + '" autocomplete="off" spellcheck="false" value="' + escAttr(value || '') + '"></label>';
 }
 function stGithubForm() {
-  var a = null;
-  var list = (_st && _st.githubAccounts) || [];
-  for (var i = 0; i < list.length; i++) if (list[i].name === _stGhEditing) a = list[i];
+  var a = ((_st && _st.githubAccounts) || []).find(function (x) { return x.name === _stGhEditing; }) || null;
   var aw = (a && a.approveWhen) || {};
   var mw = (a && a.mergeWhen) || {};
   return '<div class="st-gh-form">'
@@ -270,10 +268,11 @@ function stGithubCard(editable, q) {
     (rows ? '<ul class="st-rows">' + rows + '</ul>' : '<p class="lock">계정이 없습니다. gh는 봇으로만 돕니다.</p>')
     + (editable ? stGithubForm() : ''));
 }
+// Names split on commas and white space; check names (spaces allowed: "Build and test") on commas and line breaks only.
 function stGhList(id) {
-  var v = ((document.getElementById(id) || {}).value || '').split(/[\s,]+/);
+  var v = ((document.getElementById(id) || {}).value || '').split(id === 'st-gh-checks' ? /\s*[,\n]\s*/ : /[\s,]+/);
   var out = [];
-  for (var i = 0; i < v.length; i++) if (v[i]) out.push(v[i]);
+  for (var i = 0; i < v.length; i++) if (v[i].trim()) out.push(v[i].trim());
   return out;
 }
 async function stSaveGithub() {

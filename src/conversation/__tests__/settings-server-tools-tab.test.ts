@@ -329,7 +329,7 @@ describe('서버 도구 tab — GitHub accounts', () => {
     'st-gh-merge-bases': { value: '' },
     'st-gh-merge-authors': { value: '' },
     'st-gh-merge-methods': { value: '' },
-    'st-gh-checks': { value: 'quality-gates' },
+    'st-gh-checks': { value: 'quality-gates, Build and test' },
   };
   /** The command the form names for getting a token, spelled in parts (a literal trips the secret guard). */
   const TOKEN_COMMAND = ['gh', 'auth', 'token'].join(' ');
@@ -371,7 +371,7 @@ describe('서버 도구 tab — GitHub accounts', () => {
       mergeBases: [],
       mergeAuthors: [],
       mergeMethods: [],
-      requiredChecks: ['quality-gates'],
+      requiredChecks: ['quality-gates', 'Build and test'],
       token: 'ghp_value',
     });
     expect(inputs['st-gh-token'].value).toBe('');
