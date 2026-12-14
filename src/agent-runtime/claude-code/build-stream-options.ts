@@ -930,9 +930,8 @@ export async function buildStreamOptions(
       if (!options.env) options.env = {};
       options.env.ANTHROPIC_CUSTOM_HEADERS = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, clamped);
     } else if (options.env?.ANTHROPIC_CUSTOM_HEADERS !== undefined) {
-      const rest = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, undefined);
-      if (rest) options.env.ANTHROPIC_CUSTOM_HEADERS = rest;
-      else delete options.env.ANTHROPIC_CUSTOM_HEADERS;
+      // An empty value, not a deleted key: an override that only removes a key could let an inherited value through.
+      options.env.ANTHROPIC_CUSTOM_HEADERS = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, undefined);
     }
     if (clamped !== session.effort) {
       logger.debug('Clamped session effort to model catalog menu', {

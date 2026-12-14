@@ -439,13 +439,14 @@ export function withLlmuxEffortHeader(existing: string | undefined, effort: stri
 
 /**
  * The upstream header values a node turn's spawn frame must never carry (the wire guard's secret needles): every header
- * the main side attaches — a credential, or an operator header that may be one — except {@link LLMUX_EFFORT_HEADER},
- * whose value is a level name (`persistent`) that ordinary text holds ("persistent memory" in a system prompt): as a
- * needle it would refuse every node turn of a persistent session.
+ * the main side attaches — a credential, or an operator header that may be one — except an {@link LLMUX_EFFORT_HEADER}
+ * whose value is exactly the public level `persistent`, which ordinary text holds ("persistent memory" in a system
+ * prompt): as a needle it would refuse every node turn of a persistent session. Any other value under that name is
+ * still a needle — an operator could have put anything there.
  */
 export function upstreamSecretValues(upstream: LlmUpstream): string[] {
   return Object.entries(upstream.headers)
-    .filter(([name]) => name.toLowerCase() !== LLMUX_EFFORT_HEADER)
+    .filter(([name, value]) => !(name.toLowerCase() === LLMUX_EFFORT_HEADER && value.trim() === 'persistent'))
     .map(([, value]) => value);
 }
 

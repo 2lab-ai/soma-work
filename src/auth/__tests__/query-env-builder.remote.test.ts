@@ -127,6 +127,9 @@ describe('the llmux effort header on a node card', () => {
     expect(secrets).not.toContain('persistent');
     expect(secrets).toContain('operator-credential');
     expect(secrets).toContain('tenant-key-123');
+    // Only the public level is exempt: anything else under that name is still a needle.
+    const odd = llmUpstreamOf({ ...env, ANTHROPIC_CUSTOM_HEADERS: 'x-llmux-effort: gw-token-abcdef123' });
+    expect(upstreamSecretValues(odd)).toContain('gw-token-abcdef123');
   });
 
   it('a spawn whose system prompt says "persistent memory" passes the guard; the header value as a needle would refuse it', () => {

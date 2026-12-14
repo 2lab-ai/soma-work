@@ -355,7 +355,17 @@ describe('buildStreamOptions — persistent rides the x-llmux-effort header', ()
       { queryEnv: onlyEffort, session: session('gpt-6.3-astra[1m]', 'max') },
       makeDeps(),
     );
-    expect(second.options.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
+    expect(second.options.env?.ANTHROPIC_CUSTOM_HEADERS).toBe('');
+  });
+
+  it('before llmux lists persistent (or after a rollback), astra itself runs SDK max and sends no header', async () => {
+    modelCatalog.__testSeed([{ ...ASTRA, efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }]);
+    const { options } = await buildStreamOptions(
+      { queryEnv: {}, session: session('gpt-6.3-astra[1m]', 'persistent') },
+      makeDeps(),
+    );
+    expect(options.effort).toBe('max');
+    expect(options.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
   });
 
   it('other levels send no header', async () => {
