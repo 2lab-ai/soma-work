@@ -104,9 +104,49 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     // The owner switched to `high`: the next turn takes the block back — once.
     await turn(h, session, 'off', openings);
     expect(openings[2]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
-    expect(session.persistentNotice).toBeUndefined();
+    expect(session.persistentNotice).toEqual({ sessionId: SID, epoch: 0 });
     await turn(h, session, 'off', openings);
     expect(openings[3]).toBe('hi');
+  });
+
+  // Review round 2 of #1661.
+  it('an off note the CLI never took is sent again on the next turn', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    await turn(h, session, 'off', openings, false);
+    expect(openings[1]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+    expect(session.persistentNotice.deadline).toBe(persistentDeadline(Date.now()));
+    await turn(h, session, 'off', openings);
+    expect(openings[2]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+  });
+
+  it('emulated, then Codex mode (the catalog came to list it), then off: our block is still taken back', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    await turn(h, session, 'native', openings);
+    expect(openings[1]).toBe('hi');
+    await turn(h, session, 'off', openings);
+    expect(openings[2]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+  });
+
+  it('a rollback that may have kept the block, on the turn that leaves the mode: taken back', async () => {
+    const h = handler();
+    const anchorOf = (n: number) => encodeContextAnchor({ sid: SID, epoch: 0, uuid: U(n) });
+    const session: any = {
+      ...newSession(),
+      sessionId: SID,
+      persistentNotice: { deadline: persistentDeadline(Date.now()), sessionId: SID, epoch: 0 },
+      contextAnchor: anchorOf(9),
+      pendingRewind: { anchor: anchorOf(5), label: '입력 직전', requestedAt: 500, requestedBy: 'U1', source: 'input' },
+    };
+    const openings: string[] = [];
+    await turn(h, session, 'off', openings);
+    expect(queryMock.mock.calls[0][0].options.resumeSessionAt).toBe(U(5));
+    expect(openings[0]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
   });
 
   it('after a compaction the block goes again (the summary may have dropped it)', async () => {

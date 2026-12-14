@@ -125,9 +125,34 @@ describe('persistentTurnNotice — when the block is sent, and when it is taken 
     const r = persistentTurnNotice({ mode: 'off', mark: marked, ...conversation, nowMs: LATER_SAME_WINDOW });
     expect(r.tail).toBe(PERSISTENT_OFF_NOTICE);
     expect(r.tail).toContain('no longer apply');
-    expect(r.mark).toBeNull();
-    const after = persistentTurnNotice({ mode: 'off', mark: undefined, ...conversation, nowMs: LATER_SAME_WINDOW });
+    // Kept as "taken back" for this conversation: a later rollback or compaction may drop the note.
+    expect(r.mark).toEqual({});
+    const retracted = { sessionId: 'sdk-1', epoch: 0 };
+    const after = persistentTurnNotice({ mode: 'off', mark: retracted, ...conversation, nowMs: LATER_SAME_WINDOW });
     expect(after).toEqual({ mark: 'unchanged' });
+  });
+
+  // Review round 2 of #1661: a rollback or a compaction leaves unknown what survived — never proof the block is gone.
+  it('a rollback or compaction while the block is in force still takes it back', () => {
+    for (const changed of [
+      { ...conversation, rewound: true },
+      { ...conversation, epoch: 1 },
+    ]) {
+      const r = persistentTurnNotice({ mode: 'off', mark: marked, ...changed, nowMs: LATER_SAME_WINDOW });
+      expect(r.tail, JSON.stringify(changed)).toBe(PERSISTENT_OFF_NOTICE);
+    }
+  });
+
+  it('a rollback or compaction after the block was taken back says so again (the note may be the part cut away)', () => {
+    const retracted = { sessionId: 'sdk-1', epoch: 0 };
+    for (const changed of [
+      { ...conversation, rewound: true },
+      { ...conversation, epoch: 1 },
+    ]) {
+      const r = persistentTurnNotice({ mode: 'off', mark: retracted, ...changed, nowMs: LATER_SAME_WINDOW });
+      expect(r.tail, JSON.stringify(changed)).toBe(PERSISTENT_OFF_NOTICE);
+      expect(r.mark).toEqual({});
+    }
   });
 
   it('a block another conversation got is not taken back here — the mark is only dropped', () => {
@@ -142,10 +167,26 @@ describe('persistentTurnNotice — when the block is sent, and when it is taken 
     expect(r.mark).toBeNull();
   });
 
-  it("Codex's own mode (llmux adds Codex's instructions every request) sends nothing and drops the mark", () => {
-    expect(persistentTurnNotice({ mode: 'native', mark: marked, ...conversation, nowMs: NOW })).toEqual({ mark: null });
+  it("Codex's own mode sends nothing and keeps the mark — a later switch off still takes our block back", () => {
+    expect(persistentTurnNotice({ mode: 'native', mark: marked, ...conversation, nowMs: NOW })).toEqual({
+      mark: 'unchanged',
+    });
     expect(persistentTurnNotice({ mode: 'native', mark: undefined, ...conversation, nowMs: NOW })).toEqual({
       mark: 'unchanged',
     });
+    // A new conversation holds nothing of the old one.
+    expect(
+      persistentTurnNotice({ mode: 'native', mark: marked, ...conversation, sessionId: 'sdk-2', nowMs: NOW }),
+    ).toEqual({ mark: null });
+  });
+
+  it('a taken-back conversation that goes persistent again gets the block again', () => {
+    const r = persistentTurnNotice({
+      mode: 'emulated',
+      mark: { sessionId: 'sdk-1', epoch: 0 },
+      ...conversation,
+      nowMs: LATER_SAME_WINDOW,
+    });
+    expect(r.tail).toBe(persistentModeBlock(LATER_SAME_WINDOW));
   });
 });

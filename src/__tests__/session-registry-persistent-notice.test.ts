@@ -3,26 +3,27 @@
  * persistent block again to a conversation that holds it, or forget to take it back after the owner left the mode.
  */
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../env-paths', () => ({
-  DATA_DIR: require('path').join(process.env.TMPDIR ?? require('os').tmpdir(), 'soma-work-session-registry-persistent'),
+// A private folder (mkdtemp), not a fixed name in the shared temp directory (review round 2 of #1661).
+const { TEST_DATA_DIR } = vi.hoisted(() => ({
+  TEST_DATA_DIR: require('fs').mkdtempSync(
+    require('path').join(process.env.TMPDIR ?? require('os').tmpdir(), 'soma-work-registry-persistent-'),
+  ) as string,
 }));
+vi.mock('../env-paths', () => ({ DATA_DIR: TEST_DATA_DIR }));
 
 import { SessionRegistry } from '../session-registry';
 
-const TEST_DATA_DIR = path.join(process.env.TMPDIR ?? os.tmpdir(), 'soma-work-session-registry-persistent');
 const SID = 'a1b2c3d4-0000-4000-8000-000000000001';
 
 describe('SessionRegistry — the persistent-mode mark', () => {
   beforeEach(() => {
-    if (fs.existsSync(TEST_DATA_DIR)) fs.rmSync(TEST_DATA_DIR, { recursive: true });
-    fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+    for (const name of fs.readdirSync(TEST_DATA_DIR)) fs.rmSync(path.join(TEST_DATA_DIR, name), { recursive: true });
   });
-  afterEach(() => {
-    if (fs.existsSync(TEST_DATA_DIR)) fs.rmSync(TEST_DATA_DIR, { recursive: true });
+  afterAll(() => {
+    fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
 
   it('is saved and restored', () => {
@@ -38,6 +39,17 @@ describe('SessionRegistry — the persistent-mode mark', () => {
       sessionId: SID,
       epoch: 2,
     });
+  });
+
+  it('a taken-back one (no deadline) is restored too', () => {
+    const writer = new SessionRegistry();
+    const s = writer.createSession('U1', 'Tester', 'C1', '171.3');
+    s.sessionId = SID;
+    s.persistentNotice = { sessionId: SID, epoch: 0 };
+    writer.saveSessions();
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C1', '171.3')?.persistentNotice).toEqual({ sessionId: SID, epoch: 0 });
   });
 
   it('a damaged one is dropped on load (the block is sent again — harmless)', () => {

@@ -807,9 +807,10 @@ export interface ConversationSession {
   // Number of /compact invocations or SDK-triggered compact_boundary events observed on this session.
   compactionCount?: number;
   /**
-   * The persistent-mode block this session's conversation holds (`session/persistent-effort.ts`): set when the CLI
-   * takes a turn that carried it, dropped when the session leaves persistent mode. Lets later turns of the same
-   * conversation, compaction epoch and deadline window skip it, and the first turn after leaving the mode take it back.
+   * What this session's SDK conversation was last told about persistent mode (`session/persistent-effort.ts`): the
+   * block with its deadline, or the note taking it back — set when the CLI takes the turn that carried it. Lets later
+   * turns of the same conversation, compaction epoch and deadline window skip the block, and the turns after leaving
+   * the mode take it back (again after a compaction or rollback).
    */
   persistentNotice?: PersistentNoticeMark;
   /**

@@ -7,7 +7,7 @@
  * with the same instructions and deadline ({@link persistentModeBlock}) at the end of a turn's opening user message —
  * where Codex puts them. Not in the system prompt: the CLI records a conversation's first system prompt and replays
  * it. A user message stays in the conversation the SDK replays, so the block is sent as Codex's world state sends it —
- * when the conversation does not have it yet or its deadline moved — and taken back when the session leaves the mode
+ * when the conversation may not have it or its deadline moved — and taken back when the session leaves the mode
  * ({@link persistentTurnNotice}).
  *
  * Pure — no catalog, no I/O — so the menu code, the dashboard, the stream options and the handler share one definition.
@@ -73,9 +73,12 @@ export const PERSISTENT_OFF_NOTICE =
 /** How a turn runs `persistent`: Codex's own mode (llmux), this module's block, or not at all. */
 export type PersistentMode = 'native' | 'emulated' | 'off';
 
-/** The block the session's conversation holds: its deadline, in which SDK conversation and compaction epoch. */
+/**
+ * What the session's SDK conversation was last told about persistent mode, and at which compaction epoch: the block
+ * with its deadline (`deadline` set — in force), or the note taking it back (`deadline` absent).
+ */
 export interface PersistentNoticeMark {
-  deadline: string;
+  deadline?: string;
   sessionId: string;
   epoch: number;
 }
@@ -85,44 +88,49 @@ export interface PersistentTurnNoticeInput {
   mark: PersistentNoticeMark | undefined;
   /** The SDK conversation the turn resumes (undefined: a new one). */
   sessionId: string | undefined;
-  /** The session's compaction count — a compaction may have summarized the block away. */
+  /** The session's compaction count — a compaction may have summarized the block (or the note) away, or kept it. */
   epoch: number;
-  /** A rollback was applied to this turn — it may have cut the block away. */
+  /** A rollback was applied to this turn — it may have cut the block (or the note) away, or kept it. */
   rewound: boolean;
   nowMs: number;
 }
 
 /**
  * What this turn appends to its opening user message, and what becomes of the mark once the CLI takes the turn
- * (`{ deadline }`: set it for this conversation; `null`: drop it; `'unchanged'`: leave it).
+ * (`{ deadline }`: the block is in force; `{}`: taken back; `null`: forget it — another conversation; `'unchanged'`).
+ *
+ * A compaction or a rollback leaves it unknown what of the conversation survived. So it never proves the block gone,
+ * nor a note gone or kept: a persistent turn after one sends the block again, an off turn after one says again that
+ * persistent mode is off (review round 2 of #1661).
  */
 export function persistentTurnNotice(input: PersistentTurnNoticeInput): {
   tail?: string;
-  mark: { deadline: string } | null | 'unchanged';
+  mark: { deadline?: string } | null | 'unchanged';
 } {
   const { mode, mark, nowMs } = input;
-  const inConversation =
-    !!mark &&
-    input.sessionId !== undefined &&
-    mark.sessionId === input.sessionId &&
-    mark.epoch === input.epoch &&
-    !input.rewound;
+  const sameConversation = !!mark && input.sessionId !== undefined && mark.sessionId === input.sessionId;
+  const intact = sameConversation && mark.epoch === input.epoch && !input.rewound;
   if (mode === 'emulated') {
     const deadline = persistentDeadline(nowMs);
-    if (inConversation && mark.deadline === deadline) return { mark: 'unchanged' };
+    if (intact && mark.deadline === deadline) return { mark: 'unchanged' };
     return { tail: persistentModeBlock(nowMs), mark: { deadline } };
   }
   if (!mark) return { mark: 'unchanged' };
-  // Codex's own mode: llmux adds Codex's instructions to every request. Off: the block in this conversation is taken
-  // back; one in another conversation (or cut away) is only forgotten.
-  return mode === 'off' && inConversation ? { tail: PERSISTENT_OFF_NOTICE, mark: null } : { mark: null };
+  // Another conversation (or a new one): nothing it was told is replayed here.
+  if (!sameConversation) return { mark: null };
+  // Codex's own mode: llmux adds Codex's instructions to every request; a block of ours stays tracked, so a later
+  // switch off still takes it back.
+  if (mode === 'native') return { mark: 'unchanged' };
+  // Off: take the block back while it is in force, or again when a compaction or rollback may have cut the note.
+  if (mark.deadline !== undefined || !intact) return { tail: PERSISTENT_OFF_NOTICE, mark: {} };
+  return { mark: 'unchanged' };
 }
 
 /** A stored mark as it was saved, or undefined (a damaged one is dropped: the block is sent again — harmless). */
 export function sanitizePersistentNotice(value: unknown): PersistentNoticeMark | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const { deadline, sessionId, epoch } = value as Record<string, unknown>;
-  return typeof deadline === 'string' && typeof sessionId === 'string' && typeof epoch === 'number'
-    ? { deadline, sessionId, epoch }
-    : undefined;
+  if (typeof sessionId !== 'string' || typeof epoch !== 'number') return undefined;
+  if (deadline === undefined) return { sessionId, epoch };
+  return typeof deadline === 'string' ? { deadline, sessionId, epoch } : undefined;
 }

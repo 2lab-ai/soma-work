@@ -1828,9 +1828,9 @@ export class ClaudeHandler implements TurnSteeringPort {
     let rewindStamps: ContextRewindRecord[] | undefined;
     /**
      * The persistent-mode mark this turn leaves once the CLI takes it (`persistentTurnNotice`): `{ deadline }` — the
-     * block went with it; `null` — dropped; undefined — unchanged.
+     * block went with it; `{}` — the note taking it back; `null` — dropped; undefined — unchanged.
      */
-    let pendingPersistentMark: { deadline: string } | null | undefined;
+    let pendingPersistentMark: { deadline?: string } | null | undefined;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
     try {
       try {
