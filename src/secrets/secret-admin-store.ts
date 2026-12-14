@@ -146,6 +146,20 @@ export function writeSecret(
   };
 }
 
+/**
+ * The stored value of secret `name`, for putting it back when a change it was part of fails (the GitHub account form,
+ * `server-tools-routes.ts`); undefined when there is none. Only a regular file inside the store is read. Never sent
+ * anywhere: the bot process alone holds it, until it is written back.
+ */
+export function readSecretForRestore(name: string, dir: string | undefined = SECRETS_DIR): string | undefined {
+  const store = storeDir(dir);
+  const root = realRoot(store);
+  if (!root) return undefined;
+  const checked = checkName(name);
+  if (!resolvedEntry(store, root, checked)) return undefined;
+  return fs.readFileSync(path.join(store, checked), 'utf-8');
+}
+
 /** Remove secret `name` (404 when there is none). A link is removed itself — its target is never touched. */
 export function deleteSecret(name: string, dir: string | undefined = SECRETS_DIR): void {
   const store = storeDir(dir);

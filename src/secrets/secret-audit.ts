@@ -33,7 +33,10 @@ export type SecretAuditAction =
   | 'tool.grant.add'
   | 'tool.grant.remove'
   | 'env.grant.add'
-  | 'env.grant.remove';
+  | 'env.grant.remove'
+  /** 서버 도구 tab: a GitHub account the dev-tools `gh` tool may act as, set or removed (its token is a secret.* line). */
+  | 'github.account.set'
+  | 'github.account.remove';
 
 export interface SecretAuditRecord {
   /** The admin's Slack id. */

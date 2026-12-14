@@ -7,6 +7,10 @@
  *   POST   /api/server-tools/grants                   { userId, level, duration } — a server-tools grant
  *   DELETE /api/server-tools/grants/:userId/:level
  *   POST   /api/server-tools/environments/:envId/users { userId, allow } — an environment grant
+ *   PUT    /api/server-tools/github-accounts/:name    { token?, repos, approve…/merge… rules, replace? } — a GitHub
+ *                                                     account the dev-tools `gh` tool may act as (`account`): the token
+ *                                                     to the secret store, the rules to `server-tools.<name>.github`
+ *   DELETE /api/server-tools/github-accounts/:name    that section, and the token secret it alone used
  *
  * The same door as the 비밀 tab (`namedAdmin`): an admin signed in with Slack reads; a change also needs admin
  * mode and CSRF. Each store stays the one it is — the levels in `config.json` `server-tools.permission`, the
@@ -20,7 +24,13 @@ import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from '../env-paths';
 import { isEnvironmentId, loadEnvironments } from '../env-users';
 import { Logger } from '../logger';
 import { MAX_GRANT_DURATION_MS, mcpToolGrantStore, parseDuration } from '../mcp-tool-grant-store';
-import { listSecrets } from '../secrets/secret-admin-store';
+import {
+  deleteSecret,
+  listSecrets,
+  readSecretForRestore,
+  SecretAdminError,
+  writeSecret,
+} from '../secrets/secret-admin-store';
 import { appendSecretAudit, type SecretAuditRecord } from '../secrets/secret-audit';
 import { loadServerToolsSection, secretUsages } from '../secrets/secret-usage';
 import {
@@ -29,6 +39,18 @@ import {
   type ServerToolEntry,
   type ServerToolSection,
 } from '../server-tools-admin/catalog';
+import {
+  checkAccountName,
+  checkRules,
+  GithubAccountError,
+  githubSection,
+  listGithubAccounts,
+  readGithubAccount,
+  removeGithubAccount,
+  sameSecretName,
+  setGithubAccount,
+  tokenSecretName,
+} from '../server-tools-admin/github-accounts';
 import {
   createPermissionMap,
   PermissionMapError,
@@ -118,7 +140,7 @@ function toolGrants() {
 }
 
 function refuse(reply: FastifyReply, what: string, error: unknown): void {
-  if (error instanceof PermissionMapError) {
+  if (error instanceof PermissionMapError || error instanceof GithubAccountError || error instanceof SecretAdminError) {
     reply.status(error.statusCode).send({ error: error.message });
     return;
   }
@@ -176,6 +198,10 @@ export function registerServerToolsRoutes(
           adminOnly: !!t.adminOnly,
         })),
         servers: servers(loadServerToolsSection(configFile), secretsDir),
+        githubAccounts: listGithubAccounts(
+          loadServerToolsSection(configFile),
+          new Set(listSecrets(secretsDir).map((x) => x.name)),
+        ),
         toolGrants: toolGrants(),
         users: knownUsers(),
         maxGrant: '4w',
@@ -318,6 +344,133 @@ export function registerServerToolsRoutes(
         });
       } catch (error) {
         refuse(reply, 'changing an environment grant', error);
+      }
+    },
+  );
+  server.put<{ Params: { name: string }; Body: Record<string, unknown> }>(
+    '/api/server-tools/github-accounts/:name',
+    write,
+    async (request, reply) => {
+      const actor = namedAdmin(request, reply, true, REFUSAL);
+      if (!actor) return;
+      const body = request.body && typeof request.body === 'object' ? request.body : {};
+      const replace = body.replace === true;
+      try {
+        const name = checkAccountName(request.params.name);
+        const rules = checkRules(body);
+        const token = typeof body.token === 'string' ? body.token.trim() : undefined;
+        if (token !== undefined && token !== '' && !/^[^\s]+$/.test(token)) {
+          reply.status(400).send({ error: '토큰은 공백 없는 한 단어입니다' });
+          return;
+        }
+        const { configFile, secretsDir } = paths();
+        const current = readGithubAccount(configFile, name);
+        if (current.exists && !replace) {
+          reply.status(409).send({ error: '같은 이름의 GitHub 계정이 이미 있습니다 — 덮어쓰려면 바꾸기로 보내세요' });
+          return;
+        }
+        // The token: a new one goes to this account's own secret; none keeps the one the section already names.
+        let secret: string;
+        let wroteSecret: { created: boolean } | undefined;
+        /** The value the account's token had before this change: put back if the config write fails (review P1). */
+        let previousToken: string | undefined;
+        /** Every audit line of this change landed (the token's and the account's). */
+        let audited = true;
+        if (token) {
+          secret = tokenSecretName(name);
+          // The account owns the secret only when its section names it exactly; anything else of that name — in any
+          // case, one file on a case-insensitive disk — is another server's or hand-made, and never overwritten.
+          const owned = current.tokenSecret === secret;
+          const clash = listSecrets(secretsDir).find((x) => sameSecretName(x.name, secret));
+          if (clash && !owned) {
+            reply.status(409).send({ error: `비밀 ${clash.name}이 이미 있습니다 — 비밀 탭에서 확인하세요` });
+            return;
+          }
+          githubSection(name, rules, secret); // the shape, checked before anything is written
+          previousToken = clash ? readSecretForRestore(secret, secretsDir) : undefined;
+          // Create-only unless owned: a file that appears under another spelling in between is refused (409), not replaced.
+          wroteSecret = writeSecret(secret, token, { overwrite: owned }, secretsDir);
+          audited = audit({ actor, action: wroteSecret.created ? 'secret.create' : 'secret.overwrite', name: secret });
+          if (!audited) logger.warn('GitHub account token written but not audited', { name, secret });
+        } else if (current.tokenSecret) {
+          secret = current.tokenSecret;
+        } else {
+          reply.status(400).send({ error: '토큰이 필요합니다 — 이 계정으로 승인 · 머지할 GitHub 토큰' });
+          return;
+        }
+        let created: boolean;
+        try {
+          ({ created } = setGithubAccount(configFile, name, githubSection(name, rules, secret), { replace }));
+        } catch (error) {
+          // The config did not change: neither does the token. A new secret is taken back; an overwritten one gets its
+          // old value again, so the account keeps acting with the credential its rules were written for.
+          if (wroteSecret) {
+            try {
+              if (wroteSecret.created) {
+                deleteSecret(secret, secretsDir);
+                audit({ actor, action: 'secret.delete', name: secret });
+              } else if (previousToken !== undefined) {
+                writeSecret(secret, previousToken, { overwrite: true }, secretsDir);
+                audit({ actor, action: 'secret.overwrite', name: secret });
+              }
+            } catch {
+              // Half a change: the config stayed, the token did not. Said as such — the admin fixes it in the 비밀 tab.
+              logger.error('A GitHub account token could not be put back after the config write failed', { secret });
+              reply.status(500).send({
+                error: `설정을 쓰지 못했고 토큰 비밀 ${secret}도 되돌리지 못했습니다 — 비밀 탭에서 확인하세요`,
+              });
+              return;
+            }
+          }
+          throw error;
+        }
+        audited = audit({ actor, action: 'github.account.set', name }) && audited;
+        logger.info('GitHub account set from the settings page', { name, created, actor });
+        reply.send({ ok: true, created, tokenSecret: secret, ...(audited ? {} : { warning: AUDIT_FAILED }) });
+      } catch (error) {
+        refuse(reply, 'setting a GitHub account', error);
+      }
+    },
+  );
+
+  server.delete<{ Params: { name: string } }>(
+    '/api/server-tools/github-accounts/:name',
+    write,
+    async (request, reply) => {
+      const actor = namedAdmin(request, reply, true, REFUSAL);
+      if (!actor) return;
+      try {
+        const name = checkAccountName(request.params.name);
+        const { configFile, secretsDir } = paths();
+        const { tokenSecret, section } = removeGithubAccount(configFile, name);
+        // The token goes with the account only when it is this account's own and nothing else names it.
+        let tokenRemoved = false;
+        let tokenLeft: string | undefined;
+        let secretAudited = true;
+        const usedElsewhere = [...secretUsages(section).keys()].some((n) => sameSecretName(n, tokenSecret ?? ''));
+        if (tokenSecret === tokenSecretName(name) && !usedElsewhere) {
+          try {
+            deleteSecret(tokenSecret, secretsDir);
+            tokenRemoved = true;
+            secretAudited = audit({ actor, action: 'secret.delete', name: tokenSecret });
+          } catch (error) {
+            // The account is already gone from the config: its removal stands, and the token left behind is named so
+            // the admin deletes it in the 비밀 tab (a new account of this name would refuse to take it over).
+            if (!(error instanceof SecretAdminError && error.statusCode === 404)) {
+              logger.error('GitHub account removed but its token secret could not be deleted', { secret: tokenSecret });
+              tokenLeft = tokenSecret;
+            }
+          }
+        }
+        const audited = audit({ actor, action: 'github.account.remove', name });
+        logger.info('GitHub account removed from the settings page', { name, tokenRemoved, actor });
+        const warnings = [
+          ...(audited && secretAudited ? [] : [AUDIT_FAILED]),
+          ...(tokenLeft ? [`토큰 비밀 ${tokenLeft}을 지우지 못했습니다 — 비밀 탭에서 지우세요`] : []),
+        ];
+        reply.send({ ok: true, tokenRemoved, ...(warnings.length > 0 ? { warning: warnings.join(' · ') } : {}) });
+      } catch (error) {
+        refuse(reply, 'removing a GitHub account', error);
       }
     },
   );

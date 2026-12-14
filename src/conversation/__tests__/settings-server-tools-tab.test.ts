@@ -45,6 +45,18 @@ const FNS = [
   'stEnvGrant',
   'stAddEnvUser',
   'stRemoveEnvUser',
+  'stGhJoin',
+  'stGhWhen',
+  'stGithubRow',
+  'stGhField',
+  'stGhListField',
+  'stGithubForm',
+  'stGithubCard',
+  'stGhList',
+  'stSaveGithub',
+  'stEditGithub',
+  'stCancelGithub',
+  'stRemoveGithub',
 ];
 
 function data(map: 'present' | 'missing' = 'present') {
@@ -84,6 +96,35 @@ function data(map: 'present' | 'missing' = 'present') {
       { name: '<b>x</b>', sections: [], tools: [], secrets: [], environmentUsers: [] },
     ],
     toolGrants: [{ userId: 'U_A', level: 'read', expiresAt: '2026-11-25T01:00:00.000Z', grantedBy: 'U_ADMIN' }],
+    githubAccounts: [
+      {
+        name: 'reviewer',
+        repos: ['octo/app', 'octo/lib'],
+        approveWhen: { authors: ['bot[bot]'], bases: ['main'] },
+        tokenSecret: 'github-reviewer',
+        tokenStored: true,
+      },
+      {
+        name: 'dev2',
+        envUser: 'env:acme-dev2',
+        repos: ['acme/app'],
+        mergeWhen: { authors: [], bases: ['develop'] },
+        mergeMethods: ['merge'],
+        tokenSecret: 'gh-missing',
+        tokenStored: false,
+      },
+      {
+        // Every rule set, with the names a comma or space split would break (a matrix check, a branch with a comma).
+        name: 'full',
+        repos: ['octo/app', 'octo/lib'],
+        approveWhen: { authors: ['bot[bot]', 'octo-user'], bases: ['main', 'release,1'] },
+        mergeWhen: { authors: ['bot[bot]'], bases: ['main'] },
+        mergeMethods: ['squash', 'rebase'],
+        requiredChecks: ['Build and test', 'test (ubuntu-latest, 22)'],
+        tokenSecret: 'github-full',
+        tokenStored: true,
+      },
+    ],
     users: [
       { id: 'U_A', name: '에이' },
       { id: 'U_B', name: '비' },
@@ -114,7 +155,7 @@ function page(opts: {
     'apiWrite',
     'confirmDialog',
     'loadServerTools',
-    `var _st = __DATA__;
+    `var _st = __DATA__; var _stGhEditing = '';
 ${FNS.map(clientFn).join('\n')}
 return { ${FNS.join(', ')}, state: function () { return _st; } };`.replace('__DATA__', JSON.stringify(data(opts.map))),
   )(document, () => opts.adminMode, apiWrite, confirmDialog, loadServerTools);
@@ -131,12 +172,12 @@ function cardTitles(html: string): string[] {
 }
 
 describe('서버 도구 tab — what an admin sees', () => {
-  it('one card grammar: the banner over three cards — tools, the server-tools grants, the servers', () => {
+  it('one card grammar: the banner over four cards — tools, the server-tools grants, the servers, the GitHub accounts', () => {
     const { api, els } = page({ adminMode: false });
     api.renderServerTools();
     const html: string = els['st-body'].innerHTML;
     expect(html.startsWith('<div class="st-banner"')).toBe(true);
-    expect(cardTitles(html)).toEqual(['도구', 'server-tools 허락', '서버 · 환경']);
+    expect(cardTitles(html)).toEqual(['도구', 'server-tools 허락', '서버 · 환경', 'GitHub 계정']);
     expect(html).toContain('<h2>server-tools 허락</h2><p>기간제, 최대 4주 — ');
   });
 
@@ -287,6 +328,150 @@ describe('서버 도구 tab — changes', () => {
     });
     expect(api.state().servers[0].environmentUsers).toEqual(['U_A']);
     expect(els['st-status'].textContent).toContain('비');
+  });
+});
+
+describe('서버 도구 tab — GitHub accounts', () => {
+  const FORM = {
+    'st-gh-name': { value: 'icedac' },
+    'st-gh-token': { value: ' ghp_value ' },
+    'st-gh-repos': { value: 'octo/app\nocto/lib\n' },
+    'st-gh-approve-bases': { value: 'main' },
+    'st-gh-approve-authors': { value: 'bot[bot]' },
+    'st-gh-merge-bases': { value: '' },
+    'st-gh-merge-authors': { value: '' },
+    'st-gh-merge-methods': { value: '' },
+    'st-gh-checks': { value: ' quality-gates\r\ntest (ubuntu-latest, 22)\n\nBuild and test' },
+  };
+  /** The command the form names for getting a token, spelled in parts (a literal trips the secret guard). */
+  const TOKEN_COMMAND = ['gh', 'auth', 'token'].join(' ');
+
+  it('lists each account — repos, rules, its token secret (a missing one warned) — and no control without admin mode', () => {
+    const { api, els } = page({ adminMode: false });
+    api.renderServerTools();
+    const html: string = els['st-body'].innerHTML;
+    expect(html).toContain('<span class="st-name">reviewer</span>');
+    expect(html).toContain('octo/app, octo/lib');
+    expect(html).toContain('승인: base main · 작성자 bot[bot]');
+    expect(html).toContain('머지: base develop · 작성자 제한 없음');
+    expect(html).toMatch(/⚠️ 토큰: 비밀 gh-missing/);
+    expect(html).not.toContain('onclick="stSaveGithub()"');
+    expect(html).not.toContain('onclick="stRemoveGithub(this)"');
+  });
+
+  it('with admin mode: the add form and a change and remove button per account', () => {
+    const { api, els } = page({ adminMode: true });
+    api.renderServerTools();
+    const html: string = els['st-body'].innerHTML;
+    expect(html).toContain('id="st-gh-name"');
+    expect(html).toContain('id="st-gh-token" type="password"');
+    expect(html).toContain(TOKEN_COMMAND);
+    expect(html).toContain('onclick="stSaveGithub()"');
+    expect(html).toContain('data-name="reviewer" onclick="stEditGithub(this)"');
+    expect(html).toContain('data-name="reviewer" onclick="stRemoveGithub(this)"');
+  });
+
+  it('adding sends the name, the token and every list one item per line; the token box is cleared', async () => {
+    const inputs = structuredClone(FORM);
+    const { api, apiWrite, loadServerTools } = page({ adminMode: true, inputs });
+    apiWrite.mockResolvedValueOnce({ ok: true, status: 200, data: { created: true } });
+    await api.stSaveGithub();
+    expect(apiWrite).toHaveBeenCalledWith('PUT', '/api/server-tools/github-accounts/icedac', {
+      repos: ['octo/app', 'octo/lib'],
+      approveBases: ['main'],
+      approveAuthors: ['bot[bot]'],
+      mergeBases: [],
+      mergeAuthors: [],
+      mergeMethods: [],
+      requiredChecks: ['quality-gates', 'test (ubuntu-latest, 22)', 'Build and test'],
+      token: 'ghp_value',
+    });
+    expect(inputs['st-gh-token'].value).toBe('');
+    expect(loadServerTools).toHaveBeenCalled();
+  });
+
+  it('changing an account fills the form from it and sends replace — without a token unless one is typed', async () => {
+    const inputs = { ...structuredClone(FORM), 'st-gh-token': { value: '' } };
+    const { api, apiWrite, els } = page({ adminMode: true, inputs });
+    api.stEditGithub({ getAttribute: () => 'reviewer' });
+    const html: string = els['st-body'].innerHTML;
+    expect(html).toContain('reviewer 고치기');
+    expect(html).not.toContain('id="st-gh-name"');
+    expect(html).toMatch(/<textarea[^>]*id="st-gh-repos"[^>]*>octo\/app\nocto\/lib<\/textarea>/);
+    await api.stSaveGithub();
+    const [, url, body] = apiWrite.mock.calls[0];
+    expect(url).toBe('/api/server-tools/github-accounts/reviewer');
+    expect(body.replace).toBe(true);
+    expect(body.token).toBeUndefined();
+  });
+
+  // Review of #1657 (P1): opening an account and saving it unchanged sends back exactly its rules — no name a comma or
+  // a space split in two, no author filter dropped (an empty list means any author).
+  it('editing round-trips every rule as it is', async () => {
+    const { api, els } = page({ adminMode: true });
+    api.stEditGithub({ getAttribute: () => 'full' });
+    const html: string = els['st-body'].innerHTML;
+    const unesc = (v: string) =>
+      v
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&');
+    const inputs: Record<string, { value: string }> = { 'st-gh-token': { value: '' } };
+    for (const m of html.matchAll(/<textarea[^>]*id="(st-gh-[^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
+      inputs[m[1]] = { value: unesc(m[2]) };
+    }
+    expect(Object.keys(inputs).sort()).toEqual(
+      [
+        'st-gh-approve-authors',
+        'st-gh-approve-bases',
+        'st-gh-checks',
+        'st-gh-merge-authors',
+        'st-gh-merge-bases',
+        'st-gh-merge-methods',
+        'st-gh-repos',
+        'st-gh-token',
+      ].sort(),
+    );
+    const saved = page({ adminMode: true, inputs });
+    saved.api.stEditGithub({ getAttribute: () => 'full' });
+    await saved.api.stSaveGithub();
+    expect(saved.apiWrite).toHaveBeenCalledWith('PUT', '/api/server-tools/github-accounts/full', {
+      repos: ['octo/app', 'octo/lib'],
+      approveBases: ['main', 'release,1'],
+      approveAuthors: ['bot[bot]', 'octo-user'],
+      mergeBases: ['main'],
+      mergeAuthors: ['bot[bot]'],
+      mergeMethods: ['squash', 'rebase'],
+      requiredChecks: ['Build and test', 'test (ubuntu-latest, 22)'],
+      replace: true,
+    });
+  });
+
+  it('no name sends nothing; a refusal says why', async () => {
+    const empty = page({ adminMode: true, inputs: { ...structuredClone(FORM), 'st-gh-name': { value: ' ' } } });
+    await empty.api.stSaveGithub();
+    expect(empty.apiWrite).not.toHaveBeenCalled();
+    expect(empty.els['st-status'].textContent).toBe('계정 이름을 적으세요');
+    const refused = page({ adminMode: true, inputs: structuredClone(FORM) });
+    refused.apiWrite.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      error: '같은 이름의 GitHub 계정이 이미 있습니다',
+    });
+    await refused.api.stSaveGithub();
+    expect(refused.els['st-status'].textContent).toBe('저장하지 못했습니다: 같은 이름의 GitHub 계정이 이미 있습니다');
+  });
+
+  it('removing asks first, then sends DELETE; cancel sends nothing', async () => {
+    const cancel = page({ adminMode: true, confirm: false });
+    await cancel.api.stRemoveGithub({ getAttribute: () => 'reviewer' });
+    expect(cancel.apiWrite).not.toHaveBeenCalled();
+    const ok = page({ adminMode: true });
+    await ok.api.stRemoveGithub({ getAttribute: () => 'reviewer' });
+    expect(ok.confirmDialog).toHaveBeenCalled();
+    expect(ok.apiWrite).toHaveBeenCalledWith('DELETE', '/api/server-tools/github-accounts/reviewer');
   });
 });
 

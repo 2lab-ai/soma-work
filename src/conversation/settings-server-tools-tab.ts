@@ -7,7 +7,9 @@
  *     and offers "표 만들기" (every tool at its default level) before any level can be picked;
  *   - the server-tools grants (`mcp-tool-grants.json`: a user, read or write, for up to 4 weeks);
  *   - each server: its sections, the tools that run there, the secrets it uses (a missing one warned) and, on an
- *     environment's server, who holds that environment's grant.
+ *     environment's server, who holds that environment's grant;
+ *   - the GitHub accounts the dev-tools `gh` tool may approve or merge as (`account`): added, changed and removed in
+ *     one step — the token to the secret store (`github-<name>`), the rules to `server-tools.<name>.github`.
  *
  * Shown to admins only (`adminOnly`); `server-tools-routes.ts` refuses everyone else anyway. Changes need admin mode.
  *
@@ -44,6 +46,9 @@ export const SERVER_TOOLS_TAB_CSS = `
 .st-cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 .st-banner { font-size: 13px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); margin-bottom: 12px; display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .st-banner.is-warn { border-color: var(--tint-fail-fg); }
+.st-gh-form { display: grid; gap: 8px; max-width: 560px; margin-top: 10px; }
+.st-gh-form label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.st-gh-form textarea { resize: vertical; font: inherit; }
 `;
 
 export const SERVER_TOOLS_CLIENT_JS = String.raw`
@@ -208,7 +213,122 @@ function renderServerTools() {
     if (hit) cards += stServerCard(sv, editable);
   }
   html += groupCard('서버 · 환경', _st.servers.length + '개 — 서버마다 절, 여기서 도는 도구, 쓰는 비밀', cards ? '<div class="st-cards">' + cards + '</div>' : '<p class="lock">설정된 서버가 없습니다.</p>');
+  html += stGithubCard(editable, q);
   el.innerHTML = html;
+}
+var _stGhEditing = '';     // the account whose rules the form holds, or '' for a new one
+function stGhJoin(list) {
+  return list && list.length ? list.join(', ') : '';
+}
+function stGhWhen(label, when) {
+  if (!when || !when.bases || !when.bases.length) return '';
+  return '<span class="st-sub">' + esc(label + ': base ' + when.bases.join(', ') + (when.authors && when.authors.length ? ' · 작성자 ' + when.authors.join(', ') : ' · 작성자 제한 없음')) + '</span>';
+}
+function stGithubRow(a, editable) {
+  var html = '<li class="st-row"><div><span class="st-name">' + esc(a.name) + '</span>'
+    + '<span class="st-sub">' + esc((a.envUser ? '환경 ' + String(a.envUser).replace(/^env:/, '') + '의 계정' : '환경 없음') + ' · 저장소 ' + stGhJoin(a.repos)) + '</span>'
+    + stGhWhen('승인', a.approveWhen) + stGhWhen('머지', a.mergeWhen);
+  if (a.mergeMethods && a.mergeMethods.length) html += '<span class="st-sub">' + esc('머지 방식: ' + a.mergeMethods.join(', ')) + '</span>';
+  if (a.requiredChecks && a.requiredChecks.length) html += '<span class="st-sub">' + esc('필수 체크: ' + a.requiredChecks.join(', ')) + '</span>';
+  html += '<span class="st-sub' + (a.tokenStored ? '' : ' st-warn') + '">' + (a.tokenStored ? '' : '⚠️ ') + '토큰: 비밀 ' + esc(a.tokenSecret)
+    + (a.tokenStored ? '' : ' — 저장소에 없어 이 계정은 쓰이지 않습니다') + '</span></div>';
+  if (editable) {
+    html += '<div class="st-line"><button type="button" class="btn" data-name="' + escAttr(a.name) + '" onclick="stEditGithub(this)">고치기</button>'
+      + '<button type="button" class="btn danger" data-name="' + escAttr(a.name) + '" onclick="stRemoveGithub(this)">지우기</button></div>';
+  }
+  return html + '</li>';
+}
+function stGhField(id, label, value, type) {
+  return '<label>' + esc(label) + '<input class="ui-input" id="' + id + '" type="' + (type || 'text') + '" autocomplete="off" spellcheck="false" value="' + escAttr(value || '') + '"></label>';
+}
+// A list is one item per line, shown and read back as it is: a check name holds spaces and commas (a matrix job
+// "test (ubuntu, 22)"), a branch may hold a comma — no other separator round-trips every name.
+function stGhListField(id, label, list) {
+  var items = list || [];
+  return '<label>' + esc(label) + '<textarea class="ui-input" id="' + id + '" rows="' + Math.max(2, items.length) + '" autocomplete="off" spellcheck="false">' + esc(items.join('\n')) + '</textarea></label>';
+}
+function stGithubForm() {
+  var a = ((_st && _st.githubAccounts) || []).find(function (x) { return x.name === _stGhEditing; }) || null;
+  var aw = (a && a.approveWhen) || {};
+  var mw = (a && a.mergeWhen) || {};
+  return '<div class="st-gh-form">'
+    + '<p class="meta">' + esc(a ? a.name + ' 고치기 — 토큰을 비워 두면 저장된 토큰을 그대로 씁니다.' : '새 계정 — 이 계정으로 로그인한 터미널에서 gh auth token으로 토큰을 얻어 붙여 넣으세요. 토큰은 비밀 저장소(github-<이름>)에만 들어가고 다시 보이지 않습니다.') + '</p>'
+    + (a ? '' : stGhField('st-gh-name', '계정 이름 (gh의 account 값)', '', 'text'))
+    + stGhField('st-gh-token', a ? '새 토큰 (바꿀 때만)' : 'GitHub 토큰', '', 'password')
+    + stGhListField('st-gh-repos', '저장소 (owner/name, 한 줄에 하나)', a && a.repos)
+    + stGhListField('st-gh-approve-bases', '승인할 base (한 줄에 하나)', aw.bases)
+    + stGhListField('st-gh-approve-authors', '승인할 PR 작성자 (한 줄에 하나, 비우면 제한 없음)', aw.authors)
+    + stGhListField('st-gh-merge-bases', '머지할 base (한 줄에 하나, 비우면 머지 안 함)', mw.bases)
+    + stGhListField('st-gh-merge-authors', '머지할 PR 작성자 (한 줄에 하나)', mw.authors)
+    + stGhListField('st-gh-merge-methods', '머지 방식 (merge · squash · rebase, 한 줄에 하나)', a && a.mergeMethods)
+    + stGhListField('st-gh-checks', '필수 체크 (한 줄에 하나)', a && a.requiredChecks)
+    + '<div class="st-line"><button type="button" class="btn primary" onclick="stSaveGithub()">' + (a ? '저장' : '계정 추가') + '</button>'
+    + (a ? '<button type="button" class="btn" onclick="stCancelGithub()">취소</button>' : '') + '</div></div>';
+}
+function stGithubCard(editable, q) {
+  var list = (_st && _st.githubAccounts) || [];
+  var rows = '';
+  for (var i = 0; i < list.length; i++) {
+    if (!q || list[i].name.toLowerCase().indexOf(q) >= 0) rows += stGithubRow(list[i], editable);
+  }
+  return groupCard('GitHub 계정', list.length + '개 — gh 도구가 account로 승인 · 머지할 때 쓰는 계정',
+    (rows ? '<ul class="st-rows">' + rows + '</ul>' : '<p class="lock">계정이 없습니다. gh는 봇으로만 돕니다.</p>')
+    + (editable ? stGithubForm() : ''));
+}
+// One item per line (stGhListField); blank lines and the spaces around an item dropped.
+function stGhList(id) {
+  return ((document.getElementById(id) || {}).value || '').split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+}
+async function stSaveGithub() {
+  var editing = _stGhEditing;
+  var name = editing || ((document.getElementById('st-gh-name') || {}).value || '').trim();
+  if (!name) {
+    stStatus('계정 이름을 적으세요', true);
+    return;
+  }
+  var body = {
+    repos: stGhList('st-gh-repos'),
+    approveBases: stGhList('st-gh-approve-bases'),
+    approveAuthors: stGhList('st-gh-approve-authors'),
+    mergeBases: stGhList('st-gh-merge-bases'),
+    mergeAuthors: stGhList('st-gh-merge-authors'),
+    mergeMethods: stGhList('st-gh-merge-methods'),
+    requiredChecks: stGhList('st-gh-checks'),
+  };
+  var token = ((document.getElementById('st-gh-token') || {}).value || '').trim();
+  if (token) body.token = token;
+  if (editing) body.replace = true;
+  var r = await apiWrite('PUT', '/api/server-tools/github-accounts/' + encodeURIComponent(name), body);
+  var box = document.getElementById('st-gh-token');
+  if (box) box.value = '';
+  if (!r.ok) {
+    stStatus((r.status === 403 ? '권한이 없습니다: ' : '저장하지 못했습니다: ') + r.error, true);
+    return;
+  }
+  _stGhEditing = '';
+  stOk((r.data && r.data.created ? 'GitHub 계정을 추가했습니다: ' : 'GitHub 계정을 바꿨습니다: ') + name, r.data);
+  await loadServerTools();
+}
+function stEditGithub(btn) {
+  _stGhEditing = btn.getAttribute('data-name') || '';
+  renderServerTools();
+}
+function stCancelGithub() {
+  _stGhEditing = '';
+  renderServerTools();
+}
+async function stRemoveGithub(btn) {
+  var name = btn.getAttribute('data-name');
+  var ok = await confirmDialog({ title: 'GitHub 계정을 지울까요?', body: name + ' 계정의 GitHub 절이 config.json에서 빠지고, 이 계정만 쓰던 토큰 비밀도 지워집니다. gh 도구는 이 이름으로 더는 승인 · 머지하지 않습니다.', action: '지우기' });
+  if (!ok) return;
+  var r = await apiWrite('DELETE', '/api/server-tools/github-accounts/' + encodeURIComponent(name));
+  if (!r.ok) {
+    stStatus((r.status === 403 ? '권한이 없습니다: ' : '지우지 못했습니다: ') + r.error, true);
+    return;
+  }
+  if (_stGhEditing === name) _stGhEditing = '';
+  stOk('GitHub 계정을 지웠습니다: ' + name, r.data);
+  await loadServerTools();
 }
 async function stSetLevel(sel) {
   var tool = sel.getAttribute('data-tool');
