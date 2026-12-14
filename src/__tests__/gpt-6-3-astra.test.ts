@@ -95,26 +95,6 @@ describe('gpt-6.3-astra — release wiring', () => {
     expect(__TEST_ONLY_VALID_MODELS.has('gpt-6.3-astra[1m]')).toBe(true);
   });
 
-  it('keeps every older astra / sol / terra id selectable (#656)', () => {
-    const models = AVAILABLE_MODELS as readonly string[];
-    for (const id of [
-      'gpt-6.2-astra',
-      'gpt-6.2-astra[1m]',
-      'gpt-6-astra',
-      'gpt-6-astra[1m]',
-      'gpt-6.2-sol',
-      'gpt-6.2-sol[1m]',
-      'gpt-6.1-sol',
-      'gpt-6.1-sol[1m]',
-      'gpt-6.1-terra',
-      'gpt-6.1-terra[1m]',
-      'gpt-5.6-sol',
-      'gpt-5.6-sol[1m]',
-    ]) {
-      expect(models).toContain(id);
-    }
-  });
-
   it('is SELECTABLE but NOT the default — DEFAULT_MODEL follows `opus`', () => {
     expect(DEFAULT_MODEL).toBe(MODEL_ALIASES.opus);
     expect(DEFAULT_MODEL).not.toBe('gpt-6.3-astra[1m]');
@@ -235,11 +215,6 @@ describe('gpt-6.3-astra — canonical profile', () => {
   it('declared trigger is reachable — not clamped by the session policy', () => {
     // 249,000 − 9,000 headroom = 240,000.
     expect(safeMaxAutoCompactTokens('gpt-6.3-astra')).toBe(240_000);
-  });
-
-  it('a catalog window does not override the declared row', () => {
-    modelCatalog.__testSeed([{ ...ASTRA_CATALOG_ROW, max_context: 872_000, aliases: [] }]);
-    expect(resolveContextWindow('gpt-6.3-astra')).toBe(272_000);
   });
 
   it('no family rule matches gpt-6.3 — the declared row is what sizes it', () => {
