@@ -323,4 +323,18 @@ describe('buildLlmuxKeyDmText', () => {
     expect(text).toContain('lmk-x');
     expect(text).toContain('http://h:3456');
   });
+
+  it('puts the pool summary right under the key details (W13), and nothing there without one', () => {
+    const summary = '*내 구독 풀* — summary\n*1. Z* · 방식 default · 구독 1개';
+    const lines = buildLlmuxKeyDmText({ ...input, poolSummary: summary }).split('\n');
+    const server = lines.findIndex((l) => l.startsWith('• 서버:'));
+    const local = lines.indexOf('*로컬에서 Claude Code 실행하기*');
+    const at = lines.indexOf('*내 구독 풀* — summary');
+    expect(at).toBeGreaterThan(server);
+    expect(at).toBeLessThan(local);
+    expect(lines[at + 1]).toBe('*1. Z* · 방식 default · 구독 1개');
+
+    const without = buildLlmuxKeyDmText(input).split('\n');
+    expect(without[without.findIndex((l) => l.startsWith('• 서버:')) + 2]).toBe('*로컬에서 Claude Code 실행하기*');
+  });
 });

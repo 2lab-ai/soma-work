@@ -9,10 +9,15 @@ import {
   rotateTenantKey,
   type TenantKeyLease,
 } from '../../auth/llmux-tenant-keys';
+import { myPoolsForLease } from '../../auth/user-tenant-key';
+import { myPoolsDmText } from '../auth/builder';
 import { CommandParser } from '../command-parser';
 import { deliverImageCard, type FilesUploadClient, slackImageUploader } from '../slack-file-image';
 import { applyAuthMode, renderAuthCard } from '../z/topics/auth-topic';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
+
+/** How long the `key` DM waits for the person's pools before sending without them. */
+const KEY_DM_POOLS_TIMEOUT_MS = 2_000;
 
 /**
  * The slice of CommandDependencies the `key` DM path needs. Optional — the
@@ -104,6 +109,8 @@ export class AuthHandler implements CommandHandler {
     const card = await renderAuthCard({
       userId: user,
       issuedAt: Date.now(),
+      // The card goes to this channel: the sender's pools show only in their own bot DM (W13).
+      channel: ctx.channel,
       ...(client ? { uploadImage: slackImageUploader(client) } : {}),
     });
     await deliverImageCard(card, (blocks) =>
@@ -125,6 +132,10 @@ export class AuthHandler implements CommandHandler {
    *   one under the same llmux id; only the new secret is DMed. The address the
    *   DM advertises is resolved FIRST — rotating and then failing to say where
    *   to use the new key would only kill the old one.
+   *
+   * Both list the person's pools under the key details (W13), read with the
+   * key the DM carries at the daemon that issued it. A failed read is one line
+   * in the DM; it never holds the key back.
    */
   private async executeKey(ctx: CommandContext, mode: 'show' | 'rotate'): Promise<CommandResult> {
     const { user, channel, threadTs, say } = ctx;
@@ -220,6 +231,8 @@ export class AuthHandler implements CommandHandler {
       return { handled: true };
     }
 
+    // The DM waits on this read (after `key rotate` it carries the only copy of the new key): keep it short.
+    const pools = await myPoolsForLease(lease, { timeoutMs: KEY_DM_POOLS_TIMEOUT_MS });
     const meta = describeTenantKey(user);
     const dmText = buildLlmuxKeyDmText({
       secret: lease.secret,
@@ -229,6 +242,7 @@ export class AuthHandler implements CommandHandler {
       ...(meta?.issuedAtMs ? { issuedAtMs: meta.issuedAtMs } : {}),
       ...(meta?.rotatedAtMs ? { rotatedAtMs: meta.rotatedAtMs } : {}),
       ...(mode === 'rotate' ? { rotatedNow: true } : {}),
+      poolSummary: myPoolsDmText(pools, Date.now()),
     });
 
     // Secret-safe error boundary: `dmText` carries the plaintext key, so a

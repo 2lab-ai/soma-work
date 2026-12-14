@@ -146,12 +146,15 @@ async function rerenderCard(args: {
   // 200 even when Slack drops the blocks — that card stays text.
   const body = args.body as Parameters<typeof renderInPlace>[0]['body'];
   const pictureSurface = classifyRenderInPlaceSurface(body) === 'message';
+  const channel = cardSurface(args.body).channel;
   const card = await renderAuthCard({
     userId: args.userId,
     issuedAt: Date.now(),
     viewerMode: args.viewerMode,
     page: args.page,
     refreshUsage: args.refreshUsage,
+    // The clicker's pools show only when this card sits in their own bot DM (W13).
+    ...(channel ? { channel } : {}),
     ...(pictureSurface ? { uploadImage: slackImageUploader(args.client) } : {}),
   });
   if (args.banner) {

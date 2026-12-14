@@ -13,11 +13,14 @@ const logger = new Logger('LlmuxClient');
  *   - `POST /llmux/add-account` `{api_key,name?}` → add an api-key account
  *   - `POST /llmux/remove-account` `{name,confirm:true}` → remove an account
  *   - `POST /llmux/save-mode` `{until}`            → save mode on (epoch s) / off (null)
+ *   - `GET  /llmux/me`  (the user's own key)       → {@link LlmuxMe}
  *
  * Auth: these are CONTROL-plane endpoints, which multi-tenant llmux gates on an
  * admin credential for every peer — the loopback exemption applies to the data
  * plane only. We send `getLlmuxAdminKey()` as `x-api-key`; see its doc in
- * `auth-runtime.ts` for how the admin credential is resolved.
+ * `auth-runtime.ts` for how the admin credential is resolved. The one
+ * exception is `/llmux/me` ({@link fetchMyPools}), which a person's own issued
+ * key may read and which must never be asked with the admin key.
  *
  * Every method takes an optional `baseUrl` override (the Settings modal
  * validates a *candidate* URL before persisting); default is the live
@@ -138,7 +141,8 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 async function request<T>(
   method: 'GET' | 'POST',
   pathName: string,
-  opts?: { baseUrl?: string; body?: unknown; timeoutMs?: number },
+  /** `apiKey`: send this credential instead of the admin one (a user's own key, {@link fetchMyPools}). */
+  opts?: { baseUrl?: string; body?: unknown; timeoutMs?: number; apiKey?: string },
 ): Promise<T> {
   const settings = getLlmuxSettings();
   const base = (opts?.baseUrl ?? settings.baseUrl).replace(/\/+$/, '');
@@ -165,7 +169,10 @@ async function request<T>(
         // Settings modal's candidate probe) can address another host while the
         // persisted setting is still loopback, and the local llmux config's key
         // must never leave this machine.
-        'x-api-key': getLlmuxAdminKey(base),
+        //
+        // A caller that brings its own key (`fetchMyPools`, a user's issued
+        // key) sends that one and never resolves the admin credential.
+        'x-api-key': opts?.apiKey ?? getLlmuxAdminKey(base),
       },
       body: opts?.body === undefined ? undefined : JSON.stringify(opts.body),
       signal: controller.signal,
@@ -266,6 +273,101 @@ export async function addLlmuxAccount(args: {
  */
 export async function setLlmuxSaveMode(until: number | null): Promise<{ ok: boolean; save_mode: LlmuxSaveMode }> {
   return request('POST', '/llmux/save-mode', { body: { until } });
+}
+
+/**
+ * One subscription of a pool as `GET /llmux/me` shows it to the key's holder
+ * (llmux account-lending trace T4).
+ */
+export interface LlmuxMeMember {
+  /** `<group> #<n>` for a non-admin key (no account name or email reaches it); the account name for an admin key. */
+  label: string;
+  group: string;
+  /** llmux's short plan label (`max20`, `pro`, …); null when unknown. */
+  plan: string | null;
+  /** Weekly used fraction 0–1; null without a reading, 0 once the window has reset. */
+  used: number | null;
+  /** Weekly reset, epoch seconds; null without a reading and once it has passed. */
+  resets_at: number | null;
+  /** `ready` · `active` · `paused` · `cooling down` · `loan ended` · `login failed` · `spent` · `stale`. */
+  state: string;
+  /** This subscription is its lane's current one. */
+  current: boolean;
+  /** Loan end, epoch seconds; null when the subscription is not lent. */
+  until: number | null;
+}
+
+export interface LlmuxMePool {
+  /** `key:<id>`, a pool name, or `shared`. */
+  pool: string;
+  /** The key's name, the pool name, or `global`. */
+  label: string;
+  /** The mode the pool's lanes select in (`default`, `round-robin`). */
+  mode: string;
+  members: LlmuxMeMember[];
+}
+
+/** `GET /llmux/me` — the pools one issued key is served from. */
+export interface LlmuxMe {
+  key: { id: string; name: string };
+  /** Walk order: the key's own pool, its extra pools, `shared` last. */
+  order: LlmuxMePool[];
+  /**
+   * The last request a subscription served for this key (status < 400), null
+   * before the first. `pool_label` is null when that pool has since left the
+   * key's order; `member` is null when that subscription has since left the pool.
+   */
+  last_served: { at: number; group: string; pool_label: string | null; member: string | null } | null;
+}
+
+/** {@link fetchMyPools} outcome. `unsupported`: the daemon has no `/llmux/me`. */
+export type MyPoolsResult = { kind: 'ok'; me: LlmuxMe } | { kind: 'unsupported' };
+
+const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
+
+/**
+ * The refusal a daemon older than `/llmux/me` gives a non-admin key on every
+ * `/llmux/*` path — its admin gate answers before any route exists.
+ */
+const ADMIN_GATE_MESSAGE = 'admin credential required for llmux control endpoints';
+
+/**
+ * `GET /llmux/me` with `tenantKey` — a person's own issued key — at `baseUrl`,
+ * the daemon that issued it. Never sends the admin key: an empty key is
+ * refused before any request.
+ *
+ * A daemon without the endpoint reads as `unsupported`: 404, or the older
+ * daemon's admin-gate 403 ({@link ADMIN_GATE_MESSAGE}). A daemon with the
+ * endpoint answers 403 only for a request it treats as keyless — on loopback
+ * that includes a key it does not know (rotated outside soma-work) — so any
+ * other 403 throws like 401 (revoked or suspended), a timeout or a malformed
+ * body: {@link LlmuxClientError} with the status, as the other calls do.
+ */
+export async function fetchMyPools(
+  baseUrl: string,
+  tenantKey: string,
+  opts?: { timeoutMs?: number },
+): Promise<MyPoolsResult> {
+  if (!tenantKey.trim()) throw new LlmuxClientError("llmux GET /llmux/me needs the user's own key");
+  let payload: unknown;
+  try {
+    payload = await request<unknown>('GET', '/llmux/me', { baseUrl, apiKey: tenantKey, timeoutMs: opts?.timeoutMs });
+  } catch (err) {
+    if (err instanceof LlmuxClientError) {
+      if (err.status === 404) return { kind: 'unsupported' };
+      if (err.status === 403 && err.message.includes(ADMIN_GATE_MESSAGE)) return { kind: 'unsupported' };
+    }
+    throw err;
+  }
+  if (!isObject(payload) || !Array.isArray(payload.order)) {
+    throw new LlmuxClientError('llmux GET /llmux/me → 200 without an order list');
+  }
+  const order = payload.order.filter(isObject).map((pool) => ({
+    ...pool,
+    members: Array.isArray(pool.members) ? pool.members.filter(isObject) : [],
+  }));
+  const lastServed = isObject(payload.last_served) ? payload.last_served : null;
+  return { kind: 'ok', me: { ...payload, order, last_served: lastServed } as unknown as LlmuxMe };
 }
 
 /** `POST /llmux/remove-account` — remove an account. `confirm:true` is mandatory (llmux refuses silent deletes). */

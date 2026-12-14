@@ -13,6 +13,9 @@
  *   ├ paged accounts: remaining percent, local reset time, cooldown + usage
  *   │   explicit admin mode: [Switch] [Remove] / overview: read-only details
  *   │   (image card overview: none — [📋 계정별 리포트] posts them as a picture)
+ *   ├ 내 구독 풀 (overview only, W13): the viewer's own pools in walk order,
+ *   │   each subscription's state / remaining / reset / loan end, and the last
+ *   │   request served for them — or one line saying why it is not shown
  *   └ navigation: [Refresh] [📋 계정별 리포트] [Previous/Next] [Admin mode/Overview]
  *       [Add account], settings and backend controls need explicit admin mode
  *
@@ -30,8 +33,19 @@
  */
 
 import type { AuthRuntimeState } from '../../auth/auth-runtime';
-import type { LlmuxAccount, LlmuxStatus } from '../../auth/llmux-client';
-import { accountLines, authText, groupAccounts, groupSummary, providerName } from './capacity';
+import type { LlmuxAccount, LlmuxMe, LlmuxMeMember, LlmuxMePool, LlmuxStatus } from '../../auth/llmux-client';
+import type { MyPoolsView } from '../../auth/user-tenant-key';
+import {
+  accountLines,
+  authText,
+  durationUntil,
+  groupAccounts,
+  groupSummary,
+  providerName,
+  utcFallback,
+} from './capacity';
+
+export type { MyPoolsView } from '../../auth/user-tenant-key';
 
 export { collectScopedWindows } from './capacity';
 
@@ -52,6 +66,8 @@ export interface AuthCardInput {
   nowMs: number;
   /** Uploaded summary infographic. Present → the picture replaces the text summary (and, on the overview, the account list). */
   summaryImage?: { fileId: string; altText: string };
+  /** The viewer's own pools (`GET /llmux/me`, W13). Shown on the overview only; absent → nothing. */
+  myPools?: MyPoolsView;
 }
 
 /** Mask a secret for display: last 4 chars only (`••••ocal`). */
@@ -304,6 +320,9 @@ export function buildAuthCardBlocks(input: AuthCardInput): ZBlock[] {
     });
   }
 
+  // ── the viewer's own pools (overview only — the admin card is unchanged) ──
+  if (input.myPools && viewerMode !== 'admin') blocks.push(...buildMyPoolsBlocks(input.myPools, nowMs));
+
   // ── footer actions ──────────────────────────────────────────────
   const footer: ZBlock[] = [];
   if (viewerMode === 'admin') {
@@ -330,6 +349,120 @@ export function buildAuthCardBlocks(input: AuthCardInput): ZBlock[] {
     });
   }
   return blocks;
+}
+
+/* ------------------------------------------------------------------ *
+ * 내 구독 풀 — the viewer's own pools (W13)
+ * ------------------------------------------------------------------ */
+
+/** llmux's member states (trace T4 3c) in the card's words; an unknown word shows as llmux wrote it. */
+const MEMBER_STATE: Record<string, string> = {
+  ready: '사용 가능',
+  active: '사용 중',
+  paused: '일시정지',
+  'cooling down': '쿨다운',
+  'loan ended': '대여 끝남',
+  'login failed': '로그인 실패',
+  spent: '주간 소진',
+  stale: '측정 오래됨',
+};
+
+/** Why there is no pool view — the one plain line shown instead. */
+const MY_POOLS_REASON: Record<Exclude<MyPoolsView['kind'], 'ok'>, string> = {
+  'dm-only': '내 구독 풀은 봇과의 DM에서 `auth`로 볼 수 있습니다.',
+  'not-llmux': 'llmux 모드가 아니어서 내 구독 풀을 표시하지 않습니다.',
+  'no-key': '아직 llmux 키가 없습니다 — 첫 작업 때 발급됩니다.',
+  unsupported: '이 llmux는 풀 보기를 지원하지 않습니다.',
+  rejected: 'llmux가 내 키를 받지 않아(폐기·정지·교체) 구독 풀을 표시하지 않습니다.',
+  error: '구독 풀을 불러오지 못했습니다.',
+};
+
+/** Pool sections on the card; the rest is counted in one line (a key has its own pool, a few extras and `global`). */
+const MY_POOLS_MAX_SECTIONS = 6;
+
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+/** Epoch seconds a Date can hold (`toISOString` throws past ±8.64e12 s) — anything else is not shown. */
+const epochSecs = (value: unknown): value is number => finite(value) && value > 0 && value < 8.64e12;
+
+/** A Slack date token for `epoch`; the UTC text is the fallback. */
+const dateToken = (epoch: number, format: string): string =>
+  `<!date^${Math.floor(epoch)}^${format}|${utcFallback(Math.floor(epoch))}>`;
+
+/**
+ * One subscription: marker (▶ = its lane's current), label, plan, state,
+ * weekly remaining (1 − used), time to the weekly reset, loan end. Parts are
+ * joined with ` · ` so each one is a catalog entry of its own.
+ */
+function memberLine(member: LlmuxMeMember, nowMs: number): string {
+  const plan = typeof member.plan === 'string' && member.plan ? ` (${authText(member.plan)})` : '';
+  const parts = [
+    `${member.current === true ? '▶' : '•'} *${authText(String(member.label))}*${plan}`,
+    MEMBER_STATE[String(member.state)] ?? authText(String(member.state)),
+  ];
+  parts.push(
+    finite(member.used) ? `남은 ${Math.round((1 - Math.min(1, Math.max(0, member.used))) * 100)}%` : '남은 양 미제공',
+  );
+  if (epochSecs(member.resets_at) && member.resets_at > nowMs / 1000)
+    parts.push(`리셋 ${durationUntil(member.resets_at, nowMs)} 후`);
+  if (epochSecs(member.until)) parts.push(`대여 기한 ${dateToken(member.until, '{date_short_pretty} {time}')}`);
+  return parts.join(' · ');
+}
+
+/** A pool's head line (walk position, label, mode, size) and its subscriptions. */
+function poolText(pool: LlmuxMePool, index: number, nowMs: number): string {
+  const count = pool.members.length;
+  const head = [
+    `*${index + 1}. ${authText(String(pool.label))}*`,
+    `방식 ${authText(String(pool.mode))}`,
+    count ? `구독 ${count}개` : '구독 없음',
+  ].join(' · ');
+  return [head, ...pool.members.map((member) => memberLine(member, nowMs))].join('\n');
+}
+
+/** "마지막 처리: <pool> · <member> · <time ago>" — Slack renders the `{ago}` token in the reader's language. */
+function lastServedLine(me: LlmuxMe): string {
+  const served = me.last_served;
+  if (!served) return '마지막 처리: 아직 없음';
+  const pool = typeof served.pool_label === 'string' && served.pool_label ? authText(served.pool_label) : '';
+  const parts = [
+    pool ? `마지막 처리: ${pool}` : '마지막 처리: 지금 순서에 없는 풀',
+    typeof served.member === 'string' && served.member ? authText(served.member) : '풀에서 빠진 구독',
+  ];
+  if (epochSecs(served.at)) parts.push(dateToken(served.at, '{ago}'));
+  return parts.join(' · ');
+}
+
+const MY_POOLS_TITLE = '*내 구독 풀* — 요청은 1번 풀부터 순서대로 시도합니다 · ▶ 지금 쓰는 구독';
+
+/**
+ * The viewer's pools as card blocks: title, one section per pool in walk
+ * order, then the last served request. Anything but `ok` is one plain line
+ * saying why there is no pool view.
+ */
+export function buildMyPoolsBlocks(view: MyPoolsView, nowMs: number): ZBlock[] {
+  if (view.kind !== 'ok')
+    return [{ type: 'context', elements: [{ type: 'mrkdwn', text: MY_POOLS_REASON[view.kind] }] }];
+  const pools = view.me.order.map((pool, i) => poolText(pool, i, nowMs));
+  const shown = pools.slice(0, MY_POOLS_MAX_SECTIONS);
+  const blocks: ZBlock[] = [
+    { type: 'divider' },
+    { type: 'section', text: { type: 'mrkdwn', text: MY_POOLS_TITLE } },
+    ...shown.map((text): ZBlock => ({ type: 'section', text: { type: 'mrkdwn', text: boundedText(text) } })),
+  ];
+  if (pools.length > shown.length)
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `…외 ${pools.length - shown.length}개 풀` }] });
+  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: lastServedLine(view.me) }] });
+  return blocks;
+}
+
+/** The same summary as plain message text — what the `key` DM puts under the key details. Same pool cap as the card. */
+export function myPoolsDmText(view: MyPoolsView, nowMs: number): string {
+  if (view.kind !== 'ok') return MY_POOLS_REASON[view.kind];
+  const pools = view.me.order;
+  const shown = pools.slice(0, MY_POOLS_MAX_SECTIONS).map((pool, i) => poolText(pool, i, nowMs));
+  const more = pools.length > shown.length ? [`…외 ${pools.length - shown.length}개 풀`] : [];
+  return [MY_POOLS_TITLE, ...shown, ...more, lastServedLine(view.me)].join('\n');
 }
 
 /** Message block budget for the text report (Slack caps a message at 50). */
