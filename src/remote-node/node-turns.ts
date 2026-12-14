@@ -343,7 +343,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
     prepare(request: NodeTurnRequest): PreparedNodeTurn {
       const { placement, sessionKey } = request;
       // #1533 — the node as registered: the card's folder goes relative to its work root, and its owner's sandbox
-      // switch applies to the owner's own turns only (D3 · R16).
+      // switch — or the owner's main sandbox-off setting (main parity) — applies to the owner's own turns only (D3 · R16).
       const row = options.nodes(placement.nodeId);
       if (!row || row.revokedAt !== undefined) throw new NodeTurnUnavailableError('배치된 노드가 등록부에 없습니다');
       // #1534 (V5.5) — the node's owner must be the session's: never someone else's card on a personal node.
@@ -367,7 +367,10 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
       const cwd = checkout !== undefined ? checkout.path : cardFolder;
       // The owner's own turn: its known speaker is the owner (a turn nobody known said has none — review R1 of #1553).
       const ownerTurn = request.speaker !== undefined && request.speaker === row.owner;
-      const sandbox: 'on' | 'off' = row.sandboxOff === true && ownerTurn ? 'off' : 'on';
+      // Main parity — the owner's main-host sandbox setting reaches the node as the node's own switch does (either one
+      // turns it off); still the owner's own turn only (R16).
+      const sandbox: 'on' | 'off' =
+        ownerTurn && (row.sandboxOff === true || request.speakerSandboxOff === true) ? 'off' : 'on';
       // #1533 — the profile: the plugins by content hash (their bytes kept here for this turn's `profile-read`), the
       // uploads by an id of this turn. A plugin that cannot be bundled refuses the turn — never one without it.
       const bundles = new Map<string, Buffer>();

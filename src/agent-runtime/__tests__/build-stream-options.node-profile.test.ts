@@ -250,6 +250,25 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect(p.prepare.mock.calls[0][0].speaker).toBeUndefined();
   });
 
+  it('main parity: the speaker’s main sandbox-off setting goes to the port (it applies it on the owner’s own turn)', async () => {
+    const off = vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
+    try {
+      const p = port('off');
+      await build(p);
+      expect(p.prepare.mock.calls[0][0].speakerSandboxOff).toBe(true);
+    } finally {
+      off.mockRestore();
+    }
+    const on = vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(false);
+    try {
+      const p = port('on');
+      await build(p);
+      expect(p.prepare.mock.calls[0][0].speakerSandboxOff).toBeUndefined();
+    } finally {
+      on.mockRestore();
+    }
+  });
+
   it('review R1 of #1553 (P2): a turn that is not the node owner’s keeps the default network allowlist, whatever its speaker set', async () => {
     const off = vi.spyOn(userSettingsStore, 'getUserNetworkDisabled').mockReturnValue(true);
     try {

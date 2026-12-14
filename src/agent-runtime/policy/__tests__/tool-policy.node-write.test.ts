@@ -157,12 +157,20 @@ describe('the node card’s MCP explicit allow list (#1534 comment)', () => {
     }
   });
 
-  it('a tool off the list is asked, on the owner’s turn too', () => {
-    expect(evaluateToolPolicy('mcp__model-command__run', { commandId: 'X' }, hook(true)).decision).toBe('ask');
-    expect(evaluateToolPolicy('mcp__slack-mcp__send_thread_message', { text: 'x' }, hook(true)).decision).toBe('ask');
+  it('a tool off the list is asked on the owner’s legacy turn (in auto and bypass the owner’s turn runs it, main parity)', () => {
+    const legacy = { mode: 'legacy' } as const;
+    expect(evaluateToolPolicy('mcp__model-command__run', { commandId: 'X' }, hook(true, legacy)).decision).toBe('ask');
+    expect(evaluateToolPolicy('mcp__slack-mcp__send_thread_message', { text: 'x' }, hook(true, legacy)).decision).toBe(
+      'ask',
+    );
     // Near misses of a listed name are off the list.
-    expect(evaluateToolPolicy(`${listed}x`, {}, hook(true)).decision).toBe('ask');
-    expect(evaluateToolPolicy(listed.toUpperCase(), {}, hook(true)).decision).toBe('ask');
+    expect(evaluateToolPolicy(`${listed}x`, {}, hook(true, legacy)).decision).toBe('ask');
+    expect(evaluateToolPolicy(listed.toUpperCase(), {}, hook(true, legacy)).decision).toBe('ask');
+    for (const mode of ['auto', 'bypass'] as const) {
+      const r = evaluateToolPolicy('mcp__slack-mcp__send_thread_message', { text: 'x' }, hook(true, { mode }));
+      expect(r.decision, mode).toBe('allow');
+      expect(r.reason).toMatch(/runs as on the main host/);
+    }
   });
 
   it('the tiers’ deny still wins over the list (a revoked grant, a plan not started)', () => {

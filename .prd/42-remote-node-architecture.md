@@ -332,7 +332,8 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
   allow                        → 통과(tool, d), 훅 allow                      ← (a) 정적 allow
   classify → 분류기 allow      → 통과(tool, d), 훅 allow                      ← (a) 파이프라인 ③의 allow
   classify → 분류기 ask        → 승인 대기(tool, d), 훅 ask
-  pass                         → 노드 카드 케이스가 ask로 → 승인 대기(tool, d), 훅 ask    ← legacy · auto · bypass 모두
+  pass                         → 노드 카드 케이스가 ask로 → 승인 대기(tool, d), 훅 ask    ← 남의 턴은 모든 모드, 주인 턴은 legacy
+  pass (주인 턴, auto · bypass) → 노드 카드 케이스가 allow로 → 통과(tool, d), 훅 allow  ← 메인 동등(아래)
 
 권한 프롬프트 (permission-prompt · canUseTool) 요청 (tool, input)
   승인 대기(tool, d) 없음      → 사람에게 묻지 않고 deny
@@ -386,6 +387,14 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
   PR은 이 표와 Lean · 벡터 · `tool-policy.node-write.test.ts`를 함께 고친다. 시험: `node-dispatch.real-cli.test.ts`(주인 턴의 목록 도구
   승인 없이 정확히 1회 · 같은 호출이 관리자 턴이면 ask · 목록 밖 ask) · `tool-policy.node-write.test.ts` · `ProofsNodeCard.lean`
   (`hook_list_allows` · `hook_other_turn_ignores_list` · `hook_allow_source`).
+- **메인 동등(소유자 2026-12-14: "메인에 설정한 세팅 그대로 적용"):** 노드 주인 자신의 턴이 auto · bypass 모드면 훅에서 `pass`는
+  `allow`다(그 통과 기록을 종단이 1회 소비) — 메인 호스트에서 같은 `pass`를 SDK가 `bypassPermissions`로 묻지 않고 돌리는 것과 같다.
+  목록(위 표)은 legacy 주인 턴에도 그대로 허용한다. 남의 턴(관리자 턴 D4 · 남이 말한 스레드)은 모든 모드에서 `ask` — 노드 주인이 남의
+  권한(모드)을 빌리지 못한다(R16). 노드가 위조한 훅 호출로 얻는 것은 주인 자신의 권한뿐이고, 그것은 메인 카드에서 같은 모드로 이미
+  묻지 않고 도는 것이다. 종단은 바뀌지 않는다(기록 없는 `pass`는 거절). 정책의 거절(grant · 비밀 · 계획 대기 · 쓰기 경계)은 여전히
+  먼저다. Lean `nodeCard`의 `mode` 인자 · `hook_owner_mode_allows` · `hook_owner_legacy_asks` · `hook_allow_source`. 시험:
+  `tool-policy.node-card.test.ts`(main parity) · `build-stream-options.node-mcp.test.ts` · `node-dispatch.real-cli.test.ts`(주인
+  bypass 턴: 목록 밖 도구도 승인 없이 1회) · `node-mcp.real-cli.test.ts`(승인 · 거절 횟수는 legacy 주인 턴으로).
 - 종단은 기다린 뒤마다 턴을 다시 본다(파일 다리가 파일을 가져오는 동안 · 실제 서버가 뜨는 동안 턴이 끝나면 호출 0회, 그 사이 뜬
   서버는 닫는다). 한 `mcp` 프레임에 못 싣는 답(4 MiB 초과)은 보내지 않고 오류로 답한다(`tools/call`은 도구 오류).
   spawn 프레임의 비밀 값 목록에는 중계 서버의 headers 값 전부(인증 방식 뒤 자격만도)와 env 값 전부가 들어간다(기본 비밀 — 이름이 자격 같지 않은 `DATABASE_URL`도) — 빌더가 식별자 · 경로 · 컨텍스트로 채우는 이름(`BUILDER_NON_SECRET_ENV_NAMES`, `SOMA_REQUESTER` 등)만 뺀다(넣으면 모든 Slack 노드 턴이 거절된다).

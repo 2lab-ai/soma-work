@@ -186,14 +186,28 @@ describe('buildStreamOptions — the node card’s MCP list at the hook (#1534)'
 });
 
 describe('buildStreamOptions — a node card’s hook records its clearances (R4)', () => {
-  it('a pass is an ask on a node card, in every mode — and the call is put to the person as a pending record', async () => {
+  it('on anyone else’s turn a pass is an ask, in every mode — and the call is put to the person as a pending record', async () => {
     for (const mode of ['auto', 'bypass', 'legacy'] as const) {
-      const { options, clearances } = await placed(mode, {});
+      const { options, clearances } = await placed(mode, {}, {}, false);
       const out = await hookOf(options)('mcp__slack-mcp__send_file', { file_path: '/x' });
       expect(out.hookSpecificOutput?.permissionDecision, mode).toBe('ask');
       expect(clearances.pend).toHaveBeenCalledWith('mcp__slack-mcp__send_file', { file_path: '/x' });
       expect(clearances.clear).not.toHaveBeenCalled();
     }
+  });
+
+  it('on the node owner’s own turn a pass runs as on the main host in auto and bypass (a clearance), legacy asks', async () => {
+    for (const mode of ['auto', 'bypass'] as const) {
+      const { options, clearances } = await placed(mode, {});
+      const out = await hookOf(options)('mcp__slack-mcp__send_file', { file_path: '/x' });
+      expect(out.hookSpecificOutput?.permissionDecision, mode).toBe('allow');
+      expect(clearances.clear).toHaveBeenCalledWith('mcp__slack-mcp__send_file', { file_path: '/x' });
+      expect(clearances.pend).not.toHaveBeenCalled();
+    }
+    const { options, clearances } = await placed('legacy', {});
+    const out = await hookOf(options)('mcp__slack-mcp__send_file', { file_path: '/x' });
+    expect(out.hookSpecificOutput?.permissionDecision).toBe('ask');
+    expect(clearances.pend).toHaveBeenCalledWith('mcp__slack-mcp__send_file', { file_path: '/x' });
   });
 
   it('a policy allow is recorded as a clearance', async () => {

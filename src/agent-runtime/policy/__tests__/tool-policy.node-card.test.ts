@@ -73,6 +73,65 @@ describe('evaluateToolPolicy — the node-card case at the hook (V4b.5)', () => 
   });
 });
 
+describe('evaluateToolPolicy — the node owner’s own turn runs as on the main host (main parity)', () => {
+  const OWNER_HOOK: NodeTurnStage = { at: 'hook', ownerTurn: true };
+  /** Tools the tiers pass in auto and bypass: an MCP call, a skill, the writers outside the native list. */
+  const PASSED = [MCP_TOOL, 'mcp__slack-mcp__send_thread_message', 'mcp__server-tools__db_query', 'Skill', 'Artifact'];
+
+  it('auto and bypass: a call the tiers pass is allowed at the hook, as the main host’s SDK runs it unasked', () => {
+    for (const mode of ['auto', 'bypass'] as const) {
+      for (const isAdmin of [false, true]) {
+        for (const tool of PASSED) {
+          expect(tiers(tool, {}, { mode, isAdmin }).decision, `${mode}/${tool}`).toBe('pass');
+          const r = evaluateToolPolicy(tool, {}, onNode(OWNER_HOOK, { mode, isAdmin }));
+          expect(r, `${mode}/${isAdmin}/${tool}`).toEqual({
+            decision: 'allow',
+            reason: `node-card: ${tool} on node node_a runs as on the main host (${mode}, the node owner’s own turn)`,
+          });
+        }
+      }
+    }
+  });
+
+  it('legacy: the owner is asked, as the SDK asks every call on the main host', () => {
+    for (const tool of PASSED) {
+      expect(evaluateToolPolicy(tool, {}, onNode(OWNER_HOOK, { mode: 'legacy' })).decision, tool).toBe('ask');
+    }
+  });
+
+  it('anyone else’s turn (an admin’s instruction, R16) is asked in every mode — the node owner never borrows it', () => {
+    for (const mode of ['legacy', 'auto', 'bypass'] as const) {
+      for (const stage of [HOOK, { at: 'hook', ownerTurn: false } as const]) {
+        for (const isAdmin of [false, true]) {
+          const r = evaluateToolPolicy(MCP_TOOL, {}, onNode(stage, { mode, isAdmin }));
+          expect(r.decision, `${mode}/${isAdmin}`).toBe('ask');
+        }
+      }
+    }
+  });
+
+  it('the tiers still decide first on the owner’s turn: their deny and classify stand', () => {
+    const denied = onNode(OWNER_HOOK, { checkMcpToolPermission: () => 'no grant' });
+    expect(evaluateToolPolicy(MCP_TOOL, {}, denied)).toEqual(
+      tiers(MCP_TOOL, {}, { checkMcpToolPermission: () => 'no grant' }),
+    );
+    expect(evaluateToolPolicy(MCP_TOOL, {}, denied).decision).toBe('deny');
+    const classify = evaluateToolPolicy('Bash', { command: DANGEROUS }, onNode(OWNER_HOOK, { mode: 'auto' }));
+    expect(classify.decision).toBe('classify');
+    expect(evaluateToolPolicy('Write', { file_path: '/w/a', content: '' }, onNode(OWNER_HOOK)).decision).toBe('deny');
+  });
+
+  it('an endpoint is unchanged: without the hook’s record the call is refused, on the owner’s turn too', () => {
+    for (const mode of ['auto', 'bypass'] as const) {
+      expect(evaluateToolPolicy(MCP_TOOL, {}, onNode(endpoint(null), { mode })).decision).toBe('deny');
+      expect(evaluateToolPolicy(MCP_TOOL, {}, onNode(endpoint('rec-1'), { mode }))).toMatchObject({
+        decision: 'allow',
+        clearance: 'rec-1',
+      });
+    }
+  });
+});
+
 describe('evaluateToolPolicy — the node-card case at an endpoint (V4b.5)', () => {
   it('a clearance record makes an allow that names it — even when the tiers allow outright', () => {
     for (const mode of ['legacy', 'auto', 'bypass'] as const) {
