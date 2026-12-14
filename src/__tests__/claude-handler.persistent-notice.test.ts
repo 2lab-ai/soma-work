@@ -4,7 +4,7 @@
  * handler sends the block the way Codex's world state does — once per conversation, compaction epoch and deadline
  * window — marks it when the CLI takes the turn (`system/init`), and takes it back once the session leaves the mode.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { queryMock, mode } = vi.hoisted(() => ({
   queryMock: vi.fn(),
@@ -40,8 +40,13 @@ const SID = 'a1b2c3d4-0000-4000-8000-000000000001';
 const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SLACK = { user: 'U1', channel: 'C1', threadTs: '1.1' } as never;
 
-/** One turn of a fake CLI: records the opening content; opens the turn (`system/init`) unless told not to. */
-function installTurn(openings: string[], opts: { opens?: boolean } = {}): void {
+type TurnShape = { opens?: boolean; compacts?: boolean; answers?: boolean };
+
+/**
+ * One turn of a fake CLI: records the opening content; opens the turn (`system/init`) unless told not to; can compact
+ * inside the turn, or stop before answering (no result echoing the opening).
+ */
+function installTurn(openings: string[], opts: TurnShape = {}): void {
   queryMock.mockImplementationOnce(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
     const inputs = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
     const gen = (async function* () {
@@ -49,6 +54,8 @@ function installTurn(openings: string[], opts: { opens?: boolean } = {}): void {
       openings.push(opening.message.content);
       if (opts.opens !== false)
         yield { type: 'system', subtype: 'init', session_id: SID, model: 'claude-test', tools: [] };
+      if (opts.compacts) yield { type: 'system', subtype: 'compact_boundary', session_id: SID, compact_metadata: {} };
+      if (opts.answers === false) throw new Error('the CLI stopped before answering');
       yield {
         type: 'result',
         subtype: opts.opens === false ? 'error_during_execution' : 'success',
@@ -67,9 +74,15 @@ function installTurn(openings: string[], opts: { opens?: boolean } = {}): void {
   });
 }
 
-async function turn(handler: ClaudeHandler, session: any, m: typeof mode.current, openings: string[], opens = true) {
+async function turn(
+  handler: ClaudeHandler,
+  session: any,
+  m: typeof mode.current,
+  openings: string[],
+  shape: boolean | TurnShape = true,
+) {
   mode.current = m;
-  installTurn(openings, { opens });
+  installTurn(openings, typeof shape === 'boolean' ? { opens: shape } : shape);
   try {
     for await (const _ of handler.streamQuery('hi', session, undefined, undefined, SLACK, 'C1:1.1')) {
       // consume
@@ -82,8 +95,15 @@ async function turn(handler: ClaudeHandler, session: any, m: typeof mode.current
 const newSession = (): any => ({ ownerId: 'U1', channelId: 'C1', threadTs: '1.1', compactionCount: 0 });
 const handler = () => new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
 
+// A fixed clock: a run that crossed 00:00 or 12:00 UTC would move the deadline between two turns (review round 3).
+const NOW = Date.parse('2026-12-14T13:54:00Z');
+
 describe('ClaudeHandler — the persistent block, by conversation state', () => {
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  });
   afterEach(() => {
+    vi.restoreAllMocks();
     queryMock.mockReset();
     mode.current = 'off';
   });
@@ -94,9 +114,9 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     const openings: string[] = [];
     await turn(h, session, 'emulated', openings);
     expect(openings[0].startsWith('hi\n\n<persistent_mode>\n# Instructions')).toBe(true);
-    expect(openings[0]).toContain(`The task deadline is ${persistentDeadline(Date.now())}.`);
+    expect(openings[0]).toContain(`The task deadline is ${persistentDeadline(NOW)}.`);
     // Marked when the CLI opened the turn, for the conversation it opened.
-    expect(session.persistentNotice).toEqual({ deadline: persistentDeadline(Date.now()), sessionId: SID, epoch: 0 });
+    expect(session.persistentNotice).toEqual({ deadline: persistentDeadline(NOW), sessionId: SID, epoch: 0 });
 
     await turn(h, session, 'emulated', openings);
     expect(openings[1]).toBe('hi');
@@ -117,7 +137,7 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     await turn(h, session, 'emulated', openings);
     await turn(h, session, 'off', openings, false);
     expect(openings[1]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
-    expect(session.persistentNotice.deadline).toBe(persistentDeadline(Date.now()));
+    expect(session.persistentNotice.deadline).toBe(persistentDeadline(NOW));
     await turn(h, session, 'off', openings);
     expect(openings[2]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
   });
@@ -139,7 +159,7 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     const session: any = {
       ...newSession(),
       sessionId: SID,
-      persistentNotice: { deadline: persistentDeadline(Date.now()), sessionId: SID, epoch: 0 },
+      persistentNotice: { deadline: persistentDeadline(NOW), sessionId: SID, epoch: 0 },
       contextAnchor: anchorOf(9),
       pendingRewind: { anchor: anchorOf(5), label: '입력 직전', requestedAt: 500, requestedBy: 'U1', source: 'input' },
     };
@@ -166,7 +186,7 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     const session: any = {
       ...newSession(),
       sessionId: SID,
-      persistentNotice: { deadline: persistentDeadline(Date.now()), sessionId: SID, epoch: 0 },
+      persistentNotice: { deadline: persistentDeadline(NOW), sessionId: SID, epoch: 0 },
       contextAnchor: anchorOf(9),
       pendingRewind: { anchor: anchorOf(3), label: '입력 직전', requestedAt: 500, requestedBy: 'U1', source: 'input' },
     };
@@ -182,6 +202,28 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     const openings: string[] = [];
     await turn(h, session, 'emulated', openings, false);
     expect(session.persistentNotice).toBeUndefined();
+    await turn(h, session, 'emulated', openings);
+    expect(openings[1]).toContain('<persistent_mode>');
+  });
+
+  // Review round 3 of #1661: the mark is set when the CLI answers the opening message, at the epoch it was sent in.
+  it('a turn the CLI opened but never answered leaves no mark: the next turn sends the block', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings, { answers: false });
+    expect(session.persistentNotice).toBeUndefined();
+    await turn(h, session, 'emulated', openings);
+    expect(openings[1]).toContain('<persistent_mode>');
+  });
+
+  it('a compaction inside the turn that carried the block: the next turn sends it again', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings, { compacts: true });
+    expect(session.compactionCount).toBe(1);
+    expect(session.persistentNotice.epoch).toBe(0);
     await turn(h, session, 'emulated', openings);
     expect(openings[1]).toContain('<persistent_mode>');
   });

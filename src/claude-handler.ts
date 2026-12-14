@@ -1827,10 +1827,13 @@ export class ClaudeHandler implements TurnSteeringPort {
     // it opens the turn, so the context did not move and nothing may be stamped later.
     let rewindStamps: ContextRewindRecord[] | undefined;
     /**
-     * The persistent-mode mark this turn leaves once the CLI takes it (`persistentTurnNotice`): `{ deadline }` — the
-     * block went with it; `{}` — the note taking it back; `null` — dropped; undefined — unchanged.
+     * The persistent-mode mark this turn leaves once the CLI answers its opening message (`persistentTurnNotice`):
+     * `{ deadline }` — the block went with it; `{}` — the note taking it back; `null` — dropped; undefined — unchanged.
+     * `epoch` is the compaction count when the message was sent: a compaction inside the turn may summarize it away.
      */
-    let pendingPersistentMark: { deadline?: string } | null | undefined;
+    let pendingPersistentMark: { mark: { deadline?: string } | null; epoch: number } | undefined;
+    /** The CLI opened this turn (`system/init` on the main thread) — a result before that proves no message recorded. */
+    let persistentTurnOpened = false;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
     try {
       try {
@@ -2019,7 +2022,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               nowMs: Date.now(),
             })
           : undefined;
-      if (notice && notice.mark !== 'unchanged') pendingPersistentMark = notice.mark;
+      if (session && notice && notice.mark !== 'unchanged') {
+        pendingPersistentMark = { mark: notice.mark, epoch: session.compactionCount ?? 0 };
+      }
       const channel = new TurnInputChannel(
         buildInitialUserMessage(notice?.tail ? `${prompt}\n\n${notice.tail}` : prompt, openingUuid),
       );
@@ -2522,18 +2527,7 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
-              // The CLI took the turn's opening message: the persistent block it carried (or the note taking it back)
-              // is in this conversation now, at this compaction epoch.
-              if (
-                pendingPersistentMark !== undefined &&
-                (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)
-              ) {
-                session.persistentNotice =
-                  pendingPersistentMark === null
-                    ? undefined
-                    : { ...pendingPersistentMark, sessionId: message.session_id, epoch: session.compactionCount ?? 0 };
-                pendingPersistentMark = undefined;
-              }
+              if (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null) persistentTurnOpened = true;
               // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
               // Review round 3 of #1571 — the line hears it first (its request `started`, persisted), then the pin is
               // saved: a restart between the two never enters the request again.
@@ -2748,6 +2742,21 @@ export class ClaudeHandler implements TurnSteeringPort {
             // result it sees — would never read the answer. Such a result is
             // dropped: no settlement, no seal/close, not yielded.
             const attribution = classifyTurnResult(raw, openingUuid, channel.pushedUuids());
+            // The CLI opened the turn and answers its opening message (or a later send): the persistent block — or the
+            // note taking it back — is in this conversation now (review round 3 of #1661: `system/init` alone names
+            // the session, not a recorded message). Until then a failed turn leaves the mark as it was: resend.
+            const echoedUuid = raw.user_message_uuid;
+            if (
+              session?.sessionId &&
+              pendingPersistentMark !== undefined &&
+              persistentTurnOpened &&
+              (echoedUuid === openingUuid ||
+                (typeof echoedUuid === 'string' && channel.pushedUuids().includes(echoedUuid)))
+            ) {
+              const { mark, epoch } = pendingPersistentMark;
+              session.persistentNotice = mark === null ? undefined : { ...mark, sessionId: session.sessionId, epoch };
+              pendingPersistentMark = undefined;
+            }
             if (!attribution.terminal) {
               this.logger.info('Skipping a result that does not answer this turn', {
                 subtype: raw.subtype,
