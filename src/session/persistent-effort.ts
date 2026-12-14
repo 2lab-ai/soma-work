@@ -81,6 +81,11 @@ export interface PersistentNoticeMark {
   deadline?: string;
   sessionId: string;
   epoch: number;
+  /**
+   * A rollback (or compaction) on a turn that sent nothing — Codex's own mode — or a damaged saved deadline left it
+   * unknown what the conversation holds: the next off or emulated turn says its piece again.
+   */
+  stale?: boolean;
 }
 
 export interface PersistentTurnNoticeInput {
@@ -105,11 +110,11 @@ export interface PersistentTurnNoticeInput {
  */
 export function persistentTurnNotice(input: PersistentTurnNoticeInput): {
   tail?: string;
-  mark: { deadline?: string } | null | 'unchanged';
+  mark: { deadline?: string; stale?: boolean } | null | 'unchanged';
 } {
   const { mode, mark, nowMs } = input;
   const sameConversation = !!mark && input.sessionId !== undefined && mark.sessionId === input.sessionId;
-  const intact = sameConversation && mark.epoch === input.epoch && !input.rewound;
+  const intact = sameConversation && mark.epoch === input.epoch && !input.rewound && !mark.stale;
   if (mode === 'emulated') {
     const deadline = persistentDeadline(nowMs);
     if (intact && mark.deadline === deadline) return { mark: 'unchanged' };
@@ -119,18 +124,24 @@ export function persistentTurnNotice(input: PersistentTurnNoticeInput): {
   // Another conversation (or a new one): nothing it was told is replayed here.
   if (!sameConversation) return { mark: null };
   // Codex's own mode: llmux adds Codex's instructions to every request; a block of ours stays tracked, so a later
-  // switch off still takes it back.
-  if (mode === 'native') return { mark: 'unchanged' };
+  // switch off still takes it back — stale after a rollback or compaction this turn says nothing about (round 4).
+  if (mode === 'native') {
+    if (intact || mark.stale) return { mark: 'unchanged' };
+    return { mark: { ...(mark.deadline !== undefined ? { deadline: mark.deadline } : {}), stale: true } };
+  }
   // Off: take the block back while it is in force, or again when a compaction or rollback may have cut the note.
   if (mark.deadline !== undefined || !intact) return { tail: PERSISTENT_OFF_NOTICE, mark: {} };
   return { mark: 'unchanged' };
 }
 
-/** A stored mark as it was saved, or undefined (a damaged one is dropped: the block is sent again — harmless). */
+/** A stored mark as it was saved, or undefined when it names no conversation (nothing of it can be replayed). */
 export function sanitizePersistentNotice(value: unknown): PersistentNoticeMark | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { deadline, sessionId, epoch } = value as Record<string, unknown>;
+  const { deadline, sessionId, epoch, stale } = value as Record<string, unknown>;
   if (typeof sessionId !== 'string' || typeof epoch !== 'number') return undefined;
-  if (deadline === undefined) return { sessionId, epoch };
-  return typeof deadline === 'string' ? { deadline, sessionId, epoch } : undefined;
+  const staleMark = stale === true ? { stale: true } : {};
+  if (deadline === undefined) return { sessionId, epoch, ...staleMark };
+  if (typeof deadline === 'string') return { deadline, sessionId, epoch, ...staleMark };
+  // A damaged deadline in a known conversation: the block may be in it (review round 4 of #1661).
+  return { sessionId, epoch, stale: true };
 }

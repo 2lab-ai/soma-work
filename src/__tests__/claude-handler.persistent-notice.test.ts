@@ -82,13 +82,16 @@ async function turn(
   shape: boolean | TurnShape = true,
 ) {
   mode.current = m;
-  installTurn(openings, typeof shape === 'boolean' ? { opens: shape } : shape);
+  const turnShape = typeof shape === 'boolean' ? { opens: shape } : shape;
+  installTurn(openings, turnShape);
+  // Only a turn asked to fail may fail: any other error fails the test (review round 4 of #1661).
+  const failing = turnShape.opens === false || turnShape.answers === false;
   try {
     for await (const _ of handler.streamQuery('hi', session, undefined, undefined, SLACK, 'C1:1.1')) {
       // consume
     }
-  } catch {
-    // a turn the CLI never opened ends in an error result
+  } catch (error) {
+    if (!failing) throw error;
   }
 }
 
@@ -204,6 +207,62 @@ describe('ClaudeHandler — the persistent block, by conversation state', () => 
     expect(session.persistentNotice).toBeUndefined();
     await turn(h, session, 'emulated', openings);
     expect(openings[1]).toContain('<persistent_mode>');
+  });
+
+  // Review round 4 of #1661: after the block was taken back, a rollback or a compaction may cut the note.
+  const rollingBackTo = (session: any, n: number) => {
+    const anchorOf = (k: number) => encodeContextAnchor({ sid: SID, epoch: session.compactionCount ?? 0, uuid: U(k) });
+    session.contextAnchor = anchorOf(9);
+    session.pendingRewind = {
+      anchor: anchorOf(n),
+      label: '입력 직전',
+      requestedAt: 500,
+      requestedBy: 'U1',
+      source: 'input',
+    };
+  };
+
+  it('taken back, then a rollback on a Codex-mode turn: the next off turn takes the block back again', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    await turn(h, session, 'off', openings);
+    expect(openings[1]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+    rollingBackTo(session, 4);
+    await turn(h, session, 'native', openings);
+    expect(openings[2]).toBe('hi');
+    expect(session.persistentNotice.stale).toBe(true);
+    await turn(h, session, 'off', openings);
+    expect(openings[3]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+    await turn(h, session, 'off', openings);
+    expect(openings[4]).toBe('hi');
+  });
+
+  it('taken back, then a rollback while off: the off note again, then quiet', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    await turn(h, session, 'off', openings);
+    rollingBackTo(session, 4);
+    await turn(h, session, 'off', openings);
+    expect(openings[2]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+    await turn(h, session, 'off', openings);
+    expect(openings[3]).toBe('hi');
+  });
+
+  it('taken back, then a compaction while off: the off note again, then quiet', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    await turn(h, session, 'off', openings);
+    session.compactionCount = 1;
+    await turn(h, session, 'off', openings);
+    expect(openings[2]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+    await turn(h, session, 'off', openings);
+    expect(openings[3]).toBe('hi');
   });
 
   // Review round 3 of #1661: the mark is set when the CLI answers the opening message, at the epoch it was sent in.

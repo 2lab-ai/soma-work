@@ -1834,6 +1834,8 @@ export class ClaudeHandler implements TurnSteeringPort {
     let pendingPersistentMark: { mark: { deadline?: string } | null; epoch: number } | undefined;
     /** The CLI opened this turn (`system/init` on the main thread) — a result before that proves no message recorded. */
     let persistentTurnOpened = false;
+    /** This turn applies a rollback: once the CLI opens it, what the conversation holds of persistent mode is unknown. */
+    let persistentRewound = false;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
     try {
       try {
@@ -2011,6 +2013,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       // `persistent` on a model without Codex's own mode: Codex's persistent instructions and deadline end the turn's
       // input, as Codex sends them — when this conversation does not hold them yet or the deadline moved; a turn that
       // left the mode takes them back (they stay in the conversation the SDK replays).
+      persistentRewound = options.resumeSessionAt !== undefined;
       const notice =
         session && persistentMode
           ? persistentTurnNotice({
@@ -2018,7 +2021,7 @@ export class ClaudeHandler implements TurnSteeringPort {
               mark: session.persistentNotice,
               sessionId: typeof options.resume === 'string' ? options.resume : undefined,
               epoch: session.compactionCount ?? 0,
-              rewound: options.resumeSessionAt !== undefined,
+              rewound: persistentRewound,
               nowMs: Date.now(),
             })
           : undefined;
@@ -2527,7 +2530,14 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
-              if (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null) persistentTurnOpened = true;
+              if (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null) {
+                persistentTurnOpened = true;
+                // The rollback is in (see rewindStamps): whatever this turn goes on to say, the conversation's earlier
+                // block or note may be cut or kept — stale until a turn says its piece again (review round 4 of #1661).
+                if (persistentRewound && session.persistentNotice) {
+                  session.persistentNotice = { ...session.persistentNotice, stale: true };
+                }
+              }
               // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
               // Review round 3 of #1571 — the line hears it first (its request `started`, persisted), then the pin is
               // saved: a restart between the two never enters the request again.

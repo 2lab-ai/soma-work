@@ -347,11 +347,11 @@ export function runsPersistentNatively(modelId: string): boolean {
 /**
  * The SDK / CLI `--effort` value `modelId` runs for `effort`. The SDK five pass through the catalog clamp; `ultra` and
  * `persistent` are not `--effort` values and run as the strongest SDK level the model takes (`max`, or below it on a
- * model whose menu stops lower — grok runs `high`).
+ * model whose menu stops lower — grok runs `high`). Without a model, the SDK levels pass and the rest run as `max`.
  */
-export function sdkEffortForModel(modelId: string, effort: string): SdkEffortLevel {
-  const clamped = clampEffortToModel(modelId, effort);
+export function sdkEffortForModel(modelId: string | undefined, effort: string): SdkEffortLevel {
+  const clamped = modelId ? clampEffortToModel(modelId, effort) : effort;
   if (isSdkEffortLevel(clamped)) return clamped;
-  const strongest = clampEffortToModel(modelId, 'max');
+  const strongest = modelId ? clampEffortToModel(modelId, 'max') : 'max';
   return isSdkEffortLevel(strongest) ? strongest : 'max';
 }

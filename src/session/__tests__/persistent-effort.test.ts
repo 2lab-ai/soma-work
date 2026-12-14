@@ -6,6 +6,7 @@ import {
   persistentDeadline,
   persistentModeBlock,
   persistentTurnNotice,
+  sanitizePersistentNotice,
   withPersistent,
 } from '../persistent-effort';
 
@@ -188,5 +189,57 @@ describe('persistentTurnNotice — when the block is sent, and when it is taken 
       nowMs: LATER_SAME_WINDOW,
     });
     expect(r.tail).toBe(persistentModeBlock(LATER_SAME_WINDOW));
+  });
+
+  // Review round 4 of #1661: a rollback or compaction on a Codex-mode turn (which sends nothing) leaves it unknown
+  // what the conversation holds — the mark goes stale, and the next off or emulated turn says its piece again.
+  it('a Codex-mode turn after a rollback or compaction marks the notice stale; the next off turn takes the block back', () => {
+    const retracted = { sessionId: 'sdk-1', epoch: 0 };
+    const r = persistentTurnNotice({ mode: 'native', mark: retracted, ...conversation, rewound: true, nowMs: NOW });
+    expect(r).toEqual({ mark: { stale: true } });
+    const stale = { sessionId: 'sdk-1', epoch: 0, stale: true };
+    const off = persistentTurnNotice({ mode: 'off', mark: stale, ...conversation, nowMs: NOW });
+    expect(off).toEqual({ tail: PERSISTENT_OFF_NOTICE, mark: {} });
+    const on = persistentTurnNotice({
+      mode: 'emulated',
+      mark: { ...marked, stale: true },
+      ...conversation,
+      nowMs: NOW,
+    });
+    expect(on.tail).toBe(persistentModeBlock(NOW));
+    // Intact, a Codex-mode turn keeps the mark as it is.
+    expect(persistentTurnNotice({ mode: 'native', mark: retracted, ...conversation, nowMs: NOW })).toEqual({
+      mark: 'unchanged',
+    });
+  });
+});
+
+describe('sanitizePersistentNotice — a saved mark on load', () => {
+  it('keeps the block in force, the taken-back and the stale forms', () => {
+    expect(sanitizePersistentNotice({ deadline: 'D', sessionId: 's', epoch: 1 })).toEqual({
+      deadline: 'D',
+      sessionId: 's',
+      epoch: 1,
+    });
+    expect(sanitizePersistentNotice({ sessionId: 's', epoch: 1 })).toEqual({ sessionId: 's', epoch: 1 });
+    expect(sanitizePersistentNotice({ sessionId: 's', epoch: 1, stale: true })).toEqual({
+      sessionId: 's',
+      epoch: 1,
+      stale: true,
+    });
+  });
+
+  it('a damaged deadline in a known conversation is restored as stale — the block may be in it (review round 4)', () => {
+    expect(sanitizePersistentNotice({ deadline: 5, sessionId: 's', epoch: 1 })).toEqual({
+      sessionId: 's',
+      epoch: 1,
+      stale: true,
+    });
+  });
+
+  it('no conversation to tie it to: dropped', () => {
+    expect(sanitizePersistentNotice({ deadline: 'D', epoch: 1 })).toBeUndefined();
+    expect(sanitizePersistentNotice('junk')).toBeUndefined();
+    expect(sanitizePersistentNotice(null)).toBeUndefined();
   });
 });

@@ -26,7 +26,6 @@ import { type SafeguardFlagInfo, safeguardFlagOf } from '@soma/common/safeguard'
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { isSdkEffortLevel } from 'soma-lib';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { isAdminUser } from '../../admin-utils';
@@ -934,9 +933,7 @@ export async function buildStreamOptions(
     // own small-model calls would carry `ultra` and be refused.
     // `persistent` is not a `--effort` value either: it runs as the strongest SDK level the model takes (`max`, or
     // below it on a model whose menu stops lower).
-    options.effort = (
-      options.model ? sdkEffortForModel(options.model, clamped) : isSdkEffortLevel(clamped) ? clamped : 'max'
-    ) as typeof options.effort;
+    options.effort = sdkEffortForModel(options.model, clamped) as typeof options.effort;
     // `persistent` on a model whose llmux menu lists it is Codex's persistent mode. llmux takes it in its
     // `x-llmux-effort` request header (llmux #349) and reads that header on codex requests only, so the Claude
     // subagents and small-model calls of this CLI process are sent unchanged. Every other model runs it with Codex's
