@@ -1,0 +1,157 @@
+/**
+ * `persistent` on a model without Codex's own mode (2026-12-14, review round 1 of #1661): Codex's persistent
+ * instructions end the turn's opening user message, which the SDK keeps in the conversation and replays. So the
+ * handler sends the block the way Codex's world state does — once per conversation, compaction epoch and deadline
+ * window — marks it when the CLI takes the turn (`system/init`), and takes it back once the session leaves the mode.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { queryMock, mode } = vi.hoisted(() => ({
+  queryMock: vi.fn(),
+  mode: { current: 'off' as 'native' | 'emulated' | 'off' },
+}));
+
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+vi.mock('../credentials-manager', () => ({
+  ensureActiveSlotAuth: vi.fn(async () => ({ heartbeat: async () => {}, release: async () => {} })),
+  getCredentialStatus: () => ({}),
+  NoHealthySlotError: class NoHealthySlotError extends Error {},
+}));
+vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
+vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: vi.fn(async () => null) }));
+vi.mock('../auth/query-env-builder', () => ({ buildQueryEnv: () => ({ env: {} }) }));
+vi.mock('../conversation/recorder', () => ({ markRewoundTurns: vi.fn(async () => 0) }));
+vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
+  buildStreamOptions: vi.fn(async ({ session }: { session?: { sessionId?: string } }) => ({
+    options: { model: 'claude-test', ...(session?.sessionId ? { resume: session.sessionId } : {}) },
+    getStderrBuffer: () => '',
+    persistentMode: mode.current,
+  })),
+}));
+
+import { encodeContextAnchor } from '@soma/slack/context-anchor';
+import { ClaudeHandler } from '../claude-handler';
+import type { McpManager } from '../mcp-manager';
+import { PERSISTENT_OFF_NOTICE, persistentDeadline } from '../session/persistent-effort';
+import { asSdkQuery } from '../test-utils/fake-sdk-query';
+
+const SID = 'a1b2c3d4-0000-4000-8000-000000000001';
+const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const SLACK = { user: 'U1', channel: 'C1', threadTs: '1.1' } as never;
+
+/** One turn of a fake CLI: records the opening content; opens the turn (`system/init`) unless told not to. */
+function installTurn(openings: string[], opts: { opens?: boolean } = {}): void {
+  queryMock.mockImplementationOnce(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    const inputs = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+    const gen = (async function* () {
+      const opening = (await inputs.next()).value as { uuid: string; message: { content: string } };
+      openings.push(opening.message.content);
+      if (opts.opens !== false)
+        yield { type: 'system', subtype: 'init', session_id: SID, model: 'claude-test', tools: [] };
+      yield {
+        type: 'result',
+        subtype: opts.opens === false ? 'error_during_execution' : 'success',
+        is_error: opts.opens === false,
+        result: 'done',
+        num_turns: 1,
+        session_id: SID,
+        uuid: U(99),
+        user_message_uuid: opening.uuid,
+      };
+    })();
+    return asSdkQuery(gen, {
+      interrupt: vi.fn(async () => ({ still_queued: [], cancelled: [] })),
+      cancelAsyncMessage: vi.fn(async () => true),
+    });
+  });
+}
+
+async function turn(handler: ClaudeHandler, session: any, m: typeof mode.current, openings: string[], opens = true) {
+  mode.current = m;
+  installTurn(openings, { opens });
+  try {
+    for await (const _ of handler.streamQuery('hi', session, undefined, undefined, SLACK, 'C1:1.1')) {
+      // consume
+    }
+  } catch {
+    // a turn the CLI never opened ends in an error result
+  }
+}
+
+const newSession = (): any => ({ ownerId: 'U1', channelId: 'C1', threadTs: '1.1', compactionCount: 0 });
+const handler = () => new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
+
+describe('ClaudeHandler — the persistent block, by conversation state', () => {
+  afterEach(() => {
+    queryMock.mockReset();
+    mode.current = 'off';
+  });
+
+  it('sends it once, keeps quiet while the conversation holds it, takes it back once on leaving the mode', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    expect(openings[0].startsWith('hi\n\n<persistent_mode>\n# Instructions')).toBe(true);
+    expect(openings[0]).toContain(`The task deadline is ${persistentDeadline(Date.now())}.`);
+    // Marked when the CLI opened the turn, for the conversation it opened.
+    expect(session.persistentNotice).toEqual({ deadline: persistentDeadline(Date.now()), sessionId: SID, epoch: 0 });
+
+    await turn(h, session, 'emulated', openings);
+    expect(openings[1]).toBe('hi');
+
+    // The owner switched to `high`: the next turn takes the block back — once.
+    await turn(h, session, 'off', openings);
+    expect(openings[2]).toBe(`hi\n\n${PERSISTENT_OFF_NOTICE}`);
+    expect(session.persistentNotice).toBeUndefined();
+    await turn(h, session, 'off', openings);
+    expect(openings[3]).toBe('hi');
+  });
+
+  it('after a compaction the block goes again (the summary may have dropped it)', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    session.compactionCount = 1;
+    await turn(h, session, 'emulated', openings);
+    expect(openings[1]).toContain('<persistent_mode>');
+    expect(session.persistentNotice.epoch).toBe(1);
+  });
+
+  it('a rollback applied to the turn sends it again (the cut may have dropped it)', async () => {
+    const h = handler();
+    const anchorOf = (n: number) => encodeContextAnchor({ sid: SID, epoch: 0, uuid: U(n) });
+    const session: any = {
+      ...newSession(),
+      sessionId: SID,
+      persistentNotice: { deadline: persistentDeadline(Date.now()), sessionId: SID, epoch: 0 },
+      contextAnchor: anchorOf(9),
+      pendingRewind: { anchor: anchorOf(3), label: '입력 직전', requestedAt: 500, requestedBy: 'U1', source: 'input' },
+    };
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings);
+    expect(queryMock.mock.calls[0][0].options.resumeSessionAt).toBe(U(3));
+    expect(openings[0]).toContain('<persistent_mode>');
+  });
+
+  it('a turn the CLI never opened leaves no mark: the next turn sends the block', async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'emulated', openings, false);
+    expect(session.persistentNotice).toBeUndefined();
+    await turn(h, session, 'emulated', openings);
+    expect(openings[1]).toContain('<persistent_mode>');
+  });
+
+  it("Codex's own mode sends nothing — llmux adds Codex's instructions to every request", async () => {
+    const h = handler();
+    const session = newSession();
+    const openings: string[] = [];
+    await turn(h, session, 'native', openings);
+    expect(openings[0]).toBe('hi');
+    expect(session.persistentNotice).toBeUndefined();
+  });
+});

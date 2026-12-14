@@ -56,6 +56,7 @@ import type {
   WorkflowType,
 } from 'somalib/model-commands/session-types';
 import type { AgentRegistry } from './session/agent-registry';
+import type { PersistentNoticeMark } from './session/persistent-effort';
 import type { TaskLedger } from './session/task-ledger';
 import type { TaskPlanGate } from './task-turn/task-plan';
 import type { EffortLevel } from './user-settings-store';
@@ -805,6 +806,12 @@ export interface ConversationSession {
   // Dashboard improvements (v2.1):
   // Number of /compact invocations or SDK-triggered compact_boundary events observed on this session.
   compactionCount?: number;
+  /**
+   * The persistent-mode block this session's conversation holds (`session/persistent-effort.ts`): set when the CLI
+   * takes a turn that carried it, dropped when the session leaves persistent mode. Lets later turns of the same
+   * conversation, compaction epoch and deadline window skip it, and the first turn after leaving the mode take it back.
+   */
+  persistentNotice?: PersistentNoticeMark;
   /**
    * Context rollback (#743) — the latest safe cut point of the main agent's
    * SDK transcript (`@soma/slack/context-anchor`, encoded). Every recorded user

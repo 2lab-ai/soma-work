@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   MENU_LESS_EFFORTS,
   PERSISTENT_EFFORT,
+  PERSISTENT_OFF_NOTICE,
   persistentDeadline,
   persistentModeBlock,
+  persistentTurnNotice,
   withPersistent,
 } from '../persistent-effort';
 
@@ -76,5 +78,74 @@ describe('persistentModeBlock — what a non-Codex model is told', () => {
   it('changes only when the 12-hour window does (the cached prompt prefix before it stays)', () => {
     expect(persistentModeBlock(Date.parse('2026-12-14T12:00:00Z'))).toBe(block);
     expect(persistentModeBlock(Date.parse('2026-12-15T00:00:00Z'))).not.toBe(block);
+  });
+});
+
+// Round 1 of review (#1661): the block rides the turn's user message, which the SDK keeps in the conversation and
+// replays. So it is sent the way Codex's world state sends it — when it is not in this conversation yet, or its
+// deadline moved (every 12 h) — and a short note takes it back when the session leaves persistent mode.
+describe('persistentTurnNotice — when the block is sent, and when it is taken back', () => {
+  const NOW = Date.parse('2026-12-14T13:54:00Z');
+  const LATER_SAME_WINDOW = Date.parse('2026-12-14T20:00:00Z');
+  const NEXT_WINDOW = Date.parse('2026-12-15T00:30:00Z');
+  const conversation = { sessionId: 'sdk-1', epoch: 0, rewound: false };
+  const marked = { deadline: '2026-12-15 12:00:00 UTC', sessionId: 'sdk-1', epoch: 0 };
+
+  it('the first persistent turn of a conversation sends the block and marks it', () => {
+    const r = persistentTurnNotice({ mode: 'emulated', mark: undefined, ...conversation, nowMs: NOW });
+    expect(r.tail).toBe(persistentModeBlock(NOW));
+    expect(r.mark).toEqual({ deadline: '2026-12-15 12:00:00 UTC' });
+  });
+
+  it('a later turn of the same conversation and window sends nothing (the block is in its history)', () => {
+    const r = persistentTurnNotice({ mode: 'emulated', mark: marked, ...conversation, nowMs: LATER_SAME_WINDOW });
+    expect(r.tail).toBeUndefined();
+    expect(r.mark).toBe('unchanged');
+  });
+
+  it('a new window renews the deadline: the block again, with the new deadline', () => {
+    const r = persistentTurnNotice({ mode: 'emulated', mark: marked, ...conversation, nowMs: NEXT_WINDOW });
+    expect(r.tail).toContain('The task deadline is 2026-12-16 00:00:00 UTC.');
+    expect(r.mark).toEqual({ deadline: '2026-12-16 00:00:00 UTC' });
+  });
+
+  it('a compaction, a rollback or a new conversation may have dropped it: the block again', () => {
+    for (const changed of [
+      { ...conversation, epoch: 1 },
+      { ...conversation, rewound: true },
+      { ...conversation, sessionId: 'sdk-2' },
+      { ...conversation, sessionId: undefined },
+    ]) {
+      const r = persistentTurnNotice({ mode: 'emulated', mark: marked, ...changed, nowMs: LATER_SAME_WINDOW });
+      expect(r.tail, JSON.stringify(changed)).toBe(persistentModeBlock(LATER_SAME_WINDOW));
+    }
+  });
+
+  it('leaving persistent mode takes the block back once, then says nothing', () => {
+    const r = persistentTurnNotice({ mode: 'off', mark: marked, ...conversation, nowMs: LATER_SAME_WINDOW });
+    expect(r.tail).toBe(PERSISTENT_OFF_NOTICE);
+    expect(r.tail).toContain('no longer apply');
+    expect(r.mark).toBeNull();
+    const after = persistentTurnNotice({ mode: 'off', mark: undefined, ...conversation, nowMs: LATER_SAME_WINDOW });
+    expect(after).toEqual({ mark: 'unchanged' });
+  });
+
+  it('a block another conversation got is not taken back here — the mark is only dropped', () => {
+    const r = persistentTurnNotice({
+      mode: 'off',
+      mark: marked,
+      ...conversation,
+      sessionId: 'sdk-2',
+      nowMs: LATER_SAME_WINDOW,
+    });
+    expect(r.tail).toBeUndefined();
+    expect(r.mark).toBeNull();
+  });
+
+  it("Codex's own mode (llmux adds Codex's instructions every request) sends nothing and drops the mark", () => {
+    expect(persistentTurnNotice({ mode: 'native', mark: marked, ...conversation, nowMs: NOW })).toEqual({ mark: null });
+    expect(persistentTurnNotice({ mode: 'native', mark: undefined, ...conversation, nowMs: NOW })).toEqual({
+      mark: 'unchanged',
+    });
   });
 });

@@ -84,7 +84,7 @@ import {
 import { checkSecretAccess } from '../../secrets/secret-access';
 import { loadServerToolsSection } from '../../secrets/secret-usage';
 import { ADMIN_ONLY_SERVER_TOOLS } from '../../server-tools-admin/catalog';
-import { PERSISTENT_EFFORT, persistentModeBlock } from '../../session/persistent-effort';
+import { PERSISTENT_EFFORT, type PersistentMode } from '../../session/persistent-effort';
 import type { SessionRegistry } from '../../session-registry';
 import { isPlanPending } from '../../task-turn/task-plan';
 import type { ConversationSession, WorkflowType } from '../../types';
@@ -312,10 +312,12 @@ export interface BuildStreamOptionsResult {
   /** Reads the accumulated SDK child stderr (consumed by streamQuery's catch block). */
   getStderrBuffer: () => string;
   /**
-   * Text the caller appends to this turn's opening user message: Codex's persistent instructions and deadline, when
-   * the session runs `persistent` on a model without Codex's own mode (`session/persistent-effort.ts`).
+   * How this turn runs `persistent` (`session/persistent-effort.ts`): `native` — Codex's own mode, llmux adds Codex's
+   * instructions; `emulated` — the caller appends Codex's instructions to the turn's opening user message (when the
+   * conversation does not hold them yet); `off` — not in persistent mode (the caller takes back a block the
+   * conversation holds). Absent on an incident attempt.
    */
-  promptTail?: string;
+  persistentMode?: PersistentMode;
 }
 
 /**
@@ -913,10 +915,10 @@ export async function buildStreamOptions(
   }
 
   // A turn in persistent mode on a model without Codex's own mode gets Codex's persistent instructions where Codex puts
-  // them: a per-turn block at the end of the turn's input (`promptTail`). Not in the system prompt — the CLI records
-  // a conversation's system prompt on its first request and replays it, so a level switched mid-session would not
-  // reach the model, and the deadline would never move.
-  let persistentInstructions = false;
+  // them: at the end of the turn's input (`persistentMode: 'emulated'` — the caller appends them). Not in the system
+  // prompt — the CLI records a conversation's system prompt on its first request and replays it, so a level switched
+  // mid-session would not reach the model, and the deadline would never move.
+  let persistentMode: PersistentMode = 'off';
   // Set effort level only when explicitly configured. The value is clamped
   // to the model's llmux-catalog effort menu (e.g. grok-4.5 has no
   // xhigh/max → clamp to high) — the SAVED session/user effort is never
@@ -938,11 +940,11 @@ export async function buildStreamOptions(
     // `persistent` on a model whose llmux menu lists it is Codex's persistent mode. llmux takes it in its
     // `x-llmux-effort` request header (llmux #349) and reads that header on codex requests only, so the Claude
     // subagents and small-model calls of this CLI process are sent unchanged. Every other model runs it with Codex's
-    // persistent instructions at the end of the turn's input (`promptTail`) — and no header.
+    // persistent instructions at the end of the turn's input (`persistentMode: 'emulated'`) — and no header.
     // An explicit session effort decides the header either way: an operator line left in `claude.env` must not keep
     // a session the owner switched to `high` in persistent mode.
     const nativePersistent = clamped === PERSISTENT_EFFORT && !!options.model && runsPersistentNatively(options.model);
-    persistentInstructions = clamped === PERSISTENT_EFFORT && !nativePersistent;
+    if (clamped === PERSISTENT_EFFORT) persistentMode = nativePersistent ? 'native' : 'emulated';
     if (nativePersistent) {
       if (!options.env) options.env = {};
       options.env.ANTHROPIC_CUSTOM_HEADERS = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, clamped);
@@ -1283,7 +1285,7 @@ export async function buildStreamOptions(
       speakerSandboxOff: sandboxOffRequested,
     });
     if (session) delete session.nodeUploads;
-    return withPromptTail(prepared, persistentInstructions);
+    return { ...prepared, persistentMode };
   }
 
   // Project settings, the project MCP config and the `.claude` config trees come from an empty host directory no
@@ -1347,15 +1349,7 @@ export async function buildStreamOptions(
   // paths returned above (a node card's upstream is taken from this env on the main side, `llmUpstreamOf`).
   moveLlmuxKeyToHelper(options, logger);
 
-  return withPromptTail(attachStderrCapture(options, logger, processOwner), persistentInstructions);
-}
-
-/**
- * The persistent turn block on a turn that runs `persistent` without Codex's own mode — read now, so the deadline is
- * this turn's (it moves twice a day, like Codex's).
- */
-function withPromptTail(result: BuildStreamOptionsResult, persistentInstructions: boolean): BuildStreamOptionsResult {
-  return persistentInstructions ? { ...result, promptTail: persistentModeBlock(Date.now()) } : result;
+  return { ...attachStderrCapture(options, logger, processOwner), persistentMode };
 }
 
 /**

@@ -196,6 +196,22 @@ describe('GoalLoopController', () => {
         await h.controller.settled(SESSION_KEY);
       }
       expect(efforts).toEqual(['high', 'max']);
+      // The eval model decides, not the work model: an Opus session judged by a grok eval tier runs grok's top level.
+      const models: string[] = [];
+      const seen: (string | undefined)[] = [];
+      const overridden = makeHarness({
+        dispatcher: async (params) => {
+          models.push(params.model);
+          seen.push(params.effort);
+          return JSON.stringify({ completed: true, reason: 'all done', remaining: [] });
+        },
+        evalModelOverride: 'grok-4.5',
+      });
+      Object.assign(overridden.session, { model: 'claude-opus-4', effort: 'persistent' });
+      overridden.controller.onTurnSettled(SESSION_KEY);
+      await overridden.controller.settled(SESSION_KEY);
+      expect(models).toEqual(['grok-4.5']);
+      expect(seen).toEqual(['high']);
     } finally {
       modelCatalog.__testReset();
     }

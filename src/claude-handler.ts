@@ -117,6 +117,7 @@ import {
 } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
+import { persistentTurnNotice } from './session/persistent-effort';
 import {
   type CrashRecoveredSession,
   type IncidentResultOwed,
@@ -1825,6 +1826,11 @@ export class ClaudeHandler implements TurnSteeringPort {
     // to put back if it never does — a refused `resumeSessionAt` fails while the CLI loads the transcript, before
     // it opens the turn, so the context did not move and nothing may be stamped later.
     let rewindStamps: ContextRewindRecord[] | undefined;
+    /**
+     * The persistent-mode mark this turn leaves once the CLI takes it (`persistentTurnNotice`): `{ deadline }` — the
+     * block went with it; `null` — dropped; undefined — unchanged.
+     */
+    let pendingPersistentMark: { deadline: string } | null | undefined;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
     try {
       try {
@@ -1907,7 +1913,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       // The auth mode can flip while the owner's key is fetched: the builder re-reads it and may take the CCP path (the
       // lease's slot). A node turn runs on exactly the pair it got with the owner's key, or not at all.
       if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
-      const { options, getStderrBuffer, promptTail } = await buildStreamOptions(
+      const { options, getStderrBuffer, persistentMode } = await buildStreamOptions(
         {
           queryEnv,
           session,
@@ -2000,9 +2006,22 @@ export class ClaudeHandler implements TurnSteeringPort {
       // one closing an orphan drain (#257).
       const openingUuid = randomUUID();
       // `persistent` on a model without Codex's own mode: Codex's persistent instructions and deadline end the turn's
-      // input, as Codex sends them (`buildStreamOptions` → `promptTail`).
+      // input, as Codex sends them — when this conversation does not hold them yet or the deadline moved; a turn that
+      // left the mode takes them back (they stay in the conversation the SDK replays).
+      const notice =
+        session && persistentMode
+          ? persistentTurnNotice({
+              mode: persistentMode,
+              mark: session.persistentNotice,
+              sessionId: typeof options.resume === 'string' ? options.resume : undefined,
+              epoch: session.compactionCount ?? 0,
+              rewound: options.resumeSessionAt !== undefined,
+              nowMs: Date.now(),
+            })
+          : undefined;
+      if (notice && notice.mark !== 'unchanged') pendingPersistentMark = notice.mark;
       const channel = new TurnInputChannel(
-        buildInitialUserMessage(promptTail ? `${prompt}\n\n${promptTail}` : prompt, openingUuid),
+        buildInitialUserMessage(notice?.tail ? `${prompt}\n\n${notice.tail}` : prompt, openingUuid),
       );
       const activeQuery = query({ prompt: channel, options });
       // An incident attempt is never registered, whatever key reaches here: its
@@ -2503,6 +2522,18 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
+              // The CLI took the turn's opening message: the persistent block it carried (or the note taking it back)
+              // is in this conversation now, at this compaction epoch.
+              if (
+                pendingPersistentMark !== undefined &&
+                (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)
+              ) {
+                session.persistentNotice =
+                  pendingPersistentMark === null
+                    ? undefined
+                    : { ...pendingPersistentMark, sessionId: message.session_id, epoch: session.compactionCount ?? 0 };
+                pendingPersistentMark = undefined;
+              }
               // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
               // Review round 3 of #1571 — the line hears it first (its request `started`, persisted), then the pin is
               // saved: a restart between the two never enters the request again.
