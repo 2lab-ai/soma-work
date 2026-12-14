@@ -5,8 +5,9 @@
  * the auth of the turn's own tenant, fixed here, never from what the node sends.
  */
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
+import { inspectSpawnFrame } from '@soma/remote-node/wire-guard';
 import { describe, expect, it } from 'vitest';
-import { buildRemoteQueryEnv, llmUpstreamOf } from '../query-env-builder';
+import { buildRemoteQueryEnv, llmUpstreamOf, upstreamSecretValues } from '../query-env-builder';
 
 const MAIN_ENV = {
   PATH: '/usr/bin:/bin',
@@ -102,5 +103,36 @@ describe('llmUpstreamOf — the turn’s own tenant, read from the credentials t
 
   it('no credential: no upstream (the turn cannot be served)', () => {
     expect(() => llmUpstreamOf({ PATH: '/usr/bin' })).toThrow(/credential/);
+  });
+});
+
+// llmux #349 — a persistent session names its effort in `x-llmux-effort`. On a node card the main-side proxy attaches
+// the turn's upstream headers, so the header reaches llmux there too; its value is a level name, not a credential, so it
+// is no wire-guard needle (a system prompt saying "persistent memory" must not refuse the spawn).
+describe('the llmux effort header on a node card', () => {
+  const env = {
+    ANTHROPIC_API_KEY: 'tenant-key-123',
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+    ANTHROPIC_CUSTOM_HEADERS: 'x-team-secret: operator-credential\nx-llmux-effort: persistent',
+  };
+
+  it('rides the upstream headers the main-side proxy attaches', () => {
+    const { upstream } = buildRemoteQueryEnv(env, isForbiddenWireEnvKey);
+    expect(upstream.headers['x-llmux-effort']).toBe('persistent');
+    expect(upstream.headers['x-team-secret']).toBe('operator-credential');
+  });
+
+  it('is not a secret needle; every other upstream header still is', () => {
+    const secrets = upstreamSecretValues(llmUpstreamOf(env));
+    expect(secrets).not.toContain('persistent');
+    expect(secrets).toContain('operator-credential');
+    expect(secrets).toContain('tenant-key-123');
+  });
+
+  it('a spawn whose system prompt says "persistent memory" passes the guard; the header value as a needle would refuse it', () => {
+    const upstream = llmUpstreamOf(env);
+    const frame = { cwd: 'card', args: ['--system-prompt', 'You have persistent memory across sessions.'], env: {} };
+    expect(inspectSpawnFrame(frame, { secretValues: upstreamSecretValues(upstream) })).toEqual([]);
+    expect(inspectSpawnFrame(frame, { secretValues: Object.values(upstream.headers) })).not.toEqual([]);
   });
 });

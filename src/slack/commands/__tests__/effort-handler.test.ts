@@ -6,7 +6,7 @@ const { mockSetUserDefaultEffort, mockGetUserDefaultEffort, mockResolveEffortInp
     mockSetUserDefaultEffort: vi.fn(),
     mockGetUserDefaultEffort: vi.fn().mockReturnValue('high'),
     mockResolveEffortInput: vi.fn((v: string) =>
-      ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(v) ? (v as 'low') : null,
+      ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(v) ? (v as 'low') : null,
     ),
     mockGetUserDefaultModel: vi.fn().mockReturnValue('claude-opus-5-5[1m]'),
   }));
@@ -14,11 +14,13 @@ const { mockSetUserDefaultEffort, mockGetUserDefaultEffort, mockResolveEffortInp
 // The levels each default model runs (the llmux catalog menu; SDK five without one).
 vi.mock('../../../session/effort-menu', () => ({
   allowedEffortsFor: (model?: string) =>
-    model?.startsWith('gpt-6')
-      ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-      : model === 'grok-4.6'
-        ? ['low', 'medium', 'high', 'xhigh']
-        : ['low', 'medium', 'high', 'xhigh', 'max'],
+    model?.startsWith('gpt-6.3')
+      ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+      : model?.startsWith('gpt-6')
+        ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+        : model === 'grok-4.6'
+          ? ['low', 'medium', 'high', 'xhigh']
+          : ['low', 'medium', 'high', 'xhigh', 'max'],
 }));
 
 vi.mock('../../../user-settings-store', () => ({
@@ -134,6 +136,15 @@ describe('EffortHandler', () => {
       mockGetUserDefaultModel.mockReturnValueOnce('gpt-6.1-sol[1m]');
       await handler.execute(makeCtx('effort ultra'));
       expect(mockSetUserDefaultEffort).toHaveBeenCalledWith('U1', 'ultra');
+    });
+
+    it('persistent (llmux #349) is saved only for a default model whose menu lists it', async () => {
+      mockGetUserDefaultModel.mockReturnValueOnce('gpt-6.1-sol[1m]');
+      await handler.execute(makeCtx('effort persistent'));
+      expect(mockSetUserDefaultEffort).not.toHaveBeenCalled();
+      mockGetUserDefaultModel.mockReturnValueOnce('gpt-6.3-astra[1m]');
+      await handler.execute(makeCtx('effort persistent'));
+      expect(mockSetUserDefaultEffort).toHaveBeenCalledWith('U1', 'persistent');
     });
 
     it('a default the open session’s model does not run is saved for future sessions only', async () => {

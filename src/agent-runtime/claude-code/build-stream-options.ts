@@ -31,6 +31,7 @@ import type { ModelCommandContext } from 'somalib/model-commands/types';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { isAdminUser } from '../../admin-utils';
 import { moveLlmuxKeyToHelper } from '../../auth/llmux-key-helper';
+import { withLlmuxEffortHeader } from '../../auth/query-env-builder';
 import {
   buildRepoContextBlock,
   buildThinkingOption,
@@ -319,23 +320,6 @@ export interface BuildStreamOptionsResult {
  * chunk into a buffer (exposed via `getStderrBuffer`) AND forwards to
  * `handleClaudeStderrChunk` for logging-policy — identical to the inline code.
  */
-/** llmux's per-request effort header (llmux #349): how a Claude Code client names an effort `--effort` cannot carry. */
-export const LLMUX_EFFORT_HEADER = 'x-llmux-effort';
-
-/**
- * `ANTHROPIC_CUSTOM_HEADERS` (newline-separated `name: value` lines, as Claude Code reads it) with one
- * {@link LLMUX_EFFORT_HEADER} line for `effort`: the operator's other lines stay, an effort line they already had is
- * replaced.
- */
-export function withLlmuxEffortHeader(existing: string | undefined, effort: string): string {
-  const kept = (existing ?? '').split(/\r?\n/).filter((line) => {
-    if (!line.trim()) return false;
-    const at = line.indexOf(':');
-    return at < 0 || line.slice(0, at).trim().toLowerCase() !== LLMUX_EFFORT_HEADER;
-  });
-  return [...kept, `${LLMUX_EFFORT_HEADER}: ${effort}`].join('\n');
-}
-
 export async function buildStreamOptions(
   input: BuildStreamOptionsInput,
   deps: BuildStreamOptionsDeps,
@@ -940,9 +924,15 @@ export async function buildStreamOptions(
     // `--effort` either. llmux takes it in its `x-llmux-effort` request header (llmux #349) and reads that header on
     // codex requests only, so the Claude subagents and small-model calls of this CLI process are sent unchanged. The
     // SDK effort above stays `max` for Claude Code's own accounting.
+    // An explicit session effort decides the header either way: an operator line left in `claude.env` must not keep
+    // a session the owner switched to `high` in persistent mode.
     if (clamped === 'persistent') {
       if (!options.env) options.env = {};
       options.env.ANTHROPIC_CUSTOM_HEADERS = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, clamped);
+    } else if (options.env?.ANTHROPIC_CUSTOM_HEADERS !== undefined) {
+      const rest = withLlmuxEffortHeader(options.env.ANTHROPIC_CUSTOM_HEADERS, undefined);
+      if (rest) options.env.ANTHROPIC_CUSTOM_HEADERS = rest;
+      else delete options.env.ANTHROPIC_CUSTOM_HEADERS;
     }
     if (clamped !== session.effort) {
       logger.debug('Clamped session effort to model catalog menu', {
