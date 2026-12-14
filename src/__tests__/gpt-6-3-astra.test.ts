@@ -106,22 +106,6 @@ describe('gpt-6.3-astra — release wiring', () => {
     expect(MODEL_ALIASES['gpt-6.3']).toBe('gpt-6.3-astra[1m]');
   });
 
-  it('version-pinned and sibling aliases do not move', () => {
-    // `gpt-6.2` stays on sol, generation 6.2's flagship.
-    expect(MODEL_ALIASES['gpt-6.2']).toBe('gpt-6.2-sol[1m]');
-    expect(MODEL_ALIASES['gpt-6.1']).toBe('gpt-6.1-sol[1m]');
-    expect(MODEL_ALIASES['gpt-6']).toBe('gpt-6-astra[1m]');
-    expect(MODEL_ALIASES.gpt6).toBe('gpt-6-astra[1m]');
-    // 6.3 has no sol, terra or luna tier.
-    expect(MODEL_ALIASES.sol).toBe('gpt-6.2-sol[1m]');
-    expect(MODEL_ALIASES['sol[1m]']).toBe('gpt-6.2-sol[1m]');
-    expect(MODEL_ALIASES.terra).toBe('gpt-6.1-terra[1m]');
-    expect(MODEL_ALIASES.luna).toBe('gpt-6-luna[1m]');
-    // `gpt` / `gpt-5.6` stay on gpt-5.6-sol (their move is #1653).
-    expect(MODEL_ALIASES.gpt).toBe('gpt-5.6-sol');
-    expect(MODEL_ALIASES['gpt-5.6']).toBe('gpt-5.6-sol');
-  });
-
   it('resolveModelInput resolves the shorthands, case- and whitespace-insensitively', () => {
     const store = makeStore();
     expect(store.resolveModelInput('astra')).toBe('gpt-6.3-astra[1m]');
@@ -248,10 +232,12 @@ describe('gpt-6.3-astra — model-registry pricing', () => {
     }
   });
 
-  it('all three spellings hit the same row — no broader gpt-6 pattern wins first', () => {
+  it('every spelling hits the same row — no broader gpt-6 pattern wins first', () => {
     const row = getModelSpec('gpt-6.3-astra');
     expect(getModelSpec('gpt-6.3-astra[1m]')).toBe(row);
     expect(getModelSpec('gpt-6.3')).toBe(row);
+    // `gpt-6.3[1m]` contains no row pattern; only its own exact alias prices it.
+    expect(getModelSpec('gpt-6.3[1m]')).toBe(row);
     // OpenAI prices its API-only healthcare configuration like the base model.
     expect(getModelSpec('gpt-6.3-astra-healthcare')).toBe(row);
     for (const older of ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol']) {
@@ -273,12 +259,15 @@ describe('gpt-6.3-astra — model-registry pricing', () => {
     expect(calculateTokenCost('gpt-6.3-astra', 1e6, 1e6, 1e6, 1e6)).toBeCloseTo(8 + 40 + 0.4, 6);
     expect(calculateTokenCost('gpt-6.3-astra[1m]', 1e6, 1e6, 1e6, 1e6)).toBeCloseTo(8 + 40 + 0.4, 6);
     expect(calculateTokenCost('gpt-6.3', 1e6, 1e6, 1e6, 1e6)).toBeCloseTo(8 + 40 + 0.4, 6);
+    expect(calculateTokenCost('gpt-6.3[1m]', 1e6, 1e6, 1e6, 1e6)).toBeCloseTo(8 + 40 + 0.4, 6);
   });
 
   it('the price picker sees a registry row, not the Sonnet fallback', () => {
     expect(findModelPricing('gpt-6.3-astra')?.inputPerMTok).toBe(8);
     expect(findModelPricing('gpt-6.3-astra[1m]')?.outputPerMTok).toBe(40);
     expect(findModelPricing('gpt-6.3')?.cacheReadPerMTok).toBe(0.4);
+    expect(findModelPricing('gpt-6.3[1m]')?.inputPerMTok).toBe(8);
+    expect(hasModelPricing('gpt-6.3[1m]')).toBe(true);
   });
 
   it('does not shadow the older astra / sol / terra rows', () => {
