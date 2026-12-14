@@ -169,6 +169,8 @@ export interface LlmuxKeyDmInput {
   rotatedAtMs?: number;
   /** Set by `key rotate`: this DM carries a secret that replaced the previous one just now. */
   rotatedNow?: boolean;
+  /** The person's pools, already rendered (`myPoolsDmText`, W13) — shown under the key details. */
+  poolSummary?: string;
 }
 
 /** A `scheme://` prefix. Without one, WHATWG reads `llmux-box:3456` as scheme `llmux-box:` with an empty host. */
@@ -270,6 +272,7 @@ export function buildLlmuxKeyDmText(input: LlmuxKeyDmInput): string {
     '',
     `• 키: \`${secret}\`${identity.length > 0 ? ` (${identity.join(', ')})` : ''}`,
     `• 서버: \`${rootUrl}\``,
+    ...(input.poolSummary ? ['', input.poolSummary] : []),
     '',
     '*로컬에서 Claude Code 실행하기*',
     '```',

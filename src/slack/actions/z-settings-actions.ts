@@ -58,7 +58,8 @@ export interface ZTopicBinding {
    * Re-render the topic's setting card. Invoked on `z_help_nav_<topic>`.
    * Must return Block Kit blocks ready for replace().
    */
-  renderCard(args: { userId: string; issuedAt: number }): Promise<RenderResult>;
+  /** `channel`: where the card is shown, when the caller knows (a topic may keep private parts to the viewer's DM). */
+  renderCard(args: { userId: string; issuedAt: number; channel?: string }): Promise<RenderResult>;
   /**
    * Optional: handle an `z_setting_<topic>_open_modal` click → push a
    * `views.open` payload. Receives trigger_id + callback_id guidance.
@@ -342,9 +343,11 @@ export class ZSettingsActionHandler {
       return;
     }
     try {
+      const channel: string | undefined = body?.container?.channel_id ?? body?.channel?.id;
       const { blocks, text } = await binding.renderCard({
         userId: body?.user?.id ?? '',
         issuedAt: Date.now(),
+        ...(channel ? { channel } : {}),
       });
       await zRespond.replace({ text, blocks });
     } catch (err) {

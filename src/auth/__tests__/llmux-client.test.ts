@@ -20,6 +20,7 @@ vi.mock('../auth-runtime', () => ({
 import {
   addLlmuxAccount,
   fetchLlmuxStatus,
+  fetchMyPools,
   isLlmuxUp,
   LlmuxClientError,
   removeLlmuxAccount,
@@ -148,5 +149,131 @@ describe('llmux-client', () => {
     await expect(isLlmuxUp()).resolves.toBe(false);
     fetchMock.mockImplementation(async () => okResponse(STATUS_DOC));
     await expect(isLlmuxUp()).resolves.toBe(true);
+  });
+});
+
+/** `GET /llmux/me` as llmux answers a non-admin key (T4 output shape). */
+const ME_DOC = {
+  key: { id: 'k-1', name: 'Z' },
+  order: [
+    {
+      pool: 'key:k-1',
+      label: 'Z',
+      mode: 'default',
+      members: [
+        {
+          label: 'claude #1',
+          group: 'claude',
+          plan: 'max20',
+          used: 0.25,
+          resets_at: 1_900_172_800,
+          state: 'active',
+          current: true,
+          until: 1_900_003_600,
+        },
+      ],
+    },
+    { pool: 'shared', label: 'global', mode: 'default', members: [] },
+  ],
+  last_served: { at: 1_899_999_970, group: 'claude', pool_label: 'Z', member: 'claude #1' },
+};
+
+describe('llmux-client fetchMyPools (GET /llmux/me, the user key)', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    adminKeyMock.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends the user's own key as x-api-key to the given daemon, never the admin key", async () => {
+    fetchMock.mockImplementation(async () => okResponse(ME_DOC));
+    const result = await fetchMyPools('http://localhost:3456/', 'lmk-user-1');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://localhost:3456/llmux/me');
+    expect(init.method).toBe('GET');
+    expect(init.headers['x-api-key']).toBe('lmk-user-1');
+    expect(init.headers.authorization).toBeUndefined();
+    expect(adminKeyMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ kind: 'ok', me: ME_DOC });
+  });
+
+  it('refuses an empty key without a request (no admin-key fallback)', async () => {
+    fetchMock.mockImplementation(async () => okResponse(ME_DOC));
+    await expect(fetchMyPools('http://localhost:3456', '')).rejects.toBeInstanceOf(LlmuxClientError);
+    await expect(fetchMyPools('http://localhost:3456', '   ')).rejects.toBeInstanceOf(LlmuxClientError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(adminKeyMock).not.toHaveBeenCalled();
+  });
+
+  it('404 (a daemon without /llmux/me) reads as unsupported, not an error', async () => {
+    fetchMock.mockImplementation(async () => new Response('Not Found', { status: 404 }));
+    await expect(fetchMyPools('http://localhost:3456', 'lmk-user-1')).resolves.toEqual({ kind: 'unsupported' });
+  });
+
+  it("403 (an older daemon's admin gate in front of every /llmux/* path) also reads as unsupported", async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            type: 'error',
+            error: { type: 'authentication_error', message: 'admin credential required for llmux control endpoints' },
+          }),
+          { status: 403 },
+        ),
+    );
+    await expect(fetchMyPools('http://localhost:3456', 'lmk-user-1')).resolves.toEqual({ kind: 'unsupported' });
+  });
+
+  it('any other 403 (a key the daemon treats as keyless — unknown on loopback) throws with the status', async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'authentication_error',
+              message: 'GET /llmux/me describes a client key; send an issued key (x-api-key)',
+            },
+          }),
+          { status: 403 },
+        ),
+    );
+    const err = await fetchMyPools('http://localhost:3456', 'lmk-user-1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LlmuxClientError);
+    expect((err as LlmuxClientError).status).toBe(403);
+  });
+
+  it('401 (revoked/suspended key) throws with the status, and the key never reaches the message', async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ type: 'error', error: { message: 'client key revoked' } }), { status: 401 }),
+    );
+    const err = await fetchMyPools('http://localhost:3456', 'lmk-user-1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LlmuxClientError);
+    expect((err as LlmuxClientError).status).toBe(401);
+    expect((err as Error).message).not.toContain('lmk-user-1');
+    expect(adminKeyMock).not.toHaveBeenCalled();
+  });
+
+  it('a 200 without an order list is a malformed answer (LlmuxClientError)', async () => {
+    fetchMock.mockImplementation(async () => okResponse({ key: { id: 'k-1', name: 'Z' } }));
+    await expect(fetchMyPools('http://localhost:3456', 'lmk-user-1')).rejects.toBeInstanceOf(LlmuxClientError);
+  });
+
+  it('network failure surfaces as LlmuxClientError without the key', async () => {
+    fetchMock.mockImplementation(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    const err = await fetchMyPools('http://localhost:3456', 'lmk-user-1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LlmuxClientError);
+    expect((err as Error).message).toMatch(/unreachable at http:\/\/localhost:3456/);
+    expect((err as Error).message).not.toContain('lmk-user-1');
   });
 });

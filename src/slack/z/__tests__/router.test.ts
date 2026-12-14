@@ -1,3 +1,4 @@
+import { SlashZRespond } from '@soma/slack/z/respond';
 import type { LegacyCommandRouter } from '@soma/slack/z/router';
 import { parseTopic, translateToLegacy, ZRouter } from '@soma/slack/z/router';
 import { describe, expect, it, vi } from 'vitest';
@@ -216,5 +217,31 @@ describe('ZRouter.dispatch', () => {
     const r = await router.dispatch(inv);
     expect(r.handled).toBe(false);
     expect(r.error).toBe('boom');
+  });
+});
+
+describe('ZRouter — a slash reply in a DM stays ephemeral (W13)', () => {
+  // The `auth` card shows a person's own llmux pools only in a `D…` channel. A slash command can be
+  // run in a DM between two people too; what keeps the pools to the invoker there is that every slash
+  // reply is ephemeral. Answering `in_channel` here would show one person's pools to the other.
+  it('`/z auth` in a `D…` channel answers with response_type ephemeral', async () => {
+    const respondFn = vi.fn().mockResolvedValue(undefined);
+    const route = vi.fn(async (ctx: { say: (m: { text: string; blocks?: unknown[] }) => Promise<unknown> }) => {
+      await ctx.say({ text: 'auth card', blocks: [{ type: 'section' }] });
+      return { handled: true };
+    });
+    const router = new ZRouter({ legacyRouter: { route } as unknown as LegacyCommandRouter });
+    await router.dispatch(
+      makeInv({
+        source: 'slash',
+        remainder: 'auth',
+        rawText: 'auth',
+        channelId: 'D0TWOPEOPLE',
+        respond: new SlashZRespond(respondFn),
+      }),
+    );
+    expect(route).toHaveBeenCalledWith(expect.objectContaining({ channel: 'D0TWOPEOPLE', text: 'auth' }));
+    expect(respondFn).toHaveBeenCalledTimes(1);
+    expect(respondFn).toHaveBeenCalledWith(expect.objectContaining({ response_type: 'ephemeral', text: 'auth card' }));
   });
 });

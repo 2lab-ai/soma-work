@@ -57,9 +57,25 @@ vi.mock('../../../../auth/auth-runtime', () => ({
   setAuthMode: vi.fn(),
 }));
 
-vi.mock('../../../../auth/llmux-client', () => ({
+// W13: the overview reads the VIEWER's pools with the viewer's own key.
+const { fetchMyPoolsMock, ensureTenantKeyMock, storedTenantKeyMock } = vi.hoisted(() => ({
+  fetchMyPoolsMock: vi.fn(),
+  ensureTenantKeyMock: vi.fn(),
+  storedTenantKeyMock: vi.fn(),
+}));
+
+vi.mock('../../../../auth/llmux-client', async (importOriginal) => ({
+  LlmuxClientError: (await importOriginal<typeof import('../../../../auth/llmux-client')>()).LlmuxClientError,
   fetchLlmuxStatus: vi.fn(async () => STATUS),
+  fetchMyPools: fetchMyPoolsMock,
   isLlmuxUp: vi.fn(async () => true),
+}));
+
+// The viewer's key comes from the real lookups in `user-tenant-key` → this (mocked) store.
+// Viewing reads the stored key only; `ensureTenantKey` (which issues) must never run.
+vi.mock('../../../../auth/llmux-tenant-keys', () => ({
+  ensureTenantKey: ensureTenantKeyMock,
+  storedTenantKey: storedTenantKeyMock,
 }));
 
 // Legacy ccp path — the CCT card renderer is a separate surface with its
@@ -108,6 +124,7 @@ vi.mock('../../../auth/builder', async (importOriginal) => {
   };
 });
 
+import { LlmuxClientError, type LlmuxMe } from '../../../../auth/llmux-client';
 import * as authBuilder from '../../../auth/builder';
 import { AUTH_ACTION_IDS } from '../../../auth/views';
 import { renderAuthCard } from '../auth-topic';
@@ -121,10 +138,41 @@ const buildAuthNavigationBlocksMock = (authBuilder as unknown as Record<string, 
 
 const PREV_ADMIN_USERS = process.env.ADMIN_USERS;
 
+const ME: LlmuxMe = {
+  key: { id: 'k-1', name: 'Plain' },
+  order: [
+    {
+      pool: 'key:k-1',
+      label: 'Plain',
+      mode: 'default',
+      members: [
+        {
+          label: 'claude #1',
+          group: 'claude',
+          plan: 'max20',
+          used: 0.5,
+          resets_at: NOW_SECS + 86_400,
+          state: 'active',
+          current: true,
+          until: null,
+        },
+      ],
+    },
+    { pool: 'shared', label: 'global', mode: 'default', members: [] },
+  ],
+  last_served: { at: NOW_SECS - 60, group: 'claude', pool_label: 'Plain', member: 'claude #1' },
+};
+
 beforeEach(() => {
   process.env.ADMIN_USERS = 'U_ADMIN';
   resetAdminUsersCache();
   RUNTIME.mode = 'llmux';
+  fetchMyPoolsMock.mockReset();
+  fetchMyPoolsMock.mockResolvedValue({ kind: 'ok', me: ME });
+  ensureTenantKeyMock.mockReset();
+  ensureTenantKeyMock.mockResolvedValue({ secret: 'lmk-issued', baseUrl: 'http://localhost:3456' });
+  storedTenantKeyMock.mockReset();
+  storedTenantKeyMock.mockResolvedValue({ secret: 'lmk-viewer', baseUrl: 'http://localhost:3456' });
   buildAuthCardBlocksMock.mockClear();
   buildAuthNavigationBlocksMock.mockClear();
   vi.mocked(renderCctCard).mockClear();
@@ -254,5 +302,128 @@ describe('renderAuthCard — T3 legacy ccp path', () => {
   it('navigation reflects the effective mode + canManage for a non-admin viewer', async () => {
     await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), viewerMode: 'admin', page: 4 });
     expect(buildAuthNavigationBlocksMock).toHaveBeenCalledWith('readonly', false, 4, 1);
+  });
+});
+
+/** Every string of the fixture's pool view a card must not carry outside the viewer's DM. */
+const POOL_DATA = [
+  '내 구독 풀*',
+  '*1. Plain*',
+  'Plain',
+  'claude #1',
+  'global',
+  '방식 default',
+  '마지막 처리',
+  '남은 50%',
+];
+const POINTER = '내 구독 풀은 봇과의 DM에서 `auth`로 볼 수 있습니다.';
+
+describe('renderAuthCard — 내 구독 풀 for the viewer (W13 / T5)', () => {
+  it("in the viewer's own DM: their pools, read with their STORED key at that key's daemon — nothing issued", async () => {
+    const card = await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), channel: 'D0VIEWER' });
+    expect(storedTenantKeyMock).toHaveBeenCalledWith('U_PLAIN');
+    expect(ensureTenantKeyMock).not.toHaveBeenCalled();
+    expect(fetchMyPoolsMock).toHaveBeenCalledTimes(1);
+    expect(fetchMyPoolsMock).toHaveBeenCalledWith('http://localhost:3456', 'lmk-viewer', undefined);
+    const text = JSON.stringify(card.blocks);
+    expect(text).toContain('*내 구독 풀*');
+    expect(text).toContain('*1. Plain*');
+    expect(text).toContain('마지막 처리: Plain · claude #1');
+    expect(text).not.toContain('lmk-viewer');
+    expect(text).not.toContain(POINTER);
+  });
+
+  it('in a channel: no pool data at all, no key lookup, one line pointing to the DM', async () => {
+    const card = await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), channel: 'C0SHARED' });
+    expect(storedTenantKeyMock).not.toHaveBeenCalled();
+    expect(fetchMyPoolsMock).not.toHaveBeenCalled();
+    const text = JSON.stringify(card.blocks);
+    for (const fragment of POOL_DATA) expect(text).not.toContain(fragment);
+    expect(text).toContain(POINTER);
+  });
+
+  it("Refresh by another person in a channel: still no pool data (neither theirs nor the first viewer's)", async () => {
+    await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), channel: 'C0SHARED' });
+    const refreshed = await renderAuthCard({ userId: 'U_OTHER', issuedAt: Date.now(), channel: 'C0SHARED' });
+    expect(storedTenantKeyMock).not.toHaveBeenCalled();
+    expect(fetchMyPoolsMock).not.toHaveBeenCalled();
+    const text = JSON.stringify(refreshed.blocks);
+    for (const fragment of POOL_DATA) expect(text).not.toContain(fragment);
+    expect(text).toContain(POINTER);
+  });
+
+  it('surface unknown (no channel given, e.g. the /z help card) → the pointer line, never the pools', async () => {
+    const text = JSON.stringify((await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now() })).blocks);
+    expect(fetchMyPoolsMock).not.toHaveBeenCalled();
+    for (const fragment of POOL_DATA) expect(text).not.toContain(fragment);
+    expect(text).toContain(POINTER);
+  });
+
+  it('admin mode is unchanged: no pool read, no section, no pointer', async () => {
+    const card = await renderAuthCard({
+      userId: 'U_ADMIN',
+      issuedAt: Date.now(),
+      viewerMode: 'admin',
+      channel: 'D0VIEWER',
+    });
+    expect(storedTenantKeyMock).not.toHaveBeenCalled();
+    expect(fetchMyPoolsMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(card.blocks)).not.toContain('구독 풀');
+  });
+
+  it('no key yet → nothing issued, no request, one line says it comes with the first task', async () => {
+    storedTenantKeyMock.mockResolvedValue(null);
+    const card = await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), channel: 'D0VIEWER' });
+    expect(ensureTenantKeyMock).not.toHaveBeenCalled();
+    expect(fetchMyPoolsMock).not.toHaveBeenCalled();
+    const text = JSON.stringify(card.blocks);
+    expect(text).not.toContain('*내 구독 풀*');
+    expect(text).toContain('아직 llmux 키가 없습니다 — 첫 작업 때 발급됩니다.');
+  });
+
+  it('a daemon without /llmux/me → the section is out, one line says why', async () => {
+    fetchMyPoolsMock.mockResolvedValue({ kind: 'unsupported' });
+    const text = JSON.stringify(
+      (await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), channel: 'D0VIEWER' })).blocks,
+    );
+    expect(text).not.toContain('*내 구독 풀*');
+    expect(text).toContain('이 llmux는 풀 보기를 지원하지 않습니다.');
+  });
+
+  it('a refused key (401/403) and any other failure each get their own line; the card still renders', async () => {
+    const dm = async () =>
+      JSON.stringify((await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), channel: 'D0VIEWER' })).blocks);
+    fetchMyPoolsMock.mockRejectedValue(new LlmuxClientError('llmux GET /llmux/me → 401: client key revoked', 401));
+    let text = await dm();
+    expect(text).toContain('llmux가 내 키를 받지 않아(폐기·정지·교체) 구독 풀을 표시하지 않습니다.');
+    expect(text).toContain('claude:me@example.com');
+
+    fetchMyPoolsMock.mockRejectedValue(new LlmuxClientError('llmux GET /llmux/me → 403: send an issued key', 403));
+    text = await dm();
+    expect(text).toContain('llmux가 내 키를 받지 않아(폐기·정지·교체) 구독 풀을 표시하지 않습니다.');
+
+    fetchMyPoolsMock.mockRejectedValue(new LlmuxClientError('llmux unreachable at http://localhost:3456 (x)'));
+    text = await dm();
+    expect(text).toContain('구독 풀을 불러오지 못했습니다.');
+
+    storedTenantKeyMock.mockRejectedValue(new Error('boom'));
+    text = await dm();
+    expect(text).toContain('구독 풀을 불러오지 못했습니다.');
+  });
+
+  it('legacy cct mode: no key lookup, one line says pools are an llmux view', async () => {
+    RUNTIME.mode = 'ccp';
+    const text = JSON.stringify(
+      (await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), channel: 'D0VIEWER' })).blocks,
+    );
+    expect(storedTenantKeyMock).not.toHaveBeenCalled();
+    expect(ensureTenantKeyMock).not.toHaveBeenCalled();
+    expect(fetchMyPoolsMock).not.toHaveBeenCalled();
+    expect(text).toContain('llmux 모드가 아니어서 내 구독 풀을 표시하지 않습니다.');
+    // Admin mode of the legacy card stays as it was.
+    const admin = JSON.stringify(
+      (await renderAuthCard({ userId: 'U_ADMIN', issuedAt: Date.now(), viewerMode: 'admin' })).blocks,
+    );
+    expect(admin).not.toContain('구독 풀');
   });
 });

@@ -379,6 +379,13 @@ describe('auth_refresh — retains encoded mode, rechecks actor', () => {
     );
   });
 
+  it("hands the card's own channel to the render (W13: pools only in the clicker's DM)", async () => {
+    const { app, click } = makeApp();
+    registerAuthActions(app);
+    await click(AUTH_ACTION_IDS.refresh, makeCtx('U_OTHER', navValue('readonly', 0)));
+    expect(renderAuthCard).toHaveBeenCalledWith(expect.objectContaining({ userId: 'U_OTHER', channel: 'C1' }));
+  });
+
   it('acks BEFORE the fresh render fetch', async () => {
     const { app, click } = makeApp();
     registerAuthActions(app);

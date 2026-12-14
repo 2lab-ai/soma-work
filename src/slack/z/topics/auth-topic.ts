@@ -8,11 +8,16 @@
  *
  * In ccp (legacy cct) mode the card appends the existing CCT card blocks so
  * `auth` remains the single entry point for "what is my auth state".
+ *
+ * The overview also shows the viewer's own llmux pools ("내 구독 풀", W13),
+ * read with the viewer's stored key (`loadMyPools`) — never the admin key, and
+ * only in the viewer's own DM with the bot.
  */
 
 import { isAdminUser } from '../../../admin-utils';
 import { getAuthRuntimeSnapshot, setAuthMode } from '../../../auth/auth-runtime';
 import { fetchLlmuxStatus, isLlmuxUp, type LlmuxStatus } from '../../../auth/llmux-client';
+import { loadMyPools } from '../../../auth/user-tenant-key';
 import { type AuthMode, config, getLlmuxAccountTiers } from '../../../config';
 import { buildCapacityView } from '../../../conversation/capacity-view';
 import { Logger } from '../../../logger';
@@ -24,6 +29,8 @@ import {
   buildAuthCardBlocks,
   buildAuthModeHeaderBlocks,
   buildAuthNavigationBlocks,
+  buildMyPoolsBlocks,
+  type MyPoolsView,
 } from '../../auth/builder';
 import { buildAuthInfographic, describeAuthInfographic } from '../../auth/infographic-model';
 import { renderAuthSummaryPng } from '../../auth/infographic-publish';
@@ -99,6 +106,17 @@ const cancelRow = (): ZBlock => ({
  *     the readonly overview can show the single [Admin mode] button (and
  *     the admin card its [Overview] return) without ever widening the
  *     rendered mode itself.
+ *
+ * The readonly overview carries the VIEWER's own pools ("내 구독 풀", W13) —
+ * key name, pool names, what is left — only when `channel` is a DM (`D…`).
+ * Two things keep them to the viewer there: a message or a button in the bot's
+ * own DM comes from its one person, so `userId` (the sender or the clicker) is
+ * that person; and a slash `/z auth`, which also works in a DM between two
+ * people, is always answered ephemeral to the invoker (`ZRouter.routeToLegacy`
+ * → `SlashZRespond`, pinned in `src/slack/z/__tests__/router.test.ts`).
+ * Anywhere else, or when the caller does not say where the card goes, one line
+ * points to the DM and nothing about the pools is read. Admin mode does not
+ * read them.
  */
 export async function renderAuthCard(args: {
   userId: string;
@@ -107,6 +125,8 @@ export async function renderAuthCard(args: {
   page?: number;
   /** Explicit Refresh fetches legacy usage non-force, independently of management UI. */
   refreshUsage?: boolean;
+  /** Channel the card is shown in. The viewer's pools render only in their own bot DM; unknown → not shown. */
+  channel?: string;
   /**
    * Uploads the summary infographic with the bot that will post the card. With it,
    * llmux cards lead with the picture and return the text card as `fallbackBlocks`;
@@ -121,6 +141,10 @@ export async function renderAuthCard(args: {
   const runtime = getAuthRuntimeSnapshot();
 
   if (runtime.mode === 'llmux') {
+    // Read alongside the status, not after it: each has its own timeout. Never throws.
+    const inViewerDm = args.channel?.startsWith('D') === true;
+    const myPoolsRead: Promise<MyPoolsView> | undefined =
+      viewerMode !== 'readonly' ? undefined : inViewerDm ? loadMyPools(userId) : Promise.resolve({ kind: 'dm-only' });
     let llmuxStatus: LlmuxStatus | null = null;
     let llmuxError: string | undefined;
     try {
@@ -129,8 +153,18 @@ export async function renderAuthCard(args: {
       llmuxError = (err as Error).message;
       logger.warn(`renderAuthCard: llmux status fetch failed: ${llmuxError}`);
     }
+    const myPools = await myPoolsRead;
     const nowMs = Date.now();
-    const input: AuthCardInput = { runtime, llmuxStatus, llmuxError, viewerMode, nowMs, canManage, page };
+    const input: AuthCardInput = {
+      runtime,
+      llmuxStatus,
+      llmuxError,
+      viewerMode,
+      nowMs,
+      canManage,
+      page,
+      ...(myPools ? { myPools } : {}),
+    };
     const summaryImage =
       llmuxStatus && args.uploadImage ? await uploadSummaryImage(llmuxStatus, nowMs, args.uploadImage) : undefined;
     const blocks = buildAuthCardBlocks(summaryImage ? { ...input, summaryImage } : input);
@@ -152,13 +186,16 @@ export async function renderAuthCard(args: {
   //
   // Block budget: legacy slots are PAGINATED through the wrapper's page
   // state (`embed` input on renderCctCard) — never block-truncated. Worst
-  // case per page: wrapper header 3 (admin) + divider 1 + builder chrome
-  // 2 + 8 slots × 4 + page context 1 + hidden-api_key context 1 + cancel
-  // 1 + nav 1 = 42 blocks, ≤ 49 with the action-banner slot reserved.
+  // case per page: wrapper header 4 (overview: header 2 + the 내 구독 풀
+  // line + the cached-usage warning; admin: 3) + divider 1 + builder
+  // chrome 2 + 8 slots × 4 + page context 1 + hidden-api_key context 1 +
+  // cancel 1 + nav 1 = 43 blocks, ≤ 49 with the action-banner slot reserved.
   // The embed render also drops the CCT card-level [Refresh] — its
   // handler would re-render the BARE cct card and wipe this wrapper; the
   // nav's own Refresh re-renders the full composition instead.
   const headerBlocks = buildAuthModeHeaderBlocks(runtime, viewerMode);
+  // Pools are an llmux view: the overview says so in one line (W13).
+  if (viewerMode === 'readonly') headerBlocks.push(...buildMyPoolsBlocks({ kind: 'not-llmux' }, Date.now()));
   // Preserve the legacy readonly refresh contract without exposing management
   // controls or bypassing the token manager's per-account fetch throttle.
   if (args.refreshUsage) {
@@ -242,6 +279,11 @@ export function createAuthTopicBinding(): ZTopicBinding {
     },
     // No uploader: ZRespond.replace cannot see Slack refusing a fresh image, so the
     // `/z` help-card surface stays text; its [Refresh] posts through renderInPlace.
-    renderCard: (args) => renderAuthCard({ userId: args.userId, issuedAt: args.issuedAt }),
+    renderCard: (args) =>
+      renderAuthCard({
+        userId: args.userId,
+        issuedAt: args.issuedAt,
+        ...(args.channel ? { channel: args.channel } : {}),
+      }),
   };
 }

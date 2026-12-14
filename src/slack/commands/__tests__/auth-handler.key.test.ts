@@ -29,6 +29,38 @@ vi.mock('../../../auth/llmux-key-info', async (importOriginal) => ({
   advertisedLlmuxBaseUrl: (...args: unknown[]) => advertisedLlmuxBaseUrl(...args),
 }));
 
+// W13: the DM lists the person's pools, read with the key the DM carries.
+const fetchMyPools = vi.fn();
+vi.mock('../../../auth/llmux-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../auth/llmux-client')>()),
+  fetchMyPools: (...args: unknown[]) => fetchMyPools(...args),
+}));
+
+const ME = {
+  key: { id: 'k-1', name: 'Z (U123)' },
+  order: [
+    {
+      pool: 'key:k-1',
+      label: 'Z (U123)',
+      mode: 'default',
+      members: [
+        {
+          label: 'claude #1',
+          group: 'claude',
+          plan: 'max20',
+          used: 0.4,
+          resets_at: null,
+          state: 'active',
+          current: true,
+          until: null,
+        },
+      ],
+    },
+    { pool: 'shared', label: 'global', mode: 'default', members: [] },
+  ],
+  last_served: null,
+};
+
 // auth card render is irrelevant here but the module imports it
 vi.mock('../../z/topics/auth-topic', () => ({
   applyAuthMode: vi.fn(),
@@ -74,6 +106,7 @@ beforeEach(() => {
   rotateTenantKey.mockResolvedValue({ ok: true, lease: { secret: 'lmk-rotated-2', baseUrl: 'http://localhost:3456' } });
   advertisedLlmuxBaseUrl.mockResolvedValue('http://10.0.0.5:3456');
   checkTenantKey.mockResolvedValue('valid');
+  fetchMyPools.mockResolvedValue({ kind: 'ok', me: ME });
   describeTenantKey.mockReturnValue({
     id: 'k-1',
     keyPrefix: 'lmk-secr',
@@ -372,5 +405,69 @@ describe('AuthHandler — `key rotate` (revoke the old key, DM a new one)', () =
     expect(said).toMatch(/이전 키는 이미 폐기/);
     expect(said).toContain('`key`');
     expect(said).not.toContain('lmk-rotated-2');
+  });
+});
+
+describe('AuthHandler — `auth` card surface (W13)', () => {
+  it("renders the card for the sender with the channel it goes to (pools only in the sender's DM)", async () => {
+    const { renderAuthCard } = await import('../../z/topics/auth-topic');
+    await new AuthHandler(makeDeps()).execute(makeCtx({ text: 'auth', channel: 'D555' }));
+    expect(renderAuthCard).toHaveBeenCalledWith(expect.objectContaining({ userId: 'U123', channel: 'D555' }));
+  });
+});
+
+describe("AuthHandler — `key` DM lists the person's pools (W13 / T5)", () => {
+  const dmOf = (deps: ReturnType<typeof makeDeps>): string =>
+    String(deps.slackApi.postMessage.mock.calls[0]?.[1] ?? '');
+
+  it("reads the pools with the DM's own key at the daemon that issued it, and shows them under the key details", async () => {
+    const deps = makeDeps();
+    await new AuthHandler(deps).execute(makeCtx());
+    // The lease's daemon (loopback here), never the advertised address.
+    // A short timeout: the DM (and, after `key rotate`, the only copy of the new key) waits on this read.
+    expect(fetchMyPools).toHaveBeenCalledWith('http://localhost:3456', 'lmk-secret-1', { timeoutMs: 2_000 });
+    const dm = dmOf(deps);
+    const server = dm.indexOf('• 서버:');
+    const pools = dm.indexOf('*내 구독 풀*');
+    expect(pools).toBeGreaterThan(server);
+    expect(pools).toBeLessThan(dm.indexOf('*로컬에서 Claude Code 실행하기*'));
+    expect(dm).toContain('*1. Z (U123)* · 방식 default · 구독 1개');
+    expect(dm).toContain('▶ *claude #1* (max20) · 사용 중 · 남은 60%');
+    expect(dm).toContain('*2. global* · 방식 default · 구독 없음');
+    expect(dm).toContain('마지막 처리: 아직 없음');
+  });
+
+  it('`key rotate` reads them with the NEW key', async () => {
+    const deps = makeDeps();
+    await new AuthHandler(deps).execute(makeCtx({ text: 'key rotate' }));
+    expect(fetchMyPools).toHaveBeenCalledWith('http://localhost:3456', 'lmk-rotated-2', { timeoutMs: 2_000 });
+    expect(dmOf(deps)).toContain('*내 구독 풀*');
+  });
+
+  it('a daemon without /llmux/me: the key still goes out, with one line saying why', async () => {
+    fetchMyPools.mockResolvedValue({ kind: 'unsupported' });
+    const deps = makeDeps();
+    await new AuthHandler(deps).execute(makeCtx());
+    const dm = dmOf(deps);
+    expect(dm).toContain('lmk-secret-1');
+    expect(dm).not.toContain('*내 구독 풀*');
+    expect(dm).toContain('이 llmux는 풀 보기를 지원하지 않습니다.');
+  });
+
+  it('a failed pool read never blocks the key DM', async () => {
+    fetchMyPools.mockRejectedValue(new Error('llmux unreachable at http://localhost:3456 (x)'));
+    const deps = makeDeps();
+    await new AuthHandler(deps).execute(makeCtx());
+    const dm = dmOf(deps);
+    expect(dm).toContain('lmk-secret-1');
+    expect(dm).toContain('구독 풀을 불러오지 못했습니다.');
+  });
+
+  it('no key access: no pool read either', async () => {
+    const deps = makeDeps();
+    deps.userSettingsStore.getLlmuxKeyAccess.mockReturnValue(false);
+    await new AuthHandler(deps).execute(makeCtx());
+    expect(fetchMyPools).not.toHaveBeenCalled();
+    expect(deps.slackApi.postMessage).not.toHaveBeenCalled();
   });
 });

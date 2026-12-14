@@ -534,6 +534,23 @@ export async function ensureTenantKey(
 }
 
 /**
+ * `userId`'s key for the current daemon as it is stored now, or `null` — never
+ * issues and never calls llmux. For surfaces that only look at a person's key
+ * (the `auth` card's pool view, W13): viewing must not mint one. A `key rotate`
+ * or issuance in flight is waited for, as in {@link ensureTenantKey}, so the
+ * dying secret is not handed out.
+ */
+export async function storedTenantKey(userId: string): Promise<TenantKeyLease | null> {
+  if (getAuthMode() !== 'llmux') return null;
+  if (!userId.trim()) return null;
+  const baseUrl = currentBaseUrl();
+  const cacheKey = tenantCacheKey(baseUrl, userId);
+  for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
+  const existing = state().tenants[userId]?.[baseUrl];
+  return existing?.secret ? { secret: existing.secret, baseUrl } : null;
+}
+
+/**
  * Replace the stored key's secret at `target` (`key rotate`). llmux rotates in
  * place: same id (usage history continues), new secret, and the old secret is
  * refused from the next request. A stored id an admin revoked is refused

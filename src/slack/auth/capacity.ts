@@ -91,16 +91,25 @@ function percent(ratio: number): string {
   return String(Math.round(ratio * 1000) / 10);
 }
 
-export function formatReset(epoch: number, nowMs: number): string {
+/** Time left until `epoch` (seconds): `2d 3h` / `1h 30m` / `5m`. */
+export function durationUntil(epoch: number, nowMs: number): string {
   const seconds = Math.max(0, epoch - nowMs / 1000);
   const minutes = Math.ceil(seconds / 60);
-  const delta =
-    minutes >= 1440
-      ? `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`
-      : minutes >= 60
-        ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-        : `${minutes}m`;
-  const fallback = new Date(epoch * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
+  return minutes >= 1440
+    ? `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`
+    : minutes >= 60
+      ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+      : `${minutes}m`;
+}
+
+/** UTC text a Slack date token falls back to. */
+export function utcFallback(epoch: number): string {
+  return new Date(epoch * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
+}
+
+export function formatReset(epoch: number, nowMs: number): string {
+  const delta = durationUntil(epoch, nowMs);
+  const fallback = utcFallback(epoch);
   return `<!date^${Math.floor(epoch)}^{date_short_pretty} {time}|${fallback}> (${delta} 후)`;
 }
 
