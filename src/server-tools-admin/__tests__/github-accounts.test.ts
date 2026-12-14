@@ -80,13 +80,24 @@ describe('github-accounts — the config write', () => {
     expect(JSON.parse(fs.readFileSync(configFile, 'utf-8'))).toEqual(CONFIG);
   });
 
-  it('a required check keeps its spaces; a login or branch with a space is refused', () => {
+  it('a required check keeps its spaces and commas; a login or branch with a space, a check with a line break is refused', () => {
     expect(
-      checkRules({ repos: ['octo/app'], approveBases: ['main'], requiredChecks: [' Build and test '] }).requiredChecks,
-    ).toEqual(['Build and test']);
+      checkRules({
+        repos: ['octo/app'],
+        approveBases: ['release,1'],
+        requiredChecks: [' Build and test ', 'test (ubuntu-latest, 22)'],
+      }),
+    ).toMatchObject({ approveBases: ['release,1'], requiredChecks: ['Build and test', 'test (ubuntu-latest, 22)'] });
     expect(() => checkRules({ repos: ['octo/app'], approveBases: ['main dev'] })).toThrow(GithubAccountError);
-    expect(() => checkRules({ repos: ['octo/app'], approveBases: ['main'], requiredChecks: ['a,b'] })).toThrow(
+    expect(() => checkRules({ repos: ['octo/app'], approveBases: ['main'], requiredChecks: ['a\nb'] })).toThrow(
       GithubAccountError,
     );
+  });
+
+  it('a name the section does not own is a new account, not an inherited property', () => {
+    for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
+      expect(setGithubAccount(configFile, name, section(), { replace: false })).toEqual({ created: true });
+    }
+    expect(() => removeGithubAccount(configFile, 'valueOf')).toThrow(GithubAccountError);
   });
 });

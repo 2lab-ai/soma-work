@@ -25,8 +25,11 @@ const MERGE_METHODS = ['merge', 'squash', 'rebase'] as const;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** A login, a `name[bot]` app or a branch: one word of printable characters. */
 const WORD = /^[^\s\0]{1,200}$/;
-/** A check name as GitHub shows it — spaces allowed (`Build and test`); no line break, comma or NUL (the form splits on commas). */
-const CHECK = /^[^\0\r\n,]{1,200}$/;
+/**
+ * A check name as GitHub shows it — spaces and commas allowed (`Build and test`, a matrix job `test (ubuntu, 22)`); no
+ * line break or NUL (the form takes one name per line).
+ */
+const CHECK = /^[^\0\r\n]{1,200}$/;
 
 export class GithubAccountError extends Error {
   constructor(
@@ -62,6 +65,15 @@ export interface GithubAccountSummary {
   tokenStored: boolean;
 }
 
+/**
+ * Two secret names one file may answer to: the default macOS disk does not tell `github-Reviewer` from
+ * `github-reviewer`, so ownership and use are judged without case — on every disk, so a config moved between hosts
+ * means the same.
+ */
+export function sameSecretName(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
 /** The secret an account added from the page keeps its token in. */
 export function tokenSecretName(name: string): string {
   return `github-${name}`;
@@ -76,6 +88,11 @@ function hasGithub(entry: Doc): boolean {
 
 function isObject(value: unknown): value is Doc {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Server `name` of the section — its own key only: `constructor` is a name an account may have, not a lookup. */
+function ownEntry(section: Doc, name: string): unknown {
+  return Object.keys(section).includes(name) ? section[name] : undefined;
 }
 
 function stringList(value: unknown, what: string, rule: RegExp): string[] {
@@ -194,7 +211,7 @@ function tokenSecretOf(github: unknown): string | undefined {
 /** What the page needs before a write: whether the server has a `github` section, and its token's secret. */
 export function readGithubAccount(configFile: string, name: string): { exists: boolean; tokenSecret?: string } {
   const { section } = parse(configFile);
-  const entry = section[name];
+  const entry = ownEntry(section, name);
   if (!isObject(entry) || !hasGithub(entry)) return { exists: false };
   const tokenSecret = tokenSecretOf(entry.github);
   return { exists: true, ...(tokenSecret ? { tokenSecret } : {}) };
@@ -212,7 +229,7 @@ export function setGithubAccount(
   hooks?: WriteHooks,
 ): { created: boolean } {
   const { text, doc, section } = parse(configFile);
-  const entry = section[name];
+  const entry = ownEntry(section, name);
   if (entry !== undefined && !isObject(entry)) {
     throw new GithubAccountError(`server-tools.${name}이 객체가 아닙니다 — 호스트에서 확인하세요`, 409);
   }
@@ -230,7 +247,7 @@ export function removeGithubAccount(
   hooks?: WriteHooks,
 ): { tokenSecret?: string; section: Doc } {
   const { text, doc, section } = parse(configFile);
-  const entry = section[name];
+  const entry = ownEntry(section, name);
   if (!isObject(entry) || !hasGithub(entry)) throw new GithubAccountError('그런 GitHub 계정이 없습니다', 404);
   const tokenSecret = tokenSecretOf(entry.github);
   const { github: _gone, ...rest } = entry;

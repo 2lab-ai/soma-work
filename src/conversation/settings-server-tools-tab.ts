@@ -48,6 +48,7 @@ export const SERVER_TOOLS_TAB_CSS = `
 .st-banner.is-warn { border-color: var(--tint-fail-fg); }
 .st-gh-form { display: grid; gap: 8px; max-width: 560px; margin-top: 10px; }
 .st-gh-form label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.st-gh-form textarea { resize: vertical; font: inherit; }
 `;
 
 export const SERVER_TOOLS_CLIENT_JS = String.raw`
@@ -240,6 +241,12 @@ function stGithubRow(a, editable) {
 function stGhField(id, label, value, type) {
   return '<label>' + esc(label) + '<input class="ui-input" id="' + id + '" type="' + (type || 'text') + '" autocomplete="off" spellcheck="false" value="' + escAttr(value || '') + '"></label>';
 }
+// A list is one item per line, shown and read back as it is: a check name holds spaces and commas (a matrix job
+// "test (ubuntu, 22)"), a branch may hold a comma — no other separator round-trips every name.
+function stGhListField(id, label, list) {
+  var items = list || [];
+  return '<label>' + esc(label) + '<textarea class="ui-input" id="' + id + '" rows="' + Math.max(2, items.length) + '" autocomplete="off" spellcheck="false">' + esc(items.join('\n')) + '</textarea></label>';
+}
 function stGithubForm() {
   var a = ((_st && _st.githubAccounts) || []).find(function (x) { return x.name === _stGhEditing; }) || null;
   var aw = (a && a.approveWhen) || {};
@@ -248,13 +255,13 @@ function stGithubForm() {
     + '<p class="meta">' + esc(a ? a.name + ' 고치기 — 토큰을 비워 두면 저장된 토큰을 그대로 씁니다.' : '새 계정 — 이 계정으로 로그인한 터미널에서 gh auth token으로 토큰을 얻어 붙여 넣으세요. 토큰은 비밀 저장소(github-<이름>)에만 들어가고 다시 보이지 않습니다.') + '</p>'
     + (a ? '' : stGhField('st-gh-name', '계정 이름 (gh의 account 값)', '', 'text'))
     + stGhField('st-gh-token', a ? '새 토큰 (바꿀 때만)' : 'GitHub 토큰', '', 'password')
-    + stGhField('st-gh-repos', '저장소 (owner/name, 쉼표로)', a ? stGhJoin(a.repos) : '', 'text')
-    + stGhField('st-gh-approve-bases', '승인할 base (쉼표로)', stGhJoin(aw.bases), 'text')
-    + stGhField('st-gh-approve-authors', '승인할 PR 작성자 (쉼표로, 비우면 제한 없음)', stGhJoin(aw.authors), 'text')
-    + stGhField('st-gh-merge-bases', '머지할 base (쉼표로, 비우면 머지 안 함)', stGhJoin(mw.bases), 'text')
-    + stGhField('st-gh-merge-authors', '머지할 PR 작성자 (쉼표로)', stGhJoin(mw.authors), 'text')
-    + stGhField('st-gh-merge-methods', '머지 방식 (merge · squash · rebase)', a ? stGhJoin(a.mergeMethods) : '', 'text')
-    + stGhField('st-gh-checks', '필수 체크 (쉼표로)', a ? stGhJoin(a.requiredChecks) : '', 'text')
+    + stGhListField('st-gh-repos', '저장소 (owner/name, 한 줄에 하나)', a && a.repos)
+    + stGhListField('st-gh-approve-bases', '승인할 base (한 줄에 하나)', aw.bases)
+    + stGhListField('st-gh-approve-authors', '승인할 PR 작성자 (한 줄에 하나, 비우면 제한 없음)', aw.authors)
+    + stGhListField('st-gh-merge-bases', '머지할 base (한 줄에 하나, 비우면 머지 안 함)', mw.bases)
+    + stGhListField('st-gh-merge-authors', '머지할 PR 작성자 (한 줄에 하나)', mw.authors)
+    + stGhListField('st-gh-merge-methods', '머지 방식 (merge · squash · rebase, 한 줄에 하나)', a && a.mergeMethods)
+    + stGhListField('st-gh-checks', '필수 체크 (한 줄에 하나)', a && a.requiredChecks)
     + '<div class="st-line"><button type="button" class="btn primary" onclick="stSaveGithub()">' + (a ? '저장' : '계정 추가') + '</button>'
     + (a ? '<button type="button" class="btn" onclick="stCancelGithub()">취소</button>' : '') + '</div></div>';
 }
@@ -268,12 +275,9 @@ function stGithubCard(editable, q) {
     (rows ? '<ul class="st-rows">' + rows + '</ul>' : '<p class="lock">계정이 없습니다. gh는 봇으로만 돕니다.</p>')
     + (editable ? stGithubForm() : ''));
 }
-// Names split on commas and white space; check names (spaces allowed: "Build and test") on commas and line breaks only.
+// One item per line (stGhListField); blank lines and the spaces around an item dropped.
 function stGhList(id) {
-  var v = ((document.getElementById(id) || {}).value || '').split(id === 'st-gh-checks' ? /\s*[,\n]\s*/ : /[\s,]+/);
-  var out = [];
-  for (var i = 0; i < v.length; i++) if (v[i].trim()) out.push(v[i].trim());
-  return out;
+  return ((document.getElementById(id) || {}).value || '').split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
 }
 async function stSaveGithub() {
   var editing = _stGhEditing;

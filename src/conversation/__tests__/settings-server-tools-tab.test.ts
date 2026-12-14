@@ -49,6 +49,7 @@ const FNS = [
   'stGhWhen',
   'stGithubRow',
   'stGhField',
+  'stGhListField',
   'stGithubForm',
   'stGithubCard',
   'stGhList',
@@ -111,6 +112,17 @@ function data(map: 'present' | 'missing' = 'present') {
         mergeMethods: ['merge'],
         tokenSecret: 'gh-missing',
         tokenStored: false,
+      },
+      {
+        // Every rule set, with the names a comma or space split would break (a matrix check, a branch with a comma).
+        name: 'full',
+        repos: ['octo/app', 'octo/lib'],
+        approveWhen: { authors: ['bot[bot]', 'octo-user'], bases: ['main', 'release,1'] },
+        mergeWhen: { authors: ['bot[bot]'], bases: ['main'] },
+        mergeMethods: ['squash', 'rebase'],
+        requiredChecks: ['Build and test', 'test (ubuntu-latest, 22)'],
+        tokenSecret: 'github-full',
+        tokenStored: true,
       },
     ],
     users: [
@@ -323,13 +335,13 @@ describe('서버 도구 tab — GitHub accounts', () => {
   const FORM = {
     'st-gh-name': { value: 'icedac' },
     'st-gh-token': { value: ' ghp_value ' },
-    'st-gh-repos': { value: 'octo/app, octo/lib' },
+    'st-gh-repos': { value: 'octo/app\nocto/lib\n' },
     'st-gh-approve-bases': { value: 'main' },
     'st-gh-approve-authors': { value: 'bot[bot]' },
     'st-gh-merge-bases': { value: '' },
     'st-gh-merge-authors': { value: '' },
     'st-gh-merge-methods': { value: '' },
-    'st-gh-checks': { value: 'quality-gates, Build and test' },
+    'st-gh-checks': { value: ' quality-gates\r\ntest (ubuntu-latest, 22)\n\nBuild and test' },
   };
   /** The command the form names for getting a token, spelled in parts (a literal trips the secret guard). */
   const TOKEN_COMMAND = ['gh', 'auth', 'token'].join(' ');
@@ -359,7 +371,7 @@ describe('서버 도구 tab — GitHub accounts', () => {
     expect(html).toContain('data-name="reviewer" onclick="stRemoveGithub(this)"');
   });
 
-  it('adding sends the name, the token and every list split on commas; the token box is cleared', async () => {
+  it('adding sends the name, the token and every list one item per line; the token box is cleared', async () => {
     const inputs = structuredClone(FORM);
     const { api, apiWrite, loadServerTools } = page({ adminMode: true, inputs });
     apiWrite.mockResolvedValueOnce({ ok: true, status: 200, data: { created: true } });
@@ -371,7 +383,7 @@ describe('서버 도구 tab — GitHub accounts', () => {
       mergeBases: [],
       mergeAuthors: [],
       mergeMethods: [],
-      requiredChecks: ['quality-gates', 'Build and test'],
+      requiredChecks: ['quality-gates', 'test (ubuntu-latest, 22)', 'Build and test'],
       token: 'ghp_value',
     });
     expect(inputs['st-gh-token'].value).toBe('');
@@ -385,12 +397,56 @@ describe('서버 도구 tab — GitHub accounts', () => {
     const html: string = els['st-body'].innerHTML;
     expect(html).toContain('reviewer 고치기');
     expect(html).not.toContain('id="st-gh-name"');
-    expect(html).toContain('value="octo/app, octo/lib"');
+    expect(html).toMatch(/<textarea[^>]*id="st-gh-repos"[^>]*>octo\/app\nocto\/lib<\/textarea>/);
     await api.stSaveGithub();
     const [, url, body] = apiWrite.mock.calls[0];
     expect(url).toBe('/api/server-tools/github-accounts/reviewer');
     expect(body.replace).toBe(true);
     expect(body.token).toBeUndefined();
+  });
+
+  // Review of #1657 (P1): opening an account and saving it unchanged sends back exactly its rules — no name a comma or
+  // a space split in two, no author filter dropped (an empty list means any author).
+  it('editing round-trips every rule as it is', async () => {
+    const { api, els } = page({ adminMode: true });
+    api.stEditGithub({ getAttribute: () => 'full' });
+    const html: string = els['st-body'].innerHTML;
+    const unesc = (v: string) =>
+      v
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&');
+    const inputs: Record<string, { value: string }> = { 'st-gh-token': { value: '' } };
+    for (const m of html.matchAll(/<textarea[^>]*id="(st-gh-[^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
+      inputs[m[1]] = { value: unesc(m[2]) };
+    }
+    expect(Object.keys(inputs).sort()).toEqual(
+      [
+        'st-gh-approve-authors',
+        'st-gh-approve-bases',
+        'st-gh-checks',
+        'st-gh-merge-authors',
+        'st-gh-merge-bases',
+        'st-gh-merge-methods',
+        'st-gh-repos',
+        'st-gh-token',
+      ].sort(),
+    );
+    const saved = page({ adminMode: true, inputs });
+    saved.api.stEditGithub({ getAttribute: () => 'full' });
+    await saved.api.stSaveGithub();
+    expect(saved.apiWrite).toHaveBeenCalledWith('PUT', '/api/server-tools/github-accounts/full', {
+      repos: ['octo/app', 'octo/lib'],
+      approveBases: ['main', 'release,1'],
+      approveAuthors: ['bot[bot]', 'octo-user'],
+      mergeBases: ['main'],
+      mergeAuthors: ['bot[bot]'],
+      mergeMethods: ['squash', 'rebase'],
+      requiredChecks: ['Build and test', 'test (ubuntu-latest, 22)'],
+      replace: true,
+    });
   });
 
   it('no name sends nothing; a refusal says why', async () => {

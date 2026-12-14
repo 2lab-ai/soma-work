@@ -2510,13 +2510,6 @@
   "계정 이름 (gh의 account 값)": "Account name (gh's account value)",
   "새 토큰 (바꿀 때만)": "New token (only to replace it)",
   "GitHub 토큰": "GitHub token",
-  "저장소 (owner/name, 쉼표로)": "Repositories (owner/name, comma-separated)",
-  "승인할 base (쉼표로)": "Bases to approve on (comma-separated)",
-  "승인할 PR 작성자 (쉼표로, 비우면 제한 없음)": "PR authors to approve (comma-separated, empty = any)",
-  "머지할 base (쉼표로, 비우면 머지 안 함)": "Bases to merge into (comma-separated, empty = no merging)",
-  "머지할 PR 작성자 (쉼표로)": "PR authors to merge (comma-separated)",
-  "머지 방식 (merge · squash · rebase)": "Merge methods (merge · squash · rebase)",
-  "필수 체크 (쉼표로)": "Required checks (comma-separated)",
   "계정 추가": "Add account",
   "<button type=\"button\" class=\"btn\" onclick=\"stCancelGithub()\">취소</button>": "<button type=\"button\" class=\"btn\" onclick=\"stCancelGithub()\">Cancel</button>",
   "GitHub 계정": "GitHub accounts",
@@ -2528,5 +2521,12 @@
   "GitHub 계정을 지울까요?": "Remove the GitHub account?",
   " 계정의 GitHub 절이 config.json에서 빠지고, 이 계정만 쓰던 토큰 비밀도 지워집니다. gh 도구는 이 이름으로 더는 승인 · 머지하지 않습니다.": " — its GitHub section leaves config.json, and the token secret only this account used is deleted. The gh tool no longer approves or merges as this name.",
   "지우기": "Remove",
-  "GitHub 계정을 지웠습니다: ": "GitHub account removed: "
+  "GitHub 계정을 지웠습니다: ": "GitHub account removed: ",
+  "저장소 (owner/name, 한 줄에 하나)": "Repositories (owner/name, one per line)",
+  "승인할 base (한 줄에 하나)": "Bases to approve on (one per line)",
+  "승인할 PR 작성자 (한 줄에 하나, 비우면 제한 없음)": "PR authors to approve (one per line, empty = any)",
+  "머지할 base (한 줄에 하나, 비우면 머지 안 함)": "Bases to merge into (one per line, empty = no merging)",
+  "머지할 PR 작성자 (한 줄에 하나)": "PR authors to merge (one per line)",
+  "머지 방식 (merge · squash · rebase, 한 줄에 하나)": "Merge methods (merge · squash · rebase, one per line)",
+  "필수 체크 (한 줄에 하나)": "Required checks (one per line)"
 }

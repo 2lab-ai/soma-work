@@ -259,6 +259,11 @@ describe('server-tools routes — GitHub accounts', () => {
         const fresh = await call('PUT', '/api/server-tools/github-accounts/reviewer', h, ACCOUNT);
         expect(fresh.status).toBe(500);
         expect(fs.existsSync(secretFile('github-reviewer'))).toBe(false);
+        // The ledger says the token was taken back, not only that it was made (review P2).
+        expect(ledger().map((l) => [l.action, l.name])).toEqual([
+          ['secret.create', 'github-reviewer'],
+          ['secret.delete', 'github-reviewer'],
+        ]);
         writable();
         expect((await call('PUT', '/api/server-tools/github-accounts/reviewer', h, ACCOUNT)).status).toBe(200);
         readOnly();
@@ -269,6 +274,14 @@ describe('server-tools routes — GitHub accounts', () => {
         });
         expect(replaced.status).toBe(500);
         expect(fs.readFileSync(secretFile('github-reviewer'), 'utf-8')).toBe(ACCOUNT.token);
+        expect(
+          ledger()
+            .slice(-2)
+            .map((l) => [l.action, l.name]),
+        ).toEqual([
+          ['secret.overwrite', 'github-reviewer'],
+          ['secret.overwrite', 'github-reviewer'],
+        ]);
       } finally {
         writable();
       }
@@ -281,6 +294,73 @@ describe('server-tools routes — GitHub accounts', () => {
     expect(r.status).toBe(409);
     expect(fs.readFileSync(secretFile('github-reviewer'), 'utf-8')).toBe('sentinel');
     expect(config()).toEqual(CONFIG);
+  });
+
+  // Review of #1657 (P1): on a case-insensitive disk (macOS default) github-Reviewer and github-reviewer are one file.
+  it('never takes over a secret whose name differs only in case — on any disk', async () => {
+    fs.writeFileSync(secretFile('github-Reviewer'), 'sentinel', { mode: 0o600 });
+    const r = await call('PUT', '/api/server-tools/github-accounts/reviewer', await headers(), ACCOUNT);
+    expect(r.status).toBe(409);
+    expect(fs.readFileSync(secretFile('github-Reviewer'), 'utf-8')).toBe('sentinel');
+    expect(config()).toEqual(CONFIG);
+  });
+
+  it('a new token for an existing account replaces the stored one, with the new rules', async () => {
+    const h = await headers();
+    expect((await call('PUT', '/api/server-tools/github-accounts/reviewer', h, ACCOUNT)).status).toBe(200);
+    const r = await call('PUT', '/api/server-tools/github-accounts/reviewer', h, {
+      ...ACCOUNT,
+      token: 'ghp_theRotatedToken',
+      approveBases: ['main', 'release'],
+      replace: true,
+    });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ created: false, tokenSecret: 'github-reviewer' });
+    expect(fs.readFileSync(secretFile('github-reviewer'), 'utf-8')).toBe('ghp_theRotatedToken');
+    expect(config()['server-tools'].reviewer.github).toMatchObject({
+      token: { $secret: 'github-reviewer' },
+      approveWhen: { bases: ['main', 'release'] },
+    });
+    expect(
+      ledger()
+        .slice(-2)
+        .map((l) => [l.action, l.name]),
+    ).toEqual([
+      ['secret.overwrite', 'github-reviewer'],
+      ['github.account.set', 'reviewer'],
+    ]);
+  });
+
+  it('a config with no server-tools section gets none — nothing written, no secret made', async () => {
+    const bare = `${JSON.stringify({ mcpServers: CONFIG.mcpServers }, null, 2)}\n`;
+    fs.writeFileSync(configFile, bare);
+    const r = await call('PUT', '/api/server-tools/github-accounts/reviewer', await headers(), ACCOUNT);
+    expect(r.status).toBe(409);
+    expect(fs.readFileSync(configFile, 'utf-8')).toBe(bare);
+    expect(fs.existsSync(secretFile('github-reviewer'))).toBe(false);
+  });
+
+  it('removing a token another server names in another case keeps it', async () => {
+    const h = await headers();
+    expect((await call('PUT', '/api/server-tools/github-accounts/reviewer', h, ACCOUNT)).status).toBe(200);
+    const doc = config();
+    doc['server-tools'].mirror = {
+      github: { ...doc['server-tools'].reviewer.github, token: { $secret: 'github-Reviewer' } },
+    };
+    fs.writeFileSync(configFile, `${JSON.stringify(doc, null, 2)}\n`);
+    const r = await call('DELETE', '/api/server-tools/github-accounts/reviewer', h);
+    expect(r.status).toBe(200);
+    expect(r.body.tokenRemoved).toBe(false);
+    expect(fs.existsSync(secretFile('github-reviewer'))).toBe(true);
+  });
+
+  it('an account may be named like an object property (constructor, toString)', async () => {
+    const h = await headers();
+    for (const name of ['constructor', 'toString']) {
+      const r = await call('PUT', `/api/server-tools/github-accounts/${name}`, h, ACCOUNT);
+      expect(r.status, name).toBe(200);
+      expect(config()['server-tools'][name].github.token).toEqual({ $secret: `github-${name}` });
+    }
   });
 
   it('removing keeps a token another server uses, and a token stored under a name of its own', async () => {
@@ -304,14 +384,15 @@ describe('server-tools routes — GitHub accounts', () => {
     expect(config()['server-tools'].dev2).toEqual(rest);
   });
 
-  it('a required check keeps the spaces in its name', async () => {
+  it('a required check keeps the spaces and commas in its name (a matrix job)', async () => {
     const h = await headers();
+    const checks = ['Build and test', 'test (ubuntu-latest, 22)', 'lint'];
     const r = await call('PUT', '/api/server-tools/github-accounts/reviewer', h, {
       ...ACCOUNT,
-      requiredChecks: ['Build and test', 'lint'],
+      requiredChecks: checks,
     });
     expect(r.status).toBe(200);
-    expect(config()['server-tools'].reviewer.github.requiredChecks).toEqual(['Build and test', 'lint']);
+    expect(config()['server-tools'].reviewer.github.requiredChecks).toEqual(checks);
   });
 
   it('only an admin in admin mode changes accounts', async () => {
