@@ -44,11 +44,9 @@ vi.mock('../../../user-settings-store', () => ({
 // The levels each model runs (the llmux catalog menu; the SDK five without one).
 vi.mock('../../../session/effort-menu', () => ({
   allowedEffortsFor: (model?: string) =>
-    model?.startsWith('gpt-6.3')
+    model?.startsWith('gpt-6')
       ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
-      : model?.startsWith('gpt-6')
-        ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-        : ['low', 'medium', 'high', 'xhigh', 'max'],
+      : ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'],
 }));
 
 vi.mock('../../../utils/dir-size', () => ({
@@ -260,15 +258,14 @@ describe('SessionCommandHandler — %effort takes only a level the session’s m
     expect(session.effort).toBe('ultra');
   });
 
-  it('persistent (llmux #349) is set on gpt-6.3-astra and refused on a model whose menu lacks it', async () => {
-    const astra: Record<string, unknown> = { model: 'gpt-6.3-astra[1m]', effort: 'high' };
-    await handlerFor(astra).execute(ctxFor('%effort persistent'));
-    expect(astra.effort).toBe('persistent');
-    const sol: Record<string, unknown> = { model: 'gpt-6.1-sol[1m]', effort: 'high' };
-    const ctx = ctxFor('%effort persistent');
-    await handlerFor(sol).execute(ctx);
-    expect(sol.effort).toBe('high');
-    expect((ctx.say as ReturnType<typeof vi.fn>).mock.calls[0][0].text).toContain('does not run effort `persistent`');
+  it('persistent is set on any model — an Opus session included (2026-12-14)', async () => {
+    for (const model of ['gpt-6.3-astra[1m]', 'gpt-6.1-sol[1m]', 'claude-opus-5-5[1m]']) {
+      const s: Record<string, unknown> = { model, effort: 'high' };
+      const ctx = ctxFor('%effort persistent');
+      await handlerFor(s).execute(ctx);
+      expect(s.effort, model).toBe('persistent');
+      expect((ctx.say as ReturnType<typeof vi.fn>).mock.calls[0][0].text, model).toContain('Session Effort Changed');
+    }
   });
 });
 

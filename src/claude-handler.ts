@@ -117,6 +117,7 @@ import {
 } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
+import { persistentTurnNotice } from './session/persistent-effort';
 import {
   type CrashRecoveredSession,
   type IncidentResultOwed,
@@ -1825,6 +1826,16 @@ export class ClaudeHandler implements TurnSteeringPort {
     // to put back if it never does — a refused `resumeSessionAt` fails while the CLI loads the transcript, before
     // it opens the turn, so the context did not move and nothing may be stamped later.
     let rewindStamps: ContextRewindRecord[] | undefined;
+    /**
+     * The persistent-mode mark this turn leaves once the CLI answers its opening message (`persistentTurnNotice`):
+     * `{ deadline }` — the block went with it; `{}` — the note taking it back; `null` — dropped; undefined — unchanged.
+     * `epoch` is the compaction count when the message was sent: a compaction inside the turn may summarize it away.
+     */
+    let pendingPersistentMark: { mark: { deadline?: string } | null; epoch: number } | undefined;
+    /** The CLI opened this turn (`system/init` on the main thread) — a result before that proves no message recorded. */
+    let persistentTurnOpened = false;
+    /** This turn applies a rollback: once the CLI opens it, what the conversation holds of persistent mode is unknown. */
+    let persistentRewound = false;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
     try {
       try {
@@ -1907,7 +1918,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       // The auth mode can flip while the owner's key is fetched: the builder re-reads it and may take the CCP path (the
       // lease's slot). A node turn runs on exactly the pair it got with the owner's key, or not at all.
       if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
-      const { options, getStderrBuffer } = await buildStreamOptions(
+      const { options, getStderrBuffer, persistentMode } = await buildStreamOptions(
         {
           queryEnv,
           session,
@@ -1999,7 +2010,27 @@ export class ClaudeHandler implements TurnSteeringPort {
       // that answers this prompt, which is how that result is told apart from
       // one closing an orphan drain (#257).
       const openingUuid = randomUUID();
-      const channel = new TurnInputChannel(buildInitialUserMessage(prompt, openingUuid));
+      // `persistent` on a model without Codex's own mode: Codex's persistent instructions and deadline end the turn's
+      // input, as Codex sends them — when this conversation does not hold them yet or the deadline moved; a turn that
+      // left the mode takes them back (they stay in the conversation the SDK replays).
+      persistentRewound = options.resumeSessionAt !== undefined;
+      const notice =
+        session && persistentMode
+          ? persistentTurnNotice({
+              mode: persistentMode,
+              mark: session.persistentNotice,
+              sessionId: typeof options.resume === 'string' ? options.resume : undefined,
+              epoch: session.compactionCount ?? 0,
+              rewound: persistentRewound,
+              nowMs: Date.now(),
+            })
+          : undefined;
+      if (session && notice && notice.mark !== 'unchanged') {
+        pendingPersistentMark = { mark: notice.mark, epoch: session.compactionCount ?? 0 };
+      }
+      const channel = new TurnInputChannel(
+        buildInitialUserMessage(notice?.tail ? `${prompt}\n\n${notice.tail}` : prompt, openingUuid),
+      );
       const activeQuery = query({ prompt: channel, options });
       // An incident attempt is never registered, whatever key reaches here: its
       // only input is the fixed host prompt. Unregistered, `steerTurn` answers
@@ -2499,6 +2530,24 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
+              if (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null) {
+                persistentTurnOpened = true;
+                // From here the opening message may be recorded, answered or not (review round 5 of #1661): a block it
+                // carries is a possible block — stale, so an off turn takes it back and a persistent turn sends it
+                // again until the answer confirms it. A note it carries, or a rollback now in (see rewindStamps), leaves
+                // the earlier block or note cut or kept: stale until a turn says its piece again (round 4).
+                const carried = pendingPersistentMark?.mark;
+                if (carried && carried.deadline !== undefined && pendingPersistentMark) {
+                  session.persistentNotice = {
+                    deadline: carried.deadline,
+                    sessionId: message.session_id,
+                    epoch: pendingPersistentMark.epoch,
+                    stale: true,
+                  };
+                } else if ((persistentRewound || carried) && session.persistentNotice) {
+                  session.persistentNotice = { ...session.persistentNotice, stale: true };
+                }
+              }
               // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
               // Review round 3 of #1571 — the line hears it first (its request `started`, persisted), then the pin is
               // saved: a restart between the two never enters the request again.
@@ -2713,6 +2762,23 @@ export class ClaudeHandler implements TurnSteeringPort {
             // result it sees — would never read the answer. Such a result is
             // dropped: no settlement, no seal/close, not yielded.
             const attribution = classifyTurnResult(raw, openingUuid, channel.pushedUuids());
+            // The CLI opened the turn and answers its opening message (or a later send): the persistent block — or the
+            // note taking it back — is in this conversation now (review round 3 of #1661: `system/init` alone names
+            // the session, not a recorded message). Until then a failed turn leaves the mark as it was: resend.
+            const echoedUuid = raw.user_message_uuid;
+            if (
+              session?.sessionId &&
+              pendingPersistentMark !== undefined &&
+              persistentTurnOpened &&
+              // An error result does not prove the message recorded: the block stays possible (review round 6).
+              isHealthyTurnResult(raw) &&
+              (echoedUuid === openingUuid ||
+                (typeof echoedUuid === 'string' && channel.pushedUuids().includes(echoedUuid)))
+            ) {
+              const { mark, epoch } = pendingPersistentMark;
+              session.persistentNotice = mark === null ? undefined : { ...mark, sessionId: session.sessionId, epoch };
+              pendingPersistentMark = undefined;
+            }
             if (!attribution.terminal) {
               this.logger.info('Skipping a result that does not answer this turn', {
                 subtype: raw.subtype,

@@ -120,6 +120,17 @@ describe('postEffortSwitch / effortSwitchNote (T1)', () => {
     ).toBe('추론 강도 울트라 · 다음 턴부터 적용 · 백엔드에는 최대(max)로 전달');
   });
 
+  it('a persistent pick says what it does on any model: keep working within a 24-hour deadline', () => {
+    const { effortSwitchNote } = load<{ effortSwitchNote(r: unknown): { text: string; error: boolean } }>(
+      ['effortLabel', 'effortSwitchNote'],
+      ['EFFORT_LABELS'],
+    );
+    expect(
+      effortSwitchNote({ ok: true, result: { status: 'switched', effort: 'persistent', effective: 'persistent' } })
+        .text,
+    ).toBe('추론 강도 지속 · 다음 턴부터 적용 · 지속 모드: 24시간 마감 안에서 끝까지 이어서 작업');
+  });
+
   it('says when the change applies and what the model caps it to', () => {
     const { effortSwitchNote } = load<{ effortSwitchNote(r: any): { text: string; error: boolean } }>(
       ['effortLabel', 'effortSwitchNote'],

@@ -105,10 +105,12 @@ describe('switchSessionEffort — the level must be one the session’s model ru
     expect(d.save).not.toHaveBeenCalled();
   });
 
-  it('a model without a menu takes the SDK levels — never ultra', () => {
+  it('a model without a menu takes the SDK levels and persistent — never ultra', () => {
     const s = session({ model: 'claude-opus-5-5[1m]' } as Partial<ConversationSession>);
     expect(switchSessionEffort('C1:t1', 'max', deps(s, { menu })).status).toBe('switched');
     expect(() => switchSessionEffort('C1:t1', 'ultra', deps(s, { menu }))).toThrow(EffortSwitchError);
+    expect(switchSessionEffort('C1:t1', 'persistent', deps(s, { menu })).status).toBe('switched');
+    expect(s.effort).toBe('persistent');
   });
 });
 

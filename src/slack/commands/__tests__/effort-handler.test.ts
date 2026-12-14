@@ -11,16 +11,15 @@ const { mockSetUserDefaultEffort, mockGetUserDefaultEffort, mockResolveEffortInp
     mockGetUserDefaultModel: vi.fn().mockReturnValue('claude-opus-5-5[1m]'),
   }));
 
-// The levels each default model runs (the llmux catalog menu; SDK five without one).
+// The levels each default model runs (the llmux catalog menu, or the SDK five without one — and persistent on every
+// model since 2026-12-14).
 vi.mock('../../../session/effort-menu', () => ({
   allowedEffortsFor: (model?: string) =>
-    model?.startsWith('gpt-6.3')
+    model?.startsWith('gpt-6')
       ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
-      : model?.startsWith('gpt-6')
-        ? ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-        : model === 'grok-4.6'
-          ? ['low', 'medium', 'high', 'xhigh']
-          : ['low', 'medium', 'high', 'xhigh', 'max'],
+      : model === 'grok-4.6'
+        ? ['low', 'medium', 'high', 'xhigh', 'persistent']
+        : ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'],
 }));
 
 vi.mock('../../../user-settings-store', () => ({
@@ -138,13 +137,15 @@ describe('EffortHandler', () => {
       expect(mockSetUserDefaultEffort).toHaveBeenCalledWith('U1', 'ultra');
     });
 
-    it('persistent (llmux #349) is saved only for a default model whose menu lists it', async () => {
-      mockGetUserDefaultModel.mockReturnValueOnce('gpt-6.1-sol[1m]');
-      await handler.execute(makeCtx('effort persistent'));
-      expect(mockSetUserDefaultEffort).not.toHaveBeenCalled();
-      mockGetUserDefaultModel.mockReturnValueOnce('gpt-6.3-astra[1m]');
-      await handler.execute(makeCtx('effort persistent'));
-      expect(mockSetUserDefaultEffort).toHaveBeenCalledWith('U1', 'persistent');
+    it('persistent is saved for any default model — an Opus default included (2026-12-14)', async () => {
+      for (const model of ['claude-opus-5-5[1m]', 'grok-4.6', 'gpt-6.1-sol[1m]', 'gpt-6.3-astra[1m]']) {
+        mockSetUserDefaultEffort.mockClear();
+        mockGetUserDefaultModel.mockReturnValueOnce(model);
+        const ctx = makeCtx('effort persistent');
+        await handler.execute(ctx);
+        expect(mockSetUserDefaultEffort, model).toHaveBeenCalledWith('U1', 'persistent');
+        expect((ctx.say as ReturnType<typeof vi.fn>).mock.calls[0][0].text, model).not.toContain('Not Supported');
+      }
     });
 
     it('a default the open session’s model does not run is saved for future sessions only', async () => {
