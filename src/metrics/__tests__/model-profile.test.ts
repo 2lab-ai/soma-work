@@ -83,6 +83,7 @@ const POLICY_TABLE: TableRow[] = [
   { modelId: 'gpt-6.1-terra', contextWindow: 500_000, sdkBlockingLimit: 477_000, autoCompactTokens: 450_000 },
   { modelId: 'gpt-6.2-sol', contextWindow: 500_000, sdkBlockingLimit: 477_000, autoCompactTokens: 450_000 },
   { modelId: 'gpt-6.2-astra', contextWindow: 272_000, sdkBlockingLimit: 249_000, autoCompactTokens: 240_000 },
+  { modelId: 'gpt-6.3-astra', contextWindow: 272_000, sdkBlockingLimit: 249_000, autoCompactTokens: 240_000 },
   { modelId: 'grok-4.6', contextWindow: 500_000, sdkBlockingLimit: 477_000, autoCompactTokens: 450_000 },
 ];
 
@@ -135,6 +136,7 @@ describe('resolveModelProfile — shared GPT 1M policy', () => {
     'gpt-6.1-terra[1m]',
     'gpt-6.2-sol[1m]',
     'gpt-6.2-astra[1m]',
+    'gpt-6.3-astra[1m]',
     'gpt-5.6-sol[1m]',
     'gpt-5.6-terra[1m]',
     'gpt-5.6-luna[1m]',

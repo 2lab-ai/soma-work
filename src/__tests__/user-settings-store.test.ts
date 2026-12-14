@@ -197,7 +197,8 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
     // Sonnet 5.5 / Haiku 5.5 (bare + `[1m]`) and gpt-6-luna (+ `[1m]`) join
     // on 2026-11-10 as the `sonnet` / `haiku` / `luna` targets (#1120).
     // gpt-6.2-sol and gpt-6.2-astra (+ `[1m]`, 2026-11-18, the new `sol` /
-    // `astra` shorthand targets) follow terra.
+    // `astra` shorthand targets) follow terra. gpt-6.3-astra (+ `[1m]`,
+    // 2026-12-13, the new `astra` / `gpt-6.3` target) follows them.
     // Historical entries MUST survive every bump — except the owner-ordered
     // retirements in DELIBERATELY_RETIRED_MODELS (gpt-5.5, which sat between
     // `claude-haiku-5-5[1m]` and `gpt-5.6-sol`, left on 2026-11-19).
@@ -243,6 +244,8 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
       'gpt-6.2-sol[1m]',
       'gpt-6.2-astra',
       'gpt-6.2-astra[1m]',
+      'gpt-6.3-astra',
+      'gpt-6.3-astra[1m]',
       'grok-4.7',
       'grok-4.6',
     ]);
@@ -271,7 +274,7 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
     }
   });
 
-  it('MODEL_ALIASES has exactly the 48 expected key→value mappings', () => {
+  it('MODEL_ALIASES has exactly the 49 expected key→value mappings', () => {
     // `fable` / `fable[1m]` → the newest fable's literal 1M id (Fable 5.2
     // since 2026-11-10). `opus` / `opus[1m]` follow "latest opus" semantics →
     // Opus 5.5, and both land on the `[1m]` variant because that is the id
@@ -329,17 +332,20 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
       luna: 'gpt-6-luna[1m]',
       'luna[1m]': 'gpt-6-luna[1m]',
       // `astra` / `astra[1m]` follow the newest astra generation
-      // (gpt-6.2-astra since 2026-11-18; gpt-6-astra from 2026-09-07) and
+      // (gpt-6.3-astra since 2026-12-13; gpt-6.2-astra from 2026-11-18,
+      // gpt-6-astra from 2026-09-07) and
       // resolve to the `[1m]` opt-in id (same rule as `opus` / `fable`) so a
       // user typing `astra` doesn't silently get a fifth of the window they
       // meant; the bare 272k ids stay selectable via their literal
       // spellings. `astra[1m]` mirrors the `sol[1m]` precedent — the tier
       // shorthand + explicit `[1m]` spelling is real muscle-memory input and
-      // the llmux catalog only advertises the bare `astra`. The gpt-6
+      // the llmux catalog only advertises the bare `astra`. `gpt-6.3` is
+      // generation 6.3's spelling — 6.3 ships only astra. The gpt-6
       // generation spellings stay pinned to gpt-6-astra[1m]; `gpt` above
       // still points at gpt-5.6-sol.
-      astra: 'gpt-6.2-astra[1m]',
-      'astra[1m]': 'gpt-6.2-astra[1m]',
+      astra: 'gpt-6.3-astra[1m]',
+      'astra[1m]': 'gpt-6.3-astra[1m]',
+      'gpt-6.3': 'gpt-6.3-astra[1m]',
       'gpt-6': 'gpt-6-astra[1m]',
       gpt6: 'gpt-6-astra[1m]',
       'opus[1m]': 'claude-opus-5-5[1m]',
@@ -877,7 +883,7 @@ describe('model input resolution — accepted / rejected / unknown', () => {
     expect(store.resolveModelInput('opus[1m]')).toBe('claude-opus-5-5[1m]');
     expect(store.resolveModelInput('opus-5')).toBe('claude-opus-5');
     expect(store.resolveModelInput('sol[1m]')).toBe('gpt-6.2-sol[1m]');
-    expect(store.resolveModelInput('astra')).toBe('gpt-6.2-astra[1m]');
+    expect(store.resolveModelInput('astra')).toBe('gpt-6.3-astra[1m]');
     expect(store.resolveModelInput('terra')).toBe('gpt-6.1-terra[1m]');
     expect(store.resolveModelInput('grok-4.6')).toBe('grok-4.6');
   });

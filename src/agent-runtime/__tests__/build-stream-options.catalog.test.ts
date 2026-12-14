@@ -122,6 +122,7 @@ describe('buildStreamOptions — catalog window workaround (grok-4.5)', () => {
   it.each([
     ['gpt-6.2-sol', 'sol', '477000'],
     ['gpt-6.2-astra', 'astra', '249000'],
+    ['gpt-6.3-astra', 'gpt-6.3', '249000'],
   ])('keeps %s on its policy blocking limit despite the catalog window', async (model, alias, limit) => {
     modelCatalog.__testSeed([
       GROK,
@@ -161,6 +162,7 @@ describe('buildStreamOptions — catalog window workaround (grok-4.5)', () => {
     'gpt-6.1-terra[1m]',
     'gpt-6.2-sol[1m]',
     'gpt-6.2-astra[1m]',
+    'gpt-6.3-astra[1m]',
     'gpt-99-future[1m]',
   ])('%s session gets the 1M SDK blocking policy (977000)', async (model) => {
     // Contract mirrors gpt-5.6-sol[1m]: the [1m] session must receive

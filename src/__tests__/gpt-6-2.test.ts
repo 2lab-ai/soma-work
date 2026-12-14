@@ -8,12 +8,14 @@
  * through the `[1m]` opt-in. Both are served through llmux's codex backend
  * group: llmux forwards the slug verbatim and strips one trailing `[1m]`
  * before forwarding. llmux moved its own `sol` alias to gpt-6.2-sol and its
- * `astra` alias to gpt-6.2-astra[1m] on 2026-11-18.
+ * `astra` alias to gpt-6.2-astra[1m] on 2026-11-18; `astra` moved on to
+ * gpt-6.3-astra[1m] on 2026-12-13 (gpt-6-3-astra.test.ts).
  *
  * Load-bearing contracts:
- *   1. `sol` / `sol[1m]` / `gpt-6.2` select `gpt-6.2-sol[1m]`, and `astra` /
- *      `astra[1m]` select `gpt-6.2-astra[1m]` — a family shorthand lands on
- *      the newest `[1m]` row. The version-pinned `gpt-6.1` (→ gpt-6.1-sol[1m])
+ *   1. `sol` / `sol[1m]` / `gpt-6.2` select `gpt-6.2-sol[1m]` — a family
+ *      shorthand lands on the newest `[1m]` row. `astra` / `astra[1m]`
+ *      selected `gpt-6.2-astra[1m]` from 2026-11-18 until gpt-6.3-astra
+ *      replaced it on 2026-12-13. The version-pinned `gpt-6.1` (→ gpt-6.1-sol[1m])
  *      and `gpt-6` / `gpt6` (→ gpt-6-astra[1m]) do not move; neither do
  *      `terra`, `luna` (6.2 has no such tiers) or `gpt` (the default,
  *      gpt-5.6-sol).
@@ -58,8 +60,9 @@ function makeStore(): UserSettingsStore {
   return new UserSettingsStore(dir);
 }
 
-// The llmux catalog rows as llmux advertises them from 2026-11-18: `sol` on
-// the bare sol id, `astra` on the astra `[1m]` id.
+// The llmux catalog rows as llmux advertised them from 2026-11-18: `sol` on
+// the bare sol id, `astra` on the astra `[1m]` id (`astra` moved to
+// gpt-6.3-astra[1m] on 2026-12-13).
 const SOL_CATALOG_ROW = {
   id: 'gpt-6.2-sol',
   aliases: ['sol'],
@@ -110,12 +113,13 @@ describe('gpt-6.2 — release wiring', () => {
     expect(MODEL_ALIASES.gpt).toBe('gpt-5.6-sol');
   });
 
-  it('sol / sol[1m] / gpt-6.2 point at gpt-6.2-sol[1m]; astra / astra[1m] at gpt-6.2-astra[1m]', () => {
+  it('sol / sol[1m] / gpt-6.2 point at gpt-6.2-sol[1m]; astra moved on to gpt-6.3-astra[1m]', () => {
     expect(MODEL_ALIASES.sol).toBe('gpt-6.2-sol[1m]');
     expect(MODEL_ALIASES['sol[1m]']).toBe('gpt-6.2-sol[1m]');
     expect(MODEL_ALIASES['gpt-6.2']).toBe('gpt-6.2-sol[1m]');
-    expect(MODEL_ALIASES.astra).toBe('gpt-6.2-astra[1m]');
-    expect(MODEL_ALIASES['astra[1m]']).toBe('gpt-6.2-astra[1m]');
+    // gpt-6.2-astra[1m] from 2026-11-18, gpt-6.3-astra[1m] since 2026-12-13.
+    expect(MODEL_ALIASES.astra).toBe('gpt-6.3-astra[1m]');
+    expect(MODEL_ALIASES['astra[1m]']).toBe('gpt-6.3-astra[1m]');
   });
 
   it('version-pinned and sibling aliases do not move', () => {
@@ -135,9 +139,9 @@ describe('gpt-6.2 — release wiring', () => {
     expect(store.resolveModelInput('gpt-6.2')).toBe('gpt-6.2-sol[1m]');
     expect(store.resolveModelInput('  SOL[1M] ')).toBe('gpt-6.2-sol[1m]');
     expect(store.resolveModelInput(' GPT-6.2 ')).toBe('gpt-6.2-sol[1m]');
-    expect(store.resolveModelInput('astra')).toBe('gpt-6.2-astra[1m]');
-    expect(store.resolveModelInput('astra[1m]')).toBe('gpt-6.2-astra[1m]');
-    expect(store.resolveModelInput('  ASTRA ')).toBe('gpt-6.2-astra[1m]');
+    expect(store.resolveModelInput('astra')).toBe('gpt-6.3-astra[1m]');
+    expect(store.resolveModelInput('astra[1m]')).toBe('gpt-6.3-astra[1m]');
+    expect(store.resolveModelInput('  ASTRA ')).toBe('gpt-6.3-astra[1m]');
     expect(store.resolveModelInput('gpt-6.1')).toBe('gpt-6.1-sol[1m]');
     expect(store.resolveModelInput('gpt-6')).toBe('gpt-6-astra[1m]');
   });
@@ -156,11 +160,12 @@ describe('gpt-6.2 — release wiring', () => {
 
   it('static aliases win over the llmux catalog rows that advertise `sol` / `astra`', () => {
     // Live scenario: llmux advertises `sol` on the bare 500k sol id. The
-    // shorthand must still land on the `[1m]` row.
+    // shorthand must still land on the `[1m]` row. A stale snapshot that
+    // still lists `astra` on the 6.2 row does not hold `astra` back either.
     modelCatalog.__testSeed([SOL_CATALOG_ROW, ASTRA_CATALOG_ROW]);
     const store = makeStore();
     expect(store.resolveModelInput('sol')).toBe('gpt-6.2-sol[1m]');
-    expect(store.resolveModelInput('astra')).toBe('gpt-6.2-astra[1m]');
+    expect(store.resolveModelInput('astra')).toBe('gpt-6.3-astra[1m]');
     expect(store.resolveModelInput('gpt-6.2-sol')).toBe('gpt-6.2-sol');
   });
 
