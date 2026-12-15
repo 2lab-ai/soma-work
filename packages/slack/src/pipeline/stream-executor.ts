@@ -1882,7 +1882,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       let finalPrompt: string;
       /** `.prd/47` — the turn's audio clips the opening message carries (audio models only). */
-      let openingAudio: Array<{ path: string; name: string; mediaType: string }> = [];
+      let openingAudio: Array<{ path: string; mediaType: string }> = [];
       if (isSlashCommand) {
         finalPrompt = trimmedText;
         // Compact re-loop fix (codex F1): mark the WHOLE dedicated /compact

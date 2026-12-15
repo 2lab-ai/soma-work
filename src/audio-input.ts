@@ -81,31 +81,30 @@ export type AudioInputDecision =
 export function fallbackNote(reason: AudioFallback, model: string): string {
   switch (reason) {
     case 'model':
-      return `${model} does not take audio input, so the clip was transcribed instead.`;
+      return `${model} does not take audio input, so the clip is not sent as audio.`;
     case 'node-card':
-      return 'This card runs on a remote node, which does not send audio to the model yet, so the clip was transcribed instead.';
+      return 'This card runs on a remote node, which does not send audio to the model yet, so the clip is not sent as audio.';
     case 'format':
-      return 'The model takes wav, mp3, m4a, webm or ogg audio only, so this clip was transcribed instead.';
+      return 'The model takes wav, mp3, m4a, webm or ogg audio only, so this clip is not sent as audio.';
     case 'too-large':
-      return `The clip is over the ${MAX_CLIP_BYTES / (1024 * 1024)} MiB audio limit, so it was transcribed instead.`;
+      return `The clip is over the ${MAX_CLIP_BYTES / (1024 * 1024)} MiB audio limit, so it is not sent as audio.`;
     case 'too-long':
-      return `The clip is over the ${MAX_CLIP_SECONDS / 60}-minute audio limit, so it was transcribed instead.`;
+      return `The clip is over the ${MAX_CLIP_SECONDS / 60}-minute audio limit, so it is not sent as audio.`;
     case 'unmeasured':
-      return 'The clip length could not be measured, so it was transcribed instead.';
+      return 'The clip length could not be measured, so it is not sent as audio.';
     case 'session-budget':
-      return `This conversation already sent ${MAX_SESSION_BYTES / (1024 * 1024)} MiB of audio, so this clip was transcribed instead.`;
+      return `This conversation already sent ${MAX_SESSION_BYTES / (1024 * 1024)} MiB of audio, so this clip is not sent as audio.`;
   }
 }
 
 /** The audio files of a turn that the opening message carries (path, canonical type) — read when the turn opens. */
 export interface OpeningAudio {
   path: string;
-  name: string;
   mediaType: string;
 }
 
-/** Measures a clip's length in seconds, or null when it cannot. */
-export type DurationProbe = (filePath: string) => Promise<number | null>;
+/** Measures a clip of the given canonical type in seconds, or null when it cannot. */
+export type DurationProbe = (filePath: string, mediaType: string) => Promise<number | null>;
 
 interface PlanFile {
   path: string;
@@ -163,7 +162,7 @@ export async function planAudioInput<F extends PlanFile>(
       fallback('session-budget');
       continue;
     }
-    const seconds = await probe(file.path);
+    const seconds = await probe(file.path, mediaType);
     if (seconds === null) {
       fallback('unmeasured');
       continue;
@@ -199,24 +198,59 @@ function isExecutable(file: string): boolean {
   }
 }
 
-/** The clip's length from ffprobe (container duration), or null: no ffprobe, a failure, or no duration within 10 s. */
-export const probeDuration: DurationProbe = (filePath) =>
-  new Promise((resolve) => {
-    const bin = ffprobePath();
-    if (!bin) {
-      resolve(null);
-      return;
-    }
-    execFile(
-      bin,
-      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
-      { timeout: 10_000, maxBuffer: 64 * 1024 },
-      (error, stdout) => {
-        const seconds = Number.parseFloat(String(stdout).trim());
-        resolve(error || !Number.isFinite(seconds) || seconds < 0 ? null : seconds);
-      },
-    );
+/**
+ * The ffmpeg demuxer each canonical type is read with. Forcing it means ffprobe never reads an upload as a playlist or
+ * a concat list (formats that open other files), and a file that is not what its type says fails the probe — and so
+ * goes as a transcript, not to the model.
+ */
+const DEMUXERS: Record<string, string> = {
+  'audio/wav': 'wav',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'mov',
+  'audio/webm': 'matroska',
+  'audio/ogg': 'ogg',
+};
+
+function ffprobe(bin: string, args: string[], maxBuffer: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(bin, args, { timeout: 10_000, maxBuffer }, (error, stdout) => resolve(error ? null : String(stdout)));
   });
+}
+
+/**
+ * The clip's length: the container's duration, else the end of its last audio packet — a browser's MediaRecorder WebM
+ * (the web UI voice note) is written as a stream and carries no duration. Null: no ffprobe, an unknown type, a file
+ * the forced demuxer cannot read, or no answer within 10 s.
+ */
+export const probeDuration: DurationProbe = async (filePath, mediaType) => {
+  const bin = ffprobePath();
+  const demuxer = DEMUXERS[mediaType];
+  if (!bin || !demuxer) return null;
+  // `file:` and the protocol whitelist keep the path a plain local file, whatever its name.
+  const base = ['-v', 'error', '-protocol_whitelist', 'file', '-f', demuxer];
+  const input = `file:${filePath}`;
+  const container = await ffprobe(
+    bin,
+    [...base, '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', input],
+    64 * 1024,
+  );
+  if (container === null) return null;
+  const seconds = Number.parseFloat(container.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const packets = await ffprobe(
+    bin,
+    [...base, '-select_streams', 'a:0', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', input],
+    16 * 1024 * 1024,
+  );
+  let end: number | null = null;
+  for (const line of (packets ?? '').split('\n')) {
+    const [pts, duration] = line.split(',').map((v) => Number.parseFloat(v));
+    if (!Number.isFinite(pts)) continue;
+    const packetEnd = pts + (Number.isFinite(duration) ? duration : 0);
+    if (end === null || packetEnd > end) end = packetEnd;
+  }
+  return end;
+};
 
 /**
  * The opening message's audio blocks, read from disk as the turn opens. A clip that cannot be read fails the turn

@@ -64,6 +64,13 @@ describe('modelCatalog.takesAudio', () => {
     expect(modelCatalog.takesAudio('gpt-9')).toBe(false);
   });
 
+  it('reads the capability from the row that wins deduplication', () => {
+    modelCatalog.__testSeed([{ ...OPUS, id: 'gpt-6.3-astra[1m]', input_modalities: ['text'] }, ASTRA]);
+    expect(modelCatalog.takesAudio('gpt-6.3-astra[1m]')).toBe(false);
+    modelCatalog.__testSeed([ASTRA, { ...ASTRA, input_modalities: ['text'] }]);
+    expect(modelCatalog.takesAudio('gpt-6.3-astra[1m]')).toBe(true);
+  });
+
   it('keeps input_modalities across the snapshot', async () => {
     await modelCatalog.refresh(async () => [ASTRA, OPUS]);
     modelCatalog.__testReset();

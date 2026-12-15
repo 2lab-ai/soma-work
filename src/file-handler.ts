@@ -39,11 +39,21 @@ export interface ProcessedFile {
 
 /** The session fields the audio plan reads and its budget writes (`.prd/47`). */
 export interface AudioSession {
-  model?: string;
   nodePlacement?: unknown;
   /** The SDK session the budget counts for: a new SDK session (a fresh transcript) starts at zero. */
   sessionId?: string;
   nativeAudio?: { sessionId?: string; bytes: number };
+}
+
+/**
+ * The audio bytes the session's current SDK session already carries. A charge made before the SDK named the session
+ * (the turn that creates it has no id yet) belongs to the session that turn created, so it carries over to whatever id
+ * the session has now; a charge for a different id is an older transcript — gone after a reset — and does not count.
+ */
+export function audioBudgetOf(session: AudioSession): number {
+  const budget = session.nativeAudio;
+  if (!budget) return 0;
+  return budget.sessionId === undefined || budget.sessionId === session.sessionId ? budget.bytes : 0;
 }
 
 /** #1533 — the folder of a node card's uploads, inside the card's folder on the node. */
@@ -427,13 +437,12 @@ export class FileHandler {
     probe?: DurationProbe,
   ): Promise<OpeningAudio[]> {
     if (!files.some((f) => f.isAudio && f.path && !f.unavailable)) return [];
-    const budget =
-      session.nativeAudio && session.nativeAudio.sessionId === session.sessionId ? session.nativeAudio : null;
+    const spent = audioBudgetOf(session);
     const decisions = await planAudioInput(files, {
       takesAudio: modelCatalog.takesAudio(model),
       model,
       nodeCard: !!session.nodePlacement,
-      sessionBytes: budget?.bytes ?? 0,
+      sessionBytes: spent,
       probe,
     });
     const clips: OpeningAudio[] = [];
@@ -441,10 +450,10 @@ export class FileHandler {
     for (const [file, decision] of decisions) {
       file.audioInput = decision;
       if (!decision.native) continue;
-      clips.push({ path: file.path, name: file.name, mediaType: decision.mediaType });
+      clips.push({ path: file.path, mediaType: decision.mediaType });
       bytes += file.size;
     }
-    if (bytes > 0) session.nativeAudio = { sessionId: session.sessionId, bytes: (budget?.bytes ?? 0) + bytes };
+    if (bytes > 0) session.nativeAudio = { sessionId: session.sessionId, bytes: spent + bytes };
     this.logger.info('Audio input planned', {
       model,
       native: clips.length,

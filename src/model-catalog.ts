@@ -104,16 +104,15 @@ function normalizeEntries(raw: unknown[]): CatalogRow[] {
   // Shared defensive normalization (wire `max_context` and snapshot
   // `maxContext` both accepted, ids deduped case-insensitively first-wins).
   // No `fallbackGroup` — soma-work's convention is `''` for an undeclared group.
-  const modalities = new Map<string, string[]>();
+  // `input_modalities` comes from the raw row soma-lib kept: the first row that normalizes on its own to that id
+  // (an earlier row it drops as invalid, or a later duplicate, never lends its capability).
+  const winners = new Map<string, unknown>();
   for (const row of raw) {
-    const id = (row as { id?: unknown } | null)?.id;
-    const value = modalitiesOf(row);
-    if (typeof id === 'string' && value && !modalities.has(id.trim().toLowerCase())) {
-      modalities.set(id.trim().toLowerCase(), value);
-    }
+    const id = normalizeCatalogEntries([row])[0]?.id.toLowerCase();
+    if (id && !winners.has(id)) winners.set(id, row);
   }
   return normalizeCatalogEntries(raw).map((m) => {
-    const inputModalities = modalities.get(m.id.toLowerCase());
+    const inputModalities = modalitiesOf(winners.get(m.id.toLowerCase()));
     return inputModalities ? { ...m, inputModalities } : m;
   });
 }

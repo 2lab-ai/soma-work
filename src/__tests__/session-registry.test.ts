@@ -251,6 +251,26 @@ describe('SessionRegistry persistence', () => {
     expect(reader.getSession('C123', '171.0033')?.displayLangTold).toBe(false);
   });
 
+  // .prd/47 — the audio budget survives a restart; a malformed one loads as none.
+  it('restores the audio budget and drops a malformed one', () => {
+    const writer = new SessionRegistry();
+    const sent = writer.createSession('U123', 'Tester', 'C123', '171.0041');
+    sent.sessionId = 'session-audio';
+    sent.nativeAudio = { sessionId: 'session-audio', bytes: 4096 };
+    const bad = writer.createSession('U123', 'Tester', 'C123', '171.0042');
+    bad.sessionId = 'session-bad';
+    writer.saveSessions();
+    const raw = JSON.parse(fs.readFileSync(`${TEST_DATA_DIR}/sessions.json`, 'utf8'));
+    const list: any[] = Array.isArray(raw) ? raw : (raw.sessions ?? Object.values(raw));
+    list.find((s: any) => s.threadTs === '171.0042').nativeAudio = { bytes: -1 };
+    fs.writeFileSync(`${TEST_DATA_DIR}/sessions.json`, JSON.stringify(raw));
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C123', '171.0041')?.nativeAudio).toEqual({ sessionId: 'session-audio', bytes: 4096 });
+    expect(reader.getSession('C123', '171.0042')?.nativeAudio).toBeUndefined();
+  });
+
   it('restores bot-initiated thread metadata', () => {
     const writer = new SessionRegistry();
     const session = writer.createSession('U123', 'Tester', 'C123', '171.002');

@@ -196,7 +196,7 @@ describe('StreamExecutor — audio input (.prd/47)', () => {
   afterEach(() => vi.clearAllMocks());
 
   it('plans the audio before the prompt and hands the clips to the turn', async () => {
-    const clips = [{ path: AUDIO.path, name: AUDIO.name, mediaType: 'audio/webm' }];
+    const clips = [{ path: AUDIO.path, mediaType: 'audio/webm' }];
     const deps = createDeps('It says pineapple.');
     const order: string[] = [];
     deps.fileHandler.planAudioInput = vi.fn().mockImplementation(async () => {

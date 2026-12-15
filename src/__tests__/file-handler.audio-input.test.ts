@@ -72,7 +72,7 @@ describe('FileHandler.planAudioInput + formatFilePrompt', () => {
     const file = voice();
     const session: { sessionId?: string; nativeAudio?: { sessionId?: string; bytes: number } } = { sessionId: 's1' };
     const clips = await handler.planAudioInput([file], session, 'gpt-6.3-astra[1m]', probe);
-    expect(clips).toEqual([{ path: file.path, name: 'voice.webm', mediaType: 'audio/webm' }]);
+    expect(clips).toEqual([{ path: file.path, mediaType: 'audio/webm' }]);
     expect(session.nativeAudio).toEqual({ sessionId: 's1', bytes: 2000 });
 
     const prompt = await handler.formatFilePrompt([file], 'what does it say?');
@@ -88,7 +88,7 @@ describe('FileHandler.planAudioInput + formatFilePrompt', () => {
     const session = { sessionId: 's1' };
     expect(await handler.planAudioInput([file], session, 'claude-opus-5-5', probe)).toEqual([]);
     const prompt = await handler.formatFilePrompt([file], '');
-    expect(prompt).toContain('claude-opus-5-5 does not take audio input, so the clip was transcribed instead.');
+    expect(prompt).toContain('claude-opus-5-5 does not take audio input, so the clip is not sent as audio.');
     expect(prompt).toContain('the secret word is pineapple');
   });
 
@@ -103,6 +103,18 @@ describe('FileHandler.planAudioInput + formatFilePrompt', () => {
     const file = voice(4 * 1024 * 1024);
     expect(await handler.planAudioInput([file], full, 'astra', probe)).toEqual([]);
     expect(file.audioInput).toMatchObject({ native: false, reason: 'session-budget' });
+  });
+
+  // The turn that creates the SDK session has no id yet: its charge carries over to the id the SDK then assigns.
+  it('carries a first-turn charge onto the SDK session that turn created', async () => {
+    const handler = new FileHandler();
+    const session: { sessionId?: string; nativeAudio?: { sessionId?: string; bytes: number } } = {};
+    await handler.planAudioInput([voice(20 * 1024 * 1024)], session, 'astra', probe);
+    expect(session.nativeAudio).toEqual({ sessionId: undefined, bytes: 20 * 1024 * 1024 });
+    session.sessionId = 'sdk-1';
+    const next = voice(16 * 1024 * 1024);
+    expect(await handler.planAudioInput([next], session, 'astra', probe)).toEqual([]);
+    expect(next.audioInput).toMatchObject({ native: false, reason: 'session-budget' });
   });
 
   it('a node card keeps the transcript', async () => {

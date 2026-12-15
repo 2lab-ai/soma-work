@@ -16,6 +16,16 @@ Channel: Slack thread 1797212173.484569 · Started: 2026-12-15 (13:04 KST)
 
 RED → GREEN: with the implementation stashed the new suites fail (8 failed); restored, 37 passed.
 
+Review round 1 (ROL on cc5227f9, https://github.com/2lab-ai/soma-work/pull/1667):
+- P1 the first turn's charge (no SDK id yet) was dropped once the SDK named the session → `audioBudgetOf` carries a charge
+  made without an id onto the session's current id (test `carries a first-turn charge…`).
+- P1 a browser MediaRecorder WebM (the web UI voice note) has no container duration → `probeDuration` falls back to the
+  last audio packet's end (test with a streamed WebM: container `N/A`, measured 2.5 s).
+- P1 ffprobe could read an upload as a playlist / concat list → the demuxer is forced per canonical type, `file:` input
+  with `-protocol_whitelist file`; a mislabeled file or a concat list is not measured → transcript.
+- P2 capability read from the deduplication winner; notes no longer claim a transcript before A2T ran; SDK opening
+  message, registry reload and real ffprobe covered by tests.
+
 ## Next
 
 - llmux #365 merged + preview on the owner's Mac (W5 needs it), this PR merged, dev deploy, W5.

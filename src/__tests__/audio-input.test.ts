@@ -2,6 +2,7 @@
  * `.prd/47` — which audio files of a turn go to the model as audio (`src/audio-input.ts`).
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -13,6 +14,7 @@ import {
   MAX_SESSION_BYTES,
   openingAudioBlocks,
   planAudioInput,
+  probeDuration,
 } from '../audio-input';
 
 function clip(name: string, mimetype: string, size = 1000) {
@@ -108,15 +110,89 @@ describe('openingAudioBlocks', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audio-input-'));
     const file = path.join(dir, 'voice.wav');
     fs.writeFileSync(file, Buffer.from('RIFF'));
-    expect(openingAudioBlocks([{ path: file, name: 'voice.wav', mediaType: 'audio/wav' }])).toEqual([
+    expect(openingAudioBlocks([{ path: file, mediaType: 'audio/wav' }])).toEqual([
       { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'UklGRg==' } },
     ]);
     expect(openingAudioBlocks(undefined)).toEqual([]);
   });
 
   it('fails the turn when a planned clip cannot be read', () => {
-    expect(() =>
-      openingAudioBlocks([{ path: '/nonexistent/voice.wav', name: 'voice.wav', mediaType: 'audio/wav' }]),
-    ).toThrow();
+    expect(() => openingAudioBlocks([{ path: '/nonexistent/voice.wav', mediaType: 'audio/wav' }])).toThrow();
+  });
+});
+
+const FFMPEG = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'].find((f) => fs.existsSync(f));
+const FFPROBE = ['/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe', '/usr/bin/ffprobe'].find((f) =>
+  fs.existsSync(f),
+);
+
+/** A 24 kHz mono 16-bit PCM WAV of `seconds` of silence. */
+function wav(seconds: number): Buffer {
+  const data = Buffer.alloc(24_000 * 2 * seconds);
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(24_000, 24);
+  header.writeUInt32LE(48_000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+describe.skipIf(!FFPROBE)('probeDuration (ffprobe on this host)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audio-probe-'));
+
+  it('reads the container duration', async () => {
+    const file = path.join(dir, 'clip.wav');
+    fs.writeFileSync(file, wav(2));
+    expect(await probeDuration(file, 'audio/wav')).toBeCloseTo(2, 1);
+  });
+
+  // The web UI voice note: MediaRecorder writes WebM as a stream, with no duration in the container.
+  it.skipIf(!FFMPEG)('measures a streamed WebM with no container duration from its packets', async () => {
+    const file = path.join(dir, 'voice.webm');
+    fs.writeFileSync(
+      file,
+      execFileSync(FFMPEG as string, [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=d=2.5',
+        '-c:a',
+        'libopus',
+        '-f',
+        'webm',
+        'pipe:1',
+      ]),
+    );
+    const container = execFileSync(FFPROBE as string, [
+      '-v',
+      'error',
+      '-show_entries',
+      'format=duration',
+      '-of',
+      'default=noprint_wrappers=1:nokey=1',
+      file,
+    ]).toString();
+    expect(container.trim()).toBe('N/A');
+    expect(await probeDuration(file, 'audio/webm')).toBeCloseTo(2.5, 1);
+  });
+
+  it('a file that is not what its type says, or a playlist, is not measured', async () => {
+    const text = path.join(dir, 'fake.webm');
+    fs.writeFileSync(text, 'not audio at all');
+    expect(await probeDuration(text, 'audio/webm')).toBeNull();
+    const concat = path.join(dir, 'list.mp3');
+    fs.writeFileSync(concat, `ffconcat version 1.0\nfile ${path.join(dir, 'clip.wav')}\n`);
+    expect(await probeDuration(concat, 'audio/mpeg')).toBeNull();
+    expect(await probeDuration(path.join(dir, 'clip.wav'), 'audio/flac')).toBeNull();
   });
 });
