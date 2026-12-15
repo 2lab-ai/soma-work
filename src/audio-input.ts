@@ -251,6 +251,49 @@ function ffprobe(bin: string, args: string[], maxBuffer: number): Promise<string
 }
 
 /**
+ * Containers Slack labels as video by their extension even when they hold only audio — a browser voice note is WebM
+ * (the web UI recorder), and Slack reports every `.webm` upload as `video/webm`.
+ */
+const AUDIO_CAPABLE_VIDEO: Record<string, { demuxer: string; mediaType: string }> = {
+  webm: { demuxer: 'matroska', mediaType: 'audio/webm' },
+  mp4: { demuxer: 'mov', mediaType: 'audio/mp4' },
+};
+
+/**
+ * The audio type of a file labelled video that holds nothing but audio streams (read with the demuxer its extension
+ * names), or null — a real video, an unknown extension, no ffprobe.
+ */
+export async function audioOnlyType(filePath: string, name: string): Promise<string | null> {
+  const container = AUDIO_CAPABLE_VIDEO[path.extname(name).slice(1).toLowerCase()];
+  const bin = ffprobePath();
+  if (!container || !bin) return null;
+  const described = await ffprobe(
+    bin,
+    [
+      '-v',
+      'error',
+      '-protocol_whitelist',
+      'file',
+      '-f',
+      container.demuxer,
+      '-show_entries',
+      'stream=codec_type',
+      '-of',
+      'json',
+      `file:${filePath}`,
+    ],
+    256 * 1024,
+  );
+  if (described === null) return null;
+  try {
+    const streams = (JSON.parse(described) as { streams?: Array<{ codec_type?: string }> }).streams ?? [];
+    return streams.length > 0 && streams.every((stream) => stream.codec_type === 'audio') ? container.mediaType : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The clip's length. Only a file whose every stream is audio is measured (the whole file is what reaches the model, so a
  * video track would go with it). The length is the container's duration, else the end of its last audio packet — a
  * browser's MediaRecorder WebM (the web UI voice note) is written as a stream and carries no duration. Null: no ffprobe,

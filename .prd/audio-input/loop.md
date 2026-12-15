@@ -12,7 +12,7 @@ Channel: Slack thread 1797212173.484569 · Started: 2026-12-15 (13:04 KST)
 | W2 | G2 opening message `audio` blocks + prompt line | done (branch) | `turn-input-channel.test.ts`, `file-handler.audio-input.test.ts`, `stream-executor.audio-input.test.ts` |
 | W3 | G3 limits (format, 24 MiB, 32 MiB/session, 20 min) | done (branch) | `audio-input.test.ts` |
 | W4 | G4/G5 transcript + reason for other models and node cards | done (branch) | `file-handler.audio-input.test.ts` |
-| W5 | Live on dev (owner's Mac): web UI voice note → Astra hears it; Claude card transcribes with the reason | open | — |
+| W5 | Live on dev (owner's Mac): web UI voice note → Astra hears it; Claude card transcribes with the reason | round 2 | see Round 2 |
 
 RED → GREEN: with the implementation stashed the new suites fail (8 failed); restored, 37 passed.
 
@@ -40,3 +40,18 @@ Review round 2 (ROL on f2bb13ca):
   (llmux `audio_in_history_reaches_a_model_without_audio_as_placeholder`); stated at the plan site.
 - Tests: playlist fixture uses a relative entry (the concat demuxer would follow it unforced), video-track WebM,
   init-time charge and no charge on a turn that never opens, a Claude card whose speaker defaults to Astra.
+
+## Round 2 — live on dev (v after #1667, 2026-12-15 12:45Z)
+
+- Web UI new task (dashboard API, signed in as the owner) with `voice-20261215-2140.webm` (streamed WebM, opus, the
+  recorder's shape): Astra answered "Secret word: unknown. I received only metadata"; Opus the same. The conversation
+  record shows why: the attachment came back from Slack as `video/webm` — Slack labels every `.webm` upload video —
+  so `FileHandler` classified it a video (path withheld, neither transcribed nor sent as audio).
+- Fix (W6): after download, a file labelled video whose extension is webm / mp4 and whose every stream is audio
+  (ffprobe, demuxer forced) is audio (`audioOnlyType`): `isAudio`, canonical `audio/webm` / `audio/mp4`. A real video
+  stays a video. Tests in `file-handler.test.ts` (RED with the fix removed: the voice note stays a video).
+
+| WU | Goal | State | Evidence |
+| --- | --- | --- | --- |
+| W6 | Slack's `video/webm` voice note is audio | done (branch) | `FileHandler — an audio-only WebM labelled video is audio` |
+| W7 | Live re-run after W6 deploys: Astra hears the note; Opus transcribes with the reason | open | — |

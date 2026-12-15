@@ -7,6 +7,7 @@ import {
   type AudioBudget,
   type AudioInputDecision,
   audioBudgetOf,
+  audioOnlyType,
   type DurationProbe,
   type OpeningAudio,
   planAudioInput,
@@ -261,6 +262,16 @@ export class FileHandler {
         tempPath,
         ...slackRef(file),
       };
+      // `.prd/47` — Slack labels every `.webm` upload `video/webm`, the web UI's voice note included: a file labelled
+      // video that holds only audio is audio (transcribed, or sent as audio to a model that takes it).
+      if (processed.isVideo) {
+        const audioType = await audioOnlyType(tempPath, processed.name);
+        if (audioType) {
+          processed.isVideo = false;
+          processed.isAudio = true;
+          processed.mimetype = audioType;
+        }
+      }
 
       this.logger.info('File downloaded successfully', {
         name: file.name,
