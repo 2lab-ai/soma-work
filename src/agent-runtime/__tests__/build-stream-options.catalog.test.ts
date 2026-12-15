@@ -341,6 +341,16 @@ describe('buildStreamOptions — persistent rides the x-llmux-effort header', ()
     }
   });
 
+  it('a model whose menu stops below max clamps a stored persistent to its own top (grok: high), no header', async () => {
+    modelCatalog.__testSeed([ASTRA, GROK]);
+    const { options } = await buildStreamOptions(
+      { queryEnv: {}, session: session('grok-4.5', 'persistent') },
+      makeDeps(),
+    );
+    expect(options.effort).toBe('high');
+    expect(options.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
+  });
+
   it('switching away from persistent drops an effort line the operator left, and keeps their other headers', async () => {
     modelCatalog.__testSeed([ASTRA]);
     const withOther = { ANTHROPIC_CUSTOM_HEADERS: 'x-team: blue\nx-llmux-effort: persistent' };

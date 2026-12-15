@@ -29,7 +29,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CatalogModel } from 'soma-lib';
-import { clampEffortToSupported, normalizeCatalogEntries, SDK_EFFORT_LEVELS } from 'soma-lib';
+import {
+  clampEffortToSupported,
+  isSdkEffortLevel,
+  normalizeCatalogEntries,
+  SDK_EFFORT_LEVELS,
+  type SdkEffortLevel,
+} from 'soma-lib';
 import type { LlmuxModelEntry } from './auth/llmux-client';
 import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
@@ -327,4 +333,16 @@ export function clampEffortToModel(modelId: string, effort: string): string {
   if (typeof effort !== 'string' || !effort) return effort;
   const menu = modelCatalog.getEffortsFor(modelId);
   return clampEffortToSupported(menu && menu.length > 0 ? menu : SDK_EFFORT_LEVELS, effort);
+}
+
+/**
+ * The SDK / CLI `--effort` value `modelId` runs for `effort`: the catalog clamp, and `ultra` or `persistent` (kept only
+ * on the codex tiers whose menu lists them — never SDK values) as the strongest SDK level the model takes. For a
+ * one-shot call on a model other than the session's (the goal evaluator's override tier).
+ */
+export function sdkEffortForModel(modelId: string, effort: string): SdkEffortLevel {
+  const clamped = clampEffortToModel(modelId, effort);
+  if (isSdkEffortLevel(clamped)) return clamped;
+  const strongest = clampEffortToModel(modelId, 'max');
+  return isSdkEffortLevel(strongest) ? strongest : 'max';
 }

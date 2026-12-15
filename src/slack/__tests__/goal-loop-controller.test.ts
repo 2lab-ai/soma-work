@@ -12,6 +12,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { SyntheticMessageEvent } from '../../cron-scheduler';
+import { modelCatalog } from '../../model-catalog';
 import { GOAL_NO_NEW_EVAL_MARK } from '../../prompt/session-goal-block';
 import type { ConversationSession, SessionGoal } from '../../types';
 import { commitGoalChange } from '../goal-commit';
@@ -172,6 +173,50 @@ describe('GoalLoopController', () => {
   // The eval matches the work model. A session with no model (legacy) runs the
   // fallback — the sonnet aux tier of the OWNER's default model in production
   // (index.ts) — asked for that owner; GOAL_EVAL_MODEL beats both.
+  // The eval is a one-shot call on the eval model: an Astra session's `persistent` (or any level) runs as the SDK level
+  // that model takes — a grok eval tier whose menu ends at `high` gets `high`, never `persistent` or `max`.
+  it("an Astra session in persistent mode judged by a grok eval tier runs grok's top level", async () => {
+    modelCatalog.__testSeed([
+      {
+        id: 'gpt-6.3-astra[1m]',
+        aliases: [],
+        name: 'Astra',
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+        max_context: 1_000_000,
+        group: 'codex',
+      },
+      {
+        id: 'grok-4.5',
+        aliases: [],
+        name: 'Grok 4.5',
+        efforts: ['low', 'medium', 'high'],
+        max_context: 500_000,
+        group: 'grok',
+      },
+    ]);
+    try {
+      const calls: Array<[string, string | undefined]> = [];
+      const dispatcher: GoalLoopControllerDeps['dispatcher'] = async (params) => {
+        calls.push([params.model, params.effort]);
+        return JSON.stringify({ completed: true, reason: 'all done', remaining: [] });
+      };
+      const overridden = makeHarness({ dispatcher, evalModelOverride: 'grok-4.5' });
+      Object.assign(overridden.session, { model: 'gpt-6.3-astra[1m]', effort: 'persistent' });
+      overridden.controller.onTurnSettled(SESSION_KEY);
+      await overridden.controller.settled(SESSION_KEY);
+      const own = makeHarness({ dispatcher });
+      Object.assign(own.session, { model: 'gpt-6.3-astra[1m]', effort: 'persistent' });
+      own.controller.onTurnSettled(SESSION_KEY);
+      await own.controller.settled(SESSION_KEY);
+      expect(calls).toEqual([
+        ['grok-4.5', 'high'],
+        ['gpt-6.3-astra[1m]', 'max'],
+      ]);
+    } finally {
+      modelCatalog.__testReset();
+    }
+  });
+
   it('eval model: GOAL_EVAL_MODEL, else the session model, else fallbackModel(owner)', async () => {
     const models: string[] = [];
     const efforts: (string | undefined)[] = [];
