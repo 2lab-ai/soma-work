@@ -9,9 +9,8 @@
  * next turn.
  */
 
-import { EFFORT_LEVELS, type EffortLevel } from 'soma-lib';
+import { EFFORT_LEVELS, type EffortLevel, SDK_EFFORT_LEVELS } from 'soma-lib';
 import type { ConversationSession } from '../types';
-import { MENU_LESS_EFFORTS } from './persistent-effort';
 
 export interface EffortSwitchDeps {
   getSession(sessionKey: string): ConversationSession | undefined;
@@ -19,7 +18,7 @@ export interface EffortSwitchDeps {
   clamp(model: string, effort: string): string;
   /**
    * The levels `model` runs, or undefined when nothing is known (then the SDK
-   * levels and `persistent`). A level outside it is refused (400): the dashboard offers only
+   * levels). A level outside it is refused (400): the dashboard offers only
    * the model's levels, so a pick outside them is stale or forged.
    */
   menu?(model: string): readonly string[] | undefined;
@@ -63,9 +62,9 @@ export function switchSessionEffort(sessionKey: string, input: unknown, deps: Ef
   if (!session) throw new EffortSwitchError(404, 'Session not found');
   if (session.terminated) throw new EffortSwitchError(409, '종료된 세션은 effort를 바꿀 수 없습니다');
 
-  // The levels the session's model runs; without a menu, the SDK levels and `persistent` (never `ultra`).
+  // The levels the session's model runs; without a menu, the SDK levels (never `ultra`).
   const model = session.model || deps.ownerDefaultModel?.(session.ownerId);
-  const menu = (model && deps.menu?.(model)) || MENU_LESS_EFFORTS;
+  const menu = (model && deps.menu?.(model)) || SDK_EFFORT_LEVELS;
   if (!menu.includes(effort)) {
     throw new EffortSwitchError(
       400,

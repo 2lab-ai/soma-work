@@ -45,7 +45,7 @@ import {
   resolveContextWindow,
   resolveModelInputCompatibility,
 } from '../metrics/model-registry';
-import { clampEffortToModel, modelCatalog, runsPersistentNatively, sdkEffortForModel } from '../model-catalog';
+import { clampEffortToModel, modelCatalog } from '../model-catalog';
 import { safeMaxAutoCompactTokens } from '../session/autocompact-policy';
 import { effortMenuFor } from '../session/effort-menu';
 import {
@@ -295,7 +295,7 @@ describe('gpt-6.3-astra — model-registry pricing', () => {
 });
 
 describe('gpt-6.3-astra — persistent effort (llmux #349)', () => {
-  it('every model menu offers persistent: astra runs Codex mode, the others run it themselves', () => {
+  it('the model menu offers persistent; a model whose menu lacks it clamps to its strongest level', () => {
     modelCatalog.__testSeed([
       ASTRA_1M_CATALOG_ROW,
       ASTRA_CATALOG_ROW,
@@ -311,43 +311,7 @@ describe('gpt-6.3-astra — persistent effort (llmux #349)', () => {
     expect(effortMenuFor('gpt-6.3-astra[1m]')).toContain('persistent');
     expect(clampEffortToModel('gpt-6.3-astra[1m]', 'persistent')).toBe('persistent');
     expect(clampEffortToModel('gpt-6.3-astra', 'persistent')).toBe('persistent');
-    expect(clampEffortToModel('gpt-6.2-astra[1m]', 'persistent')).toBe('persistent');
-    expect(effortMenuFor('gpt-6.2-astra[1m]')).toEqual([
-      'low',
-      'medium',
-      'high',
-      'xhigh',
-      'max',
-      'ultra',
-      'persistent',
-    ]);
-    // A model the catalog does not know keeps it too (the SDK levels plus persistent).
-    expect(clampEffortToModel('claude-opus-4-7', 'persistent')).toBe('persistent');
-    expect(clampEffortToModel('claude-opus-4-7', 'ultra')).toBe('max');
-  });
-});
-
-describe('persistent on every model — the SDK effort it runs at (2026-12-14)', () => {
-  it('a level outside the SDK five runs as the strongest SDK level the model takes; Codex mode only where listed', () => {
-    modelCatalog.__testSeed([
-      ASTRA_1M_CATALOG_ROW,
-      {
-        id: 'grok-4.5',
-        aliases: [],
-        name: 'Grok 4.5',
-        efforts: ['low', 'medium', 'high'],
-        max_context: 500_000,
-        group: 'grok',
-      },
-    ]);
-    expect(sdkEffortForModel('claude-opus-4-7', 'persistent')).toBe('max');
-    expect(sdkEffortForModel('grok-4.5', 'persistent')).toBe('high');
-    expect(sdkEffortForModel('gpt-6.3-astra[1m]', 'persistent')).toBe('max');
-    expect(sdkEffortForModel('gpt-6.3-astra[1m]', 'ultra')).toBe('max');
-    expect(sdkEffortForModel('grok-4.5', 'xhigh')).toBe('high');
-    expect(sdkEffortForModel('claude-opus-4-7', 'xhigh')).toBe('xhigh');
-    expect(runsPersistentNatively('gpt-6.3-astra[1m]')).toBe(true);
-    expect(runsPersistentNatively('grok-4.5')).toBe(false);
-    expect(runsPersistentNatively('claude-opus-4-7')).toBe(false);
+    expect(clampEffortToModel('gpt-6.2-astra[1m]', 'persistent')).toBe('ultra');
+    expect(effortMenuFor('gpt-6.2-astra[1m]')).not.toContain('persistent');
   });
 });

@@ -99,20 +99,18 @@ describe('Dashboard — model picker payload', () => {
     vi.restoreAllMocks();
   });
 
-  it('D6 — pickerEffortLevels: the catalog menu ∩ the levels (ultra included) plus persistent (every model runs it), in level order; none without a menu', () => {
+  it('D6 — pickerEffortLevels: the catalog menu ∩ the levels (ultra included), in level order; none without a menu', () => {
     const { pickerEffortLevels } = dashboard;
-    expect(pickerEffortLevels(['high', 'LOW', 'ultra'])).toEqual(['low', 'high', 'ultra', 'persistent']);
-    expect(pickerEffortLevels(['turbo', 'high'])).toEqual(['high', 'persistent']);
+    expect(pickerEffortLevels(['high', 'LOW', 'ultra'])).toEqual(['low', 'high', 'ultra']);
+    expect(pickerEffortLevels(['turbo', 'high'])).toEqual(['high']);
     expect(pickerEffortLevels(['max', 'xhigh', 'high', 'medium', 'low'])).toEqual([
       'low',
       'medium',
       'high',
       'xhigh',
       'max',
-      'persistent',
     ]);
-    expect(pickerEffortLevels(['ultra'])).toEqual(['ultra', 'persistent']);
-    expect(pickerEffortLevels(['high', 'persistent'])).toEqual(['high', 'persistent']);
+    expect(pickerEffortLevels(['ultra'])).toEqual(['ultra']);
     expect(pickerEffortLevels(['turbo'])).toBeUndefined();
     expect(pickerEffortLevels([])).toBeUndefined();
     expect(pickerEffortLevels(null)).toBeUndefined();
@@ -159,7 +157,7 @@ describe('Dashboard — model picker payload', () => {
     const cards = JSON.parse(res.body).board.working;
     const grok = cards.find((c: any) => c.model === 'grok-4.6');
     const opus = cards.find((c: any) => c.model === 'claude-opus-5-5[1m]');
-    expect(grok.effortLevels).toEqual(['low', 'high', 'persistent']);
+    expect(grok.effortLevels).toEqual(['low', 'high']);
     expect(grok.effortEffective).toBe('high');
     expect(opus).not.toHaveProperty('effortLevels');
   });

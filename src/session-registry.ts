@@ -69,7 +69,6 @@ import {
 } from './session/agent-registry';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob } from './session/cron-job';
-import { sanitizePersistentNotice } from './session/persistent-effort';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -438,8 +437,6 @@ interface SerializedSession {
   taskUsage?: unknown;
   // Dashboard v2.1 — thread-aggregate snapshot fields (live aggregate derived from memory).
   compactionCount?: number;
-  /** The persistent-mode block the conversation holds — see `ConversationSession.persistentNotice`; sanitized on load. */
-  persistentNotice?: unknown;
   contextAnchor?: string;
   pendingRewind?: PendingRewind;
   contextRewinds?: ContextRewindRecord[];
@@ -4152,8 +4149,6 @@ export class SessionRegistry {
             taskUsage: session.taskUsage,
             // Dashboard v2.1 — derive-first aggregate snapshot (persisted per session)
             compactionCount: session.compactionCount,
-            // Without it a restart would send the persistent block again, or miss taking it back.
-            persistentNotice: session.persistentNotice,
             // Context rollback (#743) — the cut point and a rollback waiting for the next turn.
             contextAnchor: session.contextAnchor,
             pendingRewind: session.pendingRewind,
@@ -4808,7 +4803,6 @@ export class SessionRegistry {
           taskUsage: restoreTaskUsage(serialized),
           // Dashboard v2.1 — restore aggregate snapshot
           compactionCount: typeof serialized.compactionCount === 'number' ? serialized.compactionCount : 0,
-          persistentNotice: sanitizePersistentNotice(serialized.persistentNotice),
           contextAnchor: decodeContextAnchor(serialized.contextAnchor) ? serialized.contextAnchor : undefined,
           pendingRewind: sanitizePendingRewind(serialized.pendingRewind),
           contextRewinds: sanitizeContextRewinds(serialized.contextRewinds),
