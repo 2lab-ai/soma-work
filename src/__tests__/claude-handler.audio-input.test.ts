@@ -57,8 +57,11 @@ function captureOpening(): { opening?: Record<string, any> } {
   return seen;
 }
 
-async function drain(handler: ClaudeHandler, slack: Record<string, unknown>): Promise<void> {
-  const session = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1' } as never;
+async function drain(
+  handler: ClaudeHandler,
+  slack: Record<string, unknown>,
+  session: any = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1' },
+): Promise<void> {
   for await (const _ of handler.streamQuery(
     'what does it say?',
     session,
@@ -80,12 +83,12 @@ describe('ClaudeHandler — audio on the opening message', () => {
     fs.writeFileSync(file, Buffer.from('RIFF'));
     const seen = captureOpening();
     const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
-    await drain(handler, {
-      user: 'U1',
-      channel: 'C1',
-      threadTs: '1.1',
-      audioInput: [{ path: file, mediaType: 'audio/webm' }],
-    });
+    const session: any = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1' };
+    await drain(
+      handler,
+      { user: 'U1', channel: 'C1', threadTs: '1.1', audioInput: [{ path: file, mediaType: 'audio/webm', bytes: 4 }] },
+      session,
+    );
     expect(seen.opening?.message).toEqual({
       role: 'user',
       content: [
@@ -93,6 +96,8 @@ describe('ClaudeHandler — audio on the opening message', () => {
         { type: 'audio', source: { type: 'base64', media_type: 'audio/webm', data: 'UklGRg==' } },
       ],
     });
+    // Charged when the CLI opened the turn, under the session it named.
+    expect(session.nativeAudio).toEqual({ sessionId: SID, bytes: 4 });
   });
 
   it('a turn without clips opens with the prompt string as before', async () => {
@@ -100,5 +105,37 @@ describe('ClaudeHandler — audio on the opening message', () => {
     const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
     await drain(handler, { user: 'U1', channel: 'C1', threadTs: '1.1' });
     expect(seen.opening?.message).toEqual({ role: 'user', content: 'what does it say?' });
+  });
+
+  it('a turn the CLI never opens charges nothing', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opening-audio-'));
+    const file = path.join(dir, 'voice.webm');
+    fs.writeFileSync(file, Buffer.from('RIFF'));
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      const inputs = prompt[Symbol.asyncIterator]();
+      const gen = (async function* () {
+        const opening = (await inputs.next()).value as Record<string, any>;
+        yield {
+          type: 'result',
+          subtype: 'error_during_execution',
+          is_error: true,
+          num_turns: 0,
+          session_id: SID,
+          user_message_uuid: opening.uuid,
+        };
+      })();
+      return asSdkQuery(gen, {
+        interrupt: vi.fn(async () => ({ still_queued: [], cancelled: [] })),
+        cancelAsyncMessage: vi.fn(async () => true),
+      });
+    });
+    const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
+    const session: any = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1' };
+    await drain(
+      handler,
+      { user: 'U1', channel: 'C1', threadTs: '1.1', audioInput: [{ path: file, mediaType: 'audio/webm', bytes: 4 }] },
+      session,
+    ).catch(() => undefined);
+    expect(session.nativeAudio).toBeUndefined();
   });
 });

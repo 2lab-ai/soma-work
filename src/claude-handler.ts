@@ -59,7 +59,7 @@ import {
 } from './agent-runtime/turn-input-channel';
 import { classifyTurnResult, isTurnProgressFrame } from './agent-runtime/turn-result-attribution';
 import { isHealthyTurnResult } from './agent-runtime/turn-result-health';
-import { openingAudioBlocks } from './audio-input';
+import { chargeAudio, openingAudioBlocks } from './audio-input';
 import type { TenantKeyLease } from './auth/llmux-tenant-keys';
 import { buildQueryEnv } from './auth/query-env-builder';
 import { userTenantKey } from './auth/user-tenant-key';
@@ -2000,10 +2000,13 @@ export class ClaudeHandler implements TurnSteeringPort {
       // that answers this prompt, which is how that result is told apart from
       // one closing an orphan drain (#257).
       const openingUuid = randomUUID();
-      // `.prd/47` — an audio model's turn carries its clips on the opening message, read from disk now.
+      // `.prd/47` — an audio model's turn carries its clips on the opening message, read from disk now. Their bytes are
+      // charged to the session's audio budget when the CLI opens the turn (system/init, below) — under the SDK session
+      // that then holds them; a turn that never opens charges nothing.
       const channel = new TurnInputChannel(
         buildInitialUserMessage(prompt, openingUuid, openingAudioBlocks(slackContext?.audioInput)),
       );
+      let audioToCharge = (slackContext?.audioInput ?? []).reduce((sum, clip) => sum + clip.bytes, 0);
       const activeQuery = query({ prompt: channel, options });
       // An incident attempt is never registered, whatever key reaches here: its
       // only input is the fixed host prompt. Unregistered, `steerTurn` answers
@@ -2503,6 +2506,10 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
+              if (audioToCharge > 0 && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)) {
+                chargeAudio(session, message.session_id, audioToCharge);
+                audioToCharge = 0;
+              }
               // #1535 (R17) — the node's CLI opened this card's first node turn: the card stays on that node now.
               // Review round 3 of #1571 — the line hears it first (its request `started`, persisted), then the pin is
               // saved: a restart between the two never enters the request again.

@@ -3,7 +3,14 @@ import fetch from 'node-fetch';
 import * as os from 'os';
 import * as path from 'path';
 import { getA2tService } from './a2t/a2t-service';
-import { type AudioInputDecision, type DurationProbe, type OpeningAudio, planAudioInput } from './audio-input';
+import {
+  type AudioBudget,
+  type AudioInputDecision,
+  audioBudgetOf,
+  type DurationProbe,
+  type OpeningAudio,
+  planAudioInput,
+} from './audio-input';
 import { config } from './config';
 import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
@@ -37,23 +44,9 @@ export interface ProcessedFile {
   audioInput?: AudioInputDecision | { native: false; reason: string; note: string };
 }
 
-/** The session fields the audio plan reads and its budget writes (`.prd/47`). */
-export interface AudioSession {
+/** The session fields the audio plan reads (`.prd/47`). */
+export interface AudioSession extends AudioBudget {
   nodePlacement?: unknown;
-  /** The SDK session the budget counts for: a new SDK session (a fresh transcript) starts at zero. */
-  sessionId?: string;
-  nativeAudio?: { sessionId?: string; bytes: number };
-}
-
-/**
- * The audio bytes the session's current SDK session already carries. A charge made before the SDK named the session
- * (the turn that creates it has no id yet) belongs to the session that turn created, so it carries over to whatever id
- * the session has now; a charge for a different id is an older transcript — gone after a reset — and does not count.
- */
-export function audioBudgetOf(session: AudioSession): number {
-  const budget = session.nativeAudio;
-  if (!budget) return 0;
-  return budget.sessionId === undefined || budget.sessionId === session.sessionId ? budget.bytes : 0;
 }
 
 /** #1533 — the folder of a node card's uploads, inside the card's folder on the node. */
@@ -427,8 +420,10 @@ export class FileHandler {
 
   /**
    * `.prd/47` — decide the turn's audio files for `model` (the session's, else the speaker's default): each gets
-   * `audioInput`, and the ones sent as audio are returned for the opening message and counted against the session's
-   * budget. Files that are not audio, or were not downloaded, are left as they are.
+   * `audioInput`, and the ones sent as audio are returned for the opening message (the handler charges them to the
+   * session's budget when the CLI opens the turn). Files that are not audio, or were not downloaded, are left as they
+   * are. A later switch to a model without audio is safe: llmux replaces the clips in the replayed history with a
+   * placeholder for such a model (llmux `.prd/29-audio-input.md`).
    */
   async planAudioInput(
     files: ProcessedFile[],
@@ -446,14 +441,10 @@ export class FileHandler {
       probe,
     });
     const clips: OpeningAudio[] = [];
-    let bytes = 0;
     for (const [file, decision] of decisions) {
       file.audioInput = decision;
-      if (!decision.native) continue;
-      clips.push({ path: file.path, mediaType: decision.mediaType });
-      bytes += file.size;
+      if (decision.native) clips.push({ path: file.path, mediaType: decision.mediaType, bytes: file.size });
     }
-    if (bytes > 0) session.nativeAudio = { sessionId: session.sessionId, bytes: spent + bytes };
     this.logger.info('Audio input planned', {
       model,
       native: clips.length,

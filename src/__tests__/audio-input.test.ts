@@ -8,7 +8,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  audioBudgetOf,
   canonicalAudioType,
+  chargeAudio,
   MAX_CLIP_BYTES,
   MAX_CLIP_SECONDS,
   MAX_SESSION_BYTES,
@@ -110,14 +112,14 @@ describe('openingAudioBlocks', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audio-input-'));
     const file = path.join(dir, 'voice.wav');
     fs.writeFileSync(file, Buffer.from('RIFF'));
-    expect(openingAudioBlocks([{ path: file, mediaType: 'audio/wav' }])).toEqual([
+    expect(openingAudioBlocks([{ path: file, mediaType: 'audio/wav', bytes: 4 }])).toEqual([
       { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'UklGRg==' } },
     ]);
     expect(openingAudioBlocks(undefined)).toEqual([]);
   });
 
   it('fails the turn when a planned clip cannot be read', () => {
-    expect(() => openingAudioBlocks([{ path: '/nonexistent/voice.wav', mediaType: 'audio/wav' }])).toThrow();
+    expect(() => openingAudioBlocks([{ path: '/nonexistent/voice.wav', mediaType: 'audio/wav', bytes: 4 }])).toThrow();
   });
 });
 
@@ -186,13 +188,59 @@ describe.skipIf(!FFPROBE)('probeDuration (ffprobe on this host)', () => {
     expect(await probeDuration(file, 'audio/webm')).toBeCloseTo(2.5, 1);
   });
 
+  it.skipIf(!FFMPEG)('a WebM with a video track is not sent as audio', async () => {
+    const file = path.join(dir, 'camera.webm');
+    fs.writeFileSync(
+      file,
+      execFileSync(FFMPEG as string, [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=d=1',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=black:s=16x16:d=1',
+        '-c:a',
+        'libopus',
+        '-c:v',
+        'libvpx',
+        '-f',
+        'webm',
+        'pipe:1',
+      ]),
+    );
+    expect(await probeDuration(file, 'audio/webm')).toBe('not-audio');
+  });
+
   it('a file that is not what its type says, or a playlist, is not measured', async () => {
     const text = path.join(dir, 'fake.webm');
     fs.writeFileSync(text, 'not audio at all');
     expect(await probeDuration(text, 'audio/webm')).toBeNull();
     const concat = path.join(dir, 'list.mp3');
-    fs.writeFileSync(concat, `ffconcat version 1.0\nfile ${path.join(dir, 'clip.wav')}\n`);
+    // A relative entry is one ffprobe's concat demuxer would follow (and measure clip.wav's 2 s): only the forced
+    // mp3 demuxer keeps it from being read as a playlist.
+    fs.writeFileSync(concat, 'ffconcat version 1.0\nfile clip.wav\n');
     expect(await probeDuration(concat, 'audio/mpeg')).toBeNull();
     expect(await probeDuration(path.join(dir, 'clip.wav'), 'audio/flac')).toBeNull();
+  });
+});
+
+describe('audio budget', () => {
+  it('counts only for the SDK session that holds the clips; none before the SDK named it', () => {
+    expect(audioBudgetOf({ sessionId: 's1', nativeAudio: { sessionId: 's1', bytes: 10 } })).toBe(10);
+    expect(audioBudgetOf({ sessionId: 's2', nativeAudio: { sessionId: 's1', bytes: 10 } })).toBe(0);
+    expect(audioBudgetOf({ nativeAudio: { sessionId: 's1', bytes: 10 } })).toBe(0);
+  });
+
+  it('charges the session that opened the turn; a new SDK session starts again', () => {
+    const session: { sessionId?: string; nativeAudio?: { sessionId?: string; bytes: number } } = {};
+    chargeAudio(session, 's1', 5);
+    chargeAudio(session, 's1', 7);
+    expect(session.nativeAudio).toEqual({ sessionId: 's1', bytes: 12 });
+    chargeAudio(session, 's2', 3);
+    expect(session.nativeAudio).toEqual({ sessionId: 's2', bytes: 3 });
   });
 });

@@ -29,3 +29,14 @@ Review round 1 (ROL on cc5227f9, https://github.com/2lab-ai/soma-work/pull/1667)
 ## Next
 
 - llmux #365 merged + preview on the owner's Mac (W5 needs it), this PR merged, dev deploy, W5.
+
+Review round 2 (ROL on f2bb13ca):
+- P1 the budget was charged when the turn was planned, and a charge without an SDK id leaked into later sessions →
+  `ClaudeHandler` charges the clips' bytes when the CLI opens the turn (`system/init`), under the session id it names
+  (`chargeAudio`); a turn that never opens charges nothing; `audioBudgetOf` counts only the current SDK session.
+- P1 a WebM / MP4 with a video track would have gone to the model whole → the probe requires every stream to be audio
+  (`not-audio` → transcript with the reason).
+- P1 "audio in the transcript breaks a later switch to a text-only model": llmux replaces history clips for such a model
+  (llmux `audio_in_history_reaches_a_model_without_audio_as_placeholder`); stated at the plan site.
+- Tests: playlist fixture uses a relative entry (the concat demuxer would follow it unforced), video-track WebM,
+  init-time charge and no charge on a turn that never opens, a Claude card whose speaker defaults to Astra.

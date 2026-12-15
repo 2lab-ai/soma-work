@@ -196,7 +196,7 @@ describe('StreamExecutor — audio input (.prd/47)', () => {
   afterEach(() => vi.clearAllMocks());
 
   it('plans the audio before the prompt and hands the clips to the turn', async () => {
-    const clips = [{ path: AUDIO.path, mediaType: 'audio/webm' }];
+    const clips = [{ path: AUDIO.path, mediaType: 'audio/webm', bytes: 2000 }];
     const deps = createDeps('It says pineapple.');
     const order: string[] = [];
     deps.fileHandler.planAudioInput = vi.fn().mockImplementation(async () => {
@@ -223,8 +223,11 @@ describe('StreamExecutor — audio input (.prd/47)', () => {
   it('a turn without clips carries no audioInput', async () => {
     const deps = createDeps('ok');
     deps.fileHandler.planAudioInput = vi.fn().mockResolvedValue([]);
-    await new StreamExecutor(deps).execute(createParams(createSession({ model: 'claude-opus-5-5' })));
+    const session = createSession({ model: 'claude-opus-5-5' });
+    await new StreamExecutor(deps).execute({ ...createParams(session), processedFiles: [AUDIO] });
     await settle();
+    // The card's own model decides, not the speaker's default (an audio model here).
+    expect(deps.fileHandler.planAudioInput).toHaveBeenCalledWith([AUDIO], session, 'claude-opus-5-5');
     const slackContext = deps.claudeHandler.streamAgentEvents.mock.calls[0][4];
     expect(slackContext).not.toHaveProperty('audioInput');
   });

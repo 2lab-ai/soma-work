@@ -72,6 +72,7 @@ export type AudioFallback =
   | 'too-large'
   | 'too-long'
   | 'unmeasured'
+  | 'not-audio'
   | 'session-budget';
 
 export type AudioInputDecision =
@@ -90,6 +91,8 @@ export function fallbackNote(reason: AudioFallback, model: string): string {
       return `The clip is over the ${MAX_CLIP_BYTES / (1024 * 1024)} MiB audio limit, so it is not sent as audio.`;
     case 'too-long':
       return `The clip is over the ${MAX_CLIP_SECONDS / 60}-minute audio limit, so it is not sent as audio.`;
+    case 'not-audio':
+      return 'The file carries more than audio (a video track, for example), so it is not sent as audio.';
     case 'unmeasured':
       return 'The clip length could not be measured, so it is not sent as audio.';
     case 'session-budget':
@@ -101,10 +104,36 @@ export function fallbackNote(reason: AudioFallback, model: string): string {
 export interface OpeningAudio {
   path: string;
   mediaType: string;
+  /** Decoded size, charged to the session's audio budget when the CLI opens the turn. */
+  bytes: number;
 }
 
-/** Measures a clip of the given canonical type in seconds, or null when it cannot. */
-export type DurationProbe = (filePath: string, mediaType: string) => Promise<number | null>;
+/** The session's audio budget: bytes sent as audio in the SDK session `sessionId` (persisted). */
+export interface AudioBudget {
+  sessionId?: string;
+  nativeAudio?: { sessionId?: string; bytes: number };
+}
+
+/** The audio bytes the session's current SDK session already carries; none before the SDK named the session. */
+export function audioBudgetOf(session: AudioBudget): number {
+  const budget = session.nativeAudio;
+  return budget && session.sessionId !== undefined && budget.sessionId === session.sessionId ? budget.bytes : 0;
+}
+
+/**
+ * Charge `bytes` to the SDK session `sessionId` that just opened a turn carrying them (its `system/init`): added to that
+ * session's count, or a fresh count when the session is a new one (a reset leaves the old transcript's clips behind).
+ */
+export function chargeAudio(session: AudioBudget, sessionId: string, bytes: number): void {
+  const prior = session.nativeAudio?.sessionId === sessionId ? session.nativeAudio.bytes : 0;
+  session.nativeAudio = { sessionId, bytes: prior + bytes };
+}
+
+/**
+ * Measures a clip of the given canonical type in seconds; `'not-audio'` when the file holds anything but audio streams
+ * (a video track); null when it cannot.
+ */
+export type DurationProbe = (filePath: string, mediaType: string) => Promise<number | 'not-audio' | null>;
 
 interface PlanFile {
   path: string;
@@ -163,6 +192,10 @@ export async function planAudioInput<F extends PlanFile>(
       continue;
     }
     const seconds = await probe(file.path, mediaType);
+    if (seconds === 'not-audio') {
+      fallback('not-audio');
+      continue;
+    }
     if (seconds === null) {
       fallback('unmeasured');
       continue;
@@ -218,9 +251,10 @@ function ffprobe(bin: string, args: string[], maxBuffer: number): Promise<string
 }
 
 /**
- * The clip's length: the container's duration, else the end of its last audio packet — a browser's MediaRecorder WebM
- * (the web UI voice note) is written as a stream and carries no duration. Null: no ffprobe, an unknown type, a file
- * the forced demuxer cannot read, or no answer within 10 s.
+ * The clip's length. Only a file whose every stream is audio is measured (the whole file is what reaches the model, so a
+ * video track would go with it). The length is the container's duration, else the end of its last audio packet — a
+ * browser's MediaRecorder WebM (the web UI voice note) is written as a stream and carries no duration. Null: no ffprobe,
+ * an unknown type, a file the forced demuxer cannot read, or no answer within 10 s.
  */
 export const probeDuration: DurationProbe = async (filePath, mediaType) => {
   const bin = ffprobePath();
@@ -229,13 +263,22 @@ export const probeDuration: DurationProbe = async (filePath, mediaType) => {
   // `file:` and the protocol whitelist keep the path a plain local file, whatever its name.
   const base = ['-v', 'error', '-protocol_whitelist', 'file', '-f', demuxer];
   const input = `file:${filePath}`;
-  const container = await ffprobe(
+  const described = await ffprobe(
     bin,
-    [...base, '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', input],
-    64 * 1024,
+    [...base, '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', input],
+    256 * 1024,
   );
-  if (container === null) return null;
-  const seconds = Number.parseFloat(container.trim());
+  if (described === null) return null;
+  let doc: { streams?: Array<{ codec_type?: string }>; format?: { duration?: string } };
+  try {
+    doc = JSON.parse(described);
+  } catch {
+    return null;
+  }
+  const streams = doc.streams ?? [];
+  if (streams.length === 0) return null;
+  if (streams.some((stream) => stream.codec_type !== 'audio')) return 'not-audio';
+  const seconds = Number.parseFloat(doc.format?.duration ?? '');
   if (Number.isFinite(seconds) && seconds >= 0) return seconds;
   const packets = await ffprobe(
     bin,

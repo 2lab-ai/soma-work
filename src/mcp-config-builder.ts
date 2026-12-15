@@ -302,7 +302,7 @@ export interface SlackContext {
    * `.prd/47` — the turn's audio clips sent to the model as audio (an audio model only, `src/audio-input.ts`): paths
    * and canonical types; the handler reads them into the opening message's `audio` blocks as the turn opens.
    */
-  audioInput?: Array<{ path: string; mediaType: string }>;
+  audioInput?: Array<{ path: string; mediaType: string; bytes: number }>;
 }
 
 /**
