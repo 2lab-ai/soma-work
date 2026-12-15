@@ -82,20 +82,45 @@ export interface RefreshResult {
 
 interface SnapshotShape {
   fetchedAt: number | null;
-  models: CatalogModel[];
+  models: CatalogRow[];
 }
 
-function normalizeEntries(raw: unknown[]): CatalogModel[] {
+/**
+ * A catalog row plus the input kinds llmux delivers to the model (`input_modalities` on the wire, `inputModalities` in
+ * the snapshot). soma-lib's shared row does not carry it yet, so it is read here from the same raw rows. Absent = the
+ * row's llmux predates the field: no audio.
+ */
+export type CatalogRow = CatalogModel & { inputModalities?: string[] };
+
+function modalitiesOf(raw: unknown): string[] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as { input_modalities?: unknown; inputModalities?: unknown };
+  const value = row.input_modalities ?? row.inputModalities;
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((m): m is string => typeof m === 'string').map((m) => m.toLowerCase());
+}
+
+function normalizeEntries(raw: unknown[]): CatalogRow[] {
   // Shared defensive normalization (wire `max_context` and snapshot
   // `maxContext` both accepted, ids deduped case-insensitively first-wins).
   // No `fallbackGroup` — soma-work's convention is `''` for an undeclared group.
-  return normalizeCatalogEntries(raw);
+  // `input_modalities` comes from the raw row soma-lib kept: the first row that normalizes on its own to that id
+  // (an earlier row it drops as invalid, or a later duplicate, never lends its capability).
+  const winners = new Map<string, unknown>();
+  for (const row of raw) {
+    const id = normalizeCatalogEntries([row])[0]?.id.toLowerCase();
+    if (id && !winners.has(id)) winners.set(id, row);
+  }
+  return normalizeCatalogEntries(raw).map((m) => {
+    const inputModalities = modalitiesOf(winners.get(m.id.toLowerCase()));
+    return inputModalities ? { ...m, inputModalities } : m;
+  });
 }
 
 class ModelCatalog {
-  private entries: CatalogModel[] = [];
-  private byId = new Map<string, CatalogModel>();
-  private byAlias = new Map<string, CatalogModel>();
+  private entries: CatalogRow[] = [];
+  private byId = new Map<string, CatalogRow>();
+  private byAlias = new Map<string, CatalogRow>();
   private fetchedAt: number | null = null;
   private lastAttemptAt = 0;
   private lastForcedAttemptAt = 0;
@@ -107,7 +132,7 @@ class ModelCatalog {
     return this.snapshotPathOverride ?? path.join(DATA_DIR, SNAPSHOT_FILE_NAME);
   }
 
-  private setEntries(entries: CatalogModel[]): void {
+  private setEntries(entries: CatalogRow[]): void {
     this.entries = entries;
     this.byId = new Map(entries.map((m) => [m.id.toLowerCase(), m]));
     this.byAlias = new Map();
@@ -129,11 +154,11 @@ class ModelCatalog {
 
   // ---------------------------------------------------------------- accessors
 
-  getModels(): CatalogModel[] {
+  getModels(): CatalogRow[] {
     return [...this.entries];
   }
 
-  getById(id: string): CatalogModel | null {
+  getById(id: string): CatalogRow | null {
     if (typeof id !== 'string') return null;
     return this.byId.get(id.trim().toLowerCase()) ?? null;
   }
@@ -160,6 +185,16 @@ class ModelCatalog {
 
   getContextWindowFor(id: string): number | null {
     return this.getById(id)?.maxContext ?? null;
+  }
+
+  /**
+   * Whether `model` (an id or an alias, `[1m]` rows included) takes audio input: its row lists `audio` in
+   * `input_modalities` (llmux `.prd/29-audio-input.md` — GPT-6.3 Astra). Unknown model or an llmux without the field:
+   * false, so the clip goes as a transcript rather than to a model that would refuse it.
+   */
+  takesAudio(model: string): boolean {
+    const id = this.resolveInput(model);
+    return !!id && (this.getById(id)?.inputModalities?.includes('audio') ?? false);
   }
 
   getGroupFor(id: string): string | null {

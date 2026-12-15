@@ -1881,6 +1881,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       const isSlashCommand = shouldForwardAsLocalSlashCommand(trimmedText, params.literalPrompt);
 
       let finalPrompt: string;
+      /** `.prd/47` — the turn's audio clips the opening message carries (audio models only). */
+      let openingAudio: Array<{ path: string; mediaType: string; bytes: number }> = [];
       if (isSlashCommand) {
         finalPrompt = trimmedText;
         // Compact re-loop fix (codex F1): mark the WHOLE dedicated /compact
@@ -1904,6 +1906,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const promptInputs = nodeCardPromptInputs(session, processedFiles, workingDirectory, (files, folder) =>
           this.deps.fileHandler.placeUploadsOnNode(files, folder),
         );
+        // `.prd/47` — before the prompt is written: it says, per audio file, whether the clip is on the message or
+        // was transcribed (and why).
+        openingAudio =
+          (await this.deps.fileHandler.planAudioInput?.(
+            promptInputs.files,
+            session,
+            session.model || userSettingsStore.getUserDefaultModel(session.ownerId || user),
+          )) ?? [];
         finalPrompt = await this.preparePrompt(
           text,
           promptInputs.files,
@@ -2252,6 +2262,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // known actor run as the owner without the owner having said them. A node card's only (its sandbox goes by
         // the speaker); any other card's context is as before.
         ...(isNodeCard(session) && actorUnknownOf(params) ? { actorUnknown: true } : {}),
+        // `.prd/47` — read and attached by the handler as the turn opens (paths only here).
+        ...(openingAudio.length > 0 ? { audioInput: openingAudio } : {}),
       };
 
       // Create stream context — logVerbosity/showThinking are getters so mid-stream changes apply

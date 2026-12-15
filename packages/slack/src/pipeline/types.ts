@@ -19,6 +19,8 @@ export interface ProcessedFile {
   unavailable?: 'too_large' | 'download_failed';
   /** #1533 — a node card's upload: its place in the card's folder on the node (the prompt names it). */
   nodePath?: string;
+  /** `.prd/47` — an audio file sent to the model as audio, or transcribed and why (`src/audio-input.ts`). */
+  audioInput?: { native: true; mediaType: string; seconds: number } | { native: false; reason: string; note: string };
 }
 
 export interface ConversationSession {
@@ -85,6 +87,8 @@ export interface ConversationSession {
   sdkUsageBaseline?: SdkUsageBaseline;
   /** Context rollback (#743, `../context-anchor`): SDK session id, compactions, cut point, waiting rollback. */
   sessionId?: string;
+  /** `.prd/47` — audio bytes sent as audio in the SDK session `sessionId` (persisted). */
+  nativeAudio?: { sessionId?: string; bytes: number };
   compactionCount?: number;
   contextAnchor?: string;
   pendingRewind?: import('../context-anchor').PendingRewind;

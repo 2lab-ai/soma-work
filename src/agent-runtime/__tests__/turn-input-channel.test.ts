@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { SteerUserMessage } from '../turn-input-channel';
-import { TurnInputChannel } from '../turn-input-channel';
+import { buildInitialUserMessage, TurnInputChannel } from '../turn-input-channel';
 
 function userMessage(text: string): SteerUserMessage {
   return {
@@ -232,5 +232,22 @@ describe('TurnInputChannel (user-steering WU1)', () => {
     expect(channel.acceptsPushes).toBe(false);
     expect(channel.takeReopened()).toBe(false);
     expect(channel.push(steerMessage('too late', 'u-1'))).toBe(false);
+  });
+});
+
+describe('buildInitialUserMessage — audio attachments (.prd/47)', () => {
+  it('is the prompt text alone without attachments', () => {
+    expect(buildInitialUserMessage('hi', 'u1').message).toEqual({ role: 'user', content: 'hi' });
+    expect(buildInitialUserMessage('hi', 'u1', []).message).toEqual({ role: 'user', content: 'hi' });
+  });
+
+  it('puts the clips after the text when there are any', () => {
+    const audio = { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'UklGRg==' } };
+    const message = buildInitialUserMessage('what does it say?', 'u1', [audio]);
+    expect(message.uuid).toBe('u1');
+    expect(message.message).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'what does it say?' }, audio],
+    });
   });
 });

@@ -1,0 +1,42 @@
+# audio-input — convergence loop
+
+SSOT: ./ssot.md (frozen) · Spec: ../47-audio-input-spec.md · Architecture: ../48-audio-input-architecture.md ·
+Repo: 2lab-ai/soma-work · Companion: 2lab-ai/llmux `.prd/audio-input/` (PR https://github.com/2lab-ai/llmux/pull/365) ·
+Channel: Slack thread 1797212173.484569 · Started: 2026-12-15 (13:04 KST)
+
+## Round 1
+
+| WU | Goal | State | Evidence |
+| --- | --- | --- | --- |
+| W1 | G1 catalog `takesAudio` | done (branch) | `model-catalog.audio.test.ts` |
+| W2 | G2 opening message `audio` blocks + prompt line | done (branch) | `turn-input-channel.test.ts`, `file-handler.audio-input.test.ts`, `stream-executor.audio-input.test.ts` |
+| W3 | G3 limits (format, 24 MiB, 32 MiB/session, 20 min) | done (branch) | `audio-input.test.ts` |
+| W4 | G4/G5 transcript + reason for other models and node cards | done (branch) | `file-handler.audio-input.test.ts` |
+| W5 | Live on dev (owner's Mac): web UI voice note → Astra hears it; Claude card transcribes with the reason | open | — |
+
+RED → GREEN: with the implementation stashed the new suites fail (8 failed); restored, 37 passed.
+
+Review round 1 (ROL on cc5227f9, https://github.com/2lab-ai/soma-work/pull/1667):
+- P1 the first turn's charge (no SDK id yet) was dropped once the SDK named the session → `audioBudgetOf` carries a charge
+  made without an id onto the session's current id (test `carries a first-turn charge…`).
+- P1 a browser MediaRecorder WebM (the web UI voice note) has no container duration → `probeDuration` falls back to the
+  last audio packet's end (test with a streamed WebM: container `N/A`, measured 2.5 s).
+- P1 ffprobe could read an upload as a playlist / concat list → the demuxer is forced per canonical type, `file:` input
+  with `-protocol_whitelist file`; a mislabeled file or a concat list is not measured → transcript.
+- P2 capability read from the deduplication winner; notes no longer claim a transcript before A2T ran; SDK opening
+  message, registry reload and real ffprobe covered by tests.
+
+## Next
+
+- llmux #365 merged + preview on the owner's Mac (W5 needs it), this PR merged, dev deploy, W5.
+
+Review round 2 (ROL on f2bb13ca):
+- P1 the budget was charged when the turn was planned, and a charge without an SDK id leaked into later sessions →
+  `ClaudeHandler` charges the clips' bytes when the CLI opens the turn (`system/init`), under the session id it names
+  (`chargeAudio`); a turn that never opens charges nothing; `audioBudgetOf` counts only the current SDK session.
+- P1 a WebM / MP4 with a video track would have gone to the model whole → the probe requires every stream to be audio
+  (`not-audio` → transcript with the reason).
+- P1 "audio in the transcript breaks a later switch to a text-only model": llmux replaces history clips for such a model
+  (llmux `audio_in_history_reaches_a_model_without_audio_as_placeholder`); stated at the plan site.
+- Tests: playlist fixture uses a relative entry (the concat demuxer would follow it unforced), video-track WebM,
+  init-time charge and no charge on a turn that never opens, a Claude card whose speaker defaults to Astra.
