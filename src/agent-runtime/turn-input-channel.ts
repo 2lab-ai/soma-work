@@ -118,10 +118,16 @@ export interface SteerSignals {
  * (an orphan background-task notification drained on resume, #257).
  * Omitted → the message carries no uuid, as before.
  */
-export function buildInitialUserMessage(prompt: string, uuid?: string): SteerUserMessage {
+export function buildInitialUserMessage(
+  prompt: string,
+  uuid?: string,
+  /** `.prd/47` — content blocks after the text (the turn's `audio` clips); none → the text alone, as before. */
+  attachments?: ReadonlyArray<Record<string, unknown>>,
+): SteerUserMessage {
+  const content = attachments && attachments.length > 0 ? [{ type: 'text', text: prompt }, ...attachments] : prompt;
   const message: SteerUserMessage = {
     type: 'user',
-    message: { role: 'user', content: prompt },
+    message: { role: 'user', content: content as never },
     parent_tool_use_id: null,
   };
   if (uuid) message.uuid = uuid as SteerUserMessage['uuid'];

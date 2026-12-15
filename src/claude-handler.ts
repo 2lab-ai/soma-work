@@ -59,6 +59,7 @@ import {
 } from './agent-runtime/turn-input-channel';
 import { classifyTurnResult, isTurnProgressFrame } from './agent-runtime/turn-result-attribution';
 import { isHealthyTurnResult } from './agent-runtime/turn-result-health';
+import { openingAudioBlocks } from './audio-input';
 import type { TenantKeyLease } from './auth/llmux-tenant-keys';
 import { buildQueryEnv } from './auth/query-env-builder';
 import { userTenantKey } from './auth/user-tenant-key';
@@ -1999,7 +2000,10 @@ export class ClaudeHandler implements TurnSteeringPort {
       // that answers this prompt, which is how that result is told apart from
       // one closing an orphan drain (#257).
       const openingUuid = randomUUID();
-      const channel = new TurnInputChannel(buildInitialUserMessage(prompt, openingUuid));
+      // `.prd/47` — an audio model's turn carries its clips on the opening message, read from disk now.
+      const channel = new TurnInputChannel(
+        buildInitialUserMessage(prompt, openingUuid, openingAudioBlocks(slackContext?.audioInput)),
+      );
       const activeQuery = query({ prompt: channel, options });
       // An incident attempt is never registered, whatever key reaches here: its
       // only input is the fixed host prompt. Unregistered, `steerTurn` answers

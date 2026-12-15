@@ -253,7 +253,17 @@ function restoreExecutiveSummary(
     : { tldr: lines, at, source };
 }
 
+/** `.prd/47` — a saved audio budget, or undefined when it is not one (a hand-edited or older file). */
+function nativeAudioOf(value: unknown): { sessionId?: string; bytes: number } | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { sessionId, bytes } = value as { sessionId?: unknown; bytes?: unknown };
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return undefined;
+  return { ...(typeof sessionId === 'string' ? { sessionId } : {}), bytes };
+}
+
 interface SerializedSession {
+  /** `.prd/47` — audio bytes sent as audio in the SDK session (see ConversationSession.nativeAudio). */
+  nativeAudio?: unknown;
   /** Tasks handed to the human (`instruct_user`); restored through `restoreUserActions`. */
   userActions?: unknown;
   /** SSOT 2026-10-23 — the cron job that created the session, and a placeholder-title mark. */
@@ -4050,6 +4060,7 @@ export class SessionRegistry {
             channelId: session.channelId,
             threadTs: session.threadTs,
             sessionId: session.sessionId,
+            nativeAudio: session.nativeAudio,
             isActive: session.isActive,
             lastActivity: session.lastActivity.toISOString(),
             workingDirectory: session.workingDirectory,
@@ -4633,6 +4644,7 @@ export class SessionRegistry {
           channelId: serialized.channelId,
           threadTs: serialized.threadTs,
           sessionId: serialized.sessionId,
+          nativeAudio: nativeAudioOf(serialized.nativeAudio),
           isActive: serialized.isActive,
           lastActivity,
           workingDirectory: serialized.workingDirectory,

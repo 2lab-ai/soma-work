@@ -347,6 +347,11 @@ export interface ConversationSession {
    */
   taskPlan?: TaskPlanGate;
   sessionId?: string;
+  /**
+   * `.prd/47` — audio bytes this session sent to the model as audio, counted for the SDK session `sessionId` (the
+   * transcript that resends them): a new SDK session starts again at zero. Persisted.
+   */
+  nativeAudio?: { sessionId?: string; bytes: number };
   isActive: boolean;
   lastActivity: Date;
   workingDirectory?: string;

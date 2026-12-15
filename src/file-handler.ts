@@ -3,9 +3,11 @@ import fetch from 'node-fetch';
 import * as os from 'os';
 import * as path from 'path';
 import { getA2tService } from './a2t/a2t-service';
+import { type AudioInputDecision, type DurationProbe, type OpeningAudio, planAudioInput } from './audio-input';
 import { config } from './config';
 import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
+import { modelCatalog } from './model-catalog';
 import { userUploadsDir } from './sandbox/tenant-read-boundary';
 
 export interface ProcessedFile {
@@ -28,6 +30,20 @@ export interface ProcessedFile {
    * bot keeps reading its own copy (`path`).
    */
   nodePath?: string;
+  /**
+   * `.prd/47` — an audio file's turn: sent to the model as audio (the opening message carries it), or transcribed and
+   * why. Set by {@link FileHandler.planAudioInput}; absent = transcribed as before.
+   */
+  audioInput?: AudioInputDecision | { native: false; reason: string; note: string };
+}
+
+/** The session fields the audio plan reads and its budget writes (`.prd/47`). */
+export interface AudioSession {
+  model?: string;
+  nodePlacement?: unknown;
+  /** The SDK session the budget counts for: a new SDK session (a fresh transcript) starts at zero. */
+  sessionId?: string;
+  nativeAudio?: { sessionId?: string; bytes: number };
 }
 
 /** #1533 — the folder of a node card's uploads, inside the card's folder on the node. */
@@ -399,6 +415,44 @@ export class FileHandler {
     }
   }
 
+  /**
+   * `.prd/47` — decide the turn's audio files for `model` (the session's, else the speaker's default): each gets
+   * `audioInput`, and the ones sent as audio are returned for the opening message and counted against the session's
+   * budget. Files that are not audio, or were not downloaded, are left as they are.
+   */
+  async planAudioInput(
+    files: ProcessedFile[],
+    session: AudioSession,
+    model: string,
+    probe?: DurationProbe,
+  ): Promise<OpeningAudio[]> {
+    if (!files.some((f) => f.isAudio && f.path && !f.unavailable)) return [];
+    const budget =
+      session.nativeAudio && session.nativeAudio.sessionId === session.sessionId ? session.nativeAudio : null;
+    const decisions = await planAudioInput(files, {
+      takesAudio: modelCatalog.takesAudio(model),
+      model,
+      nodeCard: !!session.nodePlacement,
+      sessionBytes: budget?.bytes ?? 0,
+      probe,
+    });
+    const clips: OpeningAudio[] = [];
+    let bytes = 0;
+    for (const [file, decision] of decisions) {
+      file.audioInput = decision;
+      if (!decision.native) continue;
+      clips.push({ path: file.path, name: file.name, mediaType: decision.mediaType });
+      bytes += file.size;
+    }
+    if (bytes > 0) session.nativeAudio = { sessionId: session.sessionId, bytes: (budget?.bytes ?? 0) + bytes };
+    this.logger.info('Audio input planned', {
+      model,
+      native: clips.length,
+      transcribed: [...decisions.values()].filter((d) => !d.native).map((d) => (d.native ? '' : d.reason)),
+    });
+    return clips;
+  }
+
   async formatFilePrompt(files: ProcessedFile[], userText: string): Promise<string> {
     // Only the dashboard's pasted text: it is the user's message, not files to analyse.
     const onlyPasted = files.length > 0 && files.every((f) => f.isText && PASTED_TEXT_NAME.test(f.name));
@@ -427,10 +481,20 @@ export class FileHandler {
           prompt += `File type: ${file.mimetype}\n`;
           prompt += `Size: ${file.size} bytes\n`;
           prompt += `Note: This is a video file. The file path is intentionally withheld. Acknowledge the file by name and metadata.\n`;
+        } else if (file.isAudio && file.audioInput?.native) {
+          // `.prd/47` — the clip itself is on this message: the model hears it, nothing is transcribed.
+          prompt += `\n## Audio: ${file.name}\n`;
+          prompt += `File type: ${file.audioInput.mediaType}\n`;
+          prompt += `Size: ${file.size} bytes\n`;
+          prompt += `Duration: ${file.audioInput.seconds.toFixed(1)}s\n`;
+          prompt += `Note: The clip itself is attached to this message as audio input. Listen to it directly — it was not transcribed.\n`;
         } else if (file.isAudio) {
           prompt += `\n## Audio: ${file.name}\n`;
           prompt += `File type: ${file.mimetype}\n`;
           prompt += `Size: ${file.size} bytes\n`;
+          if (file.audioInput && !file.audioInput.native) {
+            prompt += `Note: ${file.audioInput.note}\n`;
+          }
 
           // Attempt A2T transcription if file was downloaded (has path)
           if (file.path) {

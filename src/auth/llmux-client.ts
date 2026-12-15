@@ -233,6 +233,8 @@ export interface LlmuxModelEntry {
   efforts: string[];
   max_context: number | null;
   group: string;
+  /** `text`, `image`, `audio` — what llmux delivers to the model (llmux `.prd/29-audio-input.md`); absent on older llmux. */
+  input_modalities?: string[];
 }
 
 /**
