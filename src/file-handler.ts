@@ -8,6 +8,7 @@ import {
   type AudioInputDecision,
   audioBudgetOf,
   audioOnlyType,
+  canonicalAudioType,
   type DurationProbe,
   type OpeningAudio,
   planAudioInput,
@@ -271,6 +272,12 @@ export class FileHandler {
           processed.isAudio = true;
           processed.mimetype = audioType;
         }
+      }
+      // Slack sends some uploads with no type at all (a `.wav` from the dashboard, live 2026-12-15): an audio file
+      // takes the type its name says, so the prompt never shows a blank `File type:`.
+      if (processed.isAudio && !processed.mimetype) {
+        const ext = path.extname(processed.name).slice(1).toLowerCase();
+        processed.mimetype = canonicalAudioType('', processed.name) ?? (ext ? `audio/${ext}` : 'audio/unknown');
       }
 
       this.logger.info('File downloaded successfully', {

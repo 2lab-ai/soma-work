@@ -709,6 +709,26 @@ const FFMPEG_BIN = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/b
  * `video/webm`, so it was handled as a video — no transcript, no audio. A file labelled video that holds only audio is
  * audio; a real video stays a video.
  */
+/** Live 2026-12-15: Slack sent a dashboard `.wav` with an empty type; the prompt said `File type:` and nothing. */
+describe('FileHandler — an audio upload with no type takes the type its name says', () => {
+  it('a .wav with an empty Slack type downloads as audio/wav', async () => {
+    const srv = await serveBytes(Buffer.from('RIFF-wav'), 'application/octet-stream');
+    try {
+      const result = await (new FileHandler() as any).downloadFile({
+        id: 'FE',
+        name: 'voice-20261215-2150.wav',
+        mimetype: '',
+        size: 8,
+        url_private_download: srv.url,
+      });
+      expect(result).toMatchObject({ isAudio: true, mimetype: 'audio/wav' });
+      await new FileHandler().cleanupTempFiles([result]);
+    } finally {
+      srv.close();
+    }
+  });
+});
+
 describe.skipIf(!FFMPEG_BIN)('FileHandler — an audio-only WebM labelled video is audio', () => {
   const handler = new FileHandler();
   const webm = (args: string[]) => execFileSync(FFMPEG_BIN as string, ['-v', 'error', ...args, '-f', 'webm', 'pipe:1']);

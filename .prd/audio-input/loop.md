@@ -55,3 +55,11 @@ Review round 2 (ROL on f2bb13ca):
 | --- | --- | --- | --- |
 | W6 | Slack's `video/webm` voice note is audio | done (branch) | `FileHandler — an audio-only WebM labelled video is audio` |
 | W7 | Live re-run after W6 deploys: Astra hears the note; Opus transcribes with the reason | open | — |
+
+Live on dev with a `.wav` (which Slack labels audio), 2026-12-15 12:51Z, web UI new task as the owner:
+- Astra (thread 1797339084.635259): "**Pineapple** — I heard the audio directly, not a transcript." — native path PASS.
+- Opus (thread 1797339090.900829): "The secret word is **pineapple**. I didn't hear the recording. I read a text
+  transcript of it. The host told me `claude-opus-5-5` can't take audio input…" — transcript + reason PASS.
+- Opus also noticed `File type:` blank (Slack sent the `.wav` with no type) → the type now comes from the name for an
+  audio upload without one (test `an audio upload with no type…`); and A2T's `Duration: 0.0s` — the A2T worker's own
+  figure, outside this loop.
