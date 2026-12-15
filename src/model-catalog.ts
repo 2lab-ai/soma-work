@@ -39,7 +39,6 @@ import {
 import type { LlmuxModelEntry } from './auth/llmux-client';
 import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
-import { PERSISTENT_EFFORT } from './session/persistent-effort';
 
 const logger = new Logger('ModelCatalog');
 
@@ -332,26 +331,18 @@ modelCatalog.loadSnapshotSync();
  */
 export function clampEffortToModel(modelId: string, effort: string): string {
   if (typeof effort !== 'string' || !effort) return effort;
-  // Every model runs `persistent` (2026-12-14): Codex's own mode where the catalog lists it, the model's strongest
-  // level with Codex's persistent instructions elsewhere (`session/persistent-effort.ts`).
-  if (effort === PERSISTENT_EFFORT) return effort;
   const menu = modelCatalog.getEffortsFor(modelId);
   return clampEffortToSupported(menu && menu.length > 0 ? menu : SDK_EFFORT_LEVELS, effort);
 }
 
-/** True when the llmux catalog lists `persistent` for `modelId`: llmux runs Codex's own persistent mode for it. */
-export function runsPersistentNatively(modelId: string): boolean {
-  return (modelCatalog.getEffortsFor(modelId) ?? []).includes(PERSISTENT_EFFORT);
-}
-
 /**
- * The SDK / CLI `--effort` value `modelId` runs for `effort`. The SDK five pass through the catalog clamp; `ultra` and
- * `persistent` are not `--effort` values and run as the strongest SDK level the model takes (`max`, or below it on a
- * model whose menu stops lower — grok runs `high`). Without a model, the SDK levels pass and the rest run as `max`.
+ * The SDK / CLI `--effort` value `modelId` runs for `effort`: the catalog clamp, and `ultra` or `persistent` (kept only
+ * on the codex tiers whose menu lists them — never SDK values) as the strongest SDK level the model takes. For a
+ * one-shot call on a model other than the session's (the goal evaluator's override tier).
  */
-export function sdkEffortForModel(modelId: string | undefined, effort: string): SdkEffortLevel {
-  const clamped = modelId ? clampEffortToModel(modelId, effort) : effort;
+export function sdkEffortForModel(modelId: string, effort: string): SdkEffortLevel {
+  const clamped = clampEffortToModel(modelId, effort);
   if (isSdkEffortLevel(clamped)) return clamped;
-  const strongest = modelId ? clampEffortToModel(modelId, 'max') : 'max';
+  const strongest = clampEffortToModel(modelId, 'max');
   return isSdkEffortLevel(strongest) ? strongest : 'max';
 }

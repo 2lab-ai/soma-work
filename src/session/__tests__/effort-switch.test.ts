@@ -105,12 +105,18 @@ describe('switchSessionEffort — the level must be one the session’s model ru
     expect(d.save).not.toHaveBeenCalled();
   });
 
-  it('a model without a menu takes the SDK levels and persistent — never ultra', () => {
+  it('a model without a menu takes the SDK levels — never ultra, never persistent (GPT-6.3 Astra only)', () => {
     const s = session({ model: 'claude-opus-5-5[1m]' } as Partial<ConversationSession>);
     expect(switchSessionEffort('C1:t1', 'max', deps(s, { menu })).status).toBe('switched');
     expect(() => switchSessionEffort('C1:t1', 'ultra', deps(s, { menu }))).toThrow(EffortSwitchError);
-    expect(switchSessionEffort('C1:t1', 'persistent', deps(s, { menu })).status).toBe('switched');
-    expect(s.effort).toBe('persistent');
+    const d = deps(s, { menu });
+    try {
+      switchSessionEffort('C1:t1', 'persistent', d);
+      expect.unreachable('persistent must be refused');
+    } catch (e) {
+      expect((e as EffortSwitchError).statusCode).toBe(400);
+    }
+    expect(s.effort).toBe('max');
   });
 });
 

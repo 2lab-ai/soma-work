@@ -170,10 +170,21 @@ describe('GoalLoopController', () => {
     expect(seen).toEqual(['U_DAN', 'U_OWNER', undefined]);
   });
 
-  // Persistent is selectable on every model (2026-12-14); the eval is a one-shot call, so it runs at the strongest SDK
-  // level its model takes — never `max` on a model whose menu stops below it.
-  it('a persistent session is judged at the strongest level the eval model runs', async () => {
+  // The eval matches the work model. A session with no model (legacy) runs the
+  // fallback — the sonnet aux tier of the OWNER's default model in production
+  // (index.ts) — asked for that owner; GOAL_EVAL_MODEL beats both.
+  // The eval is a one-shot call on the eval model: an Astra session's `persistent` (or any level) runs as the SDK level
+  // that model takes — a grok eval tier whose menu ends at `high` gets `high`, never `persistent` or `max`.
+  it("an Astra session in persistent mode judged by a grok eval tier runs grok's top level", async () => {
     modelCatalog.__testSeed([
+      {
+        id: 'gpt-6.3-astra[1m]',
+        aliases: [],
+        name: 'Astra',
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+        max_context: 1_000_000,
+        group: 'codex',
+      },
       {
         id: 'grok-4.5',
         aliases: [],
@@ -184,42 +195,28 @@ describe('GoalLoopController', () => {
       },
     ]);
     try {
-      const efforts: (string | undefined)[] = [];
+      const calls: Array<[string, string | undefined]> = [];
       const dispatcher: GoalLoopControllerDeps['dispatcher'] = async (params) => {
-        efforts.push(params.effort);
+        calls.push([params.model, params.effort]);
         return JSON.stringify({ completed: true, reason: 'all done', remaining: [] });
       };
-      for (const model of ['grok-4.5', 'claude-opus-4']) {
-        const h = makeHarness({ dispatcher });
-        Object.assign(h.session, { model, effort: 'persistent' });
-        h.controller.onTurnSettled(SESSION_KEY);
-        await h.controller.settled(SESSION_KEY);
-      }
-      expect(efforts).toEqual(['high', 'max']);
-      // The eval model decides, not the work model: an Opus session judged by a grok eval tier runs grok's top level.
-      const models: string[] = [];
-      const seen: (string | undefined)[] = [];
-      const overridden = makeHarness({
-        dispatcher: async (params) => {
-          models.push(params.model);
-          seen.push(params.effort);
-          return JSON.stringify({ completed: true, reason: 'all done', remaining: [] });
-        },
-        evalModelOverride: 'grok-4.5',
-      });
-      Object.assign(overridden.session, { model: 'claude-opus-4', effort: 'persistent' });
+      const overridden = makeHarness({ dispatcher, evalModelOverride: 'grok-4.5' });
+      Object.assign(overridden.session, { model: 'gpt-6.3-astra[1m]', effort: 'persistent' });
       overridden.controller.onTurnSettled(SESSION_KEY);
       await overridden.controller.settled(SESSION_KEY);
-      expect(models).toEqual(['grok-4.5']);
-      expect(seen).toEqual(['high']);
+      const own = makeHarness({ dispatcher });
+      Object.assign(own.session, { model: 'gpt-6.3-astra[1m]', effort: 'persistent' });
+      own.controller.onTurnSettled(SESSION_KEY);
+      await own.controller.settled(SESSION_KEY);
+      expect(calls).toEqual([
+        ['grok-4.5', 'high'],
+        ['gpt-6.3-astra[1m]', 'max'],
+      ]);
     } finally {
       modelCatalog.__testReset();
     }
   });
 
-  // The eval matches the work model. A session with no model (legacy) runs the
-  // fallback — the sonnet aux tier of the OWNER's default model in production
-  // (index.ts) — asked for that owner; GOAL_EVAL_MODEL beats both.
   it('eval model: GOAL_EVAL_MODEL, else the session model, else fallbackModel(owner)', async () => {
     const models: string[] = [];
     const efforts: (string | undefined)[] = [];

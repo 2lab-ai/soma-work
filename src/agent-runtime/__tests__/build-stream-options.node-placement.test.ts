@@ -246,27 +246,6 @@ describe('buildStreamOptions — a card placed on a node', () => {
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
-  // Review round 1 of #1661: the node branch returns early — it must still say how the turn runs persistent, or a
-  // node card on a model without Codex's mode would run its strongest level without Codex's instructions.
-  it('says how the turn runs persistent, as the local path does', async () => {
-    const { port } = fakePort();
-    const built = (effort: string) =>
-      buildStreamOptions(
-        {
-          queryEnv: { ...MAIN_ENV },
-          session: session({ nodePlacement: PLACEMENT, sessionId: 'sdk-session-1', effort } as never),
-          workingDirectory: WORK_DIR,
-          slackContext,
-          processOwner: { sessionKey: 'work:C123:1700000000.0002' },
-        },
-        makeDeps({ nodeTurns: port }),
-      );
-    const persistent = await built('persistent');
-    expect(persistent.persistentMode).toBe('emulated');
-    expect(persistent.options.effort).toBe('max');
-    expect((await built('high')).persistentMode).toBe('off');
-  });
-
   it('its policy hook judges Write, Edit and NotebookEdit by the node write boundary (#1534, D7), and lets a read through', async () => {
     const { port } = fakePort();
     const { options } = await buildStreamOptions(

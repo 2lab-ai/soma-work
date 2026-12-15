@@ -1033,8 +1033,8 @@ export class GoalLoopController {
     // work model so the eval is never weaker than the worker.
     const evalModel = this.deps.evalModelOverride || session.model || fallback?.model || '';
     // A legacy session with no model runs the fallback aux tier, with that tier's effort (Grok: medium) when it names
-    // one. The eval is a one-shot call: it runs the SDK level its model takes — `persistent` and `ultra` as the
-    // strongest one (never `max` on a model whose menu stops below it).
+    // one. The eval is a one-shot call on the eval model: it runs the SDK level that model takes — an Astra session's
+    // `ultra` or `persistent` as its strongest one, never a level its menu does not reach.
     const requestedEffort = (fallback?.effort ?? session.effort) as EffortLevel | undefined;
     try {
       return await Promise.race([
