@@ -521,7 +521,8 @@ export class FileHandler {
               try {
                 const result = await a2t.transcribe(file.path);
                 prompt += `Language: ${result.language} (${(result.languageProbability * 100).toFixed(1)}%)\n`;
-                prompt += `Duration: ${result.duration.toFixed(1)}s\n`;
+                // A worker that cannot tell the length says 0: no line rather than a false "0.0s".
+                if (result.duration > 0) prompt += `Duration: ${result.duration.toFixed(1)}s\n`;
                 prompt += `Transcription:\n\`\`\`\n${result.text}\n\`\`\`\n`;
                 this.logger.info('Audio transcribed successfully', {
                   name: file.name,

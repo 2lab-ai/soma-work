@@ -83,8 +83,18 @@ class MlxModel:
         self.mlx_whisper.transcribe(np.zeros(16000, dtype=np.float32), path_or_hf_repo=self.repo, language="en")
 
     def file(self, path: str) -> dict:
-        r = self.mlx_whisper.transcribe(path, path_or_hf_repo=self.repo)
-        return {"text": str(r.get("text", "")).strip(), "language": r.get("language", "unknown"), "language_probability": 1.0, "duration": 0}
+        # Load the clip here (mlx-whisper's own ffmpeg loader, 16 kHz mono) so its length is known: mlx-whisper's
+        # result carries no duration, and a hard 0 showed in every transcript as "Duration: 0.0s".
+        from mlx_whisper.audio import SAMPLE_RATE, load_audio
+
+        audio = load_audio(path)
+        r = self.mlx_whisper.transcribe(audio, path_or_hf_repo=self.repo)
+        return {
+            "text": str(r.get("text", "")).strip(),
+            "language": r.get("language", "unknown"),
+            "language_probability": 1.0,
+            "duration": round(len(audio) / SAMPLE_RATE, 2),
+        }
 
     def pcm(self, audio, language, prompt) -> str:
         r = self.mlx_whisper.transcribe(
