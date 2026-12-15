@@ -7,6 +7,8 @@ import {
   type AudioBudget,
   type AudioInputDecision,
   audioBudgetOf,
+  audioOnlyType,
+  canonicalAudioType,
   type DurationProbe,
   type OpeningAudio,
   planAudioInput,
@@ -261,6 +263,22 @@ export class FileHandler {
         tempPath,
         ...slackRef(file),
       };
+      // `.prd/47` — Slack labels every `.webm` upload `video/webm`, the web UI's voice note included: a file labelled
+      // video that holds only audio is audio (transcribed, or sent as audio to a model that takes it).
+      if (processed.isVideo) {
+        const audioType = await audioOnlyType(tempPath, processed.name);
+        if (audioType) {
+          processed.isVideo = false;
+          processed.isAudio = true;
+          processed.mimetype = audioType;
+        }
+      }
+      // Slack sends some uploads with no type at all (a `.wav` from the dashboard, live 2026-12-15): an audio file
+      // takes the type its name says, so the prompt never shows a blank `File type:`.
+      if (processed.isAudio && !processed.mimetype) {
+        const ext = path.extname(processed.name).slice(1).toLowerCase();
+        processed.mimetype = canonicalAudioType('', processed.name) ?? (ext ? `audio/${ext}` : 'audio/unknown');
+      }
 
       this.logger.info('File downloaded successfully', {
         name: file.name,

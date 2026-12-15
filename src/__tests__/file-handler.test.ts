@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import * as fsx from 'node:fs';
 import * as os from 'node:os';
 import * as pathx from 'node:path';
@@ -696,5 +697,88 @@ describe('FileHandler — where uploads are saved', () => {
     await new FileHandler().downloadAndProcessFiles([], 'U0UPLOAD02');
     expect(fsx.existsSync(old)).toBe(false);
     expect(fsx.existsSync(fresh)).toBe(true);
+  });
+});
+
+const FFMPEG_BIN = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'].find((f) =>
+  fsx.existsSync(f),
+);
+
+/**
+ * `.prd/47` live finding (dev, 2026-12-15): Slack reports the web UI's voice note (`voice-<ts>.webm`, audio only) as
+ * `video/webm`, so it was handled as a video — no transcript, no audio. A file labelled video that holds only audio is
+ * audio; a real video stays a video.
+ */
+/** Live 2026-12-15: Slack sent a dashboard `.wav` with an empty type; the prompt said `File type:` and nothing. */
+describe('FileHandler — an audio upload with no type takes the type its name says', () => {
+  it('a .wav with an empty Slack type downloads as audio/wav', async () => {
+    const srv = await serveBytes(Buffer.from('RIFF-wav'), 'application/octet-stream');
+    try {
+      const result = await (new FileHandler() as any).downloadFile({
+        id: 'FE',
+        name: 'voice-20261215-2150.wav',
+        mimetype: '',
+        size: 8,
+        url_private_download: srv.url,
+      });
+      expect(result).toMatchObject({ isAudio: true, mimetype: 'audio/wav' });
+      await new FileHandler().cleanupTempFiles([result]);
+    } finally {
+      srv.close();
+    }
+  });
+});
+
+describe.skipIf(!FFMPEG_BIN)('FileHandler — an audio-only WebM labelled video is audio', () => {
+  const handler = new FileHandler();
+  const webm = (args: string[]) => execFileSync(FFMPEG_BIN as string, ['-v', 'error', ...args, '-f', 'webm', 'pipe:1']);
+
+  it('the web UI voice note Slack calls video/webm downloads as audio/webm', async () => {
+    const voice = webm(['-f', 'lavfi', '-i', 'sine=d=1', '-c:a', 'libopus']);
+    const srv = await serveBytes(voice, 'video/webm');
+    try {
+      const result = await (handler as any).downloadFile({
+        id: 'FW',
+        name: 'voice-20261215-2140.webm',
+        mimetype: 'video/webm',
+        size: voice.length,
+        url_private_download: srv.url,
+      });
+      expect(result).toMatchObject({ isAudio: true, isVideo: false, mimetype: 'audio/webm' });
+      await handler.cleanupTempFiles([result]);
+    } finally {
+      srv.close();
+    }
+  });
+
+  it('a WebM with a video track stays a video', async () => {
+    const video = webm([
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=d=1',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=black:s=16x16:d=1',
+      '-c:a',
+      'libopus',
+      '-c:v',
+      'libvpx',
+    ]);
+    const srv = await serveBytes(video, 'video/webm');
+    try {
+      const result = await (handler as any).downloadFile({
+        id: 'FX',
+        name: 'screen.webm',
+        mimetype: 'video/webm',
+        size: video.length,
+        url_private_download: srv.url,
+      });
+      expect(result).toMatchObject({ isAudio: false, isVideo: true, mimetype: 'video/webm' });
+      await handler.cleanupTempFiles([result]);
+    } finally {
+      srv.close();
+    }
   });
 });
