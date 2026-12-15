@@ -104,6 +104,16 @@ describe('FileHandler.planAudioInput + formatFilePrompt', () => {
     expect(file.audioInput).toMatchObject({ native: false, reason: 'session-budget' });
   });
 
+  it('a transcript whose worker reports no length shows no Duration line', async () => {
+    transcribe.mockResolvedValueOnce({ text: 'pineapple', language: 'en', languageProbability: 1, duration: 0 });
+    const handler = new FileHandler();
+    const file = voice();
+    await handler.planAudioInput([file], { sessionId: 's1' }, 'claude-opus-5-5', probe);
+    const prompt = await handler.formatFilePrompt([file], '');
+    expect(prompt).toContain('pineapple');
+    expect(prompt).not.toContain('Duration:');
+  });
+
   it('a node card keeps the transcript', async () => {
     const handler = new FileHandler();
     const file = voice();

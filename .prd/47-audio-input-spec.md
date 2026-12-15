@@ -1,5 +1,5 @@
 # 47 — Audio input (GPT-6.3 Astra)
-Status: in-progress
+Status: shipped (https://github.com/2lab-ai/soma-work/pull/1667, https://github.com/2lab-ai/soma-work/pull/1668 on dev 2026-12-15)
 Date: 2026-12-15
 
 Original request and frozen scope: [audio-input/ssot.md](audio-input/ssot.md). Round log:

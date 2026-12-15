@@ -8,11 +8,11 @@ Channel: Slack thread 1797212173.484569 · Started: 2026-12-15 (13:04 KST)
 
 | WU | Goal | State | Evidence |
 | --- | --- | --- | --- |
-| W1 | G1 catalog `takesAudio` | done (branch) | `model-catalog.audio.test.ts` |
-| W2 | G2 opening message `audio` blocks + prompt line | done (branch) | `turn-input-channel.test.ts`, `file-handler.audio-input.test.ts`, `stream-executor.audio-input.test.ts` |
-| W3 | G3 limits (format, 24 MiB, 32 MiB/session, 20 min) | done (branch) | `audio-input.test.ts` |
-| W4 | G4/G5 transcript + reason for other models and node cards | done (branch) | `file-handler.audio-input.test.ts` |
-| W5 | Live on dev (owner's Mac): web UI voice note → Astra hears it; Claude card transcribes with the reason | round 2 | see Round 2 |
+| W1 | G1 catalog `takesAudio` | done | `model-catalog.audio.test.ts` |
+| W2 | G2 opening message `audio` blocks + prompt line | done | `turn-input-channel.test.ts`, `file-handler.audio-input.test.ts`, `stream-executor.audio-input.test.ts` |
+| W3 | G3 limits (format, 24 MiB, 32 MiB/session, 20 min) | done | `audio-input.test.ts` |
+| W4 | G4/G5 transcript + reason for other models and node cards | done | `file-handler.audio-input.test.ts` |
+| W5 | Live on dev (owner's Mac): web UI voice note → Astra hears it; Claude card transcribes with the reason | done | Round 2 + W7 |
 
 RED → GREEN: with the implementation stashed the new suites fail (8 failed); restored, 37 passed.
 
@@ -53,8 +53,8 @@ Review round 2 (ROL on f2bb13ca):
 
 | WU | Goal | State | Evidence |
 | --- | --- | --- | --- |
-| W6 | Slack's `video/webm` voice note is audio | done (branch) | `FileHandler — an audio-only WebM labelled video is audio` |
-| W7 | Live re-run after W6 deploys: Astra hears the note; Opus transcribes with the reason | open | — |
+| W6 | Slack's `video/webm` voice note is audio | done | `FileHandler — an audio-only WebM labelled video is audio` |
+| W7 | Live re-run after W6 deploys: Astra hears the note; Opus transcribes with the reason | done | below |
 
 Live on dev with a `.wav` (which Slack labels audio), 2026-12-15 12:51Z, web UI new task as the owner:
 - Astra (thread 1797339084.635259): "**Pineapple** — I heard the audio directly, not a transcript." — native path PASS.
@@ -63,3 +63,20 @@ Live on dev with a `.wav` (which Slack labels audio), 2026-12-15 12:51Z, web UI 
 - Opus also noticed `File type:` blank (Slack sent the `.wav` with no type) → the type now comes from the name for an
   audio upload without one (test `an audio upload with no type…`); and A2T's `Duration: 0.0s` — the A2T worker's own
   figure, outside this loop.
+
+## W7 — live after #1668 (dev, 2026-12-15 13:36Z, web UI new task as the owner, `voice-20261215-2140.webm`)
+
+- Attachment record: `kind: audio, mime: audio/webm` (was `video/webm`).
+- Astra (thread 1797341729.835399): "**Pineapple** — I heard the audio directly, not a transcript."
+- Opus (thread 1797341736.448299): "The secret word is **pineapple**. I didn't hear the audio. My model
+  (claude-opus-5-5) can't take audio input, so the clip never reached me. I only read the text transcript…"
+- Both QA answers noticed `Duration: 0.0s` in the transcript: the mlx-whisper A2T backend hard-coded 0. W8: the worker
+  measures the loaded clip (`load_audio`, 16 kHz) and the prompt omits a zero duration.
+
+| WU | Goal | State | Evidence |
+| --- | --- | --- | --- |
+| W8 | Transcript duration (mlx backend) | done (branch) | `a transcript whose worker reports no length…`; mlx `load_audio` on the voice note = 1.52 s |
+
+## Next
+
+- None open. Shipped: llmux https://github.com/2lab-ai/llmux/pull/365 (+ docs #381), soma-work #1667, #1668, W8 PR.
