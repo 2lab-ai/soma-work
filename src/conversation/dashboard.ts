@@ -28258,7 +28258,8 @@ function paintCapTiles() {
     var otherHtml = capOtherTileHtml(nodes);
     // An unchanged tile is not rewritten: the empty tile's radar keeps sweeping across repaints instead of restarting.
     if (other.innerHTML !== otherHtml) other.innerHTML = otherHtml;
-    if (Array.isArray(nodes) && nodes.length === 0 && typeof loadNodeRadar === 'function') loadNodeRadar();
+    // The tile that shows the radar is the one that loads it (one rule: capOtherTileHtml's — a list that came back empty).
+    if (otherHtml.indexOf('<ui-greeble-instrument') >= 0 && typeof loadNodeRadar === 'function') loadNodeRadar();
     other.classList.toggle('is-empty', !hasNodes);
     other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
   }

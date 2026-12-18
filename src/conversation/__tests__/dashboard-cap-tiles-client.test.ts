@@ -402,6 +402,11 @@ describe('the row (#1556)', () => {
     api.paintCapTiles();
     expect(tile.querySelector('ui-greeble-instrument')).toBeNull();
     expect(calls).not.toContain('loadNodeRadar');
+    // A list of nothing usable renders as empty, so it shows the radar — and the tile that shows it loads it.
+    api.__set('_otherNodes', [null, 'x']);
+    api.paintCapTiles();
+    expect(tile.querySelector('ui-greeble-instrument')).toBeTruthy();
+    expect(calls).toContain('loadNodeRadar');
   });
 
   it('a failed radar load tries again under a fresh URL, three times at most; a loaded one is not fetched again', async () => {
