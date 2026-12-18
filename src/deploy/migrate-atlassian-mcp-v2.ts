@@ -15,10 +15,13 @@
  *     `/v1/mcp/authv2` (optionally `/` and a query): that prefix becomes
  *     `https://mcp.atlassian.com/v2/mcp`, the query stays, and an `sse` entry
  *     becomes `http` (v2 has no SSE endpoint);
- *   - `url` is `${VAR:-<a v1 /mcp address>}` on an `http` entry: only the
- *     default is rewritten and the transport stays — `VAR` may name another
- *     server. An `sse` entry with such a default is left alone: when `VAR` is
- *     set its server may still need SSE, so neither half can change safely;
+ *   - `url` is `${VAR:-<a v1 address>}`: on an `http` entry only the default
+ *     is rewritten and the transport stays — `VAR` may name another server.
+ *     On an `sse` entry it depends on `VAR`, read from the same environment
+ *     config-loader substitutes from: unset or empty means the v1 default is
+ *     the live endpoint, so the default moves to v2 and the entry to `http`.
+ *     Set means `VAR` picks the server, which may still need SSE, so the entry
+ *     is left alone and reported in `skipped` for the boot log;
  *   - `headers` stay as they are: an API-token `Authorization` header works on
  *     v2 unchanged. An entry that signed in with OAuth must sign in again —
  *     v1 credentials do not carry over to v2.
@@ -49,9 +52,9 @@ export const ATLASSIAN_MCP_V2_URL = 'https://mcp.atlassian.com/v2/mcp';
 
 /** `url` is a v1 Atlassian endpoint: group 1 is what follows it (nothing, or a query). */
 const V1_ENDPOINT = /^https:\/\/mcp\.atlassian\.com\/v1\/(?:sse|mcp(?:\/authv2)?)\/?(\?.*)?$/s;
-/** `url` is `${VAR:-<v1 /mcp endpoint>}`: groups are `${VAR:-` and what follows the endpoint. */
-const V1_MCP_DEFAULT =
-  /^(\$\{[A-Za-z_][A-Za-z0-9_]*:-)https:\/\/mcp\.atlassian\.com\/v1\/mcp(?:\/authv2)?\/?(\?[^}]*)?\}$/;
+/** `url` is `${VAR:-<v1 endpoint>}`: groups are the variable name and what follows the endpoint. */
+const V1_DEFAULT =
+  /^\$\{([A-Za-z_][A-Za-z0-9_]*):-https:\/\/mcp\.atlassian\.com\/v1\/(?:sse|mcp(?:\/authv2)?)\/?(\?[^}]*)?\}$/;
 
 export type AtlassianMcpV2Outcome =
   | 'migrated'
@@ -66,15 +69,21 @@ export interface MigrateAtlassianMcpV2Result {
   outcome: AtlassianMcpV2Outcome;
   /** Names of the `mcpServers` entries that were rewritten. */
   servers: string[];
+  /** `sse` entries whose v1 default is overridden by a set variable: left alone, worth a warning. */
+  skipped: string[];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Apply the rule in place. Returns the names of the entries it changed. */
-function rewriteServers(mcpServers: Record<string, unknown>): string[] {
+/** Apply the rule in place. Returns the entries it changed and the `sse` entries it left for their variable. */
+function rewriteServers(
+  mcpServers: Record<string, unknown>,
+  env: NodeJS.ProcessEnv,
+): { changed: string[]; skipped: string[] } {
   const changed: string[] = [];
+  const skipped: string[] = [];
   for (const [name, entry] of Object.entries(mcpServers)) {
     if (!isPlainObject(entry) || typeof entry.url !== 'string') continue;
     const endpoint = V1_ENDPOINT.exec(entry.url);
@@ -84,18 +93,29 @@ function rewriteServers(mcpServers: Record<string, unknown>): string[] {
       changed.push(name);
       continue;
     }
-    const fallback = entry.type === 'http' ? V1_MCP_DEFAULT.exec(entry.url) : null;
-    if (fallback) {
-      entry.url = `${fallback[1]}${ATLASSIAN_MCP_V2_URL}${fallback[2] ?? ''}}`;
-      changed.push(name);
+    const fallback = V1_DEFAULT.exec(entry.url);
+    if (!fallback) continue;
+    if (entry.type === 'sse') {
+      // `${VAR:-…}` uses the default when VAR is unset or empty (config-env-substitution).
+      if (env[fallback[1]]) {
+        skipped.push(name);
+        continue;
+      }
+      entry.type = 'http';
     }
+    entry.url = `\${${fallback[1]}:-${ATLASSIAN_MCP_V2_URL}${fallback[2] ?? ''}}`;
+    changed.push(name);
   }
-  return changed;
+  return { changed, skipped };
 }
 
-export function migrateAtlassianMcpV2(params: { configFile: string }): MigrateAtlassianMcpV2Result {
-  const { configFile } = params;
-  if (!configFile || !fs.existsSync(configFile)) return { outcome: 'no-mcp-servers', servers: [] };
+export function migrateAtlassianMcpV2(params: {
+  configFile: string;
+  /** The environment `${VAR}` placeholders resolve from. Defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+}): MigrateAtlassianMcpV2Result {
+  const { configFile, env = process.env } = params;
+  if (!configFile || !fs.existsSync(configFile)) return { outcome: 'no-mcp-servers', servers: [], skipped: [] };
 
   // Throws on unreadable / non-object JSON before anything is written.
   const bytes = fs.readFileSync(configFile, 'utf8');
@@ -106,12 +126,12 @@ export function migrateAtlassianMcpV2(params: { configFile: string }): MigrateAt
     throw new Error(`config.json is not valid JSON: ${configFile}`);
   }
   if (!isPlainObject(parsed)) throw new Error(`config.json root is not an object: ${configFile}`);
-  if (!isPlainObject(parsed.mcpServers)) return { outcome: 'no-mcp-servers', servers: [] };
+  if (!isPlainObject(parsed.mcpServers)) return { outcome: 'no-mcp-servers', servers: [], skipped: [] };
 
-  const servers = rewriteServers(parsed.mcpServers);
-  if (servers.length === 0) return { outcome: 'up-to-date', servers };
+  const { changed: servers, skipped } = rewriteServers(parsed.mcpServers, env);
+  if (servers.length === 0) return { outcome: 'up-to-date', servers, skipped };
 
-  if (fs.readFileSync(configFile, 'utf8') !== bytes) return { outcome: 'contended', servers: [] };
+  if (fs.readFileSync(configFile, 'utf8') !== bytes) return { outcome: 'contended', servers: [], skipped };
   writeConfigFileAtomically(configFile, `${JSON.stringify(parsed, null, 2)}\n`);
-  return { outcome: 'migrated', servers };
+  return { outcome: 'migrated', servers, skipped };
 }

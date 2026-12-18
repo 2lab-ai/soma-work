@@ -32,7 +32,7 @@ describe('migrateAtlassianMcpV2', () => {
       mcpServers: { jira: { type: 'sse', url: 'https://mcp.atlassian.com/v1/sse' } },
     });
 
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'migrated', servers: ['jira'] });
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'migrated', servers: ['jira'], skipped: [] });
     expect(read(configFile).mcpServers.jira).toEqual({ type: 'http', url: ATLASSIAN_MCP_V2_URL });
   });
 
@@ -64,7 +64,11 @@ describe('migrateAtlassianMcpV2', () => {
       },
     });
 
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'migrated', servers: ['a', 'b', 'c'] });
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({
+      outcome: 'migrated',
+      servers: ['a', 'b', 'c'],
+      skipped: [],
+    });
     const servers = read(configFile).mcpServers;
     expect(servers.a.url).toBe('https://mcp.atlassian.com/v2/mcp');
     expect(servers.b.url).toBe('https://mcp.atlassian.com/v2/mcp?tools=all');
@@ -105,7 +109,7 @@ describe('migrateAtlassianMcpV2', () => {
     const before = fs.readFileSync(configFile, 'utf8');
     const mtime = fs.statSync(configFile).mtimeMs;
 
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [] });
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [], skipped: [] });
     expect(fs.readFileSync(configFile, 'utf8')).toBe(before);
     expect(fs.statSync(configFile).mtimeMs).toBe(mtime);
   });
@@ -114,7 +118,7 @@ describe('migrateAtlassianMcpV2', () => {
     const proxy = { type: 'sse', url: 'https://proxy.example.com/events?upstream=https://mcp.atlassian.com/v1/sse' };
     const configFile = configFileWith({ mcpServers: { proxy } });
 
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [] });
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [], skipped: [] });
     expect(read(configFile).mcpServers.proxy).toEqual(proxy);
   });
 
@@ -131,11 +135,31 @@ describe('migrateAtlassianMcpV2', () => {
     );
   });
 
-  it('leaves an sse entry whose v1 address is only a ${VAR:-…} default: the variable may point elsewhere', () => {
+  it('moves an sse entry whose ${VAR:-…} default is a v1 address when VAR is unset: the default is live', () => {
+    const configFile = configFileWith({
+      mcpServers: { jira: { type: 'sse', url: '${MCP_URL:-https://mcp.atlassian.com/v1/sse}' } },
+    });
+
+    expect(migrateAtlassianMcpV2({ configFile, env: { MCP_URL: '' } })).toEqual({
+      outcome: 'migrated',
+      servers: ['jira'],
+      skipped: [],
+    });
+    expect(read(configFile).mcpServers.jira).toEqual({
+      type: 'http',
+      url: '${MCP_URL:-https://mcp.atlassian.com/v2/mcp}',
+    });
+  });
+
+  it('leaves that sse entry when VAR is set (it may name another SSE server) and reports it', () => {
     const entry = { type: 'sse', url: '${MCP_URL:-https://mcp.atlassian.com/v1/sse}' };
     const configFile = configFileWith({ mcpServers: { jira: entry } });
 
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [] });
+    expect(migrateAtlassianMcpV2({ configFile, env: { MCP_URL: 'https://sse.example.com/sse' } })).toEqual({
+      outcome: 'up-to-date',
+      servers: [],
+      skipped: ['jira'],
+    });
     expect(read(configFile).mcpServers.jira).toEqual(entry);
   });
 
@@ -152,7 +176,7 @@ describe('migrateAtlassianMcpV2', () => {
       return bytes;
     }) as typeof fs.readFileSync);
 
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'contended', servers: [] });
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'contended', servers: [], skipped: [] });
     vi.restoreAllMocks();
     expect(fs.readFileSync(configFile, 'utf8')).toBe(otherWriter);
   });
@@ -176,7 +200,7 @@ describe('migrateAtlassianMcpV2', () => {
     });
 
     expect(migrateAtlassianMcpV2({ configFile }).outcome).toBe('migrated');
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [] });
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [], skipped: [] });
   });
 
   it('keeps every other key and its order', () => {

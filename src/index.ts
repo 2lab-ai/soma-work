@@ -75,6 +75,7 @@ import {
   runPreflightChecks,
   validateConfig,
 } from './config';
+import { loadDotenvForConfig } from './config-env-substitution';
 import { loadConfig } from './config-loader';
 import {
   broadcastArtifactUpdate,
@@ -566,12 +567,20 @@ async function start() {
     timing('threadheader dashboardLink migration evaluated');
 
     // Atlassian MCP v1 → v2 (see the module). Runs BEFORE loadConfig so this
-    // boot already connects to v2; non-fatal, retried next boot.
+    // boot already connects to v2; non-fatal, retried next boot. The .env files
+    // loadConfig substitutes from are loaded first (deduped per process), so
+    // `${VAR:-…}` resolves here exactly as it will there.
     try {
+      loadDotenvForConfig(CONFIG_FILE);
       const atlassian = migrateAtlassianMcpV2({ configFile: CONFIG_FILE });
       logger.info(
         `Atlassian MCP v2 migration: ${atlassian.outcome}${atlassian.servers.length ? ` (servers ${atlassian.servers.join(', ')})` : ''} (config=${CONFIG_FILE})`,
       );
+      if (atlassian.skipped.length) {
+        logger.warn(
+          `Atlassian MCP v2 migration: left ${atlassian.skipped.join(', ')} on SSE — its URL variable is set, and its \${VAR:-…} default is a retired v1 address; update the default and the transport together`,
+        );
+      }
     } catch (error) {
       logger.warn(`Atlassian MCP v2 migration: failed (non-fatal, retried next boot): ${(error as Error).message}`);
     }
