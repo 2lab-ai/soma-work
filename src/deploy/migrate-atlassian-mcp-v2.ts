@@ -17,8 +17,8 @@
  *     query is never matched;
  *   - an `http` entry whose `url` is `${VAR:-<v1 endpoint>}`: the default moves
  *     to v2. Safe whatever VAR holds, since the transport stays `http`;
- *   - anything else that is backed by the environment and names a v1 address,
- *     or resolves to one now, is left alone and reported in `skipped` for a
+ *   - anything else that is backed by the environment and whose endpoint is a
+ *     v1 default or resolves to v1 now is left alone and reported in `skipped` for a
  *     boot warning. That covers an `sse` entry behind `${VAR:-…}`, a `${VAR}`
  *     transport, and a variable that is set to v1. Writing `http` for a URL that
  *     a later boot may point at an SSE server would break that boot, so these
@@ -58,8 +58,6 @@ const V1_HOST = String.raw`https:\/\/mcp\.atlassian\.com(?::443)?\/v1\/(?:sse|mc
 const V1_ENDPOINT = new RegExp(`^${V1_HOST}(\\?.*)?$`, 'is');
 /** `url` is `${VAR:-<v1 endpoint>}`: groups are the variable name and what follows the endpoint. */
 const V1_DEFAULT = new RegExp(`^\\$\\{([A-Za-z_][A-Za-z0-9_]*):-${V1_HOST}(\\?[^}]*)?\\}$`, 'i');
-/** Text that names a v1 address anywhere — for reporting env-backed entries, never for rewriting. */
-const NAMES_V1 = /mcp\.atlassian\.com(?::443)?\/v1\//i;
 
 export type AtlassianMcpV2Outcome =
   | 'migrated'
@@ -102,9 +100,9 @@ function rewriteServers(
     if (!isPlainObject(entry) || typeof entry.url !== 'string') continue;
     const literalType = entry.type === undefined || (typeof entry.type === 'string' && !entry.type.includes('${'));
 
-    if (!entry.url.includes('${')) {
-      const endpoint = V1_ENDPOINT.exec(entry.url);
-      if (!endpoint) continue;
+    // A literal endpoint: a `${VAR}` can only sit in its query, which cannot change the endpoint.
+    const endpoint = V1_ENDPOINT.exec(entry.url);
+    if (endpoint) {
       if (!literalType) {
         skipped.push(name);
         continue;
@@ -114,6 +112,7 @@ function rewriteServers(
       changed.push(name);
       continue;
     }
+    if (!entry.url.includes('${')) continue;
 
     let url = entry.url;
     const fallback = entry.type === 'http' ? V1_DEFAULT.exec(url) : null;
@@ -123,7 +122,7 @@ function rewriteServers(
       changed.push(name);
     }
     const now = resolved(url, env);
-    if (NAMES_V1.test(url) || (now !== undefined && V1_ENDPOINT.test(now))) skipped.push(name);
+    if (V1_DEFAULT.test(url) || (now !== undefined && V1_ENDPOINT.test(now))) skipped.push(name);
   }
   return { changed, skipped };
 }

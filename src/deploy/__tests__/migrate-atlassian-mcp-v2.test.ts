@@ -168,6 +168,34 @@ describe('migrateAtlassianMcpV2', () => {
     );
   });
 
+  it('moves a literal v1 endpoint whose query holds a ${VAR}: the variable cannot change the endpoint', () => {
+    const configFile = configFileWith({
+      mcpServers: { jira: { type: 'sse', url: 'https://mcp.atlassian.com/v1/sse?tools=${ATLASSIAN_TOOLS}' } },
+    });
+
+    expect(migrateAtlassianMcpV2({ configFile, env: {} })).toEqual({
+      outcome: 'migrated',
+      servers: ['jira'],
+      skipped: [],
+    });
+    expect(read(configFile).mcpServers.jira).toEqual({
+      type: 'http',
+      url: 'https://mcp.atlassian.com/v2/mcp?tools=${ATLASSIAN_TOOLS}',
+    });
+  });
+
+  it('does not report an env-backed server that only mentions a v1 address inside its query', () => {
+    const entry = { type: 'sse', url: '${PROXY_URL}?upstream=https://mcp.atlassian.com/v1/sse' };
+    const configFile = configFileWith({ mcpServers: { proxy: entry } });
+
+    expect(migrateAtlassianMcpV2({ configFile, env: { PROXY_URL: 'https://proxy.example.com/sse' } })).toEqual({
+      outcome: 'up-to-date',
+      servers: [],
+      skipped: [],
+    });
+    expect(read(configFile).mcpServers.proxy).toEqual(entry);
+  });
+
   it('leaves an sse entry whose ${VAR:-…} default is a v1 address even when VAR is unset, and reports it', () => {
     // Moving it would persist `http` for a URL a later boot may point at an SSE server.
     const entry = { type: 'sse', url: '${MCP_URL:-https://mcp.atlassian.com/v1/sse}' };
