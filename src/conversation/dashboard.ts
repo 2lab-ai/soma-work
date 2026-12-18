@@ -632,7 +632,8 @@ export interface KanbanSession {
    * the owner's approval (oldest first): the same request the owner's DM asks,
    * answered on either surface (`POST /api/dashboard/session/:key/instruction-approval`).
    * Who asked, how many, a short preview — the held words stay server-side.
-   * While any is pending the card reads `activityState: 'waiting'`.
+   * While any is pending and the work has stopped the card reads `activityState: 'waiting'`; while the work goes
+   * on (a running turn, an armed resume, a host wait, a goal turn) it keeps its state and carries the request.
    */
   pendingInstructionApprovals?: DashboardInstructionApproval[];
   /** E4 ① (.prd/19 D1) — an epic task. Absent otherwise. */
@@ -2196,6 +2197,12 @@ export interface DashboardFollowupHandler {
   view(sessionKey: string): FollowupQueueView | undefined;
   /** A turn holds the session — dispatched, not yet settled (`isFollowupTurnBusy`): a message sent now is queued. */
   busy?(sessionKey: string): boolean;
+  /**
+   * Z 2026-12-18 — the session is between two runs of one chain (`isChainOpen`): a run let its slot go moments ago and
+   * the drain is about to start the queued one. Its work goes on, so an instruction approval does not make the card
+   * 응답 필요.
+   */
+  chainOpen?(sessionKey: string): boolean;
   act(request: DashboardFollowupRequest): Promise<DashboardFollowupOutcome>;
 }
 let _followupHandler: DashboardFollowupHandler | null = null;
@@ -3279,6 +3286,31 @@ export function taskPlanToKanban(s: { taskPlan?: TaskPlanGate }): KanbanTaskPlan
   };
 }
 
+/**
+ * Z 2026-12-18 — the work goes on without anyone's answer: a turn runs, a resume is armed, the session waits on the
+ * host (its work-queue entry waits for its turn, or a hand-off it asked for runs), or a turn is held (starting) or the
+ * goal drives the next one. An ask that holds nothing of this work (an instruction approval) does not make such a card
+ * 응답 필요. A lane the session holds itself with no turn running (`queueWait.kind === 'running'`) is not a wait on the
+ * host — the thread is the one to act (`waitsOnHost`, src/work-queue/host-wait.ts) — so it does not count. Between two runs of one
+ * chain (a turn, then the follow-up queued behind it) nothing holds the slot for a moment: the host's open chain
+ * (`chainOpen`) covers that gap.
+ */
+function workGoesOn(
+  key: string,
+  s: { activityState?: string },
+  autoResume: KanbanAutoResume | undefined,
+  queueWait: HostWait | undefined,
+  goalBoard: { col: string } | undefined,
+): boolean {
+  return (
+    s.activityState === 'working' ||
+    autoResume !== undefined ||
+    (queueWait !== undefined && queueWait.kind !== 'running') ||
+    goalBoard?.col === 'working' ||
+    _followupHandler?.chainOpen?.(key) === true
+  );
+}
+
 /** Plan mode — an idle session whose plan waits for its owner asks for them (NEEDS YOU), Slack thread or task (#853). */
 function planAsks(s: { taskPlan?: TaskPlanGate; activityState?: string }): boolean {
   return s.taskPlan?.state === 'awaiting' && (s.activityState || 'idle') === 'idle';
@@ -3350,10 +3382,14 @@ function sessionToKanban(key: string, s: any): KanbanSession {
   // #767 — someone else's instructions waiting on the owner.
   const instructionApprovals = _instructionApprovals?.pendingFor(key) ?? [];
   // What the session waits on its user for: its permission prompts, the goal's cap decision, the instruction approvals.
+  // Z 2026-12-18 — asking is not stopping: an instruction approval holds only the other person's words, never the
+  // work, so while the work goes on (a running turn, an armed resume, a host wait, a turn the goal holds or drives) the
+  // card stays 실행 중 with the request on it to answer. It reads 응답 필요 once the work has stopped on it.
+  const approvalsStop = instructionApprovals.length > 0 && !workGoesOn(key, s, autoResume, queueWait, goalBoard);
   const asks: Array<{ createdAt?: unknown }> = [
     ...permissions,
     ...(goalDecision ? [{ createdAt: goalDecision.askedAt }] : []),
-    ...instructionApprovals,
+    ...(approvalsStop ? instructionApprovals : []),
   ];
   // #917 — a follow-up its last Executive Summary left (an own issue/PR not complete) is no ask by itself: the
   // host asks the follow-up question (src/slack/follow-up-question.ts), and that question is what waits.

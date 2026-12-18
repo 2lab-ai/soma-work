@@ -1411,6 +1411,7 @@ async function start() {
     setDashboardFollowupHandler({
       view: (sessionKey) => slackHandler.getFollowupView(sessionKey),
       busy: (sessionKey) => slackHandler.isFollowupTurnBusy(sessionKey),
+      chainOpen: (sessionKey) => slackHandler.isChainOpen(sessionKey),
       act: (request) => slackHandler.handleDashboardFollowupAction(request),
     });
     slackHandler.setFollowupChangeListener((sessionKey) => scheduleLiveSessionUpdate(sessionKey));

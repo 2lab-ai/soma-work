@@ -581,7 +581,7 @@ describe('src/index.ts wires the queue to the dashboard', () => {
   it('the route’s handler is the SlackHandler’s control view and action, and every committed change pushes its session', () => {
     expect(INDEX).toMatch(/import \{[^}]*\bsetDashboardFollowupHandler\b[^}]*\} from '\.\/conversation'/);
     expect(INDEX).toMatch(
-      /setDashboardFollowupHandler\(\{\s*view: \(sessionKey\) => slackHandler\.getFollowupView\(sessionKey\),\s*busy: \(sessionKey\) => slackHandler\.isFollowupTurnBusy\(sessionKey\),\s*act: \(request\) => slackHandler\.handleDashboardFollowupAction\(request\),\s*\}\);/,
+      /setDashboardFollowupHandler\(\{\s*view: \(sessionKey\) => slackHandler\.getFollowupView\(sessionKey\),\s*busy: \(sessionKey\) => slackHandler\.isFollowupTurnBusy\(sessionKey\),\s*chainOpen: \(sessionKey\) => slackHandler\.isChainOpen\(sessionKey\),\s*act: \(request\) => slackHandler\.handleDashboardFollowupAction\(request\),\s*\}\);/,
     );
     expect(INDEX).toContain(
       'slackHandler.setFollowupChangeListener((sessionKey) => scheduleLiveSessionUpdate(sessionKey));',
