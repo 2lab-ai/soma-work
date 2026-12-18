@@ -248,10 +248,23 @@ describe('auth pages — a host of @2lab.ai/ui <ui-auth-card>, rendered by the l
       expect(html).toContain(
         `<script type="module" src="/dashboard/ui/metal-text.js?v=${uiLib.UI_LIB_VERSION}"></script>`,
       );
+      // Behind the card, the instrument wall (Greeble Systems, 0.54.0 — Z 2026-12-18): ink only (theme auto — Whiteout on
+      // dark, Ink and Paper on light), soft and calm, dimmed, decorative, under <main>; the card's page goes transparent.
+      expect(markup(html)).toContain(
+        '<ui-greeble class="auth-wall" theme="auto" glow="0.25" speed="0.35" aria-hidden="true"></ui-greeble>\n<main>',
+      );
+      expect(html).toContain(
+        '.auth-wall { position: fixed; inset: 0; z-index: 0; min-height: 0; opacity: 0.42; pointer-events: none; }',
+      );
+      expect(html).toContain('main { position: relative; z-index: 1; } ui-auth-card { --ac-page-bg: transparent; }');
+      expect(html).toContain(
+        `<script type="module" src="/dashboard/ui/greeble.js?v=${uiLib.UI_LIB_VERSION}"></script>`,
+      );
       // The card is English (its strings); the page is Korean (the hint) and breaks its prose between words.
       expect(html).toContain('html:lang(ko) { word-break: keep-all; }');
       const sso = renderSsoConfirmPage('t', { kind: 'bearer' }, { sub: 'UB', name: 'Bob', email: '' });
       expect(sso).toMatch(/^<!DOCTYPE html>\n<html lang="en">/);
+      expect(sso).toContain('<ui-greeble class="auth-wall"');
       expect(sso).toContain('<title>soma-work — Confirm session switch</title>');
     });
 

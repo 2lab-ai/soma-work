@@ -2206,7 +2206,7 @@
   "\">떨어져 나온 프로세스 ": "\">Leftover processes: ",
   "<span class=\"cap-tile-note\">작업 ": "<span class=\"cap-tile-note\">Tasks: ",
   "<span class=\"cap-tile-title\">기타 노드 가용량</span>": "<span class=\"cap-tile-title\">Other nodes capacity</span>",
-  "</span><span class=\"cap-tile-note\">연결된 노드 없음</span>": "</span><span class=\"cap-tile-note\">No nodes connected</span>",
+  "<span class=\"cap-tile-note\">연결된 노드 없음</span>": "<span class=\"cap-tile-note\">No nodes connected</span>",
   "<span class=\"cap-tile-sub\">온라인 ": "<span class=\"cap-tile-sub\">Online ",
   "\n작업 ": "\nTasks: ",
   "\n프로세스를 못 읽은 작업 ": "\nTasks whose processes were not read: ",

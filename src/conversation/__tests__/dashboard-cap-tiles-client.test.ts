@@ -66,6 +66,7 @@ function load(): Api {
     paintNodeDetail: () => calls.push('paintNodeDetail'),
     _isAdminModeOn: () => adminMode,
     PROCS_CONTROL_TIMEOUT_MS: 15000,
+    loadNodeRadar: () => calls.push('loadNodeRadar'),
   };
   const names = Object.keys(inject);
   const body = `${VIEW_LAYOUT_CLIENT_JS}\n${['_capOpen', '_nodeView', '_otherNodes', '_otherNodesScope', '_otherNodesLoading'].map(clientVar).join('\n')}\n${FNS.map(clientFn).join('\n')}\nreturn { ${FNS.join(', ')}, __set: function(n, v) { eval(n + " = v"); }, __get: function(n) { return eval(n); } };`;
@@ -359,6 +360,99 @@ describe('the row (#1556)', () => {
     api.paintCapTiles();
     expect(tile.classList.contains('is-empty')).toBe(true);
     expect(tile.getAttribute('aria-label')).toBe('기타 노드 가용량 — 연결된 노드 없음');
+  });
+
+  // Z 2026-12-18 — "… soma-work에 쓸만한건 적용해줘" (Greeble Systems, MIT): while no remote node is
+  // connected, a radar (Greeble Systems' radar, @2lab.ai/ui 0.54.0 <ui-greeble-instrument>) sweeps the empty tile.
+  it('other nodes, none connected: a list that came back empty carries a decorative ink radar; an unread list or nodes do not', () => {
+    const { capOtherTileHtml } = load();
+    const empty = capOtherTileHtml([]);
+    expect(empty).toContain(
+      '<ui-greeble-instrument class="node-radar" kind="radar" theme="auto" glow="0.25" interaction="off" idle-scan="false" aria-hidden="true"></ui-greeble-instrument>',
+    );
+    expect(empty.indexOf('node-radar')).toBeLessThan(empty.indexOf('연결된 노드 없음'));
+    // Not read yet (or no remote-node routes): the plain note — nothing is listening for a node.
+    expect(capOtherTileHtml(null)).toContain('연결된 노드 없음');
+    expect(capOtherTileHtml(null)).not.toContain('ui-greeble-instrument');
+    expect(capOtherTileHtml()).not.toContain('ui-greeble-instrument');
+    const full = capOtherTileHtml([{ id: 'node_a', name: 'mini', online: true, cores: 18, usage: { cards: 1 } }]);
+    expect(full).not.toContain('ui-greeble-instrument');
+  });
+
+  it('the radar module loads only once the list came back empty, and the radar keeps sweeping across repaints', () => {
+    const api = load();
+    api.__set('_nodeView', NODE);
+    calls.length = 0;
+    // Before the list is read: no radar, no fetch (a viewer with nodes must not download it at startup).
+    api.paintCapTiles();
+    const tile = doc.getElementById('cap-tile-other');
+    expect(tile.querySelector('ui-greeble-instrument')).toBeNull();
+    expect(calls).not.toContain('loadNodeRadar');
+    api.__set('_otherNodes', []);
+    api.__set('_otherNodesScope', 'off');
+    api.paintCapTiles();
+    const radar = tile.querySelector('ui-greeble-instrument');
+    expect(radar).toBeTruthy();
+    expect(calls).toContain('loadNodeRadar');
+    // The same empty tile painted again: the very same element — its canvas and clock are not restarted.
+    api.paintCapTiles();
+    expect(tile.querySelector('ui-greeble-instrument')).toBe(radar);
+    calls.length = 0;
+    api.__set('_otherNodes', [{ id: 'node_a', name: 'mini', online: true, cores: 18, usage: { cards: 1 } }]);
+    api.paintCapTiles();
+    expect(tile.querySelector('ui-greeble-instrument')).toBeNull();
+    expect(calls).not.toContain('loadNodeRadar');
+    // A list of nothing usable renders as empty, so it shows the radar — and the tile that shows it loads it.
+    api.__set('_otherNodes', [null, 'x']);
+    api.paintCapTiles();
+    expect(tile.querySelector('ui-greeble-instrument')).toBeTruthy();
+    expect(calls).toContain('loadNodeRadar');
+  });
+
+  it('a failed radar load tries again under a fresh URL, three times at most; a loaded one is not fetched again', async () => {
+    const vars = ['NODE_RADAR_TRIES', '_nodeRadarLoad', '_nodeRadarTries'].map(clientVar).join('\n');
+    const harness = (importer: (src: string) => Promise<unknown>) =>
+      new Function('NODE_RADAR_SRC', 'nodeRadarImport', `${vars}\n${clientFn('loadNodeRadar')}\nreturn loadNodeRadar;`)(
+        '/dashboard/ui/greeble-instrument.js?v=9',
+        importer,
+      ) as () => void;
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const asked: string[] = [];
+    const failing = harness((src) => {
+      asked.push(src);
+      return Promise.reject(new Error('network'));
+    });
+    for (let i = 0; i < 5; i++) {
+      failing();
+      await tick();
+    }
+    expect(asked).toEqual([
+      '/dashboard/ui/greeble-instrument.js?v=9',
+      '/dashboard/ui/greeble-instrument.js?v=9&retry=1',
+      '/dashboard/ui/greeble-instrument.js?v=9&retry=2',
+    ]);
+    // Paints while the first load is on its way ask for nothing more; a loaded module is not fetched again.
+    const fine: string[] = [];
+    let done: (v: unknown) => void = () => {};
+    const loading = harness((src) => {
+      fine.push(src);
+      return new Promise((r) => {
+        done = r;
+      });
+    });
+    loading();
+    loading();
+    expect(fine).toHaveLength(1);
+    done({});
+    await tick();
+    loading();
+    expect(fine).toHaveLength(1);
+  });
+
+  it('the radar module is the installed @2lab.ai/ui build, versioned, loaded on demand (not in the page head)', () => {
+    expect(TEMPLATE).toContain("var NODE_RADAR_SRC = '/dashboard/ui/greeble-instrument.js?v=${UI_LIB_VERSION}';");
+    expect(clientFn('nodeRadarImport')).toContain('return import(src);');
+    expect(DASHBOARD_TS).not.toContain('<script type="module" src="/dashboard/ui/greeble-instrument.js');
   });
 
   it('other nodes (#1642): the read — the list on 200; routes off (404) or signed out (401/403) empty it; a failed read keeps it', async () => {
