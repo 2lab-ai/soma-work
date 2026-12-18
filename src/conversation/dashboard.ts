@@ -8792,6 +8792,8 @@ code.px-mono { padding: 1px 4px; border-radius: 4px; background: var(--ib-pill, 
 .cap-meter.is-low { --cap-c: var(--st-wait); }
 .cap-meter.is-empty, .cap-meter.is-hot { --cap-c: var(--st-fail); }
 .cap-tile-note { margin-top: auto; font-size: 12px; color: var(--text-tertiary); }
+/* The empty other-nodes tile's radar (@2lab.ai/ui greeble-instrument): centred in the space the rows would take. */
+.node-radar { display: block; flex: none; width: 56px; height: 56px; margin: auto; border-radius: 8px; opacity: 0.85; }
 .cap-tile-note.is-warn { color: var(--st-fail-text); font-weight: 600; }
 .cap-detail { margin-top: 10px; }
 /* The main node's wide view (#1557): the node's figures and 전체 정리, the leftover processes, then every soma-work
@@ -28147,7 +28149,11 @@ function capOtherTileHtml(nodes) {
   var title = '<span class="cap-tile-title">기타 노드 가용량</span>';
   var list = Array.isArray(nodes) ? nodes.filter(function(n) { return n && typeof n === 'object'; }) : [];
   if (list.length === 0) {
-    return '<span class="cap-tile-head">' + title + '</span><span class="cap-tile-note">연결된 노드 없음</span>';
+    // While none is connected, a radar sweeps the empty tile (Greeble Systems, @2lab.ai/ui 0.54.0): the dashboard is
+    // listening for one. Ink only (theme auto), decorative — the tile's own label says it — and still under reduced motion.
+    return '<span class="cap-tile-head">' + title + '</span>'
+      + '<ui-greeble-instrument class="node-radar" kind="radar" theme="auto" glow="0.25" interaction="off" idle-scan="false" aria-hidden="true"></ui-greeble-instrument>'
+      + '<span class="cap-tile-note">연결된 노드 없음</span>';
   }
   // An online node's usage, or null when the host gave none (unknown — never a measured zero). An offline node has none.
   function useOf(n) {
@@ -28213,6 +28219,14 @@ function capOtherTileHtml(nodes) {
     + '<span class="cap-rows">' + rows + '</span>' + more
     + '<span class="cap-tile-note">작업 ' + totalCards + '개' + (unknown ? '+' : '') + ' · 프로세스 ' + totalProcs + '개' + (partial ? '+' : '') + '</span>';
 }
+// The empty other-nodes tile's radar: its module loads the first time the tile is empty (most viewers have no remote
+// node; the ones who do never fetch it). A failed load tries again on the next paint.
+var NODE_RADAR_SRC = '/dashboard/ui/greeble-instrument.js?v=${UI_LIB_VERSION}';
+var _nodeRadarLoad = null;
+function loadNodeRadar() {
+  if (_nodeRadarLoad || (typeof customElements !== 'undefined' && customElements.get('ui-greeble-instrument'))) return;
+  _nodeRadarLoad = import(NODE_RADAR_SRC).catch(function() { _nodeRadarLoad = null; });
+}
 function paintCapTiles() {
   var llm = document.getElementById('cap-tile-llm');
   var node = document.getElementById('cap-tile-node');
@@ -28229,7 +28243,10 @@ function paintCapTiles() {
     // A list read in another admin mode is not this view's (an admin who just left admin mode sees only their own).
     var nodes = _otherNodesScope === (_isAdminModeOn() ? 'on' : 'off') ? _otherNodes : null;
     var hasNodes = Array.isArray(nodes) && nodes.length > 0;
-    other.innerHTML = capOtherTileHtml(nodes);
+    var otherHtml = capOtherTileHtml(nodes);
+    // An unchanged tile is not rewritten: the empty tile's radar keeps sweeping across repaints instead of restarting.
+    if (other.innerHTML !== otherHtml) other.innerHTML = otherHtml;
+    if (!hasNodes && typeof loadNodeRadar === 'function') loadNodeRadar();
     other.classList.toggle('is-empty', !hasNodes);
     other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
   }

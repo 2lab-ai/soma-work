@@ -5,7 +5,8 @@
  * server never runs element code): a declarative shadow root holding the card, so the provider buttons (real
  * links) and the confirm (a real `<form>`) work before, and without, the script — in a page that carries only
  * the library's tokens.css (the dashboard's single colour source) and loads `/dashboard/ui/auth-card.js` to
- * take the card over in place, and `/dashboard/ui/metal-text.js` for the brand's liquid-metal wordmark.
+ * take the card over in place, `/dashboard/ui/metal-text.js` for the brand's liquid-metal wordmark and
+ * `/dashboard/ui/greeble.js` for the instrument wall behind the card.
  */
 
 import { type AuthCardData, type AuthProvider, authCardHtml, esc } from '@2lab.ai/ui/server';
@@ -18,6 +19,19 @@ import { UI_LIB_VERSION, uiLibTokensCss } from './ui-lib';
 function withSlotted(card: string, slotted: string): string {
   return slotted ? card.replace(/<\/ui-auth-card>$/, `${slotted}</ui-auth-card>`) : card;
 }
+
+/**
+ * Behind the card, a living instrument wall (Greeble Systems, @2lab.ai/ui 0.54.0 — Z 2026-12-18 "soma-work에 쓸만한건
+ * 적용해줘"): `theme="auto"` draws it in ink — Whiteout on the dark theme, Ink and Paper on the light one, following the
+ * page — soft glow, calm speed, dimmed so the card stays the one thing to read. Decorative (aria-hidden, behind
+ * <main>, the pointer never reaches it); with JavaScript off the element is empty and takes no space, so the page is
+ * the plain page. The card's page background (`--ac-page-bg`) turns transparent so the wall shows round it.
+ */
+const AUTH_WALL =
+  '<ui-greeble class="auth-wall" theme="auto" glow="0.25" speed="0.35" aria-hidden="true"></ui-greeble>';
+const AUTH_WALL_CSS =
+  '.auth-wall { position: fixed; inset: 0; z-index: 0; min-height: 0; opacity: 0.42; pointer-events: none; }\n' +
+  'main { position: relative; z-index: 1; } ui-auth-card { --ac-page-bg: transparent; }';
 
 /**
  * The page: the dashboard's theme choice (themeClientJs: soma-theme / soma-palette, else the OS) on <html>, @2lab.ai/ui's tokens.css as the
@@ -38,9 +52,11 @@ function authPage(opts: { lang: 'ko' | 'en'; title: string; card: string }): str
 <style id="ui-tokens">
 ${uiLibTokensCss()}
 </style>
-<style>html, body { margin: 0; background: var(--ui-bg); } html:lang(ko) { word-break: keep-all; }</style>
+<style>html, body { margin: 0; background: var(--ui-bg); } html:lang(ko) { word-break: keep-all; }
+${AUTH_WALL_CSS}</style>
 </head>
 <body>
+${AUTH_WALL}
 <main>
 ${opts.card}
 </main>
@@ -50,12 +66,13 @@ document.querySelectorAll('ui-auth-card').forEach(function (c) { c.setAttribute(
 </script>
 <script type="module" src="/dashboard/ui/auth-card.js?v=${UI_LIB_VERSION}"></script>
 <script type="module" src="/dashboard/ui/metal-text.js?v=${UI_LIB_VERSION}"></script>
+<script type="module" src="/dashboard/ui/greeble.js?v=${UI_LIB_VERSION}"></script>
 </body>
 </html>`;
 }
 
 // The wordmark is liquid metal (Libraries.dev Liquid Metal, @2lab.ai/ui 0.44.0 — Z 2026-11-21): the one effect on a
-// page that is otherwise still. `<ui-metal-text>` is inert until the page loads /dashboard/ui/metal-text.js: with
+// card whose page is otherwise still but for the dimmed wall behind it (AUTH_WALL). `<ui-metal-text>` is inert until the page loads /dashboard/ui/metal-text.js: with
 // JavaScript off, no WebGL2 or reduced motion the word is plain text (or the element's still gradient).
 const BRAND = { label: 'soma-work', mark: true, metal: true } as const;
 
