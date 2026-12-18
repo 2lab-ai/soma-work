@@ -88,7 +88,7 @@ describe('substituteEnvVars', () => {
       mcpServers: {
         atlassian: {
           type: 'http',
-          url: 'https://mcp.atlassian.com/v1/mcp',
+          url: 'https://mcp.atlassian.com/v2/mcp',
           headers: { Authorization: 'Basic ${A}' },
           tags: ['${B}', 42, true, null],
         },
@@ -99,7 +99,7 @@ describe('substituteEnvVars', () => {
       mcpServers: {
         atlassian: {
           type: 'http',
-          url: 'https://mcp.atlassian.com/v1/mcp',
+          url: 'https://mcp.atlassian.com/v2/mcp',
           headers: { Authorization: 'Basic aval' },
           tags: ['bval', 42, true, null],
         },

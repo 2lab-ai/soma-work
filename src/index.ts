@@ -156,6 +156,7 @@ import { forceMigrateOpus1m } from './deploy/force-migrate-opus-1m';
 import { GPT_5_6_UPSTREAM_SLUG, syncLlmuxCodexModel } from './deploy/llmux-codex-model-sync';
 import { migrateAllUsersMinimalOnce } from './deploy/migrate-all-users-minimal-once';
 import { migrateAllUsersOpusOnce } from './deploy/migrate-all-users-opus-once';
+import { migrateAtlassianMcpV2 } from './deploy/migrate-atlassian-mcp-v2';
 import { migrateCronOpusOnce } from './deploy/migrate-cron-opus-once';
 import { migrateDefaultGptToOpusOnce } from './deploy/migrate-default-gpt-to-opus-once';
 import { migrateThreadHeaderDashboardLinkOnce } from './deploy/migrate-threadheader-dashboard-link-once';
@@ -563,6 +564,22 @@ async function start() {
       );
     }
     timing('threadheader dashboardLink migration evaluated');
+
+    // Every boot: an MCP server still on one of Atlassian's v1 addresses
+    // (/v1/sse ended 2026-06-30; /v1/mcp and /v1/mcp/authv2 sunset 2027-03-01)
+    // moves to https://mcp.atlassian.com/v2/mcp — a deploy never rewrites a
+    // host's config.json and no session may edit it. Runs BEFORE loadConfig so
+    // this boot already connects to v2. Matches nothing once rewritten, so no
+    // marker. Non-fatal: a failure or contention is retried next boot.
+    try {
+      const atlassian = migrateAtlassianMcpV2({ configFile: CONFIG_FILE });
+      logger.info(
+        `Atlassian MCP v2 migration: ${atlassian.outcome}${atlassian.servers.length ? ` (servers ${atlassian.servers.join(', ')})` : ''} (config=${CONFIG_FILE})`,
+      );
+    } catch (error) {
+      logger.warn(`Atlassian MCP v2 migration: failed (non-fatal, retried next boot): ${(error as Error).message}`);
+    }
+    timing('Atlassian MCP v2 migration evaluated');
 
     // llmux-dependent boot steps (codex pin sync + model-catalog fetch) run
     // AFTER initAuthRuntimeDefault below — gating them on the static
