@@ -1,21 +1,16 @@
 /**
- * Boot-time config.json rewrite: an MCP server on one of Atlassian's v1
- * addresses moves to https://mcp.atlassian.com/v2/mcp.
- *
- * User request: "Atlassian 연결이 2027-03-01에 없어지는 옛 주소(/v1/mcp)를 씁니다 …
- * https://mcp.atlassian.com/v2/mcp로 바꿔 다시 연결해 주세요. 이거 확인하고 업데이트해줘".
- * Fixtures are the two shapes found on live hosts on 2026-12-18: an `sse`
- * entry on /v1/sse without auth, and an `http` entry on /v1/mcp with a Basic
- * API-token header.
+ * Boot-time config.json rewrite: an MCP server whose endpoint is one of
+ * Atlassian's v1 addresses moves to https://mcp.atlassian.com/v2/mcp.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ATLASSIAN_MCP_V2_URL, migrateAtlassianMcpV2 } from '../migrate-atlassian-mcp-v2';
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -105,12 +100,74 @@ describe('migrateAtlassianMcpV2', () => {
       ui: { keep: true },
     };
     const configFile = configFileWith(config);
+    // A past mtime, so even a same-bytes rewrite in the same tick is caught.
+    fs.utimesSync(configFile, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'));
     const before = fs.readFileSync(configFile, 'utf8');
     const mtime = fs.statSync(configFile).mtimeMs;
 
     expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [] });
     expect(fs.readFileSync(configFile, 'utf8')).toBe(before);
     expect(fs.statSync(configFile).mtimeMs).toBe(mtime);
+  });
+
+  it("matches the endpoint only: a v1 address inside another server's query is not touched", () => {
+    const proxy = { type: 'sse', url: 'https://proxy.example.com/events?upstream=https://mcp.atlassian.com/v1/sse' };
+    const configFile = configFileWith({ mcpServers: { proxy } });
+
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [] });
+    expect(read(configFile).mcpServers.proxy).toEqual(proxy);
+  });
+
+  it('rewrites an Atlassian v1 endpoint but leaves its query as it is', () => {
+    const configFile = configFileWith({
+      mcpServers: {
+        jira: { type: 'http', url: 'https://mcp.atlassian.com/v1/mcp?next=https://mcp.atlassian.com/v1/sse' },
+      },
+    });
+
+    expect(migrateAtlassianMcpV2({ configFile }).outcome).toBe('migrated');
+    expect(read(configFile).mcpServers.jira.url).toBe(
+      'https://mcp.atlassian.com/v2/mcp?next=https://mcp.atlassian.com/v1/sse',
+    );
+  });
+
+  it('leaves an sse entry whose v1 address is only a ${VAR:-…} default: the variable may point elsewhere', () => {
+    const entry = { type: 'sse', url: '${MCP_URL:-https://mcp.atlassian.com/v1/sse}' };
+    const configFile = configFileWith({ mcpServers: { jira: entry } });
+
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'up-to-date', servers: [] });
+    expect(read(configFile).mcpServers.jira).toEqual(entry);
+  });
+
+  it('writes nothing when another writer changed config.json after it was read', () => {
+    const configFile = configFileWith({
+      mcpServers: { jira: { type: 'sse', url: 'https://mcp.atlassian.com/v1/sse' } },
+    });
+    const otherWriter = `${JSON.stringify({ mcpServers: {}, ui: { edited: true } }, null, 2)}\n`;
+    const realRead = fs.readFileSync;
+    let reads = 0;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: unknown) => {
+      const bytes = (realRead as (f: fs.PathOrFileDescriptor, o?: unknown) => string | Buffer)(file, options);
+      if (file === configFile && ++reads === 1) fs.writeFileSync(configFile, otherWriter, 'utf8');
+      return bytes;
+    }) as typeof fs.readFileSync);
+
+    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'contended', servers: [] });
+    vi.restoreAllMocks();
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(otherWriter);
+  });
+
+  it('reports invalid JSON without quoting the file (it holds credentials)', () => {
+    const configFile = configFileWith(undefined);
+    fs.writeFileSync(configFile, '{"mcpServers": {"jira": {"headers": {"Authorization": Basic SECRETVALUE}}}}', 'utf8');
+
+    expect(() => migrateAtlassianMcpV2({ configFile })).toThrow(/not valid JSON/);
+    try {
+      migrateAtlassianMcpV2({ configFile });
+    } catch (error) {
+      expect((error as Error).message).not.toContain('SECRETVALUE');
+      expect((error as Error).message).not.toContain('Basic');
+    }
   });
 
   it('is idempotent: a second boot finds nothing to change', () => {

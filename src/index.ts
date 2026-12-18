@@ -565,12 +565,8 @@ async function start() {
     }
     timing('threadheader dashboardLink migration evaluated');
 
-    // Every boot: an MCP server still on one of Atlassian's v1 addresses
-    // (/v1/sse ended 2026-06-30; /v1/mcp and /v1/mcp/authv2 sunset 2027-03-01)
-    // moves to https://mcp.atlassian.com/v2/mcp — a deploy never rewrites a
-    // host's config.json and no session may edit it. Runs BEFORE loadConfig so
-    // this boot already connects to v2. Matches nothing once rewritten, so no
-    // marker. Non-fatal: a failure or contention is retried next boot.
+    // Atlassian MCP v1 → v2 (see the module). Runs BEFORE loadConfig so this
+    // boot already connects to v2; non-fatal, retried next boot.
     try {
       const atlassian = migrateAtlassianMcpV2({ configFile: CONFIG_FILE });
       logger.info(
