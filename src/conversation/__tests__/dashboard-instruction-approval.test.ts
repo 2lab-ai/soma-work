@@ -229,6 +229,52 @@ describe('dashboard instruction approvals — board, route, shipped client (#767
     expect(c.activityState).toBe('waiting');
   });
 
+  // Z 2026-12-18 — "중간에 다른 유저가 입력하고 그거 유저에게 승인할꺼냐고 입력 여부 물어봤는데 이건 그냥 물어만 보고
+  // 작업은 계속 진행중인데 입력 대기로 떠있음 … 실제 유저에게 요청하고 작업을 멈췄을때만 "응답 필요" 상태로 가야함. 작업은
+  // 계속 진행중이면 계속 "실행 중"에 있어야함". Asking the owner is not stopping the work.
+  async function column(): Promise<string | undefined> {
+    const res = await injectWebServer({
+      method: 'GET',
+      url: '/api/dashboard/sessions',
+      headers: { Authorization: 'Bearer test-token' },
+    });
+    const board = JSON.parse(res.body).board;
+    return (['working', 'waiting', 'idle', 'closed'] as const).find((col) =>
+      board[col].some((c: any) => c.key === key),
+    );
+  }
+
+  it('a running turn with a held instruction stays 실행 중 — the request rides on the card, nothing waits', async () => {
+    live.activityState = 'working';
+    live.activityStateChangedAt = Date.now() - 60_000;
+    const c = await card();
+    expect(c.activityState).toBe('working');
+    expect(await column()).toBe('working');
+    // The owner can still answer it on the running card.
+    expect(c.pendingInstructionApprovals).toHaveLength(1);
+    // The card is not waiting on anyone: no 응답 대기 clock.
+    expect(c.waitingSince).toBeUndefined();
+    // The turn ends with the request still open: now the work has stopped on the owner — 응답 필요.
+    live.activityState = 'idle';
+    live.activityStateChangedAt = Date.now();
+    const after = await card();
+    expect(after.activityState).toBe('waiting');
+    expect(await column()).toBe('waiting');
+    expect(after.waitingSince).toBe(after.pendingInstructionApprovals[0].createdAt);
+  });
+
+  it('work that goes on without a running turn (an armed retry) stays 실행 중 with a held instruction', async () => {
+    live.sessionId = 'sid1';
+    live.pendingRetryAt = Date.now() + 60_000;
+    live.pendingRetrySessionId = 'sid1';
+    const c = await card();
+    expect(c.autoResume).toMatchObject({ kind: 'error-retry' });
+    expect(c.activityState).toBe('idle');
+    expect(await column()).toBe('working');
+    expect(c.pendingInstructionApprovals).toHaveLength(1);
+    expect(c.waitingSince).toBeUndefined();
+  });
+
   it('T2 — the card has the DM’s four answers; only the owner may press them', async () => {
     const c = await card();
     const a = c.pendingInstructionApprovals[0];
