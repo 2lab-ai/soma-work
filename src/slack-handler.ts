@@ -514,11 +514,12 @@ export class SlackHandler {
   /** #891 — sessions whose goal driver waits for the run that holds its slot (a turn that left no text). */
   private followupSlotHeldGoalSessions?: Set<string>;
   /**
-   * Z 2026-12-18 — sessions whose chain is open: a dispatcher run started and the chain has not ended
-   * ({@link noteChainSettled}). It spans the gap between a run that let its slot go and the queued run the drain starts
-   * next, which no slot or request controller covers ({@link isChainOpen}).
+   * Z 2026-12-18 — sessions in the gap between two runs of one chain: a run settled (its slot is free) and the chain
+   * has not ended yet — the drain may start the queued run next. Session key → when the run settled. Cleared when the
+   * next run starts (its slot covers it) or the chain ends ({@link closeChain}); {@link isChainOpen} reads it for at
+   * most {@link CHAIN_GAP_MAX_MS}, so a path that never closes its chain cannot hide a real 응답 필요 for longer.
    */
-  private readonly openChains = new Set<string>();
+  private readonly openChains = new Map<string, number>();
   /**
    * #948 — sessions whose last no-text turn failed and was already resumed once
    * automatically. A second failure in a row waits for a person instead of
@@ -1977,6 +1978,8 @@ export class SlackHandler {
           // #1305 — the last drained run's boundary: an auto-compact stop of it (or inside it) carries on.
           this.resumeIfAutoCompactStop(sessionKey, last, this.takeNestedAutoCompactStop(sessionKey, last));
           if (last) this.releaseDeferredGoalDriver(sessionKey, last);
+          // Z 2026-12-18 — this drain's chain ended too (it reaches no `noteChainSettled`).
+          this.closeChain(sessionKey);
         })
         .catch((error) =>
           this.logger.error('Restart-cut follow-ups could not be drained', {
@@ -4234,13 +4237,17 @@ export class SlackHandler {
     return this.occupancy.slotHeld(sessionKey);
   }
 
+  /** Z 2026-12-18 — the longest a settled run's gap counts as open ({@link isChainOpen}): the drain's sweep and claim take well under it. */
+  static readonly CHAIN_GAP_MAX_MS = 15_000;
+
   /**
-   * Z 2026-12-18 — the session's chain is open: a run of it started and the chain has not ended — a run holds the slot,
-   * or one let it go and the drain is about to start the next queued run (or the auto-compact resume). The dashboard
-   * keeps a card holding someone else's instruction 실행 중 while this is true (#767).
+   * Z 2026-12-18 — the session is between two runs of one chain: a run settled at most {@link CHAIN_GAP_MAX_MS} ago and
+   * neither the next run nor the chain's end came yet. The dashboard keeps a card holding someone else's instruction
+   * from reading 응답 필요 while this is true (#767): the drain is about to start the queued run.
    */
   isChainOpen(sessionKey: string): boolean {
-    return this.openChains.has(sessionKey);
+    const settledAt = this.openChains.get(sessionKey);
+    return settledAt !== undefined && Date.now() - settledAt <= SlackHandler.CHAIN_GAP_MAX_MS;
   }
 
   /**
@@ -5625,7 +5632,8 @@ export class SlackHandler {
   }
 
   private observeDispatcherNotice(notice: DispatcherNotice): void {
-    if (notice.type === 'run-started') this.openChains.add(this.canonicalFollowupKey(notice.sessionKey));
+    if (notice.type === 'run-started') this.openChains.delete(this.canonicalFollowupKey(notice.sessionKey));
+    if (notice.type === 'run-settled') this.openChains.set(this.canonicalFollowupKey(notice.sessionKey), Date.now());
     if (notice.type === 'run-started' || notice.type === 'run-settled')
       this.announceFollowupTurnHeld(notice.sessionKey);
     const timing = this.followupTimingMaps();
@@ -8134,8 +8142,7 @@ export class SlackHandler {
    * `Send now` / Resume / Retry click runs): heard only when nothing of the chain is in flight.
    */
   private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined): void {
-    if (!this.followupDispatcher?.isBusy(sessionKey)) this.openChains.delete(this.canonicalFollowupKey(sessionKey));
-    this.pushBoardForHeldInstructions(sessionKey);
+    this.closeChain(sessionKey);
     // The per-user task queue: a task of someone ended (or stopped to ask) — a waiting one of theirs may start now.
     if (!this.followupDispatcher?.isBusy(sessionKey)) {
       try {
@@ -8161,15 +8168,17 @@ export class SlackHandler {
   }
 
   /**
-   * Z 2026-12-18 — the board keeps a card that holds someone else's instruction for its owner (#767) 실행 중 while its
-   * work goes on, and moves it to 응답 필요 once the work has stopped. The chain's end is that moment: its last run let
-   * its slot go and nothing queued behind it starts. The turn's own pushes landed while its run still held the session
-   * and a card patch never moves columns, so the board is pushed here, read now. A run that settles with more work
-   * queued behind it pushes nothing: the card stays 실행 중 between the runs.
+   * Z 2026-12-18 — the chain ended: its last run let its slot go and nothing queued behind it started. Its gap is
+   * over ({@link openChains}), and the board is pushed for a card that holds someone else's instruction for its owner
+   * (#767): the board keeps such a card 실행 중 while its work goes on and moves it to 응답 필요 once it stopped, but the
+   * turn's own pushes landed while its run still held the session and a card patch never moves columns. A run that
+   * settled with more work queued behind it reaches no chain end, so the card stays 실행 중 between the runs.
    */
-  private pushBoardForHeldInstructions(slotKey: string): void {
-    if (this.followupDispatcher?.isBusy(slotKey)) return;
-    if (!this.instructionApprovals?.pendingFor(this.canonicalFollowupKey(slotKey)).length) return;
+  private closeChain(slotKey: string): void {
+    if (this.occupancy.slotHeld(slotKey)) return;
+    const sessionKey = this.canonicalFollowupKey(slotKey);
+    this.openChains.delete(sessionKey);
+    if (!this.instructionApprovals?.pendingFor(sessionKey).length) return;
     queueMicrotask(() => this.claudeHandler.broadcastSessionUpdate?.());
   }
 

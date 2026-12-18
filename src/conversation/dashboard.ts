@@ -2198,8 +2198,9 @@ export interface DashboardFollowupHandler {
   /** A turn holds the session — dispatched, not yet settled (`isFollowupTurnBusy`): a message sent now is queued. */
   busy?(sessionKey: string): boolean;
   /**
-   * Z 2026-12-18 — the session's chain is open (`isChainOpen`): a run of it holds the slot, or let it go and the drain
-   * starts the next queued run. Its work goes on, so an instruction approval does not make the card 응답 필요.
+   * Z 2026-12-18 — the session is between two runs of one chain (`isChainOpen`): a run let its slot go moments ago and
+   * the drain is about to start the queued one. Its work goes on, so an instruction approval does not make the card
+   * 응답 필요.
    */
   chainOpen?(sessionKey: string): boolean;
   act(request: DashboardFollowupRequest): Promise<DashboardFollowupOutcome>;
