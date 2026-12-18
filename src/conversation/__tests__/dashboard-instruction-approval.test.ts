@@ -233,7 +233,7 @@ describe('dashboard instruction approvals — board, route, shipped client (#767
   // 작업은 계속 진행중인데 입력 대기로 떠있음 … 실제 유저에게 요청하고 작업을 멈췄을때만 "응답 필요" 상태로 가야함. 작업은
   // 계속 진행중이면 계속 "실행 중"에 있어야함". Asking the owner is not stopping the work.
   // The card from one board read, asserted in its column.
-  async function cardIn(col: 'working' | 'waiting'): Promise<any> {
+  async function cardIn(col: 'working' | 'waiting' | 'idle'): Promise<any> {
     const res = await injectWebServer({
       method: 'GET',
       url: '/api/dashboard/sessions',
@@ -317,6 +317,27 @@ describe('dashboard instruction approvals — board, route, shipped client (#767
     } finally {
       dashboard.setDashboardGoalRuntime(null);
     }
+  });
+
+  it('between a turn and the follow-up queued behind it (the chain still open) the request does not make it 응답 필요', async () => {
+    dashboard.setDashboardFollowupHandler({
+      view: () => undefined,
+      busy: () => false,
+      chainOpen: (k: string) => k === key,
+      act: async () => ({ ok: true }),
+    });
+    try {
+      // For that moment nothing holds the slot: the card reads as it would without the request — its own idle state,
+      // where the board puts any card between two runs — with the request on it and no 응답 대기 clock.
+      const c = await cardIn('idle');
+      expect(c.activityState).toBe('idle');
+      expect(c.pendingInstructionApprovals).toHaveLength(1);
+      expect(c.waitingSince).toBeUndefined();
+    } finally {
+      dashboard.setDashboardFollowupHandler(null);
+    }
+    // The chain ended: nothing runs and nothing is about to — 응답 필요.
+    expect((await cardIn('waiting')).activityState).toBe('waiting');
   });
 
   it('a permission prompt stops the running turn: 응답 필요 from the prompt, the older held instruction stays on the card', async () => {

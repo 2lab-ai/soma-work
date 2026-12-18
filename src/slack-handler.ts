@@ -514,6 +514,12 @@ export class SlackHandler {
   /** #891 — sessions whose goal driver waits for the run that holds its slot (a turn that left no text). */
   private followupSlotHeldGoalSessions?: Set<string>;
   /**
+   * Z 2026-12-18 — sessions whose chain is open: a dispatcher run started and the chain has not ended
+   * ({@link noteChainSettled}). It spans the gap between a run that let its slot go and the queued run the drain starts
+   * next, which no slot or request controller covers ({@link isChainOpen}).
+   */
+  private readonly openChains = new Set<string>();
+  /**
    * #948 — sessions whose last no-text turn failed and was already resumed once
    * automatically. A second failure in a row waits for a person instead of
    * resuming again. A turn that does not fail, a turn that left text, or a
@@ -4229,6 +4235,15 @@ export class SlackHandler {
   }
 
   /**
+   * Z 2026-12-18 — the session's chain is open: a run of it started and the chain has not ended — a run holds the slot,
+   * or one let it go and the drain is about to start the next queued run (or the auto-compact resume). The dashboard
+   * keeps a card holding someone else's instruction 실행 중 while this is true (#767).
+   */
+  isChainOpen(sessionKey: string): boolean {
+    return this.openChains.has(sessionKey);
+  }
+
+  /**
    * The queue as the thread SURFACE sees it — the view its write fence checks
    * (`thread-surface.ts` `isStaleWrite`). Identical to {@link getFollowupView}
    * except for `turnEpoch` in two cases, which is why the two never share a
@@ -5610,6 +5625,7 @@ export class SlackHandler {
   }
 
   private observeDispatcherNotice(notice: DispatcherNotice): void {
+    if (notice.type === 'run-started') this.openChains.add(this.canonicalFollowupKey(notice.sessionKey));
     if (notice.type === 'run-started' || notice.type === 'run-settled')
       this.announceFollowupTurnHeld(notice.sessionKey);
     const timing = this.followupTimingMaps();
@@ -8118,6 +8134,7 @@ export class SlackHandler {
    * `Send now` / Resume / Retry click runs): heard only when nothing of the chain is in flight.
    */
   private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined): void {
+    if (!this.followupDispatcher?.isBusy(sessionKey)) this.openChains.delete(this.canonicalFollowupKey(sessionKey));
     this.pushBoardForHeldInstructions(sessionKey);
     // The per-user task queue: a task of someone ended (or stopped to ask) — a waiting one of theirs may start now.
     if (!this.followupDispatcher?.isBusy(sessionKey)) {

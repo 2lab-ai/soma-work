@@ -241,15 +241,25 @@ describe('SlackHandler — someone else’s instruction waits for the owner (#76
         .map((item: any) => item.message.ts),
     ).toContain('320.2');
     const heldAtPush = pushes();
+    // The gap between the runs: the first run let its slot go and the drain has not taken the next one yet — the
+    // chain is still open (the board keeps the card 실행 중 whatever reads it then).
+    const openInGap: boolean[] = [];
     const second = heldTurn();
+    const sweep = handlerAny.sweepSteerBucketsIfIdle.bind(handler);
+    handlerAny.sweepSteerBucketsIfIdle = async (key: string) => {
+      openInGap.push(handler.isChainOpen(SESSION_KEY) && !handler.isFollowupTurnBusy(SESSION_KEY));
+      return sweep(key);
+    };
     first.finish();
     await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
     for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
     expect(heldAtPush).toEqual([]);
+    expect(openInGap[0]).toBe(true);
     second.finish();
     await running;
     await vi.waitFor(() => expect(heldAtPush).not.toHaveLength(0));
     expect(heldAtPush).toEqual([false]);
+    expect(handler.isChainOpen(SESSION_KEY)).toBe(false);
   });
 
   it('a run with nothing held (and no goal) ends without an extra board push', async () => {

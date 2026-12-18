@@ -2197,6 +2197,11 @@ export interface DashboardFollowupHandler {
   view(sessionKey: string): FollowupQueueView | undefined;
   /** A turn holds the session — dispatched, not yet settled (`isFollowupTurnBusy`): a message sent now is queued. */
   busy?(sessionKey: string): boolean;
+  /**
+   * Z 2026-12-18 — the session's chain is open (`isChainOpen`): a run of it holds the slot, or let it go and the drain
+   * starts the next queued run. Its work goes on, so an instruction approval does not make the card 응답 필요.
+   */
+  chainOpen?(sessionKey: string): boolean;
   act(request: DashboardFollowupRequest): Promise<DashboardFollowupOutcome>;
 }
 let _followupHandler: DashboardFollowupHandler | null = null;
@@ -3285,9 +3290,12 @@ export function taskPlanToKanban(s: { taskPlan?: TaskPlanGate }): KanbanTaskPlan
  * host (its work-queue entry waits for its turn, or a hand-off it asked for runs), or a turn is held (starting) or the
  * goal drives the next one. An ask that holds nothing of this work (an instruction approval) does not make such a card
  * 응답 필요. A lane the session holds itself with no turn running (`queueWait.kind === 'running'`) is not a wait on the
- * host — the thread is the one to act (`waitsOnHost`, src/work-queue/host-wait.ts) — so it does not count.
+ * host — the thread is the one to act (`waitsOnHost`, src/work-queue/host-wait.ts) — so it does not count. Between two runs of one
+ * chain (a turn, then the follow-up queued behind it) nothing holds the slot for a moment: the host's open chain
+ * (`chainOpen`) covers that gap.
  */
 function workGoesOn(
+  key: string,
   s: { activityState?: string },
   autoResume: KanbanAutoResume | undefined,
   queueWait: HostWait | undefined,
@@ -3297,7 +3305,8 @@ function workGoesOn(
     s.activityState === 'working' ||
     autoResume !== undefined ||
     (queueWait !== undefined && queueWait.kind !== 'running') ||
-    goalBoard?.col === 'working'
+    goalBoard?.col === 'working' ||
+    _followupHandler?.chainOpen?.(key) === true
   );
 }
 
@@ -3375,7 +3384,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
   // Z 2026-12-18 — asking is not stopping: an instruction approval holds only the other person's words, never the
   // work, so while the work goes on (a running turn, an armed resume, a host wait, a turn the goal holds or drives) the
   // card stays 실행 중 with the request on it to answer. It reads 응답 필요 once the work has stopped on it.
-  const approvalsStop = instructionApprovals.length > 0 && !workGoesOn(s, autoResume, queueWait, goalBoard);
+  const approvalsStop = instructionApprovals.length > 0 && !workGoesOn(key, s, autoResume, queueWait, goalBoard);
   const asks: Array<{ createdAt?: unknown }> = [
     ...permissions,
     ...(goalDecision ? [{ createdAt: goalDecision.askedAt }] : []),
