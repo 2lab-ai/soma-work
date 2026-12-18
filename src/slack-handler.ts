@@ -5620,7 +5620,7 @@ export class SlackHandler {
       return;
     }
     if (notice.type === 'run-settled') {
-      this.pushBoardOnRunRelease(notice.sessionKey);
+      this.pushBoardForGoalRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
       for (const itemId of notice.report.adoptedItemIds ?? [])
         void this.syncFollowupReactions(notice.sessionKey, itemId);
@@ -5649,16 +5649,10 @@ export class SlackHandler {
    * .prd/39 S6 — a run let its slot go. The board places a goal's card by `driven`, and a card patch never moves a
    * card between columns: a session whose goal the board places gets a full push now, read after the release, or a
    * card the run held in RUNNING would stay there until some other push.
-   *
-   * Z 2026-12-18 — so does a session holding someone else's instruction for its owner (#767): the board keeps it
-   * 실행 중 while its turn is held, and the turn's own pushes land before the run lets go — without this push the
-   * card would stay 실행 중 after the turn ended instead of moving to 응답 필요.
    */
-  private pushBoardOnRunRelease(slotKey: string): void {
+  private pushBoardForGoalRelease(slotKey: string): void {
     const canonicalKey = this.followupMigration?.bySlot.get(slotKey) ?? slotKey;
-    const placedByGoal = !!phaseOf(this.claudeHandler.getSessionByKey(canonicalKey)?.goal);
-    const holdsInstructions = (this.instructionApprovals?.pendingFor(canonicalKey).length ?? 0) > 0;
-    if (!placedByGoal && !holdsInstructions) return;
+    if (!phaseOf(this.claudeHandler.getSessionByKey(canonicalKey)?.goal)) return;
     queueMicrotask(() => this.claudeHandler.broadcastSessionUpdate?.());
   }
 
@@ -8124,6 +8118,7 @@ export class SlackHandler {
    * `Send now` / Resume / Retry click runs): heard only when nothing of the chain is in flight.
    */
   private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined): void {
+    this.pushBoardForHeldInstructions(sessionKey);
     // The per-user task queue: a task of someone ended (or stopped to ask) — a waiting one of theirs may start now.
     if (!this.followupDispatcher?.isBusy(sessionKey)) {
       try {
@@ -8146,6 +8141,19 @@ export class SlackHandler {
         error: (error as Error)?.message ?? String(error),
       });
     }
+  }
+
+  /**
+   * Z 2026-12-18 — the board keeps a card that holds someone else's instruction for its owner (#767) 실행 중 while its
+   * work goes on, and moves it to 응답 필요 once the work has stopped. The chain's end is that moment: its last run let
+   * its slot go and nothing queued behind it starts. The turn's own pushes landed while its run still held the session
+   * and a card patch never moves columns, so the board is pushed here, read now. A run that settles with more work
+   * queued behind it pushes nothing: the card stays 실행 중 between the runs.
+   */
+  private pushBoardForHeldInstructions(slotKey: string): void {
+    if (this.followupDispatcher?.isBusy(slotKey)) return;
+    if (!this.instructionApprovals?.pendingFor(this.canonicalFollowupKey(slotKey)).length) return;
+    queueMicrotask(() => this.claudeHandler.broadcastSessionUpdate?.());
   }
 
   /**

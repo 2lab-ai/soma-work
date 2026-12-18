@@ -187,34 +187,77 @@ describe('SlackHandler — someone else’s instruction waits for the owner (#76
     expect(startWithContinuation).toHaveBeenCalledTimes(1);
   });
 
-  // Z 2026-12-18 — the card stays 실행 중 while the turn runs and moves to 응답 필요 when it ends. A card patch never moves
-  // columns and the turn's own pushes land while its run still holds the session, so the run's release pushes the board.
-  it('the turn ends while someone’s instruction is held: the board is pushed once the run lets its slot go', async () => {
-    const broadcast = handlerAny.claudeHandler.broadcastSessionUpdate as ReturnType<typeof vi.fn>;
-    let finish!: () => void;
+  // Z 2026-12-18 — the card stays 실행 중 while the work goes on and moves to 응답 필요 once it stops. A card patch never
+  // moves columns and the turn's own pushes land while its run still holds the session, so the chain's end pushes the
+  // board — read with no turn held — and a run with more work queued behind it pushes nothing.
+  /** A turn that holds the session (its request controller) until `finish`, as the stream executor's turn does. */
+  function heldTurn(): { finish: () => void } {
+    const turn = { finish: () => {} };
     startWithContinuation.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          finish = () => resolve({ hasPendingChoice: false });
+          const controller = new AbortController();
+          handlerAny.requestCoordinator.setController(SESSION_KEY, controller);
+          turn.finish = () => {
+            handlerAny.requestCoordinator.removeController(SESSION_KEY, controller);
+            resolve({ hasPendingChoice: false });
+          };
         }),
     );
+    return turn;
+  }
+  /** Each board push, with whether a turn still held the session when it was read. */
+  function pushes(): boolean[] {
+    const heldAtPush: boolean[] = [];
+    const broadcast = handlerAny.claudeHandler.broadcastSessionUpdate as ReturnType<typeof vi.fn>;
+    broadcast.mockReset();
+    broadcast.mockImplementation(() => heldAtPush.push(handlerAny.goalBoardRuntimeOf(SESSION_KEY).turnHeld));
+    return heldAtPush;
+  }
+
+  it('the turn ends while someone’s instruction is held: the board is pushed at the chain’s end, no turn held', async () => {
+    const turn = heldTurn();
     const running = handler.handleMessage(message({ ts: '310.1' }), say);
     await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
     await handler.handleMessage(message({ user: 'U_OTHER', ts: '310.2', text: '이것도 해줘' }), say);
     expect(approvals.pendingFor(SESSION_KEY)).toHaveLength(1);
-    broadcast.mockClear();
-    finish();
+    const heldAtPush = pushes();
+    turn.finish();
     await running;
-    await vi.waitFor(() => expect(broadcast).toHaveBeenCalled());
+    await vi.waitFor(() => expect(heldAtPush).not.toHaveLength(0));
+    expect(heldAtPush).toEqual([false]);
+  });
+
+  it('the owner’s queued follow-up runs next: no push between the runs, one when the chain ends', async () => {
+    const first = heldTurn();
+    const running = handler.handleMessage(message({ ts: '320.1' }), say);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+    await handler.handleMessage(message({ ts: '320.2', text: '이어서 이것도' }), say);
+    await handler.handleMessage(message({ user: 'U_OTHER', ts: '320.3', text: '이것도 해줘' }), say);
+    expect(approvals.pendingFor(SESSION_KEY)).toHaveLength(1);
+    expect(
+      queue()
+        .list(SESSION_KEY)
+        .map((item: any) => item.message.ts),
+    ).toContain('320.2');
+    const heldAtPush = pushes();
+    const second = heldTurn();
+    first.finish();
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+    for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+    expect(heldAtPush).toEqual([]);
+    second.finish();
+    await running;
+    await vi.waitFor(() => expect(heldAtPush).not.toHaveLength(0));
+    expect(heldAtPush).toEqual([false]);
   });
 
   it('a run with nothing held (and no goal) ends without an extra board push', async () => {
-    const broadcast = handlerAny.claudeHandler.broadcastSessionUpdate as ReturnType<typeof vi.fn>;
-    broadcast.mockClear();
+    const heldAtPush = pushes();
     await handler.handleMessage(message({ ts: '310.3' }), say);
     for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
     expect(startWithContinuation).toHaveBeenCalledTimes(1);
-    expect(broadcast).not.toHaveBeenCalled();
+    expect(heldAtPush).toEqual([]);
   });
 
   it('once the owner approves, the held message runs — as the person who wrote it', async () => {
