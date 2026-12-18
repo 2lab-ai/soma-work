@@ -578,7 +578,7 @@ async function start() {
       );
       if (atlassian.skipped.length) {
         logger.warn(
-          `Atlassian MCP v2 migration: left ${atlassian.skipped.join(', ')} on SSE — its URL variable is set, and its \${VAR:-…} default is a retired v1 address; update the default and the transport together`,
+          `Atlassian MCP v2 migration: left ${atlassian.skipped.join(', ')} as they are — their URL or transport comes from the environment and names a retired v1 address; change URL and transport together by hand`,
         );
       }
     } catch (error) {

@@ -9,19 +9,20 @@
  * edit the deployment's configuration directory, so without this rewrite each
  * host keeps the old address until someone edits it by hand.
  *
- * The rule, per `mcpServers` entry, matches the endpoint itself — the start of
- * `url` — never an address inside a query:
- *   - `url` IS `https://mcp.atlassian.com/v1/sse`, `/v1/mcp` or
- *     `/v1/mcp/authv2` (optionally `/` and a query): that prefix becomes
- *     `https://mcp.atlassian.com/v2/mcp`, the query stays, and an `sse` entry
- *     becomes `http` (v2 has no SSE endpoint);
- *   - `url` is `${VAR:-<a v1 address>}`: on an `http` entry only the default
- *     is rewritten and the transport stays — `VAR` may name another server.
- *     On an `sse` entry it depends on `VAR`, read from the same environment
- *     config-loader substitutes from: unset or empty means the v1 default is
- *     the live endpoint, so the default moves to v2 and the entry to `http`.
- *     Set means `VAR` picks the server, which may still need SSE, so the entry
- *     is left alone and reported in `skipped` for the boot log;
+ * The rule only changes what it can read without the environment:
+ *   - a literal `url` that IS an Atlassian v1 endpoint (`/v1/sse`, `/v1/mcp`,
+ *     `/v1/mcp/authv2`; any host case, optional `:443`, optional `/` and query)
+ *     with a literal transport: the endpoint becomes `/v2/mcp`, the query stays,
+ *     and `sse` becomes `http` (v2 has no SSE endpoint). A v1 address inside a
+ *     query is never matched;
+ *   - an `http` entry whose `url` is `${VAR:-<v1 endpoint>}`: the default moves
+ *     to v2. Safe whatever VAR holds, since the transport stays `http`;
+ *   - anything else that is backed by the environment and names a v1 address,
+ *     or resolves to one now, is left alone and reported in `skipped` for a
+ *     boot warning. That covers an `sse` entry behind `${VAR:-…}`, a `${VAR}`
+ *     transport, and a variable that is set to v1. Writing `http` for a URL that
+ *     a later boot may point at an SSE server would break that boot, so these
+ *     need a hand edit;
  *   - `headers` stay as they are: an API-token `Authorization` header works on
  *     v2 unchanged. An entry that signed in with OAuth must sign in again —
  *     v1 credentials do not carry over to v2.
@@ -38,7 +39,8 @@
  * another writer changed it, nothing is written and the next boot tries again.
  * What remains is the window between that re-read and the rename itself, the
  * same as the thread-header migration's. It runs at boot, before the daemon
- * starts the plugin manager.
+ * starts the plugin manager. A symlinked config.json is written through to its
+ * target, so the link stays.
  *
  * Parse errors never quote the file: it holds credentials, and a JSON.parse
  * message carries an excerpt of its input.
@@ -46,15 +48,18 @@
 
 import fs from 'node:fs';
 
+import { substituteEnvVars } from '../config-env-substitution';
 import { writeConfigFileAtomically } from '../config-loader';
 
 export const ATLASSIAN_MCP_V2_URL = 'https://mcp.atlassian.com/v2/mcp';
 
+const V1_HOST = String.raw`https:\/\/mcp\.atlassian\.com(?::443)?\/v1\/(?:sse|mcp(?:\/authv2)?)\/?`;
 /** `url` is a v1 Atlassian endpoint: group 1 is what follows it (nothing, or a query). */
-const V1_ENDPOINT = /^https:\/\/mcp\.atlassian\.com\/v1\/(?:sse|mcp(?:\/authv2)?)\/?(\?.*)?$/s;
+const V1_ENDPOINT = new RegExp(`^${V1_HOST}(\\?.*)?$`, 'is');
 /** `url` is `${VAR:-<v1 endpoint>}`: groups are the variable name and what follows the endpoint. */
-const V1_DEFAULT =
-  /^\$\{([A-Za-z_][A-Za-z0-9_]*):-https:\/\/mcp\.atlassian\.com\/v1\/(?:sse|mcp(?:\/authv2)?)\/?(\?[^}]*)?\}$/;
+const V1_DEFAULT = new RegExp(`^\\$\\{([A-Za-z_][A-Za-z0-9_]*):-${V1_HOST}(\\?[^}]*)?\\}$`, 'i');
+/** Text that names a v1 address anywhere — for reporting env-backed entries, never for rewriting. */
+const NAMES_V1 = /mcp\.atlassian\.com(?::443)?\/v1\//i;
 
 export type AtlassianMcpV2Outcome =
   | 'migrated'
@@ -77,7 +82,16 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Apply the rule in place. Returns the entries it changed and the `sse` entries it left for their variable. */
+/** The value `${VAR}` placeholders give now; undefined when it cannot be resolved (`${VAR:?}` unset). */
+function resolved(value: string, env: NodeJS.ProcessEnv): string | undefined {
+  try {
+    return substituteEnvVars(value, { env }).value;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Apply the rule in place. Returns the entries it changed and the env-backed ones it left for a hand edit. */
 function rewriteServers(
   mcpServers: Record<string, unknown>,
   env: NodeJS.ProcessEnv,
@@ -86,25 +100,30 @@ function rewriteServers(
   const skipped: string[] = [];
   for (const [name, entry] of Object.entries(mcpServers)) {
     if (!isPlainObject(entry) || typeof entry.url !== 'string') continue;
-    const endpoint = V1_ENDPOINT.exec(entry.url);
-    if (endpoint) {
+    const literalType = entry.type === undefined || (typeof entry.type === 'string' && !entry.type.includes('${'));
+
+    if (!entry.url.includes('${')) {
+      const endpoint = V1_ENDPOINT.exec(entry.url);
+      if (!endpoint) continue;
+      if (!literalType) {
+        skipped.push(name);
+        continue;
+      }
       entry.url = `${ATLASSIAN_MCP_V2_URL}${endpoint[1] ?? ''}`;
       if (entry.type === 'sse') entry.type = 'http';
       changed.push(name);
       continue;
     }
-    const fallback = V1_DEFAULT.exec(entry.url);
-    if (!fallback) continue;
-    if (entry.type === 'sse') {
-      // `${VAR:-…}` uses the default when VAR is unset or empty (config-env-substitution).
-      if (env[fallback[1]]) {
-        skipped.push(name);
-        continue;
-      }
-      entry.type = 'http';
+
+    let url = entry.url;
+    const fallback = entry.type === 'http' ? V1_DEFAULT.exec(url) : null;
+    if (fallback) {
+      url = `\${${fallback[1]}:-${ATLASSIAN_MCP_V2_URL}${fallback[2] ?? ''}}`;
+      entry.url = url;
+      changed.push(name);
     }
-    entry.url = `\${${fallback[1]}:-${ATLASSIAN_MCP_V2_URL}${fallback[2] ?? ''}}`;
-    changed.push(name);
+    const now = resolved(url, env);
+    if (NAMES_V1.test(url) || (now !== undefined && V1_ENDPOINT.test(now))) skipped.push(name);
   }
   return { changed, skipped };
 }
@@ -114,8 +133,12 @@ export function migrateAtlassianMcpV2(params: {
   /** The environment `${VAR}` placeholders resolve from. Defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
 }): MigrateAtlassianMcpV2Result {
-  const { configFile, env = process.env } = params;
-  if (!configFile || !fs.existsSync(configFile)) return { outcome: 'no-mcp-servers', servers: [], skipped: [] };
+  const { env = process.env } = params;
+  if (!params.configFile || !fs.existsSync(params.configFile)) {
+    return { outcome: 'no-mcp-servers', servers: [], skipped: [] };
+  }
+  // Write through a symlink to its target, so the link itself stays.
+  const configFile = fs.realpathSync(params.configFile);
 
   // Throws on unreadable / non-object JSON before anything is written.
   const bytes = fs.readFileSync(configFile, 'utf8');

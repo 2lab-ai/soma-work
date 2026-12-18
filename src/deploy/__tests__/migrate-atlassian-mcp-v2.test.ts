@@ -27,13 +27,42 @@ function read(configFile: string): any {
 }
 
 describe('migrateAtlassianMcpV2', () => {
-  it('moves an sse entry on /v1/sse to http on /v2/mcp', () => {
+  it('moves an sse entry on /v1/sse to http on /v2/mcp and leaves every other server as it was', () => {
+    const other = { type: 'http', url: 'https://example.com/mcp', headers: { 'X-Key': 'k' } };
+    const local = { command: 'npx', args: ['server'], env: { A: '1' } };
     const configFile = configFileWith({
-      mcpServers: { jira: { type: 'sse', url: 'https://mcp.atlassian.com/v1/sse' } },
+      mcpServers: { other, jira: { type: 'sse', url: 'https://mcp.atlassian.com/v1/sse' }, local },
     });
 
-    expect(migrateAtlassianMcpV2({ configFile })).toEqual({ outcome: 'migrated', servers: ['jira'], skipped: [] });
+    expect(migrateAtlassianMcpV2({ configFile, env: {} })).toEqual({
+      outcome: 'migrated',
+      servers: ['jira'],
+      skipped: [],
+    });
+    const servers = read(configFile).mcpServers;
+    expect(servers).toEqual({ other, jira: { type: 'http', url: ATLASSIAN_MCP_V2_URL }, local });
+    expect(Object.keys(servers)).toEqual(['other', 'jira', 'local']);
+  });
+
+  it('accepts the explicit :443 port and any host case', () => {
+    const configFile = configFileWith({
+      mcpServers: { jira: { type: 'sse', url: 'https://MCP.Atlassian.com:443/v1/sse' } },
+    });
+
+    expect(migrateAtlassianMcpV2({ configFile, env: {} }).outcome).toBe('migrated');
     expect(read(configFile).mcpServers.jira).toEqual({ type: 'http', url: ATLASSIAN_MCP_V2_URL });
+  });
+
+  it('leaves a literal v1 URL whose transport is a ${VAR} placeholder, and reports it', () => {
+    const entry = { type: '${MCP_TRANSPORT:-sse}', url: 'https://mcp.atlassian.com/v1/sse' };
+    const configFile = configFileWith({ mcpServers: { jira: entry } });
+
+    expect(migrateAtlassianMcpV2({ configFile, env: {} })).toEqual({
+      outcome: 'up-to-date',
+      servers: [],
+      skipped: ['jira'],
+    });
+    expect(read(configFile).mcpServers.jira).toEqual(entry);
   });
 
   it('moves an http entry on /v1/mcp and keeps its token header', () => {
@@ -86,7 +115,11 @@ describe('migrateAtlassianMcpV2', () => {
       },
     });
 
-    expect(migrateAtlassianMcpV2({ configFile }).outcome).toBe('migrated');
+    expect(migrateAtlassianMcpV2({ configFile, env: {} })).toEqual({
+      outcome: 'migrated',
+      servers: ['atlassian'],
+      skipped: [],
+    });
     expect(read(configFile).mcpServers.atlassian).toEqual({
       type: 'http',
       url: '${ATLASSIAN_MCP_URL:-https://mcp.atlassian.com/v2/mcp}',
@@ -135,20 +168,27 @@ describe('migrateAtlassianMcpV2', () => {
     );
   });
 
-  it('moves an sse entry whose ${VAR:-…} default is a v1 address when VAR is unset: the default is live', () => {
-    const configFile = configFileWith({
-      mcpServers: { jira: { type: 'sse', url: '${MCP_URL:-https://mcp.atlassian.com/v1/sse}' } },
-    });
+  it('leaves an sse entry whose ${VAR:-…} default is a v1 address even when VAR is unset, and reports it', () => {
+    // Moving it would persist `http` for a URL a later boot may point at an SSE server.
+    const entry = { type: 'sse', url: '${MCP_URL:-https://mcp.atlassian.com/v1/sse}' };
+    const configFile = configFileWith({ mcpServers: { jira: entry } });
 
-    expect(migrateAtlassianMcpV2({ configFile, env: { MCP_URL: '' } })).toEqual({
-      outcome: 'migrated',
-      servers: ['jira'],
-      skipped: [],
+    expect(migrateAtlassianMcpV2({ configFile, env: {} })).toEqual({
+      outcome: 'up-to-date',
+      servers: [],
+      skipped: ['jira'],
     });
-    expect(read(configFile).mcpServers.jira).toEqual({
-      type: 'http',
-      url: '${MCP_URL:-https://mcp.atlassian.com/v2/mcp}',
-    });
+    expect(read(configFile).mcpServers.jira).toEqual(entry);
+  });
+
+  it('reports an http entry whose ${VAR} resolves to a v1 address today', () => {
+    const entry = { type: 'http', url: '${ATLASSIAN_MCP_URL}' };
+    const configFile = configFileWith({ mcpServers: { jira: entry } });
+
+    expect(
+      migrateAtlassianMcpV2({ configFile, env: { ATLASSIAN_MCP_URL: 'https://mcp.atlassian.com/v1/mcp' } }),
+    ).toEqual({ outcome: 'up-to-date', servers: [], skipped: ['jira'] });
+    expect(read(configFile).mcpServers.jira).toEqual(entry);
   });
 
   it('leaves that sse entry when VAR is set (it may name another SSE server) and reports it', () => {
@@ -163,16 +203,27 @@ describe('migrateAtlassianMcpV2', () => {
     expect(read(configFile).mcpServers.jira).toEqual(entry);
   });
 
+  it('writes through a symlinked config.json and keeps the link', () => {
+    const real = configFileWith({ mcpServers: { jira: { type: 'sse', url: 'https://mcp.atlassian.com/v1/sse' } } });
+    const link = path.join(path.dirname(real), 'linked-config.json');
+    fs.symlinkSync(real, link);
+
+    expect(migrateAtlassianMcpV2({ configFile: link, env: {} }).outcome).toBe('migrated');
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(read(real).mcpServers.jira).toEqual({ type: 'http', url: ATLASSIAN_MCP_V2_URL });
+  });
+
   it('writes nothing when another writer changed config.json after it was read', () => {
     const configFile = configFileWith({
       mcpServers: { jira: { type: 'sse', url: 'https://mcp.atlassian.com/v1/sse' } },
     });
     const otherWriter = `${JSON.stringify({ mcpServers: {}, ui: { edited: true } }, null, 2)}\n`;
     const realRead = fs.readFileSync;
+    const target = fs.realpathSync(configFile);
     let reads = 0;
     vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: unknown) => {
       const bytes = (realRead as (f: fs.PathOrFileDescriptor, o?: unknown) => string | Buffer)(file, options);
-      if (file === configFile && ++reads === 1) fs.writeFileSync(configFile, otherWriter, 'utf8');
+      if (file === target && ++reads === 1) fs.writeFileSync(target, otherWriter, 'utf8');
       return bytes;
     }) as typeof fs.readFileSync);
 
