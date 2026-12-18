@@ -48,9 +48,9 @@ export type McpSSEServerConfig = {
 **예시**:
 ```json
 {
-  "jira": {
+  "example-sse": {
     "type": "sse",
-    "url": "https://mcp.atlassian.com/v1/sse"
+    "url": "https://mcp.example.com/sse"
   }
 }
 ```
@@ -63,6 +63,16 @@ export type McpHttpServerConfig = {
   url: string;
   headers?: Record<string, string>;
 };
+```
+
+**예시** (Atlassian은 v2 주소만 쓴다 — `/v1/sse`는 2026-06-30에 끝났고 `/v1/mcp`·`/v1/mcp/authv2`는 2027-03-01에 사라진다. 기동할 때 `src/deploy/migrate-atlassian-mcp-v2.ts`가 config.json에 남은 v1 주소를 v2로 바꾼다):
+```json
+{
+  "jira": {
+    "type": "http",
+    "url": "https://mcp.atlassian.com/v2/mcp"
+  }
+}
 ```
 
 ## 3. Configuration File
@@ -91,8 +101,8 @@ const configPath = path.resolve('./config.json');
 {
   "mcpServers": {
     "jira": {
-      "type": "sse",
-      "url": "https://mcp.atlassian.com/v1/sse"
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v2/mcp"
     },
     "codex": {
       "type": "stdio",
@@ -330,8 +340,8 @@ async formatMcpInfo(): Promise<string> {
 ```
 🔧 **MCP Servers Configured:**
 
-• **jira** (sse)
-  URL: `https://mcp.atlassian.com/v1/sse`
+• **jira** (http)
+  URL: `https://mcp.atlassian.com/v2/mcp`
 
 • **codex** (stdio)
   Command: `codex`
@@ -425,8 +435,8 @@ private saveStats(): void {
 ```json
 {
   "jira": {
-    "type": "sse",
-    "url": "https://mcp.atlassian.com/v1/sse"
+    "type": "http",
+    "url": "https://mcp.atlassian.com/v2/mcp"
   }
 }
 ```

@@ -162,8 +162,8 @@ MCP 서버 설정 파일:
 {
   "mcpServers": {
     "jira": {
-      "type": "sse",
-      "url": "https://mcp.atlassian.com/v1/sse"
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v2/mcp"
     },
     "codex": {
       "type": "stdio",

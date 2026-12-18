@@ -36,7 +36,7 @@ Any string value in `config.json` may reference `${VAR}` placeholders. The loade
   "mcpServers": {
     "atlassian": {
       "type": "http",
-      "url": "https://mcp.atlassian.com/v1/mcp",
+      "url": "https://mcp.atlassian.com/v2/mcp",
       "headers": {
         "Authorization": "Basic ${JIRA_PAT_TOKEN}"
       }
@@ -103,7 +103,7 @@ Files that don't exist are silently skipped. Each file is parsed at most once pe
   "mcpServers": {
     "atlassian": {
       "type": "http",
-      "url": "https://mcp.atlassian.com/v1/mcp",
+      "url": "https://mcp.atlassian.com/v2/mcp",
       "headers": {
         "Authorization": "Basic ${JIRA_PAT_TOKEN}"
       }
@@ -117,6 +117,8 @@ Files that don't exist are silently skipped. Each file is parsed at most once pe
 ```
 JIRA_PAT_TOKEN=ZGV2MUBleGFtcGxlLmNvbTpBVEFUVDN4Rg...
 ```
+
+Use the v2 address. Atlassian stopped serving `/v1/sse` after 2026-06-30 and sunsets `/v1/mcp` and `/v1/mcp/authv2` on 2027-03-01. On every boot, `src/deploy/migrate-atlassian-mcp-v2.ts` rewrites any v1 address left in `config.json` to `https://mcp.atlassian.com/v2/mcp`. It also turns an `sse` entry into `http` and keeps headers as they are. It only rewrites what it can read without the environment. If the URL or the transport comes from a `${VAR}`, it leaves the entry alone and names it in a boot warning, so you edit the URL and the transport together. The one exception is a `${VAR:-…}` default on an `http` entry, which it moves to v2. The same Basic API token works on v2. An entry that signed in with OAuth has to sign in again, because v1 credentials do not carry over.
 
 Generate the token at <https://id.atlassian.com/manage-profile/security/api-tokens?autofillToken&expiryDays=max&appId=mcp&selectedScopes=all>; then base64-encode `email:token` *without* a trailing newline:
 
@@ -133,7 +135,7 @@ printf '%s' 'you@example.com:ATATT3xFf...' | base64 -w0
   "mcpServers": {
     "atlassian": {
       "type": "http",
-      "url": "https://mcp.atlassian.com/v1/mcp",
+      "url": "https://mcp.atlassian.com/v2/mcp",
       "headers": {
         "Authorization": "Basic ${JIRA_PAT_TOKEN:?set JIRA_PAT_TOKEN in .env or the OS environment}"
       }
@@ -151,7 +153,7 @@ If `JIRA_PAT_TOKEN` is unset, boot aborts with that exact message — surfaced b
   "mcpServers": {
     "atlassian": {
       "type": "http",
-      "url": "${ATLASSIAN_MCP_URL:-https://mcp.atlassian.com/v1/mcp}",
+      "url": "${ATLASSIAN_MCP_URL:-https://mcp.atlassian.com/v2/mcp}",
       "headers": {
         "Authorization": "Basic ${JIRA_PAT_TOKEN}"
       }

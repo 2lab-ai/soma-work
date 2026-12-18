@@ -150,8 +150,8 @@ mcp
 ```
 🔧 **MCP Servers Configured:**
 
-• **jira** (sse)
-  URL: `https://mcp.atlassian.com/v1/sse`
+• **jira** (http)
+  URL: `https://mcp.atlassian.com/v2/mcp`
 
 • **github** (stdio) (GitHub App)
   Command: `npx`

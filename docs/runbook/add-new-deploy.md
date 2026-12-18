@@ -399,8 +399,8 @@ cat > "${DEPLOY_DIR}/config.json" << 'CONFIG_EOF'
 {
   "mcpServers": {
     "jira": {
-      "type": "sse",
-      "url": "https://mcp.atlassian.com/v1/sse"
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v2/mcp"
     }
   },
   "plugin": {

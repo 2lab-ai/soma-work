@@ -75,6 +75,7 @@ import {
   runPreflightChecks,
   validateConfig,
 } from './config';
+import { loadDotenvForConfig } from './config-env-substitution';
 import { loadConfig } from './config-loader';
 import {
   broadcastArtifactUpdate,
@@ -156,6 +157,7 @@ import { forceMigrateOpus1m } from './deploy/force-migrate-opus-1m';
 import { GPT_5_6_UPSTREAM_SLUG, syncLlmuxCodexModel } from './deploy/llmux-codex-model-sync';
 import { migrateAllUsersMinimalOnce } from './deploy/migrate-all-users-minimal-once';
 import { migrateAllUsersOpusOnce } from './deploy/migrate-all-users-opus-once';
+import { migrateAtlassianMcpV2 } from './deploy/migrate-atlassian-mcp-v2';
 import { migrateCronOpusOnce } from './deploy/migrate-cron-opus-once';
 import { migrateDefaultGptToOpusOnce } from './deploy/migrate-default-gpt-to-opus-once';
 import { migrateThreadHeaderDashboardLinkOnce } from './deploy/migrate-threadheader-dashboard-link-once';
@@ -563,6 +565,26 @@ async function start() {
       );
     }
     timing('threadheader dashboardLink migration evaluated');
+
+    // Atlassian MCP v1 → v2 (see the module). Runs BEFORE loadConfig so this
+    // boot already connects to v2; non-fatal, retried next boot. The .env files
+    // loadConfig substitutes from are loaded first (deduped per process), so
+    // `${VAR:-…}` resolves here exactly as it will there.
+    try {
+      loadDotenvForConfig(CONFIG_FILE);
+      const atlassian = migrateAtlassianMcpV2({ configFile: CONFIG_FILE });
+      logger.info(
+        `Atlassian MCP v2 migration: ${atlassian.outcome}${atlassian.servers.length ? ` (servers ${atlassian.servers.join(', ')})` : ''} (config=${CONFIG_FILE})`,
+      );
+      if (atlassian.skipped.length) {
+        logger.warn(
+          `Atlassian MCP v2 migration: left ${atlassian.skipped.join(', ')} as they are — their URL or transport comes from the environment and names a retired v1 address; change URL and transport together by hand`,
+        );
+      }
+    } catch (error) {
+      logger.warn(`Atlassian MCP v2 migration: failed (non-fatal, retried next boot): ${(error as Error).message}`);
+    }
+    timing('Atlassian MCP v2 migration evaluated');
 
     // llmux-dependent boot steps (codex pin sync + model-catalog fetch) run
     // AFTER initAuthRuntimeDefault below — gating them on the static
