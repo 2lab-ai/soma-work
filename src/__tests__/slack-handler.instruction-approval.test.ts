@@ -187,6 +187,36 @@ describe('SlackHandler — someone else’s instruction waits for the owner (#76
     expect(startWithContinuation).toHaveBeenCalledTimes(1);
   });
 
+  // Z 2026-12-18 — the card stays 실행 중 while the turn runs and moves to 응답 필요 when it ends. A card patch never moves
+  // columns and the turn's own pushes land while its run still holds the session, so the run's release pushes the board.
+  it('the turn ends while someone’s instruction is held: the board is pushed once the run lets its slot go', async () => {
+    const broadcast = handlerAny.claudeHandler.broadcastSessionUpdate as ReturnType<typeof vi.fn>;
+    let finish!: () => void;
+    startWithContinuation.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ hasPendingChoice: false });
+        }),
+    );
+    const running = handler.handleMessage(message({ ts: '310.1' }), say);
+    await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+    await handler.handleMessage(message({ user: 'U_OTHER', ts: '310.2', text: '이것도 해줘' }), say);
+    expect(approvals.pendingFor(SESSION_KEY)).toHaveLength(1);
+    broadcast.mockClear();
+    finish();
+    await running;
+    await vi.waitFor(() => expect(broadcast).toHaveBeenCalled());
+  });
+
+  it('a run with nothing held (and no goal) ends without an extra board push', async () => {
+    const broadcast = handlerAny.claudeHandler.broadcastSessionUpdate as ReturnType<typeof vi.fn>;
+    broadcast.mockClear();
+    await handler.handleMessage(message({ ts: '310.3' }), say);
+    for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+    expect(startWithContinuation).toHaveBeenCalledTimes(1);
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
   it('once the owner approves, the held message runs — as the person who wrote it', async () => {
     await handler.handleMessage(message({ user: 'U_OTHER', ts: '300.4', text: '배포해줘' }), say);
     const [{ requestId }] = approvals.pendingFor(SESSION_KEY);

@@ -3282,9 +3282,10 @@ export function taskPlanToKanban(s: { taskPlan?: TaskPlanGate }): KanbanTaskPlan
 
 /**
  * Z 2026-12-18 — the work goes on without anyone's answer: a turn runs, a resume is armed, the session waits on the
- * host (a work-queue turn, a hand-off), or the goal holds or drives its next turn — the same signals that keep an idle
- * card in RUNNING ({@link placeOnBoard}). An ask that holds nothing of this work (an instruction approval) does not
- * make such a card 응답 필요.
+ * host (its work-queue entry waits for its turn, or a hand-off it asked for runs), or a turn is held (starting) or the
+ * goal drives the next one. An ask that holds nothing of this work (an instruction approval) does not make such a card
+ * 응답 필요. A lane the session holds itself with no turn running (`queueWait.kind === 'running'`) is not a wait on the
+ * host — the thread is the one to act (`waitsOnHost`, src/work-queue/host-wait.ts) — so it does not count.
  */
 function workGoesOn(
   s: { activityState?: string },
@@ -3293,7 +3294,10 @@ function workGoesOn(
   goalBoard: { col: string } | undefined,
 ): boolean {
   return (
-    s.activityState === 'working' || autoResume !== undefined || queueWait !== undefined || goalBoard?.col === 'working'
+    s.activityState === 'working' ||
+    autoResume !== undefined ||
+    (queueWait !== undefined && queueWait.kind !== 'running') ||
+    goalBoard?.col === 'working'
   );
 }
 

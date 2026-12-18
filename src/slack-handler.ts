@@ -5620,7 +5620,7 @@ export class SlackHandler {
       return;
     }
     if (notice.type === 'run-settled') {
-      this.pushBoardForGoalRelease(notice.sessionKey);
+      this.pushBoardOnRunRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
       for (const itemId of notice.report.adoptedItemIds ?? [])
         void this.syncFollowupReactions(notice.sessionKey, itemId);
@@ -5649,10 +5649,16 @@ export class SlackHandler {
    * .prd/39 S6 — a run let its slot go. The board places a goal's card by `driven`, and a card patch never moves a
    * card between columns: a session whose goal the board places gets a full push now, read after the release, or a
    * card the run held in RUNNING would stay there until some other push.
+   *
+   * Z 2026-12-18 — so does a session holding someone else's instruction for its owner (#767): the board keeps it
+   * 실행 중 while its turn is held, and the turn's own pushes land before the run lets go — without this push the
+   * card would stay 실행 중 after the turn ended instead of moving to 응답 필요.
    */
-  private pushBoardForGoalRelease(slotKey: string): void {
+  private pushBoardOnRunRelease(slotKey: string): void {
     const canonicalKey = this.followupMigration?.bySlot.get(slotKey) ?? slotKey;
-    if (!phaseOf(this.claudeHandler.getSessionByKey(canonicalKey)?.goal)) return;
+    const placedByGoal = !!phaseOf(this.claudeHandler.getSessionByKey(canonicalKey)?.goal);
+    const holdsInstructions = (this.instructionApprovals?.pendingFor(canonicalKey).length ?? 0) > 0;
+    if (!placedByGoal && !holdsInstructions) return;
     queueMicrotask(() => this.claudeHandler.broadcastSessionUpdate?.());
   }
 

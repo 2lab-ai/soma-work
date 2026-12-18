@@ -232,34 +232,35 @@ describe('dashboard instruction approvals — board, route, shipped client (#767
   // Z 2026-12-18 — "중간에 다른 유저가 입력하고 그거 유저에게 승인할꺼냐고 입력 여부 물어봤는데 이건 그냥 물어만 보고
   // 작업은 계속 진행중인데 입력 대기로 떠있음 … 실제 유저에게 요청하고 작업을 멈췄을때만 "응답 필요" 상태로 가야함. 작업은
   // 계속 진행중이면 계속 "실행 중"에 있어야함". Asking the owner is not stopping the work.
-  async function column(): Promise<string | undefined> {
+  // The card from one board read, asserted in its column.
+  async function cardIn(col: 'working' | 'waiting'): Promise<any> {
     const res = await injectWebServer({
       method: 'GET',
       url: '/api/dashboard/sessions',
       headers: { Authorization: 'Bearer test-token' },
     });
-    const board = JSON.parse(res.body).board;
-    return (['working', 'waiting', 'idle', 'closed'] as const).find((col) =>
-      board[col].some((c: any) => c.key === key),
-    );
+    const c = JSON.parse(res.body).board[col].find((x: any) => x.key === key);
+    expect(c, `expected ${key} in ${col}`).toBeDefined();
+    return c;
+  }
+
+  /** Still RUNNING, the request on the card for the owner to answer, no 응답 대기 clock. */
+  async function runsWithRequest(): Promise<any> {
+    const c = await cardIn('working');
+    expect(c.pendingInstructionApprovals).toHaveLength(1);
+    expect(c.waitingSince).toBeUndefined();
+    return c;
   }
 
   it('a running turn with a held instruction stays 실행 중 — the request rides on the card, nothing waits', async () => {
     live.activityState = 'working';
     live.activityStateChangedAt = Date.now() - 60_000;
-    const c = await card();
-    expect(c.activityState).toBe('working');
-    expect(await column()).toBe('working');
-    // The owner can still answer it on the running card.
-    expect(c.pendingInstructionApprovals).toHaveLength(1);
-    // The card is not waiting on anyone: no 응답 대기 clock.
-    expect(c.waitingSince).toBeUndefined();
+    expect((await runsWithRequest()).activityState).toBe('working');
     // The turn ends with the request still open: now the work has stopped on the owner — 응답 필요.
     live.activityState = 'idle';
     live.activityStateChangedAt = Date.now();
-    const after = await card();
+    const after = await cardIn('waiting');
     expect(after.activityState).toBe('waiting');
-    expect(await column()).toBe('waiting');
     expect(after.waitingSince).toBe(after.pendingInstructionApprovals[0].createdAt);
   });
 
@@ -267,12 +268,85 @@ describe('dashboard instruction approvals — board, route, shipped client (#767
     live.sessionId = 'sid1';
     live.pendingRetryAt = Date.now() + 60_000;
     live.pendingRetrySessionId = 'sid1';
-    const c = await card();
+    const c = await runsWithRequest();
     expect(c.autoResume).toMatchObject({ kind: 'error-retry' });
     expect(c.activityState).toBe('idle');
-    expect(await column()).toBe('working');
-    expect(c.pendingInstructionApprovals).toHaveLength(1);
-    expect(c.waitingSince).toBeUndefined();
+  });
+
+  it('a session that waits on the host (its work-queue entry) stays 실행 중 with a held instruction', async () => {
+    const { setActiveWorkQueueHost } = await import('../../work-queue/host');
+    setActiveWorkQueueHost({
+      statusFor: (_c: string, t: string) =>
+        t === 't1'
+          ? { queue: 'qa-dev2', entry: 'wq-1', state: 'waiting', position: 1, keys: ['ABC-1'], since: 10 }
+          : undefined,
+    } as any);
+    try {
+      const c = await runsWithRequest();
+      expect(c.queueWait).toMatchObject({ kind: 'queued' });
+      expect(c.activityState).toBe('idle');
+    } finally {
+      setActiveWorkQueueHost(undefined);
+    }
+  });
+
+  it('an idle session that holds its lane (its own entry runs, no turn) is not waiting on the host: 응답 필요', async () => {
+    const { setActiveWorkQueueHost } = await import('../../work-queue/host');
+    setActiveWorkQueueHost({
+      statusFor: (_c: string, t: string) =>
+        t === 't1'
+          ? { queue: 'qa-dev2', entry: 'wq-1', state: 'running', position: 0, keys: ['ABC-1'], since: 10 }
+          : undefined,
+    } as any);
+    try {
+      const c = await cardIn('waiting');
+      expect(c.queueWait).toMatchObject({ kind: 'running' });
+      expect(c.activityState).toBe('waiting');
+      expect(c.waitingSince).toBe(c.pendingInstructionApprovals[0].createdAt);
+    } finally {
+      setActiveWorkQueueHost(undefined);
+    }
+  });
+
+  it('a turn that is still starting (held, state not yet working) stays 실행 중 with a held instruction', async () => {
+    dashboard.setDashboardGoalRuntime(() => ({ turnHeld: true, driven: false, resumePending: false }));
+    try {
+      const c = await runsWithRequest();
+      expect(c.goalBoard).toMatchObject({ col: 'working', why: 'turn' });
+      expect(c.activityState).toBe('idle');
+    } finally {
+      dashboard.setDashboardGoalRuntime(null);
+    }
+  });
+
+  it('a permission prompt stops the running turn: 응답 필요 from the prompt, the older held instruction stays on the card', async () => {
+    const { sharedStore } = await import('somalib/permission/shared-store');
+    live.activityState = 'working';
+    const heldAt = (approvals.pendingFor(key)[0] as { createdAt: number }).createdAt;
+    const id = `approval_ia_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    await sharedStore.storePendingApproval(id, {
+      kind: 'tool_permission',
+      tool_name: 'Bash',
+      input: { command: 'ls' },
+      channel: live.channelId,
+      thread_ts: 't1',
+      user: 'U1',
+      created_at: heldAt + 1_000,
+      expires_at: Date.now() + 60_000,
+      rule_ids: [],
+    } as any);
+    try {
+      await dashboard.refreshPendingPermissions();
+      const c = await cardIn('waiting');
+      expect(c.activityState).toBe('waiting');
+      expect(c.pendingPermissions).toHaveLength(1);
+      expect(c.pendingInstructionApprovals).toHaveLength(1);
+      // The clock is the prompt's: the held instruction never stopped the turn.
+      expect(c.waitingSince).toBe(heldAt + 1_000);
+    } finally {
+      await sharedStore.cleanup(id);
+      await dashboard.refreshPendingPermissions();
+    }
   });
 
   it('T2 — the card has the DM’s four answers; only the owner may press them', async () => {
