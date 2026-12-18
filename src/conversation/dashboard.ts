@@ -28149,10 +28149,13 @@ function capOtherTileHtml(nodes) {
   var title = '<span class="cap-tile-title">기타 노드 가용량</span>';
   var list = Array.isArray(nodes) ? nodes.filter(function(n) { return n && typeof n === 'object'; }) : [];
   if (list.length === 0) {
-    // While none is connected, a radar sweeps the empty tile (Greeble Systems, @2lab.ai/ui 0.54.0): the dashboard is
-    // listening for one. Ink only (theme auto), decorative — the tile's own label says it — and still under reduced motion.
-    return '<span class="cap-tile-head">' + title + '</span>'
-      + '<ui-greeble-instrument class="node-radar" kind="radar" theme="auto" glow="0.25" interaction="off" idle-scan="false" aria-hidden="true"></ui-greeble-instrument>'
+    // A list that came back empty (not one still unread, nor a server without the remote-node routes): a radar sweeps
+    // the tile (Greeble Systems, @2lab.ai/ui 0.54.0) — the dashboard is listening for a node. Ink only (theme auto),
+    // decorative — the tile's own label says it — and still under reduced motion.
+    var radar = Array.isArray(nodes)
+      ? '<ui-greeble-instrument class="node-radar" kind="radar" theme="auto" glow="0.25" interaction="off" idle-scan="false" aria-hidden="true"></ui-greeble-instrument>'
+      : '';
+    return '<span class="cap-tile-head">' + title + '</span>' + radar
       + '<span class="cap-tile-note">연결된 노드 없음</span>';
   }
   // An online node's usage, or null when the host gave none (unknown — never a measured zero). An offline node has none.
@@ -28219,13 +28222,22 @@ function capOtherTileHtml(nodes) {
     + '<span class="cap-rows">' + rows + '</span>' + more
     + '<span class="cap-tile-note">작업 ' + totalCards + '개' + (unknown ? '+' : '') + ' · 프로세스 ' + totalProcs + '개' + (partial ? '+' : '') + '</span>';
 }
-// The empty other-nodes tile's radar: its module loads the first time the tile is empty (most viewers have no remote
-// node; the ones who do never fetch it). A failed load tries again on the next paint.
+// The empty other-nodes tile's radar: its module loads the first time the node list comes back empty (a viewer
+// with remote nodes never fetches it). A failed load tries again on the next paint, at most NODE_RADAR_TRIES times,
+// each under a fresh URL: the browser keeps a module that failed to load failed for its URL.
 var NODE_RADAR_SRC = '/dashboard/ui/greeble-instrument.js?v=${UI_LIB_VERSION}';
+var NODE_RADAR_TRIES = 3;
 var _nodeRadarLoad = null;
+var _nodeRadarTries = 0;
+function nodeRadarImport(src) {
+  return import(src);
+}
 function loadNodeRadar() {
-  if (_nodeRadarLoad || (typeof customElements !== 'undefined' && customElements.get('ui-greeble-instrument'))) return;
-  _nodeRadarLoad = import(NODE_RADAR_SRC).catch(function() { _nodeRadarLoad = null; });
+  if (_nodeRadarLoad || _nodeRadarTries >= NODE_RADAR_TRIES) return;
+  if (typeof customElements !== 'undefined' && customElements.get('ui-greeble-instrument')) return;
+  var src = NODE_RADAR_SRC + (_nodeRadarTries ? '&retry=' + _nodeRadarTries : '');
+  _nodeRadarTries++;
+  _nodeRadarLoad = nodeRadarImport(src).catch(function() { _nodeRadarLoad = null; });
 }
 function paintCapTiles() {
   var llm = document.getElementById('cap-tile-llm');
@@ -28246,7 +28258,7 @@ function paintCapTiles() {
     var otherHtml = capOtherTileHtml(nodes);
     // An unchanged tile is not rewritten: the empty tile's radar keeps sweeping across repaints instead of restarting.
     if (other.innerHTML !== otherHtml) other.innerHTML = otherHtml;
-    if (!hasNodes && typeof loadNodeRadar === 'function') loadNodeRadar();
+    if (Array.isArray(nodes) && nodes.length === 0 && typeof loadNodeRadar === 'function') loadNodeRadar();
     other.classList.toggle('is-empty', !hasNodes);
     other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
   }
