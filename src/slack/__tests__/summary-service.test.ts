@@ -191,7 +191,14 @@ describe('SummaryService', () => {
         release,
       }));
       const service = new SummaryService(mockFork, undefined, { forkSource });
-      const session = makeSession({ sessionId: 'sdk-node-session', workingDirectory: '/tmp/userId', ownerId: 'U1' });
+      // Review R1 of #1680 (K2) — an admin spoke the turn on the owner's node card: the fork is the owner's, metered to
+      // the owner only (no shared-key fallback — the executor is told it is a node card's).
+      const session = makeSession({
+        sessionId: 'sdk-node-session',
+        workingDirectory: '/tmp/userId',
+        ownerId: 'U1',
+        currentInitiatorId: 'U_ADMIN',
+      });
       expect(await service.execute(session)).toBe('summary');
       expect(forkSource).toHaveBeenCalledWith(session);
       expect(mockFork).toHaveBeenCalledWith(
@@ -201,13 +208,24 @@ describe('SummaryService', () => {
         '/stage/cwd',
         undefined,
         'U1',
-        '/stage/config',
+        { configDir: '/stage/config' },
       );
       expect(release).toHaveBeenCalledTimes(1);
       // Dropped even when the fork fails.
       vi.mocked(mockFork).mockRejectedValueOnce(new Error('boom'));
       expect(await service.execute(session)).toBeNull();
       expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it('execute() never forks a node card with no owner to meter it to (K2) — the staged copy is dropped', async () => {
+      const mockFork: ForkExecutor = vi.fn().mockResolvedValue('summary');
+      const release = vi.fn();
+      const service = new SummaryService(mockFork, undefined, {
+        forkSource: async () => ({ kind: 'staged' as const, configDir: '/stage/config', cwd: '/stage/cwd', release }),
+      });
+      expect(await service.execute(makeSession({ sessionId: 's', currentInitiatorId: 'U_ADMIN' }))).toBeNull();
+      expect(mockFork).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(1);
     });
 
     it('execute() never forks a node card whose copy is not proven — no summary, nothing run', async () => {

@@ -202,6 +202,12 @@ export interface DispatchOneShotOptions {
    * card's summary fork resumes its node's proven mirror copy, staged in a folder of its own. Absent → as built.
    */
   configDir?: string;
+  /**
+   * Review R1 of #1680 (K2) — a node card's one-shot (its summary fork): metered to `tenantUserId` — the card's owner —
+   * only, as its node turns are: no key of theirs (or an env that is not exactly their tenant) → no dispatch, never the
+   * shared key.
+   */
+  ownerTenantOnly?: true;
 }
 
 /**
@@ -1239,7 +1245,9 @@ export class ClaudeHandler implements TurnSteeringPort {
     // The user this dispatch is made for gets it metered under their own llmux
     // key — resolved once here, so every retry below reuses it. No user (or no
     // key: non-llmux mode, issuance unavailable) → null → the shared key.
-    const llmuxTenant = await userTenantKey(opts?.tenantUserId);
+    const llmuxTenant = opts?.ownerTenantOnly
+      ? await nodeCardTenantKey(opts.tenantUserId)
+      : await userTenantKey(opts?.tenantUserId);
     // A one-shot dispatch (notably the goal-completion eval) can hit the
     // usage cap exactly like a streaming turn. Claude Code surfaces that cap
     // as a *successful* assistant message ("You've hit your limit · resets
@@ -1296,6 +1304,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // user's llmux key (`opts.tenantUserId`, resolved above); one with no
         // user stays on the shared key = legacy tenant.
         const { env } = buildQueryEnv(lease, { llmuxTenant });
+        if (opts?.ownerTenantOnly) assertNodeTurnTenantEnv(env, llmuxTenant);
         if (opts?.configDir) env.CLAUDE_CONFIG_DIR = opts.configDir;
         let result: string;
         try {

@@ -102,6 +102,43 @@ describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
     expect(queryMock.mock.calls[1][0].options.env).toEqual({ ANTHROPIC_API_KEY: 'x' });
   });
 
+  // Review R1 of #1680 (K2) — a node card's summary fork is metered to the card's owner only, as its node turns: no
+  // key of the owner's → no dispatch (never the shared key), and the env must be exactly the owner's tenant.
+  it('owner-only: no key of the owner’s → no dispatch, no env, no query (never the shared key)', async () => {
+    tenantMock.mockResolvedValueOnce(null as never);
+    await expect(
+      newHandler().dispatchOneShot('hi', 'fork', undefined, undefined, 'sid', '/tmp', undefined, {
+        tenantUserId: 'U_OWNER',
+        ownerTenantOnly: true,
+      }),
+    ).rejects.toThrow('공용 키로 대신 돌리지 않습니다');
+    expect(tenantMock).toHaveBeenCalledWith('U_OWNER', expect.any(Object));
+    expect(buildQueryEnvMock).not.toHaveBeenCalled();
+    expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  it('owner-only: the owner’s key, and the env exactly its tenant — else no query', async () => {
+    buildQueryEnvMock.mockReturnValueOnce({
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456', ANTHROPIC_API_KEY: 'lmk-dan' },
+    } as never);
+    await newHandler().dispatchOneShot('hi', 'fork', undefined, undefined, 'sid', '/tmp', undefined, {
+      tenantUserId: 'U_OWNER',
+      ownerTenantOnly: true,
+    });
+    expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({
+      llmuxTenant: { secret: 'lmk-dan', baseUrl: 'http://127.0.0.1:3456' },
+    });
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    // The auth mode flipped while the key was fetched (the env is not the owner's tenant): no query.
+    await expect(
+      newHandler().dispatchOneShot('hi', 'fork', undefined, undefined, 'sid', '/tmp', undefined, {
+        tenantUserId: 'U_OWNER',
+        ownerTenantOnly: true,
+      }),
+    ).rejects.toThrow('llmux 테넌트');
+    expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
   it('issuance unavailable (ensureTenantKey → null) falls back to the shared key', async () => {
     tenantMock.mockResolvedValueOnce(null as never);
 

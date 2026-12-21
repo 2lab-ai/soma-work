@@ -570,8 +570,9 @@ export interface SummarySessionInfo {
  * @param sessionId - Claude SDK session ID for forking conversation context
  * @param cwd - Working directory for the forked session
  * @param tenantUserId - The Slack user the summary is made for (their llmux key meters it)
- * @param configDir - RN-8b (#1626): the CLI config folder the session is resumed from (a node card's staged mirror
- *   copy, {@link SummaryForkSource}); absent — this host's own, as before
+ * @param nodeCard - RN-8b (#1626): a node card's fork — the CLI config folder its staged mirror copy is resumed from
+ *   ({@link SummaryForkSource}), metered to `tenantUserId` (the card's owner) only, never the shared key (review R1 of
+ *   #1680, K2); absent — this host's own folder and the usual metering, as before
  * @returns The LLM's response text, or null on failure
  */
 export type ForkExecutor = (
@@ -581,8 +582,13 @@ export type ForkExecutor = (
   cwd?: string,
   abortSignal?: AbortSignal,
   tenantUserId?: string,
-  configDir?: string,
+  nodeCard?: ForkNodeCard,
 ) => Promise<string | null>;
+
+/** RN-8b — what a node card's fork carries to the executor ({@link ForkExecutor}). */
+export interface ForkNodeCard {
+  readonly configDir: string;
+}
 
 /**
  * RN-8b (#1626, A50) — where a card's fork reads its conversation (the host's `nodeCardForkSource`): this host's CLI
@@ -768,17 +774,19 @@ export class SummaryService {
     const fullPrompt = this.buildPrompt(session);
 
     try {
-      const tenantUserId = session.currentInitiatorId || session.ownerId || session.userId || undefined;
+      // Review R1 of #1680 (K2) — a node card's fork is metered as its node turns are: to the card's owner only (not
+      // whoever spoke the turn, an admin's included), and with no owner there is none to meter it to — no fork.
+      if (staged && !session.ownerId) {
+        logger.warn('Summary skipped — the node card has no owner to meter its fork to');
+        return null;
+      }
+      const tenantUserId = staged
+        ? session.ownerId
+        : session.currentInitiatorId || session.ownerId || session.userId || undefined;
       const response = staged
-        ? await this.forkExecutor(
-            fullPrompt,
-            session.model,
-            session.sessionId,
-            forkCwd,
-            abortSignal,
-            tenantUserId,
-            staged.configDir,
-          )
+        ? await this.forkExecutor(fullPrompt, session.model, session.sessionId, forkCwd, abortSignal, tenantUserId, {
+            configDir: staged.configDir,
+          })
         : await this.forkExecutor(fullPrompt, session.model, session.sessionId, forkCwd, abortSignal, tenantUserId);
 
       // Check abort after await — the fork may have completed but user already sent new input

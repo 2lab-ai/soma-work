@@ -106,12 +106,15 @@ describe('createForkExecutor', () => {
     );
   });
 
-  // RN-8b (#1626) — a node card's fork reads its staged mirror copy: the CLI config folder it is in goes with it.
-  it('forwards the config folder of a staged node-card copy to dispatchOneShot', async () => {
+  // RN-8b (#1626) — a node card's fork reads its staged mirror copy: the CLI config folder it is in goes with it, and
+  // (review R1 of #1680, K2) it is metered to the card's owner only — never the shared key.
+  it('forwards the config folder of a staged node-card copy to dispatchOneShot, owner-metered only', async () => {
     mockHandler.dispatchOneShot.mockResolvedValue('Summary');
     const executor = createForkExecutor(mockHandler as any);
 
-    await executor('prompt', 'claude-opus-4-6', 'session-abc', '/stage/cwd', undefined, 'U_DAN', '/stage/config');
+    await executor('prompt', 'claude-opus-4-6', 'session-abc', '/stage/cwd', undefined, 'U_DAN', {
+      configDir: '/stage/config',
+    });
 
     expect(mockHandler.dispatchOneShot).toHaveBeenCalledWith(
       'prompt',
@@ -121,7 +124,7 @@ describe('createForkExecutor', () => {
       'session-abc',
       '/stage/cwd',
       undefined,
-      { tenantUserId: 'U_DAN', configDir: '/stage/config' },
+      { tenantUserId: 'U_DAN', configDir: '/stage/config', ownerTenantOnly: true },
     );
   });
 
