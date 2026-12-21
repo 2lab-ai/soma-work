@@ -155,6 +155,14 @@ export interface NodeTurnsPort {
 }
 
 /**
+ * RN-10b (#1676, review round 1 of #1679) — how long a node turn's CLI waits for the main side's answer to its policy
+ * hook (seconds). A hook call caught in a connection drop is answered only after the re-attach — up to the 120 s resume
+ * window (`RESUME_WINDOW_MS`), plus the hook's own path-fact rounds. Past the window the node ends the CLI; so the CLI
+ * must not time the hook out (and go ahead without a verdict) before that: three windows.
+ */
+export const NODE_TURN_HOOK_TIMEOUT_S = 360;
+
+/**
  * A placed card cannot run here: no node-turn port on this host, or the placement is damaged. `whole` — the reason is
  * the whole message (#1535, review round 3 of #1571: a card that falls back to main does run on main, so the words do
  * not open with "it does not run on main").
