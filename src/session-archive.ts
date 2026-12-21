@@ -161,6 +161,12 @@ export interface ArchivedSession {
   // SSOT 2026-10-30 T4.2 — what a revive needs to continue the conversation.
   /** The session's cwd: the SDK files its transcript under this directory's encoding. */
   sessionWorkingDir?: string;
+  /**
+   * Review R2 of #1680 (L3) — the context anchor (the tail of the branch the CLI resumes): after a rollback the dropped
+   * branch stays in the transcript, and without the tail a revived card could offer and accept a point on it (the
+   * next turn then fails in the CLI). A node card's restore also asks its mirror to hold it.
+   */
+  contextAnchor?: string;
   /** Incident ownership: a revived incident session must stay restricted. */
   incidentRequest?: SessionIncidentRequest;
   /** #1531 — a card placed on a node stays placed when revived (never moved to the main host). Kept as it was. */
@@ -273,6 +279,7 @@ function sessionToArchive(
     cronJob: session.cronJob ? { ...session.cronJob } : undefined,
     agents: session.agents ? JSON.parse(JSON.stringify(session.agents)) : undefined,
     sessionWorkingDir: session.sessionWorkingDir,
+    contextAnchor: session.contextAnchor,
     incidentRequest: session.incidentRequest ? JSON.parse(JSON.stringify(session.incidentRequest)) : undefined,
     // #1531 — as the session holds it (a damaged one too: the options builder refuses it rather than run it here).
     nodePlacement: session.nodePlacement === undefined ? undefined : JSON.parse(JSON.stringify(session.nodePlacement)),
@@ -714,7 +721,7 @@ export async function resolveArchivedCardResume(
   }
   const refused = provenanceRefusal(archived, opts) ?? nodeRefusal(archived);
   if (refused) return refused;
-  // The archive keeps no context anchor: the copy is proven complete (sealed); the node's own file is what resumes.
+  // The copy must hold the archived context anchor (review R2 of #1680, L3); the node's own file is what resumes.
   const source = await transcriptSourceOfAsync(archived);
   if (source.kind === 'unavailable') {
     return { ok: false, code: 'mirror_unproven', message: mirrorUnprovenText(source.reason) };

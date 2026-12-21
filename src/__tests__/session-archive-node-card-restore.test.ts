@@ -90,6 +90,15 @@ describe('restoring an archived node card (RN-8b)', () => {
     expect(mirror.prove).toHaveBeenCalledWith(PLACEMENT.nodeId, SID, undefined);
   });
 
+  // Review R2 of #1680 (L3) — the archive keeps the context anchor: the node's copy must hold it to be restored from.
+  it('an archived context anchor is what the copy must hold', async () => {
+    const mirror = mirrorOf(PROVEN);
+    setNodeCardMirror(mirror);
+    const uuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    expect(await resolveArchivedCardResume(archived({ contextAnchor: `${SID}~0~${uuid}` }))).toEqual({ ok: true });
+    expect(mirror.prove).toHaveBeenCalledWith(PLACEMENT.nodeId, SID, uuid);
+  });
+
   it('a copy not proven: refused with the mirror’s reason', async () => {
     setNodeCardMirror(mirrorOf({ complete: false, reason: 'the turn that last wrote it never ended here' }));
     expect(await resolveArchivedCardResume(archived())).toEqual({

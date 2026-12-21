@@ -2240,6 +2240,11 @@ export class SessionRegistry {
       compactionCount: typeof archived.compactionCount === 'number' ? archived.compactionCount : 0,
       activeAccumulatedMs: typeof archived.busyMs === 'number' ? archived.busyMs : 0,
       sessionWorkingDir: cwd,
+      // Review R2 of #1680 (L3) — the tail of the branch the CLI resumes, as archived (only one of this conversation):
+      // without it a rollback could pick a point on a branch an earlier rollback dropped.
+      ...(decodeContextAnchor(archived.contextAnchor)?.sid === archived.sessionId && archived.sessionId
+        ? { contextAnchor: archived.contextAnchor }
+        : {}),
       // The session's own folder is registered for cleanup like a fresh session's dir; the next turn
       // recreates it. #854 — not a folder an epic placed its child in (inside the epic's own session
       // folder): the epic's to keep, whoever revives the child (review #872 astra R5). RN-8b — a node card has none.
