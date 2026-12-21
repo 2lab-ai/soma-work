@@ -17,7 +17,7 @@ import {
   type TurnChannelFrame,
   toWireData,
 } from '@soma/remote-node/frames';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startTurnProxy, TURN_PROXY_HOST, type TurnProxy } from '../turn-proxy';
 
 const TOKEN = 'swtt_turn_token_for_tests_0123456789abcdef';
@@ -138,6 +138,37 @@ describe('the node’s loopback turn proxy', () => {
     });
     expect(res.status).toBe(401);
     expect(sent).toEqual([]);
+  });
+
+  // RN-10b (review round 1 of #1679, G5) — a client that gives up: what the main side has not taken of its exchange is
+  // withdrawn before the abort, so a replay after a reconnect never starts it upstream (the CLI's retry is the one).
+  it('a client that goes away: its exchange is withdrawn from the turn link, then aborted', async () => {
+    const withdrawn: Array<[string, number, readonly string[]]> = [];
+    const sent: TurnChannelFrame[] = [];
+    proxy.addTurn('swtt_withdraw_turn_token_0123456789abcdef', {
+      send(frame) {
+        sent.push(frame);
+        return true;
+      },
+      withdraw(ch, id, types) {
+        withdrawn.push([ch, id, types]);
+        return 1;
+      },
+      isClosed: false,
+    });
+    const controller = new AbortController();
+    const pending = fetch(`${proxy.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': 'swtt_withdraw_turn_token_0123456789abcdef' },
+      body: '{}',
+      signal: controller.signal,
+    }).catch(() => undefined);
+    await vi.waitFor(() => expect(sent.some((f) => f.ch === 'api' && f.type === 'end')).toBe(true));
+    controller.abort();
+    await pending;
+    await vi.waitFor(() => expect(sent.some((f) => f.ch === 'api' && f.type === 'abort')).toBe(true));
+    const id = (sent[0] as { id: number }).id;
+    expect(withdrawn).toEqual([['api', id, ['request', 'body', 'end']]]);
   });
 
   it('an exchange the main side aborts fails the request (502)', async () => {

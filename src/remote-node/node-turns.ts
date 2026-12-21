@@ -271,6 +271,8 @@ export interface NodeTurnsOptions {
   /** The models a node turn may call besides its own (default: the model catalog). */
   readonly models?: () => readonly string[];
   readonly fetch?: typeof fetch;
+  /** How long a call this side makes to the node waits for its answer (default {@link NODE_RPC_TIMEOUT_MS}). */
+  readonly rpcTimeoutMs?: number;
   /** #1532 — how a relay starts its real server, given the turn's main env (default: the MCP SDK's client). */
   readonly connectRelay?: (mainEnv: Readonly<Record<string, string | undefined>>) => ConnectRelayedServer;
   /**
@@ -694,8 +696,11 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               const id = ++nextCallId;
               const timer = setTimeout(() => {
                 calls.delete(id);
+                // RN-10b (review round 1 of #1679, G6) — given up on here (a pause the person was told failed): a replay
+                // after a reconnect must not make it there.
+                split.withdraw('rpc', id, ['call']);
                 reject(new Error('the node did not answer in time'));
-              }, NODE_RPC_TIMEOUT_MS);
+              }, options.rpcTimeoutMs ?? NODE_RPC_TIMEOUT_MS);
               timer.unref?.();
               calls.set(id, { resolve, reject, timer });
               const token = turnTokens.get(turnId) ?? '';

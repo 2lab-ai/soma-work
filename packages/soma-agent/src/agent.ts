@@ -751,7 +751,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       new Promise<{ size: number; data: Buffer }>((resolve, reject) => {
         if (!token) return reject(new Error('the spawn frame names a profile but no turn token to fetch it with'));
         const callId = nextProfileCall++;
-        const timer = setTimeout(() => settle(undefined), PROFILE_READ_TIMEOUT_MS);
+        const timer = setTimeout(() => {
+          // RN-10b (G6) — given up on here: not made by a replay after a reconnect.
+          inner.withdraw?.('rpc', callId, ['call']);
+          settle(undefined);
+        }, PROFILE_READ_TIMEOUT_MS);
         timer.unref?.();
         const settle = (answer: RpcFrame | undefined) => {
           clearTimeout(timer);
@@ -954,6 +958,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           spawn.turnToken,
           {
             send: (out) => inner.send(out),
+            // RN-10b (G5 · G6) — on a resumable turn link, what a client gave up on is withdrawn, not replayed.
+            withdraw: (ch, id, types) => inner.withdraw?.(ch, id, types) ?? 0,
             get isClosed() {
               return inner.isClosed;
             },

@@ -77,6 +77,19 @@ export function deferredChannel(pending: Promise<FrameChannel>): FrameChannel {
     get bufferedAmount() {
       return inner?.bufferedAmount ?? 0;
     },
+    // RN-10b (G6) — before the connection, a withdrawn frame never went anywhere: it leaves the queue.
+    withdraw(ch, id, types) {
+      if (inner) return inner.withdraw?.(ch, id, types) ?? 0;
+      let withdrawn = 0;
+      for (let i = queue.length - 1; i >= 0; i--) {
+        const frame = queue[i] as Frame & { readonly ch?: string; readonly id?: unknown };
+        if (frame.ch === ch && frame.id === id && types.includes(frame.type)) {
+          queue.splice(i, 1);
+          withdrawn += 1;
+        }
+      }
+      return withdrawn;
+    },
   };
 }
 
@@ -85,6 +98,8 @@ export interface SplitTurnChannel {
   readonly stdio: FrameChannel;
   onTurnFrame(listener: (frame: TurnChannelFrame) => void): void;
   sendTurnFrame(frame: TurnChannelFrame): boolean;
+  /** RN-10b (G6) — withdraw what was sent of one exchange and the node has not taken ({@link FrameChannel.withdraw}). */
+  withdraw(ch: string, id: number, types: readonly string[]): number;
 }
 
 export function splitTurnChannel(channel: FrameChannel): SplitTurnChannel {
@@ -115,5 +130,6 @@ export function splitTurnChannel(channel: FrameChannel): SplitTurnChannel {
     },
     onTurnFrame: (listener) => void turnListeners.push(listener),
     sendTurnFrame: (frame) => channel.send(frame),
+    withdraw: (ch, id, types) => channel.withdraw?.(ch, id, types) ?? 0,
   };
 }

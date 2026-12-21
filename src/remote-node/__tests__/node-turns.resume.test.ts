@@ -28,10 +28,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import type { GitTokenAuthority } from '../git-credentials';
+import type { NodeTurns } from '../node-turns';
 
 const SESSION = 'work:C1676:7.1';
 const MODEL = 'claude-sonnet-4-5';
 const WINDOW_MS = 1_500;
+/** The main side's wait for a node's answer to its calls (60 s in production). */
+const RPC_TIMEOUT_MS = 300;
 
 let dataDir: string;
 let main: RoutesServer;
@@ -65,6 +68,7 @@ beforeEach(async () => {
     gitAuthority: authority,
     llmModels: () => [MODEL],
     onTurnCleared: () => undefined,
+    nodeRpcTimeoutMs: RPC_TIMEOUT_MS,
   });
 }, 60_000);
 
@@ -296,5 +300,73 @@ describe('RN-10b — a node turn’s powers across a connection drop', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(gitEnds).toHaveBeenCalledTimes(1);
     expect(authority.revoke).toHaveBeenCalledTimes(1);
+  }, 60_000);
+});
+
+// Review round 1 of #1679 — what the main side gave up on, or what a client gave up on, never runs after the re-attach.
+describe('RN-10b review R1 — withdrawn, not replayed', () => {
+  it('G6 — a `process-control` call that timed out while the node was away never reaches the node', async () => {
+    const turn = await runningTurn();
+    turn.peer.socket.terminate();
+    turn.data.terminate();
+    await vi.waitFor(() => expect(turn.link.state).toBe('detached'));
+    const caller = (main.services.nodeTurns as unknown as NodeTurns)
+      .liveCallers()
+      .find((c) => c.sessionKey === SESSION);
+    if (!caller) throw new Error('no live caller for the turn');
+    await expect(caller.call('process-control', { pid: '123', action: 'pause' })).rejects.toThrow(/in time/);
+    const back = await login(turn.nodeId, turn.keys);
+    back.send({ type: 'resume-turn', sessionKey: SESSION, turnId: turn.spawn.turnId, resume: turn.secret });
+    const grant = await back.next('resume-channel');
+    turn.data = await dial(grant.channelId, grant.token, turn.link);
+    // A frame after it, to know the replay has come through.
+    turn.link.send({
+      ch: 'rpc',
+      type: 'call',
+      id: 0x40000001,
+      method: 'git-credential',
+      token: turn.spawn.turnToken as string,
+      params: {},
+    });
+    await vi.waitFor(() =>
+      expect(turn.received.some((f) => 'ch' in f && f.ch === 'rpc' && f.type !== 'call' && f.id === 0x40000001)).toBe(
+        true,
+      ),
+    );
+    expect(turn.received.filter((f) => 'ch' in f && f.ch === 'rpc' && f.type === 'call')).toEqual([]);
+  }, 60_000);
+
+  it('G5 — an LLM exchange a client canceled while the node was away is withdrawn: upstream gets only the retry', async () => {
+    const turn = await runningTurn();
+    // The first exchange answered and done, so only new ones count below.
+    upstreamRequests[0].res.writeHead(200).end('{}');
+    await vi.waitFor(() => expect(apiFrames(turn).some((f) => f.type === 'end')).toBe(true));
+    turn.peer.socket.terminate();
+    turn.data.terminate();
+    await vi.waitFor(() => expect(turn.link.state).toBe('detached'));
+    const request = (id: number) => {
+      turn.link.send({
+        ch: 'api',
+        type: 'request',
+        id,
+        method: 'POST',
+        path: '/v1/messages',
+        headers: { 'x-api-key': turn.spawn.turnToken as string, 'content-type': 'application/json' },
+      });
+      turn.link.send({ ch: 'api', type: 'body', id, data: toWireData(Buffer.from(JSON.stringify({ model: MODEL }))) });
+      turn.link.send({ ch: 'api', type: 'end', id });
+    };
+    // While away: a request, its client gives up (what the turn proxy does: withdraw, then abort), its retry.
+    request(2);
+    expect(turn.link.withdraw('api', 2, ['request', 'body', 'end'])).toBe(3);
+    turn.link.send({ ch: 'api', type: 'abort', id: 2, message: 'the client went away' });
+    request(3);
+    const back = await login(turn.nodeId, turn.keys);
+    back.send({ type: 'resume-turn', sessionKey: SESSION, turnId: turn.spawn.turnId, resume: turn.secret });
+    const grant = await back.next('resume-channel');
+    turn.data = await dial(grant.channelId, grant.token, turn.link);
+    await vi.waitFor(() => expect(upstreamRequests).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(upstreamRequests).toHaveLength(2);
   }, 60_000);
 });

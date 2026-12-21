@@ -104,6 +104,8 @@ export interface RemoteNodeServicesOptions {
   readonly gitAuthority?: GitTokenAuthority;
   /** The models a node turn may call besides its own (default: the model catalog). */
   readonly llmModels?: () => readonly string[];
+  /** How long the main side waits for a node's answer to its own `rpc` calls (tests; default 60 s). */
+  readonly nodeRpcTimeoutMs?: number;
   /** #1534 (V5.6) — tell a node's owner of a turn someone else started (default: the daemon's, `notifyNodeOwner`). */
   readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
   /**
@@ -195,6 +197,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     tokens: turnTokens,
     git: gitCredentials,
     ...(options.llmModels ? { models: options.llmModels } : {}),
+    ...(options.nodeRpcTimeoutMs !== undefined ? { rpcTimeoutMs: options.nodeRpcTimeoutMs } : {}),
     notifyOwner: options.notifyOwner ?? notifyNodeOwner,
     // #1534 — every node turn on the record before it starts: who spoke, on whose node. Not written: not started.
     record: (turn) => {
