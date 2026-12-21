@@ -64,7 +64,11 @@ switches, both off by default, gate the feature; with them off the remote code i
    and re-sent after each accepted auth (an agent restart included) until the main host answers `turn-ended-ack`;
    repeats are ignored. The node decides `cleared` once per turn, and the `exit`, its own record and `turn-ended` all
    carry it; the main host starts no new turn in that session before `cleared: true`.
-   Revocation ends everything without grace. Resuming a dropped turn waits for RN-10.
+   Revocation ends everything without grace. RN-10b (#1676) added resuming a dropped turn for agents from 0.6.0: such a
+   turn's data channel is a resumable turn link (per-direction sequence numbers, acks, resend of what the peer has not
+   seen) that survives a drop for a 120 s window — its CLI keeps running, and the same node re-attaches it with the
+   turn's secret over a fresh one-time token of its new control generation. A data connection still never outlives its
+   control generation; past the window the turn fails with a fixed reason; older agents keep the behaviour above.
 3. **The node is untrusted. Enforce at the main host's end (R3–R9).** The node's native tools act only on the owner's
    machine. Every path into the main host is checked where it lands:
    - **Clearance, used once; `pass` is not an allow (R4, R5).** A hook's `pass` means "no policy opinion, leave it to

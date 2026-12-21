@@ -202,7 +202,12 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   둘 다 에이전트 0.4.0부터만 보낸다(`agentAtLeast(…, NODE_CHECKOUT_AGENT_VERSION)`). RN-7의 `read` 질의도 체크아웃 카드면
   `checkout {root, path}`를 지닌다 — 읽는 폴더가 그 체크아웃이고(`dir` · `path`는 그 기준), 노드는 읽기마다 스폰과 같은 확인
   (`checkNodeCheckout`)을 통과한 체크아웃만 읽는다; 이 필드도 0.4.0부터에게만.
-  `seq`는 RN-10의 재접속 이어 붙이기가 쓴다 (그 전까지 단절 = 턴 실패).
+  RN-10b(#1676)가 재접속 이어 붙이기를 더했다: 에이전트 0.6.0(`NODE_RESUME_AGENT_VERSION`)부터 `open-channel`에 `resume`(턴 비밀)이
+  실리면 그 턴의 data 연결은 재개 가능한 턴 링크(`packages/remote-node/src/turn-link.ts`)를 나른다 — 연결 위 메시지는 `{"seq":N, …프레임}`
+  (방향별 일련번호, 턴 전체에 걸쳐) · `{"type":"resume","lastSeenSeq":N}`(새 연결마다 양쪽이 먼저) · `{"type":"ack","seq":N}`(64프레임 ·
+  256 KiB · 200 ms마다) · `{"type":"end","seq":N,"reason":…}`(채널의 끝, 순서 안에서). 받는 쪽은 마지막 + 1만 받고 그 이하는 버린다(다시
+  보낸 프레임이 두 번 돌지 않음); 보내는 쪽은 ack 전까지 보관(65 536프레임 · 32 MiB — 넘으면 턴 실패). `end` 없이 닫힌 연결은 끊김:
+  채널은 열린 채 창 120 s(`RESUME_WINDOW_MS`)를 기다린다. 다시 붙이기는 control `resume-turn` → `resume-channel`(새 1회용 토큰) | `resume-refused`.
 
 control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 표이고, 시험(`control-frames.doc.test.ts`)이 이 표를 글자
 단위로 맞춘다(C1):
@@ -274,8 +279,8 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 
 | 상황 | 노드 | 메인 |
 |---|---|---|
-| control 단절 | CLI가 돌던 턴은 유예 G = 10 s(`CONTROL_LOSS_GRACE_MS`) 뒤 전부 종료, CLI를 아직 시작하지 않은 턴은 그 data 연결을 바로 닫고 spawn을 받지 않는다. 재접속은 턴을 살리지 않는다(RN-10은 새 토큰으로 연결 단위 재설계). 재접속 `hello.liveTurns`로 남은 턴을 알린다 | G 안에 그 노드의 턴을 실패 처리. 이전 세대의 미사용 토큰 · 진행 중 권한 즉시 무효. 기존 data 연결은 새 작업을 받지 않는다 |
-| data만 단절 | 그 턴만 끝난다: CLI 트리 종료 뒤 control로 `turn-ended {cleared}`, `turn-ended-ack`까지 재전송 | `cleared: true` 확인 전 같은 세션의 새 턴 금지. 확인 유실은 재접속 hello의 `liveTurns` + 미전송 `turn-ended` 재전송으로 대조 |
+| control 단절 | RN-10b: 재개 가능한 턴(0.6.0, `open-channel.resume`)은 CLI를 창 120 s 동안 계속 돌리고 그 링크를 떼며, 다음으로 수락된 control에서 `resume-turn`으로 다시 붙인다(창이 지나거나 `resume-refused`면 그 턴 종료 → `turn-ended`). 그 밖의 턴: CLI가 돌던 턴은 유예 G = 10 s(`CONTROL_LOSS_GRACE_MS`) 뒤 전부 종료, CLI를 아직 시작하지 않은 턴은 그 data 연결을 바로 닫고 spawn을 받지 않는다. 재접속은 턴을 살리지 않는다(RN-10은 새 토큰으로 연결 단위 재설계). 재접속 `hello.liveTurns`로 남은 턴을 알린다 | G 안에 그 노드의 턴을 실패 처리. 이전 세대의 미사용 토큰 · 진행 중 권한 즉시 무효. 기존 data 연결은 새 작업을 받지 않는다 |
+| data만 단절 | RN-10b: 재개 가능한 턴은 살아 있는 control로 곧바로 `resume-turn` — 다시 붙으면 잃은 것 없이 이어진다. 그 밖의 턴: 그 턴만 끝난다: CLI 트리 종료 뒤 control로 `turn-ended {cleared}`, `turn-ended-ack`까지 재전송 | `cleared: true` 확인 전 같은 세션의 새 턴 금지. 확인 유실은 재접속 hello의 `liveTurns` + 미전송 `turn-ended` 재전송으로 대조 |
 | 폐기(`revoked`) | 유예 없음 — 모든 CLI 세션 즉시 종료, 자격 삭제, 종료 코드 3 | control과 그 노드의 모든 data 연결을 즉시 닫고 미사용 토큰 무효 |
 
 상한 (C8, 숫자 — 넘으면 새 연결 · `open-channel`을 명시적으로 거절하고 도는 턴은 그대로): 노드당 활성 data 연결 32 · 대기 handshake
@@ -504,7 +509,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 |---|---|---|---|---|
 | 첫 턴 전에 노드 오프라인 | 배치를 메인으로 바꿔 시작, 메인 한도 적용 | — | "노드 오프라인 — 메인에서 실행" 알림 | R17 |
 | 고정된 카드의 다음 턴인데 노드 오프라인 | 턴을 시작하지 않음(메인에서 다시 띄우지 않음) | — | "노드 오프라인" 안내. 그 메시지는 노드가 돌아온 뒤 다시 보낸다(자동 재전달은 RN-10 범위) | R17 |
-| 턴 중 연결 단절 | control: G(10 s) 안에 그 노드의 턴 실패 · data만: 그 턴 실패, `turn-ended{cleared}` 전까지 같은 세션 새 턴 금지 (§3) | control: G 뒤 CLI 트리 종료 · data만: 그 턴의 CLI 트리 종료 → `turn-ended` | 턴 오류로 끝남. 이어 붙이기 없음(RN-10) | R12 |
+| 턴 중 연결 단절 | RN-10b(0.6.0): 그 턴의 링크만 떼고 창 120 s 동안 붙들어 둠(권한 유지, 보낼 것은 보관) — 같은 노드가 그 턴의 비밀과 새 세대의 1회용 토큰으로 다시 붙이면 이어짐, 창이 지나면 고정 사유로 턴 실패, 노드 삭제는 즉시. 0.6.0 미만: control은 G(10 s) 안에 그 노드의 턴 실패 · data만은 그 턴 실패, `turn-ended{cleared}` 전까지 같은 세션 새 턴 금지 (§3) | RN-10b: CLI 계속, 재접속 · `resume-turn` · 재전송 — 창이 지나거나 거절되면 CLI 트리 종료 → `turn-ended`. 0.6.0 미만: control은 G 뒤 CLI 트리 종료 · data만은 그 턴의 CLI 트리 종료 → `turn-ended` | 카드 "노드 재연결 중…", 스레드 알림 한 번씩; 이어지면 그대로, 아니면 이유와 함께 턴 오류 | R12 |
 | 이전 원격 CLI의 종료가 확인되지 않음 | RPC 종료를 시도하고, 그래도 미확인이면 새 턴을 시작하지 않음 | — | 시작 실패 안내 | R12 |
 | 턴 중 노드 삭제 | `revoke` · 연결 종료 · 진행 중 권한 · 턴 토큰 · git 토큰 폐기 → 턴 실패 | 연결이 끊겨 CLI 트리 종료 | 턴 오류. 그 카드의 다음 턴은 노드가 없어 시작 거절 | R18 · R8 |
 | 턴 중 메인 재시작 | 기동 때 원장의 `live` git 토큰 폐기. 노드 카드의 재시작 재전달 판정은 증명된 대화 미러만 읽는다(RN-8) — 그 턴의 미러는 `running`(미증명)이라 읽지 않고, 그 행은 다시 보낸다(두 번 보내는 쪽이 잃는 쪽보다 낫다). 미러는 카드의 다음 노드 턴이 이어 보내고 봉인해야 다시 증명된다 | 연결 단절 → CLI 트리 종료(고아 0) | 중단 안내 | R12 · R21 |
@@ -588,7 +593,7 @@ V4a.6), 소유자 검사 · 관리자 턴 샌드박스 · 소유자 알림은 �
 | V7.1 | 알려진 diff · PR · 파일 내용 일치, 남의 것 · 루트 밖 거절 | 단위 + 실측 | A49 | R9, R21 | RN-7 |
 | V8.1 | 재시작 뒤 복원 · 되감기 · 요약 fork, 미러가 불완전하면 성공으로 표시하지 않음 | 단위 + 실측 | A50 | R20, R21 | RN-8 |
 | V9.1 | 허용 루트 안의 실제 체크아웃만 선택, 링크로 루트 밖에 못 나감 — 구현 #1540: 허용 루트는 노드 주인만(등록부 `allowedRoots`, 16), 노드 사실로 판단(링크 없는 실제 경로 · `/` · 홈과 그 위 · 에이전트 홈 · 작업 루트와 겹침 거절), 체크아웃은 첫 노드 턴 전에만(배치 · 미고정 카드, 또는 카드 없는 스레드의 새 카드 — 24시간) · git 맨 위이고 git 폴더가 그 안(연결된 worktree · 하위 모듈 거절로 좁힘) · 노드의 한 체크아웃에 살아 있는 카드 하나, 스폰마다 노드가 다시 확인 | 단위 + CI 실CLI | A51 | D6 | RN-9 — `src/remote-node/__tests__/node-checkout.real-cli.test.ts` · `node-checkouts.test.ts` · `packages/soma-agent/src/__tests__/checkout.test.ts` · `node-handler.checkout.test.ts` 외 |
-| V10.1 | 단절 전후 누락 · 중복 0 또는 명시적 실패, 버전 불일치 노드 배치 금지, 검증 실패 업데이트는 기존 버전 유지 | CI + 실측 | A52 | R11, R12 | RN-10 |
+| V10.1 | 단절 전후 누락 · 중복 0 또는 명시적 실패(RN-10b: `turn-link.test.ts` · `hub.resume.test.ts` · `node-turns.resume.test.ts` · `turn-resume.e2e.test.ts`), 버전 불일치 노드 배치 금지, 검증 실패 업데이트는 기존 버전 유지 | CI + 실측 | A52 | R11, R12 | RN-10 |
 
 결정마다 시험(빈 칸 0 — RN-0 게이트):
 
