@@ -108,6 +108,12 @@ export const MAX_PATH_FACTS_PER_NODE = 4;
 /** RN-9 — a `path-facts` question's id: a positive whole number below 2³¹ (the wire's bound). */
 const MAX_PATH_FACTS_ID = 0x7fffffff;
 
+/**
+ * RN-10b (review round 3 of #1679, J3) — how old a node's clock sample may be before a side-effecting call (a pause) is
+ * refused rather than sent with a deadline converted by it (ms): several keep-alive rounds.
+ */
+export const CLOCK_MAX_AGE_MS = 120_000;
+
 /** How long a channel token is good for (ms): the node dials its data connection as soon as it is asked. */
 export const CHANNEL_TOKEN_TTL_MS = 30_000;
 /** Data connections (running turns) one node may hold at once (.prd/42 §3). */
@@ -196,6 +202,8 @@ export interface HubTiming {
   readonly factsTimeoutMs: number;
   /** RN-10b — how long a turn whose connection was lost waits to be re-attached. */
   readonly resumeWindowMs: number;
+  /** RN-10b (J3) — how old a node's clock sample may be for a side-effecting call's deadline. */
+  readonly clockMaxAgeMs: number;
 }
 
 /** The numeric caps (C8): over one, the new thing is refused outright and what already runs is left alone. */
@@ -344,10 +352,16 @@ interface Control {
   readonly generation: number;
   readonly since: number;
   /**
-   * RN-10b (H2) — this host's clock minus the node's, as its signed login said (`auth.ts`; its transit makes it a little
-   * high, so a deadline converted with it falls a little early on the node — the safe side).
+   * RN-10b (H2 · J3) — this host's clock minus the node's: first from its signed login (`auth.ts`), then from each
+   * answer to the keep-alive's clock probe (`time-probe` → `time`, 0.6.0 on). Taken as (when the answer came − its
+   * time): the transit makes it a little high, so a deadline converted with it falls a little early on the node — the
+   * safe side. Used only while fresh ({@link HubTiming.clockMaxAgeMs}).
    */
-  readonly clockOffsetMs: number;
+  clockOffsetMs: number;
+  /** When {@link clockOffsetMs} was last measured (this host's clock). */
+  clockSampleAt: number;
+  /** The clock probe in flight, if any: its id. */
+  timeProbe?: number;
   hello?: HelloFrame;
 }
 
@@ -467,6 +481,8 @@ export class RemoteNodeHub {
   readonly maxReadsPerNode: number = MAX_READS_PER_NODE;
   /** RN-9 — the last `path-facts` question id sent (ids are per hub, unique per node while in flight). */
   private factsSeq = 0;
+  /** RN-10b (J3) — the last clock probe id sent. */
+  private timeProbeSeq = 0;
 
   constructor(options: HubOptions) {
     this.registry = options.registry;
@@ -480,6 +496,7 @@ export class RemoteNodeHub {
       readPieceTimeoutMs: READ_PIECE_TIMEOUT_MS,
       factsTimeoutMs: PATH_FACTS_TIMEOUT_MS,
       resumeWindowMs: RESUME_WINDOW_MS,
+      clockMaxAgeMs: CLOCK_MAX_AGE_MS,
       ...options.timing,
     };
     this.limits = {
@@ -507,7 +524,10 @@ export class RemoteNodeHub {
    * deadline for a side-effecting call is sent in the node's own clock.
    */
   clockOffsetOf(nodeId: string): number | undefined {
-    return this.nodes.get(nodeId)?.control?.clockOffsetMs;
+    const control = this.nodes.get(nodeId)?.control;
+    // J3 — no fresh sample (a node that stopped answering the probe): no offset; a side-effecting call is not sent.
+    if (!control || this.now() - control.clockSampleAt > this.timing.clockMaxAgeMs) return undefined;
+    return control.clockOffsetMs;
   }
 
   /** RN-8 (#1539) — the agent version `nodeId`'s live control connection said in its hello, else undefined. */
@@ -777,6 +797,7 @@ export class RemoteNodeHub {
         generation: state.generation,
         since: this.now(),
         clockOffsetMs: this.now() - frame.ts,
+        clockSampleAt: this.now(),
       };
       state.control = control;
       state.lastHeard = this.now();
@@ -851,6 +872,15 @@ export class RemoteNodeHub {
           if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
           this.updateAnswered(control.nodeId, frame);
           return;
+        case 'time':
+          if (phase !== 'online' || !control) return refuse('protocol', 'protocol: time before hello');
+          // J3 — the answer to this connection's last probe only (an old one says nothing about now).
+          if (control.timeProbe === frame.id) {
+            control.timeProbe = undefined;
+            control.clockOffsetMs = this.now() - frame.ts;
+            control.clockSampleAt = this.now();
+          }
+          return;
         case 'resume-turn':
           if (phase !== 'online' || !control) return refuse('protocol', 'protocol: resume-turn before hello');
           this.resumeTurn(control, frame, send, remote);
@@ -892,7 +922,15 @@ export class RemoteNodeHub {
       this.endControl(state, 'no answer from the node', { close: 'silent' });
       return;
     }
-    if (control.socket.readyState === control.socket.OPEN) control.socket.send(encodeControlFrame({ type: 'ping' }));
+    if (control.socket.readyState === control.socket.OPEN) {
+      control.socket.send(encodeControlFrame({ type: 'ping' }));
+      // RN-10b (J3) — the node's clock, asked again each round (a clock corrected mid-connection is followed).
+      if (control.hello && agentAtLeast(control.hello.agentVersion, NODE_RESUME_AGENT_VERSION)) {
+        this.timeProbeSeq = this.timeProbeSeq >= MAX_PATH_FACTS_ID ? 1 : this.timeProbeSeq + 1;
+        control.timeProbe = this.timeProbeSeq;
+        control.socket.send(encodeControlFrame({ type: 'time-probe', id: this.timeProbeSeq }));
+      }
+    }
     // RN-10a — a deferral's or a failure's wait may have run out, or a turn ended without a signal this side saw.
     this.considerUpdate(control.nodeId, 'tick');
   }

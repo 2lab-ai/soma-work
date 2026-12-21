@@ -713,7 +713,8 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               ) {
                 const offset = options.hub.clockOffsetOf?.(placement.nodeId);
                 if (offset === undefined) {
-                  reject(new Error('the node is not online'));
+                  // J3 — no fresh measure of the node's clock: the deadline could not be trusted, so nothing is sent.
+                  reject(new Error('the node’s clock is not known right now; the pause was not sent'));
                   return;
                 }
                 params = { ...params, deadline: String(Math.floor(Date.now() + timeoutMs - offset)) };

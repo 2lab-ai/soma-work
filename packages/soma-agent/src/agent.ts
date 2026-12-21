@@ -1374,6 +1374,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');
           acknowledged(frame);
           return;
+        case 'time-probe':
+          // RN-10b (J3) — the main side's clock probe: this node's time now (its side-effecting calls' deadlines).
+          if (!helloSent) return abandon('protocol: time-probe before the challenge');
+          accept();
+          send({ type: 'time', id: frame.id, ts: Date.now() });
+          return;
         case 'resume-channel':
         case 'resume-refused':
           // RN-10b — the answer to a `resume-turn`, which goes only on an accepted connection.

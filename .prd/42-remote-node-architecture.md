@@ -244,6 +244,8 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `resume-turn` | 노드 → 메인 | `sessionKey` · `turnId` · `resume` |
 | `resume-channel` | 메인 → 노드 | `sessionKey` · `turnId` · `channelId` · `token` |
 | `resume-refused` | 메인 → 노드 | `sessionKey` · `turnId` · `reason` |
+| `time-probe` | 메인 → 노드 | `id` |
+| `time` | 노드 → 메인 | `id` · `ts` |
 <!-- control-frames:end -->
 
 - `hello.liveTurns`: 노드가 아직 CLI 세션이 다 끝났다고 확인하지 못한 턴(`{sessionKey, turnId}`, 최대 256) — 돌고 있는 턴과,

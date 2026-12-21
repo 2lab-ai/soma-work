@@ -92,3 +92,17 @@ describe('RN-10b — resume on the control connection', () => {
     expect(controlFrameTable()).toContain('| `resume-turn` | 노드 → 메인 | `sessionKey` · `turnId` · `resume` |');
   });
 });
+
+// Review round 3 of #1679 (J3) — the main side keeps the node's clock offset fresh: it asks (`time-probe {id}`, only to
+// an agent from 0.6.0) and the node answers with its own time (`time {id, ts}`).
+describe('RN-10b review R3 — J3: the clock probe', () => {
+  it('main → node time-probe {id}; node → main time {id, ts}; each side only its own', () => {
+    const probe = { type: 'time-probe', id: 3 } as const;
+    expect(decodeControlFrame(encodeControlFrame(probe), 'main')).toEqual(probe);
+    const time = { type: 'time', id: 3, ts: 1_797_000_000_000 } as const;
+    expect(decodeControlFrame(encodeControlFrame(time), 'node')).toEqual(time);
+    expect(() => decodeControlFrame(JSON.stringify(probe), 'node')).toThrow(FrameProtocolError);
+    expect(() => decodeControlFrame(JSON.stringify({ ...time, ts: -1 }), 'node')).toThrow(FrameProtocolError);
+    expect(() => decodeControlFrame(JSON.stringify({ type: 'time-probe', id: 0 }), 'main')).toThrow(FrameProtocolError);
+  });
+});

@@ -53,6 +53,8 @@ export type FakeMainEvent =
     }
   | { readonly type: 'held'; readonly sessionKey: string; readonly turnId: string; readonly at: number }
   | { readonly type: 'released'; readonly sessionKey: string; readonly turnId: string; readonly at: number }
+  /** RN-10b (J3) — the node's answer to a clock probe (`sendControl` a `time-probe`). */
+  | { readonly type: 'time'; readonly nodeId: string; readonly id: number; readonly ts: number; readonly at: number }
   /** RN-9 (#1540) — the node's answer to a control `path-facts` (`sendControl`). */
   | {
       readonly type: 'path-facts-answer' | 'path-facts-failed';
@@ -252,6 +254,10 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
             held.delete(frame.sessionKey);
             record({ type: 'released', sessionKey: frame.sessionKey, turnId: frame.turnId, at: Date.now() });
           }
+          return;
+        case 'time':
+          if (!nodeId) return refuse('protocol: time before auth');
+          record({ type: 'time', nodeId, id: frame.id, ts: frame.ts, at: Date.now() });
           return;
         case 'path-facts-answer':
           if (!nodeId) return refuse('protocol: path-facts-answer before auth');

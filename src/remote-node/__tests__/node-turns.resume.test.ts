@@ -393,8 +393,8 @@ describe('RN-10b review R2 — H2: a node-clock deadline on a side-effecting cal
     expect(deadline).toBeGreaterThanOrEqual(before);
     expect(deadline).toBeLessThanOrEqual(Date.now() + RPC_TIMEOUT_MS);
     await pending;
-    // By the time the caller has its failure, the node would refuse the call (now > deadline).
-    expect(Date.now()).toBeGreaterThan(deadline);
+    // By the time the caller has its failure, the deadline has come: the node refuses the call from then on.
+    expect(Date.now()).toBeGreaterThanOrEqual(deadline);
   }, 60_000);
 });
 

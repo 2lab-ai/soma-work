@@ -64,6 +64,10 @@
  *                                               it (`turn-link.ts`: resume exchange, then what the other end missed)
  *   main → node   resume-refused {sessionKey, turnId, reason}
  *                                               that turn cannot be re-attached ({@link RESUME_REFUSALS}): end it
+ *   main → node   time-probe {id}               RN-10b review R3 (J3): what time is it on the node? Asked on the main
+ *                                               side's keep-alive rounds, only of an agent from 0.6.0 — the clock offset a
+ *                                               side-effecting call's deadline is converted with stays fresh
+ *   node → main   time {id, ts}                 the node's clock (epoch ms) when it answered that probe
  *   main → node   revoked {}                    the node is gone from the main host (deleted, or unknown): end every
  *                                               CLI at once, delete the credentials, exit — and do not come back
  *   either        bye {reason}                  closing on purpose (a refused auth, a shutdown)
@@ -275,6 +279,17 @@ export interface ResumeChannelFrame {
   readonly channelId: string;
   readonly token: string;
 }
+/** RN-10b (J3) — main → node: answer with your clock. */
+export interface TimeProbeFrame {
+  readonly type: 'time-probe';
+  readonly id: number;
+}
+/** RN-10b (J3) — node → main: the node's clock (epoch ms) as it answered probe `id`. */
+export interface TimeFrame {
+  readonly type: 'time';
+  readonly id: number;
+  readonly ts: number;
+}
 /** RN-10b — main → node: that turn cannot be re-attached; the node ends it. */
 export interface ResumeRefusedFrame {
   readonly type: 'resume-refused';
@@ -314,7 +329,9 @@ export type ControlFrame =
   | UpdateFailedFrame
   | ResumeTurnFrame
   | ResumeChannelFrame
-  | ResumeRefusedFrame;
+  | ResumeRefusedFrame
+  | TimeProbeFrame
+  | TimeFrame;
 
 export type ControlSide = 'main' | 'node';
 
@@ -344,6 +361,8 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   'resume-turn': 'node',
   'resume-channel': 'main',
   'resume-refused': 'main',
+  'time-probe': 'main',
+  time: 'node',
 };
 
 /** Each frame's fields besides `type`, in order — what the decoder accepts, and the table `.prd/42` §3 shows. */
@@ -372,6 +391,8 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
   'resume-turn': ['sessionKey', 'turnId', 'resume'],
   'resume-channel': ['sessionKey', 'turnId', 'channelId', 'token'],
   'resume-refused': ['sessionKey', 'turnId', 'reason'],
+  'time-probe': ['id'],
+  time: ['id', 'ts'],
 };
 
 /**
@@ -693,6 +714,15 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
         channelId: matching(value, 'channelId', ID, 'an id'),
         token: matching(value, 'token', TOKEN, 'a token'),
       };
+    case 'time-probe':
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['time-probe']]);
+      return { type: 'time-probe', id: pathFactsId(value) };
+    case 'time': {
+      only(value, ['type', ...CONTROL_FRAME_FIELDS.time]);
+      const ts = value.ts;
+      if (typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts < 0) fail('time.ts must be a time in ms');
+      return { type: 'time', id: pathFactsId(value), ts };
+    }
     case 'resume-refused': {
       only(value, ['type', ...CONTROL_FRAME_FIELDS['resume-refused']]);
       const reason = value.reason;

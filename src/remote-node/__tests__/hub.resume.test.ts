@@ -459,3 +459,53 @@ describe('RN-10b review R1 — G2: many turns come back at once', () => {
     expect(answers.filter((a) => a.type === 'resume-refused')).toEqual([]);
   });
 });
+
+// Review round 3 of #1679 (J3) — the clock offset a side-effecting call's deadline is converted with stays fresh: the hub
+// probes a 0.6.0 node's clock on its keep-alive rounds, and with no fresh sample it has no offset (the call is refused).
+describe('RN-10b review R3 — J3: a fresh clock offset', () => {
+  async function onlineWithClock(node: Node, clock: () => number, agentVersion = '0.6.0') {
+    const peer = await online(node, agentVersion);
+    peer.socket.on('message', (raw) => {
+      const frame = decodeControlFrame(raw.toString(), 'main');
+      if (frame.type === 'time-probe') peer.send({ type: 'time', id: frame.id, ts: clock() });
+    });
+    return peer;
+  }
+
+  it('a node clock that jumps mid-connection: the next probe’s answer is the offset used', async () => {
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 100, resumeWindowMs: WINDOW_MS, clockMaxAgeMs: 5_000 },
+    });
+    const node = addNode();
+    let skew = 0;
+    await onlineWithClock(node, () => Date.now() + skew);
+    await waitFor(() => Math.abs(main.services.hub.clockOffsetOf(node.id) ?? 99_999) < 1_000);
+    skew = 30_000;
+    await waitFor(() => Math.abs((main.services.hub.clockOffsetOf(node.id) ?? 0) + 30_000) < 1_000);
+  });
+
+  it('a node that stops answering the probe: no offset past the max age (side-effecting calls fail closed)', async () => {
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 100, resumeWindowMs: WINDOW_MS, clockMaxAgeMs: 600 },
+    });
+    const node = addNode();
+    await online(node);
+    expect(main.services.hub.clockOffsetOf(node.id)).toBeDefined();
+    await waitFor(() => main.services.hub.clockOffsetOf(node.id) === undefined, 3_000);
+  });
+
+  it('an agent before 0.6.0 is never sent the probe', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 100, resumeWindowMs: WINDOW_MS } });
+    const node = addNode();
+    const peer = await online(node, '0.5.0');
+    const seen: string[] = [];
+    peer.socket.on('message', (raw) => seen.push(decodeControlFrame(raw.toString(), 'main').type));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(seen).not.toContain('time-probe');
+  });
+});
