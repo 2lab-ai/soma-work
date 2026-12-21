@@ -202,6 +202,10 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   둘 다 에이전트 0.4.0부터만 보낸다(`agentAtLeast(…, NODE_CHECKOUT_AGENT_VERSION)`). RN-7의 `read` 질의도 체크아웃 카드면
   `checkout {root, path}`를 지닌다 — 읽는 폴더가 그 체크아웃이고(`dir` · `path`는 그 기준), 노드는 읽기마다 스폰과 같은 확인
   (`checkNodeCheckout`)을 통과한 체크아웃만 읽는다; 이 필드도 0.4.0부터에게만.
+  RN-10a(#1675)는 에이전트 자동 갱신 control `update {version, sha256, size}` → `update-deferred {version}` | `updating {version}`
+  | `update-failed {version, reason}`(고정 코드 `UPDATE_FAILURE_REASONS`)를 더했다 — 에이전트 0.5.0(`NODE_UPDATE_AGENT_VERSION`)부터만
+  보내고, 노드는 턴이 살아 있으면 미루며, 받은 바이트의 크기 · sha256을 프레임과 맞춘 뒤에만 제자리에 둔다(V10.1 검증 실패 업데이트는
+  기존 버전 유지). 새 번들이 `hello`에 닿지 못하면 노드가 이전 번들로 되돌리고 `boot-failed`를 한 번 알린다.
   RN-10b(#1676)가 재접속 이어 붙이기를 더했다: 에이전트 0.6.0(`NODE_RESUME_AGENT_VERSION`)부터 `open-channel`에 `resume`(턴 비밀)이
   실리면 그 턴의 data 연결은 재개 가능한 턴 링크(`packages/remote-node/src/turn-link.ts`)를 나른다 — 연결 위 메시지는 `{"seq":N, …프레임}`
   (방향별 일련번호, 턴 전체에 걸쳐) · `{"type":"resume","lastSeenSeq":N}`(새 연결마다 양쪽이 먼저) · `{"type":"ack","seq":N}`(64프레임 ·
@@ -232,6 +236,10 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | `path-facts` | 메인 → 노드 | `id` · `query` |
 | `path-facts-answer` | 노드 → 메인 | `id` · `answer` |
 | `path-facts-failed` | 노드 → 메인 | `id` · `reason` |
+| `update` | 메인 → 노드 | `version` · `sha256` · `size` |
+| `update-deferred` | 노드 → 메인 | `version` |
+| `updating` | 노드 → 메인 | `version` |
+| `update-failed` | 노드 → 메인 | `version` · `reason` |
 | `resume-turn` | 노드 → 메인 | `sessionKey` · `turnId` · `resume` |
 | `resume-channel` | 메인 → 노드 | `sessionKey` · `turnId` · `channelId` · `token` |
 | `resume-refused` | 메인 → 노드 | `sessionKey` · `turnId` · `reason` |

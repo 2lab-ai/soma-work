@@ -86,6 +86,11 @@ describe('control frames', () => {
       'path-facts': 'main',
       'path-facts-answer': 'node',
       'path-facts-failed': 'node',
+      // RN-10a (#1675) — the agent updates itself.
+      update: 'main',
+      'update-deferred': 'node',
+      updating: 'node',
+      'update-failed': 'node',
       // RN-10b (#1676) — re-attaching a turn after a short drop.
       'resume-turn': 'node',
       'resume-channel': 'main',

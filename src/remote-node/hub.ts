@@ -17,6 +17,11 @@
  *            partial answer taken as whole. A piece for a read this side did not ask for is ignored. A node whose agent
  *            predates the reads (`hello.agentVersion` below `NODE_READS_AGENT_VERSION`) is never sent one: it would take
  *            `read` as a protocol error and end its control connection, and every turn with it (review R1 of #1611).
+ *   updates  RN-10a (#1675) — on the control connection: `update {version, sha256, size}` offers the agent bundle this
+ *            host serves (`agent-updates.ts` decides when — an agent from `NODE_UPDATE_AGENT_VERSION` on, older than
+ *            the served version, with no turn of the node held here), asked after every hello, every end of one of the
+ *            node's turns and every keep-alive round; the node answers `update-deferred` · `updating` · `update-failed`.
+ *            While the node is `updating` (restarting into the new bundle) a new turn is refused as offline.
  *
  * Who gets what:
  * - `revoked` goes only to a node whose registry row is deleted, or that its owner is deleting (a delete ends the
@@ -65,6 +70,7 @@ import {
   NODE_PROCESSES_AGENT_VERSION,
   NODE_READS_AGENT_VERSION,
   NODE_RESUME_AGENT_VERSION,
+  NODE_TURN_AGENT_FLOOR,
   type PathFactsAnswerFrame,
   type PathFactsFailedFrame,
   type ReadFailedFrame,
@@ -73,6 +79,9 @@ import {
   type ResumeTurnFrame,
   type TurnEndedFrame,
   type TurnRef,
+  type UpdateDeferredFrame,
+  type UpdateFailedFrame,
+  type UpdatingFrame,
 } from '@soma/remote-node/control-frames';
 import { newChallengeNonce, verifyNodeAuth } from '@soma/remote-node/node-auth';
 import { MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-read-limits';
@@ -85,6 +94,7 @@ import {
 } from '@soma/remote-node/turn-link';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
+import type { NodeAgentUpdates, NodeUpdateStatus, OfferCause } from './agent-updates';
 import type { RemoteNodeAuditRecord } from './audit';
 import type { RemoteNodeRegistry } from './registry';
 
@@ -214,6 +224,8 @@ export interface HubOptions {
    * services end that turn's powers now, even while its data connection is still open. Not called for a repeat.
    */
   readonly onTurnEnded?: (nodeId: string, sessionKey: string, turnId: string) => void;
+  /** RN-10a (#1675) — when to offer a node's agent the served bundle; absent, no node is offered one. */
+  readonly updates?: NodeAgentUpdates;
   /**
    * RN-10b — a resumable turn's connection was lost (`reconnecting`: the window runs), came back (`resumed`), or the
    * turn's link is over (`ended` — normally, failed, or abandoned; the turn's own end says how). For the card and the
@@ -440,6 +452,7 @@ export class RemoteNodeHub {
   private readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
   private readonly onNodeRevoked?: (nodeId: string) => void;
   private readonly onTurnEnded?: (nodeId: string, sessionKey: string, turnId: string) => void;
+  private readonly updates?: NodeAgentUpdates;
   private readonly onTurnLink?: HubOptions['onTurnLink'];
   private readonly nodes = new Map<string, NodeState>();
   private readonly handshakes = new Set<WebSocket>();
@@ -475,6 +488,7 @@ export class RemoteNodeHub {
     this.onTurnCleared = options.onTurnCleared;
     this.onNodeRevoked = options.onNodeRevoked;
     this.onTurnEnded = options.onTurnEnded;
+    this.updates = options.updates;
     this.onTurnLink = options.onTurnLink;
   }
 
@@ -495,6 +509,54 @@ export class RemoteNodeHub {
   answersProcesses(nodeId: string): boolean {
     const hello = this.nodes.get(nodeId)?.control?.hello;
     return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_PROCESSES_AGENT_VERSION);
+  }
+
+  /**
+   * RN-10a (A52) — whether `nodeId` is online with an agent the main side starts a turn on (`NODE_TURN_AGENT_FLOOR` on).
+   * A node below it is refused a turn before anything is sent.
+   */
+  takesTurns(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_TURN_AGENT_FLOOR);
+  }
+
+  // ── agent updates (RN-10a) ──────────────────────────────────────────────────────────────────────────────────────
+
+  /** RN-10a (#1675) — what became of `nodeId`'s agent update, while this host remembers one (the settings 노드 tab). */
+  updateStatusOf(nodeId: string): NodeUpdateStatus | undefined {
+    return this.updates?.statusOf(nodeId);
+  }
+
+  /**
+   * RN-10a — offer `nodeId`'s agent the served bundle if it is due (`agent-updates.ts`): online with a hello, and idle —
+   * no channel asked for, claimed or open, and no turn whose end it has not confirmed. `cause`: a hello, the end of one
+   * of its turns, or a keep-alive round (only the rounds wait out a deferral). Never throws.
+   */
+  private considerUpdate(nodeId: string, cause: OfferCause): void {
+    if (!this.updates) return;
+    const state = this.nodes.get(nodeId);
+    const control = state?.control;
+    if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) return;
+    const idle =
+      state.pending.size === 0 &&
+      state.claimed.size === 0 &&
+      state.data.size === 0 &&
+      ![...state.turns.values()].some((turn) => !turn.confirmed);
+    try {
+      const offer = this.updates.offer(nodeId, control.hello.agentVersion, idle, cause);
+      if (offer) control.socket.send(encodeControlFrame(offer));
+    } catch (error) {
+      logger.warn('Offering a node its agent update failed', { nodeId, error: (error as Error)?.name });
+    }
+  }
+
+  /** RN-10a — the node's answer to an offer (or its report of a rollback). */
+  private updateAnswered(nodeId: string, frame: UpdateDeferredFrame | UpdatingFrame | UpdateFailedFrame): void {
+    try {
+      this.updates?.answered(nodeId, frame);
+    } catch (error) {
+      logger.warn('A node’s update answer could not be taken', { nodeId, error: (error as Error)?.name });
+    }
   }
 
   // ── path facts with no turn running (RN-9) ────────────────────────────────────────────────────────────────────────
@@ -728,6 +790,13 @@ export class RemoteNodeHub {
           clearTimeout(authTimer);
           this.recordHello(control.nodeId, frame);
           this.reconcileLiveTurns(control.nodeId, frame.liveTurns);
+          // RN-10a — the end of an update it was given, either way; then whether one is due now.
+          try {
+            this.updates?.hello(control.nodeId, frame.agentVersion);
+          } catch (error) {
+            logger.warn('A node’s hello could not be checked against its update', { error: (error as Error)?.name });
+          }
+          this.considerUpdate(control.nodeId, 'hello');
           pingTimer = setInterval(() => this.keepAlive(control as Control), this.timing.pingIntervalMs);
           pingTimer.unref?.();
           logger.info('Remote node online', { nodeId: control.nodeId, agentVersion: frame.agentVersion });
@@ -754,6 +823,12 @@ export class RemoteNodeHub {
         case 'path-facts-failed':
           if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
           this.factsAnswered(control, frame);
+          return;
+        case 'update-deferred':
+        case 'updating':
+        case 'update-failed':
+          if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
+          this.updateAnswered(control.nodeId, frame);
           return;
         case 'resume-turn':
           if (phase !== 'online' || !control) return refuse('protocol', 'protocol: resume-turn before hello');
@@ -797,6 +872,8 @@ export class RemoteNodeHub {
       return;
     }
     if (control.socket.readyState === control.socket.OPEN) control.socket.send(encodeControlFrame({ type: 'ping' }));
+    // RN-10a — a deferral's or a failure's wait may have run out, or a turn ended without a signal this side saw.
+    this.considerUpdate(control.nodeId, 'tick');
   }
 
   /**
@@ -1042,6 +1119,18 @@ export class RemoteNodeHub {
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} is not online`, { offline: true }));
     }
+    // RN-10a (A52) — no turn on an agent below the protocol floor: it may not understand the spawn. Nothing is sent.
+    if (!agentAtLeast(control.hello.agentVersion, NODE_TURN_AGENT_FLOOR)) {
+      return Promise.reject(
+        new HubRefusedError(
+          `node ${nodeId} runs agent ${control.hello.agentVersion}, older than ${NODE_TURN_AGENT_FLOOR} — run the install line on it once more`,
+        ),
+      );
+    }
+    // RN-10a — the node is restarting into a new agent bundle: it is about to go offline; nothing is sent to it.
+    if (this.updates?.statusOf(nodeId)?.phase === 'updating') {
+      return Promise.reject(new HubRefusedError(`node ${nodeId} is updating its agent`, { offline: true }));
+    }
     if (state.pending.size >= this.limits.maxPendingChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} has too many unused channel tokens`));
     }
@@ -1229,6 +1318,7 @@ export class RemoteNodeHub {
       if (turn.confirmed && turn.attached <= 0 && state.turns.get(turnKey(turn.sessionKey, turn.turnId)) === turn) {
         state.turns.delete(turnKey(turn.sessionKey, turn.turnId));
       }
+      this.considerUpdate(claim.nodeId, 'turn-ended');
     });
     // The turn's `exit` with `cleared: true` confirms its end (a later `turn-ended` for it is a repeat). Any other end
     // keeps it until the node's `turn-ended {cleared: true}`.
@@ -1469,6 +1559,7 @@ export class RemoteNodeHub {
     } catch (error) {
       logger.error('Releasing a cleared remote turn failed', { nodeId, error: (error as Error)?.name });
     }
+    this.considerUpdate(nodeId, 'turn-ended');
   }
 
   /**
@@ -1534,6 +1625,8 @@ export class RemoteNodeHub {
     if (!turn) return;
     turn.attempts -= 1;
     if (turn.attempts <= 0 && turn.attached <= 0) state.turns.delete(key);
+    const nodeId = state.control?.nodeId;
+    if (nodeId) this.considerUpdate(nodeId, 'turn-ended');
   }
 
   // ── delete ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1549,6 +1642,7 @@ export class RemoteNodeHub {
     } catch (error) {
       logger.error('Revoking a deleted node’s turn tokens failed', { nodeId, error: (error as Error)?.name });
     }
+    this.updates?.forget(nodeId);
     const state = this.nodes.get(nodeId);
     if (!state) return;
     this.endControl(state, 'node revoked', { revoked: true, close: 'revoked' });

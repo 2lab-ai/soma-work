@@ -8,7 +8,8 @@
  *                                       the node belongs to the token's owner; per-address rate limit
  *   GET    /agent/connect               WebSocket: the node's control connection (`hub.ts`)
  *   GET    /agent/channel/<channelId>   WebSocket: one turn's data connection; `Authorization: Bearer <one-time token>`
- *   GET    /api/remote-nodes            the signed-in person's nodes; an admin in admin mode: everyone's
+ *   GET    /api/remote-nodes            the signed-in person's nodes; an admin in admin mode: everyone's — each with its
+ *                                       agent version and (RN-10a #1675) what became of its agent update, if known
  *   DELETE /api/remote-nodes/:id        the owner, or an admin in admin mode; CSRF — key gone, connections ended now
  *                                       (ended even when the registry write fails; a retry on a deleted node ends
  *                                       them again and answers 200)
@@ -341,6 +342,7 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
 
   const view = (node: RemoteNodeRecord) => {
     const heard = services.hub.lastHeard(node.id);
+    const update = services.hub.updateStatusOf(node.id);
     return {
       id: node.id,
       owner: node.owner,
@@ -354,6 +356,17 @@ export function registerRemoteNodeRoutes(server: FastifyInstance, deps: RemoteNo
       online: services.hub.isOnline(node.id),
       lastSeen: heard !== undefined ? new Date(heard).toISOString() : node.lastSeen,
       createdAt: node.createdAt,
+      // RN-10a (#1675) — the agent version of its last hello, and what became of its agent update (while remembered).
+      ...(node.agentVersion ? { agentVersion: node.agentVersion } : {}),
+      ...(update
+        ? {
+            update: {
+              phase: update.phase,
+              version: update.version,
+              ...(update.reason ? { reason: update.reason } : {}),
+            },
+          }
+        : {}),
     };
   };
 

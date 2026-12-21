@@ -2,7 +2,7 @@
  * The remote-node audit ledger (#1529): one JSON line per registration token handed out, node registered, node
  * deleted, and refusal (a registration, a node login, or a control connection that broke the protocol) — and (#1534)
  * per card placed on a node and per node turn started (who spoke, on whose node) — and (#1646) per card bound to its
- * channel's repository.
+ * channel's repository — and (RN-10a #1675) per step of a node's agent update.
  * `DATA_DIR/remote-node-audit.jsonl`, 0600, opened with O_APPEND and O_NOFOLLOW, synced. No model writes it (`approvalRecordPaths`).
  *
  * Never a value: no token, no key, no signature. The record type has no field for one, and the writer copies only
@@ -49,6 +49,13 @@ export type RemoteNodeAuditAction =
    * the repository `repo` its channel `channel` is mapped to: the one the node turn's git token opens.
    */
   | 'card.repo'
+  /**
+   * RN-10a (#1675) — a step of node `nodeId`'s agent update to `version`: `outcome` offered (`reason` names the version it
+   * runs) · deferred (a turn was live) · updating (checked and in place, restarting) · done (its hello names `version`)
+   * · failed (`reason` is the fixed code — the node's `UPDATE_FAILURE_REASONS`, or the main side's `no-answer` ·
+   * `not-updated`).
+   */
+  | 'node.update'
   /** RN-10b (#1676) — node `nodeId` re-attached its turn in `session` after a connection drop (a new connection in). */
   | 'turn.resume'
   /**
@@ -75,6 +82,10 @@ export interface RemoteNodeAuditRecord {
   channel?: string;
   /** #1646 — `owner/name`: the repository a card is bound to (a name, never a token). */
   repo?: string;
+  /** RN-10a — the agent version an update goes to. */
+  version?: string;
+  /** RN-10a — the step of an update (`node.update`). */
+  outcome?: 'offered' | 'deferred' | 'updating' | 'done' | 'failed';
 }
 
 const FIELDS = [
@@ -88,6 +99,8 @@ const FIELDS = [
   'session',
   'channel',
   'repo',
+  'version',
+  'outcome',
 ] as const;
 const MAX_FIELD = 256;
 

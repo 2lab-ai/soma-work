@@ -48,6 +48,12 @@
  *   ride the turn's data connection as `api` and `rpc` frames. The token opens nothing once the connection is gone.
  *   Its relayed MCP servers (`soma-agent mcp-relay`, #1532) reach the main side the same way (`mcp` frames), and the
  *   main side's file bridge reads files of the turn's folder only (`rpc` `file-read`).
+ * - RN-10a (#1675) — an `update` offer is taken only with no turn live (none here, none recorded on disk): else
+ *   `update-deferred`. The bundle is fetched, checked and put in place by `self-update.ts` (an `open-channel` before the
+ *   swap cancels it — `update-deferred` — and the turn runs); once in place the agent answers `updating` and stops with
+ *   {@link EXIT_UPDATE_RESTART} (its service, or `restart.ts`, starts the new bundle). A bundle on trial passes at its
+ *   first acceptance; one not accepted by its deadline puts the previous bundle back and stops the same way. A rollback
+ *   is reported once, after the next acceptance (`update-failed`);
  * - the node profile (#1533): before the CLI starts, the turn's plugin bundles (by content hash — its cache, or fetched
  *   with `rpc` `profile-read` and checked), an empty project config root of the turn's own (gone with its connection)
  *   and the turn's uploads are made here (`node-profile.ts`); the CLI's arguments get the node's paths for them. A
@@ -72,6 +78,8 @@ import {
   type OpenChannelFrame,
   type PathFactsFrame,
   type TurnRef,
+  type UpdateFailureReason,
+  type UpdateFrame,
 } from '@soma/remote-node/control-frames';
 import { type Frame, fromWireData, isTurnChannelFrame, type RpcFrame } from '@soma/remote-node/frames';
 import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
@@ -94,7 +102,7 @@ import {
   sweepOrphanClis,
 } from './cli-processes';
 import { deleteCredentials, type NodeCredentials } from './credentials';
-import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED } from './exit-codes';
+import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED, EXIT_UPDATE_RESTART } from './exit-codes';
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import { overlapping, pathLinkFolders, runnablePath, TURN_TEMP_ROOTS } from './node-env';
@@ -103,6 +111,7 @@ import { createNodeReadServer } from './node-reads';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { answerPathFacts } from './path-facts';
 import { type AgentPaths, agentHomeOf } from './paths';
+import type { UpdateOutcome } from './self-update';
 import { cliConfigDir, withTurnMirror } from './turn-mirror';
 import { createTurnProcessHost, nodeTurnProcessDeps, type TurnProcessDeps } from './turn-processes';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
@@ -258,6 +267,25 @@ export interface AgentOptions {
   readonly turnProcesses?: TurnProcessDeps;
   /** The sha256 of the bundle this agent runs, reported in `state.json` (review R1 of #1616). */
   readonly bundleSha256?: string;
+  /** RN-10a (#1675) — its own update (absent: offers are answered `not-installed`). */
+  readonly selfUpdate?: AgentSelfUpdate;
+}
+
+/**
+ * RN-10a (#1675) — the agent's own update (`self-update.ts` behind it; tests stand in). Absent: an `update` offer is
+ * answered `update-failed {reason: not-installed}`.
+ */
+export interface AgentSelfUpdate {
+  /** Fetch, check and put the offered bundle in place; `signal` (a turn came) cancels it before the swap. */
+  apply(offer: UpdateFrame, signal: AbortSignal): Promise<UpdateOutcome>;
+  /** This run is a bundle on trial: the main host must accept it by then (ms since the epoch). */
+  readonly trialDeadlineAt?: number;
+  /** The main host accepted this agent: a trial of its bundle passes. */
+  accepted(): void;
+  /** The trial's deadline passed with no acceptance: put the previous bundle back. True when it did. */
+  rollback(): boolean;
+  /** A failed update the main host has not been told of (a rollback) — taken once. */
+  takeReport(): { readonly version: string; readonly reason: UpdateFailureReason } | undefined;
 }
 
 export interface RunningAgent {
@@ -364,6 +392,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
   let accepted: WebSocket | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** RN-10a — the update under way: cancelled by a turn until it is `committed` (the bundle swapped in). */
+  let update: { readonly version: string; readonly controller: AbortController; committed: boolean } | undefined;
+  /** RN-10a — the main host accepted this agent at least once (a trial passes then). */
+  let everAccepted = false;
+  let trialTimer: ReturnType<typeof setTimeout> | undefined;
   let lock: AgentLock | undefined;
   const channels = new Set<FrameChannel>();
   const turns = new Map<string, TurnState>();
@@ -603,6 +636,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
   };
 
   const openChannel = async (frame: OpenChannelFrame) => {
+    // RN-10a — a turn before the swap cancels the update (it answers `update-deferred`); after it, the agent is
+    // restarting into the new bundle and takes no turn (the main side's channel ends with the control connection).
+    if (update?.committed) {
+      log(`channel ${frame.channelId}: the agent is restarting into a new bundle; not opening it`);
+      return;
+    }
+    if (update) {
+      log(`channel ${frame.channelId}: a turn came; the update to ${update.version} waits`);
+      update.controller.abort('turn-came');
+    }
     const runId = newRunId();
     // On disk before its data connection opens: an agent that dies from here on — while it fetches the CLI, say —
     // leaves the next one this turn to report. A turn that cannot be written down gets no data connection (its
@@ -1102,6 +1145,107 @@ export function startAgent(options: AgentOptions): RunningAgent {
     graceTimers.add(timer);
   };
 
+  // ── self-update (RN-10a) ─────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Send on the control connection the main side accepted now, if any (an answer to an offer, or a report). */
+  const sendAccepted = (frame: ControlFrame) => {
+    const socket = accepted;
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(encodeControlFrame(frame));
+  };
+
+  /** An `update` offer: taken only with no turn live (here, or recorded on disk); one at a time. */
+  const offered = (frame: UpdateFrame, send: (frame: ControlFrame) => void) => {
+    if (finishing) return;
+    if (update) {
+      log(`update: an update to ${update.version} is under way; the offer of ${frame.version} is not taken`);
+      return;
+    }
+    const selfUpdate = options.selfUpdate;
+    if (!selfUpdate) {
+      send({ type: 'update-failed', version: frame.version, reason: 'not-installed' });
+      return;
+    }
+    if (turns.size > 0 || ledger.list().length > 0) {
+      log(`update: a turn is live; the update to ${frame.version} waits`);
+      send({ type: 'update-deferred', version: frame.version });
+      return;
+    }
+    const current = { version: frame.version, controller: new AbortController(), committed: false };
+    update = current;
+    log(`update: fetching and checking agent ${frame.version}`);
+    void (async () => {
+      let outcome: UpdateOutcome;
+      try {
+        outcome = await selfUpdate.apply(frame, current.controller.signal);
+      } catch (error) {
+        log(`update: ${(error as Error).message}`);
+        outcome = { ok: false, reason: 'write-failed' };
+      }
+      if (outcome.ok) {
+        current.committed = true;
+        log(`update: agent ${frame.version} is in place; restarting into it`);
+        sendAccepted({ type: 'updating', version: frame.version });
+        void finish(EXIT_UPDATE_RESTART, { updating: true });
+        return;
+      }
+      update = undefined;
+      if (outcome.reason === 'cancelled') {
+        sendAccepted({ type: 'update-deferred', version: frame.version });
+        return;
+      }
+      log(`update: agent ${frame.version} not taken (${outcome.reason}); this one keeps running`);
+      sendAccepted({ type: 'update-failed', version: frame.version, reason: outcome.reason });
+    })();
+  };
+
+  /** Accepted by the main host: a trial of this bundle passes; a rollback not yet reported is reported, once. */
+  const updateOnAccepted = () => {
+    const selfUpdate = options.selfUpdate;
+    if (!selfUpdate) return;
+    if (!everAccepted) {
+      everAccepted = true;
+      if (trialTimer) clearTimeout(trialTimer);
+      try {
+        selfUpdate.accepted();
+      } catch (error) {
+        log(`update: ${(error as Error).message}`);
+      }
+    }
+    let report: ReturnType<AgentSelfUpdate['takeReport']>;
+    try {
+      report = selfUpdate.takeReport();
+    } catch (error) {
+      log(`update: ${(error as Error).message}`);
+    }
+    if (report) {
+      log(`update: reporting that agent ${report.version} did not come up (${report.reason})`);
+      sendAccepted({ type: 'update-failed', version: report.version, reason: report.reason });
+    }
+  };
+
+  /** A bundle on trial not accepted by its deadline: the previous one goes back, and the agent restarts into it. */
+  const armTrial = () => {
+    const deadlineAt = options.selfUpdate?.trialDeadlineAt;
+    if (deadlineAt === undefined) return;
+    trialTimer = setTimeout(
+      () => {
+        trialTimer = undefined;
+        if (everAccepted || finishing) return;
+        let rolledBack = false;
+        try {
+          rolledBack = options.selfUpdate?.rollback() === true;
+        } catch (error) {
+          log(`update: ${(error as Error).message}`);
+        }
+        if (!rolledBack) return;
+        log('update: this bundle did not reach the main host in time; the previous one is back — restarting into it');
+        void finish(EXIT_UPDATE_RESTART, { updating: true });
+      },
+      Math.max(0, deadlineAt - Date.now()),
+    );
+    trialTimer.unref?.();
+  };
+
   const connect = () => {
     if (finishing) return;
     setState('connecting');
@@ -1135,6 +1279,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // RN-10b — the turns whose connection went are asked back first; their reports wait for them.
       resumer.accepted();
       flushTurnEnded();
+      updateOnAccepted();
     };
 
     const heartbeat = setInterval(() => {
@@ -1208,6 +1353,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
           accept();
           answerControlFacts(frame, send);
           return;
+        case 'update':
+          // RN-10a (#1675) — the main side may offer as soon as it has the hello — before its pong to the node's ping.
+          if (!helloSent) return abandon('protocol: update before the challenge');
+          accept();
+          offered(frame, send);
+          return;
         case 'turn-ended-ack':
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');
           acknowledged(frame);
@@ -1246,16 +1397,18 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   // ── stop ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  const finish = (code: number, how: { revoked?: boolean } = {}): Promise<number> => {
+  const finish = (code: number, how: { revoked?: boolean; updating?: boolean } = {}): Promise<number> => {
     if (finishing$) return finishing$;
     finishing = true;
     finishing$ = (async () => {
       try {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         if (retryTimer) clearTimeout(retryTimer);
+        if (trialTimer) clearTimeout(trialTimer);
+        update?.controller.abort('agent-stopping');
         for (const timer of graceTimers) clearTimeout(timer);
         graceTimers.clear();
-        const reason = how.revoked ? 'node revoked' : 'agent stopping';
+        const reason = how.revoked ? 'node revoked' : how.updating ? 'agent updating' : 'agent stopping';
         // RN-10b — nothing is re-attached or lingered on: the resumable turns' links end now.
         resumer.abandonAll(reason);
         for (const channel of [...channels]) channel.close(reason);
@@ -1348,6 +1501,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     }
     await sweep(timing.killGraceMs, 'startup');
     if (finishing) return;
+    armTrial();
     connect();
   })().catch((error) => {
     log(`cannot start: ${(error as Error).message}`);

@@ -26,6 +26,8 @@ import { Logger } from '../logger';
 import { noteNodeTurnLink, notifyNodeOwner } from '../remote-node-dispatch';
 import type { NodeCheckouts, UserNodeDirectory } from '../remote-node-placement';
 import { isNodeDispatchOn } from '../remote-nodes-config';
+import { defaultAgentBundlePath, readAgentBundle } from './agent-bundle';
+import { type AgentUpdateTiming, NodeAgentUpdates } from './agent-updates';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
 import type { ConversationMirror } from './conversation-mirror';
 import { GitCredentials, type GitTokenAuthority, githubAppTokenAuthority, type RevokeOutcome } from './git-credentials';
@@ -109,6 +111,13 @@ export interface RemoteNodeServicesOptions {
    * node card reads and RN-8's conversation mirror need it.
    */
   readonly dispatch?: boolean;
+  /**
+   * RN-10a (#1675) — the agent bundle whose version nodes are offered (default the runtime root's
+   * `dist/agent/soma-agent.mjs`, the one the routes serve).
+   */
+  readonly agentBundlePath?: string;
+  /** RN-10a — the update offers' waits (tests). */
+  readonly agentUpdateTiming?: Partial<AgentUpdateTiming>;
 }
 
 function releaseHeldSession(sessionKey: string, turnId: string): void {
@@ -139,10 +148,23 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     isTurnLive: (binding) => turnTokens.isLive(binding),
     now,
   });
+  // RN-10a (#1675) — a node whose agent is older than the bundle served here is offered it (registration alone is enough:
+  // the hub is up whenever nodes can connect). The version is the one the served bytes name.
+  const agentBundlePath = options.agentBundlePath ?? defaultAgentBundlePath();
+  const updates = new NodeAgentUpdates({
+    served: () => {
+      const bundle = readAgentBundle(agentBundlePath);
+      return bundle?.version ? { version: bundle.version, sha256: bundle.sha256, size: bundle.size } : undefined;
+    },
+    audit,
+    now,
+    ...(options.agentUpdateTiming ? { timing: options.agentUpdateTiming } : {}),
+  });
   const hub = new RemoteNodeHub({
     registry,
     audit,
     now,
+    updates,
     ...(options.hub ? { timing: options.hub } : {}),
     ...(options.limits ? { limits: options.limits } : {}),
     onTurnCleared: options.onTurnCleared ?? releaseHeldSession,
@@ -321,6 +343,8 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
           .filter((n) => n.owner === userId)
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)),
       isOnline: (id) => hub.isOnline(id),
+      // RN-10a (A52) — no turn on an agent below the protocol floor.
+      takesTurns: (id) => hub.takesTurns(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
       checkouts,
     },

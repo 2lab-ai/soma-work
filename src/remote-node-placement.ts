@@ -98,6 +98,11 @@ export interface UserNodeDirectory {
   ownedBy(userId: string): UserNode[];
   /** The node's control connection is up now. */
   isOnline(id: string): boolean;
+  /**
+   * RN-10a (#1675, A52) — the node is online with an agent the main side starts a turn on (`NODE_TURN_AGENT_FLOOR` on).
+   * Absent: every online node does.
+   */
+  takesTurns?(id: string): boolean;
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
   setSandbox(id: string, userId: string, off: boolean): UserNode;
   /** RN-9 (#1540) — allowed roots and checkouts (absent: this host has none to offer). */
