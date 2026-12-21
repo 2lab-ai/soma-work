@@ -209,7 +209,8 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   RN-10b(#1676)가 재접속 이어 붙이기를 더했다: 에이전트 0.6.0(`NODE_RESUME_AGENT_VERSION`)부터 `open-channel`에 `resume`(턴 비밀)이
   실리면 그 턴의 data 연결은 재개 가능한 턴 링크(`packages/remote-node/src/turn-link.ts`)를 나른다 — 연결 위 메시지는 `{"seq":N, …프레임}`
   (방향별 일련번호, 턴 전체에 걸쳐) · `{"type":"resume","lastSeenSeq":N}`(새 연결마다 양쪽이 먼저) · `{"type":"ack","seq":N}`(64프레임 ·
-  256 KiB · 200 ms마다) · `{"type":"end","seq":N,"reason":…}`(채널의 끝, 순서 안에서). 받는 쪽은 마지막 + 1만 받고 그 이하는 버린다(다시
+  256 KiB · 200 ms마다) · `{"type":"end","seq":N,"reason":…}`(채널의 끝, 순서 안에서) · `{"type":"skip","seq":N}`(보낸 쪽이 물린 프레임 —
+  포기한 LLM 교환 · 시한이 지난 호출, 순서 자리만 지키고 아무것도 돌리지 않음, 리뷰 1라운드 #1679). 받는 쪽은 마지막 + 1만 받고 그 이하는 버린다(다시
   보낸 프레임이 두 번 돌지 않음); 보내는 쪽은 ack 전까지 보관(65 536프레임 · 32 MiB — 넘으면 턴 실패). `end` 없이 닫힌 연결은 끊김:
   채널은 열린 채 창 120 s(`RESUME_WINDOW_MS`)를 기다린다. 다시 붙이기는 control `resume-turn` → `resume-channel`(새 1회용 토큰) | `resume-refused`.
 
@@ -292,7 +293,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 폐기(`revoked`) | 유예 없음 — 모든 CLI 세션 즉시 종료, 자격 삭제, 종료 코드 3 | control과 그 노드의 모든 data 연결을 즉시 닫고 미사용 토큰 무효 |
 
 상한 (C8, 숫자 — 넘으면 새 연결 · `open-channel`을 명시적으로 거절하고 도는 턴은 그대로): 노드당 활성 data 연결 32 · 대기 handshake
-8 · 미소비 토큰 8 · 끝이 확인 안 된 턴 256(`hello.liveTurns` 최대와 같음, 밀어내지 않음) · 세션당 끝이 확인 안 된 턴 4(넘으면 그 세션의 새 `open-channel` 거절 — 세션은 한 번에 한 턴이니 턴 경계의 여유분; 메인 자식 레지스트리가 종료보다 먼저 온 확인을 개수로 버리지 않고 간직하는 상한이 이것) (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
+8 · 미소비 토큰 8(RN-10b 재부착 토큰은 세지 않음 — 재개 가능한 턴마다 하나) · 끝이 확인 안 된 턴 256(`hello.liveTurns` 최대와 같음, 밀어내지 않음) · 세션당 끝이 확인 안 된 턴 4(넘으면 그 세션의 새 `open-channel` 거절 — 세션은 한 번에 한 턴이니 턴 경계의 여유분; 메인 자식 레지스트리가 종료보다 먼저 온 확인을 개수로 버리지 않고 간직하는 상한이 이것) (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
 8 MiB, 60 s 넘게 이어지면 그 턴 실패(노드 실행기 `DEFAULT_BACKLOG_HIGH_BYTES` · `DEFAULT_BACKLOG_TIMEOUT_MS`) · CLI를 받는 동안 기다리는
 프레임 16 MiB(받은 메시지 바이트) · 1024개. D5(개인 노드 무제한)는 정책 한도가 없다는 뜻이지 자원 상한이 없다는 뜻이 아니다.
 
