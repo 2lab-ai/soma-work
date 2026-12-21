@@ -13,12 +13,14 @@ import * as path from 'node:path';
 import { findTranscriptPath } from '@soma/slack/pipeline/transcript-sanitizer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  cardTranscriptAccess,
   NODE_FORK_STAGE_STALE_MS,
   type NodeCardMirror,
   nodeCardForkSource,
   setNodeCardMirror,
   sweepStaleNodeForkStages,
 } from '../remote-node-transcripts';
+import { readTranscriptText } from '../session/context-rollback';
 
 const SID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 const TEXT = '{"type":"user","uuid":"u1"}\n{"type":"assistant","uuid":"a1"}\n';
@@ -109,6 +111,24 @@ describe('the summary fork of a node card (RN-8b)', () => {
       reason: 'the copy changed while it was read',
     });
     expect(fs.readdirSync(stageRoot)).toEqual([]);
+  });
+
+  // Review R2 of #1680 (L2) — exactly the proven file (`projects/node/<id>.jsonl`), never a search: a newer copy of the
+  // same session id in another project folder is not what the mirror proved.
+  it('a newer same-id copy in another project folder is neither read nor forked — only the proven file', async () => {
+    const decoy = path.join(mirrorDir, 'projects', 'decoy');
+    fs.mkdirSync(decoy, { recursive: true });
+    fs.writeFileSync(path.join(decoy, `${SID}.jsonl`), 'X'.repeat(500));
+    const later = Date.now() / 1000 + 3600;
+    fs.utimesSync(path.join(decoy, `${SID}.jsonl`), later, later);
+    setNodeCardMirror(mirrorOf(proven()));
+    const access = await cardTranscriptAccess(NODE_CARD, readTranscriptText);
+    if (access.kind !== 'readable') throw new Error('not readable');
+    expect(access.read(SID)).toBe(TEXT);
+    const source = await nodeCardForkSource(NODE_CARD, { stageRoot });
+    if (source.kind !== 'staged') throw new Error('not staged');
+    expect(readTranscriptText(SID, source.configDir)).toBe(TEXT);
+    source.release();
   });
 
   it('a link in place of the copy is not followed', async () => {

@@ -97,7 +97,8 @@ describe('RN-8 — where a card’s conversation is read on the main host', () =
     expect(readCardTranscript(NODE_CARD, read)).toBeUndefined();
     setNodeCardMirror(stub({ complete: true, configDir: '/m', files: FILES }));
     expect(readCardTranscript(NODE_CARD, read)).toBe('text from /m 120');
-    expect(read).toHaveBeenLastCalledWith(SID, '/m', 120);
+    // Review R2 of #1680 (L2) — exactly the mirror's project folder, never a search across folders.
+    expect(read).toHaveBeenLastCalledWith(SID, '/m', 120, 'node');
     expect(readCardTranscript({ nodePlacement: NODE_CARD.nodePlacement }, read)).toBeUndefined();
   });
 });

@@ -20,7 +20,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { decodeContextAnchor } from '@soma/slack/context-anchor';
-import { findTranscriptPath } from '@soma/slack/pipeline/transcript-sanitizer';
 
 /** One proven file: no byte past `size` is read; a new `start` means the copy began again from its first byte. */
 export interface ProvenFile {
@@ -44,6 +43,13 @@ export interface NodeCardMirror {
 }
 
 let mirror: NodeCardMirror | undefined;
+
+/**
+ * Review R2 of #1680 (L2) — the mirror's one project folder (`conversation-mirror.ts` keeps a node's copies in
+ * `projects/node/`): a node card's transcript is read and forked from exactly `projects/node/<id>.jsonl`, never found by
+ * a search across project folders (which takes the newest file of that id anywhere).
+ */
+export const MIRROR_PROJECT = 'node';
 
 /** The daemon installs the mirror at boot (both switches on); undefined removes it (tests). */
 export function setNodeCardMirror(next: NodeCardMirror | undefined): void {
@@ -113,7 +119,7 @@ export async function transcriptSourceOfAsync(
  */
 export function readCardTranscript(
   card: CardLike | undefined,
-  read: (sessionId: string, configDir?: string, limitBytes?: number) => string | undefined,
+  read: (sessionId: string, configDir?: string, limitBytes?: number, project?: string) => string | undefined,
 ): string | undefined {
   const sessionId = card?.sessionId;
   if (!sessionId) return undefined;
@@ -121,7 +127,7 @@ export function readCardTranscript(
   if (source.kind === 'unavailable') return undefined;
   if (source.kind === 'main') return read(sessionId);
   const proven = source.files.get(`${sessionId}.jsonl`);
-  return proven ? read(sessionId, source.configDir, proven.size) : undefined;
+  return proven ? read(sessionId, source.configDir, proven.size, MIRROR_PROJECT) : undefined;
 }
 
 /** A node's view of one session for the cost and usage readers (N6): its proven files, or null when not proven. */
@@ -177,7 +183,7 @@ export type CardTranscriptAccess =
  */
 export async function cardTranscriptAccess(
   card: CardLike | undefined,
-  read: (sessionId: string, configDir?: string, limitBytes?: number) => string | undefined,
+  read: (sessionId: string, configDir?: string, limitBytes?: number, project?: string) => string | undefined,
 ): Promise<CardTranscriptAccess> {
   const placement = card?.nodePlacement;
   if (placement !== undefined && placement !== null && !mirror) return { kind: 'unsupported' };
@@ -194,7 +200,7 @@ export async function cardTranscriptAccess(
       const name = `${sessionId}.jsonl`;
       const proven = sessionId === own ? source.files.get(name) : undefined;
       if (!proven) return undefined;
-      const text = read(sessionId, source.configDir, proven.size);
+      const text = read(sessionId, source.configDir, proven.size, MIRROR_PROJECT);
       // Review R1 of #1680 (K1) — the proof was taken before other work was awaited: a node turn that took the session
       // since then rewrites the copy. Checked right after the read (no await between): refused with the mirror's reason.
       const lost = proofLost(of.proven(q.nodeId, q.sessionId, q.holds), name, proven);
@@ -305,8 +311,11 @@ export async function nodeCardForkSource(
   }
   const sessionId = card?.sessionId as string;
   const proven = source.files.get(`${sessionId}.jsonl`);
-  const from = proven ? findTranscriptPath(sessionId, source.configDir) : null;
-  if (!proven || !from) return { kind: 'unproven', reason: 'the proven copy holds no transcript of this session' };
+  // Review R2 of #1680 (L2) — exactly the proven file (a plain file, not a link), never a search.
+  const from = path.join(source.configDir, 'projects', MIRROR_PROJECT, `${sessionId}.jsonl`);
+  if (!proven || !isPlainFile(from)) {
+    return { kind: 'unproven', reason: 'the proven copy holds no transcript of this session' };
+  }
   const root = fs.mkdtempSync(path.join(opts.stageRoot ?? os.tmpdir(), STAGE_PREFIX));
   const release = () => fs.rmSync(root, { recursive: true, force: true });
   try {
@@ -327,6 +336,14 @@ export async function nodeCardForkSource(
   } catch (error) {
     release();
     return { kind: 'unproven', reason: `the proven copy could not be staged (${(error as Error)?.message ?? error})` };
+  }
+}
+
+function isPlainFile(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isFile();
+  } catch {
+    return false;
   }
 }
 

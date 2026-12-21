@@ -378,7 +378,12 @@ export interface SlackHandlerOptions {
    * reads to tell whether a message a restart cut had reached the model
    * (`redeliverRestartCutFollowups`). Defaults to the SDK's `.jsonl`.
    */
-  followupTranscriptReader?: (sessionId: string, configDir?: string, limitBytes?: number) => string | undefined;
+  followupTranscriptReader?: (
+    sessionId: string,
+    configDir?: string,
+    limitBytes?: number,
+    project?: string,
+  ) => string | undefined;
   /**
    * When the boot checks again for rows a restart put back in line that are
    * still waiting in an idle session (`sweepRestartRequeuedFollowups`).
@@ -818,6 +823,7 @@ export class SlackHandler {
     sessionId: string,
     configDir?: string,
     limitBytes?: number,
+    project?: string,
   ) => string | undefined;
   /** The startup reconcile has run (or was deliberately skipped) — see {@link reconcileFollowupSessionsOnce}. */
   private followupReconciled?: boolean;
@@ -1836,8 +1842,10 @@ export class SlackHandler {
         if (transcript === null) {
           try {
             // RN-8 — a node card's from its node's proven mirror (none: not read, the row is sent again).
-            transcript = readCardTranscript(live, (sid, dir, limit) =>
-              dir === undefined ? this.readFollowupTranscript(sid) : this.readFollowupTranscript(sid, dir, limit),
+            transcript = readCardTranscript(live, (sid, dir, limit, project) =>
+              dir === undefined
+                ? this.readFollowupTranscript(sid)
+                : this.readFollowupTranscript(sid, dir, limit, project),
             );
           } catch {
             transcript = undefined;
