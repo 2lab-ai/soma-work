@@ -71,7 +71,7 @@ import { newChallengeNonce, verifyNodeAuth } from '@soma/remote-node/node-auth';
 import { MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-read-limits';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
-import type { NodeAgentUpdates, NodeUpdateStatus } from './agent-updates';
+import type { NodeAgentUpdates, NodeUpdateStatus, OfferCause } from './agent-updates';
 import type { RemoteNodeAuditRecord } from './audit';
 import type { RemoteNodeRegistry } from './registry';
 
@@ -459,9 +459,10 @@ export class RemoteNodeHub {
 
   /**
    * RN-10a — offer `nodeId`'s agent the served bundle if it is due (`agent-updates.ts`): online with a hello, and idle —
-   * no channel asked for, claimed or open, and no turn whose end it has not confirmed. Never throws.
+   * no channel asked for, claimed or open, and no turn whose end it has not confirmed. `cause`: a hello, the end of one
+   * of its turns, or a keep-alive round (only the rounds wait out a deferral). Never throws.
    */
-  private considerUpdate(nodeId: string): void {
+  private considerUpdate(nodeId: string, cause: OfferCause): void {
     if (!this.updates) return;
     const state = this.nodes.get(nodeId);
     const control = state?.control;
@@ -472,7 +473,7 @@ export class RemoteNodeHub {
       state.data.size === 0 &&
       ![...state.turns.values()].some((turn) => !turn.confirmed);
     try {
-      const offer = this.updates.offer(nodeId, control.hello.agentVersion, idle);
+      const offer = this.updates.offer(nodeId, control.hello.agentVersion, idle, cause);
       if (offer) control.socket.send(encodeControlFrame(offer));
     } catch (error) {
       logger.warn('Offering a node its agent update failed', { nodeId, error: (error as Error)?.name });
@@ -725,7 +726,7 @@ export class RemoteNodeHub {
           } catch (error) {
             logger.warn('A node’s hello could not be checked against its update', { error: (error as Error)?.name });
           }
-          this.considerUpdate(control.nodeId);
+          this.considerUpdate(control.nodeId, 'hello');
           pingTimer = setInterval(() => this.keepAlive(control as Control), this.timing.pingIntervalMs);
           pingTimer.unref?.();
           logger.info('Remote node online', { nodeId: control.nodeId, agentVersion: frame.agentVersion });
@@ -798,7 +799,7 @@ export class RemoteNodeHub {
     }
     if (control.socket.readyState === control.socket.OPEN) control.socket.send(encodeControlFrame({ type: 'ping' }));
     // RN-10a — a deferral's or a failure's wait may have run out, or a turn ended without a signal this side saw.
-    this.considerUpdate(control.nodeId);
+    this.considerUpdate(control.nodeId, 'tick');
   }
 
   /**
@@ -1194,7 +1195,7 @@ export class RemoteNodeHub {
       if (turn.confirmed && turn.attached <= 0 && state.turns.get(turnKey(turn.sessionKey, turn.turnId)) === turn) {
         state.turns.delete(turnKey(turn.sessionKey, turn.turnId));
       }
-      this.considerUpdate(claim.nodeId);
+      this.considerUpdate(claim.nodeId, 'turn-ended');
     });
     // The turn's `exit` with `cleared: true` confirms its end (a later `turn-ended` for it is a repeat). Any other end
     // keeps it until the node's `turn-ended {cleared: true}`.
@@ -1270,7 +1271,7 @@ export class RemoteNodeHub {
     } catch (error) {
       logger.error('Releasing a cleared remote turn failed', { nodeId, error: (error as Error)?.name });
     }
-    this.considerUpdate(nodeId);
+    this.considerUpdate(nodeId, 'turn-ended');
   }
 
   /**
@@ -1337,7 +1338,7 @@ export class RemoteNodeHub {
     turn.attempts -= 1;
     if (turn.attempts <= 0 && turn.attached <= 0) state.turns.delete(key);
     const nodeId = state.control?.nodeId;
-    if (nodeId) this.considerUpdate(nodeId);
+    if (nodeId) this.considerUpdate(nodeId, 'turn-ended');
   }
 
   // ── delete ─────────────────────────────────────────────────────────────────────────────────────────────────────

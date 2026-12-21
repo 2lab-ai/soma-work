@@ -7,8 +7,10 @@
  *   offered    only to an agent from `NODE_UPDATE_AGENT_VERSION` on (an older one ends its control connection on the
  *              frame — it keeps the install line), older than the served version (never a downgrade), and only while
  *              the node has no live turn; one offer at a time
- *   deferred   the node had a turn after all (one came while it fetched): offered again once it is idle — after a wait
- *              that doubles from {@link AgentUpdateTiming.deferRetryMs} up to {@link AgentUpdateTiming.deferMaxMs}
+ *   deferred   the node had a turn after all (one came while it fetched): offered again as soon as its last turn ends
+ *              or at its next hello (review round 1 of #1678, F2); the keep-alive rounds alone wait — the wait doubles
+ *              from {@link AgentUpdateTiming.deferRetryMs} up to {@link AgentUpdateTiming.deferMaxMs} (a node that
+ *              defers for a turn this side cannot see is not asked every round)
  *   updating   checked and in place on the node; it restarts. Its next hello naming the version is `done`; one naming
  *              the old version is `failed (not-updated)` — refined by the node's own report (`boot-failed`) when it sends
  *              one after its rollback
@@ -36,6 +38,12 @@ export interface ServedAgent {
 }
 
 export type NodeUpdatePhase = 'offered' | 'deferred' | 'updating' | 'updated' | 'failed';
+
+/**
+ * Why the hub asks: the node's `hello`, the end of one of its turns (`turn-ended` — it may be idle now), or a keep-alive
+ * round (`tick`). A deferral's wait holds back only the rounds; a failure's back-off holds back all three.
+ */
+export type OfferCause = 'hello' | 'turn-ended' | 'tick';
 
 /** What the settings 노드 tab shows next to a node. */
 export interface NodeUpdateStatus {
@@ -114,9 +122,9 @@ export class NodeAgentUpdates {
 
   /**
    * The `update` to send `nodeId` now, or undefined. `agentVersion` is its live hello's; `idle`: the hub holds no turn
-   * of it (no channel asked for, open, or not confirmed ended).
+   * of it (no channel asked for, open, or not confirmed ended); `cause`: why the hub asks.
    */
-  offer(nodeId: string, agentVersion: string, idle: boolean): UpdateFrame | undefined {
+  offer(nodeId: string, agentVersion: string, idle: boolean, cause: OfferCause = 'tick'): UpdateFrame | undefined {
     let served: ServedAgent | undefined;
     try {
       served = this.served();
@@ -139,7 +147,9 @@ export class NodeAgentUpdates {
       if (now - entry.at < this.timing.restartTimeoutMs) return undefined;
       this.fail(nodeId, entry, 'not-updated');
     }
-    if (entry && now < entry.retryAt) return undefined;
+    // A deferral waits only for its turn to end: the node's last turn ending (or its next hello) offers again at once.
+    const waitsOut = entry?.phase !== 'deferred' || cause === 'tick';
+    if (entry && waitsOut && now < entry.retryAt) return undefined;
     if (!idle) return undefined;
     const next: Entry = {
       version: served.version,

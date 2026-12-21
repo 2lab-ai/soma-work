@@ -99,6 +99,31 @@ describe('RN-10a — the node’s answer', () => {
     ]);
   });
 
+  // Review round 1 of #1678 (F2) — with the production waits: the node's last turn ending (or its next hello) offers the
+  // update at once; only the keep-alive rounds wait out the deferral.
+  it('deferred: offered at once when the node’s last turn ends, or at its next hello — the rounds alone wait', () => {
+    const prod = new NodeAgentUpdates({
+      served: () => served,
+      audit: (record) => audits.push(record),
+      now: () => clock,
+    });
+    expect(prod.offer('node_a', '0.5.0', true)).toEqual(OFFER);
+    prod.answered('node_a', { type: 'update-deferred', version: '0.5.1' });
+    // A keep-alive round, idle: the deferral's wait holds (a node that defers for what this side cannot see).
+    expect(prod.offer('node_a', '0.5.0', true)).toBeUndefined();
+    expect(prod.offer('node_a', '0.5.0', true, 'tick')).toBeUndefined();
+    // The turn ends — the node is idle: offered now.
+    expect(prod.offer('node_a', '0.5.0', true, 'turn-ended')).toEqual(OFFER);
+    prod.answered('node_a', { type: 'update-deferred', version: '0.5.1' });
+    expect(prod.offer('node_a', '0.5.0', true, 'hello')).toEqual(OFFER);
+    // A turn end with the node still busy offers nothing; a failure's back-off is never skipped.
+    prod.answered('node_a', { type: 'update-deferred', version: '0.5.1' });
+    expect(prod.offer('node_a', '0.5.0', false, 'turn-ended')).toBeUndefined();
+    prod.answered('node_a', { type: 'update-failed', version: '0.5.1', reason: 'download-failed' });
+    expect(prod.offer('node_a', '0.5.0', true, 'turn-ended')).toBeUndefined();
+    expect(prod.offer('node_a', '0.5.0', true, 'hello')).toBeUndefined();
+  });
+
   it('updating, then the next hello on the served version: done', () => {
     updates.offer('node_a', '0.5.0', true);
     updates.answered('node_a', { type: 'updating', version: '0.5.1' });

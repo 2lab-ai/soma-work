@@ -183,13 +183,7 @@ describe('RN-10a — the hub offers the served agent', () => {
   });
 
   it('deferred because a turn came: no offer while the turn runs; offered once it ends (exit confirmed, data closed)', async () => {
-    await main.close();
-    main = await startRoutesServer({
-      dataDir,
-      bundlePath,
-      hub: { pingIntervalMs: 100 },
-      agentUpdateTiming: { deferRetryMs: 0 },
-    });
+    // Review round 1 of #1678 (F2): the production waits — the deferral's minute does not hold back the turn-end offer.
     const node = addNode();
     const peer = await connect(node);
     await peer.next('update');
