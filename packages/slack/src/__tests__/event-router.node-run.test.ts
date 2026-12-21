@@ -19,4 +19,19 @@ describe('withoutHostOnlyFields — nodeRun', () => {
     expect(clean.routeContext).toEqual({ verbatimPrompt: true });
     expect(event.routeContext.nodeRun).toBe('node_theirs');
   });
+
+  // #1665 — a scheduled job's new card stays on the main host unless its job opted into the node: only the cron
+  // scheduler (the host) says so, never a Slack event.
+  it('drops a Slack event’s claim that a cron job opted into the node (cronRunsOnNode)', () => {
+    const event = {
+      user: 'U1',
+      channel: 'C1',
+      ts: '1.1',
+      text: 'hi',
+      routeContext: { cronRunsOnNode: true, cronFire: true },
+    };
+    const clean = withoutHostOnlyFields(event) as Record<string, any>;
+    expect(clean.routeContext).toEqual({ cronFire: true });
+    expect(event.routeContext.cronRunsOnNode).toBe(true);
+  });
 });

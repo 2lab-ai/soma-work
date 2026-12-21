@@ -284,6 +284,16 @@ describe('CronStorage.updateJob', () => {
     expect(cleared!.threadTs).toBeNull();
   });
 
+  it('#1665 — sets runOn node, keeps it across other edits, and clears it with null (absent = main)', () => {
+    seed();
+    const set = storage.updateJob('U_OWNER', 'job-a', { runOn: 'node' });
+    expect(set!.runOn).toBe('node');
+    expect(storage.updateJob('U_OWNER', 'job-a', { prompt: 'other' })!.runOn).toBe('node');
+    const cleared = storage.updateJob('U_OWNER', 'job-a', { runOn: null });
+    expect(cleared!.runOn).toBeUndefined();
+    expect('runOn' in storage.getJobsByOwner('U_OWNER')[0]).toBe(false);
+  });
+
   it('clears mode with null and sets fastlane', () => {
     seed({ mode: 'fastlane' });
     const cleared = storage.updateJob('U_OWNER', 'job-a', { mode: null });

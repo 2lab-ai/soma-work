@@ -9,7 +9,8 @@
  *   own card on the admin's own node) stays as it is.
  * - Where a new card's first turn runs is decided once, at the ingress gate ({@link NodeRunPlanner.plan}): the node a
  *   person chose for a waiting card (내 맥에서 실행 — `runWaitingCardOnNode`, the replay carries it) or their default
- *   run location (`node default`, the settings page). The plan rides the event as `routeContext.nodeRun` (host-only —
+ *   run location (`node default`, the settings page) — not for a new card a cron fire opens, unless its job opted into
+ *   the node (#1665, `runOn: 'node'`). The plan rides the event as `routeContext.nodeRun` (host-only —
  *   a Slack event's is dropped at the door) and the session initializer places the new session before its first turn
  *   ({@link NodeRunPlanner.placeNewCard}).
  * - D5: a node card's turn is outside the person's task-queue limit and holds no slot (`offLimit`); no CPU cap on it
@@ -776,6 +777,12 @@ export function offlineNoticeText(nodeName: string): string {
   return `⚠️ 노드 *${nodeName}*가 오프라인이라 이 카드는 메인에서 실행합니다 (메인의 작업 한도가 적용됩니다).`;
 }
 
+/** #1665 — a cron fire whose job did not opt into the node: its new card is not placed by the default run location. */
+function cronFireStaysOnMain(event: PlanEvent): boolean {
+  const route = event.routeContext;
+  return route?.cronFire === true && route.cronRunsOnNode !== true;
+}
+
 function withNodeRun<E extends PlanEvent>(event: E, nodeId: string | undefined): E {
   const route = { ...(event.routeContext ?? {}) } as Record<string, unknown>;
   if (nodeId === undefined) {
@@ -874,6 +881,10 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       }
       // A request that waited in the line was a main card when it lined up: it stays one.
       if (input.admitted) return main;
+      // #1665 (owner decision pin-main) — a scheduled job's fire opens its new card on the main host whatever the
+      // owner's default run location says: a node card's token covers one repository and it has no main-host files.
+      // Only a job that opted into the node (`runOn: 'node'` → host-only `cronRunsOnNode`) follows the default.
+      if (cronFireStaysOnMain(event)) return main;
       let preferred: string | undefined;
       try {
         preferred = deps.defaults.get(input.userId);

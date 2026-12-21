@@ -374,10 +374,17 @@ export const HOST_ONLY_EVENT_FIELDS = [
  * 관리자 모드, which the #767 gate lets run without the owner), (#1533) `admittedReplay` (a node card's emergency
  * /compact replay of a turn the gate already let through) and (#1535) `nodeRun` (the node the host planned a new card's
  * first turn onto — its owner's own, checked at the gate) and `mainFallback` (the line handing back a node card's request
- * when the card fell back to main, review round 2 of #1571). A Slack event never carries them; one that did is not
- * trusted (review R1).
+ * when the card fell back to main, review round 2 of #1571) and (#1665) `cronRunsOnNode` (a cron job opted into the
+ * node: its fire's new card follows the owner's default run location). A Slack event never carries them; one that did
+ * is not trusted (review R1).
  */
-export const HOST_ONLY_ROUTE_FIELDS = ['adminModeInstruction', 'admittedReplay', 'nodeRun', 'mainFallback'] as const;
+export const HOST_ONLY_ROUTE_FIELDS = [
+  'adminModeInstruction',
+  'admittedReplay',
+  'nodeRun',
+  'mainFallback',
+  'cronRunsOnNode',
+] as const;
 
 /** The event without the host-only fields (the same object when it has none). */
 export function withoutHostOnlyFields<T extends object>(event: T): T {

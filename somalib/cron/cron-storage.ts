@@ -21,6 +21,12 @@ export type CronMode = 'default' | 'fastlane';
 /** Where cron results are delivered. */
 export type CronTarget = 'channel' | 'thread' | 'dm';
 
+/**
+ * #1665 — where a fire that opens a NEW card runs it, on a host with remote nodes: `main` (the default — stored as no
+ * field) keeps it on the main host whatever the owner's default run location says; `node` follows that default.
+ */
+export type CronRunOn = 'main' | 'node';
+
 /** Model override config attached to a cron job. */
 export interface CronModelConfig {
   /**
@@ -72,6 +78,13 @@ export interface CronJob {
   modelConfig?: CronModelConfig;
   /** Delivery target. Omitted = 'channel' (new channel message). */
   target?: CronTarget;
+  /**
+   * #1665 — where a fire that opens a new card runs it. Omitted = main: a node card's token covers one repository and
+   * it has no main-host files, so a scheduled job stays on the main host even when the owner's default run location
+   * is their node. `node` follows the owner's default run location. A fire into a card that exists runs where that
+   * card runs. Read strictly (`=== 'node'`): any other value is main.
+   */
+  runOn?: CronRunOn;
   /**
    * Non-owner uids the owner allowed to fire this job on demand (`cron run` /
    * the ▶ card button). The fire still runs with OWNER identity — the allowlist
@@ -128,6 +141,8 @@ export interface CronJobPatch {
   mode?: CronMode | null;
   modelConfig?: CronModelConfig | null;
   target?: CronTarget | null;
+  /** #1665 — `null` drops the opt-in (a fire's new card runs on the main host). */
+  runOn?: CronRunOn | null;
   /** `null` clears every on-demand run grant. */
   runAllowlist?: string[] | null;
   /** `null` drops the condition (the job always fires). Validated by the caller (compileCronCondition). */
@@ -314,6 +329,10 @@ export class CronStorage {
     if (patch.target !== undefined) {
       if (patch.target === null) delete job.target;
       else job.target = patch.target;
+    }
+    if (patch.runOn !== undefined) {
+      if (patch.runOn === null) delete job.runOn;
+      else job.runOn = patch.runOn;
     }
     if (patch.runAllowlist !== undefined) {
       if (patch.runAllowlist === null) delete job.runAllowlist;
