@@ -711,10 +711,8 @@ export async function resolveArchivedCardResume(
   }
   const refused = provenanceRefusal(archived, opts);
   if (refused) return refused;
-  const source = await transcriptSourceOfAsync({
-    nodePlacement: archived.nodePlacement,
-    sessionId: archived.sessionId,
-  });
+  // The archive keeps no context anchor: the copy is proven complete (sealed); the node's own file is what resumes.
+  const source = await transcriptSourceOfAsync(archived);
   if (source.kind === 'unavailable') {
     return { ok: false, code: 'mirror_unproven', message: mirrorUnprovenText(source.reason) };
   }
