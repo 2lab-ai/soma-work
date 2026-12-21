@@ -162,6 +162,16 @@ describe('RN-10b — the agent re-attaches a turn whose connection was lost', ()
     expect(t.finished).toEqual([REF]);
   });
 
+  it('busy while any turn link is not done (RN-10a takes no update then)', () => {
+    const t = setup();
+    expect(t.resumer.busy()).toBe(false);
+    const f = fakeLink();
+    t.resumer.add(REF, SECRET, f.link);
+    expect(t.resumer.busy()).toBe(true);
+    f.to('finished');
+    expect(t.resumer.busy()).toBe(false);
+  });
+
   it('an answer for a turn this agent does not hold is ignored; abandonAll ends every turn now', () => {
     const t = setup();
     const f = fakeLink();

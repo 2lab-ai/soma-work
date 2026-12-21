@@ -54,6 +54,8 @@ export interface TurnResumer {
   add(ref: TurnRef, secret: string, link: TurnLink): void;
   /** Whether the turn's link is not yet finished (its report waits). */
   holds(ref: TurnRef): boolean;
+  /** Whether any turn link is not yet finished (RN-10a: no update is taken then). */
+  busy(): boolean;
   /** The main side accepted a control connection: every detached turn is asked back on it. */
   accepted(): void;
   /** The accepted control connection is gone: every link detaches, nothing is asked until the next one. */
@@ -145,6 +147,10 @@ export function createTurnResumer(options: TurnResumerOptions): TurnResumer {
     holds(ref) {
       const entry = entries.get(keyOf(ref));
       return entry !== undefined && entry.link.state !== 'finished';
+    },
+    busy() {
+      for (const entry of entries.values()) if (entry.link.state !== 'finished') return true;
+      return false;
     },
     accepted() {
       online = true;

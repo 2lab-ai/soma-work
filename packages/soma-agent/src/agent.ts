@@ -1165,7 +1165,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       send({ type: 'update-failed', version: frame.version, reason: 'not-installed' });
       return;
     }
-    if (turns.size > 0 || ledger.list().length > 0) {
+    // RN-10b — a turn link not yet done (a turn waiting to be re-attached, or its last frames on their way) is live too.
+    if (turns.size > 0 || ledger.list().length > 0 || resumer.busy()) {
       log(`update: a turn is live; the update to ${frame.version} waits`);
       send({ type: 'update-deferred', version: frame.version });
       return;

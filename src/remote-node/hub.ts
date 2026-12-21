@@ -529,7 +529,8 @@ export class RemoteNodeHub {
 
   /**
    * RN-10a — offer `nodeId`'s agent the served bundle if it is due (`agent-updates.ts`): online with a hello, and idle —
-   * no channel asked for, claimed or open, and no turn whose end it has not confirmed. `cause`: a hello, the end of one
+   * no channel asked for, claimed or open, no turn whose end it has not confirmed, and (RN-10b) no turn link not yet
+   * done (a turn waiting for its connection to come back, or one whose last frames are still on their way). `cause`: a hello, the end of one
    * of its turns, or a keep-alive round (only the rounds wait out a deferral). Never throws.
    */
   private considerUpdate(nodeId: string, cause: OfferCause): void {
@@ -541,6 +542,7 @@ export class RemoteNodeHub {
       state.pending.size === 0 &&
       state.claimed.size === 0 &&
       state.data.size === 0 &&
+      state.resumables.size === 0 &&
       ![...state.turns.values()].some((turn) => !turn.confirmed);
     try {
       const offer = this.updates.offer(nodeId, control.hello.agentVersion, idle, cause);
@@ -1366,6 +1368,8 @@ export class RemoteNodeHub {
         turn.attached -= 1;
         if (turn.confirmed && turn.attached <= 0 && state.turns.get(key) === turn) state.turns.delete(key);
         this.tellTurnLink(claim.nodeId, entry, 'ended');
+        // RN-10a × RN-10b — a resumable turn is over when its link is: a deferred update may go now.
+        this.considerUpdate(claim.nodeId, 'turn-ended');
       }
     });
     link.onFrame((frame) => {

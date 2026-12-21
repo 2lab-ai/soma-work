@@ -243,8 +243,9 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     const current = link;
     link = undefined;
     ready = false;
-    setState('finished', reason);
+    // The connection goes first, so whoever hears `finished` sees it gone too (the hub: the node idle now).
     current?.close(reason);
+    setState('finished', reason);
   };
 
   /** The listeners learn `reason` (unless they already know the channel is over), and the link ends now. */
