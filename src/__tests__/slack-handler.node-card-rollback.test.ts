@@ -49,7 +49,16 @@ function mirrorOf(
   sync: ReturnType<NodeCardMirror['proven']>,
   checked: ReturnType<NodeCardMirror['proven']> = sync,
 ): NodeCardMirror {
-  return { proven: () => sync, prove: async () => checked, onSettled: () => undefined };
+  // As the real mirror: `sync` until the record is checked, then what the check found.
+  let now = sync;
+  return {
+    proven: () => now,
+    prove: async () => {
+      now = checked;
+      return checked;
+    },
+    onSettled: () => undefined,
+  };
 }
 
 beforeEach(() => {
@@ -89,6 +98,29 @@ describe('the dashboard’s rollback on a node card (RN-8b)', () => {
     expect(saves).toBe(0);
     // Cancel reads nothing.
     expect(await request({ cancel: true })).toEqual({ ok: true, cancelled: false });
+  });
+
+  // Review R1 of #1680 (K1) — the copy taken by a node turn between the proof and the read: refused (the route's 409).
+  it('a copy taken by a turn after the proof: points and the request are refused with the mirror’s reason', async () => {
+    const files = new Map([[`${SID}.jsonl`, { size: Buffer.byteLength(TRANSCRIPT), start: 's1' }]]);
+    let checked = false;
+    setNodeCardMirror({
+      proven: () =>
+        checked ? { complete: false, reason: 'a turn of this card is running' } : { complete: true, configDir, files },
+      prove: async () => {
+        checked = true;
+        return { complete: true, configDir, files };
+      },
+      onSettled: () => undefined,
+    });
+    await expect(points()).rejects.toThrow(
+      '노드 카드의 대화 미러가 아직 증명되지 않음 — a turn of this card is running',
+    );
+    checked = false;
+    await expect(request({ anchor: A(2), label: 'l', source: 'input' })).rejects.toBeInstanceOf(
+      NodeCardMirrorUnprovenError,
+    );
+    expect(session.pendingRewind).toBeUndefined();
   });
 
   it('a proven copy after a main restart: the points come from it and the rollback waits for the next node turn', async () => {

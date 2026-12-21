@@ -83,6 +83,28 @@ describe('the summary fork of a node card (RN-8b)', () => {
     expect(fs.readdirSync(stageRoot)).toEqual([]);
   });
 
+  // Review R1 of #1680 (K1) — the copy is checked against the proof once it is staged: started again meanwhile → no fork.
+  it('a copy started again while it was staged: not staged, with the reason — nothing left behind', async () => {
+    let calls = 0;
+    setNodeCardMirror({
+      proven: () => proven(),
+      prove: async () =>
+        ++calls === 1
+          ? proven()
+          : {
+              complete: true,
+              configDir: mirrorDir,
+              files: new Map([[`${SID}.jsonl`, { size: Buffer.byteLength(TEXT), start: 's2' }]]),
+            },
+      onSettled: () => undefined,
+    });
+    expect(await nodeCardForkSource(NODE_CARD, { stageRoot })).toEqual({
+      kind: 'unproven',
+      reason: 'the copy changed while it was read',
+    });
+    expect(fs.readdirSync(stageRoot)).toEqual([]);
+  });
+
   it('a link in place of the copy is not followed', async () => {
     const file = path.join(mirrorDir, 'projects', 'node', `${SID}.jsonl`);
     const elsewhere = path.join(mirrorDir, 'elsewhere.jsonl');

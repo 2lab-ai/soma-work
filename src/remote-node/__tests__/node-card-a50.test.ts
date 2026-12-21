@@ -19,6 +19,7 @@ vi.mock('../../env-paths', () => ({ DATA_DIR: path.join(os.tmpdir(), `soma-a50-d
 import {
   cardTranscriptAccess,
   mirrorUnprovenText,
+  NodeCardMirrorUnprovenError,
   nodeCardForkSource,
   setNodeCardMirror,
 } from '../../remote-node-transcripts';
@@ -37,6 +38,8 @@ const TEXT = `${[1, 2, 3, 4]
 
 let dataDir: string;
 let stageRoot: string;
+/** The main host's one mirror after its restart. */
+let installed: ReturnType<typeof createConversationMirror>;
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const piece = (sid: string, text: string): MirrorFrame => ({
@@ -79,7 +82,8 @@ beforeEach(async () => {
   // The other conversation's last turn ended with no seal (the connection dropped, or main restarted mid-turn).
   await nodeTurn([piece(SID2, TEXT)], 't2');
   // The main host restarts: a new process, nothing checked yet.
-  setNodeCardMirror(createConversationMirror({ dataDir }));
+  installed = createConversationMirror({ dataDir, settleWaitMs: 2_000 });
+  setNodeCardMirror(installed);
 });
 afterEach(() => {
   setNodeCardMirror(undefined);
@@ -124,6 +128,28 @@ describe('A50 — a node card after a main restart, with its node offline', () =
     expect(readTranscriptText(SID, source.configDir)).toBe(TEXT);
     source.release();
     expect(fs.readdirSync(stageRoot)).toEqual([]);
+  });
+
+  // Review R1 of #1680 (K1) — the proof is taken, then other work is awaited, then the copy is read: a node turn that
+  // claims the session in between (it is then rewritten) must not be read as the proven copy. The read is checked
+  // against the proof right after it, and refused with the mirror's reason when the proof no longer stands.
+  it('K1 — a node turn that takes the session between the proof and the read: the read is refused, never the bytes', async () => {
+    const session = card(SID);
+    const access = await cardTranscriptAccess(session, readTranscriptText);
+    if (access.kind !== 'readable') throw new Error('not readable');
+    // The card's next node turn resumes the session (the copy is now the running turn's).
+    const turn = installed.begin({ nodeId: NODE, sessionKey: 'work:C1:1.0', turnId: 't3' }, [`--resume=${SID}`], {
+      mirrors: true,
+    });
+    await turn?.ready;
+    let refusal: unknown;
+    try {
+      access.read(SID);
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(NodeCardMirrorUnprovenError);
+    expect((refusal as Error).message).toBe(mirrorUnprovenText('a turn of this card is running'));
   });
 
   it('an incomplete mirror is never a success: each refuses with the mirror’s reason', async () => {

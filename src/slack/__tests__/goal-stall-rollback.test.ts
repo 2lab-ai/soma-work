@@ -12,6 +12,7 @@
 
 import { encodeContextAnchor } from '@soma/slack/context-anchor';
 import { describe, expect, it, vi } from 'vitest';
+import { NodeCardMirrorUnprovenError } from '../../remote-node-transcripts';
 import type { ConversationSession, SessionGoal } from '../../types';
 import type { GoalEvalVerdict } from '../goal-completion-evaluator';
 import { GoalLoopController, type GoalStallQuestion } from '../goal-loop-controller';
@@ -272,6 +273,16 @@ describe('answering the question', () => {
     expect(applied?.ok).toBe(true);
     expect(read).toHaveBeenCalledWith(SID);
     expect(proven.pendingRewind).toMatchObject({ anchor: A(1), source: 'goal' });
+    // Review R1 of #1680 (K1) — the copy taken by a turn after the proof: the read refuses, and so does the answer.
+    const raced = nodeCard();
+    const lost = vi.fn(() => {
+      throw new NodeCardMirrorUnprovenError('a turn of this card is running');
+    });
+    expect(applyGoalStallRollbackAnswer(raced, answerYes, 'U1', { access: { kind: 'readable', read: lost } })).toEqual({
+      ok: false,
+      reason: 'mirror-unproven',
+    });
+    expect(raced.pendingRewind).toBeUndefined();
   });
 
   it('the thread is told either way: rolled back, or why not and that the turn runs as it is', () => {

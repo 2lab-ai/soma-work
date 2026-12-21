@@ -14,7 +14,7 @@
 
 import { NODE_CARD_UNSUPPORTED } from '../../agent-runtime/node-placement';
 import { getConversation } from '../../conversation/recorder';
-import { cardTranscriptAccess, mirrorUnprovenText } from '../../remote-node-transcripts';
+import { cardTranscriptAccess, mirrorUnprovenText, NodeCardMirrorUnprovenError } from '../../remote-node-transcripts';
 import {
   activeChainFilter,
   CONTEXT_ROLLBACK_REFUSAL_TEXT,
@@ -46,6 +46,17 @@ export class RollbackHandler implements CommandHandler {
   }
 
   async execute(ctx: CommandContext): Promise<CommandResult> {
+    try {
+      return await this.run(ctx);
+    } catch (error) {
+      // Review R1 of #1680 (K1) — a node card's copy taken by a turn between its proof and the read: the mirror's reason.
+      if (!(error instanceof NodeCardMirrorUnprovenError)) throw error;
+      await this.deps.slackApi.postSystemMessage(ctx.channel, `⛔ ${error.message}`, { threadTs: ctx.threadTs });
+      return { handled: true };
+    }
+  }
+
+  private async run(ctx: CommandContext): Promise<CommandResult> {
     const { channel, threadTs, user } = ctx;
     const post = (text: string) => this.deps.slackApi.postSystemMessage(channel, text, { threadTs });
     const session = this.deps.claudeHandler.getSession(channel, threadTs);

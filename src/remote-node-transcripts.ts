@@ -181,17 +181,51 @@ export async function cardTranscriptAccess(
 ): Promise<CardTranscriptAccess> {
   const placement = card?.nodePlacement;
   if (placement !== undefined && placement !== null && !mirror) return { kind: 'unsupported' };
-  const source = await transcriptSourceOfAsync(card);
-  if (source.kind === 'main') return { kind: 'readable', read: (sessionId) => read(sessionId) };
-  if (source.kind === 'unavailable') return { kind: 'unproven', reason: source.reason };
+  const asked = await askAsync(card);
+  if (asked.source.kind === 'main') return { kind: 'readable', read: (sessionId) => read(sessionId) };
+  const { source, q, of } = asked;
+  if (source.kind === 'unavailable' || !q || !of) {
+    return { kind: 'unproven', reason: source.kind === 'unavailable' ? source.reason : 'not proven' };
+  }
   const own = card?.sessionId;
   return {
     kind: 'readable',
     read: (sessionId) => {
-      const proven = sessionId === own ? source.files.get(`${sessionId}.jsonl`) : undefined;
-      return proven ? read(sessionId, source.configDir, proven.size) : undefined;
+      const name = `${sessionId}.jsonl`;
+      const proven = sessionId === own ? source.files.get(name) : undefined;
+      if (!proven) return undefined;
+      const text = read(sessionId, source.configDir, proven.size);
+      // Review R1 of #1680 (K1) — the proof was taken before other work was awaited: a node turn that took the session
+      // since then rewrites the copy. Checked right after the read (no await between): refused with the mirror's reason.
+      const lost = proofLost(of.proven(q.nodeId, q.sessionId, q.holds), name, proven);
+      if (lost) throw new NodeCardMirrorUnprovenError(lost);
+      return text;
     },
   };
+}
+
+/** The proof of a node card's session, asked of the installed mirror, with the question to ask it again. */
+async function askAsync(card: CardLike | undefined): Promise<{
+  source: TranscriptSource;
+  q?: { nodeId: string; sessionId: string; holds?: string };
+  of?: NodeCardMirror;
+}> {
+  const q = question(card, card?.sessionId);
+  if ('kind' in q) return { source: q };
+  const of = mirror as NodeCardMirror;
+  return { source: sourceOf(await of.prove(q.nodeId, q.sessionId, q.holds)), q, of };
+}
+
+/**
+ * Review R1 of #1680 (K1) — why bytes read of `name` up to the proven size are no longer the proven copy's, or
+ * undefined when they still are: the session is not proven now (a turn holds it, its last turn had no seal …), or the
+ * copy was started again from its first byte (a new `start`) or is shorter. Appended and sealed again on the same
+ * `start`, the proven prefix is unchanged: still the copy's.
+ */
+function proofLost(now: NodeCardProof, name: string, read: ProvenFile): string | undefined {
+  if (!now.complete) return now.reason;
+  const file = now.files.get(name);
+  return !file || file.start !== read.start || file.size < read.size ? 'the copy changed while it was read' : undefined;
 }
 
 /**
@@ -222,9 +256,11 @@ export async function nodeCardForkSource(
 ): Promise<NodeCardForkSource> {
   const placement = card?.nodePlacement;
   if (placement === undefined || placement === null || !mirror) return { kind: 'main' };
-  const source = await transcriptSourceOfAsync(card);
+  const { source, q, of } = await askAsync(card);
   if (source.kind === 'main') return { kind: 'main' };
-  if (source.kind === 'unavailable') return { kind: 'unproven', reason: source.reason };
+  if (source.kind === 'unavailable' || !q || !of) {
+    return { kind: 'unproven', reason: source.kind === 'unavailable' ? source.reason : 'not proven' };
+  }
   const sessionId = card?.sessionId as string;
   const proven = source.files.get(`${sessionId}.jsonl`);
   const from = proven ? findTranscriptPath(sessionId, source.configDir) : null;
@@ -238,6 +274,13 @@ export async function nodeCardForkSource(
     const project = path.join(configDir, 'projects', fs.realpathSync(cwd).replace(/[^a-zA-Z0-9]/g, '-'));
     fs.mkdirSync(project, { recursive: true, mode: 0o700 });
     await copyPrefix(from, path.join(project, `${sessionId}.jsonl`), proven.size);
+    // Review R1 of #1680 (K1) — the copy took awaits: checked against the proof once it is staged (a node turn that
+    // took the session meanwhile rewrites the copy). Not the proven bytes any more → no fork, with the reason.
+    const lost = proofLost(await of.prove(q.nodeId, q.sessionId, q.holds), `${sessionId}.jsonl`, proven);
+    if (lost) {
+      release();
+      return { kind: 'unproven', reason: lost };
+    }
     return { kind: 'staged', configDir, cwd, release };
   } catch (error) {
     release();

@@ -59,7 +59,16 @@ function mirrorOf(
   sync: ReturnType<NodeCardMirror['proven']>,
   checked: ReturnType<NodeCardMirror['proven']> = sync,
 ): NodeCardMirror {
-  return { proven: () => sync, prove: async () => checked, onSettled: () => undefined };
+  // As the real mirror: `sync` until the record is checked, then what the check found.
+  let now = sync;
+  return {
+    proven: () => now,
+    prove: async () => {
+      now = checked;
+      return checked;
+    },
+    onSettled: () => undefined,
+  };
 }
 
 const provenCopy = () =>
@@ -126,6 +135,33 @@ describe('rollback on a node card', () => {
     expect(session.pendingRewind).toMatchObject({ anchor: A(2), source: 'input', requestedBy: 'U1' });
     expect(saves).toBe(1);
     expect(posted[1]).toContain('배포해줘');
+  });
+
+  // Review R1 of #1680 (K1) — a node turn takes the session between the proof and the read: the read is refused with
+  // the mirror's reason, and nothing waits.
+  it.each([
+    'rollback',
+    'rollback 1',
+    'rollback goal',
+  ])('%s — the copy taken by a turn after the proof: refused with the reason', async (text) => {
+    let checked = false;
+    setNodeCardMirror({
+      proven: () => (checked ? { complete: false, reason: 'a turn of this card is running' } : provenCopy()),
+      prove: async () => {
+        checked = true;
+        return provenCopy();
+      },
+      onSettled: () => undefined,
+    });
+    session.goal = {
+      goalId: 'g1',
+      status: 'active',
+      stall: { stallId: 's1', stalledAt: 1, reason: 'r', actions: ['a'], confidence: 0.99, rollbackAnchor: A(6) },
+    };
+    await run(text);
+    expect(posted).toEqual(['⛔ 노드 카드의 대화 미러가 아직 증명되지 않음 — a turn of this card is running']);
+    expect(session.pendingRewind).toBeUndefined();
+    expect(saves).toBe(0);
   });
 
   it('a proven copy that lacks the point: refused as on a main card (never this host’s own file)', async () => {

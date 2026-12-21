@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { anchorRefusal } from '@soma/slack/context-anchor';
 import type { UserChoices } from '@soma/slack/user-choice-extractor';
-import type { CardTranscriptAccess } from '../remote-node-transcripts';
+import { type CardTranscriptAccess, NodeCardMirrorUnprovenError } from '../remote-node-transcripts';
 import {
   CONTEXT_ROLLBACK_REFUSAL_TEXT,
   type ContextRollbackDeps,
@@ -214,11 +214,17 @@ export function applyGoalStallRollbackAnswer(
   if (session.goal?.stall?.rollbackAnchor && deps.access?.kind === 'unproven') {
     return { ok: false, reason: 'mirror-unproven' };
   }
-  return requestGoalStallRollback(session, actor, {
-    requestActive: false,
-    transcriptHas: deps.transcriptHas,
-    ...(deps.access?.kind === 'readable' ? { readTranscript: deps.access.read } : {}),
-  });
+  try {
+    return requestGoalStallRollback(session, actor, {
+      requestActive: false,
+      transcriptHas: deps.transcriptHas,
+      ...(deps.access?.kind === 'readable' ? { readTranscript: deps.access.read } : {}),
+    });
+  } catch (error) {
+    // Review R1 of #1680 (K1) — the copy was taken by a node turn between its proof and the read.
+    if (error instanceof NodeCardMirrorUnprovenError) return { ok: false, reason: 'mirror-unproven' };
+    throw error;
+  }
 }
 
 /** What the thread is told about the answer's rollback: done, or why not (the turn runs as it is). */
