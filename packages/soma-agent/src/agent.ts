@@ -582,7 +582,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     }
     if (update) {
       log(`channel ${frame.channelId}: a turn came; the update to ${update.version} waits`);
-      update.controller.abort();
+      update.controller.abort('turn-came');
     }
     const runId = newRunId();
     // On disk before its data connection opens: an agent that dies from here on — while it fetches the CLI, say —
@@ -1317,7 +1317,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
         if (reconnectTimer) clearTimeout(reconnectTimer);
         if (retryTimer) clearTimeout(retryTimer);
         if (trialTimer) clearTimeout(trialTimer);
-        update?.controller.abort();
+        update?.controller.abort('agent-stopping');
         for (const timer of graceTimers) clearTimeout(timer);
         graceTimers.clear();
         const reason = how.revoked ? 'node revoked' : how.updating ? 'agent updating' : 'agent stopping';

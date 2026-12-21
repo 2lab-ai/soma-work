@@ -486,9 +486,9 @@ export async function fetchBundle(
   doFetch: typeof fetch = fetch,
 ): Promise<Buffer> {
   const controller = new AbortController();
-  const stop = () => controller.abort();
+  const stop = () => controller.abort('update-cancelled');
   signal.addEventListener('abort', stop, { once: true });
-  const timer = setTimeout(stop, UPDATE_DOWNLOAD_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort('timeout'), UPDATE_DOWNLOAD_TIMEOUT_MS);
   try {
     const response = await doFetch(url, { signal: controller.signal, redirect: 'error' });
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
