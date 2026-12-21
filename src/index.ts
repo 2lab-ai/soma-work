@@ -226,6 +226,7 @@ import {
   type NodeCardMirror,
   provenView,
   setNodeCardMirror,
+  sweepStaleNodeForkStages,
   transcriptSourceOfAsync,
   unavailableNodeCardMirror,
 } from './remote-node-transcripts';
@@ -813,6 +814,14 @@ async function start() {
           error: (error as Error)?.message ?? String(error),
         });
       }
+    }
+    // Review R1 of #1680 (K4) — a node card's summary fork staged by a run that died is removed now, whatever the
+    // switches say (only our own folders, older than a fork can run).
+    try {
+      const swept = sweepStaleNodeForkStages();
+      if (swept > 0) logger.info('Staged node-card forks of a previous run removed', { swept });
+    } catch (error) {
+      logger.warn('The staged node-card forks could not be swept', { error: (error as Error)?.message });
     }
     // Node turns' GitHub tokens a previous run left usable are revoked now, whatever the switch says (#1531): no turn
     // outlives a restart. Only the ledger is read — with none on disk nothing of the remote code is loaded.

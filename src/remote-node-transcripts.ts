@@ -246,6 +246,48 @@ export type NodeCardForkSource =
   | { readonly kind: 'staged'; readonly configDir: string; readonly cwd: string; readonly release: () => void }
   | { readonly kind: 'unproven'; readonly reason: string };
 
+/** The prefix of a staged fork's folder (in the OS's temp folder). */
+const STAGE_PREFIX = 'soma-node-fork-';
+
+/**
+ * Review R1 of #1680 (K4) — how old a staged fork's folder must be before the boot sweep removes it: well past the
+ * summary fork's own bound (60 s, `stream-executor`), so another instance on the same host forking now keeps its own.
+ */
+export const NODE_FORK_STAGE_STALE_MS = 10 * 60_000;
+
+/**
+ * Review R1 of #1680 (K4) — a main process that died during a node card's fork left its staged copy (a 0700 folder with
+ * the proven transcript) behind; the daemon removes such leftovers at boot. Only entries of {@link STAGE_PREFIX} that
+ * are real folders (never a link, never a file), this user's, and older than {@link NODE_FORK_STAGE_STALE_MS}. Never
+ * throws; returns how many it removed. `stageRoot` · `now` · `uid` (tests).
+ */
+export function sweepStaleNodeForkStages(opts: { stageRoot?: string; now?: number; uid?: number } = {}): number {
+  const root = opts.stageRoot ?? os.tmpdir();
+  const now = opts.now ?? Date.now();
+  const uid = opts.uid ?? process.getuid?.();
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!name.startsWith(STAGE_PREFIX)) continue;
+    const at = path.join(root, name);
+    try {
+      const st = fs.lstatSync(at);
+      if (!st.isDirectory() || (uid !== undefined && st.uid !== uid)) continue;
+      if (now - st.mtimeMs <= NODE_FORK_STAGE_STALE_MS) continue;
+      fs.rmSync(at, { recursive: true, force: true });
+      removed++;
+    } catch {
+      // Gone meanwhile, or not ours to remove: left as it is.
+    }
+  }
+  return removed;
+}
+
 /** Bytes copied at a time when a proven transcript is staged for a fork. */
 const STAGE_CHUNK_BYTES = 1024 * 1024;
 
@@ -265,7 +307,7 @@ export async function nodeCardForkSource(
   const proven = source.files.get(`${sessionId}.jsonl`);
   const from = proven ? findTranscriptPath(sessionId, source.configDir) : null;
   if (!proven || !from) return { kind: 'unproven', reason: 'the proven copy holds no transcript of this session' };
-  const root = fs.mkdtempSync(path.join(opts.stageRoot ?? os.tmpdir(), 'soma-node-fork-'));
+  const root = fs.mkdtempSync(path.join(opts.stageRoot ?? os.tmpdir(), STAGE_PREFIX));
   const release = () => fs.rmSync(root, { recursive: true, force: true });
   try {
     const cwd = path.join(root, 'cwd');

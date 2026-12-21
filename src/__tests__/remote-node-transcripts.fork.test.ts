@@ -12,7 +12,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { findTranscriptPath } from '@soma/slack/pipeline/transcript-sanitizer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type NodeCardMirror, nodeCardForkSource, setNodeCardMirror } from '../remote-node-transcripts';
+import {
+  NODE_FORK_STAGE_STALE_MS,
+  type NodeCardMirror,
+  nodeCardForkSource,
+  setNodeCardMirror,
+  sweepStaleNodeForkStages,
+} from '../remote-node-transcripts';
 
 const SID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 const TEXT = '{"type":"user","uuid":"u1"}\n{"type":"assistant","uuid":"a1"}\n';
@@ -114,5 +120,60 @@ describe('the summary fork of a node card (RN-8b)', () => {
     setNodeCardMirror(mirrorOf(proven()));
     expect(await nodeCardForkSource(NODE_CARD, { stageRoot })).toMatchObject({ kind: 'unproven' });
     expect(fs.readdirSync(stageRoot)).toEqual([]);
+  });
+});
+
+// Review R1 of #1680 (K4) — a main process that dies during a node card's fork leaves its staged copy behind. At boot the
+// leftovers are swept: only folders of our prefix (never a link, never a file), only this user's, only those older than
+// the fork can run (another instance on the same host may be forking right now).
+describe('the boot sweep of staged node-card forks (K4)', () => {
+  const old = (Date.now() - NODE_FORK_STAGE_STALE_MS - 60_000) / 1000;
+
+  it('removes our stale folders and nothing else', () => {
+    const mk = (name: string) => {
+      const dir = path.join(stageRoot, name);
+      fs.mkdirSync(path.join(dir, 'config'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'config', 'x.jsonl'), TEXT);
+      return dir;
+    };
+    const stale = mk('soma-node-fork-stale');
+    fs.utimesSync(stale, old, old);
+    mk('soma-node-fork-fresh');
+    const other = mk('other-old');
+    fs.utimesSync(other, old, old);
+    const file = path.join(stageRoot, 'soma-node-fork-file');
+    fs.writeFileSync(file, 'x');
+    fs.utimesSync(file, old, old);
+    const target = mk(`../rn8b-sweep-target-${process.pid}`);
+    fs.utimesSync(target, old, old);
+    const link = path.join(stageRoot, 'soma-node-fork-link');
+    fs.symlinkSync(target, link);
+    fs.lutimesSync(link, old, old);
+    try {
+      // Another user's (as this process sees it): kept.
+      expect(sweepStaleNodeForkStages({ stageRoot, uid: (process.getuid?.() ?? 0) + 1 })).toBe(0);
+      expect(fs.existsSync(stale)).toBe(true);
+      expect(sweepStaleNodeForkStages({ stageRoot })).toBe(1);
+      expect(fs.readdirSync(stageRoot).sort()).toEqual([
+        'other-old',
+        'soma-node-fork-file',
+        'soma-node-fork-fresh',
+        'soma-node-fork-link',
+      ]);
+      expect(fs.existsSync(path.join(target, 'config', 'x.jsonl'))).toBe(true);
+    } finally {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  it('a stage root that cannot be read sweeps nothing and does not throw', () => {
+    expect(sweepStaleNodeForkStages({ stageRoot: path.join(stageRoot, 'missing') })).toBe(0);
+  });
+
+  it('the daemon sweeps at boot, before it takes a message', () => {
+    const index = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
+    const sweep = index.indexOf('sweepStaleNodeForkStages()');
+    expect(sweep).toBeGreaterThan(0);
+    expect(index.indexOf('await app.start()')).toBeGreaterThan(sweep);
   });
 });
