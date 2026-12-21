@@ -495,3 +495,91 @@ describe('the resumable turn link — review round 1 (G1 · G3 · G4 · G5/G6 ·
     expect(main.waiting).toBe(true);
   });
 });
+
+// Review round 2 of #1679.
+describe('the resumable turn link — review round 2 (H1 · H3)', () => {
+  /** A connection whose sends the test decides: refused (false), or refused by closing it right there. */
+  function stubbornLink(mode: { refuse: boolean; closeOnSend: boolean }) {
+    const pair = linkPair();
+    const send = pair.a.send.bind(pair.a);
+    let closeListener: ((info: ChannelClose) => void) | undefined;
+    const a: FakeLink = {
+      ...pair.a,
+      written: pair.a.written,
+      send(text) {
+        if (text.startsWith('{"type":"resume"')) return send(text);
+        if (mode.closeOnSend) {
+          closeListener?.({ initiatedLocally: true, reason: 'send failed: EPIPE' });
+          return false;
+        }
+        if (mode.refuse) return false;
+        return send(text);
+      },
+      onClose(listener) {
+        closeListener = listener;
+        pair.a.onClose(listener);
+      },
+      onMessage: (listener) => pair.a.onMessage(listener),
+      close: (reason) => pair.a.close(reason),
+      get isClosed() {
+        return pair.a.isClosed;
+      },
+      get bufferedAmount() {
+        return pair.a.bufferedAmount;
+      },
+    };
+    return { a, b: pair.b, cut: pair.cut };
+  }
+
+  it('H1 — a frame the connection refused is not counted as sent: a peer that claims it is a protocol failure', async () => {
+    const main = createTurnLink();
+    const seen = watch(main);
+    const first = stubbornLink({ refuse: true, closeOnSend: false });
+    main.attach(first.a);
+    first.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    main.send(stdin(1));
+    first.cut();
+    const second = linkPair();
+    main.attach(second.a);
+    second.b.send('{"type":"resume","lastSeenSeq":1}');
+    await settle();
+    expect(seen.closes[0]?.reason).toMatch(/protocol: /);
+  });
+
+  it('H1 — a connection that fails during the replay leaves the link recovering, never `attached` without it', async () => {
+    const main = createTurnLink();
+    const first = linkPair();
+    main.attach(first.a);
+    first.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    first.cut();
+    main.send(stdin(1));
+    main.send(stdin(2));
+    const second = stubbornLink({ refuse: false, closeOnSend: true });
+    main.attach(second.a);
+    second.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    expect(main.state).toBe('detached');
+    expect(main.waiting).toBe(true);
+  });
+
+  it('H3 — after a re-attach the replayed backlog is still `waiting` until the peer took it (not congestion)', async () => {
+    const main = createTurnLink({ ackDelayMs: 60_000, ackEveryFrames: 100_000, ackEveryBytes: 64 * 1024 * 1024 });
+    const first = linkPair();
+    main.attach(first.a);
+    first.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    first.cut();
+    for (let i = 1; i <= 20; i++) main.send(stdout(i));
+    const second = linkPair();
+    main.attach(second.a);
+    second.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    expect(main.state).toBe('attached');
+    expect(main.waiting).toBe(true);
+    second.b.send('{"type":"ack","seq":20}');
+    await settle();
+    expect(main.waiting).toBe(false);
+  });
+});

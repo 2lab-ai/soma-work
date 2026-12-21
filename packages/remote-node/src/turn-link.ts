@@ -276,6 +276,14 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let finishTimer: ReturnType<typeof setTimeout> | undefined;
   let ackTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The last of this end's frames the peer has acknowledged (or said it took, in its resume). */
+  let ackedSeq = 0;
+  /**
+   * H3 — the last frame the replay of a re-attach put on the new connection, and until when its drain counts as the
+   * window's (bounded by it): the replayed backlog is `waiting`, not congestion, until the peer took it.
+   */
+  let replayUpTo = 0;
+  let drainUntil = 0;
   let unackedIn = 0;
   let unackedInBytes = 0;
 
@@ -352,10 +360,12 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     if (ready) windowTimer = clearTimer(windowTimer);
   };
 
-  const write = (entry: Kept) => {
-    if (!link) return;
-    link.send(entry.text);
+  /** Put `entry` on the current connection; only a frame the connection took counts as sent (H1). */
+  const write = (entry: Kept): boolean => {
+    if (!link) return false;
+    if (!link.send(entry.text)) return false;
     if (entry.seq > sentSeq) sentSeq = entry.seq;
+    return true;
   };
 
   const sendAck = () => {
@@ -380,6 +390,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
 
   /** The peer has everything up to `seq`: let it go (the slot emptied, G7). */
   const release = (seq: number) => {
+    if (seq > ackedSeq) ackedSeq = seq;
     while (head < kept.length && (kept[head] as Kept).seq <= seq) {
       keptBytes -= (kept[head] as Kept).bytes;
       kept[head] = undefined;
@@ -437,7 +448,17 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
           return;
         }
         progressed(message.lastSeenSeq);
-        for (let i = head; i < kept.length; i++) write(kept[i] as Kept);
+        let replayed = 0;
+        for (let i = head; i < kept.length; i++) {
+          // H1 — a connection that refuses (or closes on) the replay leaves the link recovering, not attached.
+          if (!write(kept[i] as Kept)) break;
+          replayed = (kept[i] as Kept).seq;
+        }
+        if (link !== current || !ready) return;
+        if (replayed > 0) {
+          replayUpTo = replayed;
+          drainUntil = Date.now() + windowMs;
+        }
         setState('attached', 'resumed');
         return;
       }
@@ -607,9 +628,15 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     get neverOpened() {
       return !everReady;
     },
-    /** G9 — nothing can go out now (no live connection): what is buffered is a replay backlog, not congestion. */
+    /**
+     * G9 · H3 — what is buffered is a replay backlog, not congestion: no live connection, or the replay of a re-attach
+     * the peer has not taken yet (bounded by the window).
+     */
     get waiting() {
-      return state !== 'finished' && !(ready && link);
+      if (state === 'finished') return false;
+      if (!(ready && link)) return true;
+      // H3 — the replay of a re-attach drains within the window: until the peer took it, it is not congestion.
+      return replayUpTo > ackedSeq && Date.now() < drainUntil;
     },
     get bufferedAmount() {
       return ready && link ? link.bufferedAmount : keptBytes;
