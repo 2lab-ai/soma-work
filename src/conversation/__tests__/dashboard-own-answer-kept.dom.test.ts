@@ -98,6 +98,7 @@ const page = new Function(
   mcOnInput(e: unknown): void;
   mcOnChange(e: unknown): void;
   mcOnSubmit(e: unknown): void;
+  mcStateOf(s: Session, q: Session['pendingQuestion']): { answers: Record<string, unknown>; box?: string };
 };
 
 const NEXT: Question = {
@@ -295,8 +296,23 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
     await f.type('goal-stall-next', WORDS);
     await f.press('.cf-confirm');
     await f.type('goal-stall-next', '고쳐 쓰는 중');
+    // A real redraw of the same form: new data (a description) — the element draws again with it.
+    (s.pendingQuestion as Session['pendingQuestion'] & { description?: string }).description = '새로 그린 설명';
     page.renderMultiChoicePanel(s);
     await settle();
+    expect(f.$('.cf-desc')?.textContent).toContain('새로 그린 설명');
     expect(f.box('goal-stall-next')?.value).toBe('고쳐 쓰는 중');
+    await f.press('.cf-submit');
+    expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', '고쳐 쓰는 중')]);
+  });
+
+  it('an own answer the form was seeded with (no typing seen on this page) is put in the box and is what 제출 sends', async () => {
+    const s = session('k9', [NEXT]);
+    page.mcStateOf(s, s.pendingQuestion).answers = { 'goal-stall-next': { custom: WORDS } };
+    const f = await open(s);
+    expect(f.box('goal-stall-next')?.value).toBe(WORDS);
+    expect(page.mcStateOf(s, s.pendingQuestion).box).toBe(WORDS);
+    await f.press('.cf-submit');
+    expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS)]);
   });
 });

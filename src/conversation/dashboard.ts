@@ -22832,6 +22832,8 @@ function mcKeepOwnWords(el, s, q) {
   var words = typeof st.box === 'string' ? st.box : (a && a.choiceId === undefined && a.custom ? String(a.custom) : '');
   var box = el.shadowRoot.querySelector('.cf-input');
   if (!words || !box || box.value) return;
+  // Recorded here: the event below stays inside the shadow root (it only gives the element its draft).
+  st.box = words;
   box.value = words;
   box.dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -22841,8 +22843,7 @@ function mcOnInput(e) {
   var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
   var box = path[0];
   if (!box || !box.classList || !box.classList.contains('cf-input')) return;
-  var el = null;
-  for (var i = 1; i < path.length && !el; i++) if (path[i] && path[i].tagName === 'UI-CHOICE-FORM') el = path[i];
+  var el = path.slice(1).find(function(node) { return node && node.tagName === 'UI-CHOICE-FORM'; });
   if (!el) return;
   var s = _sessionCache[el.getAttribute('data-mc-key')];
   var q = s && s.pendingQuestion;
