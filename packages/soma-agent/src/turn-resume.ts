@@ -174,6 +174,13 @@ export function createTurnResumer(options: TurnResumerOptions): TurnResumer {
         return;
       }
       clear(entry);
+      // G2 — `busy` is the main host's moment, not the turn's end: asked again after the pause, inside the window.
+      if (frame.type === 'resume-refused' && frame.reason === 'busy') {
+        options.log(`turn ${frame.turnId}: the main host is busy; asking again`);
+        entry.tries = Math.max(entry.tries, 1);
+        askSoon(entry);
+        return;
+      }
       if (frame.type === 'resume-refused') {
         options.log(`turn ${frame.turnId}: the main host refused to re-attach it (${frame.reason}); ending it`);
         entry.link.abandon(`the main host refused to re-attach the turn (${frame.reason})`);

@@ -1133,7 +1133,9 @@ export class RemoteNodeHub {
     if (this.updates?.statusOf(nodeId)?.phase === 'updating') {
       return Promise.reject(new HubRefusedError(`node ${nodeId} is updating its agent`, { offline: true }));
     }
-    if (state.pending.size >= this.limits.maxPendingChannelsPerNode) {
+    // RN-10b (review round 1 of #1679, G2) — re-attach tokens are not new turns: at most one per resumable turn (which
+    // holds its own place), never counted here — and they do not crowd out new turns either.
+    if (this.newTurnTokens(state) >= this.limits.maxPendingChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} has too many unused channel tokens`));
     }
     // Upgrades that spent their token but have not attached yet hold a place too — and (RN-10b) turns waiting for
@@ -1272,6 +1274,13 @@ export class RemoteNodeHub {
     }
     const entry = state.resumables.get(pending.resumeOf);
     if (entry?.resuming === pending.channelId) entry.resuming = undefined;
+  }
+
+  /** Unused channel tokens for new turns (re-attach tokens, one per resumable turn at most, are not counted — G2). */
+  private newTurnTokens(state: NodeState): number {
+    let count = 0;
+    for (const pending of state.pending.values()) if (pending.resumeOf === undefined) count += 1;
+    return count;
   }
 
   /** Data connections a node holds a place for: attached, claimed, and (RN-10b) resumable turns detached from theirs. */
@@ -1462,10 +1471,6 @@ export class RemoteNodeHub {
       const earlier = state.pending.get(entry.resuming);
       if (earlier) this.dropPending(state, earlier, 'a newer re-attach of the same turn');
       entry.resuming = undefined;
-    }
-    if (state.pending.size >= this.limits.maxPendingChannelsPerNode) {
-      refuseResume('busy');
-      return;
     }
     if (entry.current !== undefined) state.data.get(entry.current)?.close('the node is re-attaching this turn');
     const channelId = `ch_${randomBytes(12).toString('hex')}`;

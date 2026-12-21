@@ -432,3 +432,30 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     await settled(peer);
   });
 });
+
+describe('RN-10b review R1 — G2: many turns come back at once', () => {
+  it('12 detached turns of one node are all re-attached (re-attach tokens do not count against the 8 unused tokens)', async () => {
+    const node = addNode();
+    const peer = await online(node);
+    const turns: Array<{ ref: { sessionKey: string; turnId: string }; secret: string; link: TurnLink }> = [];
+    for (let i = 0; i < 12; i++) {
+      const ref = { ...TURN, sessionKey: `work:C1676:g2.${i}`, turnId: `turn-g2-${i}` };
+      const opening = main.services.hub.openChannel(node.id, ref);
+      const open = await peer.next('open-channel');
+      const link = createTurnLink({ windowMs: WINDOW_MS * 4 });
+      await dialSocket(open.channelId, open.token, (raw) =>
+        link.attach(webSocketMessageChannel(raw, decodeLinkMessage)),
+      );
+      await opening;
+      await waitFor(() => link.state === 'attached');
+      turns.push({ ref: { sessionKey: ref.sessionKey, turnId: ref.turnId }, secret: open.resume as string, link });
+    }
+    peer.socket.terminate();
+    await waitFor(() => turns.every((t) => t.link.state === 'detached'));
+    const back = await online(node);
+    for (const t of turns) back.send({ type: 'resume-turn', ...t.ref, resume: t.secret });
+    const answers = [];
+    for (let i = 0; i < turns.length; i++) answers.push(await back.next(['resume-channel', 'resume-refused'] as const));
+    expect(answers.filter((a) => a.type === 'resume-refused')).toEqual([]);
+  });
+});

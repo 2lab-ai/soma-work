@@ -252,7 +252,9 @@ export interface UpdateFailedFrame {
  *   unknown-turn  no turn of this node with that session and turn id can be re-attached (it ended, its window passed,
  *                 it was never this node's, or the main host restarted)
  *   bad-secret    the secret is not that turn's
- *   busy          the node holds too many unused channel tokens right now
+ *   busy          the main host cannot take a re-attach right now — not the turn's end: the node asks again after a
+ *                 pause, inside the window (review round 1 of #1679, G2; re-attach tokens no longer count against the
+ *                 node's unused-token cap, so the main host does not send it today)
  */
 export const RESUME_REFUSALS = ['unknown-turn', 'bad-secret', 'busy'] as const;
 export type ResumeRefusal = (typeof RESUME_REFUSALS)[number];

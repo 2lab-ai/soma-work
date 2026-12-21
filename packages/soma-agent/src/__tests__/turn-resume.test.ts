@@ -162,6 +162,20 @@ describe('RN-10b — the agent re-attaches a turn whose connection was lost', ()
     expect(t.finished).toEqual([REF]);
   });
 
+  it('G2 — `busy` is not the end of the turn: it is asked again after the pause, inside the window', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const t = setup();
+    const f = fakeLink();
+    t.resumer.add(REF, SECRET, f.link);
+    t.resumer.accepted();
+    f.to('detached');
+    t.resumer.answer({ type: 'resume-refused', ...REF, reason: 'busy' });
+    expect(f.calls.filter((c) => c.startsWith('abandon'))).toEqual([]);
+    expect(t.sent).toHaveLength(1);
+    vi.advanceTimersByTime(501);
+    expect(t.sent).toHaveLength(2);
+  });
+
   it('busy while any turn link is not done (RN-10a takes no update then)', () => {
     const t = setup();
     expect(t.resumer.busy()).toBe(false);
