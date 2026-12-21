@@ -48,7 +48,14 @@ export type RemoteNodeAuditAction =
    * #1646 (review round 1 of #1648, D1) — the card `session` its owner `actor` placed on their node `nodeId` is bound to
    * the repository `repo` its channel `channel` is mapped to: the one the node turn's git token opens.
    */
-  | 'card.repo';
+  | 'card.repo'
+  /** RN-10b (#1676) — node `nodeId` re-attached its turn in `session` after a connection drop (a new connection in). */
+  | 'turn.resume'
+  /**
+   * RN-10b — node `nodeId` asked to re-attach a turn in `session` and was refused: `reason` is the fixed code
+   * (unknown-turn · bad-secret · busy). Never the secret.
+   */
+  | 'turn.resume-refused';
 
 export interface RemoteNodeAuditRecord {
   action: RemoteNodeAuditAction;
