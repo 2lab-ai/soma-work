@@ -35,7 +35,9 @@ export type ContextRollbackRefusal =
   /** The target is the current tail: nothing to roll back. */
   | 'no-change'
   /** Redo: no rollback since the last turn to take back. */
-  | 'nothing-to-redo';
+  | 'nothing-to-redo'
+  /** RN-8b (#1626) — a node card whose node's copy of the conversation is not proven: never read, never rolled back. */
+  | 'mirror-unproven';
 
 export type ContextRollbackResult = { ok: true; rewind: PendingRewind } | { ok: false; reason: ContextRollbackRefusal };
 
@@ -276,6 +278,7 @@ export const CONTEXT_ROLLBACK_REFUSAL_TEXT: Record<ContextRollbackRefusal, strin
     '모델 대화 기록의 현재 흐름에서 이 지점을 찾을 수 없어 되돌릴 수 없습니다 (이미 되돌려서 빠진 지점일 수 있습니다).',
   'no-change': '이미 이 지점이 마지막입니다 — 되돌릴 것이 없습니다.',
   'nothing-to-redo': '되돌리기를 취소할 것이 없습니다 (다음 지시가 실행되면 그 전의 되돌리기는 확정됩니다).',
+  'mirror-unproven': '노드 카드의 대화 미러가 아직 증명되지 않아 되돌릴 수 없습니다.',
 };
 
 /** A user input the owner can roll back to (just before it). */

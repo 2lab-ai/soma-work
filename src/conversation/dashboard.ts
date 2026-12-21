@@ -70,6 +70,7 @@ import {
 } from '../admin-approvals';
 import { isAdminUser } from '../admin-utils';
 import { type NodeCardFeature, nodeCardUnsupported } from '../agent-runtime/node-placement';
+import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-node-transcripts';
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '../auth/llmux-tiers';
 import { config } from '../config';
@@ -1166,6 +1167,22 @@ function refuseNodeCard(reply: any, sessionKey: string, feature: NodeCardFeature
   const text = nodeCardUnsupported(_getSessionsFn?.()?.get(sessionKey), feature);
   if (!text) return false;
   reply.status(409).send({ error: text, code: 'node_card_unsupported' });
+  return true;
+}
+
+/**
+ * RN-8b (#1626) — the context rollback on a node card: with the node cards' mirror on this host (both remote-node
+ * switches on) the rollback handler reads the node's proven copy (a copy not proven: {@link answerMirrorUnproven}); a
+ * host without it answers as before RN-8b — 409 `node_card_unsupported`. True when it answered.
+ */
+function refuseNodeCardRollback(reply: any, sessionKey: string): boolean {
+  return !nodeCardMirrorInstalled() && refuseNodeCard(reply, sessionKey, 'rollback');
+}
+
+/** RN-8b — a node card's copy not proven: 409 `node_card_mirror_unproven` with the mirror's reason. True when it answered. */
+function answerMirrorUnproven(reply: any, error: unknown): boolean {
+  if (!(error instanceof NodeCardMirrorUnprovenError)) return false;
+  reply.status(409).send({ error: error.message, code: 'node_card_mirror_unproven' });
   return true;
 }
 
@@ -6499,7 +6516,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
-      if (refuseNodeCard(reply, resolved.originalKey, 'rollback')) return;
+      if (refuseNodeCardRollback(reply, resolved.originalKey)) return;
       if (!_rollbackHandler) {
         reply.status(501).send({ error: 'Rollback handler not configured' });
         return;
@@ -6513,6 +6530,7 @@ export async function registerDashboardRoutes(
         }
         reply.send(view);
       } catch (error) {
+        if (answerMirrorUnproven(reply, error)) return;
         logger.error('Error reading rollback points', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }
@@ -6556,7 +6574,7 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
-      if (refuseNodeCard(reply, resolved.originalKey, 'rollback')) return;
+      if (refuseNodeCardRollback(reply, resolved.originalKey)) return;
       if (!_rollbackHandler) {
         reply.status(501).send({ error: 'Rollback handler not configured' });
         return;
@@ -6589,6 +6607,7 @@ export async function registerDashboardRoutes(
           reason: result.reason,
         });
       } catch (error) {
+        if (answerMirrorUnproven(reply, error)) return;
         logger.error('Error requesting a context rollback', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }

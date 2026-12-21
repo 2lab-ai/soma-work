@@ -24,8 +24,8 @@ import {
 } from '../goal-stall';
 
 const SID = 'a1b2c3d4-0000-4000-8000-000000000001';
-const A = (n: number) =>
-  encodeContextAnchor({ sid: SID, epoch: 0, uuid: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` });
+const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const A = (n: number) => encodeContextAnchor({ sid: SID, epoch: 0, uuid: U(n) });
 const KEY = 'C1:T1';
 
 function makeGoal(overrides: Partial<SessionGoal> = {}): SessionGoal {
@@ -240,6 +240,38 @@ describe('answering the question', () => {
     (s3.goal as any).stall.rollbackAnchor = undefined;
     expect(applyGoalStallRollbackAnswer(s3, answerYes, 'U1', { transcriptHas: () => true })).toBeUndefined();
     expect(s1.pendingRewind ?? s2.pendingRewind ?? s3.pendingRewind).toBeUndefined();
+  });
+
+  // RN-8b (#1626, A50) — a node card's answer reads its node's proven mirror; a copy not proven is never read, and the
+  // refusal says so (the turn runs as it is).
+  it('a node card: the proven mirror’s transcript decides; a copy not proven refuses with its own reason', () => {
+    const nodeCard = () =>
+      ({
+        ownerId: 'U1',
+        sessionId: SID,
+        compactionCount: 0,
+        contextAnchor: A(2),
+        nodePlacement: { nodeId: 'node_a', workDir: '/Users/o/w/c' },
+        goal: makeGoal({
+          stall: { stallId: 's1', stalledAt: 1, reason: 'r', actions: ['a'], confidence: 0.99, rollbackAnchor: A(1) },
+        }),
+      }) as unknown as ConversationSession;
+    const unproven = nodeCard();
+    const refused = applyGoalStallRollbackAnswer(unproven, answerYes, 'U1', {
+      access: { kind: 'unproven', reason: 'a turn of this card is running' },
+    });
+    expect(refused).toEqual({ ok: false, reason: 'mirror-unproven' });
+    expect(unproven.pendingRewind).toBeUndefined();
+    const notice = goalStallRollbackNotice(refused as never);
+    expect(notice).toContain('노드 카드의 대화 미러가 아직 증명되지 않');
+    expect(notice).toContain('지금 문맥 그대로');
+    const proven = nodeCard();
+    const chain = `${JSON.stringify({ uuid: U(1), parentUuid: null })}\n${JSON.stringify({ uuid: U(2), parentUuid: U(1) })}\n`;
+    const read = vi.fn((sid: string) => (sid === SID ? chain : undefined));
+    const applied = applyGoalStallRollbackAnswer(proven, answerYes, 'U1', { access: { kind: 'readable', read } });
+    expect(applied?.ok).toBe(true);
+    expect(read).toHaveBeenCalledWith(SID);
+    expect(proven.pendingRewind).toMatchObject({ anchor: A(1), source: 'goal' });
   });
 
   it('the thread is told either way: rolled back, or why not and that the turn runs as it is', () => {

@@ -12,8 +12,9 @@
  * "rollback the migration" is an instruction for the model, not this command.
  */
 
-import { nodeCardUnsupported } from '../../agent-runtime/node-placement';
+import { NODE_CARD_UNSUPPORTED } from '../../agent-runtime/node-placement';
 import { getConversation } from '../../conversation/recorder';
+import { cardTranscriptAccess, mirrorUnprovenText } from '../../remote-node-transcripts';
 import {
   activeChainFilter,
   CONTEXT_ROLLBACK_REFUSAL_TEXT,
@@ -52,12 +53,20 @@ export class RollbackHandler implements CommandHandler {
       await post('💡 이 스레드에는 되돌릴 대화가 없습니다.');
       return { handled: true };
     }
-    // #1533 (R21) — a node card's transcript is on its node: rollback is not there yet (RN-8), and says so.
-    const onNode = nodeCardUnsupported(session, 'rollback');
-    if (onNode) {
-      await post(`💡 ${onNode}`);
+    // RN-8b (#1626) — a node card's transcript is on its node: read only from its proven mirror. With no mirror on this
+    // host (a remote-node switch off) rollback is not supported there, as before (#1533 R21).
+    const access = await cardTranscriptAccess(session, readTranscriptText);
+    if (access.kind === 'unsupported') {
+      await post(`💡 ${NODE_CARD_UNSUPPORTED.rollback.text}`);
       return { handled: true };
     }
+    /** A copy not proven is never read: what needs the transcript answers with the mirror's reason. */
+    const unproven = async (): Promise<boolean> => {
+      if (access.kind !== 'unproven') return false;
+      await post(`⛔ ${mirrorUnprovenText(access.reason)}`);
+      return true;
+    };
+    const readTranscript = access.kind === 'readable' ? access.read : () => undefined;
     const arg = (ctx.text.trim().match(ROLLBACK_RE)?.[1] ?? '').toLowerCase();
 
     if (arg === 'cancel' || arg === '취소') {
@@ -87,10 +96,12 @@ export class RollbackHandler implements CommandHandler {
       return { handled: true };
     }
     if (arg === 'goal') {
+      if (await unproven()) return { handled: true };
       // #745: to where the stalled goal first failed — offered only when the repeated turns did nothing.
       const sessionKey = this.deps.claudeHandler.getSessionKey(channel, threadTs);
       const result = requestGoalStallRollback(session, user, {
         requestActive: this.deps.requestCoordinator.isRequestActive(sessionKey),
+        readTranscript,
       });
       if (!result) {
         await post(
@@ -110,9 +121,10 @@ export class RollbackHandler implements CommandHandler {
       return { handled: true };
     }
 
+    if (await unproven()) return { handled: true };
     const record = session.conversationId ? await getConversation(session.conversationId) : null;
     // Only the active branch: after a rollback the dropped inputs stay in the record.
-    const transcript = session.sessionId ? readTranscriptText(session.sessionId) : undefined;
+    const transcript = session.sessionId ? readTranscript(session.sessionId) : undefined;
     const points = rollbackInputPoints(
       session,
       record,
@@ -154,6 +166,7 @@ export class RollbackHandler implements CommandHandler {
     };
     const result = requestContextRollback(session, target, user, {
       requestActive: this.deps.requestCoordinator.isRequestActive(sessionKey),
+      readTranscript,
     });
     if (!result.ok) {
       await post(`⛔ ${CONTEXT_ROLLBACK_REFUSAL_TEXT[result.reason]}`);
