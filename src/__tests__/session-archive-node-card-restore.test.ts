@@ -24,7 +24,12 @@ vi.mock('../remote-nodes-config', async (importOriginal) => ({
 
 import { setUserNodeDirectory, type UserNode, type UserNodeDirectory } from '../remote-node-placement';
 import { type NodeCardMirror, setNodeCardMirror } from '../remote-node-transcripts';
-import { type ArchivedSession, resolveArchivedCardResume, resolveArchivedResume } from '../session-archive';
+import {
+  type ArchivedSession,
+  resolveArchivedCardResume,
+  resolveArchivedResume,
+  restoreArchivedCard,
+} from '../session-archive';
 import { SessionRegistry } from '../session-registry';
 
 const SID = '7f3c2a10-0000-4000-8000-000000000001';
@@ -113,6 +118,46 @@ describe('restoring an archived node card (RN-8b)', () => {
     setNodeCardMirror(mirror);
     expect(await resolveArchivedCardResume(archived())).toEqual({ ok: false, code: 'node_unavailable', message });
     expect(mirror.prove).not.toHaveBeenCalled();
+  });
+
+  // Review R2 of #1680 (L1) — the node deleted (or handed to someone else) while the mirror's proof was awaited: checked
+  // again synchronously right before the restore is committed — never a card restored to a node that is gone.
+  it.each([
+    ['deleted', { ...NODE_ROW, revokedAt: '2026-12-21T00:00:00Z' }],
+    ['handed to someone else', { ...NODE_ROW, owner: 'U2' }],
+  ] as const)('a node %s during the proof: not restored', async (_what, after) => {
+    let row: UserNode = NODE_ROW;
+    setUserNodeDirectory(directoryOf(() => row as never));
+    setNodeCardMirror({
+      proven: () => PROVEN,
+      prove: async () => {
+        row = after;
+        return PROVEN;
+      },
+      onSettled: () => undefined,
+    });
+    const commit = vi.fn(() => ({ ok: true as const, sessionKey: 'k', starred: false, revived: true }));
+    expect(await restoreArchivedCard(archived(), {}, commit)).toMatchObject({ ok: false, code: 'node_unavailable' });
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('restoreArchivedCard commits a proven node card with no main folder, and a main card with its proven cwd', async () => {
+    setNodeCardMirror(mirrorOf(PROVEN));
+    const commit = vi.fn((_cwd: string | undefined) => ({
+      ok: true as const,
+      sessionKey: 'k',
+      starred: false,
+      revived: true,
+    }));
+    expect(await restoreArchivedCard(archived(), {}, commit)).toMatchObject({ ok: true });
+    expect(commit).toHaveBeenCalledWith(undefined);
+    commit.mockClear();
+    // A main card: the proof as before (no transcript here → refused, nothing committed).
+    expect(await restoreArchivedCard(archived({ nodePlacement: undefined }), {}, commit)).toMatchObject({
+      ok: false,
+      code: 'transcript_missing',
+    });
+    expect(commit).not.toHaveBeenCalled();
   });
 
   it('no node directory on this host while the mirror is on: refused (fail closed)', async () => {

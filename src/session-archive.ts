@@ -726,6 +726,23 @@ export async function resolveArchivedCardResume(
 }
 
 /**
+ * Review R2 of #1680 (L1) — the whole restore of an archived card: its proof ({@link resolveArchivedCardResume}), then —
+ * synchronously, right before `commit` (the registry's insert) — a node card's node checked again: a node deleted or
+ * handed to someone else while the mirror's proof was awaited never gets the card back.
+ */
+export async function restoreArchivedCard(
+  archived: ArchivedSession,
+  opts: { configDir?: string; incidentChannelIds?: readonly string[] },
+  commit: (cwd: string | undefined) => SessionLifecycleOutcome,
+): Promise<SessionLifecycleOutcome> {
+  const proof = await resolveArchivedCardResume(archived, opts);
+  if (!proof.ok) return proof;
+  const onNode = archived.nodePlacement !== undefined && archived.nodePlacement !== null && nodeCardMirrorInstalled();
+  const gone = onNode ? nodeRefusal(archived) : undefined;
+  return gone ?? commit(proof.cwd);
+}
+
+/**
  * Review R1 of #1680 (K3) — a node card comes back only to a node that is still registered and its owner's: the mirror
  * outlives a deleted node, and a card restored to one would have every turn refused. Offline is fine (A50). Read from
  * the user node directory (both switches on — the mirror is installed only then); none, or a registry that cannot be
