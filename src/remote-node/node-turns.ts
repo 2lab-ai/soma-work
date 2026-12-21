@@ -96,6 +96,12 @@ import { createNodeWorkspace, type PathFactsCall } from './workspace-host';
 
 /** How long the main side waits for the node's answer to one of its own `rpc` calls (a file piece). */
 export const NODE_RPC_TIMEOUT_MS = 60_000;
+/**
+ * RN-10b (review round 3 of #1679, J2) — how long a pause or a resume (`process-control`) waits for the node, and so the
+ * deadline the node enforces for it: under the dashboard's own give-up (its `PROCS_CONTROL_TIMEOUT_MS`, 15 s), so the
+ * node never signals after the person was shown the failure.
+ */
+export const NODE_PROCESS_CONTROL_TIMEOUT_MS = 10_000;
 
 function stringValues(value: unknown): Record<string, string> {
   return Object.fromEntries(
@@ -696,6 +702,9 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const rpcTimeoutMs = options.rpcTimeoutMs ?? NODE_RPC_TIMEOUT_MS;
           const callNode = (method: RpcMethod, params: Record<string, string>) =>
             new Promise<Readonly<Record<string, string>>>((resolve, reject) => {
+              // J2 — a pause waits (and may run) only as long as whoever asked for it waits.
+              const timeoutMs =
+                method === 'process-control' ? Math.min(rpcTimeoutMs, NODE_PROCESS_CONTROL_TIMEOUT_MS) : rpcTimeoutMs;
               // RN-10b (review round 2 of #1679, H2) — a side-effecting call carries when this side gives up, in the
               // node's own clock: delayed past it (a connection that dropped and came back), the node refuses it.
               if (
@@ -707,7 +716,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                   reject(new Error('the node is not online'));
                   return;
                 }
-                params = { ...params, deadline: String(Math.floor(Date.now() + rpcTimeoutMs - offset)) };
+                params = { ...params, deadline: String(Math.floor(Date.now() + timeoutMs - offset)) };
               }
               const id = ++nextCallId;
               const timer = setTimeout(() => {
@@ -716,7 +725,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                 // after a reconnect must not make it there.
                 split.withdraw('rpc', id, ['call']);
                 reject(new Error('the node did not answer in time'));
-              }, rpcTimeoutMs);
+              }, timeoutMs);
               timer.unref?.();
               calls.set(id, { resolve, reject, timer });
               const token = turnTokens.get(turnId) ?? '';

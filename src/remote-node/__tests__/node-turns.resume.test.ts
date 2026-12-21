@@ -28,7 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import type { GitTokenAuthority } from '../git-credentials';
-import type { NodeTurns } from '../node-turns';
+import { NODE_PROCESS_CONTROL_TIMEOUT_MS, type NodeTurns } from '../node-turns';
 
 const SESSION = 'work:C1676:7.1';
 const MODEL = 'claude-sonnet-4-5';
@@ -395,5 +395,44 @@ describe('RN-10b review R2 — H2: a node-clock deadline on a side-effecting cal
     await pending;
     // By the time the caller has its failure, the node would refuse the call (now > deadline).
     expect(Date.now()).toBeGreaterThan(deadline);
+  }, 60_000);
+});
+
+// Review round 3 of #1679 — the dashboard gives a pause up after its own 15 s: the call's timeout and the deadline the node
+// enforces never outlive that, whatever the general rpc timeout is.
+describe('RN-10b review R3 — J2: a pause never outlives the dashboard’s give-up', () => {
+  it('the dashboard’s give-up (its client constant) is later than the pause’s timeout and deadline', () => {
+    const page = fs.readFileSync(path.join(__dirname, '..', '..', 'conversation', 'dashboard.ts'), 'utf8');
+    const dashboardGiveUp = Number(page.match(/var PROCS_CONTROL_TIMEOUT_MS = (\d+);/)?.[1]);
+    expect(dashboardGiveUp).toBeGreaterThan(0);
+    expect(NODE_PROCESS_CONTROL_TIMEOUT_MS).toBeLessThan(dashboardGiveUp);
+  });
+
+  it('with the 60 s rpc timeout of production, a process-control call’s deadline is the pause’s own, not 60 s', async () => {
+    await main.close();
+    main = await startRoutesServer({
+      dataDir,
+      hub: { pingIntervalMs: 60_000, resumeWindowMs: WINDOW_MS },
+      gitAuthority: authority,
+      llmModels: () => [MODEL],
+      onTurnCleared: () => undefined,
+      nodeRpcTimeoutMs: 60_000,
+    });
+    const turn = await runningTurn();
+    const caller = (main.services.nodeTurns as unknown as NodeTurns)
+      .liveCallers()
+      .find((c) => c.sessionKey === SESSION);
+    if (!caller) throw new Error('no live caller for the turn');
+    const sent = Date.now();
+    void caller.call('process-control', { pid: '123', start: 'x', action: 'pause' }).catch(() => undefined);
+    const call = (await vi.waitFor(() => {
+      const frame = turn.received.find(
+        (f) => 'ch' in f && f.ch === 'rpc' && f.type === 'call' && f.method === 'process-control',
+      );
+      if (!frame) throw new Error('no call yet');
+      return frame;
+    })) as Extract<Frame, { ch: 'rpc'; type: 'call' }>;
+    expect(Number(call.params.deadline)).toBeLessThanOrEqual(Date.now() + NODE_PROCESS_CONTROL_TIMEOUT_MS);
+    expect(Number(call.params.deadline)).toBeGreaterThanOrEqual(sent);
   }, 60_000);
 });
