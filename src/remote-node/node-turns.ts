@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import { agentAtLeast, NODE_MIRROR_AGENT_VERSION } from '@soma/remote-node/control-frames';
+import { agentAtLeast, NODE_MIRROR_AGENT_VERSION, NODE_RESUME_AGENT_VERSION } from '@soma/remote-node/control-frames';
 import {
   isNodeCheckout,
   isNodeRelativePath,
@@ -259,6 +259,8 @@ export interface NodeTurnsOptions {
     worksInCheckouts?(nodeId: string): boolean;
     /** RN-9 — the node's control connection is up (absent: taken as up). */
     isOnline?(nodeId: string): boolean;
+    /** RN-10b (H2) — this host's clock minus the node's (absent or unknown: no side-effecting call goes to a 0.6.0 node). */
+    clockOffsetOf?(nodeId: string): number | undefined;
   };
   /** #1533 — the node's registry row (`RemoteNodeRegistry.get`): a node not there, or deleted, runs no turn. */
   readonly nodes: (nodeId: string) => NodeRow | undefined;
@@ -691,8 +693,22 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               timer: NodeJS.Timeout;
             }
           >();
+          const rpcTimeoutMs = options.rpcTimeoutMs ?? NODE_RPC_TIMEOUT_MS;
           const callNode = (method: RpcMethod, params: Record<string, string>) =>
             new Promise<Readonly<Record<string, string>>>((resolve, reject) => {
+              // RN-10b (review round 2 of #1679, H2) — a side-effecting call carries when this side gives up, in the
+              // node's own clock: delayed past it (a connection that dropped and came back), the node refuses it.
+              if (
+                method === 'process-control' &&
+                agentAtLeast(options.agentVersion?.(placement.nodeId) ?? '', NODE_RESUME_AGENT_VERSION)
+              ) {
+                const offset = options.hub.clockOffsetOf?.(placement.nodeId);
+                if (offset === undefined) {
+                  reject(new Error('the node is not online'));
+                  return;
+                }
+                params = { ...params, deadline: String(Math.floor(Date.now() + rpcTimeoutMs - offset)) };
+              }
               const id = ++nextCallId;
               const timer = setTimeout(() => {
                 calls.delete(id);
@@ -700,7 +716,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                 // after a reconnect must not make it there.
                 split.withdraw('rpc', id, ['call']);
                 reject(new Error('the node did not answer in time'));
-              }, options.rpcTimeoutMs ?? NODE_RPC_TIMEOUT_MS);
+              }, rpcTimeoutMs);
               timer.unref?.();
               calls.set(id, { resolve, reject, timer });
               const token = turnTokens.get(turnId) ?? '';

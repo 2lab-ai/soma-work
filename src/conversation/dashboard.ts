@@ -5523,7 +5523,7 @@ export async function registerDashboardRoutes(
           reply.send({ ok: true, pid: result.pid, state: result.state });
           return;
         }
-        const status = { 'not-found': 404, stale: 409, denied: 403, unsupported: 501 }[result.reason];
+        const status = { 'not-found': 404, stale: 409, denied: 403, unsupported: 501, expired: 504 }[result.reason];
         reply.status(status).send({ ok: false, code: result.reason });
       } catch (error) {
         logger.error('Process control failed', error);

@@ -343,6 +343,11 @@ interface Control {
   readonly nodeId: string;
   readonly generation: number;
   readonly since: number;
+  /**
+   * RN-10b (H2) — this host's clock minus the node's, as its signed login said (`auth.ts`; its transit makes it a little
+   * high, so a deadline converted with it falls a little early on the node — the safe side).
+   */
+  readonly clockOffsetMs: number;
   hello?: HelloFrame;
 }
 
@@ -495,6 +500,14 @@ export class RemoteNodeHub {
   /** Whether `nodeId` has an authenticated control connection that said hello. */
   isOnline(nodeId: string): boolean {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
+  }
+
+  /**
+   * RN-10b (H2) — this host's clock minus `nodeId`'s (from its live control connection's login), else undefined: a
+   * deadline for a side-effecting call is sent in the node's own clock.
+   */
+  clockOffsetOf(nodeId: string): number | undefined {
+    return this.nodes.get(nodeId)?.control?.clockOffsetMs;
   }
 
   /** RN-8 (#1539) — the agent version `nodeId`'s live control connection said in its hello, else undefined. */
@@ -758,7 +771,13 @@ export class RemoteNodeHub {
       // A node's second connection ends the first (its generation ends with it).
       if (state.control) this.endControl(state, 'replaced by a newer connection', { close: 'replaced' });
       state.generation += 1;
-      control = { socket, nodeId: node.id, generation: state.generation, since: this.now() };
+      control = {
+        socket,
+        nodeId: node.id,
+        generation: state.generation,
+        since: this.now(),
+        clockOffsetMs: this.now() - frame.ts,
+      };
       state.control = control;
       state.lastHeard = this.now();
       this.handshakes.delete(socket);

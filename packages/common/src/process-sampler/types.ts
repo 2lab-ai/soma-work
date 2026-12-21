@@ -109,7 +109,8 @@ export type ProcessControlResult =
        * `not-found` — the pid is not in this session's tree (or the session has no live tree);
        * `stale` — the pid is in the tree but started at a different time than the caller saw (reused pid);
        * `denied` — the OS refused the signal;
-       * `unsupported` — the platform has no job-control signals (Windows).
+       * `unsupported` — the platform has no job-control signals (Windows);
+       * `expired` — RN-10b (H2): the call came after its deadline (its caller had given up) — nothing was signalled.
        */
-      readonly reason: 'not-found' | 'stale' | 'denied' | 'unsupported';
+      readonly reason: 'not-found' | 'stale' | 'denied' | 'unsupported' | 'expired';
     };

@@ -370,3 +370,30 @@ describe('RN-10b review R1 — withdrawn, not replayed', () => {
     expect(upstreamRequests).toHaveLength(2);
   }, 60_000);
 });
+
+// Review round 2 of #1679 — a side-effecting call is refused by the node once its caller gave up, wherever it was.
+describe('RN-10b review R2 — H2: a node-clock deadline on a side-effecting call', () => {
+  it('a 0.6.0 node’s process-control call carries the caller’s deadline in the node’s own clock', async () => {
+    const turn = await runningTurn();
+    const caller = (main.services.nodeTurns as unknown as NodeTurns)
+      .liveCallers()
+      .find((c) => c.sessionKey === SESSION);
+    if (!caller) throw new Error('no live caller for the turn');
+    const before = Date.now();
+    const pending = caller.call('process-control', { pid: '123', start: 'x', action: 'pause' }).catch(() => undefined);
+    const call = (await vi.waitFor(() => {
+      const frame = turn.received.find(
+        (f) => 'ch' in f && f.ch === 'rpc' && f.type === 'call' && f.method === 'process-control',
+      );
+      if (!frame) throw new Error('no call yet');
+      return frame;
+    })) as Extract<Frame, { ch: 'rpc'; type: 'call' }>;
+    const deadline = Number(call.params.deadline);
+    // The test's node clock is this clock: the deadline is when the caller gives up, never later.
+    expect(deadline).toBeGreaterThanOrEqual(before);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + RPC_TIMEOUT_MS);
+    await pending;
+    // By the time the caller has its failure, the node would refuse the call (now > deadline).
+    expect(Date.now()).toBeGreaterThan(deadline);
+  }, 60_000);
+});
