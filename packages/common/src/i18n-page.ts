@@ -11,7 +11,9 @@
  * A script literal the code compares against (`=== '…'`, `case '…'`,
  * `.indexOf('…')`, an object key, `'…'.length`) is data, not display text:
  * it is marked `skip` and never translated, so the page's logic reads the
- * same words the server sends.
+ * same words the server sends. A literal kept in a variable and matched or
+ * sent later (a wire id, a head the host writes) shows none of that where it
+ * stands: the page puts `PAGE_DATA_MARK` right before it.
  */
 
 import { currentDisplayLang, type DisplayLang } from './i18n';
@@ -129,8 +131,15 @@ const REGEX_AFTER_WORD = new Set([
   'await',
 ]);
 
-// Code right before a literal that makes it data (compared, searched, a key lookup).
+// Written right before a script literal, as a block comment (`var ID = <mark> '직접입력';`): the literal is data —
+// never translated. For words the page keeps in a variable and matches or sends later: the server's wire value (the
+// own-answer choice id 직접입력, which translated as `Custom input` made the server refuse every typed answer) or a
+// head the host writes into a turn. Nothing at such a literal shows it is data.
+export const PAGE_DATA_MARK = '/*data*/';
+
+// Code right before a literal that makes it data (compared, searched, a key lookup, the page-data mark).
 const DATA_BEFORE = [
+  PAGE_DATA_MARK,
   '===',
   '!==',
   '==',

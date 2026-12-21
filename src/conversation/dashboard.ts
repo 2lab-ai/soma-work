@@ -22649,7 +22649,9 @@ function followSessionKey(oldKey, newKey) {
 // an own answer is the 직접입력 choice with its text) and the one-click
 // /submit-recommended.
 var _mcState = Object.create(null);
-var MC_CUSTOM_ID = '\\uC9C1\\uC811\\uC785\\uB825';
+// The routes' own-answer id (CUSTOM_CHOICE_ID): a wire value, so /*data*/ keeps the English page from translating it
+// (it went out as 'Custom input' and the server refused every typed answer: Invalid choice ID, 2026-12-21).
+var MC_CUSTOM_ID = /*data*/ '\\uC9C1\\uC811\\uC785\\uB825';
 // The form's identity: a different question (or another session) starts clean.
 function mcFormId(s, q) {
   return 'mc|' + s.key + '|'
@@ -22705,8 +22707,10 @@ function mcFormData(s, q) {
       return out;
     }),
     answers: st.answers,
-    // Several questions: 제출 sends (a pick never does).
-    submitOnPick: false,
+    // Several questions: 제출 sends (a pick never does). One question: a pick or a confirmed own answer sends at once
+    // — the element's one-question card, which keeps the typed words in its box while they go and after a refusal.
+    // (false here made Confirm take the words, empty the box and show them nowhere; a refused 제출 then lost them.)
+    submitOnPick: (q.questions || []).length === 1,
   };
   if (q.description) d.description = String(q.description);
   if (st.sending) d.submitting = true;
@@ -25085,9 +25089,10 @@ async function loadMorePanelTurns() {
 // themselves (/compact, /renew) is classified whoever sent it.
 // The third: a dashboard task's restart resume — that stack was removed in #855; its archived
 // conversations still carry the line.
-var SYS_RESTART_HEADS = ['The service was restarted and the previous task was interrupted.', '서비스가 재시작되어 이전 작업이 중단되었다.', '[재시작 후 자동 재개]'];
-var SYS_RESUME_CONTEXT = '--- 중단 시점 컨텍스트 ---';
-var SYS_RETRY_MARK = '⚠️ 이전 시도 중 오류 발생:';
+// The host's own words, matched as written: /*data*/ keeps the English page from translating them.
+var SYS_RESTART_HEADS = ['The service was restarted and the previous task was interrupted.', /*data*/ '서비스가 재시작되어 이전 작업이 중단되었다.', /*data*/ '[재시작 후 자동 재개]'];
+var SYS_RESUME_CONTEXT = /*data*/ '--- 중단 시점 컨텍스트 ---';
+var SYS_RETRY_MARK = /*data*/ '⚠️ 이전 시도 중 오류 발생:';
 var CP_DEFAULT_EST_MS = 150000; // a /compact runs 2–3 min (compact-state.ts) — the estimate until the conversation has one of its own
 var CP_MAX_MS = 600000; // COMPACTION_IN_PROGRESS_MAX_MS: past this a compaction without a result is dead
 var _cpTimer = 0;
