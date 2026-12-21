@@ -450,9 +450,19 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         progressed(message.lastSeenSeq);
         let replayed = 0;
         for (let i = head; i < kept.length; i++) {
-          // H1 — a connection that refuses (or closes on) the replay leaves the link recovering, not attached.
-          if (!write(kept[i] as Kept)) break;
-          replayed = (kept[i] as Kept).seq;
+          if (write(kept[i] as Kept)) {
+            replayed = (kept[i] as Kept).seq;
+            continue;
+          }
+          // H1 · J1 — a connection that refuses the replay (closing, closed meanwhile) leaves the link recovering: it
+          // is given up now, never `attached` with part of the replay unsent.
+          if (link === current) {
+            const reason = 'the connection did not take the replay';
+            link = undefined;
+            lost(reason);
+            current.close(reason);
+          }
+          return;
         }
         if (link !== current || !ready) return;
         if (replayed > 0) {

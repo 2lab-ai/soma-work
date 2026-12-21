@@ -6,7 +6,9 @@
  * The links here are in-memory pairs that cross asynchronously (as a socket does) and can be cut with messages still
  * in flight — those are lost, as on a dropped TCP connection.
  */
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket, { WebSocketServer } from 'ws';
 import type { ChannelClose } from '../channel';
 import type { Frame } from '../frames';
 import {
@@ -19,7 +21,7 @@ import {
   resendOverflowReason,
   type TurnLink,
 } from '../turn-link';
-import type { WebSocketMessageChannel } from '../websocket-channel';
+import { type WebSocketMessageChannel, webSocketMessageChannel } from '../websocket-channel';
 
 interface FakeLink extends WebSocketMessageChannel<LinkMessage> {
   /** Every text this end wrote, in order. */
@@ -581,5 +583,55 @@ describe('the resumable turn link — review round 2 (H1 · H3)', () => {
     second.b.send('{"type":"ack","seq":20}');
     await settle();
     expect(main.waiting).toBe(false);
+  });
+});
+
+// Review round 3 of #1679.
+describe('the resumable turn link — review round 3 (J1)', () => {
+  it('J1 — a real connection that is CLOSING when the replay goes out: the link stays recovering, never attached unsent', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    try {
+      const main = createTurnLink({ ackDelayMs: 60_000 });
+      const first = linkPair();
+      main.attach(first.a);
+      first.b.send('{"type":"resume","lastSeenSeq":0}');
+      await settle();
+      first.cut();
+      for (let i = 1; i <= 5; i++) main.send(stdout(i));
+      // The peer: a node end that answers the resume at once.
+      wss.on('connection', (socket) => socket.send('{"type":"resume","lastSeenSeq":0}'));
+      const raw = new WebSocket(`ws://127.0.0.1:${(wss.address() as AddressInfo).port}`);
+      const real = webSocketMessageChannel(raw, decodeLinkMessage);
+      // The socket starts closing right as the peer's resume arrives: every replay send is refused, no close yet.
+      let right: { state: string; waiting: boolean } | undefined;
+      const closing: WebSocketMessageChannel<LinkMessage> = {
+        send: (text) => real.send(text),
+        onMessage: (listener) =>
+          real.onMessage((message) => {
+            if (message.kind === 'resume') raw.close();
+            listener(message);
+            // What the link says the moment it took the resume (before the socket's close completes).
+            if (message.kind === 'resume') right = { state: main.state, waiting: main.waiting };
+          }),
+        onClose: (listener) => real.onClose(listener),
+        close: (reason) => real.close(reason),
+        get isClosed() {
+          return real.isClosed;
+        },
+        get bufferedAmount() {
+          return real.bufferedAmount;
+        },
+      };
+      main.attach(closing);
+      await vi.waitFor(() => expect(right).toBeDefined());
+      expect(right?.state).not.toBe('attached');
+      expect(right?.waiting).toBe(true);
+      await settle();
+      expect(main.state).not.toBe('attached');
+    } finally {
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
   });
 });
