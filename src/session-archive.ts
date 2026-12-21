@@ -19,6 +19,7 @@ import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
 import { calculateTokenCost } from './metrics/model-registry';
 import { isSafePathSegment, normalizeTmpPath } from './path-utils';
+import { mirrorUnprovenText, nodeCardMirrorInstalled, transcriptSourceOfAsync } from './remote-node-transcripts';
 import type { AgentRegistry } from './session/agent-registry';
 import type { TaskLedger } from './session/task-ledger';
 import { waitsOnOwner } from './session-owner-wait';
@@ -603,7 +604,9 @@ export type SessionLifecycleOutcome =
         | 'transcript_missing'
         | 'invalid_cwd'
         | 'incident_provenance'
-        | 'handoff_provenance';
+        | 'handoff_provenance'
+        /** RN-8b (#1626) — a node card whose node's copy of the conversation is not proven (the mirror's reason). */
+        | 'mirror_unproven';
       message: string;
     };
 
@@ -676,6 +679,56 @@ export function resolveArchivedResume(
   archived: ArchivedSession,
   opts: { configDir?: string; incidentChannelIds?: readonly string[] } = {},
 ): { ok: true; cwd: string } | ResumeRefusal {
+  const refused = provenanceRefusal(archived, opts);
+  if (refused) return refused;
+  const transcript = findTranscriptPath(archived.sessionId as string, opts.configDir);
+  if (!transcript) {
+    return { ok: false, code: 'transcript_missing', message: '대화 기록(transcript)을 찾을 수 없어 이어갈 수 없어요' };
+  }
+  const projectDir = path.basename(path.dirname(transcript));
+  const cwd = archived.sessionWorkingDir
+    ? provenCwd(archived.sessionWorkingDir, archived.ownerId, projectDir)
+    : provenCwd(transcriptCwd(transcript), archived.ownerId, projectDir);
+  if (!cwd) {
+    return { ok: false, code: 'invalid_cwd', message: '세션 작업 폴더가 대화 기록과 맞지 않아 이어갈 수 없어요' };
+  }
+  return { ok: true, cwd };
+}
+
+/**
+ * RN-8b (#1626, A50) — {@link resolveArchivedResume} for any card. A node card on a host with the node cards' mirror
+ * (both remote-node switches on) is proven by its node's copy, checked first (a copy kept across a main restart too) —
+ * never by this host's folder — and comes back with no main folder: its folder is on its node, where its next turn
+ * resumes the conversation (the node need not be online now). A copy not proven is refused with the mirror's reason.
+ * Any other card — and a node card on a host with no mirror — exactly as before.
+ */
+export async function resolveArchivedCardResume(
+  archived: ArchivedSession,
+  opts: { configDir?: string; incidentChannelIds?: readonly string[] } = {},
+): Promise<{ ok: true; cwd?: string } | ResumeRefusal> {
+  if (archived.nodePlacement === undefined || archived.nodePlacement === null || !nodeCardMirrorInstalled()) {
+    return resolveArchivedResume(archived, opts);
+  }
+  const refused = provenanceRefusal(archived, opts);
+  if (refused) return refused;
+  const source = await transcriptSourceOfAsync({
+    nodePlacement: archived.nodePlacement,
+    sessionId: archived.sessionId,
+  });
+  if (source.kind === 'unavailable') {
+    return { ok: false, code: 'mirror_unproven', message: mirrorUnprovenText(source.reason) };
+  }
+  if (source.kind !== 'mirror' || !source.files.has(`${archived.sessionId}.jsonl`)) {
+    return { ok: false, code: 'transcript_missing', message: '대화 기록(transcript)을 찾을 수 없어 이어갈 수 없어요' };
+  }
+  return { ok: true };
+}
+
+/** What refuses a restore before any transcript is read: no conversation, an incident's or a handoff's provenance. */
+function provenanceRefusal(
+  archived: ArchivedSession,
+  opts: { incidentChannelIds?: readonly string[] },
+): ResumeRefusal | undefined {
   if (!archived.sessionId) {
     return { ok: false, code: 'no_conversation', message: '이어갈 대화가 없는 세션이에요 (모델과 대화한 적이 없음)' };
   }
@@ -696,18 +749,7 @@ export function resolveArchivedResume(
       message: '핸드오프 세션은 핸드오프 정보가 남아 있지 않아 살릴 수 없어요',
     };
   }
-  const transcript = findTranscriptPath(archived.sessionId, opts.configDir);
-  if (!transcript) {
-    return { ok: false, code: 'transcript_missing', message: '대화 기록(transcript)을 찾을 수 없어 이어갈 수 없어요' };
-  }
-  const projectDir = path.basename(path.dirname(transcript));
-  const cwd = archived.sessionWorkingDir
-    ? provenCwd(archived.sessionWorkingDir, archived.ownerId, projectDir)
-    : provenCwd(transcriptCwd(transcript), archived.ownerId, projectDir);
-  if (!cwd) {
-    return { ok: false, code: 'invalid_cwd', message: '세션 작업 폴더가 대화 기록과 맞지 않아 이어갈 수 없어요' };
-  }
-  return { ok: true, cwd };
+  return undefined;
 }
 
 // ── Singleton ───────────────────────────────────────────────

@@ -1213,6 +1213,7 @@ const LIFECYCLE_REFUSAL_STATUS: Record<Extract<SessionLifecycleOutcome, { ok: fa
   invalid_cwd: 422,
   incident_provenance: 422,
   handoff_provenance: 422,
+  mirror_unproven: 409,
 };
 
 function sendLifecycleRefusal(reply: any, outcome: Extract<SessionLifecycleOutcome, { ok: false }>): void {
@@ -2128,7 +2129,8 @@ function classifyCommand(text: string, user?: string): ReturnType<DashboardComma
 export interface DashboardLifecycleHandler {
   star(sessionKey: string, starred: boolean): SessionLifecycleOutcome;
   revive(sessionKey: string): SessionLifecycleOutcome;
-  restore(archived: ArchivedSession): SessionLifecycleOutcome;
+  /** RN-8b (#1626) — may wait: a node card's restore proves its node's mirror first. */
+  restore(archived: ArchivedSession): SessionLifecycleOutcome | Promise<SessionLifecycleOutcome>;
 }
 let _lifecycleHandler: DashboardLifecycleHandler | null = null;
 export function setDashboardLifecycleHandler(handler: DashboardLifecycleHandler | null): void {
@@ -5843,7 +5845,7 @@ export async function registerDashboardRoutes(
             reply.status(409).send({ error: '보관된 세션에는 별이 없어요', code: 'conflict' });
             return;
           }
-          const restored = _lifecycleHandler.restore(target.archived);
+          const restored = await _lifecycleHandler.restore(target.archived);
           if (!restored.ok) {
             sendLifecycleRefusal(reply, restored);
             return;
@@ -5884,7 +5886,7 @@ export async function registerDashboardRoutes(
       try {
         const outcome =
           target.kind === 'archived'
-            ? _lifecycleHandler.restore(target.archived)
+            ? await _lifecycleHandler.restore(target.archived)
             : _lifecycleHandler.revive(target.originalKey);
         if (!outcome.ok) {
           sendLifecycleRefusal(reply, outcome);

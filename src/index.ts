@@ -256,7 +256,7 @@ import {
   reconcileTaskCalls,
   type TranscriptCall,
 } from './session/task-usage-reconcile';
-import { getArchiveStore, resolveArchivedResume } from './session-archive';
+import { getArchiveStore, resolveArchivedCardResume } from './session-archive';
 import {
   checkedOutElsewhereWith,
   createSessionPrReconciler,
@@ -1230,7 +1230,7 @@ async function start() {
     // Connect dashboard: task star + revive (SSOT 2026-10-30). Star pins and
     // keeps a session alive (and wakes a sleeping one); revive wakes a
     // sleeping session or restores an archived one — only when its transcript
-    // and cwd prove the conversation can continue (resolveArchivedResume).
+    // and cwd prove the conversation can continue (resolveArchivedCardResume — a node card by its node’s mirror).
     // #1031 ⑤ — a wake from the dashboard repaints the header that said 💤 Sleep
     // (a wake by message needs nothing: its turn repaints the header).
     const repaintIfRevived = <T extends { ok: boolean; revived?: boolean; sessionKey?: string }>(outcome: T): T => {
@@ -1244,8 +1244,9 @@ async function start() {
       star: (sessionKey, starred) =>
         repaintIfRevived(claudeHandler.getSessionRegistry().setStarred(sessionKey, starred)),
       revive: (sessionKey) => repaintIfRevived(claudeHandler.getSessionRegistry().reviveSession(sessionKey)),
-      restore: (archived) => {
-        const proof = resolveArchivedResume(archived, {
+      // RN-8b (#1626) — a node card is proven by its node's mirror (no main folder); any other card as before.
+      restore: async (archived) => {
+        const proof = await resolveArchivedCardResume(archived, {
           incidentChannelIds: getIncidentTrustedSource()?.channelIds,
         });
         if (!proof.ok) {

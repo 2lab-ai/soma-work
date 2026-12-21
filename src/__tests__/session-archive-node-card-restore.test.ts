@@ -1,0 +1,112 @@
+/**
+ * RN-8b (#1626, A50 · V8.1) — restoring an archived node card. Its conversation is on its node; the main host proves it
+ * by the node's mirror (checked first: a copy kept across a main restart too), never by this host's own folder, and
+ * the card comes back with no main folder (its folder is on its node) — its next turn resumes the conversation there.
+ * The node need not be online: the proof is the main host's.
+ * - a copy not proven: refused (`mirror_unproven`) with the mirror's reason — never restored as if it could continue;
+ * - no mirror on this host (a remote-node switch off): exactly as before RN-8b (`resolveArchivedResume`);
+ * - a main card: as before, whatever is installed.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../env-paths', () => ({
+  DATA_DIR: path.join(os.tmpdir(), `soma-archive-node-restore-data-${process.pid}`),
+}));
+
+import { type NodeCardMirror, setNodeCardMirror } from '../remote-node-transcripts';
+import { type ArchivedSession, resolveArchivedCardResume, resolveArchivedResume } from '../session-archive';
+import { SessionRegistry } from '../session-registry';
+
+const SID = '7f3c2a10-0000-4000-8000-000000000001';
+const PLACEMENT = { nodeId: 'node_0123456789abcdef', workDir: '/Users/owner/soma-work/s1', pinnedAt: 1 };
+
+function archived(overrides: Partial<ArchivedSession> = {}): ArchivedSession {
+  return {
+    archivedAt: 1793600000000,
+    archiveReason: 'sleep_expired',
+    sessionKey: 'work:C1626:900.001',
+    sessionId: SID,
+    conversationId: 'conv-node',
+    ownerId: 'U1',
+    channelId: 'C1626',
+    threadTs: '900.001',
+    lastActivity: new Date().toISOString(),
+    nodePlacement: PLACEMENT,
+    ...overrides,
+  };
+}
+
+function mirrorOf(
+  sync: ReturnType<NodeCardMirror['proven']>,
+  checked: ReturnType<NodeCardMirror['proven']> = sync,
+): NodeCardMirror & { prove: ReturnType<typeof vi.fn> } {
+  return { proven: () => sync, prove: vi.fn(async () => checked), onSettled: () => undefined };
+}
+const PROVEN = {
+  complete: true,
+  configDir: '/data/remote-nodes/mirror/node_0123456789abcdef',
+  files: new Map([[`${SID}.jsonl`, { size: 10, start: 's1' }]]),
+} as const;
+
+afterEach(() => setNodeCardMirror(undefined));
+
+describe('restoring an archived node card (RN-8b)', () => {
+  it('a proven copy after a main restart: restorable with no main folder — the node need not be online', async () => {
+    const mirror = mirrorOf({ complete: false, reason: 'the copy is not checked yet' }, PROVEN);
+    setNodeCardMirror(mirror);
+    expect(await resolveArchivedCardResume(archived())).toEqual({ ok: true });
+    expect(mirror.prove).toHaveBeenCalledWith(PLACEMENT.nodeId, SID, undefined);
+  });
+
+  it('a copy not proven: refused with the mirror’s reason', async () => {
+    setNodeCardMirror(mirrorOf({ complete: false, reason: 'the turn that last wrote it never ended here' }));
+    expect(await resolveArchivedCardResume(archived())).toEqual({
+      ok: false,
+      code: 'mirror_unproven',
+      message: '노드 카드의 대화 미러가 아직 증명되지 않음 — the turn that last wrote it never ended here',
+    });
+  });
+
+  it('the refusals that read no transcript come first, as on a main card', async () => {
+    setNodeCardMirror(mirrorOf(PROVEN));
+    expect(await resolveArchivedCardResume(archived({ sessionId: undefined }))).toMatchObject({
+      ok: false,
+      code: 'no_conversation',
+    });
+    expect(await resolveArchivedCardResume(archived(), { incidentChannelIds: ['C1626'] })).toMatchObject({
+      ok: false,
+      code: 'incident_provenance',
+    });
+    expect(await resolveArchivedCardResume(archived({ workflow: 'z-plan-to-work' as never }))).toMatchObject({
+      ok: false,
+      code: 'handoff_provenance',
+    });
+  });
+
+  it('no mirror on this host, or a main card: exactly the proof as before RN-8b', async () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rn8b-restore-main-'));
+    try {
+      expect(await resolveArchivedCardResume(archived(), { configDir })).toEqual(
+        resolveArchivedResume(archived(), { configDir }),
+      );
+      setNodeCardMirror(mirrorOf(PROVEN));
+      const main = archived({ nodePlacement: undefined });
+      expect(await resolveArchivedCardResume(main, { configDir })).toEqual(resolveArchivedResume(main, { configDir }));
+    } finally {
+      fs.rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it('the registry brings the node card back with its placement and conversation, and no main folder', () => {
+    const registry = new SessionRegistry();
+    expect(registry.restoreArchivedSession(archived(), undefined)).toMatchObject({ ok: true, revived: true });
+    const revived = registry.getSession('C1626', '900.001');
+    expect(revived?.nodePlacement).toEqual(PLACEMENT);
+    expect(revived?.sessionId).toBe(SID);
+    expect(revived?.sessionWorkingDir).toBeUndefined();
+    expect(revived?.sourceWorkingDirs).toEqual([]);
+  });
+});
