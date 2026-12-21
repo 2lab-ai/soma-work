@@ -2155,8 +2155,11 @@ export class SessionRegistry {
    * (woken if asleep); another conversation → conflict; another owner →
    * forbidden; a terminated object → terminated. Nothing live is replaced.
    * The lookup and the insert run with no await between them.
+   *
+   * RN-8b (#1626) — `cwd` undefined: a node card proven by its node's mirror (`resolveArchivedCardResume`) comes back
+   * with no main folder — its folder is on its node, where its next turn resumes the conversation.
    */
-  restoreArchivedSession(archived: ArchivedSession, cwd: string): SessionLifecycleOutcome {
+  restoreArchivedSession(archived: ArchivedSession, cwd: string | undefined): SessionLifecycleOutcome {
     // A dashboard task (removed in #855) has no Slack thread to come back into: its archive is read-only.
     if (archived.slackless === true) {
       return { ok: false, code: 'conflict', message: '이 태스크 기록은 되살릴 수 없어요' };
@@ -2237,10 +2240,15 @@ export class SessionRegistry {
       compactionCount: typeof archived.compactionCount === 'number' ? archived.compactionCount : 0,
       activeAccumulatedMs: typeof archived.busyMs === 'number' ? archived.busyMs : 0,
       sessionWorkingDir: cwd,
+      // Review R2 of #1680 (L3) — the tail of the branch the CLI resumes, as archived (only one of this conversation):
+      // without it a rollback could pick a point on a branch an earlier rollback dropped.
+      ...(decodeContextAnchor(archived.contextAnchor)?.sid === archived.sessionId && archived.sessionId
+        ? { contextAnchor: archived.contextAnchor }
+        : {}),
       // The session's own folder is registered for cleanup like a fresh session's dir; the next turn
       // recreates it. #854 — not a folder an epic placed its child in (inside the epic's own session
-      // folder): the epic's to keep, whoever revives the child (review #872 astra R5).
-      sourceWorkingDirs: isPlacedChildFolder(archived.parentTaskId, cwd) ? [] : [cwd],
+      // folder): the epic's to keep, whoever revives the child (review #872 astra R5). RN-8b — a node card has none.
+      sourceWorkingDirs: cwd === undefined || isPlacedChildFolder(archived.parentTaskId, cwd) ? [] : [cwd],
       // Incident ownership comes back with it: the thread stays restricted.
       incidentRequest: archived.incidentRequest,
       ...(archived.nodePlacement !== undefined && archived.nodePlacement !== null

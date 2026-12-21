@@ -570,6 +570,9 @@ export interface SummarySessionInfo {
  * @param sessionId - Claude SDK session ID for forking conversation context
  * @param cwd - Working directory for the forked session
  * @param tenantUserId - The Slack user the summary is made for (their llmux key meters it)
+ * @param nodeCard - RN-8b (#1626): a node card's fork — the CLI config folder its staged mirror copy is resumed from
+ *   ({@link SummaryForkSource}), metered to `tenantUserId` (the card's owner) only, never the shared key (review R1 of
+ *   #1680, K2); absent — this host's own folder and the usual metering, as before
  * @returns The LLM's response text, or null on failure
  */
 export type ForkExecutor = (
@@ -579,7 +582,23 @@ export type ForkExecutor = (
   cwd?: string,
   abortSignal?: AbortSignal,
   tenantUserId?: string,
+  nodeCard?: ForkNodeCard,
 ) => Promise<string | null>;
+
+/** RN-8b — what a node card's fork carries to the executor ({@link ForkExecutor}). */
+export interface ForkNodeCard {
+  readonly configDir: string;
+}
+
+/**
+ * RN-8b (#1626, A50) — where a card's fork reads its conversation (the host's `nodeCardForkSource`): this host's CLI
+ * folder as before (`main`), a node card's proven mirror copy staged for this one query (`staged` — its own `cwd` and
+ * CLI config folder, `release` once it is over), or nowhere — a copy not proven is never forked (`unproven`).
+ */
+export type SummaryForkSource =
+  | { readonly kind: 'main' }
+  | { readonly kind: 'staged'; readonly configDir: string; readonly cwd: string; readonly release: () => void }
+  | { readonly kind: 'unproven'; readonly reason: string };
 
 /**
  * Minimal Slack API surface needed for posting an in-thread summary message.
@@ -611,6 +630,8 @@ export interface SummaryServiceOptions {
    * returns null as for any failure.
    */
   onSafeguardFlag?: (session: SummarySessionInfo, flag: SafeguardFlagInfo) => void;
+  /** RN-8b (#1626) — where the fork reads the card's conversation ({@link SummaryForkSource}); absent: `main`. */
+  forkSource?: (session: SummarySessionInfo) => Promise<SummaryForkSource>;
 }
 
 /**
@@ -655,7 +676,10 @@ export class SummaryService {
     this.turnEndContract = options?.turnEndContract?.trim() || undefined;
     this.onWarningCleared = options?.onWarningCleared;
     this.onSafeguardFlag = options?.onSafeguardFlag;
+    this.forkSource = options?.forkSource;
   }
+
+  private readonly forkSource?: SummaryServiceOptions['forkSource'];
 
   private readonly onSafeguardFlag?: SummaryServiceOptions['onSafeguardFlag'];
 
@@ -721,7 +745,22 @@ export class SummaryService {
     // fork looks under the wrong ~/.claude/projects path and silently loses
     // all conversation history (then create-fork-executor used to fall back
     // to a context-less retry that produced misleading output).
-    const forkCwd = session.sessionWorkingDir ?? session.workingDirectory;
+    let forkCwd = session.sessionWorkingDir ?? session.workingDirectory;
+    // RN-8b (#1626) — a node card's conversation is on its node: the fork reads its node's proven mirror copy, staged
+    // for this one query; a copy not proven is never forked (no summary rather than one from what is not proven).
+    let source: SummaryForkSource;
+    try {
+      source = this.forkSource ? await this.forkSource(session) : { kind: 'main' };
+    } catch (err: any) {
+      logger.error('Summary fork source failed', { error: err?.message || String(err) });
+      return null;
+    }
+    if (source.kind === 'unproven') {
+      logger.warn('Summary skipped — the node card’s conversation mirror is not proven', { reason: source.reason });
+      return null;
+    }
+    const staged = source.kind === 'staged' ? source : undefined;
+    if (staged) forkCwd = staged.cwd;
 
     logger.info('Executing summary', {
       model: session.model,
@@ -735,15 +774,20 @@ export class SummaryService {
     const fullPrompt = this.buildPrompt(session);
 
     try {
-      const tenantUserId = session.currentInitiatorId || session.ownerId || session.userId || undefined;
-      const response = await this.forkExecutor(
-        fullPrompt,
-        session.model,
-        session.sessionId,
-        forkCwd,
-        abortSignal,
-        tenantUserId,
-      );
+      // Review R1 of #1680 (K2) — a node card's fork is metered as its node turns are: to the card's owner only (not
+      // whoever spoke the turn, an admin's included), and with no owner there is none to meter it to — no fork.
+      if (staged && !session.ownerId) {
+        logger.warn('Summary skipped — the node card has no owner to meter its fork to');
+        return null;
+      }
+      const tenantUserId = staged
+        ? session.ownerId
+        : session.currentInitiatorId || session.ownerId || session.userId || undefined;
+      const response = staged
+        ? await this.forkExecutor(fullPrompt, session.model, session.sessionId, forkCwd, abortSignal, tenantUserId, {
+            configDir: staged.configDir,
+          })
+        : await this.forkExecutor(fullPrompt, session.model, session.sessionId, forkCwd, abortSignal, tenantUserId);
 
       // Check abort after await — the fork may have completed but user already sent new input
       if (abortSignal?.aborted) {
@@ -773,6 +817,8 @@ export class SummaryService {
       }
       logger.error('Summary fork failed', { error: err?.message || String(err) });
       return null;
+    } finally {
+      staged?.release();
     }
   }
 

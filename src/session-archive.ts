@@ -19,6 +19,8 @@ import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
 import { calculateTokenCost } from './metrics/model-registry';
 import { isSafePathSegment, normalizeTmpPath } from './path-utils';
+import { type UserNodeDirectory, userNodeDirectory } from './remote-node-placement';
+import { mirrorUnprovenText, nodeCardMirrorInstalled, transcriptSourceOfAsync } from './remote-node-transcripts';
 import type { AgentRegistry } from './session/agent-registry';
 import type { TaskLedger } from './session/task-ledger';
 import { waitsOnOwner } from './session-owner-wait';
@@ -159,6 +161,12 @@ export interface ArchivedSession {
   // SSOT 2026-10-30 T4.2 — what a revive needs to continue the conversation.
   /** The session's cwd: the SDK files its transcript under this directory's encoding. */
   sessionWorkingDir?: string;
+  /**
+   * Review R2 of #1680 (L3) — the context anchor (the tail of the branch the CLI resumes): after a rollback the dropped
+   * branch stays in the transcript, and without the tail a revived card could offer and accept a point on it (the
+   * next turn then fails in the CLI). A node card's restore also asks its mirror to hold it.
+   */
+  contextAnchor?: string;
   /** Incident ownership: a revived incident session must stay restricted. */
   incidentRequest?: SessionIncidentRequest;
   /** #1531 — a card placed on a node stays placed when revived (never moved to the main host). Kept as it was. */
@@ -271,6 +279,7 @@ function sessionToArchive(
     cronJob: session.cronJob ? { ...session.cronJob } : undefined,
     agents: session.agents ? JSON.parse(JSON.stringify(session.agents)) : undefined,
     sessionWorkingDir: session.sessionWorkingDir,
+    contextAnchor: session.contextAnchor,
     incidentRequest: session.incidentRequest ? JSON.parse(JSON.stringify(session.incidentRequest)) : undefined,
     // #1531 — as the session holds it (a damaged one too: the options builder refuses it rather than run it here).
     nodePlacement: session.nodePlacement === undefined ? undefined : JSON.parse(JSON.stringify(session.nodePlacement)),
@@ -603,7 +612,11 @@ export type SessionLifecycleOutcome =
         | 'transcript_missing'
         | 'invalid_cwd'
         | 'incident_provenance'
-        | 'handoff_provenance';
+        | 'handoff_provenance'
+        /** RN-8b (#1626) — a node card whose node's copy of the conversation is not proven (the mirror's reason). */
+        | 'mirror_unproven'
+        /** RN-8b review R1 (K3) — a node card whose node is deleted, someone else's, or not readable now. */
+        | 'node_unavailable';
       message: string;
     };
 
@@ -676,6 +689,96 @@ export function resolveArchivedResume(
   archived: ArchivedSession,
   opts: { configDir?: string; incidentChannelIds?: readonly string[] } = {},
 ): { ok: true; cwd: string } | ResumeRefusal {
+  const refused = provenanceRefusal(archived, opts);
+  if (refused) return refused;
+  const transcript = findTranscriptPath(archived.sessionId as string, opts.configDir);
+  if (!transcript) {
+    return { ok: false, code: 'transcript_missing', message: '대화 기록(transcript)을 찾을 수 없어 이어갈 수 없어요' };
+  }
+  const projectDir = path.basename(path.dirname(transcript));
+  const cwd = archived.sessionWorkingDir
+    ? provenCwd(archived.sessionWorkingDir, archived.ownerId, projectDir)
+    : provenCwd(transcriptCwd(transcript), archived.ownerId, projectDir);
+  if (!cwd) {
+    return { ok: false, code: 'invalid_cwd', message: '세션 작업 폴더가 대화 기록과 맞지 않아 이어갈 수 없어요' };
+  }
+  return { ok: true, cwd };
+}
+
+/**
+ * RN-8b (#1626, A50) — {@link resolveArchivedResume} for any card. A node card on a host with the node cards' mirror
+ * (both remote-node switches on) is proven by its node's copy, checked first (a copy kept across a main restart too) —
+ * never by this host's folder — and comes back with no main folder: its folder is on its node, where its next turn
+ * resumes the conversation (the node need not be online now). A copy not proven is refused with the mirror's reason.
+ * Any other card — and a node card on a host with no mirror — exactly as before.
+ */
+export async function resolveArchivedCardResume(
+  archived: ArchivedSession,
+  opts: { configDir?: string; incidentChannelIds?: readonly string[] } = {},
+): Promise<{ ok: true; cwd?: string } | ResumeRefusal> {
+  if (archived.nodePlacement === undefined || archived.nodePlacement === null || !nodeCardMirrorInstalled()) {
+    return resolveArchivedResume(archived, opts);
+  }
+  const refused = provenanceRefusal(archived, opts) ?? nodeRefusal(archived);
+  if (refused) return refused;
+  // The copy must hold the archived context anchor (review R2 of #1680, L3); the node's own file is what resumes.
+  const source = await transcriptSourceOfAsync(archived);
+  if (source.kind === 'unavailable') {
+    return { ok: false, code: 'mirror_unproven', message: mirrorUnprovenText(source.reason) };
+  }
+  if (source.kind !== 'mirror' || !source.files.has(`${archived.sessionId}.jsonl`)) {
+    return { ok: false, code: 'transcript_missing', message: '대화 기록(transcript)을 찾을 수 없어 이어갈 수 없어요' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Review R2 of #1680 (L1) — the whole restore of an archived card: its proof ({@link resolveArchivedCardResume}), then —
+ * synchronously, right before `commit` (the registry's insert) — a node card's node checked again: a node deleted or
+ * handed to someone else while the mirror's proof was awaited never gets the card back.
+ */
+export async function restoreArchivedCard(
+  archived: ArchivedSession,
+  opts: { configDir?: string; incidentChannelIds?: readonly string[] },
+  commit: (cwd: string | undefined) => SessionLifecycleOutcome,
+): Promise<SessionLifecycleOutcome> {
+  const proof = await resolveArchivedCardResume(archived, opts);
+  if (!proof.ok) return proof;
+  const onNode = archived.nodePlacement !== undefined && archived.nodePlacement !== null && nodeCardMirrorInstalled();
+  const gone = onNode ? nodeRefusal(archived) : undefined;
+  return gone ?? commit(proof.cwd);
+}
+
+/**
+ * Review R1 of #1680 (K3) — a node card comes back only to a node that is still registered and its owner's: the mirror
+ * outlives a deleted node, and a card restored to one would have every turn refused. Offline is fine (A50). Read from
+ * the user node directory (both switches on — the mirror is installed only then); none, or a registry that cannot be
+ * read, refuses (fail closed).
+ */
+function nodeRefusal(archived: ArchivedSession): ResumeRefusal | undefined {
+  const nodeId = (archived.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
+  let row: ReturnType<UserNodeDirectory['get']>;
+  try {
+    const directory = userNodeDirectory();
+    if (!directory || typeof nodeId !== 'string') throw new Error('no node directory');
+    row = directory.get(nodeId);
+  } catch {
+    return { ok: false, code: 'node_unavailable', message: '노드 등록부를 읽지 못해 지금은 살릴 수 없어요' };
+  }
+  if (!row || row.revokedAt !== undefined) {
+    return { ok: false, code: 'node_unavailable', message: '이 카드의 노드가 삭제되어 살릴 수 없어요' };
+  }
+  if (row.owner !== archived.ownerId) {
+    return { ok: false, code: 'node_unavailable', message: '이 카드의 노드 주인이 카드 주인과 달라 살릴 수 없어요' };
+  }
+  return undefined;
+}
+
+/** What refuses a restore before any transcript is read: no conversation, an incident's or a handoff's provenance. */
+function provenanceRefusal(
+  archived: ArchivedSession,
+  opts: { incidentChannelIds?: readonly string[] },
+): ResumeRefusal | undefined {
   if (!archived.sessionId) {
     return { ok: false, code: 'no_conversation', message: '이어갈 대화가 없는 세션이에요 (모델과 대화한 적이 없음)' };
   }
@@ -696,18 +799,7 @@ export function resolveArchivedResume(
       message: '핸드오프 세션은 핸드오프 정보가 남아 있지 않아 살릴 수 없어요',
     };
   }
-  const transcript = findTranscriptPath(archived.sessionId, opts.configDir);
-  if (!transcript) {
-    return { ok: false, code: 'transcript_missing', message: '대화 기록(transcript)을 찾을 수 없어 이어갈 수 없어요' };
-  }
-  const projectDir = path.basename(path.dirname(transcript));
-  const cwd = archived.sessionWorkingDir
-    ? provenCwd(archived.sessionWorkingDir, archived.ownerId, projectDir)
-    : provenCwd(transcriptCwd(transcript), archived.ownerId, projectDir);
-  if (!cwd) {
-    return { ok: false, code: 'invalid_cwd', message: '세션 작업 폴더가 대화 기록과 맞지 않아 이어갈 수 없어요' };
-  }
-  return { ok: true, cwd };
+  return undefined;
 }
 
 // ── Singleton ───────────────────────────────────────────────

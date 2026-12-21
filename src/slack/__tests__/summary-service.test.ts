@@ -179,6 +179,77 @@ describe('SummaryService', () => {
       expect(vi.mocked(mockFork).mock.calls[0][5]).toBe('U_INIT');
     });
 
+    // RN-8b (#1626, A50) — a node card's conversation is on its node: the fork reads a copy of its node's proven
+    // mirror, staged as a CLI config folder for this one query (works with the node offline), and dropped after.
+    it('execute() forks a node card from its staged proven copy (its own cwd and config folder), then drops it', async () => {
+      const mockFork: ForkExecutor = vi.fn().mockResolvedValue('summary');
+      const release = vi.fn();
+      const forkSource = vi.fn(async () => ({
+        kind: 'staged' as const,
+        configDir: '/stage/config',
+        cwd: '/stage/cwd',
+        release,
+      }));
+      const service = new SummaryService(mockFork, undefined, { forkSource });
+      // Review R1 of #1680 (K2) — an admin spoke the turn on the owner's node card: the fork is the owner's, metered to
+      // the owner only (no shared-key fallback — the executor is told it is a node card's).
+      const session = makeSession({
+        sessionId: 'sdk-node-session',
+        workingDirectory: '/tmp/userId',
+        ownerId: 'U1',
+        currentInitiatorId: 'U_ADMIN',
+      });
+      expect(await service.execute(session)).toBe('summary');
+      expect(forkSource).toHaveBeenCalledWith(session);
+      expect(mockFork).toHaveBeenCalledWith(
+        expect.any(String),
+        'claude-opus-4-6',
+        'sdk-node-session',
+        '/stage/cwd',
+        undefined,
+        'U1',
+        { configDir: '/stage/config' },
+      );
+      expect(release).toHaveBeenCalledTimes(1);
+      // Dropped even when the fork fails.
+      vi.mocked(mockFork).mockRejectedValueOnce(new Error('boom'));
+      expect(await service.execute(session)).toBeNull();
+      expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it('execute() never forks a node card with no owner to meter it to (K2) — the staged copy is dropped', async () => {
+      const mockFork: ForkExecutor = vi.fn().mockResolvedValue('summary');
+      const release = vi.fn();
+      const service = new SummaryService(mockFork, undefined, {
+        forkSource: async () => ({ kind: 'staged' as const, configDir: '/stage/config', cwd: '/stage/cwd', release }),
+      });
+      expect(await service.execute(makeSession({ sessionId: 's', currentInitiatorId: 'U_ADMIN' }))).toBeNull();
+      expect(mockFork).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('execute() never forks a node card whose copy is not proven — no summary, nothing run', async () => {
+      const mockFork: ForkExecutor = vi.fn().mockResolvedValue('summary');
+      const forkSource = vi.fn(async () => ({ kind: 'unproven' as const, reason: 'a turn of this card is running' }));
+      const service = new SummaryService(mockFork, undefined, { forkSource });
+      expect(await service.execute(makeSession({ sessionId: 'sdk-node-session' }))).toBeNull();
+      expect(mockFork).not.toHaveBeenCalled();
+    });
+
+    it('execute() with a main source forks as before', async () => {
+      const mockFork: ForkExecutor = vi.fn().mockResolvedValue('summary');
+      const service = new SummaryService(mockFork, undefined, { forkSource: async () => ({ kind: 'main' as const }) });
+      await service.execute(makeSession({ sessionId: 's', sessionWorkingDir: '/tmp/u/s1' }));
+      expect(mockFork).toHaveBeenCalledWith(
+        expect.any(String),
+        'claude-opus-4-6',
+        's',
+        '/tmp/u/s1',
+        undefined,
+        undefined,
+      );
+    });
+
     it('execute() falls back to the session owner as the llmux tenant', async () => {
       const mockFork: ForkExecutor = vi.fn().mockResolvedValue('summary');
       const service = new SummaryService(mockFork);

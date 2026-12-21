@@ -254,3 +254,48 @@ describe('the LLM proxy (api channel, main end)', () => {
     expect(out.find((f) => f.type === 'response')).toMatchObject({ status: 502 });
   });
 });
+
+// RN-8b (#1626) — the empty-text-block repair (`transcript-sanitizer.ts`, field incident 2026-07-07) for node cards: a
+// node card's transcript is on its node, and the main host never rewrites it (its mirror's proof is the node's exact
+// bytes). Every LLM request of a node turn reaches the model through here instead — so the repair is made to the
+// request: the same rule (drop an empty text block when the message keeps others, else mark it), the node's file and
+// the mirror untouched, and no wire or node change. A clean request goes on byte for byte.
+describe('the LLM proxy repairs empty text blocks of a node turn’s request (RN-8b)', () => {
+  it('drops an empty text block the message does not need, marks a sole one, and leaves the rest as it was', async () => {
+    const tokens = new TurnTokens();
+    const { exchange } = endpoint(tokens);
+    const body = {
+      model: MODEL,
+      max_tokens: 10,
+      messages: [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: '' },
+            { type: 'tool_use', id: 't1', name: 'Bash', input: {} },
+          ],
+        },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+        { role: 'assistant', content: [{ type: 'text', text: '  ' }] },
+        { role: 'user', content: 'go on' },
+      ],
+    };
+    const res = await exchange('/v1/messages', { 'x-api-key': tokens.issue(BINDING) }, JSON.stringify(body));
+    expect(res.status).toBe(200);
+    const sent = JSON.parse(seen[0].body);
+    expect(sent.messages[1].content).toEqual([{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]);
+    expect(sent.messages[3].content).toEqual([{ type: 'text', text: '[empty text block repaired]' }]);
+    expect(sent.messages[0]).toEqual(body.messages[0]);
+    expect(sent.messages[2]).toEqual(body.messages[2]);
+    expect(sent.model).toBe(MODEL);
+  });
+
+  it('a request with no empty text block goes upstream byte for byte', async () => {
+    const tokens = new TurnTokens();
+    const { exchange } = endpoint(tokens);
+    const raw = `{ "model": "${MODEL}", "max_tokens": 10,\n  "messages": [{"role":"user","content":[{"type":"text","text":"caf\\u00e9"}]}] }`;
+    await exchange('/v1/messages', { 'x-api-key': tokens.issue(BINDING) }, raw);
+    expect(seen[0].body).toBe(raw);
+  });
+});

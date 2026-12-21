@@ -70,6 +70,7 @@ import {
 } from '../admin-approvals';
 import { isAdminUser } from '../admin-utils';
 import { type NodeCardFeature, nodeCardUnsupported } from '../agent-runtime/node-placement';
+import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-node-transcripts';
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '../auth/llmux-tiers';
 import { config } from '../config';
@@ -1174,6 +1175,22 @@ function refuseNodeCard(reply: any, sessionKey: string, feature: NodeCardFeature
   return true;
 }
 
+/**
+ * RN-8b (#1626) — the context rollback on a node card: with the node cards' mirror on this host (both remote-node
+ * switches on) the rollback handler reads the node's proven copy (a copy not proven: {@link answerMirrorUnproven}); a
+ * host without it answers as before RN-8b — 409 `node_card_unsupported`. True when it answered.
+ */
+function refuseNodeCardRollback(reply: any, sessionKey: string): boolean {
+  return !nodeCardMirrorInstalled() && refuseNodeCard(reply, sessionKey, 'rollback');
+}
+
+/** RN-8b — a node card's copy not proven: 409 `node_card_mirror_unproven` with the mirror's reason. True when it answered. */
+function answerMirrorUnproven(reply: any, error: unknown): boolean {
+  if (!(error instanceof NodeCardMirrorUnprovenError)) return false;
+  reply.status(409).send({ error: error.message, code: 'node_card_mirror_unproven' });
+  return true;
+}
+
 // ── Task star + revive targets (SSOT 2026-10-30) ───────────────────
 
 /**
@@ -1201,6 +1218,8 @@ const LIFECYCLE_REFUSAL_STATUS: Record<Extract<SessionLifecycleOutcome, { ok: fa
   invalid_cwd: 422,
   incident_provenance: 422,
   handoff_provenance: 422,
+  mirror_unproven: 409,
+  node_unavailable: 422,
 };
 
 function sendLifecycleRefusal(reply: any, outcome: Extract<SessionLifecycleOutcome, { ok: false }>): void {
@@ -2134,7 +2153,8 @@ function classifyCommand(text: string, user?: string): ReturnType<DashboardComma
 export interface DashboardLifecycleHandler {
   star(sessionKey: string, starred: boolean): SessionLifecycleOutcome;
   revive(sessionKey: string): SessionLifecycleOutcome;
-  restore(archived: ArchivedSession): SessionLifecycleOutcome;
+  /** RN-8b (#1626) — may wait: a node card's restore proves its node's mirror first. */
+  restore(archived: ArchivedSession): SessionLifecycleOutcome | Promise<SessionLifecycleOutcome>;
 }
 let _lifecycleHandler: DashboardLifecycleHandler | null = null;
 export function setDashboardLifecycleHandler(handler: DashboardLifecycleHandler | null): void {
@@ -5850,7 +5870,7 @@ export async function registerDashboardRoutes(
             reply.status(409).send({ error: '보관된 세션에는 별이 없어요', code: 'conflict' });
             return;
           }
-          const restored = _lifecycleHandler.restore(target.archived);
+          const restored = await _lifecycleHandler.restore(target.archived);
           if (!restored.ok) {
             sendLifecycleRefusal(reply, restored);
             return;
@@ -5891,7 +5911,7 @@ export async function registerDashboardRoutes(
       try {
         const outcome =
           target.kind === 'archived'
-            ? _lifecycleHandler.restore(target.archived)
+            ? await _lifecycleHandler.restore(target.archived)
             : _lifecycleHandler.revive(target.originalKey);
         if (!outcome.ok) {
           sendLifecycleRefusal(reply, outcome);
@@ -6523,7 +6543,7 @@ export async function registerDashboardRoutes(
     async (request, reply) => {
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
-      if (refuseNodeCard(reply, resolved.originalKey, 'rollback')) return;
+      if (refuseNodeCardRollback(reply, resolved.originalKey)) return;
       if (!_rollbackHandler) {
         reply.status(501).send({ error: 'Rollback handler not configured' });
         return;
@@ -6537,6 +6557,7 @@ export async function registerDashboardRoutes(
         }
         reply.send(view);
       } catch (error) {
+        if (answerMirrorUnproven(reply, error)) return;
         logger.error('Error reading rollback points', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }
@@ -6580,7 +6601,7 @@ export async function registerDashboardRoutes(
       }
       const resolved = resolveSelfActionKeyAndOwner(request, reply);
       if (!resolved) return;
-      if (refuseNodeCard(reply, resolved.originalKey, 'rollback')) return;
+      if (refuseNodeCardRollback(reply, resolved.originalKey)) return;
       if (!_rollbackHandler) {
         reply.status(501).send({ error: 'Rollback handler not configured' });
         return;
@@ -6613,6 +6634,7 @@ export async function registerDashboardRoutes(
           reason: result.reason,
         });
       } catch (error) {
+        if (answerMirrorUnproven(reply, error)) return;
         logger.error('Error requesting a context rollback', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }

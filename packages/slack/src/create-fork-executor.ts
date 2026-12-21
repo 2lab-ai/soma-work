@@ -10,7 +10,7 @@
 
 import { Logger } from '@soma/common/logger';
 import { safeguardFlagOf } from '@soma/common/safeguard';
-import type { ForkExecutor } from './summary-service.js';
+import type { ForkExecutor, ForkNodeCard } from './summary-service.js';
 
 export interface ForkDispatchHandler {
   dispatchOneShot(
@@ -22,8 +22,12 @@ export interface ForkDispatchHandler {
     cwd?: string,
     /** The fork never sets a reasoning effort (the SDK default applies). */
     effort?: undefined,
-    /** `tenantUserId` = the user the summary is made for: in llmux mode their own key meters it. */
-    opts?: { tenantUserId?: string },
+    /**
+     * `tenantUserId` = the user the summary is made for: in llmux mode their own key meters it. `configDir` (RN-8b) =
+     * the CLI config folder the resumed session is read from (a node card's staged mirror copy). `ownerTenantOnly`
+     * (review R1 of #1680, K2) = a node card's: `tenantUserId`'s own key or no dispatch, never the shared key.
+     */
+    opts?: { tenantUserId?: string; configDir?: string; ownerTenantOnly?: true },
   ): Promise<string>;
 }
 
@@ -51,6 +55,7 @@ export function createForkExecutor(claudeHandler: ForkDispatchHandler): ForkExec
     cwd?: string,
     abortSignal?: AbortSignal,
     tenantUserId?: string,
+    nodeCard?: ForkNodeCard,
   ): Promise<string | null> => {
     /** Build an AbortController that mirrors the caller's signal. */
     const makeAbortController = (): AbortController | undefined => {
@@ -74,7 +79,7 @@ export function createForkExecutor(claudeHandler: ForkDispatchHandler): ForkExec
         resumeId,
         cwd,
         undefined,
-        { tenantUserId },
+        nodeCard ? { tenantUserId, configDir: nodeCard.configDir, ownerTenantOnly: true } : { tenantUserId },
       );
     };
 

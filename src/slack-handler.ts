@@ -76,7 +76,12 @@ import {
   setNodeRunLine,
   type TurnPlan,
 } from './remote-node-placement';
-import { readCardTranscript } from './remote-node-transcripts';
+import {
+  cardTranscriptAccess,
+  NodeCardMirrorUnprovenError,
+  nodeCardForkSource,
+  readCardTranscript,
+} from './remote-node-transcripts';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
 import {
@@ -168,6 +173,7 @@ import {
   applyGoalStallRollbackAnswer,
   buildGoalStallQuestion,
   type GoalStallRetireCause,
+  goalStallRollbackChosen,
   goalStallRollbackNotice,
   retireGoalStall,
   setGoalStallRetiredListener,
@@ -372,7 +378,12 @@ export interface SlackHandlerOptions {
    * reads to tell whether a message a restart cut had reached the model
    * (`redeliverRestartCutFollowups`). Defaults to the SDK's `.jsonl`.
    */
-  followupTranscriptReader?: (sessionId: string, configDir?: string, limitBytes?: number) => string | undefined;
+  followupTranscriptReader?: (
+    sessionId: string,
+    configDir?: string,
+    limitBytes?: number,
+    project?: string,
+  ) => string | undefined;
   /**
    * When the boot checks again for rows a restart put back in line that are
    * still waiting in an idle session (`sweepRestartRequeuedFollowups`).
@@ -428,6 +439,19 @@ interface FollowupSteerOnOpenRow {
   turnEpoch?: number;
   /** Log label: why the row is waiting. */
   what: string;
+}
+
+/**
+ * RN-8b (#1626) — where the dashboard's rollback reads the card's transcript: this host's folder for a main card (and
+ * for a node card on a host with no mirror — the route refused it before this), a node card's proven mirror copy
+ * (checked first: a main restart's copy too). A copy not proven throws {@link NodeCardMirrorUnprovenError}.
+ */
+async function rollbackTranscriptReader(
+  session: ConversationSession,
+): Promise<(sessionId: string) => string | undefined> {
+  const access = await cardTranscriptAccess(session, readTranscriptText);
+  if (access.kind === 'unproven') throw new NodeCardMirrorUnprovenError(access.reason);
+  return access.kind === 'readable' ? access.read : () => undefined;
 }
 
 /**
@@ -799,6 +823,7 @@ export class SlackHandler {
     sessionId: string,
     configDir?: string,
     limitBytes?: number,
+    project?: string,
   ) => string | undefined;
   /** The startup reconcile has run (or was deliberately skipped) — see {@link reconcileFollowupSessionsOnce}. */
   private followupReconciled?: boolean;
@@ -1057,6 +1082,8 @@ export class SlackHandler {
     // #857 — the turn-end summary runs `local:auto-es`: its turn-end contract is read from the harness plugin.
     const summaryService = new SummaryService(forkExecutor, this.slackApi, {
       turnEndContract: loadAutoEsTurnEndContract(),
+      // RN-8b (#1626) — a node card's fork reads its node's proven mirror copy (staged per query); any other as before.
+      forkSource: (session) => nodeCardForkSource(session as ConversationSession),
       // #881 D1 — a new ⚠️ follow-up from the host summary edits the stale expiry warning (live-root gated).
       onWarningCleared: (session, warningMessageTs) => {
         void this.sessionUiManager.handleExpiryWarningCleared(session as ConversationSession, warningMessageTs);
@@ -1815,8 +1842,10 @@ export class SlackHandler {
         if (transcript === null) {
           try {
             // RN-8 — a node card's from its node's proven mirror (none: not read, the row is sent again).
-            transcript = readCardTranscript(live, (sid, dir, limit) =>
-              dir === undefined ? this.readFollowupTranscript(sid) : this.readFollowupTranscript(sid, dir, limit),
+            transcript = readCardTranscript(live, (sid, dir, limit, project) =>
+              dir === undefined
+                ? this.readFollowupTranscript(sid)
+                : this.readFollowupTranscript(sid, dir, limit, project),
             );
           } catch {
             transcript = undefined;
@@ -3255,7 +3284,19 @@ export class SlackHandler {
           // #745: the answer to the stall question said "roll back to the first
           // failure" — this very turn runs from there. Read before the reset,
           // which ends the stall round.
-          const stallRollback = applyGoalStallRollbackAnswer(fullSession, event.text ?? '', event.user);
+          // RN-8b (#1626) — a node card's from its node's proven mirror (checked first: a restart's copy too).
+          const stallAccess = goalStallRollbackChosen(event.text ?? '')
+            ? await cardTranscriptAccess(fullSession, readTranscriptText)
+            : undefined;
+          const stallRollback = applyGoalStallRollbackAnswer(fullSession, event.text ?? '', event.user, {
+            access: stallAccess,
+          });
+          if (stallAccess?.kind === 'unproven') {
+            this.logger.warn('Goal stall answer: the node card’s mirror is not proven', {
+              sessionKey: sessionResult.sessionKey,
+              reason: stallAccess.reason,
+            });
+          }
           if (stallRollback) {
             // Told either way: a refused rollback is never silent (the turn runs as it is).
             const log = stallRollback.ok ? this.logger.info.bind(this.logger) : this.logger.warn.bind(this.logger);
@@ -11418,15 +11459,18 @@ export class SlackHandler {
    * owner's inputs and the work log's cut points of this context — and whether
    * a rollback can be asked now. `actorUserId` is the signed-in user; the route
    * already passed the owner gate, so none (a viewer token) is the owner.
+   * RN-8b (#1626): a node card's transcript is read from its node's proven mirror only — a copy not proven throws
+   * {@link NodeCardMirrorUnprovenError} (the route's 409 with the mirror's reason).
    */
   async getContextRollbackPoints(sessionKey: string, actorUserId?: string): Promise<RollbackPointsView | undefined> {
     const session = this.claudeHandler.getSessionByKey(sessionKey);
     if (!session) return undefined;
+    const readTranscript = await rollbackTranscriptReader(session);
     const record = session.conversationId ? await getConversation(session.conversationId) : null;
     const page = session.conversationId ? await readWorkLog(session.conversationId, { limit: 500 }) : { entries: [] };
     // One read of the transcript: the active branch, and the "just before" points of inputs
     // recorded without an anchor (before anchors were kept).
-    const transcript = session.sessionId ? readTranscriptText(session.sessionId) : undefined;
+    const transcript = session.sessionId ? readTranscript(session.sessionId) : undefined;
     const onChain = activeChainFilter(session, () => transcript);
     const derived = inputAnchorsFromTranscript(session, record, transcript);
     return buildRollbackPointsView(
@@ -11484,6 +11528,7 @@ export class SlackHandler {
       await tell(contextRedoNotice(redo, '대시보드'));
       return { ok: true };
     }
+    const readTranscript = await rollbackTranscriptReader(session);
     const target = {
       anchor: body.anchor,
       label: body.label,
@@ -11492,6 +11537,7 @@ export class SlackHandler {
     };
     const result = requestContextRollback(session, target, actor, {
       requestActive: this.requestCoordinator.isRequestActive(sessionKey),
+      readTranscript,
     });
     if (!result.ok) return result;
     this.claudeHandler.saveSessions();

@@ -11,6 +11,7 @@
  */
 
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
   type AnchorRefusal,
   anchorRefusal,
@@ -20,7 +21,7 @@ import {
   type PendingRewind,
   turnStartAnchor,
 } from '@soma/slack/context-anchor';
-import { findTranscriptPath } from '@soma/slack/pipeline/transcript-sanitizer';
+import { findTranscriptPath, resolveClaudeConfigDir } from '@soma/slack/pipeline/transcript-sanitizer';
 
 export { CONTEXT_REWIND_REDO_MAX };
 
@@ -35,7 +36,9 @@ export type ContextRollbackRefusal =
   /** The target is the current tail: nothing to roll back. */
   | 'no-change'
   /** Redo: no rollback since the last turn to take back. */
-  | 'nothing-to-redo';
+  | 'nothing-to-redo'
+  /** RN-8b (#1626) — a node card whose node's copy of the conversation is not proven: never read, never rolled back. */
+  | 'mirror-unproven';
 
 export type ContextRollbackResult = { ok: true; rewind: PendingRewind } | { ok: false; reason: ContextRollbackRefusal };
 
@@ -80,11 +83,20 @@ export function transcriptHasUuid(sessionId: string, uuid: string): boolean {
 
 /**
  * The SDK transcript text of a session (in `configDir`, default this host's CLI folder), or undefined. `limitBytes`
- * (RN-8a — a node card's proven size): no byte past it is read.
+ * (RN-8a — a node card's proven size): no byte past it is read. `project` (review R2 of #1680, L2 — a node card's
+ * mirror): exactly `projects/<project>/<id>.jsonl`, a plain file, never the newest of a search across project folders.
  */
-export function readTranscriptText(sessionId: string, configDir?: string, limitBytes?: number): string | undefined {
+export function readTranscriptText(
+  sessionId: string,
+  configDir?: string,
+  limitBytes?: number,
+  project?: string,
+): string | undefined {
   try {
-    const file = findTranscriptPath(sessionId, configDir);
+    const file =
+      project === undefined
+        ? findTranscriptPath(sessionId, configDir)
+        : exactTranscriptPath(sessionId, configDir, project);
     if (!file) return undefined;
     if (limitBytes === undefined) return fs.readFileSync(file, 'utf8');
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -99,6 +111,19 @@ export function readTranscriptText(sessionId: string, configDir?: string, limitB
     return undefined;
   }
 }
+
+/** `projects/<project>/<id>.jsonl` of `configDir` when it is a plain file (not a link), else null. */
+function exactTranscriptPath(sessionId: string, configDir: string | undefined, project: string): string | null {
+  if (!SESSION_UUID.test(sessionId) || !project || project.includes('/') || project.startsWith('.')) return null;
+  const file = path.join(configDir ?? resolveClaudeConfigDir(), 'projects', project, `${sessionId}.jsonl`);
+  try {
+    return fs.lstatSync(file).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The uuids on the active chain of a transcript: `tailUuid` and its ancestors by `parentUuid`.
@@ -276,6 +301,7 @@ export const CONTEXT_ROLLBACK_REFUSAL_TEXT: Record<ContextRollbackRefusal, strin
     '모델 대화 기록의 현재 흐름에서 이 지점을 찾을 수 없어 되돌릴 수 없습니다 (이미 되돌려서 빠진 지점일 수 있습니다).',
   'no-change': '이미 이 지점이 마지막입니다 — 되돌릴 것이 없습니다.',
   'nothing-to-redo': '되돌리기를 취소할 것이 없습니다 (다음 지시가 실행되면 그 전의 되돌리기는 확정됩니다).',
+  'mirror-unproven': '노드 카드의 대화 미러가 아직 증명되지 않아 되돌릴 수 없습니다.',
 };
 
 /** A user input the owner can roll back to (just before it). */

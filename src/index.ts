@@ -232,6 +232,7 @@ import {
   type NodeCardMirror,
   provenView,
   setNodeCardMirror,
+  sweepStaleNodeForkStages,
   transcriptSourceOfAsync,
   unavailableNodeCardMirror,
 } from './remote-node-transcripts';
@@ -262,7 +263,7 @@ import {
   reconcileTaskCalls,
   type TranscriptCall,
 } from './session/task-usage-reconcile';
-import { getArchiveStore, resolveArchivedResume } from './session-archive';
+import { getArchiveStore, restoreArchivedCard } from './session-archive';
 import {
   checkedOutElsewhereWith,
   createSessionPrReconciler,
@@ -820,6 +821,14 @@ async function start() {
         });
       }
     }
+    // Review R1 of #1680 (K4) — a node card's summary fork staged by a run that died is removed now, whatever the
+    // switches say (only our own folders, older than a fork can run).
+    try {
+      const swept = sweepStaleNodeForkStages();
+      if (swept > 0) logger.info('Staged node-card forks of a previous run removed', { swept });
+    } catch (error) {
+      logger.warn('The staged node-card forks could not be swept', { error: (error as Error)?.message });
+    }
     // Node turns' GitHub tokens a previous run left usable are revoked now, whatever the switch says (#1531): no turn
     // outlives a restart. Only the ledger is read — with none on disk nothing of the remote code is loaded.
     void sweepNodeGitTokensAtStart(DATA_DIR).then(
@@ -1236,7 +1245,7 @@ async function start() {
     // Connect dashboard: task star + revive (SSOT 2026-10-30). Star pins and
     // keeps a session alive (and wakes a sleeping one); revive wakes a
     // sleeping session or restores an archived one — only when its transcript
-    // and cwd prove the conversation can continue (resolveArchivedResume).
+    // and cwd prove the conversation can continue (restoreArchivedCard — a node card by its node’s mirror).
     // #1031 ⑤ — a wake from the dashboard repaints the header that said 💤 Sleep
     // (a wake by message needs nothing: its turn repaints the header).
     const repaintIfRevived = <T extends { ok: boolean; revived?: boolean; sessionKey?: string }>(outcome: T): T => {
@@ -1250,19 +1259,22 @@ async function start() {
       star: (sessionKey, starred) =>
         repaintIfRevived(claudeHandler.getSessionRegistry().setStarred(sessionKey, starred)),
       revive: (sessionKey) => repaintIfRevived(claudeHandler.getSessionRegistry().reviveSession(sessionKey)),
-      restore: (archived) => {
-        const proof = resolveArchivedResume(archived, {
-          incidentChannelIds: getIncidentTrustedSource()?.channelIds,
-        });
-        if (!proof.ok) {
+      // RN-8b (#1626) — a node card is proven by its node's mirror (no main folder), its node checked again right before
+      // the insert (review R2 of #1680, L1); any other card as before.
+      restore: async (archived) => {
+        const outcome = await restoreArchivedCard(
+          archived,
+          { incidentChannelIds: getIncidentTrustedSource()?.channelIds },
+          (cwd) => claudeHandler.getSessionRegistry().restoreArchivedSession(archived, cwd),
+        );
+        if (!outcome.ok) {
           logger.warn('Dashboard: archived session not restorable', {
             sessionKey: archived.sessionKey,
             archivedAt: archived.archivedAt,
-            code: proof.code,
+            code: outcome.code,
           });
-          return proof;
         }
-        return claudeHandler.getSessionRegistry().restoreArchivedSession(archived, proof.cwd);
+        return outcome;
       },
     });
 

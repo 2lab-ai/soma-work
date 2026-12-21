@@ -212,12 +212,33 @@ describe('Dashboard — task star + revive (SSOT 2026-10-30)', () => {
     ['terminated', 409],
     ['forbidden', 403],
     ['not_found', 404],
+    // RN-8b (#1626) — a node card whose node's copy of the conversation is not proven.
+    ['mirror_unproven', 409],
+    // Review R1 of #1680 (K3) — the node card's node was deleted, or is another person's.
+    ['node_unavailable', 422],
   ])('a refusal (%s) is answered with %i and its words', async (code, status) => {
     handler({ restore: vi.fn(() => ({ ok: false, code, message: `거부: ${code}` })) });
     mockLoad.mockReturnValue(archivedRecord());
     const res = await post('revive', {}, AUTH_HEADER, ARCHIVED_KEY);
     expect(res.statusCode).toBe(status);
     expect(JSON.parse(res.body)).toMatchObject({ error: `거부: ${code}`, code });
+  });
+
+  // RN-8b (#1626) — a node card's restore proves its node's mirror first (an await): revive and star wait for it.
+  it.each([
+    ['revive', {}],
+    ['star', { starred: true }],
+  ])('%s of an archived card waits for an asynchronous restore proof', async (action, body) => {
+    const h = handler({
+      restore: vi.fn(async () => ({ ok: true, sessionKey: 'work:C1:800.001', starred: false, revived: true })),
+    });
+    mockLoad.mockReturnValue(archivedRecord());
+    const res = await post(action, body, AUTH_HEADER, ARCHIVED_KEY);
+    expect(res.statusCode).toBe(200);
+    expect(h.restore).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(res.body)).toMatchObject({ ok: true, key: 'work:C1:800.001', revived: true });
+    handler({ restore: vi.fn(async () => ({ ok: false, code: 'mirror_unproven', message: '거부' })) });
+    expect((await post(action, body, AUTH_HEADER, ARCHIVED_KEY)).statusCode).toBe(409);
   });
 
   it('a starred session cannot be put in the trash (409)', async () => {

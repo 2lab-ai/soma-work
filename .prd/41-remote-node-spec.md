@@ -77,7 +77,7 @@ transport"로 이 미래를 남겨 두었다.
 | **S2 프로세스** | `claude-child-process-registry.ts:335`(spawn) `:297`(kill) `:313–319`(SIGCONT) `:84–91`(pid로 roots) · `claude-handler.ts:1697, 1740–1751` · 종료 drain · `src/process-monitor/*`(ps · 신호 · 스로틀) | 원격 프로세스 대역(`SpawnedProcess`) + 원격 `ProcessHost`, 샘플러는 노드에서 | RN-1 · RN-4a · RN-6 |
 | **S3 MCP 서버** | 내부 stdio 서버 명령이 데몬 절대 경로 `src/internal-mcp-server-resolver.ts:88, 103–146` · cron · model-command · mcp-tool-permission · work-queue · server-tools가 `DATA_DIR` · `config.json` · `secrets/`를 직접 읽고 씀 · github MCP는 env에 설치 토큰 `src/mcp/server-factory.ts:18–29, 86–91` | **중계(relay)**: 노드 CLI에는 중계 명령만, 실제 서버는 메인에서 지금처럼(서버 코드 무변경) | RN-4b |
 | **S4 설정 · 플러그인** | `plugins` = 데몬 경로 · `wrapPluginLaunchers`가 `PLUGINS_DIR` 안 파일을 고침(`build-stream-options.ts:1093`) · `projectConfigRoot` = `DATA_DIR/session-project-config` · 샌드박스 목록이 데몬 경로 · 강제 스킬의 "Base directory: <데몬 경로>" | 메인은 의도(플러그인 묶음 · 정책)만 보내고 노드가 경로로 구체화 — 내용 해시 번들, 노드 프로필 | RN-4c |
-| **S5 대화 파일** | `transcript-sanitizer.ts` · `context-rollback.ts` · `followup-restart-redelivery.ts` · `agent-spend.ts` · `task-usage-reconcile.ts` · `session-archive.ts:593–679` · one-shot `resume`+`forkSession` | MVP: 세션은 노드에 고정, 해당 기능은 노드 카드에서 "아직 지원 안 함". 에픽 2: SDK `sessionStore`(alpha) 미러를 메인에, 다시 쓰기 · fork는 그 노드에서 | RN-4c(끄기) · RN-8 |
+| **S5 대화 파일** | `transcript-sanitizer.ts` · `context-rollback.ts` · `followup-restart-redelivery.ts` · `agent-spend.ts` · `task-usage-reconcile.ts` · `session-archive.ts:593–679` · one-shot `resume`+`forkSession` | MVP: 세션은 노드에 고정, 해당 기능은 노드 카드에서 "아직 지원 안 함". 에픽 2: 노드가 봉인으로 증명하는 대화 미러를 메인에(RN-8a — SDK `sessionStore`는 쓰지 않음), 되감기는 다음 노드 턴의 `--resume-session-at`, 복원 · 요약 fork · 빈 블록 수리는 메인에서 증명된 미러로(RN-8b — 아래 A50 결정) | RN-4c(끄기) · RN-8 |
 | **S6 자격증명** | CLI env의 CCT lease(`CLAUDE_CODE_OAUTH_TOKEN`, `query-env-builder.ts:402`) · llmux 키(`:393–394`) · `GH_CONFIG_DIR`/`GITHUB_TOKEN`(`:345–352`) · 플러그인 훅이 `127.0.0.1:33000`으로 POST(`src/local/hooks/hook-proxy.sh`) · `MAILBOX_CONFIG` | 전선 env 허용 목록 · LLM 프록시(노드엔 턴 토큰) · git credential helper(세션 저장소 토큰) | RN-1(env) · RN-4a |
 
 따로 짚는 것 — **보안 검사의 위치**. PreToolUse의 쓰기 경계(`native-write-boundary.ts`)는 Write · Edit 대상을 **데몬 디스크에서**
@@ -380,6 +380,15 @@ dev 호스트에 두 스위치를 켜고, 메인과 다른 실제 맥(오너의 
 - **A48 (RN-6 #1537).** 두 노드 카드 중 고른 카드의 트리만 멈추고 다시 돈다. 원격 멈춤 · 재개는 ADR 0003의 (pid, 시작 시각) 확인을 노드에서 그대로 한다.
 - **A49 (RN-7 #1538).** 알려진 diff · PR · 파일 내용이 대시보드와 일치한다. 남의 것 · 루트 밖은 거절된다.
 - **A50 (RN-8 #1539).** 재시작 뒤 복원 · 되감기 · 요약 fork가 된다. 대화 미러가 불완전하면 성공으로 표시하지 않는다.
+  - **결정 (RN-8b #1626, 2026-12-21, autoz — 주인 Z).** 셋 다 메인에서 증명된 미러로 한다 — 전선 변경 없음, 노드가 꺼져 있어도 된다.
+    되감기: 지점 목록 · 확인은 증명된 사본으로, 되감기 자체는 카드의 다음 노드 턴이 `--resume-session-at`으로(CLI가 같은 세션 파일에
+    이어 쓰므로 미러는 그대로 이어진다). 복원: 보관된 노드 카드는 미러의 증명으로 살리고(메인 폴더 없음), 다음 턴이 노드에서 이어 간다.
+    요약 fork: 처음 계획(노드에서 fork)을 바꿔 **메인에서** — 도구 없는 한 번의 질의라 노드의 디스크 · 프로세스가 필요 없다. 모델 호출은
+    노드 턴과 똑같이 카드 주인의 llmux 키로만 계량된다 — 그 턴을 말한 사람(관리자 포함)이 아니라 주인, 주인의 키를 받지 못하거나 env가
+    정확히 그 테넌트가 아니면 fork하지 않는다(공용 키로 대신하지 않음, 리뷰 R1 K2). 증명된 바이트를 질의마다 따로 만든 CLI 설정 폴더에 복사해 fork하고 지운다(미러에는 쓰지
+    않는다 — 증명은 정확한 파일 집합). 빈 텍스트 블록 수리: 노드 파일을 다시 쓰지 않고(노드 파일 · 미러 증명 그대로) 메인 LLM
+    프록시가 노드 턴의 요청마다 같은 규칙으로 고친다. 증명되지 않은 사본: 되감기 · 복원은 미러의 이유로 거절(409), 요약은 만들지 않는다.
+    미러가 없는 호스트(스위치 하나라도 꺼짐)는 예전 그대로(되감기는 "아직 지원 안 함").
 - **A51 (RN-9 #1540).** 허용 루트 안의 실제 체크아웃만 고를 수 있고, 링크로 루트 밖에 나가지 못한다.
 - **A52 (RN-10 #1541).** 단절 전후 메시지 누락 · 중복 실행이 0이거나 복구 불가 턴은 명시적으로 실패한다. 버전이 맞지 않는 노드에는 새 배치를 하지 않는다.
   검증에 실패한 업데이트는 기존 버전을 유지한다.

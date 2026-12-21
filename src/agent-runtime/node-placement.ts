@@ -322,8 +322,9 @@ export function assertNodeTurnTenantEnv(
  * existing-checkout picker has no surface yet — RN-9 brings it with its own answer. The processes — view, pause, resume —
  * are read from the card's node since RN-6, #1537, and the code changes, PR links and file view since RN-7, #1538, on a
  * host with both remote-node switches on: only a host with no node process source (no node reads) still answers
- * `processes` (`code-changes`) with its sentence, as before.) Each answer is one whole sentence, so the English catalog
- * (`en-text.json`) has it as it is.
+ * `processes` (`code-changes`) with its sentence, as before. The context rollback reads the node's proven conversation
+ * mirror since RN-8b, #1626, on such a host: only a host with no mirror still answers `rollback` with its sentence.)
+ * Each answer is one whole sentence, so the English catalog (`en-text.json`) has it as it is.
  */
 export const NODE_CARD_UNSUPPORTED = {
   processes: { text: '노드 카드에서는 아직 지원 안 함 — 프로세스 보기 · 일시정지 (RN-6)', by: 'RN-6' },

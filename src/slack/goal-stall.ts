@@ -12,8 +12,10 @@
 import { randomUUID } from 'node:crypto';
 import { anchorRefusal } from '@soma/slack/context-anchor';
 import type { UserChoices } from '@soma/slack/user-choice-extractor';
+import { type CardTranscriptAccess, NodeCardMirrorUnprovenError } from '../remote-node-transcripts';
 import {
   CONTEXT_ROLLBACK_REFUSAL_TEXT,
+  type ContextRollbackDeps,
   type ContextRollbackResult,
   keptUntilOf,
   requestContextRollback,
@@ -173,7 +175,7 @@ export const GOAL_STALL_ROLLBACK_LABEL = '처음 실패한 지점 (goal 멈춤)'
 export function requestGoalStallRollback(
   session: ConversationSession,
   actor: string,
-  deps: { requestActive: boolean; transcriptHas?: (sessionId: string, uuid: string) => boolean },
+  deps: Pick<ContextRollbackDeps, 'requestActive' | 'transcriptHas' | 'readTranscript'>,
 ): ContextRollbackResult | undefined {
   const anchor = session.goal?.stall?.rollbackAnchor;
   if (!anchor) return undefined;
@@ -199,10 +201,30 @@ export function applyGoalStallRollbackAnswer(
   session: ConversationSession,
   text: string,
   actor: string,
-  deps: { transcriptHas?: (sessionId: string, uuid: string) => boolean } = {},
+  deps: {
+    transcriptHas?: (sessionId: string, uuid: string) => boolean;
+    /**
+     * RN-8b (#1626) — what the card's conversation may be read from (`cardTranscriptAccess`): a node card's proven
+     * mirror, or why not. Absent or `unsupported` (no mirror on this host): this host's folder, as before.
+     */
+    access?: CardTranscriptAccess;
+  } = {},
 ): ContextRollbackResult | undefined {
   if (!goalStallRollbackChosen(text)) return undefined;
-  return requestGoalStallRollback(session, actor, { requestActive: false, transcriptHas: deps.transcriptHas });
+  if (session.goal?.stall?.rollbackAnchor && deps.access?.kind === 'unproven') {
+    return { ok: false, reason: 'mirror-unproven' };
+  }
+  try {
+    return requestGoalStallRollback(session, actor, {
+      requestActive: false,
+      transcriptHas: deps.transcriptHas,
+      ...(deps.access?.kind === 'readable' ? { readTranscript: deps.access.read } : {}),
+    });
+  } catch (error) {
+    // Review R1 of #1680 (K1) — the copy was taken by a node turn between its proof and the read.
+    if (error instanceof NodeCardMirrorUnprovenError) return { ok: false, reason: 'mirror-unproven' };
+    throw error;
+  }
 }
 
 /** What the thread is told about the answer's rollback: done, or why not (the turn runs as it is). */
