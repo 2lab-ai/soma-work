@@ -86,6 +86,10 @@ describe('control frames', () => {
       'path-facts': 'main',
       'path-facts-answer': 'node',
       'path-facts-failed': 'node',
+      // RN-10b (#1676) — re-attaching a turn after a short drop.
+      'resume-turn': 'node',
+      'resume-channel': 'main',
+      'resume-refused': 'main',
     });
   });
 
